@@ -5,9 +5,10 @@
 use bytes::Bytes;
 use flate2::read::GzDecoder;
 use flate2::{Compression, GzBuilder};
+use ou_db_pg::{effective_column_permissions, effective_relation_permissions, DatabaseRequestType};
 use ou_schema_ir::{
-    effective_pg_column_read_permissions, is_api_excluded_permissions, ChColumnDescriptor,
-    PgColumnDescriptor, PgTableDescriptor,
+    is_api_excluded_permissions, ChColumnDescriptor, PgColumnDescriptor, PgRelationDescriptor,
+    PgTableDescriptor,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -15,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use thiserror::Error;
 
-/// Maximum uncompressed OpenAPI spec JSON size (`25,000,000` bytes).
+mod columns;
 mod generator;
 mod http;
 #[cfg(test)]
@@ -24,6 +25,7 @@ mod tests;
 pub use generator::generate_openapi_spec;
 pub use http::OpenApiHttpState;
 
+/// Maximum uncompressed OpenAPI spec JSON size (`25,000,000` bytes).
 pub const OPENAPI_MAX_JSON_BYTES: usize = 25_000_000;
 
 /// Maximum gzipped OpenAPI spec size (`1,250,000` bytes).
@@ -378,49 +380,6 @@ fn is_written_only_by_oneuptime(col: &PgColumnDescriptor) -> bool {
     col.computed || col.server_owned == Some("always")
 }
 
-/// Converts a schema-ir `default_value` into an OpenAPI JSON default for scalar types matching
-/// `ModelSchema.ts` (`Boolean`, numeric types, `Text`, `Long Text`; never `JSON`, `Date`, or `<fn>`).
-///
-/// Only columns with `col.default_on_create == true` emit an OpenAPI `default`: Node's
-/// `ModelSchema.ts` reads `@TableColumn({ defaultValue })` (captured by `default_on_create`), never
-/// raw TypeORM `@Column({ default })`. Emitting `default` on a `required: true, default_on_create: false`
-/// column produces a property that is simultaneously in `required` and carries `default`, which
-/// breaks Terraform Plugin Framework schema validation.
-fn column_default_json(col: &PgColumnDescriptor) -> Option<serde_json::Value> {
-    if !col.default_on_create {
-        return None;
-    }
-    let raw = col.default_value?.trim();
-    if raw.is_empty() || raw == "<fn>" {
-        return None;
-    }
-    match col.column_type {
-        Some("Boolean") => match raw {
-            "true" => Some(serde_json::Value::Bool(true)),
-            "false" => Some(serde_json::Value::Bool(false)),
-            _ => None,
-        },
-        Some(
-            "Number"
-            | "Positive Number"
-            | "Small Number"
-            | "Small Positive Number"
-            | "Big Number"
-            | "Big Positive Number",
-        ) => {
-            if let Ok(i) = raw.parse::<i64>() {
-                Some(serde_json::Value::Number(i.into()))
-            } else if let Ok(f) = raw.parse::<f64>() {
-                serde_json::Number::from_f64(f).map(serde_json::Value::Number)
-            } else {
-                None
-            }
-        }
-        Some("Text" | "Long Text") => Some(serde_json::Value::String(raw.to_string())),
-        _ => None,
-    }
-}
-
 fn effective_allowed_values(col: &PgColumnDescriptor) -> &'static [&'static str] {
     let declared = col.allowed_values();
     if !declared.is_empty() {
@@ -514,33 +473,6 @@ impl GeneratedOpenApiSpec {
     }
 }
 
-const BASE_SHARED_COLUMNS: &[&str] = &[
-    "_id",
-    "createdAt",
-    "updatedAt",
-    "deletedAt",
-    "version",
-    "createdByUserId",
-    "createdByActorId",
-    "createdByActorType",
-    "lastModifiedAt",
-    "lastModifiedByUserId",
-    "lastModifiedByActorId",
-    "lastModifiedByActorType",
-];
-
-const ALWAYS_READABLE_BASE_COLUMNS: &[&str] =
-    &["_id", "createdAt", "updatedAt", "deletedAt", "version"];
-
-const RECORD_ACTOR_COLUMNS: &[&str] = &[
-    "createdByActorId",
-    "createdByActorType",
-    "lastModifiedAt",
-    "lastModifiedByUserId",
-    "lastModifiedByActorId",
-    "lastModifiedByActorType",
-];
-
 fn is_encrypted_secret_text_type(column_type: Option<&str>) -> bool {
     matches!(column_type, Some("Text" | "Long Text" | "Very Long Text"))
 }
@@ -560,17 +492,24 @@ fn is_password_format_column(col: &PgColumnDescriptor) -> bool {
             || (col.encrypted && is_encrypted_secret_text_type(col.column_type)))
 }
 
+/// Whether somebody may read `col` of `table`.
 fn is_readable_column(table: &PgTableDescriptor, col: &PgColumnDescriptor) -> bool {
-    if ALWAYS_READABLE_BASE_COLUMNS.contains(&col.name) {
-        return true;
-    }
-    if RECORD_ACTOR_COLUMNS.contains(&col.name) {
-        let readers = table
-            .find_column("createdByUserId")
-            .map_or_else(|| table.read_permissions(), |c| c.read_permissions());
-        return readers.iter().any(|&p| p != "Public");
-    }
-    !effective_pg_column_read_permissions(table, col).is_empty()
+    !effective_column_permissions(table, col, DatabaseRequestType::Read).is_empty()
+}
+
+/// Whether the requests and answers for `table` name `col`: somebody may read it, and the model
+/// does not keep it out of the documentation.
+fn is_documented_column(table: &PgTableDescriptor, col: &PgColumnDescriptor) -> bool {
+    !col.hide_column_in_documentation && is_readable_column(table, col)
+}
+
+/// Whether somebody may do `operation` to `relation` of `table`.
+fn is_relation_open_to(
+    table: &PgTableDescriptor,
+    relation: &PgRelationDescriptor,
+    operation: DatabaseRequestType,
+) -> bool {
+    !effective_relation_permissions(table, relation, operation).is_empty()
 }
 
 fn relation_tag_for_table(target_table: &'static str) -> &'static str {
@@ -605,268 +544,6 @@ fn schema_type(
         );
     }
     map
-}
-
-/// The OpenAPI shape of a column: its JSON type, `format`, `x-oneuptime-type` and, for an
-/// array, the type and format of its items.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ColumnOpenApiType {
-    /// The JSON type (`string`, `number`, `integer`, `boolean`, `object`, `array`).
-    pub base_type: &'static str,
-    /// The `format` (`uuid`, `date-time`, `email`).
-    pub format: Option<&'static str>,
-    /// The `x-oneuptime-type` (`DateTime`, `Phone`, `MonitorSteps`, `Permission`).
-    pub oneuptime_type: Option<&'static str>,
-    /// For an array, its items' type and format.
-    pub items: Option<(&'static str, Option<&'static str>)>,
-}
-
-impl ColumnOpenApiType {
-    const fn of(base_type: &'static str) -> Self {
-        Self {
-            base_type,
-            format: None,
-            oneuptime_type: None,
-            items: None,
-        }
-    }
-
-    const fn formatted(base_type: &'static str, format: &'static str) -> Self {
-        Self {
-            format: Some(format),
-            ..Self::of(base_type)
-        }
-    }
-
-    const fn typed(base_type: &'static str, oneuptime_type: &'static str) -> Self {
-        Self {
-            oneuptime_type: Some(oneuptime_type),
-            ..Self::of(base_type)
-        }
-    }
-
-    const fn date_time() -> Self {
-        Self {
-            format: Some("date-time"),
-            oneuptime_type: Some("DateTime"),
-            ..Self::of("string")
-        }
-    }
-
-    const fn array_of(item_type: &'static str, item_format: Option<&'static str>) -> Self {
-        Self {
-            items: Some((item_type, item_format)),
-            ..Self::of("array")
-        }
-    }
-
-    /// The column's schema object (`nullable` as `version` writes it).
-    pub fn schema(
-        self,
-        version: OpenApiVersion,
-        nullable: bool,
-    ) -> serde_json::Map<String, serde_json::Value> {
-        let mut obj = schema_type(version, self.base_type, nullable);
-        if let Some((item_type, item_format)) = self.items {
-            let mut items = serde_json::Map::new();
-            items.insert("type".to_string(), serde_json::json!(item_type));
-            if let Some(format) = item_format {
-                items.insert("format".to_string(), serde_json::json!(format));
-            }
-            obj.insert("items".to_string(), serde_json::Value::Object(items));
-        }
-        if let Some(format) = self.format {
-            obj.insert("format".to_string(), serde_json::json!(format));
-        }
-        if let Some(oneuptime_type) = self.oneuptime_type {
-            obj.insert(
-                "x-oneuptime-type".to_string(),
-                serde_json::json!(oneuptime_type),
-            );
-        }
-        obj
-    }
-}
-
-/// The OpenAPI shape of a Postgres column, from Common's `TableColumnType` value (as ou-schema-ir
-/// holds it) or, for a column without one, its SQL type. As `ModelSchema.ts` types them: the
-/// small numbers are integers, the other numbers numbers.
-pub fn pg_column_openapi_type(column_type: Option<&str>, sql_type: &str) -> ColumnOpenApiType {
-    match column_type.unwrap_or(sql_type) {
-        "Object ID" | "uuid" => ColumnOpenApiType::formatted("string", "uuid"),
-        "Boolean" | "bool" | "boolean" => ColumnOpenApiType::of("boolean"),
-        "Small Number" | "Small Positive Number" | "smallint" | "int2" => {
-            ColumnOpenApiType::of("integer")
-        }
-        "Number"
-        | "Positive Number"
-        | "Big Number"
-        | "Big Positive Number"
-        | "int4"
-        | "integer"
-        | "int8"
-        | "bigint"
-        | "numeric"
-        | "decimal"
-        | "float8" => ColumnOpenApiType::of("number"),
-        "Date" | "timestamptz" => ColumnOpenApiType::date_time(),
-        "Email" => ColumnOpenApiType::formatted("string", "email"),
-        "Phone" => ColumnOpenApiType::typed("string", "Phone"),
-        "Monitor Steps" => ColumnOpenApiType::typed("object", "MonitorSteps"),
-        "Permission" => ColumnOpenApiType::typed("string", "Permission"),
-        "File" | "Buffer" | "bytea" => ColumnOpenApiType::formatted("string", "binary"),
-        "JSON" | "jsonb" => ColumnOpenApiType::of("object"),
-        "Entity Array" => ColumnOpenApiType::array_of("string", Some("uuid")),
-        _ => ColumnOpenApiType::of("string"),
-    }
-}
-
-/// The OpenAPI shape of a ClickHouse column, from Common's analytics `TableColumnType` value (as
-/// ou-schema-ir holds it), as `AnalyticsModelSchema.ts` types them.
-pub fn ch_column_openapi_type(column_type: &str) -> ColumnOpenApiType {
-    match column_type {
-        "Object ID" => ColumnOpenApiType::formatted("string", "uuid"),
-        "Number" | "Long Number" | "Big Number" | "Decimal" | "UInt8" | "UInt64" => {
-            ColumnOpenApiType::of("number")
-        }
-        "Boolean" => ColumnOpenApiType::of("boolean"),
-        "Date" | "DateTime64" => ColumnOpenApiType::date_time(),
-        "JSON" | "Map(String, String)" => ColumnOpenApiType::of("object"),
-        "JSON Array" => ColumnOpenApiType::array_of("object", None),
-        "Array of Numbers" | "Array of Decimals" | "Array of Big Numbers" => {
-            ColumnOpenApiType::array_of("number", None)
-        }
-        "Array of Text" => ColumnOpenApiType::array_of("string", None),
-        _ => ColumnOpenApiType::of("string"),
-    }
-}
-
-fn pg_column_schema(
-    table: &PgTableDescriptor,
-    col: &PgColumnDescriptor,
-    version: OpenApiVersion,
-) -> serde_json::Value {
-    // Shared base/actor column deduplication!
-    if BASE_SHARED_COLUMNS.contains(&col.name) {
-        return serde_json::json!({
-            "$ref": format!("#/components/schemas/Base_{}", col.name)
-        });
-    }
-
-    let mut obj =
-        pg_column_openapi_type(col.column_type, col.sql_type).schema(version, col.nullable);
-    if let Some(desc) = col.description.filter(|d| !d.is_empty()) {
-        obj.insert(
-            "description".to_string(),
-            serde_json::Value::String(desc.to_string()),
-        );
-    }
-    if let Some(default_val) = column_default_json(col) {
-        obj.insert("default".to_string(), default_val);
-    }
-    let allowed = effective_allowed_values(col);
-    if !allowed.is_empty() {
-        obj.insert("enum".to_string(), serde_json::json!(allowed));
-    }
-    if is_written_only_by_oneuptime(col) {
-        obj.insert("readOnly".to_string(), serde_json::Value::Bool(true));
-    }
-    if is_secret_column(col) {
-        obj.insert(
-            "x-oneuptime-secret".to_string(),
-            serde_json::Value::Bool(true),
-        );
-    }
-    if is_password_format_column(col) {
-        obj.insert(
-            "format".to_string(),
-            serde_json::Value::String("password".to_string()),
-        );
-    }
-    if col.shown_once {
-        obj.insert(
-            "x-oneuptime-shown-once".to_string(),
-            serde_json::Value::Bool(true),
-        );
-    }
-    if let Some(so) = col.server_owned {
-        obj.insert(
-            "x-oneuptime-server-owned".to_string(),
-            serde_json::Value::String(so.to_string()),
-        );
-    }
-    if col.volatile {
-        obj.insert(
-            "x-oneuptime-volatile".to_string(),
-            serde_json::Value::Bool(true),
-        );
-    }
-    if let Some(companion) = col.changes_only_with {
-        obj.insert(
-            "x-oneuptime-changes-only-with".to_string(),
-            serde_json::Value::String(companion.to_string()),
-        );
-    }
-    // Emit x-oneuptime-relation when column matches a declared relation join column
-    if let Some(rel) = table
-        .relations()
-        .iter()
-        .find(|r| r.join_column == Some(col.name) || r.property_name == col.name)
-    {
-        obj.insert(
-            "x-oneuptime-relation".to_string(),
-            serde_json::json!({
-                "tag": relation_tag_for_table(rel.target_table),
-                "tableName": rel.target_table
-            }),
-        );
-    }
-    serde_json::Value::Object(obj)
-}
-
-fn pg_m2m_relation_schema(
-    rel: &ou_schema_ir::PgRelationDescriptor,
-    version: OpenApiVersion,
-) -> serde_json::Value {
-    let mut obj = schema_type(version, "array", true);
-    if let Some(desc) = rel.description.filter(|d| !d.is_empty()) {
-        obj.insert(
-            "description".to_string(),
-            serde_json::Value::String(desc.to_string()),
-        );
-    }
-    obj.insert(
-        "items".to_string(),
-        serde_json::json!({
-            "type": "object",
-            "properties": {
-                "_id": { "type": "string", "format": "uuid" }
-            }
-        }),
-    );
-    obj.insert(
-        "x-oneuptime-relation".to_string(),
-        serde_json::json!({
-            "tag": relation_tag_for_table(rel.target_table),
-            "tableName": rel.target_table
-        }),
-    );
-    if let Some(so) = rel.server_owned {
-        obj.insert(
-            "x-oneuptime-server-owned".to_string(),
-            serde_json::Value::String(so.to_string()),
-        );
-    }
-    if rel.read_only {
-        obj.insert("readOnly".to_string(), serde_json::Value::Bool(true));
-    }
-    serde_json::Value::Object(obj)
-}
-
-fn ch_column_schema(col: &ChColumnDescriptor, version: OpenApiVersion) -> serde_json::Value {
-    serde_json::Value::Object(
-        ch_column_openapi_type(col.column_type).schema(version, !col.required),
-    )
 }
 
 /// Maximum number of columns accepted in `POST <path>/count-by-group`'s `groupBy`.
@@ -990,37 +667,47 @@ pub fn count_by_group_columns(table: &PgTableDescriptor) -> Vec<&'static str> {
                 && !col.encrypted
                 && !col.secret
                 && !col.shown_once
-                && is_readable_column(table, col)
+                && is_documented_column(table, col)
                 && is_count_by_group_column_type(col.column_type)
         })
         .map(|col| col.name)
         .collect()
 }
 
+/// Whether a sort may name `col`: it holds one plain value that orders as people read it.
 fn is_sortable_pg_column(col: &PgColumnDescriptor) -> bool {
     !is_secret_column(col)
-        && !matches!(
+        && matches!(
             col.column_type,
-            Some("JSON" | "Monitor Steps" | "File" | "Buffer" | "Entity Array" | "Password")
+            Some(
+                "Very Long Text"
+                    | "Slug"
+                    | "Text"
+                    | "Long Text"
+                    | "Name"
+                    | "Domain"
+                    | "Number"
+                    | "Small Number"
+                    | "Small Positive Number"
+                    | "Positive Number"
+                    | "Big Number"
+                    | "Big Positive Number"
+                    | "Date"
+                    | "Boolean"
+                    | "Description"
+                    | "Object ID"
+            )
         )
 }
 
+/// Whether a read through a relation may name `col` of the related record.
 fn is_read_on_relation_query(table: &PgTableDescriptor, col: &PgColumnDescriptor) -> bool {
-    if matches!(col.column_type, Some("Entity" | "Entity Array")) {
-        return false;
-    }
-    if col.can_read_on_relation_query {
-        return true;
-    }
-    if ALWAYS_READABLE_BASE_COLUMNS.contains(&col.name) {
-        let readers = if col.read_permissions().is_empty() {
-            table.read_permissions()
-        } else {
-            col.read_permissions()
-        };
-        return !readers.is_empty();
-    }
-    false
+    let is_id_or_time = matches!(
+        col.name,
+        "_id" | "createdAt" | "updatedAt" | "deletedAt" | "version"
+    );
+    !col.hide_column_in_documentation
+        && (col.can_read_on_relation_query || (is_id_or_time && is_readable_column(table, col)))
 }
 
 fn pg_query_filter_ref(col: &PgColumnDescriptor) -> &'static str {
@@ -1204,7 +891,7 @@ fn ensure_relation_sort_schema(
         schema_name.clone(),
         serde_json::json!({
             "type": "object",
-            "description": format!("Fields of a related {target_table} record that a sort may order by."),
+            "description": format!("What a sort may name of the {target_table} a relation of one record points at: a field of it and its order."),
             "additionalProperties": false,
             "properties": props
         }),

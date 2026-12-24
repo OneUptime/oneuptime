@@ -13,135 +13,391 @@ use tower::ServiceExt;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-fn shape(t: ColumnOpenApiType) -> (&'static str, Option<&'static str>, Option<&'static str>) {
-    (t.base_type, t.format, t.oneuptime_type)
-}
+/// Columns the database gives a first value that is no default of the API's: OneUptime works it
+/// out from other records, or the model says nothing of it. The provider generators write a
+/// default into every request they send, so one here puts every rule of a list at one place, or
+/// mails a status page's subscribers about an incident declared without telling them.
+const COLUMNS_WITH_NO_DEFAULT: [(&str, &str); 22] = [
+    ("AIPostmortemRule", "order"),
+    ("AlertGroupingRule", "priority"),
+    ("AlertIncidentRule", "order"),
+    ("AlertMeasurement", "order"),
+    ("AlertReminderRule", "order"),
+    ("IncidentGroupingRule", "priority"),
+    ("IncidentMeasurement", "order"),
+    ("IncidentReminderRule", "order"),
+    ("IncidentSlaRule", "order"),
+    ("NetworkDeviceNamingRule", "priority"),
+    ("NetworkSiteAssignmentRule", "priority"),
+    ("ScheduledMaintenanceMeasurement", "order"),
+    ("ScheduledMaintenanceReminderRule", "order"),
+    (
+        "IncidentEpisodePublicNote",
+        "shouldStatusPageSubscribersBeNotifiedOnNoteCreated",
+    ),
+    (
+        "IncidentPublicNote",
+        "shouldStatusPageSubscribersBeNotifiedOnNoteCreated",
+    ),
+    (
+        "ScheduledMaintenancePublicNote",
+        "shouldStatusPageSubscribersBeNotifiedOnNoteCreated",
+    ),
+    (
+        "ScheduledMaintenanceStateTimeline",
+        "shouldStatusPageSubscribersBeNotified",
+    ),
+    ("IncidentRole", "canAssignMultipleUsers"),
+    ("NetworkSite", "healthRollupPolicy"),
+    ("NetworkSite", "offlineThresholdPercent"),
+    ("NetworkSite", "shouldAlertWhenUnhealthy"),
+    ("Probe", "shouldAutoEnableProbeOnNewMonitors"),
+];
 
 #[test]
-fn postgres_columns_are_typed_by_their_table_column_type_value() {
-    // Every column type the models use, by its value (not Common's enum key).
-    for (column_type, expected) in [
-        ("Object ID", ("string", Some("uuid"), None)),
-        ("Boolean", ("boolean", None, None)),
-        ("Small Number", ("integer", None, None)),
-        ("Small Positive Number", ("integer", None, None)),
-        ("Number", ("number", None, None)),
-        ("Positive Number", ("number", None, None)),
-        ("Big Number", ("number", None, None)),
-        ("Big Positive Number", ("number", None, None)),
-        ("Date", ("string", Some("date-time"), Some("DateTime"))),
-        ("Email", ("string", Some("email"), None)),
-        ("Phone", ("string", None, Some("Phone"))),
-        ("Monitor Steps", ("object", None, Some("MonitorSteps"))),
-        ("Permission", ("string", None, Some("Permission"))),
-        ("JSON", ("object", None, None)),
-        ("Long Text", ("string", None, None)),
-        ("Hashed String", ("string", None, None)),
+fn only_a_default_the_model_tells_is_described() -> TestResult {
+    let spec = generate_openapi_spec(&OpenApiBuildOptions::default())?;
+    let schemas = &spec.document["components"]["schemas"];
+    for (table, column) in COLUMNS_WITH_NO_DEFAULT {
+        let sent = &schemas[format!("{table}CreateSchema")]["properties"][column];
+        assert!(sent.is_object(), "{table}.{column} is not in a create");
+        for suffix in ["CreateSchema", "UpdateSchema", "ReadSchema"] {
+            let described = &schemas[format!("{table}{suffix}")]["properties"][column];
+            assert_eq!(described.get("default"), None, "{table}{suffix}.{column}");
+        }
+    }
+    // The other defaults, as each model gives them.
+    for (table, column, default) in [
+        ("Monitor", "disableActiveMonitoring", json!(false)),
+        ("ProjectCallSMSConfig", "isProjectDefault", json!(false)),
+        ("NetworkAlertPolicy", "scope", json!({})),
     ] {
         assert_eq!(
-            shape(pg_column_openapi_type(Some(column_type), "varchar")),
-            expected,
-            "{column_type}"
+            schemas[format!("{table}CreateSchema")]["properties"][column]["default"],
+            default,
+            "{table}.{column}"
         );
     }
-    // Without a column type, the SQL type decides.
-    for (sql_type, expected) in [
-        ("uuid", ("string", Some("uuid"), None)),
-        ("bool", ("boolean", None, None)),
-        ("int2", ("integer", None, None)),
-        ("bigint", ("number", None, None)),
-        (
-            "timestamptz",
-            ("string", Some("date-time"), Some("DateTime")),
-        ),
-        ("jsonb", ("object", None, None)),
-        ("tsvector", ("string", None, None)),
-    ] {
-        assert_eq!(
-            shape(pg_column_openapi_type(None, sql_type)),
-            expected,
-            "{sql_type}"
-        );
+    for table in PG_TABLES {
+        let Some(create) =
+            schemas[format!("{}CreateSchema", table.table_name)]["properties"].as_object()
+        else {
+            continue;
+        };
+        for (column, described) in create {
+            let told = table
+                .find_column(column)
+                .and_then(|col| col.documented_default)
+                .map(serde_json::from_str::<Value>)
+                .transpose()?;
+            assert_eq!(
+                described.get("default"),
+                told.as_ref(),
+                "{}.{column}",
+                table.table_name
+            );
+        }
     }
-    let entity_array = pg_column_openapi_type(Some("Entity Array"), "uuid");
-    assert_eq!(entity_array.base_type, "array");
-    assert_eq!(entity_array.items, Some(("string", Some("uuid"))));
+    Ok(())
 }
 
 #[test]
-fn clickhouse_columns_are_typed_by_their_table_column_type_value() {
-    for (column_type, expected, items) in [
-        ("Object ID", ("string", Some("uuid"), None), None),
-        ("Text", ("string", None, None), None),
-        ("Number", ("number", None, None), None),
-        ("Long Number", ("number", None, None), None),
-        ("Big Number", ("number", None, None), None),
-        ("Decimal", ("number", None, None), None),
-        ("UInt8", ("number", None, None), None),
-        ("UInt64", ("number", None, None), None),
-        ("Boolean", ("boolean", None, None), None),
-        (
-            "Date",
-            ("string", Some("date-time"), Some("DateTime")),
-            None,
-        ),
-        (
-            "DateTime64",
-            ("string", Some("date-time"), Some("DateTime")),
-            None,
-        ),
-        ("JSON", ("object", None, None), None),
-        ("Map(String, String)", ("object", None, None), None),
-        ("JSON Array", ("array", None, None), Some(("object", None))),
-        (
-            "Array of Numbers",
-            ("array", None, None),
-            Some(("number", None)),
-        ),
-        (
-            "Array of Decimals",
-            ("array", None, None),
-            Some(("number", None)),
-        ),
-        (
-            "Array of Big Numbers",
-            ("array", None, None),
-            Some(("number", None)),
-        ),
-        (
-            "Array of Text",
-            ("array", None, None),
-            Some(("string", None)),
-        ),
-        ("AggregateFunction", ("string", None, None), None),
-    ] {
-        let mapped = ch_column_openapi_type(column_type);
-        assert_eq!(shape(mapped), expected, "{column_type}");
-        assert_eq!(mapped.items, items, "{column_type}");
-    }
-}
-
-#[test]
-fn column_schemas_write_items_formats_and_nullability_per_version() {
-    assert_eq!(
-        Value::Object(
-            pg_column_openapi_type(Some("Entity Array"), "uuid").schema(OpenApiVersion::V3_1, true)
-        ),
-        json!({ "type": ["array", "null"], "items": { "type": "string", "format": "uuid" } })
-    );
-    assert_eq!(
-        Value::Object(ch_column_openapi_type("DateTime64").schema(OpenApiVersion::V3_0, true)),
+fn a_field_is_described_as_it_is_sent_and_as_it_is_answered() -> TestResult {
+    let spec = generate_openapi_spec(&OpenApiBuildOptions::default())?;
+    let schemas = &spec.document["components"]["schemas"];
+    let envelope = |type_name: &str, value: Value| {
         json!({
-            "type": "string",
-            "nullable": true,
-            "format": "date-time",
-            "x-oneuptime-type": "DateTime"
+            "type": "object",
+            "x-oneuptime-type": type_name,
+            "required": ["_type", "value"],
+            "properties": {
+                "_type": { "type": "string", "enum": [type_name] },
+                "value": value
+            }
         })
+    };
+    let text = || json!({ "type": "string" });
+    let moment = || json!({ "type": "string", "format": "date-time" });
+    let id = || json!({ "type": "string", "format": "uuid" });
+    for (table, column, sent, answered) in [
+        ("Monitor", "name", text(), text()),
+        (
+            "Alert",
+            "impactStartedAt",
+            envelope("DateTime", moment()),
+            envelope("DateTime", moment()),
+        ),
+        ("Alert", "alertSeverityId", id(), envelope("ObjectID", id())),
+        (
+            "AlertSeverity",
+            "color",
+            envelope("Color", text()),
+            envelope("Color", text()),
+        ),
+        (
+            "StatusPageSubscriber",
+            "subscriberPhone",
+            envelope("Phone", text()),
+            envelope("Phone", text()),
+        ),
+        (
+            "Probe",
+            "probeVersion",
+            envelope("Version", text()),
+            envelope("Version", text()),
+        ),
+        (
+            "StatusPageFooterLink",
+            "link",
+            text(),
+            envelope("URL", text()),
+        ),
+        (
+            "ProjectSMTPConfig",
+            "port",
+            json!({ "type": "number" }),
+            envelope("Port", json!({ "type": "number" })),
+        ),
+        ("LlmProvider", "baseUrl", text(), text()),
+        (
+            "Alert",
+            "customFields",
+            json!({ "x-oneuptime-type": "JSON" }),
+            json!({ "x-oneuptime-type": "JSON" }),
+        ),
+        (
+            "AlertSeverity",
+            "order",
+            json!({ "type": "integer" }),
+            json!({ "type": "integer" }),
+        ),
+    ] {
+        for (suffix, expected) in [
+            ("CreateSchema", sent),
+            ("ReadSchema", answered.clone()),
+            ("", answered),
+        ] {
+            let described = &schemas[format!("{table}{suffix}")]["properties"][column];
+            let shape: serde_json::Map<String, Value> = described
+                .as_object()
+                .ok_or_else(|| format!("{table}{suffix} has no {column}"))?
+                .iter()
+                .filter(|(key, _)| expected.get(key.as_str()).is_some())
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect();
+            assert_eq!(json!(shape), expected, "{table}{suffix}.{column}");
+            assert!(described["description"].is_string(), "{table}.{column}");
+            assert!(!described["example"].is_null(), "{table}.{column}");
+        }
+    }
+    // Any JSON, a list as well as an object, so no type is said.
+    assert_eq!(
+        schemas["RunbookCreateSchema"]["properties"]["steps"].get("type"),
+        None
+    );
+    // A key is answered once, by the create that makes it.
+    let key = &schemas["ApiKeyCreatedSchema"]["properties"]["apiKey"];
+    assert_eq!(key["x-oneuptime-type"], "HashedString");
+    assert_eq!(key["properties"]["value"], id());
+    Ok(())
+}
+
+#[test]
+fn the_columns_every_record_has_are_described_once() -> TestResult {
+    let spec = generate_openapi_spec(&OpenApiBuildOptions::default())?;
+    let schemas = &spec.document["components"]["schemas"];
+    let user = json!({ "tag": "User", "tableName": "User" });
+    for (column, name) in [
+        ("_id", "RecordId"),
+        ("createdAt", "RecordCreatedAt"),
+        ("updatedAt", "RecordUpdatedAt"),
+        ("deletedAt", "RecordDeletedAt"),
+        ("version", "RecordVersion"),
+        ("createdByActorId", "RecordCreatedByActorId"),
+        ("createdByActorType", "RecordCreatedByActorType"),
+        ("lastModifiedAt", "RecordLastModifiedAt"),
+        ("lastModifiedByUserId", "RecordLastModifiedByUserId"),
+        ("lastModifiedByActorId", "RecordLastModifiedByActorId"),
+        ("lastModifiedByActorType", "RecordLastModifiedByActorType"),
+    ] {
+        assert_eq!(
+            schemas["Monitor"]["properties"][column],
+            json!({ "$ref": format!("#/components/schemas/{name}") })
+        );
+        let described = &schemas[name];
+        assert!(
+            described["description"]
+                .as_str()
+                .is_some_and(|words| !words.is_empty()),
+            "{name} has no description"
+        );
+        assert_eq!(described["readOnly"], true, "{name}");
+        // Every model declares it alike, so one description is true of each.
+        for table in PG_TABLES {
+            let col = table
+                .find_column(column)
+                .ok_or_else(|| format!("{} has no {column}", table.table_name))?;
+            assert_eq!(
+                &columns::describe_pg_column(
+                    table,
+                    col,
+                    OpenApiVersion::V3_0,
+                    columns::Way::Answered
+                ),
+                described,
+                "{}.{column}",
+                table.table_name
+            );
+        }
+        for schema in ["MonitorCreateSchema", "MonitorUpdateSchema"] {
+            assert_eq!(schemas[schema]["properties"].get(column), None);
+        }
+    }
+    assert_eq!(schemas["RecordUpdatedAt"]["x-oneuptime-volatile"], true);
+    assert_eq!(
+        schemas["RecordLastModifiedByUserId"]["x-oneuptime-relation"],
+        user
     );
     assert_eq!(
-        Value::Object(ch_column_openapi_type("Array of Text").schema(OpenApiVersion::V3_1, false)),
-        json!({ "type": "array", "items": { "type": "string" } })
+        schemas["Monitor"]["properties"]["createdByUserId"]["x-oneuptime-relation"],
+        user
     );
+    assert_eq!(
+        schemas["RecordCreatedByActorType"]["enum"],
+        json!([
+            "User",
+            "ApiKey",
+            "Workflow",
+            "McpClient",
+            "MasterAdmin",
+            "System"
+        ])
+    );
+    Ok(())
+}
+
+#[test]
+fn what_a_model_keeps_out_of_the_documentation_is_no_field_of_a_request() -> TestResult {
+    let spec = generate_openapi_spec(&OpenApiBuildOptions::default())?;
+    let schemas = &spec.document["components"]["schemas"];
+    let has = |schema: &str, column: &str| schemas[schema]["properties"].get(column).is_some();
+    // Somebody may read these two, so an answer may hold them, and no request writes them.
+    for column in ["letCustomerSupportAccessProject", "planName"] {
+        assert!(has("Project", column), "{column}");
+        assert!(!has("ProjectCreateSchema", column), "{column}");
+        assert!(!has("ProjectUpdateSchema", column), "{column}");
+    }
+    for column in [
+        "createdOwnerEmail",
+        "createdOwnerPhone",
+        "utmCampaign",
+        "clickIds",
+        "welcomeChecklistState",
+    ] {
+        for schema in ["Project", "ProjectCreateSchema", "ProjectUpdateSchema"] {
+            assert!(!has(schema, column), "{schema}.{column}");
+        }
+    }
+    for table in PG_TABLES {
+        for col in table
+            .columns()
+            .iter()
+            .filter(|col| col.hide_column_in_documentation)
+        {
+            for suffix in [
+                "CreateSchema",
+                "UpdateSchema",
+                "QuerySchema",
+                "SelectSchema",
+                "SortSchema",
+            ] {
+                let schema = format!("{}{suffix}", table.table_name);
+                assert!(!has(&schema, col.name), "{schema}.{}", col.name);
+            }
+        }
+        // A create answers what a read does, `version` too, and its schema takes no other field.
+        let kind = table.table_name;
+        for made in [format!("{kind}ReadSchema"), format!("{kind}CreatedSchema")] {
+            let Some(made) = schemas[&made]["properties"].as_object() else {
+                continue;
+            };
+            let read = schemas[kind]["properties"].as_object().ok_or(kind)?;
+            for (field, described) in read {
+                assert_eq!(made.get(field), Some(described), "{kind}.{field}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn an_update_names_the_lists_it_changes_entry_by_entry() -> TestResult {
+    let spec = generate_openapi_spec(&OpenApiBuildOptions::default())?;
+    let body = |path: &str| {
+        &spec.document["paths"][path]["put"]["requestBody"]["content"]["application/json"]["schema"]
+    };
+    let monitor = body("/monitor/{id}");
+    assert_eq!(monitor["required"], json!(["data"]));
+    for lists in ["addToList", "removeFromList"] {
+        let lists = &monitor["properties"][lists];
+        assert_eq!(lists["additionalProperties"], false);
+        let lists = lists["properties"].as_object().ok_or("no lists")?;
+        for (name, list) in lists {
+            assert_eq!(
+                *list,
+                json!({ "type": "array", "items": { "type": "string", "format": "uuid" } }),
+                "{name}"
+            );
+        }
+        for name in ["labels", "dependsOnMonitors", "hosts"] {
+            assert!(lists.contains_key(name), "{name} of {:?}", lists.keys());
+        }
+        assert!(!lists.contains_key("name"), "a name is no list");
+    }
+    let severity = body("/incident-severity/{id}");
+    assert_eq!(severity["required"], json!(["data"]));
+    assert_eq!(
+        severity["properties"].as_object().map(|p| p.len()),
+        Some(1),
+        "a severity has no list"
+    );
+    Ok(())
+}
+
+#[test]
+fn telemetry_is_described_as_the_api_takes_and_answers_it() -> TestResult {
+    let spec = generate_openapi_spec(&OpenApiBuildOptions::default())?;
+    let paths = &spec.document["paths"];
+    let schemas = &spec.document["components"]["schemas"];
+    assert_eq!(paths["/logs"]["post"]["operationId"], "createLogItemV3");
+    assert_eq!(paths["/logs/{id}"]["put"]["operationId"], "updateLogItemV3");
+    assert_eq!(
+        paths["/logs/{id}"]["delete"]["operationId"],
+        "deleteLogItemV3"
+    );
+    // Nobody may update a change event.
+    assert!(paths["/change-events"]["post"].is_object());
+    assert!(paths["/change-events/{id}"]["put"].is_null());
+
+    let sent = &schemas["LogItemV3CreateSchema"];
+    let answered = &schemas["LogItemV3"]["properties"];
+    assert_eq!(sent["additionalProperties"], false);
+    let required = sent["required"].as_array().ok_or("required")?;
+    assert!(required.contains(&json!("time")));
+    assert!(!required.contains(&json!("projectId")));
+    assert_eq!(sent["properties"]["time"]["type"], "string");
+    assert_eq!(sent["properties"]["time"]["format"], "date-time");
+    assert_eq!(answered["time"]["x-oneuptime-type"], "DateTime");
+    assert_eq!(answered["projectId"]["x-oneuptime-type"], "ObjectID");
+    assert_eq!(answered["timeUnixNano"]["format"], "int64");
+    assert_eq!(
+        answered["attributes"]["additionalProperties"],
+        json!({ "type": "string" })
+    );
+    assert_eq!(answered.get("retentionDate"), None);
+    // No column of a log may be updated.
+    assert_eq!(schemas["LogItemV3UpdateSchema"]["properties"], json!({}));
+    Ok(())
 }
 
 #[test]
@@ -168,13 +424,13 @@ fn the_spec_types_columns_faithfully_and_serves_analytics_models_under_api() -> 
         json!("MonitorSteps")
     );
     assert_eq!(
-        schemas["Incident"]["properties"]["projectId"]["format"],
+        schemas["Incident"]["properties"]["projectId"]["properties"]["value"]["format"],
         json!("uuid")
     );
 
     // ClickHouse models: typed columns, served under `/api` as the backend mounts them.
     assert_eq!(
-        schemas["LogItemV3"]["properties"]["time"]["format"],
+        schemas["LogItemV3"]["properties"]["time"]["properties"]["value"]["format"],
         json!("date-time")
     );
     assert_eq!(
@@ -365,7 +621,7 @@ async fn openapi_3_1_and_3_0_determinism_budget_operators_and_http_handler() -> 
         run_a.document["components"]["securitySchemes"]["ApiKey"]["name"],
         "APIKey"
     );
-    assert!(run_a.document["components"]["schemas"]["Base__id"].is_object());
+    assert!(run_a.document["components"]["schemas"]["RecordId"].is_object());
     assert!(run_a.document["components"]["responses"]["BadRequest"].is_object());
 
     // 2. OpenAPI 3.0.0 parity mode emits `"nullable": true`
@@ -644,7 +900,7 @@ fn tags_relations_secrets_required_and_m2m_match_terraform_parser_contract() -> 
         "listLogItemV3"
     );
 
-    // 3. Read permission filtering, encrypted/hashed secrets, changes-only-with, volatile Base_updatedAt.
+    // 3. Read permission filtering, encrypted/hashed secrets, and changes-only-with.
     assert!(
         schemas["MonitorSecret"]["properties"]
             .get("secretValue")
@@ -671,7 +927,6 @@ fn tags_relations_secrets_required_and_m2m_match_terraform_parser_contract() -> 
     assert!(schemas["Monitor"]["properties"]
         .get("incomingRequestSecretKeyHash")
         .is_none());
-    assert_eq!(schemas["Base_updatedAt"]["x-oneuptime-volatile"], true);
 
     // 4. CreateSchema.required omits default_value columns, Slug columns, projectId, and server-defaulted states.
     let monitor_required = schemas["MonitorCreateSchema"]["required"]
@@ -733,7 +988,7 @@ fn tags_relations_secrets_required_and_m2m_match_terraform_parser_contract() -> 
         "tag description should come from table_description"
     );
 
-    // 7. Volatile telemetry timestamps, readOnly, defaults (scalar only, never JSON), allowedValues enums,
+    // 7. Volatile telemetry timestamps, readOnly, allowedValues enums,
     //    base-model merged column ACLs (RuleBaseModel & OnCallRuleBaseModel), and column descriptions.
     for col_name in [
         "telemetryMonitorLastMonitorAt",
@@ -746,29 +1001,12 @@ fn tags_relations_secrets_required_and_m2m_match_terraform_parser_contract() -> 
             .get(col_name)
             .is_none());
     }
-    assert_eq!(
-        schemas["ProjectCallSMSConfigCreateSchema"]["properties"]["isProjectDefault"]["default"],
-        false
-    );
-    assert_eq!(
-        schemas["MonitorCreateSchema"]["properties"]["disableActiveMonitoring"]["default"],
-        false
-    );
-    assert!(
-        schemas["OnCallDutyPolicyScheduleLayerCreateSchema"]["properties"]["restrictionTimes"]
-            .get("default")
-            .is_none(),
-        "JSON columns must not emit raw default strings"
-    );
     assert!(
         schemas["LogDropFilterCreateSchema"]["properties"]["action"]["enum"]
             .as_array()
             .is_some_and(|arr| arr.iter().any(|v| v == "drop"))
     );
-    // Columns with only a DB @Column({ default }) (`default_on_create == false`) must NOT emit
-    // an OpenAPI `default`, matching Node's `ModelSchema.ts` (which only reads `@TableColumn`
-    // defaults). Otherwise a required column like `LogDropFilter.action` would be both `required`
-    // and `default`, which Terraform Plugin Framework rejects during GetProviderSchema.
+    // A create must give these: only the database has a first value for them, not the model.
     for (schema_name, prop_name) in [
         ("LogDropFilterCreateSchema", "action"),
         ("TraceDropFilterCreateSchema", "action"),
@@ -786,20 +1024,7 @@ fn tags_relations_secrets_required_and_m2m_match_terraform_parser_contract() -> 
             reqs.iter().any(|v| v.as_str() == Some(prop_name)),
             "{schema_name}.required must include {prop_name}"
         );
-        assert!(
-            schemas[schema_name]["properties"][prop_name]
-                .get("default")
-                .is_none(),
-            "{schema_name}.properties.{prop_name} must not emit default when required on create"
-        );
     }
-    // Optional DB-only-default columns (`default_on_create == false`) also omit OpenAPI `default`.
-    assert!(
-        schemas["AlertStateCreateSchema"]["properties"]["isAcknowledgedState"]
-            .get("default")
-            .is_none(),
-        "AlertStateCreateSchema.properties.isAcknowledgedState has only a DB default, not a @TableColumn default"
-    );
     // Global invariant: no CreateSchema property may be both required and carry an OpenAPI default.
     if let Some(schemas_map) = schemas.as_object() {
         for (schema_name, schema_val) in schemas_map {
@@ -948,18 +1173,24 @@ async fn openapi_node_parity_default_v3_0_schemas_operations_count_by_group_dele
         "#/components/schemas/MonitorSortSchema"
     );
 
+    // A create and a read of one record answer the record itself, an update an empty object.
     let monitor_create = &paths["/monitor"]["post"];
     assert_eq!(monitor_create["summary"], "Create Monitor");
-    assert_eq!(
-        monitor_create["responses"]["201"]["content"]["application/json"]["schema"]["properties"]
-            ["data"]["$ref"],
-        "#/components/schemas/MonitorReadSchema"
-    );
     let api_key_create = &paths["/api-key"]["post"];
+    for (operation, schema) in [
+        (monitor_create, "MonitorReadSchema"),
+        (api_key_create, "ApiKeyCreatedSchema"),
+        (&paths["/monitor/{id}/get-item"]["post"], "Monitor"),
+        (&paths["/logs"]["post"], "LogItemV3ReadSchema"),
+    ] {
+        assert_eq!(
+            operation["responses"]["200"]["content"]["application/json"]["schema"],
+            serde_json::json!({ "$ref": format!("#/components/schemas/{schema}") })
+        );
+    }
     assert_eq!(
-        api_key_create["responses"]["201"]["content"]["application/json"]["schema"]["properties"]
-            ["data"]["$ref"],
-        "#/components/schemas/ApiKeyCreatedSchema"
+        paths["/monitor/{id}"]["put"]["responses"]["200"]["content"]["application/json"]["schema"],
+        serde_json::json!({ "type": "object" })
     );
     assert!(api_key_create["description"]
         .as_str()
@@ -1057,6 +1288,29 @@ async fn openapi_node_parity_default_v3_0_schemas_operations_count_by_group_dele
     assert!(bad_msg.contains("incidents"));
     assert!(bad_msg.contains("telemetry"));
 
+    // A group given twice is two groups, as one with a comma between them is.
+    let scoped = get(
+        &app,
+        "/api/openapi/spec?group=incidents&group=monitors",
+        false,
+    )
+    .await?;
+    assert_eq!(scoped.status(), StatusCode::OK);
+    let scoped = scoped.into_body().collect().await?.to_bytes();
+    let listed = get(&app, "/api/openapi/spec?group=monitors,incidents", false).await?;
+    assert_eq!(scoped, listed.into_body().collect().await?.to_bytes());
+    for refused in [
+        "/api/openapi/spec?group=incidents&group=bogus",
+        "/api/openapi/spec?version=3.0&version=2",
+        "/api/openapi/spec?output-type=json&output-type=csv",
+        "/api/openapi/spec?group=%ff",
+    ] {
+        let answer = get(&app, refused, false).await?;
+        assert_eq!(answer.status(), StatusCode::BAD_REQUEST, "{refused}");
+        let body: Value = serde_json::from_slice(&answer.into_body().collect().await?.to_bytes())?;
+        assert!(body["error"].is_string(), "{refused}: {body}");
+    }
+
     let v31_resp = get(&app, "/api/openapi/spec?group=incidents&version=3.1", false).await?;
     assert_eq!(v31_resp.status(), StatusCode::OK);
     let v31_doc: Value = serde_json::from_slice(&v31_resp.into_body().collect().await?.to_bytes())?;
@@ -1085,7 +1339,10 @@ fn every_pg_create_schema_required_matches_node_model_schema(
 
     let mut actual: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (schema_name, schema) in schemas {
-        if let Some(table_name) = schema_name.strip_suffix("CreateSchema") {
+        let table_name = schema_name
+            .strip_suffix("CreateSchema")
+            .filter(|table_name| ou_schema_ir::find_pg_table(table_name).is_some());
+        if let Some(table_name) = table_name {
             let mut req: Vec<String> = schema
                 .get("required")
                 .and_then(Value::as_array)
@@ -1336,42 +1593,17 @@ async fn unified_categories_and_rfc9110_accept_encoding_and_etag() -> TestResult
 }
 
 #[test]
-fn openapi_helper_edge_cases_cover_fallbacks_defaults_and_relation_filters() -> TestResult {
+fn openapi_helper_edge_cases_cover_fallbacks_and_relation_filters() -> TestResult {
     assert_eq!(api_singular_name("CustomTable", ""), "CustomTable");
 
     let base_table = ou_schema_ir::find_pg_table("Monitor").ok_or("Monitor table")?;
     let sample_col = base_table.columns().first().ok_or("Monitor column")?;
 
-    let mut bool_bad = *sample_col;
-    bool_bad.default_on_create = true;
-    bool_bad.column_type = Some("Boolean");
-    bool_bad.default_value = Some("maybe");
-    assert_eq!(column_default_json(&bool_bad), None);
-
-    let mut float_default = *sample_col;
-    float_default.default_on_create = true;
-    float_default.column_type = Some("Number");
-    float_default.default_value = Some("2.5");
-    assert_eq!(column_default_json(&float_default), Some(json!(2.5)));
-
-    float_default.default_value = Some("not-a-number");
-    assert_eq!(column_default_json(&float_default), None);
-
-    let mut date_default = *sample_col;
-    date_default.default_on_create = true;
-    date_default.column_type = Some("Date");
-    date_default.default_value = Some("2026-01-01");
-    assert_eq!(column_default_json(&date_default), None);
-
-    let mut entity_col = *sample_col;
-    entity_col.column_type = Some("Entity");
-    assert!(!is_read_on_relation_query(base_table, &entity_col));
-    entity_col.column_type = Some("Entity Array");
-    assert!(!is_read_on_relation_query(base_table, &entity_col));
-    assert_eq!(
-        pg_query_filter_ref(&entity_col),
-        "#/components/schemas/QueryFilterEntityArray"
-    );
+    let mut hidden = *sample_col;
+    hidden.can_read_on_relation_query = true;
+    assert!(is_read_on_relation_query(base_table, &hidden));
+    hidden.hide_column_in_documentation = true;
+    assert!(!is_read_on_relation_query(base_table, &hidden));
 
     let mut common_col = *sample_col;
     common_col.column_type = Some("Port");

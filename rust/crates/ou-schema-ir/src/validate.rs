@@ -5,12 +5,14 @@
 //! `ou-base-api`, `ou-analytics-api`, and `ou-codegen`.
 
 use crate::document::{
-    SchemaIrChModel, SchemaIrDocument, SchemaIrError, SchemaIrPgModel, CANONICAL_SCHEMA_VERSION,
+    SchemaIrChModel, SchemaIrDocument, SchemaIrError, SchemaIrPgColumn, SchemaIrPgModel,
+    CANONICAL_SCHEMA_VERSION,
 };
 use crate::{
     find_pg_table, AFTER_CREATE_COLUMNS_AN_UPDATE_SETS, CH_TABLES, PG_TABLES, SCHEMA_IR_SHA256,
     SCHEMA_IR_VERSION,
 };
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -364,6 +366,58 @@ fn validate_postgres_models(
     (pg_columns_total, pg_relations_total, pg_indexes_total)
 }
 
+/// What is wrong with the default `col` tells the API's documentation, if anything. The Terraform
+/// and Crossplane providers send it for every record that names no other, so it has to be what a
+/// create that leaves the column out gets.
+fn documented_default_fault(model: &SchemaIrPgModel, col: &SchemaIrPgColumn) -> Option<String> {
+    let told = col.documented_default.as_deref()?;
+    let name = &col.name;
+    let Ok(value) = serde_json::from_str::<Value>(told) else {
+        return Some(format!(
+            "column {name:?} has a documentedDefault that is not JSON: {told:?}"
+        ));
+    };
+    if model
+        .list_order
+        .as_ref()
+        .is_some_and(|list| list.column == *name)
+    {
+        return Some(format!(
+            "column {name:?} is a record's place in its list: a new record goes to the end of it, so it has no documentedDefault"
+        ));
+    }
+    if !col.default_on_create {
+        return Some(format!(
+            "column {name:?} has a documentedDefault without defaultOnCreate"
+        ));
+    }
+    let is_of_its_type = match col.column_type.as_deref().unwrap_or_default() {
+        "Boolean" => value.is_boolean(),
+        "Number"
+        | "Positive Number"
+        | "Small Number"
+        | "Small Positive Number"
+        | "Big Number"
+        | "Big Positive Number" => value.is_number(),
+        "Text" | "Long Text" | "Very Long Text" => value.is_string(),
+        _ => !value.is_null(),
+    };
+    if !is_of_its_type {
+        return Some(format!(
+            "column {name:?} has a documentedDefault {told} that its columnType does not hold"
+        ));
+    }
+    let stored = value
+        .as_str()
+        .map_or_else(|| value.to_string(), str::to_string);
+    col.default_value
+        .as_ref()
+        .filter(|default| default.as_str() != "<fn>" && **default != stored)
+        .map(|default| {
+            format!("column {name:?} has the documentedDefault {told}, but the defaultValue {default:?}")
+        })
+}
+
 fn validate_postgres_model_fields(
     model: &SchemaIrPgModel,
     subject: &str,
@@ -414,6 +468,9 @@ fn validate_postgres_model_fields(
                     format!("column {:?} has invalid serverOwned {owned:?}", col.name),
                 ));
             }
+        }
+        if let Some(fault) = documented_default_fault(model, col) {
+            issues.push(SchemaValidationIssue::new(subject, fault));
         }
     }
 
@@ -709,6 +766,17 @@ fn validate_clickhouse_models(
                     format!("column {:?}: {reason}", col.key),
                 ));
             }
+            if let Some(told) = &col.documented_default {
+                if serde_json::from_str::<Value>(told).is_err() {
+                    issues.push(SchemaValidationIssue::new(
+                        &subject,
+                        format!(
+                            "column {:?} has a documentedDefault that is not JSON: {told:?}",
+                            col.key
+                        ),
+                    ));
+                }
+            }
         }
 
         if model.primary_keys.is_empty() {
@@ -868,7 +936,7 @@ pub fn validate_compiled_schema() -> Result<(), Vec<SchemaValidationIssue>> {
 mod tests {
     use super::*;
     use crate::document::{
-        OrderedJsonObject, SchemaIrChColumn, SchemaIrPgColumn, SchemaIrPgIndex, SchemaIrPgRelation,
+        OrderedJsonObject, SchemaIrChColumn, SchemaIrListOrder, SchemaIrPgIndex, SchemaIrPgRelation,
     };
     use std::fs;
     use tempfile::tempdir;
@@ -934,6 +1002,60 @@ mod tests {
         };
         doc.canonicalize()?;
         Ok(doc)
+    }
+
+    #[test]
+    fn a_documented_default_is_what_every_new_record_gets() -> TestResult {
+        let priority = |told: &str| SchemaIrPgColumn {
+            name: "priority".to_string(),
+            sql_type: "integer".to_string(),
+            column_type: Some("Number".to_string()),
+            default_value: Some("1".to_string()),
+            default_on_create: true,
+            documented_default: Some(told.to_string()),
+            ..SchemaIrPgColumn::default()
+        };
+        let faults_of = |column: SchemaIrPgColumn, list: Option<&str>| {
+            let mut doc = base_document()?;
+            let model = &mut doc.postgres_models[0];
+            model.columns.push(column);
+            model.list_order = list.map(|column| SchemaIrListOrder {
+                column: column.to_string(),
+                ..SchemaIrListOrder::default()
+            });
+            doc.canonicalize()?;
+            Ok::<Vec<String>, SchemaIrError>(
+                validate_document(&doc)
+                    .err()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|issue| issue.to_string())
+                    .collect(),
+            )
+        };
+
+        assert_eq!(faults_of(priority("1"), None)?, Vec::<String>::new());
+        for (column, list, expected) in [
+            (priority("1"), Some("priority"), "place in its list"),
+            (priority("one"), None, "is not JSON"),
+            (priority("\"1\""), None, "its columnType does not hold"),
+            (priority("2"), None, "but the defaultValue \"1\""),
+            (
+                SchemaIrPgColumn {
+                    default_on_create: false,
+                    ..priority("1")
+                },
+                None,
+                "without defaultOnCreate",
+            ),
+        ] {
+            let faults = faults_of(column, list)?;
+            assert!(
+                faults.len() == 1 && faults[0].contains(expected),
+                "{expected}: {faults:?}"
+            );
+        }
+        Ok(())
     }
 
     #[test]

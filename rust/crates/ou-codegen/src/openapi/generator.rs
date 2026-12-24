@@ -2,14 +2,16 @@
 
 use bytes::Bytes;
 use ou_schema_ir::{
-    api_resource_category, effective_pg_column_create_permissions,
-    effective_pg_column_update_permissions, is_after_create_column_kept_from_updates,
+    api_resource_category, is_after_create_column_kept_from_updates,
     is_pg_column_required_in_create_schema, is_pg_relation_required_in_create_schema,
     is_valid_openapi_spec_group, table_matches_openapi_groups, ChTableDescriptor,
     PgTableDescriptor, CH_TABLES, PG_TABLES,
 };
 use std::collections::BTreeMap;
 
+use super::columns::{
+    ch_column_schema, pg_column_schema, pg_list_schema, shared_column_schemas, Way,
+};
 use super::*;
 
 fn build_shared_components(
@@ -181,41 +183,7 @@ fn build_shared_components(
         ),
     );
 
-    for &col_name in BASE_SHARED_COLUMNS {
-        let s = match col_name {
-            "_id" => {
-                serde_json::json!({ "type": "string", "format": "uuid", "x-oneuptime-server-owned": "always" })
-            }
-            "version" => {
-                serde_json::json!({ "type": "integer", "x-oneuptime-server-owned": "always" })
-            }
-            "createdAt" | "updatedAt" | "deletedAt" | "lastModifiedAt" => {
-                let mut m = schema_type(
-                    version,
-                    "string",
-                    col_name == "deletedAt" || col_name == "lastModifiedAt",
-                );
-                m.insert("format".to_string(), serde_json::json!("date-time"));
-                m.insert(
-                    "x-oneuptime-server-owned".to_string(),
-                    serde_json::json!("always"),
-                );
-                if col_name == "updatedAt" {
-                    m.insert("x-oneuptime-volatile".to_string(), serde_json::json!(true));
-                }
-                serde_json::Value::Object(m)
-            }
-            _ => {
-                let mut m = schema_type(version, "string", true);
-                m.insert(
-                    "x-oneuptime-server-owned".to_string(),
-                    serde_json::json!("always"),
-                );
-                serde_json::Value::Object(m)
-            }
-        };
-        schemas.insert(format!("Base_{col_name}"), s);
-    }
+    schemas.extend(shared_column_schemas(version));
 
     let mut responses = BTreeMap::new();
     for (name, desc) in [
@@ -491,17 +459,24 @@ pub fn generate_openapi_spec(
     Ok(generated)
 }
 
-struct PgModelFlags {
+/// What somebody may do to a model's records through the API.
+struct ModelFlags {
     can_create: bool,
     can_read: bool,
     can_update: bool,
     can_delete: bool,
 }
 
-struct PgModelSchemaMeta {
+/// What the operations of a model say about its columns.
+#[derive(Default)]
+struct ModelSchemaMeta {
     shown_once_cols: Vec<&'static str>,
-    editable_m2m_lists: Vec<&'static str>,
+    /// The lists of related records an update changes, by field.
+    editable_lists: Vec<&'static str>,
     group_by_cols: Vec<&'static str>,
+    /// A telemetry table: a list of it may group, and takes no `countUpTo` and no
+    /// `readableColumnsOnly`.
+    is_telemetry: bool,
 }
 
 fn emit_pg_model(
@@ -513,7 +488,7 @@ fn emit_pg_model(
     paths: &mut BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
     tags: &mut Vec<serde_json::Value>,
 ) {
-    let flags = PgModelFlags {
+    let flags = ModelFlags {
         can_create: !should_exclude_api_for_permissions(table.create_permissions()),
         can_read: !should_exclude_api_for_permissions(table.read_permissions()),
         can_update: !should_exclude_api_for_permissions(table.update_permissions()),
@@ -524,8 +499,8 @@ fn emit_pg_model(
     let tag_name = api_singular_name(table.table_name, table.singular_name);
     tags.push(build_pg_model_tag(table, cat, tag_name));
     let meta = insert_pg_model_schemas(table, version, &flags, schemas);
-    insert_pg_read_paths(&base, schema_name, tag_name, &flags, &meta, paths);
-    insert_pg_write_paths(&base, schema_name, tag_name, &flags, &meta, paths);
+    insert_read_paths(&base, schema_name, tag_name, &flags, &meta, paths);
+    insert_write_paths(&base, schema_name, tag_name, &flags, &meta, paths);
 }
 
 fn build_pg_model_tag(
@@ -576,108 +551,119 @@ fn build_pg_model_tag(
 fn insert_pg_model_schemas(
     table: &PgTableDescriptor,
     version: OpenApiVersion,
-    flags: &PgModelFlags,
+    flags: &ModelFlags,
     schemas: &mut BTreeMap<String, serde_json::Value>,
-) -> PgModelSchemaMeta {
+) -> ModelSchemaMeta {
     let schema_name = table.table_name;
+    let mut model_props = serde_json::Map::new();
     let mut read_props = serde_json::Map::new();
     let mut create_props = serde_json::Map::new();
-    let mut create_required: Vec<serde_json::Value> = Vec::new();
+    let mut create_required: Vec<&'static str> = Vec::new();
     let mut update_props = serde_json::Map::new();
     let mut created_props = serde_json::Map::new();
     let mut query_props = serde_json::Map::new();
     let mut select_props = serde_json::Map::new();
     let mut sort_props = serde_json::Map::new();
     let mut shown_once_cols: Vec<&'static str> = Vec::new();
-    let mut editable_m2m_lists: Vec<&'static str> = Vec::new();
+    let mut editable_lists: Vec<&'static str> = Vec::new();
+    let sort_order = serde_json::json!({ "$ref": "#/components/schemas/SortOrder" });
 
     for col in table.columns() {
-        let prop_schema = pg_column_schema(table, col, version);
+        let name = || col.name.to_string();
+        let answered = pg_column_schema(table, col, version, Way::Answered);
         if col.shown_once {
             shown_once_cols.push(col.name);
-            created_props.insert(col.name.to_string(), prop_schema.clone());
+            created_props.insert(name(), answered);
         } else if is_readable_column(table, col) {
-            read_props.insert(col.name.to_string(), prop_schema.clone());
-            created_props.insert(col.name.to_string(), prop_schema.clone());
-            query_props.insert(
-                col.name.to_string(),
-                serde_json::json!({ "$ref": pg_query_filter_ref(col) }),
-            );
-            select_props.insert(
-                col.name.to_string(),
-                serde_json::json!({ "type": "boolean" }),
-            );
-            if is_sortable_pg_column(col) {
-                sort_props.insert(
-                    col.name.to_string(),
-                    serde_json::json!({ "$ref": "#/components/schemas/SortOrder" }),
+            // A create answers what a read does, also what the documentation leaves out.
+            model_props.insert(name(), answered.clone());
+            read_props.insert(name(), answered.clone());
+            created_props.insert(name(), answered);
+            if is_documented_column(table, col) {
+                query_props.insert(
+                    name(),
+                    serde_json::json!({ "$ref": pg_query_filter_ref(col) }),
                 );
-            }
-        }
-        let writable = !col.primary
-            && !is_written_only_by_oneuptime(col)
-            && !BASE_SHARED_COLUMNS.contains(&col.name);
-        if writable {
-            let create_perms = effective_pg_column_create_permissions(table, col);
-            if !should_exclude_api_for_permissions(create_perms) {
-                create_props.insert(col.name.to_string(), prop_schema.clone());
-                if is_pg_column_required_in_create_schema(table, col) {
-                    create_required.push(serde_json::Value::String(col.name.to_string()));
+                select_props.insert(name(), serde_json::json!({ "type": "boolean" }));
+                if is_sortable_pg_column(col) {
+                    sort_props.insert(name(), sort_order.clone());
                 }
             }
-            // A column OneUptime keeps once the record exists is in the update schema once
-            // the record's update hooks move the record for it, as Node's service did.
-            let update_perms = effective_pg_column_update_permissions(table, col);
-            if !should_exclude_api_for_permissions(update_perms)
-                && !is_after_create_column_kept_from_updates(table.table_name, col)
-            {
-                update_props.insert(col.name.to_string(), prop_schema);
+        }
+        if col.primary || col.hide_column_in_documentation || is_written_only_by_oneuptime(col) {
+            continue;
+        }
+        let is_open_to =
+            |operation| !effective_column_permissions(table, col, operation).is_empty();
+        if is_open_to(DatabaseRequestType::Create) {
+            create_props.insert(name(), pg_column_schema(table, col, version, Way::Sent));
+            if is_pg_column_required_in_create_schema(table, col) {
+                create_required.push(col.name);
             }
+        }
+        // A column OneUptime keeps once the record exists is in the update schema once the
+        // record's update hooks move the record for it, as Node's service did.
+        if is_open_to(DatabaseRequestType::Update)
+            && !is_after_create_column_kept_from_updates(table.table_name, col)
+        {
+            update_props.insert(name(), pg_column_schema(table, col, version, Way::Sent));
         }
     }
 
-    // Emit many-to-many relations (EntityArray, e.g. `labels`, `ownerUsers`, `ownerTeams`)
-    // and many-to-one relation sorts (e.g. sorting monitors by `currentMonitorStatus.priority`).
+    // The lists of related records (`labels`, `ownerUsers`), and the relations of one record a
+    // sort may go through (monitors by `currentMonitorStatus.priority`).
     for rel in table.relations() {
-        if rel.relation_type == "many-to-many" {
-            if !read_props.contains_key(rel.property_name) {
-                let prop_schema = pg_m2m_relation_schema(rel, version);
-                read_props.insert(rel.property_name.to_string(), prop_schema.clone());
-                created_props.insert(rel.property_name.to_string(), prop_schema.clone());
-                query_props.insert(
-                    rel.property_name.to_string(),
-                    serde_json::json!({ "$ref": "#/components/schemas/QueryFilterEntityArray" }),
-                );
-                let select_entry = if let Some(rel_select) =
-                    ensure_relation_select_schema(rel.target_table, schemas)
-                {
-                    serde_json::json!({
-                        "oneOf": [
-                            { "type": "boolean" },
-                            { "$ref": format!("#/components/schemas/{rel_select}") }
-                        ]
-                    })
-                } else {
-                    serde_json::json!({ "type": "boolean" })
-                };
-                select_props.insert(rel.property_name.to_string(), select_entry);
-                if !rel.read_only {
-                    editable_m2m_lists.push(rel.property_name);
-                    create_props.insert(rel.property_name.to_string(), prop_schema.clone());
-                    update_props.insert(rel.property_name.to_string(), prop_schema);
-                    if is_pg_relation_required_in_create_schema(rel) {
-                        create_required
-                            .push(serde_json::Value::String(rel.property_name.to_string()));
-                    }
+        let name = || rel.property_name.to_string();
+        let is_open_to = |operation| is_relation_open_to(table, rel, operation);
+        if rel.relation_type == "many-to-one" {
+            if is_open_to(DatabaseRequestType::Read) {
+                if let Some(rel_sort) = ensure_relation_sort_schema(rel.target_table, schemas) {
+                    sort_props.insert(
+                        name(),
+                        serde_json::json!({ "$ref": format!("#/components/schemas/{rel_sort}") }),
+                    );
                 }
             }
-        } else if rel.relation_type == "many-to-one" && !rel.read_permissions().is_empty() {
-            if let Some(rel_sort) = ensure_relation_sort_schema(rel.target_table, schemas) {
-                sort_props.insert(
-                    rel.property_name.to_string(),
-                    serde_json::json!({ "$ref": format!("#/components/schemas/{rel_sort}") }),
+            continue;
+        }
+        if rel.relation_type != "many-to-many" {
+            continue;
+        }
+        let list = pg_list_schema(rel, version);
+        if is_open_to(DatabaseRequestType::Read) {
+            model_props.insert(name(), list.clone());
+            read_props.insert(name(), list.clone());
+            created_props.insert(name(), list.clone());
+            query_props.insert(
+                name(),
+                serde_json::json!({ "$ref": "#/components/schemas/QueryFilterEntityArray" }),
+            );
+            let select_entry = ensure_relation_select_schema(rel.target_table, schemas)
+                .map_or_else(
+                    || serde_json::json!({ "type": "boolean" }),
+                    |rel_select| {
+                        serde_json::json!({
+                            "oneOf": [
+                                { "type": "boolean" },
+                                { "$ref": format!("#/components/schemas/{rel_select}") }
+                            ]
+                        })
+                    },
                 );
+            select_props.insert(name(), select_entry);
+        }
+        if rel.server_owned == Some("always") {
+            continue;
+        }
+        if is_open_to(DatabaseRequestType::Create) {
+            create_props.insert(name(), list.clone());
+            if is_pg_relation_required_in_create_schema(rel) {
+                create_required.push(rel.property_name);
             }
+        }
+        if is_open_to(DatabaseRequestType::Update) {
+            update_props.insert(name(), list);
+            editable_lists.push(rel.property_name);
         }
     }
 
@@ -686,7 +672,7 @@ fn insert_pg_model_schemas(
 
     schemas.insert(
         schema_name.to_string(),
-        serde_json::json!({ "type": "object", "properties": read_props }),
+        serde_json::json!({ "type": "object", "properties": model_props }),
     );
     if flags.can_read || flags.can_create || flags.can_update {
         schemas.insert(
@@ -694,6 +680,7 @@ fn insert_pg_model_schemas(
             serde_json::json!({
                 "type": "object",
                 "description": format!("Read schema for {schema_name}"),
+                "additionalProperties": false,
                 "properties": read_props
             }),
         );
@@ -702,10 +689,11 @@ fn insert_pg_model_schemas(
         let mut cs = serde_json::json!({
             "type": "object",
             "description": format!("Create schema for {schema_name}"),
+            "additionalProperties": false,
             "properties": create_props
         });
         if !create_required.is_empty() {
-            cs["required"] = serde_json::Value::Array(create_required);
+            cs["required"] = serde_json::json!(create_required);
         }
         schemas.insert(format!("{schema_name}CreateSchema"), cs);
         if has_shown_once {
@@ -714,6 +702,7 @@ fn insert_pg_model_schemas(
                 serde_json::json!({
                     "type": "object",
                     "description": format!("Created response schema for {schema_name} including shown-once fields."),
+                    "additionalProperties": false,
                     "properties": created_props
                 }),
             );
@@ -725,6 +714,7 @@ fn insert_pg_model_schemas(
             serde_json::json!({
                 "type": "object",
                 "description": format!("Update schema for {schema_name}"),
+                "additionalProperties": false,
                 "properties": update_props
             }),
         );
@@ -735,8 +725,9 @@ fn insert_pg_model_schemas(
             serde_json::json!({
                 "type": "object",
                 "description": format!("Delete schema for {schema_name}"),
+                "additionalProperties": false,
                 "properties": {
-                    "_id": { "$ref": "#/components/schemas/Base__id" }
+                    "_id": { "$ref": "#/components/schemas/RecordId" }
                 }
             }),
         );
@@ -754,6 +745,7 @@ fn insert_pg_model_schemas(
         serde_json::json!({
             "type": "object",
             "description": format!("Select fields schema for {schema_name}: set each desired field to true."),
+            "additionalProperties": false,
             "properties": select_props
         }),
     );
@@ -762,6 +754,7 @@ fn insert_pg_model_schemas(
         serde_json::json!({
             "type": "object",
             "description": format!("Sort schema for {schema_name}: a field and its order, or a relation of one record and a field of the related record."),
+            "additionalProperties": false,
             "properties": sort_props
         }),
     );
@@ -782,76 +775,78 @@ fn insert_pg_model_schemas(
         );
     }
 
-    PgModelSchemaMeta {
+    ModelSchemaMeta {
         shown_once_cols,
-        editable_m2m_lists,
+        editable_lists,
         group_by_cols,
+        is_telemetry: false,
     }
 }
 
-fn insert_pg_read_paths(
+fn insert_read_paths(
     base: &str,
     schema_name: &'static str,
     tag_name: &'static str,
-    flags: &PgModelFlags,
-    meta: &PgModelSchemaMeta,
+    flags: &ModelFlags,
+    meta: &ModelSchemaMeta,
     paths: &mut BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
 ) {
     // POST {base}/get-list and POST {base}/count are emitted for every documented
     // model (matching legacy OpenAPIUtil.generateListApiSpec / generateCountApiSpec),
     // including CurrentUser-scoped models such as `User` so downstream generators
     // (e.g. Terraform's hand-written `oneuptime_user` data source) see the resource.
+    let mut list_body = serde_json::json!({
+        "query": { "$ref": format!("#/components/schemas/{schema_name}QuerySchema") },
+        "select": { "$ref": format!("#/components/schemas/{schema_name}SelectSchema") },
+        "sort": { "$ref": format!("#/components/schemas/{schema_name}SortSchema") },
+        "limit": { "$ref": "#/components/schemas/ListLimit" },
+        "skip": { "$ref": "#/components/schemas/ListSkip" }
+    });
+    let mut list_answer = serde_json::json!({
+        "data": { "type": "array", "items": { "$ref": format!("#/components/schemas/{schema_name}") } },
+        "count": { "type": "integer" }
+    });
+    let mut item_body = serde_json::json!({
+        "select": { "$ref": format!("#/components/schemas/{schema_name}SelectSchema") }
+    });
+    if meta.is_telemetry {
+        list_body["groupBy"] = serde_json::json!({ "$ref": format!("#/components/schemas/{schema_name}GroupBySchema") });
+    } else {
+        list_body["countUpTo"] =
+            serde_json::json!({ "$ref": "#/components/schemas/ListCountUpTo" });
+        list_answer["isCountCapped"] =
+            serde_json::json!({ "$ref": "#/components/schemas/ListIsCountCapped" });
+        for body in [&mut list_body, &mut item_body] {
+            body["readableColumnsOnly"] =
+                serde_json::json!({ "$ref": "#/components/schemas/ReadableColumnsOnly" });
+        }
+    }
     let mut resp_list = standard_error_responses(false);
     resp_list.insert(
         "200".to_string(),
         serde_json::json!({
             "description": "Successful response",
-            "content": {
-                "application/json": {
-                    "schema": {
-                        "type": "object",
-                        "properties": {
-                            "data": { "type": "array", "items": { "$ref": format!("#/components/schemas/{schema_name}") } },
-                            "count": { "type": "integer" },
-                            "isCountCapped": { "$ref": "#/components/schemas/ListIsCountCapped" }
-                        }
-                    }
-                }
-            }
+            "content": { "application/json": { "schema": { "type": "object", "properties": list_answer } } }
         }),
     );
-    paths
-        .entry(format!("{base}/get-list"))
-        .or_default()
-        .insert(
-            "post".to_string(),
-            serde_json::json!({
-                "operationId": format!("list{schema_name}"),
-                "summary": format!("List {tag_name}"),
-                "description": format!("Endpoint to list all {tag_name} items"),
-                "tags": [tag_name],
-                "requestBody": {
-                    "required": false,
-                    "content": {
-                        "application/json": {
-                            "schema": {
-                                "type": "object",
-                                "properties": {
-                                    "query": { "$ref": format!("#/components/schemas/{schema_name}QuerySchema") },
-                                    "select": { "$ref": format!("#/components/schemas/{schema_name}SelectSchema") },
-                                    "sort": { "$ref": format!("#/components/schemas/{schema_name}SortSchema") },
-                                    "limit": { "$ref": "#/components/schemas/ListLimit" },
-                                    "skip": { "$ref": "#/components/schemas/ListSkip" },
-                                    "countUpTo": { "$ref": "#/components/schemas/ListCountUpTo" },
-                                    "readableColumnsOnly": { "$ref": "#/components/schemas/ReadableColumnsOnly" }
-                                }
-                            }
-                        }
+    paths.entry(format!("{base}/get-list")).or_default().insert(
+        "post".to_string(),
+        serde_json::json!({
+            "operationId": format!("list{schema_name}"),
+            "summary": format!("List {tag_name}"),
+            "description": format!("Endpoint to list all {tag_name} items"),
+            "tags": [tag_name],
+            "requestBody": {
+                "required": false,
+                "content": {
+                    "application/json": {
+                        "schema": { "type": "object", "properties": list_body }
                     }
-                },
-                "responses": resp_list
-            }),
-        );
+                }
+            },
+            "responses": resp_list
+        }),
+    );
 
     // POST {base}/count
     let mut resp_count = standard_error_responses(false);
@@ -937,7 +932,7 @@ fn insert_pg_read_paths(
             "200".to_string(),
             serde_json::json!({
                 "description": "Successful response",
-                "content": { "application/json": { "schema": { "type": "object", "properties": { "data": { "$ref": format!("#/components/schemas/{schema_name}") } } } } }
+                "content": { "application/json": { "schema": { "$ref": format!("#/components/schemas/{schema_name}") } } }
             }),
         );
         paths
@@ -961,13 +956,7 @@ fn insert_pg_read_paths(
                         "required": false,
                         "content": {
                             "application/json": {
-                                "schema": {
-                                    "type": "object",
-                                    "properties": {
-                                        "select": { "$ref": format!("#/components/schemas/{schema_name}SelectSchema") },
-                                        "readableColumnsOnly": { "$ref": "#/components/schemas/ReadableColumnsOnly" }
-                                    }
-                                }
+                                "schema": { "type": "object", "properties": item_body }
                             }
                         }
                     },
@@ -977,12 +966,32 @@ fn insert_pg_read_paths(
     }
 }
 
-fn insert_pg_write_paths(
+/// What an update changes entry by entry: the IDs for each of `lists`, by the list's field.
+fn list_changes_schema(lists: &[&str], words: &str) -> serde_json::Value {
+    let of_one_list = || {
+        serde_json::json!({
+            "type": "array",
+            "items": { "type": "string", "format": "uuid" }
+        })
+    };
+    let properties: serde_json::Map<String, serde_json::Value> = lists
+        .iter()
+        .map(|list| (list.to_string(), of_one_list()))
+        .collect();
+    serde_json::json!({
+        "type": "object",
+        "description": words,
+        "additionalProperties": false,
+        "properties": properties
+    })
+}
+
+fn insert_write_paths(
     base: &str,
     schema_name: &'static str,
     tag_name: &'static str,
-    flags: &PgModelFlags,
-    meta: &PgModelSchemaMeta,
+    flags: &ModelFlags,
+    meta: &ModelSchemaMeta,
     paths: &mut BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
 ) {
     let has_shown_once = !meta.shown_once_cols.is_empty();
@@ -1000,20 +1009,20 @@ fn insert_pg_write_paths(
         } else {
             format!("Endpoint to create a new {tag_name}")
         };
+        let mut created = serde_json::json!({
+            "description": "Created successfully",
+            "content": { "application/json": { "schema": { "$ref": created_ref } } }
+        });
+        if !meta.is_telemetry {
+            created["headers"] = serde_json::json!({
+                "X-OneUptime-Fields-Left-Out": {
+                    "description": "The fields of the request the create left out because only OneUptime writes them, each by the name it was sent under, joined by a comma: the new record has OneUptime's value of each. Sent only when the create left one out.",
+                    "schema": { "type": "string", "example": "createdByUserId, lastRollupAt" }
+                }
+            });
+        }
         let mut resp_create = standard_error_responses(false);
-        resp_create.insert(
-            "201".to_string(),
-            serde_json::json!({
-                "description": "Created successfully",
-                "headers": {
-                    "X-OneUptime-Fields-Left-Out": {
-                        "description": "The fields of the request the create left out because only OneUptime writes them, each by the name it was sent under, joined by a comma: the new record has OneUptime's value of each. Sent only when the create left one out.",
-                        "schema": { "type": "string", "example": "createdByUserId, lastRollupAt" }
-                    }
-                },
-                "content": { "application/json": { "schema": { "type": "object", "properties": { "data": { "$ref": created_ref } } } } }
-            }),
-        );
+        resp_create.insert("200".to_string(), created);
         paths.entry(base.to_owned()).or_default().insert(
             "post".to_string(),
             serde_json::json!({
@@ -1035,39 +1044,49 @@ fn insert_pg_write_paths(
         resp_upd.insert(
             "200".to_string(),
             serde_json::json!({
-                "description": "Updated successfully",
-                "content": { "application/json": { "schema": { "type": "object", "properties": { "data": { "$ref": format!("#/components/schemas/{schema_name}ReadSchema") } } } } }
+                "description": "Updated successfully. The answer is empty: get the record to read what changed.",
+                "content": { "application/json": { "schema": { "type": "object" } } }
             }),
         );
-        let update_desc = if meta.editable_m2m_lists.is_empty() {
+        let mut update_body = serde_json::json!({
+            "type": "object",
+            "required": ["data"],
+            "properties": {
+                "data": { "$ref": format!("#/components/schemas/{schema_name}UpdateSchema") }
+            }
+        });
+        let update_desc = if meta.editable_lists.is_empty() {
             format!("Endpoint to update an existing {tag_name}")
         } else {
+            for (field, words) in [
+                ("addToList", "The IDs of related records to add to each list, by the list's field. An entry the record has already changes nothing."),
+                ("removeFromList", "The IDs of related records to take off each list, by the list's field. An entry the record does not have changes nothing."),
+            ] {
+                update_body["properties"][field] = list_changes_schema(&meta.editable_lists, words);
+            }
             format!("Endpoint to update an existing {tag_name}. To add single entries to a list of related records, or take them off, without sending the whole list, send them in addToList and removeFromList, by the list's field: only those entries change, so one OneUptime adds at the same moment stays. A list is named in data or in these, not both.")
         };
-        paths
-            .entry(format!("{base}/{{id}}"))
-            .or_default()
-            .insert(
-                "put".to_string(),
-                serde_json::json!({
-                    "operationId": format!("update{schema_name}"),
-                    "summary": format!("Update {tag_name}"),
-                    "description": update_desc,
-                    "tags": [tag_name],
-                    "parameters": [{
-                        "name": "id",
-                        "in": "path",
-                        "required": true,
-                        "description": format!("ID of the {tag_name} to update"),
-                        "schema": { "type": "string", "format": "uuid" }
-                    }],
-                    "requestBody": {
-                        "required": true,
-                        "content": { "application/json": { "schema": { "type": "object", "properties": { "data": { "$ref": format!("#/components/schemas/{schema_name}UpdateSchema") }, "addToList": { "type": "object" }, "removeFromList": { "type": "object" } } } } }
-                    },
-                    "responses": resp_upd
-                }),
-            );
+        paths.entry(format!("{base}/{{id}}")).or_default().insert(
+            "put".to_string(),
+            serde_json::json!({
+                "operationId": format!("update{schema_name}"),
+                "summary": format!("Update {tag_name}"),
+                "description": update_desc,
+                "tags": [tag_name],
+                "parameters": [{
+                    "name": "id",
+                    "in": "path",
+                    "required": true,
+                    "description": format!("ID of the {tag_name} to update"),
+                    "schema": { "type": "string", "format": "uuid" }
+                }],
+                "requestBody": {
+                    "required": true,
+                    "content": { "application/json": { "schema": update_body } }
+                },
+                "responses": resp_upd
+            }),
+        );
     }
 
     if flags.can_delete {
@@ -1123,191 +1142,149 @@ fn emit_ch_model(
         "x-oneuptime-telemetry": true,
         "x-oneuptime-group": cat
     }));
-    let mut props = serde_json::Map::new();
+    let flags = ModelFlags {
+        can_create: !should_exclude_api_for_permissions(table.create_permissions()),
+        can_read: !should_exclude_api_for_permissions(table.read_permissions()),
+        can_update: !should_exclude_api_for_permissions(table.update_permissions()),
+        can_delete: !should_exclude_api_for_permissions(table.delete_permissions()),
+    };
+    let meta = ModelSchemaMeta {
+        is_telemetry: true,
+        ..ModelSchemaMeta::default()
+    };
+    insert_ch_model_schemas(table, version, &flags, schemas);
+    insert_read_paths(&base, schema_name, tag_name, &flags, &meta, paths);
+    insert_write_paths(&base, schema_name, tag_name, &flags, &meta, paths);
+}
+
+/// Whether a list of a telemetry table may be sorted by `col`: it holds one value, not a list or
+/// a map.
+fn is_sortable_ch_column(col: &ChColumnDescriptor) -> bool {
+    !col.column_type.starts_with("Array")
+        && !matches!(
+            col.column_type,
+            "JSON" | "JSON Array" | "Map(String, String)"
+        )
+}
+
+/// Whether a list of a telemetry table may be grouped by `col`: its values repeat, as a name's
+/// do and a measured number's or a moment's do not.
+fn is_groupable_ch_column(col: &ChColumnDescriptor) -> bool {
+    matches!(
+        col.column_type,
+        "Text" | "Object ID" | "Boolean" | "Number" | "UInt8" | "Date"
+    )
+}
+
+fn insert_ch_model_schemas(
+    table: &ChTableDescriptor,
+    version: OpenApiVersion,
+    flags: &ModelFlags,
+    schemas: &mut BTreeMap<String, serde_json::Value>,
+) {
+    let schema_name = table.table_name;
+    let mut read_props = serde_json::Map::new();
+    let mut create_props = serde_json::Map::new();
+    let mut create_required: Vec<&'static str> = Vec::new();
+    let mut update_props = serde_json::Map::new();
     let mut query_props = serde_json::Map::new();
     let mut select_props = serde_json::Map::new();
     let mut sort_props = serde_json::Map::new();
     let mut group_by_props = serde_json::Map::new();
+    let boolean = || serde_json::json!({ "type": "boolean" });
     for col in table.columns() {
-        props.insert(col.key.to_string(), ch_column_schema(col, version));
-        query_props.insert(
-            col.key.to_string(),
-            serde_json::json!({ "$ref": ch_query_filter_ref(col) }),
+        let name = || col.key.to_string();
+        let is_readable = !col.read_permissions().is_empty();
+        if is_readable {
+            read_props.insert(name(), ch_column_schema(col, version, Way::Answered));
+        }
+        // Every reader of the table may name a row's ID and the time it came in.
+        if is_readable || matches!(col.key, "_id" | "createdAt") {
+            query_props.insert(
+                name(),
+                serde_json::json!({ "$ref": ch_query_filter_ref(col) }),
+            );
+            select_props.insert(name(), boolean());
+            if is_sortable_ch_column(col) {
+                sort_props.insert(
+                    name(),
+                    serde_json::json!({ "$ref": "#/components/schemas/SortOrder" }),
+                );
+            }
+            if is_groupable_ch_column(col) {
+                group_by_props.insert(name(), boolean());
+            }
+        }
+        if !col.create_permissions().is_empty() {
+            create_props.insert(name(), ch_column_schema(col, version, Way::Sent));
+            if col.required && col.documented_default.is_none() && !col.is_tenant_id {
+                create_required.push(col.key);
+            }
+        }
+        if !col.update_permissions().is_empty() {
+            update_props.insert(name(), ch_column_schema(col, version, Way::Sent));
+        }
+    }
+    let mut insert = |suffix: &str, words: String, properties: serde_json::Value| {
+        schemas.insert(
+            format!("{schema_name}{suffix}"),
+            serde_json::json!({
+                "type": "object",
+                "description": words,
+                "additionalProperties": false,
+                "properties": properties
+            }),
         );
-        select_props.insert(
-            col.key.to_string(),
-            serde_json::json!({ "type": "boolean" }),
+    };
+    insert(
+        "ReadSchema",
+        format!("Read schema for {schema_name}"),
+        serde_json::json!(read_props),
+    );
+    if flags.can_update {
+        let words = if update_props.is_empty() {
+            format!("Update schema for {schema_name}. No field can be updated: the API refuses an update of any field.")
+        } else {
+            format!("Update schema for {schema_name}")
+        };
+        insert("UpdateSchema", words, serde_json::json!(update_props));
+    }
+    insert(
+        "QuerySchema",
+        format!("Query filter schema for {schema_name}."),
+        serde_json::json!(query_props),
+    );
+    insert(
+        "SelectSchema",
+        format!("Select fields schema for {schema_name}."),
+        serde_json::json!(select_props),
+    );
+    insert(
+        "SortSchema",
+        format!("Sort schema for {schema_name}."),
+        serde_json::json!(sort_props),
+    );
+    insert(
+        "GroupBySchema",
+        format!("Group-by fields schema for {schema_name}."),
+        serde_json::json!(group_by_props),
+    );
+    if flags.can_create {
+        insert(
+            "CreateSchema",
+            format!("Create schema for {schema_name}"),
+            serde_json::json!(create_props),
         );
-        sort_props.insert(
-            col.key.to_string(),
-            serde_json::json!({ "$ref": "#/components/schemas/SortOrder" }),
-        );
-        group_by_props.insert(
-            col.key.to_string(),
-            serde_json::json!({ "type": "boolean" }),
-        );
+    }
+    if let Some(create) = schemas.get_mut(&format!("{schema_name}CreateSchema")) {
+        create["required"] = serde_json::json!(create_required);
     }
     schemas.insert(
         schema_name.to_string(),
         serde_json::json!({
             "type": "object",
             "x-oneuptime-telemetry": true,
-            "properties": props
+            "properties": read_props
         }),
     );
-    schemas.insert(
-        format!("{schema_name}ReadSchema"),
-        serde_json::json!({
-            "type": "object",
-            "description": format!("Read schema for {schema_name}"),
-            "x-oneuptime-telemetry": true,
-            "properties": props
-        }),
-    );
-    schemas.insert(
-        format!("{schema_name}QuerySchema"),
-        serde_json::json!({
-            "type": "object",
-            "description": format!("Query filter schema for {schema_name}."),
-            "properties": query_props
-        }),
-    );
-    schemas.insert(
-        format!("{schema_name}SelectSchema"),
-        serde_json::json!({
-            "type": "object",
-            "description": format!("Select fields schema for {schema_name}."),
-            "properties": select_props
-        }),
-    );
-    schemas.insert(
-        format!("{schema_name}SortSchema"),
-        serde_json::json!({
-            "type": "object",
-            "description": format!("Sort schema for {schema_name}."),
-            "properties": sort_props
-        }),
-    );
-    schemas.insert(
-        format!("{schema_name}GroupBySchema"),
-        serde_json::json!({
-            "type": "object",
-            "description": format!("Group-by fields schema for {schema_name}."),
-            "properties": group_by_props
-        }),
-    );
-
-    let mut resp_list = standard_error_responses(false);
-    resp_list.insert(
-        "200".to_string(),
-        serde_json::json!({
-            "description": "Successful response",
-            "content": { "application/json": { "schema": { "type": "object", "properties": { "data": { "type": "array", "items": { "$ref": format!("#/components/schemas/{schema_name}") } }, "count": { "type": "integer" } } } } }
-        }),
-    );
-    paths.entry(format!("{base}/get-list")).or_default().insert(
-        "post".to_string(),
-        serde_json::json!({
-            "operationId": format!("list{schema_name}"),
-            "summary": format!("List {tag_name}"),
-            "description": format!("Endpoint to list all {tag_name} items"),
-            "tags": [tag_name],
-            "x-oneuptime-telemetry": true,
-            "requestBody": {
-                "required": false,
-                "content": {
-                    "application/json": {
-                        "schema": {
-                            "type": "object",
-                            "properties": {
-                                "query": { "$ref": format!("#/components/schemas/{schema_name}QuerySchema") },
-                                "select": { "$ref": format!("#/components/schemas/{schema_name}SelectSchema") },
-                                "sort": { "$ref": format!("#/components/schemas/{schema_name}SortSchema") },
-                                "groupBy": { "$ref": format!("#/components/schemas/{schema_name}GroupBySchema") },
-                                "limit": { "$ref": "#/components/schemas/ListLimit" },
-                                "skip": { "$ref": "#/components/schemas/ListSkip" }
-                            }
-                        }
-                    }
-                }
-            },
-            "responses": resp_list
-        }),
-    );
-    let mut resp_count = standard_error_responses(false);
-    resp_count.insert(
-        "200".to_string(),
-        serde_json::json!({
-            "description": "Successful response",
-            "content": { "application/json": { "schema": { "type": "object", "properties": { "count": { "type": "integer" } } } } }
-        }),
-    );
-    paths.entry(format!("{base}/count")).or_default().insert(
-        "post".to_string(),
-        serde_json::json!({
-            "operationId": format!("count{schema_name}"),
-            "summary": format!("Count {tag_name}"),
-            "description": format!("Endpoint to count {tag_name} items"),
-            "tags": [tag_name],
-            "x-oneuptime-telemetry": true,
-            "requestBody": {
-                "required": false,
-                "content": {
-                    "application/json": {
-                        "schema": {
-                            "type": "object",
-                            "properties": {
-                                "query": { "$ref": format!("#/components/schemas/{schema_name}QuerySchema") }
-                            }
-                        }
-                    }
-                }
-            },
-            "responses": resp_count
-        }),
-    );
-    if !should_exclude_api_for_permissions(table.read_permissions()) {
-        let mut resp_item = standard_error_responses(true);
-        resp_item.insert(
-            "200".to_string(),
-            serde_json::json!({
-                "description": "Successful response",
-                "content": { "application/json": { "schema": { "type": "object", "properties": { "data": { "$ref": format!("#/components/schemas/{schema_name}") } } } } }
-            }),
-        );
-        paths
-            .entry(format!("{base}/{{id}}/get-item"))
-            .or_default()
-            .insert(
-                "post".to_string(),
-                serde_json::json!({
-                    "operationId": format!("get{schema_name}"),
-                    "summary": format!("Get {tag_name}"),
-                    "description": format!("Endpoint to retrieve a single {tag_name} by ID"),
-                    "tags": [tag_name],
-                    "x-oneuptime-telemetry": true,
-                    "parameters": [{
-                        "name": "id",
-                        "in": "path",
-                        "required": true,
-                        "description": format!("ID of the {tag_name} to retrieve"),
-                        "schema": { "type": "string", "format": "uuid" }
-                    }],
-                    "requestBody": {
-                        "required": false,
-                        "content": {
-                            "application/json": {
-                                "schema": {
-                                    "type": "object",
-                                    "properties": {
-                                        "select": { "$ref": format!("#/components/schemas/{schema_name}SelectSchema") }
-                                    }
-                                }
-                            }
-                        }
-                    },
-                    "responses": resp_item
-                }),
-            );
-    }
 }

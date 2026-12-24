@@ -12,25 +12,14 @@
 
 use chrono::{DateTime, SecondsFormat};
 use ou_db_pg::PgRow;
-use ou_schema_ir::{find_pg_table, PgColumnDescriptor, PgTableDescriptor};
+use ou_schema_ir::{
+    answer_envelope, find_pg_table, AnswerEnvelope, EnvelopeValue, PgTableDescriptor,
+};
 use serde_json::{json, Map, Value};
 
 /// Maximum recursion depth when encoding nested `Entity` / `EntityArray`
 /// relation payloads returned by `get-list` / `get-item`.
 const MAX_RELATION_DEPTH: usize = 8;
-
-/// Wire wrapper shape expected by OneUptime clients for a typed column.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WireKind {
-    /// `{ "_type": tag, "value": "<string>" }`.
-    String(&'static str),
-    /// `{ "_type": "DateTime", "value": "<RFC3339 UTC millis Z>" }`.
-    DateTime,
-    /// `{ "_type": tag, "value": <number> }` (`Port`, `PositiveNumber`).
-    Number(&'static str),
-    /// `{ "_type": "Decimal", "value": "<string>" }` (`Decimal.toJSON()`).
-    Decimal,
-}
 
 /// Encodes a single `PgRow` for HTTP JSON responses (`create`, `get-list`,
 /// `get-item`), wrapping typed scalar columns and nested relation rows in
@@ -93,11 +82,11 @@ fn encode_field(table: &'static PgTableDescriptor, key: &str, value: Value, dept
         return value;
     };
 
-    let Some(kind) = wire_kind_for(table.table_name, col) else {
+    let Some(envelope) = answer_envelope(table.table_name, col) else {
         return value;
     };
 
-    wrap_scalar(kind, value)
+    wrap_scalar(envelope, value)
 }
 
 fn map_is_already_typed_envelope(map: &Map<String, Value>) -> bool {
@@ -108,116 +97,23 @@ fn is_already_typed_envelope(value: &Value) -> bool {
     value.as_object().is_some_and(map_is_already_typed_envelope)
 }
 
-/// Maps `(table_name, column)` to its OneUptime wire wrapper matching Node's
-/// `DatabaseBaseModel` TypeScript runtime types and `BaseModel.toJSON`.
-fn wire_kind_for(table_name: &str, col: &PgColumnDescriptor) -> Option<WireKind> {
-    // Primary key `_id` is always a bare string (`DatabaseBaseModel._id?: string`).
-    if col.name == "_id" {
-        return None;
-    }
-
-    // Columns whose `@TableColumn({ type })` names a typed concept for docs/UI
-    // metadata, but whose model property in TypeScript is a plain `string`
-    // (no `SerializableObject` wrapper on the wire).
-    if is_plain_string_column(table_name, col.name) {
-        return None;
-    }
-
-    // Columns whose `@TableColumn({ type })` is `Number`, `SmallPositiveNumber`, or `ShortText`,
-    // but whose model property uses a typed `DatabaseProperty` class on the wire.
-    match (table_name, col.name) {
-        ("GlobalConfig", "smtpHost") | ("ProjectSMTPConfig", "hostname") => {
-            return Some(WireKind::String("Hostname"));
+/// `value` in `envelope`. A value of another type than the envelope holds stays as it is.
+fn wrap_scalar(envelope: AnswerEnvelope, value: Value) -> Value {
+    let value = match (envelope.value, value) {
+        (EnvelopeValue::Text | EnvelopeValue::Decimal, text @ Value::String(_)) => text,
+        (EnvelopeValue::DateTime, Value::String(text)) => Value::String(
+            DateTime::parse_from_rfc3339(&text)
+                .map(|dt| dt.to_utc().to_rfc3339_opts(SecondsFormat::Millis, true))
+                .unwrap_or(text),
+        ),
+        (EnvelopeValue::Number, number @ Value::Number(_)) => number,
+        (EnvelopeValue::Number, Value::String(text)) => {
+            text.parse::<i64>().map_or(Value::String(text), Value::from)
         }
-        ("PromoCode", "userEmail") => {
-            return Some(WireKind::String("Email"));
-        }
-        ("GlobalConfig", "smtpPort") | ("ProjectSMTPConfig", "port") => {
-            return Some(WireKind::Number("Port"));
-        }
-        ("Project", "unpaidSubscriptionNotificationCount") => {
-            return Some(WireKind::Number("PositiveNumber"));
-        }
-        ("MarketplaceCharge", "amountInUSD")
-        | ("MarketplaceSubscription", "unreportedUsageInUSD")
-        | (
-            "TelemetryUsageBilling",
-            "dataIngestedInGB" | "exceptionDataIngestedInGB" | "totalCostInUSD",
-        ) => {
-            return Some(WireKind::Decimal);
-        }
-        _ => {}
-    }
-
-    match col.column_type? {
-        "Object ID" => Some(WireKind::String("ObjectID")),
-        "Color" => Some(WireKind::String("Color")),
-        "Date" => Some(WireKind::DateTime),
-        "Domain" => Some(WireKind::String("Domain")),
-        "Email" => Some(WireKind::String("Email")),
-        "Hashed String" => Some(WireKind::String("HashedString")),
-        "Name" => Some(WireKind::String("Name")),
-        "Phone" => Some(WireKind::String("Phone")),
-        "Short URL" | "URL" => Some(WireKind::String("URL")),
-        "Version" => Some(WireKind::String("Version")),
-        "IP" => Some(WireKind::String("IP")),
-        "Port" => Some(WireKind::Number("Port")),
-        _ => None,
-    }
-}
-
-fn is_plain_string_column(table_name: &str, column_name: &str) -> bool {
-    matches!(
-        (table_name, column_name),
-        (
-            "DeletedProject",
-            "projectDeletedByUserName" | "projectCreatedByUserName"
-        ) | ("ExternalMcpServer", "url" | "oauthTokenUrl")
-            | ("GlobalConfig", "smtpTokenUrl")
-            | ("LlmProvider", "baseUrl")
-            | (
-                "MarketplaceSubscription",
-                "purchaserEmail" | "claimTokenHash"
-            )
-            | ("OpenSourceDeployment", "email" | "companyPhoneNumber")
-            | ("ProjectSCIMLog", "affectedUserEmail")
-            | ("ProjectSMTPConfig", "tokenUrl")
-            | ("StatusPageSCIMLog", "affectedUserEmail")
-            | ("User", "newUnverifiedTemporaryEmail")
-            | ("VercelMarketplaceInstallation", "contactEmail")
-            | ("WorkflowVariable", "oauthTokenUrl")
-    )
-}
-
-fn wrap_scalar(kind: WireKind, value: Value) -> Value {
-    match kind {
-        WireKind::String(tag) => match value {
-            Value::String(s) => json!({ "_type": tag, "value": s }),
-            other => other,
-        },
-        WireKind::DateTime => match value {
-            Value::String(s) => {
-                let normalized = DateTime::parse_from_rfc3339(&s)
-                    .map(|dt| dt.to_utc().to_rfc3339_opts(SecondsFormat::Millis, true))
-                    .unwrap_or(s);
-                json!({ "_type": "DateTime", "value": normalized })
-            }
-            other => other,
-        },
-        WireKind::Number(tag) => match value {
-            Value::Number(n) => json!({ "_type": tag, "value": n }),
-            Value::String(s) => match s.parse::<i64>() {
-                Ok(n) => json!({ "_type": tag, "value": n }),
-                Err(_) => json!({ "_type": tag, "value": s }),
-            },
-            other => other,
-        },
-        WireKind::Decimal => match value {
-            Value::Number(n) => json!({ "_type": "Decimal", "value": n.to_string() }),
-            Value::String(s) => json!({ "_type": "Decimal", "value": s }),
-            other => other,
-        },
-    }
+        (EnvelopeValue::Decimal, Value::Number(number)) => Value::String(number.to_string()),
+        (_, other) => return other,
+    };
+    json!({ "_type": envelope.type_name, "value": value })
 }
 
 #[cfg(test)]
@@ -387,34 +283,42 @@ mod tests {
             );
         }
 
-        // Exercise Domain, URL, Version, IP, Port (stringified & invalid), PositiveNumber,
-        // and nested single-object relation encoding.
-        assert_eq!(
-            wrap_scalar(WireKind::String("Domain"), json!("example.com")),
-            json!({ "_type": "Domain", "value": "example.com" })
-        );
-        assert_eq!(
-            wrap_scalar(WireKind::String("Domain"), json!(42)),
-            json!(42)
-        );
-        assert_eq!(
-            wrap_scalar(WireKind::String("URL"), json!("https://example.com")),
-            json!({ "_type": "URL", "value": "https://example.com" })
-        );
-        assert_eq!(
-            wrap_scalar(WireKind::Number("Port"), json!("587")),
-            json!({ "_type": "Port", "value": 587 })
-        );
-        assert_eq!(
-            wrap_scalar(WireKind::Number("Port"), json!("not-a-port")),
-            json!({ "_type": "Port", "value": "not-a-port" })
-        );
-        assert_eq!(
-            wrap_scalar(WireKind::Number("Port"), json!(true)),
-            json!(true)
-        );
-        assert_eq!(wrap_scalar(WireKind::Decimal, json!(false)), json!(false));
-        assert_eq!(wrap_scalar(WireKind::DateTime, json!(1234)), json!(1234));
+        // A number sent as text, and a value the envelope does not hold.
+        let envelope = |type_name, value| AnswerEnvelope { type_name, value };
+        for (envelope, value, answered) in [
+            (
+                envelope("Port", EnvelopeValue::Number),
+                json!("587"),
+                json!({ "_type": "Port", "value": 587 }),
+            ),
+            (
+                envelope("Port", EnvelopeValue::Number),
+                json!("not-a-port"),
+                json!({ "_type": "Port", "value": "not-a-port" }),
+            ),
+            (
+                envelope("Port", EnvelopeValue::Number),
+                json!(true),
+                json!(true),
+            ),
+            (
+                envelope("Domain", EnvelopeValue::Text),
+                json!(42),
+                json!(42),
+            ),
+            (
+                envelope("Decimal", EnvelopeValue::Decimal),
+                json!(false),
+                json!(false),
+            ),
+            (
+                envelope("DateTime", EnvelopeValue::DateTime),
+                json!(1234),
+                json!(1234),
+            ),
+        ] {
+            assert_eq!(wrap_scalar(envelope, value), answered);
+        }
 
         if let Some(domain_table) = find_pg_table("Domain") {
             let encoded =
@@ -443,20 +347,6 @@ mod tests {
                 encoded["currentIncidentState"]["color"],
                 json!({ "_type": "Color", "value": "#e74c3c" })
             );
-        }
-        // Exercise wire_kind_for directly across remaining table column types.
-        for table_name in [
-            "ShortLink",
-            "StatusPageDomain",
-            "TelemetryService",
-            "ApiKey",
-        ] {
-            if let Some(t) = find_pg_table(table_name) {
-                let _ = encode_row_for_wire(t, row_of(json!({})));
-                for col in t.columns() {
-                    let _ = wire_kind_for(t.table_name, col);
-                }
-            }
         }
     }
 
