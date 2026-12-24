@@ -627,22 +627,23 @@ impl<'a> LogQLParser<'a> {
         if !self.p.consume_str("[") {
             return Err("expected '[<duration>]' range in LogQL metric function".to_string());
         }
-        let dur_start = self.p.pos;
+        self.p.skip_ws();
+        let start = self.p.pos;
         while let Some(c) = self.p.rest().chars().next() {
             if c == ']' {
                 break;
             }
             self.p.pos += c.len_utf8();
         }
-        let dur_str = &self.p.src[dur_start..self.p.pos];
+        let written = self.p.src[start..self.p.pos].trim_end();
         if !self.p.consume_str("]") {
             return Err("unclosed '[' in LogQL range".to_string());
         }
-        let ms = parse_duration_ms(dur_str)?;
-        if ms <= 0 {
-            return Err("LogQL range duration must be positive".to_string());
-        }
-        Ok(ms)
+        units_ms(written).filter(|ms| *ms > 0).ok_or_else(|| {
+            let refusal =
+                format!("\"{written}\" is not a duration a range can be, such as 5m or 1h.");
+            loki_refusal(self.p.src, start, &refusal)
+        })
     }
 
     fn parse_optional_offset(&mut self) -> Result<i64, String> {
@@ -665,8 +666,12 @@ impl<'a> LogQLParser<'a> {
                 break;
             }
         }
-        let dur = parse_duration_ms(&self.p.src[start..self.p.pos])?;
-        Ok(sign.saturating_mul(dur))
+        let written = &self.p.src[start..self.p.pos];
+        let ms = units_ms(written).ok_or_else(|| {
+            let refusal = format!("\"{written}\" is not a duration.");
+            loki_refusal(self.p.src, start, &refusal)
+        })?;
+        Ok(sign.saturating_mul(ms))
     }
 
     fn parse_metric_expr(&mut self, min_prec: u8) -> Result<RichPromExpr, String> {
