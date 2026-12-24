@@ -34,6 +34,7 @@ use tokio::sync::watch;
 use crate::files::NginxOwner;
 use crate::from_app::{AppSettings, FromApp};
 use crate::from_database::FromDatabase;
+use crate::own_telemetry::OwnTelemetry;
 use crate::status::{self, Readiness};
 use crate::{ConsoleLog, Env, Log, LogLevel, Paths, ServiceLog, SystemClock};
 
@@ -71,12 +72,23 @@ async fn run_stopped_by(args: &[String], env: Env, stop: Wait) -> i32 {
             let mut err = std::io::stderr();
             crate::host_certificate::run(&args[1..], &env, chrono::Utc::now(), &mut out, &mut err)
         }
-        Some("--from-database") => from_database(env, stop).await,
+        Some("--from-database") => {
+            let log = Arc::new(ServiceLog::from_env(&env));
+            let telemetry = OwnTelemetry::start(&env, log);
+            let status = from_database(env, telemetry.log(), stop).await;
+            telemetry.finish().await;
+            status
+        }
         _ if args.iter().any(|arg| arg == "--once") => {
-            let from_app = from_app(env);
+            let from_app = from_app(env, Arc::new(ConsoleLog));
             from_app.run_once().await
         }
-        _ => copy_from_the_app(env, stop).await,
+        _ => {
+            let telemetry = OwnTelemetry::start(&env, Arc::new(ConsoleLog));
+            let status = copy_from_the_app(env, telemetry.log(), stop).await;
+            telemetry.finish().await;
+            status
+        }
     }
 }
 
@@ -102,8 +114,7 @@ async fn stop_signal() {
 }
 
 /// The copies from the app, as the container runs them.
-fn from_app(env: Env) -> FromApp {
-    let log: Arc<dyn Log> = Arc::new(ConsoleLog);
+fn from_app(env: Env, log: Arc<dyn Log>) -> FromApp {
     if CertificateCheck::of_process() == CertificateCheck::Skipped {
         log.say(LogLevel::Warn, CHECKS_NOTHING);
     }
@@ -133,15 +144,15 @@ async fn stopped(mut stopping: watch::Receiver<bool>) {
 
 /// As `node CertificateFetch.js` did: the status checks answered on `PORT`,
 /// and the certificates copied from the app until it cannot ask it.
-async fn copy_from_the_app(env: Env, stop: Wait) -> i32 {
+async fn copy_from_the_app(env: Env, log: Arc<dyn Log>, stop: Wait) -> i32 {
     // The status checks do not wait for whoever reads the log.
     ou_runtime::printing::start_thread();
     let port = status::port_of(&env);
-    let from_app = Arc::new(from_app(env));
+    let from_app = Arc::new(from_app(env, Arc::clone(&log)));
     let listener = match status::listen(port).await {
         Ok(listener) => listener,
         Err(error) => {
-            ConsoleLog.say(
+            log.say(
                 LogLevel::Error,
                 &format!("Stopped: listen on port {port}: {error}"),
             );
@@ -181,10 +192,9 @@ pub fn postgres_options(settings: &PostgresSettings) -> PgConnectOptions {
 /// As the Node.js sidecar's `Index.ts` did: the status checks answered on
 /// `PORT` at once, PostgreSQL connected to until it answers, then the three
 /// jobs run for as long as this runs.
-async fn from_database(env: Env, stop: Wait) -> i32 {
+async fn from_database(env: Env, log: Arc<dyn Log>, stop: Wait) -> i32 {
     // The status checks do not wait for whoever reads the log.
     ou_runtime::printing::start_thread();
-    let log: Arc<dyn Log> = Arc::new(ServiceLog::from_env(&env));
     // The settings read from files (SecretFiles.ts): one that cannot be
     // read stops the sidecar, saying why.
     let mut source =
