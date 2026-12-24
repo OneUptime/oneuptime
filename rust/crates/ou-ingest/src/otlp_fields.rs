@@ -4,9 +4,11 @@
 use crate::otlp_bridge::kv_str;
 use chrono::NaiveDate;
 use ou_config::js;
+use ou_monitor::probe_flow_syslog::map_syslog_severity;
 use ou_telemetry::otlp_codec::{
     log_severity_number_from_text, AnyValue, InstrumentationScope, KeyValue, OtlpLogRecord,
-    OtlpLogsRequest, OtlpResource, ResourceLogs, ScopeLogs,
+    OtlpLogsRequest, OtlpMetric, OtlpMetricsRequest, OtlpResource, ResourceLogs, ResourceMetrics,
+    ScopeLogs, ScopeMetrics,
 };
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashSet};
@@ -29,6 +31,17 @@ pub(crate) fn severity_from_word(word: &str) -> i32 {
         "log" | "ok" | "success" => 9,
         _ => 0,
     }
+}
+
+/// The severity number of a syslog severity, 0 (emergency) to 7 (debug), sent as a number or as
+/// its digit.
+pub(crate) fn severity_from_syslog_number(value: &Value) -> Option<i32> {
+    let code = (0..=7_u8).find(|code| match value {
+        Value::Number(number) => number.as_f64() == Some(f64::from(*code)),
+        Value::String(text) => js::trim(text) == code.to_string(),
+        _ => false,
+    })?;
+    Some(map_syslog_severity(code).2)
 }
 
 /// A value as a name: text without the white space around it, or a number. `None` when it is
@@ -341,4 +354,25 @@ pub(crate) fn logs_by_origin<const N: usize>(
         })
         .collect();
     OtlpLogsRequest { resource_logs }
+}
+
+/// [`logs_by_origin`] of metrics.
+pub(crate) fn metrics_by_origin<const N: usize>(
+    names: &[&str; N],
+    scope: &str,
+    metrics: BTreeMap<[String; N], Vec<OtlpMetric>>,
+) -> OtlpMetricsRequest {
+    let resource_metrics = metrics
+        .into_iter()
+        .map(|(origin, metrics)| ResourceMetrics {
+            resource: Some(origin_resource(names, &origin)),
+            scope_metrics: vec![ScopeMetrics {
+                scope: named_scope(scope),
+                metrics,
+                schema_url: String::new(),
+            }],
+            schema_url: String::new(),
+        })
+        .collect();
+    OtlpMetricsRequest { resource_metrics }
 }
