@@ -35,6 +35,7 @@ mod blocked_project;
 mod chat_servers_away;
 mod chat_titles;
 mod failed_pages;
+mod named_messages;
 mod secret_messages;
 mod senders;
 mod services_away;
