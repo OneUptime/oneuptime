@@ -3,7 +3,7 @@
 use super::*;
 use crate::ai_output::ResourceCommand;
 use crate::engine::{
-    QueuedRunbookJob, ResolvedJobSecrets, RunnerConnectionStatus, AI_COMMANDS_OFF_CLAIM_MESSAGE,
+    ResolvedJobSecrets, RunnerConnectionStatus, AI_COMMANDS_OFF_CLAIM_MESSAGE,
     AI_COMMANDS_UNCONFIRMED_STOP_MESSAGE,
 };
 use crate::governance::{
@@ -250,13 +250,9 @@ pub(super) async fn job_heartbeat_response(
     let now = Utc::now();
     if let Some(ref store) = state.pg_store {
         match store.get_job(job_id).await {
-            Ok(Some((job, assigned))) => {
-                if state.engine.get_job(job_id).is_none() {
-                    state.engine.upsert_job(job.clone(), assigned);
-                }
+            Ok(Some((job, _holder))) => {
                 match store.heartbeat_job(job_id, owner_id, now).await {
                     Ok(true) => {
-                        let _ = state.engine.heartbeat_job(job_id, owner_id, now);
                         // Enable AI, read again while the agent holds the job; unreadable, the
                         // agent is told to stop (`getStopReasonOfHeldJob`).
                         let stop = match state
@@ -301,7 +297,7 @@ pub(super) async fn job_heartbeat_response(
                     }
                 }
             }
-            Ok(None) => {}
+            Ok(None) => return json_error(StatusCode::NOT_FOUND, lost_message),
             Err(err) => {
                 tracing::error!(
                     job_id = %job_id,
@@ -327,6 +323,30 @@ pub(super) async fn job_heartbeat_response(
     }
 }
 
+/// Stores what came of a job, drops what this process kept of the job, and has the run it belongs
+/// to go on. Answers whether the result was taken: a job that has ended meanwhile, or that another
+/// Runner holds, takes none.
+async fn store_job_result(
+    state: &RunbookServerState,
+    store: &PgRunbookStore,
+    job_id: Uuid,
+    owner_id: Uuid,
+    result: &RunnerJobResult,
+    now: DateTime<Utc>,
+) -> Result<bool, PgRunbookStoreError> {
+    let Some(execution_id) = store
+        .submit_job_result(job_id, owner_id, result, now)
+        .await?
+    else {
+        return Ok(false);
+    };
+    state.engine.forget_job(job_id);
+    if let Some(execution_id) = execution_id {
+        state.engine.wake_run(execution_id, now).await;
+    }
+    Ok(true)
+}
+
 /// Takes the caller's result for a job it holds. Node answers every result
 /// `{ accepted }`: one for a job the caller does not hold is not taken. The text is stored as
 /// Node's `RunnerJobService.submitResult` stores it: made storable, the secrets the job was handed
@@ -349,11 +369,7 @@ pub(super) async fn job_result_response(
 
     if let Some(ref store) = state.pg_store {
         match store.get_job(job_id).await {
-            Ok(Some((job, assigned))) => {
-                if state.engine.get_job(job_id).is_none() {
-                    // The row's origin and payload still say how its text is stored, below.
-                    state.engine.upsert_job(job.clone(), assigned);
-                }
+            Ok(Some((job, _holder))) => {
                 let mut hidden: Vec<String> = state
                     .engine
                     .get_job(job_id)
@@ -383,40 +399,9 @@ pub(super) async fn job_result_response(
                     .and_then(|resource_type| ResourceCommand::of(resource_type, &job));
                 state.redact_ai_job_result(&job, resource_command.as_ref(), &mut result);
 
-                match store
-                    .submit_job_result(job_id, owner_id, &result, now)
-                    .await
-                {
-                    Ok(Some(parent_exec_id)) => {
-                        let _ = state
-                            .engine
-                            .submit_job_result(job_id, owner_id, Some(owner_key), result, now)
-                            .await;
-                        if let Some(exec_id) = parent_exec_id {
-                            if let Err(err) = state
-                                .engine
-                                .queue
-                                .enqueue(QueuedRunbookJob {
-                                    runbook_execution_id: exec_id,
-                                    delay: Duration::ZERO,
-                                    idempotency_key: Some(format!("runbook-wake-{job_id}")),
-                                    enqueued_at: now,
-                                })
-                                .await
-                            {
-                                tracing::error!(
-                                    job_id = %job_id,
-                                    execution_id = %exec_id,
-                                    error = %err,
-                                    "failed to enqueue runbook wake job after job result"
-                                );
-                            }
-                        }
-                        return (StatusCode::OK, Json(json!({ "accepted": true }))).into_response();
-                    }
-                    Ok(None) => {
-                        return (StatusCode::OK, Json(json!({ "accepted": false })))
-                            .into_response();
+                return match store_job_result(state, store, job_id, owner_id, &result, now).await {
+                    Ok(accepted) => {
+                        (StatusCode::OK, Json(json!({ "accepted": accepted }))).into_response()
                     }
                     Err(err) => {
                         tracing::error!(
@@ -425,14 +410,16 @@ pub(super) async fn job_result_response(
                             error = %err,
                             "failed to persist runner job result in PostgreSQL"
                         );
-                        return json_error(
+                        json_error(
                             StatusCode::INTERNAL_SERVER_ERROR,
                             "Failed to save job result.",
-                        );
+                        )
                     }
-                }
+                };
             }
-            Ok(None) => {}
+            Ok(None) => {
+                return (StatusCode::OK, Json(json!({ "accepted": false }))).into_response();
+            }
             Err(err) => {
                 tracing::error!(
                     job_id = %job_id,
@@ -754,40 +741,15 @@ pub(super) async fn fail_claimed_job(
     // Stored as every AI job's text is, though the server wrote it (Node's submitResult).
     state.redact_ai_job_result(job, None, &mut result);
     if let Some(ref store) = state.pg_store {
-        match store
-            .submit_job_result(job.job_id, owner_id, &result, now)
-            .await
-        {
-            Ok(Some(Some(exec_id))) => {
-                if let Err(err) = state
-                    .engine
-                    .queue
-                    .enqueue(QueuedRunbookJob {
-                        runbook_execution_id: exec_id,
-                        delay: Duration::ZERO,
-                        idempotency_key: Some(format!("runbook-wake-{}", job.job_id)),
-                        enqueued_at: now,
-                    })
-                    .await
-                {
-                    tracing::error!(
-                        job_id = %job.job_id,
-                        execution_id = %exec_id,
-                        error = %err,
-                        "failed to enqueue runbook wake job after failing claimed job"
-                    );
-                }
-            }
-            Ok(_) => {}
-            Err(err) => {
-                tracing::error!(
-                    job_id = %job.job_id,
-                    owner_id = %owner_id,
-                    error = %err,
-                    "failed to persist failure result for claimed runner job"
-                );
-            }
+        if let Err(err) = store_job_result(state, store, job.job_id, owner_id, &result, now).await {
+            tracing::error!(
+                job_id = %job.job_id,
+                owner_id = %owner_id,
+                error = %err,
+                "failed to persist failure result for claimed runner job"
+            );
         }
+        return;
     }
     let _ = state
         .engine
@@ -900,7 +862,6 @@ async fn poll_next_runner_job(
                         Ok(Some(mut job)) => {
                             let refusal = state.ai_command_claim_refusal(&job, runner.id).await?;
                             if let Some(refusal) = refusal {
-                                state.engine.upsert_job(job.clone(), Some(runner.id));
                                 fail_claimed_job(
                                     state,
                                     &job,
@@ -920,7 +881,7 @@ async fn poll_next_runner_job(
                             )
                             .await;
                             job.resolved_secret_values = resolved.secret_values.clone();
-                            state.engine.upsert_job(job.clone(), Some(runner.id));
+                            state.engine.keep_claimed_job(job.clone(), now);
                             selected = Some((job, resolved));
                             break;
                         }

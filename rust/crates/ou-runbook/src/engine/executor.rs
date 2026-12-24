@@ -1,5 +1,12 @@
 use super::*;
 
+/// Why a run that could not be queued failed.
+const RUN_NOT_QUEUED_MESSAGE: &str =
+    "OneUptime could not queue this run, so none of its steps ran. Run the runbook again.";
+
+/// What a person is told whose action came too late: the run went on, or somebody else acted.
+pub(super) const RUN_CHANGED_MESSAGE: &str = "This execution changed while your request was being handled, so nothing was updated. Someone may have just acted on it: refresh and try again.";
+
 impl RunbookExecutionEngine {
     /// Creates a new engine with custom queue and worker step executor.
     pub fn new(
@@ -46,7 +53,7 @@ impl RunbookExecutionEngine {
         *self.pg_store.write() = Some(store);
     }
 
-    async fn build_http_step_context(
+    pub(super) async fn build_http_step_context(
         &self,
         exec: &RunbookExecution,
         step: &RunbookStep,
@@ -203,21 +210,6 @@ impl RunbookExecutionEngine {
         }
     }
 
-    /// Returns all `RunnerJob`s currently cached in the engine for `execution_id`.
-    pub fn jobs_for_execution(&self, execution_id: Uuid) -> Vec<RunnerJob> {
-        self.jobs
-            .read()
-            .values()
-            .filter(|job| job.runbook_execution_id == Some(execution_id))
-            .cloned()
-            .collect()
-    }
-
-    /// Returns the agent ID currently recorded as holding `job_id`, if any.
-    pub fn job_claimer(&self, job_id: Uuid) -> Option<Uuid> {
-        self.job_claimers.read().get(&job_id).copied()
-    }
-
     /// Lists all recorded audit entries.
     pub fn audit_logs(&self) -> Vec<RunbookAuditEntry> {
         self.audit_logs.read().clone()
@@ -359,51 +351,21 @@ impl RunbookExecutionEngine {
             status_message: None,
         };
 
-        let pg_store = self.attached_pg_store();
-        // Write the `RunbookExecution` row to PostgreSQL BEFORE enqueueing the
-        // 1-attempt `Runbook:Execute` job so a fast worker on another replica
-        // never claims the job before the row exists (#14460 Finding 7).
-        if let Some(ref store) = pg_store {
-            store
-                .upsert_execution(&execution)
-                .await
-                .map_err(|err| EngineError::Storage(err.to_string()))?;
-        }
-
-        self.executions
-            .write()
-            .insert(execution.id, execution.clone());
-
-        let enqueue_res = self
-            .queue
-            .enqueue(QueuedRunbookJob {
-                runbook_execution_id: execution.id,
-                delay: Duration::ZERO,
-                idempotency_key: Some(format!("runbook-start-{}", execution.id)),
-                enqueued_at: now,
-            })
-            .await;
-
-        if let Err(err) = enqueue_res {
-            self.executions.write().remove(&execution.id);
-            if let Some(ref store) = pg_store {
-                let mut failed = execution.clone();
-                failed.status = RunbookExecutionStatus::Failed;
-                failed.completed_at = Some(now);
-                failed.status_message = Some(
-                    "OneUptime could not queue this run, so none of its steps ran. Run the runbook again."
-                        .to_string(),
+        // The run is kept before it is queued: a fast worker finds it.
+        self.keep_new_run(&execution).await?;
+        if let Err(error) = self.queue_run(execution.id, Duration::ZERO, now).await {
+            let mut failed = execution;
+            failed.status = RunbookExecutionStatus::Failed;
+            failed.completed_at = Some(now);
+            failed.status_message = Some(RUN_NOT_QUEUED_MESSAGE.to_string());
+            if let Err(unsaved) = self.save_run(&mut failed, None, now).await {
+                tracing::error!(
+                    execution_id = %failed.id,
+                    error = %unsaved,
+                    "a runbook's run that could not be queued could not be marked as failed either"
                 );
-                failed.version += 1;
-                if let Err(pg_err) = store.upsert_execution(&failed).await {
-                    tracing::error!(
-                        execution_id = %execution.id,
-                        error = %pg_err,
-                        "failed to mark RunbookExecution Failed after queue dispatch error"
-                    );
-                }
             }
-            return Err(EngineError::QueueDispatchFailed(err));
+            return Err(error);
         }
 
         self.record_audit(RunbookAuditEntry {
@@ -474,312 +436,9 @@ impl RunbookExecutionEngine {
         Ok(job)
     }
 
-    /// Non-blocking runbook execution tick (#12161).
-    ///
-    /// Executes worker-side steps directly and parks runner-side / resource-agent steps
-    /// in `WaitingOnRunner` with `next_look_at` + `stuck_after` + delayed check-back job
-    /// instead of holding a worker slot.
-    ///
-    /// The loop is Node's `RunRunbook.runExecution`: settled steps are walked
-    /// past, each other step runs (or its job is looked at), and the first
-    /// step that fails and may not fails the run, which then says which step
-    /// failed and why (`markExecutionFailed`).
-    pub async fn run_execution(
-        &self,
-        execution_id: Uuid,
-        now: DateTime<Utc>,
-    ) -> Result<RunbookExecution, EngineError> {
-        // A run already ended, or none, is no pass to count.
-        let counted = self
-            .executions
-            .read()
-            .get(&execution_id)
-            .is_some_and(|exec| !exec.status.is_terminal());
-        let started = Instant::now();
-        let mut ended_elsewhere = false;
-        let passed = self
-            .run_execution_pass(execution_id, now, &mut ended_elsewhere)
-            .await;
-        if let (true, Ok(exec)) = (counted, &passed) {
-            count_execution_pass(exec, ended_elsewhere, started);
-        }
-        passed
-    }
-
-    /// One pass of [`Self::run_execution`]; `ended_elsewhere` is set when it stops because
-    /// another process ended the run (`hasReachedTerminalState`).
-    pub(super) async fn run_execution_pass(
-        &self,
-        execution_id: Uuid,
-        now: DateTime<Utc>,
-        ended_elsewhere: &mut bool,
-    ) -> Result<RunbookExecution, EngineError> {
-        let mut exec = self
-            .executions
-            .read()
-            .get(&execution_id)
-            .cloned()
-            .ok_or(EngineError::ExecutionNotFound)?;
-
-        if exec.status.is_terminal() {
-            return Ok(exec);
-        }
-
-        if exec.started_at.is_none() {
-            exec.started_at = Some(now);
-        }
-        let prior_stuck_after = exec.stuck_after;
-        exec.status = RunbookExecutionStatus::Running;
-        // Preserve an existing active step's `stuck_after` deadline instead of clobbering it
-        // with `now + 10m` on every check-back tick (`A4-T6-10`).
-        exec.stuck_after = prior_stuck_after.or_else(|| compute_execution_stuck_after(&exec, now));
-
-        for idx in 0..exec.step_executions.len() {
-            let step = exec.step_executions[idx].step.clone();
-            // A settled step is walked past; a failed one, like one that
-            // fails now, is weighed below.
-            if !exec.step_executions[idx].status.is_settled() {
-                // Check before starting the step whether another process (e.g. an API
-                // replica handling Cancel) already ended this execution in PostgreSQL.
-                if let Some(ended) = self.ended_execution_live(execution_id).await {
-                    *ended_elsewhere = true;
-                    return Ok(ended);
-                }
-
-                // Already waiting for operator approval (or manual action), or requires
-                // approval before running and has not been approved yet.
-                if exec.step_executions[idx].status
-                    == RunbookStepExecutionStatus::WaitingForManualStep
-                    || is_approval_needed_before_running(&exec.step_executions[idx])
-                {
-                    exec.step_executions[idx].status =
-                        RunbookStepExecutionStatus::WaitingForManualStep;
-                    if exec.step_executions[idx].started_at.is_none() {
-                        exec.step_executions[idx].started_at = Some(now);
-                    }
-                    count_step(&step.step_type, "waiting", Instant::now());
-                    exec.status = RunbookExecutionStatus::WaitingForManualStep;
-                    exec.next_look_at = None;
-                    exec.stuck_after = None;
-                    exec.version += 1;
-                    self.executions.write().insert(exec.id, exec.clone());
-                    return Ok(exec);
-                }
-
-                // Each step is timed from when this pass takes it up, as Node timed it.
-                let step_started = Instant::now();
-                let result = match step.step_type.known() {
-                    // The step fails; what comes after it still runs where it may.
-                    None => failed_step_result(format!("Unknown step type: {}", step.step_type)),
-                    Some(RunbookStepType::Manual) => {
-                        exec.step_executions[idx].status =
-                            RunbookStepExecutionStatus::WaitingForManualStep;
-                        if exec.step_executions[idx].started_at.is_none() {
-                            exec.step_executions[idx].started_at = Some(now);
-                        }
-                        count_step(&step.step_type, "waiting", step_started);
-                        exec.status = RunbookExecutionStatus::WaitingForManualStep;
-                        exec.next_look_at = None;
-                        exec.stuck_after = None;
-                        exec.version += 1;
-                        self.executions.write().insert(exec.id, exec.clone());
-                        return Ok(exec);
-                    }
-                    Some(step_type @ (RunbookStepType::HttpRequest | RunbookStepType::Ai)) => {
-                        exec.step_executions[idx].status = RunbookStepExecutionStatus::Running;
-                        exec.step_executions[idx].started_at = Some(now);
-                        exec.stuck_after = compute_execution_stuck_after(&exec, now);
-                        let result = if step_type == RunbookStepType::HttpRequest {
-                            let http_ctx = self.build_http_step_context(&exec, &step).await;
-                            self.worker_executor
-                                .execute_http_step_with_context(&http_ctx, &step)
-                                .await
-                        } else {
-                            let ai_ctx = AiStepExecutionContext {
-                                project_id: exec.project_id,
-                                runbook_id: exec.runbook_id,
-                                execution_id: exec.id,
-                                runbook_name: &exec.runbook_name_snapshot,
-                                incident_id: exec.incident_id,
-                                alert_id: exec.alert_id,
-                                scheduled_maintenance_id: exec.scheduled_maintenance_id,
-                                triggered_by_user_id: exec.triggered_by_user_id,
-                                previous_steps: &exec.step_executions[..idx],
-                            };
-                            self.worker_executor
-                                .execute_ai_step_with_trigger(
-                                    &ai_ctx,
-                                    exec.trigger_type,
-                                    exec.trigger_details.as_deref(),
-                                    &step,
-                                    &exec.inputs,
-                                )
-                                .await
-                        };
-                        // A run cancelled while its step ran keeps its end:
-                        // the result is not recorded and nothing more runs
-                        // (runExecution's hasReachedTerminalState).
-                        if let Some(ended) = self.ended_execution_live(execution_id).await {
-                            *ended_elsewhere = true;
-                            return Ok(ended);
-                        }
-                        result
-                    }
-                    // A script step with nothing to run is done at once,
-                    // sending nothing (dispatchToAgent's isNoOp).
-                    Some(RunbookStepType::JavaScript | RunbookStepType::Bash)
-                        if step.script.is_empty() =>
-                    {
-                        RunnerJobResult {
-                            success: true,
-                            output: String::new(),
-                            structured_output: None,
-                            exit_code: None,
-                            error_message: None,
-                        }
-                    }
-                    Some(step_type) => {
-                        let claim_timeout_ms = clamp_claim_timeout_ms(step.claim_timeout_ms);
-                        match self.look_at_step_job(
-                            exec.id,
-                            &step.id,
-                            exec.step_executions[idx].runner_job_id,
-                            exec.next_look_at,
-                            claim_timeout_ms,
-                            now,
-                        ) {
-                            StepJobLook::Finished(result) => result,
-                            StepJobLook::Unclaimed => {
-                                // Still within claim window: remain parked without blocking,
-                                // preserving the step's original `stuck_after` deadline (`A4-T6-10`).
-                                count_step(&step.step_type, "waiting", step_started);
-                                exec.status = RunbookExecutionStatus::WaitingOnRunner;
-                                exec.stuck_after = prior_stuck_after
-                                    .or_else(|| compute_execution_stuck_after(&exec, now));
-                                exec.version += 1;
-                                self.executions.write().insert(exec.id, exec.clone());
-                                return Ok(exec);
-                            }
-                            StepJobLook::Held => {
-                                // Claimed or Running: re-schedule check-back and stay parked,
-                                // preserving the step's original `stuck_after` deadline (`A4-T6-10`).
-                                count_step(&step.step_type, "waiting", step_started);
-                                exec.status = RunbookExecutionStatus::WaitingOnRunner;
-                                exec.stuck_after = prior_stuck_after
-                                    .or_else(|| compute_execution_stuck_after(&exec, now));
-                                exec.next_look_at =
-                                    Some(now + ChronoDuration::milliseconds(JOB_LEASE_MS as i64));
-                                exec.version += 1;
-                                self.executions.write().insert(exec.id, exec.clone());
-                                let _ = self
-                                    .queue
-                                    .enqueue(QueuedRunbookJob {
-                                        runbook_execution_id: exec.id,
-                                        delay: Duration::from_millis(JOB_LEASE_MS),
-                                        idempotency_key: Some(format!(
-                                            "runbook-check-{}-{}",
-                                            exec.id, exec.version
-                                        )),
-                                        enqueued_at: now,
-                                    })
-                                    .await;
-                                return Ok(exec);
-                            }
-                            StepJobLook::Send => {
-                                if let Some(ended) = self.ended_execution_live(execution_id).await {
-                                    *ended_elsewhere = true;
-                                    return Ok(ended);
-                                }
-                                let effective_runner_id = match self
-                                    .resolve_effective_runner_for_step(
-                                        exec.project_id,
-                                        exec.id,
-                                        &step,
-                                        step_type,
-                                    )
-                                    .await
-                                {
-                                    Ok(rid) => rid,
-                                    Err(msg) => {
-                                        record_step_result(
-                                            &mut exec.step_executions[idx],
-                                            failed_step_result(msg),
-                                            now,
-                                            step_started,
-                                        );
-                                        if !step.continue_on_error {
-                                            break;
-                                        }
-                                        continue;
-                                    }
-                                };
-                                let parked = self
-                                    .send_step_job(
-                                        exec,
-                                        idx,
-                                        step_type,
-                                        effective_runner_id,
-                                        claim_timeout_ms,
-                                        now,
-                                    )
-                                    .await;
-                                count_step(&step.step_type, "waiting", step_started);
-                                return Ok(parked);
-                            }
-                        }
-                    }
-                };
-                record_step_result(&mut exec.step_executions[idx], result, now, step_started);
-                // Legacy pre-migration run whose step snapshot still holds `requireApproval`
-                // pauses after the step runs until an operator approves continuing.
-                if exec.step_executions[idx].status == RunbookStepExecutionStatus::Completed
-                    && has_approval_after_step(&step)
-                    && !step_requires_approval_before_running(&step)
-                    && exec.step_executions[idx].approved_at.is_none()
-                {
-                    exec.step_executions[idx].status =
-                        RunbookStepExecutionStatus::WaitingForManualStep;
-                    exec.status = RunbookExecutionStatus::WaitingForManualStep;
-                    exec.next_look_at = None;
-                    exec.stuck_after = None;
-                    exec.version += 1;
-                    self.executions.write().insert(exec.id, exec.clone());
-                    return Ok(exec);
-                }
-            }
-            if exec.step_executions[idx].status == RunbookStepExecutionStatus::Failed
-                && !step.continue_on_error
-            {
-                break;
-            }
-        }
-
-        // Re-check terminal state before finalizing across replicas so a concurrent
-        // Cancel is never overwritten with Completed or Failed.
-        if let Some(ended) = self.ended_execution_live(execution_id).await {
-            *ended_elsewhere = true;
-            return Ok(ended);
-        }
-
-        // Node's markExecutionFailed, or markExecutionCompleted when every
-        // step is settled.
-        if let Some(reason) = failure_reason(&exec) {
-            exec.status = RunbookExecutionStatus::Failed;
-            exec.status_message = Some(reason);
-        } else {
-            exec.status = RunbookExecutionStatus::Completed;
-        }
-        exec.completed_at = Some(now);
-        exec.next_look_at = None;
-        exec.stuck_after = None;
-        exec.version += 1;
-        self.executions.write().insert(exec.id, exec.clone());
-        Ok(exec)
-    }
-
     /// Resolves the target Runner UUID (`None` for Global Runner) or returns a refusal
     /// message when the chosen Runner is invalid or disallowed for `step_type` (`A4-T6-09`).
-    async fn resolve_effective_runner_for_step(
+    pub(super) async fn resolve_effective_runner_for_step(
         &self,
         project_id: Uuid,
         execution_id: Uuid,
@@ -825,203 +484,9 @@ impl RunbookExecutionEngine {
         }
     }
 
-    /// The run as stored, if it has ended in memory.
-    pub(super) fn ended_execution(&self, execution_id: Uuid) -> Option<RunbookExecution> {
-        self.executions
-            .read()
-            .get(&execution_id)
-            .filter(|exec| exec.status.is_terminal())
-            .cloned()
-    }
-
-    /// Checks both local memory and PostgreSQL (when attached) for a terminal status
-    /// so a Cancel issued on another replica stops this worker immediately (#14460 Finding 7).
-    pub(super) async fn ended_execution_live(
-        &self,
-        execution_id: Uuid,
-    ) -> Option<RunbookExecution> {
-        if let Some(ended) = self.ended_execution(execution_id) {
-            return Some(ended);
-        }
-        let store = self.attached_pg_store()?;
-        match store.get_execution_status(execution_id).await {
-            Ok(Some(status)) if status.is_terminal() => {
-                match store.get_execution(execution_id).await {
-                    Ok(Some(pg_exec)) => {
-                        self.executions.write().insert(pg_exec.id, pg_exec.clone());
-                        Some(pg_exec)
-                    }
-                    Ok(None) => None,
-                    Err(err) => {
-                        tracing::error!(
-                            execution_id = %execution_id,
-                            error = %err,
-                            "failed to reload terminal RunbookExecution from PostgreSQL"
-                        );
-                        let mut fallback = self.executions.read().get(&execution_id).cloned()?;
-                        fallback.status = status;
-                        self.executions
-                            .write()
-                            .insert(fallback.id, fallback.clone());
-                        Some(fallback)
-                    }
-                }
-            }
-            Ok(_) => None,
-            Err(err) => {
-                tracing::warn!(
-                    execution_id = %execution_id,
-                    error = %err,
-                    "failed to check RunbookExecution status in PostgreSQL"
-                );
-                None
-            }
-        }
-    }
-
-    /// What the job a runner-side step sent says now (#12161), as Node's
-    /// dispatchToAgent reads the job a step already has. No job - none sent
-    /// yet, or its record gone, where Node finds no latest job for the step
-    /// - means one is to be sent.
-    pub(super) fn look_at_step_job(
-        &self,
-        execution_id: Uuid,
-        step_id: &str,
-        job_id: Option<Uuid>,
-        claim_deadline: Option<DateTime<Utc>>,
-        claim_timeout_ms: u64,
-        now: DateTime<Utc>,
-    ) -> StepJobLook {
-        let mut jobs = self.jobs.write();
-        let resolved_id = job_id.or_else(|| {
-            jobs.values()
-                .filter(|j| j.runbook_execution_id == Some(execution_id) && j.step_id == step_id)
-                .max_by_key(|j| (j.created_at, j.job_id))
-                .map(|j| j.job_id)
-        });
-        let Some(job) = resolved_id.and_then(|id| jobs.get_mut(&id)) else {
-            return StepJobLook::Send;
-        };
-        if job.status.is_terminal() {
-            return StepJobLook::Finished(step_result_of_job(job));
-        }
-        if job.status != RunnerJobStatus::Pending {
-            // Check lease expiration and overall execution timeout on Claimed/Running jobs
-            // (`RunnerJobService.ts:3805-3842`, `A4-T6-10`).
-            let overall_deadline = match job.claimed_at {
-                Some(claimed_at) => {
-                    claimed_at + ChronoDuration::milliseconds(job.timeout_in_ms as i64)
-                }
-                None => {
-                    job.created_at
-                        + ChronoDuration::milliseconds(
-                            claim_timeout_ms.saturating_add(job.timeout_in_ms) as i64,
-                        )
-                }
-            };
-            let timeout_kind = if job.lease_expires_at.is_some_and(|exp| now > exp) {
-                Some(StepJobTimeoutKind::LeaseExpired)
-            } else if now > overall_deadline {
-                Some(StepJobTimeoutKind::Overall)
-            } else {
-                None
-            };
-            if let Some(kind) = timeout_kind {
-                let msg = describe_step_job_timeout(job, kind);
-                job.status = RunnerJobStatus::TimedOut;
-                job.result = Some(failed_step_result(msg.clone()));
-                return StepJobLook::Finished(failed_step_result(msg));
-            }
-            return StepJobLook::Held;
-        }
-        if !claim_deadline.is_some_and(|deadline| now >= deadline) {
-            return StepJobLook::Unclaimed;
-        }
-        let msg = describe_step_job_timeout(job, StepJobTimeoutKind::Unclaimed);
-        job.status = RunnerJobStatus::TimedOut;
-        job.result = Some(failed_step_result(msg.clone()));
-        StepJobLook::Finished(failed_step_result(msg))
-    }
-
-    /// Parks the run on a new job for its runner-side step (#12161): a
-    /// Pending `RunnerJob` and a delayed check-back on the `Runbook` queue.
-    pub(super) async fn send_step_job(
-        &self,
-        mut exec: RunbookExecution,
-        idx: usize,
-        step_type: RunbookStepType,
-        effective_runner_id: Option<Uuid>,
-        claim_timeout_ms: u64,
-        now: DateTime<Utc>,
-    ) -> RunbookExecution {
-        let step = &exec.step_executions[idx].step;
-        // A job no Runner of the project's own is named for goes to the
-        // global Runners, which run a step for five minutes at most (Node's
-        // clampGlobalRunnerExecutionTimeoutInMs).
-        let step_timeout_ms = if runs_on_global_runner(effective_runner_id, step_type) {
-            resolve_step_timeout_ms(step.timeout_in_ms).min(GLOBAL_RUNNER_MAX_STEP_TIMEOUT_MS)
-        } else {
-            resolve_step_timeout_ms(step.timeout_in_ms)
-        };
-        let job = RunnerJob {
-            job_id: Uuid::new_v4(),
-            project_id: exec.project_id,
-            runbook_execution_id: Some(exec.id),
-            runner_id: effective_runner_id,
-            kubernetes_ai_agent_id: None,
-            resource_ai_agent_id: None,
-            cluster_identifier: None,
-            resource_identifier: None,
-            origin: RunnerJobOrigin::Runbook,
-            step_id: step.id.clone(),
-            step_type,
-            status: RunnerJobStatus::Pending,
-            script: step.script.clone(),
-            payload: step.payload.clone(),
-            secret_variable_names: step.secret_variable_names.clone(),
-            inputs: Value::Object(exec.inputs.clone()),
-            trigger: Some(exec.trigger_type.as_str().to_string()),
-            timeout_in_ms: step_timeout_ms,
-            created_at: now,
-            claimed_at: None,
-            lease_expires_at: None,
-            resolved_secret_values: Vec::new(),
-            result: None,
-        };
-        let job_id = job.job_id;
-        self.jobs.write().insert(job_id, job);
-
-        let next_look_at = now + ChronoDuration::milliseconds(claim_timeout_ms as i64);
-        let stuck_after = now
-            + ChronoDuration::milliseconds(
-                claim_timeout_ms
-                    .saturating_add(step_timeout_ms)
-                    .saturating_add(STUCK_EXECUTION_GRACE_MS) as i64,
-            );
-
-        exec.step_executions[idx].status = RunbookStepExecutionStatus::WaitingOnRunner;
-        exec.step_executions[idx].runner_job_id = Some(job_id);
-        exec.step_executions[idx].started_at = Some(now);
-        exec.status = RunbookExecutionStatus::WaitingOnRunner;
-        exec.next_look_at = Some(next_look_at);
-        exec.stuck_after = Some(stuck_after);
-        exec.version += 1;
-        self.executions.write().insert(exec.id, exec.clone());
-
-        let _ = self
-            .queue
-            .enqueue(QueuedRunbookJob {
-                runbook_execution_id: exec.id,
-                delay: Duration::from_millis(claim_timeout_ms),
-                idempotency_key: Some(format!("runbook-park-{job_id}")),
-                enqueued_at: now,
-            })
-            .await;
-        exec
-    }
-
-    /// Optimistic CAS transition for operator Complete / Skip on a `WaitingForManualStep`
-    /// execution. Rolls back state & version cleanly if queue dispatch fails.
+    /// Does what a person asked for at a step: completes or skips the step the run waits on, which
+    /// has the run go on, or skips a later one ahead of its turn. When two people act on a run at
+    /// the same moment, one of them does and the other is told that the run changed.
     #[allow(clippy::too_many_arguments)]
     pub async fn complete_or_skip_manual_step(
         &self,
@@ -1034,130 +499,68 @@ impl RunbookExecutionEngine {
         note: Option<String>,
         now: DateTime<Utc>,
     ) -> Result<RunbookExecution, EngineError> {
-        let previous = {
-            let mut guard = self.executions.write();
-            let exec = guard
-                .get_mut(&execution_id)
-                .ok_or(EngineError::ExecutionNotFound)?;
-
-            if exec.project_id != project_id {
-                return Err(EngineError::ProjectMismatch);
-            }
-            if exec.status != RunbookExecutionStatus::WaitingForManualStep {
-                return Err(EngineError::Conflict(format!(
-                    "execution is {:?}, expected WaitingForManualStep",
-                    exec.status
-                )));
-            }
-            if let Some(ver) = expected_version {
-                if exec.version != ver {
-                    return Err(EngineError::Conflict(format!(
-                        "optimistic CAS version mismatch: expected {ver}, actual {}",
-                        exec.version
-                    )));
-                }
-            }
-
-            let step_idx = exec
-                .step_executions
-                .iter()
-                .position(|s| s.step.id == step_id)
-                .ok_or(EngineError::StepNotFound)?;
-
-            let awaiting_idx = exec
-                .step_executions
-                .iter()
-                .position(|s| s.status == RunbookStepExecutionStatus::WaitingForManualStep);
-
-            let resumes_execution = if awaiting_idx == Some(step_idx) {
-                true
-            } else if action == ManualStepAction::Skip
-                && awaiting_idx.is_some_and(|await_i| step_idx > await_i)
-                && exec.step_executions[step_idx].status == RunbookStepExecutionStatus::Pending
-                && !is_step_a_stop_for_a_person(&exec.step_executions[step_idx].step)
-            {
-                false
-            } else {
-                return Err(EngineError::Conflict(format!(
-                    "step `{step_id}` is {:?}, not WaitingForManualStep",
-                    exec.step_executions[step_idx].status
-                )));
-            };
-
-            let snapshot = exec.clone();
-            let step_state = &mut exec.step_executions[step_idx];
-            if action == ManualStepAction::Complete
-                && get_runbook_step_wait(step_state) == Some(RunbookStepWait::ApprovalToRun)
-            {
-                step_state.status = RunbookStepExecutionStatus::Pending;
-                step_state.approved_at = Some(now);
-                step_state.approved_by_user_id = actor_user_id;
-            } else {
-                step_state.status = match action {
-                    ManualStepAction::Complete => RunbookStepExecutionStatus::Completed,
-                    ManualStepAction::Skip => RunbookStepExecutionStatus::Skipped,
-                };
-                step_state.completed_at = Some(now);
-                step_state.completed_by_user_id = actor_user_id;
-            }
-            step_state.note = note.clone();
-            if resumes_execution {
-                // Handed back to the queue: Scheduled until a worker picks it up
-                // (Node's advanceStep), so a lost resume job is requeued.
-                exec.status = RunbookExecutionStatus::Scheduled;
-            }
-            exec.version += 1;
-            (snapshot, exec.clone(), resumes_execution)
-        };
-
-        let (before, after, resumes_execution) = previous;
-
-        // Persist the updated step state to PostgreSQL BEFORE enqueueing the
-        // resume job so a fast worker never reads stale WaitingForManualStep state.
-        let pg_store = self.attached_pg_store();
-        if let Some(ref store) = pg_store {
-            match store.upsert_execution_if_active(&after).await {
-                Ok(true) => {}
-                Ok(false) => {
-                    self.executions.write().insert(execution_id, before);
-                    return Err(EngineError::Conflict(
-                        "execution is already terminal".to_string(),
-                    ));
-                }
-                Err(err) => {
-                    self.executions.write().insert(execution_id, before);
-                    return Err(EngineError::Storage(err.to_string()));
-                }
-            }
+        let before = self.read_run(execution_id).await?;
+        if before.project_id != project_id {
+            return Err(EngineError::ProjectMismatch);
+        }
+        if before.status != RunbookExecutionStatus::WaitingForManualStep {
+            return Err(EngineError::Conflict(format!(
+                "execution is {:?}, expected WaitingForManualStep",
+                before.status
+            )));
+        }
+        if expected_version.is_some_and(|version| version != before.version) {
+            return Err(EngineError::Conflict(RUN_CHANGED_MESSAGE.to_string()));
+        }
+        let step_idx = before
+            .step_executions
+            .iter()
+            .position(|state| state.step.id == step_id)
+            .ok_or(EngineError::StepNotFound)?;
+        let awaited_idx = before
+            .step_executions
+            .iter()
+            .position(|state| state.status == RunbookStepExecutionStatus::WaitingForManualStep);
+        let has_run_go_on = awaited_idx == Some(step_idx);
+        let is_skipped_ahead = action == ManualStepAction::Skip
+            && awaited_idx.is_some_and(|awaited| step_idx > awaited)
+            && before.step_executions[step_idx].status == RunbookStepExecutionStatus::Pending
+            && !is_step_a_stop_for_a_person(&before.step_executions[step_idx].step);
+        if !has_run_go_on && !is_skipped_ahead {
+            return Err(EngineError::Conflict(format!(
+                "step `{step_id}` is {:?}, not WaitingForManualStep",
+                before.step_executions[step_idx].status
+            )));
         }
 
-        // Enqueue resume job only when advancing the step the run was paused on;
-        // rollback execution CAS state atomically on dispatch failure!
-        if resumes_execution {
-            if let Err(err) = self
-                .queue
-                .enqueue(QueuedRunbookJob {
-                    runbook_execution_id: execution_id,
-                    delay: Duration::ZERO,
-                    idempotency_key: Some(format!(
-                        "manual-resume-{execution_id}-{}",
-                        after.version
-                    )),
-                    enqueued_at: now,
-                })
-                .await
-            {
-                self.executions.write().insert(execution_id, before.clone());
-                if let Some(ref store) = pg_store {
-                    if let Err(pg_err) = store.upsert_execution_if_active(&before).await {
-                        tracing::error!(
-                            execution_id = %execution_id,
-                            error = %pg_err,
-                            "failed to roll back RunbookExecution in PostgreSQL after resume enqueue failure"
-                        );
-                    }
-                }
-                return Err(EngineError::QueueDispatchFailed(err));
+        let mut after = before.clone();
+        let state = &mut after.step_executions[step_idx];
+        if action == ManualStepAction::Complete
+            && get_runbook_step_wait(state) == Some(RunbookStepWait::ApprovalToRun)
+        {
+            state.status = RunbookStepExecutionStatus::Pending;
+            state.approved_at = Some(now);
+            state.approved_by_user_id = actor_user_id;
+        } else {
+            state.status = match action {
+                ManualStepAction::Complete => RunbookStepExecutionStatus::Completed,
+                ManualStepAction::Skip => RunbookStepExecutionStatus::Skipped,
+            };
+            state.completed_at = Some(now);
+            state.completed_by_user_id = actor_user_id;
+        }
+        state.note = note.clone();
+        if has_run_go_on {
+            // Scheduled until a worker takes it up, so that a run whose job is lost is queued again.
+            after.status = RunbookExecutionStatus::Scheduled;
+        }
+        if !self.save_run(&mut after, Some(before.version), now).await? {
+            return Err(EngineError::Conflict(RUN_CHANGED_MESSAGE.to_string()));
+        }
+        if has_run_go_on {
+            if let Err(error) = self.queue_run(execution_id, Duration::ZERO, now).await {
+                self.put_pause_back(before, after.version, now).await;
+                return Err(error);
             }
         }
 
@@ -1179,5 +582,17 @@ impl RunbookExecutionEngine {
         });
 
         Ok(after)
+    }
+
+    /// Has a run that could not be queued wait for its person again, so that they can simply act
+    /// again, unless a worker took it up after all.
+    async fn put_pause_back(&self, mut paused: RunbookExecution, version: u64, now: DateTime<Utc>) {
+        if let Err(error) = self.save_run(&mut paused, Some(version), now).await {
+            tracing::error!(
+                execution_id = %paused.id,
+                %error,
+                "a runbook's run could not be queued to go on, and could not be paused again either"
+            );
+        }
     }
 }

@@ -71,5 +71,7 @@ ou-testkit.workspace = true
 rcgen.workspace = true
 rustls.workspace = true
 tempfile.workspace = true
+# Its own clock, for a run that takes an hour.
+tokio = { workspace = true, features = ["test-util"] }
 tokio-rustls.workspace = true
 tower.workspace = true

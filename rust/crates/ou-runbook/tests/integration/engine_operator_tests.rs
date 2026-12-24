@@ -132,7 +132,9 @@ async fn another_projects_run_is_neither_cancelled_nor_stepped() -> TestResult {
     let stranger = Uuid::new_v4();
     let paused = paused_run(&engine, owner, now).await?;
 
-    let cancelled = engine.cancel_execution(paused.id, stranger, None, now);
+    let cancelled = engine
+        .cancel_execution(paused.id, stranger, None, now)
+        .await;
     assert!(matches!(cancelled, Err(EngineError::ProjectMismatch)));
     let stepped = engine
         .complete_or_skip_manual_step(
@@ -183,11 +185,7 @@ async fn only_the_step_the_run_waits_on_can_be_completed() -> TestResult {
     // The step it waits on, at a version the run has moved past.
     let stale = act("first", Some(paused.version + 1)).await;
     assert!(
-        matches!(&stale, Err(EngineError::Conflict(reason)) if reason == &format!(
-            "optimistic CAS version mismatch: expected {}, actual {}",
-            paused.version + 1,
-            paused.version
-        )),
+        matches!(&stale, Err(EngineError::Conflict(reason)) if reason == "This execution changed while your request was being handled, so nothing was updated. Someone may have just acted on it: refresh and try again."),
         "{stale:?}"
     );
     // The step it waits on, at the version the operator saw.
@@ -207,7 +205,9 @@ async fn only_the_step_the_run_waits_on_can_be_completed() -> TestResult {
     ));
 
     // A run that ended is not stepped.
-    engine.cancel_execution(paused.id, project_id, None, now)?;
+    engine
+        .cancel_execution(paused.id, project_id, None, now)
+        .await?;
     assert!(matches!(
         act("second", None).await,
         Err(EngineError::Conflict(_))

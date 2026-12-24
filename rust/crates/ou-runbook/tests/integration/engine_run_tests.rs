@@ -435,32 +435,33 @@ async fn a_run_walks_past_what_it_already_did_and_ends_once() -> TestResult {
 #[tokio::test]
 async fn a_run_whose_step_a_runner_holds_looks_again_later() -> TestResult {
     let h = harness();
-    let execution = h
-        .start(vec![h.runner_step("restart", "Restart the API")])
-        .await?;
-    h.run(&execution).await?;
-    let job = h.claim()?;
-    let before = h.queue.snapshot().len();
-    let waiting = h.run(&execution).await?;
-    assert_eq!(waiting.status, RunbookExecutionStatus::WaitingOnRunner);
-    // It looks again when the Runner's lease would have run out.
-    assert_eq!(
-        waiting.next_look_at,
-        Some(h.now + ChronoDuration::seconds(30))
-    );
-    let queued = h.queue.snapshot();
-    assert_eq!(queued.len(), before + 1);
-    let check = queued.last().ok_or("no check-back queued")?;
-    assert_eq!(check.runbook_execution_id, execution.id);
-    assert_eq!(check.delay, std::time::Duration::from_secs(30));
-    assert_eq!(
-        check.idempotency_key.as_deref(),
-        Some(format!("runbook-check-{}-{}", execution.id, waiting.version).as_str())
-    );
-    // The Runner keeps the job, and its result ends the step.
-    h.report(&job, success("restarted")).await?;
-    let done = h.run(&execution).await?;
-    assert_eq!(done.status, RunbookExecutionStatus::Completed);
+    // It looks again when the step's time is up: its time limit, and 5 seconds for the Runner's
+    // answer to come in. A step that may take long is looked at each minute.
+    for (limit_ms, looks_after) in [(10_000, 16), (600_000, 61)] {
+        let mut restart = h.runner_step("restart", "Restart the API");
+        restart.timeout_in_ms = limit_ms;
+        let execution = h.start(vec![restart]).await?;
+        h.run(&execution).await?;
+        let job = h.claim()?;
+        h.queue.drain();
+        let waiting = h.run(&execution).await?;
+        assert_eq!(waiting.status, RunbookExecutionStatus::WaitingOnRunner);
+        assert_eq!(
+            waiting.next_look_at,
+            Some(h.now + ChronoDuration::seconds(looks_after))
+        );
+        let queued = h.queue.drain();
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].runbook_execution_id, execution.id);
+        assert_eq!(
+            Some(queued[0].delay),
+            ChronoDuration::seconds(looks_after).to_std().ok()
+        );
+        // The Runner keeps the job, and its result ends the step.
+        h.report(&job, success("restarted")).await?;
+        let done = h.run(&execution).await?;
+        assert_eq!(done.status, RunbookExecutionStatus::Completed);
+    }
     Ok(())
 }
 
@@ -592,7 +593,8 @@ async fn a_run_cancelled_while_its_step_runs_stays_cancelled() -> TestResult {
         worker.started.notified().await;
         let cancelled = h
             .engine
-            .cancel_execution(execution.id, h.project_id, None, h.now);
+            .cancel_execution(execution.id, h.project_id, None, h.now)
+            .await;
         worker.release.notify_one();
         cancelled
     });

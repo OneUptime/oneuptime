@@ -699,9 +699,10 @@ async fn worker_tick_and_stale_upsert_never_reset_claimed_runner_job_to_pending(
 
     // Tick 1: worker creates and persists the new Pending RunnerJob.
     worker.execute_by_id(exec.id).await?;
-    let jobs_after_tick1 = store.list_jobs_for_execution(exec.id).await?;
-    assert_eq!(jobs_after_tick1.len(), 1);
-    let stale_pending_job = jobs_after_tick1[0].0.clone();
+    let stale_pending_job = store
+        .latest_step_job(exec.id, "bash-1")
+        .await?
+        .ok_or("the step sent no job")?;
     assert_eq!(stale_pending_job.status, RunnerJobStatus::Pending);
 
     // Runner 1 claims the job via HTTP ingress -> status = Claimed, leaseExpiresAt populated.
@@ -751,6 +752,12 @@ async fn worker_tick_and_stale_upsert_never_reset_claimed_runner_job_to_pending(
     assert_eq!(after_tick2.status, RunnerJobStatus::Claimed);
     assert_eq!(after_tick2_claimer, Some(runner_id));
     assert_eq!(after_tick2.lease_expires_at, Some(lease_before));
+    let sent: i64 =
+        sqlx::query_scalar(r#"SELECT count(*) FROM "RunnerJob" WHERE "runbookExecutionId" = $1"#)
+            .bind(exec.id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(sent, 1, "the step sent its job once");
 
     // 4. Second Runner polling for work must NOT be able to double-claim the job.
     let (status, second_claim) = send(

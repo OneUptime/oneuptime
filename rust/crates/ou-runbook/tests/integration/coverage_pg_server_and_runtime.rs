@@ -16,6 +16,7 @@ use ou_config::EnvSource;
 use ou_crypto::encrypt;
 use ou_db_pg::{UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
 use ou_jobs::PgJobQueue;
+use ou_runbook::engine::EngineError;
 use ou_runbook::pg_store::AiAgentTable;
 use ou_runbook::runner_runtime::RunnerOtlpExporter;
 use ou_runbook::server_api::DatabaseAgentDataObservability;
@@ -694,12 +695,10 @@ async fn pg_store_covers_agents_keys_mcp_variables_secrets_linked_records_and_wo
     cancelled_in_pg.status = RunbookExecutionStatus::Cancelled;
     store.upsert_execution(&cancelled_in_pg).await?;
     let (engine2, _q2) = RunbookExecutionEngine::in_memory();
-    let engine2 = Arc::new(engine2);
-    engine2.upsert_execution(exec2.clone());
-    let executor2 = RunbookJobExecutor::with_pg_store(engine2.clone(), store.clone());
-    let _ = executor2.execute_by_id(exec2.id).await?;
+    let executor2 = RunbookJobExecutor::with_pg_store(Arc::new(engine2), store.clone());
+    executor2.execute_by_id(exec2.id).await?;
     assert_eq!(
-        engine2.get_execution(exec2.id).map(|e| e.status),
+        store.get_execution_status(exec2.id).await?,
         Some(RunbookExecutionStatus::Cancelled)
     );
 
@@ -1788,15 +1787,9 @@ async fn pg_backed_server_api_covers_ai_agents_data_obs_legacy_k8s_and_operators
         .run_execution(wake_exec.id, Utc::now())
         .await?;
     assert_eq!(waiting_exec.status, RunbookExecutionStatus::WaitingOnRunner);
-    store.upsert_execution(&waiting_exec).await?;
     let wake_job_id = waiting_exec.step_executions[0]
         .runner_job_id
         .ok_or("expected runner job id")?;
-    let wake_job = pg_state
-        .engine()
-        .get_job(wake_job_id)
-        .ok_or("expected wake job in engine")?;
-    store.upsert_job(&wake_job, None, dl).await?;
 
     let (st_wclaim, wclaim) = send_json(
         &router,
@@ -3283,9 +3276,9 @@ async fn pg_outage_fails_closed_across_ingress_operator_and_engine_paths() -> Te
         );
     }
 
-    // 5. Engine `run_execution` under PG outage handles `resolve_step_runner` error cleanly (marks Failed, no panic)
-    let failed_outage = pg_state.engine().run_execution(exec.id, Utc::now()).await?;
-    assert_eq!(failed_outage.status, RunbookExecutionStatus::Failed);
+    // 5. A pass over a run that cannot be read does nothing, and says why.
+    let outage = pg_state.engine().run_execution(exec.id, Utc::now()).await;
+    assert!(matches!(outage, Err(EngineError::Storage(_))), "{outage:?}");
 
     Ok(())
 }

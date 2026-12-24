@@ -11,7 +11,7 @@ use ou_code_host::linked_pull_requests::LinkedPullRequestStates;
 use ou_db_pg::{DbError, HeldPermissions, InteractionProps, PgRow, UserType};
 use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_http_kit::ssrf::SsrfPolicy;
-use ou_jobs::{EnqueueJob, PgJobQueue};
+use ou_jobs::{runbook_execution_job, EnqueueJob, PgJobQueue};
 use ou_model_hooks::DashboardUrl;
 use ou_schema_ir::PgTableDescriptor;
 use ou_workers::queues::QueueName;
@@ -332,25 +332,8 @@ pub async fn enqueue_runbook_execution_job(
     execution_id: uuid::Uuid,
     now: DateTime<Utc>,
 ) -> Result<(), String> {
-    let exec_str = execution_id.to_string();
-    let mut job = EnqueueJob::new(
-        QueueName::Runbook.as_str(),
-        json!({
-            "jobName": "Runbook:Execute",
-            "isScheduledRun": false,
-            "dueAt": now,
-            "runbookExecutionId": exec_str,
-            "enqueuedAt": now,
-            "data": {
-                "runbookExecutionId": exec_str,
-                "enqueuedAt": now,
-            },
-        }),
-    );
-    job.idempotency_key = Some(format!("runbook-execution:{execution_id}"));
-    job.max_attempts = 1;
     PgJobQueue::new(pool.clone())
-        .enqueue(&job)
+        .enqueue(&runbook_execution_job(execution_id, now, Duration::ZERO))
         .await
         .map(|_| ())
         .map_err(|error| error.to_string())

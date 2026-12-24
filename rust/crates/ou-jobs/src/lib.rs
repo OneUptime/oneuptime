@@ -21,6 +21,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Duration;
 use thiserror::Error;
 
+mod runbook;
+
+pub use runbook::{runbook_execution_job, RUNBOOK_EXECUTION_JOB_NAME, RUNBOOK_QUEUE_NAME};
+
 /// PostgreSQL NOTIFY channel used to wake idle queue workers immediately on enqueue.
 pub const JOBS_NOTIFY_CHANNEL: &str = "ou_jobs_available";
 

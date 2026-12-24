@@ -156,12 +156,11 @@ async fn scheduled_run(
     Ok(run.id)
 }
 
-fn requeued(queue: &Arc<InMemoryRunbookQueue>, run_id: Uuid) -> bool {
-    let key = format!("requeue-lost-{run_id}");
+fn is_queued(queue: &Arc<InMemoryRunbookQueue>, run_id: Uuid) -> bool {
     queue
         .snapshot()
         .iter()
-        .any(|job| job.idempotency_key.as_deref() == Some(key.as_str()))
+        .any(|job| job.runbook_execution_id == run_id)
 }
 
 #[tokio::test]
@@ -174,18 +173,20 @@ async fn a_run_nobody_picked_up_is_queued_again() -> TestResult {
     engine
         .run_execution(started, now - ChronoDuration::minutes(6))
         .await?;
+    // What the starts queued is lost.
+    queue.drain();
 
     // A queue that refuses it leaves it for the next sweep.
     queue.fail_next_enqueue("queue unavailable");
     let summary = engine.sweep_requeue_lost_scheduled_runs(now).await;
     assert_eq!(summary.affected_count, 0);
-    assert!(!requeued(&queue, lost));
+    assert!(!is_queued(&queue, lost));
 
     let summary = engine.sweep_requeue_lost_scheduled_runs(now).await;
     assert_eq!(summary.affected_ids, vec![lost]);
-    assert!(requeued(&queue, lost));
-    assert!(!requeued(&queue, recent));
-    assert!(!requeued(&queue, started));
+    assert!(is_queued(&queue, lost));
+    assert!(!is_queued(&queue, recent));
+    assert!(!is_queued(&queue, started));
     Ok(())
 }
 

@@ -27,6 +27,7 @@ use ou_domain_incidents::hooks::{
 use ou_domain_incidents::pg::PgIncidentsStore;
 use ou_domain_incidents::register_executors;
 use ou_domain_incidents::state::{AiActivityLogEntry, IncidentsStore};
+use ou_jobs::PgJobQueue;
 use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::cron::WorkerJobContext;
@@ -98,26 +99,7 @@ async fn run_domain_job(deps: &ExecutorDeps, job_name: &str) -> TestResult<u64> 
 }
 
 async fn ensure_ou_jobs_table(pool: &PgPool) -> TestResult {
-    sqlx::query(
-        r#"CREATE TABLE IF NOT EXISTS "ou_jobs" (
-               "id" BIGSERIAL PRIMARY KEY NOT NULL,
-               "queue" VARCHAR(100) NOT NULL,
-               "payload" JSONB NOT NULL,
-               "status" VARCHAR(32) NOT NULL DEFAULT 'queued',
-               "priority" INT4 NOT NULL DEFAULT 0,
-               "attempts" INT4 NOT NULL DEFAULT 0,
-               "max_attempts" INT4 NOT NULL DEFAULT 5,
-               "idempotency_key" VARCHAR(200) NULL,
-               "available_at" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-               "locked_by" VARCHAR(128) NULL,
-               "lease_expires_at" TIMESTAMPTZ NULL,
-               "last_error" TEXT NULL,
-               "created_at" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-               "updated_at" TIMESTAMPTZ NOT NULL DEFAULT NOW()
-           )"#,
-    )
-    .execute(pool)
-    .await?;
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
     Ok(())
 }
 

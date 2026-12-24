@@ -6,14 +6,16 @@
 //! once, saying so: it never starts long after whoever asked was told that it did not.
 
 use std::fmt;
+use std::time::Duration as StdDuration;
 
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
+use ou_jobs::runbook_execution_job;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use crate::remediation::enqueue_ou_job;
+use crate::remediation::enqueue_job;
 
 /// What a run that could not be queued says (`RUNBOOK_RUN_NOT_QUEUED_REASON`).
 const RUN_NOT_QUEUED_REASON: &str =
@@ -133,7 +135,12 @@ pub async fn start_runbook(
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| "Runbook".to_string());
     let execution_id = write_run(pool, &start, &name, steps, now).await?;
-    if let Err(error) = queue_run(pool, execution_id, now).await {
+    if let Err(error) = enqueue_job(
+        pool,
+        &runbook_execution_job(execution_id, now, StdDuration::ZERO),
+    )
+    .await
+    {
         tracing::error!(%execution_id, %error, "a runbook's run could not be queued; failing it");
         fail_run(pool, execution_id, now).await?;
         return Ok(Err(StartRefusal::NotQueued(execution_id)));
@@ -171,26 +178,6 @@ async fn write_run(
     .bind(start.alert_id)
     .bind(start.triggered_by_user_id)
     .fetch_one(pool)
-    .await
-}
-
-async fn queue_run(pool: &PgPool, execution_id: Uuid, now: DateTime<Utc>) -> Result<(), String> {
-    enqueue_ou_job(
-        pool,
-        "Runbook",
-        &format!("runbook-execution:{execution_id}"),
-        json!({
-            "jobName": "Runbook:Execute",
-            "isScheduledRun": false,
-            "dueAt": now,
-            "runbookExecutionId": execution_id.to_string(),
-            "enqueuedAt": now,
-            "data": {
-                "runbookExecutionId": execution_id.to_string(),
-                "enqueuedAt": now,
-            },
-        }),
-    )
     .await
 }
 

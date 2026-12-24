@@ -318,7 +318,8 @@ async fn an_agent_whose_run_was_cancelled_is_refused_and_its_result_ignored() ->
         .and_then(|held| held.runbook_execution_id)
         .ok_or("job has no run")?;
     j.engine
-        .cancel_execution(execution_id, j.project_id, None, j.now)?;
+        .cancel_execution(execution_id, j.project_id, None, j.now)
+        .await?;
     assert_eq!(
         j.engine.get_job(job).map(|held| held.status),
         Some(RunnerJobStatus::Cancelled)

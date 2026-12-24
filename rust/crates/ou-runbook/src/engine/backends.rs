@@ -26,28 +26,7 @@ impl PgRunbookQueueDispatcher {
 
     /// Converts a `QueuedRunbookJob` into an `ou_jobs::EnqueueJob` targeting the `"Runbook"` queue.
     pub fn to_enqueue_job(job: &QueuedRunbookJob) -> ou_jobs::EnqueueJob {
-        let exec_id = job.runbook_execution_id.to_string();
-        let mut enq = ou_jobs::EnqueueJob::new(
-            RUNBOOK_QUEUE_NAME,
-            json!({
-                "jobName": RUNBOOK_EXECUTION_JOB_NAME,
-                "isScheduledRun": false,
-                "dueAt": job.enqueued_at,
-                "runbookExecutionId": exec_id,
-                "enqueuedAt": job.enqueued_at,
-                "data": {
-                    "runbookExecutionId": exec_id,
-                    "enqueuedAt": job.enqueued_at,
-                },
-            }),
-        );
-        enq.delay = job.delay;
-        enq.idempotency_key = job.idempotency_key.clone();
-        // Tried once, as Node's `attempts: 1` (RunbookExecutionJob.ts) and the
-        // Runbook queue's no-retry policy: the execution is queued again by
-        // its Runner's result, its next look or the stuck-execution sweep.
-        enq.max_attempts = 1;
-        enq
+        ou_jobs::runbook_execution_job(job.runbook_execution_id, job.enqueued_at, job.delay)
     }
 }
 

@@ -784,7 +784,9 @@ async fn live_runner_ingest_client_backoff_lease_renewal_and_metrics_server(
         .await?
         .ok_or("claimed")?;
     // Cancel execution right after claim so pre-spawn heartbeat gets 404 (cancelled) -> LeaseLost!
-    engine.cancel_execution(cancel_exec.id, project_id, None, Utc::now())?;
+    engine
+        .cancel_execution(cancel_exec.id, project_id, None, Utc::now())
+        .await?;
     assert_eq!(
         client
             .heartbeat_job(claimed.job_id, Duration::from_secs(2))

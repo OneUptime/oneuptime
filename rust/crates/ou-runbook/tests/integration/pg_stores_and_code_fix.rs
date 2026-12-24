@@ -321,8 +321,10 @@ async fn pg_runbook_server_state_full_lifecycle_with_auth_valkey_and_worker_runt
     let queue_backend: Arc<dyn WorkerQueueBackend> = Arc::new(PgQueueBackend::new(pool.clone()));
     let probe_runner = Arc::new(InMemoryOwnerProbeRunner::new());
     let owner_dispatcher = Arc::new(OwnerNotificationDispatcher::with_default_jobs(probe_runner));
+    let mut config = WorkerConfig::from_env(&EnvSource::new());
+    config.worker_id = "w1".to_string();
     let worker_runtime = WorkerRuntime::new(
-        WorkerConfig::from_env(&EnvSource::new()),
+        config,
         Arc::clone(&queue_backend),
         Arc::new(ou_workers::execution::InMemoryCronLeaseStore::default()),
         Arc::new(ou_cache::LocalCacheBackend::new(100)),
@@ -364,8 +366,8 @@ async fn pg_runbook_server_state_full_lifecycle_with_auth_valkey_and_worker_runt
             .fetch_one(&pool)
             .await?;
     assert_eq!(raw_exec_status, "Running");
-    let pg_runner_jobs = store.list_jobs_for_execution(exec_id).await?;
-    assert_eq!(pg_runner_jobs.len(), 1);
+    let sent = store.latest_step_job(exec_id, "step-bash").await?;
+    assert_eq!(sent.map(|job| job.status), Some(RunnerJobStatus::Pending));
 
     // 4. Runner heartbeat, atomic PG FOR UPDATE SKIP LOCKED claim (resolving RunbookSecret), job heartbeat, and result submission.
     let (status, _) = send_json(

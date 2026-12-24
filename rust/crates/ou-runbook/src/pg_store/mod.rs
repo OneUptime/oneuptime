@@ -710,21 +710,13 @@ impl PgRunbookStore {
         };
         let trigger_type_raw: Option<String> = row.try_get("triggerType")?;
         let trigger_details_json: Option<Value> = row.try_get("triggerDetails")?;
-        let (trigger_details, next_look_at) = match trigger_details_json {
-            Some(Value::String(s)) => (Some(s), None),
-            Some(Value::Object(ref obj)) => {
-                let text = obj
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .map(ToOwned::to_owned);
-                let next_look = obj
-                    .get("nextLookAt")
-                    .and_then(Value::as_str)
-                    .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-                    .map(|dt| dt.with_timezone(&Utc));
-                (text, next_look)
-            }
-            _ => (None, None),
+        let trigger_details = match trigger_details_json {
+            Some(Value::String(text)) => Some(text),
+            Some(Value::Object(details)) => details
+                .get("text")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned),
+            _ => None,
         };
 
         Ok(RunbookExecution {
@@ -745,7 +737,7 @@ impl PgRunbookStore {
             created_at: row.try_get("createdAt")?,
             started_at: row.try_get("startedAt")?,
             completed_at: row.try_get("completedAt")?,
-            next_look_at,
+            next_look_at: None,
             stuck_after: row.try_get("stuckAfter")?,
             status_message: row.try_get("failureReason")?,
         })
@@ -763,22 +755,10 @@ impl PgRunbookStore {
     ) -> Result<bool, PgRunbookStoreError> {
         let step_executions_json = serde_json::to_value(&exec.step_executions)?;
         let inputs_json = Value::Object(exec.inputs.clone());
-        let trigger_details_json = if exec.trigger_details.is_some() || exec.next_look_at.is_some()
-        {
-            let mut obj = Map::new();
-            if let Some(ref text) = exec.trigger_details {
-                obj.insert("text".to_string(), Value::String(text.clone()));
-            }
-            if let Some(next_look) = exec.next_look_at {
-                obj.insert(
-                    "nextLookAt".to_string(),
-                    Value::String(next_look.to_rfc3339()),
-                );
-            }
-            Some(Value::Object(obj))
-        } else {
-            None
-        };
+        let trigger_details_json = exec
+            .trigger_details
+            .as_ref()
+            .map(|text| json!({ "text": text }));
         let version_i32 = i32::try_from(exec.version).unwrap_or(i32::MAX);
         let name_snap: String = exec.runbook_name_snapshot.chars().take(100).collect();
 
@@ -846,6 +826,46 @@ impl PgRunbookStore {
     ) -> Result<(), PgRunbookStoreError> {
         let _ = self.upsert_execution_if_active(exec).await?;
         Ok(())
+    }
+
+    /// Writes how far a run is, and answers the version it has now. Answers `None` and writes
+    /// nothing when the run has ended or is gone, and when it was written since `read_at`, the
+    /// version it was read at. What started the run and what it was given is never written again.
+    pub async fn save_execution(
+        &self,
+        run: &RunbookExecution,
+        read_at: Option<u64>,
+    ) -> Result<Option<u64>, PgRunbookStoreError> {
+        let read_at = read_at.map(|version| i64::try_from(version).unwrap_or(i64::MAX));
+        let version: Option<i32> = sqlx::query_scalar(
+            r#"
+            UPDATE "RunbookExecution"
+            SET "status" = $2,
+                "stepExecutions" = $3,
+                "startedAt" = $4,
+                "completedAt" = $5,
+                "failureReason" = $6,
+                "stuckAfter" = $7,
+                "updatedAt" = NOW(),
+                "version" = "version" + 1
+            WHERE "_id" = $1
+              AND "deletedAt" IS NULL
+              AND "status" NOT IN ('Cancelled', 'Completed', 'Failed')
+              AND ($8::bigint IS NULL OR GREATEST("version", 1) = $8)
+            RETURNING GREATEST("version", 1)
+            "#,
+        )
+        .bind(run.id)
+        .bind(execution_status_to_str(run.status))
+        .bind(serde_json::to_value(&run.step_executions)?)
+        .bind(run.started_at)
+        .bind(run.completed_at)
+        .bind(run.status_message.as_deref())
+        .bind(run.stuck_after)
+        .bind(read_at)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(version.and_then(|version| u64::try_from(version).ok()))
     }
 
     /// Counts active webhook-started executions for `runbook_id` in PostgreSQL.

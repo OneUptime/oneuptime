@@ -318,28 +318,33 @@ pub async fn start_runbook_execution_in_pg(
 }
 
 /// Puts a job on the server's durable queue, where its workers take it from. A job whose
-/// `idempotency_key` is still queued or running is not added again. A database whose workers
-/// have not started yet gets the queue's tables first.
+/// `idempotency_key` is still queued or running is not added again.
 pub async fn enqueue_ou_job(
     pool: &PgPool,
     queue: &str,
     idempotency_key: &str,
     payload: Value,
 ) -> Result<(), String> {
-    let jobs = PgJobQueue::new(pool.clone());
     let mut job = EnqueueJob::new(queue, payload);
     job.idempotency_key = Some(idempotency_key.to_string());
     job.max_attempts = 1;
-    if jobs.enqueue(&job).await.is_ok() {
+    enqueue_job(pool, &job).await
+}
+
+/// Puts `job` on the server's durable queue. A database whose workers have not started yet gets
+/// the queue's tables first.
+pub(crate) async fn enqueue_job(pool: &PgPool, job: &EnqueueJob) -> Result<(), String> {
+    let jobs = PgJobQueue::new(pool.clone());
+    if jobs.enqueue(job).await.is_ok() {
         return Ok(());
     }
     jobs.ensure_schema()
         .await
         .map_err(|error| format!("could not prepare the job queue: {error}"))?;
-    jobs.enqueue(&job)
+    jobs.enqueue(job)
         .await
         .map(|_| ())
-        .map_err(|error| format!("could not add a job to the {queue} queue: {error}"))
+        .map_err(|error| format!("could not add a job to the {} queue: {error}", job.queue))
 }
 
 /// Result of approving and dispatching an `AutoRemediationSuggestion` in PostgreSQL.

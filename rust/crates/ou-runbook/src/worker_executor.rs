@@ -1,70 +1,41 @@
-//! `ou-workers` job executor for the `Runbook` queue (`Runbook:Execute`), executing queued
-//! runbook ticks end-to-end through [`RunbookExecutionEngine`] and optional [`PgRunbookStore`].
+//! The job of the `Runbook` queue (`Runbook:Execute`), which takes a runbook's run as far as it
+//! goes ([`RunbookExecutionEngine`]).
 
-use crate::engine::{RunbookExecutionEngine, RUNBOOK_EXECUTION_JOB_NAME};
-use crate::governance::RunnerJobStatus;
+use crate::engine::{EngineError, RunbookExecutionEngine};
 use crate::pg_store::PgRunbookStore;
 use async_trait::async_trait;
-use chrono::Utc;
+use ou_jobs::RUNBOOK_EXECUTION_JOB_NAME;
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext, WorkerJobHandler};
 use ou_workers::queues::QueueName;
 use ou_workers::WorkerRuntime;
 use serde_json::Value;
-use std::collections::HashMap;
-use std::fmt;
 use std::sync::Arc;
 use uuid::Uuid;
 
-/// Default timeout for a single non-blocking Runbook execution tick (2 minutes).
-pub const DEFAULT_RUNBOOK_JOB_TIMEOUT_MS: u64 = 120_000;
+/// The longest one job may be at a run. A run holds its steps to their own time limits, and how
+/// many steps it has is not known here: this only ends a job that would never end by itself.
+const RUN_JOB_TIMEOUT_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
 
-/// Executes queued `Runbook:Execute` jobs from `ou_workers::WorkerRuntime` using
-/// [`RunbookExecutionEngine`] and optional PostgreSQL persistence ([`PgRunbookStore`]).
-#[derive(Clone)]
+/// Works on the runs of runbooks as `ou_workers::WorkerRuntime` takes their jobs.
+#[derive(Debug, Clone)]
 pub struct RunbookJobExecutor {
     engine: Arc<RunbookExecutionEngine>,
-    pg_store: Option<Arc<PgRunbookStore>>,
-    timeout_ms: u64,
-}
-
-impl fmt::Debug for RunbookJobExecutor {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RunbookJobExecutor")
-            .field("has_pg_store", &self.pg_store.is_some())
-            .field("timeout_ms", &self.timeout_ms)
-            .finish()
-    }
 }
 
 impl RunbookJobExecutor {
-    /// Creates an in-memory `RunbookJobExecutor` backed by `engine`.
+    /// Works on the runs `engine` keeps.
     pub fn new(engine: Arc<RunbookExecutionEngine>) -> Self {
-        Self {
-            engine,
-            pg_store: None,
-            timeout_ms: DEFAULT_RUNBOOK_JOB_TIMEOUT_MS,
-        }
+        Self { engine }
     }
 
-    /// Creates a PostgreSQL-backed `RunbookJobExecutor` that hydrates executions and
-    /// runner jobs from `pg_store` before each tick and persists state changes afterward.
+    /// Works on the runs kept in PostgreSQL, which `engine` reads and writes through `pg_store`.
     pub fn with_pg_store(
         engine: Arc<RunbookExecutionEngine>,
         pg_store: Arc<PgRunbookStore>,
     ) -> Self {
-        engine.set_pg_store(pg_store.clone());
-        Self {
-            engine,
-            pg_store: Some(pg_store),
-            timeout_ms: DEFAULT_RUNBOOK_JOB_TIMEOUT_MS,
-        }
-    }
-
-    /// Overrides the per-job timeout registered on `WorkerRuntime`.
-    pub fn with_timeout_ms(mut self, timeout_ms: u64) -> Self {
-        self.timeout_ms = timeout_ms;
-        self
+        engine.set_pg_store(pg_store);
+        Self::new(engine)
     }
 
     /// Registers this executor on `runtime` for [`RUNBOOK_EXECUTION_JOB_NAME`] (`"Runbook:Execute"`)
@@ -72,7 +43,7 @@ impl RunbookJobExecutor {
     pub fn register_on(self: &Arc<Self>, runtime: &WorkerRuntime) {
         runtime.dictionary().register_handler(
             RUNBOOK_EXECUTION_JOB_NAME,
-            Some(self.timeout_ms),
+            Some(RUN_JOB_TIMEOUT_MS),
             Arc::clone(self) as Arc<dyn WorkerJobHandler>,
         );
         runtime.also_work(QueueName::Runbook);
@@ -108,148 +79,38 @@ impl RunbookJobExecutor {
         })
     }
 
-    /// Executes a single Runbook tick for `execution_id`, hydrating from and persisting to
-    /// PostgreSQL whenever [`PgRunbookStore`] is configured.
+    /// Takes the run `execution_id` as far as it goes, and answers how many steps it has.
     pub async fn execute_by_id(&self, execution_id: Uuid) -> Result<usize, HandlerError> {
-        let mut pre_tick_statuses: HashMap<Uuid, RunnerJobStatus> = HashMap::new();
-        if let Some(ref store) = self.pg_store {
-            if let Some(exec) = store
-                .get_execution(execution_id)
-                .await
-                .map_err(|e| HandlerError::Failed(e.to_string()))?
-            {
-                self.engine.upsert_execution(exec);
-            }
-            let jobs = store
-                .list_jobs_for_execution(execution_id)
-                .await
-                .map_err(|e| HandlerError::Failed(e.to_string()))?;
-            for (job, assigned_agent_id) in jobs {
-                pre_tick_statuses.insert(job.job_id, job.status);
-                self.engine.upsert_job(job, assigned_agent_id);
-            }
-        }
-
-        let now = Utc::now();
-        let updated = self
-            .engine
-            .run_execution(execution_id, now)
+        self.engine
+            .work_on_run(execution_id)
             .await
-            .map_err(|err| HandlerError::Failed(err.to_string()))?;
-
-        if let Some(ref store) = self.pg_store {
-            let post_jobs = self.engine.jobs_for_execution(execution_id);
-
-            // Apply explicit engine TimedOut transitions with strict source-state WHERE guards
-            // BEFORE persisting the execution (`A4-T6-03`): if a Runner concurrently claimed or
-            // finished a Pending job while this tick ran, the guard returns `false` and we must
-            // re-hydrate rather than overwrite the job or fail the execution prematurely.
-            let mut stale_timeout_race = false;
-            for job in &post_jobs {
-                if let Some(&before) = pre_tick_statuses.get(&job.job_id) {
-                    if job.status == RunnerJobStatus::TimedOut
-                        && before != RunnerJobStatus::TimedOut
-                    {
-                        let allowed_from: &[RunnerJobStatus] = if before == RunnerJobStatus::Pending
-                        {
-                            &[RunnerJobStatus::Pending]
-                        } else {
-                            &[RunnerJobStatus::Claimed, RunnerJobStatus::Running]
-                        };
-                        let err_msg = job
-                            .result
-                            .as_ref()
-                            .and_then(|r| r.error_message.as_deref())
-                            .unwrap_or("Runner job timed out.");
-                        let transitioned = store
-                            .timeout_job_from_status(job.job_id, allowed_from, err_msg, now)
-                            .await
-                            .map_err(|e| HandlerError::Failed(e.to_string()))?;
-                        if !transitioned && before == RunnerJobStatus::Pending {
-                            stale_timeout_race = true;
-                        }
-                    }
-                }
-            }
-            if stale_timeout_race {
-                if let Some(fresh_exec) = store
-                    .get_execution(execution_id)
-                    .await
-                    .map_err(|e| HandlerError::Failed(e.to_string()))?
-                {
-                    self.engine.upsert_execution(fresh_exec);
-                }
-                let fresh_jobs = store
-                    .list_jobs_for_execution(execution_id)
-                    .await
-                    .map_err(|e| HandlerError::Failed(e.to_string()))?;
-                for (job, assigned_agent_id) in fresh_jobs {
-                    self.engine.upsert_job(job, assigned_agent_id);
-                }
-                return Ok(updated.step_executions.len());
-            }
-
-            let applied = store
-                .upsert_execution_if_active(&updated)
-                .await
-                .map_err(|e| HandlerError::Failed(e.to_string()))?;
-            if applied {
-                for job in post_jobs {
-                    match pre_tick_statuses.get(&job.job_id).copied() {
-                        // Brand-new job created during this tick: insert-only (`DO NOTHING` on conflict).
-                        None => {
-                            let claimer = self.engine.job_claimer(job.job_id);
-                            store
-                                .insert_job_if_new(&job, claimer, updated.next_look_at)
-                                .await
-                                .map_err(|e| HandlerError::Failed(e.to_string()))?;
-                        }
-                        // Explicit cancellation transition from an active status.
-                        Some(before)
-                            if job.status == RunnerJobStatus::Cancelled
-                                && !before.is_terminal() =>
-                        {
-                            let err_msg =
-                                job.result.as_ref().and_then(|r| r.error_message.as_deref());
-                            store
-                                .cancel_job_if_active(job.job_id, err_msg, now)
-                                .await
-                                .map_err(|e| HandlerError::Failed(e.to_string()))?;
-                        }
-                        // Existing Pending/Claimed/Running/terminal job unchanged (or TimedOut already applied):
-                        // NEVER overwrite PG row so concurrent Runner claim/lease/result updates stay intact.
-                        Some(_) => {}
-                    }
-                }
-            } else {
-                // Another replica already finalized (e.g. Cancelled) this execution
-                // while we ran. Do not persist newly created active jobs; cancel any
-                // in-memory jobs and re-hydrate the authoritative terminal state.
-                self.engine.cancel_jobs_for_execution(execution_id);
-                if let Some(terminal) = store
-                    .get_execution(execution_id)
-                    .await
-                    .map_err(|e| HandlerError::Failed(e.to_string()))?
-                {
-                    self.engine.upsert_execution(terminal);
-                }
-            }
-        }
-
-        Ok(updated.step_executions.len())
+            .map(|run| run.step_executions.len())
+            .map_err(|err| HandlerError::Failed(err.to_string()))
     }
-}
 
-#[async_trait]
-impl WorkerJobHandler for RunbookJobExecutor {
-    async fn run(&self, ctx: WorkerJobContext) -> Result<(), HandlerError> {
+    /// Does a job: takes its run as far as it goes. A run deleted since it was queued is no work.
+    async fn do_job(&self, ctx: &WorkerJobContext) -> Result<(Uuid, usize), HandlerError> {
         if ctx.deadline.has_passed() {
             return Err(HandlerError::Timeout(
                 "Runbook:Execute job deadline passed before execution started".to_owned(),
             ));
         }
         let execution_id = Self::parse_execution_id(&ctx.payload)?;
-        self.execute_by_id(execution_id).await.map(|_| ())
+        match self.engine.work_on_run(execution_id).await {
+            Ok(run) => Ok((execution_id, run.step_executions.len())),
+            Err(EngineError::ExecutionNotFound) => {
+                tracing::warn!(%execution_id, "a runbook's run is gone, so its job does nothing");
+                Ok((execution_id, 0))
+            }
+            Err(err) => Err(HandlerError::Failed(err.to_string())),
+        }
+    }
+}
+
+#[async_trait]
+impl WorkerJobHandler for RunbookJobExecutor {
+    async fn run(&self, ctx: WorkerJobContext) -> Result<(), HandlerError> {
+        self.do_job(&ctx).await.map(|_| ())
     }
 }
 
@@ -260,13 +121,7 @@ impl DomainJobExecutor for RunbookJobExecutor {
         _spec: &'static JobSpec,
         ctx: &WorkerJobContext,
     ) -> Result<JobExecutionResult, HandlerError> {
-        if ctx.deadline.has_passed() {
-            return Err(HandlerError::Timeout(
-                "Runbook:Execute job deadline passed before execution started".to_owned(),
-            ));
-        }
-        let execution_id = Self::parse_execution_id(&ctx.payload)?;
-        let steps = self.execute_by_id(execution_id).await?;
+        let (execution_id, steps) = self.do_job(ctx).await?;
         Ok(JobExecutionResult {
             records_processed: u64::try_from(steps).unwrap_or(0),
             summary: format!("runbook execution {execution_id} ticked"),
@@ -279,6 +134,7 @@ mod tests {
     use super::*;
     use crate::engine::{Runbook, RunbookStep, RunbookTriggerType, StartRunbookRequest};
     use crate::governance::RunbookStepType;
+    use chrono::Utc;
     use ou_config::EnvSource;
     use ou_workers::catalog::core_job_catalog;
     use ou_workers::execution::{
@@ -297,7 +153,7 @@ mod tests {
     {
         let (raw_engine, _queue) = RunbookExecutionEngine::in_memory();
         let engine = Arc::new(raw_engine);
-        let exec = Arc::new(RunbookJobExecutor::new(Arc::clone(&engine)).with_timeout_ms(30_000));
+        let exec = Arc::new(RunbookJobExecutor::new(Arc::clone(&engine)));
         assert!(format!("{exec:?}").contains("RunbookJobExecutor"));
 
         let proj_id = Uuid::new_v4();

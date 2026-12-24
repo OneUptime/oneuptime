@@ -506,7 +506,7 @@ async fn live_runbooks_workflows_presented_keys_and_domain_crate_refusals() -> T
                 "runbookNameSnapshot": "DueRB",
                 "status": "Scheduled",
                 "requeueCount": 0,
-                "createdAt": now - ChronoDuration::minutes(20)
+                "updatedAt": now - ChronoDuration::minutes(20)
             }),
         )
         .await?,
@@ -521,7 +521,7 @@ async fn live_runbooks_workflows_presented_keys_and_domain_crate_refusals() -> T
                 "runbookNameSnapshot": "DueRB",
                 "status": "Scheduled",
                 "requeueCount": 5,
-                "createdAt": now - ChronoDuration::hours(2)
+                "updatedAt": now - ChronoDuration::hours(2)
             }),
         )
         .await?,
@@ -939,7 +939,7 @@ async fn presented_keys_rotation_db_errors_and_runbook_stuck_lease_recovery() ->
                 "runbookNameSnapshot": "CatchUpRB",
                 "status": "Scheduled",
                 "requeueCount": 0,
-                "createdAt": now - ChronoDuration::hours(30)
+                "updatedAt": now - ChronoDuration::hours(30)
             }),
         )
         .await?,
@@ -1308,6 +1308,127 @@ async fn presented_keys_rotation_db_errors_and_runbook_stuck_lease_recovery() ->
     }
     .await?;
 
+    Ok(())
+}
+
+/// What the sweep for lost runs did with a run: its status, how often it was queued again, why it
+/// failed, and how many jobs it has in the queue.
+async fn swept_run(
+    pool: &sqlx::PgPool,
+    run: Uuid,
+) -> Result<(String, i32, Option<String>, i64), sqlx::Error> {
+    sqlx::query_as(
+        r#"SELECT e."status", e."requeueCount", e."failureReason",
+                  (SELECT count(*) FROM "ou_jobs" j
+                   WHERE j."queue" = 'Runbook' AND j."status" = 'queued'
+                     AND j."payload"->>'runbookExecutionId' = e."_id"::text)
+           FROM "RunbookExecution" e WHERE e."_id" = $1"#,
+    )
+    .bind(run)
+    .fetch_one(pool)
+    .await
+}
+
+/// A run is lost when it is Scheduled and nothing in the queue will ever take it up. How long it
+/// waits counts from its last write: a person had it go on then, or it was started then.
+#[tokio::test]
+async fn a_run_whose_job_was_lost_is_queued_again_or_fails_and_says_why() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let deps = test_deps(&pool);
+    let queue = PgJobQueue::new(pool.clone());
+    queue.ensure_schema().await?;
+    let project = insert_project(&pool, "LostRuns", true, true)
+        .await?
+        .to_string();
+    let runbook = json!({ "name": "Restart the API", "isEnabled": true, "steps": [] });
+    let runbook = seed_row(&pool, &project, "Runbook", runbook).await?;
+    let now = Utc::now();
+    let seeded = |requeued: i32, created_hours_ago: i64, written_minutes_ago: i64| {
+        let run = json!({
+            "runbookId": runbook,
+            "runbookNameSnapshot": "Restart the API",
+            "status": "Scheduled",
+            "requeueCount": requeued,
+            "createdAt": now - ChronoDuration::hours(created_hours_ago),
+            "updatedAt": now - ChronoDuration::minutes(written_minutes_ago),
+        });
+        let (pool, project) = (&pool, &project);
+        async move {
+            let id = seed_row(pool, project, "RunbookExecution", run).await?;
+            Ok::<Uuid, Box<dyn std::error::Error>>(Uuid::parse_str(&id)?)
+        }
+    };
+    let lost = seeded(0, 1, 6).await?;
+    // Started thirty hours ago, and approved by a person a minute ago.
+    let just_resumed = seeded(3, 30, 1).await?;
+    let lost_again = seeded(3, 2, 6).await?;
+    let lost_long_ago = seeded(0, 25, 24 * 60 + 1).await?;
+    // Their jobs are in the queue, waiting or at work, however long.
+    let still_queued = seeded(0, 30, 30 * 60).await?;
+    let at_work = seeded(0, 30, 30 * 60).await?;
+    queue
+        .enqueue(&ou_jobs::runbook_execution_job(
+            at_work,
+            now,
+            Duration::ZERO,
+        ))
+        .await?;
+    let taken = queue
+        .claim_next("Runbook", "worker", Duration::from_secs(120))
+        .await?
+        .ok_or("no job to take")?;
+    queue
+        .enqueue(&ou_jobs::runbook_execution_job(
+            still_queued,
+            now,
+            Duration::ZERO,
+        ))
+        .await?;
+
+    let handled = requeue_lost_scheduled_runbooks(&deps, &JobDeadline::none()).await?;
+    assert_eq!(handled, 3);
+    let scheduled = |requeued: i32, jobs: i64| ("Scheduled".to_string(), requeued, None, jobs);
+    assert_eq!(swept_run(&pool, lost).await?, scheduled(1, 1));
+    assert_eq!(swept_run(&pool, just_resumed).await?, scheduled(3, 0));
+    assert_eq!(swept_run(&pool, still_queued).await?, scheduled(0, 1));
+    assert_eq!(swept_run(&pool, at_work).await?, scheduled(0, 0));
+    assert_eq!(
+        swept_run(&pool, lost_again).await?,
+        (
+            "Failed".to_string(),
+            3,
+            Some("Queued, but no worker took this run: its job in OneUptime's queue was lost 4 times, and OneUptime stopped queuing it again. Run the runbook again.".to_string()),
+            0
+        )
+    );
+    assert_eq!(
+        swept_run(&pool, lost_long_ago).await?,
+        (
+            "Failed".to_string(),
+            0,
+            Some("Queued, but no worker took this run within 24 hours: its job in OneUptime's queue was lost. Run the runbook again.".to_string()),
+            0
+        )
+    );
+    // Queuing it again is no write of the run: its wait goes on from where it began.
+    let (waits_since, requeued_at): (DateTime<Utc>, Option<DateTime<Utc>>) = sqlx::query_as(
+        r#"SELECT "updatedAt", "lastRequeuedAt" FROM "RunbookExecution" WHERE "_id" = $1"#,
+    )
+    .bind(lost)
+    .fetch_one(&pool)
+    .await?;
+    assert!(now - waits_since > ChronoDuration::minutes(5));
+    assert!(requeued_at.is_some_and(|at| at >= now - ChronoDuration::seconds(1)));
+
+    // It has its job again, and the next pass leaves it alone. A job that ended without taking its
+    // run on is as lost as one that is gone.
+    assert!(queue.ack(taken.id, "worker").await?);
+    let handled = requeue_lost_scheduled_runbooks(&deps, &JobDeadline::none()).await?;
+    assert_eq!(handled, 1);
+    assert_eq!(swept_run(&pool, lost).await?, scheduled(1, 1));
+    let (status, _, reason, _) = swept_run(&pool, at_work).await?;
+    assert_eq!(status, "Failed");
+    assert!(reason.is_some_and(|reason| reason.contains("within 24 hours")));
     Ok(())
 }
 

@@ -657,7 +657,6 @@ impl RunbookStartBackend for PgWorkflowRunbookBackend {
             .enqueue(QueuedRunbookJob {
                 runbook_execution_id: exec_uuid,
                 delay: Duration::ZERO,
-                idempotency_key: Some(format!("workflow-runbook:{exec_uuid}")),
                 enqueued_at: now,
             })
             .await

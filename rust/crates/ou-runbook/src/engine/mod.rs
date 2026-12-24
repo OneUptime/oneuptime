@@ -8,7 +8,7 @@ use crate::governance::{
     RunnerJobOrigin, RunnerJobResult, RunnerJobStatus, JOB_LEASE_MS,
 };
 use crate::js_json::js_truthy;
-use crate::pg_store::{PgRunbookStore, StepRunnerResolution};
+use crate::pg_store::{PgRunbookStore, PgRunbookStoreError, StepRunnerResolution};
 use crate::variables::{
     describe_runbook_variable_problems, fill_http_step_payload,
     get_http_step_ca_certificate_run_refusal, get_http_step_ca_certificate_variable,
@@ -60,10 +60,6 @@ pub const GLOBAL_RUNNER_MAX_STEP_TIMEOUT_MS: u64 = 300_000;
 pub const RUNNER_ALIVE_WINDOW_MS: i64 = 300_000;
 /// Grace window before `Runbook:RequeueLostScheduledRuns` requeues an unstarted `Scheduled` run.
 pub const SCHEDULED_LOST_WINDOW_MS: i64 = 300_000;
-/// Logical queue name on `ou-jobs` for Runbook execution & delayed check-backs.
-pub const RUNBOOK_QUEUE_NAME: &str = "Runbook";
-/// Canonical `ou-workers` job name for Runbook execution ticks.
-pub const RUNBOOK_EXECUTION_JOB_NAME: &str = "Runbook:Execute";
 
 /// Why an AI command is failed at claim: OneUptime AI was turned off for
 /// its project after it was queued (Node's `AI_COMMANDS_OFF_CLAIM_MESSAGE`,
@@ -1016,8 +1012,6 @@ pub struct QueuedRunbookJob {
     pub runbook_execution_id: Uuid,
     /// Delay before worker should inspect this execution (`Duration::ZERO` for immediate wake).
     pub delay: Duration,
-    /// Optional deduplication key.
-    pub idempotency_key: Option<String>,
     /// Enqueue timestamp.
     pub enqueued_at: DateTime<Utc>,
 }
@@ -1126,13 +1120,22 @@ pub enum EngineError {
     Governance(#[from] GovernanceError),
 }
 
+impl From<PgRunbookStoreError> for EngineError {
+    fn from(error: PgRunbookStoreError) -> Self {
+        Self::Storage(error.to_string())
+    }
+}
+
 mod backends;
 mod executor;
 mod jobs_and_sweeps;
+mod pass;
+mod records;
 mod step_type;
 
 use backends::failed_step_result;
 pub use backends::*;
+use executor::RUN_CHANGED_MESSAGE;
 use jobs_and_sweeps::*;
 pub use step_type::AuthoredStepType;
 

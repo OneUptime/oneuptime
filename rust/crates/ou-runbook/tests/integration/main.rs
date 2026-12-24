@@ -59,6 +59,7 @@ mod runner_metrics_tests;
 mod runner_runtime_tests;
 mod runner_ssh_step_tests;
 mod runner_trust_tests;
+mod runs_at_work_tests;
 mod secret_redaction_tests;
 mod server_api_ai_agent_tests;
 mod server_api_ingress_auth_tests;

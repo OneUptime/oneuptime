@@ -288,7 +288,9 @@ async fn webhook_eight_step_security_order_and_secret_rotation(
 
     // Cancel active runs so concurrency clears, then hit Step 6 (per-runbook rate limit = 4/min).
     for id in started_ids {
-        engine.cancel_execution(id, project_id, Some(user_id), Utc::now())?;
+        engine
+            .cancel_execution(id, project_id, Some(user_id), Utc::now())
+            .await?;
     }
     // 2 more succeed (total 4 calls reached per-runbook bucket), next returns 429 + Retry-After.
     let (st_rb_rl, hdrs_rl, _) = send_req(
@@ -576,7 +578,8 @@ async fn non_blocking_runner_parking_cas_rollback_ssrf_http_and_sweepers(
     );
     let paused_version = exec.version;
 
-    // Queue dispatch failure -> 503 AND rolls back execution status & version atomically!
+    // Queue dispatch failure -> 503, and the run waits for its person again. Its version has
+    // grown, as each write of a run has it grow.
     queue.fail_next_enqueue("postgres queue unavailable");
     let (st_rb, _, _) = send_req(
         &app,
@@ -592,7 +595,12 @@ async fn non_blocking_runner_parking_cas_rollback_ssrf_http_and_sweepers(
         after_rollback.status,
         RunbookExecutionStatus::WaitingForManualStep
     );
-    assert_eq!(after_rollback.version, paused_version);
+    assert_eq!(
+        serde_json::to_value(&after_rollback.step_executions)?,
+        serde_json::to_value(&exec.step_executions)?
+    );
+    let paused_again_version = after_rollback.version;
+    assert_eq!(paused_again_version, paused_version + 2);
 
     // Retry manual complete succeeds & writes AuditLog.
     let (st_done, _, _) = send_req(
@@ -600,7 +608,7 @@ async fn non_blocking_runner_parking_cas_rollback_ssrf_http_and_sweepers(
         Method::POST,
         &format!("/runbook/execution/{exec_id}/step/manual/complete"),
         &op_hdrs,
-        serde_json::to_vec(&json!({ "version": paused_version, "note": "approved" }))?,
+        serde_json::to_vec(&json!({ "version": paused_again_version, "note": "approved" }))?,
     )
     .await?;
     assert_eq!(st_done, StatusCode::OK);
@@ -618,7 +626,6 @@ async fn non_blocking_runner_parking_cas_rollback_ssrf_http_and_sweepers(
     let job_id = exec_parked.step_executions[3]
         .runner_job_id
         .ok_or("job id")?;
-    // Verify delayed check-back job was scheduled with 5s claim timeout!
     // The step whose job went to its Runner waits for it, and so does the run.
     let bash = |outcome: &'static str| [("runbook.step.type", "Bash"), ("outcome", outcome)];
     assert_eq!(RUNBOOK_STEP_COUNT.sum_of(&bash("waiting")), 1.0);
@@ -626,14 +633,15 @@ async fn non_blocking_runner_parking_cas_rollback_ssrf_http_and_sweepers(
         RUNBOOK_EXECUTION_COUNT.sum_of(&[("outcome", "waiting")]),
         2.0
     );
+    // The run looks again a second after the 5 seconds a Runner has to take the job.
     let queued_after_park = queue.drain();
     assert_eq!(queued_after_park.len(), 1);
-    assert_eq!(queued_after_park[0].delay, Duration::from_millis(5_000));
+    assert_eq!(queued_after_park[0].delay, Duration::from_secs(6));
 
     // Verify PgRunbookQueueDispatcher converts QueuedRunbookJob cleanly onto "Runbook" queue.
     let pg_enq = PgRunbookQueueDispatcher::to_enqueue_job(&queued_after_park[0]);
     assert_eq!(pg_enq.queue, "Runbook");
-    assert_eq!(pg_enq.delay, Duration::from_millis(5_000));
+    assert_eq!(pg_enq.delay, Duration::from_secs(6));
 
     // Runner claims job via LEGACY alias `/runbook-agent-ingest/claim-next-job`!
     let (st_claim, _, claim_body) = send_req(
@@ -1521,7 +1529,6 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
         QueuedRunbookJob {
             runbook_execution_id: Uuid::new_v4(),
             delay: Duration::ZERO,
-            idempotency_key: None,
             enqueued_at: Utc::now(),
         },
     );

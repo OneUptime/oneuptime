@@ -12,7 +12,7 @@ use ou_runbook::{
     build_router, read_runbook_steps, InMemoryRunbookQueue, PgRunbookStore, Runbook,
     RunbookExecution, RunbookExecutionEngine, RunbookExecutionStatus, RunbookJobExecutor,
     RunbookServerState, RunbookStep, RunbookStepExecutionStatus, RunbookStepType,
-    RunbookTriggerType, StartRunbookRequest,
+    RunbookTriggerType, RunnerJob, StartRunbookRequest,
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -64,6 +64,16 @@ impl Runs {
         self.engine.upsert_runbook(runbook);
         let started = self.engine.start_execution(request, self.now).await?;
         Ok(self.engine.run_execution(started.id, self.now).await?)
+    }
+}
+
+impl Runs {
+    /// The jobs a run's steps sent to Runners.
+    fn jobs_of(&self, run: &RunbookExecution) -> Vec<RunnerJob> {
+        run.step_executions
+            .iter()
+            .filter_map(|state| self.engine.get_job(state.runner_job_id?))
+            .collect()
     }
 }
 
@@ -120,7 +130,7 @@ async fn a_run_carries_out_the_types_a_person_gives_a_step_and_no_other() -> Tes
         assert_eq!(serde_json::to_value(step_type)?, json!(name));
         let run = runs.run(json!([stored_step(&json!(name))])).await?;
         let unknown = format!("Unknown step type: {name}");
-        let jobs = runs.engine.jobs_for_execution(run.id);
+        let jobs = runs.jobs_of(&run);
         if outcomes(&run) == [(RunbookStepExecutionStatus::Failed, Some(unknown.as_str()))] {
             assert_eq!(run.status, RunbookExecutionStatus::Failed);
             assert_eq!(
@@ -295,8 +305,7 @@ async fn a_script_that_is_no_text_is_sent_as_its_text() -> TestResult {
         step["config"]["script"] = script.clone();
         let run = runs.run(json!([step])).await?;
         let scripts: Vec<String> = runs
-            .engine
-            .jobs_for_execution(run.id)
+            .jobs_of(&run)
             .into_iter()
             .map(|job| job.script)
             .collect();
