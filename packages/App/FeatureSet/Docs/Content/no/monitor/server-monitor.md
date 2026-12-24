@@ -144,7 +144,7 @@ oneuptime-infrastructure-agent start
 ```
 :::
 
-Når agenten starter, kontrollerer den den hemmelige nøkkelen hos OneUptime og sender den første rapporten med en gang. Så lenge den ikke når OneUptime, fortsetter den å prøve: på nytt etter 5 sekunder og deretter dobbelt så lenge hver gang, opptil hvert 5. minutt.
+Når agenten starter, kontrollerer den den hemmelige nøkkelen hos OneUptime og sender den første rapporten med en gang. Så lenge den ikke når OneUptime, fortsetter den å prøve: på nytt etter 5 sekunder og deretter dobbelt så lenge hver gang, opptil omtrent en gang i minuttet.
 
 ### Kontroller at den rapporterer
 

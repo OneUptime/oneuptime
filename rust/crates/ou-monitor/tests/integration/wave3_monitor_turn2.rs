@@ -38,8 +38,8 @@ use ou_monitor::ingest_jobs::IngestJob;
 use ou_monitor::monitor_keys::{KeySecrets, MonitorKeys};
 use ou_monitor::monitor_log::{ClickHouseMonitorLogWriter, MonitorLogRecord, MonitorLogWriter};
 use ou_monitor::receiving_coverage::{
-    oldest_waiting_ingest_job, record_ingest_loss_period, record_receiving_heartbeat_at,
-    ReceivingCoverage, ReceivingGapReason,
+    get_receiving_ms, oldest_waiting_ingest_job, record_ingest_loss_period,
+    record_receiving_heartbeat_at, ReceivingCoverage, ReceivingGapReason,
 };
 use ou_monitor::records::MonitorRecords;
 use ou_monitor::telemetry_monitor::{CheckServerOnlineStatusExecutor, ServerMonitorIngestJob};
@@ -1466,11 +1466,11 @@ async fn issue_14208_receiving_coverage_ledgers_backlog_and_sweeps() -> TestResu
     )
     .await?;
 
-    let loss_receiving_mins = coverage
-        .get_receiving_minutes(now - ChronoDuration::minutes(12), now, now)
-        .await?;
+    let since = now - ChronoDuration::minutes(12);
+    let loss_gaps = coverage.get_gaps(since, now, now).await?;
     assert_eq!(
-        loss_receiving_mins, 4,
+        get_receiving_ms(&loss_gaps, since, now) / 60_000,
+        4,
         "12m wall minus 8m overlapping ingest-loss stretch = 4m receiving"
     );
 

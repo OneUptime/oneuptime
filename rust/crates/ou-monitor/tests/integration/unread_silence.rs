@@ -1,6 +1,6 @@
-//! Silence while it cannot be read when OneUptime itself was not receiving (#17766). After an
-//! outage of OneUptime everything was silent for long, so nothing is called silent until that is
-//! known. What is silent in truth is found by the next look.
+//! Silence that nobody can judge yet: while it cannot be read when OneUptime itself was not
+//! receiving (#17766), and after an outage of OneUptime, until whoever reports had the time to come
+//! back (#18698). Nothing is called silent then. What is silent in truth is found by a later look.
 
 use crate::anomalies::Project;
 use crate::complete_monitoring::{
@@ -8,15 +8,20 @@ use crate::complete_monitoring::{
     single_criteria_steps, SeededProject,
 };
 use crate::silent_servers::look_for_silent_servers;
+use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::testing::fresh_pool;
 use ou_domain_core::InMemoryCoreStore;
+use ou_jobs::EnqueueJob;
 use ou_monitor::criteria::{judge_step_async, AsyncJudgeContext, JudgedMonitor};
 use ou_monitor::criteria_types::{extra_check_on, monitor_type};
-use ou_monitor::evaluator::EvaluationError;
-use ou_monitor::incoming_jobs::{CheckHeartbeat, CHECK_HEARTBEAT};
+use ou_monitor::evaluator::{EvaluationError, PgMonitorEvaluator};
+use ou_monitor::incoming_jobs::{
+    CheckHeartbeat, MonitorIngestQueueSink, MonitorSweepEvaluationJob, CHECK_HEARTBEAT,
+};
 use ou_monitor::incoming_request::INCOMING_REQUEST;
+use ou_monitor::ingest_jobs::IngestJob;
 use ou_monitor::receiving_coverage::{record_receiving_heartbeat_at, ReceivingCoverage};
 use ou_monitor::telemetry_monitor::{CheckServerOnlineStatusExecutor, TelemetryMonitorEvaluator};
 use ou_testkit::TestPgDatabase;
@@ -24,9 +29,11 @@ use ou_workers::catalog::JobExecutionResult;
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::execution::JobDeadline;
 use ou_workers::queues::QueueName;
-use serde_json::json;
+use parking_lot::Mutex;
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::error::Error;
+use std::ops::Range;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -142,6 +149,7 @@ struct Watched {
     store: Arc<InMemoryCoreStore>,
     monitors: Vec<Uuid>,
     coverage: ReceivingCoverage,
+    evaluator: PgMonitorEvaluator,
     heartbeats: CheckHeartbeat,
     servers: CheckServerOnlineStatusExecutor,
 }
@@ -191,7 +199,7 @@ impl Watched {
         );
         let servers = CheckServerOnlineStatusExecutor::new(
             pool.clone(),
-            evaluator,
+            evaluator.clone(),
             cache,
             Arc::new(LocalCacheBackend::new(100)),
         );
@@ -202,9 +210,24 @@ impl Watched {
             store,
             monitors,
             coverage,
+            evaluator,
             heartbeats,
             servers,
         }))
+    }
+
+    /// [`Self::last_heard_from`], of two that OneUptime could not hear while it was `away`.
+    async fn of_an_outage(
+        heard_at: DateTime<Utc>,
+        away: Range<DateTime<Utc>>,
+        now: DateTime<Utc>,
+    ) -> Result<Option<Self>, TestError> {
+        let watched = Self::last_heard_from(heard_at).await?;
+        if let Some(Self { pool, .. }) = &watched {
+            received(pool, away.start - ChronoDuration::hours(5), away.start).await?;
+            received(pool, away.end, now).await?;
+        }
+        Ok(watched)
     }
 
     /// Looks for heartbeats that did not come: how many monitors were judged.
@@ -222,6 +245,29 @@ impl Watched {
         look_for_silent_servers(&self.servers, JobDeadline::none()).await
     }
 
+    /// [`Self::look_for_servers`], with the workers of the queue as the judges.
+    async fn look_for_servers_through_the_queue(&self) -> TestResult {
+        let queue = Arc::new(ChecksInQueue::default());
+        let servers = self.servers.clone().with_sweep_queue(queue.clone());
+        look_for_silent_servers(&servers, JobDeadline::none()).await?;
+        let worker = MonitorSweepEvaluationJob::new(self.evaluator.clone());
+        let checks = std::mem::take(&mut *queue.0.lock());
+        for check in checks {
+            worker.apply(&check).await?;
+        }
+        Ok(())
+    }
+
+    /// Which of the two are called offline: the heartbeat monitor, and the server.
+    async fn offline(&self) -> Result<[bool; 2], TestError> {
+        let offline = self.seeded.offline_status_id.to_string();
+        let mut is_offline = [false; 2];
+        for (monitor, is_offline) in self.monitors.iter().zip(&mut is_offline) {
+            *is_offline = current_status(&self.store, *monitor).await? == offline;
+        }
+        Ok(is_offline)
+    }
+
     /// Whether both are called offline, each with its incident, or neither is.
     async fn are_offline(&self) -> Result<bool, TestError> {
         let opened = incidents(&self.pool).await?;
@@ -237,6 +283,24 @@ impl Watched {
             return Ok(false);
         }
         Err(format!("{opened} incidents, {statuses:?}").into())
+    }
+}
+
+/// The checks that a run hands to the workers of the queue.
+#[derive(Debug, Default)]
+struct ChecksInQueue(Mutex<Vec<Value>>);
+
+#[async_trait]
+impl MonitorIngestQueueSink for ChecksInQueue {
+    async fn enqueue(&self, job: &EnqueueJob) -> Result<Option<i64>, String> {
+        self.enqueue_many(std::slice::from_ref(job)).await?;
+        Ok(None)
+    }
+
+    async fn enqueue_many(&self, jobs: &[EnqueueJob]) -> Result<u64, String> {
+        let checks = jobs.iter().map(|job| job.payload["data"].clone());
+        self.0.lock().extend(checks);
+        Ok(jobs.len() as u64)
     }
 }
 
@@ -285,6 +349,82 @@ async fn after_hours_away_the_first_look_opens_nothing() -> TestResult {
     watched.look_for_heartbeats(now).await?;
     watched.look_for_servers().await?;
     assert!(watched.are_offline().await?);
+    Ok(())
+}
+
+/// OneUptime was away for two hours, and an agent of a release before 18.8 may pause for more than
+/// five minutes before it reports again (#18698). Its server is called offline once it had that
+/// time. Nobody waits for the server of a newer agent, which asks again within two minutes, or for
+/// one that was silent before OneUptime was away.
+#[tokio::test]
+async fn a_server_is_not_called_offline_before_its_agent_had_the_time_to_report() -> TestResult {
+    const AWAY: i64 = 2 * 60 * 60;
+    let before = -AWAY - 20;
+    // The agent's release, when the server was last heard of and when it is looked for, both in
+    // seconds after OneUptime was back, and whether it is offline.
+    for (release, heard, looked, is_offline) in [
+        (Some("18.7.6"), before, 310, false),
+        (None, before, 310, false),
+        (Some("18.7.6"), before, 380, true),
+        (None, before, 380, true),
+        // The report came in the last moment.
+        (Some("18.7.6"), 350, 380, false),
+        (Some("18.8.0"), before, 310, true),
+        (Some("18.7.6"), -AWAY - 600, 150, true),
+    ] {
+        for is_queued in [false, true] {
+            let now = Utc::now();
+            let back_at = now - ChronoDuration::seconds(looked);
+            let heard_at = back_at + ChronoDuration::seconds(heard);
+            let away = back_at - ChronoDuration::seconds(AWAY)..back_at;
+            let Some(watched) = Watched::of_an_outage(heard_at, away, now).await? else {
+                return Ok(());
+            };
+            sqlx::query(r#"UPDATE "Monitor" SET "serverMonitorResponse" = $2 WHERE "_id" = $1"#)
+                .bind(watched.monitors[1])
+                .bind(json!({ "agentVersion": release }))
+                .execute(&watched.pool)
+                .await?;
+            if is_queued {
+                watched.look_for_servers_through_the_queue().await?;
+            } else {
+                watched.look_for_servers().await?;
+            }
+            let [_, found] = watched.offline().await?;
+            assert_eq!(found, is_offline, "{release:?}: {heard}, {looked}");
+        }
+    }
+    Ok(())
+}
+
+/// A job that calls every nine minutes is watched with a window of ten. The call that was due in a
+/// short outage of OneUptime is lost, for the job sends nothing twice, and the next one comes nine
+/// minutes later: nobody is paged before it had the time to come (#18698).
+#[tokio::test]
+async fn a_call_that_was_lost_in_an_outage_is_no_silence() -> TestResult {
+    // When it was last heard of and when it is looked for, both in seconds after OneUptime was
+    // back, and whether it is offline.
+    for (heard, looked, is_offline) in [
+        (-630, 420, false),
+        // The next one came.
+        (450, 500, false),
+        (450, 1_200, true),
+        // It did not come.
+        (-630, 730, true),
+        // It was silent before OneUptime was away.
+        (-900, 60, true),
+    ] {
+        let now = Utc::now();
+        let back_at = now - ChronoDuration::seconds(looked);
+        let heard_at = back_at + ChronoDuration::seconds(heard);
+        let away = back_at - ChronoDuration::seconds(150)..back_at;
+        let Some(watched) = Watched::of_an_outage(heard_at, away, now).await? else {
+            return Ok(());
+        };
+        watched.look_for_heartbeats(now).await?;
+        let [found, _] = watched.offline().await?;
+        assert_eq!(found, is_offline, "{heard}, {looked}");
+    }
     Ok(())
 }
 

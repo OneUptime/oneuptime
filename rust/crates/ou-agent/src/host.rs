@@ -4,7 +4,7 @@
 //! and `/server-monitor/response/ingest/<key>` endpoints:
 //! - Exact `ServerMonitorReport` JSON schema wrapped in `{"serverMonitorResponse": ...}`
 //! - Gzipped POST every 30s with startup jitter `[0, 10s)` and exponential backoff
-//! - Key verification retries 408/429/5xx/network doubling `5s -> 5m`, exits on 4xx or refused redirect
+//! - Key verification retries 408/429/5xx/network doubling `5s -> 1m`, exits on 4xx or refused redirect
 //! - Watched processes sync (max 50/kind, max 4096 B/value, trimmed & lowercased)
 //! - Native Linux `/proc` & `/sys` readers (zero `unsafe`)
 

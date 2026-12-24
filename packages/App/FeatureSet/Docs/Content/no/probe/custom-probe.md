@@ -734,7 +734,7 @@ Når ID-en tilhører en sonde, men nøkkelen ikke er dens nøkkel, sier sondens 
 :::
 
 :::details Sonden startet mens OneUptime ikke kunne nås
-Den fortsetter å prøve, og kobler til så snart OneUptime svarer: 30 sekunder etter den første feilen, deretter dobbelt så lenge etter hver feil, opptil hvert 5. minutt. Hver feil logges med hva som gikk galt og når sonden prøver igjen, og begynner med `Failed to register probe`. Til den kobler til, svarer `/status/ready` at den ikke er registrert ennå.
+Den fortsetter å prøve, og kobler til så snart OneUptime svarer: 30 sekunder etter den første feilen, deretter omtrent en gang i minuttet. Hver feil logges med hva som gikk galt og når sonden prøver igjen, og begynner med `Failed to register probe`. Til den kobler til, svarer `/status/ready` at den ikke er registrert ennå.
 :::
 
 :::details Sonden er Frakoblet etter at verten startet på nytt

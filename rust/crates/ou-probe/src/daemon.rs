@@ -324,6 +324,9 @@ fn next_check_of(
     }
 }
 
+/// How often the probe tells OneUptime that it is alive.
+pub const ALIVE_INTERVAL: Duration = Duration::from_secs(60);
+
 /// Interval between SNMPv3 trap receiver user syncs (`SyncSnmpTrapReceiver.ts`: 30 seconds).
 const DEFAULT_SNMP_TRAP_SYNC_INTERVAL: Duration = Duration::from_secs(30);
 
@@ -439,7 +442,7 @@ impl ProbeDaemon {
             snmp_trap_receiver,
             closed_ports: ClosedPorts::default(),
             poll_interval: Duration::from_secs(5),
-            alive_interval: Duration::from_secs(60),
+            alive_interval: ALIVE_INTERVAL,
             snmp_trap_sync_interval: DEFAULT_SNMP_TRAP_SYNC_INTERVAL,
             auxiliary_fast_interval: Duration::from_secs(10),
             auxiliary_minute_interval: Duration::from_secs(60),
@@ -1953,7 +1956,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_probe_shut_down_while_it_waits_to_register_again_stops() -> TestResult {
-        // Port 1 is closed: no answer, so the probe waits 30 seconds to try again.
+        // Port 1 is closed: no answer, so the probe waits 30 to 36 seconds to try again.
         let cfg = daemon_config("http://127.0.0.1:1", &[])?;
         let (runtime, shutdown) = runtime_and_shutdown();
         let gate = runtime.gate().clone();
@@ -1962,7 +1965,7 @@ mod tests {
         let run = tokio::spawn(daemon.run_with_shutdown(runtime, shutdown.subscribe()));
         let failed = "WARN message=Failed to register probe with OneUptime at http://127.0.0.1:1/probe-ingest (attempt 1): error sending request for url (http://127.0.0.1:1/probe-ingest/alive): ";
         wait_until(&|| logs.count(failed) == 1).await?;
-        assert_eq!(logs.count("Trying again in 30 seconds: "), 1);
+        assert_eq!(logs.count("Trying again in 3"), 1);
         shutdown.trigger(&gate);
         let stopped = joined(run).await??;
         assert!(stopped.starts_with("stopped probe 127.0.0.1:"), "{stopped}");
