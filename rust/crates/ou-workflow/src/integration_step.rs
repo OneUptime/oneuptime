@@ -4,6 +4,7 @@
 //! [`crate::components::IntegrationBackend`] with optional exponential backoff
 //! retry (`retry-count` and `retry-delay-ms`, Node's `RetryHelper.ts`).
 
+use ou_config::js_json::JsValue;
 use ou_runtime::job_places::WaitsOutside;
 use std::time::Duration;
 
@@ -122,7 +123,7 @@ pub(crate) async fn run_integration_step(
         let reason = outcome
             .return_values
             .get("error")
-            .and_then(Value::as_str)
+            .and_then(JsValue::as_str)
             .unwrap_or_default();
         if !is_retryable_error_message(reason) {
             return Ok(outcome);
@@ -195,7 +196,7 @@ mod tests {
             .cloned()
             .unwrap_or_default();
         let outcome = run_integration_step(component_id, &args, &mut harness.context()).await?;
-        Ok((outcome.execute_port, outcome.return_values))
+        Ok((outcome.execute_port, outcome.return_values.into()))
     }
 
     #[tokio::test]

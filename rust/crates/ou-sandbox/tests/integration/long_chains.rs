@@ -2,7 +2,9 @@
 //! stands before it, and the parser, which reads them in a loop, does not count them as nesting:
 //! a chain may be as deep as a script is long.
 
+use ou_config::js_json;
 use ou_sandbox::{SandboxOptions, SandboxResult, SandboxRunner};
+use serde_json::json;
 
 /// About as many tokens as a script may have.
 const TOKENS: usize = 190_000;
@@ -38,7 +40,7 @@ async fn a_chain_that_runs_ends_with_a_value_or_an_error() {
         .await;
         let ended = ran
             .script_error
-            .unwrap_or_else(|| ran.return_value.to_string());
+            .unwrap_or_else(|| js_json::stringify(&ran.return_value));
         assert!(
             ["\"function\"", "\"number\"", "\"string\""].contains(&ended.as_str())
                 || ended.contains("Maximum call stack size exceeded"),
@@ -52,7 +54,7 @@ async fn a_chain_nobody_runs_is_let_go_of() {
     for (link, chain) in chains() {
         let ran = run(&format!("function never() {{ return {chain}; }} return 1;")).await;
         assert_eq!(ran.script_error, None, "{link}");
-        assert_eq!(ran.return_value, 1, "{link}");
+        assert_eq!(ran.return_value, json!(1), "{link}");
     }
 }
 
@@ -65,7 +67,7 @@ async fn a_chain_of_a_thousand_calls_gives_its_value() {
     ))
     .await;
     assert_eq!(ran.script_error, None);
-    assert_eq!(ran.return_value, 2_000);
+    assert_eq!(ran.return_value, json!(2_000));
 }
 
 /// What failed is named as the script has it, also where that never ran.

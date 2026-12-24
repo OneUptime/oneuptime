@@ -500,7 +500,7 @@ async fn page_users_and_policy_steps_work_with_fallback_store() {
         .await
         .unwrap_or_else(|e| ComponentRunOutcome::ok("err", json!({ "e": e.to_string() })));
     assert_eq!(u_out.execute_port, "success");
-    assert!(u_out.return_values["alert-id"].is_string());
+    assert!(u_out.return_values["alert-id"].as_str().is_some());
 
     let policy_args = json!({
         "on-call-policies": [policy_id],

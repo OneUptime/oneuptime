@@ -54,7 +54,7 @@ pub(crate) fn run_sleep(args: &Map<String, Value>, logs: &mut Vec<String>) -> Co
         js::number_to_string(sleep_ms)
     ));
     ComponentRunOutcome {
-        return_values: json!({}),
+        return_values: json!({}).into(),
         execute_port: "out".to_string(),
         execute_port_reason: None,
         suspend_for_ms: Some(sleep_ms as u64),
