@@ -844,6 +844,7 @@ pub(super) async fn create_sso_or_provider_user(
         name: name.unwrap_or_default().to_string(),
         timezone: None,
         clock_format: None,
+        language: None,
         profile_pic_id: None,
         password_hash: hash,
         password_salt: Some(salt),
@@ -1051,17 +1052,19 @@ pub(super) async fn complete_project_sso_login(
                     project_id.to_string(),
                     provider_id.to_string(),
                 );
+                let origin = meta.origin.clone();
                 let after_answer = state.after_answer.clone();
                 after_answer.run(async move {
                     let (kind, project, provider) = (&kind, &project, &provider);
                     match existing {
                         Some(user) => {
-                            request_confirmation(&state, &user, kind, project, provider).await
+                            request_confirmation(&state, &user, kind, project, provider, &origin)
+                                .await
                         }
                         None => {
                             let name = name.as_deref();
                             let ask = request_confirmation_for_new_account;
-                            ask(&state, &email, name, kind, project, provider).await
+                            ask(&state, &email, name, kind, project, provider, &origin).await
                         }
                     }
                 });
