@@ -4,7 +4,8 @@
 use crate::anomalies::Project;
 use crate::checks_at_once::clickhouse_that_says;
 use crate::complete_monitoring::{
-    build_evaluator_and_store, ids_of_project, single_criteria_steps,
+    build_evaluator_and_store, current_status, ids_of_project, single_criteria_steps,
+    steps_of_template,
 };
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_analytics_api::promql_loki::{EvalSeries, PromqlEvaluator, PromqlExpression, PromqlTimes};
@@ -412,6 +413,166 @@ async fn a_series_is_named_as_node_named_it() -> TestResult {
             .collect();
         assert_eq!(made_of, expected.iter().collect::<Vec<_>>(), "{written}");
     }
+    Ok(())
+}
+
+/// Queues of a project, more of them than one check carries over an hour: their names end in their
+/// numbers. Each has a point at `at`, of the value that `value_of` gives it.
+async fn fill_queues(
+    project: &Project,
+    numbers: impl Iterator<Item = usize>,
+    at: DateTime<Utc>,
+    value_of: impl Fn(usize) -> f64,
+) -> TestResult {
+    let rows = numbers.map(|number| {
+        let point = json!({
+            "name": "queue.depth", "metricPointType": "Gauge", "value": value_of(number),
+            "attributes": { "queue": format!("q-{number:04}") },
+        });
+        project.row(Uuid::nil(), "time", at, point)
+    });
+    project
+        .insert("MetricItemV3", &rows.collect::<Vec<Value>>())
+        .await
+}
+
+const QUEUES: usize = 1_100;
+
+/// A monitor of those queues that looks back over an hour. A queue that stays above 1,000 takes it
+/// offline and opens an incident, and one that was below 10 brings it back.
+async fn monitor_of_queues(project: &Project) -> Result<Uuid, TestError> {
+    let compared = |filter_type: &str, value: u32, aggregation: &str| {
+        json!([{
+            "checkOn": "Metric Value", "filterType": filter_type, "value": value,
+            "metricMonitorOptions": { "metricAggregationType": aggregation },
+        }])
+    };
+    let criteria = |name: &str, status: &str, filters: Value, incidents: Value| {
+        json!({
+            "_type": "MonitorCriteriaInstance",
+            "value": {
+                "id": name, "name": name, "description": "",
+                "filterCondition": "All", "filters": filters,
+                "changeMonitorStatus": true, "monitorStatusId": status,
+                "createIncidents": name == "Full", "incidents": incidents,
+                "createAlerts": false, "alerts": [],
+            },
+        })
+    };
+    let incident = json!([{
+        "id": "full", "title": "A queue is full", "description": "",
+        "incidentSeverityId": "33333333-3333-4333-8333-333333333333", "autoResolveIncident": true,
+    }]);
+    let (online, offline) = (
+        "11111111-1111-4111-8111-111111111111",
+        "22222222-2222-4222-8222-222222222222",
+    );
+    let template = json!({
+        "config": {
+            "rollingTime": "Past 1 Hour",
+            "queryLanguage": "PromQL",
+            "promQLQuery": "last_over_time(queue_depth[2h])",
+            "metricViewConfig": { "queryConfigs": [] },
+        },
+        "criteria": [
+            criteria("Full", offline, compared("Greater Than", 1_000, "Minimum Value"), incident),
+            criteria("Empty", online, compared("Less Than", 10, "Minimum Value"), json!([])),
+        ],
+    });
+    let steps = steps_of_template(&project.seeded, "metricMonitor", &template)?;
+    project
+        .monitor_with_steps(monitor_type::METRICS, steps)
+        .await
+}
+
+/// The series of the incidents that are open, one that stands for several as "several".
+async fn open_incidents(project: &Project) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT COALESCE(incident."seriesLabels"->>'queue', 'several') FROM "Incident" incident
+           JOIN "IncidentState" state ON state."_id" = incident."currentIncidentStateId"
+           WHERE incident."projectId" = $1 AND NOT state."isResolvedState"
+           ORDER BY 1"#,
+    )
+    .bind(project.seeded.project_id)
+    .fetch_all(&project.pool)
+    .await
+}
+
+/// A check carries only so many points. Every series is judged all the same: the last one opens
+/// its incident, keeps the monitor offline while it is between the two criteria, and brings it
+/// back.
+#[tokio::test]
+async fn the_last_of_many_series_is_judged_like_the_first() -> TestResult {
+    let Some(project) = Project::open().await? else {
+        return Ok(());
+    };
+    let last = QUEUES - 1;
+    let long_ago = project.now - ChronoDuration::minutes(61);
+    let value_of = |number| if number == last { 1_500.0 } else { 500.0 };
+    fill_queues(&project, 0..QUEUES, long_ago, value_of).await?;
+    let monitor = monitor_of_queues(&project).await?;
+    let (online, offline) = (
+        project.seeded.online_status_id.to_string(),
+        project.seeded.offline_status_id.to_string(),
+    );
+
+    let name = format!("q-{last:04}");
+    for (minute, new_value, open, status) in [
+        (0, None, &[name.as_str()][..], &offline),
+        (1, Some(500.0), &[], &offline),
+        (2, None, &[], &offline),
+        (3, Some(5.0), &[], &online),
+    ] {
+        let at = project.now + ChronoDuration::minutes(minute);
+        if let Some(value) = new_value {
+            let just_before = at - ChronoDuration::seconds(30);
+            fill_queues(&project, last..QUEUES, just_before, |_| value).await?;
+        }
+        project.judge(monitor, at).await?;
+        assert_eq!(open_incidents(&project).await?, open, "minute {minute}");
+        let is_now = current_status(&project.store, monitor).await?;
+        assert_eq!(&is_now, status, "minute {minute}");
+        let log = project.log_of_check(monitor, at).await?;
+        let summary = &log["evaluationSummary"];
+        assert_eq!(summary["seriesJudged"], QUEUES, "minute {minute}");
+        let events = summary["events"].as_array().ok_or("events")?;
+        let is_left_out = |event: &Value| event["type"] == "series-left-out";
+        assert!(!events.iter().any(is_left_out), "{events:?}");
+    }
+    Ok(())
+}
+
+/// When more series fail than one check carries, the monitor's log says how many were left out.
+/// What is open for one of those stays open: nobody knows whether it is over.
+#[tokio::test]
+async fn what_is_open_for_a_series_that_is_left_out_stays_open() -> TestResult {
+    let Some(project) = Project::open().await? else {
+        return Ok(());
+    };
+    let monitor = monitor_of_queues(&project).await?;
+    let just_before = project.now - ChronoDuration::seconds(30);
+    fill_queues(&project, 0..QUEUES, just_before, |_| 1_500.0).await?;
+    // With a point each, one check carries them all: an incident for each of the first fifty, and
+    // one for the others.
+    project.judge(monitor, project.now).await?;
+    let first_fifty = (0..50).map(|number| format!("q-{number:04}"));
+    let open: Vec<String> = first_fifty.chain(["several".to_string()]).collect();
+    assert_eq!(open_incidents(&project).await?, open);
+
+    // An hour later each has sixty, and the first fifty queues are empty.
+    let later = project.now + ChronoDuration::minutes(60);
+    let just_before = later - ChronoDuration::seconds(30);
+    fill_queues(&project, 0..50, just_before, |_| 5.0).await?;
+    project.judge(monitor, later).await?;
+    assert_eq!(open_incidents(&project).await?, open);
+    let said = project.events_of_check(monitor, later).await?;
+    let said = said.iter().find(|event| event["type"] == "series-left-out");
+    assert_eq!(
+        said.ok_or("a word on those left out")?["message"],
+        "More series meet a criteria, or have an incident or alert open, than one check can act on. \
+         100 of them were left out: nothing opened or resolved for them. Aggregate the expression, \
+         add label matchers, or shorten its time range."
+    );
     Ok(())
 }
 
