@@ -14,6 +14,7 @@ pub mod aws_stream_stack;
 pub mod batch_meter;
 pub mod billable;
 pub mod billing_admission;
+pub mod budget_ceiling;
 pub mod budget_gate;
 pub mod cache_generations;
 mod change_detection;
