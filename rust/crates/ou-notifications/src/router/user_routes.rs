@@ -35,7 +35,7 @@ use crate::email::{send_even_without_images, EmailMessage};
 use crate::email_address::new_email;
 use crate::email_service::{EmailSendOptions, OutgoingEmail};
 use crate::email_settings::{js_text, project_smtp_config_to_email_server, MailTransportType};
-use crate::email_templates::EmailEnvelope;
+use crate::email_templates::{EmailEnvelope, ONEUPTIME_PRODUCT_NAME};
 use crate::messaging_push::PushDeliveryLevel;
 use crate::push_support::{
     build_expo_push_client, push_failure_reason, push_provider, send_push_to_device,
@@ -45,7 +45,9 @@ use crate::sending_health::{
     ServerSendingChannel, ServerSendingFailureScope, ServerSendingOutcome,
 };
 use crate::telephony_config::ServerTelephonyConfig;
-use crate::voice_sms::{telephony_failure_reason, OutgoingMessage, Sender, TwimlStep};
+use crate::voice_sms::{
+    telephony_failure_reason, CallWords, MessageAbout, OutgoingMessage, Sender, TwimlStep,
+};
 
 // ============================================================================
 // Constants matching Node's Common/Types
@@ -67,7 +69,7 @@ const SERVER_TEST_PHONE_INVALID: &str =
 const SERVER_TEST_SMS_TEXT: &str =
     "This is a test SMS from your OneUptime server. SMS notifications from this server are working.";
 const SERVER_TEST_CALL_TEXT: &str =
-    "This is a test call from your OneUptime server. Voice calls from this server are working.";
+    "This is a test call from {{product}}. Calls from this server work.";
 const SERVER_TEST_PUSH_TITLE: &str = "Test push from OneUptime";
 const SERVER_TEST_PUSH_TEXT: &str =
     "This is a test push from your OneUptime server. Push notifications from this server reach this device.";
@@ -546,20 +548,10 @@ async fn send_server_test(
     language: &str,
     request_id: &str,
 ) -> Response {
-    let (channel, measured, sending, text) = if is_call {
-        (
-            "Call",
-            DeliveryChannel::Call,
-            ServerSendingChannel::Call,
-            SERVER_TEST_CALL_TEXT,
-        )
+    let (channel, measured, sending) = if is_call {
+        ("Call", DeliveryChannel::Call, ServerSendingChannel::Call)
     } else {
-        (
-            "SMS",
-            DeliveryChannel::Sms,
-            ServerSendingChannel::Sms,
-            SERVER_TEST_SMS_TEXT,
-        )
+        ("SMS", DeliveryChannel::Sms, ServerSendingChannel::Sms)
     };
     let server = match &state.data_store {
         Some(store) => match store.load_server_telephony_config().await {
@@ -586,31 +578,50 @@ async fn send_server_test(
         }
     };
 
-    let say = TwimlStep::Say {
-        message: text.to_owned(),
+    let words = CallWords {
+        language,
+        write: &|translator, _| {
+            let product = [("product", ONEUPTIME_PRODUCT_NAME)];
+            let message = translator.translate_template(SERVER_TEST_CALL_TEXT, &product);
+            let steps = vec![
+                TwimlStep::Say {
+                    message: message.clone(),
+                },
+                TwimlStep::Hangup,
+            ];
+            (message, steps)
+        },
     };
+    let call = words.through(&sender);
     let (sent, dispatch) = match sender {
         Sender::Twilio(sender) => {
             let dispatch = DeliveryDispatch::start(measured).via(DeliveryProvider::Twilio);
             let twilio = message_senders::twilio_client(state, &sender);
             let sent = if is_call {
-                let voice = sender.account.call_voice.as_deref();
-                let steps = [say, TwimlStep::Hangup];
                 twilio
-                    .make_call(to, &steps, language, voice, None, None)
+                    .make_call(to, &call.steps, call.language, call.voice, None, None)
                     .await
             } else {
-                twilio.send_sms(to, text, None).await
+                twilio.send_sms(to, SERVER_TEST_SMS_TEXT, None).await
             };
             (sent.map(drop), dispatch)
         }
         Sender::Other(provider) => {
             let provider = provider.for_message(OutgoingMessage {
                 is_call,
-                steps: &[say],
-                language,
+                about: MessageAbout {
+                    in_language: call.in_language.clone(),
+                    ..MessageAbout::default()
+                },
+                steps: &call.steps,
+                language: call.language,
                 ..OutgoingMessage::default()
             });
+            let text = if is_call {
+                &call.plain
+            } else {
+                SERVER_TEST_SMS_TEXT
+            };
             let dispatch = DeliveryDispatch::start(measured).via(provider.kind.delivery_provider());
             let sent = state
                 .alternative_dispatcher

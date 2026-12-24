@@ -167,7 +167,7 @@ pub use voice_sms::{
     compute_twilio_signature, get_call_voice, get_call_voice_for_language,
     get_record_number_speech, get_speech_parts, get_spoken_call_voice, is_ssml_voice,
     is_twilio_twiml_or_voice_error, mask_twilio_account_sid, render_speech_as_text,
-    render_speech_as_twiml_ssml, resolve_polly_voice_id, resolve_spoken_voice,
+    render_speech_as_twiml_ssml, resolve_polly_voice_id,
     rewrite_twilio_public_path, sign_sinch_voice_request, sign_sip_voice_gateway_payload,
     sign_vonage_jwt, strip_leading_plus, to_spoken_text, verify_gateway_status_callback,
     verify_plivo_v3_signature, verify_sip_voice_gateway_signature, verify_twilio_webhook_signature,
@@ -176,7 +176,7 @@ pub use voice_sms::{
     CallAndSmsGatewayClient, CallAndSmsGatewayEvent, CallSpeechOptions, CallVoiceGender,
     CallVoiceProvider, CatalogCallVoice, GatewayActionLinks, GatewayInLanguage,
     GatewayPayloadInput, GatewaySendOutcome, ProviderDispatchResult, PurchasedPhoneNumber,
-    SpeechPart, SpokenVoice, TelephonyError, TelephonyProviderKind, TwilioClient, TwimlStep,
+    SpeechPart, TelephonyError, TelephonyProviderKind, TwilioClient, TwimlStep,
     CALL_CODE_CHARACTER_SEPARATOR, CALL_CODE_PAUSE, CALL_LANGUAGE_VOICES, CALL_VOICES,
     ONEUPTIME_SPOKEN_NAME,
 };

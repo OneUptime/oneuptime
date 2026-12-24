@@ -2,6 +2,7 @@
 
 use chrono::Utc;
 use ou_delivery_ledger::{DeliveryChannel, DeliveryDispatch, DeliveryProvider};
+use ou_i18n::DEFAULT_LANGUAGE;
 use ou_notifications::delivery_reports::with_provider_config;
 use ou_notifications::email_log::{clip_text, redact_subscription_credentials};
 // A project's paid messaging - its channel switches, its balance and what each message costs -
@@ -19,8 +20,8 @@ use ou_notifications::sending_health::{
 use ou_notifications::telephony_config::ServerTelephonyConfig;
 use ou_notifications::twilio_numbers::PassedOver;
 use ou_notifications::voice_sms::{
-    AlternativeProviderConfig, MessageAbout, OutgoingMessage, ProviderOwner, Sender,
-    TelephonyProviderKind, TwimlStep,
+    AlternativeProviderConfig, CallWords, MessageAbout, OutgoingMessage, ProviderOwner, Sender,
+    SpokenCall, TelephonyProviderKind, TwimlStep,
 };
 use ou_runtime::job_places::WaitsOutside;
 use serde_json::{json, Value};
@@ -47,18 +48,11 @@ pub(super) struct SmsLogEntry<'a> {
     pub(super) attempts: i32,
 }
 
-struct CallScript<'a> {
-    to_number: &'a str,
-    plain_message: &'a str,
-    steps: &'a [TwimlStep],
-    language: &'a str,
-    voice: Option<&'a str>,
-}
-
 struct CallDispatchInput<'a> {
     call_log_id: Option<Uuid>,
     callback_token: &'a str,
-    script: &'a CallScript<'a>,
+    to_number: &'a str,
+    call: &'a SpokenCall,
     about: &'a NotificationAbout,
 }
 
@@ -97,6 +91,16 @@ fn unsent(log_status: &str, why: String) -> ChannelDeliveryOutcome {
         provider_id: None,
         cost_cents: 0,
     }
+}
+
+/// What the log keeps of a call: what it says, and what a provider that asks for the words once
+/// the call is answered has to know.
+fn call_data_of(call: &SpokenCall) -> Value {
+    json!({
+        "message": call.plain,
+        "language": call.language,
+        "stepCount": call.steps.len(),
+    })
 }
 
 /// The log reports about a message name it by, with the token that lets them in.
@@ -160,7 +164,7 @@ impl ChannelDispatcher {
             return blocked;
         }
 
-        let sender = match self.own_or_servers(own, to_number, false).await {
+        let sender = match self.own_or_servers(own, to_number, false, about).await {
             Ok(sender) => sender,
             Err(why) => {
                 return self
@@ -257,17 +261,25 @@ impl ChannelDispatcher {
         own: OwnSender,
         to: &str,
         is_call: bool,
+        about: &NotificationAbout,
     ) -> Result<Sender, String> {
         let passed_over = match own {
             Ok(sender) => return Ok(sender),
             Err(passed_over) => passed_over,
         };
-        ServerTelephonyConfig::read(&self.pool, &self.env)
+        let server = ServerTelephonyConfig::read(&self.pool, &self.env)
             .await
             .map_err(|error| {
                 format!("Could not read this server's SMS and call settings: {error}")
-            })?
-            .sender(to, is_call, passed_over)
+            })?;
+        let mut sender = server.sender(to, is_call, passed_over)?;
+        if is_call {
+            let (project, is_billed) = (about.project_id, self.billing_enabled);
+            server
+                .speak_for_project(&mut sender, project, &self.pool, is_billed)
+                .await;
+        }
+        Ok(sender)
     }
 
     /// An SMS nothing sends, and why, which its page says too.
@@ -417,10 +429,13 @@ impl ChannelDispatcher {
     ) -> Result<String, String> {
         delivery.set_provider(other.kind.delivery_provider());
         let is_call = message.is_call;
-        let about = self.told_about(other.kind, about).await;
+        let told = self.told_about(other.kind, about).await;
         let provider = other.for_message(OutgoingMessage {
             public_url: &self.public_base_url,
-            about,
+            about: MessageAbout {
+                in_language: message.about.in_language.clone(),
+                ..told
+            },
             ..message
         });
         self.alternative_dispatcher
@@ -454,6 +469,7 @@ impl ChannelDispatcher {
             project,
             is_sensitive: about.is_sensitive,
             links: about.page_links.clone(),
+            in_language: None,
         }
     }
 
@@ -717,31 +733,35 @@ impl ChannelDispatcher {
         }
     }
 
-    /// Places a voice call with project channel gating, billing/balance checks,
-    /// `CallLog` persistence (`userOnCallLogTimelineId`), alternative telephony
-    /// & Twilio `<Gather>` TwiML support, balance deduction, and timeline CAS.
+    /// Calls `to_number` and says `plain_message`, step by step as `steps` have it, in English.
+    /// The project's switch for calls and its balance are asked first, and the call is logged
+    /// with how it goes on; the page it is for hears of it too (`CallService.makeCall`).
     pub async fn make_call(
         &self,
         to_number: &str,
         plain_message: &str,
         steps: &[TwimlStep],
-        language: &str,
-        voice: Option<&str>,
+        about: &NotificationAbout,
+    ) -> ChannelDeliveryOutcome {
+        let words = CallWords {
+            language: DEFAULT_LANGUAGE,
+            write: &|_, _| (plain_message.to_owned(), steps.to_vec()),
+        };
+        self.make_call_in_their_language(to_number, &words, about)
+            .await
+    }
+
+    /// The same in the language of the person it calls, where the account the call goes out on has
+    /// a voice for it, else in English.
+    pub async fn make_call_in_their_language(
+        &self,
+        to_number: &str,
+        words: &CallWords<'_>,
         about: &NotificationAbout,
     ) -> ChannelDeliveryOutcome {
         let mut delivery = self.start_delivery(DeliveryChannel::Call, about);
         let outcome = self
-            .make_call_measured(
-                &CallScript {
-                    to_number,
-                    plain_message,
-                    steps,
-                    language,
-                    voice,
-                },
-                about,
-                &mut delivery,
-            )
+            .make_call_measured(to_number, words, about, &mut delivery)
             .await;
         delivery.end_as_sent(outcome.sent);
         outcome
@@ -749,21 +769,18 @@ impl ChannelDispatcher {
 
     async fn make_call_measured(
         &self,
-        script: &CallScript<'_>,
+        to_number: &str,
+        words: &CallWords<'_>,
         about: &NotificationAbout,
         delivery: &mut DeliveryDispatch,
     ) -> ChannelDeliveryOutcome {
-        let to_number = script.to_number;
-        let call_data = json!({
-            "message": script.plain_message,
-            "language": script.language,
-            "stepCount": script.steps.len(),
-        });
+        // For the log of a call that nothing places.
+        let unsaid = call_data_of(&words.in_english());
         let own = match self.own_sender(to_number, true, about).await {
             Ok(own) => own,
             Err(why) => {
                 return self
-                    .call_without_sender(to_number, &call_data, why, about)
+                    .call_without_sender(to_number, &unsaid, why, about)
                     .await
             }
         };
@@ -775,7 +792,7 @@ impl ChannelDispatcher {
         if let Some(blocked) = self
             .check_call_project_gate(
                 to_number,
-                &call_data,
+                &unsaid,
                 cost_cents,
                 should_charge,
                 about,
@@ -786,14 +803,16 @@ impl ChannelDispatcher {
             return blocked;
         }
 
-        let sender = match self.own_or_servers(own, to_number, true).await {
+        let sender = match self.own_or_servers(own, to_number, true, about).await {
             Ok(sender) => sender,
             Err(why) => {
                 return self
-                    .call_without_sender(to_number, &call_data, why, about)
+                    .call_without_sender(to_number, &unsaid, why, about)
                     .await
             }
         };
+        let call = words.through(&sender);
+        let call_data = call_data_of(&call);
         let owner = sender.owner().clone();
         let callback_token = Uuid::new_v4().simple().to_string();
         let from_number = sender.from_number(to_number, true);
@@ -828,7 +847,8 @@ impl ChannelDispatcher {
                 &CallDispatchInput {
                     call_log_id,
                     callback_token: &callback_token,
-                    script,
+                    to_number,
+                    call: &call,
                     about,
                 },
                 delivery,
@@ -915,16 +935,10 @@ impl ChannelDispatcher {
         let CallDispatchInput {
             call_log_id,
             callback_token,
-            script,
+            to_number,
+            call,
             about,
         } = *input;
-        let CallScript {
-            to_number,
-            plain_message,
-            steps,
-            language,
-            voice,
-        } = *script;
         let is_projects = sender.is_projects();
         let twilio = match sender {
             Sender::Twilio(twilio) => twilio,
@@ -932,12 +946,16 @@ impl ChannelDispatcher {
                 let message = OutgoingMessage {
                     is_call: true,
                     log: log_of(call_log_id, callback_token),
-                    steps,
-                    language,
+                    about: MessageAbout {
+                        in_language: call.in_language.clone(),
+                        ..MessageAbout::default()
+                    },
+                    steps: &call.steps,
+                    language: call.language,
                     ..OutgoingMessage::default()
                 };
                 return self
-                    .send_through_other(*other, to_number, plain_message, message, about, delivery)
+                    .send_through_other(*other, to_number, &call.plain, message, about, delivery)
                     .await;
             }
         };
@@ -952,9 +970,9 @@ impl ChannelDispatcher {
             .client(self.twilio_base_url.clone())
             .make_call(
                 to_number,
-                steps,
-                language,
-                voice.or(twilio.account.call_voice.as_deref()),
+                &call.steps,
+                call.language,
+                call.voice,
                 callback.as_deref(),
                 voicemail.as_deref(),
             )

@@ -12,6 +12,7 @@ use sqlx::{PgPool, Row};
 use url::Url;
 use uuid::Uuid;
 
+use super::call_voice::projects_choose_call_voice;
 use super::twilio_variables;
 use crate::router::alt_callbacks::{
     parse_telephony_provider_kind, provider_kind_db_name, provider_label,
@@ -108,6 +109,8 @@ pub struct ServerTelephonyConfig {
     /// The secrets of the gateways that are set up, in use or not: one that was switched off may
     /// still report on what it sent before.
     pub gateway_secrets: Vec<String>,
+    /// Whether projects choose the voice of their calls through the server's Twilio account.
+    pub projects_choose_voice: bool,
     pub whatsapp: ServerWhatsAppConfig,
     pub telegram: ServerTelegramConfig,
 }
@@ -130,7 +133,8 @@ impl ServerTelephonyConfig {
         let row = sqlx::query(
             r#"SELECT "twilioAccountSID", "twilioAuthToken", "twilioPrimaryPhoneNumber",
                       "twilioSecondaryPhoneNumbers", "twilioSmsPhoneNumbers", "twilioUsedFor",
-                      "twilioCallVoice", "callAndSmsProvider", "callAndSmsGatewayUrl",
+                      "twilioCallVoice", "letProjectsChooseCallVoice", "callAndSmsProvider",
+                      "callAndSmsGatewayUrl",
                       "callAndSmsGatewaySecret", "smsProvider", "smsProviderConfig",
                       "smsProviderSecrets", "callProvider", "callProviderConfig",
                       "callProviderSecrets", "metaWhatsAppAccessToken",
@@ -307,6 +311,7 @@ struct Saved {
     twilio: Option<TwilioAccount>,
     /// The voice chosen for the calls of the server's Twilio account.
     call_voice: Option<String>,
+    projects_choose_voice: Option<bool>,
     /// The provider of both SMS and calls, from before each had its own.
     provider_of_both: Option<String>,
     /// The gateway of both.
@@ -352,6 +357,7 @@ impl Saved {
         Self {
             twilio,
             call_voice: text("twilioCallVoice"),
+            projects_choose_voice: is_on("letProjectsChooseCallVoice"),
             provider_of_both: text("callAndSmsProvider"),
             gateway_url: text("callAndSmsGatewayUrl"),
             gateway_secret: text("callAndSmsGatewaySecret"),
@@ -409,6 +415,8 @@ impl Saved {
             }),
             twilio_problem,
             gateway_secrets,
+            // Whether the server bills its projects is asked for each call.
+            projects_choose_voice: projects_choose_call_voice(env, self.projects_choose_voice, false),
             whatsapp: self.whatsapp,
             telegram: self.telegram,
         }

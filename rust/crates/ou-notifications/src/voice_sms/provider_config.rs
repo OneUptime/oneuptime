@@ -104,6 +104,8 @@ pub struct MessageAbout {
     pub is_sensitive: bool,
     /// The pages that acknowledge, escalate and resolve it.
     pub links: Option<GatewayActionLinks>,
+    /// What a call says in the language of the person it calls, when that is not English.
+    pub in_language: Option<GatewayInLanguage>,
 }
 
 /// One SMS or call, for the settings to be made ready for it
