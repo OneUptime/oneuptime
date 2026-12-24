@@ -30,6 +30,7 @@ pub mod event_broadcaster;
 pub mod oauth;
 pub mod pg_store;
 pub mod public_status_page_tools;
+mod record_tools;
 mod sdk_schema;
 pub mod server;
 pub mod setup_health_tool;

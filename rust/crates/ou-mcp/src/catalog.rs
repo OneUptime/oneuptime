@@ -81,10 +81,39 @@ pub struct ToolAnnotations {
     pub read_only_hint: bool,
     /// True if tool performs irreversible/destructive mutation (`delete_*`).
     pub destructive_hint: bool,
-    /// True if repeated identical calls have the same effect.
+    /// True if repeated identical calls have the same effect. A tool that does not promise it
+    /// is listed without the hint.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub idempotent_hint: bool,
     /// True if tool reaches external systems outside OneUptime.
     pub open_world_hint: bool,
+}
+
+impl ToolAnnotations {
+    /// A tool that changes nothing.
+    pub(crate) const fn reads(title: String) -> Self {
+        Self {
+            title,
+            read_only_hint: true,
+            destructive_hint: false,
+            idempotent_hint: false,
+            open_world_hint: false,
+        }
+    }
+
+    /// A tool that changes something. Each says that it is destructive, so that a client asks a
+    /// person before it runs one (`ToolAnnotations.ts`). It is `idempotent` when the same call a
+    /// second time changes nothing more, and `reaches_outside` when people outside the project
+    /// see or are sent what it changes, or OneUptime is sent to an address outside it.
+    pub(crate) const fn writes(title: String, idempotent: bool, reaches_outside: bool) -> Self {
+        Self {
+            title,
+            read_only_hint: false,
+            destructive_hint: true,
+            idempotent_hint: idempotent,
+            open_world_hint: reaches_outside,
+        }
+    }
 }
 
 /// Complete MCP tool descriptor in the catalog.
@@ -477,38 +506,14 @@ pub fn tool_name_form(name: &str) -> String {
     collapsed.trim_matches('_').to_owned()
 }
 
-/// The JSON Schema type of a Postgres column, as `ModelSchema.ts` types it: from Common's
-/// `TableColumnType` value as ou-schema-ir holds it (`"Positive Number"`, not the enum key
-/// `PositiveNumber`) or, for a column without one, from its SQL type.
-fn pg_column_json_type(column_type: Option<&str>, sql_type: &str) -> &'static str {
-    match column_type.unwrap_or(sql_type) {
-        "Boolean" | "bool" | "boolean" => "boolean",
-        "Small Number" | "Small Positive Number" | "smallint" | "int2" => "integer",
-        "Number"
-        | "Positive Number"
-        | "Big Number"
-        | "Big Positive Number"
-        | "Port"
-        | "int4"
-        | "int8"
-        | "integer"
-        | "bigint"
-        | "float8"
-        | "numeric"
-        | "decimal"
-        | "double precision" => "number",
-        "JSON" | "Monitor Steps" | "jsonb" | "json" => "object",
-        "Entity Array" => "array",
-        _ => "string",
-    }
-}
-
-fn pg_column_json_schema(col: &PgColumnDescriptor) -> Value {
-    json!({ "type": pg_column_json_type(col.column_type, col.sql_type) })
-}
-
 fn is_column_readable(col: &PgColumnDescriptor) -> bool {
     !col.secret && !col.hashed && !col.read_permissions().is_empty()
+}
+
+/// What a read of a record of `table` selects when the call does not say.
+pub(crate) fn readable_columns(table: &PgTableDescriptor) -> Vec<String> {
+    let columns = table.columns().iter().filter(|c| is_column_readable(c));
+    columns.map(|c| c.name.to_string()).collect()
 }
 
 fn is_column_creatable(col: &PgColumnDescriptor) -> bool {
@@ -571,7 +576,7 @@ impl McpCatalog {
         records.sort_by_key(|table| listed_order::place_of(table.table_name));
         for tool in records
             .iter()
-            .flat_map(|table| generate_pg_model_tools(table))
+            .flat_map(|table| crate::record_tools::record_tools_of(table))
         {
             push_unique(tool);
         }
@@ -863,252 +868,13 @@ impl McpCatalog {
     }
 }
 
-fn generate_pg_model_tools(table: &PgTableDescriptor) -> Vec<McpToolDescriptor> {
-    let singular_slug = tool_name_form(api_singular_name(table));
-    let plural_slug = tool_name_form(api_plural_name(table));
-    let crud_path = table.crud_api_path.map(ToString::to_string);
-
-    let readable_cols: Vec<String> = table
-        .columns()
-        .iter()
-        .filter(|c| is_column_readable(c))
-        .map(|c| c.name.to_string())
-        .collect();
-
-    let mut create_props = Map::new();
-    let mut create_required = Vec::new();
-    let mut update_props = Map::new();
-    for col in table.columns() {
-        if is_column_creatable(col) {
-            create_props.insert(col.name.to_string(), pg_column_json_schema(col));
-            if col.required && !col.nullable && col.name != "projectId" {
-                create_required.push(Value::String(col.name.to_string()));
-            }
-        }
-        if is_column_updatable(table, col) {
-            update_props.insert(col.name.to_string(), pg_column_json_schema(col));
-        }
-    }
-
-    let mut tools = Vec::with_capacity(6);
-
-    // 1. create_<singular>
-    if !table.create_permissions().is_empty() && !create_props.is_empty() {
-        let mut data_schema = Map::new();
-        data_schema.insert("type".to_string(), json!("object"));
-        data_schema.insert("properties".to_string(), Value::Object(create_props));
-        let required = (!create_required.is_empty())
-            .then(|| ("required".to_string(), Value::Array(create_required)));
-        data_schema.extend(required);
-        let mut properties = Map::new();
-        properties.insert("data".to_string(), Value::Object(data_schema));
-        // An incident's or an alert's owners go beside its fields (`buildOwnersOnCreateProperties`).
-        if takes_owners_on_create(table.table_name) {
-            for key in [OWNER_USERS_ON_CREATE_KEY, OWNER_TEAMS_ON_CREATE_KEY] {
-                properties.insert(
-                    key.to_string(),
-                    json!({ "type": "array", "items": { "type": "string" } }),
-                );
-            }
-        }
-        tools.push(McpToolDescriptor {
-            name: format!("create_{singular_slug}"),
-            description: format!(
-                "Create a {}. projectId comes from your credentials.",
-                table.singular_name
-            ),
-            input_schema: json!({
-                "type": "object",
-                "properties": Value::Object(properties),
-                "required": ["data"]
-            }),
-            annotations: ToolAnnotations {
-                title: format!("Create {}", table.singular_name),
-                read_only_hint: false,
-                destructive_hint: false,
-                idempotent_hint: false,
-                open_world_hint: false,
-            },
-            access: McpToolAccess::Write,
-            operation: McpOperation::Create,
-            table_name: Some(table.table_name.to_string()),
-            crud_api_path: crud_path.clone(),
-            required_permissions: table
-                .create_permissions()
-                .iter()
-                .map(|s| (*s).to_string())
-                .collect(),
-            readable_columns: readable_cols.clone(),
-            is_analytics: false,
-        });
-    }
-
-    // 2. get_<singular>. The read tools (2, 3 and 6) are generated for every table, as Node's
-    // are.
-    tools.push(McpToolDescriptor {
-        name: format!("get_{singular_slug}"),
-        description: format!("Get a {} by ID.", table.singular_name),
-        input_schema: json!({
-            "type": "object",
-            "properties": { "id": { "type": "string" } },
-            "required": ["id"]
-        }),
-        annotations: ToolAnnotations {
-            title: format!("Get {}", table.singular_name),
-            read_only_hint: true,
-            destructive_hint: false,
-            idempotent_hint: true,
-            open_world_hint: false,
-        },
-        access: McpToolAccess::Read,
-        operation: McpOperation::Read,
-        table_name: Some(table.table_name.to_string()),
-        crud_api_path: crud_path.clone(),
-        required_permissions: table
-            .read_permissions()
-            .iter()
-            .map(|s| (*s).to_string())
-            .collect(),
-        readable_columns: readable_cols.clone(),
-        is_analytics: false,
-    });
-
-    // 3. list_<plural>
-    tools.push(McpToolDescriptor {
-        name: format!("list_{plural_slug}"),
-        description: format!("List {}.", table.plural_name),
-        input_schema: json!({
-            "type": "object",
-            "properties": {
-                "query": { "type": "object", "additionalProperties": true },
-                "limit": { "type": "integer", "minimum": 1, "maximum": LIST_MAX_LIMIT, "default": LIST_DEFAULT_LIMIT },
-                "skip": { "type": "integer", "minimum": 0, "default": 0 }
-            }
-        }),
-        annotations: ToolAnnotations {
-            title: format!("List {}", table.plural_name),
-            read_only_hint: true,
-            destructive_hint: false,
-            idempotent_hint: true,
-            open_world_hint: false,
-        },
-        access: McpToolAccess::Read,
-        operation: McpOperation::List,
-        table_name: Some(table.table_name.to_string()),
-        crud_api_path: crud_path.clone(),
-        required_permissions: table
-            .read_permissions()
-            .iter()
-            .map(|s| (*s).to_string())
-            .collect(),
-        readable_columns: readable_cols.clone(),
-        is_analytics: false,
-    });
-
-    // 4. update_<singular> — OMITTED if model has 0 updatable columns!
-    if !table.update_permissions().is_empty() && !update_props.is_empty() {
-        tools.push(McpToolDescriptor {
-            name: format!("update_{singular_slug}"),
-            description: format!("Update a {} by ID.", table.singular_name),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "id": { "type": "string" },
-                    "data": { "type": "object", "properties": Value::Object(update_props) }
-                },
-                "required": ["id", "data"]
-            }),
-            annotations: ToolAnnotations {
-                title: format!("Update {}", table.singular_name),
-                read_only_hint: false,
-                destructive_hint: false,
-                idempotent_hint: true,
-                open_world_hint: false,
-            },
-            access: McpToolAccess::Write,
-            operation: McpOperation::Update,
-            table_name: Some(table.table_name.to_string()),
-            crud_api_path: crud_path.clone(),
-            required_permissions: table
-                .update_permissions()
-                .iter()
-                .map(|s| (*s).to_string())
-                .collect(),
-            readable_columns: readable_cols.clone(),
-            is_analytics: false,
-        });
-    }
-
-    // 5. delete_<singular>
-    if !table.delete_permissions().is_empty() {
-        tools.push(McpToolDescriptor {
-            name: format!("delete_{singular_slug}"),
-            description: format!("Delete a {} by ID.", table.singular_name),
-            input_schema: json!({
-                "type": "object",
-                "properties": { "id": { "type": "string" } },
-                "required": ["id"]
-            }),
-            annotations: ToolAnnotations {
-                title: format!("Delete {}", table.singular_name),
-                read_only_hint: false,
-                destructive_hint: true,
-                idempotent_hint: true,
-                open_world_hint: false,
-            },
-            access: McpToolAccess::Write,
-            operation: McpOperation::Delete,
-            table_name: Some(table.table_name.to_string()),
-            crud_api_path: crud_path.clone(),
-            required_permissions: table
-                .delete_permissions()
-                .iter()
-                .map(|s| (*s).to_string())
-                .collect(),
-            readable_columns: readable_cols.clone(),
-            is_analytics: false,
-        });
-    }
-
-    // 6. count_<plural>
-    tools.push(McpToolDescriptor {
-        name: format!("count_{plural_slug}"),
-        description: format!("Count {}.", table.plural_name),
-        input_schema: json!({
-            "type": "object",
-            "properties": {
-                "query": { "type": "object", "additionalProperties": true }
-            }
-        }),
-        annotations: ToolAnnotations {
-            title: format!("Count {}", table.plural_name),
-            read_only_hint: true,
-            destructive_hint: false,
-            idempotent_hint: true,
-            open_world_hint: false,
-        },
-        access: McpToolAccess::Read,
-        operation: McpOperation::Count,
-        table_name: Some(table.table_name.to_string()),
-        crud_api_path: crud_path,
-        required_permissions: table
-            .read_permissions()
-            .iter()
-            .map(|s| (*s).to_string())
-            .collect(),
-        readable_columns: readable_cols,
-        is_analytics: false,
-    });
-
-    tools
-}
-
 /// The tools that read a telemetry model, by what they do (`getResourceTools`).
 fn telemetry_tool_names(plural_name: &str) -> Value {
     let plural = tool_name_form(plural_name);
     json!({ "list": format!("list_{plural}"), "count": format!("count_{plural}") })
 }
 
+/// A tool that reads.
 fn static_tool(
     name: &str,
     title: &str,
@@ -1116,18 +882,11 @@ fn static_tool(
     access: McpToolAccess,
     input_schema: Value,
 ) -> McpToolDescriptor {
-    let read_only = !matches!(access, McpToolAccess::Write);
     McpToolDescriptor {
         name: name.to_string(),
         description: description.to_string(),
         input_schema,
-        annotations: ToolAnnotations {
-            title: title.to_string(),
-            read_only_hint: read_only,
-            destructive_hint: false,
-            idempotent_hint: read_only,
-            open_world_hint: false,
-        },
+        annotations: ToolAnnotations::reads(title.to_string()),
         access,
         operation: McpOperation::Custom,
         table_name: None,
@@ -1183,14 +942,14 @@ fn build_curated_static_tools() -> Vec<McpToolDescriptor> {
     let call_read_tool = static_tool(
         CALL_READ_TOOL_NAME,
         "Call Read-Only Tool",
-        "Call any project read-only tool outside core (get_*, list_*, count_*). Discover names with oneuptime_list_resources and fields with oneuptime_describe_resource. Refuses writes.",
+        "Call any project read-only tool outside core (get_*, list_*, count_*, get_data_table_freshness, get_data_table_lineage, query_data_security_proposals, draft_data_security_rule). Discover names with oneuptime_list_resources and fields with oneuptime_describe_resource. Refuses writes.",
         McpToolAccess::Read,
         json!({
             "type": "object",
             "properties": {
                 "tool": {
                     "type": "string",
-                    "description": "Read-only tool name, such as list_security_events or get_runbook.",
+                    "description": "Read-only tool name, such as list_security_events, get_data_table_lineage, or get_runbook.",
                 },
                 "arguments": {
                     "type": "object",
@@ -1224,32 +983,3 @@ fn build_curated_static_tools() -> Vec<McpToolDescriptor> {
 /// `oneuptime_call_read_tool` (`CALL_READ_TOOL_NAME`): runs a read-only tool outside the
 /// toolsets a client listed.
 pub const CALL_READ_TOOL_NAME: &str = "oneuptime_call_read_tool";
-
-#[cfg(test)]
-mod column_type_tests {
-    use super::*;
-
-    #[test]
-    fn postgres_columns_are_typed_by_their_table_column_type_value() {
-        for (column_type, expected) in [
-            ("Boolean", "boolean"),
-            ("Small Number", "integer"),
-            ("Small Positive Number", "integer"),
-            ("Number", "number"),
-            ("Positive Number", "number"),
-            ("Big Number", "number"),
-            ("Big Positive Number", "number"),
-            ("JSON", "object"),
-            ("Monitor Steps", "object"),
-            ("Object ID", "string"),
-            ("Date", "string"),
-            ("Long Text", "string"),
-        ] {
-            assert_eq!(pg_column_json_type(Some(column_type), "varchar"), expected);
-        }
-        assert_eq!(pg_column_json_type(None, "int8"), "number");
-        assert_eq!(pg_column_json_type(None, "smallint"), "integer");
-        assert_eq!(pg_column_json_type(None, "jsonb"), "object");
-        assert_eq!(pg_column_json_type(Some("Entity Array"), "uuid"), "array");
-    }
-}

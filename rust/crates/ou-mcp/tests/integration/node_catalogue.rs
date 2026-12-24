@@ -59,6 +59,43 @@ fn every_toolset_lists_the_tools_node_listed_in_its_order() -> TestResult {
     Ok(())
 }
 
+/// The four tools that help an agent find its way are described with what they answer.
+const HELPERS: [&str; 4] = [
+    "oneuptime_help",
+    "oneuptime_list_resources",
+    "oneuptime_describe_resource",
+    "oneuptime_whoami",
+];
+
+#[test]
+fn every_tool_is_described_as_node_described_it() -> TestResult {
+    let catalog = McpCatalog::build_from_schema_ir();
+    let node = node()?;
+    let mut differences = Vec::new();
+    for wanted in node["tools"].as_array().ok_or("tools")? {
+        let name = wanted["name"].as_str().ok_or("name")?;
+        if TOOLS_NOBODY_MAY_USE.contains(&name) || HELPERS.contains(&name) {
+            continue;
+        }
+        let tool = catalog.find_tool(name).ok_or(name)?.to_mcp_wire_json();
+        for told in ["title", "description", "inputSchema", "annotations"] {
+            if tool[told] != wanted[told] {
+                differences.push(format!(
+                    "{name}.{told}\n  here {}\n  Node {}",
+                    tool[told], wanted[told]
+                ));
+            }
+        }
+    }
+    assert!(
+        differences.is_empty(),
+        "{} differences:\n{}",
+        differences.len(),
+        differences.join("\n")
+    );
+    Ok(())
+}
+
 #[test]
 fn every_core_tool_exists() {
     let catalog = McpCatalog::build_from_schema_ir();
