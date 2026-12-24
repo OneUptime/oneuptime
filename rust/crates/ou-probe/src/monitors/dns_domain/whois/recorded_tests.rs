@@ -138,7 +138,7 @@ async fn every_recorded_answer_is_read_right() -> TestResult {
         }
         endings += 1;
     }
-    assert!(endings > 90, "only {endings} answers were read");
+    assert!(endings > 130, "only {endings} answers were read");
     Ok(())
 }
 
@@ -237,9 +237,15 @@ async fn a_registrar_adds_to_what_the_registry_says() -> TestResult {
     // A registry that only names the registrar leaves everything to it.
     let thin = format!("Domain Name: EXAMPLE.COM\nWhois Server: {address}\n");
     let (looked, _) = look_up_at("example.com", &thin).await?;
-    let record = looked?;
-    assert_eq!(record.registrar.as_deref(), Some("Another Name"));
-    assert_eq!(record.expires_date.as_deref(), Some("2027-06-01T00:00:00Z"));
+    assert_eq!(
+        told(&looked),
+        "registrar: Another Name\n\
+         page: https://registrar.example\n\
+         created: 1999-01-01T00:00:00Z\n\
+         expires: 2027-06-01T00:00:00Z\n\
+         name servers: old.example.net\n\
+         status: ok"
+    );
     Ok(())
 }
 

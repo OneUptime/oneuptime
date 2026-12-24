@@ -183,7 +183,7 @@ RDAP passa dalle impostazioni proxy della sonda, WHOIS no. Consentite la porta T
 :::
 
 :::details La data di scadenza è vuota, e i criteri di scadenza non scattano mai
-Il registro non pubblica una data di scadenza, o ne pubblica una in una forma non interpretabile. I criteri di scadenza non possono decidere senza una data, quindi restano silenziosi. **Online** vi dice comunque se la registrazione si può leggere.
+Il registro non pubblica una data di scadenza, o ne pubblica una in una forma non interpretabile. I registri di `.at`, `.be`, `.de` e `.eu`, per esempio, non ne pubblicano. I criteri di scadenza non possono decidere senza una data, quindi restano silenziosi. **Online** vi dice comunque se la registrazione si può leggere.
 :::
 
 ## Passaggi successivi
