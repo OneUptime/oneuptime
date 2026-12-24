@@ -55,7 +55,7 @@ pub trait AcceptedBatchIngest: Send + Sync + fmt::Debug {
 }
 
 /// What sent the batch of a job of `telemetry_type` with this `payload`, and what was read of its
-/// request; `None` for a job of another kind, or one that holds rows.
+/// request; `None` for a job of another kind, or one that holds something else.
 pub(super) fn accepted_from(telemetry_type: &str, payload: &Value) -> Option<(BatchSource, Value)> {
     let list = |name: &str| payload.get(name).filter(|value| value.is_array()).cloned();
     let text = |name: &str| {
