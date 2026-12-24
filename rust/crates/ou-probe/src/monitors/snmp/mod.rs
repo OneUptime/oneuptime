@@ -17,6 +17,8 @@ mod coverage_tests;
 mod fibre_channel;
 mod inventory_and_walk;
 mod port_names;
+#[cfg(test)]
+mod refused_object_tests;
 mod session;
 #[cfg(test)]
 mod switch_tests;
