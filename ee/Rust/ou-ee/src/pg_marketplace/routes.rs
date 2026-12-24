@@ -123,8 +123,7 @@ impl PgCloudMarketplaceState {
         let host = env
             .get_non_empty("HOST")
             .unwrap_or_else(|| "localhost".to_string());
-        // The server warns of any other spelling as it starts, and takes it for http.
-        let protocol = env.parse_exact_choice("HTTP_PROTOCOL", &["http", "https"], &mut Vec::new());
+        let protocol = env.http_protocol();
         let public_origin = format!("{protocol}://{host}");
         // Read under the Node.js server's names too, which installs set
         // (#14400): GOOGLE_CLOUD_MARKETPLACE_PUBSUB_SERVICE_ACCOUNT_EMAIL and

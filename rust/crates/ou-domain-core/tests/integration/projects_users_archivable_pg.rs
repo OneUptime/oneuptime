@@ -1639,8 +1639,12 @@ async fn team_member_invitation_hook_and_resend_report_truthful_delivery_result(
         assert_eq!(sent_msgs[0].0, "newinvitee@acme.test");
         assert!(sent_msgs[0].1.contains("Alpha Project"));
         assert!(
-            sent_msgs[0].2.contains("/accounts/register?email&#x3D;")
-                || sent_msgs[0].2.contains("/accounts/register?email="),
+            sent_msgs[0]
+                .2
+                .contains("http://localhost/accounts/register?email&#x3D;")
+                || sent_msgs[0]
+                    .2
+                    .contains("http://localhost/accounts/register?email="),
             "expected registration link in rendered InviteMember.hbs email"
         );
         assert!(sent_msgs[0].2.contains("Create Your Account"));

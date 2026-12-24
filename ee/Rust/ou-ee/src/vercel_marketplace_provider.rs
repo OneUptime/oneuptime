@@ -501,9 +501,6 @@ impl VercelProvider {
         let host = env
             .get_non_empty("HOST")
             .unwrap_or_else(|| "localhost".to_string());
-        let protocol = env
-            .get_non_empty("HTTP_PROTOCOL")
-            .unwrap_or_else(|| "https".to_string());
         Self {
             pool,
             client: VercelClient::from_env(env),
@@ -520,7 +517,7 @@ impl VercelProvider {
                 .encryption_secret()
                 .unwrap_or_else(|| "secret".to_string()),
             previous_encryption_secret: env.previous_encryption_secret(),
-            public_origin: format!("{protocol}://{host}"),
+            public_origin: format!("{}://{host}", env.http_protocol()),
             records: None,
             permissions: PermissionRefreshRelay::new(),
             server_products_env: (

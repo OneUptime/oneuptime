@@ -151,10 +151,7 @@ pub(super) fn invitation_limit_refusal(error: AuthError) -> DbError {
 
 /// Where the emails hooks send link to: the server's own address.
 pub(crate) fn hook_home_url(env: &EnvSource) -> String {
-    let protocol = env
-        .get_non_empty("HTTP_PROTOCOL")
-        .filter(|p| p.eq_ignore_ascii_case("http") || p.eq_ignore_ascii_case("http://"))
-        .map_or("https", |_| "http");
+    let protocol = env.http_protocol();
     let host = env
         .get_non_empty("HOST")
         .unwrap_or_else(|| "localhost".to_string());

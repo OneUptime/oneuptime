@@ -729,11 +729,7 @@ async fn read_project_provider_names(
 
 /// The identity store the providers are read from.
 fn identity_store(deps: &ExecutorDeps) -> Arc<dyn IdentityStore> {
-    let protocol = if deps
-        .env
-        .get_non_empty("HTTP_PROTOCOL")
-        .is_some_and(|protocol| protocol.trim().eq_ignore_ascii_case("https"))
-    {
+    let protocol = if deps.env.http_protocol() == "https" {
         HttpProtocol::Https
     } else {
         HttpProtocol::Http
