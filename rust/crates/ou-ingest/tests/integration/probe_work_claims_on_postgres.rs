@@ -351,7 +351,7 @@ async fn network_device_diagnostic_discovery_packet_capture_and_snmp_trap_work_o
     );
     assert_eq!(d1["snmpMonitor"]["tables"][0]["maxRows"], json!(128));
 
-    // Verify /probe/network-device/response/ingest & ingest-batch stamp dataReceivedAt & probeCapabilities.
+    // Each poll is a job of its own, which says when it came in and what its probe can do.
     jobs.clear();
     let (ing_st, _) = post_json(
         &router,
@@ -376,7 +376,7 @@ async fn network_device_diagnostic_discovery_packet_capture_and_snmp_trap_work_o
         single_job.payload
     );
     assert_eq!(
-        single_job.payload["probeCapabilities"],
+        single_job.payload["payload"]["probeCapabilities"],
         json!(["network-device-ping", "snmp-tables"])
     );
 
@@ -388,22 +388,36 @@ async fn network_device_diagnostic_discovery_packet_capture_and_snmp_trap_work_o
             "probeId": probe_id.to_string(),
             "probeKey": probe_key,
             "probeCapabilities": ["network-device-ping"],
-            "responses": [{ "networkDeviceId": dev1_id.to_string(), "isOnline": true }]
+            "responses": [
+                { "networkDeviceId": dev1_id.to_string(), "isOnline": true },
+                { "networkDeviceId": dev2_id.to_string(), "isOnline": false,
+                  "probeCapabilities": ["snmp-tables"] },
+            ]
         }),
     )
     .await?;
     assert_eq!(batch_st, StatusCode::OK);
-    let batch_job = jobs.snapshot().pop().ok_or("expected batch poll job")?;
-    assert_eq!(batch_job.queue, "probe-network-device-poll-batch");
-    assert!(batch_job.payload["dataReceivedAt"].is_string());
+    let of_batch = jobs.snapshot();
+    let of_batch: Vec<Value> = of_batch
+        .iter()
+        .map(|job| {
+            let report = &job.payload["payload"];
+            let came_in = job.payload["dataReceivedAt"].is_string();
+            json!([
+                job.queue,
+                came_in,
+                report["networkDeviceId"],
+                report["probeCapabilities"]
+            ])
+        })
+        .collect();
+    let queue = "probe-network-device-poll";
     assert_eq!(
-        batch_job.payload["probeCapabilities"],
-        json!(["network-device-ping"])
-    );
-    assert!(batch_job.payload["responses"][0]["dataReceivedAt"].is_string());
-    assert_eq!(
-        batch_job.payload["responses"][0]["probeCapabilities"],
-        json!(["network-device-ping"])
+        of_batch,
+        [
+            json!([queue, true, dev1_id, ["network-device-ping"]]),
+            json!([queue, true, dev2_id, ["snmp-tables"]]),
+        ]
     );
 
     // Second immediate poll sees nothing due.
