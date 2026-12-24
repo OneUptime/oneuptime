@@ -113,7 +113,7 @@ Als uw bank een betaling nog verwerkt, meldt OneUptime dat: sommige banken doen 
 | **Dag** | De dag waarop die is verstuurd. |
 | **Service** | De service, of de host, het cluster of de andere resource, die het heeft verstuurd. |
 | **Geïngesteerde gegevens (in GB)** | Hoeveel er aankwam. |
-| **Gegevensbewaring (in dagen)** | Hoe lang het wordt bewaard. |
+| **Gegevensbewaring (in dagen)** | Hoe lang het wordt bewaard: het gemiddelde, als een deel ervan langer wordt bewaard dan de rest. |
 | **Totale kosten** | Wat het kostte, in Amerikaanse dollars. |
 
 Het gebruik van een dag verschijnt zodra de dag voorbij is, uiterlijk rond 08:00 UTC de volgende dag. Filter op **Product**, **Dag** of **Service** om te vinden wat is gegroeid.

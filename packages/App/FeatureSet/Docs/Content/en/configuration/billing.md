@@ -113,7 +113,7 @@ When your bank is still processing a payment, OneUptime says so: some banks take
 | **Day** | The day it was sent. |
 | **Service** | The service, or the host, cluster or other resource, that sent it. |
 | **Data Ingested (in GB)** | How much arrived. |
-| **Data Retention (in Days)** | How long it is kept. |
+| **Data Retention (in Days)** | How long it is kept: the average, where some of it is kept longer than the rest. |
 | **Total Cost** | What it cost, in US dollars. |
 
 A day's usage shows up once the day is over, by about 08:00 UTC the next day. Filter by **Product**, **Day** or **Service** to find what grew.
