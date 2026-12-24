@@ -960,10 +960,21 @@ pub(crate) async fn confirm_subscription(
     // Only with the code its email carries: a subscription that keeps none is confirmed by
     // nobody who knows its ID.
     let presented = query.verification_token.as_deref().unwrap_or_default();
-    if !unsubscribe_token_matches(sub.subscription_confirmation_token.as_deref(), presented) {
-        return Err(PlatformError::NotFound(
-            CONFIRMATION_NOT_FOUND_MESSAGE.to_string(),
-        ));
+    let code = sub
+        .subscription_confirmation_token
+        .clone()
+        .unwrap_or_default();
+    let not_found = || PlatformError::NotFound(CONFIRMATION_NOT_FOUND_MESSAGE.to_string());
+    if !confirmation_code_matches(&code, presented) {
+        // Nobody who has the link sends a wrong code, so the first wrong one ends a code that
+        // could be guessed.
+        if !sub.record.is_confirmed && !presented.is_empty() && is_short_confirmation_code(&code) {
+            state
+                .store
+                .give_up_confirmation_code(&sub.record.id, &code)
+                .await?;
+        }
+        return Err(not_found());
     }
     if !sub.record.is_confirmed {
         if let Some(created_at) = sub.created_at {
@@ -976,10 +987,19 @@ pub(crate) async fn confirm_subscription(
     }
 
     let was_confirmed = sub.record.is_confirmed;
-    if !was_confirmed {
+    if !was_confirmed
+        && !state
+            .store
+            .confirm_subscriber(&sub.record.id, &code)
+            .await?
+    {
+        // Another opening of the link was first, or a wrong code, and then it confirms nothing.
+        let now = state.store.get_subscriber_full(&subscriber_id).await?;
+        if !now.is_some_and(|now| now.record.is_confirmed) {
+            return Err(not_found());
+        }
+    } else if !was_confirmed {
         sub.record.is_confirmed = true;
-        state.store.upsert_subscriber_full(sub.clone()).await?;
-
         if sub.send_you_have_subscribed_message {
             let policy = state
                 .store
