@@ -8,7 +8,7 @@
 //! - `workspace_messaging` (`LiveWorkspaceMessaging`: `render_playbook_approval`,
 //!   `post_playbook_approval`, `refresh_playbook_approvals` across AI/AutomaticResponse/Person/
 //!   Playbook sources & SecurityDetection/ThreatIntel/NotOwnAddress evidence,
-//!   `refresh_on_call_policy_run_message`, `channel_messages`, `teams_bot_token`)
+//!   `channel_messages`, `teams_bot_token`)
 //! - `record_channels::{card_lines, live, record, invite, rule_test}` (Incident with roles > 8,
 //!   team & user owners, single/private/multiple linked alerts, AlertIncidentRule, live message
 //!   updates, `is_gone` repost & `is_thread_gone` fallback, `refresh_kept_message_blocks`)
@@ -1082,76 +1082,6 @@ async fn playbook_approval_and_workspace_messaging_sweep_pg() -> TestResult {
     assert_eq!(
         engine.teams_bot_token(&dummy_auth).await.as_deref(),
         Some("fallback-bot-tok")
-    );
-
-    // 4) `refresh_on_call_policy_run_message` (post once, then edit!)
-    let inc_state = Uuid::new_v4();
-    let inc_sev = Uuid::new_v4();
-    sqlx::query(r#"INSERT INTO "IncidentState" ("_id", "projectId", "name", "slug", "color", "order", "isCreatedState", "createdAt", "updatedAt", "version") VALUES ($1, $2, 'Open', $3, '#f00', 1, true, NOW(), NOW(), 1)"#)
-        .bind(inc_state).bind(project_id).bind(format!("is-{}", inc_state.simple())).execute(&pool).await?;
-    sqlx::query(r#"INSERT INTO "IncidentSeverity" ("_id", "projectId", "name", "slug", "color", "order", "createdAt", "updatedAt", "version") VALUES ($1, $2, 'Sev1', $3, '#f00', 1, NOW(), NOW(), 1)"#)
-        .bind(inc_sev).bind(project_id).bind(format!("sev-{}", inc_sev.simple())).execute(&pool).await?;
-    let inc_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "Incident" ("_id", "projectId", "title", "slug", "currentIncidentStateId", "incidentSeverityId", "postUpdatesToWorkspaceChannels", "createdAt", "updatedAt", "version")
-           VALUES ($1, $2, 'DB Down', $3, $4, $5, $6, NOW(), NOW(), 1)"#,
-    )
-    .bind(inc_id).bind(project_id).bind(format!("inc-{}", inc_id.simple())).bind(inc_state).bind(inc_sev)
-    .bind(json!([{ "id": "C_SEC", "name": "sec-ops", "workspaceType": "Slack" }]))
-    .execute(&pool).await?;
-    let pol_id = Uuid::new_v4();
-    sqlx::query(r#"INSERT INTO "OnCallDutyPolicy" ("_id", "projectId", "name", "slug", "acknowledgementTimeoutInMinutes", "createdAt", "updatedAt", "version") VALUES ($1, $2, 'P1', $3, 15, NOW(), NOW(), 1)"#)
-        .bind(pol_id).bind(project_id).bind(format!("pol-{}", pol_id.simple())).execute(&pool).await?;
-    let exec_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "OnCallDutyPolicyExecutionLog"
-           ("_id", "projectId", "onCallDutyPolicyId", "triggeredByIncidentId", "status", "statusMessage", "userNotificationEventType", "createdAt", "updatedAt", "version")
-           VALUES ($1, $2, $3, $4, 'Executing', 'Paging primary', 'Incident Created', NOW(), NOW(), 1)"#,
-    )
-    .bind(exec_id).bind(project_id).bind(pol_id).bind(inc_id).execute(&pool).await?;
-    let exec_tl_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "OnCallDutyPolicyExecutionLogTimeline"
-           ("_id", "projectId", "onCallDutyPolicyId", "onCallDutyPolicyExecutionLogId", "status", "statusMessage", "userNotificationEventType", "createdAt", "updatedAt", "version")
-           VALUES ($1, $2, $3, $4, 'Executing', 'Rule 1', 'Incident Created', NOW(), NOW(), 1)"#,
-    )
-    .bind(exec_tl_id).bind(project_id).bind(pol_id).bind(exec_id).execute(&pool).await?;
-    sqlx::query(
-        r#"INSERT INTO "UserOnCallLog"
-           ("_id", "projectId", "userId", "onCallDutyPolicyId", "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyExecutionLogTimelineId", "status", "statusMessage", "userNotificationEventType", "createdAt", "updatedAt", "version")
-           VALUES ($1, $2, $3, $4, $5, $6, 'Executing', 'Called', 'Incident Created', NOW(), NOW(), 1)"#,
-    )
-    .bind(Uuid::new_v4()).bind(project_id).bind(user_a).bind(pol_id).bind(exec_id).bind(exec_tl_id)
-    .execute(&pool).await?;
-
-    let before_posts = slack_posts.lock().len();
-    engine.refresh_on_call_policy_run_message(&exec_id.to_string());
-    // Wait briefly via condition polling for background task to post
-    for _ in 0..50 {
-        if slack_posts.lock().len() > before_posts {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(
-        slack_posts.lock().len() > before_posts,
-        "expected on-call run post"
-    );
-
-    // Update status and trigger refresh again -> edits kept message!
-    sqlx::query(r#"UPDATE "OnCallDutyPolicyExecutionLog" SET "status" = 'Acknowledged', "statusMessage" = 'Acked by Alice' WHERE "_id" = $1"#)
-        .bind(exec_id).execute(&pool).await?;
-    let before_updates = slack_updates.load(Ordering::SeqCst);
-    engine.refresh_on_call_policy_run_message(&exec_id.to_string());
-    for _ in 0..50 {
-        if slack_updates.load(Ordering::SeqCst) > before_updates {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert!(
-        slack_updates.load(Ordering::SeqCst) > before_updates,
-        "expected on-call run chat.update"
     );
 
     Ok(())

@@ -7,6 +7,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{Method, StatusCode, Uri};
@@ -14,9 +15,10 @@ use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use ou_db_pg::testing::ToldWorkflows;
 use ou_db_pg::workspace_messaging::{
-    record_created_follow_up_key, PlaybookApproval, WorkspaceChannelNameSource, WorkspaceEventType,
+    record_created_follow_up_key, OnCallRunAlarm, OnCallRunEnding, OnCallRunMessage,
+    OnCallRunReader, PlaybookApproval, WorkspaceChannelNameSource, WorkspaceEventType,
     WorkspaceInviteReason, WorkspaceMessage, WorkspaceMessageBlocks, WorkspaceMessaging,
-    WorkspaceRecord, WorkspaceUpdateKind, RECORD_FOLLOW_UP_QUEUE,
+    WorkspaceRecord, WorkspaceType, WorkspaceUpdateKind, RECORD_FOLLOW_UP_QUEUE,
 };
 use ou_db_pg::{find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
@@ -122,6 +124,9 @@ async fn answer(State(shared): State<Shared>, method: Method, uri: Uri, body: By
         ("POST", create) if create.starts_with("/v1.0/teams/") && create.ends_with("/channels") => {
             ok(json!({ "id": format!("19:channel{next}@thread.tacv2"), "displayName": body["displayName"] }))
         }
+        ("GET", channels) if channels.starts_with("/v1.0/teams/") && channels.ends_with("/channels") => {
+            ok(json!({ "value": [{ "id": "19:ops@thread.tacv2", "displayName": "ops" }] }))
+        }
         ("GET", channel) if channel.contains("/channels/19:") => {
             ok(json!({ "displayName": "inc-42", "membershipType": "standard" }))
         }
@@ -139,6 +144,9 @@ async fn answer(State(shared): State<Shared>, method: Method, uri: Uri, body: By
         ("POST", "/api/v4/channels") => ok(json!({
             "id": format!("mmchannel{next:a>17}"), "name": body["name"], "type": body["type"],
             "team_id": body["team_id"],
+        })),
+        ("GET", channel) if channel.ends_with("/channels/name/ops") => ok(json!({
+            "id": "mmopsaaaaaaaaaaaaaaaaaaaaa", "name": "ops", "type": "O", "team_id": MM_TEAM,
         })),
         ("GET", channel) if channel.starts_with("/api/v4/channels/") => ok(json!({
             "id": channel.rsplit('/').next(), "name": "inc-42", "type": "O", "header": state.topic.0,
@@ -1347,5 +1355,338 @@ async fn a_playbook_step_s_approval_is_posted_signed_and_drawn_again_once_decide
         assert!(said.contains(words), "{words:?} in {said}");
     }
     assert_eq!(buttons(&updates[0]), ["Open Case"]);
+    Ok(())
+}
+
+// --------------------------------------------- the message that follows an on-call run
+
+/// A run as the on-call domain reads it.
+#[derive(Clone)]
+struct Run {
+    record: WorkspaceRecord,
+    says: &'static str,
+    alarm: Option<&'static str>,
+    ended: Option<&'static str>,
+}
+
+/// Reads a run, and keeps how its messages said that it ended, each time they asked.
+struct Reads {
+    run: Run,
+    told_as: Mutex<Vec<Option<String>>>,
+}
+
+#[async_trait]
+impl OnCallRunReader for Reads {
+    async fn read_run(
+        &self,
+        told_as: Option<&OnCallRunEnding>,
+    ) -> Result<Option<OnCallRunMessage>, String> {
+        let told_as = told_as.map(|ending| ending.outcome.clone());
+        self.told_as.lock().push(told_as);
+        let Run {
+            record,
+            says,
+            alarm,
+            ended,
+        } = self.run.clone();
+        Ok(Some(OnCallRunMessage {
+            record,
+            markdown: format!("**Primary** {says}"),
+            text: format!("Primary {says}"),
+            markdown_where_paged: format!("**Ana** {says}"),
+            text_where_paged: format!("Ana {says}"),
+            alarms: alarm
+                .into_iter()
+                .map(|alarm| OnCallRunAlarm {
+                    key: alarm.to_owned(),
+                    markdown: format!("⚠️ {alarm}"),
+                    text: alarm.to_owned(),
+                })
+                .collect(),
+            ending: ended.map(|outcome| OnCallRunEnding {
+                outcome: outcome.to_owned(),
+                detail: None,
+            }),
+        }))
+    }
+}
+
+impl World {
+    /// Draws the messages of the run `id`: how each reading was told that it ended.
+    async fn draw(&self, id: Uuid, run: &Run) -> TestResult<Vec<Option<String>>> {
+        let reads = Reads {
+            run: run.clone(),
+            told_as: Mutex::default(),
+        };
+        self.engine
+            .draw_on_call_run(&self.project.to_string(), &id.to_string(), &reads)
+            .await?;
+        Ok(reads.told_as.into_inner())
+    }
+
+    /// How often a workspace was asked to post, edit or do anything else.
+    fn call_count(&self) -> usize {
+        self.workspaces.lock().calls.len()
+    }
+}
+
+/// #17047: the run's message is posted once, in the thread of what says what its record is, and
+/// edited there as the run goes. An alarm is a new message, which is posted once.
+#[tokio::test]
+async fn a_run_s_message_follows_it_in_the_record_s_thread_of_every_workspace() -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    for workspace in ["Slack", "MicrosoftTeams", "Mattermost"] {
+        world.connect(workspace).await?;
+        world
+            .rule(
+                workspace,
+                json!({
+                    "shouldPostToExistingChannel": true, "existingChannelNames": "ops",
+                    "shouldPostUpdatesInThread": true, "shouldBroadcastKeyUpdatesInChannel": true,
+                }),
+            )
+            .await?;
+    }
+    let incident = world.incident("Checkout is down").await?;
+    let first = world
+        .engine
+        .post_message(&created(&incident, "Created"))
+        .await;
+    assert_eq!(first.len(), 3, "{:?}", world.logs().await?);
+    let root = |workspace: WorkspaceType| {
+        first
+            .iter()
+            .find(|posted| posted.workspace_type == workspace)
+            .map(|posted| posted.message_id.clone())
+            .unwrap_or_default()
+    };
+    let slack = root(WorkspaceType::Slack);
+    let teams = format!(
+        "19:ops@thread.tacv2;messageid={}",
+        root(WorkspaceType::MicrosoftTeams)
+    );
+    let mattermost = root(WorkspaceType::Mattermost);
+    let post = "POST /api/chat.postMessage";
+    let teams_post = "POST /v3/conversations/";
+    let teams_words = |body: &Value| body["attachments"][0]["content"].to_string();
+
+    world.forget_calls();
+    let id = Uuid::new_v4();
+    let mut run = Run {
+        record: incident.clone(),
+        says: "is paging Ana",
+        alarm: None,
+        ended: None,
+    };
+    world.draw(id, &run).await?;
+    let posted = world.sent(post);
+    assert_eq!(posted.len(), 1);
+    assert_eq!(posted[0]["channel"], "C_OPS");
+    assert_eq!(posted[0]["thread_ts"], slack.as_str());
+    assert!(posted[0].get("reply_broadcast").is_none(), "{}", posted[0]);
+    assert_eq!(posted[0]["text"], "Primary is paging Ana");
+    assert_eq!(words(&posted[0]), "*Primary* is paging Ana");
+    let posted = world.calls(teams_post);
+    assert_eq!(posted.len(), 1);
+    assert!(posted[0].path.contains(&teams), "{}", posted[0].path);
+    assert!(teams_words(&posted[0].body).contains("**Primary** is paging Ana"));
+    let posted = world.sent("POST /api/v4/posts");
+    assert_eq!(posted.len(), 1);
+    assert_eq!(posted[0]["root_id"], mattermost.as_str());
+    assert!(posted[0].to_string().contains("**Primary** is paging Ana"));
+
+    // The next level: each message says so where it is.
+    world.forget_calls();
+    run.says = "is paging Bo";
+    world.draw(id, &run).await?;
+    let edited = world.sent("/api/chat.update");
+    assert_eq!(edited.len(), 1);
+    assert_eq!(edited[0]["channel"], "C_OPS");
+    assert_eq!(edited[0]["text"], "Primary is paging Bo");
+    assert_eq!(words(&edited[0]), "*Primary* is paging Bo");
+    let edited = world.calls("PUT /v3/conversations/");
+    assert_eq!(edited.len(), 1);
+    assert!(edited[0].path.contains(&teams), "{}", edited[0].path);
+    assert!(teams_words(&edited[0].body).contains("**Primary** is paging Bo"));
+    let edited = world.sent("PUT /api/v4/posts/");
+    assert_eq!(edited.len(), 1);
+    assert!(edited[0].to_string().contains("**Primary** is paging Bo"));
+    assert!(world.sent(post).is_empty() && world.sent(teams_post).is_empty());
+
+    // Nothing new to say: nobody is asked.
+    world.forget_calls();
+    world.draw(id, &run).await?;
+    assert_eq!(world.call_count(), 0);
+
+    // Nobody acknowledged. Whoever does not read the thread hears of it in the channel, once.
+    run.says = "ran out of people";
+    run.alarm = Some("Nobody acknowledged INC-42");
+    run.ended = Some("NobodyAcknowledged");
+    assert_eq!(world.draw(id, &run).await?, [None]);
+    let posted = world.sent(post);
+    assert_eq!(posted.len(), 1);
+    assert_eq!(posted[0]["text"], "Nobody acknowledged INC-42");
+    assert_eq!(words(&posted[0]), "⚠️ Nobody acknowledged INC-42");
+    assert_eq!(posted[0]["thread_ts"], slack.as_str());
+    assert_eq!(posted[0]["reply_broadcast"], true);
+    assert_eq!(world.sent("POST /api/v4/posts").len(), 1);
+    assert_eq!(world.sent("/api/chat.update").len(), 1);
+
+    // A run that is over is told as it was told first, and does not raise its alarm again.
+    world.forget_calls();
+    run.says = "ran out of people, and Bo's phone was off";
+    run.ended = Some("RecordHandled");
+    let told_as = world.draw(id, &run).await?;
+    assert_eq!(told_as, [Some("NobodyAcknowledged".to_owned())]);
+    assert!(world.sent(post).is_empty(), "{:?}", world.sent(post));
+    assert_eq!(world.sent("/api/chat.update").len(), 1);
+    Ok(())
+}
+
+/// #17047: a run starts as its record is created, and its message comes after the one that says
+/// what the record is.
+#[tokio::test]
+async fn a_run_s_message_waits_for_the_message_that_says_what_its_record_is() -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    world.connect("Slack").await?;
+    world
+        .rule(
+            "Slack",
+            json!({ "shouldPostToExistingChannel": true, "existingChannelNames": "ops",
+                    "shouldPostUpdatesInThread": true }),
+        )
+        .await?;
+    // This channel hears nothing of who is paged.
+    world
+        .rule(
+            "Slack",
+            json!({ "shouldPostToExistingChannel": true, "existingChannelNames": "exec",
+                    "updatesToPost": ["StateChanges"] }),
+        )
+        .await?;
+    let incident = world.incident("Checkout is down").await?;
+    let key = record_created_follow_up_key(&incident).ok_or("no key")?;
+    sqlx::query(
+        r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "idempotency_key")
+           VALUES ($1, '{"jobName": "RecordCreatedFollowUp"}', 'running', $2)"#,
+    )
+    .bind(RECORD_FOLLOW_UP_QUEUE)
+    .bind(&key)
+    .execute(&world.pool)
+    .await?;
+    let id = Uuid::new_v4();
+    let run = Run {
+        record: incident.clone(),
+        says: "is paging Ana",
+        alarm: Some("Nobody is on call"),
+        ended: None,
+    };
+    world.draw(id, &run).await?;
+    let post = "POST /api/chat.postMessage";
+    assert!(world.sent(post).is_empty());
+
+    let first = world
+        .engine
+        .post_message(&created(&incident, "Created"))
+        .await;
+    world.engine.post_held_messages(&incident).await?;
+    world.forget_calls();
+    world.draw(id, &run).await?;
+    let posted = world.sent(post);
+    assert_eq!(posted.len(), 1, "{posted:?}");
+    assert_eq!(posted[0]["channel"], "C_OPS");
+    let root = first.iter().find(|posted| posted.channel_id == "C_OPS");
+    assert_eq!(
+        posted[0]["thread_ts"].as_str(),
+        root.map(|root| root.message_id.as_str())
+    );
+    // It says itself what the alarm would: no second message does.
+    world.forget_calls();
+    world.draw(id, &run).await?;
+    assert_eq!(world.call_count(), 0);
+    Ok(())
+}
+
+/// #17047: where somebody paged from a chat, the message says what the page is about, and is
+/// posted and edited there too, but for a channel that has the record's updates anyway.
+#[tokio::test]
+async fn a_run_s_message_is_where_somebody_paged_from_too() -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    world.connect("Slack").await?;
+    world
+        .rule(
+            "Slack",
+            json!({ "shouldPostToExistingChannel": true, "existingChannelNames": "ops" }),
+        )
+        .await?;
+    let incident = world.incident("Checkout is down").await?;
+    for channel in ["C_OPS", "C_LUNCH"] {
+        sqlx::query(
+            r#"INSERT INTO "WorkspaceLiveMessage" ("_id", "version", "projectId", "workspaceType",
+                   "channelId", "destinationType", "messageId", "messageKey", "messageData")
+               VALUES (gen_random_uuid(), 1, $1, 'Slack', $2, 'Channel', '', $3, $4)"#,
+        )
+        .bind(world.project)
+        .bind(channel)
+        .bind(format!("OnCallPageRequest:incident:{}", incident.id))
+        .bind(json!({ "pagedByUserId": Uuid::new_v4() }))
+        .execute(&world.pool)
+        .await?;
+    }
+    let id = Uuid::new_v4();
+    let mut run = Run {
+        record: incident,
+        says: "is paging Bo",
+        alarm: None,
+        ended: None,
+    };
+    let post = "POST /api/chat.postMessage";
+    let said = |messages: &[Value]| -> Vec<(String, String)> {
+        messages
+            .iter()
+            .map(|message| {
+                let channel = message["channel"].as_str().unwrap_or_default();
+                (channel.to_owned(), words(message))
+            })
+            .collect()
+    };
+    let pair = |channel: &str, words: &str| (channel.to_owned(), words.to_owned());
+    world.draw(id, &run).await?;
+    assert_eq!(
+        said(&world.sent(post)),
+        [
+            pair("C_OPS", "*Primary* is paging Bo"),
+            pair("C_LUNCH", "*Ana* is paging Bo"),
+        ]
+    );
+    assert_eq!(world.sent(post)[1]["text"], "Ana is paging Bo");
+
+    world.forget_calls();
+    run.says = "reached nobody";
+    run.alarm = Some("Nobody was paged");
+    world.draw(id, &run).await?;
+    assert_eq!(
+        said(&world.sent(post)),
+        [
+            pair("C_OPS", "⚠️ Nobody was paged"),
+            pair("C_LUNCH", "⚠️ Nobody was paged"),
+        ]
+    );
+    assert_eq!(
+        said(&world.sent("/api/chat.update")),
+        [
+            pair("C_OPS", "*Primary* reached nobody"),
+            pair("C_LUNCH", "*Ana* reached nobody"),
+        ]
+    );
+    world.forget_calls();
+    world.draw(id, &run).await?;
+    assert_eq!(world.call_count(), 0);
     Ok(())
 }

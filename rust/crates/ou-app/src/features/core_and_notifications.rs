@@ -393,6 +393,7 @@ pub(super) fn notification(context: &Context<'_>, builder: &mut Builder) {
         keypad_answers: context.database.keypad_answers(),
         on_call_duty: context.database.on_call_duty(),
         run_feed: context.database.on_call_run_feed(),
+        on_call_pages: context.database.on_call_pages(),
         telegram_client: Some(Arc::new(TelegramClient::default())),
         whatsapp_client: Some(Arc::new(WhatsAppClient::default())),
         whatsapp_app_secret: env.get_non_empty("WHATSAPP_META_APP_SECRET"),

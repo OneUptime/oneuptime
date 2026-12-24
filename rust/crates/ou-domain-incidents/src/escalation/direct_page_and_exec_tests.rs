@@ -1,7 +1,7 @@
 use super::direct_page::{
     direct_page_paging_message, has_direct_page_waited_for_acknowledgement, DirectPageAbout,
-    DirectPageNotPagedReason, DirectPageRequest, DirectPageTargets, DirectPageWorkflow,
-    DIRECT_PAGE_ACKNOWLEDGE_WAIT_MINUTES, MAX_DIRECT_PAGE_TARGETS,
+    DirectPageAsk, DirectPageNotPagedReason, DirectPageRequest, DirectPageTargets,
+    DirectPageWorkflow, DIRECT_PAGE_ACKNOWLEDGE_WAIT_MINUTES, MAX_DIRECT_PAGE_TARGETS,
 };
 use super::*;
 use crate::policy_runs::in_flight::{LevelInFlight, PageAgainInFlight};
@@ -160,6 +160,7 @@ async fn direct_page_covers_validation_teams_schedules_overrides_merges_and_unde
             },
             title: "Empty".to_string(),
             targets: DirectPageTargets::default(),
+            asked: DirectPageAsk::default(),
             workflow: None,
             is_observer_page: false,
         })
@@ -179,6 +180,7 @@ async fn direct_page_covers_validation_teams_schedules_overrides_merges_and_unde
                 team_ids: Vec::new(),
                 schedule_ids: Vec::new(),
             },
+            asked: DirectPageAsk::default(),
             workflow: None,
             is_observer_page: false,
         })
@@ -202,6 +204,7 @@ async fn direct_page_covers_validation_teams_schedules_overrides_merges_and_unde
                 ],
                 schedule_ids: vec![sched_active.clone(), sched_gap.clone()],
             },
+            asked: DirectPageAsk::default(),
             workflow: Some(DirectPageWorkflow {
                 id: Uuid::new_v4().to_string(),
                 name: "Auto Triage".to_string(),
@@ -232,6 +235,7 @@ async fn direct_page_covers_validation_teams_schedules_overrides_merges_and_unde
                 team_ids: Vec::new(),
                 schedule_ids: Vec::new(),
             },
+            asked: DirectPageAsk::default(),
             workflow: None,
             is_observer_page: false,
         })
@@ -259,6 +263,7 @@ async fn direct_page_covers_validation_teams_schedules_overrides_merges_and_unde
                 team_ids: Vec::new(),
                 schedule_ids: Vec::new(),
             },
+            asked: DirectPageAsk::default(),
             workflow: None,
             is_observer_page: true,
         })

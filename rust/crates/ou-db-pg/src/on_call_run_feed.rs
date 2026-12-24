@@ -31,6 +31,9 @@ pub trait OnCallRunFeedTeller: Send + Sync + fmt::Debug {
     /// Idempotently ensures an existing `Waiting` run's `"is not paging yet"` feed entry was
     /// written (`OnCallDutyPolicyExecutionLogService.recoverWaitingFeedEntry`).
     async fn recover_waiting_run(&self, run_id: Uuid);
+
+    /// Brings the chat message of the run `run_id` up to date, behind whoever asks.
+    fn draw_run(&self, run_id: Uuid);
 }
 
 /// Shared relay filled once by the app layer with `ou-domain-incidents`' `PagingFeed`.
@@ -69,6 +72,13 @@ impl OnCallRunFeedRelay {
             teller.recover_waiting_run(run_id).await;
         }
     }
+
+    /// Brings the chat message of the run `run_id` up to date if a teller has been installed.
+    pub fn draw_run(&self, run_id: Uuid) {
+        if let Some(teller) = self.0.get() {
+            teller.draw_run(run_id);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -80,6 +90,7 @@ mod tests {
     struct RecordingTeller {
         events: Mutex<Vec<(Uuid, OnCallRunFeedNews)>>,
         recovered: Mutex<Vec<Uuid>>,
+        drawn: Mutex<Vec<Uuid>>,
     }
 
     #[async_trait]
@@ -90,6 +101,10 @@ mod tests {
 
         async fn recover_waiting_run(&self, run_id: Uuid) {
             self.recovered.lock().push(run_id);
+        }
+
+        fn draw_run(&self, run_id: Uuid) {
+            self.drawn.lock().push(run_id);
         }
     }
 
@@ -108,10 +123,12 @@ mod tests {
 
         clone.tell_run(id, OnCallRunFeedNews::StatusWritten).await;
         clone.recover_waiting_run(id).await;
+        clone.draw_run(id);
         assert_eq!(
             *recorder.events.lock(),
             vec![(id, OnCallRunFeedNews::StatusWritten)]
         );
         assert_eq!(*recorder.recovered.lock(), vec![id]);
+        assert_eq!(*recorder.drawn.lock(), vec![id]);
     }
 }
