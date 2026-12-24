@@ -95,6 +95,27 @@ pub(super) fn read_session_ids(
     Ok(session_ids)
 }
 
+/// How many rows the request asks for (`readLimitFromBody`): `usual` when it does not say, and
+/// never more than `most`.
+pub(super) fn read_limit(
+    body: &Map<String, Value>,
+    usual: u32,
+    most: u32,
+) -> Result<u32, AnalyticsApiError> {
+    match body.get("limit") {
+        None | Some(Value::Null) => Ok(usual),
+        Some(limit) => limit
+            .as_f64()
+            .filter(|limit| limit.fract() == 0.0 && *limit >= 1.0)
+            .map(|limit| (limit as u32).min(most))
+            .ok_or_else(|| {
+                AnalyticsApiError::BadData(format!(
+                    "limit must be a whole number between 1 and {most}"
+                ))
+            }),
+    }
+}
+
 fn is_too_long(session_id: &str) -> bool {
     session_id.encode_utf16().count() > MAX_SESSION_ID_LENGTH
 }
@@ -159,6 +180,28 @@ mod tests {
             assert_eq!(
                 refusal(read(malformed)).as_deref(),
                 Some("viewId is not a valid id")
+            );
+        }
+    }
+
+    #[test]
+    fn a_limit_is_a_whole_number_up_to_the_most_a_read_answers() {
+        let read = |value: Value| read_limit(&body(value), 50, 200);
+        for (asked, limit) in [
+            (json!({}), 50),
+            (json!({ "limit": null }), 50),
+            (json!({ "limit": 1 }), 1),
+            (json!({ "limit": 7.0 }), 7),
+            (json!({ "limit": 200 }), 200),
+            (json!({ "limit": 5_000_000_000_u64 }), 200),
+        ] {
+            assert_eq!(read(asked.clone()).ok(), Some(limit), "{asked}");
+        }
+        for wrong in [json!(0), json!(-1), json!(1.5), json!("10"), json!([10])] {
+            assert_eq!(
+                refusal(read(json!({ "limit": wrong }))).as_deref(),
+                Some("limit must be a whole number between 1 and 200"),
+                "{wrong}"
             );
         }
     }

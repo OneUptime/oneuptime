@@ -11,6 +11,7 @@ workspace = true
 async-trait.workspace = true
 axum.workspace = true
 chrono.workspace = true
+flate2.workspace = true
 futures.workspace = true
 hex.workspace = true
 http.workspace = true
@@ -23,6 +24,7 @@ ou-crypto.workspace = true
 ou-databases.workspace = true
 ou-db-ch.workspace = true
 ou-db-pg.workspace = true
+ou-http-kit.workspace = true
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
 ou-schema-ir.workspace = true
 ou-security.workspace = true

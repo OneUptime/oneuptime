@@ -5,8 +5,20 @@ use super::access::{
     SESSION_REPLAY_PAYLOAD_PERMISSIONS, SESSION_REPLAY_RESOLVE_PERMISSIONS,
     SESSION_REPLAY_SUMMARY_PERMISSIONS,
 };
-use super::body::{read_object_id, read_optional_object_id, read_session_id, read_session_ids};
+use super::body::{
+    read_limit, read_object_id, read_optional_object_id, read_session_id, read_session_ids,
+};
 use super::*;
+use flate2::read::GzEncoder;
+use flate2::Compression;
+use std::io::Read;
+
+/// A page of chunks shorter than this gains nothing by being compressed
+/// (`SESSION_REPLAY_GZIP_MIN_BYTES`).
+const MIN_COMPRESSED_PAGE_BYTES: usize = 1024;
+/// How hard a page is compressed (`SESSION_REPLAY_GZIP_LEVEL`): the levels above it take longer
+/// and save a few percent.
+const PAGE_COMPRESSION: Compression = Compression::new(4);
 
 /// `POST /telemetry/rum/session-replay/chunks`: returns the binary framed chunk stream
 /// `[u32 chunkIndex][u32 byteLength][UTF-8 JSON payload]` (`application/octet-stream`), to a
@@ -78,19 +90,31 @@ pub(crate) async fn rum_replay_chunks(
         .query_statement_json_values(&stmt, &QuerySettings::interactive())
         .await?;
 
-    let (body_bytes, mut omitted) =
+    // What is left out is told by the size of the page the player will hold, not by what is sent.
+    let (page, mut omitted) =
         encode_bounded_replay_chunk_rows(&rows, MAX_SESSION_REPLAY_READ_BYTES);
+    let is_compressed = page.len() >= MIN_COMPRESSED_PAGE_BYTES && headers.accepts_gzip();
+    let page = if is_compressed {
+        compressed(page).await.map_err(|error| {
+            AnalyticsApiError::Internal(format!(
+                "A page of a recording was not compressed: {error}"
+            ))
+        })?
+    } else {
+        page
+    };
 
     let mut resp_headers = HeaderMap::new();
+    if is_compressed {
+        resp_headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+    }
     resp_headers.insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("application/octet-stream"),
     );
     resp_headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
     resp_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    if let Ok(len_val) = HeaderValue::from_str(&body_bytes.len().to_string()) {
-        resp_headers.insert(header::CONTENT_LENGTH, len_val);
-    }
+    resp_headers.insert(header::CONTENT_LENGTH, HeaderValue::from(page.len()));
     if !omitted.is_empty() {
         omitted.sort_unstable();
         let joined = omitted
@@ -106,7 +130,18 @@ pub(crate) async fn rum_replay_chunks(
         }
     }
 
-    Ok((StatusCode::OK, resp_headers, body_bytes).into_response())
+    Ok((StatusCode::OK, resp_headers, page).into_response())
+}
+
+/// `page` compressed with gzip. A page of 8 MB takes a tenth of a second, so it runs on a thread
+/// that serves no other requests.
+async fn compressed(page: Vec<u8>) -> std::io::Result<Vec<u8>> {
+    tokio::task::spawn_blocking(move || {
+        let mut compressed = Vec::new();
+        GzEncoder::new(page.as_slice(), PAGE_COMPRESSION).read_to_end(&mut compressed)?;
+        Ok(compressed)
+    })
+    .await?
 }
 
 /// Builds the ClickHouse two-level window query that bounds returned session replay
@@ -336,11 +371,11 @@ pub(crate) async fn rum_replay_user_flow(
         .await?;
     let (start, end) = read_window(&body)?;
 
-    let max_sessions = body
-        .get("maxSessions")
-        .and_then(Value::as_u64)
-        .map(|v| (v as usize).clamp(1, USER_FLOW_MAX_SESSIONS))
-        .unwrap_or(USER_FLOW_DEFAULT_MAX_SESSIONS);
+    let max_sessions = read_limit(
+        &body,
+        USER_FLOW_DEFAULT_MAX_SESSIONS,
+        USER_FLOW_MAX_SESSIONS,
+    )?;
 
     // Who a person is matters only to a read narrowed to one: a read over everyone names nobody.
     let filters = body
@@ -1464,11 +1499,7 @@ pub(crate) async fn rum_replay_users(
         .await?;
     let (start, end) = read_window(&body)?;
 
-    let limit = body
-        .get("limit")
-        .and_then(Value::as_u64)
-        .unwrap_or(50)
-        .clamp(1, 200);
+    let limit = u64::from(read_limit(&body, 50, 200)?);
 
     let include_identity = reader.can_read_identity(&state, &application).await?;
 

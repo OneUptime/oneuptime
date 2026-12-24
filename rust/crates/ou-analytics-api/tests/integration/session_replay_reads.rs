@@ -1,5 +1,6 @@
 //! What the routes of session replay tell about a recording, against real PostgreSQL and
-//! ClickHouse servers: which one was watched, and what its recorder can capture (#17219).
+//! ClickHouse servers: which one was watched and what its recorder can capture (#17219), how many
+//! there are of an error, and its events, in as few bytes as they take (#17235).
 
 use crate::audit_p0_security::{
     add_user, build_live_router, seed_labeled_project_resources, APP_A,
@@ -8,12 +9,17 @@ use crate::common::TEST_TENANT_ID;
 use crate::session_replay_access::{
     ask, auth_resolver, clickhouse_time, grant, insert, seed_people, SOMEONE, TABLES,
 };
-use axum::http::StatusCode;
+use axum::body::Body;
+use axum::http::{HeaderMap, Method, Request, StatusCode};
 use axum::Router;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
+use flate2::read::GzDecoder;
+use http_body_util::BodyExt;
 use ou_db_ch::ClickHouseClient;
 use serde_json::{json, Value};
 use sqlx::PgPool;
+use std::io::Read;
+use tower::ServiceExt;
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -159,6 +165,197 @@ async fn the_player_and_the_health_page_are_told_what_a_recorder_can_capture() -
                 Some(&json!(["click-events", "mousemove-50ms"])),
                 "{path} of {stored}: {body}"
             );
+        }
+    }
+    Ok(())
+}
+
+/// The ids of the sessions `path` answers to `asked`, in its order.
+async fn sessions_of(
+    (router, token): (&Router, &str),
+    path: &str,
+    asked: Value,
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let (status, body) = ask(router, token, path, asked).await?;
+    assert_eq!(status, StatusCode::OK, "{path}: {body}");
+    let answer: Value = serde_json::from_str(&body)?;
+    let sessions = answer["sessions"].as_array().ok_or("no sessions")?;
+    let id = |session: &Value| session["sessionId"].as_str().map(ToString::to_string);
+    Ok(sessions.iter().filter_map(id).collect())
+}
+
+/// The card on the page of an exception asks without a number, and shows how many there are.
+#[tokio::test]
+async fn the_page_of_an_exception_is_told_of_its_twenty_newest_recordings() -> TestResult {
+    let (_pg_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, clickhouse) =
+        ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse_tables(&TABLES).await?);
+    let (router, token) = owners_api(&clickhouse, pool).await?;
+    for minutes_ago in 1..=21 {
+        let began = Utc::now() - Duration::minutes(minutes_ago);
+        let broken = json!({ "exceptionFingerprints": ["fp-checkout"], "hasError": true });
+        record(&clickhouse, &format!("s-{minutes_ago}"), began, broken).await?;
+    }
+    for (more, count) in [
+        (json!({}), 20),
+        (json!({ "limit": 3 }), 3),
+        (json!({ "limit": 1000 }), 20),
+    ] {
+        let mut asked = more.clone();
+        asked["fingerprint"] = json!("fp-checkout");
+        let path = "session-replay/for-exception";
+        let newest: Vec<String> = (1..=count).map(|minutes| format!("s-{minutes}")).collect();
+        assert_eq!(
+            sessions_of((&router, &token), path, asked).await?,
+            newest,
+            "{more}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_user_flow_reads_as_many_sessions_as_it_is_asked_for() -> TestResult {
+    let (_pg_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, clickhouse) =
+        ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse_tables(&TABLES).await?);
+    let (router, token) = owners_api(&clickhouse, pool).await?;
+    for minutes_ago in 1..=3 {
+        let began = Utc::now() - Duration::minutes(minutes_ago);
+        let visit = json!({ "entryUrl": "https://shop.example.com/", "routes": ["/"] });
+        record(&clickhouse, &format!("s-{minutes_ago}"), began, visit).await?;
+    }
+    for (asked, sessions) in [
+        (
+            json!({ "rumApplicationId": APP_A }),
+            &["s-1", "s-2", "s-3"][..],
+        ),
+        (
+            json!({ "rumApplicationId": APP_A, "limit": 2 }),
+            &["s-1", "s-2"],
+        ),
+    ] {
+        let path = "session-replay/user-flow";
+        assert_eq!(sessions_of((&router, &token), path, asked).await?, sessions);
+    }
+    Ok(())
+}
+
+/// The headers and the bytes of the page that holds `chunks` of `s-played`, sent to a client that
+/// takes the codings `accepts`.
+async fn page_of(
+    (router, token): (&Router, &str),
+    chunks: &[u32],
+    accepts: Option<&str>,
+) -> Result<(HeaderMap, Vec<u8>), Box<dyn std::error::Error>> {
+    let mut request = Request::builder()
+        .method(Method::POST)
+        .uri("/telemetry/rum/session-replay/chunks")
+        .header("authorization", token)
+        .header("tenantid", TEST_TENANT_ID)
+        .header("content-type", "application/json");
+    if let Some(accepts) = accepts {
+        request = request.header("accept-encoding", accepts);
+    }
+    let asked = json!({ "sessionId": "s-played", "tabId": "tab", "chunkIndexes": chunks });
+    let request = request.body(Body::from(asked.to_string()))?;
+    let answer = router.clone().oneshot(request).await?;
+    assert_eq!(answer.status(), StatusCode::OK, "{chunks:?}");
+    let headers = answer.headers().clone();
+    Ok((
+        headers,
+        answer.into_body().collect().await?.to_bytes().to_vec(),
+    ))
+}
+
+/// A page of a recording is text that repeats itself: the player waits for a tenth of it when it
+/// is compressed. How much of the recording one page holds does not change.
+#[tokio::test]
+async fn a_page_of_a_recording_is_compressed_for_those_who_take_it() -> TestResult {
+    let (_pg_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, clickhouse) =
+        ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse_tables(&TABLES).await?);
+    let (router, token) = owners_api(&clickhouse, pool).await?;
+    let began = Utc::now() - Duration::minutes(5);
+    record(&clickhouse, "s-played", began, json!({})).await?;
+    let payloads = [
+        "a click ".repeat(200),
+        "[]".to_string(),
+        "x".repeat(5_000_000),
+        "y".repeat(5_000_000),
+    ];
+    for (index, payload) in payloads.iter().enumerate() {
+        let at = clickhouse_time(began);
+        let chunk = json!({
+            "_id": Uuid::new_v4().to_string(),
+            "createdAt": at,
+            "projectId": TEST_TENANT_ID,
+            "rumApplicationId": APP_A,
+            "primaryEntityId": APP_A,
+            "primaryEntityType": "RealUserMonitor",
+            "sessionId": "s-played",
+            "tabId": "tab",
+            "chunkIndex": index,
+            "version": 1,
+            "sessionStartTime": at,
+            "chunkStartTime": at,
+            "chunkEndTime": at,
+            "payloadEncoding": "raw",
+            "payload": payload,
+            "retentionDate": clickhouse_time(Utc::now() + Duration::days(30)),
+        });
+        insert(&clickhouse, "RumSessionChunkV1", chunk).await?;
+    }
+
+    // What the player reads: each chunk's index, its length and its events.
+    let frame = |index: u32| -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        let events = payloads[usize::try_from(index)?].as_bytes();
+        let length = u32::try_from(events.len())?;
+        Ok([&index.to_le_bytes()[..], &length.to_le_bytes(), events].concat())
+    };
+    let browser = Some("gzip, deflate, br");
+    for (chunks, accepts, is_compressed, omitted) in [
+        (&[0][..], browser, true, None),
+        (&[0], None, false, None),
+        (&[0], Some("br, gzip;q=0"), false, None),
+        // Too short to gain anything.
+        (&[1], browser, false, None),
+        // More than 8 MB before they are compressed, and next to nothing after it.
+        (&[2, 3], browser, true, Some("3")),
+        (&[2, 3], None, false, Some("3")),
+    ] {
+        let (headers, sent) = page_of((&router, &token), chunks, accepts).await?;
+        let header = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
+        let asked = format!("{chunks:?} for {accepts:?}");
+        assert_eq!(
+            header("content-type"),
+            Some("application/octet-stream"),
+            "{asked}"
+        );
+        assert_eq!(header("vary"), Some("Accept-Encoding"), "{asked}");
+        assert_eq!(
+            header("content-encoding"),
+            is_compressed.then_some("gzip"),
+            "{asked}"
+        );
+        assert_eq!(
+            header("content-length"),
+            Some(sent.len().to_string().as_str()),
+            "{asked}"
+        );
+        assert_eq!(
+            header("x-oneuptime-replay-omitted-chunks"),
+            omitted,
+            "{asked}"
+        );
+        let page = frame(chunks[0])?;
+        if is_compressed {
+            assert!(sent.len() * 5 < page.len(), "{asked}: {} bytes", sent.len());
+            let mut read = Vec::new();
+            GzDecoder::new(sent.as_slice()).read_to_end(&mut read)?;
+            assert!(read == page, "{asked}: {} bytes", read.len());
+        } else {
+            assert!(sent == page, "{asked}: {} bytes", sent.len());
         }
     }
     Ok(())

@@ -4,7 +4,7 @@ use super::access::{
     ReplayReader, NO_SUCH_SESSION, SESSION_REPLAY_LIST_PERMISSIONS,
     SESSION_REPLAY_PAYLOAD_PERMISSIONS,
 };
-use super::body::{read_object_id, read_optional_object_id, read_session_id};
+use super::body::{read_limit, read_object_id, read_optional_object_id, read_session_id};
 use super::view_log::record_view;
 use super::*;
 
@@ -27,11 +27,7 @@ pub(crate) async fn rum_replay_list(
         .await?;
     let (start, end) = read_window(&body)?;
 
-    let limit = body
-        .get("limit")
-        .and_then(Value::as_u64)
-        .unwrap_or(50)
-        .clamp(1, 200);
+    let limit = u64::from(read_limit(&body, 50, 200)?);
 
     let sort_by = match body.get("sortBy") {
         None | Some(Value::Null) => "startTime",
