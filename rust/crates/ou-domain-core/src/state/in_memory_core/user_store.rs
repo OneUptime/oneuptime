@@ -1,6 +1,38 @@
 use super::super::*;
 use super::InMemoryCoreStore;
 
+/// Takes from `user` their password, and the links that stand in for it or replace it.
+fn forget_password(user: &mut UserRecord) {
+    user.password_hash = None;
+    user.password_salt = None;
+    user.is_password_generated = false;
+    user.has_local_sign_in = false;
+    user.reset_password_token_hash = None;
+    user.reset_password_expires_at_ms = None;
+    user.magic_link_token_hash = None;
+    user.magic_link_expires_at_ms = None;
+}
+
+fn remove_backup_codes(user: &mut UserRecord) {
+    user.backup_code_hashes.clear();
+    user.backup_codes_total_count = 0;
+    user.backup_codes_generated_at_ms = None;
+}
+
+fn remove_second_steps(user: &mut UserRecord) {
+    user.totp_authenticators.clear();
+    user.webauthn_credentials.clear();
+    remove_backup_codes(user);
+}
+
+fn add_backup_codes(user: &mut UserRecord, codes: BackupCodeSet<'_>) {
+    if !codes.hashes.is_empty() {
+        user.backup_code_hashes.extend_from_slice(codes.hashes);
+        user.backup_codes_total_count += codes.hashes.len();
+        user.backup_codes_generated_at_ms = Some(codes.made_at_ms);
+    }
+}
+
 #[async_trait]
 impl UserStore for InMemoryCoreStore {
     async fn get_user(&self, user_id: &str) -> Result<Option<UserRecord>, DomainError> {
@@ -24,9 +56,70 @@ impl UserStore for InMemoryCoreStore {
         Ok(())
     }
 
-    /// Nothing waits here: an account's record has no place for another address.
-    async fn end_waiting_email_change(&self, _user_id: &str) -> Result<(), DomainError> {
-        Ok(())
+    /// No address waits for its link here: an account's record has no place for one.
+    async fn change_account(
+        &self,
+        user_id: &str,
+        change: AccountChange<'_>,
+    ) -> Result<bool, DomainError> {
+        let key = user_id.trim().to_ascii_lowercase();
+        let mut inner = self.inner.write();
+        let Some(user) = inner.users.get_mut(&key) else {
+            return Ok(false);
+        };
+        match change {
+            AccountChange::Password { hash, salt, reason } => {
+                forget_password(user);
+                user.password_hash = Some(hash.to_string());
+                user.password_salt = Some(salt.to_string());
+                user.has_local_sign_in = true;
+                user.sessions_without_sso = 0;
+                let reasons = inner.revoked_all_sessions.entry(key).or_default();
+                reasons.push(reason.to_string());
+            }
+            AccountChange::PasswordLink {
+                token_hash,
+                expires_at_ms,
+            } => {
+                user.reset_password_token_hash = Some(token_hash.to_string());
+                user.reset_password_expires_at_ms = Some(expires_at_ms);
+            }
+            AccountChange::PasswordLinkTakenBack { token_hash, former } => {
+                if user.reset_password_token_hash.as_deref() != Some(token_hash) {
+                    return Ok(false);
+                }
+                user.reset_password_token_hash = former.map(|(hash, _)| hash.to_string());
+                user.reset_password_expires_at_ms = former.map(|(_, expires)| expires);
+            }
+            AccountChange::TwoFactorAuth(is_asked) => user.enable_two_factor_auth = is_asked,
+            AccountChange::SecondStepsRemoved => remove_second_steps(user),
+            AccountChange::SavedSettingsCleared {
+                is_master_admin_included,
+            } => {
+                if user.is_master_admin && !is_master_admin_included {
+                    return Ok(false);
+                }
+                forget_password(user);
+                remove_second_steps(user);
+                user.enable_two_factor_auth = false;
+            }
+            AccountChange::AuthenticatorConfirmed {
+                app_id,
+                first_codes,
+            } => {
+                let mut apps = user.totp_authenticators.iter_mut();
+                let Some(app) = apps.find(|app| app.id.eq_ignore_ascii_case(app_id)) else {
+                    return Ok(false);
+                };
+                app.is_verified = true;
+                add_backup_codes(user, first_codes);
+            }
+            AccountChange::BackupCodes(codes) => {
+                remove_backup_codes(user);
+                add_backup_codes(user, codes);
+            }
+        }
+        Ok(true)
     }
 
     async fn find_totp_authenticator(

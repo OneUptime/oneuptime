@@ -10,6 +10,7 @@
 //! JSON shapes, Node reads; the `User` table ou-auth's `PgIdentityStore`
 //! keeps too.
 
+mod accounts;
 mod channels;
 mod monitors;
 mod network;
