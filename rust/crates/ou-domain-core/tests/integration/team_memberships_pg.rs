@@ -51,16 +51,16 @@ fn service(
     ))
 }
 
-fn memberships() -> TestResult<&'static PgTableDescriptor> {
+pub(super) fn memberships() -> TestResult<&'static PgTableDescriptor> {
     Ok(find_table("TeamMember").ok_or("there is no TeamMember table")?)
 }
 
-fn object(value: Value) -> Map<String, Value> {
+pub(super) fn object(value: Value) -> Map<String, Value> {
     value.as_object().cloned().unwrap_or_default()
 }
 
 /// A project, and a team of it.
-async fn project_and_team(pool: &PgPool) -> TestResult<(Uuid, Uuid)> {
+pub(super) async fn project_and_team(pool: &PgPool) -> TestResult<(Uuid, Uuid)> {
     let (project, team) = (Uuid::new_v4(), Uuid::new_v4());
     sqlx::query(
         r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Acme', $2)"#,
@@ -73,7 +73,7 @@ async fn project_and_team(pool: &PgPool) -> TestResult<(Uuid, Uuid)> {
     Ok((project, team))
 }
 
-async fn add_team(pool: &PgPool, project: Uuid, team: Uuid) -> TestResult {
+pub(super) async fn add_team(pool: &PgPool, project: Uuid, team: Uuid) -> TestResult {
     sqlx::query(
         r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug")
            VALUES ($1, 1, $2, 'Responders', $3)"#,
@@ -86,7 +86,7 @@ async fn add_team(pool: &PgPool, project: Uuid, team: Uuid) -> TestResult {
     Ok(())
 }
 
-async fn user(pool: &PgPool) -> TestResult<Uuid> {
+pub(super) async fn user(pool: &PgPool) -> TestResult<Uuid> {
     let id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "User" ("_id", "version", "name", "email", "slug")
@@ -101,7 +101,7 @@ async fn user(pool: &PgPool) -> TestResult<Uuid> {
 }
 
 /// Adds `user` to `team`, as OneUptime itself and with no email: their membership.
-async fn add(
+pub(super) async fn add(
     service: &PgService,
     (project, team): (Uuid, Uuid),
     user: Uuid,
