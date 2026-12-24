@@ -6243,7 +6243,6 @@
   "Master admins' own email": "Собственная почта главных администраторов",
   "No reason was given.": "Причина не указана.",
   "No master admin has a device push reaches: sign in to the OneUptime app as a master admin.": "Ни у одного главного администратора нет устройства, на которое доходят push-уведомления: войдите в приложение OneUptime как главный администратор.",
-  "Push notifications are turned off on this server.": "Push-уведомления на этом сервере выключены.",
   "Your account has no email address.": "В вашей учётной записи нет адреса электронной почты.",
   "The number to text is not a phone number.": "Номер для SMS не является номером телефона.",
   "The Admin Notification Email is not an email address.": "Email уведомлений администратора не является адресом электронной почты.",

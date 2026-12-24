@@ -6243,7 +6243,6 @@
   "Master admins' own email": "マスター管理者自身のメール",
   "No reason was given.": "理由は示されませんでした。",
   "No master admin has a device push reaches: sign in to the OneUptime app as a master admin.": "プッシュ通知が届くデバイスを持つマスター管理者がいません: マスター管理者として OneUptime アプリにサインインしてください。",
-  "Push notifications are turned off on this server.": "このサーバーではプッシュ通知がオフになっています。",
   "Your account has no email address.": "あなたのアカウントにはメールアドレスがありません。",
   "The number to text is not a phone number.": "SMS を送る番号が電話番号ではありません。",
   "The Admin Notification Email is not an email address.": "管理者通知メールがメールアドレスではありません。",

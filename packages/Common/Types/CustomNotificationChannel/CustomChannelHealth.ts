@@ -28,7 +28,7 @@ import ServerSendingStatusUtil, {
  *
  * Read by the Admin Dashboard's Custom Channels page, by OneUptime Health
  * (a finding, to fix when the channel pages everyone) and by the master
- * admins' Outage Notifications (CustomChannelAlerts).
+ * admins' Outage Notifications (server_alert_subjects in Rust).
  *
  * Pure, with no Node or browser APIs.
  */

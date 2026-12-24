@@ -17,9 +17,9 @@ import { JSONObject } from "../JSON";
  * the `probe-scheduling-refused` alarm. The alarm's episode goes into the
  * view each replica writes to Valkey (ProbeSchedulingFleetMetrics). An
  * episode runs from the first request refused by a run that raised the
- * alarm, through every run that raised it again within
- * REFUSAL_EPISODE_QUIET_MS of the last one's end, so a replica that flaps
- * is one episode. One reader reads every replica's
+ * alarm, through every run that raised it again within half an hour of the
+ * last one's end, so a replica that flaps is one episode. One reader reads
+ * every replica's
  * (ProbeSchedulingFleetMetrics.readWorkRefusals) and hands back these, of
  * the work lane: the lane that hands out a probe's monitors, network
  * devices and the rest of its work, never its Test Monitor runs.
@@ -29,18 +29,13 @@ import { JSONObject } from "../JSON";
  *   - a probe's page in the Dashboard (getWorkStatus), which then says that
  *     OneUptime is not handing the probe its work, rather than telling its
  *     owner to resize it. It never names a replica.
- *   - the master admins' Outage Notifications (ServerAlerts), once an
- *     episode, with which replicas, since when and how many probes;
+ *   - the master admins' Outage Notifications (server_alert_subjects in
+ *     Rust), once an episode, with which replicas, since when and how many
+ *     probes;
  *   - OneUptime Health in the Admin Dashboard (InstallationHealth).
  *
  * Pure: the server, its jobs and both dashboards read the same rules.
  */
-
-/*
- * A replica that refuses again within this long of its last refusing
- * minute is in the same episode, so one that flaps is told of once.
- */
-export const REFUSAL_EPISODE_QUIET_MS: number = 30 * 60 * 1000;
 
 /*
  * A probe's page says OneUptime is not handing it work while a replica
@@ -102,11 +97,6 @@ const toTime: (value: string | null | undefined) => number | null = (
 };
 
 export default class ProbeWorkRefusalsUtil {
-  // Whether any replica is in an episode of refusing the probes their work.
-  public static isRefusing(refusals: ProbeWorkRefusals | null): boolean {
-    return Boolean(refusals && refusals.replicas.length > 0);
-  }
-
   // Whether any replica still answers most probe requests busy.
   public static isRefusingNow(refusals: ProbeWorkRefusals | null): boolean {
     return Boolean(

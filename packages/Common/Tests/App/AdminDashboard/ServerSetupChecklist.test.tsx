@@ -116,9 +116,6 @@ import {
   ServerSendingChannel,
   ServerSendingState,
 } from "../../../Types/ServerSending/ServerSendingStatus";
-import ServerAlertReachUtil, {
-  ServerAlertReach,
-} from "../../../Types/ServerSending/ServerAlertReach";
 import ServerSetupChecklistUtil, {
   SERVER_SETUP_BACKUP_SCRIPT_WORDS,
   SERVER_SETUP_CHECKED_WORDS,
@@ -164,6 +161,7 @@ import {
   WorkspaceAppState,
   WorkspaceAppStatus,
 } from "../../../Types/Workspace/WorkspaceAppHealth";
+import serverAlertReach from "../../Helpers/ServerAlertReach";
 import { ADMIN_DASHBOARD_LANGUAGES } from "../../Helpers/TranslatedLanguages";
 
 const LOCALES_DIR: string = path.join(
@@ -228,27 +226,6 @@ function channel(
   };
 }
 
-// Whom outage notifications reach (#12787): a master admin's device, or nobody.
-function outageReach(reaches: boolean): ServerAlertReach {
-  return ServerAlertReachUtil.getReach({
-    settings: {
-      smsNumber: null,
-      isPushOn: true,
-      adminNotificationEmail: null,
-      isMasterAdminsFallbackOn: true,
-    },
-    answer: {
-      channels: [
-        channel(ServerSendingChannel.Push, ServerSendingState.Working),
-      ],
-      globalProbes: null,
-    },
-    masterAdmins: 1,
-    masterAdminsWithDevices: reaches ? 1 : 0,
-    devices: reaches ? 1 : 0,
-  });
-}
-
 function facts(overrides: Partial<ServerSetupFacts> = {}): ServerSetupFacts {
   return {
     isHttpsSetUp: false,
@@ -269,7 +246,7 @@ function facts(overrides: Partial<ServerSetupFacts> = {}): ServerSetupFacts {
     },
     lastBackup: null,
     hasScheduledBackups: false,
-    outageNotifications: outageReach(false),
+    outageNotifications: serverAlertReach(),
     isBrowserPushSetUp: false,
     hasAiProvider: false,
     hasSingleSignOn: false,
@@ -566,7 +543,6 @@ describe("the rows of a server that has just started", () => {
                 id: "runner-1",
                 name: "Global Runner",
                 lastAlive: "2026-11-10T09:00:00.000Z",
-                markedOfflineAt: "2026-11-10T09:05:00.000Z",
               },
             ],
             silentBefore: EARLIER,
@@ -592,7 +568,6 @@ describe("the rows of a server that has just started", () => {
                 id: "runner-1",
                 name: "Global Runner",
                 lastAlive: EARLIER,
-                markedOfflineAt: null,
               },
             ],
             silentBefore: "2026-11-10T09:25:00.000Z",
@@ -696,7 +671,9 @@ describe("the rows of a server that has just started", () => {
     ]);
 
     const reached: ServerSetupRow = row(
-      rowsFor(answerFor({ outageNotifications: outageReach(true) })),
+      rowsFor(
+        answerFor({ outageNotifications: serverAlertReach({ devices: 1 }) }),
+      ),
       ServerSetupCheckId.OutageNotifications,
     );
 
@@ -1936,7 +1913,7 @@ describe("the page", () => {
         email: channel(ServerSendingChannel.Email, ServerSendingState.Working),
         globalProbes: { total: 1, reporting: 1 },
         lastBackup: { succeeded: true, finishedAt: EARLIER, error: null },
-        outageNotifications: outageReach(true),
+        outageNotifications: serverAlertReach({ devices: 1 }),
         choices: chose(
           ServerSetupCheckId.SmsAndCalls,
           ServerSetupChoiceKind.Skipped,

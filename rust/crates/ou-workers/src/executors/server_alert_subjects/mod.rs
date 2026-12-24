@@ -1,9 +1,7 @@
-//! The server's own outage notification subjects (Node's
-//! `Types/ServerSending/ServerAlerts.ts`, `ServerAlertsUtil.plan`, and
-//! `Workers/Jobs/ServerAlerts/TellMasterAdmins.ts`): master admins are told
+//! The server's own outage notification subjects: master admins are told
 //! when something the server runs on stops working, and when it works again.
 //!
-//! Each subject is told by Node's rules: only a change, the first look
+//! Each subject is told by the same rules: only a change, the first look
 //! noting where it stands (and telling one that fails already, but the
 //! server's own SMS, calls and push, which it only notes); a day on, again,
 //! while it fails still; at most one message about it an hour, but the
@@ -12,53 +10,48 @@
 //! it, tried again an hour later. What is deleted or switched off while it
 //! fails is over, but does not work again: the alert destinations close what
 //! they have open about it, and nobody else hears of it. What was told is kept in
-//! `GlobalConfig."serverAlertState"` under each subject's name, as Node kept
-//! it.
+//! `GlobalConfig."serverAlertState"` under each subject's name.
 //!
-//! The subjects told here, with Node's readers:
+//! The subjects told here, with what each is read from:
 //! - `email`, `sms`, `call`, `push`: where the server's own channels stand
-//!   (`ServerSendingStatus`, [`read_server_sending_states`]);
+//!   ([`read_server_sending_states`]);
 //! - `whatsapp`, `telegram`: where the server's own WhatsApp and Telegram
-//!   stand (`ServerChannelAlerts`, [`read_extended_channel_states`]);
+//!   stand ([`read_extended_channel_states`]);
 //! - `customChannels`: a custom notification channel that is on stops
-//!   delivering pages (`CustomChannelAlerts`, `read_custom_channels_that_are_on`);
+//!   delivering pages (`read_custom_channels_that_are_on`);
 //! - `slackApp`, `microsoftTeamsApp`: the server's own Slack or Microsoft
 //!   Teams app, which worked with its settings, stops working: Slack's
 //!   requests refused for their signature or its client credentials refused;
 //!   Entra refusing the Teams app, the Bot Framework refusing its bot, or the
-//!   bot refusing what Teams sends it (`WorkspaceAppAlerts`, read from the
-//!   entries the apps' code and `MicrosoftTeams:CheckApp` write, by
-//!   [`SlackAppSettings::status`] and [`MicrosoftTeamsAppSettings::status`]);
-//! - `globalProbes`: none of the server's global probes reports
-//!   (`ServerSendingStatus.getGlobalProbesStatus`);
+//!   bot refusing what Teams sends it (read from the entries the apps' code
+//!   and `MicrosoftTeams:CheckApp` write, by [`SlackAppSettings::status`] and
+//!   [`MicrosoftTeamsAppSettings::status`]);
+//! - `globalProbes`: none of the server's global probes reports;
 //! - `globalProbesBehind`: a reporting global probe falls behind on its
-//!   monitor checks or device polls (`GlobalProbesBehind`,
-//!   [`read_global_probes_behind`]), with an alarm in the server log while
-//!   one has been behind for minutes ([`global_probes_behind_alarm`]);
+//!   monitor checks or device polls ([`read_global_probes_behind`]), with an
+//!   alarm in the server log while one has been behind for minutes
+//!   ([`global_probes_behind_alarm`]);
 //! - `globalProbesDisconnected`: a global probe stops reporting while
 //!   another still reports, each one named once
-//!   (`GlobalProbesDisconnectedUtil`, [`read_global_probes_disconnected`]);
+//!   ([`read_global_probes_disconnected`]);
 //! - `probeWorkRefused`: an App replica answers most probe requests for
 //!   work busy, its episode of refusing them kept in the view it writes to
-//!   Valkey (`ProbeWorkRefusals`, [`read_work_refusals`]);
+//!   Valkey ([`read_work_refusals`]);
 //! - `globalRunners`: a global Runner that heartbeated once is marked
-//!   offline by `Runner:UpdateLiveStatus` (`GlobalRunnerHeartbeats.getOutage`,
-//!   `read_global_runners`);
+//!   offline by `Runner:UpdateLiveStatus` (`read_global_runners`);
 //! - `valkeyPressure`: Valkey under memory or eviction pressure
-//!   (`evaluateValkeyPressure`, [`valkey_pressure`] of
-//!   [`read_valkey_health`]);
+//!   ([`valkey_pressure`] of [`read_valkey_health`]);
 //! - `backgroundWork`: no server takes jobs from paging's, notifications' or
 //!   the scheduled jobs' queue, or their scheduled jobs are late
-//!   (`QueueLiveness`, read from `ou_jobs`);
-//! - `postgresConnections`: PostgreSQL's connections nearly all used
-//!   (`readPostgresConnectionCounts`);
+//!   (read from `ou_jobs`);
+//! - `postgresConnections`: PostgreSQL's connections nearly all used;
 //! - `clickhouseBackpressure`: ClickHouse pushes back on the telemetry's
-//!   inserts, so ingest pauses (`TelemetryInsertBackpressure.isActive`,
-//!   the marker the telemetry writer keeps in Valkey);
+//!   inserts, so ingest pauses (the marker the telemetry writer keeps in
+//!   Valkey);
 //! - `clickhouseDisk`: ClickHouse's fullest disk almost full
-//!   (`readClickhouseDisks`, `readClickhouseDiskSettings`);
+//!   (`read_clickhouse_disks`);
 //! - `backups`: the server's backups fail or stop, as the server setup
-//!   checklist's Backups step reads them (`BackupAlerts`, [`read_backups`]);
+//!   checklist's Backups step reads them ([`read_backups`]);
 //!   told again a day on, but scheduled backups a master admin turned off,
 //!   told once (#13089).
 
@@ -133,22 +126,6 @@ pub(super) const PAGING_QUEUE: &str = "WorkerCritical";
 /// Subscriber notifications' queue (`NOTIFICATIONS_QUEUE`).
 pub(super) const NOTIFICATIONS_QUEUE: &str = "WorkerNotifications";
 
-/// PostgreSQL's connections nearly full at this share (`POSTGRES_CONNECTIONS_FIX_PERCENT`).
-pub const POSTGRES_CONNECTIONS_FIX_PERCENT: f64 = 90.0;
-
-/// Healthy again only below this share (`POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT`).
-pub const POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT: f64 = 80.0;
-
-/// ClickHouse's disk is near its limit at this share unless a master admin
-/// chose another (`CLICKHOUSE_DISK_NEAR_LIMIT_PERCENT`).
-pub(super) const CLICKHOUSE_DISK_NEAR_LIMIT_PERCENT: f64 = 80.0;
-
-/// And critical at this share at least (`CLICKHOUSE_DISK_CRITICAL_PERCENT`).
-pub(super) const CLICKHOUSE_DISK_CRITICAL_PERCENT: f64 = 90.0;
-
-/// Room again this far below critical (`CLICKHOUSE_DISK_HEALTHY_GAP_PERCENT`).
-pub(super) const CLICKHOUSE_DISK_HEALTHY_GAP_PERCENT: f64 = 5.0;
-
 /// How long a read of a datastore may take before nothing is said of it.
 pub(super) const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -207,8 +184,8 @@ pub(super) fn read_subject_state(value: Option<&Value>) -> Option<SubjectState> 
     })
 }
 
-/// What `serverAlertState` keeps of the subjects told here
-/// (`ServerAlertsUtil.readState`); anything that does not read is left out.
+/// What `serverAlertState` keeps of the subjects told here; anything that does
+/// not read is left out.
 pub fn read_subject_states(stored: Option<&Value>) -> SubjectStates {
     let Some(stored) = stored.and_then(Value::as_object) else {
         return SubjectStates::new();

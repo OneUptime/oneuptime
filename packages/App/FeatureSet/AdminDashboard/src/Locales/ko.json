@@ -6243,7 +6243,6 @@
   "Master admins' own email": "마스터 관리자 본인의 이메일",
   "No reason was given.": "이유가 제공되지 않았습니다.",
   "No master admin has a device push reaches: sign in to the OneUptime app as a master admin.": "푸시를 받을 수 있는 기기가 있는 마스터 관리자가 없습니다. 마스터 관리자로 OneUptime 앱에 로그인하세요.",
-  "Push notifications are turned off on this server.": "이 서버에서 푸시 알림이 꺼져 있습니다.",
   "Your account has no email address.": "계정에 이메일 주소가 없습니다.",
   "The number to text is not a phone number.": "문자를 받을 번호가 전화번호가 아닙니다.",
   "The Admin Notification Email is not an email address.": "관리자 알림 이메일이 이메일 주소가 아닙니다.",

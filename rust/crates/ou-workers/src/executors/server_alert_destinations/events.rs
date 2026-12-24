@@ -122,8 +122,7 @@ pub(super) fn cut(text: &str, max_length: usize) -> String {
     cut
 }
 
-/// The events of a message about OneUptime Health's findings, one a
-/// finding (`ServerAlertDestinationEvents.fromFindingMessage`).
+/// The events of a message about OneUptime Health's findings, one a finding.
 pub fn from_finding_message(
     message: &FindingAlertMessage,
     server: &str,
@@ -171,9 +170,8 @@ pub fn outage_event_key(subject: ServerAlertSubject) -> String {
     format!("{OUTAGE_KEY_PREFIX}{}", subject.name())
 }
 
-/// The event a message about one of the server's own subjects is
-/// (`ServerAlertDestinationEvents.fromSubjectMessage`): opened, a reminder,
-/// or cleared, in the message's words.
+/// The event a message about one of the server's own subjects is: opened, a
+/// reminder, or cleared, in the message's words.
 pub fn from_subject_message(
     message: &SubjectEventMessage<'_>,
     server: &str,

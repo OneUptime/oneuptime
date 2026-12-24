@@ -5,9 +5,6 @@ import InstallationHealthUtil, {
   InstallationHealthFindingId,
   InstallationHealthLevel,
 } from "../../../Types/InstallationHealth/InstallationHealth";
-import ServerAlertReachUtil, {
-  ServerAlertReach,
-} from "../../../Types/ServerSending/ServerAlertReach";
 import {
   ServerChannelStatus,
   ServerSendingChannel,
@@ -19,6 +16,7 @@ import ServerSetupChecklistUtil, {
   ServerSetupChoiceKind,
   ServerSetupFacts,
 } from "../../../Types/ServerSetup/ServerSetupChecklist";
+import serverAlertReach from "../../Helpers/ServerAlertReach";
 import { describe, expect, test } from "@jest/globals";
 
 /*
@@ -52,33 +50,6 @@ function channel(
     lastFailure: null,
     setUpProblem: null,
   };
-}
-
-// Whom outage notifications reach, from what master admins did.
-function reach(data: {
-  devices?: number;
-  smsNumber?: string | null;
-  isPushOn?: boolean;
-}): ServerAlertReach {
-  return ServerAlertReachUtil.getReach({
-    settings: {
-      smsNumber: data.smsNumber ?? null,
-      isPushOn: data.isPushOn ?? true,
-      adminNotificationEmail: null,
-      isMasterAdminsFallbackOn: true,
-    },
-    answer: {
-      channels: [
-        channel(ServerSendingChannel.Email),
-        channel(ServerSendingChannel.SMS),
-        channel(ServerSendingChannel.Push),
-      ],
-      globalProbes: null,
-    },
-    masterAdmins: 1,
-    masterAdminsWithDevices: data.devices ? 1 : 0,
-    devices: data.devices ?? 0,
-  });
 }
 
 // A server with everything else done.
@@ -136,7 +107,7 @@ function findings(
 describe("outage notifications that reach nobody", () => {
   test("a fresh install with no master admin device and no number: worth a look, with the fix", () => {
     const said: Array<InstallationHealthFinding> = findings({
-      outageNotifications: reach({ devices: 0 }),
+      outageNotifications: serverAlertReach({ devices: 0 }),
     });
 
     expect(said).toHaveLength(1);
@@ -161,7 +132,7 @@ describe("outage notifications that reach nobody", () => {
   test("push turned off and no number reaches nobody either", () => {
     expect(
       findings({
-        outageNotifications: reach({ devices: 3, isPushOn: false }),
+        outageNotifications: serverAlertReach({ devices: 3, isPushOn: false }),
       }).map((finding: InstallationHealthFinding): string => {
         return finding.id;
       }),
@@ -169,11 +140,11 @@ describe("outage notifications that reach nobody", () => {
   });
 
   test("a master admin signing in to the app, or a number to text, clears it", () => {
-    expect(findings({ outageNotifications: reach({ devices: 1 }) })).toEqual(
-      [],
-    );
     expect(
-      findings({ outageNotifications: reach({ smsNumber: "+15550100" }) }),
+      findings({ outageNotifications: serverAlertReach({ devices: 1 }) }),
+    ).toEqual([]);
+    expect(
+      findings({ outageNotifications: serverAlertReach({ hasNumber: true }) }),
     ).toEqual([]);
   });
 
@@ -194,7 +165,7 @@ describe("outage notifications that reach nobody", () => {
   test("nothing once an admin marked the step as not needed", () => {
     expect(
       findings({
-        outageNotifications: reach({ devices: 0 }),
+        outageNotifications: serverAlertReach({ devices: 0 }),
         choices: {
           choices: {
             [ServerSetupCheckId.OutageNotifications]: {

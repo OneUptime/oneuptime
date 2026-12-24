@@ -2,8 +2,14 @@ use super::delivery::*;
 use super::events::*;
 use super::*;
 use crate::executors::finding_alerts::{
-    FindingAlertChange, FindingAlertItem, FindingAlertMessage, ServerAlertSubject,
+    self, FindingAlertChange, FindingAlertItem, FindingAlertMessage, ServerAlertChannel,
+    ServerAlertSettings, ServerAlertSubject,
 };
+use crate::executors::server_alert_card::{problems, reach, told, ReachCounts, ALL_SUBJECTS};
+use crate::executors::server_alert_test::{
+    test_answer, ServerAlertTestResult, NOT_AN_EMAIL, NOT_A_NUMBER, NO_OWN_EMAIL,
+};
+use crate::executors::server_sending_states::ServerSendingStates;
 use crate::executors::support::ExecutorDeps;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -86,11 +92,126 @@ fn a_project_on_this_server_is_never_told_of_what_pages_through_this_server() {
         })
     );
     assert_eq!(reach_of(&[]), None);
-    assert!(can_carry(&read[0], ServerAlertSubject::HealthFindings));
-    assert!(!can_carry(&read[0], ServerAlertSubject::Email));
-    assert!(can_carry(&read[1], ServerAlertSubject::Email));
     assert!(opens_incidents(&read[0]));
     assert!(!opens_incidents(&read[1]));
+
+    // It is told of what goes wrong while its own pages still go out, and of
+    // nothing that stops them; a destination elsewhere is told of everything.
+    let told_here = [
+        ServerAlertSubject::SlackApp,
+        ServerAlertSubject::GlobalProbes,
+        ServerAlertSubject::GlobalProbesBehind,
+        ServerAlertSubject::GlobalProbesDisconnected,
+        ServerAlertSubject::GlobalRunners,
+        ServerAlertSubject::ProbeWorkRefused,
+        ServerAlertSubject::ClickhouseBackpressure,
+        ServerAlertSubject::ClickhouseDisk,
+        ServerAlertSubject::Backups,
+        ServerAlertSubject::HealthFindings,
+    ];
+    let only = |destination: &ServerAlertDestination| {
+        let reach = reach_of(std::slice::from_ref(destination));
+        ServerAlertSettings::of(None, Some(false), None, true, reach)
+    };
+    for subject in ALL_SUBJECTS {
+        let is_told_here = told_here.contains(&subject);
+        for (destination, is_told) in [(&read[0], is_told_here), (&read[1], true)] {
+            assert_eq!(can_carry(destination, subject), is_told, "{subject:?}");
+            let channels = only(destination).channels_for(subject, &ServerSendingStates::default());
+            let expected: &[ServerAlertChannel] = if is_told {
+                &[ServerAlertChannel::Destinations]
+            } else {
+                &[]
+            };
+            assert_eq!(channels, expected, "{subject:?}");
+        }
+    }
+}
+
+/// The answers, names and sentences the Outage Notifications card reads. Its own lists are held to
+/// the same file, by `RustOutageNotifications.test.ts`. `UPDATE_OUTAGE_NOTIFICATIONS_FIXTURE=1`
+/// writes it.
+#[test]
+fn the_admin_dashboard_reads_what_the_server_answers() -> TestResult {
+    let sending = ServerSendingStates::default();
+    let every_way = ServerAlertSettings::of(
+        Some("+15550100".to_string()),
+        Some(true),
+        Some("ops@example.com".to_string()),
+        false,
+        Some(DestinationReach {
+            elsewhere: 1,
+            on_this_server: 1,
+        }),
+    );
+    let counts = ReachCounts {
+        master_admins: 3,
+        master_admins_with_devices: 1,
+        devices: 2,
+    };
+    let kept = json!({
+        "email": { "told": "failing", "toldAt": "2026-12-18T09:00:00.000Z" },
+        "findings": {
+            "migration-failed": {
+                "told": "working",
+                "openedAt": "2026-12-17T09:00:00.000Z",
+                "toldAt": "2026-12-18T08:00:00.000Z",
+            },
+        },
+    });
+    let results = [
+        ServerAlertTestResult {
+            channel: ServerAlertChannel::Push,
+            took: true,
+            said: None,
+        },
+        ServerAlertTestResult {
+            channel: ServerAlertChannel::Sms,
+            took: false,
+            said: Some(NOT_A_NUMBER.to_string()),
+        },
+    ];
+    let own = json!({
+        "answer": {
+            "reach": reach(&every_way, &sending, counts),
+            "told": told(Some(&kept), &sending, &every_way),
+        },
+        "testAnswer": test_answer(&results),
+        "notSentReasons": [
+            finding_alerts::NO_REASON,
+            finding_alerts::NO_MASTER_ADMIN_DEVICE,
+            NO_OWN_EMAIL,
+            NOT_A_NUMBER,
+            NOT_AN_EMAIL,
+        ],
+        "destinationKinds": DestinationKind::ALL.map(DestinationKind::name),
+        "destinationRegions": [DestinationRegion::Us, DestinationRegion::Eu]
+            .map(DestinationRegion::name),
+        "destinationProblems": [
+            problems::KIND,
+            problems::NAME,
+            problems::URL,
+            problems::SLACK_URL,
+            problems::TEAMS_URL,
+            problems::SECRET,
+            problems::KEY,
+            problems::API_KEY,
+            problems::PROJECT,
+            problems::ON_CALL_POLICY,
+            problems::TOO_MANY,
+            problems::NOT_FOUND,
+        ],
+    });
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/outage_notifications.json"
+    );
+    if std::env::var("UPDATE_OUTAGE_NOTIFICATIONS_FIXTURE").as_deref() == Ok("1") {
+        std::fs::write(path, serde_json::to_string_pretty(&own)? + "\n")?;
+    }
+    let kept: Value = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+    assert_eq!(own, kept, "the card reads:\n{own:#}");
+    Ok(())
 }
 
 #[test]
@@ -178,8 +299,158 @@ fn a_test_event_is_posted_to_pagerduty_and_opsgenie_in_their_words() -> TestResu
     Ok(())
 }
 
+/// Each finding of a message is an event of its own, with its page, its fix
+/// and its guide; one that has none links OneUptime Health's first page.
+#[test]
+fn a_message_is_an_event_for_each_finding_it_tells_of() -> TestResult {
+    let now = at("2026-12-16T10:00:00Z")?;
+    let to_fix = FindingAlertItem {
+        finding_key: "clickhouse-disk-default".to_string(),
+        kind: "clickhouse-disk".to_string(),
+        title: "ClickHouse disk".to_string(),
+        sentence: "The disk default is 93% full.".to_string(),
+        opened_at: "2026-12-16T09:40:00.000Z".to_string(),
+        since: "2026-12-16T09:30:00.000Z".to_string(),
+        cleared_at: None,
+        finding_id: "clickhouse-disk-default".to_string(),
+        level: InstallationHealthLevel::Fix,
+        fix: "Give the disk more space.".to_string(),
+        admin_path: Some("/admin/health/clickhouse".to_string()),
+        guide_path: Some("/docs/self-hosted/clickhouse-disk".to_string()),
+    };
+    let bare = FindingAlertItem {
+        finding_key: "migration-failed".to_string(),
+        finding_id: String::new(),
+        level: InstallationHealthLevel::Warn,
+        since: String::new(),
+        fix: String::new(),
+        admin_path: None,
+        guide_path: None,
+        ..to_fix.clone()
+    };
+    for (change, event) in [
+        (FindingAlertChange::Opened, "opened"),
+        (FindingAlertChange::StillOpen, "reminder"),
+        (FindingAlertChange::Cleared, "cleared"),
+    ] {
+        let message = FindingAlertMessage {
+            change,
+            items: vec![to_fix.clone(), bare.clone()],
+            channels: Vec::new(),
+        };
+        let events = from_finding_message(&message, "status.example.com", &links(), now);
+        assert_eq!(
+            events.iter().map(webhook_payload).collect::<Vec<_>>(),
+            [
+                json!({
+                    "event": event,
+                    "findingKey": "clickhouse-disk-default",
+                    "level": "fix",
+                    "title": "ClickHouse disk",
+                    "words": "The disk default is 93% full.",
+                    "fix": "Give the disk more space.",
+                    "adminUrl": "https://status.example.com/admin/health/clickhouse",
+                    "guideUrl": "https://status.example.com/docs/self-hosted/clickhouse-disk",
+                    "server": "status.example.com",
+                    "at": "2026-12-16T10:00:00.000Z",
+                    "openedAt": "2026-12-16T09:30:00.000Z",
+                }),
+                json!({
+                    "event": event,
+                    "findingKey": "migration-failed",
+                    "level": "warn",
+                    "title": "ClickHouse disk",
+                    "words": "The disk default is 93% full.",
+                    "fix": "",
+                    "adminUrl": "https://status.example.com/admin/health",
+                    "guideUrl": null,
+                    "server": "status.example.com",
+                    "at": "2026-12-16T10:00:00.000Z",
+                    "openedAt": "2026-12-16T09:40:00.000Z",
+                }),
+            ]
+        );
+        assert!(events
+            .iter()
+            .all(|one| is_opening(one) == (event != "cleared")));
+        // As urgent as the finding is.
+        let urgency: Vec<(Value, Value)> = events
+            .iter()
+            .map(|one| {
+                let pagerduty = pagerduty_body(one, "routing-key", false);
+                let opsgenie = opsgenie_create(one);
+                (
+                    pagerduty["payload"]["severity"].clone(),
+                    opsgenie["priority"].clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            urgency,
+            [
+                (json!("critical"), json!("P1")),
+                (json!("warning"), json!("P3"))
+            ]
+        );
+    }
+    Ok(())
+}
+
+/// What stopped, fails still and works again is one incident: opened,
+/// reminded of and cleared under the same key.
+#[test]
+fn a_subject_s_message_is_one_event_under_the_same_key() -> TestResult {
+    let now = at("2026-12-16T10:00:00Z")?;
+    let since = Some("2026-12-15T10:00:00.000Z");
+    for (is_working, is_reminder, since, event) in [
+        (false, false, None, "opened"),
+        (false, true, since, "reminder"),
+        (true, false, None, "cleared"),
+    ] {
+        let message = SubjectEventMessage {
+            subject: ServerAlertSubject::Email,
+            is_working,
+            is_reminder,
+            since,
+            title: "Email from status.example.com",
+            body: "What happened to it.",
+        };
+        let told = from_subject_message(&message, "status.example.com", &links(), now);
+        assert_eq!(
+            webhook_payload(&told),
+            json!({
+                "event": event,
+                "findingKey": "outage:email",
+                "level": "fix",
+                "title": "Email from status.example.com",
+                "words": "What happened to it.",
+                "fix": "",
+                "adminUrl": "https://status.example.com/admin/health",
+                "guideUrl": null,
+                "server": "status.example.com",
+                "at": "2026-12-16T10:00:00.000Z",
+                "openedAt": since,
+            })
+        );
+        assert_eq!(
+            dedup_key(&told),
+            "oneuptime:status.example.com:outage:email"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn long_titles_are_cut_with_an_ellipsis() {
+    // Opsgenie refuses a message over 130 characters.
+    let long = DestinationEvent {
+        title: "t".repeat(200),
+        ..test_event("status.example.com", &links(), Utc::now())
+    };
+    let message = opsgenie_create(&long)["message"]
+        .as_str()
+        .map(|message| message.chars().count());
+    assert_eq!(message, Some(130));
     assert_eq!(cut("abcdef", 6), "abcdef");
     assert_eq!(cut("abcdefg", 6), "abcde…");
     assert_eq!(

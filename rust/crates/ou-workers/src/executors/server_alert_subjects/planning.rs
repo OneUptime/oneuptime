@@ -28,9 +28,9 @@ pub(super) fn is_channel_subject(subject: ServerAlertSubject) -> bool {
     )
 }
 
-/// Where a channel subject stands (`ServerChannelAlerts.getStatus`): the
-/// server's own email, SMS, calls and push, or its WhatsApp and Telegram as
-/// read from their own statuses; none when it was not read.
+/// Where a channel subject stands: the server's own email, SMS, calls and push,
+/// or its WhatsApp and Telegram as read from their own statuses; none when it
+/// was not read.
 pub(super) fn channel_state(
     subject: ServerAlertSubject,
     signals: &SubjectSignals,
@@ -69,9 +69,8 @@ pub(super) fn failing_custom_channels(channels: &[CustomChannelFact]) -> Vec<&Cu
         .collect()
 }
 
-/// Failing while a custom channel that is on fails, working once none does
-/// and one has delivered, nothing to say otherwise
-/// (`CustomChannelAlerts.isFailing`).
+/// Failing while a custom channel that is on fails, working once none does and
+/// one has delivered, nothing to say otherwise.
 pub(super) fn custom_channels_condition(
     channels: &[CustomChannelFact],
 ) -> Option<ServerAlertCondition> {
@@ -278,7 +277,7 @@ pub fn is_reminder_due(
     parse(told.told_at.as_deref()).is_some_and(|told_at| now - told_at >= SERVER_ALERT_REMINDER)
 }
 
-/// What to tell of each subject told here now (`ServerAlertsUtil.plan`).
+/// What to tell of each subject told here now.
 pub fn plan(
     signals: &SubjectSignals,
     stored: &SubjectStates,

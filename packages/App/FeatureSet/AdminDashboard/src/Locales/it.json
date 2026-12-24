@@ -6243,7 +6243,6 @@
   "Master admins' own email": "Email degli amministratori principali",
   "No reason was given.": "Non è stato indicato alcun motivo.",
   "No master admin has a device push reaches: sign in to the OneUptime app as a master admin.": "Nessun amministratore principale ha un dispositivo raggiungibile dalle notifiche push: accedi all'app OneUptime come amministratore principale.",
-  "Push notifications are turned off on this server.": "Le notifiche push sono disattivate su questo server.",
   "Your account has no email address.": "Il tuo account non ha un indirizzo email.",
   "The number to text is not a phone number.": "Il numero a cui inviare SMS non è un numero di telefono.",
   "The Admin Notification Email is not an email address.": "«E-mail di notifica admin» non è un indirizzo email.",

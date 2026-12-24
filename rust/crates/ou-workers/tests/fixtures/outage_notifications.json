@@ -1,0 +1,329 @@
+{
+  "answer": {
+    "reach": {
+      "push": {
+        "isOn": true,
+        "canSend": true,
+        "reaches": true,
+        "devices": 2,
+        "masterAdminsWithDevices": 1,
+        "masterAdmins": 3
+      },
+      "sms": {
+        "isOn": true,
+        "canSend": true,
+        "reaches": true
+      },
+      "adminNotificationEmail": {
+        "isOn": true,
+        "canSend": true,
+        "reaches": true
+      },
+      "masterAdminsEmail": {
+        "isOn": true,
+        "canSend": true,
+        "reaches": true,
+        "masterAdmins": 3
+      },
+      "reachesWhenEmailFails": true
+    },
+    "told": [
+      {
+        "subject": "email",
+        "told": "failing",
+        "toldAt": "2026-12-18T09:00:00.000Z",
+        "channels": [
+          "push",
+          "sms",
+          "destinations"
+        ]
+      },
+      {
+        "subject": "sms",
+        "told": null,
+        "toldAt": null,
+        "channels": [
+          "push",
+          "email",
+          "destinations",
+          "masterAdmins"
+        ]
+      },
+      {
+        "subject": "call",
+        "told": null,
+        "toldAt": null,
+        "channels": [
+          "push",
+          "sms",
+          "email",
+          "destinations",
+          "masterAdmins"
+        ]
+      },
+      {
+        "subject": "push",
+        "told": null,
+        "toldAt": null,
+        "channels": [
+          "sms",
+          "email",
+          "destinations",
+          "masterAdmins"
+        ]
+      },
+      {
+        "subject": "whatsapp",
+        "told": null,
+        "toldAt": null,
+        "channels": [
+          "push",
+          "sms",
+          "email",
+          "destinations",
+          "masterAdmins"
+        ]
+      },
+      {
+        "subject": "telegram",
+        "told": null,
+        "toldAt": null,
+        "channels": [
+          "push",
+          "sms",
+          "email",
+          "destinations",
+          "masterAdmins"
+        ]
+      },
+      {
+        "subject": "customChannels",
+        "told": null,
+        "toldAt": null,
+        "channels": [
+          "push",
+          "sms",
+          "email",
+          "destinations",
+          "masterAdmins"
+        ]
+      },
+      {
+        "subject": "slackApp",
+        "told": null,
+        "toldAt": null,
+        "channels": [
+          "push",
+          "sms",
+          "email",
+          "destinations",
+          "masterAdmins"
+        ]
+      },
+      {
+        "subject": "microsoftTeamsApp",
+        "told": null,
+        "toldAt": null,
+        "channels": [
+          "push",
+          "sms",
+          "email",
+          "destinations",
+          "masterAdmins"
+        ]
+      },
+      {
+        "subject": "globalProbes",
+        "told": null,
+        "toldAt": null,
+        "channels": [
+          "push",
+          "sms",
+          "email",
+          "destinations",
+          "masterAdmins"
+        ]
+      },
+      {
+        "subject": "globalProbesBehind",
+        "told": null,
+        "toldAt": null,
+        "channels": [
+          "push",
+          "sms",
+          "email",
+          "destinations",
+          "masterAdmins"
+        ]
+      },
+      {
+        "subject": "globalProbesDisconnected",
+        "told": null,
+        "toldAt": null,
+        "channels": [
+          "push",
+          "sms",
+          "email",
+          "destinations",
+          "masterAdmins"
+        ]
+      },
+      {
+        "subject": "globalRunners",
+        "told": null,
+        "toldAt": null,
+        "channels": [
+          "push",
+          "sms",
+          "email",
+          "destinations",
+          "masterAdmins"
+        ]
+      },
+      {
+        "subject": "probeWorkRefused",
+        "told": null,
+        "toldAt": null,
+        "channels": [
+          "push",
+          "sms",
+          "email",
+          "destinations",
+          "masterAdmins"
+        ]
+      },
+      {
+        "subject": "backgroundWork",
+        "told": null,
+        "toldAt": null,
+        "channels": [
+          "push",
+          "sms",
+          "email",
+          "destinations",
+          "masterAdmins"
+        ]
+      },
+      {
+        "subject": "valkeyPressure",
+        "told": null,
+        "toldAt": null,
+        "channels": [
+          "push",
+          "sms",
+          "email",
+          "destinations",
+          "masterAdmins"
+        ]
+      },
+      {
+        "subject": "postgresConnections",
+        "told": null,
+        "toldAt": null,
+        "channels": [
+          "push",
+          "sms",
+          "email",
+          "destinations",
+          "masterAdmins"
+        ]
+      },
+      {
+        "subject": "clickhouseBackpressure",
+        "told": null,
+        "toldAt": null,
+        "channels": [
+          "push",
+          "sms",
+          "email",
+          "destinations",
+          "masterAdmins"
+        ]
+      },
+      {
+        "subject": "clickhouseDisk",
+        "told": null,
+        "toldAt": null,
+        "channels": [
+          "push",
+          "sms",
+          "email",
+          "destinations",
+          "masterAdmins"
+        ]
+      },
+      {
+        "subject": "backups",
+        "told": null,
+        "toldAt": null,
+        "channels": [
+          "push",
+          "sms",
+          "email",
+          "destinations",
+          "masterAdmins"
+        ]
+      },
+      {
+        "subject": "healthFindings",
+        "told": "working",
+        "toldAt": "2026-12-18T08:00:00.000Z",
+        "channels": [
+          "push",
+          "sms",
+          "email",
+          "destinations",
+          "masterAdmins"
+        ]
+      }
+    ]
+  },
+  "testAnswer": {
+    "results": [
+      {
+        "channel": "push",
+        "took": true,
+        "said": null
+      },
+      {
+        "channel": "sms",
+        "took": false,
+        "said": "The number to text is not a phone number."
+      }
+    ]
+  },
+  "notSentReasons": [
+    "No reason was given.",
+    "No master admin has a device push reaches: sign in to the OneUptime app as a master admin.",
+    "Your account has no email address.",
+    "The number to text is not a phone number.",
+    "The Admin Notification Email is not an email address."
+  ],
+  "destinationKinds": [
+    "webhook",
+    "slack",
+    "microsoftTeams",
+    "pagerDuty",
+    "opsgenie",
+    "remoteOneUptime",
+    "projectOnThisServer"
+  ],
+  "destinationRegions": [
+    "us",
+    "eu"
+  ],
+  "destinationProblems": [
+    "Choose where to send the notifications.",
+    "Give the destination a name of up to 100 characters.",
+    "Enter an address that starts with https:// or http://.",
+    "Enter a Slack incoming webhook URL. It starts with https://hooks.slack.com/services/.",
+    "Enter a Microsoft Teams incoming webhook or workflow URL.",
+    "Enter a shared secret of 16 to 500 characters. Each event is signed with it.",
+    "Enter the integration key.",
+    "Enter a project API key of that OneUptime.",
+    "Choose a project on this server.",
+    "The on-call policy is an ID: copy it from the policy's page, or leave it empty.",
+    "This server has 10 alert destinations already. Remove one to add another.",
+    "This alert destination was removed."
+  ]
+}

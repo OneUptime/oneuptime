@@ -48,20 +48,16 @@ import React, {
 
 /*
  * WHERE MASTER ADMINS ARE TOLD WHEN SOMETHING ON THE SERVER STOPS WORKING
- * (#6879, #12788, Types/ServerSending/ServerAlerts): EACH SUBJECT, NAMED ON
- * THE CARD (#12804).
+ * (#6879, #12788): EACH SUBJECT, NAMED ON THE CARD (#12804).
  *
  * The banner says "Email is failing" to whoever opens the product; this is
- * for when nobody does. A worker job tells master admins when one of the
- * things listed under the choices stops working, once a day while it
- * stays so, and once more as soon as it is right again (#13065) - by a
- * push to their own devices, by an SMS to the number given here, by the
- * Admin Notification Email above and, when none of those took it, by each
- * master admin's own email. Never through the channel that stopped, never
- * to a project member, and a stop within an hour of the last message about
- * the thing waits for that hour. Push is on until turned off on a
- * self-hosted server; OneUptime Cloud sends nothing until its operator
- * chooses.
+ * for when nobody does. What is told, when and by which way is the server's
+ * to decide (server_alert_subjects and finding_alerts in Rust). The card
+ * chooses the ways - a push to the master admins' own devices, an SMS to
+ * the number given here, the Admin Notification Email above - and lists,
+ * of each subject, what it last told and where its next message goes. The
+ * alert destinations below it get every message too: a project on this
+ * server added there pages its on-call.
  *
  * Under the choices, whom they reach now (#12787, GET
  * /global-config/server-alerts): how many devices push reaches, and a

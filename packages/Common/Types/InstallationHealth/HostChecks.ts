@@ -37,7 +37,7 @@ import { translationKey } from "../Translator";
  *     whichever containers or pods they are about, so the same finding in
  *     the next report is the same finding. The Workers' record keeps it
  *     open, and master admins are told of it once when it is something to
- *     fix (FindingAlerts), not at every report;
+ *     fix (finding_alerts in Rust), not at every report;
  *   - when no report came for twice the schedule, that the reports
  *     stopped, worth a look. What the last one found is still listed,
  *     worth a look at most: nobody knows whether it is still so, so nobody

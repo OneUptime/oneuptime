@@ -6243,7 +6243,6 @@
   "Master admins' own email": "主要管理員自己的電子郵件",
   "No reason was given.": "未提供原因。",
   "No master admin has a device push reaches: sign in to the OneUptime app as a master admin.": "沒有任何主要管理員擁有可接收推播的裝置：請以主要管理員身分登入 OneUptime 應用程式。",
-  "Push notifications are turned off on this server.": "此伺服器已關閉推播通知。",
   "Your account has no email address.": "你的帳戶沒有電子郵件地址。",
   "The number to text is not a phone number.": "接收簡訊的號碼不是電話號碼。",
   "The Admin Notification Email is not an email address.": "管理員通知電子郵件不是電子郵件地址。",

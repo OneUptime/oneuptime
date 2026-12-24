@@ -50,7 +50,7 @@ const runner: (
   name: string,
   lastAlive: string | null,
 ): GlobalRunnerHeartbeat => {
-  return { id: id, name: name, lastAlive: lastAlive, markedOfflineAt: null };
+  return { id: id, name: name, lastAlive: lastAlive };
 };
 
 // A server with nothing wrong, and these global Runners.

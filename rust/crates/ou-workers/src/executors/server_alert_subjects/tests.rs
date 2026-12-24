@@ -12,7 +12,7 @@ use chrono::{DateTime, Duration, Utc};
 use ou_admin::clickhouse_health::INSERT_BACKPRESSURE_KEY;
 use ou_admin::custom_channels::CustomChannelFact;
 use ou_admin::global_probes_disconnected::{DisconnectedGlobalProbe, GlobalProbesDisconnected};
-use ou_admin::instance_capacity::ClickhouseDiskReading;
+use ou_admin::instance_capacity::{ClickhouseDiskReading, ClickhouseDiskSettings};
 use ou_admin::own_work::GlobalRunner;
 use ou_admin::probe_work_refusals::ProbeWorkRefusals;
 use ou_admin::server_setup_backups::{BackupFacts, BackupScheduleStop};
@@ -27,6 +27,7 @@ use uuid::Uuid;
 use crate::executors::server_sending_states::state_of;
 
 mod gone;
+mod over_time;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -263,8 +264,19 @@ fn postgres_and_clickhouse_are_told_at_their_lines_and_quiet_in_between() {
         evaluate_clickhouse_disk(&[disk(84.0)], None).map(|s| s.is_failing),
         Some(false)
     );
-    // A master admin's own line, and their notification turned off.
-    assert_eq!(evaluate_clickhouse_disk(&[disk(93.0)], Some(95.0)), None);
+    // A master admin's own line.
+    assert_eq!(
+        evaluate_clickhouse_disk(&[disk(93.0)], Some(near_limit_from(95.0))),
+        None
+    );
+}
+
+/// ClickHouse's disk near its limit from this share, as a master admin chose.
+fn near_limit_from(near_limit_percent: f64) -> ClickhouseDiskSettings {
+    ClickhouseDiskSettings {
+        is_notification_on: true,
+        near_limit_percent,
+    }
 }
 
 #[test]
@@ -1475,7 +1487,7 @@ fn backups_text_of(
     backups_text(is_failing, "status.example.com", signal, now)
 }
 
-/// Node's `BackupAlerts.evaluate` and `getText`: a run that failed is
+/// What is said of the backups: a run that failed is
 /// failing in the step's words; a week without one, stopped, for how
 /// long; one made, or a master admin's word, works again; never set up,
 /// or a failed backup the server made itself, says nothing.
@@ -1667,10 +1679,27 @@ fn scheduled_backups_that_stopped_say_why() -> TestResult {
         signal.as_ref().and_then(|signal| signal.last_backup_at),
         None
     );
-    assert_eq!(
-        backups_text_of(true, signal.as_ref(), now).1,
-        "Scheduled backups of status.example.com are late: none ran when its schedule said. See Server Setup in the Admin Dashboard."
-    );
+    let signal = signal.ok_or("judged")?;
+    for (stop, body) in [
+        (
+            BackupScheduleStop::Late,
+            "Scheduled backups of status.example.com are late: none ran when its schedule said. See Server Setup in the Admin Dashboard.",
+        ),
+        (
+            BackupScheduleStop::TurnedOff,
+            "Scheduled backups of status.example.com were turned off. See Server Setup in the Admin Dashboard.",
+        ),
+        (
+            BackupScheduleStop::Unlicensed,
+            "Scheduled backups of status.example.com stopped: the license no longer includes backups. See Server Setup in the Admin Dashboard.",
+        ),
+    ] {
+        let stopped = BackupsSignal {
+            schedule_stop: Some(stop),
+            ..signal.clone()
+        };
+        assert_eq!(backups_text_of(true, Some(&stopped), now).1, body);
+    }
     // On time: working, and no stop named.
     let on_time = backups_signal(
         &scheduled_backup(now, 3, true, true, Some(now + Duration::hours(21))),
@@ -1702,11 +1731,22 @@ fn scheduled_backups_that_stopped_say_why() -> TestResult {
 fn backups_turned_off_are_told_once_and_any_other_stop_again_a_day_on() -> TestResult {
     let now = at("2026-12-16T12:00:00.000Z")?;
     // The newest backup finished 50 hours ago: late for a daily schedule.
-    for (stop, is_enabled) in [
-        (BackupScheduleStop::TurnedOff, false),
-        (BackupScheduleStop::Late, true),
+    for (stop, facts) in [
+        (
+            Some(BackupScheduleStop::TurnedOff),
+            scheduled_backup(now, 50, false, true, None),
+        ),
+        (
+            Some(BackupScheduleStop::Unlicensed),
+            scheduled_backup(now, 50, true, false, None),
+        ),
+        (
+            Some(BackupScheduleStop::Late),
+            scheduled_backup(now, 50, true, true, None),
+        ),
+        // No schedule: more than a week since npm run backup last ran.
+        (None, scripted(script_run(now - Duration::days(8), true))),
     ] {
-        let facts = scheduled_backup(now, 50, is_enabled, true, None);
         let signals_at = |at: DateTime<Utc>| {
             let mut signals = SubjectSignals::of_sending(ServerSendingStates::default());
             signals.backups = backups_signal(&facts, at);
@@ -1737,7 +1777,7 @@ fn backups_turned_off_are_told_once_and_any_other_stop_again_a_day_on() -> TestR
             signals_at(now)
                 .backups
                 .and_then(|signal| signal.schedule_stop),
-            Some(stop)
+            stop
         );
         let after = after_sending(&told.state, messages[0], true, now);
         let backups_at = |hours: i64| {
@@ -1749,7 +1789,7 @@ fn backups_turned_off_are_told_once_and_any_other_stop_again_a_day_on() -> TestR
                 .collect::<Vec<_>>()
         };
         assert!(backups_at(6).is_empty());
-        if stop == BackupScheduleStop::TurnedOff {
+        if stop == Some(BackupScheduleStop::TurnedOff) {
             assert!(backups_at(24).is_empty());
             assert!(backups_at(24 * 7).is_empty());
         } else {
@@ -2159,7 +2199,8 @@ async fn a_full_disk_of_any_clickhouse_replica_is_told() -> TestResult {
         ([Some(60), Some(50), Some(50)], Some(false)),
     ] {
         let clickhouse = crate::test_helpers::clickhouse_cluster(free).await?;
-        let signal = read_clickhouse_disk(Some(&clickhouse), "oneuptime", None).await;
+        let settings = near_limit_from(80.0);
+        let signal = read_clickhouse_disk(Some(&clickhouse), "oneuptime", settings).await;
         assert_eq!(
             signal.map(|signal| signal.is_failing),
             is_failing,

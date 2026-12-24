@@ -49,14 +49,13 @@ import Phone from "Common/Types/Phone";
 import Port from "Common/Types/Port";
 import ServerSetupChecklistUtil from "Common/Types/ServerSetup/ServerSetupChecklist";
 import NotificationDeliveryLedgerUtil from "Common/Types/NotificationDelivery/NotificationDeliveryLedger";
-import ServerAlertDestinationsUtil, {
-  SERVER_ALERT_DESTINATIONS_ROUTE,
-} from "Common/Types/ServerSending/ServerAlertDestinations";
-import ServerAlertReachUtil from "Common/Types/ServerSending/ServerAlertReach";
-import { getServerAlertSettings } from "Common/Types/ServerSending/ServerAlerts";
-import ServerAlertsAnswerUtil, {
-  SERVER_ALERTS_ROUTE,
-} from "Common/Types/ServerSending/ServerAlertsAnswer";
+import { SERVER_ALERT_DESTINATIONS_ROUTE } from "Common/Types/ServerSending/ServerAlertDestinations";
+import {
+  ServerAlertChannel,
+  ServerAlertSubject,
+} from "Common/Types/ServerSending/ServerAlerts";
+import { SERVER_ALERTS_ROUTE } from "Common/Types/ServerSending/ServerAlertsAnswer";
+import ServerSendingStatusUtil from "Common/Types/ServerSending/ServerSendingStatus";
 import { SERVER_SET_UP_PROBLEMS } from "Common/Types/ServerSending/ServerSetUpProblem";
 import { SERVER_TEST_PUSH_REASONS } from "Common/Types/ServerSetup/ServerTestSend";
 import API from "Common/UI/Utils/API/API";
@@ -225,47 +224,44 @@ function emailLogPage(url) {
   };
 }
 
-/*
- * Where outage notifications go (#12787), as ServerAlertReachReader reads
- * the settings row: nobody chose anything yet, so push is on, as on every
- * self-hosted server, no number is texted, there is no Admin Notification
- * Email, and no alert destination was added (#12789).
- */
-function outageNotificationSettings() {
-  return getServerAlertSettings({
-    smsNumber: null,
-    isPushOn: null,
-    adminNotificationEmail: null,
-    isBillingEnabled: false,
-    destinations: ServerAlertDestinationsUtil.getReachOf(
-      ServerAlertDestinationsUtil.read(null),
-    ),
-  });
-}
-
-// Where the server's channels stand, as the reach and its rows read them.
-function sendingStatus() {
-  return {
-    channels: [facts.email, facts.sms, facts.call, facts.push],
-    globalProbes: null,
-  };
+// Whether the server can send through a channel now: set up, and not failing.
+function canSend(channel) {
+  return !ServerSendingStatusUtil.needsAttention(channel);
 }
 
 /*
- * Whom outage notifications reach now (#12787): the server's one master
- * admin, who has signed in to the OneUptime app on no device, so push
- * reaches nobody, and nothing tells them when the server's email stops.
- * The checklist's Outage notifications step reads it, as does the Outage
- * Notifications card on Settings > Emails.
+ * Whom outage notifications reach now (#12787), as the server answers it:
+ * nobody chose anything yet, so push is on, as on every self-hosted server,
+ * no number is texted and there is no Admin Notification Email. The server's
+ * one master admin has signed in to the OneUptime app on no device, so push
+ * reaches nobody, and nothing tells them when the server's email stops. The
+ * checklist's Outage notifications step reads it, as does the Outage
+ * Notifications card.
  */
 function outageNotificationReach() {
-  return ServerAlertReachUtil.getReach({
-    settings: outageNotificationSettings(),
-    answer: sendingStatus(),
-    masterAdmins: 1,
-    masterAdminsWithDevices: 0,
-    devices: 0,
-  });
+  return {
+    push: {
+      isOn: true,
+      canSend: canSend(facts.push),
+      reaches: false,
+      devices: 0,
+      masterAdminsWithDevices: 0,
+      masterAdmins: 1,
+    },
+    sms: { isOn: false, canSend: canSend(facts.sms), reaches: false },
+    adminNotificationEmail: {
+      isOn: false,
+      canSend: canSend(facts.email),
+      reaches: false,
+    },
+    masterAdminsEmail: {
+      isOn: true,
+      canSend: canSend(facts.email),
+      reaches: canSend(facts.email),
+      masterAdmins: 1,
+    },
+    reachesWhenEmailFails: false,
+  };
 }
 
 function checklist() {
@@ -285,16 +281,18 @@ function checklist() {
  * message about each would go now (#12788).
  */
 function serverAlerts() {
-  return JSON.parse(
-    JSON.stringify({
-      reach: outageNotificationReach(),
-      told: ServerAlertsAnswerUtil.getTold({
-        serverAlertState: null,
-        answer: sendingStatus(),
-        settings: outageNotificationSettings(),
-      }),
+  return {
+    reach: outageNotificationReach(),
+    told: Object.values(ServerAlertSubject).map((subject) => {
+      return {
+        subject: subject,
+        told: null,
+        toldAt: null,
+        channels:
+          subject === ServerAlertSubject.Push ? [] : [ServerAlertChannel.Push],
+      };
     }),
-  );
+  };
 }
 
 /*

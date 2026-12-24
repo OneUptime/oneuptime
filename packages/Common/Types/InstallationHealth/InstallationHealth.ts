@@ -10167,7 +10167,7 @@ export default class InstallationHealthUtil {
    * them did, since a probe's requests reach more than one. On 27 November
    * 2026 every replica did for twelve hours, and nothing here said so. A
    * replica that has stopped is not one: the master admins hear when the
-   * episode is over (ServerAlerts).
+   * episode is over (server_alert_subjects in Rust).
    */
   public static probeWorkFindings(
     facts: InstallationHealthFacts,

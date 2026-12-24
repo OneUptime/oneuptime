@@ -1,7 +1,6 @@
 //! Project-facing server impact reader (`GET /api/project-server-impact`, `#12798`, `#16382`).
 //!
-//! Ports Node's `ProjectServerImpactReader.ts` + `ProjectServerImpactFindings.ts`:
-//! reads open OneUptime Health finding periods (`InstanceHealthFindingPeriod`), live ClickHouse
+//! Reads open OneUptime Health finding periods (`InstanceHealthFindingPeriod`), live ClickHouse
 //! reachability (`ClickHouseClient::ping`, 3s timeout), and live ClickHouse insert backpressure
 //! (`oneuptime:telemetry:clickhouse-insert-backpressure` in cache/Valkey), and caches the answer
 //! per replica for 5 seconds (`SERVER_IMPACT_READ_AGAIN_SHOWN_MS`).
@@ -93,7 +92,7 @@ struct CachedState {
 }
 
 /// Per-`CoreDomainState` 5-second cache and live-degradation tracker for
-/// `GET /api/project-server-impact` (`ProjectServerImpactReader`).
+/// `GET /api/project-server-impact`.
 #[derive(Debug, Default)]
 pub(crate) struct ServerImpactCache {
     inner: Mutex<CachedState>,
@@ -156,7 +155,8 @@ fn finding_area(
     None
 }
 
-/// Pure evaluation matching Node's `ProjectServerImpactFindings.getAnswer`.
+/// The answer, from the record's periods and what the App sees now, which
+/// wins: a member is told within seconds when `ClickHouse` goes and when it is back.
 fn compute_server_impact(
     periods: &[HistoryPeriod],
     live: ServerImpactLive,
@@ -249,7 +249,7 @@ pub(crate) async fn read_project_server_impact(
             Err(err) => {
                 tracing::debug!(
                     error = %err,
-                    "ProjectServerImpactReader: could not read InstanceHealthFindingPeriod"
+                    "Could not read what members are told about the server's trouble."
                 );
                 Vec::new()
             }
@@ -334,6 +334,113 @@ mod tests {
             check_count: 1,
             finding: finding.clone(),
             worst_finding: finding,
+        }
+    }
+
+    /// What a member notices of a finding, and what of them says nothing to a member.
+    #[test]
+    fn a_finding_tells_members_of_what_they_notice_alone() {
+        use ServerImpactArea::{Monitors, Notifications, Telemetry};
+        for (key, area) in [
+            ("clickhouse", Some(Telemetry)),
+            ("clickhouse-insert-backpressure", Some(Telemetry)),
+            // A full disk, a read-only table: ClickHouse refuses the inserts.
+            ("clickhouse-inserts-refused", Some(Telemetry)),
+            ("clickhouse-inserts-refused-243", Some(Telemetry)),
+            ("queue-backlog-Telemetry", Some(Telemetry)),
+            ("queue-backlog-WorkerCritical", Some(Notifications)),
+            ("queue-backlog-WorkerNotifications", Some(Notifications)),
+            ("queue-backlog-MonitorIngest", Some(Monitors)),
+            (
+                "global-probe-behind-6f1c3a52-0000-4000-8000-000000000001",
+                Some(Monitors),
+            ),
+            // Filling, not full: telemetry is stored until ClickHouse refuses it.
+            ("clickhouse-disk", None),
+            ("clickhouse-disk-forecast", None),
+            ("clickhouse-too-many-parts", None),
+            ("clickhouse-schema-drift", None),
+            ("queue-backlog-Worker", None),
+            ("queue-backlog-AuditLogWrite", None),
+            ("global-probe-devices-behind-6f1c3a52", None),
+            ("global-probe-release", None),
+            ("valkey-memory", None),
+            ("postgres", None),
+            ("migration-failed", None),
+        ] {
+            assert_eq!(finding_area(key, &Value::Null, Utc::now()), area, "{key}");
+        }
+    }
+
+    /// Telemetry lost is told for ten minutes after the loss ended.
+    #[test]
+    fn telemetry_lost_is_told_for_ten_minutes_after() {
+        let now = Utc::now();
+        for (ended_seconds_ago, is_told) in [(0, true), (600, true), (601, false)] {
+            let ended = now - ChronoDuration::seconds(ended_seconds_ago);
+            let finding = json!({ "times": { "to": ended.to_rfc3339() } });
+            assert_eq!(
+                finding_area("telemetry-lost-storage-refused", &finding, now).is_some(),
+                is_told,
+                "{ended_seconds_ago}"
+            );
+        }
+        assert_eq!(finding_area("telemetry-lost", &json!({}), now), None);
+    }
+
+    /// What the App sees now wins over the record, which says since when
+    /// where it saw it first and speaks alone where the App cannot tell.
+    #[test]
+    fn what_the_app_sees_now_wins_over_the_record() {
+        let now = Utc::now();
+        let opened = now - ChronoDuration::minutes(25);
+        let seen = now - ChronoDuration::minutes(5);
+        let just_now = now - ChronoDuration::seconds(30);
+        let recorded = |key: &str| vec![sample_period(key, opened, seen, json!({}))];
+        let mut cleared = recorded("clickhouse-insert-backpressure");
+        cleared[0].cleared_at = Some(seen);
+        for (case, periods, clickhouse, backpressure, since) in [
+            ("nothing found", vec![], Some(None), Some(None), None),
+            (
+                "down now",
+                vec![],
+                Some(Some(just_now)),
+                None,
+                Some(just_now),
+            ),
+            (
+                "down, as the record says for longer",
+                recorded("clickhouse"),
+                Some(Some(just_now)),
+                None,
+                Some(opened),
+            ),
+            (
+                "back, whatever the record still holds",
+                recorded("clickhouse"),
+                Some(None),
+                Some(None),
+                None,
+            ),
+            (
+                "the App cannot tell of the backpressure",
+                recorded("clickhouse-insert-backpressure"),
+                Some(None),
+                None,
+                Some(opened),
+            ),
+            ("cleared in the record", cleared, None, None, None),
+        ] {
+            let live = ServerImpactLive {
+                clickhouse_down_since: clickhouse,
+                insert_backpressure_since: backpressure,
+            };
+            let told = ProjectServerImpactAnswer {
+                telemetry_delayed: since
+                    .map(|since| since.to_rfc3339_opts(SecondsFormat::Millis, true)),
+                ..ProjectServerImpactAnswer::default()
+            };
+            assert_eq!(compute_server_impact(&periods, live, now), told, "{case}");
         }
     }
 

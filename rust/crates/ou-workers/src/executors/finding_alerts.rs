@@ -1,6 +1,5 @@
 //! Telling master admins when OneUptime Health finds something to fix, and
-//! when it is over (#14399; Node's `FindingAlerts`, `TellFindings` and the
-//! findings' part of `TellMasterAdmins`).
+//! when it is over (#14399).
 //!
 //! The Workers keep the record of every finding, period by period
 //! (`ou_admin::health_history`), so `ServerAlerts:TellMasterAdmins` reads it
@@ -17,29 +16,24 @@
 //!     fixing, through the channels master admins chose, and when none
 //!     takes it, tried again an hour later.
 //!
-//! What a subject of its own tells (`FINDING_KINDS_TOLD_ELSEWHERE`) is left
-//! to it, and what an email of the Workers' own already told every master
-//! admin is not emailed to them again. Findings that open, stay or
-//! clear at once are told together, one message a change. What was told is
-//! kept under `GlobalConfig."serverAlertState"`'s `findings`, beside what
-//! the rest of the server keeps there, finding by finding, and forgotten a
-//! week after one cleared.
+//! What an email of the Workers' own already told every master admin is not
+//! emailed to them again. Findings that open, stay or clear at once are told
+//! together, one message a change. What was told is kept under
+//! `GlobalConfig."serverAlertState"`'s `findings`, beside what the rest of the
+//! server keeps there, finding by finding, and forgotten a week after one
+//! cleared.
 //!
-//! A message goes out through the channels master admins chose that can
-//! send now (`ServerAlertsUtil.getChannels`): never through one of the
-//! server's own channels that is not set up or is failing; to the alert
-//! destinations they added (`server_alert_destinations`), each of which is
-//! told every finding as an event it can open an incident from and resolve.
+//! A message goes out through the channels master admins chose that can send
+//! now: never through one of the server's own channels that is not set up or is
+//! failing; to the alert destinations they added (`server_alert_destinations`),
+//! each of which is told every finding as an event it can open an incident from
+//! and resolve.
 //!
-//! Before the findings, the server's own subjects are told
-//! (`server_alert_subjects`): its email, SMS, calls, push, WhatsApp and
-//! Telegram, its custom channels, its Slack and Microsoft Teams apps, its global
-//! probes - none reporting, one behind, or one stopped while another
-//! reports - and global Runners, its background work, Valkey, PostgreSQL's
-//! connections, ClickHouse's insert backpressure and its disk. Node's other
-//! subjects are not told yet: what was kept of them in `serverAlertState`
-//! is kept as it is, and the findings that stand for them are told as
-//! findings until they are.
+//! Before the findings, the server's own subjects are told by the same rules
+//! (`server_alert_subjects`, which lists them): its channels, its global
+//! probes and Runners, its background work, its datastores and its backups.
+//! A finding that says what one of them told is not told a second time
+//! ([`FINDING_KINDS_TOLD_ELSEWHERE`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
@@ -249,10 +243,10 @@ impl ServerAlertSubject {
         }
     }
 
-    /// Whether it stops a project on this server from paging its on-call
-    /// (`isServerAlertPagedThroughThisServer`): its pages go out through the
-    /// server's own channels, by its background work, from PostgreSQL and
-    /// Valkey - a project on this server is never told of it.
+    /// Whether it stops a project on this server from paging its on-call: its
+    /// pages go out through the server's own channels, by its background work,
+    /// from PostgreSQL and Valkey - a project on this server is never told of
+    /// it.
     pub fn is_paged_through_this_server(self) -> bool {
         matches!(
             self,
@@ -270,9 +264,8 @@ impl ServerAlertSubject {
         )
     }
 
-    /// The server's own channel it is about, when an outage notification
-    /// goes by it (`ServerChannelAlerts.getSendingChannel`): never sent
-    /// through it.
+    /// The server's own channel it is about, when an outage notification goes
+    /// by it: never sent through it.
     fn sending_channel(self) -> Option<ServerSendingChannel> {
         match self {
             Self::Sms => Some(ServerSendingChannel::Sms),
@@ -338,12 +331,11 @@ pub struct ServerAlertSettings {
 }
 
 impl ServerAlertSettings {
-    /// What master admins chose (`getServerAlertSettings`): push on a
-    /// self-hosted server until they say otherwise; on a server that bills
-    /// its projects, nothing until its operator turns push on or gives a
-    /// number - the Admin Notification Email alone does not opt in. The
-    /// alert destinations are a choice of their own: they carry the alerts
-    /// on a server that bills too.
+    /// What master admins chose: push on a self-hosted server until they say
+    /// otherwise; on a server that bills its projects, nothing until its
+    /// operator turns push on or gives a number - the Admin Notification Email
+    /// alone does not opt in. The alert destinations are a choice of their own:
+    /// they carry the alerts on a server that bills too.
     pub fn of(
         sms_number: Option<String>,
         is_push_on: Option<bool>,
@@ -367,12 +359,11 @@ impl ServerAlertSettings {
         }
     }
 
-    /// The channels a message about `subject` goes out through, in the
-    /// order they are tried (`ServerAlertsUtil.getChannels`): those chosen,
-    /// but the channel it is about, and those of the server's own channels
-    /// that cannot send now - not set up, or failing. The alert
-    /// destinations go out over the network: one elsewhere carries every
-    /// subject, a project on this server none that stops it paging.
+    /// The channels a message about `subject` goes out through, in the order
+    /// they are tried: those chosen, but the channel it is about, and those of
+    /// the server's own channels that cannot send now - not set up, or failing.
+    /// The alert destinations go out over the network: one elsewhere carries
+    /// every subject, a project on this server none that stops it paging.
     pub fn channels_for(
         &self,
         subject: ServerAlertSubject,
@@ -454,8 +445,8 @@ fn time_of(value: Option<&str>) -> DateTime<Utc> {
     value.and_then(parse_time).unwrap_or(DateTime::UNIX_EPOCH)
 }
 
-/// What is kept, read strictly (`FindingAlertsUtil.readState`): a finding
-/// whose state cannot be read is as if nothing had been told of it.
+/// What is kept, read strictly: a finding whose state cannot be read is as if
+/// nothing had been told of it.
 pub fn read_state(value: Option<&Value>) -> FindingAlertState {
     let mut state = FindingAlertState::new();
     let Some(entries) = value.and_then(Value::as_object) else {
@@ -584,25 +575,23 @@ pub struct FindingAlertPlan {
 }
 
 /// Whether a finding is told of here: something to fix at its worst, and
-/// neither a step of the server setup checklist nor a kind a subject of
-/// its own tells (`FindingAlertsUtil.isToldOf`).
+/// neither a step of the server setup checklist nor a kind a subject of its own
+/// tells.
 pub fn is_told_of(period: &HistoryPeriod) -> bool {
     period.level == InstallationHealthLevel::Fix
         && !period.finding_key.starts_with(SETUP_FINDING_PREFIX)
         && !FINDING_KINDS_TOLD_ELSEWHERE.contains(&period.kind.as_str())
 }
 
-/// Whether an hour has gone by since the finding was last told or tried
-/// (`ServerAlertsUtil.isDue`).
+/// Whether an hour has gone by since the finding was last told or tried.
 fn is_due(told: &FindingAlertFindingState, now: DateTime<Utc>) -> bool {
     let last = time_of(told.told_at.as_deref()).max(time_of(told.tried_at.as_deref()));
     now - last >= SERVER_ALERT_MIN_INTERVAL
 }
 
-/// Whether a message that the finding is `condition` now can go out
-/// (`ServerAlertsUtil.isMessageDue`): the all-clear after a message that it
-/// needs fixing, on the next look, which is its first try since; anything
-/// else an hour after it was last told or tried.
+/// Whether a message that the finding is `condition` now can go out: the
+/// all-clear after a message that it needs fixing, on the next look, which is
+/// its first try since; anything else an hour after it was last told or tried.
 fn is_message_due(
     told: &FindingAlertFindingState,
     condition: ServerAlertCondition,
@@ -654,9 +643,9 @@ fn to_item(period: &HistoryPeriod, since: String, cleared_at: Option<String>) ->
     }
 }
 
-/// What to tell now (`FindingAlertsUtil.plan`), from the record's periods -
-/// every one open, and those that closed lately, newest first, as
-/// [`health_history::read_periods`] reads them - and what was told. Pure.
+/// What to tell now, from the record's periods (every one open, and those that
+/// closed lately, newest first, as [`health_history::read_periods`] reads them)
+/// and what was told. Pure.
 pub fn plan(
     periods: &[HistoryPeriod],
     state: &FindingAlertState,
@@ -807,9 +796,8 @@ pub fn plan(
     }
 }
 
-/// The state once a message was tried (`FindingAlertsUtil.afterSending`):
-/// told, when any channel carried it; else only tried, so it is tried again
-/// an hour later at the soonest.
+/// The state once a message was tried: told, when any channel carried it; else
+/// only tried, so it is tried again an hour later at the soonest.
 pub fn after_sending(
     state: &FindingAlertState,
     message: &FindingAlertMessage,
@@ -887,9 +875,8 @@ fn names(items: &[FindingAlertItem]) -> String {
     }
 }
 
-/// The message's words: a title and a body short enough for an SMS where
-/// it can be (`FindingAlertsUtil.getText`). One finding is said in
-/// OneUptime Health's own sentence; several by name.
+/// The message's words: a title and a body short enough for an SMS where it can
+/// be. One finding is said in OneUptime Health's own sentence; several by name.
 pub fn text(message: &FindingAlertMessage, server: &str, now: DateTime<Utc>) -> (String, String) {
     let items = &message.items;
     let only = match items.as_slice() {
@@ -956,8 +943,7 @@ pub fn text(message: &FindingAlertMessage, server: &str, now: DateTime<Utc>) -> 
     }
 }
 
-/// The words with OneUptime Health's address wherever they say to see it
-/// (`linkServerAlertSeeWhy`).
+/// The words with OneUptime Health's address wherever they say to see it.
 pub fn link_see_why(body: &str, health_url: Option<&str>) -> String {
     match health_url {
         Some(url) => body.replace(
@@ -1801,7 +1787,7 @@ pub async fn tell_master_admins_as(
         senders,
     };
 
-    // What the server runs on that stopped, or works again (`ServerAlertsUtil.plan`).
+    // What the server runs on that stopped, or works again.
     let signals = match signals {
         Some(signals) => signals(sending.clone()),
         None => {
@@ -1919,6 +1905,8 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use std::time::Duration as StdDuration;
+
+    mod over_time;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -2043,6 +2031,48 @@ mod tests {
             settings.channels_for(ServerAlertSubject::HealthFindings, &sending),
             vec![ServerAlertChannel::Destinations]
         );
+        // One channel that fails leaves the others: the Admin Notification
+        // Email and each master admin's own email both go by the server's.
+        let failing = || {
+            state_of(
+                None,
+                Some(&json!({"failingSince": "2026-12-16T09:00:00.000Z"})),
+            )
+        };
+        for (sending, carried) in [
+            (
+                ServerSendingStates {
+                    push: failing(),
+                    sms: failing(),
+                    ..ServerSendingStates::default()
+                },
+                all[2..].to_vec(),
+            ),
+            (
+                ServerSendingStates {
+                    email: failing(),
+                    ..ServerSendingStates::default()
+                },
+                vec![
+                    ServerAlertChannel::Push,
+                    ServerAlertChannel::Sms,
+                    ServerAlertChannel::Destinations,
+                ],
+            ),
+            // Nothing goes out by phone call.
+            (
+                ServerSendingStates {
+                    call: failing(),
+                    ..ServerSendingStates::default()
+                },
+                all.clone(),
+            ),
+        ] {
+            assert_eq!(
+                settings.channels_for(ServerAlertSubject::GlobalProbes, &sending),
+                carried
+            );
+        }
         // A message about the email goes neither by it nor to the master
         // admins' own email; one about push not by push; neither reaches a
         // project on this server, whose pages they stop.
@@ -2111,9 +2141,16 @@ mod tests {
             body,
             "On status.example.com: clickhouse is wrong. See OneUptime Health in the Admin Dashboard."
         );
+        let health = Some("https://status.example.com/admin/health");
         assert_eq!(
-            link_see_why(&body, Some("https://status.example.com/admin/health")),
+            link_see_why(&body, health),
             "On status.example.com: clickhouse is wrong. See OneUptime Health: https://status.example.com/admin/health"
+        );
+        // A server with no address, and words that do not say where to look.
+        assert_eq!(link_see_why(&body, None), body);
+        assert_eq!(
+            link_see_why("Email works again.", health),
+            "Email works again."
         );
 
         let state = after_sending(&plan.state, message, true, now);

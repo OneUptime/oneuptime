@@ -1053,7 +1053,7 @@ pub(super) async fn global_config_test_alert_destination(
     let destination = read_destinations(stored.as_ref())
         .into_iter()
         .find(|destination| destination.id == id)
-        .ok_or_else(|| DomainError::BadData("This alert destination was removed.".to_string()))?;
+        .ok_or_else(|| DomainError::BadData(problems::NOT_FOUND.to_string()))?;
     let result = state
         .server_alert_tests
         .send_destination_test(&destination)

@@ -28,13 +28,8 @@ import {
   VALKEY_MEMORY_FIX_PERCENT,
   VALKEY_MEMORY_NEAR_LIMIT_PERCENT,
   isValkeyMemoryAtFixLine,
-  isValkeyMemoryShareAtFixLine,
   isValkeyRefusingTelemetry,
 } from "../../../Types/InstanceHealth/HealthThresholds";
-import ServerAlertsUtil, {
-  ServerAlertPostgresConnectionsSignal,
-  ServerAlertValkeySignal,
-} from "../../../Types/ServerSending/ServerAlerts";
 import { TelemetryIngestRefusals } from "../../../Types/Telemetry/TelemetryIngestRefusals";
 import { CRITICAL_WORKER_QUEUES } from "../../../Types/Queue/WorkerQueues";
 
@@ -42,10 +37,11 @@ import { CRITICAL_WORKER_QUEUES } from "../../../Types/Queue/WorkerQueues";
  * ONE RULE FOR VALKEY'S MEMORY, THE BACKGROUND JOBS AND POSTGRESQL'S
  * CONNECTIONS (#12768).
  *
- * OneUptime Health judged each of these three in three rulebooks, each
+ * OneUptime Health judged each of these three in several rulebooks, each
  * with numbers of its own: its findings (the Health landing card, npm run
- * doctor, diagnose.sh), Health > Capacity and its email, and the Master
- * Admin Alerts. The card warned of Valkey at 80% while Capacity's email
+ * doctor, diagnose.sh) and Health > Capacity with its email. (The outage
+ * notifications judge by the same lines in Rust: ou_admin's
+ * instance_capacity.) The card warned of Valkey at 80% while Capacity's email
  * said near the limit from 70% and ingest refused telemetry at 85%, and
  * PostgreSQL was worth a look at 75% on the card and at 80% on Capacity.
  * Now each reads its lines from HealthThresholds, and these tests hold
@@ -58,11 +54,10 @@ const MINUTE: number = 60 * 1000;
 
 const TYPES: string = path.resolve(__dirname, "../../../Types");
 
-// The three rulebooks, and what they read the queues' limits through.
+// The rulebooks, and what they read the queues' limits through.
 const RULEBOOKS: ReadonlyArray<string> = [
   "InstallationHealth/InstallationHealth.ts",
   "InstanceCapacity/InstanceCapacity.ts",
-  "ServerSending/ServerAlerts.ts",
 ];
 
 const RULEBOOK_HELPERS: ReadonlyArray<string> = [
@@ -129,23 +124,6 @@ function verdictOfCapacity(result: InstanceCapacityResult): Verdict {
   return InstanceCapacityUtil.isCritical(result) ? "fix" : "near";
 }
 
-// The alert says nothing new between the lines: what was last told stands.
-const ALERT_OF: Record<Verdict, string> = {
-  none: "working",
-  near: "stands",
-  fix: "failing",
-};
-
-function alertOf(
-  signal: ServerAlertValkeySignal | ServerAlertPostgresConnectionsSignal | null,
-): string {
-  if (!signal) {
-    return "stands";
-  }
-
-  return signal.isFailing ? "failing" : "working";
-}
-
 // One Valkey for everything, as a stock install runs it, refusing telemetry at 85%.
 function valkeyFinding(percent: number): InstallationHealthFinding | undefined {
   return InstallationHealthUtil.valkeyHealthFindings(
@@ -174,18 +152,6 @@ function valkeyCapacity(percent: number): InstanceCapacityResult {
     ],
     refusePercent: 85,
     wasNearLimit: false,
-  });
-}
-
-function valkeyAlert(percent: number): ServerAlertValkeySignal | null {
-  return ServerAlertsUtil.evaluateValkeyPressure({
-    primary: {
-      usedMemoryInBytes: percent * MB,
-      maxMemoryInBytes: 100 * MB,
-      maxMemoryPolicy: "noeviction",
-      evictedKeys: 0,
-    },
-    telemetryRefusePercent: 85,
   });
 }
 
@@ -267,7 +233,7 @@ describe("one module holds the lines", () => {
   );
 });
 
-describe("Valkey's memory: the card, Capacity and its email, and the alerts agree", () => {
+describe("Valkey's memory: the card and Capacity with its email agree", () => {
   test("at 75% of maxmemory, the card, the Capacity page and the email all say near the limit", () => {
     const finding: InstallationHealthFinding | undefined = valkeyFinding(75);
 
@@ -277,8 +243,6 @@ describe("Valkey's memory: the card, Capacity and its email, and the alerts agre
 
     expect(capacity.state).toBe(InstanceCapacityState.NearLimit);
     expect(InstanceCapacityUtil.isCritical(capacity)).toBe(false);
-    // The alert waits for the fix line.
-    expect(valkeyAlert(75)).toBe(null);
   });
 
   test("at 86%, the card shows a fix that names the telemetry refusal", () => {
@@ -288,12 +252,11 @@ describe("Valkey's memory: the card, Capacity and its email, and the alerts agre
     expect(finding.words).toBe(VALKEY_MEMORY_REFUSING_TELEMETRY_WORDS);
     expect(finding.sentence).toContain("OneUptime refuses telemetry from 85%");
     expect(InstanceCapacityUtil.isCritical(valkeyCapacity(86))).toBe(true);
-    expect(valkeyAlert(86)).toMatchObject({ isFailing: true });
   });
 
   test.each([
     0, 30, 59, 60, 69, 69.9, 70, 75, 80, 84, 84.9, 85, 86, 90, 99, 100,
-  ])("at %p%% all three say the same", (percent: number) => {
+  ])("at %p%% both say the same", (percent: number) => {
     const said: Verdict = verdictOfFinding(valkeyFinding(percent));
 
     expect(said).toBe(
@@ -304,10 +267,9 @@ describe("Valkey's memory: the card, Capacity and its email, and the alerts agre
           : "none",
     );
     expect(verdictOfCapacity(valkeyCapacity(percent))).toBe(said);
-    expect(alertOf(valkeyAlert(percent))).toBe(ALERT_OF[said]);
   });
 
-  test("refusing telemetry from lower down, all three call that line the fix", () => {
+  test("refusing telemetry from lower down, both call that line the fix", () => {
     const refusing: TelemetryIngestRefusals = {
       ...REFUSALS,
       valkeyMemoryLimitPercent: 75,
@@ -341,12 +303,6 @@ describe("Valkey's memory: the card, Capacity and its email, and the alerts agre
         }),
       ),
     ).toBe(true);
-    expect(
-      ServerAlertsUtil.evaluateValkeyPressure({
-        primary: { usedMemoryInBytes: 76 * MB, maxMemoryInBytes: 100 * MB },
-        telemetryRefusePercent: 75,
-      }),
-    ).toMatchObject({ isFailing: true });
   });
 
   test("a Valkey with no maxmemory is near its limit on the card and on Capacity, and never critical", () => {
@@ -373,7 +329,7 @@ describe("Valkey's memory: the card, Capacity and its email, and the alerts agre
     expect(verdictOfCapacity(capacity)).toBe("near");
   });
 
-  test("the fix line, of bytes and of a share", () => {
+  test("the fix line", () => {
     expect(isValkeyMemoryAtFixLine({ usedBytes: 85, maxBytes: 100 })).toBe(
       true,
     );
@@ -399,18 +355,12 @@ describe("Valkey's memory: the card, Capacity and its email, and the alerts agre
         telemetryRefusePercent: 0,
       }),
     ).toBe(false);
-    expect(isValkeyMemoryShareAtFixLine({ percent: 85 })).toBe(true);
-    expect(isValkeyMemoryShareAtFixLine({ percent: 84.9 })).toBe(false);
-    expect(
-      isValkeyMemoryShareAtFixLine({ percent: 61, telemetryRefusePercent: 60 }),
-    ).toBe(true);
-    expect(isValkeyMemoryShareAtFixLine({ percent: null })).toBe(false);
   });
 });
 
-describe("PostgreSQL's connections: the card, Capacity and its email, and the alerts agree", () => {
+describe("PostgreSQL's connections: the card and Capacity with its email agree", () => {
   test.each([0, 50, 69, 70, 75, 79, 80, 85, 89, 90, 95, 100])(
-    "%d of 100 in use: all three say the same",
+    "%d of 100 in use: both say the same",
     (inUse: number) => {
       const said: Verdict = verdictOfFinding(postgresFinding(inUse));
 
@@ -422,14 +372,6 @@ describe("PostgreSQL's connections: the card, Capacity and its email, and the al
             : "none",
       );
       expect(verdictOfCapacity(postgresCapacity(inUse))).toBe(said);
-      expect(
-        alertOf(
-          ServerAlertsUtil.evaluatePostgresConnections({
-            activeConnections: inUse,
-            maxConnections: 100,
-          }),
-        ),
-      ).toBe(ALERT_OF[said]);
     },
   );
 
