@@ -10,6 +10,7 @@ use crate::monitors::website_api::{
 };
 use crate::outbound_proxy::ProbeProxy;
 use crate::trusted_ca::TrustedCas;
+use crate::unreadable;
 use crate::wire::{
     ExternalStatusPageMonitorResponse, ExternalStatusPageProviderType, ProbeAttempt,
 };
@@ -20,6 +21,7 @@ use quick_xml::events::Event;
 use quick_xml::Reader;
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::time::{Duration, Instant};
 use url::Url;
 use uuid::Uuid;
@@ -826,23 +828,23 @@ fn starts_with_html_doctype(body: &str) -> bool {
         };
         remaining = remaining[end_idx + terminator.len()..].trim_start();
     }
-    let prefix = "<!doctype";
-    if remaining.len() < prefix.len() || !remaining[..prefix.len()].eq_ignore_ascii_case(prefix) {
+    let Some(after) = strip_prefix_in_any_case(remaining, "<!doctype") else {
         return false;
-    }
-    let after = &remaining[prefix.len()..];
+    };
     if !after.starts_with(|c: char| c.is_ascii_whitespace()) {
         return false;
     }
-    let after_ws = after.trim_start();
-    if after_ws.len() < 4 || !after_ws[..4].eq_ignore_ascii_case("html") {
+    let Some(after) = strip_prefix_in_any_case(after.trim_start(), "html") else {
         return false;
-    }
-    match after_ws.as_bytes().get(4).copied() {
-        None => true,
-        Some(b'>') => true,
-        Some(b) => b.is_ascii_whitespace(),
-    }
+    };
+    after.is_empty() || after.starts_with(|c: char| c == '>' || c.is_ascii_whitespace())
+}
+
+/// What follows `prefix` in `text`, when it begins with it in whatever case. The page may have
+/// any letter there: `text` is not cut inside of one.
+fn strip_prefix_in_any_case<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    let (start, rest) = text.split_at_checked(prefix.len())?;
+    start.eq_ignore_ascii_case(prefix).then_some(rest)
 }
 
 /// Fail-closed XML safety pre-scan rejecting DTD/entity declarations, excessive element counts,
@@ -1205,7 +1207,13 @@ pub(crate) async fn check_external_status_page(
         let attempt_number = attempts.len() as u32 + 1;
         let attempted_at = Utc::now();
         let started = Instant::now();
-        let (mut response, unanswered) = fetch_status_page(config).await;
+        let page = async { Ok::<_, String>(fetch_status_page(config).await) };
+        let page = unreadable::attempt("The status page", page).await;
+        let (mut response, unanswered) = page.unwrap_or_else(|cause| {
+            let took_ms = started.elapsed().as_secs_f64() * 1000.0;
+            let response = make_offline_response(config, None, "unknown", cause, took_ms, false);
+            (response, None)
+        });
         let is_sanitized_guard_refusal = config.ssrf_policy.opaque_errors
             && unanswered.as_ref().is_some_and(|f| {
                 f.refusal == Some(crate::monitors::website_api::Refusal::Unreachable)
@@ -1294,6 +1302,13 @@ enum ProviderAttempt {
             Option<HttpMonitorOutcome>,
         )>,
     ),
+}
+
+/// What `attempt`, asking the page as one provider's, comes to. An answer that the probe cannot
+/// read is not that provider's: the page is asked as the next one's.
+async fn tried(attempt: impl Future<Output = ProviderAttempt>) -> ProviderAttempt {
+    let tried = unreadable::part(attempt).await;
+    tried.unwrap_or(ProviderAttempt::NotThisProvider)
 }
 
 /// A request of the check that got no answer: the check ends, and says why.
@@ -1478,7 +1493,7 @@ async fn fetch_status_page(
     match config.provider {
         ExternalStatusPageProviderType::Auto => {
             // 1. incident.io first (some incident.io pages serve an incomplete Atlassian shim).
-            match try_incident_io(config, started, deadline).await {
+            match tried(try_incident_io(config, started, deadline)).await {
                 ProviderAttempt::Matched(resp) => return (*resp, None),
                 ProviderAttempt::Fatal(boxed) => {
                     let (resp, outcome) = *boxed;
@@ -1487,7 +1502,7 @@ async fn fetch_status_page(
                 ProviderAttempt::NotThisProvider => {}
             }
             // 2. Atlassian Statuspage v2 API.
-            match try_atlassian_statuspage(config, started, deadline).await {
+            match tried(try_atlassian_statuspage(config, started, deadline)).await {
                 ProviderAttempt::Matched(resp) => return (*resp, None),
                 ProviderAttempt::Fatal(boxed) => {
                     let (resp, outcome) = *boxed;
@@ -1496,7 +1511,7 @@ async fn fetch_status_page(
                 ProviderAttempt::NotThisProvider => {}
             }
             // 3. OneUptime Status Page summary API.
-            match try_oneuptime_status_page(config, false, started, deadline).await {
+            match tried(try_oneuptime_status_page(config, false, started, deadline)).await {
                 ProviderAttempt::Matched(resp) => return (*resp, None),
                 ProviderAttempt::Fatal(boxed) => {
                     let (resp, outcome) = *boxed;
@@ -1506,7 +1521,7 @@ async fn fetch_status_page(
             }
         }
         ExternalStatusPageProviderType::IncidentIo => {
-            match try_incident_io(config, started, deadline).await {
+            match tried(try_incident_io(config, started, deadline)).await {
                 ProviderAttempt::Matched(resp) => return (*resp, None),
                 ProviderAttempt::Fatal(boxed) => {
                     let (resp, outcome) = *boxed;
@@ -1516,7 +1531,7 @@ async fn fetch_status_page(
             }
         }
         ExternalStatusPageProviderType::AtlassianStatuspage => {
-            match try_atlassian_statuspage(config, started, deadline).await {
+            match tried(try_atlassian_statuspage(config, started, deadline)).await {
                 ProviderAttempt::Matched(resp) => return (*resp, None),
                 ProviderAttempt::Fatal(boxed) => {
                     let (resp, outcome) = *boxed;
@@ -1526,7 +1541,7 @@ async fn fetch_status_page(
             }
         }
         ExternalStatusPageProviderType::OneUptime => {
-            match try_oneuptime_status_page(config, true, started, deadline).await {
+            match tried(try_oneuptime_status_page(config, true, started, deadline)).await {
                 ProviderAttempt::Matched(resp) => return (*resp, None),
                 ProviderAttempt::Fatal(boxed) => {
                     let (resp, outcome) = *boxed;
@@ -2133,6 +2148,62 @@ mod tests {
         assert!(html_res.is_online);
         assert_eq!(html_res.overall_status, "reachable");
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_page_is_reachable_whatever_letters_it_begins_with(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        const PAGES: [&str; 5] = [
+            "<h1>Сайт работает</h1>",
+            "<title>維護中</title>",
+            "<h1>ok 🙂</h1>",
+            "<h1>\u{fffd}\u{fffd}</h1>",
+            "Все системы работают",
+        ];
+        let routes = PAGES.iter().enumerate();
+        let app = routes.fold(Router::new(), |app, (at, page)| {
+            app.route(&format!("/{at}"), get(move || async move { *page }))
+        });
+        let addr = serve(app).await?;
+        for (at, page) in PAGES.iter().enumerate() {
+            let config = ExternalStatusPageConfig {
+                url: format!("http://{addr}/{at}"),
+                provider: AUTO,
+                scope: PageScope::default(),
+                timeout: Duration::from_secs(5),
+                ssrf_policy: loopback_ssrf_policy(),
+                trusted_cas: TrustedCas::default(),
+                proxy: ProbeProxy::default(),
+                private_network_hint: None,
+            };
+            let checked = check_external_status_page(&config, 0, None)
+                .await
+                .ok_or("the check reported nothing")?;
+            assert!(checked.is_online, "{page}: {checked:?}");
+            assert_eq!(checked.overall_status, "reachable", "{page}");
+        }
+        for (page, is_html) in [
+            ("<!DOCTYPE html>", true),
+            ("  <!-- Состояние --><!doctype HTML lang=\"ru\">", true),
+            ("<!doctype html", true),
+            ("<!doctype htmlé>", false),
+            ("<!doctype htmé>", false),
+            ("<!doctype 維護>", false),
+            ("<!doctype h🙂>", false),
+            ("<!doctypé html>", false),
+            ("<!doctype", false),
+            ("<h1>Сайт</h1>", false),
+        ] {
+            assert_eq!(starts_with_html_doctype(page), is_html, "{page}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_cannot_be_read_is_not_that_provider_s() {
+        let damaged = async { std::panic::resume_unwind(Box::new("index 9 of 8")) };
+        let next = tried(damaged).await;
+        assert!(matches!(next, ProviderAttempt::NotThisProvider));
     }
 
     #[test]

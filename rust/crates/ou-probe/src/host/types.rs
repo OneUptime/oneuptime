@@ -516,7 +516,8 @@ impl HostIdentityFingerprint {
             "sha256:",
             "sha-256:",
         ] {
-            if s.len() >= prefix.len() && s[..prefix.len()].eq_ignore_ascii_case(prefix) {
+            let is_named = |start: &str| start.eq_ignore_ascii_case(prefix);
+            if s.get(..prefix.len()).is_some_and(is_named) {
                 s = s[prefix.len()..].trim();
                 break;
             }
@@ -783,6 +784,11 @@ mod tests {
             Some("00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00:00")
         ));
         assert!(HostIdentityFingerprint::normalize(Some("SHA256:short")).is_none());
+        // Whatever letters it is written in.
+        for other in ["отпечаток ключа", "sha256 отпечаток=AB", "指紋指紋指紋指紋"]
+        {
+            assert_eq!(HostIdentityFingerprint::normalize(Some(other)), None);
+        }
     }
 
     #[test]

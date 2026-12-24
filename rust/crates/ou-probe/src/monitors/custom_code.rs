@@ -12,6 +12,7 @@
 
 use crate::monitors::totp::{TotpCodeIssuer, TotpSecretSpec};
 use crate::trusted_ca::TrustedCas;
+use crate::unreadable;
 use crate::wire::{CapturedMetric, CustomCodeMonitorResponse};
 use ou_http_kit::{SsrfPolicy, TrustRoots};
 use ou_sandbox::{
@@ -97,7 +98,22 @@ pub(crate) fn js_number_to_string(x: f64) -> String {
 /// `VMRunner.runCodeInSandbox` semantics) and returns an exact, TOTP-redacted
 /// `CustomCodeMonitorResponse`.
 pub async fn execute_custom_code(options: &CustomCodeOptions) -> CustomCodeMonitorResponse {
-    run_script(&SandboxRunner::new(), options).await
+    let sandbox = SandboxRunner::new();
+    let ran = unreadable::part(run_script(&sandbox, options)).await;
+    ran.unwrap_or_else(|| script_without_result(SandboxError::EngineStopped.to_string()))
+}
+
+/// The response of a script that `error` kept from giving a result.
+fn script_without_result(error: String) -> CustomCodeMonitorResponse {
+    CustomCodeMonitorResponse {
+        result: None,
+        script_error: Some(error),
+        log_messages: Vec::new(),
+        captured_metrics: Vec::new(),
+        execution_time_in_ms: 0.0,
+        retry_attempts: None,
+        total_attempts: Some(1),
+    }
 }
 
 async fn run_script(
@@ -109,17 +125,7 @@ async fn run_script(
     // charged against script execution time (`waitedBeforeRunInMs`).
     let script = match totp.fill(&options.script).await {
         Ok(s) => s,
-        Err(e) => {
-            return CustomCodeMonitorResponse {
-                result: None,
-                script_error: Some(totp.redact_str(&e.to_string())),
-                log_messages: Vec::new(),
-                captured_metrics: Vec::new(),
-                execution_time_in_ms: 0.0,
-                retry_attempts: None,
-                total_attempts: Some(1),
-            };
-        }
+        Err(e) => return script_without_result(totp.redact_str(&e.to_string())),
     };
     let waited_before_run_ms = totp.waited_in_ms();
 
@@ -156,9 +162,9 @@ async fn run_script(
     let start = Instant::now();
     let sandbox_result = sandbox.run_code(&script, sandbox_options).await;
     if sandbox_result.has_engine_stopped {
-        // An error in the engine's code, on a thread of its own: it goes on in the check, which
-        // says nothing of the monitor then.
-        std::panic::resume_unwind(Box::new("the script engine stopped without a result"));
+        // An error in the engine's own code, on a thread of its own, which logged the place. For
+        // the monitor it is an error of its script, as in the TS probe.
+        unreadable::note("the script engine stopped without a result");
     }
     let issuer = totp_shared.lock();
     let waited_during_run_ms = issuer.waited_in_ms().saturating_sub(waited_before_run_ms);
@@ -216,10 +222,9 @@ async fn run_script(
 mod tests {
     use super::*;
     use crate::monitors::totp::TotpAlgorithm;
-    use crate::test_support::{serve, serve_https, TestCa};
+    use crate::test_support::{capture_logs, serve, serve_https, TestCa};
     use axum::{http::StatusCode, routing::get, Json, Router};
     use ou_http_kit::AllowlistEntry;
-    use ou_runtime::faults;
     use ou_sandbox::{SandboxResult, ScriptEngineDriver};
     use serde_json::json;
     use std::sync::Arc;
@@ -254,14 +259,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_error_in_the_engine_s_code_says_nothing_of_the_script() {
+    async fn a_script_that_its_engine_did_not_finish_has_failed() {
+        let (logs, _guard) = capture_logs();
         let sandbox = SandboxRunner::with_driver(Arc::new(LostEngine));
         let options = CustomCodeOptions::default();
-        let ended = faults::caught(run_script(&sandbox, &options)).await;
-        assert_eq!(
-            ended.err().map(|panicked| panicked.to_string()).as_deref(),
-            Some("an error in OneUptime's code: the script engine stopped without a result")
-        );
+        let what = "Monitor mon-1".to_string();
+        let ran = unreadable::checking(what, run_script(&sandbox, &options)).await;
+        let words = "The script stopped without a result";
+        assert_eq!(ran.script_error.as_deref(), Some(words));
+        assert_eq!(ran.result, None);
+        let line = "Monitor mon-1: the script engine stopped without a result";
+        assert_eq!(logs.count(line), 1, "{logs:?}");
     }
 
     #[test]

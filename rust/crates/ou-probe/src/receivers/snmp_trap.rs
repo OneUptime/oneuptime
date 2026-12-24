@@ -17,7 +17,7 @@ use crate::monitors::snmp::{
     PDU_TRAP_V2,
 };
 use crate::receivers::{
-    bind_udp, forward_with_retries, normalize_source_ip, recv_from_any, ListenAddresses,
+    bind_udp, forward_with_retries, normalize_source_ip, recv_from_any, take_one, ListenAddresses,
     MinuteLimiter,
 };
 use crate::wire::{SnmpSecurityLevel, SnmpTrap, SnmpTrapVarbind};
@@ -706,7 +706,8 @@ impl SnmpTrapReceiver {
         buf: &[u8],
     ) {
         if let Ok((len, peer)) = res {
-            if let Some(ack) = self.ingest_datagram(&buf[..len], peer) {
+            let take = || self.ingest_datagram(&buf[..len], peer);
+            if let Some(ack) = take_one("An SNMP trap", peer, take).await.flatten() {
                 let _ = socket.send_to(&ack, peer).await;
             }
             if self.buffered_count() >= self.flush_batch_size {

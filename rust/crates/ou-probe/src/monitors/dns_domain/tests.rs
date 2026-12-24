@@ -2,7 +2,7 @@ use super::domain_lookup::*;
 use super::*;
 use crate::monitors::website_api::GuardedHostResolver;
 use crate::test_support::{
-    dns_reply, joined, loopback_ssrf_policy, FakeDns, FakeResolver, DNS_FLAG_TC,
+    dns_reply, joined, loopback_ssrf_policy, FakeDns, FakeResolver, PanickingResolver, DNS_FLAG_TC,
 };
 use async_trait::async_trait;
 use axum::{http::HeaderValue, response::IntoResponse, routing::get, Json, Router};
@@ -1744,6 +1744,41 @@ async fn check_dnssec_verifies_authoritative_nameserver_consistency_and_overall_
         "DNSSEC sweep must honor 3x overall budget instead of per-leg sum; took {elapsed:?}"
     );
     assert_eq!(timed_out.is_timeout, Some(true));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_sweep_that_cannot_read_an_answer_is_tried_again_and_has_failed() -> TestResult {
+    let (primary, server) = start_udp_dns(10, |q| {
+        if query_type(q) == DnsRecordType::NS.wire_code() {
+            let id = u16::from_be_bytes([q[0], q[1]]);
+            build_ns_list_response(id, "example.com", &["panics.example.com"])
+        } else {
+            respond_signed_zone(q)
+        }
+    })
+    .await?;
+    let timeout = Duration::from_secs(5);
+    let swept = query_dnssec(
+        "example.com",
+        &[primary],
+        timeout,
+        1,
+        Some(&PanickingResolver),
+    )
+    .await;
+    joined(server).await??;
+    let cause = "A DNS server sent an answer that the probe could not read.";
+    assert!(!swept.is_online);
+    assert_eq!(swept.failure_cause, cause);
+    assert_eq!(swept.is_timeout, Some(false));
+    assert_eq!(swept.total_attempts, Some(2));
+    let attempts = swept.probe_attempts.unwrap_or_default();
+    let causes: Vec<_> = attempts
+        .iter()
+        .map(|attempt| attempt.failure_cause.as_deref())
+        .collect();
+    assert_eq!(causes, [Some(cause); 2]);
     Ok(())
 }
 

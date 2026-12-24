@@ -39,8 +39,8 @@ use crate::monitors::icmp_capability::ICMP_RECHECK_INTERVAL;
 use crate::monitors::probe_egress::{self, PROBE_EGRESS_CHECK_INTERVAL};
 use crate::monitors::MonitorExecutor;
 use crate::network_device::{
-    poll_network_device, report_of_a_diagnostic_not_run, run_network_device_diagnostic,
-    DevicePollBatch, DeviceReachabilityCheck, NetworkDeviceBatcherConfig, NetworkDevicePollReport,
+    poll_network_device, run_network_device_diagnostic, unread_diagnostic, DevicePollBatch,
+    DevicePollConfig, DeviceReachabilityCheck, NetworkDeviceBatcherConfig, NetworkDevicePollReport,
     NetworkDeviceResponseBatcher, DIAGNOSTIC_CONCURRENCY, NETWORK_DEVICE_DIAGNOSTIC_CLAIM_LIMIT,
 };
 use crate::packet_capture::describe_packet_capture_settings;
@@ -61,6 +61,7 @@ use crate::server_busy::{
     ServerBusyTracker, WORK_MONITORS, WORK_MONITOR_TESTS, WORK_NETWORK_DEVICES,
     WORK_NETWORK_DEVICE_DIAGNOSTICS, WORK_PENDING_WORK,
 };
+use crate::unreadable;
 use axum::routing::get as axum_get;
 use chrono::{DateTime, SecondsFormat, Utc};
 use futures::stream::{self, StreamExt};
@@ -1099,18 +1100,19 @@ impl ProbeDaemon {
                             }
                         })
                     };
-                    let poll = faults::caught(poll_network_device(&exec, &device));
+                    let poll = unreadable::checking(
+                        format!("Network device {}", device.network_device_id),
+                        unreadable::part(poll_network_device(&exec, &device)),
+                    );
                     let report = match tokio::time::timeout(deadline, poll).await {
-                        Ok(Err(panicked)) => {
-                            tracing::error!(
-                                device_id = %device.network_device_id,
-                                "network device was not polled: {}",
-                                panicked.with_place()
-                            );
-                            record_device_poll(&mode(), "error", started.elapsed());
-                            None
+                        // A device whose polls never came to an end would keep its status.
+                        Ok(None) => {
+                            let mode = mode();
+                            record_device_poll(&mode, "error", started.elapsed());
+                            let cause = unreadable::not_read("this device");
+                            Some(failed_device_poll(&device, mode, cause))
                         }
-                        Ok(Ok(report)) => {
+                        Ok(Some(report)) => {
                             if let Some(report) = &report {
                                 let outcome = if report.is_online {
                                     "online"
@@ -1129,27 +1131,11 @@ impl ProbeDaemon {
                             );
                             let mode = mode();
                             record_device_poll(&mode, "timeout", started.elapsed());
-                            Some(NetworkDevicePollReport {
-                                network_device_id: device.network_device_id.clone(),
-                                is_online: false,
-                                poll_mode: mode,
-                                ping_response: DeviceReachabilityCheck {
-                                    is_online: false,
-                                    avg_rtt_ms: None,
-                                    packet_loss_percent: Some(100.0),
-                                    failure_cause: Some(format!(
-                                        "Network device poll exceeded {}s deadline.",
-                                        deadline.as_secs()
-                                    )),
-                                    resolved_host: None,
-                                    resolved_address: None,
-                                    packets_sent: None,
-                                    packets_received: None,
-                                },
-                                snmp_response: None,
-                                monitored_at: Utc::now()
-                                    .to_rfc3339_opts(SecondsFormat::Millis, true),
-                            })
+                            let cause = format!(
+                                "Network device poll exceeded {}s deadline.",
+                                deadline.as_secs()
+                            );
+                            Some(failed_device_poll(&device, mode, cause))
                         }
                     };
                     if let Some(report) = report {
@@ -1213,15 +1199,12 @@ impl ProbeDaemon {
         let count = jobs.len();
         stream::iter(jobs)
             .for_each_concurrent(DIAGNOSTIC_CONCURRENCY, |job| async move {
-                let ran = faults::caught(run_network_device_diagnostic(&self.executor, &job));
-                let report = ran.await.unwrap_or_else(|panicked| {
-                    tracing::error!(
-                        "network device diagnostic was not run: {}",
-                        panicked.with_place()
-                    );
-                    report_of_a_diagnostic_not_run(&job)
-                });
-                if let Some(report) = report {
+                let diagnostic = run_network_device_diagnostic(&self.executor, &job);
+                let ran = unreadable::checking(
+                    "A network device diagnostic".to_string(),
+                    unreadable::part(diagnostic),
+                );
+                if let Some(report) = ran.await.unwrap_or_else(|| unread_diagnostic(&job)) {
                     if let Err(err) = self.client.ingest_network_device_diagnostic(report).await {
                         tracing::warn!(error = %err, "failed to report network device diagnostic");
                     }
@@ -1565,6 +1548,31 @@ fn monitor_label(monitor: &Value, keys: &[&str]) -> String {
         })
         .unwrap_or("undefined")
         .to_string()
+}
+
+/// The report of a poll of `device` that found nothing out, because of `cause`.
+fn failed_device_poll(
+    device: &DevicePollConfig,
+    poll_mode: String,
+    cause: String,
+) -> NetworkDevicePollReport {
+    NetworkDevicePollReport {
+        network_device_id: device.network_device_id.clone(),
+        is_online: false,
+        poll_mode,
+        ping_response: DeviceReachabilityCheck {
+            is_online: false,
+            avg_rtt_ms: None,
+            packet_loss_percent: Some(100.0),
+            failure_cause: Some(cause),
+            resolved_host: None,
+            resolved_address: None,
+            packets_sent: None,
+            packets_received: None,
+        },
+        snmp_response: None,
+        monitored_at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+    }
 }
 
 /// Records a network device poll as the TS probe's `recordDevicePollMetrics` does.

@@ -5,7 +5,7 @@
 use crate::client::ProbeApiClient;
 use crate::receivers::{
     accept_any, bind_tcp, bind_udp, forward_with_retries, normalize_source_ip, recv_from_any,
-    ListenAddresses, MinuteLimiter,
+    take_one, ListenAddresses, MinuteLimiter,
 };
 use crate::wire::SyslogMessage;
 use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, NaiveTime, Utc};
@@ -628,7 +628,7 @@ impl SyslogReceiver {
     async fn on_udp_recv(&self, res: std::io::Result<(usize, SocketAddr)>, buf: &[u8]) {
         if let Ok((len, peer)) = res {
             let line = String::from_utf8_lossy(&buf[..len]);
-            self.ingest_line(&line, peer);
+            take_one("A syslog message", peer, || self.ingest_line(&line, peer)).await;
             if self.buffered_count() >= SYSLOG_FLUSH_BATCH_SIZE {
                 let _ = self.flush().await;
             }
@@ -724,7 +724,8 @@ async fn handle_tcp_syslog_connection(
             Ok(0) | Err(_) => break,
             Ok(n) => {
                 for frame in framer.push(&chunk[..n]) {
-                    receiver.ingest_line(&frame, peer);
+                    let take = || receiver.ingest_line(&frame, peer);
+                    take_one("A syslog message", peer, take).await;
                 }
                 if framer.has_protocol_error() {
                     tracing::debug!(

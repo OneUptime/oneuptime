@@ -6,7 +6,8 @@
 use crate::client::ProbeApiClient;
 use crate::receivers::flow_address_namer::FlowAddressNamer;
 use crate::receivers::{
-    forward_with_retries, normalize_source_ip, recv_from_any, ListenAddresses, MinuteLimiter,
+    forward_with_retries, normalize_source_ip, recv_from_any, take_one, ListenAddresses,
+    MinuteLimiter,
 };
 use crate::wire::{NetworkFlowFormat, NetworkFlowRecord};
 use chrono::{DateTime, Utc};
@@ -1274,7 +1275,8 @@ impl NetFlowReceiver {
     /// full batch is buffered. A failed receive is skipped.
     async fn on_recv(&self, res: std::io::Result<(usize, SocketAddr)>, buf: &[u8]) {
         if let Ok((len, peer)) = res {
-            self.ingest_datagram(&buf[..len], peer);
+            let take = || self.ingest_datagram(&buf[..len], peer);
+            take_one("A flow packet", peer, take).await;
             if self.buffered_count() >= FLOW_FLUSH_BATCH_SIZE {
                 let _ = self.flush().await;
             }

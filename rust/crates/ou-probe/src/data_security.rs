@@ -22,6 +22,7 @@ mod search_sampler;
 mod sql_sampler;
 
 use crate::trusted_ca::TrustedCas;
+use crate::unreadable;
 use base64::Engine as _;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use ou_data_classifier::content_fields::{
@@ -53,7 +54,6 @@ use ou_data_classifier::unplaced_fields::{
 };
 use ou_data_classifier::{Scanner, ScannerOptions};
 use ou_database_agent::js::{js_trim, utf16_len, utf16_prefix};
-use ou_runtime::faults::{self, Panicked};
 use ou_sandbox::js::regexp::JsRegExp;
 use percent_encoding::{percent_decode_str, utf8_percent_encode, NON_ALPHANUMERIC};
 use reqwest::{Certificate, Client};
@@ -63,6 +63,7 @@ use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlRow};
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgRow};
 use sqlx::{AssertSqlSafe, ConnectOptions as _, Connection as _, Executor as _, Row as _};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::future::Future;
 use std::ops::Range;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -1011,14 +1012,17 @@ fn build_scan_options(
     }
 }
 
-/// Why the reading of a store that `panicked`, an error in the probe's own code, ended has no
-/// result. The log says which store it was.
-pub(crate) fn store_not_read(data_store_id: &str, panicked: &Panicked) -> String {
-    let why = panicked.with_place();
-    tracing::error!("Data store {data_store_id} was not read: {why}");
-    "The probe could not read this store because of an error in OneUptime's own code. The error \
-     is in the probe's log: please report it."
-        .to_string()
+/// What `reading` the store gives, or why it has no result when the probe's own code failed in it.
+pub(crate) async fn read_store<T>(
+    data_store_id: &str,
+    reading: impl Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    unreadable::checking(
+        format!("Data store {data_store_id}"),
+        unreadable::part(reading),
+    )
+    .await
+    .unwrap_or_else(|| Err(unreadable::not_read("this store")))
 }
 
 /// Scans one Data Security store work item and returns the exact wire report. Never panics.
@@ -1099,11 +1103,7 @@ async fn scan_parsed_store_with_model(
             sample_database(engine, &connection_string, &options).await
         }
     };
-    let outcome = faults::caught(scan)
-        .await
-        .unwrap_or_else(|panicked| Err(store_not_read(&work.data_store_id, &panicked)));
-
-    match outcome {
+    match read_store(&work.data_store_id, scan).await {
         Ok(result) => DataSecurityProbeResultReport {
             data_store_id: work.data_store_id.clone(),
             started_at,

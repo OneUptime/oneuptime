@@ -7,6 +7,7 @@
 //! What they share, as the Node probe's receivers did (`packages/Probe/Services/*Receiver.ts`):
 //! - one limit a minute each, the probe's as it is set, whoever sends and on whichever port
 //!   ([`MinuteLimiter`]);
+//! - a packet or a line that the probe's own code fails on is lost alone ([`take_one`]);
 //! - a forward that fails fast is sent again, within the 30 seconds one forward gets
 //!   ([`forward_with_retries`]), and one that is lost is logged;
 //! - an IPv6 socket beside the IPv4 one on each port, where the host has IPv6 ([`bind_udp`],
@@ -19,6 +20,7 @@ pub mod syslog;
 
 use crate::batcher::is_retryable_client_error;
 use crate::client::ProbeClientError;
+use ou_runtime::faults;
 use parking_lot::Mutex;
 use rand::Rng;
 use socket2::{Domain, Protocol, Socket, Type};
@@ -49,6 +51,20 @@ pub fn normalize_source_ip(ip: IpAddr) -> String {
             None => v6.to_string(),
         },
     }
+}
+
+/// What `take` makes of one `message` that `peer` sent, or nothing when the probe's own code
+/// fails on it: the receiver goes on with the next.
+pub(crate) async fn take_one<T>(
+    message: &str,
+    peer: SocketAddr,
+    take: impl FnOnce() -> T,
+) -> Option<T> {
+    let taken = faults::caught(async { take() }).await;
+    let lost = |panicked: &faults::Panicked| {
+        tracing::error!("{message} from {peer} was lost: {}", panicked.with_place());
+    };
+    taken.inspect_err(lost).ok()
 }
 
 /// A receiver's limit a minute (`PROBE_NETFLOW_RATE_LIMIT_PER_MINUTE`,
@@ -378,8 +394,22 @@ pub(crate) async fn accept_any(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::capture_logs;
     use axum::http::StatusCode;
     use std::net::Ipv4Addr;
+
+    #[tokio::test]
+    async fn a_message_that_cannot_be_read_is_lost_alone() {
+        let (logs, _guard) = capture_logs();
+        let peer = SocketAddr::from(([192, 0, 2, 7], 162));
+        let damaged = || -> u8 { std::panic::resume_unwind(Box::new("index 9 of 8")) };
+        assert_eq!(take_one("An SNMP trap", peer, damaged).await, None);
+        assert_eq!(take_one("An SNMP trap", peer, || 7).await, Some(7));
+        let said = "An SNMP trap from 192.0.2.7:162 was lost: an error in OneUptime's code: index \
+                    9 of 8";
+        assert_eq!(logs.count(said), 1, "{logs:?}");
+        assert_eq!(logs.count("was lost"), 1, "{logs:?}");
+    }
 
     #[test]
     fn unwraps_ipv4_mapped_addresses() {
