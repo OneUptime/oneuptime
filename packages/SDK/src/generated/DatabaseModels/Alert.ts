@@ -62,7 +62,7 @@ export interface Alert {
   evaluationDetails?: JSONValue | null;
   firstPagedAt?: Date | null;
   impactStartedAt?: Date | null;
-  isCreatedAutomatically?: boolean | null;
+  isCreatedAutomatically?: boolean;
   isOwnerNotifiedOfAlertCreation?: boolean;
   isPrivate?: boolean | null;
   lastModifiedAt?: Date | null;
@@ -253,7 +253,7 @@ export const AlertDescriptor: DatabaseModelDescriptor<
     evaluationDetails: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, computed: true, access: { read: TABLE_READ } },
     firstPagedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
     impactStartedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    isCreatedAutomatically: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { read: TABLE_READ } },
+    isCreatedAutomatically: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { read: TABLE_READ } },
     isOwnerNotifiedOfAlertCreation: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, computed: true, access: { read: TABLE_READ } },
     isPrivate: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, serverOwned: "shared", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },

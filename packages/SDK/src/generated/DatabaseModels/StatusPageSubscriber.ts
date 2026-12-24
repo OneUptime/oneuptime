@@ -23,10 +23,10 @@ export interface StatusPageSubscriber {
   deletedAt?: Date | null;
   internalNote?: string | null;
   isAddedByTeam?: boolean;
-  isSubscribedToAllEventTypes?: boolean | null;
-  isSubscribedToAllResources?: boolean | null;
-  isSubscriptionConfirmed?: boolean | null;
-  isUnsubscribed?: boolean | null;
+  isSubscribedToAllEventTypes?: boolean;
+  isSubscribedToAllResources?: boolean;
+  isSubscriptionConfirmed?: boolean;
+  isUnsubscribed?: boolean;
   language?: string | null;
   lastModifiedAt?: Date | null;
   lastModifiedByActorId?: string | null;
@@ -35,7 +35,7 @@ export interface StatusPageSubscriber {
   microsoftTeamsIncomingWebhookUrl?: string | null;
   microsoftTeamsWorkspaceName?: string | null;
   projectId?: string;
-  sendYouHaveSubscribedMessage?: boolean | null;
+  sendYouHaveSubscribedMessage?: boolean;
   slackIncomingWebhookUrl?: string | null;
   slackWorkspaceName?: string | null;
   statusPageEventTypes?: JSONValue | null;
@@ -138,10 +138,10 @@ export const StatusPageSubscriberDescriptor: DatabaseModelDescriptor<
     deletedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     internalNote: { type: "Markdown", sqlType: "text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     isAddedByTeam: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, computed: true, access: { read: TABLE_READ } },
-    isSubscribedToAllEventTypes: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    isSubscribedToAllResources: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    isSubscriptionConfirmed: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, serverOwned: "after-create", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    isUnsubscribed: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, serverOwned: "after-create", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    isSubscribedToAllEventTypes: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    isSubscribedToAllResources: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    isSubscriptionConfirmed: { type: "Boolean", sqlType: "boolean", tsType: "boolean", serverOwned: "after-create", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    isUnsubscribed: { type: "Boolean", sqlType: "boolean", tsType: "boolean", serverOwned: "after-create", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     language: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "StatusPageAdmin", "StatusPageMember", "CreateStatusPageSubscriber"], read: TABLE_READ, update: TABLE_UPDATE } },
     lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
@@ -150,7 +150,7 @@ export const StatusPageSubscriberDescriptor: DatabaseModelDescriptor<
     microsoftTeamsIncomingWebhookUrl: { type: "URL", sqlType: "text", tsType: "string", nullable: true, encrypted: true, secret: true, access: { create: TABLE_CREATE } },
     microsoftTeamsWorkspaceName: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "StatusPageAdmin", "StatusPageMember", "CreateStatusPageSubscriber"], read: TABLE_READ } },
-    sendYouHaveSubscribedMessage: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    sendYouHaveSubscribedMessage: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ } },
     slackIncomingWebhookUrl: { type: "URL", sqlType: "text", tsType: "string", nullable: true, encrypted: true, secret: true, access: { create: TABLE_CREATE } },
     slackWorkspaceName: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     statusPageEventTypes: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
