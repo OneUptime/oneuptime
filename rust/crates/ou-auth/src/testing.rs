@@ -18,7 +18,7 @@
 use crate::attribution::SignUpAttribution;
 use crate::identity_provider_sign_out::OidcSessionSignIn;
 use crate::passkeys::StoredWebAuthnCredential;
-use crate::pg_store::PgIdentityStore;
+use crate::pg_store::{PgIdentityStore, IDENTITY_STORE_UNAVAILABLE_MESSAGE};
 use crate::saml::SsoTeamMembershipOutcome;
 use crate::server_sending::ServerEmailConfig;
 use crate::store::{
@@ -75,6 +75,7 @@ pub fn store(config: &AuthConfig) -> Arc<TwinStore> {
         postgres: pool.map(|pool| PgIdentityStore::new(pool, config)),
         pending: Mutex::new(Vec::new()),
         is_config_down: AtomicBool::new(false),
+        is_email_config_down: AtomicBool::new(false),
         is_revocation_down: AtomicBool::new(false),
         is_account_store_down: AtomicBool::new(false),
         is_backup_code_store_down: AtomicBool::new(false),
@@ -135,6 +136,7 @@ pub struct TwinStore {
     postgres: Option<PgIdentityStore>,
     pending: Mutex<Vec<Seed>>,
     is_config_down: AtomicBool,
+    is_email_config_down: AtomicBool,
     is_revocation_down: AtomicBool,
     is_account_store_down: AtomicBool,
     is_backup_code_store_down: AtomicBool,
@@ -334,6 +336,11 @@ impl TwinStore {
         self.is_revocation_down.store(is_down, Ordering::SeqCst);
     }
 
+    pub fn simulate_server_email_config_outage(&self, is_down: bool) {
+        self.memory.simulate_server_email_config_outage(is_down);
+        self.is_email_config_down.store(is_down, Ordering::SeqCst);
+    }
+
     pub fn simulate_account_store_outage(&self, is_down: bool) {
         self.memory.simulate_account_store_outage(is_down);
         self.is_account_store_down.store(is_down, Ordering::SeqCst);
@@ -475,8 +482,12 @@ impl IdentityStore for TwinStore {
     }
 
     async fn can_send_email_publicly(&self) -> Result<bool, AuthError> {
-        if self.is_postgres_down(&self.is_config_down) {
-            return Ok(false);
+        if self.is_postgres_down(&self.is_config_down)
+            || self.is_postgres_down(&self.is_email_config_down)
+        {
+            return Err(AuthError::ServiceUnavailable(
+                IDENTITY_STORE_UNAVAILABLE_MESSAGE.to_string(),
+            ));
         }
         self.ready().await?.can_send_email_publicly().await
     }
@@ -488,7 +499,9 @@ impl IdentityStore for TwinStore {
     }
 
     async fn is_email_known_not_set_up(&self) -> Result<bool, AuthError> {
-        if self.is_postgres_down(&self.is_config_down) {
+        if self.is_postgres_down(&self.is_config_down)
+            || self.is_postgres_down(&self.is_email_config_down)
+        {
             return Ok(false);
         }
         self.ready().await?.is_email_known_not_set_up().await
@@ -542,6 +555,25 @@ impl IdentityStore for TwinStore {
             return Err(AuthError::ServiceUnavailable(refusal));
         }
         self.ready().await?.update_user(read, changed).await
+    }
+
+    async fn set_password_and_end_sessions(
+        &self,
+        read: &UserRecord,
+        changed: &UserRecord,
+        spends: Option<&str>,
+    ) -> Result<bool, AuthError> {
+        if self.is_postgres_down(&self.is_revocation_down)
+            || self.is_postgres_down(&self.is_account_store_down)
+        {
+            return Err(AuthError::ServiceUnavailable(
+                IDENTITY_STORE_UNAVAILABLE_MESSAGE.to_string(),
+            ));
+        }
+        let store = self.ready().await?;
+        store
+            .set_password_and_end_sessions(read, changed, spends)
+            .await
     }
 
     async fn has_been_signed_in_to(&self, user_id: &str) -> Result<bool, AuthError> {
@@ -765,15 +797,6 @@ impl IdentityStore for TwinStore {
         store
             .revoke_other_sessions(user_id, except_session_id)
             .await
-    }
-
-    async fn revoke_all_sessions(&self, user_id: &str) -> Result<usize, AuthError> {
-        if self.is_postgres_down(&self.is_revocation_down) {
-            return Err(AuthError::ServiceUnavailable(
-                "The session could not be revoked.".to_string(),
-            ));
-        }
-        self.ready().await?.revoke_all_sessions(user_id).await
     }
 
     async fn record_session_saml_sign_in(
