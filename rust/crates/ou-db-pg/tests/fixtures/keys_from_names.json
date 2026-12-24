@@ -1,0 +1,521 @@
+{
+  "about": "Names, the keys that the Dashboard and the server make from them, and the incident custom fields of projects whose saved keys leave a second one. Read by packages/Common/Tests/Utils/KeyFromName.test.ts and by key_from_name.rs.",
+  "names": [
+    {
+      "name": "Expected Resolution",
+      "customField": "expected_resolution",
+      "measurement": "expected-resolution",
+      "recordingRule": "expected_resolution"
+    },
+    {
+      "name": "Terraform E2E Incident Field",
+      "customField": "terraform_e2e_incident_field",
+      "measurement": "terraform-e2e-incident-field",
+      "recordingRule": "terraform_e2e_incident_field"
+    },
+    {
+      "name": "  ---Expected / Resolution!  ",
+      "customField": "expected_resolution",
+      "measurement": "expected-resolution",
+      "recordingRule": "expected_resolution"
+    },
+    {
+      "name": "TIME TO DETECT",
+      "customField": "time_to_detect",
+      "measurement": "time-to-detect",
+      "recordingRule": "time_to_detect"
+    },
+    {
+      "name": "time_to_detect",
+      "customField": "time_to_detect",
+      "measurement": "time-to-detect",
+      "recordingRule": "time_to_detect"
+    },
+    {
+      "name": "Time\tto\nDetect",
+      "customField": "time_to_detect",
+      "measurement": "time-to-detect",
+      "recordingRule": "time_to_detect"
+    },
+    {
+      "name": "time/to\\detect",
+      "customField": "time_to_detect",
+      "measurement": "time-to-detect",
+      "recordingRule": "time_to_detect"
+    },
+    {
+      "name": "HTTP 5xx error rate",
+      "customField": "http_5xx_error_rate",
+      "measurement": "http-5xx-error-rate",
+      "recordingRule": "http_5xx_error_rate"
+    },
+    {
+      "name": "Error rate %",
+      "customField": "error_rate",
+      "measurement": "error-rate",
+      "recordingRule": "error_rate"
+    },
+    {
+      "name": "0",
+      "customField": "0",
+      "measurement": "0",
+      "recordingRule": "0"
+    },
+    {
+      "name": "007 James",
+      "customField": "007_james",
+      "measurement": "007-james",
+      "recordingRule": "007_james"
+    },
+    {
+      "name": "Größe",
+      "customField": "grosse",
+      "measurement": "grosse",
+      "recordingRule": "grosse"
+    },
+    {
+      "name": "GRÖẞE",
+      "customField": "grosse",
+      "measurement": "grosse",
+      "recordingRule": "grosse"
+    },
+    {
+      "name": "Größe der Warteschlange",
+      "customField": "grosse_der_warteschlange",
+      "measurement": "grosse-der-warteschlange",
+      "recordingRule": "grosse_der_warteschlange"
+    },
+    {
+      "name": "Numéro client",
+      "customField": "numero_client",
+      "measurement": "numero-client",
+      "recordingRule": "numero_client"
+    },
+    {
+      "name": "Priorité",
+      "customField": "priorite",
+      "measurement": "priorite",
+      "recordingRule": "priorite"
+    },
+    {
+      "name": "Fréquence des erreurs",
+      "customField": "frequence_des_erreurs",
+      "measurement": "frequence-des-erreurs",
+      "recordingRule": "frequence_des_erreurs"
+    },
+    {
+      "name": "Straße",
+      "customField": "strasse",
+      "measurement": "strasse",
+      "recordingRule": "strasse"
+    },
+    {
+      "name": "  Café — Größe (EU) ",
+      "customField": "cafe_grosse_eu",
+      "measurement": "cafe-grosse-eu",
+      "recordingRule": "cafe_grosse_eu"
+    },
+    {
+      "name": "Café au lait",
+      "customField": "cafe_au_lait",
+      "measurement": "cafe-au-lait",
+      "recordingRule": "cafe_au_lait"
+    },
+    {
+      "name": "Æther Øresund Þór Łódź",
+      "customField": "aether_oresund_thor_lodz",
+      "measurement": "aether-oresund-thor-lodz",
+      "recordingRule": "aether_oresund_thor_lodz"
+    },
+    {
+      "name": "Ångström",
+      "customField": "angstrom",
+      "measurement": "angstrom",
+      "recordingRule": "angstrom"
+    },
+    {
+      "name": "Œuvre",
+      "customField": "oeuvre",
+      "measurement": "oeuvre",
+      "recordingRule": "oeuvre"
+    },
+    {
+      "name": "naïve façade",
+      "customField": "naive_facade",
+      "measurement": "naive-facade",
+      "recordingRule": "naive_facade"
+    },
+    {
+      "name": "İstanbul ığ",
+      "customField": "istanbul_ig",
+      "measurement": "istanbul-ig",
+      "recordingRule": "istanbul_ig"
+    },
+    {
+      "name": "Đà Nẵng",
+      "customField": "da_nang",
+      "measurement": "da-nang",
+      "recordingRule": "da_nang"
+    },
+    {
+      "name": "Ħal Għaxaq",
+      "customField": "hal_ghaxaq",
+      "measurement": "hal-ghaxaq",
+      "recordingRule": "hal_ghaxaq"
+    },
+    {
+      "name": "Čeština",
+      "customField": "cestina",
+      "measurement": "cestina",
+      "recordingRule": "cestina"
+    },
+    {
+      "name": "ﬁnance",
+      "customField": "finance",
+      "measurement": "finance",
+      "recordingRule": "finance"
+    },
+    {
+      "name": "Ｆｕｌｌ Ｗｉｄｔｈ",
+      "customField": "full_width",
+      "measurement": "full-width",
+      "recordingRule": "full_width"
+    },
+    {
+      "name": "１２３ ＡＢＣ",
+      "customField": "123_abc",
+      "measurement": "123-abc",
+      "recordingRule": "123_abc"
+    },
+    {
+      "name": "① two ③",
+      "customField": "1_two_3",
+      "measurement": "1-two-3",
+      "recordingRule": "1_two_3"
+    },
+    {
+      "name": "№ 5 ½ ㎏",
+      "customField": "no_5_1_2_kg",
+      "measurement": "no-5-1-2-kg",
+      "recordingRule": "no_5_1_2_kg"
+    },
+    {
+      "name": "Kelvin",
+      "customField": "kelvin",
+      "measurement": "kelvin",
+      "recordingRule": "kelvin"
+    },
+    {
+      "name": "ﾃｽﾄ abc",
+      "customField": "abc",
+      "measurement": "abc",
+      "recordingRule": "abc"
+    },
+    {
+      "name": "影响",
+      "customField": "field",
+      "measurement": "measurement",
+      "recordingRule": "recording_rule"
+    },
+    {
+      "name": "检出 time",
+      "customField": "time",
+      "measurement": "time",
+      "recordingRule": "time"
+    },
+    {
+      "name": "検出までの時間",
+      "customField": "field",
+      "measurement": "measurement",
+      "recordingRule": "recording_rule"
+    },
+    {
+      "name": "時間 to detect",
+      "customField": "to_detect",
+      "measurement": "to-detect",
+      "recordingRule": "to_detect"
+    },
+    {
+      "name": "Время обнаружения",
+      "customField": "field",
+      "measurement": "measurement",
+      "recordingRule": "recording_rule"
+    },
+    {
+      "name": "Ёлка",
+      "customField": "field",
+      "measurement": "measurement",
+      "recordingRule": "recording_rule"
+    },
+    {
+      "name": "زمان تشخیص",
+      "customField": "field",
+      "measurement": "measurement",
+      "recordingRule": "recording_rule"
+    },
+    {
+      "name": "심각도",
+      "customField": "field",
+      "measurement": "measurement",
+      "recordingRule": "recording_rule"
+    },
+    {
+      "name": "Ω",
+      "customField": "field",
+      "measurement": "measurement",
+      "recordingRule": "recording_rule"
+    },
+    {
+      "name": "🚀 Launch time 🚀",
+      "customField": "launch_time",
+      "measurement": "launch-time",
+      "recordingRule": "launch_time"
+    },
+    {
+      "name": "👩‍🚀",
+      "customField": "field",
+      "measurement": "measurement",
+      "recordingRule": "recording_rule"
+    },
+    {
+      "name": "!!!",
+      "customField": "field",
+      "measurement": "measurement",
+      "recordingRule": "recording_rule"
+    },
+    {
+      "name": "___",
+      "customField": "field",
+      "measurement": "measurement",
+      "recordingRule": "recording_rule"
+    },
+    {
+      "name": "",
+      "customField": "field",
+      "measurement": "measurement",
+      "recordingRule": "recording_rule"
+    },
+    {
+      "name": "   ",
+      "customField": "field",
+      "measurement": "measurement",
+      "recordingRule": "recording_rule"
+    },
+    {
+      "name": "a",
+      "customField": "a",
+      "measurement": "a",
+      "recordingRule": "a"
+    },
+    {
+      "name": "é",
+      "customField": "e",
+      "measurement": "e",
+      "recordingRule": "e"
+    },
+    {
+      "name": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "customField": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "measurement": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "recordingRule": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "name": "word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word",
+      "customField": "word_word_word_word_word_word_word_word_word_word_word_word_word",
+      "measurement": "word-word-word-word-word-word-word-word-word-word",
+      "recordingRule": "word_word_word_word_word_word_word_word_word_word_word_word_word"
+    },
+    {
+      "name": "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+      "customField": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "measurement": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "recordingRule": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    },
+    {
+      "name": "ßßßßßßßßßßßßßßßßßßßßßßßßßßßßßßßßß",
+      "customField": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+      "measurement": "ssssssssssssssssssssssssssssssssssssssssssssssssss",
+      "recordingRule": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"
+    },
+    {
+      "name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx y",
+      "customField": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx_y",
+      "measurement": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "recordingRule": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx_y"
+    },
+    {
+      "name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx y",
+      "customField": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "measurement": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "recordingRule": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    },
+    {
+      "name": "影影影影影影影影影影影影影影影影影影影影影影影影影影影影影影Größe der Warteschlange vor dem Bezahlen im Laden an der Ecke, ganz am Ende",
+      "customField": "grosse_der_warteschlange_vor_dem_bezahlen_im_laden_an_der_ecke_g",
+      "measurement": "grosse-der-warteschlange-vor-dem-bezahlen-im-laden",
+      "recordingRule": "grosse_der_warteschlange_vor_dem_bezahlen_im_laden_an_der_ecke_g"
+    }
+  ],
+  "projects": [
+    {
+      "about": "One saved with a gap for its accents answers to its name as well.",
+      "fields": [
+        {
+          "name": "Größe",
+          "variableKey": "gr_e"
+        },
+        {
+          "name": "Numéro client",
+          "variableKey": "num_ro_client"
+        },
+        {
+          "name": "Impact",
+          "variableKey": "impact"
+        }
+      ],
+      "secondKeys": {
+        "gr_e": "grosse",
+        "num_ro_client": "numero_client"
+      }
+    },
+    {
+      "about": "One saved with its name spelled out has one key.",
+      "fields": [
+        {
+          "name": "Größe",
+          "variableKey": "grosse"
+        },
+        {
+          "name": "Priorité",
+          "variableKey": "priorite"
+        }
+      ],
+      "secondKeys": {}
+    },
+    {
+      "about": "A number behind it told it from another field.",
+      "fields": [
+        {
+          "name": "Gr E",
+          "variableKey": "gr_e"
+        },
+        {
+          "name": "Größe",
+          "variableKey": "gr_e_2"
+        },
+        {
+          "name": "Größe 2",
+          "variableKey": "gr_e_2_2"
+        }
+      ],
+      "secondKeys": {
+        "gr_e_2": "grosse",
+        "gr_e_2_2": "grosse_2"
+      }
+    },
+    {
+      "about": "Another field has that key.",
+      "fields": [
+        {
+          "name": "Größe",
+          "variableKey": "gr_e"
+        },
+        {
+          "name": "Grosse",
+          "variableKey": "grosse"
+        }
+      ],
+      "secondKeys": {}
+    },
+    {
+      "about": "Two fields would answer to it.",
+      "fields": [
+        {
+          "name": "Größe",
+          "variableKey": "gr_e"
+        },
+        {
+          "name": "Grösse",
+          "variableKey": "gr_sse"
+        },
+        {
+          "name": "Priorité",
+          "variableKey": "priorit"
+        }
+      ],
+      "secondKeys": {
+        "priorit": "priorite"
+      }
+    },
+    {
+      "about": "Renamed since: the key says nothing of its name.",
+      "fields": [
+        {
+          "name": "Umfang (Größe)",
+          "variableKey": "gr_e"
+        },
+        {
+          "name": "Größe",
+          "variableKey": "impact"
+        }
+      ],
+      "secondKeys": {}
+    },
+    {
+      "about": "Renamed since, or numbered beside a field that is gone.",
+      "fields": [
+        {
+          "name": "Impact",
+          "variableKey": "impact_2"
+        },
+        {
+          "name": "Region",
+          "variableKey": "site"
+        }
+      ],
+      "secondKeys": {}
+    },
+    {
+      "about": "A name of which nothing was left.",
+      "fields": [
+        {
+          "name": "É",
+          "variableKey": "field"
+        },
+        {
+          "name": "Ü",
+          "variableKey": "field_2"
+        },
+        {
+          "name": "影响",
+          "variableKey": "field_3"
+        }
+      ],
+      "secondKeys": {
+        "field": "e",
+        "field_2": "u"
+      }
+    },
+    {
+      "about": "The number fits into the length.",
+      "fields": [
+        {
+          "name": "éaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "variableKey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+          "name": "öaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "variableKey": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_2"
+        },
+        {
+          "name": "No accent",
+          "variableKey": "no_accent"
+        }
+      ],
+      "secondKeys": {
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": "eaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_2": "oaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    }
+  ]
+}

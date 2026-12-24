@@ -49,7 +49,8 @@ pub(crate) struct IncidentCustomFields(pub(crate) Vec<IncidentCustomField>);
 
 impl IncidentCustomFields {
     /// The incident's fields: each of its project's, and what it holds (`stored`, its
-    /// `customFields`) for a field the project no longer has, by its name.
+    /// `customFields`) for a field the project no longer has, by its name. One that a template
+    /// places by a second key is there under each of the two.
     ///
     /// # Errors
     ///
@@ -78,7 +79,7 @@ impl IncidentCustomFields {
                 ..IncidentCustomField::default()
             });
         }
-        for row in rows {
+        let defined = rows.iter().map(|row| {
             let name: String = row.try_get("name").unwrap_or_default();
             let key: Option<String> = row.try_get("variableKey").ok().flatten();
             let key = key.map(|key| key.trim().to_string());
@@ -87,14 +88,17 @@ impl IncidentCustomFields {
                 let by_key = || key.as_ref().and_then(|key| stored.get(key));
                 stored.get(&name).or_else(by_key)
             });
-            fields.push(IncidentCustomField {
+            IncidentCustomField {
                 variable_key: key,
                 field_type: row.try_get("customFieldType").ok().flatten(),
                 is_included: row.try_get("includeInSub").unwrap_or(false),
                 value: value.cloned(),
                 name,
-            });
-        }
+            }
+        });
+        let defined: Vec<IncidentCustomField> = defined.collect();
+        fields.extend(under_second_keys(&defined));
+        fields.extend(defined);
         Ok(Self(fields))
     }
 
@@ -163,6 +167,7 @@ impl IncidentCustomFields {
         let english = ServerTranslator::for_reader(Some("en"));
         let mut lines = Vec::new();
         let mut blocks = Vec::new();
+        let mut told = BTreeSet::new();
         for field in &self.0 {
             let key = field.variable_key.as_ref();
             let is_sent = (is_own_message_sent && field.is_included)
@@ -170,6 +175,9 @@ impl IncidentCustomFields {
             let Some(written) = field.written(&utc, &english).filter(|_| is_sent) else {
                 continue;
             };
+            if !told.insert(&field.name) {
+                continue;
+            }
             if field.field_type.as_deref() == Some("Markdown") {
                 let text = FeedMarkdown::as_markdown(&written.value.markdown);
                 blocks.push(named(&field.name, ":**\n\n", &text));
@@ -228,6 +236,27 @@ impl IncidentCustomFields {
             })
             .collect()
     }
+}
+
+/// Those of `fields` that a template places by a second key as well (`second_custom_field_keys`),
+/// under that key: no message of OneUptime's own and no webhook carries them so.
+fn under_second_keys(fields: &[IncidentCustomField]) -> Vec<IncidentCustomField> {
+    let second_keys = ou_db_pg::key_from_name::second_custom_field_keys(
+        fields
+            .iter()
+            .filter_map(|field| Some((field.name.as_str(), field.variable_key.as_deref()?))),
+    );
+    fields
+        .iter()
+        .filter_map(|field| {
+            let second_key = second_keys.get(field.variable_key.as_ref()?)?;
+            Some(IncidentCustomField {
+                variable_key: Some(second_key.clone()),
+                is_included: false,
+                ..field.clone()
+            })
+        })
+        .collect()
 }
 
 /// "**name:** value": the field's name, which is plain text, before its value in Markdown.
@@ -633,6 +662,52 @@ mod tests {
         assert!(own.contains("- **Data at risk:** No\n"), "{own}");
         let rich = "\n\n**Root \\<cause>:**\n\n**Disk** full";
         assert!(own.ends_with(rich), "{own}");
+    }
+
+    /// The field was saved with a gap for every letter with an accent (#18683).
+    #[tokio::test]
+    async fn a_template_places_a_field_by_its_key_and_by_the_one_its_name_gives(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let project = Uuid::new_v4();
+        let project_text = project.to_string();
+        let row = json!({ "_id": project, "name": "Shop", "slug": "shop" });
+        crate::test_helpers::seed_row(&pool, &project_text, "Project", row).await?;
+        let field = json!({
+            "name": "Größe",
+            "variableKey": "gr_e",
+            "customFieldType": "Number",
+            "includeInSubscriberNotifications": true
+        });
+        crate::test_helpers::seed_row(&pool, &project_text, "IncidentCustomField", field).await?;
+
+        let stored = json!({ "Größe": 4 });
+        let fields = IncidentCustomFields::load(&pool, project, Some(&stored)).await?;
+        let zones = ["UTC".to_string()];
+        let mut values = TemplateValues::default();
+        let english = ServerTranslator::for_reader(Some("en"));
+        fields.set_in(&mut values, &zones, &english);
+        let template = "{{incident.customFields.gr_e}} {{customFields.grosse}}";
+        assert_eq!(values.in_text(template, ""), "4 4");
+
+        // OneUptime's own messages, a webhook and the feed hold it once.
+        assert_eq!(
+            fields.email_rows(&zones),
+            [json!({ "title": "Größe", "plainText": "4" })]
+        );
+        let webhook = fields.webhook_fields();
+        assert_eq!(webhook.keys().collect::<Vec<_>>(), ["gr_e"]);
+        let placed = BTreeSet::from(["grosse".to_string()]);
+        for is_own_message_sent in [true, false] {
+            let sent = fields.sent_markdown(is_own_message_sent, &placed);
+            assert_eq!(
+                sent.into_string(),
+                "**Custom fields sent:**\n\n- **Größe:** 4"
+            );
+        }
+        Ok(())
     }
 
     #[tokio::test]

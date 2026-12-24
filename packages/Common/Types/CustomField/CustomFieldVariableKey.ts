@@ -3,6 +3,7 @@ import {
   KeyFormat,
   makeKeyFromName,
   makeUniqueKey,
+  trimKeyToLength,
 } from "../../Utils/KeyFromName";
 
 /*
@@ -151,6 +152,103 @@ export const generateCustomFieldVariableKey: GenerateCustomFieldVariableKeyFunct
       existingKeys: data.existingKeys,
       format: CUSTOM_FIELD_VARIABLE_KEY_FORMAT,
     });
+  };
+
+// A field, as what its keys are found from.
+export interface CustomFieldWithVariableKey {
+  name?: string | null | undefined;
+  variableKey?: string | null | undefined;
+}
+
+type IsKeyMadeWithGapsFunction = (data: {
+  name: string;
+  key: string;
+  // The key the name gives now.
+  spelledOut: string;
+}) => boolean;
+
+// The number at the end of a key: "_2".
+const KEY_NUMBER: RegExp = /_[1-9]\d*$/;
+
+/*
+ * Whether the key is what a field of this name was given, with or without a
+ * number behind it, when the letters that spelledOut has were gaps.
+ */
+const isKeyMadeWithGaps: IsKeyMadeWithGapsFunction = (data: {
+  name: string;
+  key: string;
+  spelledOut: string;
+}): boolean => {
+  const withGaps: string = getCustomFieldVariableKeyBase(
+    data.name.replace(/\P{ASCII}/gu, " "),
+  );
+  const ending: string = KEY_NUMBER.exec(data.key)?.[0] || "";
+  const stem: string = trimKeyToLength(
+    withGaps,
+    CUSTOM_FIELD_VARIABLE_KEY_MAX_LENGTH - ending.length,
+    CUSTOM_FIELD_VARIABLE_KEY_FORMAT.separator,
+  );
+
+  return (
+    withGaps !== data.spelledOut &&
+    (data.key === withGaps || data.key === `${stem}${ending}`)
+  );
+};
+
+export type GetSecondCustomFieldVariableKeysFunction = (
+  fields: ReadonlyArray<CustomFieldWithVariableKey>,
+) => Map<string, string>;
+
+/**
+ * The second key of each of a project's fields that has one, by the key it
+ * was saved with. The fields are all the fields of the project.
+ *
+ * For a time a key was made with a gap for every letter with an accent:
+ * "Größe" was saved as gr_e. Templates may use that key, so the field keeps
+ * it. While it has its name it answers to grosse as well, unless another
+ * field has that key or would answer to it too.
+ *
+ * The server says the same of the templates it fills
+ * (second_custom_field_keys in ou-db-pg).
+ */
+export const getSecondCustomFieldVariableKeys: GetSecondCustomFieldVariableKeysFunction =
+  (fields: ReadonlyArray<CustomFieldWithVariableKey>): Map<string, string> => {
+    const saved: Set<string> = new Set<string>();
+
+    for (const field of fields) {
+      if (field.variableKey) {
+        saved.add(field.variableKey);
+      }
+    }
+
+    const keysBySecondKey: Map<string, Array<string>> = new Map();
+
+    for (const field of fields) {
+      const key: string = field.variableKey || "";
+      const name: string = field.name || "";
+      const spelledOut: string = getCustomFieldVariableKeyBase(name);
+
+      if (
+        key &&
+        !saved.has(spelledOut) &&
+        isKeyMadeWithGaps({ name, key, spelledOut })
+      ) {
+        keysBySecondKey.set(spelledOut, [
+          ...(keysBySecondKey.get(spelledOut) || []),
+          key,
+        ]);
+      }
+    }
+
+    const secondKeys: Map<string, string> = new Map();
+
+    for (const [secondKey, keys] of keysBySecondKey) {
+      if (keys.length === 1) {
+        secondKeys.set(keys[0]!, secondKey);
+      }
+    }
+
+    return secondKeys;
   };
 
 export type GetCustomFieldTemplateVariableNameFunction = (

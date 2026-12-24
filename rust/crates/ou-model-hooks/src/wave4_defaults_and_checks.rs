@@ -30,7 +30,6 @@ mod custom_field_mapping;
 mod custom_field_value_validator;
 mod incoming_request_secret;
 mod inventory_item;
-mod key_from_name;
 mod measurements;
 mod network_device_role;
 mod on_call_rule;
