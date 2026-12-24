@@ -12,7 +12,8 @@
 //! - [`liveness_sweeps`][]: downtime-aware liveness, auto-archive, and container
 //!   database discovery sweeps (`#14440` Finding 4), with [`database_cleanup`][]: the
 //!   databases' and queues' own (`DatabaseServer:CleanupStaleResources`,
-//!   `MessageQueue:CleanupStaleResources`).
+//!   `MessageQueue:CleanupStaleResources`), and [`cloud_resource_archive`]: which cloud
+//!   resources are gone, and not only out of reach.
 //! - [`measurement_backfill`][]: `Measurement:Backfill` (`#14438` Finding 2) and
 //!   post-cutover `TelemetryException` backfill helper (`#14436`).
 //! - [`merge_back_splits`][]: `TelemetryException:MergeBackExceptionsSplitByFailedLookups`,
@@ -20,6 +21,7 @@
 //! - [`rum`][]: session replay's erasure (`Jobs/Rum`).
 
 pub mod clock;
+mod cloud_resource_archive;
 pub mod container_databases;
 pub mod database_cleanup;
 pub mod database_discovery;

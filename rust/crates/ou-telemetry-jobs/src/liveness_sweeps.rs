@@ -4,18 +4,18 @@
 //!
 //! `DatabaseServer:CleanupStaleResources` and `MessageQueue:CleanupStaleResources` run here too,
 //! from [`crate::database_cleanup`], and `DatabaseServer:DiscoverContainerDatabases` from
-//! [`crate::container_databases`].
+//! [`crate::container_databases`]. Which silent cloud resources are archived is
+//! [`crate::cloud_resource_archive`]'s.
 //!
 //! Uses ONE canonical set of lowercase collector statuses (`STATUS_CONNECTED`,
 //! `STATUS_DISCONNECTED`), counts silence in the time OneUptime was receiving
 //! (`ReceivingCoverage`), and respects Node's exact auto-archive env vars and 30-day
 //! `manuallyRestoredAt` grace windows.
 
+use crate::cloud_resource_archive::archive_gone;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Timelike as _, Utc};
-use ou_model_hooks::resource_feeds::cleaned_up::{
-    write_archived_lines, write_restored_lines, WhyArchived,
-};
+use ou_model_hooks::resource_feeds::cleaned_up::write_restored_lines;
 use ou_model_hooks::DashboardUrl;
 use ou_telemetry::discovery::cloud_app_resource::{
     link_platform_resources_safely, project_ids_with_platform_resource_apps,
@@ -149,7 +149,9 @@ fn read_auto_archive_days(deps: &ExecutorDeps, key: &str, default: i64) -> Optio
 /// 2. Mark silent `'resource'` rows `'disconnected'` (clearing `healthSeverity`) after
 ///    `CLOUD_RESOURCE_DISCONNECTED_MINUTES` (default 60 receiving minutes).
 /// 3. Restore previously auto-archived `'resource'` rows that have reported again.
-/// 4. Auto-archive `'resource'` rows unseen for `CLOUD_RESOURCE_AUTO_ARCHIVE_DAYS` (default 7d).
+/// 4. Auto-archive `'resource'` rows unseen for `CLOUD_RESOURCE_AUTO_ARCHIVE_DAYS` (default 7d)
+///    in which their account was read, or their collector sent: one that is only out of reach
+///    stays (`crate::cloud_resource_archive`, #18849).
 ///    `autoArchivedAt` tells a row this job archived from one a person did: a person's archive
 ///    clears it (`ou_model_hooks`), so the job never restores theirs; and a row
 ///    that still has it and is not archived is one a person restored while it was silent, which
@@ -277,53 +279,16 @@ pub async fn cleanup_stale_cloud_resources(
         .await
         .map_err(failed)?;
 
-        // 4. Auto-archive silent `'resource'` rows after CLOUD_RESOURCE_AUTO_ARCHIVE_DAYS (default 7d).
+        // 4. Auto-archive those that are gone, after CLOUD_RESOURCE_AUTO_ARCHIVE_DAYS (default 7d).
         if let Some(archive_days) = read_auto_archive_days(
             deps,
             "CLOUD_RESOURCE_AUTO_ARCHIVE_DAYS",
             DEFAULT_AUTO_ARCHIVE_DAYS,
         ) {
-            let archive_cutoff = now - ChronoDuration::days(archive_days);
-            loop {
-                if deadline.has_passed() {
-                    break;
-                }
-                let archived: Vec<(Uuid, Uuid)> = sqlx::query_as(
-                    r#"UPDATE "CloudResource"
-                   SET "isArchived" = TRUE,
-                       "archivedAt" = $1,
-                       "autoArchivedAt" = $1,
-                       "archivedByUserId" = NULL,
-                       "otelCollectorStatus" = $2,
-                       "healthSeverity" = NULL,
-                       "updatedAt" = $1
-                   WHERE "_id" IN (
-                       SELECT "_id"
-                       FROM "CloudResource"
-                       WHERE "deletedAt" IS NULL
-                         AND "cloudResourceKind" = 'resource'
-                         AND COALESCE("isArchived", FALSE) = FALSE
-                         AND "autoArchivedAt" IS NULL
-                         AND COALESCE("lastSeenAt", "createdAt") < $3
-                       ORDER BY COALESCE("lastSeenAt", "createdAt") ASC
-                       LIMIT $4
-                   )
-                   RETURNING "projectId", "_id""#,
-                )
-                .bind(now)
-                .bind(STATUS_DISCONNECTED)
-                .bind(archive_cutoff)
-                .bind(PAGE_LIMIT)
-                .fetch_all(&deps.pool)
-                .await
-                .map_err(failed)?;
-                let why = WhyArchived::NotSeenForDays(archive_days);
-                write_archived_lines(&deps.service, &dashboard_url, &archived, why).await;
-                count = count.saturating_add(archived.len() as u64);
-                if i64::try_from(archived.len()).unwrap_or(0) < PAGE_LIMIT {
-                    break;
-                }
-            }
+            let silent = coverage.get_silence_cutoff(archive_days.saturating_mul(24 * 60), now);
+            let cutoff = silent.await.map_err(failed)?;
+            let gone = archive_gone(deps, &dashboard_url, archive_days, cutoff, now, deadline);
+            count = count.saturating_add(gone.await.map_err(failed)?);
         }
         Ok::<u64, HandlerError>(count)
     }
