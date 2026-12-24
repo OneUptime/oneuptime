@@ -960,9 +960,8 @@ impl StepContext<'_> {
     /// (`fixWithAi`).
     pub(super) async fn fix_with_ai(&self) -> Result<Outcome, String> {
         if let Some(ds_outcome) = fix_data_security_case(
-            &self.deps.pool,
-            &self.deps.service,
-            &self.deps.env,
+            self.deps,
+            self.code_tasks,
             self.case.project_id,
             self.case.id,
             &self.case.source,
