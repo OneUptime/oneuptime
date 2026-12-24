@@ -1182,7 +1182,7 @@ pub(crate) struct RunRow {
     pub(crate) step_trace: Value,
     pub(crate) resume_data: Option<Value>,
     can_run_again: bool,
-    trigger_values: Option<String>,
+    pub(crate) trigger_values: Option<String>,
 }
 
 impl RunRow {

@@ -109,6 +109,8 @@ mod tests {
     //! Expected values are what Node's steps do with the same arguments.
 
     use super::*;
+    use crate::components::ComponentRegistry;
+    use crate::test_step_context::StepHarness;
     use serde_json::{json, Value};
 
     fn args(value: Value) -> JsObject {
@@ -134,6 +136,54 @@ mod tests {
 
     fn success(values: Value) -> Result<(String, Value), String> {
         Ok(("success".to_string(), values))
+    }
+
+    /// A step, its arguments and what it returns.
+    #[tokio::test]
+    async fn steps_hand_on_objects_with_their_keys_in_the_order_they_came_in(
+    ) -> Result<(), WorkflowError> {
+        let steps = [
+            (
+                "json-to-text",
+                r#"{"json":{"type":"fired","alert":{"title":"CPU","host":"db1"},"id":1}}"#,
+                r#"{"text":"{\"type\":\"fired\",\"alert\":{\"title\":\"CPU\",\"host\":\"db1\"},\"id\":1}"}"#,
+            ),
+            (
+                "text-to-json",
+                r#"{"text":"{\"type\":\"fired\",\"id\":1}"}"#,
+                r#"{"json":{"type":"fired","id":1}}"#,
+            ),
+            (
+                "merge-json",
+                r#"{"json1":{"type":"fired","id":1},"json2":{"host":"db1","id":2,"at":3}}"#,
+                r#"{"json":{"type":"fired","id":2,"host":"db1","at":3}}"#,
+            ),
+            (
+                "for-each",
+                r#"{"items":[{"name":"cpu","at":1}],"operation":"filter","filter-field":"name","filter-value":"cpu"}"#,
+                r#"{"results":[{"name":"cpu","at":1}],"joined":"{\"name\":\"cpu\",\"at\":1}","count":1,"first":{"name":"cpu","at":1}}"#,
+            ),
+            (
+                "transform-data",
+                r#"{"input":{"type":"fired","id":1}}"#,
+                r#"{"result":{"type":"fired","id":1},"matched":true}"#,
+            ),
+            (
+                "javascript",
+                r#"{"arguments":{"type":"fired","id":1},"code":"return { sent: args, keys: Object.keys(args) };"}"#,
+                r#"{"returnValue":{"sent":{"type":"fired","id":1},"keys":["type","id"]}}"#,
+            ),
+        ];
+        let registry = ComponentRegistry::new();
+        let mut harness = StepHarness::new();
+        for (step, given, expected) in steps {
+            let given = js_json::parse(given).unwrap_or_default();
+            let given = given.as_object().cloned().unwrap_or_default();
+            let mut ctx = harness.context();
+            let outcome = registry.execute(step, &given, &mut ctx).await?;
+            assert_eq!(js_json::stringify(&outcome.return_values), expected);
+        }
+        Ok(())
     }
 
     #[test]

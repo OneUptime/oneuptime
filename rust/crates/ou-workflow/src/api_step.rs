@@ -1865,7 +1865,7 @@ mod tests {
             let outcome = run(&mut harness, "api-get-by-id", args).await?;
             actual.push((
                 outcome.execute_port,
-                outcome.return_values,
+                Value::from(outcome.return_values),
                 outcome.execute_port_reason,
             ));
             expected.push((
@@ -1925,7 +1925,8 @@ mod tests {
         let actual: Vec<_> = cases
             .iter()
             .map(|(args, _)| {
-                let settings = read_retry_settings(args.as_object().unwrap_or(&Map::new()));
+                let args = JsValue::from(args);
+                let settings = read_retry_settings(args.as_object().unwrap_or(&JsObject::new()));
                 (settings.max_retries, settings.initial_delay_ms)
             })
             .collect();
