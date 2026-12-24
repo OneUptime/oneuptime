@@ -599,6 +599,21 @@ const GREEN: &str = "#22c55e";
 const RED: &str = "#ef4444";
 const YELLOW: &str = "#ffbf53";
 
+/// What the incident's feed says of a run that Ada's answer ended (`getRunStatusMarkdown`).
+const ADA_ACKNOWLEDGED: &str = "Incident acknowledged by Ada Lovelace (ada@example.com).";
+
+/// What the incident's feed says when Ada escalates her page from a message by `channel`.
+fn ada_escalated(channel: &str) -> (String, String) {
+    let ada = person("Ada Lovelace", ADA);
+    let policy = policy_link();
+    (
+        format!(
+            "**{ada}** escalated the page from on-call policy **{policy}** at **Level 1 of 2** via {channel}."
+        ),
+        YELLOW.to_string(),
+    )
+}
+
 #[tokio::test]
 async fn a_page_tells_the_incident_whom_it_is_paging_by_what_and_who_answered() -> TestResult {
     let w = ou_testkit::or_skip!(world().await?);
@@ -622,7 +637,7 @@ async fn a_page_tells_the_incident_whom_it_is_paging_by_what_and_who_answered() 
     assert_eq!(w.channels_of_line(&run, ADA).await?, Some(json!(["Email"])));
 
     // Ada acknowledges the page through the page route: first the acknowledgement entry in her
-    // name, then the run stopping "because the incident is acknowledged or resolved." (#15932).
+    // name, then the run stopping, which says who acknowledged (#15932).
     let (status, body) = w
         .post_as_ada(
             &format!("/on-call-page/acknowledge/incident/{INC_1}"),
@@ -648,7 +663,7 @@ async fn a_page_tells_the_incident_whom_it_is_paging_by_what_and_who_answered() 
         feed[2],
         (
             format!(
-                "On-call policy **{}** stopped paging because the incident is acknowledged or resolved.",
+                "On-call policy **{}** stopped paging.\n\n{ADA_ACKNOWLEDGED}",
                 policy_link()
             ),
             GREEN.to_string()
@@ -1348,7 +1363,7 @@ async fn a_custom_channels_acknowledge_link_acknowledges_the_page_as_its_person(
         feed[1],
         (
             format!(
-                "**{}** acknowledged the page from on-call policy **{}** at **Level 1 of 2**.",
+                "**{}** acknowledged the page from on-call policy **{}** at **Level 1 of 2** via SMS.",
                 person("Ada Lovelace", ADA),
                 policy_link()
             ),
@@ -1360,7 +1375,7 @@ async fn a_custom_channels_acknowledge_link_acknowledges_the_page_as_its_person(
         feed[2],
         (
             format!(
-                "On-call policy **{}** stopped paging because the incident is acknowledged or resolved.",
+                "On-call policy **{}** stopped paging.\n\n{ADA_ACKNOWLEDGED}",
                 policy_link()
             ),
             GREEN.to_string()
@@ -1404,6 +1419,7 @@ async fn a_custom_channels_escalate_link_passes_the_page_on() -> TestResult {
         "{body}"
     );
     assert_eq!(w.transports.sent.lock().len(), 2, "Grace's email went out");
+    assert_eq!(w.feed().await?[1], ada_escalated("phone call"));
     // Ada passed it on: she cannot escalate it again.
     let (_, again) = w.act_on(call, "escalate", &token).await?;
     assert_eq!(again["result"], "notEscalated", "{again}");
@@ -1523,7 +1539,7 @@ async fn a_key_pressed_on_another_providers_call_answers_the_page_as_twilios_doe
         feed[1],
         (
             format!(
-                "**{}** acknowledged the page from on-call policy **{}** at **Level 1 of 2**.",
+                "**{}** acknowledged the page from on-call policy **{}** at **Level 1 of 2** via phone call.",
                 person("Ada Lovelace", ADA),
                 policy_link()
             ),
@@ -1535,7 +1551,7 @@ async fn a_key_pressed_on_another_providers_call_answers_the_page_as_twilios_doe
         feed[2],
         (
             format!(
-                "On-call policy **{}** stopped paging because the incident is acknowledged or resolved.",
+                "On-call policy **{}** stopped paging.\n\n{ADA_ACKNOWLEDGED}",
                 policy_link()
             ),
             GREEN.to_string()
@@ -1574,6 +1590,7 @@ async fn a_two_pressed_on_another_providers_call_passes_the_page_on() -> TestRes
         answered(&w.pool, call).await?,
         (Some("Passed On".to_string()), None, false)
     );
+    assert_eq!(w.feed().await?[1], ada_escalated("phone call"));
     assert_eq!(
         w.channels_of_line(&run, ADA).await?,
         Some(json!(["Call", "Email"]))
@@ -2316,7 +2333,7 @@ async fn a_key_answers_the_page_whichever_route_hears_it() -> TestResult {
     let w = ou_testkit::or_skip!(world().await?);
     let stopped = (
         format!(
-            "On-call policy **{}** stopped paging because the incident is acknowledged or resolved.",
+            "On-call policy **{}** stopped paging.\n\n{ADA_ACKNOWLEDGED}",
             policy_link()
         ),
         GREEN.to_string(),

@@ -1,6 +1,7 @@
 //! Policy execution logs, user on-call logs, timelines, fire drills, and acknowledgements.
 
 use super::*;
+use crate::paging_feed::text::{STEP_ACKNOWLEDGED, STEP_PASSED_ON};
 use crate::policy_runs::acknowledgement_clocks::start_clock_of_answered_run;
 
 impl PgOnCallStore {
@@ -440,6 +441,8 @@ impl PgOnCallStore {
         }
     }
 
+    /// Says on the line of a run that pages somebody what became of sending their page, while it
+    /// still says that the page goes out.
     pub(super) async fn set_execution_log_timeline_status_impl(
         &self,
         id: &str,
@@ -452,7 +455,7 @@ impl PgOnCallStore {
                    "statusMessage" = $3, "version" = t."version" + 1, "updatedAt" = now()
                FROM (SELECT "_id", "status" FROM "OnCallDutyPolicyExecutionLogTimeline"
                      WHERE "_id" = $1 FOR UPDATE) AS before
-               WHERE t."_id" = before."_id"
+               WHERE t."_id" = before."_id" AND before."status" IN ('Started', 'Executing')
                RETURNING before."status""#,
         )
         .bind(step_id)
@@ -464,6 +467,39 @@ impl PgOnCallStore {
         if let (Some(feed), Some(before)) = (&self.paging_feed, before) {
             feed.step_status_written(step_id, Some(before.as_deref().unwrap_or_default()))
                 .await;
+        }
+        Ok(())
+    }
+
+    /// Says on the line that a page names that its person answered the page, and tells the record's
+    /// feed of it, once.
+    pub(super) async fn answer_line_of_page_impl(
+        &self,
+        user_on_call_log_id: &str,
+        status_message: &str,
+        answered_at: DateTime<Utc>,
+    ) -> Result<(), DomainError> {
+        let written: Option<(Uuid, String)> = sqlx::query_as(
+            r#"UPDATE "OnCallDutyPolicyExecutionLogTimeline" AS t
+               SET "status" = $2, "statusMessage" = $3, "isAcknowledged" = TRUE,
+                   "acknowledgedAt" = $4, "version" = t."version" + 1, "updatedAt" = now()
+               FROM (SELECT l."_id", l."status"
+                     FROM "UserOnCallLog" page
+                     JOIN "OnCallDutyPolicyExecutionLogTimeline" l
+                         ON l."_id" = page."onCallDutyPolicyExecutionLogTimelineId"
+                     WHERE page."_id" = $1 FOR UPDATE OF l) AS before
+               WHERE t."_id" = before."_id"
+               RETURNING t."_id", before."status""#,
+        )
+        .bind(id_to_write(user_on_call_log_id)?)
+        .bind(STEP_ACKNOWLEDGED)
+        .bind(fit(status_message, 500))
+        .bind(answered_at)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)?;
+        if let (Some(feed), Some((step_id, before))) = (&self.paging_feed, written) {
+            feed.step_status_written(step_id, Some(&before)).await;
         }
         Ok(())
     }
@@ -775,73 +811,87 @@ impl PgOnCallStore {
         Ok(claimed)
     }
 
-    pub(super) async fn transition_user_on_call_log_timelines_status_impl(
-        &self,
-        user_on_call_log_id: &str,
-        from_statuses: &[&str],
-        to_status: &str,
-        status_message: &str,
-    ) -> Result<u64, DomainError> {
-        let Some(log_id) = uuid_of(user_on_call_log_id) else {
-            return Ok(0);
-        };
-        let to = (to_status, status_message);
-        let written = move_notifications(&self.pool, &[log_id], from_statuses, to).await?;
-        self.tell_notifications_moved(&written, to_status).await;
-        Ok(written.len() as u64)
-    }
-
-    async fn tell_notifications_moved(&self, moved: &[MovedNotification], to_status: &str) {
-        if is_notification_delivered_status(to_status) {
-            let milestones = self.milestones();
-            for (_, pid, _) in moved {
-                milestones.reach_in_background(
-                    pid.to_string(),
-                    ActivationMilestone::FirstNotificationDelivered,
-                    None,
-                );
-            }
-        }
-        if let Some(feed) = &self.paging_feed {
-            for (id, _, before) in moved {
-                feed.notification_status_written(*id, to_status, before.as_deref())
-                    .await;
-            }
-        }
-    }
-
     /// Writes in one transaction that a person passes `pages` of theirs on: a page that says so
     /// while its run waits for its person, or the other way round, would hold the next level back
     /// for the whole wait (#17760). The record's feed hears of it once it is written.
     pub(super) async fn pass_pages_on_impl(
         &self,
-        line: ExecutionLogTimelineRecord,
         pages: Vec<UserOnCallLogRecord>,
+        from: Option<&str>,
+        at: DateTime<Utc>,
     ) -> Result<(), DomainError> {
         let ids = pages
             .iter()
             .map(|page| id_to_write(&page.id))
             .collect::<Result<Vec<_>, _>>()?;
-        let status = status_text(UserNotificationExecutionStatus::PassedOn)?;
+        let moves_on_from = PASS_ON_MOVES_ON_FROM.map(str::to_string);
         let mut tx = self.pool.begin().await.map_err(failed)?;
-        insert_line_of_run(&mut *tx, &line).await?;
+        let notification: Option<(Uuid, Uuid, String)> = sqlx::query_as(
+            r#"UPDATE "UserOnCallLogTimeline" AS t
+               SET "status" = 'Passed On', "statusMessage" = $3, "version" = t."version" + 1,
+                   "updatedAt" = now()
+               FROM (SELECT "_id", "status" FROM "UserOnCallLogTimeline"
+                     WHERE "_id" = $1 AND "deletedAt" IS NULL AND "status" = ANY($2)
+                     FOR UPDATE) AS before
+               WHERE t."_id" = before."_id"
+               RETURNING t."_id", t."projectId", before."status""#,
+        )
+        .bind(optional_id(from)?)
+        .bind(&moves_on_from[..])
+        .bind(PASSED_ON_FROM_MESSAGE)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(failed)?;
+        let lines: Vec<(Uuid, String)> = sqlx::query_as(
+            r#"UPDATE "OnCallDutyPolicyExecutionLogTimeline" AS t
+               SET "status" = $2, "statusMessage" = $3, "version" = t."version" + 1,
+                   "updatedAt" = now()
+               FROM (SELECT l."_id", l."status"
+                     FROM "UserOnCallLog" page
+                     JOIN "OnCallDutyPolicyExecutionLogTimeline" l
+                         ON l."_id" = page."onCallDutyPolicyExecutionLogTimelineId"
+                     WHERE page."_id" = ANY($1) FOR UPDATE OF l) AS before
+               WHERE t."_id" = before."_id"
+                   AND before."status" NOT IN ('Skipped', 'Error', 'Successfully Acknowledged')
+               RETURNING t."_id", before."status""#,
+        )
+        .bind(&ids)
+        .bind(STEP_PASSED_ON)
+        .bind(PASSED_ON_STATUS_MESSAGE)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(failed)?;
         sqlx::query(
             r#"UPDATE "UserOnCallLog" SET "status" = $2, "statusMessage" = $3, "updatedAt" = $4,
                    "version" = "version" + 1
                WHERE "_id" = ANY($1)"#,
         )
         .bind(&ids)
-        .bind(&status)
-        .bind(&line.status_message)
-        .bind(line.created_at)
+        .bind(status_text(UserNotificationExecutionStatus::PassedOn)?)
+        .bind(PASSED_ON_STATUS_MESSAGE)
+        .bind(at)
         .execute(&mut *tx)
         .await
         .map_err(failed)?;
-        let to = ("Passed On", line.status_message.as_str());
-        let moved = move_notifications(&mut *tx, &ids, &PASS_ON_MOVES_ON_FROM, to).await?;
         tx.commit().await.map_err(failed)?;
-        self.tell_line_written(&line).await;
-        self.tell_notifications_moved(&moved, "Passed On").await;
+
+        if let Some((_, project_id, _)) = &notification {
+            // It arrived, whatever was known of it: the page was escalated from it.
+            self.milestones().reach_in_background(
+                project_id.to_string(),
+                ActivationMilestone::FirstNotificationDelivered,
+                None,
+            );
+        }
+        if let Some(feed) = &self.paging_feed {
+            if let Some((id, _, before)) = &notification {
+                feed.notification_status_written(*id, STEP_PASSED_ON, Some(before))
+                    .await;
+            }
+            for (step_id, before) in &lines {
+                feed.step_status_written(*step_id, Some(before)).await;
+            }
+        }
         Ok(())
     }
 
@@ -889,9 +939,10 @@ impl PgOnCallStore {
         if ids.is_empty() {
             return Ok(HashMap::new());
         }
-        let rows: Vec<(Uuid, Option<String>, Option<String>)> = sqlx::query_as(
+        type PersonRow = (Uuid, Option<String>, Option<String>, Option<String>);
+        let rows: Vec<PersonRow> = sqlx::query_as(
             r#"SELECT "_id", COALESCE(NULLIF(btrim("name"), ''), NULLIF(btrim("email"), '')),
-                      NULLIF(btrim("timezone"), '')
+                      NULLIF(btrim("email"), ''), NULLIF(btrim("timezone"), '')
                FROM "User" WHERE "_id" = ANY($1) AND "deletedAt" IS NULL"#,
         )
         .bind(&ids)
@@ -900,7 +951,14 @@ impl PgOnCallStore {
         .map_err(failed)?;
         Ok(rows
             .into_iter()
-            .map(|(id, name, timezone)| (id.to_string(), PersonInWords { name, timezone }))
+            .map(|(id, name, email, timezone)| {
+                let person = PersonInWords {
+                    name,
+                    email,
+                    timezone,
+                };
+                (id.to_string(), person)
+            })
             .collect())
     }
 
@@ -1098,39 +1156,4 @@ async fn insert_line_of_run(
     .await
     .map_err(failed)?;
     Ok(())
-}
-
-/// A notification that moved on: its id, its project, and the status it had.
-type MovedNotification = (Uuid, Uuid, Option<String>);
-
-/// Moves the notifications of `pages` that are in one of `from_statuses` to a status, with what
-/// is said of it (`to`).
-async fn move_notifications(
-    executor: impl sqlx::PgExecutor<'_>,
-    pages: &[Uuid],
-    from_statuses: &[&str],
-    to: (&str, &str),
-) -> Result<Vec<MovedNotification>, DomainError> {
-    let allowed: Vec<String> = from_statuses.iter().map(|s| (*s).to_string()).collect();
-    let (to_status, status_message) = to;
-    sqlx::query_as(
-        r#"UPDATE "UserOnCallLogTimeline" AS t
-           SET "status" = $3,
-               "statusMessage" = $4,
-               "version" = t."version" + 1,
-               "updatedAt" = now()
-           FROM (SELECT "_id", "status" FROM "UserOnCallLogTimeline"
-                 WHERE "userNotificationLogId" = ANY($1) AND "deletedAt" IS NULL
-                   AND "status" = ANY($2)
-                 FOR UPDATE) AS before
-           WHERE t."_id" = before."_id"
-           RETURNING t."_id", t."projectId", before."status""#,
-    )
-    .bind(pages)
-    .bind(&allowed)
-    .bind(to_status)
-    .bind(status_message)
-    .fetch_all(executor)
-    .await
-    .map_err(failed)
 }

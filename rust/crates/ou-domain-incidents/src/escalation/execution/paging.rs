@@ -991,7 +991,7 @@ impl EscalationEngine {
         let is_reached = match outcome {
             Ok(DispatchPageOutcome::Sent | DispatchPageOutcome::WaitingForDelayedRules) => {
                 // The page went out: a line that cannot say so does not page anybody again.
-                if let Err(error) = self.mark_line_sent(&log.id, line_id).await {
+                if let Err(error) = self.mark_line_sent(line_id).await {
                     tracing::error!(execution_log_id = %log.id, user_id = %uid, %error, "Could not write that a page went out");
                 }
                 true
@@ -1022,30 +1022,16 @@ impl EscalationEngine {
         Ok(PersonPaged::NotSent)
     }
 
-    /// Marks the run's line that pages somebody as sent, once their page went out, unless the
-    /// dispatcher wrote already what became of it (`UserOnCallLogService.onCreateSuccess`).
-    pub(crate) async fn mark_line_sent(
-        &self,
-        execution_log_id: &str,
-        line_id: &str,
-    ) -> Result<(), DomainError> {
-        let is_written = self
-            .oncall_store
-            .list_execution_log_timelines(execution_log_id)
-            .await?
-            .into_iter()
-            .find(|line| line.id.eq_ignore_ascii_case(line_id))
-            .is_some_and(|line| line.status != "Executing");
-        if !is_written {
-            self.oncall_store
-                .set_execution_log_timeline_status(
-                    line_id,
-                    "Notification Sent",
-                    ON_CALL_PAGE_SENT_STATUS_MESSAGE,
-                )
-                .await?;
-        }
-        Ok(())
+    /// Marks the run's line that pages somebody as sent, once their page went out, unless it says
+    /// already what became of the page (`UserOnCallLogService.onCreateSuccess`).
+    pub(crate) async fn mark_line_sent(&self, line_id: &str) -> Result<(), DomainError> {
+        self.oncall_store
+            .set_execution_log_timeline_status(
+                line_id,
+                "Notification Sent",
+                ON_CALL_PAGE_SENT_STATUS_MESSAGE,
+            )
+            .await
     }
 
     /// Ends a page the dispatcher could not send, when the dispatcher wrote nothing about it -

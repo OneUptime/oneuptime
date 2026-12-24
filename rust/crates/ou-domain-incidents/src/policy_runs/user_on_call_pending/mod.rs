@@ -53,6 +53,7 @@ mod retries;
 mod send_again;
 mod stuck_notifications;
 
+pub(crate) use execution::load_cover_page_record;
 use execution::process_single_user_on_call_log;
 pub use stuck_notifications::{
     run_stuck_notification_check, settle_notifications_stuck_before_the_check,
