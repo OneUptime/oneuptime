@@ -24,11 +24,12 @@ use ou_workflow::principal::RunPrincipal;
 use ou_workflow::run_memory::RunMemory;
 use ou_workflow::StepLog;
 use ou_workflow::{
-    default_dns_lookup, ApprovalDecision, ApprovalStore, BaseModelStore, ChildWorkflowInvoker,
-    ComponentRegistry, ComponentRunContext, ExecuteWorkflowRequest, InMemoryBaseModelStore,
-    InMemoryWorkflowQueue, InMemoryWorkflowStore, IntegrationBackend, LiveIntegrationBackend,
-    RecordingIntegrationBackend, ResumeState, WorkflowDefinition, WorkflowEdge, WorkflowEngine,
-    WorkflowError, WorkflowGraph, WorkflowLogRecord, WorkflowNode, WorkflowRunAs, WorkflowStatus,
+    default_dns_lookup, enqueue_workflow_run, ApprovalDecision, ApprovalStore, BaseModelStore,
+    ChildWorkflowInvoker, ComponentRegistry, ComponentRunContext, ExecuteWorkflowRequest,
+    InMemoryBaseModelStore, InMemoryWorkflowQueue, InMemoryWorkflowStore, IntegrationBackend,
+    KeptSchedule, LiveIntegrationBackend, RecordingIntegrationBackend, ResumeState,
+    ScheduledWorkflow, WorkflowDefinition, WorkflowEdge, WorkflowEngine, WorkflowError,
+    WorkflowGraph, WorkflowLogRecord, WorkflowNode, WorkflowRunAs, WorkflowStatus,
     WorkflowStepTrace, WorkflowStepTraceWarning, WorkflowStore, WorkflowVariable,
 };
 use ou_workflow::{
@@ -246,20 +247,32 @@ impl WorkflowStore for TestStore {
         tokio::time::sleep(self.variables_delay).await;
         self.inner.list_variables(project_id, workflow_id).await
     }
-    async fn list_scheduled_workflows(&self) -> Result<Vec<WorkflowDefinition>, WorkflowError> {
-        self.inner.list_scheduled_workflows().await
+    async fn scheduled_workflows(
+        &self,
+        after: &str,
+        limit: usize,
+    ) -> Result<Vec<ScheduledWorkflow>, WorkflowError> {
+        self.inner.scheduled_workflows(after, limit).await
+    }
+    async fn scheduled_workflow(
+        &self,
+        id: &str,
+    ) -> Result<Option<ScheduledWorkflow>, WorkflowError> {
+        self.inner.scheduled_workflow(id).await
+    }
+    async fn keep_schedule(
+        &self,
+        id: &str,
+        from: &KeptSchedule,
+        to: &KeptSchedule,
+    ) -> Result<(), WorkflowError> {
+        self.inner.keep_schedule(id, from, to).await
     }
     async fn is_project_blocked(&self, project_id: &str) -> Result<bool, WorkflowError> {
         self.inner.is_project_blocked(project_id).await
     }
-    async fn is_done_once(&self, name: &str) -> Result<bool, WorkflowError> {
-        self.inner.is_done_once(name).await
-    }
     async fn check_plan_refusal(&self, _project_id: &str) -> Result<Option<String>, WorkflowError> {
         Ok(self.plan_refusal.lock().clone())
-    }
-    async fn record_done_once(&self, name: &str) -> Result<(), WorkflowError> {
-        self.inner.record_done_once(name).await
     }
     async fn save_log(&self, log: WorkflowLogRecord) -> Result<(), WorkflowError> {
         self.inner.save_log(log).await
@@ -669,6 +682,47 @@ async fn archived_and_turned_off_workflows_are_stopped_in_their_logs() -> TestRe
     let log = engine.execute(test_run).await?;
     assert_eq!(
         (log.workflow_status, steps(&log)),
+        (WorkflowStatus::Success, vec!["t", "l"])
+    );
+    Ok(())
+}
+
+/// Turning a workflow off stops what is not queued yet: a run that was let in before runs, as
+/// Node's runner ran it.
+#[tokio::test]
+async fn a_run_queued_before_its_workflow_was_turned_off_still_runs() -> TestResult {
+    let mut wf = workflow(
+        "wf",
+        vec![
+            node("t", "manual", json!({})),
+            node("l", "log", json!({ "value": "ran" })),
+        ],
+        vec![edge("t", "success", "l")],
+    );
+    let (engine, store) = engine_with(vec![wf.clone()]);
+    let queue = InMemoryWorkflowQueue::default();
+    enqueue_workflow_run(store.as_ref(), &queue, request("wf"), None).await?;
+    wf.is_enabled = false;
+    store.upsert_workflow(wf);
+    let refused = enqueue_workflow_run(store.as_ref(), &queue, request("wf"), None).await;
+    let refused = refused.map_err(|err| err.to_string());
+    assert_eq!(refused, Err(WORKFLOW_TURNED_OFF_MESSAGE.to_string()));
+
+    let job = queue.pop_front().ok_or("the run let in while it was on")?;
+    assert!(queue.queued_jobs().is_empty());
+    let executor = WorkflowJobExecutor::new(Arc::new(engine));
+    executor
+        .run(WorkerJobContext::new(
+            WORKFLOW_RUN_JOB_NAME,
+            QueueName::Workflow,
+            PgWorkflowQueue::build_enqueue_job(&job).payload,
+            JobDeadline::with_timeout(Duration::from_secs(60)),
+        ))
+        .await?;
+    let runs = store.list_logs_for_workflow("wf", 10).await?;
+    assert_eq!(runs.len(), 1);
+    assert_eq!(
+        (runs[0].workflow_status, steps(&runs[0])),
         (WorkflowStatus::Success, vec!["t", "l"])
     );
     Ok(())
@@ -1853,11 +1907,22 @@ async fn a_runs_log_and_resume_state_are_held_to_the_limits_the_settings_give() 
 #[tokio::test]
 async fn the_in_memory_store_keeps_schedules_and_lists_runs_newest_first() -> TestResult {
     let store = InMemoryWorkflowStore::default();
-    store.set_reconciled_schedule("wf", Some("*/5 * * * *".to_string()));
-    store.set_reconciled_schedule("off", None);
+    let mut scheduled = workflow("wf", Vec::new(), Vec::new());
+    scheduled.trigger_id = Some("schedule".to_string());
+    store.upsert_workflow(scheduled);
+    let none = KeptSchedule::default();
+    let every = |minutes: u32| KeptSchedule {
+        schedule: Some(format!("*/{minutes} * * * *")),
+        ..KeptSchedule::default()
+    };
+    store.keep_schedule("wf", &none, &every(5)).await?;
+    // Whoever read it before that does not write over it.
+    store.keep_schedule("wf", &none, &every(10)).await?;
+    store.keep_schedule("gone", &none, &every(5)).await?;
+    store.forget_ended_schedules().await?;
     assert_eq!(
-        ["wf", "off", "never"].map(|id| store.reconciled_schedule(id)),
-        [Some(Some("*/5 * * * *".to_string())), Some(None), None]
+        ["wf", "gone", "never"].map(|id| store.kept_schedule(id)),
+        [every(5), none.clone(), none]
     );
 
     let now = Utc::now();

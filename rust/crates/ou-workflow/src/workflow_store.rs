@@ -32,7 +32,6 @@ use ou_db_pg::{
 };
 use ou_schema_ir::PgTableDescriptor;
 use ou_wire::{storable_json, storable_text};
-use ou_workers::executors::data_migration_markers::{read_markers, record_marker};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -40,6 +39,7 @@ use uuid::Uuid;
 
 use crate::api::StepSampleRun;
 use crate::engine::{RunByHand, WorkflowStore, HUNTRESS_ERROR_RECORD_INTERVAL_MS};
+use crate::kept_schedules::{self, KeptSchedule, ScheduledWorkflow};
 use crate::principal::RunAsGrant;
 use crate::run_queue::{
     count_30d_workflow_runs, run_again_values, runs_allowed, WorkflowQuotaCache,
@@ -961,30 +961,50 @@ impl WorkflowStore for PgWorkflowStore {
         Ok(blocked.flatten() == Some(true))
     }
 
-    async fn is_done_once(&self, name: &str) -> Result<bool, WorkflowError> {
-        let recorded = read_markers(&self.pool, &[name.to_string()]).await;
-        Ok(recorded.map_err(stored)?.contains_key(name))
+    async fn scheduled_workflows(
+        &self,
+        after: &str,
+        limit: usize,
+    ) -> Result<Vec<ScheduledWorkflow>, WorkflowError> {
+        kept_schedules::page_after(&self.pool, after, limit)
+            .await
+            .map_err(stored)
     }
 
-    async fn record_done_once(&self, name: &str) -> Result<(), WorkflowError> {
-        let recorded = record_marker(&self.pool, name, Utc::now()).await;
-        recorded.map_err(stored)
+    async fn scheduled_workflow(
+        &self,
+        workflow_id: &str,
+    ) -> Result<Option<ScheduledWorkflow>, WorkflowError> {
+        kept_schedules::find(&self.pool, workflow_id)
+            .await
+            .map_err(stored)
     }
 
-    async fn list_scheduled_workflows(&self) -> Result<Vec<WorkflowDefinition>, WorkflowError> {
-        let query = json!({
-            "triggerId": "schedule",
-            "isEnabled": true,
-            "isArchived": false,
-        });
-        let rows = self
-            .find_rows("Workflow", query, &WORKFLOW_COLUMNS, None, LIMIT_MAX)
-            .await?;
-        let mut workflows = Vec::with_capacity(rows.len());
-        for row in &rows {
-            workflows.push(self.definition(row).await?);
-        }
-        Ok(workflows)
+    async fn keep_schedule(
+        &self,
+        workflow_id: &str,
+        from: &KeptSchedule,
+        to: &KeptSchedule,
+    ) -> Result<(), WorkflowError> {
+        kept_schedules::keep(&self.pool, workflow_id, from, to)
+            .await
+            .map_err(stored)
+    }
+
+    async fn forget_ended_schedules(&self) -> Result<(), WorkflowError> {
+        kept_schedules::forget_ended(&self.pool, None)
+            .await
+            .map_err(stored)
+    }
+
+    async fn has_run_since(
+        &self,
+        workflow_id: &str,
+        since: DateTime<Utc>,
+    ) -> Result<bool, WorkflowError> {
+        kept_schedules::has_run_since(&self.pool, workflow_id, since)
+            .await
+            .map_err(stored)
     }
 
     async fn check_plan_refusal(&self, project_id: &str) -> Result<Option<String>, WorkflowError> {

@@ -55,6 +55,8 @@ Os horários estão em UTC, então converta a partir do seu fuso horário ao esc
 
 Nada é agendado enquanto o workflow está desligado. Um agendamento **Variável** lê uma variável do workflow ou global, como `{{local.variables.schedule}}`. Um novo valor salvo na variável muda o agendamento na hora, sem salvar o workflow. Se ele não resultar em uma expressão cron válida, o workflow mantém o agendamento que tinha, e uma linha **Não agendada** na lista de execuções dele explica por quê. Uma variável excluída deixa o agendamento como está.
 
+A scheduled time that comes while OneUptime is down, or while its queue is full, isn't lost: the workflow runs once as soon as it can, however many of its times passed. A workflow that was off at that time, or had another schedule, doesn't run for it.
+
 Para testar o workflow sem esperar o agendamento, clique em **Executar fluxo de trabalho** no **Construtor**: ele inicia uma execução na hora.
 
 ## Webhook
