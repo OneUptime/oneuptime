@@ -108,7 +108,7 @@ async fn a_label_put_on_a_monitor_or_taken_off_by_its_entry_is_in_its_feed() -> 
         .collect();
     assert_eq!(
         labels,
-        ["- eu", "- eu\n- us", "All labels removed."],
+        ["- eu", "- eu\n- us", "- All labels removed."],
         "{told:?}"
     );
     Ok(())
