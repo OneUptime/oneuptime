@@ -11,6 +11,7 @@ use super::{
     at, failed, flag, id_of, optional_id, required_id, required_ids, text, uuid_text, PgCoreStore,
     SYSTEM_ACTOR,
 };
+use crate::monitor_uptime::{read_status_periods, Span, StatusPeriod};
 use crate::shown_image_access::{enrich_props_for_project, is_access_refusal};
 use crate::state::{
     AuditLogEntry, AutoImportRuleRecord, CloudEndpointSuggestion, GlobalProbeMove,
@@ -398,6 +399,16 @@ impl MonitorStore for PgCoreStore {
         rows.iter()
             .map(timeline_row_from)
             .collect::<Result<_, _>>()
+            .map_err(failed)
+    }
+
+    async fn list_status_periods(
+        &self,
+        monitor_ids: &[String],
+        span: Span,
+    ) -> Result<Vec<StatusPeriod>, DomainError> {
+        read_status_periods(&self.pool, &required_ids(monitor_ids)?, span)
+            .await
             .map_err(failed)
     }
 
