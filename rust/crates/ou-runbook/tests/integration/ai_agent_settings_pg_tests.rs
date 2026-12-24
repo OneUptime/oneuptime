@@ -5,6 +5,7 @@
 
 use super::in_cluster_runner_registration_pg_tests::{Project, Server};
 use axum::http::StatusCode;
+use ou_runbook::pg_store::deterministic_resource_uuid;
 use serde_json::{json, Value};
 use sqlx::{AssertSqlSafe, PgPool};
 use std::error::Error;
@@ -89,6 +90,26 @@ impl<'a> Place<'a> {
         .bind(row)
         .execute(self.pool)
         .await?;
+        Ok(())
+    }
+
+    /// OneUptime does not have the place, and its agent stands for it as on an older server.
+    async fn is_not_seen(&self) -> TestResult {
+        let table = self.table;
+        for table in [format!("{table}Feed"), table.to_string()] {
+            sqlx::query(AssertSqlSafe(format!(
+                r#"DELETE FROM "{table}" WHERE "projectId" = $1"#
+            )))
+            .bind(self.project.id)
+            .execute(self.pool)
+            .await?;
+        }
+        let made_up = deterministic_resource_uuid(self.project.id, self.kind, self.identity);
+        sqlx::query(r#"UPDATE "ResourceAiAgent" SET "resourceId" = $2 WHERE "projectId" = $1"#)
+            .bind(self.project.id)
+            .bind(made_up)
+            .execute(self.pool)
+            .await?;
         Ok(())
     }
 
@@ -295,6 +316,7 @@ async fn an_agent_that_registers_before_its_resource_is_seen_is_listened_to_afte
         "aiSettings": { "investigation": false, "fixes": "RequireApproval", "isConfigured": true },
     });
     place.hears("register", &posture, &Value::Null).await?;
+    place.is_not_seen().await?;
     place.hears("heartbeat", &posture, &Value::Null).await?;
     assert_eq!(place.feed().await?, Vec::<Value>::new());
 

@@ -1,7 +1,8 @@
 //! Which resource an AI agent on a host, a database or a platform serves, against a real
 //! PostgreSQL (Node's `resolveResource` and `resolveDatabaseServerId`): the row OneUptime has of
-//! it, found by what the agent calls it; tied later when the agent registered first; and for a
-//! Database Agent the database whose id it was given, or whose endpoint it names.
+//! it, found by what the agent calls it, or added when it has none; and for a Database Agent the
+//! database whose id it was given, or whose endpoint it names. An agent whose resource cannot be
+//! named so is refused, and told what to set.
 
 use axum::{
     body::Body,
@@ -11,12 +12,16 @@ use axum::{
 use http_body_util::BodyExt as _;
 use ou_cache::LocalCacheBackend;
 use ou_crypto::{encrypt, legacy_hash_bare};
-use ou_runbook::pg_store::database_endpoint_of_identity;
+use ou_runbook::pg_store::{database_endpoint_of_identity, deterministic_resource_uuid};
 use ou_runbook::{
     DefaultWorkerStepExecutor, PgRunbookServerState, PgRunbookStore, ServerSecurityConfig,
 };
+use ou_telemetry::discovery::DiscoveredResource;
+use ou_telemetry::service_resolution::{
+    NonServiceResourceKind as Kind, PgTelemetryServiceStore, TelemetryServiceStore,
+};
 use serde_json::{json, Value};
-use sqlx::PgPool;
+use sqlx::{AssertSqlSafe, PgPool};
 use std::sync::Arc;
 use tower::ServiceExt as _;
 use uuid::Uuid;
@@ -126,6 +131,31 @@ impl Server {
         .await?)
     }
 
+    /// The rows of `table`: each with its name, and whether it is marked as seen.
+    async fn rows(&self, table: &str) -> TestResult<Vec<(Uuid, String, bool)>> {
+        Ok(sqlx::query_as(AssertSqlSafe(format!(
+            r#"SELECT "_id", "name", "otelCollectorStatus" IS NOT DISTINCT FROM 'connected'
+               FROM "{table}" WHERE "projectId" = $1"#
+        )))
+        .bind(self.project)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Leaves an agent of the host `named` as an older server did, which had not seen its host.
+    async fn forgets_the_host(&self, agent: &Value, named: &str) -> TestResult {
+        sqlx::query(r#"DELETE FROM "Host" WHERE "projectId" = $1"#)
+            .bind(self.project)
+            .execute(&self.pool)
+            .await?;
+        sqlx::query(r#"UPDATE "ResourceAiAgent" SET "resourceId" = $2 WHERE "_id" = $1::uuid"#)
+            .bind(agent["agentId"].as_str())
+            .bind(deterministic_resource_uuid(self.project, "Host", named))
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     async fn database(&self, project: Uuid, endpoint: &str) -> TestResult<Uuid> {
         let id = Uuid::new_v4();
         sqlx::query(
@@ -179,6 +209,232 @@ async fn project(pool: &PgPool) -> TestResult<(Uuid, String)> {
 }
 
 #[tokio::test]
+async fn an_agent_adds_the_resource_oneuptime_does_not_have() -> TestResult {
+    let Some(server) = Server::start().await? else {
+        return Ok(());
+    };
+    let telemetry = PgTelemetryServiceStore::new(server.pool.clone());
+    let pool_id = "613F541C-4BED-FC77-7CA8-2DB6B68F079C";
+    for (kind, table, identity, name) in [
+        (Kind::Host, "Host", "Web-01", "web-01"),
+        (Kind::DockerHost, "DockerHost", "Web-01", "web-01"),
+        (Kind::PodmanHost, "PodmanHost", "Web-01", "web-01"),
+        (
+            Kind::DockerSwarmCluster,
+            "DockerSwarmCluster",
+            "Shop",
+            "Shop",
+        ),
+        (Kind::ProxmoxCluster, "ProxmoxCluster", "Shop", "Shop"),
+        (Kind::VMwareVCenter, "VMwareVCenter", "Shop", "Shop"),
+        (Kind::CephCluster, "CephCluster", "Shop", "Shop"),
+        (Kind::OpenStackCloud, "OpenStackCloud", "Shop", "Shop"),
+        (Kind::XcpNgPool, "XcpNgPool", pool_id, "Pool 613f541c"),
+    ] {
+        let named = json!({ "resourceType": table, "resourceIdentifier": identity });
+        let (status, agent) = server.register(named.clone()).await?;
+        assert_eq!(status, StatusCode::OK, "{table}: {agent}");
+        let rows = server.rows(table).await?;
+        let [(id, called, is_seen)] = &rows[..] else {
+            return Err(format!("{table}: {rows:?}").into());
+        };
+        assert_eq!(agent["resourceId"], json!(id), "{table}");
+        assert_eq!(called, name, "{table}");
+        // Its agent registered: that is no sign of its collector.
+        assert!(!is_seen, "{table}");
+        let added: i64 = sqlx::query_scalar(AssertSqlSafe(format!(
+            r#"SELECT COUNT(*) FROM "{table}Feed" WHERE "projectId" = $1
+               AND "feedInfoInMarkdown" LIKE '%was created automatically by OneUptime%'"#
+        )))
+        .bind(server.project)
+        .fetch_one(&server.pool)
+        .await?;
+        assert_eq!(added, 1, "{table}");
+
+        // The same one when the agent starts again, and for the telemetry of its collector.
+        let mut again = named;
+        again["previousAgentKey"] = agent["agentKey"].clone();
+        let (status, restarted) = server.register(again).await?;
+        assert_eq!(status, StatusCode::OK, "{table}: {restarted}");
+        assert_eq!(restarted["agentId"], agent["agentId"], "{table}");
+        assert_eq!(restarted["resourceId"], agent["resourceId"], "{table}");
+        let reported = DiscoveredResource::new(kind, identity.to_lowercase());
+        let found = telemetry
+            .find_or_create_resource(&server.project.to_string(), &reported)
+            .await?;
+        let found = found.ok_or("the telemetry has no resource")?.service_id;
+        assert_eq!(found, id.to_string(), "{table}");
+        assert_eq!(server.rows(table).await?.len(), 1, "{table}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_database_agent_adds_the_database_its_address_names() -> TestResult {
+    let Some(server) = Server::start().await? else {
+        return Ok(());
+    };
+    // By its identity, or by its settings when somebody gave it a name.
+    let settings = json!({ "details": {
+        "databaseSystem": "mysql", "serverAddress": "payments.example.com", "serverPort": 3307,
+    }});
+    for (identity, posture, endpoint) in [
+        (
+            "postgresql|Orders.example.com",
+            Value::Null,
+            "orders.example.com:5432",
+        ),
+        ("Payments", settings, "payments.example.com:3307"),
+    ] {
+        let named = json!({
+            "resourceType": "DatabaseServer",
+            "resourceIdentifier": identity,
+            "posture": posture,
+        });
+        let (status, agent) = server.register(named.clone()).await?;
+        assert_eq!(status, StatusCode::OK, "{identity}: {agent}");
+        let owner: Vec<(Uuid, bool)> = sqlx::query_as(
+            r#"SELECT ds."_id", ds."otelCollectorStatus" IS NOT NULL
+                            OR ds."collectorLastSeenAt" IS NOT NULL
+               FROM "DatabaseServer" ds
+               JOIN "DatabaseServerEndpoint" de ON de."databaseServerId" = ds."_id"
+               WHERE ds."projectId" = $1 AND de."endpoint" = $2"#,
+        )
+        .bind(server.project)
+        .bind(endpoint)
+        .fetch_all(&server.pool)
+        .await?;
+        let [(id, is_seen)] = owner[..] else {
+            return Err(format!("{identity}: {owner:?}").into());
+        };
+        assert_eq!(agent["resourceId"], json!(id), "{identity}");
+        assert!(!is_seen, "{identity}: no collector was heard");
+        let says: String = sqlx::query_scalar(
+            r#"SELECT "feedInfoInMarkdown" FROM "DatabaseServerFeed"
+               WHERE "databaseServerId" = $1 AND "databaseServerFeedEventType" = 'DatabaseServerCreated'"#,
+        )
+        .bind(id)
+        .fetch_one(&server.pool)
+        .await?;
+        let how = format!("was created automatically when its AI agent connected for {endpoint}.");
+        assert!(says.ends_with(&how), "{says}");
+
+        let mut again = named;
+        again["previousAgentKey"] = agent["agentKey"].clone();
+        let (status, restarted) = server.register(again).await?;
+        assert_eq!(status, StatusCode::OK, "{identity}: {restarted}");
+        assert_eq!(restarted["agentId"], agent["agentId"], "{identity}");
+        assert_eq!(restarted["resourceId"], agent["resourceId"], "{identity}");
+    }
+    assert_eq!(server.rows("DatabaseServer").await?.len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_agent_whose_resource_cannot_be_named_is_refused_and_told_what_to_set() -> TestResult {
+    let Some(server) = Server::start().await? else {
+        return Ok(());
+    };
+    let long = |length: usize| "n".repeat(length);
+    let host = |name: Value| json!({ "resourceType": "Host", "resourceIdentifier": name });
+    let database =
+        |name: &str| json!({ "resourceType": "DatabaseServer", "resourceIdentifier": name });
+    let mut given = database("postgresql|orders.example.com");
+    given["resourceId"] = json!("orders");
+    let (identifier, nowhere) = ("resource_identifier_invalid", "resource_not_found");
+    for (agent, reason, says) in [
+        (
+            host(json!(" ")),
+            identifier,
+            "did not say which host it serves. Set HOST_NAME",
+        ),
+        (
+            host(json!(long(101))),
+            identifier,
+            "101 characters long; the limit is 100",
+        ),
+        (
+            database(&long(501)),
+            identifier,
+            "501 characters long; the limit is 500",
+        ),
+        (
+            json!({ "resourceType": "XcpNgPool", "resourceIdentifier": "rack-1" }),
+            identifier,
+            "\"rack-1\", which is not a pool's UUID. Set XCP_NG_POOL_ID",
+        ),
+        (
+            database("Orders"),
+            identifier,
+            "names neither a database id nor an endpoint",
+        ),
+        (
+            database("postgresql|localhost"),
+            nowhere,
+            "Set DATABASE_SERVER_ADDRESS",
+        ),
+        (
+            database("postgresql|10.1.2.3"),
+            nowhere,
+            "No database in this project owns 10.1.2.3:5432",
+        ),
+        (
+            given,
+            nowhere,
+            "\"orders\" is not a database in this project",
+        ),
+    ] {
+        let (status, refused) = server.register(agent.clone()).await?;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{agent}: {refused}");
+        assert_eq!(refused["reason"], json!(reason), "{agent}: {refused}");
+        let message = refused["message"].as_str().ok_or("no message")?;
+        assert!(message.contains(says), "{agent}: {message}");
+    }
+    for table in ["Host", "XcpNgPool", "DatabaseServer"] {
+        assert_eq!(server.rows(table).await?, [], "{table}");
+    }
+    let agents: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "ResourceAiAgent""#)
+        .fetch_one(&server.pool)
+        .await?;
+    assert_eq!(agents, 0);
+
+    // A database at an address of one network only is served once somebody added it.
+    let id = server.database(server.project, "10.1.2.3:5432").await?;
+    let (status, agent) = server.register(database("postgresql|10.1.2.3")).await?;
+    assert_eq!(status, StatusCode::OK, "{agent}");
+    assert_eq!(agent["resourceId"], json!(id));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_long_version_of_an_agent_is_kept_cut() -> TestResult {
+    let Some(server) = Server::start().await? else {
+        return Ok(());
+    };
+    let version = "18.8.0-".repeat(30);
+    for (ingress, table) in [
+        ("kubernetes-ai-agent-ingest", "KubernetesAiAgent"),
+        ("resource-ai-agent-ingest", "ResourceAiAgent"),
+    ] {
+        let agent = json!({
+            "clusterName": "shop",
+            "resourceType": "Host",
+            "resourceIdentifier": "web-01",
+            "agentVersion": version,
+        });
+        let (status, answer) = server.post(&format!("/{ingress}/register"), agent).await?;
+        assert_eq!(status, StatusCode::OK, "{table}: {answer}");
+        let kept: Option<String> = sqlx::query_scalar(AssertSqlSafe(format!(
+            r#"SELECT "agentVersion" FROM "{table}""#
+        )))
+        .fetch_one(&server.pool)
+        .await?;
+        assert_eq!(kept.as_deref(), version.get(..100), "{table}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn an_agent_that_registered_before_its_host_was_seen_is_tied_to_it_at_a_heartbeat(
 ) -> TestResult {
     let Some(server) = Server::start().await? else {
@@ -192,8 +448,8 @@ async fn an_agent_that_registered_before_its_host_was_seen_is_tied_to_it_at_a_he
         }))
         .await?;
     assert_eq!(status, StatusCode::OK, "{agent}");
-    let (made_up, posture) = server.agent(&agent["agentId"]).await?;
-    assert_eq!(agent["resourceId"], json!(made_up));
+    server.forgets_the_host(&agent, "Web-01").await?;
+    let (_, posture) = server.agent(&agent["agentId"]).await?;
     // Kept as it reads, never as it was sent.
     let posture = posture.ok_or("the agent's posture was not kept")?;
     assert_eq!(posture["allowWrites"], json!(false), "{posture}");
@@ -220,6 +476,23 @@ async fn an_agent_that_registered_before_its_host_was_seen_is_tied_to_it_at_a_he
         server.agent(&agent["agentId"]).await?,
         (host, Some(posture))
     );
+
+    // Or when it registers again: its host is added then.
+    server.forgets_the_host(&agent, "Web-01").await?;
+    let (status, again) = server
+        .register(json!({
+            "resourceType": "Host",
+            "resourceIdentifier": "Web-01",
+            "previousAgentKey": agent["agentKey"],
+        }))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(again["agentId"], agent["agentId"]);
+    let hosts = server.rows("Host").await?;
+    let [(host, ..)] = &hosts[..] else {
+        return Err(format!("{hosts:?}").into());
+    };
+    assert_eq!(server.agent(&agent["agentId"]).await?.0, *host);
     Ok(())
 }
 

@@ -980,7 +980,7 @@ async fn pg_backed_server_api_covers_ai_agents_data_obs_legacy_k8s_and_operators
         &[("x-oneuptime-token", ingest_key)],
         json!({
             "resourceType": "DatabaseServer",
-            "resourceIdentifier": "postgresql|db-api.internal:5432",
+            "resourceIdentifier": "postgresql|db-api.example.com:5432",
             "agentVersion": "18.8.0"
         }),
     )
