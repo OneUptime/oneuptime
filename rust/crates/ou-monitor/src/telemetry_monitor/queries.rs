@@ -32,6 +32,7 @@ impl TelemetryMonitorEvaluator {
         &self,
         (project_id, monitor_id): (Uuid, Uuid),
         mtype: &str,
+        steps: &Value,
         step: &Map<String, Value>,
         now: DateTime<Utc>,
     ) -> Result<Value, EvaluationError> {
@@ -45,7 +46,7 @@ impl TelemetryMonitorEvaluator {
             }
             monitor_type::LLM => self.query_llm(project_id, step, now).await,
             mt if is_metric_backed_monitor_type(mt) => {
-                self.query_metrics((project_id, monitor_id), mt, step, now)
+                self.query_metrics((project_id, monitor_id), mt, steps, step, now)
                     .await
             }
             _ => Ok(json!({ "evaluatedAt": now.to_rfc3339() })),
