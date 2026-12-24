@@ -9,15 +9,13 @@ use crate::slo_metric_counting::{
 use crate::slo_request_filter::{parse_slo_request_filter, request_filter_statement};
 use crate::state::{
     MonitorTimelineEntry, SliType, SloBurnRateRuleRecord, SloErrorBudgetPolicyTierRecord,
-    SloEventBucket, SloMetricQueryConfig, SloMultiMonitorMode, SloRecord, SloStatus, SloWindowType,
-    StoreResult,
+    SloMetricQueryConfig, SloMultiMonitorMode, SloRecord, SloStatus, SloWindowType, StoreResult,
 };
 use crate::PlatformError;
 use chrono::{DateTime, Utc};
 use ou_db_ch::{
-    format_clickhouse_datetime64, parse_datetime_value, to_array_text, wire_value_to_f64,
-    ChParamType, ClickHouseClient, QuerySettings, Statement, StatementGenerator,
-    TimeoutOverflowMode,
+    format_clickhouse_datetime64, to_array_text, wire_value_to_f64, ChParamType, ClickHouseClient,
+    QuerySettings, Statement, StatementGenerator, TimeoutOverflowMode,
 };
 use ou_schema_ir::find_ch_table;
 use serde_json::Value;
@@ -76,81 +74,6 @@ fn truncate_chars(value: &str, max: usize) -> String {
 }
 
 impl PgPlatformStore {
-    async fn fetch_slo_event_buckets(
-        &self,
-        project_id: &str,
-        slo_id: &str,
-    ) -> StoreResult<Vec<SloEventBucket>> {
-        let Some(ch) = self.clickhouse() else {
-            return Ok(Vec::new());
-        };
-        let mut stmt = Statement::from_sql(
-            "SELECT bucketStart, metricName, argMax(value, version) AS val FROM ",
-        );
-        stmt.push_identifier(ch.database());
-        stmt.push_sql(".SloHistory WHERE projectId = ");
-        stmt.push_param(ChParamType::String, project_id.to_string());
-        stmt.push_sql(" AND sloId = ");
-        stmt.push_param(ChParamType::String, slo_id.to_string());
-        stmt.push_sql(
-            " AND metricName IN ('good.count', 'total.count') \
-             GROUP BY bucketStart, metricName \
-             ORDER BY bucketStart ASC",
-        );
-
-        let rows = ch
-            .query_statement_json_values(&stmt, &QuerySettings::interactive())
-            .await
-            .map_err(|err| {
-                tracing::warn!(
-                    error = %err,
-                    project_id = %project_id,
-                    slo_id = %slo_id,
-                    "Failed to read SloHistory event buckets from ClickHouse."
-                );
-                PlatformError::ServiceUnavailable {
-                    message: "OneUptime could not reach its analytics database. Please try again in a moment."
-                        .to_string(),
-                    retry_after_secs: None,
-                }
-            })?;
-
-        let mut by_bucket: BTreeMap<DateTime<Utc>, (u64, u64)> = BTreeMap::new();
-        for row in &rows {
-            let Some(bucket_start) = row
-                .get("bucketStart")
-                .and_then(|v| parse_datetime_value(v).ok())
-            else {
-                continue;
-            };
-            let Some(metric_name) = row.get("metricName").and_then(Value::as_str) else {
-                continue;
-            };
-            let val = row
-                .get("val")
-                .and_then(|v| wire_value_to_f64(v, "SloHistory.value").ok())
-                .filter(|v| v.is_finite() && *v >= 0.0)
-                .map(|v| v.round() as u64)
-                .unwrap_or(0);
-            let entry = by_bucket.entry(bucket_start).or_insert((0, 0));
-            match metric_name {
-                "good.count" => entry.0 = val,
-                "total.count" => entry.1 = val,
-                _ => {}
-            }
-        }
-
-        Ok(by_bucket
-            .into_iter()
-            .map(|(bucket_start, (good_count, total_count))| SloEventBucket {
-                bucket_start,
-                good_count,
-                total_count,
-                service_version: None,
-            })
-            .collect())
-    }
-
     async fn hydrate_slo(&self, row: &PgRow) -> StoreResult<SloRecord> {
         let slo_id: Uuid = row.try_get("_id").map_err(failed)?;
         let project_id = id_text(row, "projectId").map_err(failed)?;
@@ -260,20 +183,11 @@ impl PgPlatformStore {
             entries
         };
 
-        let sli_type = parse_sli_type(&sli_type_raw);
-        let slo_id_str = slo_id.to_string();
-        let event_buckets = if sli_type.is_event_sli() {
-            self.fetch_slo_event_buckets(&project_id, &slo_id_str)
-                .await?
-        } else {
-            Vec::new()
-        };
-
         Ok(SloRecord {
-            id: slo_id_str,
+            id: slo_id.to_string(),
             project_id,
             name: row.try_get("name").map_err(failed)?,
-            sli_type,
+            sli_type: parse_sli_type(&sli_type_raw),
             target_percentage: row.try_get("targetPercentage").map_err(failed)?,
             window_type: parse_window_type(&window_type_raw),
             window_days: u32::try_from(window_days_i32).ok(),
@@ -284,7 +198,7 @@ impl PgPlatformStore {
             downtime_status_ids,
             monitor_timelines,
             monitor_first_measured_at,
-            event_buckets,
+            event_buckets: Vec::new(),
             metric_query_config,
             status: parse_slo_status(&slo_status_raw),
             at_risk_threshold_percentage: f64::from(at_risk_i32),
