@@ -5,7 +5,7 @@ use super::*;
 use crate::monitors::snmp::{
     decode_snmp_message, encode_snmp_v1_v2c_message, SnmpValue, SnmpVarbind, PDU_GET_RESPONSE,
 };
-use crate::test_support::{own_address, probe_client, serve, write_script};
+use crate::test_support::{own_address, probe_client, serve, write_script, FakeDns};
 use axum::{routing::post, Json, Router};
 use ou_config::EnvSource;
 use tokio::net::UdpSocket;
@@ -762,6 +762,87 @@ async fn a_hosted_probe_runs_no_discovery_scan() -> TestResult {
         );
     }
     assert!(!swept.exists());
+    Ok(())
+}
+
+/// "localhost", "(none)" and a host's own address are answers of an SNMP agent that name nothing.
+#[tokio::test]
+async fn a_host_whose_system_name_says_nothing_is_asked_for_its_own_names() -> TestResult {
+    let dns = FakeDns::start_replying(|query| {
+        let is_known = query[12..].starts_with(b"\x013\x010\x010\x0210\x07in-addr");
+        vec![if is_known {
+            build_dns_ptr_reply(query, 0, Some("pc-3.example.com"))
+        } else {
+            build_dns_ptr_reply(query, 3, None)
+        }]
+    })
+    .await?;
+    let windows = UdpSocket::bind("127.0.0.1:0").await?;
+    let port = windows.local_addr()?.port();
+    tokio::spawn(async move {
+        let mut buf = [0u8; 512];
+        while let Ok((_, from)) = windows.recv_from(&mut buf).await {
+            let id = u16::from_be_bytes([buf[0], buf[1]]);
+            let (suffix, flags) = (NBSTAT_WORKSTATION_SUFFIX, NBSTAT_NAME_FLAG_ACTIVE);
+            let reply = build_nbstat_reply(id, &[("LAB-PC-01", suffix, flags)]);
+            let _ = windows.send_to(&reply, from).await;
+        }
+    });
+    let answering = |address: &str, sys_name: &str| DiscoveredHost {
+        sys_name: Some(sys_name.to_string()),
+        snmp_reachable: true,
+        ..DiscoveredHost::ping_only(address.to_string())
+    };
+    let mut hosts = [
+        answering("10.0.0.2", "core-sw"),
+        answering("10.0.0.3", "localhost"),
+        answering("127.0.0.1", "127.0.0.1"),
+        answering("203.0.113.4", "(none)"),
+    ];
+    let by_dns = ReverseDnsConfig {
+        servers_override: Some(vec![dns.address]),
+        hosts_file_override: Some(std::path::PathBuf::from("/nonexistent-hosts")),
+        ..ReverseDnsConfig::default()
+    };
+    attach_reverse_dns_hostnames(&mut hosts, &by_dns).await;
+    // One host may be asked: the one that has no name yet comes first.
+    let by_netbios = NetbiosConfig {
+        port,
+        max_hosts: 1,
+        allow_loopback_for_tests: true,
+        ..NetbiosConfig::default()
+    };
+    let asked = attach_netbios_names(&mut hosts, &by_netbios).await;
+    assert_eq!(asked.candidate_address_count, 3);
+
+    let names = hosts.each_ref().map(|host| {
+        [
+            &host.dns_hostname,
+            &host.dns_hostname_status,
+            &host.netbios_name,
+            &host.netbios_name_status,
+        ]
+        .map(Option::as_deref)
+    });
+    assert_eq!(
+        names,
+        [
+            [None; 4],
+            [
+                Some("pc-3.example.com"),
+                None,
+                None,
+                Some("skipped-host-cap")
+            ],
+            [None, Some("no-record"), Some("LAB-PC-01"), None],
+            [
+                None,
+                Some("no-record"),
+                None,
+                Some("skipped-ineligible-address")
+            ],
+        ]
+    );
     Ok(())
 }
 

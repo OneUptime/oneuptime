@@ -17,6 +17,7 @@
 //! - [`own_mac`]: which of its interfaces' MAC addresses a device is known by.
 //! - [`snmp_trap`]: the standard SNMP traps (linkDown, linkUp, coldStart, warmStart) as events.
 //! - [`rmon_alarm`]: the traps of a switch's own thresholds, and the counters they are about.
+//! - [`system_name`]: which SNMP system names name a device.
 //! - [`syslog`]: a syslog message's own format read, and the event it is named.
 //! - [`vendor_health_template`]: which OIDs and tables tell of the health of a maker's device.
 
@@ -28,6 +29,7 @@ pub mod own_mac;
 pub mod rmon_alarm;
 pub mod snmp_trap;
 pub mod syslog;
+pub mod system_name;
 pub mod text;
 pub mod vendor_health_template;
 
