@@ -35,6 +35,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use ou_base_api::router::route_error_answer;
 use ou_base_api::session_token::is_uuid_text;
+use ou_config::each_once;
 use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
 use ou_schema_ir::PgTableDescriptor;
 use ou_wire::{build_error_response, ErrorField, ExceptionCode, WireErrorResponse};
@@ -265,14 +266,8 @@ fn collation_key(name: &str) -> Vec<(u8, u32)> {
 /// IDs lower-cased, each once, in order
 /// (`IncidentScopeAddedPagesNotification.normalizeStatusPageIds`).
 fn normalized(ids: impl IntoIterator<Item = String>) -> Vec<String> {
-    let mut seen: Vec<String> = Vec::new();
-    for id in ids {
-        let id = id.to_lowercase();
-        if !id.is_empty() && !seen.contains(&id) {
-            seen.push(id);
-        }
-    }
-    seen
+    let ids = ids.into_iter().map(|id| id.to_lowercase());
+    each_once(ids.filter(|id| !id.is_empty()))
 }
 
 fn table(name: &str) -> Result<&'static PgTableDescriptor, DbError> {
@@ -714,5 +709,12 @@ mod tests {
         // "Acme" tie, "École" is read "ecole"); "2" and "02" tie, and
         // come before "10"; ties go by ID; pages without a name last.
         assert_eq!(order, ["9", "1", "2", "8", "a", "3", "7", "4", "5", "6"]);
+    }
+
+    #[test]
+    fn many_ids_are_read_in_a_time_in_line_with_their_number() {
+        let ids = ou_testkit::very_many_ids();
+        let twice = [ids.as_slice(), &[ids[10].to_uppercase()]].concat();
+        assert_eq!(normalized(twice), ids);
     }
 }

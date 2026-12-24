@@ -13,6 +13,7 @@ use crate::props::{
 use crate::rbac::RbacEngine;
 use crate::service::PgService;
 use crate::table_permission::{block_refusal_clause, label_blocking_permissions};
+use ou_config::each_once;
 use ou_schema_ir::{permission_display_title, PgTableDescriptor};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -457,8 +458,7 @@ fn labelled_records_named(
         };
         for kind in kinds {
             match named.iter_mut().find(|(of, _)| of == kind) {
-                Some((_, ids)) if !ids.contains(&id) => ids.push(id),
-                Some(_) => {}
+                Some((_, ids)) => ids.push(id),
                 None => named.push((kind.clone(), vec![id])),
             }
         }
@@ -481,7 +481,8 @@ fn labelled_records_named(
             name(std::slice::from_ref(&labels), &parent);
         }
     }
-    names_a_record.then_some(named)
+    let each_id_once = named.into_iter().map(|(kind, ids)| (kind, each_once(ids)));
+    names_a_record.then(|| each_id_once.collect())
 }
 
 #[cfg(test)]

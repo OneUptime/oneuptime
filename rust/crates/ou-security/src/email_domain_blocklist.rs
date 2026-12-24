@@ -23,6 +23,7 @@
 //! account is looked up.
 
 use crate::disposable_email::{self, domain_of, DISPOSABLE_EMAIL_SIGN_UP_MESSAGE};
+use ou_config::each_once;
 
 /// What an address at a domain a master admin blocked is told where an
 /// address at a disposable email service is: the same for every address at
@@ -51,11 +52,11 @@ pub fn parse(list: Option<&str>) -> Vec<String> {
             }
         }
         let domain = domain.trim_end_matches('.').to_string();
-        if !domain.is_empty() && !domains.contains(&domain) {
+        if !domain.is_empty() {
             domains.push(domain);
         }
     }
-    domains
+    each_once(domains)
 }
 
 /// Whether the address's domain, or a domain it is a subdomain of, is in
@@ -203,5 +204,12 @@ mod tests {
                 None
             );
         }
+    }
+
+    #[test]
+    fn many_domains_are_read_in_a_time_in_line_with_their_number() {
+        let domains: Vec<String> = (0..300_000).map(|n| format!("mail-{n}.test")).collect();
+        let list = format!("{} {}", domains.join("\n"), domains[0]);
+        assert_eq!(parse(Some(&list)), domains);
     }
 }

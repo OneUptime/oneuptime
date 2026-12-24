@@ -10,6 +10,7 @@
 //! refused. OneUptime itself and master admins read as asked.
 
 use async_trait::async_trait;
+use ou_config::each_once;
 use ou_db_pg::{
     find_table, CountBy, DbError, FindBy, HookContext, InteractionProps, ModelHooks, OnFind,
 };
@@ -67,12 +68,9 @@ pub fn read_named_ids(value: Option<&Value>) -> Option<Vec<String>> {
         if !is_valid_uuid(text) {
             return None;
         }
-        let id = text.to_ascii_lowercase();
-        if !ids.contains(&id) {
-            ids.push(id);
-        }
+        ids.push(text.to_ascii_lowercase());
     }
-    (!ids.is_empty()).then_some(ids)
+    (!ids.is_empty()).then(|| each_once(ids))
 }
 
 /// `query`, kept to the activity of the exceptions it names that `props` may read
@@ -226,5 +224,12 @@ mod tests {
             None
         );
         assert_eq!(read_named_ids(Some(&json!(7))), None);
+    }
+
+    #[test]
+    fn many_ids_of_a_query_are_read_in_a_time_in_line_with_their_number() {
+        let ids = ou_testkit::very_many_ids();
+        let twice = json!([ids.as_slice(), &[ids[10].to_uppercase()]].concat());
+        assert_eq!(read_named_ids(Some(&twice)), Some(ids));
     }
 }

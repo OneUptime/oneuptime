@@ -22,6 +22,7 @@
 //! it finds, the operation stays refused.
 
 use crate::state::DomainError;
+use ou_config::each_once;
 use ou_db_pg::create_scope::create_scope;
 use ou_db_pg::rbac::{HeldPermissions, RbacEngine};
 use ou_db_pg::record_privacy::kind_of;
@@ -1041,14 +1042,8 @@ fn id_text(value: &Value) -> Option<String> {
 
 /// Each id once, in lower case, in the order given.
 fn unique_ids<'a>(ids: impl IntoIterator<Item = &'a String>) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for id in ids {
-        let id = id.trim().to_lowercase();
-        if !id.is_empty() && !out.contains(&id) {
-            out.push(id);
-        }
-    }
-    out
+    let ids = ids.into_iter().map(|id| id.trim().to_lowercase());
+    each_once(ids.filter(|id| !id.is_empty()))
 }
 
 /// The teams `rows` are granted on, each once, in lower case (`getTeamIdsOfRows`).
@@ -1444,5 +1439,12 @@ mod tests {
             3
         );
         Ok(())
+    }
+
+    #[test]
+    fn many_ids_are_read_in_a_time_in_line_with_their_number() {
+        let ids = ou_testkit::very_many_ids();
+        let twice = [ids.as_slice(), &[ids[10].to_uppercase()]].concat();
+        assert_eq!(unique_ids(&twice), ids);
     }
 }
