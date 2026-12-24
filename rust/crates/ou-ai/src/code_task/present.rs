@@ -398,11 +398,19 @@ fn step_from_tool_line(
         }
         _ => {}
     }
+    // The words of a tool that failed name it first: "read_file src/a.ts failed: no such file",
+    // and "Tool read_file failed" from an earlier Runner. A plan or a question can hold " failed"
+    // for what it is about.
+    let has_failed = narration
+        .strip_prefix("Tool ")
+        .unwrap_or(narration)
+        .strip_prefix(tool)
+        .is_some_and(|said| said.contains(" failed"));
     step(
         sequence,
         "Note",
         narration,
-        is_error_line || narration.starts_with("refused") || narration.contains(" failed"),
+        is_error_line || narration.starts_with("refused") || has_failed,
         created_at,
     )
 }

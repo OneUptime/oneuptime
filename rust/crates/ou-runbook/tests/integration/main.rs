@@ -17,6 +17,7 @@ mod code_agent_repro_tests;
 mod code_agent_retry_tests;
 mod code_agent_run_tests;
 mod code_agent_sandbox_tests;
+mod code_agent_step_words_tests;
 mod code_agent_tests;
 mod code_agent_tools_tests;
 mod code_fix_pipeline_tests;
