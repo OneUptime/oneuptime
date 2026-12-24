@@ -526,7 +526,8 @@ async fn a_trap_that_cannot_be_judged_is_given_up_after_three_tries() -> TestRes
     work(&traps, &network, "10.81.0.1").await?;
     assert_eq!(waiting(&network).await?, 0);
     assert_eq!(open_and_resolved(&network, port).await?, (1, 0));
-    assert_eq!(statuses(&network, port).await?, ["Offline"]);
+    // The status comes before the incident, so the monitor is what the trap says.
+    assert_eq!(statuses(&network, port).await?, ["Offline", "Operational"]);
     assert_eq!(network.incidents(battery).await?.len(), 1);
 
     let given_up = logged.with("giving up on it");
@@ -539,6 +540,9 @@ async fn a_trap_that_cannot_be_judged_is_given_up_after_three_tries() -> TestRes
     assert!(given_up[0].contains("ERROR"), "{given_up:?}");
     assert!(given_up[0].contains(&expected), "{given_up:?}");
     assert!(given_up[0].contains("the disk is full"), "{given_up:?}");
+    let in_its_log = logged.with("a check could not be evaluated and was given up");
+    assert_eq!(in_its_log.len(), 1, "{in_its_log:?}");
+    assert!(in_its_log[0].contains(&port.to_string()), "{in_its_log:?}");
     if let Some(clickhouse) = clickhouse {
         let history: Vec<Value> = clickhouse
             .query_json_rows(

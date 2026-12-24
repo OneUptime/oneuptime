@@ -452,6 +452,9 @@ pub struct Resolving<'a> {
     /// `isSeriesResolvedExplicitly`: a record of a series resolves only
     /// when the check says so.
     pub series_resolved_explicitly: bool,
+    /// The check decides the monitor's status itself: an incident it resolves
+    /// does not give the monitor back to operational.
+    pub status_is_decided: bool,
 }
 
 /// What resolving the monitor's open records did.

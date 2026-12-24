@@ -800,7 +800,7 @@ async fn wave9_user_overrides_hooks_monitor_pause_lifecycle_and_auto_resolve_pg(
 
     apply_monitors_on_incident_create(&service, &pool, s.project_id, inc_id, Some(now), &root)
         .await?;
-    release_monitors_on_incident_resolve(&service, &pool, s.project_id, inc_id, now).await?;
+    release_monitors_on_incident_resolve(&service, &pool, s.project_id, inc_id, now, None).await?;
 
     let sm_id = Uuid::new_v4();
     sqlx::query(

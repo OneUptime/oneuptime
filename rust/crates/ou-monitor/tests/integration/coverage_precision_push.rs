@@ -483,32 +483,33 @@ async fn per_series_wildcards_agreement_extras_redaction_and_sub_confirmation() 
     ));
     let bad_path_grp = obj(json!({
         "id": "c-bp",
-        "incidentGrouping": { "groupByJSONPath": "requestBody", "recoveryPath": "status", "recoveryValue": "ok" }
+        "incidentGrouping": {
+            "groupByJSONPath": "requestBody",
+            "resolvedWhenJSONPath": "requestBody.status",
+            "resolvedWhenValue": "ok"
+        }
     }));
-    let _ = decide_for_matched_criteria(
-        &json!({ "requestBody": { "status": "ok" } }),
-        &bad_path_grp,
-        false,
-    );
-    let _ = decide_for_matched_criteria(
-        &json!({ "requestBody": { "status": "bad" } }),
-        &bad_path_grp,
-        false,
-    );
     let arr_grp = obj(json!({
         "id": "c-arr",
-        "incidentGrouping": { "groupByJSONPath": "items[*].id", "recoveryPath": "status", "recoveryValue": "ok" }
+        "incidentGrouping": {
+            "groupByJSONPath": "requestBody.items[*].id",
+            "resolvedWhenJSONPath": "requestBody.status",
+            "resolvedWhenValue": "ok"
+        }
     }));
-    let _ = decide_for_matched_criteria(
-        &json!({ "requestBody": { "items": "not-array", "status": "ok" } }),
-        &arr_grp,
-        false,
-    );
-    let _ = decide_for_matched_criteria(
-        &json!({ "requestBody": { "items": "not-array", "status": "bad" } }),
-        &arr_grp,
-        false,
-    );
+    for grouped in [&bad_path_grp, &arr_grp] {
+        let decide = |status: &str| {
+            let body = json!({ "items": "not-array", "status": status });
+            decide_for_matched_criteria(&json!({ "requestBody": body }), grouped, false)
+        };
+        assert_eq!(decide("ok"), GroupingDecision::NoNew);
+        assert!(matches!(
+            decide("bad"),
+            GroupingDecision::WholeMonitor {
+                root_cause_note: Some(_)
+            }
+        ));
+    }
 
     // --- receiving_coverage pure helpers ---
     let gaps = vec![ReceivingGap {

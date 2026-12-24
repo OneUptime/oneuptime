@@ -1755,7 +1755,7 @@ async fn wave10_monitor_edits_hooks_records_episodes_and_overrides_pg() -> TestR
     .await?;
 
     // Resolving inc_id while sm_id is STILL ongoing on monitor1 hits monitor_pause.rs L736-739 & L772-780!
-    release_monitors_on_incident_resolve(&svc, &pool, s.project_id, inc_id, now).await?;
+    release_monitors_on_incident_resolve(&svc, &pool, s.project_id, inc_id, now, None).await?;
 
     // Trying to change changeMonitorStatusToId on an ongoing maintenance is refused!
     let status_edit_err = svc

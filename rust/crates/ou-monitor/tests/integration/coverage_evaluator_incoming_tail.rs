@@ -299,7 +299,11 @@ async fn js_expression_formula_per_series_and_valkey_incoming_stores() -> TestRe
     }));
     let no_body_grp = obj(json!({
         "id": "c-nb",
-        "incidentGrouping": { "groupByJSONPath": "svc", "recoveryPath": "ok", "recoveryValue": "true" }
+        "incidentGrouping": {
+            "groupByJSONPath": "requestBody.svc",
+            "resolvedWhenJSONPath": "requestBody.ok",
+            "resolvedWhenValue": "true"
+        }
     }));
     assert!(matches!(
         decide_for_matched_criteria(&json!({}), &no_body_grp, false),
@@ -911,6 +915,7 @@ async fn evaluator_email_records_owners_walk_update_traps_scoping_and_monitor_te
         criteria_id: Some("crit-em"),
         root_cause: "recovered",
         series_resolved_explicitly: false,
+        status_is_decided: false,
     };
     let recoveries = IncomingRequestRecoveries {
         fingerprints: vec!["email:none".to_string()],

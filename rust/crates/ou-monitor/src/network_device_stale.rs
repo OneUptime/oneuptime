@@ -409,12 +409,9 @@ async fn evaluate_device_stale_monitors(
             }
             Err(EvaluationError::Refused(_) | EvaluationError::NotJudged(_)) => {}
             Err(err) => {
-                tracing::warn!(
-                    monitor_id = %monitor_id,
-                    device_id = %device.id,
-                    error = %err,
-                    "stale poll evaluation failed"
-                );
+                evaluator
+                    .give_up_check(Some(monitor_id), &err.to_string())
+                    .await;
             }
         }
     }

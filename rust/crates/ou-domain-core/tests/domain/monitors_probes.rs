@@ -691,6 +691,66 @@ async fn the_same_status_twice_is_refused_unless_monitoring_was_switched() -> Te
     Ok(())
 }
 
+/// A check can have started before the monitor's latest event was written: its event follows that
+/// one all the same. An event dated to a later day holds none back, and one that has ended says
+/// nothing of the status the monitor has now.
+#[tokio::test]
+async fn an_event_follows_the_latest_one_whenever_its_check_started() -> TestResult {
+    let fx = Fixture::new()?;
+    fx.store
+        .insert_monitor(monitor(MONITOR, PROJECT, "API", "API"));
+    let t0 = fx.now_ms();
+    let record = |status: &'static str, starts_at_ms: i64| {
+        let input = change(status, status == OPERATIONAL, starts_at_ms);
+        MonitorStatusTimelineEngine::record_status_change(&fx.state, input)
+    };
+    let latest = || async {
+        let row = fx.store.latest_monitor_timeline_row(MONITOR).await?;
+        Ok::<_, DomainError>(row.map(|row| (row.monitor_status_id, row.starts_at_ms)))
+    };
+
+    record(DEGRADED, t0).await?;
+    record(OPERATIONAL, t0 - 1_000).await?;
+    let written: Vec<_> = timeline(&fx, MONITOR)
+        .await?
+        .into_iter()
+        .map(|row| (row.monitor_status_id, row.starts_at_ms, row.ends_at_ms))
+        .collect();
+    assert_eq!(
+        written,
+        [
+            (DEGRADED.to_string(), t0, Some(t0 + 1)),
+            (OPERATIONAL.to_string(), t0 + 1, None),
+        ]
+    );
+
+    let tomorrow = t0 + 24 * 60 * MINUTE;
+    record(OFFLINE, tomorrow).await?;
+    record(OPERATIONAL, t0 + MINUTE).await?;
+    assert_eq!(
+        latest().await?,
+        Some((OPERATIONAL.to_string(), t0 + MINUTE))
+    );
+    let mut rows = timeline(&fx, MONITOR).await?;
+    let dated_ahead = rows.pop().ok_or("no event")?;
+    assert_eq!(
+        (dated_ahead.starts_at_ms, dated_ahead.ends_at_ms),
+        (tomorrow, Some(tomorrow))
+    );
+
+    let last = rows.last_mut().ok_or("no event")?;
+    last.ends_at_ms = Some(t0 + 2 * MINUTE);
+    fx.store.save_monitor_timeline(MONITOR, rows).await?;
+    fx.advance_ms(3 * MINUTE as u64);
+    record(OPERATIONAL, t0 + 3 * MINUTE).await?;
+    let again = record(OPERATIONAL, t0 + 4 * MINUTE).await;
+    assert_eq!(
+        bad_data(again)?,
+        MONITOR_STATUS_SAME_AS_PREVIOUS_ERROR_MESSAGE
+    );
+    Ok(())
+}
+
 /// No event names a monitor that is not there, as Node's foreign key
 /// refuses one.
 #[tokio::test]

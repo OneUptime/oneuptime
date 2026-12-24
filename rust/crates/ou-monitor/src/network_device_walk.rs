@@ -731,12 +731,9 @@ async fn fan_out_network_device_monitors(
             Ok(_) => result.monitors_evaluated += 1,
             Err(EvaluationError::Refused(_) | EvaluationError::NotJudged(_)) => {}
             Err(err) => {
-                tracing::warn!(
-                    monitor_id = %monitor_id,
-                    device_id = %device_id,
-                    error = %err,
-                    "network device poll monitor evaluation failed"
-                );
+                evaluator
+                    .give_up_check(Some(monitor_id), &err.to_string())
+                    .await;
             }
         }
     }

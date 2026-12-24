@@ -2,15 +2,15 @@
 //! series fingerprint hashing (`MetricSeriesFingerprint`), matching Node's
 //! `IncomingRequestIncidentGrouping.ts` and `MetricSeriesFingerprint.ts`.
 //!
-//! Extracts one or more grouping keys from an incoming webhook JSON payload
-//! using `incidentGrouping.groupByJSONPath` (including `[*]` array wildcards
-//! and bracket notation `['key']` / `[0]`), classifies each key as firing or
-//! recovered using `recoveryPath` / `recoveryValue`, and computes stable
-//! 16-char SHA-256 hex `seriesFingerprint`s so one Incoming Request monitor can
-//! open, deduplicate, and resolve independent incidents/alerts per key.
+//! Reads the values a request's body has at a criteria's `incidentGrouping.groupByJSONPath` (one
+//! for each element of a list where it holds `[*]`), which of them have recovered
+//! (`resolvedWhenJSONPath` says `resolvedWhenValue`), and the 16-character fingerprint of each,
+//! so one Incoming Request monitor can open, deduplicate, and resolve an incident and an alert
+//! per value.
 
 use crate::criteria::stored_id;
-use crate::json::truthy;
+use crate::record_text::{deep_find, js_trim, Json};
+use ou_config::js::number_to_string;
 use ou_markdown::escape::{FeedMarkdown, MarkdownArg};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -19,7 +19,9 @@ use std::collections::{HashMap, HashSet};
 /// Sentinel fingerprint for whole-monitor (non-grouped) evaluation.
 pub const WHOLE_MONITOR_FINGERPRINT: &str = "__all__";
 /// Default cardinality cap for distinct grouping keys extracted from a single payload.
-pub const DEFAULT_MAX_KEYS_PER_PAYLOAD: usize = 100;
+const DEFAULT_MAX_KEYS_PER_PAYLOAD: usize = 100;
+/// Where a path names every element of a list.
+const ARRAY_WILDCARD: &str = "[*]";
 
 /// Computes Node's deterministic 16-char lowercase hex fingerprint from a label map
 /// (`MetricSeriesFingerprint.computeFingerprint`).
@@ -280,409 +282,198 @@ pub fn collect_recoveries(
     }
 }
 
-/// Scans `body` using `grouping` config (`groupByJSONPath`, `recoveryPath`, `recoveryValue`,
-/// `recoveryFilterType`, `maxKeysPerPayload`).
-pub fn scan_request_body(
+/// The values `grouping` finds in a request's `body`, each firing or recovered, and the parts of
+/// the request that have none (`scanRequestBody`).
+fn scan_request_body(
     body: Option<&Map<String, Value>>,
     grouping: &Map<String, Value>,
 ) -> GroupingScan {
     let mut scan = GroupingScan::default();
-    let Some(body_map) = body else {
-        scan.firing_without_value += 1;
+    // A body that is no JSON object names no value, and cannot recover.
+    let Some(body) = body else {
+        scan.count_without_value(false);
         return scan;
     };
-    let body_val = Value::Object(body_map.clone());
-
-    let raw_group_path = grouping
-        .get("groupByJSONPath")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let Some(group_path) = normalize_json_path(raw_group_path) else {
-        if is_request_recovered(&body_val, grouping) {
-            scan.recovered_without_value += 1;
-        } else {
-            scan.firing_without_value += 1;
-        }
+    let body = Json::from(&Value::Object(body.clone()));
+    let recovery = Recovery::of(grouping);
+    let is_request_recovered = recovery.as_ref().is_some_and(|sign| sign.is_in(&body));
+    let path = grouping.get("groupByJSONPath").and_then(Value::as_str);
+    let Some(path) = path.and_then(path_in_body) else {
+        scan.count_without_value(is_request_recovered);
         return scan;
     };
+    let label_key = label_key_from_path(path);
+    let mut seen = HashSet::new();
 
-    let label_key = label_key_from_path(&group_path);
+    let Some((list, rest)) = split_at_wildcard(path) else {
+        let value = deep_find(&body, path);
+        scan.add(&label_key, value, is_request_recovered, &mut seen);
+        return scan;
+    };
+    let Some(elements) = elements_at(&body, list).filter(|elements| !elements.is_empty()) else {
+        scan.count_without_value(is_request_recovered);
+        return scan;
+    };
     let max_keys = grouping
         .get("maxKeysPerPayload")
         .and_then(Value::as_u64)
         .filter(|&n| n > 0)
         .and_then(|n| usize::try_from(n).ok())
         .unwrap_or(DEFAULT_MAX_KEYS_PER_PAYLOAD);
-
-    let mut seen_fingerprints: HashSet<String> = HashSet::new();
-    let req_recovered = is_request_recovered(&body_val, grouping);
-
-    let Some((prefix, suffix)) = split_at_wildcard(&group_path) else {
-        // Non-array path: single key for whole payload.
-        match deep_find(&body_val, &group_path).and_then(to_scalar_string) {
-            Some(key_val) => push_grouping_item(
-                &mut scan,
-                &mut seen_fingerprints,
-                &label_key,
-                key_val,
-                req_recovered,
-            ),
-            None => {
-                if req_recovered {
-                    scan.recovered_without_value += 1;
-                } else {
-                    scan.firing_without_value += 1;
-                }
-            }
-        }
-        return scan;
-    };
-
-    // Array wildcard fan-out (`alerts[*].labels.alertname` or `items[*]`).
-    let arr_val = if prefix.is_empty() {
-        Some(&body_val)
-    } else {
-        deep_find(&body_val, &prefix)
-    };
-    let Some(arr) = arr_val.and_then(Value::as_array) else {
-        if req_recovered {
-            scan.recovered_without_value += 1;
-        } else {
-            scan.firing_without_value += 1;
-        }
-        return scan;
-    };
-    if arr.is_empty() {
-        if req_recovered {
-            scan.recovered_without_value += 1;
-        } else {
-            scan.firing_without_value += 1;
-        }
-        return scan;
-    }
-
-    for element in arr {
+    for element in elements {
         if scan.items.len() >= max_keys {
             break;
         }
-        let key_val = if suffix.is_empty() {
-            to_scalar_string(element)
-        } else if element.is_object() {
-            deep_find(element, &suffix).and_then(to_scalar_string)
-        } else {
-            None
-        };
-        let part_recovered = is_part_recovered(element, grouping, req_recovered);
-        match key_val {
-            Some(k) => push_grouping_item(
-                &mut scan,
-                &mut seen_fingerprints,
-                &label_key,
-                k,
-                part_recovered,
-            ),
-            None => {
-                if part_recovered {
-                    scan.recovered_without_value += 1;
-                } else {
-                    scan.firing_without_value += 1;
-                }
-            }
-        }
+        let is_recovered = recovery
+            .as_ref()
+            .is_some_and(|sign| sign.is_in_part(&element, is_request_recovered));
+        let value = in_element(&element, rest);
+        scan.add(&label_key, value, is_recovered, &mut seen);
     }
-
     scan
 }
 
-fn push_grouping_item(
-    scan: &mut GroupingScan,
-    seen_fingerprints: &mut HashSet<String>,
-    label_key: &str,
-    key_value: String,
-    is_resolved: bool,
-) {
-    let mut labels = Map::new();
-    labels.insert(label_key.to_string(), Value::String(key_value.clone()));
-    let fingerprint = compute_series_fingerprint(&labels);
-    if seen_fingerprints.insert(fingerprint.clone()) {
-        scan.items.push(GroupingItem {
-            fingerprint,
-            labels,
-            key_value,
-            is_resolved,
-        });
-    }
-}
-
-/// Normalizes a user-supplied JSONPath rooted at `requestBody` (e.g. `$.requestBody.service`,
-/// `requestBody.alerts[*].name`, `$.alerts[*].name`, or `service`) to a dot/wildcard path
-/// relative to the request body object.
-pub fn normalize_json_path(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let without_dollar = trimmed
-        .strip_prefix("$.")
-        .or_else(|| trimmed.strip_prefix('$'))
-        .unwrap_or(trimmed)
-        .trim_start_matches('.');
-    let relative = if let Some(rest) = without_dollar.strip_prefix("requestBody.") {
-        rest
-    } else if let Some(rest) = without_dollar.strip_prefix("requestBody[") {
-        // e.g. `requestBody[*].id` -> `[*].id`
-        return Some(format!("[{rest}"));
-    } else if without_dollar == "requestBody"
-        || without_dollar.starts_with("requestHeaders")
-        || without_dollar.starts_with("incomingRequest")
-    {
-        return None;
-    } else {
-        without_dollar
-    };
-    let cleaned = relative.trim();
-    if cleaned.is_empty() {
-        None
-    } else {
-        Some(cleaned.to_string())
-    }
-}
-
-/// Extracts the template label key from a normalized path (its last segment, e.g. `alertname`).
-fn label_key_from_path(path: &str) -> String {
-    let segments = parse_path_segments(path);
-    segments
-        .into_iter()
-        .rev()
-        .find(|seg| !seg.is_empty() && seg != "*")
-        .unwrap_or_else(|| "groupKey".to_string())
-}
-
-fn split_at_wildcard(path: &str) -> Option<(String, String)> {
-    let idx = path.find("[*]")?;
-    let prefix = path[..idx].trim_end_matches('.').to_string();
-    let suffix = path[idx + 3..].trim_start_matches('.').to_string();
-    Some((prefix, suffix))
-}
-
-/// Traverses a JSON value using dot notation and `[index]` / `['key']` / `["key"]` brackets.
-pub fn deep_find<'a>(root: &'a Value, path: &str) -> Option<&'a Value> {
-    let segments = parse_path_segments(path);
-    if segments.is_empty() {
-        return None;
-    }
-    let mut cursor = root;
-    for seg in segments {
-        match cursor {
-            Value::Object(map) => {
-                cursor = map.get(&seg)?;
-            }
-            Value::Array(arr) => {
-                let idx: usize = seg.parse().ok()?;
-                cursor = arr.get(idx)?;
-            }
-            _ => return None,
-        }
-    }
-    Some(cursor)
-}
-
-fn parse_path_segments(path: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut current = String::new();
-    let mut chars = path.chars().peekable();
-
-    while let Some(c) = chars.next() {
-        match c {
-            '.' => {
-                if !current.is_empty() {
-                    out.push(std::mem::take(&mut current));
-                }
-            }
-            '[' => {
-                if !current.is_empty() {
-                    out.push(std::mem::take(&mut current));
-                }
-                let mut bracket = String::new();
-                let mut closed = false;
-                for bc in chars.by_ref() {
-                    if bc == ']' {
-                        closed = true;
-                        break;
-                    }
-                    bracket.push(bc);
-                }
-                if closed {
-                    let trimmed = bracket
-                        .trim()
-                        .trim_matches('\'')
-                        .trim_matches('"')
-                        .to_string();
-                    if !trimmed.is_empty() {
-                        out.push(trimmed);
-                    }
-                } else {
-                    // Unclosed bracket treated literally as segment tail.
-                    current.push('[');
-                    current.push_str(&bracket);
-                }
-            }
-            other => current.push(other),
-        }
-    }
-    if !current.is_empty() {
-        out.push(current);
-    }
-    out
-}
-
-fn to_scalar_string(value: &Value) -> Option<String> {
-    match value {
-        Value::String(s) => {
-            let trimmed = s.trim();
-            if trimmed.is_empty() {
-                None
-            } else {
-                Some(trimmed.to_string())
-            }
-        }
-        Value::Number(n) => Some(n.to_string()),
-        Value::Bool(b) => Some(b.to_string()),
-        Value::Null | Value::Array(_) | Value::Object(_) => None,
-    }
-}
-
-fn recovery_path(grouping: &Map<String, Value>) -> Option<String> {
-    let raw = grouping
-        .get("recoveryPath")
-        .or_else(|| grouping.get("resolveWhenJSONPath"))
-        .and_then(Value::as_str)?;
-    normalize_json_path(raw)
-}
-
-fn is_part_recovered(element: &Value, grouping: &Map<String, Value>, req_recovered: bool) -> bool {
-    let Some(path) = recovery_path(grouping) else {
-        return false;
-    };
-    let Some((_, suffix)) = split_at_wildcard(&path) else {
-        return req_recovered;
-    };
-    if !element.is_object() || suffix.is_empty() {
-        return false;
-    }
-    is_recovered_value(deep_find(element, &suffix), grouping)
-}
-
-fn is_request_recovered(body: &Value, grouping: &Map<String, Value>) -> bool {
-    let Some(path) = recovery_path(grouping) else {
-        return false;
-    };
-    let Some((prefix, suffix)) = split_at_wildcard(&path) else {
-        return is_recovered_value(deep_find(body, &path), grouping);
-    };
-    let arr_val = if prefix.is_empty() {
-        Some(body)
-    } else {
-        deep_find(body, &prefix)
-    };
-    let Some(arr) = arr_val.and_then(Value::as_array) else {
-        return false;
-    };
-    if arr.is_empty() {
-        return false;
-    }
-    arr.iter().all(|el| {
-        if suffix.is_empty() {
-            is_recovered_value(Some(el), grouping)
+impl GroupingScan {
+    fn count_without_value(&mut self, is_recovered: bool) {
+        if is_recovered {
+            self.recovered_without_value += 1;
         } else {
-            is_recovered_value(deep_find(el, &suffix), grouping)
+            self.firing_without_value += 1;
         }
-    })
-}
+    }
 
-fn is_recovered_value(found: Option<&Value>, grouping: &Map<String, Value>) -> bool {
-    let filter_type = grouping
-        .get("recoveryFilterType")
-        .and_then(Value::as_str)
-        .unwrap_or("Equal To");
-    let expected = grouping
-        .get("recoveryValue")
-        .or_else(|| grouping.get("resolveWhenValue"))
-        .and_then(to_scalar_string);
-    let actual = found.and_then(to_scalar_string);
-
-    match filter_type {
-        "Is Empty" => actual.is_none(),
-        "Is Not Empty" => actual.is_some(),
-        "Equal To" => match (actual, expected) {
-            (Some(a), Some(e)) => a.eq_ignore_ascii_case(&e),
-            _ => false,
-        },
-        "Not Equal To" => match (actual, expected) {
-            (Some(a), Some(e)) => !a.eq_ignore_ascii_case(&e),
-            _ => false,
-        },
-        "Contains" => match (actual, expected) {
-            (Some(a), Some(e)) => a.to_ascii_lowercase().contains(&e.to_ascii_lowercase()),
-            _ => false,
-        },
-        "Not Contains" => match (actual, expected) {
-            (Some(a), Some(e)) => !a.to_ascii_lowercase().contains(&e.to_ascii_lowercase()),
-            _ => false,
-        },
-        _ => truthy(found),
+    /// Adds what a part of the request has at the path; of a value that is there twice, the
+    /// first counts.
+    fn add(
+        &mut self,
+        label_key: &str,
+        value: Option<Json>,
+        is_resolved: bool,
+        seen: &mut HashSet<String>,
+    ) {
+        let Some(key_value) = value.as_ref().and_then(scalar_text) else {
+            self.count_without_value(is_resolved);
+            return;
+        };
+        let labels = Map::from_iter([(label_key.to_string(), Value::String(key_value.clone()))]);
+        let fingerprint = compute_series_fingerprint(&labels);
+        if seen.insert(fingerprint.clone()) {
+            self.items.push(GroupingItem {
+                fingerprint,
+                labels,
+                key_value,
+                is_resolved,
+            });
+        }
     }
 }
 
-#[cfg(test)]
-mod grouping_unit_tests {
-    use super::*;
-    use serde_json::json;
+/// What says that a value has recovered: a path of the request's body, and exactly this there.
+struct Recovery<'a> {
+    path: &'a str,
+    value: &'a str,
+}
 
-    #[test]
-    fn bracket_index_scalar_types_and_missing_key_recovery_cover_edge_branches() {
-        let mut crit = Map::new();
-        crit.insert("id".to_string(), json!("c1"));
-        crit.insert(
-            "incidentGrouping".to_string(),
-            json!({
-                "groupByJSONPath": "items[0].id",
-                "recoveryPath": "status",
-                "recoveryValue": "ok"
-            }),
-        );
-        // Numeric, bool, and null scalar keys via array index segment `[0]`
-        let _ = decide_for_matched_criteria(
-            &json!({ "requestBody": { "items": [{ "id": 42 }], "status": "firing" } }),
-            &crit,
-            false,
-        );
-        let _ = decide_for_matched_criteria(
-            &json!({ "requestBody": { "items": [{ "id": true }], "status": "firing" } }),
-            &crit,
-            false,
-        );
-        let _ = decide_for_matched_criteria(
-            &json!({ "requestBody": { "items": [{ "id": null }], "status": "ok" } }),
-            &crit,
-            false,
-        );
-        let _ = decide_for_matched_criteria(
-            &json!({ "requestBody": { "items": [{ "id": null }], "status": "firing" } }),
-            &crit,
-            false,
-        );
-        // Unconfigured / empty groupByJSONPath -> WholeMonitor { root_cause_note: None }
-        let mut empty_grp = Map::new();
-        empty_grp.insert(
-            "incidentGrouping".to_string(),
-            json!({ "groupByJSONPath": "  " }),
-        );
-        assert_eq!(
-            decide_for_matched_criteria(&json!({}), &empty_grp, false),
-            GroupingDecision::WholeMonitor {
-                root_cause_note: None
+impl<'a> Recovery<'a> {
+    /// `getRecoveryPath`: nothing a criteria groups recovers unless it names both.
+    fn of(grouping: &'a Map<String, Value>) -> Option<Self> {
+        let setting = |name: &str| grouping.get(name).and_then(Value::as_str);
+        Some(Self {
+            path: path_in_body(setting("resolvedWhenJSONPath")?)?,
+            value: setting("resolvedWhenValue")?,
+        })
+    }
+
+    /// Whether the request as a whole says so (`isRequestRecovered`): with a `[*]`, when each
+    /// element of the list does, and there is one.
+    fn is_in(&self, body: &Json) -> bool {
+        let Some((list, rest)) = split_at_wildcard(self.path) else {
+            return self.is_said_by(deep_find(body, self.path));
+        };
+        let elements = elements_at(body, list).unwrap_or_default();
+        let says_so = |element: &Json| self.is_said_by(in_element(element, rest));
+        !elements.is_empty() && elements.iter().all(says_so)
+    }
+
+    /// Whether one element of the grouping's list does (`isPartRecovered`): by its own field,
+    /// where the path has a `[*]`.
+    fn is_in_part(&self, element: &Json, is_request_recovered: bool) -> bool {
+        match split_at_wildcard(self.path) {
+            Some((_, rest)) if matches!(element, Json::Object(_) | Json::Array(_)) => {
+                self.is_said_by(in_element(element, rest))
             }
-        );
+            _ => is_request_recovered,
+        }
     }
+
+    fn is_said_by(&self, found: Option<Json>) -> bool {
+        let text = found.as_ref().and_then(scalar_text);
+        text.is_some_and(|text| text == self.value)
+    }
+}
+
+/// `normalizePath`: what a path names in the request's body. It starts with `requestBody.`, and
+/// may stand in `{{ }}`.
+fn path_in_body(raw: &str) -> Option<&str> {
+    let path = js_trim(raw);
+    let wrapped = path.strip_prefix("{{");
+    let path = wrapped
+        .and_then(|inner| inner.strip_suffix("}}"))
+        .map_or(path, js_trim);
+    let path = path.strip_prefix("requestBody.")?;
+    (!path.is_empty()).then_some(path)
+}
+
+/// A path's last name, without what stands in brackets (`labelKeyFromPath`).
+fn label_key_from_path(path: &str) -> String {
+    let path = path.replace(ARRAY_WILDCARD, "");
+    let mut names = String::with_capacity(path.len());
+    let mut rest = path.as_str();
+    while let Some((before, bracket)) = rest.split_once('[') {
+        let Some((_, after)) = bracket.split_once(']') else {
+            break;
+        };
+        names.push_str(before);
+        rest = after;
+    }
+    names.push_str(rest);
+    let last = names.rsplit('.').find(|name| !name.is_empty());
+    last.unwrap_or("key").to_string()
+}
+
+/// The path of a list before the first `[*]`, and the path into its elements after it.
+fn split_at_wildcard(path: &str) -> Option<(&str, &str)> {
+    let (list, rest) = path.split_once(ARRAY_WILDCARD)?;
+    Some((
+        list.strip_suffix('.').unwrap_or(list),
+        rest.strip_prefix('.').unwrap_or(rest),
+    ))
+}
+
+/// The elements of the list `path` names, when it names one.
+fn elements_at(body: &Json, path: &str) -> Option<Vec<Json>> {
+    match deep_find(body, path)? {
+        Json::Array(elements) => Some(elements),
+        _ => None,
+    }
+}
+
+/// What an element of a list has at the path into it: itself, where there is none.
+fn in_element(element: &Json, path: &str) -> Option<Json> {
+    match element {
+        _ if path.is_empty() => Some(element.clone()),
+        Json::Object(_) | Json::Array(_) => deep_find(element, path),
+        _ => None,
+    }
+}
+
+/// `toScalarString`: a value as text, unless there is none to group by.
+fn scalar_text(value: &Json) -> Option<String> {
+    let text = match value {
+        Json::String(text) => text.clone(),
+        Json::Number(number) => number_to_string(*number),
+        Json::Bool(flag) => flag.to_string(),
+        Json::Null | Json::Array(_) | Json::Object(_) => return None,
+    };
+    (!text.is_empty()).then_some(text)
 }
