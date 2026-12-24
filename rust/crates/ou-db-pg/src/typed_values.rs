@@ -8,8 +8,8 @@ use std::iter::Peekable;
 use std::str::Chars;
 
 pub use address::{
-    hostname_from_string, hostname_from_text, is_valid_hostname, is_valid_port, port_from_text,
-    url_from_string,
+    hostname_from_string, hostname_from_text, ip_from_text, is_valid_hostname, is_valid_port,
+    port_from_text, url_from_string,
 };
 
 /// The most of a refused value a message repeats (`MAX_REFUSED_VALUE_LENGTH`).

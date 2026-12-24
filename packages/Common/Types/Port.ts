@@ -7,12 +7,16 @@ import Typeof from "./Typeof";
 export default class Port extends DatabaseProperty {
   private _port: PositiveNumber = new PositiveNumber(0);
 
+  // What fromJSON was given for a port, when it is none.
+  private _notAPort: string | number | undefined = undefined;
+
   public get port(): PositiveNumber {
     return this._port;
   }
   public set port(value: PositiveNumber) {
     if (Port.isValid(value)) {
       this._port = value;
+      this._notAPort = undefined;
     } else {
       throw new BadDataException("Port is not in valid format.");
     }
@@ -21,16 +25,36 @@ export default class Port extends DatabaseProperty {
   public override toJSON(): JSONObject {
     return {
       _type: ObjectType.Port,
-      value: (this as Port).toNumber(),
+      value: this._notAPort ?? (this as Port).toNumber(),
     };
   }
 
+  /*
+   * Lenient for the reason URL.fromJSON is: this is how a port crosses the
+   * wire into the browser. One that is none is shown as it was written, and
+   * its number is NaN, so that a monitor saved with it can still be opened, and
+   * corrected. One saved as a bare number or text is read as well.
+   */
   public static override fromJSON(json: JSONObject): Port {
-    if (json["_type"] === ObjectType.Port) {
-      return new Port((json["value"] as string) || "");
+    const written: unknown = json;
+    const isBare: boolean =
+      typeof written === Typeof.Number || typeof written === Typeof.String;
+
+    if (!isBare && json["_type"] !== ObjectType.Port) {
+      throw new BadDataException("Invalid JSON: " + JSON.stringify(json));
     }
 
-    throw new BadDataException("Invalid JSON: " + JSON.stringify(json));
+    const value: string | number = ((isBare ? written : json["value"]) ??
+      "") as string | number;
+
+    try {
+      return new Port(value);
+    } catch {
+      const port: Port = new Port(0);
+      port._port = new PositiveNumber(NaN);
+      port._notAPort = value;
+      return port;
+    }
   }
 
   public static isValid(port: number | string | PositiveNumber): boolean {
@@ -92,7 +116,7 @@ export default class Port extends DatabaseProperty {
   }
 
   public override toString(): string {
-    return this.port.toString();
+    return (this._notAPort ?? this.port).toString();
   }
 
   public toNumber(): number {
