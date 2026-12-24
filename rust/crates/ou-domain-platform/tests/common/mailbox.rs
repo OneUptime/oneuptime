@@ -16,7 +16,11 @@ use std::time::Duration;
 
 /// Every email the server sent, oldest first.
 #[derive(Debug, Default)]
-pub struct Mailbox(Mutex<Vec<EmailMessage>>);
+pub struct Mailbox {
+    emails: Mutex<Vec<EmailMessage>>,
+    /// What the mail server answers while it takes no email.
+    refusal: Mutex<Option<fn() -> EmailError>>,
+}
 
 impl Mailbox {
     /// The mail service of a server with `service`'s database, which writes its emails here.
@@ -44,7 +48,12 @@ impl Mailbox {
 
     /// Takes out what came since the last time.
     pub fn take(&self) -> Vec<EmailMessage> {
-        std::mem::take(&mut *self.0.lock())
+        std::mem::take(&mut *self.emails.lock())
+    }
+
+    /// Has the mail server answer every email with `refusal` from now on, or take them again.
+    pub fn answers(&self, refusal: Option<fn() -> EmailError>) {
+        *self.refusal.lock() = refusal;
     }
 }
 
@@ -58,7 +67,11 @@ impl MailTransport for ToMailbox {
     }
 
     async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
-        self.0 .0.lock().push(message.clone());
+        let refusal = *self.0.refusal.lock();
+        if let Some(refusal) = refusal {
+            return Err(refusal());
+        }
+        self.0.emails.lock().push(message.clone());
         Ok(None)
     }
 }
