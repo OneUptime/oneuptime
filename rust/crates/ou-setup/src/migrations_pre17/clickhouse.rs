@@ -30,6 +30,7 @@ use crate::migrations_pre17::url_scrubber_sql::{
 };
 use chrono::{DateTime, Utc};
 use ou_db_ch::schema::ObjectKind;
+use ou_db_ch::ClickHouseError;
 use ou_db_pg::milestones::ActivationMilestone;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
@@ -1413,19 +1414,22 @@ const TELEMETRY_MILESTONE_TABLES: &[TelemetryMilestoneTable] = &[
     },
 ];
 
-fn is_read_too_large_error(err: &str) -> bool {
-    let lower = err.to_ascii_lowercase();
-    lower.contains("code: 158")
-        || lower.contains("code: 159")
-        || lower.contains("code: 160")
-        || lower.contains("code: 241")
-        || lower.contains("code: 307")
-        || lower.contains("too_many_rows")
-        || lower.contains("timeout_exceeded")
-        || lower.contains("too_slow")
-        || lower.contains("memory_limit_exceeded")
-        || lower.contains("too_many_bytes")
-        || lower.contains("timed out")
+/// Whether a read of many projects at once ran into a limit that a read of each one may keep to:
+/// on its rows, its bytes, its time, its speed or its memory.
+fn is_read_too_large(error: &ClickHouseError) -> bool {
+    match error {
+        ClickHouseError::TooLarge { .. } | ClickHouseError::Timeout(_) => true,
+        other => {
+            let said = other.to_string().to_ascii_lowercase();
+            let limits = [
+                "code: 160",
+                "too_slow",
+                "code: 241",
+                "memory_limit_exceeded",
+            ];
+            limits.iter().any(|limit| said.contains(limit))
+        }
+    }
 }
 
 fn parse_json_each_row_ts(body: &str) -> Vec<(Option<Uuid>, i64)> {
@@ -1504,11 +1508,10 @@ async fn read_milestone_table_for_projects(
             return found;
         }
         Err(err) => {
-            let text = err.to_string();
-            if !is_read_too_large_error(&text) {
+            if !is_read_too_large(&err) {
                 tracing::warn!(
                     table = spec.table,
-                    error = %text,
+                    error = %err,
                     "BackfillTelemetryMilestonesFromClickhouse: batch read failed; skipping batch"
                 );
                 return found;
@@ -1829,5 +1832,29 @@ mod tests {
         assert!(!is_valid_preclustered_table_name("_preclustered"));
         assert!(!is_valid_preclustered_table_name("LogItemV3"));
         assert!(!is_valid_preclustered_table_name("bad;drop_preclustered"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_read_too_large;
+    use ou_db_ch::{ClickHouseError, ReadLimit};
+
+    #[test]
+    fn a_read_of_many_projects_that_ran_into_a_limit_is_told_from_one_that_failed() {
+        let said = |words: &str| ClickHouseError::Http(words.to_string());
+        for too_much in [
+            ClickHouseError::TooLarge {
+                limit: ReadLimit::Rows,
+                message: "This query would read more than 100 million rows.".to_string(),
+            },
+            ClickHouseError::Timeout("This query took longer than 30 seconds.".to_string()),
+            said("Code: 160. DB::Exception: Estimated query time is too long. (TOO_SLOW)"),
+            said("Code: 241. DB::Exception: Memory limit exceeded. (MEMORY_LIMIT_EXCEEDED)"),
+        ] {
+            assert!(is_read_too_large(&too_much), "{too_much}");
+        }
+        let gone = said("Code: 60. DB::Exception: Unknown table. (UNKNOWN_TABLE)");
+        assert!(!is_read_too_large(&gone));
     }
 }
