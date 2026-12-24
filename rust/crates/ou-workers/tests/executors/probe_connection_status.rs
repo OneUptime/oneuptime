@@ -15,7 +15,7 @@ use sqlx::PgPool;
 use std::sync::Arc;
 use uuid::Uuid;
 
-use super::fixtures::{deps, mail_to, run_job, server_email, Mailbox, TestResult};
+use super::fixtures::{deps, has_been_up, mail_to, run_job, server_email, Mailbox, TestResult};
 use super::probe_major_release::{owned_by, person, probe, team};
 
 const JOB: &str = "Probe:UpdateConnectionStatus";
@@ -44,6 +44,7 @@ impl Lab {
                 ("HOST", "app.example.com"),
             ]))
             .with_mail_service(mail_to(&pool, &mailbox));
+        has_been_up(&deps).await?;
         server_email(&pool).await?;
         PgJobQueue::new(pool.clone()).ensure_schema().await?;
         let project: Uuid = sqlx::query_scalar(
@@ -197,6 +198,30 @@ async fn a_monitor_says_when_none_of_its_probes_answers() -> TestResult {
     lab.answers(beta).await?;
     run_job(&lab.deps, JOB, JobDeadline::none()).await?;
     assert!(lab.not_monitored().await?.is_empty());
+    Ok(())
+}
+
+/// While OneUptime was down no probe could report to it, so none is called disconnected in the
+/// first minutes after; one that is still silent then is. A server without Valkey waits as well.
+#[tokio::test]
+async fn after_a_downtime_the_probes_get_time_to_report_again() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let lab = Lab::new(pool).await?;
+    let ran = "probe-connection-status-ticked-recently";
+    lab.cache.delete(ran).await?;
+    let alpha = probe(&lab.pool, lab.project, "alpha", None).await?;
+    lab.monitor("shop", &[(alpha, true)]).await?;
+    lab.goes_silent(alpha).await?;
+
+    for _ in 0..2 {
+        run_job(&lab.deps, JOB, JobDeadline::none()).await?;
+        assert!(lab.not_monitored().await?.is_empty());
+    }
+
+    let wait = "probe-connection-status-disconnect-grace";
+    lab.cache.delete(wait).await?;
+    run_job(&lab.deps, JOB, JobDeadline::none()).await?;
+    assert_eq!(lab.not_monitored().await?, ["shop"]);
     Ok(())
 }
 
