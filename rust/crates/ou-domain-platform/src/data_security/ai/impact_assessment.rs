@@ -11,15 +11,16 @@ use super::compliance_input::{
 use super::engine::read_data_types;
 use super::input::Prompt;
 use super::record_dossier::{read_impact_assessment_dossier, read_paperwork_store, PaperworkStore};
+use super::shared_document::{kept_changing, SharedDocument, MAX_WRITES};
 use super::strict_answer::{read_strict_answer, Shape};
 use crate::caller_guard::caller_holds_any;
 use crate::data_security::feed::{DATA_STORE_FEED, GRAY_500};
 use crate::data_security::impact_assessment::{
     edit_impact_assessment_section, hold_impact_assessment_to_facts, impact_assessment_part_title,
     impact_assessment_status, merge_impact_assessment_draft, read_store_impact_assessment,
-    stale_impact_assessment_parts, ImpactAssessmentAnswerPart, ImpactAssessmentSectionSource,
-    ImpactAssessmentTrigger, ImpactAssessmentTriggerView, StoreImpactAssessment,
-    IMPACT_ASSESSMENT_PARTS, MAX_IMPACT_ASSESSMENT_SECTION_LENGTH,
+    stale_impact_assessment_parts, ImpactAssessmentAnswerPart, ImpactAssessmentSection,
+    ImpactAssessmentSectionSource, ImpactAssessmentTrigger, ImpactAssessmentTriggerView,
+    StoreImpactAssessment, IMPACT_ASSESSMENT_PARTS, MAX_IMPACT_ASSESSMENT_SECTION_LENGTH,
 };
 use crate::data_security::kinds::is_declared_kind;
 use crate::data_security::record_of_processing::RecordFieldStatus;
@@ -413,52 +414,21 @@ pub async fn draft_impact_assessment_for_person(
         return Err(DbError::BadData(ANSWER_UNREAD_MESSAGE.to_string()));
     }
 
-    // Re-read fresh assessment so a person's concurrent edit stands.
-    let fresh: Option<Option<Value>> = sqlx::query_scalar(
-        r#"SELECT "impactAssessment" FROM "DataStore"
-           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-    )
-    .bind(data_store_id)
-    .bind(desk.project_id)
-    .fetch_optional(desk.pool)
-    .await
-    .map_err(|e| DbError::Database(e.to_string()))?;
-    let previous = read_store_impact_assessment(fresh.flatten().as_ref());
-    let trigger_kinds: Vec<ImpactAssessmentTrigger> =
+    let triggers: Vec<ImpactAssessmentTrigger> =
         context.triggers.iter().map(|t| t.trigger).collect();
-    let merged = merge_impact_assessment_draft(
-        previous.as_ref(),
-        &drafted,
-        &context.built.facts,
-        &trigger_kinds,
-        &language,
-        desk.now,
-    );
-    let merged_json =
-        serde_json::to_value(&merged).map_err(|e| DbError::Database(e.to_string()))?;
-    sqlx::query(
-        r#"UPDATE "DataStore" SET "impactAssessment" = $2, "updatedAt" = now() WHERE "_id" = $1"#,
-    )
-    .bind(data_store_id)
-    .bind(merged_json)
-    .execute(desk.pool)
-    .await
-    .map_err(|e| DbError::Database(e.to_string()))?;
+    let merged = write_assessment(desk, data_store_id, |previous| {
+        Ok(merge_impact_assessment_draft(
+            previous,
+            &drafted,
+            &context.built.facts,
+            &triggers,
+            &language,
+            desk.now,
+        ))
+    })
+    .await?;
 
-    let titles: Vec<&str> = IMPACT_ASSESSMENT_PARTS
-        .iter()
-        .copied()
-        .filter(|part| drafted.contains_key(*part))
-        .map(impact_assessment_part_title)
-        .collect();
-    let joined = titles.join(", ");
-    let feed_md = FeedMarkdown::template(
-        &[
-            "OneUptime AI drafted this store's data protection impact assessment, for you to review and edit: **",
-            "**.",
-        ],
-        &[MarkdownArg::Text(&joined)],
-    );
+    let feed_md = draft_in_words(&drafted, &merged);
     create_feed_item(
         desk.service,
         DATA_STORE_FEED,
@@ -475,6 +445,91 @@ pub async fn draft_impact_assessment_for_person(
     .await;
 
     to_response(desk, props, &context, Some(&merged)).await
+}
+
+/// Writes the store's assessment as `change` makes it of the one that is there by now: a part
+/// somebody wrote while a model drafted, or while this is being saved, stays as they wrote it.
+async fn write_assessment(
+    desk: &ImpactAssessmentDesk<'_>,
+    data_store_id: Uuid,
+    change: impl Fn(Option<&StoreImpactAssessment>) -> Result<StoreImpactAssessment, DbError>,
+) -> Result<StoreImpactAssessment, DbError> {
+    for _ in 0..MAX_WRITES {
+        let stored: Option<Option<Value>> = sqlx::query_scalar(
+            r#"SELECT "impactAssessment" FROM "DataStore"
+               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(data_store_id)
+        .bind(desk.project_id)
+        .fetch_optional(desk.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+        let Some(was) = stored else {
+            return Err(DbError::BadData("The data store is gone.".to_string()));
+        };
+        let next = change(read_store_impact_assessment(was.as_ref()).as_ref())?;
+        let document = if next.sections.is_empty() {
+            None
+        } else {
+            Some(serde_json::to_value(&next).map_err(|e| DbError::Database(e.to_string()))?)
+        };
+        let is_written = SharedDocument::ImpactAssessment
+            .write_where_unchanged(desk.pool, data_store_id, was.as_ref(), document.as_ref())
+            .await?;
+        if is_written {
+            return Ok(next);
+        }
+    }
+    Err(kept_changing())
+}
+
+/// What the store's timeline says of a draft: the parts it wrote, and those a person edited
+/// while the model wrote them, which stay theirs.
+fn draft_in_words(
+    drafted: &BTreeMap<String, ImpactAssessmentSection>,
+    merged: &StoreImpactAssessment,
+) -> MarkdownText {
+    let titles = |are_edited: bool| -> String {
+        let titles: Vec<&str> = IMPACT_ASSESSMENT_PARTS
+            .iter()
+            .copied()
+            .filter(|part| drafted.contains_key(*part))
+            .filter(|part| {
+                let section = merged.sections.get(*part);
+                section.is_some_and(|s| s.source == ImpactAssessmentSectionSource::Edited)
+                    == are_edited
+            })
+            .map(impact_assessment_part_title)
+            .collect();
+        titles.join(", ")
+    };
+    let (written, edited) = (titles(false), titles(true));
+    if edited.is_empty() {
+        return FeedMarkdown::template(
+            &[
+                "OneUptime AI drafted this store's data protection impact assessment, for you to review and edit: **",
+                "**.",
+            ],
+            &[MarkdownArg::Text(&written)],
+        );
+    }
+    if written.is_empty() {
+        return FeedMarkdown::template(
+            &[
+                "OneUptime AI drafted this store's data protection impact assessment, but your team edited it in the meantime, so it stays as you wrote it: **",
+                "**.",
+            ],
+            &[MarkdownArg::Text(&edited)],
+        );
+    }
+    FeedMarkdown::template(
+        &[
+            "OneUptime AI drafted this store's data protection impact assessment, for you to review and edit: **",
+            "**. Your team edited this in the meantime, so it stays as you wrote it: **",
+            "**.",
+        ],
+        &[MarkdownArg::Text(&written), MarkdownArg::Text(&edited)],
+    )
 }
 
 /// `ImpactAssessmentDrafter.editPart`.
@@ -498,30 +553,19 @@ pub async fn edit_impact_assessment_part(
         Some(existing) => existing.language.clone(),
         None => language_of_caller(desk.pool, desk.project_id, props.user_id.as_deref()).await,
     };
-    let edited = edit_impact_assessment_section(
-        context.assessment.as_ref(),
-        part,
-        markdown,
-        &context.built.facts,
-        props.user_id.as_deref(),
-        &language,
-        desk.now,
-    )
-    .map_err(|refusal| DbError::BadData(refusal.to_string()))?;
-
-    let stored_value = if edited.sections.is_empty() {
-        None
-    } else {
-        Some(serde_json::to_value(&edited).map_err(|e| DbError::Database(e.to_string()))?)
-    };
-    sqlx::query(
-        r#"UPDATE "DataStore" SET "impactAssessment" = $2, "updatedAt" = now() WHERE "_id" = $1"#,
-    )
-    .bind(data_store_id)
-    .bind(stored_value)
-    .execute(desk.pool)
-    .await
-    .map_err(|e| DbError::Database(e.to_string()))?;
+    let edited = write_assessment(desk, data_store_id, |previous| {
+        edit_impact_assessment_section(
+            previous,
+            part,
+            markdown,
+            &context.built.facts,
+            props.user_id.as_deref(),
+            &language,
+            desk.now,
+        )
+        .map_err(|refusal| DbError::BadData(refusal.to_string()))
+    })
+    .await?;
 
     let project_id_str = desk.project_id.to_string();
     let by_whom: Option<MarkdownText> = match props.user_id.as_deref() {

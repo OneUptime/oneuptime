@@ -15,6 +15,7 @@ use super::owners::run::decide_for_store;
 use super::plan::Autonomy;
 use super::proposals::stable_json_text;
 use super::record_dossier::{read_paperwork_store, read_record_dossier};
+use super::shared_document::{kept_changing, SharedDocument, MAX_WRITES};
 use super::strict_answer::{read_strict_answer, Shape};
 use crate::data_security::compliance_facts::{fact_keys, facts_hash};
 use crate::data_security::feed::DATA_STORE_FEED;
@@ -663,53 +664,30 @@ async fn draft_store_record_inner(
         .map(|ans| hold_record_draft_to_facts(ans, &fields, &built.facts, &language, req.now))
         .unwrap_or_default();
 
-    // Re-read fresh record columns so a person's concurrent edit/confirm stands.
-    let fresh = read_record_columns(pool, req.project_id, req.data_store_id).await?;
-    let fresh_drafts = read_store_record_drafts(fresh.record_drafts.as_ref());
-    let fresh_statuses = fresh.statuses(&fresh_drafts);
-
-    let mut next_fields = fresh_drafts.fields.clone();
-    let mut drafted_fields: Vec<RecordField> = Vec::new();
-    let mut proposed_fields: Vec<RecordField> = Vec::new();
-
-    for (field, action) in actions {
-        if fresh_statuses.get(&field) != statuses.get(&field) {
-            continue;
-        }
-        let mut state: RecordFieldState = next_fields.get(&field).cloned().unwrap_or_default();
-        let draft = held.get(&field).cloned();
-        if action == RecordFieldDraftAction::Draft {
-            if draft.is_some() {
-                drafted_fields.push(field);
-            }
-            state.draft = draft;
-        } else if let Some(draft) = draft {
-            state.proposed = Some(draft);
-            proposed_fields.push(field);
-        }
-        if state.draft.is_some() || state.confirmed.is_some() || state.proposed.is_some() {
-            next_fields.insert(field, state);
-        } else {
-            next_fields.remove(&field);
+    // What a person wrote or confirmed while the model drafted, or while this is saved, stands.
+    let mut saved = None;
+    for _ in 0..MAX_WRITES {
+        let fresh = read_record_columns(pool, req.project_id, req.data_store_id).await?;
+        let was = fresh.record_drafts.as_ref();
+        let merged = merge_record_drafts(&fresh, &statuses, &actions, &held);
+        let next = StoreRecordDrafts {
+            version: STORE_RECORD_DRAFTS_VERSION,
+            facts: built.facts.clone(),
+            fields: merged.fields,
+            input_hash: Some(input_hash.clone()),
+            drafted_at: Some(req.now.to_rfc3339_opts(SecondsFormat::Millis, true)),
+        };
+        let next = serde_json::to_value(&next).map_err(|e| DbError::Database(e.to_string()))?;
+        let document = SharedDocument::RecordDrafts;
+        if document
+            .write_where_unchanged(pool, req.data_store_id, was, Some(&next))
+            .await?
+        {
+            saved = Some((merged.drafted, merged.proposed));
+            break;
         }
     }
-
-    let next = StoreRecordDrafts {
-        version: STORE_RECORD_DRAFTS_VERSION,
-        facts: built.facts,
-        fields: next_fields,
-        input_hash: Some(input_hash),
-        drafted_at: Some(req.now.to_rfc3339_opts(SecondsFormat::Millis, true)),
-    };
-    let next_json = serde_json::to_value(&next).map_err(|e| DbError::Database(e.to_string()))?;
-    sqlx::query(
-        r#"UPDATE "DataStore" SET "recordDrafts" = $2, "updatedAt" = now() WHERE "_id" = $1"#,
-    )
-    .bind(req.data_store_id)
-    .bind(next_json)
-    .execute(pool)
-    .await
-    .map_err(|e| DbError::Database(e.to_string()))?;
+    let (drafted_fields, proposed_fields) = saved.ok_or_else(kept_changing)?;
 
     if drafted_fields.is_empty() && proposed_fields.is_empty() {
         return Ok(RecordDraftOutcome::Skipped(RecordDraftSkip::NothingHeld));
@@ -729,6 +707,54 @@ async fn draft_store_record_inner(
         drafted_fields,
         proposed_fields,
     })
+}
+
+/// The drafts of a record once a model's are among them.
+struct MergedDrafts {
+    fields: BTreeMap<RecordField, RecordFieldState>,
+    /// The fields it drafted.
+    drafted: Vec<RecordField>,
+    /// The confirmed fields it proposes to change.
+    proposed: Vec<RecordField>,
+}
+
+/// Puts what a model drafted beside the record as it is by now. A field that is not as the
+/// model was asked about it any more, because a person wrote or confirmed it, is left alone.
+fn merge_record_drafts(
+    fresh: &RecordRowColumns,
+    asked_about: &HashMap<RecordField, RecordFieldStatus>,
+    actions: &[(RecordField, RecordFieldDraftAction)],
+    held: &BTreeMap<RecordField, RecordFieldDraft>,
+) -> MergedDrafts {
+    let drafts = read_store_record_drafts(fresh.record_drafts.as_ref());
+    let statuses = fresh.statuses(&drafts);
+    let mut merged = MergedDrafts {
+        fields: drafts.fields,
+        drafted: Vec::new(),
+        proposed: Vec::new(),
+    };
+    for (field, action) in actions.iter().copied() {
+        if statuses.get(&field) != asked_about.get(&field) {
+            continue;
+        }
+        let mut state = merged.fields.get(&field).cloned().unwrap_or_default();
+        let draft = held.get(&field).cloned();
+        if action == RecordFieldDraftAction::Draft {
+            if draft.is_some() {
+                merged.drafted.push(field);
+            }
+            state.draft = draft;
+        } else if let Some(draft) = draft {
+            state.proposed = Some(draft);
+            merged.proposed.push(field);
+        }
+        if state.draft.is_some() || state.confirmed.is_some() || state.proposed.is_some() {
+            merged.fields.insert(field, state);
+        } else {
+            merged.fields.remove(&field);
+        }
+    }
+    merged
 }
 
 /// Outcome of the daily automatic run (`RecordDraftRunOutcome`).
