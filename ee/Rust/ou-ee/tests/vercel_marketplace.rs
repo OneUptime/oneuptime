@@ -2098,6 +2098,37 @@ async fn projects_left_behind_by_ended_resources_go_with_the_next_run() -> TestR
     Ok(())
 }
 
+/// A project goes with its resource only while the resource is all that paid for it. While a run is
+/// about to delete it, its owner has it paid for in another way: it stays (#18285).
+#[tokio::test]
+async fn a_project_that_has_left_its_ended_resource_is_kept() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let cloud = Cloud::new(&pool).await?;
+    cloud.install().await?;
+    let shop = cloud.add("Shop", "").await?;
+    cloud
+        .change(r#"UPDATE "MarketplaceSubscription" SET status = 'Cancelled'"#)
+        .await?;
+    let purchase = cloud.purchase(&shop).await?;
+    let project = purchase["projectId"].as_str().ok_or("a project")?;
+    // Its owner's change is under way, and the run waits for it.
+    let change = LockRequest::new("project-billing-change", project);
+    let held = cloud.semaphore.lock(change).await?;
+    let (ran, moved) = tokio::join!(cloud.run("Marketplace:VercelBilling"), async {
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let left = r#"UPDATE "MarketplaceSubscription" SET "projectId" = NULL"#;
+        let left = cloud.change(left).await;
+        left.and(cloud.semaphore.release(&held).await.map_err(Into::into))
+    });
+    moved?;
+    ran?;
+    let kept = cloud.row("Project", r#""deletedAt" IS NULL"#).await?;
+    assert_eq!(kept["_id"], purchase["projectId"]);
+    Ok(())
+}
+
 /// A plan a team changes in Vercel is told as one changed in the Dashboard is: the project's owners
 /// read what stopped working, and the people who run the server and the product's analytics hear of
 /// the change. All of them once, and nobody of a call that changes no plan (#17620).

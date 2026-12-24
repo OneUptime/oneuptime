@@ -279,6 +279,18 @@ pub trait BillingProvider: Send + Sync + fmt::Debug {
         Err(BillingError::NotEnabled)
     }
 
+    /// Subscribes a customer to a plan whose project a cloud marketplace purchase paid for until
+    /// it ended, so that the project has no subscription here. The request's subscription IDs
+    /// name that purchase in their place, and the new subscriptions are known by them: the same
+    /// request again answers those the first one made, and nothing is paid for twice.
+    async fn subscribe_after_a_purchase(
+        &self,
+        _customer_id: &str,
+        _request: ChangePlanRequest<'_>,
+    ) -> Result<ChangePlanOutcome, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
     /// Extends a project's trial to an exact date: validates both subscriptions are active,
     /// clears accrued metered usage first, then moves metered then flat-fee `trial_end` with
     /// `proration_behavior = "none"` (Node's `StripeBillingProvider.extendTrial`).
@@ -509,19 +521,24 @@ mod tests {
         );
         let plan_for_change =
             SubscriptionPlan::from_env_value("Scale,price_sm,price_sy,99,990,3,14");
+        let plan_change = || ChangePlanRequest {
+            project_id: "proj-1",
+            subscription_id: "sub_1",
+            metered_subscription_id: Some("sub_m"),
+            server_metered_plans: &[],
+            new_plan: &plan_for_change,
+            quantity: 5,
+            is_yearly: false,
+            end_trial_at: None,
+            require_payment_method: true,
+        };
+        assert_eq!(
+            provider.change_plan_full(plan_change()).await,
+            Err(BillingError::NotEnabled)
+        );
         assert_eq!(
             provider
-                .change_plan_full(ChangePlanRequest {
-                    project_id: "proj-1",
-                    subscription_id: "sub_1",
-                    metered_subscription_id: Some("sub_m"),
-                    server_metered_plans: &[],
-                    new_plan: &plan_for_change,
-                    quantity: 5,
-                    is_yearly: false,
-                    end_trial_at: None,
-                    require_payment_method: true,
-                })
+                .subscribe_after_a_purchase("cus_1", plan_change())
                 .await,
             Err(BillingError::NotEnabled)
         );

@@ -29,6 +29,7 @@ use crate::cloud_marketplace_usage::{
     ACTIVE_MONITOR_PRICE_IN_USD_PER_MONTH,
 };
 use crate::marketplace_api::{iso_millis, MarketplaceApiError};
+use crate::pg_marketplace::one_billing_change_at_a_time;
 use crate::vercel_marketplace_api::{VercelCredentials, VercelMarketplaceApi};
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, TimeZone, Utc};
 use ou_billing::{SubscriptionPlan, SubscriptionPlans};
@@ -1238,7 +1239,7 @@ impl VercelBilling<'_> {
         .await
         .map_err(said)?;
         match purchase.project_id {
-            Some(project_id) => self.delete_project(records, project_id).await,
+            Some(project_id) => self.delete_project(records, purchase.id, project_id).await,
             None => Ok(()),
         }
     }
@@ -1346,7 +1347,7 @@ impl VercelBilling<'_> {
             if deadline.has_passed() {
                 return Ok(());
             }
-            if let Err(err) = self.delete_project(records, project_id).await {
+            if let Err(err) = self.delete_project(records, purchase.id, project_id).await {
                 tracing::error!(
                     "Could not delete project {project_id} of ended Vercel resource {}. {err}",
                     purchase.external_subscription_id
@@ -1356,10 +1357,42 @@ impl VercelBilling<'_> {
         Ok(())
     }
 
-    /// The resource's project (`deleteProject`), deleted like one that is deleted in the
-    /// Dashboard, and for that reason; the purchase then names none, also where the project was
-    /// gone already.
-    async fn delete_project(&self, records: &PgService, project_id: Uuid) -> Result<(), String> {
+    /// The project of the ended resource `purchase_id` (`deleteProject`), unless it is paid for
+    /// in another way by now, which nobody changes while it is deleted.
+    async fn delete_project(
+        &self,
+        records: &PgService,
+        purchase_id: Uuid,
+        project_id: Uuid,
+    ) -> Result<(), String> {
+        let delete = async {
+            let is_still_its_project: bool = sqlx::query_scalar(
+                r#"SELECT EXISTS (SELECT 1 FROM "MarketplaceSubscription"
+                   WHERE "_id" = $1 AND "projectId" = $2
+                     AND LOWER("status") IN ('cancelled', 'canceled'))"#,
+            )
+            .bind(purchase_id)
+            .bind(project_id)
+            .fetch_one(self.marketplace.pool)
+            .await
+            .map_err(said)?;
+            if !is_still_its_project {
+                return Ok(());
+            }
+            self.delete_unpaid_project(records, project_id).await
+        };
+        one_billing_change_at_a_time(self.marketplace.semaphore, project_id, delete)
+            .await
+            .map_err(said)?
+    }
+
+    /// Deletes the project like one that is deleted in the Dashboard, and for that reason; the
+    /// purchase then names none, also where the project was gone already.
+    async fn delete_unpaid_project(
+        &self,
+        records: &PgService,
+        project_id: Uuid,
+    ) -> Result<(), String> {
         let projects = find_table("Project").ok_or(DbError::NotFound("Project".to_string()));
         let mut delete = DeleteBy::by_id(project_id, InteractionProps::root());
         delete.misc_data_props.insert(

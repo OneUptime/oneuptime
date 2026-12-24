@@ -193,6 +193,13 @@ Ein Projekt im Free-Tarif braucht eine Zahlungsmethode, bevor es aktive Monitore
 Ein Projekt mit unbezahlten Rechnungen wird inaktiv und gelöscht, wenn sie unbezahlt bleiben. Öffnen Sie **Rechnungen** und klicken Sie bei jeder noch offenen Rechnung auf **Rechnung bezahlen**.
 :::
 
+:::details Ein rotes Banner sagt, dass der Kauf auf einem Marketplace beendet ist
+Der Kauf im AWS Marketplace, Microsoft Marketplace oder Google Cloud Marketplace, der das Projekt bezahlt hat, wurde gekündigt. Das Projekt ist inaktiv: Nichts darin wird überwacht, und alles darin bleibt erhalten. Ein Projektinhaber oder jemand mit **Manage Billing** kann auf zwei Wegen damit weitermachen. Es funktioniert sofort wieder, und was es vorher genutzt hat, wird nicht noch einmal abgerechnet.
+
+- **Mit Karte bezahlen.** Fügen Sie auf der Seite **Abrechnung** eine Zahlungsmethode hinzu, klicken Sie auf der Karte **Aktueller Tarif** auf **Mit Karte bezahlen**, wählen Sie einen Tarif und klicken Sie auf **Änderungen speichern**. Von da an wird der Tarif über die Karte abgerechnet.
+- **OneUptime erneut kaufen**, und zwar auf einem dieser Marketplaces, und beim Einrichten des Kaufs dieses Projekt auswählen.
+:::
+
 :::details Tarif ändern öffnet Zahlungsmethode hinzufügen
 Das Projekt hat noch keine Zahlungsmethode. Fügen Sie eine hinzu und ändern Sie dann den Tarif.
 :::

@@ -70,7 +70,8 @@ billed. Uninstalling deletes every resource's project, sends the final
 invoice and tells Vercel billing is finalized. Deleting the project in
 OneUptime deletes the resource in Vercel. All three are what the user asked
 for: Vercel tells its customers that uninstalling "removes all associated
-products and their data".
+products and their data". A project that is paid for in another way by the
+time it would be deleted, by card or with another purchase, is kept.
 
 ### While a product is switched off on the server
 
