@@ -97,7 +97,7 @@ pub const SUBSCRIBER_PROJECT_SLOT_NAMESPACE: &str = "subscriber-notification-pro
 pub const SUBSCRIBER_PROJECT_SLOT_TTL: Duration = Duration::from_secs(2 * 60);
 /// `SubscriberNotificationTiming.SEND_WINDOW_IN_MS` (20 minutes): stop starting
 /// new subscriber sends after 20 minutes so the 30-minute job settles cleanly.
-const SUBSCRIBER_SEND_WINDOW: Duration = Duration::from_secs(20 * 60);
+pub(crate) const SUBSCRIBER_SEND_WINDOW: Duration = Duration::from_secs(20 * 60);
 const EMAIL_ROLLUP_FLUSH_AFTER_MINUTES: i64 = 5;
 const EMAIL_ROLLUP_EPOCH_MINUTES: i64 = 5;
 const EMAIL_ROLLUP_MAX_ITEMS_PER_BATCH: i64 = 500;

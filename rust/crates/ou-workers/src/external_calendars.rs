@@ -56,7 +56,7 @@ const READ_BATCH_SIZE: usize = 20;
 
 /// How long one run of the job goes on reading due calendars before it leaves the rest to the
 /// next run a minute later. The read under way when the time is up is finished.
-const READ_RUN_BUDGET: Duration = Duration::from_secs(45);
+pub(crate) const READ_RUN_BUDGET: Duration = Duration::from_secs(45);
 
 /// How long a claim holds a calendar: past it, a reader that died lets another read it.
 const READ_LEASE_MINUTES: i64 = 5;

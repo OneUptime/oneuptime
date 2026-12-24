@@ -517,25 +517,29 @@ pub struct InventorySyncSummary {
     pub is_cut_short: bool,
 }
 
-/// Where an interrupted run carries on (`DiscoveredDeviceInventorySyncCursor`).
+/// Where the next run carries on (`DiscoveredDeviceInventorySyncCursor`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InventorySyncCursor {
-    /// The project it stopped in.
+    /// The project a run is in.
     pub project_id: Uuid,
     /// The last device done there.
     pub after_device_id: Option<Uuid>,
 }
 
-/// One project's matched devices, a page at a time: the device to carry on after when the time
-/// ran out before the project was done.
+/// The matched devices of the project `from` names, a page at a time, after those it says are
+/// done. Whether it got to the last one before the time ran out.
 async fn sync_project(
     pool: &PgPool,
-    project_id: Uuid,
-    mut after: Option<Uuid>,
+    from: InventorySyncCursor,
+    place: &Mutex<Option<InventorySyncCursor>>,
     now: &(dyn Fn() -> DateTime<Utc> + Sync),
     is_out_of_time: &(dyn Fn() -> bool + Sync),
     summary: &mut InventorySyncSummary,
-) -> Result<Option<Uuid>, sqlx::Error> {
+) -> Result<bool, sqlx::Error> {
+    let InventorySyncCursor {
+        project_id,
+        after_device_id: mut after,
+    } = from;
     loop {
         let rows = matched_devices_page(pool, project_id, after, now()).await?;
         let at = now();
@@ -546,106 +550,79 @@ async fn sync_project(
         summary.updated_devices +=
             merge_discovered_details(pool, project_id, &patches, WhenHeld::Leave).await?;
         if (rows.len() as i64) < INVENTORY_SYNC_PAGE_SIZE {
-            return Ok(None);
+            return Ok(true);
         }
         after = rows.last().map(|row| row.device_id);
+        *place.lock() = Some(InventorySyncCursor {
+            project_id,
+            after_device_id: after,
+        });
         if is_out_of_time() {
-            return Ok(after);
+            return Ok(false);
         }
     }
 }
 
-/// One run, from `cursor` when the last one stopped short (`DiscoveredDeviceInventorySync.run`).
-/// Returns what it did and where the next run carries on.
+/// One run, from `place` when the last one did not get to the end
+/// (`DiscoveredDeviceInventorySync.run`). The place goes along with the work, so the next run
+/// carries on also when the worker ends this one; it is empty once every project had its turn.
 pub async fn run(
     pool: &PgPool,
-    cursor: Option<InventorySyncCursor>,
+    place: &Mutex<Option<InventorySyncCursor>>,
     now: &(dyn Fn() -> DateTime<Utc> + Sync),
     budget: std::time::Duration,
-) -> Result<(InventorySyncSummary, Option<InventorySyncCursor>), sqlx::Error> {
+) -> Result<InventorySyncSummary, sqlx::Error> {
     let started = std::time::Instant::now();
     let is_out_of_time = || started.elapsed() >= budget;
     let mut summary = InventorySyncSummary::default();
+    let mut due: Vec<InventorySyncCursor> = place.lock().iter().copied().collect();
     let mut after_project: Option<Uuid> = None;
-    if let Some(resume) = cursor {
-        summary.projects += 1;
-        match sync_project(
-            pool,
-            resume.project_id,
-            resume.after_device_id,
-            now,
-            &is_out_of_time,
-            &mut summary,
-        )
-        .await
-        {
-            Ok(Some(stopped)) => {
-                summary.is_cut_short = true;
-                return Ok((
-                    summary,
-                    Some(InventorySyncCursor {
-                        project_id: resume.project_id,
-                        after_device_id: Some(stopped),
-                    }),
-                ));
-            }
-            Ok(None) => {}
-            Err(err) => {
-                summary.failed_projects += 1;
-                tracing::error!(
-                    "Discovered devices: copying what the list knows onto the monitored devices of project {} failed. It is tried again next run: {err}",
-                    resume.project_id
-                );
-            }
-        }
-        after_project = Some(resume.project_id);
-    }
+    let mut is_last_page = false;
     loop {
-        let projects = projects_page(pool, after_project).await?;
-        for project_id in &projects {
+        for from in due {
+            *place.lock() = Some(from);
             if is_out_of_time() {
                 summary.is_cut_short = true;
-                return Ok((
-                    summary,
-                    Some(InventorySyncCursor {
-                        project_id: *project_id,
-                        after_device_id: None,
-                    }),
-                ));
+                return Ok(summary);
             }
             summary.projects += 1;
-            match sync_project(pool, *project_id, None, now, &is_out_of_time, &mut summary).await {
-                Ok(Some(stopped)) => {
+            match sync_project(pool, from, place, now, &is_out_of_time, &mut summary).await {
+                Ok(true) => {}
+                Ok(false) => {
                     summary.is_cut_short = true;
-                    return Ok((
-                        summary,
-                        Some(InventorySyncCursor {
-                            project_id: *project_id,
-                            after_device_id: Some(stopped),
-                        }),
-                    ));
+                    return Ok(summary);
                 }
-                Ok(None) => {}
                 Err(err) => {
                     summary.failed_projects += 1;
                     tracing::error!(
-                        "Discovered devices: copying what the list knows onto the monitored devices of project {project_id} failed. It is tried again next run: {err}"
+                        "Discovered devices: copying what the list knows onto the monitored devices of project {} failed. It is tried again next run: {err}",
+                        from.project_id
                     );
                 }
             }
+            after_project = Some(from.project_id);
         }
-        if (projects.len() as i64) < INVENTORY_SYNC_PROJECTS_PER_PAGE {
-            return Ok((summary, None));
+        if is_last_page {
+            *place.lock() = None;
+            return Ok(summary);
         }
-        after_project = projects.last().copied();
+        let projects = projects_page(pool, after_project).await?;
+        is_last_page = (projects.len() as i64) < INVENTORY_SYNC_PROJECTS_PER_PAGE;
+        due = projects
+            .into_iter()
+            .map(|project_id| InventorySyncCursor {
+                project_id,
+                after_device_id: None,
+            })
+            .collect();
     }
 }
 
-/// Runs [`run`] as the job, carrying on next run where a run cut short stopped.
+/// Runs [`run`] as the job, each run from where the last one was.
 #[derive(Debug)]
 struct SyncDiscoveredDeviceInventory {
     deps: ExecutorDeps,
-    cursor: Mutex<Option<InventorySyncCursor>>,
+    place: Mutex<Option<InventorySyncCursor>>,
 }
 
 #[async_trait]
@@ -655,21 +632,18 @@ impl DomainJobExecutor for SyncDiscoveredDeviceInventory {
         _spec: &'static JobSpec,
         ctx: &WorkerJobContext,
     ) -> Result<JobExecutionResult, HandlerError> {
-        let resume = self.cursor.lock().take();
-        let (summary, next) = run(
+        let ran = run(
             &self.deps.pool,
-            resume,
+            &self.place,
             &Utc::now,
             INVENTORY_SYNC_TIME_BUDGET,
-        )
-        .await
-        .map_err(|err| {
+        );
+        let summary = ran.await.map_err(|err| {
             tracing::error!(
                 "Discovered devices: copying what the list knows onto monitored devices failed."
             );
             failed(err)
         })?;
-        *self.cursor.lock() = next;
         let failures = if summary.failed_projects > 0 {
             format!(
                 "; {} failed and are tried again next run",
@@ -710,7 +684,7 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
         SYNC_DISCOVERED_DEVICE_INVENTORY,
         Arc::new(SyncDiscoveredDeviceInventory {
             deps: deps.clone(),
-            cursor: Mutex::new(None),
+            place: Mutex::new(None),
         }),
     );
 }
@@ -939,7 +913,7 @@ mod tests {
         register_executors(&mut reg, &deps);
         let exec = SyncDiscoveredDeviceInventory {
             deps,
-            cursor: Mutex::new(None),
+            place: Mutex::new(None),
         };
         if let Some(spec) =
             ou_workers::catalog::find_job_spec(SYNC_DISCOVERED_DEVICE_INVENTORY, false).or_else(

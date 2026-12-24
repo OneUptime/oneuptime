@@ -109,6 +109,8 @@ use crate::features::{Composition, SharedWiring, WiringParts};
 use crate::{auth, core_domain, health};
 
 mod ai_executors;
+#[cfg(test)]
+mod job_time_limits;
 mod monitor_and_video;
 mod monitor_test_results;
 

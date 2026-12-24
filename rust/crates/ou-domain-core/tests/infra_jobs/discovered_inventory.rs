@@ -6,9 +6,15 @@
 //! worked out again from them (`refreshManufacturer`), as the Devices list reads it.
 
 use crate::support::{deps, keyless, run_job, TestResult};
-use ou_domain_core::infra_jobs::discovered_inventory::SYNC_DISCOVERED_DEVICE_INVENTORY;
+use chrono::Utc;
+use ou_domain_core::infra_jobs::discovered_inventory::{
+    run, INVENTORY_SYNC_PAGE_SIZE, INVENTORY_SYNC_TIME_BUDGET, SYNC_DISCOVERED_DEVICE_INVENTORY,
+};
+use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::{PgConnection, PgPool};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use tokio::sync::Notify;
 use uuid::Uuid;
 
 async fn insert_device(
@@ -184,6 +190,89 @@ async fn the_lists_maker_and_name_are_copied_onto_the_device_it_matches() -> Tes
         manufacturer(&pool, camera).await?,
         None,
         "nothing names the camera's maker any more"
+    );
+    Ok(())
+}
+
+/// The project `id` with `count` monitored devices, each with its row on the list.
+async fn insert_project_with_devices(
+    conn: &mut PgConnection,
+    id: Uuid,
+    count: i64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "name", "slug", "version")
+           VALUES ($1, 'Retail', 'retail-' || $1::uuid::text, 1)"#,
+    )
+    .bind(id)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query(
+        r#"WITH "macs" AS (
+             SELECT lpad(to_hex(n), 12, '0') AS "mac" FROM generate_series(1, $2::bigint) n
+           ), "devices" AS (
+             INSERT INTO "NetworkDevice" ("projectId", "name", "slug", "hostname", "macAddress", "version")
+             SELECT $1, "mac", gen_random_uuid()::text, 'register-' || "mac", "mac", 1 FROM "macs"
+           )
+           INSERT INTO "NetworkEndpoint" ("projectId", "macAddress", "vendor", "lastSeenAt",
+             "attachedNetworkDeviceId", "version")
+           SELECT $1, "mac", 'Verifone', now(), gen_random_uuid(), 1 FROM "macs""#,
+    )
+    .bind(id)
+    .bind(count)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+async fn devices_with_details(pool: &PgPool) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT count(*) FROM "NetworkDevice" WHERE "discoveredDetails" IS NOT NULL"#,
+    )
+    .fetch_one(pool)
+    .await
+}
+
+/// The worker ends a run whose job's time is up, wherever it is (#17576). The next one goes on
+/// from there, so the last projects get their turn however often that happens.
+#[tokio::test]
+async fn a_run_goes_on_where_the_worker_ended_the_last_one() -> TestResult {
+    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mut conn = keyless(&db).await?;
+    // Projects are gone through in the order of their ids.
+    for (id, devices) in [(1, INVENTORY_SYNC_PAGE_SIZE + 1), (2, 1), (3, 1)] {
+        insert_project_with_devices(&mut conn, Uuid::from_u128(id), devices).await?;
+    }
+    let place = Mutex::new(None);
+    // The first run is ended as it reads the second page of the first project, the second one
+    // as it reads the second project.
+    for done in [INVENTORY_SYNC_PAGE_SIZE, INVENTORY_SYNC_PAGE_SIZE + 1] {
+        // A page looks at the clock twice: when it is read, and for what it writes.
+        let looks = AtomicUsize::new(0);
+        let is_at_the_next_page = Notify::new();
+        let now = || {
+            if looks.fetch_add(1, Ordering::Relaxed) == 2 {
+                is_at_the_next_page.notify_one();
+            }
+            Utc::now()
+        };
+        tokio::select! {
+            biased;
+            () = is_at_the_next_page.notified() => {}
+            ran = run(&pool, &place, &now, INVENTORY_SYNC_TIME_BUDGET) => {
+                return Err(format!("nobody ended the run: {ran:?}").into());
+            }
+        }
+        assert_eq!(devices_with_details(&pool).await?, done);
+    }
+    let last = run(&pool, &place, &Utc::now, INVENTORY_SYNC_TIME_BUDGET).await?;
+    assert_eq!(last.projects, 2, "the second project and the third");
+    let all = INVENTORY_SYNC_PAGE_SIZE + 3;
+    assert_eq!(devices_with_details(&pool).await?, all);
+    assert_eq!(
+        *place.lock(),
+        None,
+        "the next run starts at the first project"
     );
     Ok(())
 }
