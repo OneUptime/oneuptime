@@ -39,9 +39,10 @@ use ou_telemetry::otlp_http::{
 };
 use ou_telemetry::pipelines::is_reserved_metric_name;
 use ou_telemetry::resource_entities::{attribute_texts, extract_resource_entity_keys};
-use ou_telemetry::span_repair::apply_span_repairs;
+use ou_telemetry::span_repair::{apply_span_repairs, repair_request};
 use ou_telemetry::special_logs::apply_special_log_parsers;
 use serde_json::{json, Value};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 /// Default telemetry retention period in days when no per-project/service override applies.
@@ -416,6 +417,7 @@ pub fn materialize_otlp_traces_to_json(
 ) -> (Vec<Value>, Vec<Value>) {
     let mut spans_out = Vec::new();
     let mut exc_out = Vec::new();
+    let req = repair_request(Cow::Borrowed(req));
     for rs in &req.resource_spans {
         let effective_res =
             ensure_service_resource(rs.resource.as_ref(), pinned_service, header_service);
