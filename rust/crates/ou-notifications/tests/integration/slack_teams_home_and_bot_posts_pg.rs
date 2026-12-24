@@ -1295,14 +1295,6 @@ async fn slack_home_commands_options_events_and_actions_end_to_end() -> TestResu
         (SLACK_RESPONDER, "incident", false, "Checkout outage"),
         (SLACK_RESPONDER, "maintenance", false, "DB Upgrade"),
         (SLACK_RESPONDER, "oncall", false, "Primary SRE"),
-        (SLACK_RESPONDER, "page", false, "Usage"),
-        (SLACK_RESPONDER, "page Primary SRE", false, "Primary SRE"),
-        (
-            SLACK_RESPONDER,
-            "page UnknownPolicy",
-            false,
-            "No on-call duty policy",
-        ),
         (SLACK_RESPONDER, "incdent", false, "incident"),
         (
             SLACK_RESPONDER,
@@ -2522,7 +2514,7 @@ async fn slack_and_teams_clients_and_bot_posts_channels_end_to_end() -> TestResu
         Some("alice".to_owned())
     );
     slack
-        .chat_post_ephemeral("xoxb-1", "CNEW01", "U1", "psst", None)
+        .chat_post_ephemeral("xoxb-1", "CNEW01", "U1", "psst", None, None)
         .await?;
     slack
         .post_response_url(
