@@ -94,7 +94,7 @@ use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -499,6 +499,8 @@ pub struct Evaluation {
 struct CheckedMonitor {
     project_id: Uuid,
     identity: MonitorIdentity,
+    /// What its labels and custom fields say of it, for its metrics.
+    resource_attributes: BTreeMap<String, String>,
     steps: Value,
     monitoring_interval: Option<String>,
     current_status: Option<Uuid>,

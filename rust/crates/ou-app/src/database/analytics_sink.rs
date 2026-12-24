@@ -17,8 +17,9 @@ use ou_domain_incidents::hooks::{IncidentAnalyticsMilestone, MeasuredRecordKind}
 use ou_model_hooks::state_order::{
     reached_built_in, state_list_of_table, to_state_list_row, StateListDefinition, StateListRow,
 };
-use ou_telemetry::measurements::{recompute, resource_attributes, retention_days, MeasuredRecord};
+use ou_telemetry::measurements::{recompute, retention_days, MeasuredRecord};
 use ou_telemetry::metric_catalog::{index_metric_name_service_name_map, MetricTypeEntry};
+use ou_telemetry::resource_attributes::resource_attributes;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -289,7 +290,7 @@ impl RecordMetrics {
                             JOIN "User" u ON u."_id" = j."userId" AND u."deletedAt" IS NULL
                             WHERE j."incidentId" = i."_id" AND j."deletedAt" IS NULL
                             ORDER BY u."_id") AS owner_user_ids,
-                      ARRAY(SELECT COALESCE(NULLIF(u."name", ''), u."email", '') FROM "IncidentOwnerUser" j
+                      ARRAY(SELECT COALESCE(u."name", '') FROM "IncidentOwnerUser" j
                             JOIN "User" u ON u."_id" = j."userId" AND u."deletedAt" IS NULL
                             WHERE j."incidentId" = i."_id" AND j."deletedAt" IS NULL
                             ORDER BY u."_id") AS owner_user_names,
