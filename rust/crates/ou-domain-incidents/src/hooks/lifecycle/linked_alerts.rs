@@ -111,6 +111,14 @@ impl LinkedAlong {
     }
 }
 
+/// Whether an incident takes the alerts linked to it anywhere in the state it is in now.
+pub(crate) async fn takes_alerts_along(
+    pool: &PgPool,
+    incident: &WorkspaceRecord,
+) -> Result<bool, DbError> {
+    Ok(Lead::read(pool, incident).await?.is_some())
+}
+
 /// Has an alert that was linked just now follow its incident, which may be acknowledged or
 /// resolved already.
 pub(crate) async fn follow_as_linked(
@@ -240,7 +248,8 @@ impl Lead {
     }
 
     /// The change that moves an alert, as it and the other incidents it is linked to are now, where
-    /// the incident takes it. OneUptime moves it: its owners are not told (`isOwnerNotified`).
+    /// the incident takes it: none once it is not linked to the incident. OneUptime moves it: its
+    /// owners are not told (`isOwnerNotified`).
     async fn change_of(&self, pool: &PgPool, alert_id: Uuid) -> Result<Option<PgRow>, DbError> {
         let found: Option<(Uuid, Vec<Uuid>)> = sqlx::query_as(
             r#"SELECT a."currentAlertStateId",
@@ -251,7 +260,10 @@ impl Lead {
                             WHERE link."alertId" = a."_id" AND link."incidentId" <> $3
                               AND link."projectId" = $2 AND link."deletedAt" IS NULL)
                FROM "Alert" a
-               WHERE a."_id" = $1 AND a."projectId" = $2 AND a."deletedAt" IS NULL"#,
+               WHERE a."_id" = $1 AND a."projectId" = $2 AND a."deletedAt" IS NULL
+                 AND EXISTS (SELECT 1 FROM "IncidentAlert" own
+                             WHERE own."alertId" = a."_id" AND own."incidentId" = $3
+                               AND own."projectId" = $2 AND own."deletedAt" IS NULL)"#,
         )
         .bind(alert_id)
         .bind(self.project_id)
