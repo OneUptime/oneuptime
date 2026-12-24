@@ -795,3 +795,6 @@ pub fn register_executors_with_ai(
         )),
     );
 }
+
+#[cfg(test)]
+mod behind_a_proxy_tests;
