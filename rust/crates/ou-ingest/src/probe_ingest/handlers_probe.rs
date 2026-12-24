@@ -713,13 +713,17 @@ pub(super) async fn network_device_list(
     };
     let requested_limit =
         network_device_poll_request_limit(data.get("limit"), state.network_device_poll_fetch_limit);
-    let supports_v3_ctx = probe_has_capability(&data, "snmp-v3-context")
-        || probe_has_capability(&data, "SnmpV3Context");
     let poll_started_at = Utc::now();
-    let (devices, is_full_batch) = work
-        .claim_network_devices(&probe.id, requested_limit, supports_v3_ctx, poll_started_at)
+    let claimed = work
+        .claim_network_devices(
+            &probe.id,
+            requested_limit,
+            DevicePollCapabilities::from_request(&data),
+            poll_started_at,
+        )
         .await
         .map_err(|err| work_store_failure(&err))?;
+    let is_full_batch = claimed.is_full_batch;
     // A full batch to a probe from before #9499, which asks once a minute:
     // the fetch limit, not the devices' own intervals, decides how often its
     // fleet is polled. A probe that asks again while devices are due is
@@ -733,7 +737,7 @@ pub(super) async fn network_device_list(
         );
     }
 
-    if devices.is_empty() {
+    if claimed.claimed == 0 {
         let next_due = work
             .next_network_device_due_at(&probe.id, poll_started_at)
             .await
@@ -762,7 +766,7 @@ pub(super) async fn network_device_list(
 
     Ok((
         StatusCode::OK,
-        Json(json!({ "devices": devices, "isFullBatch": is_full_batch })),
+        Json(json!({ "devices": claimed.devices, "isFullBatch": is_full_batch })),
     )
         .into_response())
 }
@@ -895,20 +899,25 @@ pub(super) async fn network_device_diagnostic_list(
         .filter(|&n| n >= 1)
         .unwrap_or(MAX_NETWORK_DEVICE_DIAGNOSTIC_CLAIM);
     let poll_started_at = Utc::now();
-    let jobs = work
-        .claim_network_device_diagnostics(&probe.id, limit, poll_started_at)
+    let claimed = work
+        .claim_network_device_diagnostics(
+            &probe.id,
+            limit,
+            DiagnosticCapabilities::from_request(&data),
+            poll_started_at,
+        )
         .await
         .map_err(|err| work_store_failure(&err))?;
     record_pending_work_hint(
         &state,
         &probe.id,
         pending_work_feature::NETWORK_DEVICE_DIAGNOSTICS,
-        !jobs.is_empty(),
+        claimed.claimed > 0,
         poll_started_at,
         None,
     )
     .await;
-    Ok((StatusCode::OK, Json(json!({ "diagnostics": jobs }))).into_response())
+    Ok((StatusCode::OK, Json(json!({ "diagnostics": claimed.jobs }))).into_response())
 }
 
 pub(super) async fn network_device_diagnostic_ingest(

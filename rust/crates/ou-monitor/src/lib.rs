@@ -80,6 +80,7 @@ pub mod retry_hints;
 pub mod schedule;
 pub mod server_process_watch;
 mod silent_series;
+pub mod snmp_oid_list;
 pub mod snmp_rates;
 pub mod snmp_tables;
 pub mod snmp_transceivers;

@@ -23,6 +23,9 @@ use std::time::{Duration, Instant};
 use tokio::sync::{oneshot, Notify, Semaphore};
 
 #[cfg(test)]
+#[path = "network_device_contract_tests.rs"]
+mod contract_tests;
+#[cfg(test)]
 #[path = "network_device_coverage_tests.rs"]
 mod coverage_tests;
 

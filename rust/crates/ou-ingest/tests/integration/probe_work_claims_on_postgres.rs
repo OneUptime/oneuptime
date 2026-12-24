@@ -343,7 +343,6 @@ async fn network_device_diagnostic_discovery_packet_capture_and_snmp_trap_work_o
     assert_eq!(d1["collectTransceivers"], json!(true));
     assert_eq!(d1["collectEndpoints"], json!(true));
     assert_eq!(d1["snmpMonitor"]["communityString"], "ro-community-99");
-    assert_eq!(d1["snmpMonitor"]["collectEndpoints"], json!(true));
     assert_eq!(d1["snmpMonitor"]["oids"][0]["name"], "cpu5s");
     assert_eq!(d1["snmpMonitor"]["tables"][0]["key"], "bgpPeers");
     assert_eq!(
@@ -434,7 +433,12 @@ async fn network_device_diagnostic_discovery_packet_capture_and_snmp_trap_work_o
     let (st, diag_resp) = post_json(
         &router,
         "/probe/network-device-diagnostic/list",
-        json!({ "probeId": probe_id.to_string(), "probeKey": probe_key, "limit": 5 }),
+        json!({
+            "probeId": probe_id.to_string(),
+            "probeKey": probe_key,
+            "limit": 5,
+            "probeCapabilities": ["snmpWalk"],
+        }),
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
@@ -443,7 +447,10 @@ async fn network_device_diagnostic_discovery_packet_capture_and_snmp_trap_work_o
         .ok_or("missing diagnostics")?;
     assert_eq!(diags.len(), 1);
     assert_eq!(diags[0]["id"], diag_id.to_string());
-    assert_eq!(diags[0]["snmpWalk"]["communityString"], "ro-community-99");
+    assert_eq!(
+        diags[0]["snmpMonitor"]["communityString"],
+        "ro-community-99"
+    );
     assert_eq!(diags[0]["snmpWalk"]["rootOid"], "1.3.6.1.2.1.1");
     assert_eq!(diags[0]["snmpWalk"]["afterOid"], "1.3.6.1.2.1.1.3");
     let diag_status: String =

@@ -1,14 +1,16 @@
-//! Network Device SNMP hydration for monitor steps (`NetworkDeviceHydrationUtil.ts`).
+//! What a probe is told to read a network device with (`NetworkDeviceHydrationUtil.ts`): for the
+//! devices it polls, for the steps of Network Device monitors and of their tests, and for SNMP
+//! walks.
 //!
-//! Resolves SNMP connection credentials for `Network Device` monitors and monitor tests
-//! following Node's inheritance chain:
-//! 1. Device's own `snmpCredentialProfileId` (if set and readable),
-//! 2. Device's own inline SNMP columns (`snmpCommunityString` or `snmpV3Username`/`snmpV3Auth`),
-//! 3. Device's site (`NetworkSite.snmpCredentialProfileId`) walking up parent sites.
+//! The first of these that holds usable credentials is taken:
+//! 1. the device's own SNMP columns,
+//! 2. the credential profile the device names,
+//! 3. the default credential profile of the device's own site. A site above it is not asked.
 //!
-//! Encrypted credential columns (`snmpCommunityString`, `snmpV3AuthKey`, `snmpV3PrivKey`)
-//! are revealed with [`KeySecrets`]. Devices whose credential lookup fails are left
-//! unhydrated rather than falling back to `"public"`.
+//! The traps of a device are read with every SNMPv3 login among them ([`SnmpV3Login`]).
+//!
+//! A server is upgraded before its probes, so everything here is written as the probes of the
+//! releases before read it, the version of SNMP above all ([`snmp_version_for_probes`]).
 
 use crate::criteria::stored_id;
 use crate::monitor_keys::KeySecrets;
@@ -17,12 +19,32 @@ use ou_domain_core::network_parity::{
     parse_snmp_auth_protocol, parse_snmp_priv_protocol, parse_snmp_security_level,
 };
 use serde_json::{json, Map, Value};
+use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 /// The longest SNMPv3 user name (`MAX_SNMP_USER_NAME_LENGTH`).
 const MAX_SNMP_USER_NAME_LENGTH: usize = 32;
+
+/// How long a probe waits for one answer of a device, which has no setting for it.
+const SNMP_REQUEST_TIMEOUT_IN_MS: u32 = 5_000;
+
+/// The version of SNMP as every probe reads it: `1`, `2c` or `3` (`SnmpVersionUtil.parse`). The
+/// columns hold `V1`, `V2c` or `V3`, and a probe of release 18 takes those for `2c`: it would
+/// poll an SNMPv3 device in clear text, with the community `public`.
+pub fn snmp_version_for_probes(stored: Option<&str>) -> &'static str {
+    match stored
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "1" | "v1" => "1",
+        "3" | "v3" => "3",
+        _ => "2c",
+    }
+}
 
 /// SNMP credential carrier resolved from a device or credential profile.
 #[derive(Clone, Default)]
@@ -50,12 +72,29 @@ impl std::fmt::Debug for SnmpCredentialCarrier {
 }
 
 impl SnmpCredentialCarrier {
+    /// The credentials in the columns that a device and a credential profile both have.
+    fn from_row(row: &PgRow, secrets: &KeySecrets) -> Result<Self, sqlx::Error> {
+        let secret = |column: &str| -> Result<Option<String>, sqlx::Error> {
+            let stored: Option<String> = row.try_get(column)?;
+            Ok(stored.and_then(|stored| secrets.reveal(&stored)))
+        };
+        Ok(Self {
+            snmp_version: row.try_get("snmpVersion")?,
+            snmp_community_string: secret("snmpCommunityString")?,
+            snmp_port: row.try_get("snmpPort")?,
+            snmp_v3_security_level: row.try_get("snmpV3SecurityLevel")?,
+            snmp_v3_username: row.try_get("snmpV3Username")?,
+            snmp_v3_auth_protocol: row.try_get("snmpV3AuthProtocol")?,
+            snmp_v3_auth_key: secret("snmpV3AuthKey")?,
+            snmp_v3_priv_protocol: row.try_get("snmpV3PrivProtocol")?,
+            snmp_v3_priv_key: secret("snmpV3PrivKey")?,
+            legacy_snmp_v3_auth: None,
+        })
+    }
+
     /// Whether its version is SNMPv3, however that is written (`SnmpVersionUtil.isV3`).
     pub fn is_v3(&self) -> bool {
-        self.snmp_version
-            .as_deref()
-            .map(str::trim)
-            .is_some_and(|version| version.eq_ignore_ascii_case("v3") || version == "3")
+        snmp_version_for_probes(self.snmp_version.as_deref()) == "3"
     }
 
     /// Whether this carrier holds usable credentials for its SNMP version.
@@ -75,6 +114,13 @@ impl SnmpCredentialCarrier {
                 .as_deref()
                 .is_some_and(|c| !c.trim().is_empty())
         }
+    }
+
+    /// The SNMPv3 context `name` as a session with these credentials opens it: none over v1 and
+    /// v2c, which have no contexts (`getSnmpV3ContextName`).
+    pub fn snmp_v3_context<'a>(&self, name: Option<&'a str>) -> Option<&'a str> {
+        name.map(str::trim)
+            .filter(|name| !name.is_empty() && self.is_v3())
     }
 }
 
@@ -151,16 +197,15 @@ pub fn build_snmp_v3_auth(carrier: &SnmpCredentialCarrier) -> Option<Value> {
     {
         let mut obj = Map::new();
         obj.insert("username".to_string(), Value::String(username.to_string()));
-        if let Some(level) = carrier
+        let level = carrier
             .snmp_v3_security_level
             .as_deref()
             .filter(|s| !s.trim().is_empty())
-        {
-            obj.insert(
-                "securityLevel".to_string(),
-                Value::String(level.to_string()),
-            );
-        }
+            .unwrap_or("noAuthNoPriv");
+        obj.insert(
+            "securityLevel".to_string(),
+            Value::String(level.to_string()),
+        );
         if let Some(proto) = carrier
             .snmp_v3_auth_protocol
             .as_deref()
@@ -212,17 +257,14 @@ pub fn build_snmp_monitor_config(
     monitor_interfaces: bool,
     snmp_v3_context_name: Option<&str>,
 ) -> Value {
-    let version = carrier
-        .snmp_version
-        .clone()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "V2c".to_string());
+    let version = snmp_version_for_probes(carrier.snmp_version.as_deref());
     let port = carrier.snmp_port.filter(|&p| p > 0).unwrap_or(161);
 
     let mut config = Map::new();
     config.insert("hostname".to_string(), Value::String(hostname.to_string()));
     config.insert("port".to_string(), json!(port));
-    config.insert("snmpVersion".to_string(), Value::String(version));
+    config.insert("snmpVersion".to_string(), json!(version));
+    config.insert("timeout".to_string(), json!(SNMP_REQUEST_TIMEOUT_IN_MS));
     config.insert("oids".to_string(), Value::Array(oids));
     config.insert(
         "monitorInterfaces".to_string(),
@@ -239,71 +281,73 @@ pub fn build_snmp_monitor_config(
         );
     }
     if let Some(mut v3_auth) = build_snmp_v3_auth(carrier) {
-        if let Some(ctx) = snmp_v3_context_name
-            .map(str::trim)
-            .filter(|c| !c.is_empty())
-        {
-            if let Some(v3_obj) = v3_auth.as_object_mut() {
-                v3_obj.insert("contextName".to_string(), Value::String(ctx.to_string()));
-            }
+        if let (Some(context), Some(v3_obj)) = (
+            carrier.snmp_v3_context(snmp_v3_context_name),
+            v3_auth.as_object_mut(),
+        ) {
+            v3_obj.insert(
+                "contextName".to_string(),
+                Value::String(context.to_string()),
+            );
         }
         config.insert("snmpV3Auth".to_string(), v3_auth);
     }
     Value::Object(config)
 }
 
-#[derive(Debug)]
-struct LoadedDevice {
-    id: Uuid,
-    project_id: Uuid,
-    hostname: Option<String>,
+/// How a network device's row says it is read over SNMP.
+#[derive(Debug, Clone)]
+pub struct SnmpDevice {
+    pub id: Uuid,
+    pub project_id: Uuid,
+    /// Where it is reached; empty when nobody has said.
+    pub hostname: String,
+    /// The SNMPv3 context it is read in, a logical switch for example.
+    pub snmp_v3_context_name: Option<String>,
+    /// Its own credentials, which may be none.
+    pub own_credentials: SnmpCredentialCarrier,
     site_id: Option<Uuid>,
     credential_profile_id: Option<Uuid>,
-    snmp_v3_context_name: Option<String>,
-    carrier: SnmpCredentialCarrier,
 }
 
-/// Hydrates `snmpMonitor` onto every `Network Device` step in `monitors`
-/// (each a serialized probe monitor/test JSON object) by batch-loading `"NetworkDevice"`,
-/// `"NetworkSite"`, and `"NetworkSnmpCredentialProfile"` rows from PostgreSQL
-/// (`NetworkDeviceHydrationUtil.hydrateNetworkDeviceMonitors`).
-pub async fn hydrate_network_device_monitors(
+impl SnmpDevice {
+    /// Reads a row of `"NetworkDevice"` that has the columns of [`load_snmp_devices`].
+    pub fn from_row(row: &PgRow, secrets: &KeySecrets) -> Result<Self, sqlx::Error> {
+        let legacy_snmp_v3_auth = row
+            .try_get::<Option<Value>, _>("snmpV3Auth")?
+            .map(|stored| secrets.reveal_json("NetworkDevice", "snmpV3Auth", &stored));
+        Ok(Self {
+            id: row.try_get("_id")?,
+            project_id: row.try_get("projectId")?,
+            hostname: row
+                .try_get::<Option<String>, _>("hostname")?
+                .map(|hostname| hostname.trim().to_string())
+                .unwrap_or_default(),
+            snmp_v3_context_name: row.try_get("snmpV3ContextName")?,
+            own_credentials: SnmpCredentialCarrier {
+                legacy_snmp_v3_auth,
+                ..SnmpCredentialCarrier::from_row(row, secrets)?
+            },
+            site_id: row.try_get("siteId")?,
+            credential_profile_id: row.try_get("snmpCredentialProfileId")?,
+        })
+    }
+
+    /// Whether other rows than its own decide what it is read with: it has no usable credentials
+    /// itself, and a profile or a site that may.
+    pub fn inherits_credentials(&self) -> bool {
+        !self.own_credentials.has_usable_credentials()
+            && (self.credential_profile_id.is_some() || self.site_id.is_some())
+    }
+}
+
+/// Reads the network devices `ids` as [`SnmpDevice`]s, by id; one that is deleted is left out.
+pub async fn load_snmp_devices(
     pool: &PgPool,
-    key_secrets: &KeySecrets,
-    monitors: &mut [Value],
-) -> Result<(), sqlx::Error> {
-    // 1. Collect all referenced networkDeviceIds across Network Device monitors.
-    let mut device_ids: Vec<Uuid> = Vec::new();
-    let mut seen: HashSet<Uuid> = HashSet::new();
-
-    for monitor in monitors.iter() {
-        if monitor.get("monitorType").and_then(Value::as_str) != Some("Network Device") {
-            continue;
-        }
-        let Some(steps) = monitor
-            .pointer("/monitorSteps/value/monitorStepsInstanceArray")
-            .and_then(Value::as_array)
-        else {
-            continue;
-        };
-        for step in steps {
-            if let Some(did) =
-                stored_id(step.pointer("/value/networkDeviceMonitor/networkDeviceId"))
-                    .and_then(|s| Uuid::parse_str(&s).ok())
-            {
-                if seen.insert(did) {
-                    device_ids.push(did);
-                }
-            }
-        }
-    }
-
-    if device_ids.is_empty() {
-        return Ok(());
-    }
-
-    // 2. Batch-load NetworkDevice rows.
-    let device_rows = sqlx::query(
+    secrets: &KeySecrets,
+    ids: &[Uuid],
+) -> Result<HashMap<Uuid, SnmpDevice>, sqlx::Error> {
+    let rows = sqlx::query(
         r#"SELECT "_id", "projectId", "hostname", "siteId", "snmpCredentialProfileId",
                   "snmpVersion", "snmpCommunityString", "snmpPort",
                   "snmpV3SecurityLevel", "snmpV3Username", "snmpV3AuthProtocol",
@@ -312,246 +356,263 @@ pub async fn hydrate_network_device_monitors(
            FROM "NetworkDevice"
            WHERE "_id" = ANY($1::uuid[]) AND "deletedAt" IS NULL"#,
     )
-    .bind(&device_ids)
+    .bind(ids)
     .fetch_all(pool)
     .await?;
+    rows.iter()
+        .map(|row| SnmpDevice::from_row(row, secrets).map(|device| (device.id, device)))
+        .collect()
+}
 
-    let mut devices: HashMap<Uuid, LoadedDevice> = HashMap::new();
-    let mut profile_ids: HashSet<Uuid> = HashSet::new();
-    let mut site_ids_to_walk: HashSet<Uuid> = HashSet::new();
+/// What a batch of devices may inherit credentials from.
+#[derive(Debug, Default)]
+pub struct InheritedSnmpCredentials {
+    /// The default credential profile of each site that names one.
+    site_profiles: HashMap<Uuid, Uuid>,
+    /// Credential profiles by id, each with its project.
+    profiles: HashMap<Uuid, (Uuid, SnmpCredentialCarrier)>,
+}
 
-    for row in device_rows {
-        let id: Uuid = row.try_get("_id")?;
-        let project_id: Uuid = row.try_get("projectId")?;
-        let credential_profile_id: Option<Uuid> = row.try_get("snmpCredentialProfileId")?;
-        let site_id: Option<Uuid> = row.try_get("siteId")?;
-        if let Some(pid) = credential_profile_id {
-            profile_ids.insert(pid);
-        }
-        if let Some(sid) = site_id {
-            site_ids_to_walk.insert(sid);
-        }
-
-        let reveal_opt = |col: &str| -> Result<Option<String>, sqlx::Error> {
-            let raw: Option<String> = row.try_get(col)?;
-            Ok(raw.and_then(|s| key_secrets.reveal(&s)))
-        };
-
-        let carrier = SnmpCredentialCarrier {
-            snmp_version: row.try_get("snmpVersion")?,
-            snmp_community_string: reveal_opt("snmpCommunityString")?,
-            snmp_port: row.try_get("snmpPort")?,
-            snmp_v3_security_level: row.try_get("snmpV3SecurityLevel")?,
-            snmp_v3_username: row.try_get("snmpV3Username")?,
-            snmp_v3_auth_protocol: row.try_get("snmpV3AuthProtocol")?,
-            snmp_v3_auth_key: reveal_opt("snmpV3AuthKey")?,
-            snmp_v3_priv_protocol: row.try_get("snmpV3PrivProtocol")?,
-            snmp_v3_priv_key: reveal_opt("snmpV3PrivKey")?,
-            legacy_snmp_v3_auth: row
-                .try_get::<Option<Value>, _>("snmpV3Auth")?
-                .map(|stored| key_secrets.reveal_json("NetworkDevice", "snmpV3Auth", &stored)),
-        };
-
-        devices.insert(
-            id,
-            LoadedDevice {
-                id,
-                project_id,
-                hostname: row.try_get("hostname")?,
-                site_id,
-                credential_profile_id,
-                snmp_v3_context_name: row.try_get("snmpV3ContextName")?,
-                carrier,
-            },
-        );
+impl InheritedSnmpCredentials {
+    /// Reads the profiles that `devices` name and those their sites name, to know what each is
+    /// [read with](Self::credentials_of). Devices with usable credentials of their own need
+    /// nothing read.
+    pub async fn load<'a>(
+        pool: &PgPool,
+        secrets: &KeySecrets,
+        devices: impl IntoIterator<Item = &'a SnmpDevice>,
+    ) -> Result<Self, sqlx::Error> {
+        let inheriting = devices
+            .into_iter()
+            .filter(|device| device.inherits_credentials());
+        let (site_ids, profile_ids) = named_by(inheriting);
+        Self::read(pool, secrets, site_ids, profile_ids).await
     }
 
-    // 3. Walk up NetworkSite hierarchy (bounded to 8 levels) to collect site profiles.
-    let mut sites: HashMap<Uuid, (Uuid, Option<Uuid>, Option<Uuid>)> = HashMap::new();
-    let mut frontier: Vec<Uuid> = site_ids_to_walk.into_iter().collect();
-    for _ in 0..8 {
-        if frontier.is_empty() {
-            break;
-        }
-        let rows = sqlx::query(
-            r#"SELECT "_id", "projectId", "parentSiteId", "snmpCredentialProfileId"
-               FROM "NetworkSite"
-               WHERE "_id" = ANY($1::uuid[]) AND "deletedAt" IS NULL"#,
-        )
-        .bind(&frontier)
-        .fetch_all(pool)
-        .await?;
-        frontier.clear();
-        for row in rows {
-            let sid: Uuid = row.try_get("_id")?;
-            let pid: Uuid = row.try_get("projectId")?;
-            let parent: Option<Uuid> = row.try_get("parentSiteId")?;
-            let prof: Option<Uuid> = row.try_get("snmpCredentialProfileId")?;
-            if let Some(pr) = prof {
-                profile_ids.insert(pr);
-            }
-            if let Some(p) = parent {
-                if !sites.contains_key(&p) {
-                    frontier.push(p);
-                }
-            }
-            sites.insert(sid, (pid, parent, prof));
-        }
+    /// Reads the profiles that `devices` name and those their sites name, whatever credentials
+    /// the devices have themselves, to know [all of them](Self::all_credentials_of), and with
+    /// them the profiles `profile_ids`.
+    pub async fn load_all<'a>(
+        pool: &PgPool,
+        secrets: &KeySecrets,
+        devices: impl IntoIterator<Item = &'a SnmpDevice>,
+        mut profile_ids: HashSet<Uuid>,
+    ) -> Result<Self, sqlx::Error> {
+        let (site_ids, of_devices) = named_by(devices);
+        profile_ids.extend(of_devices);
+        Self::read(pool, secrets, site_ids, profile_ids).await
     }
 
-    // 4. Load all referenced NetworkSnmpCredentialProfile rows.
-    let mut profiles: HashMap<Uuid, (Uuid, SnmpCredentialCarrier)> = HashMap::new();
-    if !profile_ids.is_empty() {
-        let prof_list: Vec<Uuid> = profile_ids.into_iter().collect();
-        let rows = sqlx::query(
-            r#"SELECT "_id", "projectId", "snmpVersion", "snmpCommunityString", "snmpPort",
-                      "snmpV3SecurityLevel", "snmpV3Username", "snmpV3AuthProtocol",
-                      "snmpV3AuthKey", "snmpV3PrivProtocol", "snmpV3PrivKey"
-               FROM "NetworkSnmpCredentialProfile"
-               WHERE "_id" = ANY($1::uuid[]) AND "deletedAt" IS NULL"#,
-        )
-        .bind(&prof_list)
-        .fetch_all(pool)
-        .await?;
-        for row in rows {
-            let id: Uuid = row.try_get("_id")?;
-            let pid: Uuid = row.try_get("projectId")?;
-            let reveal_opt = |col: &str| -> Result<Option<String>, sqlx::Error> {
-                let raw: Option<String> = row.try_get(col)?;
-                Ok(raw.and_then(|s| key_secrets.reveal(&s)))
-            };
-            profiles.insert(
-                id,
-                (
-                    pid,
-                    SnmpCredentialCarrier {
-                        snmp_version: row.try_get("snmpVersion")?,
-                        snmp_community_string: reveal_opt("snmpCommunityString")?,
-                        snmp_port: row.try_get("snmpPort")?,
-                        snmp_v3_security_level: row.try_get("snmpV3SecurityLevel")?,
-                        snmp_v3_username: row.try_get("snmpV3Username")?,
-                        snmp_v3_auth_protocol: row.try_get("snmpV3AuthProtocol")?,
-                        snmp_v3_auth_key: reveal_opt("snmpV3AuthKey")?,
-                        snmp_v3_priv_protocol: row.try_get("snmpV3PrivProtocol")?,
-                        snmp_v3_priv_key: reveal_opt("snmpV3PrivKey")?,
-                        legacy_snmp_v3_auth: None,
-                    },
-                ),
+    async fn read(
+        pool: &PgPool,
+        secrets: &KeySecrets,
+        site_ids: HashSet<Uuid>,
+        mut profile_ids: HashSet<Uuid>,
+    ) -> Result<Self, sqlx::Error> {
+        let site_profiles = load_site_profiles(pool, site_ids).await?;
+        profile_ids.extend(site_profiles.values());
+        Ok(Self {
+            site_profiles,
+            profiles: load_snmp_profiles(pool, secrets, profile_ids).await?,
+        })
+    }
+
+    /// The credentials `device` is read with, or `None` when neither it nor what it inherits
+    /// from has any that are usable (`resolveSnmpCredentials`).
+    pub fn credentials_of(&self, device: &SnmpDevice) -> Option<SnmpCredentialCarrier> {
+        self.all_credentials_of(device).first().copied().cloned()
+    }
+
+    /// Every usable credential of `device`, in the order a poll prefers them: its own, those of
+    /// the profile it names, and those of the default profile of its site.
+    pub fn all_credentials_of<'a>(
+        &'a self,
+        device: &'a SnmpDevice,
+    ) -> Vec<&'a SnmpCredentialCarrier> {
+        let own = Some(&device.own_credentials).filter(|own| own.has_usable_credentials());
+        let of_profile =
+            |id: Option<Uuid>| id.and_then(|id| self.credentials_of_profile(device.project_id, id));
+        let site_profile = device
+            .site_id
+            .and_then(|id| self.site_profiles.get(&id))
+            .copied();
+        [
+            own,
+            of_profile(device.credential_profile_id),
+            of_profile(site_profile),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    /// The credentials of the profile `id` when they are usable, for a device or a site of
+    /// `project_id`. A profile of another project is never used, whoever names it.
+    pub fn credentials_of_profile(
+        &self,
+        project_id: Uuid,
+        id: Uuid,
+    ) -> Option<&SnmpCredentialCarrier> {
+        let (owner, credentials) = self.profiles.get(&id)?;
+        if *owner != project_id {
+            tracing::error!(
+                profile_id = %id,
+                project_id = %project_id,
+                "a network device or a site names an SNMP credential profile of another project; its credentials are not used"
             );
+            return None;
         }
+        credentials.has_usable_credentials().then_some(credentials)
     }
+}
 
-    // 5. Hydrate each Network Device monitor step.
+/// The sites that `devices` are on, and the profiles that they name themselves.
+fn named_by<'a>(
+    devices: impl IntoIterator<Item = &'a SnmpDevice>,
+) -> (HashSet<Uuid>, HashSet<Uuid>) {
+    let mut site_ids = HashSet::new();
+    let mut profile_ids = HashSet::new();
+    for device in devices {
+        site_ids.extend(device.site_id);
+        profile_ids.extend(device.credential_profile_id);
+    }
+    (site_ids, profile_ids)
+}
+
+/// Reads the default credential profiles that the network sites `ids` name, by site.
+async fn load_site_profiles(
+    pool: &PgPool,
+    ids: HashSet<Uuid>,
+) -> Result<HashMap<Uuid, Uuid>, sqlx::Error> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let ids: Vec<Uuid> = ids.into_iter().collect();
+    let rows: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        r#"SELECT "_id", "snmpCredentialProfileId"
+           FROM "NetworkSite"
+           WHERE "_id" = ANY($1::uuid[]) AND "snmpCredentialProfileId" IS NOT NULL
+             AND "deletedAt" IS NULL"#,
+    )
+    .bind(&ids)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().collect())
+}
+
+/// Reads the credential profiles `ids`, each with its project.
+async fn load_snmp_profiles(
+    pool: &PgPool,
+    secrets: &KeySecrets,
+    ids: HashSet<Uuid>,
+) -> Result<HashMap<Uuid, (Uuid, SnmpCredentialCarrier)>, sqlx::Error> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let ids: Vec<Uuid> = ids.into_iter().collect();
+    let rows = sqlx::query(
+        r#"SELECT "_id", "projectId", "snmpVersion", "snmpCommunityString", "snmpPort",
+                  "snmpV3SecurityLevel", "snmpV3Username", "snmpV3AuthProtocol",
+                  "snmpV3AuthKey", "snmpV3PrivProtocol", "snmpV3PrivKey"
+           FROM "NetworkSnmpCredentialProfile"
+           WHERE "_id" = ANY($1::uuid[]) AND "deletedAt" IS NULL"#,
+    )
+    .bind(&ids)
+    .fetch_all(pool)
+    .await?;
+    rows.iter()
+        .map(|row| {
+            Ok((
+                row.try_get("_id")?,
+                (
+                    row.try_get("projectId")?,
+                    SnmpCredentialCarrier::from_row(row, secrets)?,
+                ),
+            ))
+        })
+        .collect()
+}
+
+/// The network device a step of a Network Device monitor checks.
+fn device_of_step(step: &Value) -> Option<Uuid> {
+    stored_id(step.pointer("/value/networkDeviceMonitor/networkDeviceId"))
+        .and_then(|id| Uuid::parse_str(&id).ok())
+}
+
+/// The steps of `monitor` when it is a Network Device monitor.
+fn network_device_steps(monitor: &mut Value) -> &mut [Value] {
+    if monitor.get("monitorType").and_then(Value::as_str) != Some("Network Device") {
+        return &mut [];
+    }
+    monitor
+        .pointer_mut("/monitorSteps/value/monitorStepsInstanceArray")
+        .and_then(Value::as_array_mut)
+        .map(Vec::as_mut_slice)
+        .unwrap_or_default()
+}
+
+/// Writes `snmpMonitor` into every step of the Network Device monitors, or of their tests, in
+/// `monitors`: the address and the credentials of the device the step checks, which a probe
+/// cannot read itself (`hydrateNetworkDeviceMonitors`). A step whose device is gone, or is
+/// another project's, is left as it is.
+pub async fn hydrate_network_device_monitors(
+    pool: &PgPool,
+    key_secrets: &KeySecrets,
+    monitors: &mut [Value],
+) -> Result<(), sqlx::Error> {
+    let device_ids: HashSet<Uuid> = monitors
+        .iter_mut()
+        .flat_map(|monitor| network_device_steps(monitor).iter())
+        .filter_map(device_of_step)
+        .collect();
+    if device_ids.is_empty() {
+        return Ok(());
+    }
+    let device_ids: Vec<Uuid> = device_ids.into_iter().collect();
+    let devices = load_snmp_devices(pool, key_secrets, &device_ids).await?;
+    let inherited = InheritedSnmpCredentials::load(pool, key_secrets, devices.values()).await?;
+
     for monitor in monitors.iter_mut() {
-        if monitor.get("monitorType").and_then(Value::as_str) != Some("Network Device") {
-            continue;
-        }
         let monitor_project_id =
-            stored_id(monitor.get("projectId")).and_then(|s| Uuid::parse_str(&s).ok());
-        let Some(steps) = monitor
-            .pointer_mut("/monitorSteps/value/monitorStepsInstanceArray")
-            .and_then(Value::as_array_mut)
-        else {
-            continue;
-        };
-
-        for step in steps {
-            let Some(data) = step.get_mut("value").and_then(Value::as_object_mut) else {
-                continue;
-            };
-            let Some(ndm) = data.get("networkDeviceMonitor").and_then(Value::as_object) else {
-                continue;
-            };
-            let Some(device_id) =
-                stored_id(ndm.get("networkDeviceId")).and_then(|s| Uuid::parse_str(&s).ok())
+            stored_id(monitor.get("projectId")).and_then(|id| Uuid::parse_str(&id).ok());
+        for step in network_device_steps(monitor) {
+            let Some(device) =
+                device_of_step(step)
+                    .and_then(|id| devices.get(&id))
+                    .filter(|device| {
+                        !device.hostname.is_empty()
+                            && monitor_project_id.is_none_or(|id| id == device.project_id)
+                    })
             else {
                 continue;
             };
-            let Some(device) = devices.get(&device_id) else {
-                continue;
-            };
-            // Tenant boundary: never hydrate a device from another project.
-            if monitor_project_id.is_some_and(|mpid| mpid != device.project_id) {
-                continue;
-            }
-            let Some(hostname) = device
-                .hostname
-                .as_deref()
-                .map(str::trim)
-                .filter(|h| !h.is_empty())
-            else {
-                continue;
-            };
-
-            let Some(resolved_carrier) = resolve_device_carrier(device, &sites, &profiles) else {
-                tracing::warn!(
-                    device_id = %device.id,
-                    "could not resolve SNMP credentials for device; leaving step unhydrated"
-                );
-                continue;
-            };
-
-            let oids = ndm
-                .get("oids")
+            let asked = step.pointer("/value/networkDeviceMonitor");
+            let oids = asked
+                .and_then(|asked| asked.get("oids"))
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default();
-            let monitor_interfaces = ndm.get("monitorInterfaces") != Some(&Value::Bool(false));
-
-            let snmp_cfg = build_snmp_monitor_config(
-                hostname,
-                resolved_carrier,
+            let monitor_interfaces =
+                asked.and_then(|asked| asked.get("monitorInterfaces")) != Some(&Value::Bool(false));
+            // A device without usable credentials is asked with what it has, so the probe says
+            // what the device answers to that.
+            let credentials = inherited
+                .credentials_of(device)
+                .unwrap_or_else(|| device.own_credentials.clone());
+            let config = build_snmp_monitor_config(
+                &device.hostname,
+                &credentials,
                 oids,
                 monitor_interfaces,
                 device.snmp_v3_context_name.as_deref(),
             );
-            data.insert("snmpMonitor".to_string(), snmp_cfg);
+            if let Some(data) = step.get_mut("value").and_then(Value::as_object_mut) {
+                data.insert("snmpMonitor".to_string(), config);
+            }
         }
     }
 
     Ok(())
-}
-
-fn resolve_device_carrier<'a>(
-    device: &'a LoadedDevice,
-    sites: &HashMap<Uuid, (Uuid, Option<Uuid>, Option<Uuid>)>,
-    profiles: &'a HashMap<Uuid, (Uuid, SnmpCredentialCarrier)>,
-) -> Option<&'a SnmpCredentialCarrier> {
-    // 1. Explicit device credential profile.
-    if let Some(prof_id) = device.credential_profile_id {
-        if let Some((pid, carrier)) = profiles.get(&prof_id) {
-            if *pid == device.project_id && carrier.has_usable_credentials() {
-                return Some(carrier);
-            }
-        }
-    }
-    // 2. Device's own inline SNMP columns.
-    if device.carrier.has_usable_credentials() {
-        return Some(&device.carrier);
-    }
-    // 3. Site hierarchy fallback.
-    let mut cursor = device.site_id;
-    let mut visited = HashSet::new();
-    while let Some(sid) = cursor {
-        if !visited.insert(sid) {
-            break;
-        }
-        let Some(&(pid, parent, prof_id)) = sites.get(&sid) else {
-            break;
-        };
-        if pid != device.project_id {
-            break;
-        }
-        if let Some(pr_id) = prof_id {
-            if let Some((pr_pid, carrier)) = profiles.get(&pr_id) {
-                if *pr_pid == device.project_id && carrier.has_usable_credentials() {
-                    return Some(carrier);
-                }
-            }
-        }
-        cursor = parent;
-    }
-    None
 }
 
 #[cfg(test)]
@@ -609,7 +670,115 @@ mod tests {
         };
         assert!(!empty_ver.has_usable_credentials());
         let cfg_def = build_snmp_monitor_config("edge-rtr", &empty_ver, vec![], false, None);
-        assert_eq!(cfg_def["snmpVersion"], "V2c");
+        assert_eq!(cfg_def["snmpVersion"], "2c");
         assert_eq!(cfg_def["port"], 161);
+        assert_eq!(cfg_def["timeout"], 5000);
+    }
+
+    #[test]
+    fn a_probe_is_told_the_version_as_1_2c_or_3_however_it_is_stored() {
+        for (stored, told) in [
+            (Some("V1"), "1"),
+            (Some("v1"), "1"),
+            (Some("1"), "1"),
+            (Some("V2c"), "2c"),
+            (Some("v2c"), "2c"),
+            (Some("2c"), "2c"),
+            (Some("V3"), "3"),
+            (Some(" v3 "), "3"),
+            (Some("3"), "3"),
+            (Some(""), "2c"),
+            (Some("unknown"), "2c"),
+            (None, "2c"),
+        ] {
+            let credentials = SnmpCredentialCarrier {
+                snmp_version: stored.map(str::to_string),
+                snmp_v3_username: Some("netops".to_string()),
+                ..SnmpCredentialCarrier::default()
+            };
+            let config = build_snmp_monitor_config("10.0.0.1", &credentials, vec![], true, None);
+            assert_eq!(config["snmpVersion"], told, "{stored:?}");
+            // Only SNMPv3 is read with a user name alone.
+            assert_eq!(credentials.has_usable_credentials(), told == "3");
+        }
+    }
+
+    #[test]
+    fn a_context_is_told_over_snmp_v3_only() {
+        let of_version = |version: &str| SnmpCredentialCarrier {
+            snmp_version: Some(version.to_string()),
+            snmp_community_string: Some("read-only".to_string()),
+            snmp_v3_username: Some("netops".to_string()),
+            ..SnmpCredentialCarrier::default()
+        };
+        let told = |version: &str, context: &str| {
+            let config = build_snmp_monitor_config(
+                "10.0.0.1",
+                &of_version(version),
+                vec![],
+                true,
+                Some(context),
+            );
+            config.pointer("/snmpV3Auth/contextName").cloned()
+        };
+        assert_eq!(told("V3", " VF:20 "), Some(json!("VF:20")));
+        assert_eq!(told("V3", "  "), None);
+        assert_eq!(told("V2c", "VF:20"), None);
+        // A user name without a level is one without authentication.
+        let config = build_snmp_monitor_config("10.0.0.1", &of_version("V3"), vec![], true, None);
+        assert_eq!(config["snmpV3Auth"]["securityLevel"], "noAuthNoPriv");
+    }
+
+    #[test]
+    fn a_device_is_read_with_its_own_credentials_then_its_profiles_then_its_sites() {
+        let community = |text: &str| SnmpCredentialCarrier {
+            snmp_community_string: Some(text.to_string()),
+            ..SnmpCredentialCarrier::default()
+        };
+        let [project, other_project] = [Uuid::new_v4(), Uuid::new_v4()];
+        let [profile, site_profile, foreign_profile] =
+            [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+        let [site, site_without_profile] = [Uuid::new_v4(), Uuid::new_v4()];
+        let inherited = InheritedSnmpCredentials {
+            profiles: HashMap::from([
+                (profile, (project, community("profile"))),
+                (site_profile, (project, community("site"))),
+                (foreign_profile, (other_project, community("foreign"))),
+            ]),
+            site_profiles: HashMap::from([(site, site_profile)]),
+        };
+        let device =
+            |own: &SnmpCredentialCarrier, profile: Option<Uuid>, site: Option<Uuid>| SnmpDevice {
+                id: Uuid::new_v4(),
+                project_id: project,
+                hostname: "10.0.0.1".to_string(),
+                snmp_v3_context_name: None,
+                own_credentials: own.clone(),
+                site_id: site,
+                credential_profile_id: profile,
+            };
+        let read_with = |own: &SnmpCredentialCarrier, profile: Option<Uuid>, site: Option<Uuid>| {
+            inherited
+                .credentials_of(&device(own, profile, site))
+                .and_then(|credentials| credentials.snmp_community_string)
+        };
+        let (own, none) = (community("own"), SnmpCredentialCarrier::default());
+
+        assert_eq!(
+            read_with(&own, Some(profile), Some(site)).as_deref(),
+            Some("own")
+        );
+        assert_eq!(
+            read_with(&none, Some(profile), Some(site)).as_deref(),
+            Some("profile")
+        );
+        assert_eq!(read_with(&none, None, Some(site)).as_deref(), Some("site"));
+        // Nothing comes from a site without a profile or from a profile of another project.
+        assert_eq!(read_with(&none, None, Some(site_without_profile)), None);
+        assert_eq!(read_with(&none, Some(foreign_profile), None), None);
+        assert_eq!(
+            read_with(&none, Some(foreign_profile), Some(site)).as_deref(),
+            Some("site")
+        );
     }
 }
