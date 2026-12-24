@@ -12,13 +12,12 @@
 //! - `POST /telemetry/profiles/monitor-preview`
 //! - `POST /telemetry/profiles/trace-presence`
 //!
-//! Hydrates frameless `ProfileSampleItemV3` rows from `ProfileStackV1` via
-//! [`crate::pprof::hydrate_profile_sample_rows`] and parses `"function@file:line"` frames
-//! (leaf-first in storage, root-first in flamegraphs) via [`crate::pprof::parse_frame`].
+//! What a window's samples hold is read by [`ou_telemetry::profile_stacks`] and counted into
+//! functions by [`ou_telemetry::profile_functions`], for these routes as for OneUptime AI's
+//! tools.
 
 use crate::caller::RequestCaller;
-use crate::pprof::{hydrate_profile_sample_rows, parse_frame};
-use crate::profile_trees::{answer_with_trees, CallTree, Frame, Time, TimeInBoth};
+use crate::profile_trees::{answer_with_trees, CallTree, Root, Time, TimeInBoth};
 use crate::scope::{TelemetryReadScope, TelemetryServiceFilter};
 use crate::telemetry_api::{
     authorize_guarded_read, extract_opt_string_vec, json_to_u64, validate_attribute_key,
@@ -29,39 +28,29 @@ use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
+use futures::{StreamExt, TryStreamExt};
 use ou_db_ch::{
     format_clickhouse_datetime, parse_datetime_value, rows_with_attribute, ChParamType,
     ParamOptions, QuerySettings, Statement,
 };
-use ou_telemetry::profile_frames::{frame_origin, FrameOrigin};
+use ou_telemetry::profile_frames::ProfileFrame;
+use ou_telemetry::profile_functions::{
+    are_comparable, compare_functions, first_changes, ComparedPart, FunctionChange, FunctionPart,
+    FunctionSort, ProfileFunctions,
+};
+use ou_telemetry::profile_stacks::{NamedFunction, ProfileWindow, WindowTotals};
 use ou_wire::copy_safe_json_value;
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-/// Maximum distinct stacktrace groups fetched per profile aggregation query.
-const MAX_STACK_GROUPS: usize = 5000;
 /// Maximum services compared in `/telemetry/profiles/service-hot-spots`.
 const MAX_HOT_SPOT_SERVICES: usize = 6;
-
-#[derive(Debug, Clone)]
-struct HydratedStackGroup {
-    frames_root_first: Vec<Frame>,
-    total_value: u64,
-    sample_count: u64,
-}
-
-#[derive(Debug, Clone)]
-struct FunctionAggregate {
-    function_name: String,
-    file_name: String,
-    line_number: i64,
-    frame_type: String,
-    self_value: u64,
-    total_value: u64,
-    sample_count: u64,
-    own_value: u64,
-}
+/// How many of them are read at once.
+const HOT_SPOTS_AT_ONCE: usize = 3;
+/// How many functions are named of each, by what they took themselves, before those of the
+/// application's own code.
+const HOT_SPOT_FUNCTIONS: usize = 10;
 
 fn extract_profile_types(body: &Map<String, Value>) -> Vec<String> {
     let mut out = extract_opt_string_vec(body, "profileTypes").unwrap_or_default();
@@ -90,218 +79,96 @@ fn opt_datetime(body: &Map<String, Value>, key: &str) -> Option<DateTime<Utc>> {
     body.get(key).and_then(|v| parse_datetime_value(v).ok())
 }
 
-struct SampleQueryFilter<'a> {
-    project_id: &'a str,
-    service_filter: &'a TelemetryServiceFilter,
-    profile_id: Option<&'a str>,
-    trace_id: Option<&'a str>,
-    span_ids: &'a [String],
-    start: Option<DateTime<Utc>>,
-    end: Option<DateTime<Utc>>,
-    profile_types: &'a [String],
-}
-
-async fn fetch_hydrated_stack_groups(
-    state: &AnalyticsApiState,
-    filter: &SampleQueryFilter<'_>,
-) -> Result<(Vec<HydratedStackGroup>, u64, u64, bool), AnalyticsApiError> {
-    let mut stmt = Statement::from_sql(
-        "SELECT stacktraceHash, any(stacktrace) AS stacktrace, \
-         any(frameTypes) AS frameTypes, sum(value) AS totalValue, count() AS sampleCount FROM ",
-    );
-    stmt.push_identifier(state.client.database());
-    stmt.push_sql(".ProfileSampleItemV3 WHERE projectId = ");
-    stmt.push_param(ChParamType::String, filter.project_id.to_string());
-    if let Some(start) = filter.start {
-        stmt.push_sql(" AND time >= ");
-        stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(start));
-    }
-    if let Some(end) = filter.end {
-        stmt.push_sql(" AND time <= ");
-        stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(end));
-    }
-    stmt.push_sql(" AND retentionDate >= now()");
-    filter
-        .service_filter
-        .append_to_statement(&mut stmt, "primaryEntityId");
-    if let Some(pid) = filter.profile_id {
-        stmt.push_sql(" AND profileId = ");
-        stmt.push_text_param(pid, ParamOptions::plain());
-    }
-    if let Some(tid) = filter.trace_id {
-        stmt.push_sql(" AND traceId = ");
-        stmt.push_text_param(tid, ParamOptions::plain());
-    }
-    if !filter.span_ids.is_empty() {
-        stmt.push_sql(" AND spanId IN ");
-        stmt.push_text_array_param(filter.span_ids, ParamOptions::plain());
-    }
-    if !filter.profile_types.is_empty() {
-        stmt.push_sql(" AND profileType IN ");
-        stmt.push_text_array_param(filter.profile_types, ParamOptions::plain());
-    }
-    stmt.push_sql(&format!(
-        " GROUP BY stacktraceHash ORDER BY totalValue DESC LIMIT {}",
-        MAX_STACK_GROUPS + 1
-    ));
-
-    let mut rows = state
-        .client
-        .query_statement_json_values(
-            &stmt,
-            &QuerySettings::interactive().with_bound_scan_memory(true),
-        )
-        .await?;
-    let truncated = rows.len() > MAX_STACK_GROUPS;
-    if truncated {
-        rows.truncate(MAX_STACK_GROUPS);
-    }
-
-    // Hydrate frameless samples from `ProfileStackV1`.
-    hydrate_profile_sample_rows(&state.client, Some(filter.project_id), &mut rows).await;
-
-    let mut groups = Vec::with_capacity(rows.len());
-    let mut window_total: u64 = 0;
-    let mut window_sample_count: u64 = 0;
-
-    for row in rows {
-        let Some(obj) = row.as_object() else {
-            continue;
-        };
-        let total_value = json_to_u64(obj.get("totalValue"));
-        let sample_count = json_to_u64(obj.get("sampleCount"));
-        window_total = window_total.saturating_add(total_value);
-        window_sample_count = window_sample_count.saturating_add(sample_count);
-
-        let raw_frames: Vec<&str> = obj
-            .get("stacktrace")
-            .and_then(Value::as_array)
-            .map(|arr| arr.iter().filter_map(Value::as_str).collect())
-            .unwrap_or_default();
-        let raw_types: Vec<&str> = obj
-            .get("frameTypes")
-            .and_then(Value::as_array)
-            .map(|arr| arr.iter().filter_map(Value::as_str).collect())
-            .unwrap_or_default();
-
-        // Storage order is leaf-first; reverse so flamegraphs build root-first.
-        let mut root_first = Vec::with_capacity(raw_frames.len());
-        for idx in (0..raw_frames.len()).rev() {
-            let parsed = parse_frame(raw_frames[idx]);
-            let ftype = raw_types.get(idx).copied().unwrap_or("").to_string();
-            root_first.push((
-                parsed.function_name,
-                parsed.file_name,
-                parsed.line_number,
-                ftype,
-            ));
-        }
-
-        groups.push(HydratedStackGroup {
-            frames_root_first: root_first,
-            total_value,
-            sample_count,
-        });
-    }
-
-    Ok((groups, window_total, window_sample_count, truncated))
-}
-
-/// The functions of the stacks, each with the time in its own code, in it and all it calls, and
-/// in its own-code time (`buildFunctionList`): one entry for a function of a file, whatever
-/// lines it was seen at, with the line it was first seen at.
-fn aggregate_functions(groups: &[HydratedStackGroup]) -> Vec<FunctionAggregate> {
-    let mut order: HashMap<(String, String), usize> = HashMap::new();
-    let mut functions: Vec<FunctionAggregate> = Vec::new();
-    for group in groups {
-        let mut seen_in_stack: HashSet<usize> = HashSet::new();
-        // A stack's own-code time goes to the own function nearest its leaf.
-        let mut is_own_code_counted = false;
-        for (depth, (function, file, line, frame_type)) in
-            group.frames_root_first.iter().rev().enumerate()
-        {
-            let at = *order
-                .entry((function.clone(), file.clone()))
-                .or_insert_with(|| {
-                    functions.push(FunctionAggregate {
-                        function_name: function.clone(),
-                        file_name: file.clone(),
-                        line_number: *line,
-                        frame_type: frame_type.clone(),
-                        self_value: 0,
-                        total_value: 0,
-                        sample_count: 0,
-                        own_value: 0,
-                    });
-                    functions.len() - 1
-                });
-            let entry = &mut functions[at];
-            if !is_own_code_counted && frame_origin(file, function, frame_type) == FrameOrigin::Own
-            {
-                entry.own_value = entry.own_value.saturating_add(group.total_value);
-                is_own_code_counted = true;
-            }
-            if seen_in_stack.insert(at) {
-                entry.total_value = entry.total_value.saturating_add(group.total_value);
-                entry.sample_count = entry.sample_count.saturating_add(group.sample_count);
-            }
-            if depth == 0 {
-                entry.self_value = entry.self_value.saturating_add(group.total_value);
-            }
-        }
-    }
-    functions
-}
-
-fn sort_functions(funcs: &mut [FunctionAggregate], sort_by: &str) {
-    funcs.sort_by(|a, b| {
-        let ord = match sort_by {
-            "totalValue" => b.total_value.cmp(&a.total_value),
-            "sampleCount" => b.sample_count.cmp(&a.sample_count),
-            "ownValue" => b.own_value.cmp(&a.own_value),
-            _ => b.self_value.cmp(&a.self_value),
-        };
-        ord.then_with(|| b.total_value.cmp(&a.total_value))
-            .then_with(|| a.function_name.cmp(&b.function_name))
-    });
-}
-
-fn function_agg_to_json(f: &FunctionAggregate) -> Value {
-    json!({
-        "functionName": f.function_name,
-        "fileName": f.file_name,
-        "lineNumber": f.line_number,
-        "selfValue": f.self_value,
-        "totalValue": f.total_value,
-        "sampleCount": f.sample_count,
-        "frameType": f.frame_type,
-        "ownValue": f.own_value,
-    })
-}
-
+/// A window's start and end, where they are given.
 type OptTimeWindow = (Option<DateTime<Utc>>, Option<DateTime<Utc>>);
 
-fn resolve_sample_window(
+/// The services a request asks for, of those its caller may read.
+fn asked_services(scope: &TelemetryReadScope, body: &Map<String, Value>) -> TelemetryServiceFilter {
+    let requested = extract_opt_string_vec(body, "serviceIds");
+    let excluded = extract_opt_string_vec(body, "excludedServiceIds");
+    scope.to_service_filter(requested.as_deref(), excluded.as_deref())
+}
+
+/// The samples of `services` taken between two times, of the types of profiles a request names.
+fn window_of<'a>(
+    st: &'a AnalyticsApiState,
+    project_id: &'a str,
+    services: &TelemetryServiceFilter,
     body: &Map<String, Value>,
-    profile_id: Option<&str>,
-    trace_id: Option<&str>,
-    require_anchor: bool,
-) -> Result<OptTimeWindow, AnalyticsApiError> {
-    let start_opt = opt_datetime(body, "startTime");
-    let end_opt = opt_datetime(body, "endTime");
-    if require_anchor && profile_id.is_none() && trace_id.is_none() && start_opt.is_none() {
-        return Err(AnalyticsApiError::BadData(
-            "One of profileId, traceId, or startTime is required".to_string(),
-        ));
+    (start, end): OptTimeWindow,
+) -> ProfileWindow<'a> {
+    let mut window = ProfileWindow::new(&st.client, project_id);
+    window.taken_between(start, end);
+    services.append_to_statement(&mut window.samples, "primaryEntityId");
+    window.of_types(&extract_profile_types(body));
+    window
+}
+
+/// The samples a request about one window reads: those of the profile, the trace or the spans it
+/// names, in the time it names, or in the last hour when it names no profile and no trace.
+fn asked_window<'a>(
+    st: &'a AnalyticsApiState,
+    project_id: &'a str,
+    scope: &TelemetryReadScope,
+    body: &Map<String, Value>,
+) -> ProfileWindow<'a> {
+    let named = ["profileId", "traceId"].map(|column| (column, opt_non_empty_str(body, column)));
+    let (mut start, mut end) = (
+        opt_datetime(body, "startTime"),
+        opt_datetime(body, "endTime"),
+    );
+    if named.iter().all(|(_, id)| id.is_none()) {
+        let last = end.unwrap_or_else(Utc::now);
+        start = start.or(Some(last - ChronoDuration::hours(1)));
+        end = Some(last);
     }
-    if profile_id.is_none() && trace_id.is_none() {
-        let now = Utc::now();
-        let end = end_opt.unwrap_or(now);
-        let start = start_opt.unwrap_or_else(|| end - ChronoDuration::hours(1));
-        Ok((Some(start), Some(end)))
-    } else {
-        Ok((start_opt, end_opt))
+    let services = asked_services(scope, body);
+    let mut window = window_of(st, project_id, &services, body, (start, end));
+    for (column, id) in named {
+        if let Some(id) = id {
+            window.samples.push_sql(&format!(" AND {column} = "));
+            window.samples.push_text_param(&id, ParamOptions::plain());
+        }
     }
+    let span_ids = extract_opt_string_vec(body, "spanIds").unwrap_or_default();
+    if !span_ids.is_empty() {
+        window.samples.push_sql(" AND spanId IN ");
+        window
+            .samples
+            .push_text_array_param(&span_ids, ParamOptions::plain());
+    }
+    window
+}
+
+/// A window's functions and what all its samples hold.
+fn functions_json(functions: &[FunctionPart], window: WindowTotals) -> Map<String, Value> {
+    let functions: Vec<Value> = functions
+        .iter()
+        .map(|part| {
+            json!({
+                "functionName": part.function,
+                "fileName": part.file,
+                "lineNumber": part.line,
+                "selfValue": part.self_value,
+                "totalValue": part.total_value,
+                "sampleCount": part.sample_count,
+                "frameType": part.frame_type,
+                "ownValue": part.own_value,
+            })
+        })
+        .collect();
+    let mut answer = window_json(window);
+    answer.insert("functions".to_owned(), json!(functions));
+    answer
+}
+
+/// What all the samples of a window hold.
+fn window_json(window: WindowTotals) -> Map<String, Value> {
+    Map::from_iter([
+        ("windowTotal".to_owned(), json!(window.value)),
+        ("windowSampleCount".to_owned(), json!(window.samples)),
+        ("truncated".to_owned(), json!(window.truncated)),
+    ])
 }
 
 /// An answer that is JSON already.
@@ -326,41 +193,19 @@ pub async fn profiles_flamegraph(
     let safe = copy_safe_json_value(&raw_body);
     let body = safe.as_object().cloned().unwrap_or_default();
 
-    let profile_id = opt_non_empty_str(&body, "profileId");
-    let trace_id = opt_non_empty_str(&body, "traceId");
-    let span_ids = extract_opt_string_vec(&body, "spanIds").unwrap_or_default();
-    let profile_types = extract_profile_types(&body);
-    let (start, end) =
-        resolve_sample_window(&body, profile_id.as_deref(), trace_id.as_deref(), false)?;
-    let requested = extract_opt_string_vec(&body, "serviceIds");
-    let excluded = extract_opt_string_vec(&body, "excludedServiceIds");
-    let service_filter = scope.to_service_filter(requested.as_deref(), excluded.as_deref());
-
-    let (groups, _, _, truncated) = fetch_hydrated_stack_groups(
-        &st,
-        &SampleQueryFilter {
-            project_id: &project_id,
-            service_filter: &service_filter,
-            profile_id: profile_id.as_deref(),
-            trace_id: trace_id.as_deref(),
-            span_ids: &span_ids,
-            start,
-            end,
-            profile_types: &profile_types,
-        },
-    )
-    .await?;
-
     let mut tree = CallTree::<Time>::new();
-    for grp in &groups {
-        tree.add_stack(&grp.frames_root_first, |time, ends_here| {
-            time.add(grp.total_value, ends_here);
-        });
-    }
+    let window = asked_window(&st, &project_id, &scope, &body)
+        .read(|stack| {
+            tree.add_stack(stack.frames().rev(), |time, ends_here| {
+                time.add(stack.value, ends_here);
+            });
+        })
+        .await?;
+    tree.count_at_root(|time| time.set_total(window.value));
 
     Ok(json_text(answer_with_trees(
-        Map::from_iter([("truncated".to_owned(), json!(truncated))]),
-        &[("flamegraph", &tree.to_json())],
+        Map::from_iter([("truncated".to_owned(), json!(window.truncated))]),
+        &[("flamegraph", &tree.to_json(Root::ALL))],
     )))
 }
 
@@ -385,7 +230,7 @@ pub async fn profiles_function_list(
 const FUNCTION_LIST_LIMIT: u64 = 500;
 
 /// What `POST /telemetry/profiles/function-list` answers for a caller held to the profiles' read
-/// scope in `project_id`, with at most `max_limit` functions.
+/// scope in `project_id`, with at most `max_limit` functions by what it is sorted by.
 pub(crate) async fn function_list_of(
     st: &AnalyticsApiState,
     project_id: &str,
@@ -396,50 +241,17 @@ pub(crate) async fn function_list_of(
     let safe = copy_safe_json_value(raw_body);
     let body = safe.as_object().cloned().unwrap_or_default();
 
-    let profile_id = opt_non_empty_str(&body, "profileId");
-    let trace_id = opt_non_empty_str(&body, "traceId");
-    let span_ids = extract_opt_string_vec(&body, "spanIds").unwrap_or_default();
-    let profile_types = extract_profile_types(&body);
-    let (start, end) =
-        resolve_sample_window(&body, profile_id.as_deref(), trace_id.as_deref(), false)?;
-    let requested = extract_opt_string_vec(&body, "serviceIds");
-    let excluded = extract_opt_string_vec(&body, "excludedServiceIds");
-    let service_filter = scope.to_service_filter(requested.as_deref(), excluded.as_deref());
-    let sort_by = body
-        .get("sortBy")
-        .and_then(Value::as_str)
-        .unwrap_or("selfValue");
+    let sort = FunctionSort::named(body.get("sortBy").and_then(Value::as_str));
     let limit = body
         .get("limit")
         .and_then(Value::as_u64)
         .unwrap_or(100)
         .clamp(1, max_limit.max(1)) as usize;
 
-    let (groups, window_total, window_sample_count, truncated) = fetch_hydrated_stack_groups(
-        st,
-        &SampleQueryFilter {
-            project_id,
-            service_filter: &service_filter,
-            profile_id: profile_id.as_deref(),
-            trace_id: trace_id.as_deref(),
-            span_ids: &span_ids,
-            start,
-            end,
-            profile_types: &profile_types,
-        },
-    )
-    .await?;
-
-    let mut funcs = aggregate_functions(&groups);
-    sort_functions(&mut funcs, sort_by);
-    funcs.truncate(limit);
-
-    Ok(json!({
-        "functions": funcs.iter().map(function_agg_to_json).collect::<Vec<_>>(),
-        "windowTotal": window_total,
-        "windowSampleCount": window_sample_count,
-        "truncated": truncated,
-    }))
+    let window = asked_window(st, project_id, scope, &body);
+    let (functions, window) = ProfileFunctions::read(&window).await?;
+    let functions = functions.first(limit, sort);
+    Ok(Value::Object(functions_json(&functions, window)))
 }
 
 /// `POST /telemetry/profiles/service-hot-spots`
@@ -474,48 +286,41 @@ pub async fn profiles_service_hot_spots(
     let now = Utc::now();
     let end = opt_datetime(&body, "endTime").unwrap_or(now);
     let start = opt_datetime(&body, "startTime").unwrap_or_else(|| end - ChronoDuration::hours(1));
-    let profile_types = extract_profile_types(&body);
-
-    let mut services_out = Vec::with_capacity(unique_services.len());
-    for svc_id in &unique_services {
-        let svc_filter = scope.to_service_filter(Some(std::slice::from_ref(svc_id)), None);
-        if svc_filter.denies_all() {
-            services_out.push(json!({
-                "serviceId": svc_id,
-                "functions": [],
-                "windowTotal": 0,
-                "windowSampleCount": 0,
-                "truncated": false,
-            }));
-            continue;
-        }
-        let (groups, window_total, window_sample_count, truncated) = fetch_hydrated_stack_groups(
-            &st,
-            &SampleQueryFilter {
-                project_id: &project_id,
-                service_filter: &svc_filter,
-                profile_id: None,
-                trace_id: None,
-                span_ids: &[],
-                start: Some(start),
-                end: Some(end),
-                profile_types: &profile_types,
-            },
-        )
+    let reads: Vec<_> = unique_services
+        .iter()
+        .map(|service_id| {
+            let services = scope.to_service_filter(Some(std::slice::from_ref(service_id)), None);
+            hot_spots_of(&st, &project_id, service_id, services, &body, (start, end))
+        })
+        .collect();
+    let services: Vec<Value> = futures::stream::iter(reads)
+        .buffered(HOT_SPOTS_AT_ONCE)
+        .try_collect()
         .await?;
-        let mut funcs = aggregate_functions(&groups);
-        sort_functions(&mut funcs, "selfValue");
-        funcs.truncate(10);
-        services_out.push(json!({
-            "serviceId": svc_id,
-            "functions": funcs.iter().map(function_agg_to_json).collect::<Vec<_>>(),
-            "windowTotal": window_total,
-            "windowSampleCount": window_sample_count,
-            "truncated": truncated,
-        }));
-    }
 
-    Ok((StatusCode::OK, Json(json!({ "services": services_out }))).into_response())
+    Ok((StatusCode::OK, Json(json!({ "services": services }))).into_response())
+}
+
+/// The functions that took the most of the window of one service, `services` being that one when
+/// the caller may read it.
+async fn hot_spots_of(
+    st: &AnalyticsApiState,
+    project_id: &str,
+    service_id: &str,
+    services: TelemetryServiceFilter,
+    body: &Map<String, Value>,
+    (start, end): (DateTime<Utc>, DateTime<Utc>),
+) -> Result<Value, AnalyticsApiError> {
+    let (functions, window) = if services.denies_all() {
+        Default::default()
+    } else {
+        let window = window_of(st, project_id, &services, body, (Some(start), Some(end)));
+        ProfileFunctions::read(&window).await?
+    };
+    let functions = functions.first(HOT_SPOT_FUNCTIONS, FunctionSort::SelfValue);
+    let mut answer = functions_json(&functions, window);
+    answer.insert("serviceId".to_owned(), json!(service_id));
+    Ok(Value::Object(answer))
 }
 
 /// `POST /telemetry/profiles/service-activity`
@@ -608,56 +413,35 @@ pub async fn profiles_diff_flamegraph(
         .or_else(|| opt_datetime(&body, "startTime"))
         .unwrap_or_else(|| comparison_end - ChronoDuration::hours(1));
 
-    let profile_types = extract_profile_types(&body);
-    let requested = extract_opt_string_vec(&body, "serviceIds");
-    let excluded = extract_opt_string_vec(&body, "excludedServiceIds");
-    let service_filter = scope.to_service_filter(requested.as_deref(), excluded.as_deref());
+    let services = asked_services(&scope, &body);
+    let window =
+        |start, end| window_of(&st, &project_id, &services, &body, (Some(start), Some(end)));
 
-    let (base_groups, _, _, base_trunc) = fetch_hydrated_stack_groups(
-        &st,
-        &SampleQueryFilter {
-            project_id: &project_id,
-            service_filter: &service_filter,
-            profile_id: None,
-            trace_id: None,
-            span_ids: &[],
-            start: Some(baseline_start),
-            end: Some(baseline_end),
-            profile_types: &profile_types,
-        },
-    )
-    .await?;
-
-    let (comp_groups, _, _, comp_trunc) = fetch_hydrated_stack_groups(
-        &st,
-        &SampleQueryFilter {
-            project_id: &project_id,
-            service_filter: &service_filter,
-            profile_id: None,
-            trace_id: None,
-            span_ids: &[],
-            start: Some(comparison_start),
-            end: Some(comparison_end),
-            profile_types: &profile_types,
-        },
-    )
-    .await?;
-
+    // The later window first: a function that moved is shown at the line it is at now.
     let mut tree = CallTree::<TimeInBoth>::new();
-    for grp in &base_groups {
-        tree.add_stack(&grp.frames_root_first, |time, ends_here| {
-            time.baseline.add(grp.total_value, ends_here);
-        });
-    }
-    for grp in &comp_groups {
-        tree.add_stack(&grp.frames_root_first, |time, ends_here| {
-            time.comparison.add(grp.total_value, ends_here);
-        });
-    }
+    let comparison = window(comparison_start, comparison_end)
+        .read(|stack| {
+            tree.add_stack(stack.frames().rev(), |time, ends_here| {
+                time.comparison.add(stack.value, ends_here);
+            });
+        })
+        .await?;
+    let baseline = window(baseline_start, baseline_end)
+        .read(|stack| {
+            tree.add_stack(stack.frames().rev(), |time, ends_here| {
+                time.baseline.add(stack.value, ends_here);
+            });
+        })
+        .await?;
+    tree.count_at_root(|time| {
+        time.baseline.set_total(baseline.value);
+        time.comparison.set_total(comparison.value);
+    });
 
+    let truncated = baseline.truncated || comparison.truncated;
     Ok(json_text(answer_with_trees(
-        Map::from_iter([("truncated".to_owned(), json!(base_trunc || comp_trunc))]),
-        &[("diffFlamegraph", &tree.to_json())],
+        Map::from_iter([("truncated".to_owned(), json!(truncated))]),
+        &[("diffFlamegraph", &tree.to_json(Root::ALL))],
     )))
 }
 
@@ -696,100 +480,66 @@ pub(crate) async fn function_focus_of(
     let safe = copy_safe_json_value(raw_body);
     let body = safe.as_object().cloned().unwrap_or_default();
 
-    let target_fn = opt_non_empty_str(&body, "functionName").unwrap_or_default();
-    let target_file = body
-        .get("fileName")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("")
-        .to_string();
-
-    let profile_id = opt_non_empty_str(&body, "profileId");
-    let trace_id = opt_non_empty_str(&body, "traceId");
-    let span_ids = extract_opt_string_vec(&body, "spanIds").unwrap_or_default();
-    let profile_types = extract_profile_types(&body);
-    let (start, end) =
-        resolve_sample_window(&body, profile_id.as_deref(), trace_id.as_deref(), false)?;
-    let requested = extract_opt_string_vec(&body, "serviceIds");
-    let excluded = extract_opt_string_vec(&body, "excludedServiceIds");
-    let service_filter = scope.to_service_filter(requested.as_deref(), excluded.as_deref());
-
-    let (groups, window_total, window_sample_count, truncated) = fetch_hydrated_stack_groups(
-        st,
-        &SampleQueryFilter {
-            project_id,
-            service_filter: &service_filter,
-            profile_id: profile_id.as_deref(),
-            trace_id: trace_id.as_deref(),
-            span_ids: &span_ids,
-            start,
-            end,
-            profile_types: &profile_types,
-        },
-    )
-    .await?;
+    let text = |key: &str| body.get(key).and_then(Value::as_str);
+    let function = NamedFunction {
+        name: text("functionName").unwrap_or_default(),
+        file: text("fileName"),
+    };
+    if function.name.is_empty() && function.file.is_none_or(str::is_empty) {
+        return Err(AnalyticsApiError::BadData(
+            "functionName is required".to_owned(),
+        ));
+    }
 
     let mut callers = CallTree::<Time>::new();
     let mut callees = CallTree::<Time>::new();
-    let mut total_value: u64 = 0;
-    let mut self_value: u64 = 0;
-    let mut sample_count: u64 = 0;
-    let mut resolved_file = target_file.clone();
-    let mut resolved_line: i64 = 0;
+    // Its file, its line and its type in the heaviest stack through it.
+    let mut found: Option<(String, u32, String)> = None;
+    let (window, totals) = asked_window(st, project_id, scope, &body)
+        .read_function(&function, |stack| {
+            // The call nearest the root: what the function called from there, itself again
+            // included, is below it, and each stack is counted once.
+            let is_it = |(frame, _): (ProfileFrame<'_>, &str)| function.is_in(&frame);
+            let Some(at) = stack.frames().rposition(is_it) else {
+                return;
+            };
+            if let Some((frame, frame_type)) = stack.frames().nth(at) {
+                let (_, line, _) = found.get_or_insert_with(|| {
+                    (frame.file.to_owned(), frame.line, frame_type.to_owned())
+                });
+                if *line == 0 {
+                    *line = frame.line;
+                }
+            }
+            let count = |time: &mut Time, ends_here| time.add(stack.value, ends_here);
+            callers.add_stack(stack.frames().skip(at + 1).take(max_frames), count);
+            callees.add_stack(stack.frames().take(at).rev().take(max_frames), count);
+        })
+        .await?;
 
-    for grp in &groups {
-        let matched_idx = grp.frames_root_first.iter().position(|(f, file, _, _)| {
-            !target_fn.is_empty()
-                && f == &target_fn
-                && (target_file.is_empty() || file == &target_file)
-        });
-        let Some(pos) = matched_idx else {
-            continue;
-        };
-        let (_, ref matched_file, matched_line, _) = grp.frames_root_first[pos];
-        if resolved_file.is_empty() {
-            resolved_file = matched_file.clone();
-        }
-        if resolved_line == 0 {
-            resolved_line = matched_line;
-        }
-        total_value = total_value.saturating_add(grp.total_value);
-        sample_count = sample_count.saturating_add(grp.sample_count);
-        if pos + 1 == grp.frames_root_first.len() {
-            self_value = self_value.saturating_add(grp.total_value);
-        }
-
-        let count = |time: &mut Time, ends_here| time.add(grp.total_value, ends_here);
-        // Callers tree walks upward from the focused function toward the root (reversed prefix).
-        let caller_chain: Vec<Frame> = grp.frames_root_first[..pos]
-            .iter()
-            .rev()
-            .take(max_frames)
-            .cloned()
-            .collect();
-        callers.add_stack(&caller_chain, count);
-
-        // Callees tree walks downward from the focused function toward the leaf.
-        let callee_chain = &grp.frames_root_first[pos + 1..];
-        callees.add_stack(&callee_chain[..callee_chain.len().min(max_frames)], count);
+    let (file, line, frame_type) = found.unwrap_or_default();
+    let root = Root {
+        function: function.name,
+        file: function.file.unwrap_or(&file),
+        frame_type: &frame_type,
+    };
+    for tree in [&mut callers, &mut callees] {
+        tree.count_at_root(|time| time.set_total(totals.total_value));
     }
-
-    let fields = Map::from_iter([
-        ("functionName".to_owned(), json!(target_fn)),
-        ("fileName".to_owned(), json!(resolved_file)),
-        ("lineNumber".to_owned(), json!(resolved_line)),
-        ("totalValue".to_owned(), json!(total_value)),
-        ("selfValue".to_owned(), json!(self_value)),
-        ("sampleCount".to_owned(), json!(sample_count)),
-        ("windowTotal".to_owned(), json!(window_total)),
-        ("windowSampleCount".to_owned(), json!(window_sample_count)),
-        ("truncated".to_owned(), json!(truncated)),
+    let mut fields = window_json(window);
+    fields.extend([
+        ("functionName".to_owned(), json!(root.function)),
+        ("fileName".to_owned(), json!(root.file)),
+        ("lineNumber".to_owned(), json!(line)),
+        ("totalValue".to_owned(), json!(totals.total_value)),
+        ("selfValue".to_owned(), json!(totals.self_value)),
+        ("sampleCount".to_owned(), json!(totals.samples)),
     ]);
     Ok(answer_with_trees(
         fields,
         &[
-            ("callers", &callers.to_json()),
-            ("callees", &callees.to_json()),
+            ("callers", &callers.to_json(root)),
+            ("callees", &callees.to_json(root)),
         ],
     ))
 }
@@ -942,160 +692,67 @@ pub async fn profiles_function_comparison(
         .or_else(|| opt_datetime(&body, "comparisonStartTime"))
         .unwrap_or_else(|| after_end - ChronoDuration::hours(1));
 
-    let profile_types = extract_profile_types(&body);
-    let requested = extract_opt_string_vec(&body, "serviceIds");
-    let excluded = extract_opt_string_vec(&body, "excludedServiceIds");
-    let service_filter = scope.to_service_filter(requested.as_deref(), excluded.as_deref());
     let limit = body
         .get("limit")
         .and_then(Value::as_u64)
         .unwrap_or(50)
         .clamp(1, 200) as usize;
 
-    let (before_groups, before_total, before_samples, before_trunc) = fetch_hydrated_stack_groups(
-        &st,
-        &SampleQueryFilter {
-            project_id: &project_id,
-            service_filter: &service_filter,
-            profile_id: None,
-            trace_id: None,
-            span_ids: &[],
-            start: Some(before_start),
-            end: Some(before_end),
-            profile_types: &profile_types,
-        },
-    )
-    .await?;
-
-    let (after_groups, after_total, after_samples, after_trunc) = fetch_hydrated_stack_groups(
-        &st,
-        &SampleQueryFilter {
-            project_id: &project_id,
-            service_filter: &service_filter,
-            profile_id: None,
-            trace_id: None,
-            span_ids: &[],
-            start: Some(after_start),
-            end: Some(after_end),
-            profile_types: &profile_types,
-        },
-    )
-    .await?;
-
-    // A function is the same one in both windows by its name and file: its lines move with every
-    // deploy, which is what the two are compared across.
-    let by_function =
-        |groups: &[HydratedStackGroup]| -> BTreeMap<(String, String), FunctionAggregate> {
-            aggregate_functions(groups)
-                .into_iter()
-                .map(|f| ((f.function_name.clone(), f.file_name.clone()), f))
-                .collect()
-        };
-    let before_map = by_function(&before_groups);
-    let after_map = by_function(&after_groups);
-    let all_keys: BTreeSet<&(String, String)> = before_map.keys().chain(after_map.keys()).collect();
-
-    let share = |val: u64, total: u64| -> f64 {
-        if total == 0 {
-            0.0
-        } else {
-            ((val as f64) / (total as f64)) * 100.0
-        }
-    };
-
-    let mut changes: Vec<(f64, Value)> = Vec::with_capacity(all_keys.len());
-    for key in all_keys {
-        let b = before_map.get(key);
-        let a = after_map.get(key);
-        let frame_type = a.or(b).map(|f| f.frame_type.as_str()).unwrap_or("");
-        let line_number = a.or(b).map_or(0, |f| f.line_number);
-
-        let b_self = b.map_or(0, |f| f.self_value);
-        let b_tot = b.map_or(0, |f| f.total_value);
-        let b_cnt = b.map_or(0, |f| f.sample_count);
-        let b_own = b.map_or(0, |f| f.own_value);
-        let b_self_sh = share(b_self, before_total);
-        let b_tot_sh = share(b_tot, before_total);
-        let b_own_sh = share(b_own, before_total);
-
-        let a_self = a.map_or(0, |f| f.self_value);
-        let a_tot = a.map_or(0, |f| f.total_value);
-        let a_cnt = a.map_or(0, |f| f.sample_count);
-        let a_own = a.map_or(0, |f| f.own_value);
-        let a_self_sh = share(a_self, after_total);
-        let a_tot_sh = share(a_tot, after_total);
-        let a_own_sh = share(a_own, after_total);
-
-        let self_change = a_self_sh - b_self_sh;
-        let tot_change = a_tot_sh - b_tot_sh;
-        let own_change = a_own_sh - b_own_sh;
-
-        let direction = if b.is_none() && a.is_some() {
-            "new"
-        } else if b.is_some() && a.is_none() {
-            "gone"
-        } else if self_change > 0.5 {
-            "slower"
-        } else if self_change < -0.5 {
-            "faster"
-        } else {
-            "same"
-        };
-
-        changes.push((
-            self_change.abs(),
-            json!({
-                "functionName": key.0,
-                "fileName": key.1,
-                "lineNumber": line_number,
-                "frameType": frame_type,
-                "before": {
-                    "selfValue": b_self,
-                    "totalValue": b_tot,
-                    "sampleCount": b_cnt,
-                    "selfShare": (b_self_sh * 100.0).round() / 100.0,
-                    "totalShare": (b_tot_sh * 100.0).round() / 100.0,
-                    "ownValue": b_own,
-                    "ownShare": (b_own_sh * 100.0).round() / 100.0,
-                },
-                "after": {
-                    "selfValue": a_self,
-                    "totalValue": a_tot,
-                    "sampleCount": a_cnt,
-                    "selfShare": (a_self_sh * 100.0).round() / 100.0,
-                    "totalShare": (a_tot_sh * 100.0).round() / 100.0,
-                    "ownValue": a_own,
-                    "ownShare": (a_own_sh * 100.0).round() / 100.0,
-                },
-                "selfShareChange": (self_change * 100.0).round() / 100.0,
-                "totalShareChange": (tot_change * 100.0).round() / 100.0,
-                "ownShareChange": (own_change * 100.0).round() / 100.0,
-                "direction": direction,
-            }),
-        ));
-    }
-
-    changes.sort_by(|x, y| y.0.partial_cmp(&x.0).unwrap_or(std::cmp::Ordering::Equal));
-    changes.truncate(limit);
+    let services = asked_services(&scope, &body);
+    let window =
+        |start, end| window_of(&st, &project_id, &services, &body, (Some(start), Some(end)));
+    let before = window(before_start, before_end);
+    let after = window(after_start, after_end);
+    let ((earlier, before), (later, after)) = tokio::try_join!(
+        ProfileFunctions::read(&before),
+        ProfileFunctions::read(&after)
+    )?;
+    let changes = compare_functions((&earlier, &before), (&later, &after));
+    let changes: Vec<Value> = first_changes(changes, limit)
+        .iter()
+        .map(change_json)
+        .collect();
 
     Ok((
         StatusCode::OK,
         Json(json!({
-            "changes": changes.into_iter().map(|(_, v)| v).collect::<Vec<_>>(),
-            "before": {
-                "windowTotal": before_total,
-                "windowSampleCount": before_samples,
-                "truncated": before_trunc,
-            },
-            "after": {
-                "windowTotal": after_total,
-                "windowSampleCount": after_samples,
-                "truncated": after_trunc,
-            },
-            "isFooted": true,
+            "changes": changes,
+            "before": window_json(before),
+            "after": window_json(after),
+            "isFooted": are_comparable(&before, &after),
         })),
     )
         .into_response())
+}
+
+/// What changed of one function between two windows: its part of a window it is not in is null.
+fn change_json(change: &FunctionChange) -> Value {
+    let points = |share: f64| (share * 100.0).round() / 100.0;
+    let part_json = |part: Option<ComparedPart>| {
+        part.map(|part| {
+            json!({
+                "selfValue": part.self_value,
+                "totalValue": part.total_value,
+                "sampleCount": part.sample_count,
+                "ownValue": part.own_value,
+                "selfShare": points(part.self_share),
+                "totalShare": points(part.total_share),
+                "ownShare": points(part.own_share),
+            })
+        })
+    };
+    json!({
+        "functionName": change.function,
+        "fileName": change.file,
+        "lineNumber": change.line,
+        "frameType": change.frame_type,
+        "before": part_json(change.before),
+        "after": part_json(change.after),
+        "selfShareChange": points(change.self_share_change),
+        "totalShareChange": points(change.total_share_change),
+        "ownShareChange": points(change.own_share_change),
+        "direction": change.direction.as_str(),
+    })
 }
 
 /// `POST /telemetry/profiles/profile-types`

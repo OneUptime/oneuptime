@@ -60,13 +60,14 @@ async fn structured_ch_scoping_handles_from_and_project_id_in_search_literals() 
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
-    const CH_TABLES: [&str; 6] = [
+    const CH_TABLES: [&str; 7] = [
         "LogItemV3",
         "SpanItemV3",
         "MetricItemV3",
         "MetricBaselineHourly",
         "ProfileSampleItemV3",
         "ProfileItemV3",
+        "ProfileStackV1",
     ];
     let Some((ch_db, ch)) = ou_db_ch::testing::fresh_clickhouse_tables(&CH_TABLES).await? else {
         return Ok(());
