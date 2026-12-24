@@ -187,7 +187,7 @@ Seguridad de datos muestrea bases de datos PostgreSQL, MySQL y SQL Server, y cl�
 - **Desde los workers de OneUptime.** En los **Ajustes** del almacén, pon en **Cadena de conexión** una que solo pueda leer, como `postgresql://reader:password@db.internal:5432/app`, o `https://reader:password@search.internal:9200` para un clúster de búsqueda. Se cifra en reposo y la API nunca la devuelve. Dale un usuario que pueda leer y nada más. En OneUptime Cloud, los workers solo llegan a direcciones de internet.
 - **Desde una sonda en tu red.** Elige la sonda en **Escanear desde la sonda**, y escribe en **Variable de conexión de la sonda** el nombre de la variable de entorno de esa sonda que contiene la cadena de conexión. La sonda lee el almacén desde dentro de tu red y envía solo lo que encontró: la cadena de conexión nunca llega a OneUptime. Consulta [Sondas personalizadas](/docs/probe/custom-probe) para ejecutar una sonda. A una sonda de una versión anterior solo se le entregan bases de datos: actualízala para que escanee un clúster de búsqueda.
 
-A PostgreSQL or MySQL connection string asks for TLS, and says what is checked, as it does for Data Observability: see [TLS to PostgreSQL, Redshift and MySQL](/docs/data-observability/connect#tls-to-postgresql-redshift-and-mysql).
+Una cadena de conexión de PostgreSQL o MySQL pide TLS e indica qué se comprueba, igual que para Observabilidad de datos: consulta [TLS a PostgreSQL, Redshift y MySQL](/docs/data-observability/connect#tls-to-postgresql-redshift-and-mysql).
 
 ### La cadena de conexión de un clúster de búsqueda
 

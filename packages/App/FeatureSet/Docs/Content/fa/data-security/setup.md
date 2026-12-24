@@ -187,7 +187,7 @@
 - **از کارگرهای OneUptime.** در **تنظیمات** مخزن، **رشته اتصال** را روی رشته‌ای بگذارید که فقط بتواند بخواند، مانند `postgresql://reader:password@db.internal:5432/app`، یا برای یک خوشهٔ جست‌وجو `https://reader:password@search.internal:9200`. این رشته در حالت ذخیره رمزگذاری می‌شود و API هرگز آن را برنمی‌گرداند. برای آن کاربری در نظر بگیرید که بتواند بخواند و هیچ کار دیگری نکند. در OneUptime Cloud، کارگرها فقط به نشانی‌های روی اینترنت می‌رسند.
 - **از یک پراب در شبکهٔ شما.** پراب را زیر **اسکن از پراب** انتخاب کنید، و در **متغیر اتصال پراب** نام متغیر محیطی‌ای را روی آن پراب وارد کنید که رشته اتصال را نگه می‌دارد. پراب مخزن را از درون شبکهٔ شما می‌خواند و فقط آنچه را پیدا کرده برمی‌گرداند: رشته اتصال هرگز به OneUptime نمی‌رسد. برای اجرای یک پراب، [پراب‌های سفارشی](/docs/probe/custom-probe) را ببینید. به پرابِ یک نسخهٔ قدیمی‌تر فقط پایگاه داده سپرده می‌شود: برای اسکن یک خوشهٔ جست‌وجو آن را به‌روز کنید.
 
-A PostgreSQL or MySQL connection string asks for TLS, and says what is checked, as it does for Data Observability: see [TLS to PostgreSQL, Redshift and MySQL](/docs/data-observability/connect#tls-to-postgresql-redshift-and-mysql).
+رشتهٔ اتصال PostgreSQL یا MySQL خواهان TLS می‌شود و می‌گوید چه چیزی بررسی شود، همان‌گونه که برای مشاهده‌پذیری داده: [TLS به PostgreSQL، Redshift و MySQL](/docs/data-observability/connect#tls-to-postgresql-redshift-and-mysql) را ببینید.
 
 ### رشته اتصال یک خوشهٔ جست‌وجو
 

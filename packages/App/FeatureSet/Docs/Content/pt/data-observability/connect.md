@@ -161,19 +161,19 @@ A cada cinco minutos, a Web API dá a definição de cada tabela, as linhas dela
 As verificações rodam como SQL somente leitura no endpoint TDS do ambiente, na porta 1433 ou 5558, conectadas como o mesmo aplicativo. O endpoint fica ativado, a menos que um administrador o tenha desativado. Onde o controle de acesso no nível do usuário estiver ativado para ele, a função do aplicativo precisa do privilégio **Allow user to access TDS endpoint**. O SQL dele não tem expressões regulares, nem `WITH`, nem amostra, então uma verificação ali lê todas as linhas.
 :::
 
-## TLS to PostgreSQL, Redshift and MySQL
+## TLS para PostgreSQL, Redshift e MySQL
 
-The connection string says whether OneUptime uses TLS, and what it checks. Wherever a PostgreSQL or Redshift string asks for TLS, OneUptime checks the certificate and the host it names, so `sslmode=require` is as strict as `sslmode=verify-full`, unlike in `psql`.
+A string de conexão diz se o OneUptime usa TLS e o que ele verifica. Sempre que uma string do PostgreSQL ou do Redshift pede TLS, o OneUptime verifica o certificado e o host que ele nomeia; por isso `sslmode=require` é tão rigoroso quanto `sslmode=verify-full`, diferente do que acontece no `psql`.
 
-| PostgreSQL and Redshift | MySQL and MariaDB | What it does |
+| PostgreSQL e Redshift | MySQL e MariaDB | O que faz |
 | --- | --- | --- |
-| `sslmode=require`, `sslmode=verify-ca` or `sslmode=verify-full` | `ssl-mode=VERIFY_IDENTITY` | Connects over TLS, and only to a database whose certificate is trusted and names the host in the connection string. |
-| | `ssl-mode=VERIFY_CA` with `ssl-ca` | Connects over TLS, and only to a database whose certificate the authority in `ssl-ca` signed, whatever host it names. |
-| `sslmode=no-verify` | `ssl-mode=REQUIRED` | Connects over TLS and takes any certificate. Somebody between OneUptime and the database could read the password and the data, so use it only on a network you trust. |
-| `sslmode=disable` | `ssl-mode=DISABLED` | Connects without TLS. |
-| None of these | None of these | Uses TLS where the database offers it, with any certificate, and connects without TLS elsewhere. |
+| `sslmode=require`, `sslmode=verify-ca` ou `sslmode=verify-full` | `ssl-mode=VERIFY_IDENTITY` | Conecta com TLS, e só a um banco de dados cujo certificado é confiável e nomeia o host da string de conexão. |
+| | `ssl-mode=VERIFY_CA` com `ssl-ca` | Conecta com TLS, e só a um banco de dados cujo certificado foi assinado pela autoridade em `ssl-ca`, seja qual for o host que ele nomeia. |
+| `sslmode=no-verify` | `ssl-mode=REQUIRED` | Conecta com TLS e aceita qualquer certificado. Alguém entre o OneUptime e o banco de dados poderia ler a senha e os dados, então use isto só em uma rede em que você confia. |
+| `sslmode=disable` | `ssl-mode=DISABLED` | Conecta sem TLS. |
+| Nenhum destes | Nenhum destes | Usa TLS onde o banco de dados o oferece, com qualquer certificado, e conecta sem TLS nos demais casos. |
 
-A certificate is trusted when a public certificate authority signed it. For one that your own authority signed, connect through a probe and name the file that holds the authority's certificate, by its path on the probe: add `sslrootcert=/path/to/ca.pem` to a PostgreSQL or Redshift string, or `ssl-ca=/path/to/ca.pem` to a MySQL one. If you run OneUptime yourself, you can [trust your own certificate authority](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority) for every connection at once instead.
+Um certificado é confiável quando uma autoridade certificadora pública o assinou. Para um assinado pela sua própria autoridade, conecte por meio de uma sonda e informe o arquivo que contém o certificado da autoridade, pelo caminho dele na sonda: adicione `sslrootcert=/path/to/ca.pem` a uma string do PostgreSQL ou do Redshift, ou `ssl-ca=/path/to/ca.pem` a uma do MySQL. Se você mesmo opera o OneUptime, pode em vez disso [confiar na sua própria autoridade certificadora](/docs/self-hosted/private-network-access#trust-your-own-certificate-authority) para todas as conexões de uma vez.
 
 ## O que é lido, e com que frequência
 
