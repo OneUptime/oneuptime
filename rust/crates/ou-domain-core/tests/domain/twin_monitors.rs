@@ -16,6 +16,7 @@
 
 use super::{key, sql, Seed, TwinStore};
 use ou_db_pg::InteractionProps;
+use ou_domain_core::monitor_uptime::{Span, StatusPeriod};
 use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::{
     AuditLogEntry, AutoImportRuleRecord, CloudEndpointSuggestion, DomainError, GlobalProbeMove,
@@ -727,6 +728,17 @@ impl MonitorStore for TwinStore {
             return self.memory.list_monitor_timeline(monitor_id).await;
         };
         pg.list_monitor_timeline(monitor_id).await
+    }
+
+    async fn list_status_periods(
+        &self,
+        monitor_ids: &[String],
+        span: Span,
+    ) -> Result<Vec<StatusPeriod>, DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return self.memory.list_status_periods(monitor_ids, span).await;
+        };
+        pg.list_status_periods(monitor_ids, span).await
     }
 
     async fn save_monitor_timeline(

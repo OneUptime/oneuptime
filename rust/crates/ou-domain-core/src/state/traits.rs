@@ -803,6 +803,13 @@ pub trait MonitorStore: Send + Sync {
         &self,
         monitor_id: &str,
     ) -> Result<Vec<MonitorStatusTimelineRow>, DomainError>;
+    /// The times each of `monitor_ids` was in a status, or not monitored, in `span`, in the order
+    /// they began (`monitor_uptime::read_status_periods`).
+    async fn list_status_periods(
+        &self,
+        monitor_ids: &[String],
+        span: Span,
+    ) -> Result<Vec<StatusPeriod>, DomainError>;
     /// Makes the monitor's timeline `rows`: rows it does not list are
     /// deleted, the rest written as given.
     async fn save_monitor_timeline(
@@ -1873,6 +1880,13 @@ mod coverage_push_tests {
             monitor_id: &str,
         ) -> Result<Vec<MonitorStatusTimelineRow>, DomainError> {
             self.0.list_monitor_timeline(monitor_id).await
+        }
+        async fn list_status_periods(
+            &self,
+            monitor_ids: &[String],
+            span: Span,
+        ) -> Result<Vec<StatusPeriod>, DomainError> {
+            self.0.list_status_periods(monitor_ids, span).await
         }
         async fn save_monitor_timeline(
             &self,
