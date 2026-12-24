@@ -91,6 +91,16 @@ impl IdentityStore for MinimalTraitStore {
     async fn update_user(&self, read: &UserRecord, changed: &UserRecord) -> Result<(), AuthError> {
         self.0.update_user(read, changed).await
     }
+    async fn set_password_and_end_sessions(
+        &self,
+        read: &UserRecord,
+        changed: &UserRecord,
+        spends: Option<&str>,
+    ) -> Result<bool, AuthError> {
+        self.0
+            .set_password_and_end_sessions(read, changed, spends)
+            .await
+    }
     async fn has_been_signed_in_to(&self, user_id: &str) -> Result<bool, AuthError> {
         self.0.has_been_signed_in_to(user_id).await
     }
@@ -174,9 +184,6 @@ impl IdentityStore for MinimalTraitStore {
         self.0
             .revoke_other_sessions(user_id, except_session_id)
             .await
-    }
-    async fn revoke_all_sessions(&self, user_id: &str) -> Result<usize, AuthError> {
-        self.0.revoke_all_sessions(user_id).await
     }
     async fn record_session_saml_sign_in(
         &self,
