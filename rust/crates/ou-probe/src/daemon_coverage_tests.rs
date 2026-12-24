@@ -127,12 +127,9 @@ async fn daemon_covers_pending_work_refresh_slow_tick_and_diagnostics() -> TestR
     let _ = daemon2.refresh_pending_work_flags_once().await?;
     assert!(!daemon2.pending_work.should_refresh(u64::MAX));
 
-    // 3. run_slow_auxiliary_tick & run_minute_auxiliary_tick (fast interval so no 15s jitter sleep!)
-    let mut daemon3 = daemon2;
-    daemon3.auxiliary_minute_interval = Duration::from_secs(1);
+    // 3. run_slow_auxiliary_tick
+    let daemon3 = daemon2;
     daemon3.run_slow_auxiliary_tick().await;
-    let shutdown = ShutdownController::new().subscribe();
-    daemon3.run_minute_auxiliary_tick(&shutdown).await;
 
     // 4. run_fast_auxiliary_tick & wake_features across all remaining features + ProbePendingWorkFeature round-trip
     let wakeups = DaemonWakeups::default();
