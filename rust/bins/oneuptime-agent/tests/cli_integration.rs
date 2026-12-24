@@ -143,6 +143,27 @@ fn stop_daemon_with(signal: &str) -> TestResult {
     Ok(())
 }
 
+/// Nobody reads the log of a container while its node is too busy to keep it. Neither the health
+/// check nor the end waits for that (#18362).
+#[test]
+fn the_agent_answers_and_stops_while_nobody_reads_its_log() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let config = dir.path().join("config.json");
+    configure(&config, &dir.path().join("systemd"))?;
+    let port = std::net::TcpListener::bind("127.0.0.1:0")?
+        .local_addr()?
+        .port();
+    let mut agent = Command::new(BIN);
+    agent
+        .env("ONEUPTIME_AGENT_CONFIG_PATH", &config)
+        .env("ONEUPTIME_AGENT_LOG_PATH", log_file(&config))
+        .args(["--collector", "host", "--health-host", "127.0.0.1"])
+        .args(["--health-port", &port.to_string()]);
+    let ended = ou_runtime::testing::run_unread(agent, port, "/livez")?;
+    assert!(ended.success(), "{ended}");
+    Ok(())
+}
+
 /// `configure`, then `start`, on a Linux with NO supported init system (neither
 /// systemd, OpenRC, nor SysV init): each says so, naming the system, and fails;
 /// neither saves the configuration, writes a unit or writes the agent's log (#14712, #14713).

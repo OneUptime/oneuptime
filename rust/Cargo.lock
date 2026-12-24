@@ -4578,6 +4578,7 @@ dependencies = [
  "ou-crypto",
  "ou-db-pg",
  "ou-http-kit",
+ "ou-runtime",
  "ou-sqlx",
  "ou-testkit",
  "ou-tls",

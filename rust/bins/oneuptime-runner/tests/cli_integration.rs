@@ -666,3 +666,29 @@ async fn a_steps_process_is_stopped_at_its_deadline_and_at_what_it_may_send(
     );
     Ok(())
 }
+
+/// Nobody reads the log of a container while its node is too busy to keep it. Neither the health
+/// check nor the end waits for that (#18362).
+#[cfg(unix)]
+#[test]
+fn the_runner_answers_and_stops_while_nobody_reads_its_log(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let port = free_port()?;
+    let mut runner = std::process::Command::new(env!("CARGO_BIN_EXE_oneuptime-runner"));
+    // Nothing listens at this address: it goes on asking for OneUptime.
+    runner
+        .env("ONEUPTIME_URL", "http://127.0.0.1:9")
+        .env(
+            "ONEUPTIME_RUNNER_ID",
+            "11111111-1111-1111-1111-111111111111",
+        )
+        .env("ONEUPTIME_RUNNER_KEY", "test-key-12345678")
+        .env("PORT", &port)
+        .env("TMPDIR", temp.path())
+        .env_remove("ONEUPTIME_RUNNER_IS_GLOBAL")
+        .env_remove("ONEUPTIME_RUNNER_SANDBOX_MODE");
+    let ended = ou_runtime::testing::run_unread(runner, port.parse()?, "/status/live")?;
+    assert!(ended.success(), "{ended}");
+    Ok(())
+}

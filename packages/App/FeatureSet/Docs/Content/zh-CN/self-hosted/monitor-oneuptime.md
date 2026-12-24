@@ -437,6 +437,7 @@ The names are those of the Node.js releases, so dashboards and alerts made with 
 | `status.live.failed` | 计数器 | `1` | — | 对 `/status/live` 表示未存活的应答 |
 | `status.dependency.check.count` | 计数器 | `1` | `dependency`、`outcome` | 对 `/status/database`、`/status/analytics-database` 和 `/status/global-cache` 的应答，按 `dependency` 和 `outcome` 区分 |
 | `oneuptime.log.count` | 计数器 | `1` | `severity` | OneUptime 记录的日志行，按 `severity` 区分 |
+| `oneuptime.log.dropped.count` | Counter | `1` | — | Lines OneUptime did not print, because its output was read more slowly than it logged |
 | `oneuptime.fault.count` | 计数器 | `1` | `error.class`、`error.type` | OneUptime 遇到的错误，按 `error.class` 和 `error.type` 区分，包括未列入其问题列表的错误 |
 | `otel.sdk.processor.log.processed` | 计数器 | `1` | `error.type` | 通过 OTLP 发送的日志行；对于丢失的日志行，`error.type` 为 `queue_full` 或 `export_failed` |
 | `otel.sdk.processor.log.queue.size` | 仪表 | `1` | — | 等待发送的日志行 |

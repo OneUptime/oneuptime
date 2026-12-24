@@ -437,6 +437,7 @@ The names are those of the Node.js releases, so dashboards and alerts made with 
 | `status.live.failed` | Zähler | `1` | — | Antworten auf `/status/live`, die meldeten, dass der Prozess nicht lebt |
 | `status.dependency.check.count` | Zähler | `1` | `dependency`, `outcome` | Antworten auf `/status/database`, `/status/analytics-database` und `/status/global-cache`, nach `dependency` und `outcome` |
 | `oneuptime.log.count` | Zähler | `1` | `severity` | Zeilen, die OneUptime protokolliert hat, nach `severity` |
+| `oneuptime.log.dropped.count` | Counter | `1` | — | Lines OneUptime did not print, because its output was read more slowly than it logged |
 | `oneuptime.fault.count` | Zähler | `1` | `error.class`, `error.type` | Fehler, auf die OneUptime gestoßen ist, nach `error.class` und `error.type`, auch die, die aus seiner Problemliste herausgehalten werden |
 | `otel.sdk.processor.log.processed` | Zähler | `1` | `error.type` | Über OTLP gesendete Logzeilen; `error.type` sagt `queue_full` oder `export_failed` für die verlorenen |
 | `otel.sdk.processor.log.queue.size` | Gauge | `1` | — | Logzeilen, die darauf warten, gesendet zu werden |

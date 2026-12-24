@@ -19,6 +19,7 @@ ou-config.workspace = true
 ou-db-pg.workspace = true
 ou-http-kit.workspace = true
 parking_lot.workspace = true
+ou-runtime.workspace = true
 reqwest.workspace = true
 rustix.workspace = true
 rustls.workspace = true
