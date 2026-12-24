@@ -444,8 +444,8 @@ async fn the_feed_of_a_maintenance_event_names_what_a_save_changed() -> TestResu
     w.update(EVENT, id, more).await?;
     let said = format!(
         "{opening}\n\n**Title**:\n\nDatabase \\*move\\*\
-         \n\n**Starts At**:\n\nMar 01 2031, 15:00 UTC\
-         \n\n**Ends At**:\n\nMar 01 2031, 17:30 UTC\
+         \n\n**Starts At**:\n\nMar 1, 2031, 3:00 PM UTC\
+         \n\n**Ends At**:\n\nMar 1, 2031, 5:30 PM UTC\
          \n\n**Scheduled Maintenance Description**:\n\nTwo *steps*\
          \n\n**Notify Subscribers Before Event Starts**:\n\n- 1 Week\n- 3 Hours\
          \n\n**🏷️ Labels**:\n\n- All labels removed.\

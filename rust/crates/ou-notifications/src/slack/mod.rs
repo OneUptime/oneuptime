@@ -7,18 +7,19 @@ pub(super) use chrono::{DateTime, Utc};
 pub(super) use ou_http_kit::trusting_process_roots;
 pub(super) use ou_markdown::{
     chunk_slack_section_text, convert_markdown_tables_for_slack, cut_to_length, fit_text_to_length,
-    is_slack_inline_image_supported, split_slack_section_text, ChatInlineImages, ChatMarkdownPiece,
-    InlineImageDataUri, SLACK_HEADER_TEXT_MAX_LENGTH, SLACK_MARKDOWN_MAX_LENGTH,
-    SLACK_MAX_BLOCKS_PER_MESSAGE, SLACK_MAX_BLOCKS_PER_MODAL, SLACK_MAX_IMAGES_PER_MESSAGE,
-    SLACK_MAX_IMAGE_BYTES_PER_MESSAGE, SLACK_MAX_SECTIONS_PER_MARKDOWN_BLOCK,
-    SLACK_SECTION_TEXT_MAX_LENGTH, SLACK_TRUNCATED_SECTION_NOTE, TRUNCATED_NAME_NOTE,
-    TRUNCATED_TEXT_NOTE,
+    is_slack_inline_image_supported, neutralize_chat_control_sequences, split_slack_section_text,
+    ChatInlineImages, ChatMarkdownPiece, CodeFence, InlineImageDataUri,
+    SLACK_HEADER_TEXT_MAX_LENGTH, SLACK_MARKDOWN_MAX_LENGTH, SLACK_MAX_BLOCKS_PER_MESSAGE,
+    SLACK_MAX_BLOCKS_PER_MODAL, SLACK_MAX_IMAGES_PER_MESSAGE, SLACK_MAX_IMAGE_BYTES_PER_MESSAGE,
+    SLACK_MAX_SECTIONS_PER_MARKDOWN_BLOCK, SLACK_SECTION_TEXT_MAX_LENGTH,
+    SLACK_TRUNCATED_SECTION_NOTE, TRUNCATED_NAME_NOTE, TRUNCATED_TEXT_NOTE, WORD_JOINER,
 };
 pub(super) use parking_lot::Mutex;
 pub(super) use reqwest::{redirect, Client};
 pub(super) use serde::{Deserialize, Serialize};
 pub(super) use serde_json::{json, Map, Value};
 pub(super) use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 pub(super) use std::collections::{HashMap, HashSet};
 pub(super) use std::sync::Arc;
 pub(super) use std::time::{Duration, Instant};
@@ -240,6 +241,14 @@ fn mrkdwn_section(text: &str) -> Value {
     json!({ "type": "section", "text": { "type": "mrkdwn", "text": text } })
 }
 
+/// The code block that goes on after `line`, when `fence` is the one it stands in.
+fn fence_after(fence: Option<CodeFence>, line: &str) -> Option<CodeFence> {
+    match fence {
+        Some(open) => (!open.is_closed_by(line)).then_some(open),
+        None => CodeFence::opened_by(line),
+    }
+}
+
 /// Drops trailing blank lines (empty or spaces/tabs only) from `markdown`
 /// when `markdown` does not end inside an unclosed CommonMark fenced code block.
 ///
@@ -249,7 +258,7 @@ fn mrkdwn_section(text: &str) -> Value {
 /// `TextBlock`, inter-block blank lines outside a fence are not content.
 pub(crate) fn trim_trailing_blank_lines_outside_fence(markdown: &str) -> &str {
     let bytes = markdown.as_bytes();
-    let mut open_fence: Option<(u8, usize)> = None;
+    let mut fence: Option<CodeFence> = None;
     let mut last_non_blank_end: Option<usize> = None;
     let mut saw_line_ending = false;
     let mut pos = 0usize;
@@ -275,24 +284,10 @@ pub(crate) fn trim_trailing_blank_lines_outside_fence(markdown: &str) -> &str {
             last_non_blank_end = Some(line_end);
         }
 
-        let leading_spaces = line.bytes().take_while(|&b| b == b' ').count();
-        if leading_spaces <= 3 {
-            let rest = &line.as_bytes()[leading_spaces..];
-            if let Some((fence_byte, fence_len)) = open_fence {
-                let run = rest.iter().take_while(|&&b| b == fence_byte).count();
-                if run >= fence_len && rest[run..].iter().all(|&b| b == b' ' || b == b'\t') {
-                    open_fence = None;
-                }
-            } else if let Some(&first @ (b'`' | b'~')) = rest.first() {
-                let run = rest.iter().take_while(|&&b| b == first).count();
-                if run >= 3 && (first == b'~' || !rest[run..].contains(&b'`')) {
-                    open_fence = Some((first, run));
-                }
-            }
-        }
+        fence = fence_after(fence, line);
     }
 
-    if open_fence.is_some() || !saw_line_ending {
+    if fence.is_some() || !saw_line_ending {
         return markdown;
     }
 
@@ -303,68 +298,129 @@ pub(crate) fn trim_trailing_blank_lines_outside_fence(markdown: &str) -> &str {
 }
 
 /// Converts standard Markdown into Slack `mrkdwn` (`#14450` Finding 9):
-/// - fenced code blocks (`` ```...``` ``) and inline code spans (`` `...` ``) are preserved, but for a
-///   mention in them: Slack reads one in code too, where it is an example and nobody is meant
-/// - headings (`# Heading`) become `*Heading*`
+/// - code blocks, with either kind of fence, become `` ``` `` blocks of the code alone, and inline
+///   code spans (`` `...` ``) are kept as they are, but for a mention in either: Slack reads one in
+///   code too, where it is an example and nobody is meant
+/// - headings (`# Heading`) become `*Heading*`, bold once whatever is bold in them
 /// - bold (`**text**` / `__text__`) becomes `*text*`, italic (`*text*`) `_text_`
 /// - strikethrough (`~~text~~`) becomes `~text~`
-/// - links (`[label](https://...)`) become `<https://...|label>`
+/// - links (`[label](https://...)`) and images that have an address become `<https://...|label>`
 /// - unordered list markers (`- item` / `* item`) become `• item`
+/// - `<u>` and `</u>` come off, as Slack underlines nothing
 /// - raw `&`, `<`, `>` outside Slack angle tokens (`<@U...>`, `<#C...>`, `<!here>`, `<https://...>`)
 ///   are escaped to `&amp;`, `&lt;`, `&gt;`
 pub fn markdown_to_slack_mrkdwn(markdown: &str) -> String {
     let markdown = trim_trailing_blank_lines_outside_fence(markdown);
     let mut out = String::with_capacity(markdown.len() + 32);
-    let mut in_fence = false;
-    let lines: Vec<&str> = markdown.split('\n').collect();
-    for (idx, line) in lines.iter().enumerate() {
+    let mut fence: Option<CodeFence> = None;
+    for (idx, line) in markdown.split('\n').enumerate() {
         if idx > 0 {
             out.push('\n');
         }
-        let trimmed_start = line.trim_start();
-        if trimmed_start.starts_with("```") {
-            in_fence = !in_fence;
-            out.push_str(line);
-            continue;
+        let goes_on = fence_after(fence, line);
+        match (fence, goes_on) {
+            (Some(open), Some(_)) => push_code_line(&mut out, open.code_of(line)),
+            (None, None) => push_text_line(&mut out, &without_underline_tags(line)),
+            // The fence's own line: Slack shows what else stands on it as code.
+            _ => out.push_str("```"),
         }
-        if in_fence {
-            out.push_str(&ou_markdown::neutralize_chat_control_sequences(line));
-            continue;
-        }
-        // Headings: `# Title` .. `###### Title` -> `*Title*`
-        if let Some(heading_body) = strip_markdown_heading(trimmed_start) {
-            let converted = convert_inline_markdown_to_mrkdwn(heading_body.trim());
-            out.push('*');
-            out.push_str(&converted);
-            out.push('*');
-            continue;
-        }
-        // Unordered list bullets: `  - item` or `  * item` -> `  • item`
-        let indent_len = line.len() - trimmed_start.len();
-        if let Some(item) = trimmed_start
-            .strip_prefix("- ")
-            .or_else(|| trimmed_start.strip_prefix("* "))
-        {
-            out.push_str(&line[..indent_len]);
-            out.push_str("• ");
-            out.push_str(&convert_inline_markdown_to_mrkdwn(item));
-            continue;
-        }
-        // Blockquotes: `> line` or `>` -> Slack mrkdwn blockquote (`> line` / `>`).
-        if let Some(quoted) = trimmed_start.strip_prefix("> ") {
-            out.push_str(&line[..indent_len]);
-            out.push_str("> ");
-            out.push_str(&convert_inline_markdown_to_mrkdwn(quoted));
-            continue;
-        }
-        if trimmed_start == ">" {
-            out.push_str(&line[..indent_len]);
-            out.push('>');
-            continue;
-        }
-        out.push_str(&convert_inline_markdown_to_mrkdwn(line));
+        fence = goes_on;
     }
     out
+}
+
+/// A line of a code block. Three backticks in it would end the block in Slack, and a mention would
+/// tell somebody, so an invisible character parts them.
+fn push_code_line(out: &mut String, line: &str) {
+    let mut backticks = 0;
+    for ch in neutralize_chat_control_sequences(line).chars() {
+        backticks = if ch == '`' { backticks + 1 } else { 0 };
+        if backticks == 3 {
+            out.push(WORD_JOINER);
+            backticks = 1;
+        }
+        out.push(ch);
+    }
+}
+
+fn push_text_line(out: &mut String, line: &str) {
+    let trimmed_start = line.trim_start();
+    // Headings: `# Title` .. `###### Title` -> `*Title*`
+    if let Some(heading_body) = strip_markdown_heading(trimmed_start) {
+        let in_bold = Within {
+            bold: true,
+            ..Within::default()
+        };
+        out.push('*');
+        out.push_str(&convert_inline_markdown_to_mrkdwn(
+            heading_body.trim(),
+            in_bold,
+        ));
+        out.push('*');
+        return;
+    }
+    let indent = &line[..line.len() - trimmed_start.len()];
+    // Unordered list bullets: `  - item` or `  * item` -> `  • item`
+    let item = trimmed_start
+        .strip_prefix("- ")
+        .or_else(|| trimmed_start.strip_prefix("* "));
+    // Blockquotes: `> line` or `>` -> Slack mrkdwn blockquote (`> line` / `>`).
+    let quoted = trimmed_start.strip_prefix("> ");
+    let (mark, text) = match (item, quoted) {
+        (Some(item), _) => ("• ", item),
+        (None, Some(quoted)) => ("> ", quoted),
+        (None, None) if trimmed_start == ">" => (">", ""),
+        (None, None) => ("", trimmed_start),
+    };
+    out.push_str(indent);
+    out.push_str(mark);
+    out.push_str(&convert_inline_markdown_to_mrkdwn(text, Within::default()));
+}
+
+/// Where the code that begins with the backticks at `at` ends: behind as many of them.
+fn code_span_end(line: &str, at: usize) -> Option<usize> {
+    let mark = &line[at..after_backticks(line, at)];
+    let mut from = at + mark.len();
+    while let Some(found) = line[from..].find(mark) {
+        let end = after_backticks(line, from + found);
+        if end - (from + found) == mark.len() {
+            return Some(end);
+        }
+        from = end;
+    }
+    None
+}
+
+/// Where the text goes on behind the backticks at `at`.
+fn after_backticks(line: &str, at: usize) -> usize {
+    line[at..]
+        .find(|ch| ch != '`')
+        .map_or(line.len(), |length| at + length)
+}
+
+/// The text without the tags of underlined words. Code keeps its own.
+fn without_underline_tags(line: &str) -> Cow<'_, str> {
+    const TAGS: [&str; 4] = ["<u>", "</u>", "<U>", "</U>"];
+    if !TAGS.iter().any(|tag| line.contains(tag)) {
+        return Cow::Borrowed(line);
+    }
+    let mut kept = String::with_capacity(line.len());
+    let mut i = 0;
+    while let Some(ch) = line[i..].chars().next() {
+        if let Some(tag) = TAGS.iter().find(|tag| line[i..].starts_with(**tag)) {
+            i += tag.len();
+            continue;
+        }
+        let end = match ch {
+            // An escaped `<` begins no tag.
+            '\\' => line[i + 1..].chars().next().map_or(0, char::len_utf8) + i + 1,
+            '`' => code_span_end(line, i).unwrap_or_else(|| after_backticks(line, i)),
+            other => i + other.len_utf8(),
+        };
+        kept.push_str(&line[i..end]);
+        i = end;
+    }
+    Cow::Owned(kept)
 }
 
 /// A message in Markdown as the text of an incoming webhook
@@ -410,6 +466,92 @@ fn is_script(address: &str) -> bool {
         .any(|script| scheme.eq_ignore_ascii_case(script))
 }
 
+/// Where each `[` of a line is closed. One that is escaped or in code opens nothing.
+fn closing_brackets(line: &str) -> HashMap<usize, usize> {
+    let mut opened = Vec::new();
+    let mut closed = HashMap::new();
+    let mut i = 0;
+    while let Some(byte) = line.as_bytes().get(i) {
+        match byte {
+            b'\\' => i += 1,
+            b'`' => {
+                i = code_span_end(line, i).unwrap_or_else(|| after_backticks(line, i));
+                continue;
+            }
+            b'[' => opened.push(i),
+            b']' => {
+                if let Some(start) = opened.pop() {
+                    closed.insert(start, i);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    closed
+}
+
+/// A link or an image of Markdown: `[words](address "title")`.
+struct MarkdownLink<'a> {
+    words: &'a str,
+    address: &'a str,
+    /// Where the text goes on behind it.
+    end: usize,
+}
+
+impl<'a> MarkdownLink<'a> {
+    /// The one whose words begin with the `[` at `start`, if its address is one to follow: neither
+    /// a script nor an image's own data.
+    fn read(line: &'a str, start: usize, brackets: &HashMap<usize, usize>) -> Option<Self> {
+        let words_end = *brackets.get(&start)?;
+        let rest = line[words_end + 1..].strip_prefix('(')?;
+        // No section holds a longer address.
+        let mut inside = rest.char_indices().take(SLACK_SECTION_TEXT_MAX_LENGTH);
+        let mut depth = 1usize;
+        let (length, _) = inside.find(|(_, ch)| {
+            match ch {
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                _ => {}
+            }
+            depth == 0
+        })?;
+        let inside = rest[..length].trim();
+        let (address, title) = inside
+            .split_once(char::is_whitespace)
+            .unwrap_or((inside, "\"\""));
+        let is_title = title.trim().starts_with(['"', '\'']) && title.ends_with(['"', '\'']);
+        let is_link = !address.is_empty() && is_title && !is_script(address);
+        is_link.then_some(Self {
+            words: &line[start + 1..words_end],
+            address,
+            end: line.len() - rest.len() + length + 1,
+        })
+    }
+
+    /// The link as Slack draws it. In the words of another link its own words stay, and so they
+    /// do for an image that stands nowhere on the web.
+    fn to_mrkdwn(&self, is_image: bool, within: Within) -> String {
+        let in_link = Within {
+            link: true,
+            ..within
+        };
+        let words = convert_inline_markdown_to_mrkdwn(self.words, in_link);
+        let is_on_the_web = self.address.split_once("://").is_some_and(|(scheme, _)| {
+            scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http")
+        });
+        if within.link || (is_image && !is_on_the_web && !words.is_empty()) {
+            return words;
+        }
+        let address = self.address.replace('&', "&amp;");
+        if words.is_empty() || self.words == self.address {
+            format!("<{address}>")
+        } else {
+            format!("<{address}|{words}>")
+        }
+    }
+}
+
 fn escape_slack_mrkdwn_char(out: &mut String, ch: char) {
     match ch {
         '&' => out.push_str("&amp;"),
@@ -423,12 +565,13 @@ fn is_in_word(ch: Option<char>) -> bool {
     ch.is_some_and(char::is_alphanumeric)
 }
 
-/// Whether the `*` at `at` may open italic text. Slack draws it around whole words only, so
-/// `a*b*c` and `5 * 3 * 2` stay as they are.
+/// Whether the `*` at `at` may open italic text, as Markdown has it: `5 * 3 * 2` stays as it is.
 fn opens_italic(line: &str, at: usize) -> bool {
-    let first = line[at + 1..].chars().next();
-    first.is_some_and(|first| first != '*' && !first.is_whitespace())
-        && !is_in_word(line[..at].chars().next_back())
+    let Some(first) = line[at + 1..].chars().next() else {
+        return false;
+    };
+    let is_after_word = is_in_word(line[..at].chars().next_back());
+    first != '*' && !first.is_whitespace() && !(first.is_ascii_punctuation() && is_after_word)
 }
 
 /// The `*` that closes the italic text which the one at `start` opens. Two in a row are bold's.
@@ -441,7 +584,8 @@ fn italic_end(line: &str, start: usize) -> Option<usize> {
             chars.next();
         } else if ch == '*' && !is_pair && !before.is_whitespace() {
             let end = start + 1 + at;
-            if !is_in_word(line[end + 1..].chars().next()) {
+            let is_before_word = is_in_word(line[end + 1..].chars().next());
+            if !(before.is_ascii_punctuation() && is_before_word) {
                 return Some(end);
             }
         }
@@ -450,9 +594,51 @@ fn italic_end(line: &str, start: usize) -> Option<usize> {
     None
 }
 
-fn convert_inline_markdown_to_mrkdwn(line: &str) -> String {
+/// What the words being converted stand in: Slack draws no bold in bold and no link in a link.
+#[derive(Debug, Clone, Copy, Default)]
+struct Within {
+    bold: bool,
+    link: bool,
+}
+
+/// The bold or struck text that begins at `at`, and Slack's mark for it.
+fn bold_or_struck(line: &str, at: usize) -> Option<(&str, char)> {
+    let (pair, mark) = [("**", '*'), ("__", '*'), ("~~", '~')]
+        .into_iter()
+        .find(|(pair, _)| line[at..].starts_with(pair))?;
+    let text = &line[at + 2..];
+    let end = text.find(pair).filter(|end| *end > 0)?;
+    let after = text[end + 2..].chars().next();
+    // `__` in a word is a part of its name: a__b__c.
+    if pair == "__" && (is_in_word(line[..at].chars().next_back()) || is_in_word(after)) {
+        return None;
+    }
+    // Of three stars the first closes what is italic inside: **a *b***.
+    let is_three = pair == "**" && after == Some('*');
+    Some((&text[..end + usize::from(is_three)], mark))
+}
+
+/// `words` between two of Slack's marks. Slack draws them only where no letter stands beside
+/// them, so an invisible space comes between, as in a language that writes its words without
+/// spaces. `next` is what follows the words.
+fn push_marked(out: &mut String, mark: char, words: &str, next: Option<char>) {
+    const ZERO_WIDTH_SPACE: char = '\u{200b}';
+    let hides_a_mark = |ch: char| !ch.is_whitespace() && !ch.is_ascii_punctuation();
+    if out.chars().next_back().is_some_and(hides_a_mark) {
+        out.push(ZERO_WIDTH_SPACE);
+    }
+    out.push(mark);
+    out.push_str(words);
+    out.push(mark);
+    if next.is_some_and(hides_a_mark) {
+        out.push(ZERO_WIDTH_SPACE);
+    }
+}
+
+fn convert_inline_markdown_to_mrkdwn(line: &str, within: Within) -> String {
     let bytes = line.as_bytes();
     let len = bytes.len();
+    let brackets = closing_brackets(line);
     let mut i = 0usize;
     let mut out = String::with_capacity(len + 16);
     let mut has_italic = true;
@@ -469,14 +655,10 @@ fn convert_inline_markdown_to_mrkdwn(line: &str) -> String {
 
         // Inline code span: `...` -> preserved, without its mentions
         if bytes[i] == b'`' {
-            if let Some(rel_end) = line[i + 1..].find('`') {
-                let end = i + 1 + rel_end + 1;
-                out.push_str(&ou_markdown::neutralize_chat_control_sequences(
-                    &line[i..end],
-                ));
-                i = end;
-                continue;
-            }
+            let end = code_span_end(line, i).unwrap_or_else(|| after_backticks(line, i));
+            out.push_str(&neutralize_chat_control_sequences(&line[i..end]));
+            i = end;
+            continue;
         }
 
         // Existing Slack angle token: <@U...>, <#C...>, <!here>, <https://...|label>
@@ -496,89 +678,43 @@ fn convert_inline_markdown_to_mrkdwn(line: &str) -> String {
             continue;
         }
 
-        // Markdown link: [label](url) (not image ![alt](url))
-        if bytes[i] == b'[' && (i == 0 || bytes[i - 1] != b'!') {
-            if let Some(rel_close_bracket) = line[i + 1..].find("](") {
-                let label_start = i + 1;
-                let label_end = label_start + rel_close_bracket;
-                let url_start = label_end + 2;
-                if let Some(rel_close_paren) = line[url_start..].find(')') {
-                    let url_end = url_start + rel_close_paren;
-                    let label = &line[label_start..label_end];
-                    let url = line[url_start..url_end].trim();
-                    let is_link =
-                        !url.is_empty() && !url.contains(char::is_whitespace) && !is_script(url);
-                    if is_link {
-                        out.push('<');
-                        out.push_str(&url.replace('&', "&amp;"));
-                        if !label.is_empty() && label != url {
-                            out.push('|');
-                            out.push_str(&convert_inline_markdown_to_mrkdwn(label));
-                        }
-                        out.push('>');
-                        i = url_end + 1;
-                        continue;
-                    }
-                }
+        // Markdown link: [label](url), or an image, which Slack can only link to: ![alt](url)
+        let is_image = line[i..].starts_with("![");
+        if is_image || bytes[i] == b'[' {
+            if let Some(link) = MarkdownLink::read(line, i + usize::from(is_image), &brackets) {
+                out.push_str(&link.to_mrkdwn(is_image, within));
+                i = link.end;
+                continue;
             }
         }
 
-        // Bold: **text** -> *text*
-        if i + 1 < len && bytes[i] == b'*' && bytes[i + 1] == b'*' {
-            if let Some(rel_end) = line[i + 2..].find("**") {
-                if rel_end > 0 {
-                    // Of three stars the first closes what is italic inside: **a *b***.
-                    let is_three = line[i + 2 + rel_end + 2..].starts_with('*');
-                    let rel_end = rel_end + usize::from(is_three);
-                    let inner = &line[i + 2..i + 2 + rel_end];
-                    out.push('*');
-                    out.push_str(&convert_inline_markdown_to_mrkdwn(inner));
-                    out.push('*');
-                    i = i + 2 + rel_end + 2;
-                    continue;
-                }
+        // Bold: **text** or __text__ -> *text*, strikethrough: ~~text~~ -> ~text~
+        if let Some((inner, mark)) = bold_or_struck(line, i) {
+            let end = i + 2 + inner.len() + 2;
+            let in_mark = Within {
+                bold: within.bold || mark == '*',
+                ..within
+            };
+            let words = convert_inline_markdown_to_mrkdwn(inner, in_mark);
+            if within.bold && mark == '*' {
+                out.push_str(&words);
+            } else {
+                push_marked(&mut out, mark, &words, line[end..].chars().next());
             }
+            i = end;
+            continue;
         }
 
         // Italic: *text* -> _text_
         if bytes[i] == b'*' && has_italic && opens_italic(line, i) {
             if let Some(end) = italic_end(line, i) {
-                out.push('_');
-                out.push_str(&convert_inline_markdown_to_mrkdwn(&line[i + 1..end]));
-                out.push('_');
+                let words = convert_inline_markdown_to_mrkdwn(&line[i + 1..end], within);
+                push_marked(&mut out, '_', &words, line[end + 1..].chars().next());
                 i = end + 1;
                 continue;
             }
             // What closes none that opens here closes none that opens later.
             has_italic = false;
-        }
-
-        // Bold: __text__ -> *text*
-        if i + 1 < len && bytes[i] == b'_' && bytes[i + 1] == b'_' {
-            if let Some(rel_end) = line[i + 2..].find("__") {
-                if rel_end > 0 {
-                    let inner = &line[i + 2..i + 2 + rel_end];
-                    out.push('*');
-                    out.push_str(&convert_inline_markdown_to_mrkdwn(inner));
-                    out.push('*');
-                    i = i + 2 + rel_end + 2;
-                    continue;
-                }
-            }
-        }
-
-        // Strikethrough: ~~text~~ -> ~text~
-        if i + 1 < len && bytes[i] == b'~' && bytes[i + 1] == b'~' {
-            if let Some(rel_end) = line[i + 2..].find("~~") {
-                if rel_end > 0 {
-                    let inner = &line[i + 2..i + 2 + rel_end];
-                    out.push('~');
-                    out.push_str(&convert_inline_markdown_to_mrkdwn(inner));
-                    out.push('~');
-                    i = i + 2 + rel_end + 2;
-                    continue;
-                }
-            }
         }
 
         if let Some(ch) = line[i..].chars().next() {
@@ -768,7 +904,9 @@ fn slack_blocks(
 
 #[cfg(test)]
 mod tests {
-    use super::{markdown_to_slack_mrkdwn, trim_trailing_blank_lines_outside_fence};
+    use super::{
+        markdown_to_slack_mrkdwn, markdown_to_webhook_text, trim_trailing_blank_lines_outside_fence,
+    };
 
     #[test]
     fn a_mention_tells_whom_it_names_and_one_in_code_is_an_example() {
@@ -849,12 +987,101 @@ mod tests {
                 "_see <https://a.example/x|it> &amp; *more*_",
             ),
             ("- *one*\n- `*two*`", "• _one_\n• `*two*`"),
-            // No italic text: between words' own stars, and what somebody escaped.
-            ("5 * 3 * 2, a*b*c and *.log", "5 * 3 * 2, a*b*c and *.log"),
+            // No italic text: stars that stand alone, and what somebody escaped.
+            ("5 * 3 * 2 and *.log", "5 * 3 * 2 and *.log"),
             (r"\*as typed\*", "*as typed*"),
             ("*opened only", "*opened only"),
         ] {
             assert_eq!(markdown_to_slack_mrkdwn(markdown), mrkdwn);
         }
+    }
+
+    /// Markdown as people, the editor and the AI write it, and what Slack gets.
+    #[test]
+    fn slack_gets_the_words_and_none_of_markdown_s_codes() {
+        for (markdown, mrkdwn) in [
+            // Italic and bold text in a list and in a link.
+            (
+                "- *slowly*\n- _slowly_\n- **now**",
+                "• _slowly_\n• _slowly_\n• *now*",
+            ),
+            (
+                "[*slowly*, _slowly_ or **now**](https://a.example)",
+                "<https://a.example|_slowly_, _slowly_ or *now*>",
+            ),
+            // Marked text right beside letters.
+            (
+                "これは**重要**で、*急ぎ*です。~~昨日~~",
+                "これは\u{200b}*重要*\u{200b}で、\u{200b}_急ぎ_\u{200b}です。\u{200b}~昨日~",
+            ),
+            (
+                "re**boot**s, a*b*c, a__b__c",
+                "re\u{200b}*boot*\u{200b}s, a\u{200b}_b_\u{200b}c, a__b__c",
+            ),
+            // An image that has an address, and one whose data is in the text.
+            (
+                "See ![CPU](https://a.example/cpu.png) now",
+                "See <https://a.example/cpu.png|CPU> now",
+            ),
+            (
+                "- ![CPU](https://a.example/cpu.png \"Load\")\n- ![](https://a.example/b.png)",
+                "• <https://a.example/cpu.png|CPU>\n• <https://a.example/b.png>",
+            ),
+            (
+                "[![CI](https://a.example/ci.svg)](https://a.example/ci) ![Disk](/disk.png)",
+                "<https://a.example/ci|CI> Disk",
+            ),
+            (
+                "![CPU](data:image/png;base64,iVBORw0KGgo=)",
+                "![CPU](data:image/png;base64,iVBORw0KGgo=)",
+            ),
+            (
+                "- [x] Read [the page](https://a.example/Core_(API))",
+                "• [x] Read <https://a.example/Core_(API)|the page>",
+            ),
+            // Underlined text. Code keeps the tags.
+            (
+                "<u>Down</u> since [<u>noon</u>](https://a.example), <U>all</U>",
+                "Down since <https://a.example|noon>, all",
+            ),
+            (
+                r"`<u>x</u>`, ``a ` <u>``, \<u> <u>**y**</u>z",
+                "`<u>x</u>`, ``a ` <u>``, &lt;u&gt; *y*\u{200b}z",
+            ),
+            // A heading is bold once.
+            ("### **Root cause**", "*Root cause*"),
+            (
+                "# __API__, **[web](https://a.example)** and ***both*** *slow*",
+                "*API, <https://a.example|web> and _both_ _slow_*",
+            ),
+            // Code, with both kinds of fence, a shorter one inside a longer one, and in a list.
+            ("```json\n{}\n```", "```\n{}\n```"),
+            (
+                "~~~ sh\n# *a* <u>\n```\n~~~\n*b*",
+                "```\n# *a* <u>\n``\u{2060}`\n```\n_b_",
+            ),
+            (
+                "````md\n```sh\n**a**\n```\n````\n**b**",
+                "```\n``\u{2060}`sh\n**a**\n``\u{2060}`\n```\n*b*",
+            ),
+            (
+                "- one\n  ```\n  if a:\n    b\n  ```\n- two",
+                "• one\n```\nif a:\n  b\n```\n• two",
+            ),
+        ] {
+            assert_eq!(markdown_to_slack_mrkdwn(markdown), mrkdwn);
+        }
+    }
+
+    #[test]
+    fn a_table_says_what_its_cells_say() {
+        assert_eq!(
+            markdown_to_webhook_text(
+                "| **Service** | Graph |\n| --- | --- |\n\
+                 | API | ![CPU](https://a.example/cpu.png) |\n| | |\n| *Web* | |"
+            ),
+            "_1._\n*Service:* API\n*Graph:* <https://a.example/cpu.png|CPU>\n\n\
+             _3._\n*Service:* _Web_"
+        );
     }
 }
