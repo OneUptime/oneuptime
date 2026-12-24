@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Duration, Timelike, Utc};
+use ou_config::TextRoom;
 use ou_workers::cron::CronExpression;
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -309,7 +310,8 @@ fn fill_in_variables(raw: &str, variables: &[WorkflowVariable]) -> Result<String
         scope.insert(variable.name.clone(), value);
     }
     let schedule = Value::String(raw.to_string());
-    let filled = TemplateEngine::render_value(&storage.to_json_object(), &schedule, false, None)
+    let (storage, room) = (storage.to_json_object(), TextRoom::of_megabytes(1));
+    let filled = TemplateEngine::render_value(&storage, &schedule, false, None, &room)
         .map_err(|_| format!("Failed to resolve schedule variables for \"{raw}\"."))?;
     let resolved = filled.as_str().unwrap_or_default().trim().to_string();
     if resolved.contains("{{") && resolved.contains("}}") {
