@@ -9,13 +9,14 @@ use crate::common::stored_jobs::StoredJobs;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::{InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
-use ou_domain_platform::data_security::integrations::{on_issues_opened, OpenedOnStore};
+use ou_domain_platform::data_security::integrations::{start_elsewhere, OpenedOnStore};
 use ou_domain_platform::data_security::risk::{Sensitivity, Severity};
 use ou_domain_platform::data_security::settings::Settings;
 use ou_domain_platform::security_data_hooks::security_entity_criticality::SECURITY_ENTITY_RISK_RECOMPUTE_JOB;
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_domain_platform::security_entity_risk::recorder::{EntityRisk, RiskFinding};
 use ou_domain_platform::security_entity_risk::score::Observation;
+use ou_domain_platform::testing::refused_writes::{refuse_inserts, PASSES};
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -299,6 +300,74 @@ async fn the_criticality_list_weighs_an_entity_and_a_rise_opens_a_case() -> Test
     Ok(())
 }
 
+/// A finding about alice that alone reaches a threshold of 100.
+fn severe_finding(project: Uuid) -> RiskFinding {
+    RiskFinding {
+        project_id: project,
+        entities: vec![("User".to_string(), "alice".to_string())],
+        observation: Observation {
+            source_key: "rule:r1".to_string(),
+            source: "Detection Rule".to_string(),
+            source_name: "Brute force".to_string(),
+            severity: "Critical".to_string(),
+            points: 100,
+            seen_at: Utc::now() - Duration::minutes(1),
+            firing_key: Some("f1".to_string()),
+            ..Observation::default()
+        },
+    }
+}
+
+/// Without them its score would be a wrong one, or raise no case (#18740).
+#[tokio::test]
+async fn a_risk_waits_for_the_settings_and_the_criticality_list_it_is_worked_out_by() -> TestResult
+{
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let risk = risk(&pool)?;
+    let project = seed_project(&pool, true, 100).await?;
+    let rename = |from: &str, to: &str| {
+        let sql = format!(r#"ALTER TABLE "{from}" RENAME TO "{to}""#);
+        let pool = pool.clone();
+        async move { sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).execute(&pool).await }
+    };
+    for table in ["Project", "SecurityEntityCriticality"] {
+        rename(table, "Unread").await?;
+        let recorded = risk.record(vec![severe_finding(project)]).await;
+        assert_eq!(recorded.entities_updated, 0, "{table}");
+        rename("Unread", table).await?;
+    }
+    let recorded = risk.record(vec![severe_finding(project)]).await;
+    assert_eq!(
+        (recorded.entities_updated, recorded.risk_cases_raised),
+        (1, 1)
+    );
+    assert_eq!(cases_of(&pool, project).await?, [json!(["Entity Risk"])]);
+    Ok(())
+}
+
+/// The risk is recorded, and due a refresh until its case is there (#18740).
+#[tokio::test]
+async fn a_risk_whose_case_could_not_be_written_raises_it_with_a_later_refresh() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let risk = risk(&pool)?;
+    let project = seed_project(&pool, true, 100).await?;
+    refuse_inserts(&pool, "SecurityDetection", "", 2, PASSES).await?;
+    let recorded = risk.record(vec![severe_finding(project)]).await;
+    assert_eq!(
+        (recorded.entities_updated, recorded.risk_cases_raised),
+        (1, 0)
+    );
+    assert_eq!(risk.refresh_due().await, (1, 0));
+    assert!(cases_of(&pool, project).await?.is_empty());
+
+    // The one that could write it is the last that is due, and there is one case.
+    for refreshed in [1, 0] {
+        assert_eq!(risk.refresh_due().await, (refreshed, 0));
+        assert_eq!(cases_of(&pool, project).await?, [json!(["Entity Risk"])]);
+    }
+    Ok(())
+}
+
 /// From an entry saved in the Entity Criticality list to the scores, through the queue (#17444).
 #[tokio::test]
 async fn an_entry_of_the_criticality_list_changes_the_scores() -> TestResult {
@@ -363,7 +432,7 @@ async fn an_entry_somebody_wrote_counts_however_many_oneuptime_keeps_in_the_list
         .execute(&pool)
         .await?;
     }
-    let rules = risk(&pool)?.criticality_rules(project).await;
+    let rules = risk(&pool)?.criticality_rules(project).await?;
     assert_eq!(rules.len(), 10_000);
     assert!(rules.iter().any(|rule| rule.value == "db-1.corp"));
     Ok(())
@@ -470,7 +539,7 @@ async fn an_issue_adds_to_the_risk_of_its_store_and_each_check_counts_once_a_wee
         (again.as_slice(), 125, json!([read, backups(2)])),
         (another.as_slice(), 135, json!([read, backups(2), tls])),
     ] {
-        on_issues_opened(&deps, project, &settings, opened).await;
+        start_elsewhere(&deps, project, &settings, opened, Utc::now()).await?;
         let risks: Vec<Value> = sqlx::query_scalar(
             r#"SELECT jsonb_build_array(r."entityType", r."entityValue", r."riskScore",
                       (SELECT jsonb_agg(jsonb_build_array(s->'sourceName', s->'severity', s->'points',
@@ -525,7 +594,10 @@ async fn a_first_evaluation_adds_to_every_store_and_opens_one_risk_case_a_store(
                 .map(move |check| issue(&format!("check-{check}"), Severity::Medium, (*store, key)))
         })
         .collect();
-    on_issues_opened(&deps, project, &Settings::default(), &issues).await;
+    // Each store's issues have a job of their own.
+    for of_store in issues.chunk_by(|a, b| a.data_store_id == b.data_store_id) {
+        start_elsewhere(&deps, project, &Settings::default(), of_store, Utc::now()).await?;
+    }
     let scores: Vec<(i32, i64)> = sqlx::query_as(
         r#"SELECT "riskScore", COUNT(*) FROM "SecurityEntityRisk" WHERE "projectId" = $1
            GROUP BY 1 ORDER BY 1"#,

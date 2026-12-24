@@ -109,6 +109,9 @@ pub struct CreateBy {
     /// `on_before_create` hooks add to it (`ProjectCountLimit::hold`), and so may the server code
     /// that asks for the create.
     pub limits: Vec<Arc<dyn CreateLimit>>,
+    /// What else is written with the record, in the transaction that writes it. Only server code /
+    /// hooks set them.
+    pub writes: Vec<Arc<dyn WritesWithRecord>>,
 }
 
 impl CreateBy {
@@ -122,6 +125,7 @@ impl CreateBy {
             server_set_columns: PgRow::new(),
             caller_holds_follow_up: false,
             limits: Vec::new(),
+            writes: Vec::new(),
         }
     }
 }

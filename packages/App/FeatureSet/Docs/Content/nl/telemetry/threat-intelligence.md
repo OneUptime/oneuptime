@@ -197,6 +197,7 @@ Elke minuut worden de actieve indicatoren van elke ingeschakelde feed vergeleken
 
 - De eerste controle dekt de laatste 15 minuten. Na een storing haalt de volgende controle hoogstens de laatste 24 uur in.
 - Elk venster wordt één keer gecontroleerd. Intel die binnenkomt nadat zijn venster is gecontroleerd, geldt alleen voor latere gebeurtenissen.
+- Een controle die mislukt, omdat haar gebeurtenissen niet te lezen zijn of een zaak, waarschuwing of incident niet te schrijven is, wordt elke minuut overgedaan en opent niets twee keer. Wat drie keer wordt geweigerd of na een uur nog mislukt, wordt opgegeven, en de **Laatste fout bij matchen** van de feed zegt een dag lang wat er ontbreekt.
 - Een gebeurtenis die te laat binnenkomt, met een tijd van vóór de vorige controle, wordt nog steeds bij binnenkomst gemarkeerd, maar niet vergeleken.
 - Elke controle legt elke gematchte indicatorwaarde vast als Detection Finding, tot 10.000 per feed. Waarschuwingen, incidenten en zaken openen voor de 100 waarden die in de meeste gebeurtenissen voorkomen; de rest deelt één zaak over de feed, en de **Laatste fout bij matchen** van de feed zegt hoeveel er matchten.
 

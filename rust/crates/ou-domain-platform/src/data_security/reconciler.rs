@@ -13,25 +13,30 @@
 //! - "Not an issue" is a person's verdict and stays.
 //!
 //! What changes is written to the issue's timeline. Unchanged issues are touched only to note
-//! the check still fails, and at most hourly.
+//! the check still fails, and at most hourly. What an issue that opens starts elsewhere is owed
+//! from the transaction that opens it ([`super::opened_issues`]).
 
 use super::checks::{CheckResult, EvaluatedCheck};
 use super::feed::{
     write_issue_line, IssueLine, GRAY_500, GREEN_500, ISSUE_FEED, ORANGE_500, RED_500, YELLOW_500,
 };
 use super::issue_alerts::{settle_proposals, ClosedIssue};
+use super::opened_issues::OwedElsewhere;
 use super::resolution::{
     describe_pull_request, is_verified_fix, resolved, PendingResolution, ResolutionDetails,
 };
-use super::risk::{risk_score, RiskInput, Severity};
+use super::risk::{risk_score, RiskInput, Sensitivity, Severity};
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_database_agent::js::utf16_prefix;
+use ou_db_pg::hooks::{CreateBy, UpdateBy};
+use ou_db_pg::writes_with_record::WritesWithRecord;
 use ou_db_pg::{find_table, InteractionProps, PgService};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::feed::{create_feed_item, FeedItem};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// How stale an open issue's `lastDetectedAt` may get before it is refreshed.
@@ -123,6 +128,8 @@ pub struct ReconcileInput<'a> {
     pub project_id: Uuid,
     /// The store.
     pub data_store_id: Uuid,
+    /// How sensitive it is.
+    pub sensitivity: Sensitivity,
     /// Its exposure.
     pub exposure: &'a str,
     /// About how many records it holds.
@@ -174,6 +181,17 @@ pub struct ReconcileOutput {
     pub highest_severity: Option<Severity>,
     /// The highest risk score among them.
     pub highest_risk_score: i64,
+}
+
+impl ReconcileInput<'_> {
+    /// What an issue that opens on the store owes elsewhere.
+    fn owed_elsewhere(&self) -> Arc<dyn WritesWithRecord> {
+        Arc::new(OwedElsewhere {
+            project_id: self.project_id,
+            data_store_id: self.data_store_id,
+            sensitivity: self.sensitivity,
+        })
+    }
 }
 
 impl ReconcileOutput {
@@ -362,12 +380,24 @@ impl Reconciler<'_> {
     }
 
     async fn update(&self, issue_id: Uuid, data: Value) -> Result<(), String> {
+        self.update_with(issue_id, data, Vec::new()).await
+    }
+
+    /// Updates an issue, and writes `writes` in the same transaction.
+    async fn update_with(
+        &self,
+        issue_id: Uuid,
+        data: Value,
+        writes: Vec<Arc<dyn WritesWithRecord>>,
+    ) -> Result<(), String> {
         let table = find_table("DataSecurityIssue").ok_or("the issue table is unknown")?;
         let Value::Object(data) = data else {
             return Err("an issue's change is an object".to_string());
         };
+        let mut update_by = UpdateBy::by_id(issue_id, data, InteractionProps::root());
+        update_by.writes = writes;
         self.service
-            .update_one_by_id(table, issue_id, data, None, &InteractionProps::root())
+            .update_by(table, update_by)
             .await
             .map(drop)
             .map_err(|error| error.to_string())
@@ -550,9 +580,11 @@ impl Reconciler<'_> {
             return Err("an issue is an object".to_string());
         };
         let table = find_table("DataSecurityIssue").ok_or("the issue table is unknown")?;
+        let mut create_by = CreateBy::new(data, InteractionProps::root());
+        create_by.writes.push(input.owed_elsewhere());
         let created = self
             .service
-            .create(table, data, &InteractionProps::root(), Vec::new())
+            .create_with(table, create_by)
             .await
             .map_err(|error| error.to_string())?;
         if let Some(issue_id) = created
@@ -741,7 +773,8 @@ impl Reconciler<'_> {
             data["evidence"] = json!(evidence);
             data["riskFactors"] = risk_factors;
         }
-        self.update(issue.id, data).await?;
+        self.update_with(issue.id, data, vec![input.owed_elsewhere()])
+            .await?;
         self.say(
             input.project_id,
             issue.id,

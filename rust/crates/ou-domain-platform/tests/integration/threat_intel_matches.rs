@@ -57,7 +57,7 @@ fn hooked_service(pool: &PgPool) -> TestResult<Arc<PgService>> {
     )))
 }
 
-fn matches(pool: &PgPool, ch: &ClickHouseClient) -> TestResult<ThreatIntelMatches> {
+pub(crate) fn matches(pool: &PgPool, ch: &ClickHouseClient) -> TestResult<ThreatIntelMatches> {
     Ok(ThreatIntelMatches::new(
         ExecutorDeps::new(
             pool.clone(),
@@ -102,7 +102,7 @@ async fn seed_project(pool: &PgPool) -> TestResult<Uuid> {
 }
 
 /// An enabled list feed; `flags` are its alert, incident, finding and case switches.
-async fn seed_feed(
+pub(crate) async fn seed_feed(
     pool: &PgPool,
     project_id: Uuid,
     name: &str,
@@ -162,7 +162,7 @@ fn indicator_rows(
 }
 
 /// The feed's indicators, stored as a poll stores them.
-async fn seed_indicators(
+pub(crate) async fn seed_indicators(
     ch: &ClickHouseClient,
     project_id: Uuid,
     feed_id: Uuid,

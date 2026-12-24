@@ -348,6 +348,12 @@ fn newest_migrations() -> Vec<SqlMigration> {
                 .to_string(),
             non_transactional: false,
         },
+        SqlMigration {
+            timestamp: 1_809_358_450_000,
+            name: "AddMatchesToWriteAgain".to_string(),
+            sql: include_str!("../migrations/1809358450000-AddMatchesToWriteAgain.sql").to_string(),
+            non_transactional: false,
+        },
     ]
 }
 

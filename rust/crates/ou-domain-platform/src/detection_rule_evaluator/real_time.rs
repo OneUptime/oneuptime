@@ -4,19 +4,24 @@
 //! stored - a rule that fires on each match by the events themselves, one that counts by the
 //! windows of its interval they are in, as each stood with them.
 //!
-//! Events that cannot be read yet are looked for again, a little later each time. A rule just
-//! moved to real time is first handed what arrived since its last scheduled run.
+//! Events that cannot be read yet are looked for again, a little later each time. A job whose
+//! events could not be judged, or what they matched not be written, fails, and its queue tries it
+//! again: every rule of it judges the same events once more, and a firing that is written is known
+//! by its name. A rule just moved to real time is first handed what arrived since its last
+//! scheduled run.
 
 use super::{
-    arrival_event_time_bounds, bind_definition, count_window, floor_to_second, judge,
-    judge_arrivals, read_rule, ArrivalRange, DetectionEvalSummary, DetectionRule, JudgeRequest,
-    Judgement, RuleDefinition, RuleRead, RunContext, DETECTION_MAX_WINDOWS_PER_RUN, RULE_COLUMNS,
+    arrival_event_time_bounds, bind_definition, count_window, earliest_judgement, firing_name,
+    floor_to_second, judge, judge_arrivals, notice_of, read_rule, ArrivalRange,
+    DetectionEvalSummary, DetectionRule, Firing, JudgeRequest, Judgement, RuleDefinition, RuleRead,
+    RunContext, DETECTION_MAX_WINDOWS_PER_RUN, RULE_COLUMNS,
 };
 use crate::detection_reads::{
     push_second, read_number, read_rows, ArrivedEvents, DetectionArrival,
 };
 use crate::detection_rule_exceptions::{load_exceptions_for_project, DetectionRuleException};
 use crate::security_arrivals::iso;
+use crate::security_kept_matches::{note_given_up, Failure, Judge, Unwritten, MOST_TRIES};
 use chrono::{DateTime, Duration, Utc};
 use ou_ai::ProjectLlm;
 use ou_db_ch::{format_clickhouse_datetime64, ChParamType, ParamOptions, Statement};
@@ -28,6 +33,7 @@ use ou_security_rules::real_time::{
 use ou_workers::ExecutorDeps;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration as StdDuration, Instant};
 use uuid::Uuid;
@@ -37,12 +43,74 @@ const TIME_TO_END: StdDuration = StdDuration::from_secs(60);
 /// How far around its events' times a read looks.
 const TIME_PADDING: Duration = Duration::seconds(1);
 
+/// Which of the tries of its job a run is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Try {
+    /// Counted from 1.
+    pub number: u32,
+    /// How many there are.
+    pub of: u32,
+}
+
+impl Try {
+    /// That of a run nothing tries again.
+    const ONLY: Self = Self { number: 1, of: 1 };
+
+    /// The try `attempt` of a job that has `max_attempts`.
+    pub fn of_job(attempt: i32, max_attempts: i32) -> Self {
+        let count = |tries: i32| u32::try_from(tries).unwrap_or(1).max(1);
+        Self {
+            number: count(attempt),
+            of: count(max_attempts),
+        }
+    }
+
+    const fn is_last(self) -> bool {
+        self.number >= self.of
+    }
+
+    /// What a rule says of events that could not be judged for `error`, and whether that is that
+    /// it gave up on them.
+    fn says(self, error: &str) -> (String, bool) {
+        if self.of > 1 && self.is_last() {
+            (Judge::Rule.gave_up("its events", self.number, error), true)
+        } else {
+            (error.to_string(), false)
+        }
+    }
+
+    /// Whether a rule goes on without what of its matches could not be written.
+    fn gives_up(self, unwritten: &Unwritten) -> bool {
+        self.is_last() || (self.number >= MOST_TRIES && unwritten.is_refused())
+    }
+}
+
+/// Which firing the events of a write are: named by the first of them, so another try of their job
+/// has the same name.
+fn firing_of(
+    events: &[&Candidate],
+    window_start: Option<DateTime<Utc>>,
+    events_after: DateTime<Utc>,
+    is_judged_again: bool,
+) -> Firing {
+    let first = events.iter().map(|event| event.id.as_str()).min();
+    let digest = Sha256::digest(first.unwrap_or_default().as_bytes());
+    let number =
+        (digest.iter().take(8)).fold(0_u64, |number, byte| (number << 8) | u64::from(*byte));
+    Firing {
+        name: firing_name(number, window_start),
+        events_after,
+        first_judged_at: is_judged_again.then_some(events_after),
+    }
+}
+
 /// Events of one window of a rule's interval.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 struct EventWindow {
     start: DateTime<Utc>,
     end: DateTime<Utc>,
     arrival: DetectionArrival,
+    firing: Firing,
 }
 
 fn times_of(events: &[&Candidate]) -> (DateTime<Utc>, DateTime<Utc>) {
@@ -56,7 +124,11 @@ fn times_of(events: &[&Candidate]) -> (DateTime<Utc>, DateTime<Utc>) {
 
 /// The windows of a rule's interval its events are in, the earliest first
 /// (`getDetectionRuleCountWindows`).
-fn windows_of(events: &[&Candidate], interval: Option<i64>) -> Vec<EventWindow> {
+fn windows_of(
+    events: &[&Candidate],
+    interval: Option<i64>,
+    (events_after, is_judged_again): (DateTime<Utc>, bool),
+) -> Vec<EventWindow> {
     let mut by_window: BTreeMap<(DateTime<Utc>, DateTime<Utc>), Vec<&Candidate>> = BTreeMap::new();
     for event in events {
         by_window
@@ -73,6 +145,7 @@ fn windows_of(events: &[&Candidate], interval: Option<i64>) -> Vec<EventWindow> 
             EventWindow {
                 start,
                 end,
+                firing: firing_of(&events, Some(start), events_after, is_judged_again),
                 arrival: DetectionArrival {
                     candidate_start,
                     candidate_end,
@@ -148,14 +221,18 @@ async fn read_rules(
         .collect())
 }
 
-/// What the rule's row says of the run (`recordRealTimeRun`).
+/// What the rule's row says of a run that wrote all it matched (`recordRealTimeRun`).
 async fn record_run(
     context: &RunContext<'_>,
     rule: &DetectionRule,
     judgement: &Judgement,
     covered_until: DateTime<Utc>,
 ) -> Result<(), String> {
-    let mut run = vec![("lastError", json!(judgement.notice()))];
+    if !judgement.unwritten.is_empty() {
+        return Ok(());
+    }
+    let notice = notice_of(context, rule, judgement).await;
+    let mut run = vec![("lastError", json!(notice))];
     if judgement.matched_groups > 0 {
         run.push(("lastMatchAt", json!(iso(covered_until))));
     }
@@ -189,11 +266,12 @@ struct RuleRun<'a, 'b> {
     context: &'a RunContext<'b>,
     rule: &'a DetectionRule,
     definition: RuleDefinition,
+    this_try: Try,
 }
 
 impl RuleRun<'_, '_> {
     /// One read, judged and recorded (`evaluateRule`).
-    async fn judge(&self, read: &RuleRead) -> Result<Judgement, String> {
+    async fn judge(&self, read: &RuleRead) -> Result<Judgement, Failure> {
         let exceptions = exceptions_of(self.context, self.rule, read.start, read.end).await?;
         let no_stretch = ArrivalRange {
             arrived_after: read.start,
@@ -221,7 +299,8 @@ impl RuleRun<'_, '_> {
         &self,
         events: &[&Candidate],
         arrival: Option<TimeRange>,
-    ) -> Result<Judgement, String> {
+        firing: Firing,
+    ) -> Result<Judgement, Failure> {
         let (start, end) = times_of(events);
         self.judge(&RuleRead {
             start,
@@ -231,14 +310,14 @@ impl RuleRun<'_, '_> {
             restrict_to: Some(events_condition(events, arrival)),
             count_arrival: None,
             read_first_seen: false,
-            firing: None,
+            firing: Some(firing),
             is_setup_test: false,
         })
         .await
     }
 
     /// A window of the rule's interval, as it stood with the events of it.
-    async fn judge_window(&self, window: &EventWindow) -> Result<Judgement, String> {
+    async fn judge_window(&self, window: &EventWindow) -> Result<Judgement, Failure> {
         self.judge(&RuleRead {
             start: window.start,
             end: window.end,
@@ -247,15 +326,35 @@ impl RuleRun<'_, '_> {
             restrict_to: None,
             count_arrival: Some(window.arrival.clone()),
             read_first_seen: false,
-            firing: None,
+            firing: Some(window.firing.clone()),
             is_setup_test: false,
         })
         .await
     }
 
+    /// Several of them, each whatever became of the others.
+    async fn judge_windows(&self, windows: &[EventWindow]) -> Result<Judgement, Failure> {
+        let mut total = Judgement::default();
+        let mut failed: Option<Failure> = None;
+        for window in windows {
+            match self.judge_window(window).await {
+                Ok(judgement) => total.add(judgement),
+                Err(failure) if failed.as_ref().is_none_or(Failure::is_refusal) => {
+                    failed = Some(failure);
+                }
+                Err(_) => {}
+            }
+        }
+        // What is not written is tried again; a read that is refused would be again.
+        match failed {
+            Some(failure) if !failure.is_refusal() || total.unwritten.is_empty() => Err(failure),
+            _ => Ok(total),
+        }
+    }
+
     /// What arrived between the rule's last scheduled run and the moment every process screens
     /// with it (`handOver`); what this job has no time for is left to another.
-    async fn hand_over(&self, window: TimeRange) -> Result<Judgement, String> {
+    async fn hand_over(&self, window: TimeRange) -> Result<Judgement, Failure> {
         let mut range = ArrivalRange {
             arrived_after: floor_to_second(window.start_time),
             arrived_until: floor_to_second(window.end_time),
@@ -270,12 +369,16 @@ impl RuleRun<'_, '_> {
                 &self.definition,
                 &range,
                 &exceptions,
-                true,
+                Some(earliest_judgement(&range)),
             )
             .await?;
             total.add(judgement);
             range.arrived_after = judged_until;
             if range.arrived_after < range.arrived_until && !self.context.has_time_left() {
+                // The next try of this job judges what it judged once more, and gets here again.
+                if !total.unwritten.is_empty() && !self.this_try.gives_up(&total.unwritten) {
+                    break;
+                }
                 let left = TimeRange {
                     start_time: range.arrived_after,
                     ..window
@@ -334,7 +437,11 @@ fn rules_named(data: &Value) -> Vec<Uuid> {
 }
 
 /// What is left of a job once it read as many windows as one job does (`buildContinuation`).
-fn continuation(job: &RealTimeJob, left: &[(Uuid, Vec<usize>)]) -> RealTimeJob {
+fn continuation(
+    job: &RealTimeJob,
+    left: &[(Uuid, Vec<usize>)],
+    judged_before: bool,
+) -> RealTimeJob {
     let places: Vec<usize> = left
         .iter()
         .flat_map(|(_, places)| places.iter().copied())
@@ -358,11 +465,80 @@ fn continuation(job: &RealTimeJob, left: &[(Uuid, Vec<usize>)]) -> RealTimeJob {
             })
             .collect(),
         continued: job.continued + 1,
+        judged_before,
         ..job.clone()
     }
 }
 
-/// Judges what a job is for (`RealTimeDetectionJob.evaluate`).
+/// Says on the rules that they went on without some of their events, or of what these matched: for
+/// a day, whatever their next events come to.
+async fn record_given_up(deps: &ExecutorDeps, project_id: Uuid, rule_ids: &[Uuid], said: &str) {
+    for rule_id in rule_ids {
+        note_given_up(&deps.pool, *rule_id, project_id, said).await;
+    }
+    record_failure(deps, rule_ids, said).await;
+}
+
+/// What became of a job.
+#[derive(Debug, Default)]
+struct Judged {
+    summary: DetectionEvalSummary,
+    /// Why it is tried again: what one of its rules says.
+    again: Option<String>,
+}
+
+impl Judged {
+    /// Counts a rule's run. When its events could not be judged, or what they matched not be
+    /// written, the rule says so, and the job is tried again unless the rule gives up. A rule that
+    /// is wrong, or asks for more than a read takes, would only be so again.
+    async fn count(
+        &mut self,
+        (context, this_try): (&RunContext<'_>, Try),
+        rule: &DetectionRule,
+        run: Result<Judgement, Failure>,
+    ) {
+        let summary = &mut self.summary;
+        summary.rules_checked += 1;
+        let mut is_tried_again = false;
+        let (said, is_given_up) = match run {
+            Ok(judgement) => {
+                summary.detections_created += judgement.matched_groups;
+                summary.alerts_created += judgement.alerts_created;
+                summary.incidents_created += judgement.incidents_created;
+                summary.findings_written += judgement.findings_written;
+                summary.cases_opened += judgement.cases_opened;
+                let unwritten = &judgement.unwritten;
+                if unwritten.is_empty() {
+                    summary.rules_evaluated += 1;
+                    return;
+                }
+                if this_try.gives_up(unwritten) {
+                    (unwritten.as_given_up(Judge::Rule, this_try.number), true)
+                } else {
+                    is_tried_again = true;
+                    (unwritten.as_failure(), false)
+                }
+            }
+            Err(failure) if failure.is_refusal() => (failure.to_string(), false),
+            Err(failure) => {
+                let (said, is_given_up) = this_try.says(&failure.to_string());
+                is_tried_again = !is_given_up;
+                (said, is_given_up)
+            }
+        };
+        summary.rules_failed += 1;
+        if is_given_up {
+            record_given_up(context.deps, rule.project_id, &[rule.id], &said).await;
+        } else {
+            record_failure(context.deps, &[rule.id], &said).await;
+        }
+        if is_tried_again {
+            self.again.get_or_insert(said);
+        }
+    }
+}
+
+/// Judges what a job is for (`RealTimeDetectionJob.evaluate`), once.
 ///
 /// # Errors
 ///
@@ -372,58 +548,96 @@ pub async fn evaluate_real_time(
     job: &RealTimeJob,
     budget: StdDuration,
 ) -> Result<DetectionEvalSummary, String> {
-    evaluate_real_time_with_ai(deps, None, job, budget).await
+    let judged = judge_job(deps, None, job, budget, Try::ONLY).await?;
+    Ok(judged.summary)
 }
 
 /// Runs a job as the queue holds it, using `project_llm` to gate automatic OneUptime AI triage on
 /// newly opened cases: how many events it brought, and what was found. A job that fails says why
-/// on each rule it is for, as a rule's own run does.
+/// on each rule it is for, as a rule's own run does, and is tried again.
 ///
 /// # Errors
 ///
-/// When the job cannot be read, ClickHouse or PostgreSQL cannot be reached, what is left of the
-/// job cannot be queued, or `time_left` runs out.
+/// When the job cannot be read, ClickHouse or PostgreSQL cannot be reached, what its events
+/// matched could not be written, what is left of the job cannot be queued, or `time_left` runs
+/// out.
 pub async fn run_real_time_job(
     deps: &ExecutorDeps,
     project_llm: Option<&dyn ProjectLlm>,
     data: &Value,
     time_left: StdDuration,
+    this_try: Try,
 ) -> Result<(usize, DetectionEvalSummary), String> {
     let run = async {
         let job = RealTimeJob::deserialize(data)
             .map_err(|error| format!("The events to judge could not be read: {error}"))?;
         let budget = time_left.saturating_sub(TIME_TO_END);
-        let summary = evaluate_real_time_with_ai(deps, project_llm, &job, budget).await?;
-        Ok((job.events.len(), summary))
+        let judged = judge_job(deps, project_llm, &job, budget, this_try).await?;
+        Ok((job.events.len(), judged))
     };
-    let done = tokio::time::timeout(time_left, run)
-        .await
-        .unwrap_or_else(|_| Err("Not every event was judged: the run took too long.".to_string()));
-    if let Err(error) = &done {
-        record_failure(deps, &rules_named(data), error).await;
+    let (error, tries) = match tokio::time::timeout(time_left, run).await {
+        Ok(Ok((events, judged))) => {
+            return match judged.again {
+                Some(why) => Err(why),
+                None => Ok((events, judged.summary)),
+            };
+        }
+        Ok(Err(error)) => (error, this_try.of),
+        // As long as this one took, others wait for their turn.
+        Err(_) => (
+            "Not every event was judged: the run took too long.".to_string(),
+            this_try.of.min(MOST_TRIES),
+        ),
+    };
+    let rule_ids = rules_named(data);
+    let last_try = Try {
+        of: tries,
+        ..this_try
+    };
+    let (said, is_given_up) = last_try.says(&error);
+    let project_id = data["projectId"].as_str().map(Uuid::parse_str);
+    match project_id {
+        Some(Ok(project_id)) if is_given_up => {
+            record_given_up(deps, project_id, &rule_ids, &said).await;
+        }
+        _ => record_failure(deps, &rule_ids, &said).await,
     }
-    done
+    if is_given_up && !this_try.is_last() {
+        let rules = u64::try_from(rule_ids.len()).unwrap_or(u64::MAX);
+        let summary = DetectionEvalSummary {
+            rules_checked: rules,
+            rules_failed: rules,
+            ..DetectionEvalSummary::default()
+        };
+        return Ok((0, summary));
+    }
+    Err(error)
 }
 
-async fn evaluate_real_time_with_ai(
+/// One try of a job.
+async fn judge_job(
     deps: &ExecutorDeps,
     project_llm: Option<&dyn ProjectLlm>,
     job: &RealTimeJob,
     budget: StdDuration,
-) -> Result<DetectionEvalSummary, String> {
+    this_try: Try,
+) -> Result<Judged, String> {
     let clickhouse = deps
         .clickhouse
         .as_ref()
         .ok_or("ClickHouse is not reachable; the detection rules cannot be evaluated.")?;
+    let deadline = Instant::now() + budget;
     let context = RunContext {
         deps,
         clickhouse,
         project_llm,
         encryption_secret: deps.service.encryption_secret().to_string(),
-        deadline: Instant::now() + budget,
+        deadline,
+        ends_at: deadline,
         now: Utc::now(),
     };
-    let mut summary = DetectionEvalSummary::default();
+    let of_try = (&context, this_try);
+    let mut judged = Judged::default();
     let mut reader = RuleReader::new(&deps.pool, job.project_id);
     if let Some(window) = job.window {
         let rules = read_rules(&context, job.project_id, job.rule_id.as_slice()).await?;
@@ -434,12 +648,13 @@ async fn evaluate_real_time_with_ai(
                     context: &context,
                     rule,
                     definition,
+                    this_try,
                 };
                 run.hand_over(window).await
             };
-            summary.count(&context, rule.id, run.await).await;
+            judged.count(of_try, rule, run.await).await;
         }
-        return Ok(summary);
+        return Ok(judged);
     }
 
     let ids: Vec<Uuid> = job.rules.iter().map(|rule| rule.rule_id).collect();
@@ -459,24 +674,28 @@ async fn evaluate_real_time_with_ai(
         .iter()
         .flat_map(|(_, job_rule)| job_rule.events.iter().copied())
         .collect();
-    let judged = events_of(&places.into_iter().collect::<Vec<_>>());
-    if judged.is_empty() {
-        return Ok(summary);
+    let to_judge = events_of(&places.into_iter().collect::<Vec<_>>());
+    if to_judge.is_empty() {
+        return Ok(judged);
     }
+    let is_judged_again = job.judged_before || this_try.number > 1;
+    let events_after =
+        (job.arrival).map_or_else(|| times_of(&to_judge).0, |arrival| arrival.start_time);
     let unqueued = |e: ou_jobs::JobError| format!("The events could not be queued again: {e}");
     if job.continued == 0 {
-        let readable = count_readable(&context, job.project_id, &judged, job.arrival).await?;
-        if readable < judged.len() && job.attempt < MAX_ATTEMPTS {
+        let readable = count_readable(&context, job.project_id, &to_judge, job.arrival).await?;
+        if readable < to_judge.len() && job.attempt < MAX_ATTEMPTS {
             let again = RealTimeJob {
                 attempt: job.attempt + 1,
+                judged_before: is_judged_again,
                 ..job.clone()
             };
             enqueue(&deps.pool, &again).await.map_err(unqueued)?;
-            return Ok(summary);
+            return Ok(judged);
         }
         if readable == 0 {
-            tracing::warn!(project_id = %job.project_id, events = judged.len(), attempts = job.attempt, "RealTimeDetectionJob: none of the events handed to the project's rules could be read");
-            return Ok(summary);
+            tracing::warn!(project_id = %job.project_id, events = to_judge.len(), attempts = job.attempt, "RealTimeDetectionJob: none of the events handed to the project's rules could be read");
+            return Ok(judged);
         }
     }
 
@@ -489,8 +708,8 @@ async fn evaluate_real_time_with_ai(
         let events = events_of(&job_rule.events);
         let definition = match bind_definition(rule, &mut reader).await {
             Ok(definition) => definition,
-            Err(error) => {
-                summary.count(&context, rule.id, Err(error)).await;
+            Err(failure) => {
+                judged.count(of_try, rule, Err(failure)).await;
                 continue;
             }
         };
@@ -503,28 +722,24 @@ async fn evaluate_real_time_with_ai(
             context: &context,
             rule,
             definition,
+            this_try,
         };
         if !counts {
-            let judgement = run.judge_events(&events, job.arrival).await;
-            summary.count(&context, rule.id, judgement).await;
+            let firing = firing_of(&events, None, events_after, is_judged_again);
+            let judgement = run.judge_events(&events, job.arrival, firing).await;
+            judged.count(of_try, rule, judgement).await;
             continue;
         }
         if !is_windows_turn || windows_left == 0 {
             left.push((rule.id, job_rule.events.clone()));
             continue;
         }
-        let windows = windows_of(&events, rule.interval);
+        let windows = windows_of(&events, rule.interval, (events_after, is_judged_again));
         let (now, later) = windows.split_at(windows.len().min(windows_left));
         windows_left -= now.len();
-        let mut total = Ok(Judgement::default());
-        for window in now {
-            let judgement = run.judge_window(window).await;
-            total = total.and_then(|mut total: Judgement| {
-                total.add(judgement?);
-                Ok(total)
-            });
-        }
-        summary.count(&context, rule.id, total).await;
+        judged
+            .count(of_try, rule, run.judge_windows(now).await)
+            .await;
         if !later.is_empty() {
             let places = job_rule
                 .events
@@ -541,38 +756,13 @@ async fn evaluate_real_time_with_ai(
             left.push((rule.id, places));
         }
     }
-    if !left.is_empty() {
-        enqueue(&deps.pool, &continuation(job, &left))
+    // The next try of a job judges what it judged once more, and gets here again.
+    if !left.is_empty() && (judged.again.is_none() || this_try.is_last()) {
+        enqueue(&deps.pool, &continuation(job, &left, is_judged_again))
             .await
             .map_err(unqueued)?;
     }
-    Ok(summary)
-}
-
-impl DetectionEvalSummary {
-    /// Counts a rule's run, and records why on the rule when it failed.
-    async fn count(
-        &mut self,
-        context: &RunContext<'_>,
-        rule_id: Uuid,
-        judgement: Result<Judgement, String>,
-    ) {
-        self.rules_checked += 1;
-        match judgement {
-            Ok(judgement) => {
-                self.rules_evaluated += 1;
-                self.detections_created += judgement.matched_groups;
-                self.alerts_created += judgement.alerts_created;
-                self.incidents_created += judgement.incidents_created;
-                self.findings_written += judgement.findings_written;
-                self.cases_opened += judgement.cases_opened;
-            }
-            Err(error) => {
-                self.rules_failed += 1;
-                record_failure(context.deps, &[rule_id], &error).await;
-            }
-        }
-    }
+    Ok(judged)
 }
 
 #[cfg(test)]
@@ -591,7 +781,8 @@ mod tests {
     #[test]
     fn events_are_judged_with_the_window_of_the_interval_they_are_in() -> TestResult {
         let events = [event("c", 299), event("a", 0), event("b", 300)];
-        let windows = windows_of(&events.iter().collect::<Vec<_>>(), Some(5));
+        let now = Utc::now();
+        let windows = windows_of(&events.iter().collect::<Vec<_>>(), Some(5), (now, false));
         assert_eq!(windows.len(), 2);
         assert_eq!((windows[0].end - windows[0].start).num_minutes(), 5);
         assert_eq!(windows[0].start, events[1].time);
@@ -624,15 +815,35 @@ mod tests {
             rules: Vec::new(),
             arrival: None,
             continued: 0,
+            judged_before: false,
             rule_id: None,
             window: None,
         };
-        let next = continuation(&job, &[(first, vec![1, 4]), (second, vec![3, 4])]);
+        let next = continuation(&job, &[(first, vec![1, 4]), (second, vec![3, 4])], true);
         let ids: Vec<&str> = next.events.iter().map(|event| event.id.as_str()).collect();
         assert_eq!(ids, ["1", "3", "4"]);
         assert_eq!(next.rules[0].events, [0, 2]);
         assert_eq!(next.rules[1].events, [1, 2]);
         assert_eq!((next.continued, next.attempt), (1, 2));
-        assert!(next.counts_in_windows());
+        assert!(next.counts_in_windows() && next.judged_before);
+    }
+
+    /// An erasure finds a person's fingerprint in it by its places.
+    #[test]
+    fn a_firing_in_real_time_has_the_same_name_with_every_try() -> TestResult {
+        let (first, second) = (event("a", 0), event("b", 1));
+        let now = Utc::now();
+        let name = |events: &[&Candidate], window| firing_of(events, window, now, false).name;
+        let each = name(&[&second, &first], None);
+        assert_eq!(each, name(&[&first], None));
+        assert_ne!(each, name(&[&second], None));
+        let window = name(&[&first], Some(now));
+        assert_ne!(each, window);
+        for name in [each, window] {
+            let key = format!("{name}0123456789abcdef");
+            let places = crate::security_signals::get_firing_key_places(Some(&key));
+            assert_eq!(places.ok_or(key)?.fingerprint, "0123456789abcdef");
+        }
+        Ok(())
     }
 }

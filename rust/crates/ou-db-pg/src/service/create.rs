@@ -321,6 +321,7 @@ impl PgService {
             server_set_columns,
             caller_holds_follow_up,
             limits,
+            writes,
         } = create_by;
         // Node's coerceBooleanColumns: every switch as it will be stored, before any check, plan
         // or hook reads one.
@@ -338,17 +339,7 @@ impl PgService {
             &mut fields_left_out,
         );
 
-        // Reject client-supplied `_id` for non-root / non-master-admin callers
-        if !props.is_root && !props.is_master_admin {
-            if let Some(supplied_id) = raw_data.get("_id") {
-                if !supplied_id.is_null() {
-                    return Err(DbError::BadData(
-                        "Client-supplied '_id' is not allowed on create.".to_string(),
-                    ));
-                }
-            }
-        }
-
+        refuse_an_id_from_the_caller(&raw_data, &props)?;
         let rbac_res =
             self.config
                 .rbac
@@ -377,6 +368,7 @@ impl PgService {
             server_set_columns,
             caller_holds_follow_up,
             limits,
+            writes,
         };
         normalize_bytea_base64_for_hooks(table, &mut create_by.data);
         // What the create asks for may stand already (Node's `create` overrides).
@@ -555,6 +547,7 @@ impl PgService {
                     .collect(),
                 job: on_create.job.take(),
                 limits: std::mem::take(&mut on_create.create_by.limits),
+                writes: std::mem::take(&mut on_create.create_by.writes),
             })
             .await;
         if let (Err(error), false) = (&inserted, updates.is_empty()) {
@@ -907,6 +900,7 @@ impl PgService {
             server_set_columns: PgRow::new(),
             caller_holds_follow_up: false,
             limits: Vec::new(),
+            writes: Vec::new(),
         };
         self.check_created_under_private_parent(table, &create_by, None)
             .await?;
@@ -1031,6 +1025,17 @@ impl PgService {
         self.check_private_parent(table, named, props, DatabaseRequestType::Update)
             .await
     }
+}
+
+/// Only the server's own code and a master admin name the `_id` of a new record.
+fn refuse_an_id_from_the_caller(data: &PgRow, props: &InteractionProps) -> Result<(), DbError> {
+    let names_one = data.get("_id").is_some_and(|id| !id.is_null());
+    if names_one && !props.is_root && !props.is_master_admin {
+        return Err(DbError::BadData(
+            "Client-supplied '_id' is not allowed on create.".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 fn stamp_create_defaults(table: &PgTableDescriptor, data: &mut PgRow) -> Uuid {
