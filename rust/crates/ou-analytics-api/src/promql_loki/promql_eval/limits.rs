@@ -55,6 +55,15 @@ impl WorkTime {
         }
     }
 
+    /// A part of this time: `limit` from now on, and no longer than all of it.
+    pub(in crate::promql_loki) fn at_most(&self, limit: Duration) -> Self {
+        Self {
+            until: self.until.min(Instant::now() + limit),
+            is_abandoned: Arc::clone(&self.is_abandoned),
+            since_look: Cell::new(0),
+        }
+    }
+
     /// To be called for every `samples` worked through: an error once the time is over.
     pub(in crate::promql_loki) fn spend(&self, samples: usize) -> Result<(), PromEvalError> {
         let since_look = self.since_look.get().saturating_add(samples);
@@ -122,6 +131,7 @@ mod tests {
             Err(PromEvalError::Timeout(told)) if told == TOOK_TOO_LONG
         ));
         let time = WorkTime::of(MAX_TIME, Arc::default());
+        assert!(time.at_most(Duration::ZERO).check().is_err());
         assert!(time.spend(SAMPLES_BETWEEN_LOOKS).is_ok());
     }
 

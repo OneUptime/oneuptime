@@ -5,6 +5,7 @@
 mod functions;
 mod limits;
 mod load;
+mod not_returned;
 mod operators;
 mod ranges;
 mod selector;
@@ -18,6 +19,7 @@ use std::collections::HashMap;
 
 use super::*;
 use functions::Call;
+use not_returned::together;
 use operators::Operator;
 use ou_config::{TextRoom, TextTooLong};
 use ranges::{count_passed, SubqueryAnswer};
@@ -200,6 +202,12 @@ pub(in crate::promql_loki) struct Evaluation<'e> {
     /// The room left for the labels it makes: those it makes again for other steps count again,
     /// and those it reads do not.
     made_labels: TextRoom,
+    /// Whether it is worked out when its data is there, and not what it comes to
+    /// ([`Self::not_returned`]).
+    asks_for_data: bool,
+    /// The steps at which a number is not known that the function or aggregation takes that is
+    /// worked out now, while it is asked for data.
+    unknown_at: BTreeSet<i64>,
 }
 
 impl<'e> Evaluation<'e> {
@@ -220,6 +228,8 @@ impl<'e> Evaluation<'e> {
             subqueries: HashMap::new(),
             subquery_samples: SampleCount::default(),
             made_labels: TextRoom::of_megabytes(MADE_LABELS_MB),
+            asks_for_data: false,
+            unknown_at: BTreeSet::new(),
         }
     }
 
@@ -296,7 +306,11 @@ impl<'e> Evaluation<'e> {
                     matching: matching.as_deref(),
                     room: &self.made_labels,
                 };
-                operator.answer(left, right, steps)?
+                if self.asks_for_data {
+                    operator.data(left, right, steps)?
+                } else {
+                    operator.answer(left, right, steps)?
+                }
             }
             RichPromExpr::Aggregation {
                 op,
@@ -305,9 +319,26 @@ impl<'e> Evaluation<'e> {
                 expr,
             } => {
                 let input = self.value(expr, steps)?;
-                self.aggregated(*op, grouping.as_ref(), param.as_deref(), input, steps)?
+                let (grouping, param) = (grouping.as_ref(), param.as_deref());
+                if self.asks_for_data {
+                    self.data_of_aggregation(*op, grouping, param, input, steps)?
+                } else {
+                    self.aggregated(*op, grouping, param, input, steps)?
+                }
             }
-            RichPromExpr::Call { name, args } => self.call(Call { name, args, steps })?,
+            RichPromExpr::Call { name, args } => {
+                let call = Call { name, args, steps };
+                if self.asks_for_data {
+                    self.data_of_call(call)?
+                } else {
+                    self.call(call)?
+                }
+            }
+        };
+        let value = if self.asks_for_data {
+            together(value)
+        } else {
+            value
         };
         self.time.spend(steps.len() + value.samples())?;
         Ok(value)

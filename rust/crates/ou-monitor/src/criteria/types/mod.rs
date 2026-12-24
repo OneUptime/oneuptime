@@ -1296,7 +1296,7 @@ use telemetry::*;
 pub(crate) use telemetry::{
     compared_result, every_series_times, is_anomaly_filter_type, is_met_without_spans,
     judges_freshness, option_number, percentile_of, query_of_condition, waits_for_window,
-    ComparedResult, DEFAULT_PERCENTILE, EVERY_SERIES_TIMES,
+    ComparedResult, NotReturned, DEFAULT_PERCENTILE, EVERY_SERIES_TIMES, NOT_RETURNED,
 };
 
 #[cfg(test)]

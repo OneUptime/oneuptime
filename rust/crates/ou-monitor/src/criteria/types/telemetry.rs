@@ -6,6 +6,11 @@ use serde_json::json;
 // 11. Telemetry & Infrastructure Monitors
 // ============================================================================
 
+mod not_returned;
+
+use not_returned::why_not_returned;
+pub(crate) use not_returned::{NotReturned, NOT_RETURNED};
+
 /// Default forecast look-ahead horizon (`CriteriaFilter.DEFAULT_FORECAST_HORIZON_IN_HOURS`, 7 days).
 pub(crate) const DEFAULT_FORECAST_HORIZON_IN_HOURS: f64 = 168.0;
 /// Default percentile for `EvaluateOverTimeType.Percentile` (`CompareCriteria.ts`).
@@ -661,8 +666,21 @@ pub(super) fn judge_metric_filter(
     if is_anomaly_filter_type(text_of(filter, "filterType")) && !points.is_empty() {
         return judge_metric_anomaly(response, filter, &meta, &points);
     }
-    let in_effect = criteria_already_in_effect;
-    judge_metric_points(monitor_type, response, filter, &meta, points, in_effect).into()
+    // One that was left out at some time does not meet "every value", also while the criteria is
+    // in effect for it: an alert of Prometheus ends at that time too. Whether its data covers the
+    // window is no question then.
+    let asks_for_every_value =
+        waits_for_window(filter) && metric_aggregation_type(filter) == Some("All Values");
+    let why_not = asks_for_every_value
+        .then(|| why_not_returned(response, meta.index.unwrap_or(0)))
+        .flatten()
+        .filter(|_| !points.is_empty());
+    let in_effect = criteria_already_in_effect || why_not.is_some();
+    let found = judge_metric_points(monitor_type, response, filter, &meta, points, in_effect);
+    match why_not.filter(|_| found.is_some()) {
+        Some(why) => CheckJudgement::not_met(why),
+        None => found.into(),
+    }
 }
 
 /// The data points of one series, judged by anything but what is normal for them.

@@ -153,7 +153,7 @@ pub(super) fn change_values(
 }
 
 /// 1 at each of `steps` where none of `input` has a sample.
-fn absent(input: &[EvalSeries], labels: LabelMap, steps: &[i64]) -> EvalValue {
+pub(super) fn absent(input: &[EvalSeries], labels: LabelMap, steps: &[i64]) -> EvalValue {
     let mut is_absent = vec![true; steps.len()];
     for series in input {
         for_each_sample(series, steps, |step, _| is_absent[step] = false);
@@ -226,13 +226,20 @@ impl Evaluation<'_> {
         place: usize,
     ) -> Result<Vec<SamplePoint>, PromEvalError> {
         match self.value(call.argument(place)?, call.steps)? {
-            EvalValue::Scalar(samples) => Ok(samples),
+            EvalValue::Scalar(samples) => {
+                self.note_unknown(&samples);
+                Ok(samples)
+            }
             _ => Err(call.refusal(&format!("argument {} must be a scalar number", place + 1))),
         }
     }
 
     /// The instant vector the argument at `place` is.
-    fn vector(&mut self, call: Call<'_>, place: usize) -> Result<Vec<EvalSeries>, PromEvalError> {
+    pub(super) fn vector(
+        &mut self,
+        call: Call<'_>,
+        place: usize,
+    ) -> Result<Vec<EvalSeries>, PromEvalError> {
         match self.value(call.argument(place)?, call.steps)? {
             EvalValue::Vector(series) => Ok(series),
             _ => Err(call.refusal(&format!("argument {} must be an instant vector", place + 1))),
@@ -372,10 +379,12 @@ impl Evaluation<'_> {
         let series = self.vector(call, 0)?;
         let least = self.scalar(call, 1)?;
         let greatest = self.scalar(call, 2)?;
+        let asks_for_data = self.asks_for_data;
         Ok(filter_map_values(series, |sample| {
             let least = scalar_at(&least, sample.ts_ms);
             let greatest = scalar_at(&greatest, sample.ts_ms);
-            if greatest < least {
+            // It answers nothing then, whatever the data is.
+            if greatest < least && !asks_for_data {
                 return None;
             }
             // Not `f64::clamp`: it panics for a bound that is no number.
@@ -434,9 +443,7 @@ impl Evaluation<'_> {
         if call.args.len() != 1 {
             return Err(call.refusal("requires 1 scalar argument"));
         }
-        let EvalValue::Scalar(samples) = self.value(call.argument(0)?, call.steps)? else {
-            return Err(call.refusal("argument must be a scalar"));
-        };
+        let samples = self.scalar(call, 0)?;
         Ok(EvalValue::Vector(vec![EvalSeries {
             labels: LabelMap::new(),
             samples,

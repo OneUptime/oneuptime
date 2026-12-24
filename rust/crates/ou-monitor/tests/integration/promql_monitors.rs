@@ -25,6 +25,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
+mod imported_rules;
 mod monitor_this_oneuptime;
 
 type TestError = Box<dyn Error + Send + Sync>;
@@ -56,12 +57,24 @@ async fn monitor_of(
     above: f64,
     services: &[Uuid],
 ) -> Result<Uuid, TestError> {
+    let window = ("Past 5 Minutes", "Any Value");
+    monitor_over(project, window, written, above, services).await
+}
+
+/// The same for a window, and what of it is compared.
+async fn monitor_over(
+    project: &Project,
+    (window, compared): (&str, &str),
+    written: &str,
+    above: f64,
+    services: &[Uuid],
+) -> Result<Uuid, TestError> {
     let condition = json!([{
         "checkOn": "Metric Value", "filterType": "Greater Than", "value": above,
-        "metricMonitorOptions": { "metricAggregationType": "Any Value" },
+        "metricMonitorOptions": { "metricAggregationType": compared },
     }]);
     let step = json!({
-        "rollingTime": "Past 5 Minutes",
+        "rollingTime": window,
         "queryLanguage": "PromQL",
         "promQLQuery": written,
         "telemetryServiceIds": services,
