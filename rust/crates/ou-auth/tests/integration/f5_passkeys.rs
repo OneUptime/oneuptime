@@ -33,6 +33,7 @@ use uuid::Uuid;
 
 const ORIGIN: &str = "https://oneuptime.example.com";
 const PERSON: &str = "3c8e2f4a-5b6d-4e7f-8a9b-0c1d2e3f4a5b";
+const MOBILE_EXCHANGE: &str = "/api/identity/mobile-passkey-exchange";
 
 /// What an authenticator says of the person at it: somebody touched it.
 const PRESENT: u8 = 0x01;
@@ -167,6 +168,63 @@ async fn sign_in_as(
     Ok((status, answer))
 }
 
+/// A sign-in of the mobile app, as far as its browser gets: what the app then asks its tokens
+/// with, the code it was handed and the secret it kept.
+async fn handed_to_the_app(
+    app: &App,
+    person: (&Authenticator, &str),
+    counter: u32,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    let verifier = "v".repeat(64);
+    let state = "s".repeat(48);
+    let mobile = json!({ "mobileAuth": {
+        "codeChallenge": challenge_keys::sha256_b64url(&verifier),
+        "codeChallengeMethod": "S256",
+        "state": state,
+    } });
+    let (status, handed) = sign_in(app, person, mobile, counter).await?;
+    assert_eq!(status, StatusCode::OK, "{handed}");
+    // The page sends the app to Node's callback, the code in its query.
+    let callback = handed["mobileAuth"]["callbackUrl"]
+        .as_str()
+        .ok_or("callback")?;
+    let code = url::Url::parse(callback)?
+        .query_pairs()
+        .find(|(name, _)| name == "code")
+        .map(|(_, value)| value.into_owned())
+        .ok_or("code")?;
+    Ok(json!({ "code": code, "codeVerifier": verifier, "state": state }))
+}
+
+/// The app sends no `Origin`. A browser does, and only on OneUptime's own page is it answered:
+/// a page of another site gets nothing, and the code stays the app's.
+async fn a_page_of_another_site_does_not_finish_the_apps_sign_in() -> TestResult {
+    let app = App::new()?;
+    let account = app
+        .store
+        .upsert_user(user("key@example.com", "Key-Password-1")?)
+        .await?;
+    let authenticator = Authenticator::new()?;
+    app.store
+        .save_webauthn_credential(authenticator.credential(&account.id))
+        .await?;
+    let refused = json!({ "error": PASSKEY_LOGIN_ERROR });
+    for (counter, own) in [(1, &[][..]), (2, &[("origin", ORIGIN)][..])] {
+        let exchange = handed_to_the_app(&app, (&authenticator, &account.id), counter).await?;
+        for origin in ["https://example.org", "null", ""] {
+            let elsewhere = [("origin", origin)];
+            let (status, _, answer) = app
+                .post(MOBILE_EXCHANGE, exchange.clone(), &elsewhere)
+                .await?;
+            let expected = (StatusCode::BAD_REQUEST, refused.clone());
+            assert_eq!((status, answer), expected, "{origin}");
+        }
+        let (status, _, answer) = app.post(MOBILE_EXCHANGE, exchange, own).await?;
+        assert_eq!(status, StatusCode::OK, "{own:?}: {answer}");
+    }
+    Ok(())
+}
+
 /// A sign-in the app started is the app's: the cookie says so, as Node's does, and one that says
 /// otherwise signs nobody in. A hand-off that is no hand-off is refused, `null` too: it began a
 /// sign-in of the browser's own.
@@ -253,32 +311,12 @@ async fn a_blocked_person_signs_in_with_no_passkey() -> TestResult {
 
     // The mobile app's hand-off: a code for the app, which a person blocked
     // since cannot redeem.
-    let verifier = "v".repeat(64);
-    let state = "s".repeat(48);
-    let mobile = json!({ "mobileAuth": {
-        "codeChallenge": challenge_keys::sha256_b64url(&verifier),
-        "codeChallengeMethod": "S256",
-        "state": state,
-    } });
-    let (status, handed) = sign_in(&app, (&authenticator, &account.id), mobile, 2).await?;
-    assert_eq!(status, StatusCode::OK);
-    // The page sends the app to Node's callback, the code in its query.
-    let callback = handed["mobileAuth"]["callbackUrl"]
-        .as_str()
-        .ok_or("callback")?;
-    let code = url::Url::parse(callback)?
-        .query_pairs()
-        .find(|(name, _)| name == "code")
-        .map(|(_, value)| value.into_owned())
-        .ok_or("code")?;
+    let exchange = handed_to_the_app(&app, (&authenticator, &account.id), 2).await?;
 
     let mut blocked = account.clone();
     blocked.is_blocked = true;
     app.store.upsert_user(blocked).await?;
-    let exchange = json!({ "code": code, "codeVerifier": verifier, "state": state });
-    let (status, _, _) = app
-        .post("/api/identity/mobile-passkey-exchange", exchange, &[])
-        .await?;
+    let (status, _, _) = app.post(MOBILE_EXCHANGE, exchange, &[]).await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let (status, _) = sign_in(&app, (&authenticator, &account.id), json!({}), 3).await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -303,28 +341,9 @@ async fn a_passkey_sign_in_builds_its_persons_permissions_first() -> TestResult 
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(app.refreshed.users(), vec![account.id.clone()]);
 
-    let verifier = "v".repeat(64);
-    let state = "s".repeat(48);
-    let mobile = json!({ "mobileAuth": {
-        "codeChallenge": challenge_keys::sha256_b64url(&verifier),
-        "codeChallengeMethod": "S256",
-        "state": state,
-    } });
-    let (status, handed) = sign_in(&app, (&authenticator, &account.id), mobile, 2).await?;
-    assert_eq!(status, StatusCode::OK, "{handed}");
+    let exchange = handed_to_the_app(&app, (&authenticator, &account.id), 2).await?;
     assert_eq!(app.refreshed.users(), vec![account.id.clone()]);
-    let callback = handed["mobileAuth"]["callbackUrl"]
-        .as_str()
-        .ok_or("callback")?;
-    let code = url::Url::parse(callback)?
-        .query_pairs()
-        .find(|(name, _)| name == "code")
-        .map(|(_, value)| value.into_owned())
-        .ok_or("code")?;
-    let exchange = json!({ "code": code, "codeVerifier": verifier, "state": state });
-    let (status, _, answer) = app
-        .post("/api/identity/mobile-passkey-exchange", exchange, &[])
-        .await?;
+    let (status, _, answer) = app.post(MOBILE_EXCHANGE, exchange, &[]).await?;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(app.refreshed.users(), [account.id.clone(), account.id]);
     Ok(())
@@ -465,32 +484,13 @@ async fn a_person_whose_address_is_unverified_signs_in_with_no_passkey() -> Test
     app.store
         .save_webauthn_credential(authenticator.credential(&account.id))
         .await?;
-    let verifier = "v".repeat(64);
-    let state = "s".repeat(48);
-    let mobile = json!({ "mobileAuth": {
-        "codeChallenge": challenge_keys::sha256_b64url(&verifier),
-        "codeChallengeMethod": "S256",
-        "state": state,
-    } });
-    let (status, handed) = sign_in(&app, (&authenticator, &account.id), mobile, 1).await?;
-    assert_eq!(status, StatusCode::OK, "{handed}");
-    let callback = handed["mobileAuth"]["callbackUrl"]
-        .as_str()
-        .ok_or("callback")?;
-    let code = url::Url::parse(callback)?
-        .query_pairs()
-        .find(|(name, _)| name == "code")
-        .map(|(_, value)| value.into_owned())
-        .ok_or("code")?;
+    let exchange = handed_to_the_app(&app, (&authenticator, &account.id), 1).await?;
 
     let mut unverified = account.clone();
     unverified.is_email_verified = false;
     app.store.upsert_user(unverified).await?;
     let refused = json!({ "error": PASSKEY_LOGIN_ERROR });
-    let exchange = json!({ "code": code, "codeVerifier": verifier, "state": state });
-    let (status, _, answer) = app
-        .post("/api/identity/mobile-passkey-exchange", exchange, &[])
-        .await?;
+    let (status, _, answer) = app.post(MOBILE_EXCHANGE, exchange, &[]).await?;
     assert_eq!((status, answer), (StatusCode::BAD_REQUEST, refused.clone()));
     let (status, answer) = sign_in(&app, (&authenticator, &account.id), json!({}), 2).await?;
     assert_eq!((status, answer), (StatusCode::BAD_REQUEST, refused));
@@ -510,23 +510,7 @@ async fn while_sso_is_required_only_a_master_admin_signs_in_with_a_passkey() -> 
     app.store
         .save_webauthn_credential(authenticator.credential(&account.id))
         .await?;
-    let verifier = "v".repeat(64);
-    let state = "s".repeat(48);
-    let mobile = json!({ "mobileAuth": {
-        "codeChallenge": challenge_keys::sha256_b64url(&verifier),
-        "codeChallengeMethod": "S256",
-        "state": state,
-    } });
-    let (status, handed) = sign_in(&app, (&authenticator, &account.id), mobile, 1).await?;
-    assert_eq!(status, StatusCode::OK, "{handed}");
-    let callback = handed["mobileAuth"]["callbackUrl"]
-        .as_str()
-        .ok_or("callback")?;
-    let code = url::Url::parse(callback)?
-        .query_pairs()
-        .find(|(name, _)| name == "code")
-        .map(|(_, value)| value.into_owned())
-        .ok_or("code")?;
+    let exchange = handed_to_the_app(&app, (&authenticator, &account.id), 1).await?;
 
     app.store.set_global_settings(GlobalAuthSettings {
         is_sso_required: true,
@@ -535,10 +519,7 @@ async fn while_sso_is_required_only_a_master_admin_signs_in_with_a_passkey() -> 
     let refused = json!({
         "error": "This server requires single sign-on (SSO). Sign in with SSO instead.",
     });
-    let exchange = json!({ "code": code, "codeVerifier": verifier, "state": state });
-    let (status, _, answer) = app
-        .post("/api/identity/mobile-passkey-exchange", exchange, &[])
-        .await?;
+    let (status, _, answer) = app.post(MOBILE_EXCHANGE, exchange, &[]).await?;
     assert_eq!((status, answer), (StatusCode::BAD_REQUEST, refused.clone()));
     let (status, answer) = sign_in(&app, (&authenticator, &account.id), json!({}), 2).await?;
     assert_eq!((status, answer), (StatusCode::BAD_REQUEST, refused));
@@ -666,6 +647,7 @@ async fn options_name_each_keys_transports() -> TestResult {
 ou_auth::twin_tests!(
     a_blocked_person_signs_in_with_no_passkey,
     a_key_signs_in_on_its_own_whatever_it_was_registered_as,
+    a_page_of_another_site_does_not_finish_the_apps_sign_in,
     a_passkey_sign_in_is_the_apps_or_the_browsers_and_never_the_other,
     a_passkey_that_does_not_hold_is_refused_without_saying_why,
     a_passkey_sign_in_builds_its_persons_permissions_first,
