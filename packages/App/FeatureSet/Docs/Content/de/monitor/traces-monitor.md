@@ -107,7 +107,7 @@ Ist **Gruppieren nach Attributen** gesetzt, zählt der Monitor die passenden Spa
 
 Ein Gerät, das keine Spans mehr sendet, hinterlässt im Fenster keinen Span, aus dem eine Gruppe entstehen könnte. Deshalb zählt ein gruppierter Monitor, dessen Regel auch bei null Spans zutreffen kann, etwa **Weniger als** `1`, auch jede Gruppe, die in der Woche vor dem Fenster Spans gesendet hat und darin keine, als 0. Eine Gruppe, die länger als diese Woche still ist, fällt heraus, und ihre Warnung wird behoben.
 
-Sendet keine der Gruppen einen Span, ist die ganze App verstummt, nicht ein einzelnes Gerät: Keine Gruppe alarmiert, und die offenen Warnungen bleiben offen, bis Spans ankommen. Ein ungruppierter Monitor wie **App Stopped Reporting** alarmiert in diesem Fall. Höchstens 100 Gruppen werden in einer Prüfung bewertet, die stillen zuerst.
+Sendet keine der Gruppen einen Span, ist die ganze App verstummt, nicht ein einzelnes Gerät: Keine Gruppe alarmiert, und die offenen Warnungen bleiben offen, bis Spans ankommen. Ein ungruppierter Monitor wie **App Stopped Reporting** alarmiert in diesem Fall. Jede Gruppe wird bei jeder Prüfung bewertet, bis zu 10.000, die Spans gesendet haben, und 10.000, die verstummt sind. Gibt es mehr, öffnet sich für die übrigen bei dieser Prüfung nichts und nichts löst sich auf, und das Protokoll des Monitors sagt, wie viele es sind: Grenzen Sie die Filter des Monitors ein, oder gruppieren Sie nach Attributen mit weniger Werten.
 
 ## Kriterien
 
