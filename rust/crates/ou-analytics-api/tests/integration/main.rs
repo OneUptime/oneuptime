@@ -20,6 +20,7 @@ mod promql_loki;
 mod promql_metrics;
 mod read_scopes;
 mod refused_reads;
+mod resource_facets;
 mod result_names;
 mod scope_and_cache;
 mod session_replay_access;

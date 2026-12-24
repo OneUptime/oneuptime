@@ -452,9 +452,14 @@ pub(super) async fn run_signal_facets(
     let req =
         prepare_signal_request_with_default_hours(&state, &headers, raw_body, sig, default_hours)
             .await?;
+    let mut seen = HashSet::new();
     let keys: Vec<String> = extract_opt_string_vec(&req.body, "facetKeys")
         .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| default_facet_keys.to_vec());
+        .unwrap_or_else(|| default_facet_keys.to_vec())
+        .into_iter()
+        .filter(|key| seen.insert(key.clone()))
+        .take(MAX_FACET_KEYS_PER_REQUEST)
+        .collect();
     let limit = req
         .body
         .get("limit")
@@ -467,6 +472,30 @@ pub(super) async fn run_signal_facets(
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
+    let search_in = |key: &str| {
+        facet_search_map
+            .get(key)
+            .or_else(|| facet_search_map.get(normalize_facet_key(key)))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|search| !search.is_empty())
+    };
+
+    // The resources come from Postgres, before any row is counted: one that sent nothing is
+    // listed too, and a kind the project has none of costs no read of ClickHouse.
+    let mut listed = match state.pg_pool().or_else(|| headers.pg_pool()) {
+        Some(pool) => {
+            let asked: Vec<AskedFacet<'_>> = keys
+                .iter()
+                .map(|key| AskedFacet {
+                    key,
+                    search: search_in(key),
+                })
+                .collect();
+            list_resources(pool, &req.project_id, &req.scope, &asked, limit).await?
+        }
+        None => HashMap::new(),
+    };
 
     let metric_names = extract_opt_string_vec(&req.body, "metricNames").unwrap_or_default();
     let use_mutable_metrics =
@@ -474,16 +503,14 @@ pub(super) async fn run_signal_facets(
 
     let table_desc = find_ch_table(sig.table);
     let mut compiled_queries: Vec<(String, Statement)> = Vec::new();
-    for raw_key in keys.iter().take(MAX_FACET_KEYS_PER_REQUEST) {
+    for raw_key in &keys {
         let norm_key = normalize_facet_key(raw_key);
         let resource_type = resource_facet_service_type(norm_key);
         let is_resource = resource_type.is_some();
-        let search_filter = facet_search_map
-            .get(raw_key)
-            .or_else(|| facet_search_map.get(norm_key))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
+        let resources = listed.get(raw_key);
+        if resources.is_some_and(Vec::is_empty) {
+            continue;
+        }
         let is_column = !is_resource
             && table_desc.is_some_and(|t| t.find_column(norm_key).is_some())
             && bare_identifier(norm_key).is_ok();
@@ -569,7 +596,11 @@ pub(super) async fn run_signal_facets(
             }
         }
 
-        if let Some(search) = search_filter {
+        if let Some(resources) = resources {
+            // Searched already, by what people call them.
+            stmt.push_sql(" AND primaryEntityId IN ");
+            stmt.push_text_array_param(&ids_of(resources), ParamOptions::plain());
+        } else if let Some(search) = search_in(raw_key) {
             if is_resource {
                 let pat = format!("%{}%", escape_ilike_pattern(search));
                 stmt.push_sql(" AND toString(primaryEntityId) ILIKE ");
@@ -648,9 +679,13 @@ pub(super) async fn run_signal_facets(
     }
 
     let mut facets = Map::new();
-    for key in keys.iter().take(MAX_FACET_KEYS_PER_REQUEST) {
-        let arr = results_by_key.remove(key).unwrap_or_default();
-        facets.insert(key.clone(), Value::Array(arr));
+    for key in &keys {
+        let counted = results_by_key.remove(key).unwrap_or_default();
+        let values = match listed.remove(key) {
+            Some(resources) => with_counts(resources, &counted),
+            None => counted,
+        };
+        facets.insert(key.clone(), Value::Array(values));
     }
     timed_out.sort();
 
