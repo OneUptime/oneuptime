@@ -315,12 +315,17 @@ async fn code_agent_tools_cover_limits_plans_outputs_search_git_edits_and_read_w
     let copy = WorkingCopy::open(repo.path()).await?;
     let files = repository_files(&copy, &SecretRedactor::new()).await?;
 
+    let redactor = SecretRedactor::new();
     assert_eq!(
-        list_directory(&guard, &files, &json!({ "path": "empty_dir" }))?,
-        "(This folder has no files.)"
+        list_directory(&copy, &guard, &redactor, &json!({ "path": "empty_dir" })).await?,
+        "(empty directory)"
     );
-    assert!(list_directory(&guard, &files, &json!({ "path": "src/main.rs" })).is_err());
-    let listed = list_directory(&guard, &files, &json!({ "path": ".", "depth": 3 }))?;
+    let of_a_file = json!({ "path": "src/main.rs" });
+    assert!(list_directory(&copy, &guard, &redactor, &of_a_file)
+        .await
+        .is_err());
+    let whole = json!({ "path": ".", "depth": 3 });
+    let listed = list_directory(&copy, &guard, &redactor, &whole).await?;
     assert!(listed.contains("main.rs") && listed.contains("util.ts"));
 
     assert!(find_files(&guard, &files, &json!({ "pattern": "   " })).is_err());
