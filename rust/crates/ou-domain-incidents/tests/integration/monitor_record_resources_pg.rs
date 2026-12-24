@@ -1429,3 +1429,57 @@ async fn the_rules_on_an_openstack_project_or_domain_add_to_what_a_monitor_opens
     }
     Ok(())
 }
+
+/// A monitor pages by itself for a record whose on-call policies nothing started: not for an
+/// alert whose grouping rule pages for its episode instead (#16916).
+#[tokio::test]
+async fn a_monitor_does_not_page_for_an_alert_its_rule_keeps_quiet() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = project(pool).await?;
+    let policy = Uuid::new_v4();
+    exec(
+        &project.pool,
+        r#"INSERT INTO "OnCallDutyPolicy" ("_id", "version", "projectId", "name", "slug", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Checkout team', 'checkout-team', NOW(), NOW())"#,
+        &[policy, project.id],
+    )
+    .await?;
+    exec(
+        &project.pool,
+        r#"INSERT INTO "AlertGroupingRule" ("_id", "version", "projectId", "name", "priority", "isEnabled",
+               "suppressAlertNotifications", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, 'Checkout storm', 1, TRUE, TRUE, NOW(), NOW())"#,
+        &[Uuid::new_v4(), project.id],
+    )
+    .await?;
+    let mut steps = project.steps(
+        json!({ "hostMonitor": {
+            "hostIdentifier": "web-01",
+            "metricViewConfig": metric_view(json!({}))
+        } }),
+        above_ninety(),
+    );
+    let step = &mut steps["value"]["monitorStepsInstanceArray"][0]["value"];
+    let criteria =
+        &mut step["monitorCriteria"]["value"]["monitorCriteriaInstanceArray"][0]["value"];
+    for records in ["incidents", "alerts"] {
+        criteria[records][0]["onCallPolicyIds"] =
+            json!([{ "_type": "ObjectID", "value": policy.to_string() }]);
+    }
+    let monitor = project.monitor("Checkout", "Host", &steps).await?;
+    let (incident, alert) = project.evaluate(monitor, hot_metric()).await?;
+
+    for (column, record, runs) in [
+        ("triggeredByIncidentId", incident, 1i64),
+        ("triggeredByAlertId", alert, 0),
+    ] {
+        let ran: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT COUNT(*) FROM "OnCallDutyPolicyExecutionLog" WHERE "{column}" = $1"#
+        )))
+        .bind(record)
+        .fetch_one(&project.pool)
+        .await?;
+        assert_eq!(ran, runs, "{column}");
+    }
+    Ok(())
+}

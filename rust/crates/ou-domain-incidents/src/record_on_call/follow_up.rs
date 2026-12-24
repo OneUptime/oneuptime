@@ -1,0 +1,84 @@
+//! The pages of a new record that its follow-up job starts, where the record's create did not.
+
+use super::quiet_alerts::{is_paged_by_episode, leave_paging_to_episode};
+use super::schedule_on_call_policies_for_record;
+use crate::escalation::TriggeredRecordKind;
+use async_trait::async_trait;
+use ou_db_pg::on_call_run_feed::{OnCallRunFeedNews, OnCallRunFeedRelay};
+use ou_db_pg::PgService;
+use ou_model_hooks::record_entries::RecordFeeds;
+use ou_workers::RecordOnCallPolicyStarter;
+use sqlx::PgPool;
+use std::sync::Arc;
+use uuid::Uuid;
+
+/// Starts the on-call policies of new incidents, alerts and episodes for `RecordCreatedFollowUp`.
+#[derive(Debug)]
+pub struct FollowUpPaging {
+    pool: PgPool,
+    service: Arc<PgService>,
+    feeds: RecordFeeds,
+    run_feed: OnCallRunFeedRelay,
+}
+
+impl FollowUpPaging {
+    /// Pages for records of `pool`, writing in their feeds through `service` and `feeds`, and
+    /// what becomes of their runs through `run_feed`.
+    pub fn new(
+        pool: PgPool,
+        service: Arc<PgService>,
+        feeds: RecordFeeds,
+        run_feed: OnCallRunFeedRelay,
+    ) -> Self {
+        Self {
+            pool,
+            service,
+            feeds,
+            run_feed,
+        }
+    }
+}
+
+#[async_trait]
+impl RecordOnCallPolicyStarter for FollowUpPaging {
+    async fn start_policies_for_record(
+        &self,
+        record_type: &str,
+        project_id: Uuid,
+        record_id: Uuid,
+    ) -> Result<(), String> {
+        let kind = match record_type {
+            "Incident" => TriggeredRecordKind::Incident,
+            "Alert" => TriggeredRecordKind::Alert,
+            "IncidentEpisode" => TriggeredRecordKind::IncidentEpisode,
+            "AlertEpisode" => TriggeredRecordKind::AlertEpisode,
+            _ => return Ok(()),
+        };
+        let scheduled =
+            schedule_on_call_policies_for_record(&self.pool, kind, project_id, record_id)
+                .await
+                .map_err(|err| err.to_string())?;
+        for run_id in scheduled.execution_log_ids {
+            self.run_feed
+                .tell_run(run_id, OnCallRunFeedNews::Created)
+                .await;
+        }
+        Ok(())
+    }
+
+    async fn is_paged_by_episode(&self, project_id: Uuid, alert_id: Uuid) -> Result<bool, String> {
+        is_paged_by_episode(&self.pool, project_id, alert_id)
+            .await
+            .map_err(|err| err.to_string())
+    }
+
+    async fn leave_paging_to_episode(
+        &self,
+        project_id: Uuid,
+        alert_id: Uuid,
+    ) -> Result<(), String> {
+        leave_paging_to_episode(&self.service, &self.feeds, &self.pool, project_id, alert_id)
+            .await
+            .map_err(|err| err.to_string())
+    }
+}

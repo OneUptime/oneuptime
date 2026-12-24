@@ -43,7 +43,7 @@ use uuid::Uuid;
 /// `Alert`, `IncidentEpisode`, or `AlertEpisode` (#14413).
 ///
 /// Kept as a trait in `ou-workers` so `ou-app` can wire `ou-domain-incidents`'s
-/// `schedule_on_call_policies_for_record` without creating a circular crate edge.
+/// `FollowUpPaging` without creating a circular crate edge.
 #[async_trait]
 pub trait RecordOnCallPolicyStarter: Send + Sync {
     /// Evaluates project on-call rules and starts executions for `(record_type, project_id, record_id)`,
@@ -54,6 +54,15 @@ pub trait RecordOnCallPolicyStarter: Send + Sync {
         project_id: Uuid,
         record_id: Uuid,
     ) -> Result<(), String>;
+
+    /// Whether the grouping rule that put an alert in its episode pages for the episode instead
+    /// of each alert (`suppressAlertNotifications`): asked of an alert whose create ended before
+    /// it said so.
+    async fn is_paged_by_episode(&self, project_id: Uuid, alert_id: Uuid) -> Result<bool, String>;
+
+    /// Starts none of the policies of such an alert, and sees that its feed says so.
+    async fn leave_paging_to_episode(&self, project_id: Uuid, alert_id: Uuid)
+        -> Result<(), String>;
 }
 
 /// Where `InstanceHealth:RecordFindings` reads what OneUptime Health finds:

@@ -42,11 +42,9 @@ use ou_cache::{CacheBackend, DistributedLock};
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
-use ou_db_pg::on_call_run_feed::{OnCallRunFeedNews, OnCallRunFeedRelay};
 use ou_db_pg::server_products::ServerProducts;
-use ou_domain_incidents::escalation::TriggeredRecordKind;
 use ou_domain_incidents::postmortem_drafts::PostmortemDrafter;
-use ou_domain_incidents::record_on_call::schedule_on_call_policies_for_record;
+use ou_domain_incidents::record_on_call::FollowUpPaging;
 use ou_domain_platform::data_observability::bi_refresh_check::check_all_bi_refreshes;
 use ou_domain_platform::data_observability::metric_rows::{
     ClickHouseMetricRowsWriter, MetricCatalog,
@@ -99,14 +97,13 @@ use ou_workers::scheduled_job_records::{PgRegisteredJobRecords, RegisteredJobRec
 use ou_workers::{
     register_executors, register_queue_consumers, BrandingSource, CacheServerAlertsCheckStore,
     DriverSettings, ExecutorDeps, OneUptimeBranding, PgProcessRegistry, PgQueueBackend,
-    PgRunRecorder, RecordOnCallPolicyStarter, ValkeyRunRecorder, WorkerConfig, WorkerError,
-    WorkerQueueBackend, WorkerRunReport, WorkerRuntime,
+    PgRunRecorder, ValkeyRunRecorder, WorkerConfig, WorkerError, WorkerQueueBackend,
+    WorkerRunReport, WorkerRuntime,
 };
 use ou_workflow::WorkflowJobExecutor;
 use serde_json::json;
 use sqlx::PgPool;
 use tokio::task::JoinHandle;
-use uuid::Uuid;
 
 use crate::datastores::Datastores;
 use crate::enterprise::EnterpriseBranding;
@@ -1037,10 +1034,15 @@ fn executor_deps_watching(
     .with_enterprise_features(enterprise_features)
     .with_installation_health(installation_health)
     .with_mail_service(mail_service)
-    .with_on_call_policy_starter(Arc::new(DomainRecordOnCallPolicyStarter {
-        pool: composition.datastores.postgres.clone(),
-        run_feed: composition.database.on_call_run_feed(),
-    }))
+    .with_on_call_policy_starter(Arc::new(FollowUpPaging::new(
+        composition.datastores.postgres.clone(),
+        composition.database.service(),
+        RecordFeeds::new(
+            DashboardUrl::from_env(&composition.env),
+            Arc::new(composition.database.workspace_messaging()),
+        ),
+        composition.database.on_call_run_feed(),
+    )))
     .with_workspace_messaging(Arc::new(composition.database.workspace_messaging()))
     .with_trial_gate(composition.database.trial_gate())
     // What a cloud connection's read reads of its cloud's metrics goes through the process's
@@ -1074,42 +1076,6 @@ fn executor_deps_watching(
         deps.with_pubsub(composition.datastores.pubsub_backend())
     } else {
         deps
-    }
-}
-
-/// Starts real on-call policy executions for `RecordCreatedFollowUp` jobs
-/// (`Incident`, `Alert`, `IncidentEpisode`, `AlertEpisode`) via `ou-domain-incidents`
-/// before `onCallPoliciesStartedAt` is stamped (#14413).
-struct DomainRecordOnCallPolicyStarter {
-    pool: PgPool,
-    run_feed: OnCallRunFeedRelay,
-}
-
-#[async_trait]
-impl RecordOnCallPolicyStarter for DomainRecordOnCallPolicyStarter {
-    async fn start_policies_for_record(
-        &self,
-        record_type: &str,
-        project_id: Uuid,
-        record_id: Uuid,
-    ) -> Result<(), String> {
-        let kind = match record_type {
-            "Incident" => TriggeredRecordKind::Incident,
-            "Alert" => TriggeredRecordKind::Alert,
-            "IncidentEpisode" => TriggeredRecordKind::IncidentEpisode,
-            "AlertEpisode" => TriggeredRecordKind::AlertEpisode,
-            _ => return Ok(()),
-        };
-        let scheduled =
-            schedule_on_call_policies_for_record(&self.pool, kind, project_id, record_id)
-                .await
-                .map_err(|err| err.to_string())?;
-        for run_id in scheduled.execution_log_ids {
-            self.run_feed
-                .tell_run(run_id, OnCallRunFeedNews::Created)
-                .await;
-        }
-        Ok(())
     }
 }
 

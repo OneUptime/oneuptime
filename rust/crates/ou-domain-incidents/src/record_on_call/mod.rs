@@ -51,10 +51,14 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
+mod follow_up;
+mod quiet_alerts;
 mod rules;
 #[cfg(test)]
 mod tests;
 
+pub use follow_up::FollowUpPaging;
+pub(crate) use quiet_alerts::leave_paging_to_episode;
 use rules::{
     attach_rule_responder_policies, load_already_started_policy_ids, load_attached_policy_ids,
     load_enabled_on_call_rules, load_policy_archive_flags, load_record_snapshot,
@@ -303,7 +307,8 @@ pub async fn schedule_on_call_policies_for_record(
     record_id: Uuid,
 ) -> Result<ScheduledRecordPolicies, DomainError> {
     let clock: Arc<dyn DomainClock> = Arc::new(SystemClock);
-    schedule_on_call_policies_for_record_with_clock(pool, kind, project_id, record_id, clock).await
+    schedule_on_call_policies_for_record_with_clock(pool, kind, project_id, record_id, clock, false)
+        .await
 }
 
 /// Same as [`schedule_on_call_policies_for_record`], pinned to `now` for deterministic tests
@@ -316,7 +321,8 @@ pub async fn schedule_on_call_policies_for_record_at(
     now: DateTime<Utc>,
 ) -> Result<ScheduledRecordPolicies, DomainError> {
     let clock: Arc<dyn DomainClock> = Arc::new(ManualClock::new(now));
-    schedule_on_call_policies_for_record_with_clock(pool, kind, project_id, record_id, clock).await
+    schedule_on_call_policies_for_record_with_clock(pool, kind, project_id, record_id, clock, false)
+        .await
 }
 
 struct RecordScheduleContext<'a> {
@@ -590,12 +596,14 @@ async fn schedule_single_candidate_policy(
     }
 }
 
+/// `is_left_to_episode`: the policies are found and count as started, and none of them runs.
 async fn schedule_on_call_policies_for_record_with_clock(
     pool: &PgPool,
     kind: TriggeredRecordKind,
     project_id: Uuid,
     record_id: Uuid,
     clock: Arc<dyn DomainClock>,
+    is_left_to_episode: bool,
 ) -> Result<ScheduledRecordPolicies, DomainError> {
     let Some(spec) = RecordOnCallSpec::for_kind(kind) else {
         return Ok(ScheduledRecordPolicies::default());
@@ -649,6 +657,15 @@ async fn schedule_on_call_policies_for_record_with_clock(
 
     // 4. Stamp `onCallPoliciesStartedAt` (and `isOnCallPolicyExecuted` on episodes).
     let claimed_start = stamp_on_call_policies_started(pool, spec, record_id, now).await?;
+    if is_left_to_episode {
+        return Ok(ScheduledRecordPolicies {
+            claimed_start,
+            matched_rule_ids: collected.matched_rule_ids,
+            responder_policy_ids: collected.responder_policy_ids,
+            observer_policy_ids: collected.observer_policy_ids,
+            ..ScheduledRecordPolicies::default()
+        });
+    }
 
     // 5. Deduplicate per policy against existing execution logs for this record.
     let already_started = load_already_started_policy_ids(pool, spec, record_id).await?;
