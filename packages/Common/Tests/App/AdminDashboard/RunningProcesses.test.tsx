@@ -229,6 +229,22 @@ describe("the Running Processes card", () => {
     );
   });
 
+  test("a server that runs without Valkey says so, not that it could not be read", async () => {
+    mockGet.mockResolvedValue(
+      new HTTPResponse<JSONObject>(
+        200,
+        { ...PROCESSES, valkey: { configured: false } },
+        {},
+      ),
+    );
+
+    await renderInEnglish(<RunningProcesses />);
+
+    expect(textOf(screen.getByTestId("fleet-processes-valkey"))).toBe(
+      "This OneUptime runs without Valkey.",
+    );
+  });
+
   test("when Valkey could not be read, says only the answering process is listed", async () => {
     mockGet.mockResolvedValue(
       new HTTPResponse<JSONObject>(

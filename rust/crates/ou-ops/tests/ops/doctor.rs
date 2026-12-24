@@ -1125,6 +1125,16 @@ async fn it_says_everything_looks_right_when_it_does() -> TestResult {
     )
     .await?;
     assert!(all.said.contains("  \u{2713} PostgreSQL, ClickHouse and Valkey answer, migrations are complete, the queues are moving and the server is set up.\n"));
+    // A server that runs without Valkey is not said to have one that answers (#17580).
+    let without = json!({"checked": ["queue-workers"], "valkey": {"configured": false}});
+    let (without, _i) = doctor_asking_with(
+        ask_router(StatusCode::OK, json!({}), Some((StatusCode::OK, without))),
+        "",
+        |a| DoctorArgs { all: true, ..a },
+        docker_up(ROOMY),
+    )
+    .await?;
+    assert!(without.said.contains("  \u{2713} PostgreSQL and ClickHouse answer, migrations are complete, the queues are moving and the server is set up.\n"));
     let (quiet, _i) = doctor_asking_with(
         healthy(),
         "",
