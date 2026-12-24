@@ -148,6 +148,7 @@ pub async fn tell_who_left(pool: &PgPool, project: Uuid, leavers: Vec<Leaver>) {
     }
 }
 
+/// The rules that page `teams`; an archived policy pages nobody.
 async fn rules_of_teams(
     pool: &PgPool,
     project: Uuid,
@@ -163,6 +164,7 @@ async fn rules_of_teams(
              ON rule."_id" = paged."onCallDutyPolicyEscalationRuleId" AND rule."deletedAt" IS NULL
            JOIN "OnCallDutyPolicy" policy
              ON policy."_id" = rule."onCallDutyPolicyId" AND policy."deletedAt" IS NULL
+            AND NOT policy."isArchived"
            WHERE paged."projectId" = $1 AND paged."teamId" = ANY($2::uuid[])
              AND paged."deletedAt" IS NULL"#,
     )

@@ -36,7 +36,7 @@ export interface OverrideUserInfo {
 export enum PolicyContextState {
   // Still discovering which policies escalate to this schedule.
   Resolving = "Resolving",
-  // Exactly one policy escalates here; its scoped overrides apply.
+  // Exactly one policy in service escalates here; its scoped overrides apply.
   SinglePolicy = "SinglePolicy",
   // Zero, or more than one — only global overrides can apply.
   PolicyAgnostic = "PolicyAgnostic",
@@ -58,7 +58,7 @@ export interface ScheduleOverrideResolution {
    */
   policyContextId: string;
   policyContextState: PolicyContextState;
-  // Distinct policies escalating to this schedule. For explanatory copy only.
+  // Distinct policies in service escalating to this schedule. For explanatory copy only.
   attachedPolicyCount: number;
   // userId -> display info, for substitutes and the users they are covering.
   userInfoById: Dictionary<OverrideUserInfo>;
@@ -79,12 +79,13 @@ export interface ScheduleOverrideResolution {
  *
  * A schedule is not owned by a policy: any number of policies can escalate to it
  * through their escalation rules. The server resolves this the only way a single
- * stored roster can — if the schedule is attached to EXACTLY ONE policy it
- * resolves in that policy's context
- * (OnCallDutyPolicyScheduleService.getSingleAttachedPolicyId), otherwise it
- * stays policy-agnostic, because one roster row cannot represent divergent
- * per-policy substitutions. The dashboard mirrors that rule exactly, so the
- * calendar can never contradict the roster banner printed above it.
+ * stored roster can — if EXACTLY ONE policy pages whoever is on call in the
+ * schedule it resolves in that policy's context (single_attached_policy_id),
+ * otherwise it stays policy-agnostic, because one roster row cannot represent
+ * divergent per-policy substitutions. An archived policy pages nobody, and a rule
+ * that pages the next person in the rotation does not page whoever is on call:
+ * neither counts. The dashboard mirrors that rule exactly, so the calendar can
+ * never contradict the roster banner printed above it.
  */
 async function resolvePolicyContext(
   scheduleId: string,
@@ -99,6 +100,10 @@ async function resolvePolicyContext(
       skip: 0,
       select: {
         onCallDutyPolicyId: true,
+        onCallDutyPolicy: {
+          isArchived: true,
+        },
+        pageNextInRotation: true,
       },
       sort: {},
     });
@@ -111,6 +116,10 @@ async function resolvePolicyContext(
    */
   const distinctPolicyIds: Set<string> = new Set<string>();
   for (const join of result.data) {
+    if (join.pageNextInRotation || join.onCallDutyPolicy?.isArchived) {
+      continue;
+    }
+
     const policyId: string | undefined = join.onCallDutyPolicyId?.toString();
     if (policyId) {
       distinctPolicyIds.add(policyId);
