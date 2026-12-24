@@ -1,18 +1,11 @@
 //! Cluster, resource, AI fix, MCP remediation, and planning lane execution.
 
 use super::*;
-use crate::auto_remediation::breakers::{
-    find_round_holding_cluster, find_round_holding_resource, get_cluster_breaker_state,
-    get_resource_breaker_state, get_rule_breaker_state,
-};
+use crate::auto_remediation::breakers::get_rule_breaker_state;
 use crate::auto_remediation::command_policy::normalize_allowlist;
 use crate::auto_remediation::mcp_fix_runner::{allowance_of, has_servers_that_may_fix};
-use crate::auto_remediation::round_name::{
-    cluster_round_name_snapshot, resource_round_name_snapshot,
-};
 use crate::auto_remediation::target_access::{
-    get_cluster_statuses_for_subject, get_resource_statuses_for_subject, ClusterAiAccessStatus,
-    ResourceAiAccessStatus, TargetRemediationMode,
+    get_cluster_statuses_for_subject, get_resource_statuses_for_subject, TargetRemediationMode,
 };
 use crate::external_mcp::toolkit::McpServerAllowance;
 use crate::policy_gateway::types::{
@@ -20,9 +13,7 @@ use crate::policy_gateway::types::{
     PolicyTarget,
 };
 use crate::policy_gateway::PolicyGateway;
-use crate::remediation::{
-    DEFAULT_VERIFICATION_WINDOW_MINUTES, MAX_AUTO_EXECUTIONS_PER_RULE_PER_HOUR,
-};
+use crate::remediation::DEFAULT_VERIFICATION_WINDOW_MINUTES;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use uuid::Uuid;
@@ -33,7 +24,7 @@ impl Subject<'_> {
         &mut self,
         existing_cluster_ids: &HashSet<Uuid>,
         has_existing_resource_round: bool,
-        ask_first: bool,
+        asks_first: Option<&str>,
         llm_provider_id: Option<Uuid>,
     ) -> Result<usize, String> {
         let remediation_subject = self.remediation_subject();
@@ -87,10 +78,8 @@ impl Subject<'_> {
                 continue;
             }
 
-            let force_reason =
-                ask_first.then_some("a matching AI rule asks for human approval before fixing");
             let (started, reason_code) = self
-                .start_cluster_command_run(status, 1, ask_first, force_reason, llm_provider_id)
+                .start_round(status.into(), 1, asks_first, llm_provider_id)
                 .await?;
             self.entries.push(Value::Object(cluster_entry(reason_code)));
             if started {
@@ -101,181 +90,12 @@ impl Subject<'_> {
         Ok(started_count)
     }
 
-    /// Creates and queues one cluster command remediation round (`startClusterCommandRun`).
-    pub(super) async fn start_cluster_command_run(
-        &mut self,
-        status: &ClusterAiAccessStatus,
-        round: u32,
-        force_suggest: bool,
-        force_suggest_reason: Option<&str>,
-        llm_provider_id: Option<Uuid>,
-    ) -> Result<(bool, &'static str), String> {
-        let mut is_full_auto = !force_suggest && status.remediation_mode.runs_round_unattended();
-        let mut reason_code = if is_full_auto {
-            "ClusterRoundStarted"
-        } else if force_suggest && status.remediation_mode.runs_round_unattended() {
-            "ClusterRoundStartedAsks"
-        } else {
-            "ClusterRoundStarted"
-        };
-        let mut downgrade_note: Option<String> =
-            if force_suggest && status.remediation_mode.runs_round_unattended() {
-                force_suggest_reason.map(str::to_string)
-            } else {
-                None
-            };
-
-        if is_full_auto {
-            let breaker = get_cluster_breaker_state(
-                self.pool,
-                Some(self.project_id),
-                status.cluster_id,
-                None,
-            )
-            .await
-            .map_err(|e| format!("could not check cluster breaker: {e}"))?;
-            if !breaker.has_headroom {
-                is_full_auto = false;
-                reason_code = "ClusterRoundStartedByBreaker";
-                downgrade_note = Some(format!(
-                    "cluster \"{}\" reached its hourly auto-execution limit ({}/{})",
-                    status.cluster_name,
-                    breaker.auto_executed_in_window,
-                    MAX_AUTO_EXECUTIONS_PER_RULE_PER_HOUR
-                ));
-            } else if let Some(hold) = find_round_holding_cluster(
-                self.pool,
-                self.project_id,
-                status.cluster_id,
-                None,
-                Some(self.remediation_subject()),
-                true,
-            )
-            .await
-            .map_err(|e| format!("could not check cluster hold: {e}"))?
-            {
-                is_full_auto = false;
-                reason_code = "ClusterRoundStartedByHold";
-                downgrade_note = Some(format!(
-                    "cluster \"{}\" is held by {}",
-                    status.cluster_name,
-                    hold.describe()
-                ));
-            }
-        }
-
-        // Policy gateway check before starting cluster remediation.
-        let policy = PolicyGateway::new(self.pool.clone())
-            .evaluate(
-                PolicyEvaluationRequest {
-                    project_id: self.project_id.to_string(),
-                    plane: PolicyExecutionPlane::InfraAgent,
-                    action: "start_cluster_remediation".to_string(),
-                    risk_tier: PolicyRiskTier::StandardWrite,
-                    category: Some(PolicyActionCategory::ReliabilityFix),
-                    is_reliability_fix: Some(true),
-                    is_automated: Some(is_full_auto),
-                    actor_user_id: None,
-                    approved_by_user_ids: None,
-                    target: Some(PolicyTarget {
-                        resource_type: Some("KubernetesCluster".to_string()),
-                        resource_id: Some(status.cluster_id.to_string()),
-                        resource_name: Some(status.cluster_name.clone()),
-                        ..PolicyTarget::default()
-                    }),
-                    evaluated_at: None,
-                    correlation_id: Some(self.id.to_string()),
-                    metadata: None,
-                },
-                None,
-            )
-            .await
-            .decision;
-        if policy.denied {
-            self.tell(&format!(
-                "⚡ **Policy gateway blocked AI remediation on cluster \"{}\".** {}",
-                ou_markdown::escape_markdown_inline(&status.cluster_name),
-                ou_markdown::escape_markdown_inline(&policy.summary)
-            ))
-            .await;
-            return Ok((false, "ClusterRoundNotStarted"));
-        }
-        if policy.requires_approval && is_full_auto {
-            is_full_auto = false;
-            reason_code = "ClusterRoundStartedAsks";
-            downgrade_note = Some(policy.summary);
-        }
-
-        let suggestion_id = Uuid::new_v4();
-        let round_name: String = cluster_round_name_snapshot(&status.cluster_name, round)
-            .chars()
-            .take(100)
-            .collect();
-        sqlx::query(
-            r#"INSERT INTO "AutoRemediationSuggestion" (
-                   "_id", "version", "projectId", "ruleNameSnapshot",
-                   "incidentId", "alertId", "kubernetesClusterId",
-                   "status", "executionMode", "suggestionType",
-                   "verificationWindowMinutes", "autoResolveOnRecovery"
-               )
-               VALUES ($1, 1, $2, $3, $4, $5, $6, 'Planning', $7, 'CommandPlan', $8, FALSE)"#,
-        )
-        .bind(suggestion_id)
-        .bind(self.project_id)
-        .bind(&round_name)
-        .bind(self.incident_id())
-        .bind(self.alert_id())
-        .bind(status.cluster_id)
-        .bind(if is_full_auto { "FullAuto" } else { "Suggest" })
-        .bind(i32::try_from(DEFAULT_VERIFICATION_WINDOW_MINUTES).unwrap_or(15))
-        .execute(self.pool)
-        .await
-        .map_err(|e| format!("could not create cluster remediation suggestion: {e}"))?;
-        self.suggestion_ids.push(suggestion_id);
-
-        if let Err(error) = self
-            .queue_fix_run(suggestion_id, "RemediationExecution", llm_provider_id)
-            .await
-        {
-            tracing::error!(%suggestion_id, "AI: could not queue cluster remediation run: {error}");
-            self.settle_unqueued(
-                suggestion_id,
-                "Cluster AI remediation could not be started — the daily autonomous AI budget is exhausted or no run could be queued. Re-enable by raising the budget or waiting for the daily reset.",
-            )
-            .await?;
-            return Ok((false, "ClusterRoundNotStarted"));
-        }
-
-        let escaped = ou_markdown::escape_markdown_inline(&status.cluster_name);
-        let round_prefix = if round > 1 {
-            format!(" (round {round})")
-        } else {
-            String::new()
-        };
-        let note_suffix = downgrade_note
-            .as_deref()
-            .map(|n| format!(" ({n})"))
-            .unwrap_or_default();
-        if is_full_auto {
-            self.tell(&format!(
-                "⚡ **OneUptime AI started remediation on cluster \"{escaped}\"{round_prefix}.** It is diagnosing live cluster state and applying safe fixes."
-            ))
-            .await;
-        } else {
-            self.tell(&format!(
-                "⚡ **OneUptime AI is composing a fix for cluster \"{escaped}\"{round_prefix}**{note_suffix}. Nothing will run until someone approves it."
-            ))
-            .await;
-        }
-        Ok((true, reason_code))
-    }
-
     /// Resource-level AI remediation lane (`applyResourceLevelRemediation`).
     pub(super) async fn apply_resource_level_remediation(
         &mut self,
         existing_resource_keys: &HashSet<(String, Uuid)>,
         cluster_round_active: bool,
-        ask_first: bool,
+        asks_first: Option<&str>,
         llm_provider_id: Option<Uuid>,
     ) -> Result<usize, String> {
         let remediation_subject = self.remediation_subject();
@@ -349,10 +169,8 @@ impl Subject<'_> {
                 continue;
             }
 
-            let force_reason =
-                ask_first.then_some("a matching AI rule asks for human approval before fixing");
             let (started, reason_code) = self
-                .start_resource_command_run(status, 1, ask_first, force_reason, llm_provider_id)
+                .start_round(status.into(), 1, asks_first, llm_provider_id)
                 .await?;
             self.entries.push(Value::Object(res_entry(reason_code)));
             if started {
@@ -361,183 +179,6 @@ impl Subject<'_> {
             }
         }
         Ok(started_count)
-    }
-
-    /// Creates and queues one resource command remediation round (`startResourceCommandRun`).
-    pub(super) async fn start_resource_command_run(
-        &mut self,
-        status: &ResourceAiAccessStatus,
-        round: u32,
-        force_suggest: bool,
-        force_suggest_reason: Option<&str>,
-        llm_provider_id: Option<Uuid>,
-    ) -> Result<(bool, &'static str), String> {
-        let kind = status.resource_type;
-        let mut is_full_auto = !force_suggest && status.ai_remediation_mode.runs_round_unattended();
-        let mut reason_code = if is_full_auto {
-            "ResourceRoundStarted"
-        } else if force_suggest && status.ai_remediation_mode.runs_round_unattended() {
-            "ResourceRoundStartedAsks"
-        } else {
-            "ResourceRoundStarted"
-        };
-        let mut downgrade_note: Option<String> =
-            if force_suggest && status.ai_remediation_mode.runs_round_unattended() {
-                force_suggest_reason.map(str::to_string)
-            } else {
-                None
-            };
-
-        if is_full_auto {
-            let breaker = get_resource_breaker_state(
-                self.pool,
-                Some(self.project_id),
-                kind,
-                status.resource_id,
-                None,
-            )
-            .await
-            .map_err(|e| format!("could not check resource breaker: {e}"))?;
-            if !breaker.has_headroom {
-                is_full_auto = false;
-                reason_code = "ResourceRoundStartedByBreaker";
-                downgrade_note = Some(format!(
-                    "{} \"{}\" reached its hourly auto-execution limit ({}/{})",
-                    kind.noun(),
-                    status.resource_name,
-                    breaker.auto_executed_in_window,
-                    MAX_AUTO_EXECUTIONS_PER_RULE_PER_HOUR
-                ));
-            } else if let Some(hold) = find_round_holding_resource(
-                self.pool,
-                self.project_id,
-                kind,
-                status.resource_id,
-                None,
-                Some(self.remediation_subject()),
-                true,
-            )
-            .await
-            .map_err(|e| format!("could not check resource hold: {e}"))?
-            {
-                is_full_auto = false;
-                reason_code = "ResourceRoundStartedByHold";
-                downgrade_note = Some(format!(
-                    "{} \"{}\" is held by {}",
-                    kind.noun(),
-                    status.resource_name,
-                    hold.describe()
-                ));
-            }
-        }
-
-        // Policy gateway check before starting resource remediation.
-        let policy = PolicyGateway::new(self.pool.clone())
-            .evaluate(
-                PolicyEvaluationRequest {
-                    project_id: self.project_id.to_string(),
-                    plane: PolicyExecutionPlane::InfraAgent,
-                    action: "start_resource_remediation".to_string(),
-                    risk_tier: PolicyRiskTier::StandardWrite,
-                    category: Some(PolicyActionCategory::ReliabilityFix),
-                    is_reliability_fix: Some(true),
-                    is_automated: Some(is_full_auto),
-                    actor_user_id: None,
-                    approved_by_user_ids: None,
-                    target: Some(PolicyTarget {
-                        resource_type: Some(kind.as_str().to_string()),
-                        resource_id: Some(status.resource_id.to_string()),
-                        resource_name: Some(status.resource_name.clone()),
-                        ..PolicyTarget::default()
-                    }),
-                    evaluated_at: None,
-                    correlation_id: Some(self.id.to_string()),
-                    metadata: None,
-                },
-                None,
-            )
-            .await
-            .decision;
-        if policy.denied {
-            self.tell(&format!(
-                "⚡ **Policy gateway blocked AI remediation on {} \"{}\".** {}",
-                kind.noun(),
-                ou_markdown::escape_markdown_inline(&status.resource_name),
-                ou_markdown::escape_markdown_inline(&policy.summary)
-            ))
-            .await;
-            return Ok((false, "ResourceRoundNotStarted"));
-        }
-        if policy.requires_approval && is_full_auto {
-            is_full_auto = false;
-            reason_code = "ResourceRoundStartedAsks";
-            downgrade_note = Some(policy.summary);
-        }
-
-        let suggestion_id = Uuid::new_v4();
-        let round_name: String = resource_round_name_snapshot(kind, &status.resource_name, round)
-            .chars()
-            .take(100)
-            .collect();
-        sqlx::query(
-            r#"INSERT INTO "AutoRemediationSuggestion" (
-                   "_id", "version", "projectId", "ruleNameSnapshot",
-                   "incidentId", "alertId", "resourceType", "resourceId",
-                   "status", "executionMode", "suggestionType",
-                   "verificationWindowMinutes", "autoResolveOnRecovery"
-               )
-               VALUES ($1, 1, $2, $3, $4, $5, $6, $7, 'Planning', $8, 'CommandPlan', $9, FALSE)"#,
-        )
-        .bind(suggestion_id)
-        .bind(self.project_id)
-        .bind(&round_name)
-        .bind(self.incident_id())
-        .bind(self.alert_id())
-        .bind(kind.as_str())
-        .bind(status.resource_id)
-        .bind(if is_full_auto { "FullAuto" } else { "Suggest" })
-        .bind(i32::try_from(DEFAULT_VERIFICATION_WINDOW_MINUTES).unwrap_or(15))
-        .execute(self.pool)
-        .await
-        .map_err(|e| format!("could not create resource remediation suggestion: {e}"))?;
-        self.suggestion_ids.push(suggestion_id);
-
-        if let Err(error) = self
-            .queue_fix_run(suggestion_id, "RemediationExecution", llm_provider_id)
-            .await
-        {
-            tracing::error!(%suggestion_id, "AI: could not queue resource remediation run: {error}");
-            self.settle_unqueued(
-                suggestion_id,
-                "Resource AI remediation could not be started — the daily autonomous AI budget is exhausted or no run could be queued. Re-enable by raising the budget or waiting for the daily reset.",
-            )
-            .await?;
-            return Ok((false, "ResourceRoundNotStarted"));
-        }
-
-        let escaped = ou_markdown::escape_markdown_inline(&status.resource_name);
-        let noun = kind.noun();
-        let round_prefix = if round > 1 {
-            format!(" (round {round})")
-        } else {
-            String::new()
-        };
-        let note_suffix = downgrade_note
-            .as_deref()
-            .map(|n| format!(" ({n})"))
-            .unwrap_or_default();
-        if is_full_auto {
-            self.tell(&format!(
-                "⚡ **OneUptime AI started remediation on {noun} \"{escaped}\"{round_prefix}.** It is diagnosing live state and applying safe fixes."
-            ))
-            .await;
-        } else {
-            self.tell(&format!(
-                "⚡ **OneUptime AI is composing a fix for {noun} \"{escaped}\"{round_prefix}**{note_suffix}. Nothing will run until someone approves it."
-            ))
-            .await;
-        }
-        Ok((true, reason_code))
     }
 
     /// Starts a rule-driven AI command remediation run (`startAiCommandRun`) for either a
