@@ -18,12 +18,13 @@ use service_and_k8s_queries::{
 };
 
 pub(super) use crate::infra_inventory::assert_server_product_is_on;
+pub(super) use crate::monitor_uptime::{group_summary, monitor_summary, Span};
 pub(super) use crate::monitors_parity::{
     apply_template_fields_to_monitor_with_provenance, auto_resolve_templates_of_criteria_removed,
-    auto_resolve_templates_of_templates_removed, build_group_uptime_summary,
-    build_monitor_uptime_summary, clear_monitor_criteria, compute_recommendation_coverage,
-    criteria_replaced_root_cause, extract_hosts_from_monitor_steps, has_monitor_criteria,
-    parse_iana_timezone, parse_list_telemetry_monitor_ids, parse_recommendation_questions,
+    auto_resolve_templates_of_templates_removed, clear_monitor_criteria,
+    compute_recommendation_coverage, criteria_replaced_root_cause,
+    extract_hosts_from_monitor_steps, has_monitor_criteria, parse_iana_timezone,
+    parse_list_telemetry_monitor_ids, parse_recommendation_questions,
     parse_series_open_records_request, parse_template_change_settings, parse_template_sync_fields,
     serialize_template_change_view, AutoResolveTemplateIds, CriteriaReplacedBecause,
 };

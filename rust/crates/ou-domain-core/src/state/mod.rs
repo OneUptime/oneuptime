@@ -29,6 +29,7 @@ use crate::custom_domain_certificates::CustomDomainServices;
 use crate::custom_domains::LiveDomainVerifier;
 use crate::github::LiveGitHubClient;
 use crate::live_clients::{LiveCloudConnectionClient, LiveControllerProber};
+use crate::monitor_uptime::{Span, StatusPeriod};
 #[cfg(any(test, feature = "testkit"))]
 use crate::not_served::NotServed;
 #[cfg(any(test, feature = "testkit"))]

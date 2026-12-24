@@ -1606,13 +1606,17 @@ async fn a_server_says_it_does_not_convert_queries_or_refresh_monitors_yet() -> 
 #[tokio::test]
 async fn a_monitors_uptime_is_summed_over_a_window() -> TestResult {
     let fx = Fixture::new()?;
+    // Midday: at the midnight the tests' clock starts at, today has no part to show yet.
+    fx.advance_ms(12 * 60 * 60 * 1000);
     seed_monitors(&fx);
     let t = fx.now_ms();
+    // Not operational at first: nothing has checked this monitor, and operational time counts from
+    // the first check.
     fx.store
         .save_monitor_timeline(
             MONITOR,
             vec![
-                event("e1", OPERATIONAL, true, t - 40 * DAY, Some(t - 15 * DAY)),
+                event("e1", DEGRADED, false, t - 40 * DAY, Some(t - 15 * DAY)),
                 event("e2", OFFLINE, false, t - 15 * DAY, None),
             ],
         )
@@ -2257,16 +2261,19 @@ async fn a_groups_current_status_is_its_first_monitors() -> TestResult {
     assert_needs_a_project_principal(&fx, Verb::Post, &uri).await
 }
 
-/// Every status event of the group's monitors, oldest first, in `{ data, count, skip, limit }` (`#14075`).
+/// The status events of the group's monitors in the last 90 days, oldest first, as the API lists
+/// status events, in `{ data, count, skip, limit }` (`#14075`).
 #[tokio::test]
 async fn a_groups_timeline_merges_its_monitors_events() -> TestResult {
     let fx = Fixture::new()?;
     seed_groups(&fx);
-    let t0 = fx.now_ms();
+    let t0 = fx.now_ms() - DAY;
+    let long_ago = Some(t0 - 100 * DAY);
     fx.store
         .save_monitor_timeline(
             MONITOR,
             vec![
+                event("m0", OFFLINE, false, t0 - 120 * DAY, long_ago),
                 event("m1", OPERATIONAL, true, t0, Some(t0 + 2 * MINUTE)),
                 event("m2", OFFLINE, false, t0 + 2 * MINUTE, None),
             ],
@@ -2289,24 +2296,28 @@ async fn a_groups_timeline_merges_its_monitors_events() -> TestResult {
     reply.assert_ok();
     assert_eq!(reply.json["count"], 3);
     assert_eq!(reply.json["skip"], 0);
+    let events = reply.json["data"].as_array().ok_or("no events")?;
+    let ids: Vec<&Value> = events.iter().map(|event| &event["_id"]).collect();
+    assert_eq!(ids, [&event_id("m1"), &event_id("s1"), &event_id("m2")]);
+    let began = chrono::DateTime::from_timestamp_millis(t0 + MINUTE).ok_or("no such time")?;
+    let began = began.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     assert_eq!(
-        ids_of(&reply.json["data"])?,
-        [event_id("m1"), event_id("s1"), event_id("m2")]
+        events[1]["startsAt"],
+        json!({ "_type": "DateTime", "value": began })
+    );
+    assert_eq!(events[1]["endsAt"], Value::Null);
+    assert_eq!(
+        events[1]["monitorId"],
+        json!({ "_type": "ObjectID", "value": SECOND_MONITOR })
     );
     assert_eq!(
-        reply.json["data"][1],
+        events[1]["monitorStatus"],
         json!({
-            "id": event_id("s1"),
-            "projectId": PROJECT,
-            "monitorId": SECOND_MONITOR,
-            "monitorStatusId": DEGRADED,
-            "isOperational": false,
-            "isMonitoringOff": false,
-            "startsAtMs": t0 + MINUTE,
-            "endsAtMs": null,
-            "stateChangeLog": null,
-            "rootCause": null,
-            "isOwnerNotified": false,
+            "_id": DEGRADED,
+            "name": "Degraded",
+            "color": { "_type": "Color", "value": "#f1c40f" },
+            "isOperationalState": false,
+            "priority": 2,
         })
     );
     assert_names_a_group_of_the_project(&fx, Verb::Post, "timeline").await?;
@@ -2329,10 +2340,13 @@ async fn a_groups_monitoring_summary_counts_monitors_on_and_off() -> TestResult 
     assert_needs_a_project_principal(&fx, Verb::Post, &uri).await
 }
 
-/// Group 90-day bucketed uptime summary in an IANA timezone (`#14075`).
+/// A group is in the worst status of its monitors, over the last 90 days of an IANA time zone
+/// (`#14075`): of two outages at the same time one counts, and time with monitoring off none.
 #[tokio::test]
-async fn a_groups_uptime_adds_up_its_monitors() -> TestResult {
+async fn a_groups_uptime_is_that_of_its_worst_monitor() -> TestResult {
     let fx = Fixture::new()?;
+    // Midday: at the midnight the tests' clock starts at, today has no part to show yet.
+    fx.advance_ms(12 * 60 * 60 * 1000);
     seed_groups(&fx);
     let t = fx.now_ms();
     fx.store
@@ -2344,14 +2358,20 @@ async fn a_groups_uptime_adds_up_its_monitors() -> TestResult {
             ],
         )
         .await?;
+    let of_second = |row: MonitorStatusTimelineRow| MonitorStatusTimelineRow {
+        monitor_id: SECOND_MONITOR.to_string(),
+        ..row
+    };
+    let up = event("s1", OPERATIONAL, true, t - 50 * DAY, Some(t - 20 * DAY));
+    let down = event("s2", OFFLINE, false, t - 20 * DAY, Some(t - 10 * DAY));
+    let off = MonitorStatusTimelineRow {
+        is_monitoring_off: true,
+        ..event("s3", OFFLINE, false, t - 10 * DAY, None)
+    };
     fx.store
         .save_monitor_timeline(
             SECOND_MONITOR,
-            vec![MonitorStatusTimelineRow {
-                monitor_id: SECOND_MONITOR.to_string(),
-                is_monitoring_off: true,
-                ..event("s1", OFFLINE, false, t - 40 * DAY, None)
-            }],
+            vec![of_second(up), of_second(down), of_second(off)],
         )
         .await?;
     let uri = format!("/api/monitor-group/uptime-summary/{GROUP}");
@@ -2360,12 +2380,8 @@ async fn a_groups_uptime_adds_up_its_monitors() -> TestResult {
     assert_eq!(reply.json["monitorGroupId"], GROUP);
     assert_eq!(reply.json["timezone"], "UTC");
     assert_eq!(reply.json["buckets"].as_array().map(Vec::len), Some(90));
-    let covered = reply.json["coveredSeconds"].as_f64().ok_or("no covered")?;
-    let downtime = reply.json["downtimeSeconds"]
-        .as_f64()
-        .ok_or("no downtime")?;
-    assert!(covered > 35.0 * 86_400.0);
-    assert!(downtime > 14.0 * 86_400.0 && downtime < 16.0 * 86_400.0);
+    assert_eq!(reply.json["coveredSeconds"], 50.0 * 86_400.0);
+    assert_eq!(reply.json["downtimeSeconds"], 20.0 * 86_400.0);
 
     fx.get(&format!("{uri}?timezone=Bad/Zone"))
         .by_owner()

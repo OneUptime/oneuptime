@@ -2,13 +2,12 @@
 //! and MonitorTemplateChangeAPI (`#14075`, `#13942`, `#13889`).
 
 pub(super) use crate::state::{
-    CoreStore, MonitorRecord, MonitorStatusRecord, MonitorStatusTimelineRow,
-    MonitorTemplateChangeRecord, MonitorTemplateChangeSettings, MonitorTemplateRecord,
-    ProbeNotifier,
+    CoreStore, MonitorRecord, MonitorStatusTimelineRow, MonitorTemplateChangeRecord,
+    MonitorTemplateChangeSettings, MonitorTemplateRecord, ProbeNotifier,
 };
 pub(super) use crate::DomainError;
 pub(super) use async_trait::async_trait;
-pub(super) use chrono::{DateTime, Duration, TimeZone, Utc};
+pub(super) use chrono::{DateTime, Utc};
 pub(super) use ou_db_pg::{
     find_table, CarryForward, CreateBy, DbError, HookContext, HookRegistryError, InteractionProps,
     ModelHooks, OnUpdate, PgHookRegistry, PgService, UpdateBy,
@@ -16,7 +15,7 @@ pub(super) use ou_db_pg::{
 pub(super) use ou_tz::Tz;
 pub(super) use serde_json::{json, Map, Value};
 pub(super) use sqlx::{PgPool, Row as _};
-pub(super) use std::collections::{BTreeMap, HashMap, HashSet};
+pub(super) use std::collections::{HashMap, HashSet};
 pub(super) use std::net::IpAddr;
 pub(super) use std::str::FromStr;
 pub(super) use std::sync::Arc;
@@ -321,258 +320,22 @@ pub fn compute_recommendation_coverage(
 
 /// Parses an IANA time zone name (defaulting to `"UTC"` when absent/blank),
 /// matching Node's `MonitorUptimeSummaryUtil.parseTimezone`.
-pub fn parse_iana_timezone(raw: Option<&str>) -> Result<(Tz, String), DomainError> {
+pub fn parse_iana_timezone(raw: Option<&str>) -> Result<Tz, DomainError> {
     let trimmed = raw
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("UTC");
-    let tz = Tz::from_str(trimmed).map_err(|_| {
+    Tz::from_str(trimmed).map_err(|_| {
         DomainError::BadData(
             "timezone must be an IANA time zone name, for example Europe/London.".to_string(),
         )
-    })?;
-    Ok((tz, tz.name().to_string()))
+    })
 }
 
 fn iso_ms(ms: i64) -> String {
     DateTime::<Utc>::from_timestamp_millis(ms)
         .map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
         .unwrap_or_else(|| "1970-01-01T00:00:00.000Z".to_string())
-}
-
-/// Computes per-status durations and monitoring-off seconds inside `[win_start, win_end)`.
-fn tally_window(
-    rows: &[MonitorStatusTimelineRow],
-    win_start: i64,
-    win_end: i64,
-) -> (f64, f64, BTreeMap<String, f64>) {
-    if win_end <= win_start {
-        return (0.0, 0.0, BTreeMap::new());
-    }
-    let mut covered_ms = 0i64;
-    let mut off_ms = 0i64;
-    let mut by_status_ms: BTreeMap<String, i64> = BTreeMap::new();
-
-    for row in rows {
-        let s = row.starts_at_ms.max(win_start);
-        let e = row.ends_at_ms.unwrap_or(win_end).min(win_end);
-        if e <= s {
-            continue;
-        }
-        let dur = e - s;
-        if row.is_monitoring_off {
-            off_ms = off_ms.saturating_add(dur);
-        } else {
-            covered_ms = covered_ms.saturating_add(dur);
-            *by_status_ms
-                .entry(row.monitor_status_id.clone())
-                .or_insert(0) += dur;
-        }
-    }
-
-    let covered_secs = (covered_ms as f64) / 1000.0;
-    let off_secs = (off_ms as f64) / 1000.0;
-    let by_status_secs = by_status_ms
-        .into_iter()
-        .map(|(k, v)| (k, (v as f64) / 1000.0))
-        .collect();
-    (covered_secs, off_secs, by_status_secs)
-}
-
-fn status_durations_json(by_status: &BTreeMap<String, f64>) -> Value {
-    Value::Array(
-        by_status
-            .iter()
-            .map(|(id, secs)| {
-                json!({
-                    "monitorStatusId": id,
-                    "seconds": secs,
-                })
-            })
-            .collect(),
-    )
-}
-
-/// Computes Node's 90-day daily buckets in `tz` ending at `now_ms`.
-fn daily_buckets_in_tz(tz: Tz, now_ms: i64) -> Vec<(i64, i64)> {
-    let now_utc = DateTime::<Utc>::from_timestamp_millis(now_ms).unwrap_or_else(Utc::now);
-    let now_local = now_utc.with_timezone(&tz);
-    let today = now_local.date_naive();
-    let start_day = today - Duration::days(89);
-
-    let mut out = Vec::with_capacity(90);
-    for offset in 0..90 {
-        let day = start_day + Duration::days(offset);
-        let next_day = day + Duration::days(1);
-        let Some(start_naive) = day.and_hms_opt(0, 0, 0) else {
-            continue;
-        };
-        let Some(end_naive) = next_day.and_hms_opt(0, 0, 0) else {
-            continue;
-        };
-        let start_ms = tz
-            .from_local_datetime(&start_naive)
-            .earliest()
-            .map(|dt| dt.timestamp_millis())
-            .unwrap_or(now_ms);
-        let end_ms = tz
-            .from_local_datetime(&end_naive)
-            .earliest()
-            .map(|dt| dt.timestamp_millis())
-            .unwrap_or(now_ms)
-            .min(now_ms)
-            .max(start_ms);
-        out.push((start_ms, end_ms));
-    }
-    out
-}
-
-/// Builds Node's `MonitorUptimeSummary` JSON (`GET /monitor/uptime-summary/:monitorId`).
-pub fn build_monitor_uptime_summary(
-    monitor_id: &str,
-    tz: Tz,
-    tz_name: &str,
-    now_ms: i64,
-    rows: &[MonitorStatusTimelineRow],
-    statuses: &[MonitorStatusRecord],
-) -> Value {
-    let bucket_ranges = daily_buckets_in_tz(tz, now_ms);
-    let start_date_ms = bucket_ranges
-        .first()
-        .map(|(s, _)| *s)
-        .unwrap_or_else(|| now_ms - 90 * 86_400_000);
-    let end_date_ms = now_ms;
-
-    let mut buckets = Vec::with_capacity(bucket_ranges.len());
-    for (bs, be) in &bucket_ranges {
-        let day_secs = ((*be - *bs) as f64) / 1000.0;
-        let (covered, off, by_status) = tally_window(rows, *bs, *be);
-        let mut obj = Map::new();
-        obj.insert("bucketStart".to_string(), Value::String(iso_ms(*bs)));
-        obj.insert("bucketEnd".to_string(), Value::String(iso_ms(*be)));
-        obj.insert("daySeconds".to_string(), json!(day_secs));
-        obj.insert("coveredSeconds".to_string(), json!(covered));
-        obj.insert(
-            "statusDurations".to_string(),
-            status_durations_json(&by_status),
-        );
-        if off > 0.0 {
-            obj.insert("monitoringOffSeconds".to_string(), json!(off));
-        }
-        buckets.push(Value::Object(obj));
-    }
-
-    let window_specs = [
-        ("24h", 24 * 3_600_000i64),
-        ("7d", 7 * 86_400_000i64),
-        ("30d", 30 * 86_400_000i64),
-        ("90d", 90 * 86_400_000i64),
-    ];
-    let mut windows = Vec::with_capacity(4);
-    for (key, span_ms) in window_specs {
-        let ws = now_ms.saturating_sub(span_ms);
-        let (covered, _, by_status) = tally_window(rows, ws, now_ms);
-        windows.push(json!({
-            "key": key,
-            "startDate": iso_ms(ws),
-            "endDate": iso_ms(now_ms),
-            "windowSeconds": (span_ms as f64) / 1000.0,
-            "coveredSeconds": covered,
-            "statusDurations": status_durations_json(&by_status),
-        }));
-    }
-
-    let earliest_start = rows.iter().map(|r| r.starts_at_ms).min();
-    let is_complete = earliest_start.is_some_and(|first| first <= start_date_ms);
-    let complete_from = earliest_start.map(iso_ms);
-
-    let statuses_json: Vec<Value> = statuses
-        .iter()
-        .map(|s| {
-            json!({
-                "id": s.id,
-                "name": s.name,
-                "color": s.color,
-                "isOperationalState": s.is_operational_state,
-                "isOfflineState": s.is_offline_state,
-                "priority": s.priority,
-            })
-        })
-        .collect();
-
-    json!({
-        "monitorId": monitor_id,
-        "timezone": tz_name,
-        "generatedAt": iso_ms(now_ms),
-        "startDate": iso_ms(start_date_ms),
-        "endDate": iso_ms(end_date_ms),
-        "buckets": buckets,
-        "windows": windows,
-        "isComplete": is_complete,
-        "completeFrom": complete_from,
-        "statuses": statuses_json,
-    })
-}
-
-/// Builds Node's `MonitorGroupUptimeSummary` JSON (`GET /monitor-group/uptime-summary/:monitorGroupId`).
-pub fn build_group_uptime_summary(
-    group_id: &str,
-    tz: Tz,
-    tz_name: &str,
-    now_ms: i64,
-    per_monitor_rows: &[Vec<MonitorStatusTimelineRow>],
-    operational_status_ids: &HashSet<String>,
-) -> Value {
-    let bucket_ranges = daily_buckets_in_tz(tz, now_ms);
-    let start_date_ms = bucket_ranges
-        .first()
-        .map(|(s, _)| *s)
-        .unwrap_or_else(|| now_ms - 90 * 86_400_000);
-    let end_date_ms = now_ms;
-
-    let mut total_covered = 0.0f64;
-    let mut total_downtime = 0.0f64;
-    let mut buckets = Vec::with_capacity(bucket_ranges.len());
-
-    for (bs, be) in &bucket_ranges {
-        let day_secs = ((*be - *bs) as f64) / 1000.0;
-        let mut covered = 0.0f64;
-        let mut downtime = 0.0f64;
-        for rows in per_monitor_rows {
-            let (c, _, by_status) = tally_window(rows, *bs, *be);
-            covered += c;
-            for (sid, secs) in by_status {
-                let is_op = rows
-                    .iter()
-                    .find(|r| r.monitor_status_id.eq_ignore_ascii_case(&sid))
-                    .map(|r| r.is_operational)
-                    .unwrap_or_else(|| operational_status_ids.contains(&sid.to_ascii_lowercase()));
-                if !is_op {
-                    downtime += secs;
-                }
-            }
-        }
-        total_covered += covered;
-        total_downtime += downtime;
-        buckets.push(json!({
-            "bucketStart": iso_ms(*bs),
-            "bucketEnd": iso_ms(*be),
-            "daySeconds": day_secs,
-            "coveredSeconds": covered,
-            "downtimeSeconds": downtime,
-        }));
-    }
-
-    json!({
-        "monitorGroupId": group_id,
-        "timezone": tz_name,
-        "generatedAt": iso_ms(now_ms),
-        "startDate": iso_ms(start_date_ms),
-        "endDate": iso_ms(end_date_ms),
-        "buckets": buckets,
-        "coveredSeconds": total_covered,
-        "downtimeSeconds": total_downtime,
-    })
 }
 
 /// Validates `{ fields?: string[] }` on template sync routes with Node's exact 400 messages.
@@ -915,42 +678,5 @@ mod coverage_push_tests {
         assert_eq!(refused_value("short"), "short");
         assert!(parse_iana_timezone(Some("Not/AZone")).is_err());
         assert!(parse_iana_timezone(Some("  ")).is_ok());
-
-        // tally_window edge cases (inverted, monitoring_off, build_group_uptime_summary)
-        assert_eq!(tally_window(&[], 1000, 1000).0, 0.0);
-        let now_ms = 1_765_965_600_000i64;
-        let rows = vec![
-            MonitorStatusTimelineRow {
-                id: "tl-1".to_string(),
-                project_id: "p1".to_string(),
-                monitor_id: "m1".to_string(),
-                monitor_status_id: "st-down".to_string(),
-                starts_at_ms: now_ms - 3_600_000,
-                ends_at_ms: Some(now_ms - 1_800_000),
-                is_operational: false,
-                is_monitoring_off: false,
-                state_change_log: None,
-                root_cause: None,
-                is_owner_notified: false,
-            },
-            MonitorStatusTimelineRow {
-                id: "tl-2".to_string(),
-                project_id: "p1".to_string(),
-                monitor_id: "m1".to_string(),
-                monitor_status_id: "st-off".to_string(),
-                starts_at_ms: now_ms - 1_800_000,
-                ends_at_ms: Some(now_ms),
-                is_operational: false,
-                is_monitoring_off: true,
-                state_change_log: None,
-                root_cause: None,
-                is_owner_notified: false,
-            },
-        ];
-        let summary = build_monitor_uptime_summary("m1", Tz::UTC, "UTC", now_ms, &rows, &[]);
-        assert_eq!(summary["monitorId"], "m1");
-        let grp =
-            build_group_uptime_summary("g1", Tz::UTC, "UTC", now_ms, &[rows], &HashSet::new());
-        assert!(grp["downtimeSeconds"].as_f64().unwrap_or(0.0) > 0.0);
     }
 }
