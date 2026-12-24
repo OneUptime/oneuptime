@@ -25,10 +25,12 @@ use ou_base_api::{resolve_user_middleware, AuthRequestInput};
 use ou_crypto::timing_safe_equal;
 use ou_db_pg::props::{DbError, InteractionProps, UserType};
 use ou_db_pg::{AuditEvent, AuditUpdate};
+use ou_model_hooks::cloud_cost_report::holds_any_of;
+use ou_model_hooks::runbook::RUNBOOK_RUN_PERMISSIONS;
 use ou_security::RateLimitGranularity;
 use serde_json::{json, Map, Value};
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::Read as _;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -37,16 +39,6 @@ use uuid::Uuid;
 // ============================================================================
 // Helper Extractors & Error Mapping
 // ============================================================================
-
-/// Permissions that grant starting runbook executions (Node's `RUNBOOK_RUN_PERMISSIONS`).
-pub(super) const RUNBOOK_RUN_PERMISSIONS: &[&str] = &[
-    "ProjectOwner",
-    "ProjectAdmin",
-    "CreateRunbookExecution",
-    "ProjectMember",
-    "RunbookAdmin",
-    "RunbookMember",
-];
 
 /// Permissions that grant advancing/cancelling runbook executions (`RUNBOOK_ADVANCE_PERMISSIONS`).
 pub(super) const RUNBOOK_ADVANCE_PERMISSIONS: &[&str] = &[
@@ -180,33 +172,15 @@ pub(super) fn principal_from_interaction_props(
         });
     }
 
-    let project_id_str = project_id.to_string();
-    let (can_execute, can_advance, can_manage_webhook) = if let Some(tp) = props
-        .user_tenant_access_permission
-        .get(&project_id_str)
-        .filter(|tp| !tp.is_sso_sign_in_awaited)
-    {
-        let blocked_wide: HashSet<&str> = tp
-            .permissions
-            .iter()
-            .filter(|p| p.is_block_permission && p.label_ids.is_empty())
-            .map(|p| p.permission.as_str())
-            .collect();
-        let allowed: HashSet<&str> = tp
-            .permissions
-            .iter()
-            .filter(|p| !p.is_block_permission && !blocked_wide.contains(p.permission.as_str()))
-            .map(|p| p.permission.as_str())
-            .collect();
-        let has_any = |list: &[&str]| list.iter().any(|p| allowed.contains(*p));
-        let can_write = !props.is_read_only_credential;
-        let execute = can_write && has_any(RUNBOOK_RUN_PERMISSIONS);
-        let advance = can_write && has_any(RUNBOOK_ADVANCE_PERMISSIONS);
-        let manage_webhook = execute && has_any(RUNBOOK_EDIT_PERMISSIONS);
-        (execute, advance, manage_webhook)
-    } else {
-        (false, false, false)
+    // A block on any permission of a list refuses whoever else the caller is
+    // (`assertCanExecuteRunbooks`, `assertCanAdvanceRunbookExecutions`).
+    let project = project_id.to_string();
+    let holds = |accepted: &[&str]| {
+        !props.is_read_only_credential && holds_any_of(props, &project, accepted)
     };
+    let can_execute = holds(RUNBOOK_RUN_PERMISSIONS);
+    let can_advance = holds(RUNBOOK_ADVANCE_PERMISSIONS);
+    let can_manage_webhook = can_execute && holds(RUNBOOK_EDIT_PERMISSIONS);
 
     Ok(OperatorPrincipal {
         user_id,

@@ -106,6 +106,40 @@ async fn member(pool: &PgPool, project: Uuid, grants: &[Grant<'_>]) -> TestResul
     ))
 }
 
+/// An API key of `project` that holds `grants`: the key.
+async fn api_key(pool: &PgPool, project: Uuid, grants: &[Grant<'_>]) -> TestResult<String> {
+    let key = Uuid::new_v4().to_string();
+    let stored: String =
+        sqlx::query_scalar("SELECT encode(sha256(convert_to($1 || $2, 'UTF8')), 'hex')")
+            .bind(SECRET)
+            .bind(&key)
+            .fetch_one(pool)
+            .await?;
+    let expires = chrono::Utc::now() + chrono::Duration::days(1);
+    let api_key = json!({
+        "projectId": project, "name": key, "slug": key, "apiKey": stored,
+        "expiresAt": expires.to_rfc3339(), "isEnabled": true,
+    });
+    let api_key = row(pool, "ApiKey", api_key).await?;
+    for grant in grants {
+        let permission = json!({
+            "projectId": project, "apiKeyId": api_key, "permission": grant.permission,
+            "isBlockPermission": grant.is_block,
+        });
+        let permission = row(pool, "ApiKeyPermission", permission).await?;
+        for label in grant.labels {
+            sqlx::query(
+                r#"INSERT INTO "ApiKeyPermissionLabel" ("apiKeyPermissionId", "labelId") VALUES ($1, $2)"#,
+            )
+            .bind(permission)
+            .bind(label)
+            .execute(pool)
+            .await?;
+        }
+    }
+    Ok(key)
+}
+
 /// What the runbook routes answer `token`'s `POST` of `path` in `project`.
 async fn ask(
     app: &Router,
@@ -113,10 +147,26 @@ async fn ask(
     token: &str,
     path: &str,
 ) -> TestResult<(StatusCode, Value)> {
+    ask_with(
+        app,
+        project,
+        ("authorization", &format!("Bearer {token}")),
+        path,
+    )
+    .await
+}
+
+/// [`ask`], by whoever the header `credential` says.
+async fn ask_with(
+    app: &Router,
+    project: Uuid,
+    credential: (&str, &str),
+    path: &str,
+) -> TestResult<(StatusCode, Value)> {
     let request = Request::builder()
         .method(Method::POST)
         .uri(format!("/runbook/{path}"))
-        .header("authorization", format!("Bearer {token}"))
+        .header(credential.0, credential.1)
         .header("tenantid", project.to_string())
         .header("content-type", "application/json")
         .body(Body::from("{}"))?;
@@ -775,5 +825,162 @@ async fn webhook_secret_routes_enforce_label_owner_block_rbac_and_audit_reset() 
     assert!(second.after.get("webhookSecretKey") != Some(&Value::Null));
     assert!(!format!("{:?}", second).contains(created_key));
 
+    Ok(())
+}
+
+/// `permission` on every record, allowed or blocked.
+fn everywhere(permission: &str, is_block: bool) -> Grant<'_> {
+    Grant {
+        permission,
+        is_block,
+        labels: &[],
+    }
+}
+
+/// Someone signed in, and an API key, that both hold `grants`: the header each is known by.
+async fn person_and_key(
+    pool: &PgPool,
+    project: Uuid,
+    grants: &[Grant<'_>],
+) -> TestResult<[(&'static str, String); 2]> {
+    let token = member(pool, project, grants).await?;
+    Ok([
+        ("authorization", format!("Bearer {token}")),
+        ("apikey", api_key(pool, project, grants).await?),
+    ])
+}
+
+#[tokio::test]
+async fn whoever_is_blocked_from_running_runbooks_runs_none_whatever_else_they_are() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let (engine, _queue) = RunbookExecutionEngine::in_memory();
+    let engine = Arc::new(engine);
+    let resolver = PgAuthResolver::with_signing_key(
+        pool.clone(),
+        PgAuthSettings {
+            encryption_secret: Some(SECRET.to_string()),
+            previous_encryption_secret: None,
+            billing_enabled: false,
+            subscription_plans: Vec::new(),
+            mcp_oauth_enabled: false,
+            enterprise_edition: false,
+        },
+        SECRET.to_string(),
+    );
+    let store = Arc::new(PgRunbookStore::new(pool.clone()));
+    let state = RunbookServerState::new(engine.clone())
+        .with_pg_store(store.clone())
+        .with_auth_resolver(Arc::new(resolver));
+    let worker = RunbookJobExecutor::with_pg_store(engine, store);
+    let app = build_router(Arc::new(state));
+
+    let project = row(&pool, "Project", json!({ "name": "Acme", "slug": "acme" })).await?;
+    let label = |name: &str| json!({ "projectId": project, "name": name, "slug": name, "color": "#000000" });
+    let payments = row(&pool, "Label", label("payments")).await?;
+    let search = row(&pool, "Label", label("search")).await?;
+    let secret = generate_webhook_secret_key();
+    let refund = webhook_runbook(&pool, project, "refund", payments, Some(&secret)).await?;
+    let run = format!("run/{refund}");
+    let webhook_url = [
+        format!("webhook-secret/{refund}"),
+        format!("webhook-secret/{refund}/reset"),
+    ];
+
+    // A run that waits at its step.
+    let owner = member(&pool, project, &[everywhere("ProjectOwner", false)]).await?;
+    let (status, body) = ask(&app, project, &owner, &run).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let execution: Uuid = body["runbookExecutionId"]
+        .as_str()
+        .ok_or("no run id")?
+        .parse()?;
+    worker
+        .execute_by_id(execution)
+        .await
+        .map_err(|error| error.to_string())?;
+    let steps = [
+        format!("execution/{execution}/step/check/complete"),
+        format!("execution/{execution}/step/check/skip"),
+        format!("execution/{execution}/cancel"),
+    ];
+
+    for role in ["ProjectOwner", "ProjectMember", "RunbookAdmin"] {
+        let no_runs = [
+            everywhere(role, false),
+            everywhere("CreateRunbookExecution", true),
+        ];
+        for (header, value) in person_and_key(&pool, project, &no_runs).await? {
+            let refusals = [(&run, RUN_REFUSED)]
+                .into_iter()
+                .chain(steps.iter().map(|path| (path, ADVANCE_REFUSED)))
+                .chain(webhook_url.iter().map(|path| (path, WEBHOOK_URL_REFUSED)));
+            for (path, refusal) in refusals {
+                let (status, body) = ask_with(&app, project, (header, &value), path).await?;
+                assert_eq!(
+                    (status, message(&body)),
+                    (StatusCode::UNPROCESSABLE_ENTITY, refusal),
+                    "{role} by {header}: {path}"
+                );
+            }
+        }
+        // Blocked from what only moves a run along: they start runs, and move none along.
+        let no_steps = [
+            everywhere(role, false),
+            everywhere("EditRunbookExecution", true),
+        ];
+        for (header, value) in person_and_key(&pool, project, &no_steps).await? {
+            let (status, body) = ask_with(&app, project, (header, &value), &run).await?;
+            assert_eq!(status, StatusCode::OK, "{role} by {header}: {body}");
+            for path in &steps {
+                let (status, body) = ask_with(&app, project, (header, &value), path).await?;
+                assert_eq!(
+                    (status, message(&body)),
+                    (StatusCode::UNPROCESSABLE_ENTITY, ADVANCE_REFUSED),
+                    "{role} by {header}: {path}"
+                );
+            }
+        }
+    }
+    // The one run and those of the six who are only blocked from moving runs along.
+    assert_eq!(runs_of(&pool, refund).await?, 7);
+    assert_eq!(
+        stored_webhook_secret(&pool, refund).await?.as_deref(),
+        Some(secret.as_str())
+    );
+
+    // A block for some labels takes the runbooks of those labels away, and no others; runs
+    // carry no labels, so one on a permission that is about runs takes nothing away.
+    let labelled = |permission, labels| {
+        [
+            everywhere("ProjectMember", false),
+            Grant {
+                permission,
+                is_block: true,
+                labels,
+            },
+        ]
+    };
+    let (its_label, another) = ([payments], [search]);
+    for (grants, is_refused) in [
+        (labelled("RunbookAdmin", &its_label), true),
+        (labelled("RunbookAdmin", &another), false),
+        (labelled("CreateRunbookExecution", &its_label), false),
+    ] {
+        for (header, value) in person_and_key(&pool, project, &grants).await? {
+            let (status, body) = ask_with(&app, project, (header, &value), &run).await?;
+            let expected = if is_refused {
+                (StatusCode::UNPROCESSABLE_ENTITY, RUN_REFUSED)
+            } else {
+                (StatusCode::OK, "")
+            };
+            assert_eq!((status, message(&body)), expected, "{header}: {body}");
+        }
+    }
+
+    // The run waited all the while, and goes on for somebody who may move it along.
+    let (status, body) = ask(&app, project, &owner, &steps[0]).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
     Ok(())
 }

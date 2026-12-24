@@ -1119,14 +1119,24 @@ pub(super) async fn smtp_cram_md5(
     Ok((code, reply))
 }
 
+/// An email a mail server took.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SmtpDelivery {
+    /// The provider's id of the message, when it says one.
+    pub message_id: Option<String>,
+    /// Who the server would not take it for, the others getting it: each address, and what
+    /// the server said.
+    pub refused: Vec<(String, String)>,
+}
+
 /// Sends the envelope and the message (`send`): `MAIL FROM`, a `RCPT TO` for each
 /// recipient - the email goes when the server takes one of them - then `DATA`.
-/// Answers the server's reply to the message.
+/// Answers the server's reply to the message, and who it refused with what it said.
 pub(super) async fn smtp_send(
     conn: &mut SmtpConnection,
     composed: &ComposedMessage,
     extensions: &SmtpExtensions,
-) -> Result<String, EmailError> {
+) -> Result<(String, Vec<(String, String)>), EmailError> {
     let international = std::iter::once(&composed.envelope_from)
         .chain(&composed.envelope_to)
         .any(|address| !address.is_ascii());
@@ -1147,19 +1157,20 @@ pub(super) async fn smtp_send(
         };
         return Err(smtp_error(what, code, reply));
     }
-    let mut accepted = 0usize;
+    let mut refused = Vec::new();
     let mut deferred: Option<(u16, String)> = None;
     let mut last = (code, reply);
     for recipient in &composed.envelope_to {
         let (code, reply) = smtp_exchange(conn, &format!("RCPT TO:<{recipient}>")).await?;
-        if code / 100 == 2 {
-            accepted += 1;
-        } else if code < 500 && deferred.is_none() {
-            deferred = Some((code, reply.clone()));
+        if code / 100 != 2 {
+            refused.push((recipient.clone(), reply.clone()));
+            if code < 500 && deferred.is_none() {
+                deferred = Some((code, reply.clone()));
+            }
         }
         last = (code, reply);
     }
-    if accepted == 0 {
+    if refused.len() == composed.envelope_to.len() {
         let (code, reply) = deferred.unwrap_or(last);
         return Err(smtp_error(
             "Can't send mail - all recipients were rejected",
@@ -1177,7 +1188,7 @@ pub(super) async fn smtp_send(
         return Err(smtp_error("Message failed", code, reply));
     }
     let _ = smtp_exchange(conn, "QUIT").await;
-    Ok(reply)
+    Ok((reply, refused))
 }
 
 impl SmtpTransport {
@@ -1251,14 +1262,24 @@ impl MailTransport for SmtpTransport {
     }
 
     async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
+        Ok(self.deliver(message).await?.message_id)
+    }
+}
+
+impl SmtpTransport {
+    /// [`MailTransport::send_mail`], with who the server did not take the email for.
+    pub async fn deliver(&self, message: &EmailMessage) -> Result<SmtpDelivery, EmailError> {
         let security = self.security()?;
         let login = self.login().await?;
         let composed = self.compose(message, Utc::now(), &MimeIds::random());
+        if composed.envelope_to.is_empty() {
+            return Err(EmailError::Validation("no recipients defined".to_owned()));
+        }
         let attempts = self.retries.attempts.max(1);
         let mut attempt = 1;
         loop {
             let err = match self.session(&security, &login, &composed).outside().await {
-                Ok(message_id) => return Ok(message_id),
+                Ok(delivery) => return Ok(delivery),
                 Err(err) => err,
             };
             let refused_images = !message.inline_images.is_empty()
@@ -1278,9 +1299,7 @@ impl MailTransport for SmtpTransport {
             attempt += 1;
         }
     }
-}
 
-impl SmtpTransport {
     /// One try: a session from the connection to the server's answer to the
     /// message.
     pub(super) async fn session(
@@ -1288,10 +1307,13 @@ impl SmtpTransport {
         security: &SmtpSecurity,
         login: &SmtpLogin<'_>,
         composed: &ComposedMessage,
-    ) -> Result<Option<String>, EmailError> {
+    ) -> Result<SmtpDelivery, EmailError> {
         let (mut conn, extensions) = self.signed_in(security, login).await?;
-        let reply = smtp_send(&mut conn, composed, &extensions).await?;
-        Ok(smtp_answer_message_id(&reply, &composed.message_id))
+        let (reply, refused) = smtp_send(&mut conn, composed, &extensions).await?;
+        Ok(SmtpDelivery {
+            message_id: smtp_answer_message_id(&reply, &composed.message_id),
+            refused,
+        })
     }
 
     /// EHLO and AUTH with the settings the emails go out with, then QUIT, and no message
