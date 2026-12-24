@@ -11,6 +11,7 @@
 use async_trait::async_trait;
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::DbError;
+use ou_model_hooks::monitor_fingerprint::{monitor_steps, step_fingerprint};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
@@ -21,9 +22,9 @@ use super::reads::{
     LIMIT_PER_PROJECT,
 };
 use super::service_recommendations::{
-    build_service_monitor, monitor_name, monitor_steps, recommendation_fingerprints,
-    service_recommendation, step_fingerprint, telemetry_recommendations, ServiceMonitorDefaults,
-    ServiceRecommendation, TELEMETRY_RECOMMENDATION_MILESTONES, TELEMETRY_RECOMMENDED_TEMPLATES,
+    build_service_monitor, monitor_name, recommendation_fingerprints, service_recommendation,
+    telemetry_recommendations, ServiceMonitorDefaults, ServiceRecommendation,
+    TELEMETRY_RECOMMENDATION_MILESTONES, TELEMETRY_RECOMMENDED_TEMPLATES,
 };
 use super::words::{json_text, text, CardWords, Sentence};
 use super::{
