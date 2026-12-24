@@ -328,12 +328,31 @@ fn choice_refusal(title_and_choices: &str, value: &Value) -> String {
     }
 }
 
-/// Why a channel's provider is refused (`CallAndSmsProviderTypes.getProviderTypeError`): one of
-/// the providers that send on its channel, exactly as the list writes it.
+/// Why a "Used For" is refused: one of the uses, as written (`TwilioConfigUses.getUseError`).
+pub fn used_for_error(value: &Value) -> Option<String> {
+    let is_use = value
+        .as_str()
+        .is_some_and(|text| TWILIO_CONFIG_USES.contains(&text));
+    if value.is_null() || is_use {
+        return None;
+    }
+    Some(choice_refusal(
+        r#"Used For must be "Calls and SMS", "SMS only" or "Calls only""#,
+        value,
+    ))
+}
+
+/// Why the provider of a project's settings is refused: one of all the providers.
+pub fn project_provider_type_error(value: &Value) -> Option<String> {
+    provider_type_error(value, "Provider Type", None)
+}
+
+/// Why a provider is refused (`CallAndSmsProviderTypes.getProviderTypeError`): one of the
+/// providers that send on the channel, exactly as the list writes it, or of all of them.
 pub(super) fn provider_type_error(
     value: &Value,
     title: &str,
-    channel: ProviderChannel,
+    channel: Option<ProviderChannel>,
 ) -> Option<String> {
     if value.is_null() {
         return None;
@@ -341,8 +360,9 @@ pub(super) fn provider_type_error(
     let allowed: Vec<&str> = PROVIDER_TYPES
         .iter()
         .filter(|(_, sms, call)| match channel {
-            ProviderChannel::Sms => *sms,
-            ProviderChannel::Call => *call,
+            Some(ProviderChannel::Sms) => *sms,
+            Some(ProviderChannel::Call) => *call,
+            None => true,
         })
         .map(|(name, _, _)| *name)
         .collect();
@@ -352,7 +372,8 @@ pub(super) fn provider_type_error(
     }
     let choices: Vec<String> = allowed.iter().map(|name| format!("\"{name}\"")).collect();
     let choices = choices.join(", ");
-    if let Some(known) = text.filter(|text| PROVIDER_TYPES.iter().any(|(name, ..)| name == text)) {
+    let known = text.filter(|text| PROVIDER_TYPES.iter().any(|(name, ..)| name == text));
+    if let (Some(known), Some(channel)) = (known, channel) {
         let word = match channel {
             ProviderChannel::Sms => "SMS",
             ProviderChannel::Call => "voice calls",
@@ -374,14 +395,8 @@ pub(super) fn validate_twilio_and_provider_settings(
     validate_twilio_sms_numbers(data)?;
 
     // What the account is used for: one of the uses, as written (`getUseError`).
-    if let Some(raw) = data.get("twilioUsedFor").filter(|v| !v.is_null()) {
-        if !raw
-            .as_str()
-            .is_some_and(|use_| TWILIO_CONFIG_USES.contains(&use_))
-        {
-            let choices = r#"Used For must be "Calls and SMS", "SMS only" or "Calls only""#;
-            return Err(DbError::BadData(choice_refusal(choices, raw)));
-        }
+    if let Some(error) = data.get("twilioUsedFor").and_then(used_for_error) {
+        return Err(DbError::BadData(error));
     }
 
     // The voice: one from the list, around which spaces are let go, or none for the account's
@@ -445,7 +460,7 @@ pub(super) fn validate_twilio_and_provider_settings(
     ] {
         if let Some(error) = data
             .get(column)
-            .and_then(|raw| provider_type_error(raw, title, channel))
+            .and_then(|raw| provider_type_error(raw, title, Some(channel)))
         {
             return Err(DbError::BadData(error));
         }

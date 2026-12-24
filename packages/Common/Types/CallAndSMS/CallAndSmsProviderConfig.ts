@@ -189,6 +189,8 @@ export interface VonageProviderConfig {
 export interface VonageProviderSecrets {
   apiSecret?: string | undefined;
   privateKey?: string | undefined;
+  // The same key, as the dashboards' form names it.
+  privateKeyPem?: string | undefined;
   signatureSecret?: string | undefined;
 }
 
@@ -710,13 +712,17 @@ export function validateProviderConfiguration(data: {
     }
 
     case CallAndSmsProviderType.Vonage: {
+      // The form and the API name the key differently; a send reads either.
+      const hasAppAuth: boolean =
+        Boolean(readStr(config, "applicationId")) &&
+        Boolean(
+          readStr(secrets, "privateKey") || readStr(secrets, "privateKeyPem"),
+        );
+
       if (requireCreds && data.kind === TwilioMessageKind.SMS) {
         const hasApiKeyAuth: boolean =
           Boolean(readStr(config, "apiKey")) &&
           Boolean(readStr(secrets, "apiSecret"));
-        const hasAppAuth: boolean =
-          Boolean(readStr(config, "applicationId")) &&
-          Boolean(readStr(secrets, "privateKey"));
 
         if (!hasApiKeyAuth && !hasAppAuth) {
           return "Vonage: API Key & API Secret (or Application ID & Private Key) are required for SMS.";
@@ -728,10 +734,7 @@ export function validateProviderConfiguration(data: {
       }
 
       if (requireCreds && data.kind === TwilioMessageKind.Call) {
-        if (
-          !readStr(config, "applicationId") ||
-          !readStr(secrets, "privateKey")
-        ) {
+        if (!hasAppAuth) {
           return "Vonage: Application ID and Private Key are required for voice calls.";
         }
 
