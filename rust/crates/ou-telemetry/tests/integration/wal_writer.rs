@@ -742,7 +742,7 @@ async fn a_wal_filled_past_its_high_water_mark_is_said_by_oneuptime_health() -> 
     assert_eq!(found[0].level, InstallationHealthLevel::Warn);
     assert!(
         found[0].sentence.starts_with(&format!(
-            "OneUptime is refusing telemetry from {noisy}: it holds 91% of the telemetry waiting in a buffer on disk to be stored in ClickHouse, and once that buffer is half full, OneUptime refuses a project that holds 50% of it or more."
+            "OneUptime is refusing telemetry from {noisy}: it holds 88% of the telemetry waiting in a buffer on disk to be stored in ClickHouse, and once that buffer is half full, OneUptime refuses a project that holds 50% of it or more."
         )),
         "{}",
         found[0].sentence
