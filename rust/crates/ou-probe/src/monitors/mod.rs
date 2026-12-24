@@ -2100,7 +2100,7 @@ mod tests {
             ("API", "/text", Some("one \"line\"\nand two")),
             ("API", "/empty", Some(r#"{"data":""}"#)),
             ("Website", "/spaced", Some(spaced)),
-            ("Website", "/empty", None),
+            ("Website", "/empty", Some("")),
         ] {
             let step = json!({
                 "monitorDestination": format!("{base}{path}"),
@@ -2112,6 +2112,14 @@ mod tests {
             let body = res.response_body.as_ref().and_then(Value::as_str);
             assert_eq!(body, reported, "{kind} {path}");
         }
+        // Asked for its headers alone, a page is not reported as an empty one (#17505).
+        let step = json!({
+            "monitorDestination": format!("{base}/spaced"),
+            "requestType": "GET",
+            "useHeadRequest": true,
+        });
+        let res = run_step(&exec, "Website", step).await?;
+        assert_eq!((res.response_code, res.response_body), (Some(200), None));
         Ok(())
     }
 

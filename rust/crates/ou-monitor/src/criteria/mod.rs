@@ -34,6 +34,7 @@ use self::types::{
 use crate::active_hours::is_criteria_active;
 use crate::anomaly::hour_baseline::BaselineWindow;
 use crate::anomaly::settings::AnomalySettings;
+use crate::claimed_monitor::WEBSITE;
 use crate::evaluation_summary::{
     MonitorEvaluationCriteriaResult, MonitorEvaluationFilterResult, MonitorEvaluationSeries,
     MonitorEvaluationSeriesRow, MonitorEvaluationSummary,
@@ -278,14 +279,15 @@ fn number_at(response: &Value, pointer: &str) -> Option<f64> {
     response.pointer(pointer).and_then(Value::as_f64)
 }
 
-/// The body a check was answered with, as text: its JSON where it is an object or a list. An API
-/// that answers with nothing has the empty text, so that "Not Contains" is met by it. There is no
-/// body where the check got no answer, or where a stored copy of it leaves the body out.
+/// The body a check was answered with, as text: its JSON where it is an object or a list. An answer
+/// of nothing has the empty text, so that "Not Contains" is met by it. There is no body where the
+/// check got no answer, where a stored copy of it leaves the body out, or where the probe asked a
+/// website for its headers alone, as it does until a filter reads the page.
 fn body_text(monitor_type: &str, response: &Value) -> Option<String> {
     let body = response.get("responseBody");
     let text = body.map(js_string).unwrap_or_default();
     let is_empty_answer = || {
-        monitor_type == monitor_type::API
+        (monitor_type == monitor_type::API || (monitor_type == WEBSITE && body.is_some()))
             && number_at(response, "/responseCode").is_some_and(|code| code != 0.0)
             && !truthy(response.get("isResponseContentOmitted"))
     };
