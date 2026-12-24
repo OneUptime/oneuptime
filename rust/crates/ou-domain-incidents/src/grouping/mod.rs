@@ -2,9 +2,9 @@
 //! single-episode membership enforcement `RecordInAnotherEpisode`, waiting buffer,
 //! reopen window, inactivity auto-resolution, and flapping detection).
 
-use crate::hooks::episode_members_added_post;
+use crate::hooks::{episode_members_added_post, raise_episode_severity_via_service};
 use crate::record_locks::RecordLocks;
-use crate::record_on_call::is_paged_by_episode;
+use crate::record_on_call::{is_paged_by_episode, queue_pages_of_new_texts};
 use crate::rules::{
     episode_grouping_lock, episode_membership_lock, load_rule_subject, load_state_definitions,
     matches_rule, record_grouping_lock, LegacyRuleFilter, RuleLocks, RuleRecordKind,
