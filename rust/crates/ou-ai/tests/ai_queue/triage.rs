@@ -47,7 +47,8 @@ impl ProjectLlm for Answering {
     }
 
     async fn execute_with_logging(&self, request: AiLogRequest) -> Result<AiLogResponse, DbError> {
-        let log = LlmLogRecord::new(request.project_id, LlmLogStatus::Success);
+        let mut log = LlmLogRecord::new(request.project_id, LlmLogStatus::Success);
+        log.model_name = Some("lab-model".to_string());
         self.seen.lock().push(request);
         Ok(AiLogResponse {
             content: REPORT.to_string(),
@@ -193,7 +194,7 @@ impl Fixture {
             .await?;
         let insight: Uuid = sqlx::query_scalar(
             r#"INSERT INTO "AIInsight" (version, "projectId", "insightType", status, severity, fingerprint, title, "detailMarkdown", "serviceName", "telemetryExceptionId", evidence, "firstSeenAt", "lastSeenAt", "occurrenceCount", "triageAiRunId")
-               VALUES (1, $1, 'NewException', 'ActionRequired', 'High', $2, 'New exception: Session expired', 'Seen 12 times in an hour.', 'gateway', $3, '{"count": 12}', $4, $4, 2, $5) RETURNING "_id""#,
+               VALUES (1, $1, 'NewException', 'ActionRequired', 'High', $2, 'New exception: Session expired', 'Seen 12 times in an hour.', 'gateway', $3, '{"exception": {"count": 12}}', $4, $4, 2, $5) RETURNING "_id""#,
         )
         .bind(self.project)
         .bind(Uuid::new_v4().simple().to_string())
@@ -268,12 +269,12 @@ async fn a_triage_that_failed_is_tried_again_and_its_verdict_is_kept() -> TestRe
     .await?;
 
     // It read the finding, as a triage and not as an incident's investigation.
-    let asked = llm
-        .seen
-        .lock()
-        .first()
-        .cloned()
-        .ok_or("the model was asked")?;
+    // One finding is one conversation: no summary is asked for that nobody reads.
+    let asked = llm.seen.lock().clone();
+    let [asked] = asked.as_slice() else {
+        let features: Vec<&str> = asked.iter().map(|call| call.feature.as_str()).collect();
+        return Err(format!("the model was asked {features:?}").into());
+    };
     assert_eq!(asked.feature, "AI Insight Triage");
     let question = asked
         .messages
@@ -285,7 +286,7 @@ async fn a_triage_that_failed_is_tried_again_and_its_verdict_is_kept() -> TestRe
         "Title: New exception: Session expired",
         "Attributed service: gateway",
         "Seen 12 times in an hour.",
-        "\"count\": 12",
+        "- exception: {\"count\":12}",
     ] {
         assert!(question.contains(part), "{part}: {question}");
     }
@@ -299,10 +300,12 @@ async fn a_triage_that_failed_is_tried_again_and_its_verdict_is_kept() -> TestRe
     .bind(exception)
     .fetch_one(&f.pool)
     .await?;
+    // The page says who wrote it, what it is based on, and that it is to be checked.
     assert_eq!(
-        row.try_get::<Option<String>, _>("triageSummaryMarkdown")?
-            .as_deref(),
-        Some(REPORT)
+        row.try_get::<Option<String>, _>("triageSummaryMarkdown")?,
+        Some(format!(
+            "## 🧠 AI — Automated Root Cause Analysis\n\n{REPORT}\n\n---\n*Investigated automatically by OneUptime AI — read-only, 0 queries run across your own telemetry using lab-model. This is an AI-generated first pass; verify before acting.*"
+        ))
     );
     assert!(row.try_get::<bool, _>("done")?);
     for (column, value) in [

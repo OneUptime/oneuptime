@@ -1326,7 +1326,7 @@ pub fn build_branded_report(
         .count() as u64;
     let telemetry = tool_call_count.saturating_sub(kubectl + infrastructure);
     let mut counts: Vec<String> = Vec::new();
-    if telemetry > 0 {
+    if telemetry > 0 || kubectl + infrastructure == 0 {
         counts.push(format!(
             "{telemetry} quer{} run across your own telemetry",
             if telemetry == 1 { "y" } else { "ies" }
@@ -1348,9 +1348,6 @@ pub fn build_branded_report(
             }
         ));
     }
-    if counts.is_empty() {
-        counts.push("no telemetry queries or kubectl commands run".to_string());
-    }
     if counts.len() > 2 {
         let last = counts.pop().unwrap_or_default();
         counts = vec![counts.join(", "), last];
@@ -1365,6 +1362,28 @@ pub fn build_branded_report(
         counts.join(" and ")
     ));
     markdown
+}
+
+/// What the model wrote of a report [`build_branded_report`] built: without its heading, the
+/// evidence checked and its last line (`parseInvestigationReport(...).bodyMarkdown`). A text
+/// without the heading is returned as it is.
+pub(crate) fn analysis_of(report: &str) -> &str {
+    let body = match report.trim_start().split_once('\n') {
+        Some((heading, body)) if heading.starts_with("## 🧠 AI — ") => body,
+        _ => return report,
+    };
+    let body = body
+        .rfind("\n\n---\n*Investigated automatically by OneUptime AI")
+        .map_or(body, |end| &body[..end]);
+    // The list itself, not a heading of the model's with the same words.
+    let is_list = |at: &usize| {
+        let mut lines = body[*at..].trim_start().lines().skip(1);
+        lines.all(|line| line.starts_with("- **[C"))
+    };
+    body.rfind("\n\n**Evidence checked**\n")
+        .filter(is_list)
+        .map_or(body, |end| &body[..end])
+        .trim()
 }
 
 #[cfg(test)]
