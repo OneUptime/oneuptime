@@ -1,6 +1,7 @@
 //! Which cost engine the agent reads: the one that `cost.engine.url` names, the one that the
 //! cluster ran already, or the OpenCost that the chart brought.
 
+use super::pricing::{prices_of, PriceSource, Prices};
 use super::readings::{clusters_of, collected_through, is_whole, reach_of};
 use super::services::{
     engine_kind_of, engine_service, service_of_url, EngineKind, EngineService,
@@ -66,6 +67,9 @@ enum Source {
     Found,
 }
 
+/// How long the engine's word on where its prices come from is good for.
+const PRICES_HOLD_FOR: Duration = Duration::from_secs(60 * 60);
+
 /// The engine whose figures are read.
 #[derive(Debug)]
 pub(super) struct Engine {
@@ -76,6 +80,12 @@ pub(super) struct Engine {
     leaves_bundled_unused: bool,
     /// What it calls this cluster, once its rows have said so.
     cluster: String,
+    /// Where its prices come from.
+    prices: Prices,
+    /// When it said so.
+    pub(super) prices_told_at: Option<Instant>,
+    /// Whether the chart gave it a rate card, when the chart brought it.
+    has_rate_card: Option<bool>,
     /// How often in a row it did not answer.
     failures: u32,
     /// When its prices for the metrics collector were looked for, and whether they were found.
@@ -83,6 +93,20 @@ pub(super) struct Engine {
 }
 
 impl Engine {
+    fn new(client: CostEngineClient) -> Self {
+        Self {
+            client,
+            service: None,
+            leaves_bundled_unused: false,
+            cluster: String::new(),
+            prices: Prices::default(),
+            prices_told_at: None,
+            has_rate_card: None,
+            failures: 0,
+            prices_looked_for: None,
+        }
+    }
+
     /// What the hour from `start` to `end` cost. Counts how often in a row no answer came.
     pub(super) async fn allocations(
         &mut self,
@@ -96,10 +120,28 @@ impl Engine {
                 if let Some(cluster) = only_cluster_of(rows) {
                     self.cluster = cluster;
                 }
+                self.ask_about_prices().await;
             }
             Err(_) => self.failures = self.failures.saturating_add(1),
         }
         answer
+    }
+
+    /// Asks the engine where its prices come from, once an hour, or with every hour's costs until
+    /// it has said so: a Kubecost 3 cannot in its first twenty minutes.
+    async fn ask_about_prices(&mut self) {
+        if self
+            .prices_told_at
+            .is_some_and(|at| at.elapsed() < PRICES_HOLD_FOR)
+        {
+            return;
+        }
+        let prices = prices_of(&self.client, &self.cluster, self.has_rate_card).await;
+        // When it is silent for a moment, what it said before still holds.
+        if prices.source != PriceSource::Unknown {
+            self.prices = prices;
+            self.prices_told_at = Some(Instant::now());
+        }
     }
 
     /// Whether the engine has collected the whole hour that ended at `end`, for which it gave
@@ -134,13 +176,13 @@ impl Engine {
     }
 
     /// What OneUptime is told of the engine that priced its rows.
-    pub(super) fn told(&self, pricing_source: Option<&str>) -> KubernetesCostEngineInfo {
+    pub(super) fn told(&self) -> KubernetesCostEngineInfo {
         KubernetesCostEngineInfo {
             engine: self.client.engine_kind().unwrap_or_default().to_string(),
             service: self.service_name(),
             bundled_engine_unused: self.leaves_bundled_unused,
-            pricing_source: pricing_source.unwrap_or("unknown").to_string(),
-            pricing_provider: String::new(),
+            pricing_source: self.prices.source.name().to_string(),
+            pricing_provider: self.prices.cloud.to_string(),
             memory_peaks_from: None,
         }
     }
@@ -163,6 +205,8 @@ pub(super) struct CostEngines {
     source: Source,
     /// The address of the engine that is named or bundled.
     own_url: String,
+    /// Whether the chart gave the OpenCost it brought a rate card. It says so of no other engine.
+    has_rate_card: Option<bool>,
     allocation_path: Option<String>,
     include_idle: bool,
     window_seconds: i64,
@@ -192,6 +236,7 @@ impl CostEngines {
                 Source::Named
             },
             own_url: cfg.cost_engine_url.clone(),
+            has_rate_card: cfg.rate_card.as_ref().and_then(|said| said.parse().ok()),
             allocation_path: cfg.cost_allocation_path.clone(),
             include_idle: cfg.include_idle,
             window_seconds: cfg.window_seconds,
@@ -309,15 +354,13 @@ impl CostEngines {
             };
             let Some(why) = why else {
                 let engine = Engine {
-                    client,
                     cluster: answer
                         .ok()
                         .and_then(|rows| only_cluster_of(&rows))
                         .unwrap_or_default(),
                     service: Some(service),
                     leaves_bundled_unused: is_bundled,
-                    failures: 0,
-                    prices_looked_for: None,
+                    ..Engine::new(client)
                 };
                 return Ok((Some(engine), passed_over));
             };
@@ -362,12 +405,8 @@ impl CostEngines {
             client.kind = Some(EngineKind::OpenCost);
         }
         Engine {
-            client,
-            cluster: String::new(),
-            service: None,
-            leaves_bundled_unused: false,
-            failures: 0,
-            prices_looked_for: None,
+            has_rate_card: self.has_rate_card,
+            ..Engine::new(client)
         }
     }
 
