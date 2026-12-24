@@ -90,7 +90,7 @@ OneUptime은 매분 모니터의 필터와 일치하고 시간 창 안에서 시
 
 - **매분.** 프로필 모니터는 프로브가 확인하지 않으므로 설정할 간격도, **프로브 및 간격** 페이지도 없습니다.
 - **평가마다 숫자 두 개.** 모니터는 모든 필터와 일치하고 `lastXSecondsOfProfiles` 안에서 시작된 프로필을 세고, 같은 프로필에서 함수가 차지하는 비율을 측정합니다. 프로파일러는 일정한 간격으로 업로드하므로, 창에 여러 번의 업로드가 들어갈 여유를 두세요.
-- **한 번에 한 단위.** 비율은 한 단위의 샘플만 더합니다. 읽는 종류에 단위가 섞여 있으면(예: SDK의 나노초 단위 CPU 시간과 eBPF의 샘플 수) 창에서 샘플이 가장 많은 단위를 읽습니다.
+- **한 번에 한 단위.** 비율은 한 단위의 샘플만 더합니다. 읽는 종류에 단위가 섞여 있으면(예: SDK의 나노초 단위 CPU 시간과 eBPF의 샘플 수) 창에서 샘플이 가장 많은 단위를 읽습니다. What an evaluation says, and so the root cause of an incident or alert, names the kind that was read. With **Every kind of profile** it can be another one in the next window: pick one kind for a threshold that always means the same.
 - **프로필이 없으면 개수는 0이고 비율도 없습니다.** 프로파일러가 업로드를 멈춘 서비스의 개수는 0이 되고, **함수 비율(%)** 기준은 아무것도 없는 창과 일치하지 않습니다. 프로파일링이 멈춘 것을 알려면 **프로파일 수** 로 경고를 받으세요.
 - **OneUptime 자체의 중단은 침묵이 아닙니다.** OneUptime 자체가 데이터를 받지 못한 시간(재시작, 업그레이드, 밀린 작업 처리 중)이 시간 창에 들어 있는 동안 확인은 기다립니다. 상태가 바뀌지 않으며, 인시던트나 경고가 열리거나 해결되지도 않습니다. [OneUptime이 데이터를 받지 못할 때](/docs/monitor/when-oneuptime-is-not-receiving)를 참고하세요.
 - **기준은 위에서부터.** 처음 일치하는 기준이 결정하므로 가장 심각한 기준을 맨 위에 두세요.

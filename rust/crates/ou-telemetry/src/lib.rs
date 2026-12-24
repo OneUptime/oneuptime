@@ -65,6 +65,7 @@ pub mod pipelines;
 pub mod production;
 pub mod profile_frames;
 pub mod profile_functions;
+pub mod profile_kinds;
 pub mod profile_stacks;
 pub mod project_retention;
 pub mod replay_footage;
