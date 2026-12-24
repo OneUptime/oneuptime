@@ -1572,6 +1572,7 @@ mod tests {
     use crate::wire::PingFallbackCause;
     use async_trait::async_trait;
     use axum::body::Bytes;
+    use axum::extract::RawQuery;
     use axum::http::{HeaderMap, Method as AxumMethod};
     use axum::routing::{any, get, post};
     use axum::{Json, Router};
@@ -1982,7 +1983,7 @@ mod tests {
             ("API", "/health", Some(health)),
             ("API", "/spaced", Some("{\"b\":1,\"a\":[\"\u{fffd}\"]}")),
             ("API", "/text", Some("one \"line\"\nand two")),
-            ("API", "/empty", Some("{}")),
+            ("API", "/empty", Some(r#"{"data":""}"#)),
             ("Website", "/spaced", Some(spaced)),
             ("Website", "/empty", None),
         ] {
@@ -1996,6 +1997,31 @@ mod tests {
             let body = res.response_body.as_ref().and_then(Value::as_str);
             assert_eq!(body, reported, "{kind} {path}");
         }
+        Ok(())
+    }
+
+    /// What an API answers with is reported as a text whatever it is: a server of before the
+    /// migration can judge nothing else, and "Not Contains" is met by an answer of nothing (#17128).
+    #[tokio::test]
+    async fn an_api_s_answer_is_reported_as_a_text_whatever_it_is() -> TestResult {
+        let echo = |RawQuery(answer): RawQuery| async move { answer.unwrap_or_default() };
+        let address = serve(Router::new().route("/", get(echo))).await?;
+        let exec = executor()?;
+        for (answer, reported) in [
+            ("", r#"{"data":""}"#),
+            ("0", "0"),
+            ("42", "42"),
+            ("true", "true"),
+            ("null", "null"),
+            ("healthy", "healthy"),
+        ] {
+            let step = json!({ "monitorDestination": format!("http://{address}/?{answer}") });
+            let res = run_step(&exec, "API", step).await?;
+            assert_eq!(res.response_body, Some(json!(reported)), "{answer}");
+        }
+        // Without an answer there is none to report.
+        let refused = json!({ "monitorDestination": "http://127.0.0.1:1/" });
+        assert_eq!(run_step(&exec, "API", refused).await?.response_body, None);
         Ok(())
     }
 

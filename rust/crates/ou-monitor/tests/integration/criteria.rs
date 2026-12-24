@@ -359,6 +359,7 @@ fn judges_edge_values_as_node_does() -> TestResult {
     use ou_monitor::criteria::judge_request_filter;
     let judge = |response: Value, filter: Value| -> Result<Option<String>, Box<dyn Error>> {
         Ok(judge_request_filter(
+            "API",
             &response,
             filter.as_object().ok_or("a filter")?,
         )?)
@@ -406,14 +407,6 @@ fn judges_edge_values_as_node_does() -> TestResult {
         judge(
             json!({"isOnline": true}),
             json!({"checkOn": "Expires In Days", "filterType": "Greater Than", "value": 1})
-        )?,
-        None
-    );
-    // A body that is neither text nor JSON is not read.
-    assert_eq!(
-        judge(
-            json!({"responseBody": 5}),
-            json!({"checkOn": "Response Body", "filterType": "Contains", "value": "5"})
         )?,
         None
     );

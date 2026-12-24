@@ -23,17 +23,17 @@ type TestResult = Result<(), Box<dyn Error>>;
 const KINDS: [RecordKind; 2] = [RecordKind::Incident, RecordKind::Alert];
 
 /// A monitor of the project of Node's fixture, which is online to begin with.
-struct Fleet {
+pub(super) struct Fleet {
     pool: PgPool,
-    monitor_id: Uuid,
+    pub(super) monitor_id: Uuid,
     stand_ins: Arc<StandIns>,
     statuses: Arc<Statuses>,
-    evaluator: PgMonitorEvaluator,
+    pub(super) evaluator: PgMonitorEvaluator,
 }
 
 impl Fleet {
     /// The monitor of `monitor_type` with these criteria.
-    async fn watched_by(
+    pub(super) async fn watched_by(
         pool: PgPool,
         node: &Node,
         monitor_type: &str,
@@ -127,7 +127,7 @@ impl Fleet {
     }
 
     /// The titles of the monitor's records of `kind` that are not resolved.
-    async fn open(&self, kind: RecordKind) -> Result<Vec<String>, Box<dyn Error>> {
+    pub(super) async fn open(&self, kind: RecordKind) -> Result<Vec<String>, Box<dyn Error>> {
         let (table, state) = (kind.table(), kind.current_state_column());
         let titles = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             r#"SELECT r."title" FROM "{table}" r JOIN "{table}State" s ON s."_id" = r."{state}"

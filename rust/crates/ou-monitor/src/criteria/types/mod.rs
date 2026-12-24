@@ -30,6 +30,7 @@ use serde_json::{Map, Value};
 
 /// Monitor type constants matching Node's `MonitorType` enum values verbatim.
 pub mod monitor_type {
+    pub const API: &str = "API";
     pub const SYNTHETIC_MONITOR: &str = "Synthetic Monitor";
     pub const CUSTOM_JS_CODE: &str = "Custom JavaScript Code";
     pub const DNS: &str = "DNS";

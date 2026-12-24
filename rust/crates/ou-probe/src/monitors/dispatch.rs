@@ -102,8 +102,10 @@ impl MonitorExecutor {
             return None;
         }
         if out.is_online {
-            // As Node reports an empty answer: "Not Contains" is met by it.
-            out.response_body.get_or_insert_with(|| "{}".to_string());
+            // An empty answer as Node reports it: "Not Contains" is met by it, and
+            // `{{responseBody.data}}` is an empty text.
+            let empty = || r#"{"data":""}"#.to_string();
+            out.response_body.get_or_insert_with(empty);
         }
         apply_http_outcome(resp, out);
         Some(())
