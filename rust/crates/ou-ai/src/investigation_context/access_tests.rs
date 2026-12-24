@@ -75,6 +75,8 @@ impl Target {
                 name: "kubernetes-agent".to_string(),
                 is_online: true,
                 is_legacy_runner: kind == "runner",
+                takes_ai_commands: true,
+                is_in_its_cluster: true,
                 posture: None,
                 last_alive_at: None,
             }),

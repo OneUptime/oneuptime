@@ -16,6 +16,8 @@ use serde_json::Value;
 use sqlx::{AssertSqlSafe, PgPool, Row};
 use uuid::Uuid;
 
+use super::cluster_executor;
+pub use super::cluster_executor::ClusterExecutorSummary;
 use super::resource_type::AiResourceType;
 use super::suggestion::Subject;
 
@@ -228,23 +230,6 @@ impl KubernetesAgentPosture {
     }
 }
 
-/// Summary of the Kubernetes AI agent or legacy Runner currently serving a cluster.
-#[derive(Debug, Clone)]
-pub struct ClusterExecutorSummary {
-    /// Row `_id` (used as `runnerId` in `PlanCommand`).
-    pub id: Uuid,
-    /// Display name (`Kubernetes AI agent` or legacy Runner name).
-    pub name: String,
-    /// Whether it is currently connected.
-    pub is_online: bool,
-    /// Whether this is the dedicated `KubernetesAiAgent` (vs legacy in-cluster `Runner`).
-    pub is_legacy_runner: bool,
-    /// Agent posture, if reported.
-    pub posture: Option<KubernetesAgentPosture>,
-    /// Last alive timestamp.
-    pub last_alive_at: Option<DateTime<Utc>>,
-}
-
 /// Live readiness status of one Kubernetes cluster (`KubernetesClusterAiAccessStatus`).
 #[derive(Debug, Clone)]
 pub struct ClusterAiAccessStatus {
@@ -299,7 +284,6 @@ struct ClusterRow {
     id: Uuid,
     name: String,
     cluster_identifier: String,
-    ai_access_runner_id: Option<Uuid>,
     is_ai_investigation_enabled: bool,
     ai_remediation_mode: TargetRemediationMode,
     kubectl_allowlist: Vec<String>,
@@ -334,7 +318,7 @@ async fn load_cluster_row(
         ""
     };
     let row = sqlx::query(AssertSqlSafe(format!(
-        r#"SELECT "_id", "name", "clusterIdentifier", "aiAccessRunnerId",
+        r#"SELECT "_id", "name", "clusterIdentifier",
                   COALESCE("isAiInvestigationEnabled", TRUE) AS "isAiInvestigationEnabled",
                   "aiRemediationMode", "aiKubectlCommandAllowlist"
              FROM "KubernetesCluster"
@@ -362,74 +346,9 @@ async fn load_cluster_row(
         id: row.try_get("_id")?,
         name: display,
         cluster_identifier: identifier,
-        ai_access_runner_id: row.try_get("aiAccessRunnerId")?,
         is_ai_investigation_enabled: row.try_get("isAiInvestigationEnabled")?,
         ai_remediation_mode: TargetRemediationMode::parse(mode_raw.as_deref()),
         kubectl_allowlist: parse_string_array(allowlist.as_ref()),
-    }))
-}
-
-async fn load_cluster_agent(
-    pool: &PgPool,
-    project_id: Uuid,
-    cluster_id: Uuid,
-) -> Result<Option<ClusterExecutorSummary>, sqlx::Error> {
-    let row = sqlx::query(
-        r#"SELECT "_id", "connectionStatus", "posture", "lastAliveAt"
-             FROM "KubernetesAiAgent"
-            WHERE "projectId" = $1 AND "kubernetesClusterId" = $2 AND "deletedAt" IS NULL
-            ORDER BY CASE WHEN "connectionStatus" = 'connected' THEN 0 ELSE 1 END,
-                     "lastAliveAt" DESC NULLS LAST
-            LIMIT 1"#,
-    )
-    .bind(project_id)
-    .bind(cluster_id)
-    .fetch_optional(pool)
-    .await?;
-    let Some(row) = row else {
-        return Ok(None);
-    };
-    let status: Option<String> = row.try_get("connectionStatus")?;
-    let posture: Option<Value> = row.try_get("posture")?;
-    Ok(Some(ClusterExecutorSummary {
-        id: row.try_get("_id")?,
-        name: "Kubernetes AI agent".to_string(),
-        is_online: status.as_deref() == Some("connected"),
-        is_legacy_runner: false,
-        posture: KubernetesAgentPosture::parse(posture.as_ref()),
-        last_alive_at: row.try_get("lastAliveAt")?,
-    }))
-}
-
-async fn load_legacy_cluster_runner(
-    pool: &PgPool,
-    project_id: Uuid,
-    runner_id: Uuid,
-) -> Result<Option<ClusterExecutorSummary>, sqlx::Error> {
-    let row = sqlx::query(
-        r#"SELECT "_id", "name", "connectionStatus", "lastAlive"
-             FROM "Runner"
-            WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
-            LIMIT 1"#,
-    )
-    .bind(runner_id)
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await?;
-    let Some(row) = row else {
-        return Ok(None);
-    };
-    let status: Option<String> = row.try_get("connectionStatus")?;
-    let name: Option<String> = row.try_get("name")?;
-    Ok(Some(ClusterExecutorSummary {
-        id: row.try_get("_id")?,
-        name: name
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "Kubernetes Runner".to_string()),
-        is_online: status.as_deref() == Some("connected"),
-        is_legacy_runner: true,
-        posture: None,
-        last_alive_at: row.try_get("lastAlive")?,
     }))
 }
 
@@ -462,33 +381,28 @@ async fn build_cluster_status(
     cluster: ClusterRow,
     gates: &ProjectAiGates,
 ) -> Result<ClusterAiAccessStatus, sqlx::Error> {
-    let agent = load_cluster_agent(pool, project_id, cluster.id).await?;
-    let legacy_runner = match cluster.ai_access_runner_id {
-        Some(runner_id) => load_legacy_cluster_runner(pool, project_id, runner_id).await?,
-        None => None,
-    };
-
-    // Resolution order matches Node's resolveKubernetesAiAccessTarget:
-    // online AI agent -> online legacy runner -> offline AI agent -> offline legacy runner -> none.
-    let resolved = match (agent, legacy_runner) {
-        (Some(a), _) if a.is_online => Some(a),
-        (_, Some(r)) if r.is_online => Some(r),
-        (Some(a), _) => Some(a),
-        (None, Some(r)) => Some(r),
-        (None, None) => None,
-    };
+    let commands = cluster_executor::of_cluster(pool, project_id, cluster.id).await?;
+    let has_a_foreign_runner = commands
+        .as_ref()
+        .is_some_and(|commands| commands.has_a_foreign_runner);
+    let resolved = commands.and_then(|commands| commands.executor);
 
     let mut gaps = Vec::new();
     let remediation_mode = cluster.ai_remediation_mode;
 
     match &resolved {
         None => {
+            let note = if has_a_foreign_runner {
+                format!(" {}", cluster_executor::FOREIGN_RUNNER)
+            } else {
+                String::new()
+            };
             gaps.push(AiAccessGap {
                 code: "runner_missing",
                 title: "Kubernetes AI agent is not installed".to_string(),
-                description:
-                    "No Kubernetes AI agent is connected for this cluster, so OneUptime AI cannot run kubectl commands on it."
-                        .to_string(),
+                description: format!(
+                    "No Kubernetes AI agent is connected for this cluster, so OneUptime AI cannot run kubectl commands on it.{note}"
+                ),
                 next_step: format!(
                     "Install and enable the Kubernetes AI agent from {CLUSTER_AI_AGENT_PAGE}."
                 ),
@@ -496,41 +410,9 @@ async fn build_cluster_status(
             });
         }
         Some(exec) => {
-            if !exec.is_online {
-                gaps.push(AiAccessGap {
-                    code: "runner_offline",
-                    title: format!("{} is disconnected", exec.name),
-                    description: format!(
-                        "The {} for cluster \"{}\" is not connected right now.",
-                        exec.name, cluster.name
-                    ),
-                    next_step: format!(
-                        "Check the agent pod in your cluster or reconnect it on {CLUSTER_AI_AGENT_PAGE}."
-                    ),
-                    blocks: GapBlocks::Both,
-                });
-            }
+            gaps.extend(exec.gaps(&cluster.name));
             if remediation_mode != TargetRemediationMode::Disabled {
-                // Only check allowWrites when posture is explicitly reported with allowWrites=false,
-                // or when dedicated AI agent has not enabled writes.
-                let writes_disabled = exec
-                    .posture
-                    .as_ref()
-                    .is_some_and(|posture| !posture.allow_writes);
-                if writes_disabled {
-                    gaps.push(AiAccessGap {
-                        code: "runner_read_only",
-                        title: format!("{} is read-only", exec.name),
-                        description: format!(
-                            "The {} for cluster \"{}\" does not allow write commands, so OneUptime AI cannot apply fixes.",
-                            exec.name, cluster.name
-                        ),
-                        next_step: format!(
-                            "Enable fixes on the Kubernetes agent chart on {CLUSTER_AI_AGENT_PAGE}."
-                        ),
-                        blocks: GapBlocks::Remediation,
-                    });
-                }
+                gaps.extend(exec.read_only_gap(&cluster.name));
             }
         }
     }

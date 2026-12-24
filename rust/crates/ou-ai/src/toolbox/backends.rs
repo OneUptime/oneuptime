@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::auto_remediation::cloud_targets::{check_change, ChangeCheck, NAME_IT_AS_LISTED};
+use crate::auto_remediation::cluster_executor;
 use crate::command_switches;
 use crate::judged_command::JudgedCommand;
 use crate::run_shared::{CommandTime, MIN_TIMEOUT_MS};
@@ -277,7 +278,7 @@ pub struct EnqueueResourceCommandJobRequest {
 pub struct EnqueuedAgentJob {
     /// Inserted `RunnerJob._id`.
     pub job_id: Uuid,
-    /// Target `KubernetesAiAgent._id` or `ResourceAiAgent._id`.
+    /// Target `KubernetesAiAgent._id`, `ResourceAiAgent._id`, or `Runner._id` of a cluster's Runner.
     pub target_agent_id: Uuid,
     /// Claim deadline written on the `RunnerJob`.
     pub claim_deadline_at: chrono::DateTime<Utc>,
@@ -392,6 +393,8 @@ struct NewJob<'a> {
     /// The cluster or resource it runs on.
     place: Uuid,
     agent: Uuid,
+    /// Whether `agent` is the Runner in the cluster, not an AI agent.
+    is_for_a_runner: bool,
     time: CommandTime,
 }
 
@@ -420,11 +423,11 @@ impl NewJob<'_> {
                    "_id", "createdAt", "updatedAt", "version", "projectId", "stepId",
                    "runsOnGlobalRunner", "status", "stepType", "origin", "script", "payload",
                    "timeoutInMs", "claimDeadlineAt", "aiRunId", "autoRemediationSuggestionId",
-                   "kubernetesClusterId", "targetKubernetesAiAgentId",
+                   "kubernetesClusterId", "targetKubernetesAiAgentId", "targetAgentId",
                    "resourceType", "resourceId", "targetResourceAiAgentId"
                )
                VALUES ($1, $2, $2, 1, $3, $4, FALSE, 'Pending', $5, $6, $7, $8, $9, $10, $11, $12,
-                       $13, $14, $15, $16, $17)"#,
+                       $13, $14, $15, $16, $17, $18)"#,
         )
         .bind(job_id)
         .bind(now)
@@ -439,7 +442,8 @@ impl NewJob<'_> {
         .bind(self.ai_run_id)
         .bind(self.suggestion_id)
         .bind(on_a_cluster.then_some(self.place))
-        .bind(on_a_cluster.then_some(self.agent))
+        .bind((on_a_cluster && !self.is_for_a_runner).then_some(self.agent))
+        .bind(self.is_for_a_runner.then_some(self.agent))
         .bind(self.resource_type)
         .bind((!on_a_cluster).then_some(self.place))
         .bind((!on_a_cluster).then_some(self.agent))
@@ -455,7 +459,8 @@ impl NewJob<'_> {
     }
 }
 
-/// Enqueues a real `"RunnerJob"` in PostgreSQL targeting a connected `"KubernetesAiAgent"`,
+/// Enqueues a real `"RunnerJob"` in PostgreSQL for what runs the commands of the cluster now, its
+/// `"KubernetesAiAgent"` or the `"Runner"` an older chart put in it (`cluster_executor`),
 /// enforcing the project AI kill switch, the kubectl read/write policy, the cluster's own AI
 /// settings (`command_switches`) and an investigation's limit of an hour, with a minute for the
 /// agent to take it (`#14463` Finding 3).
@@ -484,50 +489,25 @@ pub(crate) async fn enqueue_kubectl_job_for(
     let switch = command_switches::needed(pool, req.project_id, &req.origin, req.ai_run_id).await?;
     command_switches::check_cluster(pool, req.project_id, req.cluster_id, switch).await?;
 
-    let agent_row = sqlx::query(
-        r#"SELECT a."_id", c."clusterIdentifier"
-           FROM "KubernetesAiAgent" a
-           INNER JOIN "KubernetesCluster" c
-             ON c."_id" = a."kubernetesClusterId" AND c."deletedAt" IS NULL
-           WHERE a."projectId" = $1
-             AND a."kubernetesClusterId" = $2
-             AND a."deletedAt" IS NULL
-             AND a."connectionStatus" = 'connected'
-             AND (a."lastAliveAt" IS NULL OR a."lastAliveAt" >= $3)
-           ORDER BY a."lastAliveAt" DESC NULLS LAST
-           LIMIT 1"#,
-    )
-    .bind(req.project_id)
-    .bind(req.cluster_id)
-    .bind(Utc::now() - ChronoDuration::minutes(5))
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| format!("failed to look up Kubernetes AI agent: {e}"))?;
-
-    let Some(agent_row) = agent_row else {
-        return Err(
-            "No connected Kubernetes AI Agent is currently online for this cluster.".to_string(),
-        );
-    };
-    let agent: Uuid = agent_row
-        .try_get("_id")
-        .map_err(|e| format!("failed to read KubernetesAiAgent._id: {e}"))?;
-    let cluster_identifier: String = agent_row
-        .try_get("clusterIdentifier")
-        .map_err(|e| format!("failed to read clusterIdentifier: {e}"))?;
+    let cluster = cluster_executor::of_cluster(pool, req.project_id, req.cluster_id)
+        .await
+        .map_err(|e| format!("failed to look up what runs commands in the cluster: {e}"))?
+        .ok_or("Kubernetes cluster not found or it does not belong to this project.")?;
+    let executor = cluster.ready()?;
     let job = NewJob {
         project_id: req.project_id,
         origin: &req.origin,
         command: &req.command,
         payload: judged.into_payload(json!({
             "clusterId": req.cluster_id.to_string(),
-            "clusterIdentifier": cluster_identifier,
+            "clusterIdentifier": cluster.identifier,
         })),
         ai_run_id: req.ai_run_id,
         suggestion_id: req.suggestion_id,
         resource_type: None,
         place: req.cluster_id,
-        agent,
+        agent: executor.id,
+        is_for_a_runner: executor.is_legacy_runner,
         time,
     };
     job.queue(pool).await
@@ -631,6 +611,7 @@ pub(crate) async fn enqueue_resource_command_job_for(
         resource_type: Some(&resolved_type),
         place: req.resource_id,
         agent,
+        is_for_a_runner: false,
         time,
     };
     job.queue(pool).await
