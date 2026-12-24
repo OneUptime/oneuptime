@@ -1868,7 +1868,7 @@ async fn r2_t3_12_calendar_feeds_publish_preserves_token_and_rotate_404_when_unp
         ),
     ];
 
-    for (told_already, (publish_path, rotate_path, count_sql, disable_sql, expected_404_msg)) in
+    for (kinds_before, (publish_path, rotate_path, count_sql, disable_sql, expected_404_msg)) in
         feed_routes.iter().enumerate()
     {
         // 1. Rotating before publishing MUST return 404 NotFound with Node's message and insert 0 rows!
@@ -1903,6 +1903,14 @@ async fn r2_t3_12_calendar_feeds_publish_preserves_token_and_rotate_404_when_unp
             .as_str()
             .ok_or("tokenHint")?
             .to_string();
+        // The audit log says who made this calendar readable without signing in.
+        let published = audit.events();
+        assert_eq!(published.len(), kinds_before + 1, "{publish_path}");
+        let entry = published.last().ok_or("no entry")?;
+        assert!(count_sql.contains(&format!("\"{}\"", entry.table_name)));
+        assert_eq!(entry.operation, "create");
+        assert_eq!(entry.tenant_id, Some(project_id.to_string()));
+        assert_eq!(entry.user_id, Some(owner_id.to_string()));
 
         // 3. Second /publish MUST preserve the exact live token & URL (NOT rotate!).
         let pub2 = send_json(&router, Method::POST, publish_path, &hdrs, &json!({})).await?;
@@ -1914,6 +1922,9 @@ async fn r2_t3_12_calendar_feeds_publish_preserves_token_and_rotate_404_when_unp
             "calling /publish twice must preserve existing live token on {publish_path}"
         );
         assert_eq!(pub2_json["tokenHint"].as_str(), Some(hint1.as_str()));
+        // It changed nothing, so there is no entry of it.
+        assert_eq!(audit.events().len(), kinds_before + 1, "{publish_path}");
+        assert_eq!(audit.updates().len(), 2 * kinds_before, "{publish_path}");
 
         // 4. Disable the feed in PG, prime calendar_feed_cache, then call /publish:
         //    must re-enable isEnabled=true, preserve the exact token/URL, AND purge cache!
@@ -1956,6 +1967,13 @@ async fn r2_t3_12_calendar_feeds_publish_preserves_token_and_rotate_404_when_unp
                 .is_none(),
             "/publish must purge calendar_feed_cache"
         );
+        let told = audit.updates();
+        assert_eq!(told.len(), 2 * kinds_before + 1, "{publish_path}: {told:?}");
+        let turned_on = told.last().ok_or("no entry")?;
+        assert_eq!(turned_on.event.record_id, entry.record_id);
+        assert_eq!(turned_on.event.user_id, Some(owner_id.to_string()));
+        assert_eq!(json!(turned_on.before), json!({ "isEnabled": false }));
+        assert_eq!(json!(turned_on.after), json!({ "isEnabled": true }));
 
         // 5. /rotate on the now-published feed returns 200 OK with a NEW URL and purges cache!
         state
@@ -1996,7 +2014,7 @@ async fn r2_t3_12_calendar_feeds_publish_preserves_token_and_rotate_404_when_unp
 
         // 6. The audit log says who ended the old link, by its hint and never the link itself.
         let told = audit.updates();
-        assert_eq!(told.len(), told_already + 1, "{rotate_path}: {told:?}");
+        assert_eq!(told.len(), 2 * kinds_before + 2, "{rotate_path}: {told:?}");
         let told = told.last().ok_or("no entry")?;
         assert!(count_sql.contains(&format!("\"{}\"", told.event.table_name)));
         assert_eq!(told.event.tenant_id, Some(project_id.to_string()));
@@ -2008,6 +2026,12 @@ async fn r2_t3_12_calendar_feeds_publish_preserves_token_and_rotate_404_when_unp
         assert_eq!(told.before["tokenHint"], json!(hint1));
         assert_eq!(told.after["tokenHint"], rot_json["tokenHint"]);
         assert_eq!(told.include_columns, ["tokenHint", "rotatedAt"]);
+        let everything = format!("{:?} {:?}", audit.events(), audit.updates());
+        for link in [url1.as_str(), url_rot] {
+            let secret = link.split(['/', '.']).max_by_key(|part| part.len());
+            let secret = secret.filter(|part| part.len() > 20).ok_or("no secret")?;
+            assert!(!everything.contains(secret));
+        }
     }
 
     pool.close().await;

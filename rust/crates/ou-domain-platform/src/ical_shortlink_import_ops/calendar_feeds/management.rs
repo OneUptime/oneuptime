@@ -21,8 +21,9 @@ use axum::extract::{Query, State};
 use axum::Json;
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::server_products::ProductKey;
-use ou_db_pg::{find_table, InteractionProps, PgRow, PlanType, RecordChange};
+use ou_db_pg::{find_table, InteractionProps, PgRow, PgService, PlanType, RecordChange};
 use ou_domain_incidents::policy_runs::shift_materializer::MaterializedShift;
+use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -208,27 +209,28 @@ fn new_calendar_feed_record(
     }
 }
 
-/// Publishes a shared calendar feed if none exists yet, or re-enables an existing feed
+/// Publishes a shared calendar feed for `by` if none exists yet, or re-enables an existing feed
 /// without rotating its live token (`R2-T3-12` / `#16393`). Purges cached bodies when
 /// re-enabling an existing feed (preserving shared schedule segments when minting a brand-new feed).
 pub(in super::super) async fn publish_or_enable_feed(
     state: &PlatformDomainState,
     kind: CalendarFeedKind,
     project_id: &str,
-    user_id: Option<&str>,
     schedule_id: Option<&str>,
     calendar_name: &str,
+    by: &InteractionProps,
 ) -> StoreResult<CalendarFeedRecord> {
     let now = state.config.now();
     let feed = if let Some(mut existing) = state
         .store
-        .find_calendar_feed_by_scope(kind, project_id, user_id, schedule_id)
+        .find_calendar_feed_by_scope(kind, project_id, None, schedule_id)
         .await?
     {
         if !existing.is_enabled {
             existing.is_enabled = true;
             existing.last_modified = now;
             state.store.upsert_calendar_feed(existing.clone()).await?;
+            tell_link_turned_on(state, kind.table_name(), &existing.id, project_id, by).await;
         }
         state.calendar_feed_cache.clear_in_process_state();
         existing
@@ -236,13 +238,14 @@ pub(in super::super) async fn publish_or_enable_feed(
         let created = new_calendar_feed_record(
             kind,
             project_id,
-            user_id,
+            None,
             schedule_id,
             calendar_name,
             &state.config.encryption_secret,
             now,
         );
         state.store.upsert_calendar_feed(created.clone()).await?;
+        tell_link_published(state, &created, by).await;
         created
     };
     Ok(feed)
@@ -296,6 +299,59 @@ fn link_told(feed: &CalendarFeedRecord) -> PgRow {
     ])
 }
 
+/// Where the audit log is told of a feed: the service, its table, its ID and its project's.
+fn audited_as<'a>(
+    state: &'a PlatformDomainState,
+    table_name: &str,
+    feed_id: &str,
+    project_id: &str,
+) -> Option<(
+    &'a PgService,
+    &'static PgTableDescriptor,
+    Uuid,
+    Option<Uuid>,
+)> {
+    let service = state.hooked_service.as_deref()?;
+    let table = find_table(table_name)?;
+    let id = Uuid::parse_str(feed_id).ok()?;
+    Some((service, table, id, Uuid::parse_str(project_id).ok()))
+}
+
+/// Tells the project's audit log that `by` published `feed`: whoever has its link reads the
+/// calendar without signing in. The link itself is in no entry.
+async fn tell_link_published(
+    state: &PlatformDomainState,
+    feed: &CalendarFeedRecord,
+    by: &InteractionProps,
+) {
+    let table_name = feed.kind.table_name();
+    if let Some((service, table, id, project)) =
+        audited_as(state, table_name, &feed.id, &feed.project_id)
+    {
+        service
+            .record_create_in_audit_log(table, id, project, by)
+            .await;
+    }
+}
+
+/// Tells the project's audit log that `by` turned the link of a feed on again.
+pub(in super::super) async fn tell_link_turned_on(
+    state: &PlatformDomainState,
+    table_name: &str,
+    feed_id: &str,
+    project_id: &str,
+    by: &InteractionProps,
+) {
+    if let Some((service, table, id, project)) = audited_as(state, table_name, feed_id, project_id)
+    {
+        let is_on = |is_on: bool| PgRow::from_iter([("isEnabled".to_string(), json!(is_on))]);
+        let turned_on = RecordChange::new(id, project, Some(is_on(false)), is_on(true));
+        service
+            .record_update_in_audit_log(table, turned_on, by)
+            .await;
+    }
+}
+
 /// Tells the project's audit log that `by` made the link of `feed` anew, which ends the old one for
 /// everybody who holds it (`CalendarFeedRotationAuditLog.record`).
 async fn tell_link_reset(
@@ -304,17 +360,14 @@ async fn tell_link_reset(
     replaced: PgRow,
     by: &InteractionProps,
 ) {
-    let (Some(service), Some(table), Ok(id)) = (
-        state.hooked_service.as_ref(),
-        find_table(feed.kind.table_name()),
-        Uuid::parse_str(&feed.id),
-    ) else {
-        return;
-    };
-    let project = Uuid::parse_str(&feed.project_id).ok();
-    let reset = RecordChange::new(id, project, Some(replaced), link_told(feed));
-    let reset = reset.telling(&["tokenHint", "rotatedAt"]);
-    service.record_update_in_audit_log(table, reset, by).await;
+    let table_name = feed.kind.table_name();
+    if let Some((service, table, id, project)) =
+        audited_as(state, table_name, &feed.id, &feed.project_id)
+    {
+        let reset = RecordChange::new(id, project, Some(replaced), link_told(feed));
+        let reset = reset.telling(&["tokenHint", "rotatedAt"]);
+        service.record_update_in_audit_log(table, reset, by).await;
+    }
 }
 
 async fn rotate_or_mint_feed(
