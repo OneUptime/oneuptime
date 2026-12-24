@@ -1,6 +1,6 @@
 //! Integration coverage for `custom_channel`, `video_calls/{token_store,providers,hooks}`,
 //! `push_support`, `sending_health`, and `model_hooks` against live PostgreSQL and local
-//! TCP/TLS MQTT and HTTP mock servers.
+//! HTTP mock servers. Pages over MQTT are in `custom_channel_mqtt`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -26,12 +26,11 @@ use ou_model_hooks::DashboardUrl;
 use ou_notifications::custom_channel::{
     build_custom_channel_notification_payload, build_custom_channel_page_payload,
     build_custom_channel_test_payload, build_personal_webhook_payload, next_custom_channel_health,
-    publish_mqtt_message, record_custom_channel_health, render_mqtt_topic_template,
-    sanitize_mqtt_topic_segment, send_custom_channel, webhook_ssrf_policy_from_process_env,
-    CustomChannelActionLinks, CustomChannelConfig, CustomChannelFailure,
-    CustomChannelNotificationInput, CustomChannelPageInput, CustomChannelPerson,
-    CustomChannelRecord, CustomChannelReference, CustomChannelTestInput, MqttChannelConfig,
-    PersonalWebhookRecord, MAX_CUSTOM_CHANNEL_TEXT_LENGTH,
+    record_custom_channel_health, render_mqtt_topic_template, sanitize_mqtt_topic_segment,
+    send_custom_channel, webhook_ssrf_policy_from_process_env, CustomChannelActionLinks,
+    CustomChannelConfig, CustomChannelFailure, CustomChannelNotificationInput,
+    CustomChannelPageInput, CustomChannelPerson, CustomChannelRecord, CustomChannelReference,
+    CustomChannelTestInput, PersonalWebhookRecord, MAX_CUSTOM_CHANNEL_TEXT_LENGTH,
 };
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
@@ -70,17 +69,9 @@ use ou_notifications::video_calls::{
     ALERT_VIDEO_CALL_TABLE, INCIDENT_VIDEO_CALL_TABLE,
 };
 use parking_lot::Mutex;
-use rcgen::{
-    BasicConstraints, CertificateParams, CertifiedIssuer, DistinguishedName, IsCa, KeyPair,
-};
-use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-use rustls::ServerConfig;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio_rustls::TlsAcceptor;
 use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -110,172 +101,8 @@ fn pem_encode(label: &str, der: &[u8]) -> String {
     out
 }
 
-async fn read_mqtt_frame<S: AsyncRead + Unpin>(stream: &mut S) -> Option<(u8, Vec<u8>)> {
-    let mut first = [0u8; 1];
-    stream.read_exact(&mut first).await.ok()?;
-    let mut mult = 1usize;
-    let mut rem = 0usize;
-    for _ in 0..4 {
-        let mut b = [0u8; 1];
-        stream.read_exact(&mut b).await.ok()?;
-        rem += usize::from(b[0] & 0x7f) * mult;
-        if (b[0] & 0x80) == 0 {
-            break;
-        }
-        mult *= 128;
-    }
-    let mut body = vec![0u8; rem];
-    if rem > 0 {
-        stream.read_exact(&mut body).await.ok()?;
-    }
-    Some((first[0], body))
-}
-
-#[derive(Clone, Copy)]
-enum MockBrokerBehavior {
-    QoS0Ok,
-    QoS2Ok,
-    ConnackAuthFail(u8),
-    ConnackRefused(u8),
-    BadConnackType,
-    BadPubackId,
-    BadPubrec,
-    BadPubcomp,
-    DropAfterConnect,
-}
-
-async fn handle_mock_mqtt_conn<S: AsyncRead + AsyncWrite + Unpin>(
-    mut stream: S,
-    behavior: MockBrokerBehavior,
-) {
-    let Some((t, _)) = read_mqtt_frame(&mut stream).await else {
-        return;
-    };
-    if (t >> 4) != 1 {
-        return;
-    }
-    match behavior {
-        MockBrokerBehavior::DropAfterConnect => {}
-        MockBrokerBehavior::BadConnackType => {
-            let _ = stream.write_all(&[0xD0, 0x00]).await;
-        }
-        MockBrokerBehavior::ConnackAuthFail(code) | MockBrokerBehavior::ConnackRefused(code) => {
-            let _ = stream.write_all(&[0x20, 0x02, 0x00, code]).await;
-        }
-        MockBrokerBehavior::QoS0Ok => {
-            let _ = stream.write_all(&[0x20, 0x02, 0x00, 0x00]).await;
-            let _ = read_mqtt_frame(&mut stream).await;
-            let _ = read_mqtt_frame(&mut stream).await;
-        }
-        MockBrokerBehavior::BadPubackId => {
-            let _ = stream.write_all(&[0x20, 0x02, 0x00, 0x00]).await;
-            let _ = read_mqtt_frame(&mut stream).await;
-            // Wrong packet id 99
-            let _ = stream.write_all(&[0x40, 0x02, 0x00, 99]).await;
-        }
-        MockBrokerBehavior::BadPubrec => {
-            let _ = stream.write_all(&[0x20, 0x02, 0x00, 0x00]).await;
-            let _ = read_mqtt_frame(&mut stream).await;
-            let _ = stream.write_all(&[0x50, 0x02, 0x00, 99]).await;
-        }
-        MockBrokerBehavior::BadPubcomp => {
-            let _ = stream.write_all(&[0x20, 0x02, 0x00, 0x00]).await;
-            if let Some((_, pub_body)) = read_mqtt_frame(&mut stream).await {
-                let topic_len = usize::from(u16::from_be_bytes([pub_body[0], pub_body[1]]));
-                let hi = pub_body[2 + topic_len];
-                let lo = pub_body[3 + topic_len];
-                let _ = stream.write_all(&[0x50, 0x02, hi, lo]).await;
-                let _ = read_mqtt_frame(&mut stream).await;
-                let _ = stream.write_all(&[0x70, 0x02, 0x00, 99]).await;
-            }
-        }
-        MockBrokerBehavior::QoS2Ok => {
-            let _ = stream.write_all(&[0x20, 0x02, 0x00, 0x00]).await;
-            if let Some((_, pub_body)) = read_mqtt_frame(&mut stream).await {
-                let topic_len = usize::from(u16::from_be_bytes([pub_body[0], pub_body[1]]));
-                let hi = pub_body[2 + topic_len];
-                let lo = pub_body[3 + topic_len];
-                let _ = stream.write_all(&[0x50, 0x02, hi, lo]).await;
-                if read_mqtt_frame(&mut stream).await.is_some() {
-                    let _ = stream.write_all(&[0x70, 0x02, hi, lo]).await;
-                    let _ = read_mqtt_frame(&mut stream).await;
-                }
-            }
-        }
-    }
-}
-
-async fn spawn_tcp_mqtt_broker(
-    behavior: MockBrokerBehavior,
-    max_conns: usize,
-) -> TestResult<(std::net::SocketAddr, tokio::task::JoinHandle<()>)> {
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let addr = listener.local_addr()?;
-    let handle = tokio::spawn(async move {
-        for _ in 0..max_conns {
-            let Ok((stream, _)) = listener.accept().await else {
-                break;
-            };
-            handle_mock_mqtt_conn(stream, behavior).await;
-        }
-    });
-    Ok((addr, handle))
-}
-
-async fn spawn_tls_mqtt_broker(
-    behavior: MockBrokerBehavior,
-) -> TestResult<(
-    std::net::SocketAddr,
-    String,
-    String,
-    String,
-    tokio::task::JoinHandle<()>,
-)> {
-    // Generate self-signed CA + server cert (SAN=127.0.0.1) + client cert for mTLS coverage.
-    let mut ca_params = CertificateParams::new(Vec::new())?;
-    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-    ca_params.distinguished_name = DistinguishedName::new();
-    let ca_key = KeyPair::generate()?;
-    let ca_issuer = CertifiedIssuer::self_signed(ca_params, ca_key)?;
-    let ca_pem = ca_issuer.pem();
-
-    let srv_params = CertificateParams::new(vec!["127.0.0.1".to_owned()])?;
-    let srv_key = KeyPair::generate()?;
-    let srv_cert = srv_params.signed_by(&srv_key, &ca_issuer)?;
-    let srv_der = CertificateDer::from(srv_cert.der().to_vec());
-    let srv_key_der = PrivateKeyDer::from_pem_slice(srv_key.serialize_pem().as_bytes())?;
-
-    let cli_params = CertificateParams::new(vec!["client.oneuptime.test".to_owned()])?;
-    let cli_key = KeyPair::generate()?;
-    let cli_cert = cli_params.signed_by(&cli_key, &ca_issuer)?;
-    let cli_cert_pem = cli_cert.pem();
-    let cli_key_pem = cli_key.serialize_pem();
-
-    let server_cfg = ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::aws_lc_rs::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()?
-    .with_no_client_auth()
-    .with_single_cert(vec![srv_der], srv_key_der)?;
-    let acceptor = TlsAcceptor::from(Arc::new(server_cfg));
-
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let addr = listener.local_addr()?;
-    let handle = tokio::spawn(async move {
-        for _ in 0..10 {
-            let Ok((tcp, _)) = listener.accept().await else {
-                break;
-            };
-            if let Ok(tls) = acceptor.accept(tcp).await {
-                handle_mock_mqtt_conn(tls, behavior).await;
-            }
-        }
-    });
-    Ok((addr, ca_pem, cli_cert_pem, cli_key_pem, handle))
-}
-
 #[tokio::test]
-async fn custom_channel_payloads_mqtt_tls_http_and_health_pg() -> TestResult {
+async fn custom_channel_payloads_http_and_health_pg() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
 
     let _ = webhook_ssrf_policy_from_process_env();
@@ -455,208 +282,12 @@ async fn custom_channel_payloads_mqtt_tls_http_and_health_pg() -> TestResult {
         assert!(!f.reason().is_empty());
     }
 
-    // 2. MQTT validation + SSRF + TCP QoS0/QoS2/errors + TLS/mTLS + invalid PEM errors.
+    // 2. send_custom_channel: MQTT missing cfg, HTTP missing/bad/SSRF/200/500/refused.
     let policy = local_ssrf_policy();
     let fast_delays = [Duration::from_millis(1), Duration::from_millis(1)];
-    let mk_mqtt = |url: String, qos: u8| MqttChannelConfig {
-        broker_url: url,
-        topic_template: "oneuptime/pages/{{user.id}}".into(),
-        qos,
-        retain: qos == 0,
-        client_id_prefix: if qos == 0 { String::new() } else { "ou".into() },
-        username: None,
-        password: None,
-        ca_cert_pem: None,
-        client_cert_pem: None,
-        client_key_pem: None,
-    };
-
-    assert_eq!(
-        publish_mqtt_message(&policy, &mk_mqtt(":::bad".into(), 1), &page, fast_delays)
-            .await
-            .failure,
-        Some(CustomChannelFailure::UrlRefused)
-    );
-    assert_eq!(
-        publish_mqtt_message(
-            &policy,
-            &mk_mqtt("http://127.0.0.1:1883".into(), 1),
-            &page,
-            fast_delays
-        )
-        .await
-        .failure,
-        Some(CustomChannelFailure::UrlRefused)
-    );
-    let mut bad_topic = mk_mqtt("mqtt://127.0.0.1:1883".into(), 1);
-    bad_topic.topic_template = "bad/#/topic".into();
-    assert_eq!(
-        publish_mqtt_message(&policy, &bad_topic, &page, fast_delays)
-            .await
-            .failure,
-        Some(CustomChannelFailure::UrlRefused)
-    );
-    assert_eq!(
-        publish_mqtt_message(
-            &SsrfPolicy::default(),
-            &mk_mqtt("mqtt://127.0.0.1:1883".into(), 1),
-            &page,
-            fast_delays
-        )
-        .await
-        .failure,
-        Some(CustomChannelFailure::UrlRefused)
-    );
-
-    // Closed port -> ConnectionRefused across 3 attempts.
     let closed_listener = TcpListener::bind("127.0.0.1:0").await?;
     let closed_addr = closed_listener.local_addr()?;
     drop(closed_listener);
-    let closed_out = publish_mqtt_message(
-        &policy,
-        &mk_mqtt(format!("mqtt://{closed_addr}"), 1),
-        &page,
-        fast_delays,
-    )
-    .await;
-    assert_eq!(
-        closed_out.failure,
-        Some(CustomChannelFailure::ConnectionRefused)
-    );
-    assert_eq!(closed_out.attempts, 3);
-
-    // QoS 0 & QoS 2 happy paths.
-    let (a0, h0) = spawn_tcp_mqtt_broker(MockBrokerBehavior::QoS0Ok, 1).await?;
-    let out0 = publish_mqtt_message(
-        &policy,
-        &mk_mqtt(format!("mqtt://{a0}"), 0),
-        &page,
-        fast_delays,
-    )
-    .await;
-    assert!(out0.delivered);
-    h0.await?;
-
-    let (a2, h2) = spawn_tcp_mqtt_broker(MockBrokerBehavior::QoS2Ok, 1).await?;
-    let out2 = publish_mqtt_message(
-        &policy,
-        &mk_mqtt(format!("mqtt://{a2}"), 2),
-        &page,
-        fast_delays,
-    )
-    .await;
-    assert!(out2.delivered);
-    h2.await?;
-
-    // Auth failures (4, 5) stop on attempt 1; BrokerRefused/NoAnswer retry 3 times.
-    for (beh, qos, expected_fail, expected_attempts) in [
-        (
-            MockBrokerBehavior::ConnackAuthFail(4),
-            1,
-            CustomChannelFailure::AuthenticationFailed,
-            1,
-        ),
-        (
-            MockBrokerBehavior::ConnackAuthFail(5),
-            1,
-            CustomChannelFailure::AuthenticationFailed,
-            1,
-        ),
-        (
-            MockBrokerBehavior::ConnackRefused(3),
-            1,
-            CustomChannelFailure::BrokerRefused,
-            3,
-        ),
-        (
-            MockBrokerBehavior::BadConnackType,
-            1,
-            CustomChannelFailure::BrokerRefused,
-            3,
-        ),
-        (
-            MockBrokerBehavior::BadPubackId,
-            1,
-            CustomChannelFailure::BrokerRefused,
-            3,
-        ),
-        (
-            MockBrokerBehavior::BadPubrec,
-            2,
-            CustomChannelFailure::BrokerRefused,
-            3,
-        ),
-        (
-            MockBrokerBehavior::BadPubcomp,
-            2,
-            CustomChannelFailure::BrokerRefused,
-            3,
-        ),
-        (
-            MockBrokerBehavior::DropAfterConnect,
-            1,
-            CustomChannelFailure::NoAnswer,
-            3,
-        ),
-    ] {
-        let (addr, h) = spawn_tcp_mqtt_broker(beh, expected_attempts as usize).await?;
-        let out = publish_mqtt_message(
-            &policy,
-            &mk_mqtt(format!("mqtt://{addr}"), qos),
-            &page,
-            fast_delays,
-        )
-        .await;
-        assert_eq!(out.failure, Some(expected_fail));
-        assert_eq!(out.attempts, expected_attempts);
-        h.abort();
-    }
-
-    // TLS (`mqtts://`) happy path with custom CA + mTLS client cert/key, plus bad PEM error paths.
-    let (tls_addr, ca_pem, cli_cert_pem, cli_key_pem, tls_h) =
-        spawn_tls_mqtt_broker(MockBrokerBehavior::QoS2Ok).await?;
-    let mut tls_cfg = mk_mqtt(format!("mqtts://{tls_addr}"), 2);
-    tls_cfg.ca_cert_pem = Some(ca_pem.clone());
-    tls_cfg.client_cert_pem = Some(cli_cert_pem.clone());
-    tls_cfg.client_key_pem = Some(cli_key_pem.clone());
-    let tls_out = publish_mqtt_message(&policy, &tls_cfg, &page, fast_delays).await;
-    assert!(
-        tls_out.delivered,
-        "expected mqtts delivery, got {tls_out:?}"
-    );
-
-    // Untrusted CA -> Certificate failure on attempt 1.
-    let untrusted_cfg = mk_mqtt(format!("mqtts://{tls_addr}"), 2);
-    let untrusted_out = publish_mqtt_message(&policy, &untrusted_cfg, &page, fast_delays).await;
-    assert_eq!(
-        untrusted_out.failure,
-        Some(CustomChannelFailure::Certificate)
-    );
-    assert_eq!(untrusted_out.attempts, 1);
-
-    // Malformed CA / client PEMs -> Certificate failure.
-    let mut bad_pem = mk_mqtt(format!("mqtts://{tls_addr}"), 1);
-    bad_pem.ca_cert_pem =
-        Some("-----BEGIN CERTIFICATE-----\n!!not-base64!!\n-----END CERTIFICATE-----".into());
-    assert_eq!(
-        publish_mqtt_message(&policy, &bad_pem, &page, fast_delays)
-            .await
-            .failure,
-        Some(CustomChannelFailure::Certificate)
-    );
-    let mut bad_cli_key = mk_mqtt(format!("mqtts://{tls_addr}"), 1);
-    bad_cli_key.ca_cert_pem = Some(ca_pem);
-    bad_cli_key.client_cert_pem = Some(cli_cert_pem);
-    bad_cli_key.client_key_pem = Some("not-a-pem-key".into());
-    assert_eq!(
-        publish_mqtt_message(&policy, &bad_cli_key, &page, fast_delays)
-            .await
-            .failure,
-        Some(CustomChannelFailure::Certificate)
-    );
-    tls_h.abort();
-
-    // 3. send_custom_channel: MQTT missing cfg, MQTT ok, HTTP missing/bad/SSRF/200/500/refused.
     let no_mqtt_cfg = CustomChannelConfig {
         id: None,
         name: "NoMqtt".into(),
@@ -672,15 +303,6 @@ async fn custom_channel_payloads_mqtt_tls_http_and_health_pg() -> TestResult {
             .failure,
         Some(CustomChannelFailure::UrlRefused)
     );
-    let (a_mqtt, h_mqtt) = spawn_tcp_mqtt_broker(MockBrokerBehavior::QoS0Ok, 1).await?;
-    let mut ok_mqtt_cfg = no_mqtt_cfg.clone();
-    ok_mqtt_cfg.mqtt = Some(mk_mqtt(format!("mqtt://{a_mqtt}"), 0));
-    assert!(
-        send_custom_channel(&policy, &ok_mqtt_cfg, "evt", &page, Some(fast_delays))
-            .await
-            .delivered
-    );
-    h_mqtt.await?;
 
     let http_status_cell = Arc::new(Mutex::new(StatusCode::OK));
     let cell_clone = Arc::clone(&http_status_cell);
@@ -768,7 +390,7 @@ async fn custom_channel_payloads_mqtt_tls_http_and_health_pg() -> TestResult {
     assert!(!refused_http.delivered);
     hook_srv.abort();
 
-    // 4. next_custom_channel_health transitions + live PG record_custom_channel_health.
+    // 3. next_custom_channel_health transitions + live PG record_custom_channel_health.
     let t0 = Utc::now();
     let h_ok = next_custom_channel_health(None, &ok_http, t0).ok_or("expected initial ok")?;
     assert!(h_ok.get("lastSucceededAt").is_some());
@@ -795,7 +417,7 @@ async fn custom_channel_payloads_mqtt_tls_http_and_health_pg() -> TestResult {
     );
     assert!(next_custom_channel_health(
         Some(&h_fail),
-        &closed_out,
+        &refused_http,
         t0 + ChronoDuration::minutes(10)
     )
     .is_some());
