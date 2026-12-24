@@ -984,7 +984,7 @@ flowchart TB
 docker run ... -p 162:162/udp oneuptime/probe
 ```
 
-在 Docker 之外，低于 1024 的端口需要提升的权限：以该权限运行探测器，或把 `PROBE_SNMP_TRAP_RECEIVER_PORT` 设为高于 1024 的端口，并把设备的 Trap 发送到那里。绑定失败会被记录到日志中，且从不影响轮询。
+在 Docker 之外，低于 1024 的端口需要提升的权限：以该权限运行探测器，或把 `PROBE_SNMP_TRAP_RECEIVER_PORT` 设为高于 1024 的端口，并把设备的 Trap 发送到那里。绑定失败会被记录到日志中，且从不影响轮询。探测器页面会指出它无法打开的端口，探测器每 30 秒重试一次。
 
 `probe-1` 是自托管 OneUptime 用 Docker Compose 运行的探测器，它使用服务器自己的网络，并且没有使用 162 端口的权限。请在 `config.env` 中设置 `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT=1162`，运行 `npm start`，并把设备的 Trap 发送到 1162 端口。`GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED=false` 会关闭它的 Trap 接收器。
 
@@ -1300,7 +1300,7 @@ PDF 包含：
 :::details 收不到 Trap
 - 发布并放行到探测器的 UDP 162，或 `PROBE_SNMP_TRAP_RECEIVER_PORT` 中的端口。
 - 检查设备的主机名或其某个**其他地址**是否就是它发送 Trap 时使用的地址：Trap 正是这样匹配到设备的。
-- 检查探测器日志中的绑定错误：端口已被占用，或没有使用 1024 以下端口的权限。
+- 检查探测器页面和日志中的绑定错误：端口已被占用，或没有使用 1024 以下端口的权限。
 :::
 
 :::details SNMPv3 Trap 被拒绝

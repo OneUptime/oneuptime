@@ -76,14 +76,16 @@ sets, those suites say what to change here.
   runbook steps run with (`bash`, `curl`, `git`, `openssh-client`, `wget` and
   archive tools) and `tini`, its entrypoint.
 - **Probe.** It copies the probe's one binary, `/usr/local/bin/oneuptime`,
-  its health check `/usr/local/bin/oneuptime-healthcheck`, and the release's
-  CA certificates. It installs the Debian packages the release keeps: the
+  its health check `/usr/local/bin/oneuptime-healthcheck`,
+  `/usr/local/bin/oneuptime-open-port`, and the release's CA certificates. It
+  installs the Debian packages the release keeps: the
   network tools (`dnsutils`, `fping`, `iputils-ping`, `traceroute`) and
   Kerberos (`krb5-user`, `libgssapi-krb5-2`) for SQL Server monitors that sign
   in with Windows Integrated Authentication. It has no browser and no ODBC
   driver: synthetic browser checks run in `oneuptime/browser-runner` (see
   below), and the probe reads SQL Server without one. `ping` keeps
-  `cap_net_raw`, so the probe runs as 65532 as its release does.
+  `cap_net_raw` and `oneuptime-open-port` keeps `cap_net_bind_service`, so the
+  probe runs as 65532 as its release does.
 
 ### Running as root
 

@@ -1,5 +1,4 @@
 //! Agentless and auxiliary probe pollers covering the full Node probe polling contract:
-//! - SNMP trap receiver sync (`POST /probe/snmp-trap/receiver`)
 //! - Packet capture capability reporting & work (`POST /probe/packet-capture/{capability,list,response/ingest}`),
 //!   run by [`crate::packet_capture`]
 //! - Network discovery scans (`POST /probe/discovery-scan/{list,result}`)
@@ -227,41 +226,6 @@ impl AgentlessCoordinator {
     /// Returns `true` when customer-credential agentless collection is permitted on this probe.
     pub fn is_agentless_allowed(&self) -> bool {
         !self.config.is_multi_tenant_global_probe()
-    }
-
-    /// Syncs SNMPv3 trap receiver configuration (`POST /probe/snmp-trap/receiver`).
-    pub async fn sync_snmp_trap_receiver_once(&self) -> Result<Value, ProbeClientError> {
-        self.sync_snmp_trap_receiver_with_report(None, None).await
-    }
-
-    /// Syncs SNMPv3 trap receiver status report (`isEnabled`, `port`, `engineId`, `userCount`,
-    /// `refusals`, optional `probeInstanceId`) to `POST /probe/snmp-trap/receiver` matching
-    /// `probe_work.rs` and `SyncSnmpTrapReceiver.ts`, returning the server's response JSON.
-    pub async fn sync_snmp_trap_receiver_with_report(
-        &self,
-        user_count: Option<usize>,
-        probe_instance_id: Option<&str>,
-    ) -> Result<Value, ProbeClientError> {
-        let mut report = json!({
-            "isEnabled": self.config.snmp_trap_receiver_enabled,
-            "refusals": [],
-        });
-        if self.config.snmp_trap_receiver_enabled {
-            report["port"] = json!(self.config.snmp_trap_receiver_port);
-            if let Some(ref engine_id) = self.config.snmp_engine_id {
-                report["engineId"] = Value::String(engine_id.clone());
-            }
-            if let Some(count) = user_count {
-                report["userCount"] = json!(count);
-            }
-        }
-        let mut payload = json!({
-            "snmpTrapReceiver": report,
-        });
-        if let Some(instance_id) = probe_instance_id.filter(|s| !s.trim().is_empty()) {
-            payload["probeInstanceId"] = Value::String(instance_id.to_string());
-        }
-        self.client.sync_snmp_trap_receiver(payload).await
     }
 
     /// Reports what this probe can capture on (`POST /probe/packet-capture/capability`).
@@ -1527,13 +1491,6 @@ mod tests {
 
         let app = Router::new()
             .route(
-                "/probe-ingest/probe/snmp-trap/receiver",
-                post(|State(s): State<MockCp>| async move {
-                    s.reported_routes.lock().push("snmp-trap".to_string());
-                    Json(json!({ "ok": true }))
-                }),
-            )
-            .route(
                 "/probe-ingest/probe/packet-capture/capability",
                 post(|State(s): State<MockCp>| async move {
                     s.reported_routes.lock().push("pcap-cap".to_string());
@@ -1757,7 +1714,6 @@ mod tests {
             ServerBusyTracker::new(),
         );
 
-        let _ = coord.sync_snmp_trap_receiver_once().await?;
         let _ = coord.report_packet_capture_capability_once().await?;
         assert_eq!(coord.poll_discovery_scans_once(1_000).await?, 1);
         assert_eq!(coord.poll_host_work_once(1_000).await?, 2);
@@ -1788,7 +1744,6 @@ mod tests {
 
         let routes = cp_state.reported_routes.lock().clone();
         for expected in [
-            "snmp-trap",
             "pcap-cap",
             "discovery-result",
             "host-collection",
@@ -2037,59 +1992,6 @@ mod tests {
         assert_eq!(counters.openstack_checks.load(Ordering::SeqCst), 1);
         assert!(busy.is_backing_off(WORK_OPENSTACK_CHECKS));
 
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn sync_snmp_trap_receiver_sends_is_enabled_inside_snmp_trap_receiver_report(
-    ) -> TestResult {
-        let captured = Arc::new(Mutex::new(None::<Value>));
-        let cap_c = Arc::clone(&captured);
-        let app = Router::new().route(
-            "/probe-ingest/probe/snmp-trap/receiver",
-            post(move |Json(body): Json<Value>| {
-                let cap_c = Arc::clone(&cap_c);
-                async move {
-                    *cap_c.lock() = Some(body);
-                    Json(json!({ "users": [], "isReportKept": true }))
-                }
-            }),
-        );
-        let addr = serve(app).await?;
-        let base_url = format!("http://{addr}");
-        let env = EnvSource::from_pairs([
-            ("ONEUPTIME_URL", base_url.as_str()),
-            ("PROBE_ID", "probe-trap-sync"),
-            ("PROBE_KEY", "probe-trap-sync-key-1234567890"),
-            ("PROBE_SNMP_TRAP_RECEIVER_ENABLED", "true"),
-            ("PROBE_SNMP_TRAP_RECEIVER_PORT", "1162"),
-            ("PROBE_SNMP_ENGINE_ID", "80001F8801020304"),
-        ]);
-        let cfg = ProbeConfig::from_env(&env, None)?;
-        let client = ProbeApiClient::new(&cfg)?;
-        let coord = AgentlessCoordinator::new(
-            cfg,
-            client,
-            ProbePendingWorkGate::new(),
-            ServerBusyTracker::new(),
-        );
-
-        let _ = coord
-            .sync_snmp_trap_receiver_with_report(Some(3), Some("replica-1"))
-            .await?;
-
-        let sent = captured
-            .lock()
-            .clone()
-            .ok_or("expected /probe/snmp-trap/receiver POST")?;
-        assert_eq!(sent["snmpTrapReceiver"]["isEnabled"], json!(true));
-        assert_eq!(sent["snmpTrapReceiver"]["port"], json!(1162));
-        assert_eq!(
-            sent["snmpTrapReceiver"]["engineId"],
-            json!("80001F8801020304")
-        );
-        assert_eq!(sent["snmpTrapReceiver"]["userCount"], json!(3));
-        assert_eq!(sent["probeInstanceId"], json!("replica-1"));
         Ok(())
     }
 

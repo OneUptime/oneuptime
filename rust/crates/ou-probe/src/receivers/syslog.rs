@@ -4,8 +4,7 @@
 
 use crate::client::ProbeApiClient;
 use crate::receivers::{
-    accept_any, bind_tcp, bind_udp, forward_with_retries, normalize_source_ip, recv_from_any,
-    ListenAddresses, MinuteLimiter,
+    accept_any, forward_with_retries, normalize_source_ip, recv_from_any, MinuteLimiter,
 };
 use crate::wire::SyslogMessage;
 use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, NaiveTime, Utc};
@@ -676,42 +675,6 @@ impl SyslogReceiver {
     }
 }
 
-/// The receiver's UDP sockets and TCP listeners on `port`, each half on its own, as the Node
-/// probe opened them: `BIND_HOST`'s, and IPv6 beside them when that is every IPv4 address. Says
-/// in the log why IPv6 did not open.
-pub async fn bind_syslog_port(
-    bind_host: &str,
-    port: u16,
-) -> (
-    std::io::Result<Vec<UdpSocket>>,
-    std::io::Result<Vec<TcpListener>>,
-) {
-    let addresses = match ListenAddresses::of(bind_host, port) {
-        Ok(addresses) => addresses,
-        Err(error) => {
-            let again = std::io::Error::new(error.kind(), error.to_string());
-            return (Err(error), Err(again));
-        }
-    };
-    let udp = bind_udp(addresses).await.map(|(udp, ipv6_error)| {
-        if let Some(error) = ipv6_error {
-            tracing::warn!(
-                "Syslog receiver could not bind udp6 port {port} ({error}); this host may not have IPv6. Syslog over UDP is still received over IPv4."
-            );
-        }
-        udp
-    });
-    let tcp = bind_tcp(addresses).await.map(|(tcp, ipv6_error)| {
-        if let Some(error) = ipv6_error {
-            tracing::warn!(
-                "Syslog receiver could not listen on IPv6 TCP port {port} ({error}); this host may not have IPv6. Syslog over TCP is still received over IPv4."
-            );
-        }
-        tcp
-    });
-    (udp, tcp)
-}
-
 async fn handle_tcp_syslog_connection(
     receiver: SyslogReceiver,
     mut stream: TcpStream,
@@ -741,6 +704,7 @@ async fn handle_tcp_syslog_connection(
 mod tests {
     use super::*;
     use crate::config::ProbeConfig;
+    use crate::receivers::{bind_tcp, bind_udp, ListenAddresses};
     use crate::test_support::{joined, probe_client, spawn_ingest_collector, wait_until};
     use axum::http::StatusCode;
     use ou_config::EnvSource;
@@ -1067,8 +1031,8 @@ mod tests {
         let (base_url, received) =
             spawn_ingest_collector(SYSLOG_ROUTE, "syslogMessages", StatusCode::OK).await?;
         let receiver = SyslogReceiver::new(probe_client(&base_url)?, 100);
-        let (udp, tcp) = bind_syslog_port("0.0.0.0", port).await;
-        let (udp, tcp) = (udp?, tcp?);
+        let addresses = ListenAddresses::of("0.0.0.0", port)?;
+        let ((udp, _), (tcp, _)) = (bind_udp(addresses).await?, bind_tcp(addresses).await?);
         assert_eq!((udp.len(), tcp.len()), (2, 2));
         let shutdown = ShutdownController::new();
         let sig = shutdown.subscribe();
@@ -1257,8 +1221,8 @@ mod tests {
             SyslogReceiver::new(probe_client(&base_url)?, 100).with_max_tcp_connections(1);
         let ipv4_slots = Arc::clone(&receiver.ipv4_tcp_connections);
         let ipv6_slots = Arc::clone(&receiver.ipv6_tcp_connections);
-        let (udp, tcp) = bind_syslog_port("0.0.0.0", port).await;
-        let (udp, tcp) = (udp?, tcp?);
+        let addresses = ListenAddresses::of("0.0.0.0", port)?;
+        let ((udp, _), (tcp, _)) = (bind_udp(addresses).await?, bind_tcp(addresses).await?);
         let shutdown = ShutdownController::new();
         let sig = shutdown.subscribe();
         let task = tokio::spawn(async move {

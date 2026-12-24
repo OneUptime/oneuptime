@@ -5,9 +5,7 @@
 
 use crate::client::ProbeApiClient;
 use crate::receivers::flow_address_namer::FlowAddressNamer;
-use crate::receivers::{
-    forward_with_retries, normalize_source_ip, recv_from_any, ListenAddresses, MinuteLimiter,
-};
+use crate::receivers::{forward_with_retries, normalize_source_ip, recv_from_any, MinuteLimiter};
 use crate::wire::{NetworkFlowFormat, NetworkFlowRecord};
 use chrono::{DateTime, Utc};
 use ou_runtime::ShutdownSignal;
@@ -1282,31 +1280,11 @@ impl NetFlowReceiver {
     }
 }
 
-/// Opens the collector's sockets on `port`: `BIND_HOST`'s, and IPv6 beside it when that is every
-/// IPv4 address. Says in the log where it listens, and why IPv6 did not open.
-pub async fn bind_flow_port(bind_host: &str, port: u16) -> std::io::Result<Vec<UdpSocket>> {
-    let addresses = ListenAddresses::of(bind_host, port)?;
-    let (sockets, ipv6_error) = crate::receivers::bind_udp(addresses).await?;
-    tracing::info!(
-        "Flow collector listening for NetFlow, IPFIX and sFlow on {}",
-        addresses.primary
-    );
-    match (addresses.ipv6, ipv6_error) {
-        (Some(ipv6), None) => {
-            tracing::info!("Flow collector listening for NetFlow, IPFIX and sFlow on {ipv6}")
-        }
-        (Some(_), Some(error)) => tracing::warn!(
-            "Flow collector could not bind udp6 port {port} ({error}); this host may not have IPv6. IPv4 reception on port {port} is unaffected."
-        ),
-        (None, _) => {}
-    }
-    Ok(sockets)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::receivers::flow_address_namer::FlowNameSettings;
+    use crate::receivers::{bind_udp, ListenAddresses};
     use crate::test_support::{
         decode_json_body, dns_name, dns_question, dns_reply, joined, probe_client, serve,
         spawn_ingest_collector, FakeDns,
@@ -2391,7 +2369,7 @@ mod tests {
         let (base_url, received) =
             spawn_ingest_collector(FLOW_ROUTE, "flowRecords", StatusCode::OK).await?;
         let receiver = NetFlowReceiver::new(probe_client(&base_url)?, 100, nameless());
-        let sockets = bind_flow_port("0.0.0.0", port).await?;
+        let (sockets, _) = bind_udp(ListenAddresses::of("0.0.0.0", port)?).await?;
         assert_eq!(sockets.len(), 2);
         let shutdown = ShutdownController::new();
         let sig = shutdown.subscribe();

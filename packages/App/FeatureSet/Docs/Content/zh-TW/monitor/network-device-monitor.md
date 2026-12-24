@@ -984,7 +984,7 @@ flowchart TB
 docker run ... -p 162:162/udp oneuptime/probe
 ```
 
-在 Docker 之外，低於 1024 的連接埠需要提升的權限：以該權限執行探測器，或把 `PROBE_SNMP_TRAP_RECEIVER_PORT` 設為高於 1024 的連接埠，並把裝置的 Trap 傳送到那裡。繫結失敗會被記錄到日誌中，且絕不會影響輪詢。
+在 Docker 之外，低於 1024 的連接埠需要提升的權限：以該權限執行探測器，或把 `PROBE_SNMP_TRAP_RECEIVER_PORT` 設為高於 1024 的連接埠，並把裝置的 Trap 傳送到那裡。繫結失敗會被記錄到日誌中，且絕不會影響輪詢。探測器頁面會指出它無法開啟的連接埠，探測器每 30 秒重試一次。
 
 `probe-1` 是自行託管的 OneUptime 以 Docker Compose 執行的探測器，它使用伺服器本身的網路，沒有使用連接埠 162 的權限。請在 `config.env` 中設定 `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT=1162`，執行 `npm start`，並把裝置的 Trap 傳送到連接埠 1162。`GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED=false` 會關閉它的 Trap 接收器。
 
@@ -1300,7 +1300,7 @@ PDF 包含：
 :::details 收不到 Trap
 - 發布並放行到探測器的 UDP 162，或 `PROBE_SNMP_TRAP_RECEIVER_PORT` 中的連接埠。
 - 檢查裝置的主機名稱或其某個**其他位址**是否就是它傳送 Trap 時使用的位址：Trap 正是這樣比對到裝置的。
-- 檢查探測器日誌中的繫結錯誤：連接埠已被占用，或沒有使用 1024 以下連接埠的權限。
+- 檢查探測器頁面和日誌中的繫結錯誤：連接埠已被占用，或沒有使用 1024 以下連接埠的權限。
 :::
 
 :::details SNMPv3 Trap 被拒絕

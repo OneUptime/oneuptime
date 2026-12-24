@@ -27,7 +27,9 @@
  *     driver through unixODBC), the tools its monitors run (ping,
  *     traceroute, dig and tcpdump), and a packet capture as the dashboard
  *     starts one, with the container's NET_RAW and nothing more;
- *   - and none of the development packages the prune takes away resolves.
+ *   - and none of the development packages the prune takes away resolves;
+ *   - where ports below 1024 are root's, SNMP traps still come in on UDP 162,
+ *     and a container without the capability for it reports the closed port.
  *
  * Needs Docker and the image. The Build workflow builds the probe image on
  * every pull request and runs this suite against it with
@@ -44,6 +46,7 @@
  */
 
 const crypto = require("crypto");
+const dgram = require("dgram");
 const fs = require("fs");
 const http = require("http");
 const net = require("net");
@@ -360,6 +363,150 @@ describeRuntime("the probe image, started with its own command", () => {
 
     const uid = docker(["exec", containerName, "id", "-u"]);
     expect(uid.stdout.trim()).toBe("65532");
+  });
+});
+
+/*
+ * Docker lets everyone open the ports below 1024 of a container with a network
+ * of its own. On the host's network, which the dashboard's command for a new
+ * probe uses, the host's rule counts: they are root's, and the probe is not.
+ */
+describeRuntime("the probe image, where ports below 1024 are root's", () => {
+  const ROOTS_PORTS = ["--sysctl", "net.ipv4.ip_unprivileged_port_start=1024"];
+  const [{ datagram, value }] = JSON.parse(
+    fs.readFileSync(
+      path.join(
+        REPO_ROOT,
+        "rust/crates/ou-probe/tests/fixtures/net_snmp_traps.json",
+      ),
+      "utf8",
+    ),
+  );
+  let stand;
+  let containerName;
+
+  beforeEach(() => {
+    stand = standInServer();
+    containerName = `${NAME_PREFIX}-probe-ports-${crypto.randomBytes(4).toString("hex")}`;
+  });
+
+  afterEach(async () => {
+    docker(["rm", "-f", "-v", containerName]);
+    await new Promise((resolve) => {
+      stand.server.close(resolve);
+    });
+  });
+
+  // Runs the image, and says at which port of this machine its UDP 162 is.
+  async function startProbe(flags) {
+    await new Promise((resolve) => {
+      stand.server.listen(0, "0.0.0.0", resolve);
+    });
+    const trapPort = await freePort();
+    const started = docker([
+      "run",
+      "-d",
+      "--name",
+      containerName,
+      ...ROOTS_PORTS,
+      ...flags,
+      "-p",
+      `127.0.0.1:${trapPort}:162/udp`,
+      "--add-host",
+      "host.docker.internal:host-gateway",
+      "-e",
+      `ONEUPTIME_URL=http://host.docker.internal:${stand.server.address().port}`,
+      "-e",
+      `PROBE_ID=${crypto.randomUUID()}`,
+      "-e",
+      `PROBE_KEY=${crypto.randomBytes(24).toString("hex")}`,
+      IMAGE,
+    ]);
+    expect(started.stderr).toBe("");
+    expect(started.status).toBe(0);
+    return trapPort;
+  }
+
+  // The bodies the probe sent to a route, once one of them is as `is` says.
+  async function sent(route, is, meanwhile) {
+    const deadline = Date.now() + WAIT_FOR_PROBE_MS;
+    while (Date.now() < deadline) {
+      const body = stand.requests
+        .filter((request) => {
+          return request.url === `/probe-ingest${route}`;
+        })
+        .map((request) => {
+          return request.body;
+        })
+        .find(is);
+      if (body) {
+        return body;
+      }
+      await meanwhile?.();
+      await sleep(1000);
+    }
+    const { stdout, stderr } = docker(["logs", containerName]);
+    throw new Error(`the probe sent no such ${route}: ${stdout}\n${stderr}`);
+  }
+
+  test("it takes SNMP traps on UDP 162", async () => {
+    const trapPort = await startProbe([]);
+    const socket = dgram.createSocket("udp4");
+
+    try {
+      const { snmpTraps } = await sent(
+        "/probe/snmp-trap/batch",
+        (body) => {
+          return body.snmpTraps?.length > 0;
+        },
+        () => {
+          socket.send(Buffer.from(datagram, "hex"), trapPort, "127.0.0.1");
+        },
+      );
+      expect(snmpTraps[0].varbinds.at(-1).value).toBe(value);
+    } finally {
+      socket.close();
+    }
+
+    const { snmpTrapReceiver } = await sent("/probe/snmp-trap/receiver", () => {
+      return true;
+    });
+    expect(snmpTrapReceiver.port).toBe(162);
+    expect(snmpTrapReceiver.listenError).toBeUndefined();
+  });
+
+  test("without any capability it does its other work, and reports the closed ports", async () => {
+    await startProbe([
+      "--cap-drop",
+      "ALL",
+      "-e",
+      "PROBE_SYSLOG_RECEIVER_PORT=514",
+    ]);
+
+    const { snmpTrapReceiver } = await sent(
+      "/probe/snmp-trap/receiver",
+      (body) => {
+        return Boolean(body.snmpTrapReceiver);
+      },
+    );
+    expect(snmpTrapReceiver.listenError).toBe("EACCES");
+    expect(snmpTrapReceiver.closedPorts).toEqual(
+      ["udp", "tcp"].map((protocol) => {
+        return {
+          receiver: "syslog",
+          protocol,
+          port: 514,
+          listenError: "EACCES",
+        };
+      }),
+    );
+    await sent("/monitor/list", () => {
+      return true;
+    });
+    const { stdout, stderr } = docker(["logs", containerName]);
+    expect(`${stdout}${stderr}`).toContain(
+      "SNMP trap receiver could not bind UDP port 162 (EACCES).",
+    );
   });
 });
 

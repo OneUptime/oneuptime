@@ -984,7 +984,7 @@ With host networking, which every setup on the [Custom Probes](/docs/probe/custo
 docker run ... -p 162:162/udp oneuptime/probe
 ```
 
-Outside Docker, a port below 1024 needs elevated privileges: run the probe with them, or set `PROBE_SNMP_TRAP_RECEIVER_PORT` to a port above 1024 and send your devices' traps there. A failed bind is logged and never affects polling.
+Outside Docker, a port below 1024 needs elevated privileges: run the probe with them, or set `PROBE_SNMP_TRAP_RECEIVER_PORT` to a port above 1024 and send your devices' traps there. A failed bind is logged and never affects polling. The probe's page names a port it cannot open, and the probe tries again every 30 seconds.
 
 `probe-1`, the probe a self-hosted OneUptime runs with Docker Compose, uses the server's own network and has no privilege for port 162. Set `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT=1162` in `config.env`, run `npm start`, and send your devices' traps to port 1162. `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED=false` turns its trap receiver off.
 
@@ -1300,7 +1300,7 @@ When the devices are all there but the monitors are not: devices and monitors ar
 :::details Traps are not arriving
 - Publish and allow UDP 162 through to the probe, or the port in `PROBE_SNMP_TRAP_RECEIVER_PORT`.
 - Check that the device's hostname, or one of its **Other Addresses**, is the address it sends traps from: that is how traps are matched to devices.
-- Check the probe's logs for bind errors: the port in use, or no privileges for a port below 1024.
+- Check the probe's page and its logs for bind errors: the port in use, or no privileges for a port below 1024.
 :::
 
 :::details SNMPv3 traps are refused
