@@ -459,10 +459,8 @@ fn ranked(
     let mut answers: Vec<EvalSeries> = Vec::new();
     let mut places: HashMap<usize, usize> = HashMap::new();
     for (&ts_ms, values) in steps.iter().zip(at_steps) {
-        let count = match scalar_at(counts, ts_ms) {
-            count if count > 0.0 && count.is_finite() => (count as usize).min(10_000),
-            _ => 0,
-        };
+        // A number below one keeps none of them, and infinity keeps them all.
+        let count = scalar_at(counts, ts_ms) as usize;
         values.sort_by(|a, b| compare_values(a.1, b.1, is_top));
         for &(member, value) in values.iter().take(count) {
             let place = *places.entry(member).or_insert_with(|| {

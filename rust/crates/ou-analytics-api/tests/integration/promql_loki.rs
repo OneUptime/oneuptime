@@ -569,7 +569,7 @@ async fn prometheus_and_loki_http_routers_all_endpoints_get_and_post(
     for lq in [
         r#"{level!="debug", service="api"}"#,
         r#"{level=~"err|warn"}"#,
-        r#"{severity!~"info|debug"}"#,
+        r#"{severity!~"info|debug", service="api"}"#,
         r#"sum(count_over_time({service="api"}[2m]))"#,
         r#"avg without (detected_level) (rate({service="api"}[1m]))"#,
     ] {
