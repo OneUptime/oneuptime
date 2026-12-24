@@ -1,7 +1,7 @@
-//! The logs of a source that names nothing but a service - the syslog a probe forwards - filed
-//! under that telemetry service and read by their project's drop filters, scrub rules and
-//! pipelines, as Node's `ProbeSyslogIngestService` filed and read them
-//! (`OTelIngestService.telemetryServiceFromName`, `getLogProcessingContext`, `buildLogRow`).
+//! The logs of a source that names nothing but a service, filed under that telemetry service
+//! (`OTelIngestService.telemetryServiceFromName`): the syslog a probe forwards, read by its
+//! project's drop filters, scrub rules and pipelines, as Node's `ProbeSyslogIngestService` read it
+//! (`getLogProcessingContext`, `buildLogRow`), and what OneUptime itself writes ([`NamedLogFiler`]).
 
 use crate::auth::BudgetSignal;
 use crate::correlation::{entity_key, EntityType};
@@ -10,7 +10,10 @@ use crate::entity_registry::{extract_registry_entities, reconcile_entities_in_pg
 use crate::otlp_codec::{
     format_retention_date, LogItemV3, ScalarEntityKeys, SecurityAddressVaultV1, SecurityUserVaultV1,
 };
-use crate::otlp_http::{count_dropped, OtlpIngestService, ProjectPipelineConfig};
+use crate::otlp_http::{
+    count_dropped, OtlpIngestService, PipelineConfigProvider, ProjectPipelineConfig,
+};
+use crate::pipeline_config::PgPipelineConfigProvider;
 use crate::pipelines::{
     CompiledDropFilter, CompiledScrubRule, LogDropFilterService, LogPipelineService,
     LogScrubRuleService, ScrubRulesUnreadableError, ScrubSidecars,
@@ -19,17 +22,25 @@ use crate::security_vault::{
     flush_security_vaults, spawn_bounded_vault_flush, SecurityVaultSignal,
 };
 use crate::service_resolution::{
-    log_severity_retention_bucket, resolve_telemetry_retention_days, ServiceResolutionError,
-    TelemetryPillar, SERVICE_ENTITY_TYPE,
+    log_severity_retention_bucket, resolve_telemetry_retention_days, PgTelemetryServiceStore,
+    ServiceResolutionError, TelemetryPillar, TelemetryServiceResolver, SERVICE_ENTITY_TYPE,
 };
 use crate::syslog_raw_copies;
+use crate::telemetry_config::TelemetryConfigVersions;
+use crate::ttl_cache::{CacheClock, SystemClock};
 use crate::wal_writer::WalBatchWriter;
 use chrono::{DateTime, Utc};
+use ou_cache::{CacheBackend, LocalCacheBackend, PubSubBackend, ValkeyCacheBackend};
+use ou_model_hooks::DashboardUrl;
 use parking_lot::Mutex;
 use serde_json::Value;
 use sqlx::PgPool;
 use std::collections::BTreeMap;
+use std::fmt;
 use std::sync::Arc;
+
+/// How many answers a process without a Valkey keeps of what it would share.
+const SHARED_ANSWERS_KEPT: u64 = 20_000;
 
 /// The telemetry service a name-only source's logs are filed under (`TelemetryServiceMetadata`):
 /// its `Service` row, the one entity key such a source can see, and how long its logs are kept.
@@ -66,6 +77,100 @@ impl NamedService {
             self.service_name.clone(),
         );
         log.attribute_keys = log.attributes.keys().cloned().collect();
+    }
+}
+
+/// How many days a log of `service` at `severity_text` (`severity_number`) is kept in `project`
+/// (`resolveTelemetryRetentionInDays` for the logs pillar, by the log's severity): the service's
+/// own setting, else the project's, held to the project's cap.
+fn log_retention_days(
+    project: &ProjectPipelineConfig,
+    service: &NamedService,
+    severity_text: &str,
+    severity_number: i32,
+) -> i64 {
+    let bucket = log_severity_retention_bucket(severity_text, severity_number);
+    resolve_telemetry_retention_days(
+        TelemetryPillar::Logs,
+        Some(bucket),
+        service.telemetry_retention_config.as_ref(),
+        service.retain_telemetry_data_for_days,
+        project.project_retention_config.as_ref(),
+        (project.retention_days > 0).then_some(project.retention_days),
+        project.max_retention_days,
+    )
+}
+
+/// Files the logs that OneUptime itself writes, such as those of the SNMP traps it took, under a
+/// service.
+#[derive(Clone)]
+pub struct NamedLogFiler {
+    services: Arc<TelemetryServiceResolver>,
+    projects: Arc<dyn PipelineConfigProvider>,
+}
+
+impl fmt::Debug for NamedLogFiler {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NamedLogFiler").finish_non_exhaustive()
+    }
+}
+
+impl NamedLogFiler {
+    /// One that knows what `ingest` knows of the services and the projects.
+    pub fn of(ingest: &OtlpIngestService) -> Self {
+        Self {
+            services: Arc::clone(&ingest.service_resolver),
+            projects: Arc::clone(&ingest.pipeline_config),
+        }
+    }
+
+    /// One for a process that takes no telemetry itself.
+    pub fn new(
+        pool: PgPool,
+        valkey: Option<Arc<ValkeyCacheBackend>>,
+        dashboard_url: DashboardUrl,
+    ) -> Self {
+        let clock: Arc<dyn CacheClock> = Arc::new(SystemClock);
+        let cache = valkey.clone().map(|valkey| valkey as Arc<dyn CacheBackend>);
+        let pubsub = valkey
+            .clone()
+            .map(|valkey| valkey as Arc<dyn PubSubBackend>);
+        let versions = TelemetryConfigVersions::new(cache.clone(), pubsub, Arc::clone(&clock));
+        let projects = PgPipelineConfigProvider::new(pool.clone(), Arc::new(versions), clock);
+        let services = PgTelemetryServiceStore::new(pool)
+            .with_valkey(valkey)
+            .with_dashboard_url(dashboard_url.clone());
+        let shared = cache.unwrap_or_else(|| Arc::new(LocalCacheBackend::new(SHARED_ANSWERS_KEPT)));
+        let services = TelemetryServiceResolver::new(Arc::new(services), shared);
+        Self {
+            services: Arc::new(services.with_dashboard_url(dashboard_url)),
+            projects: Arc::new(projects),
+        }
+    }
+
+    /// Files `log` under its project's service `service_name`, which is made when there is none:
+    /// for how many days it is kept there.
+    pub async fn file(
+        &self,
+        log: &mut LogItemV3,
+        service_name: &str,
+        now: DateTime<Utc>,
+    ) -> Result<i64, ServiceResolutionError> {
+        let service = self
+            .services
+            .telemetry_service_from_name(&log.project_id, service_name, now)
+            .await?;
+        let project = self
+            .projects
+            .get_project_config(&log.project_id, BudgetSignal::Logs)
+            .await;
+        service.file(log);
+        Ok(log_retention_days(
+            &project,
+            &service,
+            &log.severity_text,
+            log.severity_number,
+        ))
     }
 }
 
@@ -115,25 +220,14 @@ impl NamedLogProcessing {
         .await;
     }
 
-    /// How many days a log of `service` at `severity_text` (`severity_number`) is kept
-    /// (`resolveTelemetryRetentionInDays` for the logs pillar, by the log's severity): the
-    /// service's own setting, else the project's, held to the project's cap.
+    /// How many days a log of `service` at `severity_text` (`severity_number`) is kept.
     pub fn retention_days(
         &self,
         service: &NamedService,
         severity_text: &str,
         severity_number: i32,
     ) -> i64 {
-        let bucket = log_severity_retention_bucket(severity_text, severity_number);
-        resolve_telemetry_retention_days(
-            TelemetryPillar::Logs,
-            Some(bucket),
-            service.telemetry_retention_config.as_ref(),
-            service.retain_telemetry_data_for_days,
-            self.config.project_retention_config.as_ref(),
-            (self.config.retention_days > 0).then_some(self.config.retention_days),
-            self.config.max_retention_days,
-        )
+        log_retention_days(&self.config, service, severity_text, severity_number)
     }
 }
 
@@ -159,7 +253,7 @@ impl Drop for NamedLogProcessing {
     }
 }
 
-impl OtlpIngestService {
+impl TelemetryServiceResolver {
     /// The service `service_name` of `project_id` that a name-only source files its logs under
     /// (`telemetryServiceFromName`): found or created and seen, its single entity reconciled
     /// into the project's inventory at most once a fence's window.
@@ -169,15 +263,12 @@ impl OtlpIngestService {
         service_name: &str,
         now: DateTime<Utc>,
     ) -> Result<NamedService, ServiceResolutionError> {
-        let resolution = self
-            .service_resolver
-            .resolve_named_service(project_id, service_name)
-            .await?;
+        let resolution = self.resolve_named_service(project_id, service_name).await?;
         let identity = BTreeMap::from([("service.name".to_string(), service_name.to_string())]);
         let key = entity_key(project_id, EntityType::Service, &identity);
         // Name-only sources never go through the resource resolver, which registers the
         // entities a batch names: the service is registered here, on the same fence.
-        if let Some(pool) = self.service_resolver.pg_pool() {
+        if let Some(pool) = self.pg_pool() {
             let entities = extract_registry_entities(
                 project_id,
                 &identity,
@@ -186,12 +277,7 @@ impl OtlpIngestService {
                 &resolution.service_id,
                 &BTreeMap::new(),
             );
-            if !entities.is_empty()
-                && self
-                    .service_resolver
-                    .claim_entity_registry_fence(project_id, &key)
-                    .await
-            {
+            if !entities.is_empty() && self.claim_entity_registry_fence(project_id, &key).await {
                 reconcile_entities_in_pg(pool, project_id, &entities, &[], now).await;
             }
         }
@@ -203,7 +289,9 @@ impl OtlpIngestService {
             telemetry_retention_config: resolution.telemetry_retention_config,
         })
     }
+}
 
+impl OtlpIngestService {
     /// `project_id`'s drop filters, scrub rules and pipelines for logs, read for one batch
     /// (`getLogProcessingContext`). Refused when the project's scrub rules cannot be read
     /// (#12550): its logs are not stored without them. Drop filters and pipelines that cannot be

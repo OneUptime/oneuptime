@@ -43,6 +43,7 @@ mod remediation_jobs;
 mod role_wiring;
 mod security_events;
 mod silent_database;
+mod snmp_traps;
 mod source_maps_read_back;
 mod support;
 mod telemetry_config_announced;

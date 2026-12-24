@@ -1088,7 +1088,7 @@ fn tables_named_in(source: &str) -> Vec<&str> {
 #[test]
 fn every_table_ingest_keeps_configuration_of_is_announced() -> TestResult {
     // Read again after a time of their own, whatever is written to them.
-    const READ_BY_THE_CLOCK: [&str; 2] = ["Project", "SecurityLogSource"];
+    const READ_BY_THE_CLOCK: [&str; 3] = ["GlobalConfig", "Project", "SecurityLogSource"];
 
     let versions = Arc::new(TelemetryConfigVersions::new(None, None, ManualClock::new()));
     let mut registry = PgHookRegistry::new();

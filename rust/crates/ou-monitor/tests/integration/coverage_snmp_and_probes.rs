@@ -746,7 +746,7 @@ async fn snmp_rates_tables_transceivers_step_gate_secrets_and_extras() -> TestRe
         &ctrl_trap,
         now,
     );
-    assert!(log_row.is_object());
+    assert_eq!(log_row.attributes["snmpTrap.contextName"], "ctx?");
 
     // --- network_device_stale pure classification (all 7 reason branches) ---
     let mut base_dev = StalePollDevice {
