@@ -1,5 +1,6 @@
 //! What the feed of an incident or an alert says once a person approved its fix, as the first of
-//! two or so that it runs, or dismissed it (`RemediationApproval.postFeedItem`).
+//! two or so that it runs, or dismissed it (`RemediationApproval.postFeedItem`), or let a fix that
+//! had stopped be tried again (`RemediationRound.postTriedAgainFeedItem`).
 //!
 //! Each text is written to follow the name of who decided, which the feed and the record's
 //! channels put in front of it: "⚡ Maya Chen approved the AI command plan from Slack: 3 commands
@@ -7,12 +8,14 @@
 
 use chrono::{DateTime, Utc};
 use ou_markdown::escape::escape_markdown_inline;
+use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_model_hooks::record_entries::RecordFeeds;
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::command_plan::CommandPlan;
 use super::mcp_plan::{change_count, McpCallPlan};
+use super::stranded::describe_source;
 use super::suggestion::{Suggestion, SuggestionType};
 use crate::remediation::write_fix_entry;
 
@@ -78,6 +81,22 @@ pub(crate) fn approval_entry(fix: &Suggestion, approved_from: &str, after_first:
             )
         }
     }
+}
+
+/// OneUptime AI, which is called `product_name` here, is to try `fix` again: it had stopped before
+/// it did anything.
+pub(crate) fn tried_again_entry(fix: &Suggestion, product_name: &str) -> String {
+    let source = describe_source(fix);
+    let stopped = if fix.suggestion_type == SuggestionType::Runbook {
+        "** again: it stopped before it picked a runbook."
+    } else {
+        "** again: it stopped before it found a fix."
+    };
+    FeedMarkdown::template(
+        &["⚡ Asked ", " AI to try **", stopped],
+        &[MarkdownArg::Text(product_name), MarkdownArg::Text(&source)],
+    )
+    .into_string()
 }
 
 /// Puts what `person` decided about `fix` on the feed of its incident or alert, and says it in
