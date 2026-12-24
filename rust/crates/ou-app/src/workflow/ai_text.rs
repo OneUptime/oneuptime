@@ -215,6 +215,8 @@ impl PgWorkflowAiBackend {
         // One attempt: a retry after an answer that got lost could be billed twice.
         step.request_retries = Some(0);
         step.protect_request_parameters = true;
+        // Nor may a provider's error, which can quote the prompt.
+        step.store_error_details = false;
         step.enable_observability_toolbox = uses_tools;
         if uses_tools {
             step.max_steps = Some(request.max_steps.clamp(1, MAX_STEPS));

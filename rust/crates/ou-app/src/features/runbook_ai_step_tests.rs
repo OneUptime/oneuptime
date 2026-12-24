@@ -1,6 +1,6 @@
 //! What an AI step of a runbook sends, and to which LLM provider: to the one it pins or to nobody
 //! (#16986), and only what its switches say (#16987). What its tools tell it, everyone who may
-//! open the runbook's runs may read (#17974).
+//! open the runbook's runs may read (#17974). What it says when its provider refuses it (#17045).
 
 use super::tests::ai_step;
 use super::*;
@@ -15,7 +15,7 @@ use ou_ai::{
 };
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::{PgServiceConfig, SqlxPgExecutor};
-use ou_runbook::RunbookStepExecutionStatus;
+use ou_runbook::{RunbookStepExecutionState, RunbookStepExecutionStatus};
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -328,6 +328,61 @@ async fn a_step_sends_only_what_its_switches_say() -> TestResult {
     let with_steps = sent(None, Some(json!(true))).await?;
     assert!(with_steps.contains(of_steps[0]), "{with_steps}");
     assert!(!of_trigger.iter().any(|part| with_steps.contains(part)));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_step_that_comes_first_is_told_so() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mut run = Run::new(pool).await?;
+    a_provider(&run.pool, "the project's", Some(run.project), true).await?;
+    run.before.clear();
+    let config = json!({ "prompt": "What now?", "includePreviousStepContext": true });
+    let result = run.step(config).await;
+    assert!(result.success, "{result:?}");
+    let (_, sent) = run.providers.take()?.pop().ok_or("nothing was sent")?;
+    assert!(sent.contains("No steps ran before this one."), "{sent}");
+    Ok(())
+}
+
+/// An LLM provider that refuses every request, in these words.
+#[derive(Debug)]
+struct Refusing(&'static str);
+
+#[async_trait::async_trait]
+impl LlmCompletionBackend for Refusing {
+    async fn complete(
+        &self,
+        _request: &LLMCompletionRequest,
+    ) -> Result<LLMCompletionResponse, LlmError> {
+        let answer = json!({ "error": { "message": self.0, "type": "requests" } });
+        Err(LlmError::ProviderHttp {
+            status: 429,
+            message: format!("OpenAI API error: {answer}"),
+            provider_message: self.0.to_string(),
+            hint: None,
+        })
+    }
+}
+
+/// A step that failed says why its provider refused it, and so does the AI Log of the call: a
+/// quota that is used up is no wrong key.
+#[tokio::test]
+async fn a_step_that_failed_says_what_its_provider_answered() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mut run = Run::new(pool).await?;
+    a_provider(&run.pool, "the project's", Some(run.project), true).await?;
+    run.executor = executor(&run.pool, Arc::new(Refusing("slow down")), None);
+    let result = run.step(json!({ "prompt": "What now?" })).await;
+    let said = Some("OpenAI API error: slow down");
+    assert!(!result.success);
+    assert_eq!(result.error_message.as_deref(), said);
+    let logged: Vec<Option<String>> =
+        sqlx::query_scalar(r#"SELECT "statusMessage" FROM "LlmLog" WHERE "projectId" = $1"#)
+            .bind(run.project)
+            .fetch_all(&run.pool)
+            .await?;
+    assert_eq!(logged, [said.map(str::to_string)]);
     Ok(())
 }
 

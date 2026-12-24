@@ -1553,6 +1553,7 @@ pub(super) fn queue_size_route(
 mod ai_and_analytics;
 mod core_and_notifications;
 mod runbook_and_jobs;
+mod runbook_step_context;
 mod shared_wiring;
 #[cfg(test)]
 #[path = "features_tests.rs"]
