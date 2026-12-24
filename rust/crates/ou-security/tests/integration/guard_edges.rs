@@ -9,7 +9,7 @@ use axum::routing::post;
 use axum::Router;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use flate2::write::GzEncoder;
+use flate2::write::{GzEncoder, ZlibEncoder};
 use flate2::Compression;
 use ou_security::*;
 use sha2::{Digest as _, Sha256};
@@ -26,6 +26,12 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 fn gzip(input: &[u8]) -> Result<Vec<u8>, std::io::Error> {
     let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(input)?;
+    encoder.finish()
+}
+
+fn deflate(input: &[u8]) -> Result<Vec<u8>, std::io::Error> {
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
     encoder.write_all(input)?;
     encoder.finish()
 }
@@ -231,9 +237,9 @@ async fn what_a_body_takes_is_known_before_it_is_unpacked() -> TestResult {
         ("", json.to_vec(), takes),
         ("identity", json.to_vec(), takes),
         ("gzip", gzip(json)?, takes),
+        ("deflate", deflate(json)?, takes),
         // Its route may unpack it.
         ("br", b"packed".to_vec(), the_most),
-        ("deflate", b"packed".to_vec(), the_most),
         ("br", Vec::new(), 0),
         ("gzip", Vec::new(), 0),
         // It says that it is JSON: each word counts as a value.
@@ -251,6 +257,7 @@ async fn what_a_body_takes_is_known_before_it_is_unpacked() -> TestResult {
         ("gzip", gzip(&[b' '; 1025])?, 413),
         ("", vec![b' '; 1025], 413),
         ("gzip", json.to_vec(), 400),
+        ("deflate", json.to_vec(), 400),
     ] {
         let refused = guard.receive(request(packing, &sent)?).await;
         let status = refused.err().map(|refused| refused.status().as_u16());
