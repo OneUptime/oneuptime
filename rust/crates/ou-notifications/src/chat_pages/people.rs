@@ -8,9 +8,11 @@ use uuid::Uuid;
 
 use super::about::unreadable;
 use super::text::{MentionedGroup, MentionedPerson};
-use super::{text_of, ChatPages, Row, MAX_ROWS};
+use super::{ChatPages, MAX_ROWS};
 use crate::chat_members::ChatRefusal;
+use crate::chat_reader::{id_of, text_of, Row};
 use crate::on_call_pages::PageTargets;
+use crate::workspace_refusal::workspace_display_name;
 
 /// Somebody a chat mentioned, with what tells who they are in OneUptime.
 #[derive(Debug, Clone)]
@@ -115,10 +117,10 @@ impl ChatPages<'_> {
                  AND "userId" IS NOT NULL AND "deletedAt" IS NULL
                ORDER BY "updatedAt""#,
         )
-        .bind(self.member.project_id)
+        .bind(self.reader.member.project_id)
         .bind(self.workspace.as_str())
         .bind(ids)
-        .fetch_all(self.pool)
+        .fetch_all(self.reader.pool)
         .await
         .map_err(|error| unreadable(&error))?;
         Ok(rows.into_iter().collect())
@@ -150,10 +152,10 @@ impl ChatPages<'_> {
                WHERE u."deletedAt" IS NULL
                  AND (u."_id" = ANY($2) OR LOWER(u."email") = ANY($3))"#,
         )
-        .bind(self.member.project_id)
+        .bind(self.reader.member.project_id)
         .bind(&ids)
         .bind(&emails)
-        .fetch_all(self.pool)
+        .fetch_all(self.reader.pool)
         .await
         .map_err(|error| unreadable(&error))?;
         let accounts: Vec<Account> = accounts
@@ -165,7 +167,7 @@ impl ChatPages<'_> {
                 is_member,
             })
             .collect();
-        let product = self.product_name;
+        let product = self.reader.product_name;
         for one in mentioned {
             let who = one
                 .name()
@@ -190,7 +192,7 @@ impl ChatPages<'_> {
                 }
                 None if one.connected_user_id.is_none() => named.not_told.push(format!(
                     "{product} can't tell who {who} is: their {} account isn't connected to {product}. Pick them below.",
-                    workspace_name(self.workspace)
+                    workspace_display_name(self.workspace)
                 )),
                 _ => named.not_told.push(format!(
                     "{who} isn't a member of this project, so {product} can't page them."
@@ -308,20 +310,6 @@ impl Account {
             .map(|text| text.trim())
             .find(|text| !text.is_empty())
     }
-}
-
-/// What a chat is called in a sentence.
-pub(crate) const fn workspace_name(workspace: WorkspaceType) -> &'static str {
-    match workspace {
-        WorkspaceType::Slack => "Slack",
-        WorkspaceType::MicrosoftTeams => "Microsoft Teams",
-        WorkspaceType::Mattermost => "Mattermost",
-        WorkspaceType::Matrix => "Matrix",
-    }
-}
-
-pub(super) fn id_of(row: &Row) -> Option<Uuid> {
-    Uuid::try_parse(text_of(row, "_id")?).ok()
 }
 
 /// The schedules a connected group follows.

@@ -123,7 +123,7 @@ fn said(body: &Value) -> String {
 }
 
 /// Looks again until there is something.
-async fn until<T, F>(what: &str, look: impl Fn() -> F) -> TestResult<T>
+pub(crate) async fn until<T, F>(what: &str, look: impl Fn() -> F) -> TestResult<T>
 where
     F: Future<Output = TestResult<Option<T>>>,
 {
@@ -363,40 +363,46 @@ impl Chat {
         assert_eq!(last["trigger_id"], "the-trigger");
         Ok(Form(last["view"].clone()))
     }
+}
 
+/// What a test of pages from a chat looks for.
+impl OnCallWorld {
     /// The alert called `title`, once it is there.
-    async fn alert(&self, title: &str) -> TestResult<Uuid> {
+    pub(crate) async fn alert_called(&self, title: &str) -> TestResult<Uuid> {
         until(&format!("the alert {title}"), || async {
             let id = sqlx::query_scalar(r#"SELECT "_id" FROM "Alert" WHERE "title" = $1"#);
-            Ok(id.bind(title).fetch_optional(&self.on_call.pool).await?)
+            Ok(id.bind(title).fetch_optional(&self.pool).await?)
         })
         .await
     }
 
-    async fn count(&self, table: &str) -> TestResult<i64> {
+    pub(crate) async fn count(&self, table: &str) -> TestResult<i64> {
         let count = sqlx::AssertSqlSafe(format!(r#"SELECT COUNT(*) FROM "{table}""#));
-        Ok(sqlx::query_scalar(count)
-            .fetch_one(&self.on_call.pool)
-            .await?)
+        Ok(sqlx::query_scalar(count).fetch_one(&self.pool).await?)
     }
 
     /// Whom a page about the record reached, by name, once it reached as many people.
-    async fn paged(&self, kind: Kind, record: Uuid, count: usize) -> TestResult<Vec<String>> {
-        let mut people = self.on_call.wait_for_people(kind, record, count).await?;
-        self.on_call.settle().await;
+    pub(crate) async fn paged(
+        &self,
+        kind: Kind,
+        record: Uuid,
+        count: usize,
+    ) -> TestResult<Vec<String>> {
+        let mut people = self.wait_for_people(kind, record, count).await?;
+        self.settle().await;
         people.sort();
         Ok(people)
     }
 
     /// An on-call schedule in which `person` is on call now, as the job that hands over says.
-    async fn schedule(&self, name: &str, person: Uuid) -> TestResult<Uuid> {
-        let schedule = self.on_call.schedule(name, &[person]).await?;
+    pub(crate) async fn on_call_now(&self, name: &str, person: Uuid) -> TestResult<Uuid> {
+        let schedule = self.schedule(name, &[person]).await?;
         sqlx::query(
             r#"UPDATE "OnCallDutyPolicySchedule" SET "currentUserIdOnRoster" = $2 WHERE "_id" = $1"#,
         )
         .bind(schedule)
         .bind(person)
-        .execute(&self.on_call.pool)
+        .execute(&self.pool)
         .await?;
         Ok(schedule)
     }
@@ -413,7 +419,7 @@ async fn a_page_from_the_form_opens_an_alert_and_starts_its_policy() -> TestResu
     sqlx::query(r#"UPDATE "OnCallDutyPolicy" SET "isArchived" = TRUE WHERE "name" = 'Retired'"#)
         .execute(&w.pool)
         .await?;
-    chat.schedule("Nightly", CAT).await?;
+    w.on_call_now("Nightly", CAT).await?;
     w.team("Database", &[DAN]).await?;
 
     // The command is answered at once, and opens the form.
@@ -450,15 +456,15 @@ async fn a_page_from_the_form_opens_an_alert_and_starts_its_policy() -> TestResu
             "pageMessage": "Write what the page is about.",
         } })
     );
-    assert_eq!(chat.count("Alert").await?, 0);
+    assert_eq!(w.count("Alert").await?, 0);
 
     let title = "Checkout is failing for everybody";
     assert_eq!(
         chat.submit(&form, &["Primary"], title).await?,
         json!({ "response_action": "clear" })
     );
-    let alert = chat.alert(title).await?;
-    assert_eq!(chat.paged(Kind::Alert, alert, 1).await?, ["Bob"]);
+    let alert = w.alert_called(title).await?;
+    assert_eq!(w.paged(Kind::Alert, alert, 1).await?, ["Bob"]);
     let (root_cause, severity): (String, Uuid) =
         sqlx::query_as(r#"SELECT "rootCause", "alertSeverityId" FROM "Alert" WHERE "_id" = $1"#)
             .bind(alert)
@@ -521,7 +527,7 @@ async fn a_form_pages_whomever_it_offers() -> TestResult {
     let chat = ou_testkit::or_skip!(Chat::new().await?);
     let w = &chat.on_call;
     w.policy("Primary", &[(&[BOB], 5)]).await?;
-    chat.schedule("Nightly", CAT).await?;
+    w.on_call_now("Nightly", CAT).await?;
     w.team("Database", &[FAY]).await?;
     chat.command("U0ADA", OPS, "page").await?;
     let form = chat.form(1).await?;
@@ -538,14 +544,14 @@ async fn a_form_pages_whomever_it_offers() -> TestResult {
     ] {
         let title = format!("For {}", picked.join(", "));
         chat.submit(&form, picked, &title).await?;
-        let alert = chat.alert(&title).await?;
+        let alert = w.alert_called(&title).await?;
         assert_eq!(
-            chat.paged(Kind::Alert, alert, people.len()).await?,
+            w.paged(Kind::Alert, alert, people.len()).await?,
             people,
             "{title}"
         );
     }
-    assert_eq!(chat.count("Alert").await?, 5);
+    assert_eq!(w.count("Alert").await?, 5);
     // The channel shows whom each page reaches: Ada is told only of the policies.
     let told = chat.slack.sent("chat.postEphemeral");
     let told: Vec<String> = told.iter().map(said).collect();
@@ -562,11 +568,12 @@ async fn a_form_pages_whomever_it_offers() -> TestResult {
 #[tokio::test]
 async fn a_command_that_says_it_all_pages_at_once() -> TestResult {
     let chat = ou_testkit::or_skip!(Chat::new().await?);
+    let w = &chat.on_call;
     // Cat's Slack account is not connected: her email address says who she is.
     let command = "page <@U0BOB|bob> <@U0CAT> Checkout is slow";
     assert_eq!(chat.command("U0ADA", OPS, command).await?, Value::Null);
-    let alert = chat.alert("Checkout is slow").await?;
-    assert_eq!(chat.paged(Kind::Alert, alert, 2).await?, ["Bob", "Cat"]);
+    let alert = w.alert_called("Checkout is slow").await?;
+    assert_eq!(w.paged(Kind::Alert, alert, 2).await?, ["Bob", "Cat"]);
     let shown = chat.slack.shown_in(OPS);
     assert_eq!(shown.len(), 1, "{shown:?}");
     assert!(
@@ -605,7 +612,7 @@ async fn a_command_that_says_it_all_pages_at_once() -> TestResult {
     );
     let message = element("Message").ok_or("no message")?;
     assert_eq!(message["element"]["initial_value"], "Search is slow");
-    assert_eq!(chat.count("Alert").await?, 1);
+    assert_eq!(w.count("Alert").await?, 1);
     Ok(())
 }
 
@@ -625,7 +632,7 @@ async fn a_page_in_an_incidents_channel_is_about_the_incident() -> TestResult {
 
     chat.command("U0ADA", WAR_ROOM, "page <@U0BOB> please look at the queue")
         .await?;
-    assert_eq!(chat.paged(Kind::Incident, incident, 1).await?, ["Bob"]);
+    assert_eq!(w.paged(Kind::Incident, incident, 1).await?, ["Bob"]);
     let run: (Option<Uuid>, Option<String>, bool) = sqlx::query_as(
         r#"SELECT "triggeredByUserId", "pageMessage", "isObserverPage"
            FROM "OnCallDutyPolicyExecutionLog" WHERE "triggeredByIncidentId" = $1"#,
@@ -653,17 +660,14 @@ async fn a_page_in_an_incidents_channel_is_about_the_incident() -> TestResult {
     assert_eq!(form.labels(), ["Who to page", "Page them as", "Message"]);
     let observers = "Observers: keep them informed";
     chat.submit(&form, &["Cat Stevens", observers], "").await?;
-    assert_eq!(
-        chat.paged(Kind::Incident, incident, 2).await?,
-        ["Bob", "Cat"]
-    );
+    assert_eq!(w.paged(Kind::Incident, incident, 2).await?, ["Bob", "Cat"]);
     let observed: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*) FROM "OnCallDutyPolicyExecutionLog" WHERE "isObserverPage""#,
     )
     .fetch_one(&w.pool)
     .await?;
     assert_eq!(observed, 1);
-    assert_eq!(chat.count("Alert").await?, 0);
+    assert_eq!(w.count("Alert").await?, 0);
 
     // Resolved while the form was open: nobody is paged about it, nor about something new.
     let resolved = State::Resolved;
@@ -682,7 +686,7 @@ async fn a_page_in_an_incidents_channel_is_about_the_incident() -> TestResult {
     );
     w.settle().await;
     assert_eq!(w.runs(Kind::Incident, incident).await?.len(), 2);
-    assert_eq!(chat.count("Alert").await?, 0);
+    assert_eq!(w.count("Alert").await?, 0);
     Ok(())
 }
 
@@ -706,8 +710,8 @@ async fn who_may_not_page_is_told() -> TestResult {
         "{told:?}"
     );
     w.settle().await;
-    assert_eq!(chat.count("Alert").await?, 0);
-    assert_eq!(chat.count("OnCallDutyPolicyExecutionLog").await?, 0);
+    assert_eq!(w.count("Alert").await?, 0);
+    assert_eq!(w.count("OnCallDutyPolicyExecutionLog").await?, 0);
     assert_eq!(chat.slack.sent("/answers").len(), 1);
     assert!(chat.slack.sent("views.open").is_empty());
     Ok(())
