@@ -195,6 +195,8 @@ Utan Group By är samma monitor en enda skalär: frågan slår ihop alla värdar
 
 Varje larm per grupp följer sin egen grupp. När värd A sjunker under tröskelvärdet igen löses dess larm av sig själv, och larmet för värd B förblir öppen tills värd B återhämtar sig. Att en grupp återhämtar sig stänger aldrig en annan grupps larm.
 
+En grupp som inte skickar något har inte återhämtat sig. När dess etiketter namnger en värd, ett kluster, en databas eller en annan resurs som OneUptime listar, och inget hörs från den resursen medan andra rapporterar, förblir dess larm öppet och monitorn behåller den status den fått av gruppen. Utvärderingen i monitorns loggar namnger resursen och sedan när den varit tyst. Larmet löses när resursen rapporterar igen och mår bra, när den arkiveras eller när den varit tyst i 24 timmar. En grupp som upphör medan dess resurs fortfarande rapporterar, som en borttagen pod eller en avmonterad disk, löses av sig själv. Med **Om ingen data** satt till **Treat As Zero** räknas en tyst grupp som 0, så dess larm löses, om inte även 0 uppfyller kriteriet.
+
 ### Många grupper på en gång
 
 En kontroll öppnar ett kriteriums larm för högst 50 grupper och dess incident för högst 50. När fler grupper hamnar över tröskelvärdet samtidigt, som när en nod går ner med alla sina poddar, får de första 50 sitt eget, och ett larm (eller en incident) till öppnas för resten: titeln säger hur många grupper det står för, och beskrivningen namnger dem. Medan det är öppet öppnar de grupperna inget eget, och det löses så snart ingen av dem är över tröskelvärdet längre. En grupp som hamnar över tröskelvärdet senare får sitt eget, som varje grupp.

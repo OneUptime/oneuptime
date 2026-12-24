@@ -281,7 +281,7 @@ Un monitor que no crea a partir de una plantilla empieza con dos criterios:
 | 2 | Comprobar si _nombre del monitor_ está en línea | La primera consulta tiene datos | Marca el monitor como **Operativo**. |
 
 > [!IMPORTANT]
-> Un valor de `0` es un dato, así que una métrica que a menudo vale cero, como los errores de red de una VM, no deja el monitor fuera de línea. Para alertar sobre un valor, parta de una plantilla o añada un criterio con un umbral. Cuando no llega ningún dato y ningún criterio coincide, el monitor mantiene su estado y los incidentes abiertos siguen abiertos: el silencio no es una recuperación. El tiempo en que OneUptime mismo no recibía datos nunca cuenta como ausencia de datos: una comprobación cuya ventana lo contiene espera, como explica [Cuando OneUptime no recibe datos](/docs/monitor/when-oneuptime-is-not-receiving).
+> Un valor de `0` es un dato, así que una métrica que a menudo vale cero, como los errores de red de una VM, no deja el monitor fuera de línea. Para alertar sobre un valor, parta de una plantilla o añada un criterio con un umbral. Cuando no llega ningún dato y ningún criterio coincide, el monitor mantiene su estado y los incidentes abiertos siguen abiertos: el silencio no es una recuperación. Lo mismo vale para un recurso que queda en silencio mientras otros informan, hasta que vuelve a informar, se archiva o lleva 24 horas en silencio. El tiempo en que OneUptime mismo no recibía datos nunca cuenta como ausencia de datos: una comprobación cuya ventana lo contiene espera, como explica [Cuando OneUptime no recibe datos](/docs/monitor/when-oneuptime-is-not-receiving).
 
 ## Terraform
 
