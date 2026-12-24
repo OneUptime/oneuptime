@@ -50,6 +50,8 @@ use ou_ee::marketplace_api::{
     marketplace_http_client, GoogleCloudEndpoints, GoogleCloudMarketplaceApi,
     GoogleServiceAccountKey, MARKETPLACE_HTTP_TIMEOUT,
 };
+use ou_ee::plan_change_notices::{OperatorSlack, SubscriptionNotices};
+use ou_notifications::slack::SlackClient;
 use ou_testkit::TestPgDatabase;
 use serde_json::{json, Value};
 use sqlx::{AssertSqlSafe, PgPool, Row};
@@ -71,6 +73,8 @@ struct Fakes {
     aws: FakeMarketplace,
     google: FakeMarketplace,
     stripe: MockStripe,
+    /// The channel where the people who run the server read of subscriptions.
+    slack: FakeMarketplace,
 }
 
 /// A server selling through Microsoft, AWS and Google Cloud, and the buyer: signed in, the
@@ -98,9 +102,15 @@ async fn spawn_with(
     let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(None);
     };
-    let store = PgMarketplaceStore::new(pool.clone());
     let ids = Identities::new();
     let fakes = Fakes::default();
+    let store = PgMarketplaceStore::new(pool.clone()).telling(SubscriptionNotices {
+        cache: None,
+        operator_slack: Some(OperatorSlack {
+            webhook: fakes.slack.serve().await?,
+            client: SlackClient::new("https://slack.test/api", false),
+        }),
+    });
     let buyer_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "User" (_id, version, email, slug, name)
@@ -112,11 +122,11 @@ async fn spawn_with(
     let buyer = ids.session_of(&buyer_id.to_string(), false)?;
     let project_id = Uuid::new_v4();
     sqlx::query(
-        r#"INSERT INTO "Project" (_id, version, name, slug, "paymentProviderPlanId",
+        r#"INSERT INTO "Project" (_id, version, name, slug, "paymentProviderPlanId", "planName",
                "paymentProviderSubscriptionId", "paymentProviderMeteredSubscriptionId",
                "paymentProviderSubscriptionStatus", "paymentProviderMeteredSubscriptionStatus")
-           VALUES ($1, 1, 'Acme Production', 'acme-production', 'plan_growth', 'sub_flat',
-                   'sub_metered', 'active', 'active')"#,
+           VALUES ($1, 1, 'Acme Production', 'acme-production', 'plan_growth', 'Growth',
+                   'sub_flat', 'sub_metered', 'active', 'active')"#,
     )
     .bind(project_id)
     .execute(&pool)
@@ -1006,7 +1016,8 @@ async fn a_purchase_is_refused_before_anything_is_activated_or_linked() -> TestR
 
 /// An AWS purchase whose agreement is active moves the buyer's project over even when Stripe
 /// will not end its card subscriptions, or cannot be asked: the marketplace bills it from now,
-/// and what is left of the card is logged for follow-up.
+/// and what is left of the card is logged for follow-up. The people who run the server read of
+/// the move, with the project's plan and status (#17389).
 #[tokio::test]
 async fn an_aws_purchase_moves_its_project_over_whatever_stripe_answers() -> TestResult {
     let Some((_db, world)) = spawn_with(|state| state.stripe = None).await? else {
@@ -1056,6 +1067,11 @@ async fn an_aws_purchase_moves_its_project_over_whatever_stripe_answers() -> Tes
             Some("active".to_string())
         )
     );
+    let told = format!(
+        "*Project Plan Changed:*\n*Project Name:* Acme Production\n*Project ID:* {}\n*Plan:* Growth\n*Subscription Status:* active",
+        world.project_id
+    );
+    assert_eq!(world.fakes.slack.slack_texts(1).await, [told]);
     Ok(())
 }
 

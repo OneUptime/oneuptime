@@ -135,9 +135,8 @@ async fn pg_billing_store_full_lifecycle_and_jobs() -> TestResult {
         store.find_project_by_customer_id("cus_alpha").await?,
         Some(p1)
     );
-    assert!(!store.can_use_pay_as_you_go(p1).await?);
 
-    // Payment method upsert (insert + update), list, PAYG allowed, detach.
+    // Payment method upsert (insert + update), list, detach.
     let pm_row = store
         .upsert_payment_method(p1, "cus_alpha", "pm_1", "card", "4242", true, now)
         .await?;
@@ -145,21 +144,18 @@ async fn pg_billing_store_full_lifecycle_and_jobs() -> TestResult {
         .upsert_payment_method(p1, "cus_alpha", "pm_1", "card", "4242", false, now)
         .await?;
     assert_eq!(pm_row, pm_row2);
-    assert!(store.can_use_pay_as_you_go(p1).await?);
     let methods = store.list_payment_methods(p1).await?;
     assert_eq!(methods.len(), 1);
     assert_eq!(methods[0].last4_digits, "4242");
     assert!(store.detach_payment_method("pm_1", now).await?);
-    assert!(!store.can_use_pay_as_you_go(p1).await?);
+    assert!(store.list_payment_methods(p1).await?.is_empty());
     assert!(!store.detach_payment_method("pm_missing", now).await?);
 
-    // Marketplace-billed project can also use PAYG without Stripe card.
+    // A cloud marketplace bills the other project.
     sqlx::query(r#"UPDATE "Project" SET "billingMarketplace" = 'aws' WHERE _id = $1"#)
         .bind(p2)
         .execute(&pool)
         .await?;
-    assert!(store.can_use_pay_as_you_go(p2).await?);
-    assert!(!store.can_use_pay_as_you_go(Uuid::new_v4()).await?);
 
     // Invoices upsert (insert + update) & list.
     let inv1 = store

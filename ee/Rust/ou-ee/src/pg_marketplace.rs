@@ -15,6 +15,7 @@ use crate::marketplace::{
     SelfHostedUsageState, SelfHostedUsageStore, StoredSelfHostedBilling,
     MARKETPLACE_PURCHASE_TTL_HOURS,
 };
+use crate::plan_change_notices::SubscriptionNotices;
 use async_trait::async_trait;
 use aws_lc_rs::digest;
 use axum::http::{header, StatusCode};
@@ -267,12 +268,29 @@ pub fn parse_marketplace_kind(raw: &str) -> Option<CloudMarketplaceKind> {
 #[derive(Debug, Clone)]
 pub struct PgMarketplaceStore {
     pool: PgPool,
+    /// Who hears that a purchase, and with it its project's subscription, changed.
+    notices: SubscriptionNotices,
 }
 
 impl PgMarketplaceStore {
     /// Creates a new store backed by `pool`.
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            notices: SubscriptionNotices::default(),
+        }
+    }
+
+    /// The same, telling `notices` of every purchase that changes a project's subscription.
+    #[must_use]
+    pub fn telling(mut self, notices: SubscriptionNotices) -> Self {
+        self.notices = notices;
+        self
+    }
+
+    /// Who hears that a purchase changed a project's subscription.
+    pub(crate) fn notices(&self) -> &SubscriptionNotices {
+        &self.notices
     }
 
     /// Returns the underlying PostgreSQL pool.
@@ -449,7 +467,7 @@ impl PgMarketplaceStore {
         .await
         .map_err(mp_err_str)?;
         if let (Some(status), Some(project_id)) = (new_status, project_id) {
-            set_marketplace_billing_status(&self.pool, project_id, status).await?;
+            set_marketplace_billing_status(&self.pool, &self.notices, project_id, status).await?;
         }
         Ok(Some((id, project_id)))
     }

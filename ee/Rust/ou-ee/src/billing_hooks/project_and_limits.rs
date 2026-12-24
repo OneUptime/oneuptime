@@ -124,6 +124,7 @@ async fn bill_last_usage(runtime: &BillingHookRuntime, pool: &PgPool, project_id
         plans: &runtime.plans,
         semaphore: &runtime.semaphore,
         cache: cache.as_ref(),
+        notices: &runtime.notices,
     };
     let Some(purchase) = billing.write_final_report_of_project(project_id).await else {
         return;
@@ -138,6 +139,7 @@ async fn bill_last_usage(runtime: &BillingHookRuntime, pool: &PgPool, project_id
             plans: &runtime.plans,
             semaphore: &runtime.semaphore,
             cache: cache.as_ref(),
+            notices: &runtime.notices,
         };
         billing.send_waiting_reports(&purchase).await;
     });
@@ -158,6 +160,7 @@ fn vercel_billing<'a>(
             plans: &runtime.plans,
             semaphore: &runtime.semaphore,
             cache: runtime.cache.as_deref().unwrap_or(local),
+            notices: &runtime.notices,
         },
         api: &vercel.api,
         encryption_secret: &vercel.encryption_secret,
@@ -214,9 +217,7 @@ impl CoreProjectBillingHooks for MarketplacePlanChanges {
             plans: &runtime.plans,
             mailer: settings.mailer.as_deref(),
             dashboard_url: &settings.dashboard_url,
-            cache: runtime.cache.clone(),
-            operator_slack_webhook: settings.operator_slack_webhook.as_deref(),
-            slack: &settings.slack,
+            subscriptions: &runtime.notices,
         }
         .after_plan_change(change)
         .await;

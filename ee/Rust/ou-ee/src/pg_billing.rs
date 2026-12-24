@@ -79,9 +79,6 @@ pub const ADMISSION_APPROVAL_TTL_SECS: u64 = 600;
 /// How long a negative pay-as-you-go verdict is kept in Valkey (1 minute).
 pub const ADMISSION_DENIAL_TTL_SECS: u64 = 60;
 
-/// How long a project's pay-as-you-go generation counter is kept in Valkey (24 hours).
-pub const ADMISSION_GENERATION_TTL_SECS: u64 = 86_400;
-
 /// How long a kept payment-method answer on `Project` is trusted before re-reading Stripe (24 hours).
 pub const KEPT_PAYMENT_METHOD_MAX_AGE_SECS: i64 = 86_400;
 

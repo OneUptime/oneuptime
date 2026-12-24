@@ -6,14 +6,20 @@
 //! hear what a downgrade stopped (`PlanDowngradeOwnerNotice.notifyIfStopped`), and the
 //! operator's Slack channel hears of the change (`sendSubscriptionChangeWebhookSlackNotification`,
 //! `OperatorSlackNotice.getProjectPlanChangedText`). None of it ever fails the change.
+//!
+//! All but the owners' notice is told of every other change of a project's subscription too
+//! ([`SubscriptionNotices`]): one that is reactivated, and one of a cloud marketplace that is
+//! linked, suspended, ended or active again.
 
-use crate::pg_billing::{BillingMailer, PgBillingStore, PgPayAsYouGoService};
+use crate::pg_billing::BillingMailer;
 use chrono::{DateTime, Utc};
 use ou_billing::SubscriptionPlans;
 use ou_cache::CacheBackend;
+use ou_config::EnvSource;
 use ou_db_pg::{PgService, PgServiceConfig, PlanType, SqlxPgExecutor};
 use ou_domain_core::billing_projects::PlanChanged;
 use ou_notifications::slack::SlackClient;
+use ou_telemetry::forget_billing_answer;
 use sqlx::PgPool;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -281,6 +287,143 @@ fn plan_type_of(plans: &SubscriptionPlans, plan_id: Option<&str>) -> Option<Plan
         .and_then(PlanType::parse)
 }
 
+/// Who hears that a project's subscription is another, or has another status: every server, which
+/// works out again whether the project may use what is billed by usage, and the people who run
+/// this one, in Slack. By default nobody. None of it ever fails or holds up the change.
+#[derive(Clone, Default)]
+pub struct SubscriptionNotices {
+    /// The cache every server's pay-as-you-go answer is shared in.
+    pub cache: Option<Arc<dyn CacheBackend>>,
+    /// The operator's Slack channel for subscription changes.
+    pub operator_slack: Option<OperatorSlack>,
+}
+
+/// A Slack channel of the operator's, and what posts to it.
+#[derive(Clone)]
+pub struct OperatorSlack {
+    pub webhook: String,
+    pub client: SlackClient,
+}
+
+/// Never prints the webhook: its address is the channel's credential.
+impl std::fmt::Debug for OperatorSlack {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OperatorSlack").finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for SubscriptionNotices {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SubscriptionNotices")
+            .field("has_cache", &self.cache.is_some())
+            .field("operator_slack", &self.operator_slack)
+            .finish()
+    }
+}
+
+impl SubscriptionNotices {
+    /// This server's: its `cache`, and the channel its settings name
+    /// (`NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE`).
+    pub fn from_env(env: &EnvSource, cache: Option<Arc<dyn CacheBackend>>) -> Self {
+        let webhook = env.get_non_empty("NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE");
+        Self {
+            cache,
+            operator_slack: webhook.map(|webhook| OperatorSlack {
+                webhook,
+                client: SlackClient::default(),
+            }),
+        }
+    }
+
+    /// The project's subscription is written: the pay-as-you-go answer from before is forgotten,
+    /// and the operator hears of the change, and of `not_cancelled`, the subscriptions it
+    /// replaced and could not cancel.
+    pub async fn subscription_changed(
+        &self,
+        pool: &PgPool,
+        project_id: Uuid,
+        not_cancelled: &[String],
+    ) {
+        forget_billing_answer(self.cache.as_deref(), &project_id.to_string()).await;
+        self.alert_on_subscriptions_pending_cancellation(project_id, not_cancelled);
+        self.send_plan_changed_to_slack(pool, project_id).await;
+    }
+
+    /// `alertOnSubscriptionsPendingCancellation`: subscriptions that were replaced and could not
+    /// be cancelled are still open at the payment provider, recorded against the project no more,
+    /// so somebody has to cancel them by hand.
+    fn alert_on_subscriptions_pending_cancellation(&self, project_id: Uuid, ids: &[String]) {
+        if ids.is_empty() {
+            return;
+        }
+        tracing::error!(
+            %project_id,
+            "Could not cancel subscriptions replaced by a plan change for project {project_id}. They are still open at the payment provider and have to be cancelled by hand: {}",
+            ids.join(", ")
+        );
+        if let Some(slack) = &self.operator_slack {
+            post_operator_slack(
+                slack,
+                subscriptions_pending_cancellation_text(project_id, ids),
+                "subscriptions a plan change could not cancel",
+                project_id,
+            );
+        }
+    }
+
+    /// `sendSubscriptionChangeWebhookSlackNotification`: the project read again, its plan and
+    /// status as they are now, posted to the operator's channel in the background, so the change
+    /// waits on no webhook.
+    async fn send_plan_changed_to_slack(&self, pool: &PgPool, project_id: Uuid) {
+        let Some(slack) = &self.operator_slack else {
+            return;
+        };
+        type ProjectRow = (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        );
+        let row: Result<Option<ProjectRow>, sqlx::Error> = sqlx::query_as(
+            r#"SELECT "name", "createdOwnerName", "createdOwnerEmail", "planName",
+                      "paymentProviderSubscriptionStatus"
+               FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .fetch_optional(pool)
+        .await;
+        let project = match row {
+            Ok(Some((name, owner_name, owner_email, plan_name, status))) => PlanChangedProject {
+                project_id,
+                name,
+                created_owner_name: owner_name,
+                created_owner_email: owner_email,
+                plan_name,
+                subscription_status: status,
+            },
+            Ok(None) => {
+                tracing::error!(
+                    "Project {project_id} is not on this server any more, so its plan change was not posted to Slack."
+                );
+                return;
+            }
+            Err(err) => {
+                tracing::error!(
+                    "Project {project_id} could not be read again to post its plan change to Slack: {err}"
+                );
+                return;
+            }
+        };
+        post_operator_slack(
+            slack,
+            project_plan_changed_text(&project),
+            "plan change",
+            project_id,
+        );
+    }
+}
+
 /// What the notices of a plan change are sent with.
 pub struct PlanChangeNotices<'a> {
     pub pool: &'a PgPool,
@@ -289,59 +432,29 @@ pub struct PlanChangeNotices<'a> {
     pub mailer: Option<&'a dyn BillingMailer>,
     /// The Dashboard's address, the owners' email links to.
     pub dashboard_url: &'a str,
-    /// The cache every server's pay-as-you-go answer is shared in.
-    pub cache: Option<Arc<dyn CacheBackend>>,
-    /// The operator's Slack channel for subscription changes
-    /// (`NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE`).
-    pub operator_slack_webhook: Option<&'a str>,
-    /// What posts to it.
-    pub slack: &'a SlackClient,
+    /// Who hears of every change of a project's subscription.
+    pub subscriptions: &'a SubscriptionNotices,
 }
 
-/// Never prints the webhook: its address is the channel's credential.
 impl std::fmt::Debug for PlanChangeNotices<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PlanChangeNotices")
             .field("dashboard_url", &self.dashboard_url)
             .field("has_mailer", &self.mailer.is_some())
-            .field(
-                "has_operator_slack_webhook",
-                &self.operator_slack_webhook.is_some(),
-            )
+            .field("subscriptions", self.subscriptions)
             .finish_non_exhaustive()
     }
 }
 
 impl PlanChangeNotices<'_> {
-    /// Everything a plan change tells, in Node's order: the pay-as-you-go answer, replaced
-    /// subscriptions that could not be cancelled, the owners' notice, then the operator's
-    /// Slack channel.
+    /// Everything a plan change tells: what every change of a subscription does, then the owners'
+    /// notice.
     pub async fn after_plan_change(&self, change: &PlanChanged) {
-        let store = Arc::new(PgBillingStore::new(self.pool.clone()));
-        PgPayAsYouGoService::new(store, self.cache.clone(), self.plans.clone())
-            .invalidate(change.project_id)
-            .await;
-        self.alert_on_subscriptions_pending_cancellation(change)
+        let not_cancelled = &change.subscription_ids_pending_cancellation;
+        self.subscriptions
+            .subscription_changed(self.pool, change.project_id, not_cancelled)
             .await;
         self.notify_if_stopped(change, Utc::now()).await;
-        self.send_plan_changed_to_slack(change.project_id).await;
-    }
-
-    /// `alertOnSubscriptionsPendingCancellation`: card subscriptions a plan change replaced and
-    /// could not cancel are still open at the payment provider, recorded against the project
-    /// no more, so somebody has to cancel them by hand.
-    async fn alert_on_subscriptions_pending_cancellation(&self, change: &PlanChanged) {
-        let ids = &change.subscription_ids_pending_cancellation;
-        log_subscriptions_pending_cancellation(change.project_id, ids);
-        if let Some(webhook) = self.operator_slack_webhook.filter(|_| !ids.is_empty()) {
-            post_operator_slack(
-                self.slack,
-                webhook,
-                subscriptions_pending_cancellation_text(change.project_id, ids),
-                "subscriptions a plan change could not cancel",
-                change.project_id,
-            );
-        }
     }
 
     /// `PlanDowngradeOwnerNotice.notifyIfStopped`: tells the project's owners what moving from
@@ -454,59 +567,6 @@ impl PlanChangeNotices<'_> {
         }
         Ok(())
     }
-
-    /// `sendSubscriptionChangeWebhookSlackNotification`: the project read again, its plan and
-    /// status as they are now, posted to the operator's channel in the background, so the plan
-    /// change waits on no webhook.
-    async fn send_plan_changed_to_slack(&self, project_id: Uuid) {
-        let Some(webhook) = self.operator_slack_webhook else {
-            return;
-        };
-        type ProjectRow = (
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-        );
-        let row: Result<Option<ProjectRow>, sqlx::Error> = sqlx::query_as(
-            r#"SELECT "name", "createdOwnerName", "createdOwnerEmail", "planName",
-                      "paymentProviderSubscriptionStatus"
-               FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(project_id)
-        .fetch_optional(self.pool)
-        .await;
-        let project = match row {
-            Ok(Some((name, owner_name, owner_email, plan_name, status))) => PlanChangedProject {
-                project_id,
-                name,
-                created_owner_name: owner_name,
-                created_owner_email: owner_email,
-                plan_name,
-                subscription_status: status,
-            },
-            Ok(None) => {
-                tracing::error!(
-                    "Project {project_id} is not on this server any more, so its plan change was not posted to Slack."
-                );
-                return;
-            }
-            Err(err) => {
-                tracing::error!(
-                    "Project {project_id} could not be read again to post its plan change to Slack: {err}"
-                );
-                return;
-            }
-        };
-        post_operator_slack(
-            self.slack,
-            webhook,
-            project_plan_changed_text(&project),
-            "plan change",
-            project_id,
-        );
-    }
 }
 
 /// A project, read again after its plan changed, as the operator's message names it.
@@ -579,18 +639,6 @@ pub fn project_plan_changed_text(project: &PlanChangedProject) -> String {
     lines.join("\n")
 }
 
-/// Names, in the server's log, the subscriptions a plan change or a reactivation replaced and
-/// could not cancel: the project names their replacements by now, so nothing else says them.
-pub(crate) fn log_subscriptions_pending_cancellation(project_id: Uuid, ids: &[String]) {
-    if !ids.is_empty() {
-        tracing::error!(
-            %project_id,
-            "Could not cancel subscriptions replaced by a plan change for project {project_id}. They are still open at the payment provider and have to be cancelled by hand: {}",
-            ids.join(", ")
-        );
-    }
-}
-
 /// `OperatorSlackNotice.getSubscriptionsPendingCancellationText`.
 pub fn subscriptions_pending_cancellation_text(project_id: Uuid, ids: &[String]) -> String {
     let ids: Vec<String> = ids.iter().map(|id| slack_text(id)).collect();
@@ -610,17 +658,10 @@ pub fn subscriptions_pending_cancellation_text(project_id: Uuid, ids: &[String])
 /// `OperatorSlackNotice.post`, in the background: a notice to the operator about what has
 /// happened already, so it never fails or holds up what it is about. One Slack did not take is
 /// logged.
-fn post_operator_slack(
-    slack: &SlackClient,
-    webhook_url: &str,
-    text: String,
-    about: &'static str,
-    project_id: Uuid,
-) {
-    let slack = slack.clone();
-    let webhook_url = webhook_url.to_string();
+fn post_operator_slack(slack: &OperatorSlack, text: String, about: &'static str, project_id: Uuid) {
+    let OperatorSlack { webhook, client } = slack.clone();
     tokio::spawn(async move {
-        if let Err(err) = slack.send_incoming_webhook(&webhook_url, &text, None).await {
+        if let Err(err) = client.send_incoming_webhook(&webhook, &text, None).await {
             tracing::error!(
                 project_id = %project_id,
                 "Error sending slack message for {about}: {err}"
