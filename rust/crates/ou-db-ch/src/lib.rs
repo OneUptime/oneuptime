@@ -44,7 +44,7 @@ pub use client::{
     is_permanent_clickhouse_insert_error, is_too_many_partitions_error, ClickHouseClient,
     ClickHouseConfig, ClickHouseError, JsonRowStream, RowDeletionKind, RowDeletionStatements,
     TableCompatibilityReport, WalFlushReport, DEFAULT_IDLE_CONNECTION_TTL,
-    DEFAULT_MAX_OPEN_CONNECTIONS,
+    DEFAULT_MAX_OPEN_CONNECTIONS, READ_TOOK_TOO_LONG,
 };
 pub use mutable_metric::{
     all_mutable_metric_names, insert_mutable_metric_points, is_mutable_metric_name,

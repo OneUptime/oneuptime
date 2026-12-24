@@ -18,6 +18,9 @@ use levels::Levels;
 
 /// Default Prometheus staleness lookback delta (5 minutes).
 pub(in crate::promql_loki) const DEFAULT_PROMQL_LOOKBACK_MS: i64 = 5 * 60_000;
+/// What a metric query that ran out of time is answered with.
+const READING_TOOK_TOO_LONG: &str =
+    "Reading the metrics took too long. Shorten the time range or add label matchers.";
 /// Default subquery step resolution (1 minute) when `[range:]` omits the step.
 pub(in crate::promql_loki) const DEFAULT_SUBQUERY_STEP_MS: i64 = 60_000;
 
@@ -41,7 +44,8 @@ pub enum PromEvalError {
 impl From<ClickHouseError> for PromEvalError {
     fn from(error: ClickHouseError) -> Self {
         if error.is_timeout() {
-            Self::Timeout(error.to_string())
+            crate::log_timeout(&error.to_string());
+            Self::Timeout(READING_TOOK_TOO_LONG.to_string())
         } else {
             Self::Internal(error.to_string())
         }

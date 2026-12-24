@@ -33,6 +33,11 @@ use std::time::{Duration, Instant};
 use thiserror::Error;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
+/// What the person who asked is told of a read that was stopped at its time limit (Node's
+/// `getTimeLimitMessage`): what to do about it, and nothing of where ClickHouse runs or of what
+/// it was sent, which [`ClickHouseError::Timeout`] holds.
+pub const READ_TOOK_TOO_LONG: &str = "This query took too long and was stopped before it finished. Try a shorter time range or more specific filters.";
+
 /// Errors returned by ClickHouse client, query compiler, or local-disk WAL operations.
 #[derive(Debug, Error)]
 pub enum ClickHouseError {

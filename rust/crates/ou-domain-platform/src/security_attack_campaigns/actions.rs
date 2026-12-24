@@ -36,7 +36,7 @@ use chrono::{DateTime, Duration, Utc};
 use ou_analytics_api::scope::TelemetryServiceFilter;
 use ou_db_ch::{
     format_clickhouse_datetime64, ChParamType, ClickHouseClient, ParamOptions, QuerySettings,
-    Statement, TimeoutOverflowMode,
+    Statement, TimeoutOverflowMode, READ_TOOK_TOO_LONG,
 };
 use ou_db_pg::{CreateBy, DbError, InteractionProps, PgRow, PgService};
 use ou_model_hooks::js;
@@ -161,9 +161,11 @@ pub async fn find_attack_campaigns(
         .await
         .map_err(|err| {
             if err.is_timeout() {
+                // Why is for the log: it names where ClickHouse runs.
+                tracing::warn!(error = %err, "the read of a campaign's addresses ran out of time");
                 PlatformError::Thrown {
                     code: ExceptionCode::QueryTimeoutException,
-                    message: err.to_string(),
+                    message: READ_TOOK_TOO_LONG.to_string(),
                 }
             } else {
                 PlatformError::Internal(err.to_string())
