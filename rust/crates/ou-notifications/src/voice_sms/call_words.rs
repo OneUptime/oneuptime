@@ -3,6 +3,8 @@
 
 use ou_i18n::{to_reader_language, ServerTranslator, DEFAULT_LANGUAGE};
 
+use crate::installation_brand::installation_brand;
+
 use super::{
     get_call_voice, get_call_voice_for_language, is_ssml_voice, CallSpeechOptions,
     GatewayInLanguage, Sender, TelephonyProviderKind, TwimlStep,
@@ -23,6 +25,13 @@ pub struct SpokenCall {
     pub in_language: Option<GatewayInLanguage>,
     /// How it is said when Twilio refuses to say it so: by another voice, in words for that one.
     pub otherwise: Option<Box<SpokenCall>>,
+}
+
+/// What a call says when nothing is known any more of what it was to say.
+pub(crate) fn words_of_an_unknown_call() -> String {
+    installation_brand()
+        .text("OneUptime alert notification.")
+        .into_owned()
 }
 
 /// How a call says the number of a record in a project without prefixes: "#42".
@@ -78,11 +87,12 @@ impl std::fmt::Debug for CallWords<'_> {
 impl CallWords<'_> {
     fn written(&self, language: &'static str, voice: Option<&'static str>) -> SpokenCall {
         let (plain, steps) = (self.write)(ServerTranslator::plain(Some(language)), voice);
+        let brand = installation_brand();
         SpokenCall {
             language,
             voice,
-            plain,
-            steps,
+            plain: brand.text(&plain).into_owned(),
+            steps: brand.steps(&steps),
             in_language: None,
             otherwise: None,
         }

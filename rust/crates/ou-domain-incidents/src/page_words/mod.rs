@@ -11,6 +11,7 @@ pub(crate) mod sms;
 
 use crate::policy_runs::execute_pending::PendingRecordKind;
 use ou_i18n::{fill_placeholders, isolate_value_for_reader, ServerTranslator};
+use ou_notifications::installation_brand;
 use std::borrow::Cow;
 
 /// What a policy pages again about: a record that somebody acknowledged and nobody resolved.
@@ -503,7 +504,8 @@ impl PageWords<'_> {
 
     /// The link of its chat message to the record.
     pub(crate) fn view(&self) -> String {
-        self.say("View {kind} in OneUptime", &[])
+        let view = self.say("View {kind} in OneUptime", &[]);
+        installation_brand().text(&view).into_owned()
     }
 
     /// The first line of the email of a page that somebody asked for: who paged whom about what,
