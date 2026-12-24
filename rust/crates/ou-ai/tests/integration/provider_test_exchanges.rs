@@ -309,6 +309,66 @@ async fn a_failed_test_shows_each_request_and_why_beside_its_verdict() -> TestRe
 }
 
 #[tokio::test]
+async fn claude_in_microsoft_foundry_is_tested_as_it_is_used() -> TestResult {
+    let fixture = Fixture::start().await?;
+    let provider = Uuid::new_v4();
+    fixture.providers.put_provider(LlmProviderRecord {
+        id: provider,
+        project_id: Some(Uuid::new_v4()),
+        llm_type: Some("AzureOpenAI".to_string()),
+        api_key: Some(API_KEY.to_string()),
+        base_url: Some(fixture.url("/anthropic")),
+        ..LlmProviderRecord::default()
+    });
+    fixture.reply(
+        StatusCode::OK,
+        json!({
+            "content": [{"type": "tool_use", "id": "toolu_1", "name": "connection_test_ping", "input": {}}],
+            "stop_reason": "tool_use"
+        }),
+    );
+
+    let (status, reply) = fixture.test(provider).await?;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["supportsToolCalling"], json!(true));
+    assert_eq!(
+        reply["message"],
+        json!("Connection successful. The LLM provider responded to a test prompt and used tool calling. Model Name is empty, so it used claude-sonnet-5-5, the provider's default.")
+    );
+    let exchange = &reply["exchanges"][0];
+    assert_eq!(
+        exchange["url"],
+        json!(fixture.url("/anthropic/v1/messages"))
+    );
+    // The dialog shows the header the key goes in, and never the key.
+    assert!(exchange["requestHeaders"]["x-api-key"].is_string());
+    assert!(!reply.to_string().contains(API_KEY));
+
+    // What a refusal says is of the resource: its deployments and its address, then its keys.
+    let not_found = json!({"type": "error", "error": {"type": "not_found_error", "message": "model: claude-sonnet-5-5"}});
+    fixture.reply(StatusCode::NOT_FOUND, not_found.clone());
+    fixture.reply(StatusCode::NOT_FOUND, not_found);
+    let (status, reply) = fixture.test(provider).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
+    assert_eq!(
+        reply["message"],
+        json!("This resource has no deployment named \"claude-sonnet-5-5\", or the Base URL is not its Anthropic API. Set Model Name to the deployment's name exactly as the Foundry portal shows it, and the Base URL to the resource's /anthropic address, such as https://<resource>.services.ai.azure.com/anthropic.\nAzure answered: model: claude-sonnet-5-5")
+    );
+    let refused = json!({"error": {"code": "401", "message": "Access denied due to invalid subscription key."}});
+    fixture.reply(StatusCode::UNAUTHORIZED, refused.clone());
+    fixture.reply(StatusCode::UNAUTHORIZED, refused);
+    let (_, reply) = fixture.test(provider).await?;
+    let message = reply["message"].as_str().unwrap_or_default();
+    assert!(
+        message.starts_with(
+            "Azure did not accept the API key. Copy KEY 1 or KEY 2 from the Keys and Endpoint page"
+        ),
+        "{message}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn an_unreachable_provider_says_why_no_answer_came() -> TestResult {
     let fixture = Fixture::start().await?;
     // Nothing listens on a port that was just let go.
