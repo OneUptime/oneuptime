@@ -6,9 +6,10 @@ use crate::props::{DbError, InteractionProps};
 use crate::query::{quote_ident, quote_table_ident};
 use crate::relation_id;
 use crate::unique_constraints::{
-    name_key_sql, normalize_unique_name_key, numbered_name, required_name_taken_refusal,
-    unique_column_by_specs, unique_columns_together_specs, unique_when_required_spec,
-    UniqueColumnBySpec, FREE_NAME_ATTEMPTS, REQUIRED_NAMES_RENAMED_TOGETHER_REFUSAL,
+    field_of_unique_columns, name_key_sql, normalize_unique_name_key, numbered_name,
+    required_name_taken_refusal, unique_column_by_specs, unique_columns_together_specs,
+    unique_when_required_spec, UniqueColumnBySpec, FREE_NAME_ATTEMPTS,
+    REQUIRED_NAMES_RENAMED_TOGETHER_REFUSAL,
 };
 use ou_schema_ir::{PgColumnDescriptor, PgTableDescriptor};
 use serde_json::{Map, Value};
@@ -154,10 +155,13 @@ impl PgService {
                 .has_unique_together_conflict(table, &pairs, exclude_id)
                 .await?
             {
-                let cols_joined = spec.columns.join(", ");
-                return Err(DbError::BadData(format!(
-                    "{singular} with the same {cols_joined} already exists."
-                )));
+                return Err(DbError::ValueTaken {
+                    message: spec.refusal.to_string(),
+                    key_columns: spec.columns.iter().map(ToString::to_string).collect(),
+                    constraint: None,
+                    field: field_of_unique_columns(spec.columns),
+                    taken_by: None,
+                });
             }
         }
 
@@ -1151,7 +1155,7 @@ mod tests {
             )
             .await;
         assert!(
-            matches!(dup_link, Err(DbError::BadData(ref m)) if m.contains("already exists")),
+            matches!(&dup_link, Err(DbError::ValueTaken { message, .. }) if message == "This API key already has this role."),
             "{dup_link:?}"
         );
         // Updating the same link row excludes itself.

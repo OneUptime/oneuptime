@@ -7,10 +7,11 @@
 //! what each resource's feed says of it in Node's words, and what a database and a queue record
 //! as their rules' own.
 
+use async_trait::async_trait;
 use ou_db_pg::{
-    find_column, find_relation, find_table, join_table_columns, AuditUpdate, CreateBy,
-    InteractionProps, PgHookRegistry, PgService, PgServiceConfig, RecordingAuditEmitter,
-    SqlxPgExecutor,
+    find_column, find_relation, find_table, join_table_columns, AuditUpdate, CreateBy, DbError,
+    HookContext, InteractionProps, ModelHooks, OnCreate, PgHookRegistry, PgService,
+    PgServiceConfig, RecordingAuditEmitter, SqlxPgExecutor,
 };
 use ou_model_hooks::resource_rules::{
     kinds_ruled_on_create, ruled_resource, run_resource_pass, ResourceRuleAction, ResourceRulePass,
@@ -220,7 +221,15 @@ fn service(pool: &PgPool) -> TestResult<PgService> {
 
 /// The same, with the audit log it tells.
 fn service_telling(pool: &PgPool, audit: Arc<RecordingAuditEmitter>) -> TestResult<PgService> {
-    let mut hooks = PgHookRegistry::new();
+    service_over(PgHookRegistry::new(), pool, audit)
+}
+
+/// The same, with the `hooks` a test registered beside.
+fn service_over(
+    mut hooks: PgHookRegistry,
+    pool: &PgPool,
+    audit: Arc<RecordingAuditEmitter>,
+) -> TestResult<PgService> {
     register_model_hooks(
         &mut hooks,
         &ModelHookDeps::new().with_postgres(pool.clone()),
@@ -742,6 +751,65 @@ async fn labels_a_rule_adds_are_told_to_the_audit_log_before_and_after() -> Test
     // A rule that adds nothing leaves no entry.
     run_resource_pass(&pool, &service, &dashboard, &pass).await?;
     assert_eq!(labels_told(&audit, &host).len(), 2);
+    Ok(())
+}
+
+/// Somebody else who adds the owner a rule is about to add, once the rule has read who owns the
+/// record.
+struct AddsTheOwnerFirst(PgPool);
+
+#[async_trait]
+impl ModelHooks for AddsTheOwnerFirst {
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let owner = Value::Object(create_by.data.clone());
+        seed_in(&self.0, ctx.table.table_name, None, owner)
+            .await
+            .map_err(|error| DbError::Database(error.to_string()))?;
+        Ok(OnCreate::new(create_by))
+    }
+}
+
+/// An owner who was added between the read and the write of a rule is one already (#18108): the
+/// rule adds the others, and nothing of it failed.
+#[tokio::test]
+async fn an_owner_added_while_the_rule_runs_is_no_failure() -> TestResult {
+    let Some((_db, pool)) = database().await? else {
+        return Ok(());
+    };
+    for kind_name in ["Host", "ServiceLevelObjective"] {
+        let kind = kind(kind_name)?;
+        let mut hooks = PgHookRegistry::new();
+        let somebody_else = Arc::new(AddsTheOwnerFirst(pool.clone()));
+        hooks.register_additional(&format!("{kind_name}OwnerUser"), somebody_else)?;
+        let service = service_over(hooks, &pool, Arc::default())?;
+        let id = create(&service, kind_name, row_of(kind, "web")).await?;
+        let rule = Rule::new(json!({ "name": "Every one" }))
+            .owners(&[ADA], &[TEAM])
+            .seed(&pool, &format!("{kind_name}OwnerRule"))
+            .await?;
+        let pass = ResourceRulePass {
+            kind,
+            action: ResourceRuleAction::AddOwners,
+            rule_id: rule.parse()?,
+            project_id: PROJECT.parse()?,
+            cursor: None,
+            notify_owners: true,
+            props: InteractionProps::for_user(BO, Some(PROJECT.to_string())),
+        };
+        let done = run_resource_pass(&pool, &service, &DashboardUrl::default(), &pass).await?;
+        assert_eq!(done.resources_failed, 0, "{kind_name}: {done:?}");
+        // The team: Ada was added by somebody else.
+        assert_eq!(done.items_added, 1, "{kind_name}: {done:?}");
+        for (column, owner) in [("userId", ADA), ("teamId", TEAM)] {
+            let owners = owners_of(&pool, kind, column, &id).await?;
+            let owners: Vec<&str> = owners.iter().map(|(id, ..)| id.as_str()).collect();
+            assert_eq!(owners, [owner], "{kind_name}");
+        }
+    }
     Ok(())
 }
 
