@@ -8,11 +8,11 @@ use ou_sip_gateway::client::{SipCallInput, SipCallResult};
 use ou_sip_gateway::inbound::SipInboundServer;
 use ou_sip_gateway::sdp::parse_sdp_answer;
 use ou_sip_gateway::sip_message::{serialize_sip_request, SipMessage};
-use ou_sip_gateway::transport::SipTransportKind;
+use ou_sip_gateway::transport::{SipEndpointConfig, SipTransportKind};
 use ou_sip_gateway::GatewayError;
 use tokio::task::JoinHandle;
 
-use super::lossy_udp::{answering, client, is_repeated, puts_through};
+use super::lossy_udp::{answering, calling_by, client, is_repeated, puts_through};
 use crate::common::telephone_system::Way::{FromGateway, ToGateway};
 use crate::common::telephone_system::{Fate, Phone, Telephone, TelephoneSystem};
 use crate::common::{port_of, udp, HttpRecorder, TestError, TestResult};
@@ -33,15 +33,15 @@ fn page(system: &TelephoneSystem) -> JoinHandle<Result<SipCallResult, GatewayErr
     })
 }
 
-const CALLER: &str = "caller@example.com";
+pub(super) const CALLER: &str = "caller@example.com";
 
 /// A caller who was put through to somebody.
-struct Conversation {
-    system: TelephoneSystem,
+pub(super) struct Conversation {
+    pub(super) system: TelephoneSystem,
     /// The telephone of the caller. That of the other one is the system's.
-    caller: Telephone,
+    pub(super) caller: Telephone,
     /// The call of the other one.
-    responder: String,
+    pub(super) responder: String,
     _gateway: SipInboundServer,
     _oneuptime: HttpRecorder,
 }
@@ -49,8 +49,17 @@ struct Conversation {
 impl Conversation {
     async fn start() -> Result<Self, TestError> {
         let system = TelephoneSystem::over_udp(Phone::PicksUp).await?;
+        let endpoint = system.endpoint();
+        Self::through(system, endpoint).await
+    }
+
+    /// One through a gateway that places its calls with `endpoint`, which is `system`.
+    pub(super) async fn through(
+        system: TelephoneSystem,
+        endpoint: SipEndpointConfig,
+    ) -> Result<Self, TestError> {
         let oneuptime = puts_through().await?;
-        let (gateway, address) = answering(&system, &oneuptime, None).await?;
+        let (gateway, address) = calling_by(endpoint, &oneuptime, None).await?;
         let caller = Telephone::new().await?;
         let sound = caller.describes("sendrecv");
         system.call_with(address, CALLER, Some(&sound)).await?;
