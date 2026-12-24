@@ -352,7 +352,14 @@ mod tests {
                 "no change",
             ])
         );
-        let nothing = leaving(&json!({ "_id": "e1", "changes": "no list" }));
-        assert_eq!(nothing, json!({ "_id": "e1", "changes": [] }));
+        let renamed = json!([{ "field": "name", "newValue": "Shop" }]);
+        for (stored, left) in [
+            (renamed.clone(), renamed),
+            (json!("no list"), json!([])),
+            (Value::Null, json!([])),
+        ] {
+            let left = json!({ "_id": "e1", "changes": left });
+            assert_eq!(leaving(&json!({ "_id": "e1", "changes": stored })), left);
+        }
     }
 }
