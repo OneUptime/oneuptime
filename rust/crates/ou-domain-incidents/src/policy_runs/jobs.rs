@@ -41,6 +41,7 @@ use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_auth::joined_and_left::{MemberJoined, MembersLeft, MEMBERS_LEFT_JOB, MEMBER_JOINED_JOB};
 use ou_auth::member_set_up::{NewMember, SET_UP_JOB};
+use ou_auth::way_to_be_paged::{WayToBePaged, GIVE_RULES_JOB};
 use ou_cache::redis_semaphore::Semaphore;
 use ou_crypto::decrypt_with_rotation;
 use ou_jobs::PgJobQueue;
@@ -94,12 +95,13 @@ fn holidays_digest(holidays: &[(String, String, String)]) -> String {
 pub const REFRESH_HOLIDAY_CALENDARS: &str = "OnCallDutySchedule:RefreshHolidayCalendars";
 
 /// The jobs of on-call policies that Node's catalog does not have. The first three tell people
-/// which policies page them; the last sees to it that a page can reach somebody at all.
-static JOBS_NODE_DID_NOT_HAVE: [JobSpec; 4] = [
+/// which policies page them; the others see to it that a page can reach somebody at all.
+static JOBS_NODE_DID_NOT_HAVE: [JobSpec; 5] = [
     of_people(TELL_ADDED_OR_REMOVED_JOB),
     of_people(MEMBER_JOINED_JOB),
     of_people(MEMBERS_LEFT_JOB),
     of_people(SET_UP_JOB),
+    of_people(GIVE_RULES_JOB),
 ];
 
 /// A job about the people whom policies page, when something queues it.
@@ -171,10 +173,10 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
     );
     for job in &JOBS_NODE_DID_NOT_HAVE {
         let deps = deps.clone();
-        let executor: Arc<dyn DomainJobExecutor> = if job.name == SET_UP_JOB {
-            Arc::new(SetUpWhoJoined { deps })
-        } else {
-            Arc::new(TellWhomPoliciesPage { deps })
+        let executor: Arc<dyn DomainJobExecutor> = match job.name {
+            SET_UP_JOB => Arc::new(SetUpWhoJoined { deps }),
+            GIVE_RULES_JOB => Arc::new(GiveDefaultRules { deps }),
+            _ => Arc::new(TellWhomPoliciesPage { deps }),
         };
         registry.register_job(job.name, executor);
     }
@@ -987,6 +989,31 @@ impl DomainJobExecutor for SetUpWhoJoined {
         Ok(JobExecutionResult {
             records_processed: 1,
             summary: format!("{}: set up a member of a project", spec.name),
+        })
+    }
+}
+
+/// Gives a notification method that was verified its default rules, where that could not be done
+/// right then: a page reaches it once this is done.
+#[derive(Debug)]
+struct GiveDefaultRules {
+    deps: ExecutorDeps,
+}
+
+#[async_trait]
+impl DomainJobExecutor for GiveDefaultRules {
+    async fn execute(
+        &self,
+        spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let data = ctx.payload.get("data").unwrap_or(&serde_json::Value::Null);
+        let way = WayToBePaged::deserialize(data).map_err(failed)?;
+        let given = way.give_rules_later(&self.deps.pool, Some(&*self.deps.service));
+        given.await.map_err(failed)?;
+        Ok(JobExecutionResult {
+            records_processed: 1,
+            summary: format!("{}: gave a notification method its rules", spec.name),
         })
     }
 }

@@ -16,9 +16,11 @@ use axum::http::{Method, Request, StatusCode, Uri};
 use axum::{Json, Router};
 use chrono::{DateTime, Duration, Utc};
 use http_body_util::BodyExt;
+use ou_auth::way_to_be_paged::GIVE_RULES_JOB;
 use ou_base_api::router::{BaseApiConfig, BaseApiRouter};
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
 use ou_cache::redis_semaphore::Semaphore;
+use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
 use ou_db_pg::testing::RecordedChannels;
 use ou_db_pg::workspace_messaging::{WorkspaceAccount, WorkspaceMessagingRelay, WorkspaceType};
@@ -48,7 +50,11 @@ use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::messaging_push::WhatsAppClient;
 use ou_testkit::TestPgDatabase;
+use ou_workers::catalog::{DomainExecutorRegistry, JobExecutionResult};
+use ou_workers::cron::{HandlerError, WorkerJobContext};
+use ou_workers::execution::JobDeadline;
 use ou_workers::user_notifications::{ChannelDispatcher, UserNotificationService};
+use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::{AssertSqlSafe, PgPool};
@@ -770,6 +776,76 @@ async fn an_incident_pages_by_a_method_added_later_too_pg() -> TestResult {
     let emails = server.mailbox.0.lock().clone();
     let emails: Vec<&str> = emails.iter().map(|it| it.to.as_str()).collect();
     assert_eq!(emails, ["ana@example.com"]);
+    Ok(())
+}
+
+impl Server {
+    /// Runs the jobs that wait to give methods their default rules, as the worker does.
+    async fn run_rule_jobs(&self) -> TestResult<Vec<Result<JobExecutionResult, HandlerError>>> {
+        let cache = Arc::new(LocalCacheBackend::new(16));
+        let deps = ExecutorDeps::new(self.pool.clone(), Arc::clone(&self.service), cache);
+        let mut registry = DomainExecutorRegistry::ported_only();
+        ou_domain_incidents::register_executors(&mut registry, &deps);
+        let mut jobs = registry.extra_jobs().iter().copied();
+        let spec = jobs
+            .find(|job| job.name == GIVE_RULES_JOB)
+            .ok_or("the server has no such job")?;
+        let waiting: Vec<Value> = sqlx::query_scalar(
+            r#"SELECT "payload" FROM "ou_jobs" WHERE "payload"->>'jobName' = $1"#,
+        )
+        .bind(GIVE_RULES_JOB)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut done = Vec::new();
+        for payload in waiting {
+            let deadline = JobDeadline::none();
+            let ctx = WorkerJobContext::new(spec.name, spec.queue, payload, deadline);
+            done.push(registry.resolve(spec).execute(spec, &ctx).await);
+        }
+        Ok(done)
+    }
+}
+
+/// Somebody who adds a webhook while the database takes no rules is paged by it all the same: a
+/// job is saved with the webhook, and is tried until its rules are there, by the project's default
+/// ladder once that can be read again (#18856).
+#[tokio::test]
+async fn a_method_added_while_the_database_fails_gets_its_rules_later_pg() -> TestResult {
+    let Some(server) = Server::start().await? else {
+        return Ok(());
+    };
+    server.add_severities().await?;
+    server
+        .sql(format!(
+            r#"UPDATE "Project" SET "defaultPagingLadder" =
+                 '[{{"channel": "Webhook", "notifyAfterMinutes": 5}}]' WHERE "_id" = '{PROJ}';
+               CREATE FUNCTION no_room() RETURNS trigger LANGUAGE plpgsql
+                 AS $$ BEGIN RAISE EXCEPTION 'could not extend file: No space left'; END $$;
+               CREATE TRIGGER no_room BEFORE INSERT ON "UserNotificationRule"
+                 FOR EACH ROW EXECUTE FUNCTION no_room();"#
+        ))
+        .await?;
+    let hook = json!({ "name": "Pager", "webhookUrl": "https://93.184.216.34/page" });
+    let (status, answer) = server
+        .add("user-webhook", Caller::Member(ANA), method_of(ANA, hook))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let id: Uuid = answer["_id"].as_str().unwrap_or_default().parse()?;
+
+    let ladder_away = r#"DROP TRIGGER no_room ON "UserNotificationRule";
+         ALTER TABLE "Project" RENAME COLUMN "defaultPagingLadder" TO "ladder""#;
+    server.sql(ladder_away.to_string()).await?;
+    let tried = server.run_rule_jobs().await?;
+    assert_eq!((tried.len(), tried[0].is_err()), (1, true));
+    assert_eq!(server.rules_of(id).await?, []);
+
+    let ladder_back = r#"ALTER TABLE "Project" RENAME COLUMN "ladder" TO "defaultPagingLadder""#;
+    server.sql(ladder_back.to_string()).await?;
+    let tried = server.run_rule_jobs().await?;
+    assert_eq!((tried.len(), tried[0].is_ok()), (1, true));
+    assert_eq!(server.rules_of(id).await?, rules_at(&[5], None));
+    // The job is done, and off the queue.
+    assert!(server.run_rule_jobs().await?.is_empty());
     Ok(())
 }
 
