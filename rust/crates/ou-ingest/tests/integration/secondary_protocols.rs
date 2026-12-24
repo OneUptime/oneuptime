@@ -1270,7 +1270,7 @@ async fn pyroscope_specialized_feeds_and_telemetry_writer_endpoints() -> TestRes
                 .uri("/kubernetes-cost/ingest")
                 .header("x-oneuptime-token", "srv-secret")
                 .body(Body::from(
-                    r#"{"clusterName":"prod-eks","allocations":[{"namespace":"payments","totalCost":12.34}]}"#,
+                    r#"{"clusterName":"prod-eks","allocations":[{"windowStart":"2026-12-19T08:00:00Z","windowEnd":"2026-12-19T09:00:00Z","namespace":"payments","totalCost":12.34}]}"#,
                 ))?,
         )
         .await?

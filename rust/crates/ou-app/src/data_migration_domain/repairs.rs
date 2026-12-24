@@ -3,6 +3,7 @@
 
 mod device_addresses;
 mod first_metrics;
+mod kubernetes_costs;
 mod record_actors;
 mod rum_recordings;
 
@@ -39,6 +40,7 @@ pub(super) async fn run_repair(name: &str, deps: &ExecutorDeps) -> Option<Result
         "Repair:OwnMeasurementsAreNobodysFirstMetrics" => {
             Some(first_metrics::take_back_marks(deps).await)
         }
+        "Repair:KubernetesCostsCountedOnce" => Some(kubernetes_costs::count_once(deps).await),
         "Repair:SnmpTrapsFiledUnderTheirServices" => {
             Some(file_snmp_traps_under_their_services(deps).await)
         }
@@ -96,10 +98,28 @@ async fn file_snmp_traps_under_their_services(deps: &ExecutorDeps) -> Result<(),
     Ok(())
 }
 
+/// Changes or deletes rows of `table` on every server that holds some, in the background.
+async fn change_rows(deps: &ExecutorDeps, table: &str, change: &str) -> Result<(), String> {
+    let clickhouse = clickhouse_of(deps)?;
+    let (database, cluster) = (clickhouse.database(), cluster_of(deps));
+    clickhouse
+        .execute_on_server_with_settings(
+            &format!("ALTER TABLE {database}.{table}Local ON CLUSTER '{cluster}' {change}"),
+            &[
+                ("mutations_sync", "0"),
+                // What a change reads of the table are rows nothing writes any more.
+                ("allow_nondeterministic_mutations", "1"),
+            ],
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
 /// Security events an earlier build gave 30 days stay as long as their project keeps them, where
 /// that is longer.
 async fn keep_security_events_as_long_as_their_project(deps: &ExecutorDeps) -> Result<(), String> {
-    let clickhouse = clickhouse_of(deps)?;
+    let clickhouse = clickhouse_of(deps)?.reading_from_primary();
     let database = clickhouse.database();
     let projects = clickhouse
         .execute(&format!(
@@ -116,22 +136,15 @@ async fn keep_security_events_as_long_as_their_project(deps: &ExecutorDeps) -> R
         }
     }
 
-    let cluster = cluster_of(deps);
     for projects in kept_longer.chunks(PROJECTS_PER_STATEMENT) {
         let ids: Vec<String> = projects.iter().map(|(id, _)| format!("'{id}'")).collect();
         let days: Vec<String> = projects.iter().map(|(_, days)| days.to_string()).collect();
         let (ids, days) = (ids.join(", "), days.join(", "));
-        clickhouse
-            .execute_on_server_with_settings(
-                &format!(
-                    "ALTER TABLE {database}.SecurityEventItemV1Local ON CLUSTER '{cluster}' \
-                     UPDATE retentionDate = createdAt + toIntervalDay(transform(projectId, [{ids}], [{days}], {FORMER_RETENTION_DAYS})) \
-                     WHERE projectId IN ({ids}) AND {FILED_UNDER_THEIR_PROJECT}"
-                ),
-                &[("mutations_sync", "0")],
-            )
-            .await
-            .map_err(|error| error.to_string())?;
+        let change = format!(
+            "UPDATE retentionDate = createdAt + toIntervalDay(transform(projectId, [{ids}], [{days}], {FORMER_RETENTION_DAYS})) \
+             WHERE projectId IN ({ids}) AND {FILED_UNDER_THEIR_PROJECT}"
+        );
+        change_rows(deps, "SecurityEventItemV1", &change).await?;
     }
     tracing::info!(
         projects = kept_longer.len(),

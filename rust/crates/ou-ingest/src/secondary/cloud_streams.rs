@@ -828,7 +828,6 @@ async fn ingest_and_note_firehose_batch(
             &conn.connection_id,
             (!service_name.is_empty()).then_some(service_name),
             &req,
-            false,
             total_decoded as u64,
         )
         .await
@@ -1519,7 +1518,7 @@ impl AzureEventHubsProcessor {
             }
         };
         let metric_rows =
-            materialize_otlp_metrics_to_json(project_id, &metrics_req, None, None, now, false);
+            materialize_otlp_metrics_to_json(project_id, &metrics_req, None, None, now);
 
         write_ch_rows(self.buffer.as_ref(), "LogItemV3", &log_rows).await?;
         write_ch_rows(self.buffer.as_ref(), "MetricItemV3", &metric_rows).await?;
