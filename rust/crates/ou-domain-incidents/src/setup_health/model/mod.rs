@@ -160,6 +160,8 @@ string_enum! {
         CloudConnectionFailed => "cloud_connection_failed",
         /// A security connection failed.
         SecurityEventConnectionFailed => "security_event_connection_failed",
+        /// A SIEM does not get every security event.
+        SecurityEventDestinationFailed => "security_event_destination_failed",
         /// A data connection failed.
         DataConnectionFailed => "data_connection_failed",
         /// An agent is outdated.
@@ -204,6 +206,7 @@ pub const CHECK_ORDER: &[Check] = &[
     Check::DockerHostDisconnected,
     Check::CloudConnectionFailed,
     Check::SecurityEventConnectionFailed,
+    Check::SecurityEventDestinationFailed,
     Check::DataConnectionFailed,
     Check::StatusPageShowsNoMonitor,
     Check::StatusPageDomainNotVerified,
@@ -280,6 +283,8 @@ string_enum! {
         CloudConnection => "CloudConnection",
         /// A security event connection.
         SecurityEventConnection => "SecurityEventConnection",
+        /// A SIEM security events are sent to.
+        SecurityEventDestination => "SecurityEventDestination",
         /// A data connection.
         DataBiConnection => "DataBiConnection",
     }
@@ -594,6 +599,9 @@ pub const WORDS_CLOUD_CONNECTION_FAILED: &str =
 /// `securityEventConnectionFailed`.
 pub const WORDS_SECURITY_EVENT_CONNECTION_FAILED: &str =
     "Security connection {{connection}} failed its last sync.";
+/// `securityEventDestinationFailed`.
+pub const WORDS_SECURITY_EVENT_DESTINATION_FAILED: &str =
+    "SIEM destination {{connection}} does not get every security event.";
 /// `dataConnectionFailed`.
 pub const WORDS_DATA_CONNECTION_FAILED: &str =
     "Data connection {{connection}} failed its last sync.";
@@ -1432,7 +1440,8 @@ pub struct ConnectionFact {
     pub id: String,
     /// Its name.
     pub name: String,
-    /// `CloudConnection`, `SecurityEventConnection` or `DataBiConnection`.
+    /// `CloudConnection`, `SecurityEventConnection`, `SecurityEventDestination` or
+    /// `DataBiConnection`.
     pub kind: RecordKind,
     /// Whether it is turned on.
     pub is_enabled: bool,

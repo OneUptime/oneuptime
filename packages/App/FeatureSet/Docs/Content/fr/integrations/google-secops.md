@@ -260,7 +260,9 @@ Sous **Ce qu'il faut envoyer**, gardez **Détections uniquement**, c'est-à-dire
 
 - Une destination envoie les événements qui arrivent à partir du moment où elle est enregistrée, jamais l'historique du projet, et envoie les nouveaux chaque minute.
 - Les alertes que OneUptime a importées de Google SecOps ne lui sont jamais renvoyées.
-- Quand Google SecOps ne répond pas ou refuse un lot, la destination garde sa place et réessaie à l'exécution suivante. Son **Statut** indique alors **En échec**, et **Voir l'erreur** montre ce qu'a répondu Google SecOps.
+- Un événement que Google SecOps refuse est nommé dans **Voir l'erreur**, et le **Statut** indique **Certains événements non envoyés**. OneUptime le renvoie au bout de cinq minutes, puis moins souvent, pendant 7 jours au plus ; jusqu'à 200 événements attendent à la fois.
+- Quand Google SecOps ne répond pas, ou refuse les paramètres ou tous les événements, la destination garde sa place et réessaie à l'exécution suivante. Son **Statut** indique alors **En échec**, et **Voir l'erreur** montre ce qu'a répondu Google SecOps. Au bout d'une heure, vos Administrateurs de la sécurité, ou vos Propriétaires du projet s'il n'y en a aucun, reçoivent un e-mail.
+- Ce qui est arrivé il y a plus d'un jour et n'a pas encore pu être envoyé ne l'est plus. **Voir l'erreur** indique combien d'événements c'était et quand ils sont arrivés.
 
 ## Dépannage
 

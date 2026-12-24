@@ -68,6 +68,7 @@ fn setup_health_service_covers_eviction_pool_of_table_of_and_id_of() {
         RecordKind::DockerHost,
         RecordKind::CloudConnection,
         RecordKind::SecurityEventConnection,
+        RecordKind::SecurityEventDestination,
         RecordKind::DataBiConnection,
     ] {
         assert!(table_of(kind).is_some());

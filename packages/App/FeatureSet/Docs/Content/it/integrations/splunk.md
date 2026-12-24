@@ -167,7 +167,10 @@ Fai clic su **Invia un evento di prova**: un evento informativo arriva a Splunk 
 :::
 
 - L'**URL HEC** deve usare `https`, con un certificato di cui OneUptime si fida: i controlli del certificato non vengono mai saltati.
-- Gli eventi partono in lotti di massimo 500. Un evento che Splunk rifiuta viene escluso e indicato in **Visualizza errore**, un collector occupato (`503`) viene riprovato, e un token o un indice rifiutato ferma l'invio finché non lo correggi.
+- Gli eventi partono in lotti di massimo 500, e un collector occupato (`503`) viene riprovato.
+- Un evento che Splunk rifiuta viene indicato in **Visualizza errore**, e lo **Stato** indica **Alcuni eventi non inviati**. OneUptime lo invia di nuovo dopo cinque minuti, poi meno spesso, per un massimo di 7 giorni; attendono fino a 200 eventi alla volta.
+- Quando Splunk non risponde, o rifiuta le impostazioni o tutti gli eventi, la destinazione mantiene la sua posizione e riprova all'esecuzione successiva. Il suo **Stato** indica **In errore**, e **Visualizza errore** mostra cosa ha risposto Splunk. Dopo un'ora, i tuoi Amministratori della sicurezza, o i tuoi Proprietari del progetto se non ce ne sono, ricevono un'email.
+- Ciò che è arrivato da più di un giorno e non è stato ancora possibile inviare non viene più inviato. **Visualizza errore** indica quanti eventi erano e quando sono arrivati.
 - I notable event che OneUptime ha importato da Splunk non gli vengono mai rimandati.
 
 ## Risoluzione dei problemi

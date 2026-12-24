@@ -740,6 +740,11 @@ pub(super) async fn read_connections(
             "lastError",
             "the security event connections",
         ),
+        RecordKind::SecurityEventDestination => (
+            "SecurityEventDestination",
+            "lastError",
+            "the SIEM destinations",
+        ),
         RecordKind::DataBiConnection => (
             "DataBiConnection",
             "lastSyncError",
@@ -832,6 +837,10 @@ pub(super) async fn read_fleet(
         fleet
             .connections
             .extend(attempt("the security event connections", found, Vec::new()).await);
+        let found = read_connections(pool, project, RecordKind::SecurityEventDestination);
+        fleet
+            .connections
+            .extend(attempt("the SIEM destinations", found, Vec::new()).await);
     }
     if is(ProductKey::DataObservability) {
         let found = read_connections(pool, project, RecordKind::DataBiConnection);

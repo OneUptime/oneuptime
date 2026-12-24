@@ -224,7 +224,10 @@ Het voorbeeldbestand, één rij met elke kolom van de tabel:
 ]
 ```
 
-- De Logs Ingestion API neemt tot 1 MB per aanroep aan, dus rijen gaan in batches van maximaal 500. Een batch die Azure weigert, wordt gesplitst totdat de rij die het niet aanneemt is gevonden en weggelaten, en throttling (`429`) wordt opnieuw geprobeerd.
+- De Logs Ingestion API neemt tot 1 MB per aanroep aan, dus rijen gaan in batches van maximaal 500. Een batch die Azure weigert, wordt gesplitst totdat de rij die het niet aanneemt is gevonden, en throttling (`429`) wordt opnieuw geprobeerd.
+- Een gebeurtenis die Azure weigert, wordt genoemd in **Fout bekijken**, en de **Status** staat op **Sommige gebeurtenissen niet verzonden**. OneUptime verzendt haar na vijf minuten opnieuw, daarna minder vaak, maximaal 7 dagen lang; er wachten maximaal 200 gebeurtenissen tegelijk.
+- Als Azure niet antwoordt, of de instellingen of elke gebeurtenis weigert, houdt de bestemming haar plaats vast en probeert ze het bij de volgende run opnieuw. Haar **Status** staat dan op **Mislukt**, en **Fout bekijken** laat zien wat Azure antwoordde. Na een uur krijgen je Beveiligingsbeheerders, of je Projecteigenaren als die er niet zijn, een e-mail.
+- Wat meer dan een dag geleden is binnengekomen en nog niet verzonden kon worden, wordt niet meer verzonden. **Fout bekijken** zegt hoeveel gebeurtenissen dat waren en wanneer ze binnenkwamen.
 - Een `403` betekent dat de toepassing **Monitoring Metrics Publisher** op de regel mist, en een `404` een verkeerde onveranderlijke ID of stream.
 - Incidenten die OneUptime uit Microsoft Sentinel heeft geïmporteerd, worden nooit naar Microsoft Sentinel teruggestuurd.
 
