@@ -816,7 +816,8 @@ async fn a_posted_form_is_read_as_express_reads_it() -> TestResult {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let refusal: Value = serde_json::from_slice(&refusal)?;
     let message = refusal["message"].as_str().unwrap_or_default();
-    assert!(message.starts_with("Invalid JSON body: "), "{message}");
+    let not_json = "The request body is not valid JSON, ";
+    assert!(message.starts_with(not_json), "{message}");
 
     let fields = [("token", token), ("signature", signature)];
     let (status, _, page) = app.post_form(&uri, &fields).await?;

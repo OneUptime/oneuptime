@@ -1385,7 +1385,7 @@ async fn every_route_answers_a_bad_body_a_bad_key_and_a_failed_statement(
         assert!(
             message
                 .as_str()
-                .is_some_and(|m| m.starts_with("Invalid JSON body: ")),
+                .is_some_and(|m| m.starts_with("The request body is not valid JSON, ")),
             "{method} {uri} {message}"
         );
 

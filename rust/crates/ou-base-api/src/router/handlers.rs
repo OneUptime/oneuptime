@@ -3,6 +3,7 @@
 use super::*;
 use ou_config::each_once;
 use ou_db_pg::PgRow;
+use ou_security::request_body::BodyRefusal;
 use ou_wire::WireError;
 use std::cell::Cell;
 
@@ -45,7 +46,7 @@ pub(super) fn parse_record_body(
 }
 
 fn sanitized(read: serde_json::Result<Value>) -> Result<Map<String, Value>, DbError> {
-    let mut raw = read.map_err(|e| DbError::BadData(format!("Invalid JSON body: {e}")))?;
+    let mut raw = read.map_err(|_| DbError::BadData(BodyRefusal::NotJson.to_string()))?;
     read_whole_numbers(&mut raw);
     let wire = deserialize_value(&raw, false).map_err(|refused| {
         DbError::BadData(match refused {
