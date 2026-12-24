@@ -2,7 +2,7 @@
 //! - `toolbox/pg_tools.rs` & `toolbox/pg_viewer_reads.rs` (all PG read tools unscoped & viewer-scoped)
 //! - `toolbox/executor.rs` (every read/write/run-only dispatch arm, `ProjectScopedToolExecutor`,
 //!   timeout, read-only guard, `ChSelectQuery` scoping & company AI chat privacy)
-//! - `toolbox/action_tools.rs`, `data_security_writes.rs`, `data_obs_and_rules.rs`,
+//! - `toolbox/action_tools.rs`, `data_obs_and_rules.rs`,
 //!   `rollback_and_code_writes.rs`, `clickhouse_tools.rs`, `clickhouse_analytics.rs`, `backends.rs`
 //! - `resource_telemetry.rs` (all 16 `RESOURCE_KINDS`, viewer-scoped lookups, grouped trend
 //!   truncation, `DatabaseServerEndpoint`, cloud environments, and every validation refusal)
@@ -648,7 +648,6 @@ async fn toolbox_read_and_viewer_scoped_matrix_live_pg_ch() -> TestResult {
         ("query_data_stores", json!({})),
         ("query_data_security_issues", json!({})),
         ("query_data_store_access", json!({})),
-        ("query_data_security_proposals", json!({})),
         ("list_code_repositories", json!({})),
         ("find_workflow_components", json!({ "query": "webhook" })),
         ("check_workflow_draft", json!({ "nodes": [], "edges": [] })),
@@ -1633,27 +1632,7 @@ async fn toolbox_write_action_setup_and_analytics_edges_live_pg_ch() -> TestResu
         .await?;
     assert!(commit_ok.success);
 
-    // 6. draft_data_security_rule plain-English extraction & invalid regex + analytics window validation
-    for rule_args in [
-        json!({ "kind": "owner", "description": "Buckets starting with billing- owned by Data Platform" }),
-        json!({ "kind": "label", "description": "Stores matching ^pii_.* with PCI" }),
-        json!({ "kind": "residency", "description": "EU customer data must stay in Europe" }),
-    ] {
-        let out = exec
-            .execute_observability_tool(&pstr, "draft_data_security_rule", &args(rule_args))
-            .await?;
-        assert!(out.success);
-    }
-    assert!(exec
-        .execute_observability_tool(
-            &pstr,
-            "draft_data_security_rule",
-            &args(json!({ "kind": "owner", "nameRegexPattern": "[invalid(" })),
-        )
-        .await
-        .is_err());
-
-    // Analytics & feature-flag time range / comparison window validation branches
+    // 6. Analytics & feature-flag time range / comparison window validation branches
     assert!(exec
         .execute_observability_tool(
             &pstr,

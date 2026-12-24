@@ -224,7 +224,6 @@ async fn create_workflow_action_traits_and_live_pg_execute_and_custom_fields() -
         public_origin: None,
         plan_limits: PlanLimits::default(),
         is_outside_chat: false,
-        code_tasks: None,
         enterprise_features: None,
         page: None,
         project_llm: None,

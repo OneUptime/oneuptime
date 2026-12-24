@@ -468,6 +468,7 @@ impl SetupAction for PublishStatusPage {
                 description,
                 named_arguments: vec!["name".to_string()],
                 described_arguments: vec!["monitors".to_string()],
+                ..CardWords::default()
             },
         }
     }
@@ -948,6 +949,7 @@ impl SetupAction for AddMonitorsToStatusPage {
                 description,
                 named_arguments,
                 described_arguments: vec!["monitors".to_string()],
+                ..CardWords::default()
             },
         }
     }

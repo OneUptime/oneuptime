@@ -1357,6 +1357,18 @@ async fn fix_data_security_issue_with_ai_chooses_repo_and_starts_infra_and_telem
     )
     .await?;
 
+    // What the telemetry issue stands on: with nothing found, there is nothing to fix.
+    platform
+        .run(&[&format!(
+            r#"INSERT INTO "DataStoreFinding"
+                   ("version", "projectId", "dataStoreId", "findingKey", "location", "locationKind",
+                    "dataTypeId", "dataTypeName", "confidence", "matchCount", "isSuppressed",
+                    "isScrubbed", "lastSeenAt")
+               VALUES (1, '{{project}}', '{logs_store}', 'token-in-logs', 'attributes.api.token',
+                    'Attribute', 'github-token', 'GitHub token', 'High', 4, false, false, NOW())"#
+        )])
+        .await?;
+
     // 1. Without codeRepositoryId when 2 repos exist -> returns pick list and creates NO AIRun.
     let (status, body) = run_action(
         &platform,
