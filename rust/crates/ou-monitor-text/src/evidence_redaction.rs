@@ -923,7 +923,8 @@ fn remove_baselines(check: &mut Map<String, Value>) {
 /// (`MonitorRecordEvidence.toStoredCheck`).
 ///
 /// Without a `monitor_type` it is a check a probe ran, and `keep_response_content` alone says
-/// whether its content is kept.
+/// whether its content is kept. A run of a Synthetic Monitor whose screenshots are not kept says so
+/// itself ([`without_screenshots`]).
 pub fn to_stored_check(
     check: &Value,
     monitor_type: Option<&str>,
@@ -931,7 +932,12 @@ pub fn to_stored_check(
     keep_response_content: bool,
     keep_screenshots: bool,
 ) -> Value {
-    let persisted = redact_for_persistence(check);
+    let bare = if keep_screenshots {
+        None
+    } else {
+        without_screenshots(check)
+    };
+    let persisted = redact_for_persistence(bare.as_ref().unwrap_or(check));
     let Value::Object(mut fields) = persisted else {
         return redact_texts_only(&persisted, 0);
     };
@@ -944,7 +950,7 @@ pub fn to_stored_check(
     let governs_content =
         monitor_type.is_none_or(|mt| RESPONSE_CONTENT_MONITOR_TYPES.contains(&mt));
     let omit_content = governs_content && !keep_response_content;
-    let mut omitted = false;
+    let mut omitted = bare.is_some() && !keep_response_content;
     let mut stored = Map::with_capacity(fields.len());
 
     for (field, value) in fields {
@@ -968,11 +974,8 @@ pub fn to_stored_check(
             "responseBody" => redact_body(&value),
             "monitorDestination" => redact_check_destination(&value, configured_destination),
             "customCodeMonitorResponse" | "syntheticMonitorResponse" => match value {
-                Value::Array(runs) => runs
-                    .into_iter()
-                    .map(|run| redact_script_run(run, keep_screenshots, &mut omitted))
-                    .collect(),
-                run => redact_script_run(run, keep_screenshots, &mut omitted),
+                Value::Array(runs) => runs.into_iter().map(redact_script_run).collect(),
+                run => redact_script_run(run),
             },
             email if is_incoming_email && INCOMING_EMAIL_FIELDS.contains(&email) => value,
             _ => redact_texts_only(&value, 1),
@@ -999,9 +1002,44 @@ fn redact_body(body: &Value) -> Value {
     }
 }
 
+/// Where a check has the runs of a Synthetic Monitor.
+const SYNTHETIC_RUNS: &str = "syntheticMonitorResponse";
+
+/// The check without the screenshots of its runs, each of which says that it had some
+/// (`StateChangeLogScreenshots.leaveOut`). `None` when none had any.
+pub fn without_screenshots(check: &Value) -> Option<Value> {
+    let fields = check.as_object()?;
+    let has_any = |run: &Value| {
+        let screenshots = run.get("screenshots").and_then(Value::as_object);
+        screenshots.is_some_and(|screenshots| !screenshots.is_empty())
+    };
+    let bare = |run: &Value| match run {
+        Value::Object(fields) if has_any(run) => {
+            let others = fields.iter().filter(|(name, _)| *name != "screenshots");
+            let mut run: Map<String, Value> = others
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect();
+            run.insert("areScreenshotsOmitted".to_string(), Value::Bool(true));
+            Value::Object(run)
+        }
+        run => run.clone(),
+    };
+    let runs: Value = match fields.get(SYNTHETIC_RUNS)? {
+        Value::Array(runs) if runs.iter().any(has_any) => runs.iter().map(bare).collect(),
+        run if has_any(run) => bare(run),
+        _ => return None,
+    };
+    let others = fields.iter().filter(|(name, _)| *name != SYNTHETIC_RUNS);
+    let mut check: Map<String, Value> = others
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect();
+    check.insert(SYNTHETIC_RUNS.to_string(), runs);
+    Some(Value::Object(check))
+}
+
 /// One run of a script (`MonitorRecordEvidence.redactScriptResponse`): its result read as a body
-/// is, its screenshots kept as they are or left out, the rest read as text.
-fn redact_script_run(run: Value, keep_screenshots: bool, omitted: &mut bool) -> Value {
+/// is, its screenshots kept as they are, the rest read as text.
+fn redact_script_run(run: Value) -> Value {
     let Value::Object(fields) = run else {
         return redact_texts_only(&run, 1);
     };
@@ -1009,11 +1047,7 @@ fn redact_script_run(run: Value, keep_screenshots: bool, omitted: &mut bool) -> 
     for (field, value) in fields {
         let kept = match field.as_str() {
             "result" => redact_body(&value),
-            "screenshots" if keep_screenshots => value,
-            "screenshots" => {
-                *omitted = true;
-                continue;
-            }
+            "screenshots" => value,
             _ => redact_texts_only(&value, 2),
         };
         redacted.insert(field, kept);
@@ -1260,6 +1294,26 @@ mod tests {
         assert!(stripped.get("secretKey").is_none());
         assert_eq!(stripped["hostname"], "web-01");
         assert_eq!(raw["secretKey"], "super-secret-agent-key");
+    }
+
+    #[test]
+    fn a_run_says_that_its_screenshots_are_missing_and_the_check_only_that_it_keeps_no_content() {
+        let check = json!({ "syntheticMonitorResponse": [{ "screenshots": { "home": "iVBOR" } }] });
+        let runs = json!([{ "areScreenshotsOmitted": true }]);
+        let stored = |keeps_content: bool| {
+            to_stored_check(
+                &check,
+                Some("Synthetic Monitor"),
+                None,
+                keeps_content,
+                false,
+            )
+        };
+        assert_eq!(stored(true), json!({ "syntheticMonitorResponse": runs }));
+        assert_eq!(
+            stored(false),
+            json!({ "syntheticMonitorResponse": runs, "isResponseContentOmitted": true })
+        );
     }
 
     #[test]
