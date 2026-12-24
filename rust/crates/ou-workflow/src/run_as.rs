@@ -9,6 +9,7 @@
 //! becomes its giver.
 
 use chrono::{DateTime, SubsecRound, Utc};
+use ou_config::each_once;
 use ou_db_pg::grant_ceiling;
 use ou_db_pg::{
     find_table, DbError, InteractionProps, PermissionScope, PgService, UserGlobalAccessPermission,
@@ -57,26 +58,20 @@ pub fn find_global_variable_references(graph: Option<&Value>) -> Vec<String> {
         return Vec::new();
     };
     let needle = "global.variables";
-    let mut names = Vec::new();
-    for (idx, _) in text.match_indices(needle) {
+    each_once(text.match_indices(needle).map(|(idx, _)| {
         let rest = &text[idx + needle.len()..];
-        let name = if let Some(after_dot) = rest.strip_prefix('.') {
+        if let Some(after_dot) = rest.strip_prefix('.') {
             let end = after_dot
                 .find(|c: char| {
                     c.is_whitespace()
                         || matches!(c, '.' | '{' | '}' | '"' | '\'' | '\\' | '[' | ']')
                 })
                 .unwrap_or(after_dot.len());
-            &after_dot[..end]
+            after_dot[..end].to_string()
         } else {
-            ""
-        };
-        let owned = name.to_string();
-        if !names.contains(&owned) {
-            names.push(owned);
+            String::new()
         }
-    }
-    names
+    }))
 }
 
 /// Refuses a graph of a raised workflow that references the project's global variables
@@ -999,6 +994,16 @@ mod tests {
             assert_eq!(p.scope, Some(PermissionScope::Labels));
             assert_eq!(p.label_ids, vec!["lbl-1".to_string(), "lbl-2".to_string()]);
         }
+    }
+
+    #[test]
+    fn many_variables_are_named_in_a_time_in_line_with_their_number() {
+        const MANY: usize = 300_000;
+        let names = (0..MANY).map(|n| format!("{{{{global.variables.v{n}}}}}"));
+        let graph = json!({ "nodes": [names.collect::<String>()] });
+        let found = find_global_variable_references(Some(&graph));
+        assert_eq!(found.len(), MANY);
+        assert_eq!(found.first().map(String::as_str), Some("v0"));
     }
 
     #[test]
