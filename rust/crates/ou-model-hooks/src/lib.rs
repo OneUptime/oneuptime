@@ -90,6 +90,7 @@ pub mod rule_matching;
 pub mod rule_patterns;
 pub mod rum_pages;
 pub mod rum_saved_views;
+mod rum_session_erasure;
 pub mod rum_session_pin;
 pub mod runbook;
 pub mod runbook_access;
@@ -587,6 +588,10 @@ pub fn register_model_hooks(
     monitor_rules::register_monitor_rule_hooks(registry, deps)?;
     wave4_defaults_and_checks::register_wave4_hooks(registry, deps)?;
     added_by_hand::register(registry, deps)?;
+    registry.register_additional(
+        "RumSessionErasureRequest",
+        Arc::new(rum_session_erasure::RumSessionErasureRequestHooks),
+    )?;
     resource_defaults::register_subscriber_notification_hooks(registry)?;
     owner_feeds::register_owner_feed_hooks(registry, deps)?;
     resource_feeds::register_resource_feed_hooks(registry, deps)?;
@@ -739,6 +744,7 @@ mod tests {
         tables.extend(resource_rules::kinds_ruled_on_create().map(|kind| kind.table));
         tables.extend(activation_milestones::ACTIVATION_MILESTONE_HOOK_TABLES);
         tables.extend(["DatabaseServer", "DatabaseServerEndpoint"]);
+        tables.push("RumSessionErasureRequest");
         tables.sort_unstable();
         tables.dedup();
         assert_eq!(registry.table_names(), tables);
