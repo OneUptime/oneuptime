@@ -1,6 +1,7 @@
 //! Consolidated integration tests for `ou-db-pg` (#15509).
 
 mod addresses;
+mod ai_tool_services;
 mod archived_picks;
 mod audit_changes_live;
 mod audit_coverage_pg;
