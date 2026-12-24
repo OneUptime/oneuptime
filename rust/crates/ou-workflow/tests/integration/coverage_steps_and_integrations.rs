@@ -1839,8 +1839,8 @@ impl IrcTlsConnector for FailingIrcTls {
         &self,
         _server_name: &str,
         _tcp: TcpStream,
-    ) -> Result<Box<dyn IrcAsyncStream>, String> {
-        Err("tls alert handshake_failure".to_string())
+    ) -> std::io::Result<Box<dyn IrcAsyncStream>> {
+        Err(std::io::Error::other("tls alert handshake_failure"))
     }
 }
 
@@ -1853,12 +1853,13 @@ impl IrcTlsConnector for SlowIrcTls {
         &self,
         _server_name: &str,
         _tcp: TcpStream,
-    ) -> Result<Box<dyn IrcAsyncStream>, String> {
-        tokio::time::sleep(Duration::from_secs(10)).await;
-        Err("late".to_string())
+    ) -> std::io::Result<Box<dyn IrcAsyncStream>> {
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        Err(std::io::Error::other("late"))
     }
 }
 
+/// An IRC server for one connection: it answers what `script` answers to a line, and a PING.
 async fn spawn_scripted_irc(
     script: fn(String) -> Vec<&'static str>,
 ) -> Result<u16, std::io::Error> {
@@ -1874,6 +1875,10 @@ async fn spawn_scripted_irc(
                     break;
                 }
                 let trimmed = line.trim_end_matches(['\r', '\n']).to_string();
+                if let Some(token) = trimmed.strip_prefix("PING ") {
+                    let pong = format!(":srv PONG srv {token}\r\n");
+                    let _ = wh.write_all(pong.as_bytes()).await;
+                }
                 let replies = script(trimmed.clone());
                 for rep in replies {
                     if rep == "__CLOSE__" {
@@ -1943,7 +1948,10 @@ async fn irc_send_message_covers_settings_tls_nick_collision_sasl_join_and_error
         3_000,
     )
     .await?;
-    assert_eq!(o_short.execute_port, "error");
+    assert_eq!(
+        o_short.execute_port_reason.as_deref(),
+        Some("Not enough of the workflow's run time is left to send a message to IRC.")
+    );
 
     // SSRF blocked address
     let strict = LiveIntegrationBackend::new().with_smtp_ssrf_policy(SsrfPolicy::default());
@@ -1958,22 +1966,22 @@ async fn irc_send_message_covers_settings_tls_nick_collision_sasl_join_and_error
     .await?;
     assert_eq!(o_ssrf.execute_port, "error");
 
-    // Nick collision once -> recovers on _1, with channel-key + server-password + PING during JOIN
+    // A taken nickname, a channel key, a server password and a PING while it joins: delivered.
     let p_nick_ok = spawn_scripted_irc(|line| {
         if line.starts_with("USER ") {
             vec![":srv 433 * Bot :Nick in use\r\n"]
-        } else if line.starts_with("NICK Bot_1") {
-            vec![":srv 001 Bot_1 :Welcome\r\n"]
-        } else if line.starts_with("JOIN ") {
+        } else if line == "NICK Bot_" {
+            vec![":srv 001 Bot_ :Welcome\r\n"]
+        } else if line == "JOIN #ops k123" {
             vec!["PING :jtok\r\n"]
-        } else if line.starts_with("PONG :jtok") {
-            vec![":Bot_1 JOIN #ops\r\n"]
+        } else if line == "PONG :jtok" {
+            vec![":Bot_ JOIN #ops\r\n"]
         } else {
             vec![]
         }
     })
     .await?;
-    let (o_nick_ok, _) = exec_step(
+    let (o_nick_ok, logs) = exec_step(
         &backend,
         "irc-send-message-to-channel",
         json!({
@@ -1992,42 +2000,38 @@ async fn irc_send_message_covers_settings_tls_nick_collision_sasl_join_and_error
     )
     .await?;
     assert_eq!(o_nick_ok.execute_port, "success");
+    assert_eq!(
+        logs,
+        [
+            format!("Connecting to the IRC server 127.0.0.1:{p_nick_ok} without TLS."),
+            "The nickname \"Bot\" is taken. Trying \"Bot_\".".to_string(),
+            "Registered with the IRC server as \"Bot_\".".to_string(),
+            "Joined #ops.".to_string(),
+            "Sent 1 line to #ops.".to_string(),
+        ]
+    );
 
-    // Nick collision > 4 times -> error
-    let p_nick_fail = spawn_scripted_irc(|line| {
-        if line.starts_with("USER ") || line.starts_with("NICK ") {
-            vec![":srv 433 * Bot :Nick in use\r\n"]
-        } else {
-            vec![]
-        }
-    })
-    .await?;
-    let (o_nick_fail, _) = exec_step(
-        &backend,
-        "irc-send-message-to-channel",
-        json!({ "server": "127.0.0.1", "port": p_nick_fail, "disable-tls": true, "nickname": "Bot", "channel": "#ops", "text": "hi" }),
-        &models,
-        &project_id,
-        30_000,
-    )
-    .await?;
-    assert_eq!(o_nick_fail.execute_port, "error");
-
-    // SASL CAP NAK, SASL 904 auth failed, server ERROR, registration 464, JOIN 475, drop on reg, drop on join
-    for (script, extra_args) in [
+    // What a server refuses, the author is told, `{server}` being its address.
+    let nothing: fn(String) -> Vec<&'static str> = |_| vec![];
+    for (script, extra_args, reason) in [
         (
             (|line: String| {
-                if line.starts_with("CAP REQ") {
+                if line.starts_with("CAP LS") {
+                    vec![":srv CAP * LS :multi-prefix sasl=PLAIN,EXTERNAL\r\n"]
+                } else if line.starts_with("CAP REQ") {
                     vec![":srv CAP * NAK :sasl\r\n"]
                 } else {
                     vec![]
                 }
             }) as fn(String) -> Vec<&'static str>,
             json!({ "sasl-username": "u", "sasl-password": "p" }),
+            "The IRC server {server} refused to start SASL.",
         ),
         (
             |line: String| {
-                if line.starts_with("CAP REQ") {
+                if line.starts_with("CAP LS") {
+                    vec![":srv CAP * LS :sasl\r\n"]
+                } else if line.starts_with("CAP REQ") {
                     vec![":srv CAP * ACK :sasl\r\n"]
                 } else if line == "AUTHENTICATE PLAIN" {
                     vec!["AUTHENTICATE +\r\n"]
@@ -2038,6 +2042,7 @@ async fn irc_send_message_covers_settings_tls_nick_collision_sasl_join_and_error
                 }
             },
             json!({ "sasl-username": "u", "sasl-password": "p" }),
+            "SASL sign-in failed: SASL failed. Check SASL Username and SASL Password.",
         ),
         (
             |line: String| {
@@ -2048,6 +2053,7 @@ async fn irc_send_message_covers_settings_tls_nick_collision_sasl_join_and_error
                 }
             },
             json!({}),
+            "The IRC server closed the connection: Banned.",
         ),
         (
             |line: String| {
@@ -2058,6 +2064,7 @@ async fn irc_send_message_covers_settings_tls_nick_collision_sasl_join_and_error
                 }
             },
             json!({}),
+            "The IRC server refused the connection: Bad password. It needs a password: fill in Server Password.",
         ),
         (
             |line: String| {
@@ -2068,6 +2075,7 @@ async fn irc_send_message_covers_settings_tls_nick_collision_sasl_join_and_error
                 }
             },
             json!({}),
+            "The IRC server {server} closed the connection without a word. If the port takes TLS connections (6697 usually does), turn off Disable TLS.",
         ),
         (
             |line: String| {
@@ -2080,6 +2088,7 @@ async fn irc_send_message_covers_settings_tls_nick_collision_sasl_join_and_error
                 }
             },
             json!({}),
+            "Could not join #ops: Bad key. Check Channel Key.",
         ),
         (
             |line: String| {
@@ -2092,6 +2101,7 @@ async fn irc_send_message_covers_settings_tls_nick_collision_sasl_join_and_error
                 }
             },
             json!({}),
+            "The IRC server closed the connection: Dropped.",
         ),
         (
             |line: String| {
@@ -2104,6 +2114,20 @@ async fn irc_send_message_covers_settings_tls_nick_collision_sasl_join_and_error
                 }
             },
             json!({}),
+            "The IRC server {server} closed the connection while joining #ops.",
+        ),
+        (
+            |line: String| {
+                if line.starts_with("USER ") {
+                    vec![":srv 001 OneUptime :Welcome\r\n"]
+                } else if line.starts_with("PRIVMSG ") {
+                    vec![":srv 404 OneUptime #ops :Cannot send to channel\r\n"]
+                } else {
+                    vec![]
+                }
+            },
+            json!({ "send-without-joining": true }),
+            "Could not send to #ops: Cannot send to channel. The channel may take messages from its members only: turn off Send Without Joining.",
         ),
     ] {
         let port = spawn_scripted_irc(script).await?;
@@ -2128,11 +2152,40 @@ async fn irc_send_message_covers_settings_tls_nick_collision_sasl_join_and_error
             30_000,
         )
         .await?;
+        let reason = reason.replace("{server}", &format!("127.0.0.1:{port}"));
         assert_eq!(out.execute_port, "error");
+        assert_eq!(out.execute_port_reason, Some(reason));
     }
 
-    // TLS handshake failure & TLS handshake timeout
-    let p_tls = spawn_scripted_irc(|_| vec![]).await?;
+    // Every nickname is taken: the number in two of them is another one each time.
+    let p_nick_fail = spawn_scripted_irc(|line| {
+        if line.starts_with("USER ") || line.starts_with("NICK ") {
+            vec![":srv 433 * Bot :Nick in use\r\n"]
+        } else {
+            vec![]
+        }
+    })
+    .await?;
+    let (o_nick_fail, _) = exec_step(
+        &backend,
+        "irc-send-message-to-channel",
+        json!({ "server": "127.0.0.1", "port": p_nick_fail, "disable-tls": true, "nickname": "Bot", "channel": "#ops", "text": "hi" }),
+        &models,
+        &project_id,
+        30_000,
+    )
+    .await?;
+    assert_eq!(o_nick_fail.execute_port, "error");
+    let reason = o_nick_fail.execute_port_reason.unwrap_or_default();
+    assert!(
+        reason.starts_with(
+            "Every nickname tried is taken or refused on this IRC server: Bot, Bot_, Bot__, Bot"
+        ),
+        "{reason}"
+    );
+
+    // A TLS handshake that fails, and one that takes longer than the workflow has left.
+    let p_tls = spawn_scripted_irc(nothing).await?;
     let tls_fail = LiveIntegrationBackend::new()
         .with_smtp_ssrf_policy(local_ssrf_policy())
         .with_irc_tls_connector(Arc::new(FailingIrcTls));
@@ -2146,8 +2199,12 @@ async fn irc_send_message_covers_settings_tls_nick_collision_sasl_join_and_error
     )
     .await?;
     assert_eq!(o_tls_fail.execute_port, "error");
+    assert_eq!(
+        o_tls_fail.execute_port_reason,
+        Some(format!("Could not start TLS with the IRC server 127.0.0.1:{p_tls}: tls alert handshake_failure. Check Port: 6697 is the usual port for TLS, and 6667 for connections without it."))
+    );
 
-    let p_tls2 = spawn_scripted_irc(|_| vec![]).await?;
+    let p_tls2 = spawn_scripted_irc(nothing).await?;
     let tls_slow = LiveIntegrationBackend::new()
         .with_smtp_ssrf_policy(local_ssrf_policy())
         .with_irc_tls_connector(Arc::new(SlowIrcTls));
@@ -2157,10 +2214,16 @@ async fn irc_send_message_covers_settings_tls_nick_collision_sasl_join_and_error
         json!({ "server": "127.0.0.1", "port": p_tls2, "disable-tls": false, "channel": "#ops", "text": "hi" }),
         &models,
         &project_id,
-        5_000, // timeout_ms = 3_000 < 10s sleep
+        7_300, // The step has 5,300 of them; with less than 5,000 it does not start.
     )
     .await?;
     assert_eq!(o_tls_to.execute_port, "error");
+    assert_eq!(
+        o_tls_to.execute_port_reason,
+        Some(format!(
+            "Timed out after 5 seconds while connecting to the IRC server 127.0.0.1:{p_tls2}."
+        ))
+    );
 
     Ok(())
 }
