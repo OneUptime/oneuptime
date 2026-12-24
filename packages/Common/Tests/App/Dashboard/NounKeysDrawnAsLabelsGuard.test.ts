@@ -307,6 +307,10 @@ const SITES: Readonly<Record<string, NounSite>> = {
     inSentence:
       "The agent's name in the connection guide's sentences (\"Set up the {{agentName}}\").",
   },
+  [`${DASHBOARD}/Components/ToolImport/ToolImportText.ts`]: {
+    inSentence:
+      'A list of another tool in an import\'s sentences ("The API key cannot read SSL checks"), passed as a term.',
+  },
   [`${DASHBOARD}/Pages/Ceph/Settings/LabelRules.tsx`]: RULE_HELP,
   [`${DASHBOARD}/Pages/Ceph/Settings/OwnerRules.tsx`]: RULE_HELP,
   [`${DASHBOARD}/Pages/Ceph/View/Owners.tsx`]: OWNERS_CARD,

@@ -108,6 +108,32 @@ pub enum ToolImportResourceKind {
     StatusPageSubscriber,
 }
 
+/// A list of a tool that no kind stands for (`ToolImportOtherList`): a `CouldNotRead` note names it
+/// when the key may not read it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolImportOtherList {
+    /// The certificates StatusCake checks.
+    SslCheck,
+    /// The heartbeats StatusCake waits for.
+    HeartbeatCheck,
+    /// The maintenance windows of StatusCake.
+    MaintenanceWindow,
+    /// The groups of a Statuspage page.
+    ComponentGroup,
+}
+
+impl ToolImportOtherList {
+    /// The value stored and sent.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SslCheck => "SslCheck",
+            Self::HeartbeatCheck => "HeartbeatCheck",
+            Self::MaintenanceWindow => "MaintenanceWindow",
+            Self::ComponentGroup => "ComponentGroup",
+        }
+    }
+}
+
 impl ToolImportResourceKind {
     /// The order an import creates them in (`ToolImportResourceKindOrder`).
     pub const ORDER: [ToolImportResourceKind; 12] = [
