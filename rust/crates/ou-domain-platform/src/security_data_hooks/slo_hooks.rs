@@ -2,8 +2,8 @@
 //! and `ServiceLevelObjectiveErrorBudgetPolicyTier` (`#14461`):
 //! - Validates `metricQueryConfig`, `timezone`, `requestFilter`, burn-rate windows
 //!   & thresholds, and error-budget policy tier thresholds.
-//! - Requests immediate re-evaluation (`nextEvaluationAt = NOW()`) when rules,
-//!   tiers, or SLO settings change.
+//! - Requests immediate re-evaluation (`nextEvaluationAt = NOW()`) when a rule or a tier
+//!   changes, or what an SLO's result depends on.
 //! - Resolves the alerts and incidents a burn rate rule or a policy tier has open (found by
 //!   their `seriesFingerprint`: `slo:<sloId>:burn-rule:<ruleId>` and
 //!   `slo:<sloId>:policy-tier:<tierId>`) when the SLO is disabled, archived or deleted, when
@@ -230,6 +230,33 @@ async fn close_what_deleted_sources_raised(
     }
 }
 
+/// What an SLO's numbers and status are worked out from (`isEvaluationConfigUpdated`).
+const COLUMNS_A_RESULT_DEPENDS_ON: [&str; 13] = [
+    "atRiskThresholdPercentage",
+    "downtimeMonitorStatuses",
+    "latencyThresholdInMilliseconds",
+    "metricQueryConfig",
+    "monitors",
+    "multiMonitorMode",
+    "requestFilter",
+    "services",
+    "sliType",
+    "targetPercentage",
+    "timezone",
+    "windowDays",
+    "windowType",
+];
+
+/// Whether an SLO's result may be another one after `update_by`, or is measured again after it:
+/// the numbers of an archived or disabled SLO stood still.
+fn asks_for_a_measurement(update_by: &UpdateBy) -> bool {
+    let (data, lists) = (&update_by.data, update_by.list_changes.as_ref());
+    COLUMNS_A_RESULT_DEPENDS_ON.iter().any(|column| {
+        data.contains_key(*column) || lists.is_some_and(|lists| lists.contains_key(*column))
+    }) || writes_boolean(data, "isArchived", false)
+        || writes_boolean(data, "isEnabled", true)
+}
+
 async fn schedule_slo_immediate_evaluation(pool: &PgPool, slo_id: Uuid) {
     let _ = sqlx::query(
         r#"UPDATE "ServiceLevelObjective"
@@ -365,8 +392,10 @@ impl ModelHooks for SloValidationAndCleanupHooks {
             return Ok(());
         };
         let Some(carry) = on_update.carry_forward.take::<SloCloseCarry>() else {
-            for slo_id in updated_ids {
-                schedule_slo_immediate_evaluation(pool, *slo_id).await;
+            if asks_for_a_measurement(&on_update.update_by) {
+                for slo_id in updated_ids {
+                    schedule_slo_immediate_evaluation(pool, *slo_id).await;
+                }
             }
             return Ok(());
         };
