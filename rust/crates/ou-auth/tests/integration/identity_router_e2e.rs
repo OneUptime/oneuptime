@@ -639,7 +639,8 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
     assert_eq!(again["_miscData"], body["_miscData"]);
 
     // Complete TOTP enrolment -> signs in & returns backup codes
-    let totp_code = generate_totp_code(&totp_secret, Utc::now().timestamp() as u64)?;
+    let enrolled_at = Utc::now().timestamp() as u64;
+    let totp_code = generate_totp_code(&totp_secret, enrolled_at)?;
     let (st, hdrs, body) = app
         .post_json(
             "/api/identity/verify-totp-enrolment",
@@ -677,15 +678,17 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
     assert_eq!(listed["totpAuthList"][0]["_id"], json!(authenticator));
     assert_eq!(listed["backupCodeCount"], 10);
 
-    let (st, _, _) = app
-        .post_json(
-            "/verify-totp-auth",
-            json!({"email":"admin@example.com","password":passphrase("Violet"),"code": generate_totp_code(&totp_secret, Utc::now().timestamp() as u64)?,
-                "twoFactorAuthId": authenticator}),
-            &[],
-        )
-        .await?;
-    assert_eq!(st, StatusCode::OK);
+    // The code that finished the enrolment is used up; the next one signs in.
+    let next_code = generate_totp_code(&totp_secret, enrolled_at + 30)?;
+    for (code, expected) in [
+        (&totp_code, StatusCode::BAD_REQUEST),
+        (&next_code, StatusCode::OK),
+    ] {
+        let step = json!({"email":"admin@example.com","password":passphrase("Violet"),
+            "code": code, "twoFactorAuthId": authenticator});
+        let (st, _, answer) = app.post_json("/verify-totp-auth", step, &[]).await?;
+        assert_eq!(st, expected, "{answer}");
+    }
 
     let (st, _, backup_resp) = app
         .post_json(

@@ -470,6 +470,7 @@ const PASSWORD_MESSAGES: ReadonlyArray<string> = [
 
 const SECOND_STEP_MESSAGES: ReadonlyArray<string> = [
   REAUTHENTICATION_MESSAGES.wrongCode,
+  REAUTHENTICATION_MESSAGES.usedCode,
   REAUTHENTICATION_MESSAGES.wrongBackupCode,
   REAUTHENTICATION_MESSAGES.secondStepRequired,
 ];

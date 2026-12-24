@@ -1,6 +1,7 @@
 //! Two-factor authentication (TOTP, backup codes), security keys, passkey sign-in/enrolment, and WebAuthn registration.
 
 use super::*;
+use crate::authenticator_codes::{use_authenticator_code, EnteredCode, USED_CODE_MESSAGE};
 
 pub(super) fn primary_method_of(data: &Value) -> SignInMethod {
     if read_magic_link_token(data).is_some() {
@@ -25,11 +26,11 @@ pub(super) async fn handle_verify_totp_auth(
         Err(refusal) => return Ok(*refusal),
     };
     if let Err(refusal) = check_authenticator_code(&state, &user, data).await {
-        // Counted as a wrong code, whichever way it went wrong.
-        let reason = SignInFailureReason::WrongAuthenticatorCode;
-        let sign_in = AttemptedSignIn::by(primary_method_of(data));
-        state.record_failed_sign_in(&user.id, reason, sign_in, &meta.origin);
-        tell_owner_of_wrong_codes(&state, &user, in_a_row, data, &meta.origin).await;
+        // Refused - not a store that failed - it counts as a wrong code, whatever was wrong with it.
+        if matches!(refusal, AuthError::BadData(_)) {
+            record_wrong_authenticator_code(&state, &user, data, &meta.origin);
+            tell_owner_of_wrong_codes(&state, &user, in_a_row, data, &meta.origin).await;
+        }
         return Err(refusal);
     }
     spend_link_carried(&state, &mut user, data).await?;
@@ -40,9 +41,44 @@ pub(super) async fn handle_verify_totp_auth(
     sign_in_answer(&state, &user, &headers, &meta, device, sign_in, None).await
 }
 
+/// Records a sign-in that failed at the code of `user`'s authenticator app.
+fn record_wrong_authenticator_code(
+    state: &IdentityAppState,
+    user: &UserRecord,
+    data: &Value,
+    origin: &RequestOrigin,
+) {
+    let reason = SignInFailureReason::WrongAuthenticatorCode;
+    let sign_in = AttemptedSignIn::by(primary_method_of(data));
+    state.record_failed_sign_in(&user.id, reason, sign_in, origin);
+}
+
+/// Uses `code` up as one of `app`'s: refused when the app does not show it
+/// now, or when it was used before.
+async fn take_authenticator_code(
+    state: &IdentityAppState,
+    app: &TotpAuthenticatorRecord,
+    code: &str,
+) -> Result<(), AuthError> {
+    let used = state.challenges.as_ref();
+    let now = Utc::now().timestamp() as u64;
+    let entered = use_authenticator_code(used, &app.id, &app.secret, code, now)
+        .await
+        .map_err(|_| {
+            let (_, unavailable) = IdentityRateLimitBucket::TwoFactor.refusal_messages();
+            AuthError::ServiceUnavailable(unavailable.to_string())
+        })?;
+    let refusal = match entered {
+        EnteredCode::Right => return Ok(()),
+        EnteredCode::Wrong => TWO_FACTOR_WRONG_CODE_MESSAGE,
+        EnteredCode::Used => USED_CODE_MESSAGE,
+    };
+    Err(AuthError::BadData(refusal.to_string()))
+}
+
 /// Whether `data`'s code is one the app it names (`twoFactorAuthId`) of
-/// `user`'s shows now.
-pub(super) async fn check_authenticator_code(
+/// `user`'s shows now: it is used up by this.
+async fn check_authenticator_code(
     state: &IdentityAppState,
     user: &UserRecord,
     data: &Value,
@@ -57,12 +93,7 @@ pub(super) async fn check_authenticator_code(
         .filter(|a| a.is_verified)
         .find(|a| named.is_none_or(|id| a.id.eq_ignore_ascii_case(id)))
         .ok_or_else(|| AuthError::BadData(TWO_FACTOR_AUTHENTICATOR_GONE_MESSAGE.to_string()))?;
-    if !verify_totp_code(&authenticator.secret, code, Utc::now().timestamp() as u64) {
-        return Err(AuthError::BadData(
-            TWO_FACTOR_WRONG_CODE_MESSAGE.to_string(),
-        ));
-    }
-    Ok(())
+    take_authenticator_code(state, &authenticator, code).await
 }
 
 pub(super) async fn handle_verify_totp_enrolment(
@@ -88,13 +119,11 @@ pub(super) async fn handle_verify_totp_enrolment(
         .into_iter()
         .find(|a| !a.is_verified && a.id.eq_ignore_ascii_case(named))
         .ok_or_else(|| AuthError::BadData(TWO_FACTOR_AUTHENTICATOR_GONE_MESSAGE.to_string()))?;
-    if !verify_totp_code(&pending.secret, code, Utc::now().timestamp() as u64) {
-        let reason = SignInFailureReason::WrongAuthenticatorCode;
-        let sign_in = AttemptedSignIn::by(primary_method_of(data));
-        state.record_failed_sign_in(&user.id, reason, sign_in, &meta.origin);
-        return Err(AuthError::BadData(
-            TWO_FACTOR_WRONG_CODE_MESSAGE.to_string(),
-        ));
+    if let Err(refusal) = take_authenticator_code(&state, &pending, code).await {
+        if matches!(refusal, AuthError::BadData(_)) {
+            record_wrong_authenticator_code(&state, &user, data, &meta.origin);
+        }
+        return Err(refusal);
     }
     // Spend any carried sign-in link BEFORE mutating TOTP enrolment or backup codes (#14490).
     spend_link_carried(&state, &mut user, data).await?;

@@ -110,6 +110,12 @@ pub mod challenge_keys {
         format!("mobile-passkey-enrolment-{}", sha256_b64url(hand_off_id))
     }
 
+    /// The code an authenticator app showed in a step of 30 seconds, once it
+    /// is used: `used-authenticator-code-<appId>-<step>`.
+    pub fn used_authenticator_code(app_id: &str, step: u64) -> String {
+        format!("used-authenticator-code-{app_id}-{step}")
+    }
+
     /// SHA-256 base64url (no padding) matching `MobilePasskeyLoginService.hash`.
     pub fn sha256_b64url(value: &str) -> String {
         ou_crypto::sha256_base64url(value.as_bytes())
