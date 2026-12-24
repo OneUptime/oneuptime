@@ -2780,17 +2780,9 @@ async fn every_job_that_judges_a_monitor_reads_criteria_written_another_way() ->
 
     // A device that is no longer there.
     let no_snmp = json!([{ "checkOn": "SNMP device is online", "filterType": "False" }]);
-    let device = stored(monitor_type::NETWORK_DEVICE, no_snmp, None).await?;
-    sqlx::query(
-        r#"INSERT INTO "MonitorNetworkDevice" ("_id", "version", "projectId", "monitorId", "networkDeviceId")
-           VALUES ($1, 1, $2, $3, $4)"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(seeded.project_id)
-    .bind(device)
-    .bind(Uuid::new_v4())
-    .execute(&pool)
-    .await?;
+    let gone = json!({ "networkDeviceId": Uuid::new_v4() });
+    let gone = Some(("networkDeviceMonitor", gone));
+    let device = stored(monitor_type::NETWORK_DEVICE, no_snmp, gone).await?;
     let swept = run_stale_poll_sweep(
         &pool,
         &evaluator,

@@ -10,6 +10,7 @@
 //! probe is behind. It is in ou-admin, whose checks read it, and
 //! `ou_workers::probe_behind` names it for the jobs.
 
+use crate::upgrade_health::behind_by_amount;
 use chrono::{DateTime, Utc};
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
@@ -101,6 +102,12 @@ impl LateWork {
         self.behind_since()?;
         let by = (self.last_late_at? - self.last_late_due_at?).num_milliseconds();
         (by > 0).then_some(by)
+    }
+
+    /// [`Self::behind_by_ms`] in English words: "6 minutes", "2 hours", "3 days".
+    pub fn behind_by_in_words(&self) -> Option<String> {
+        let ms = u64::try_from(self.behind_by_ms()?).ok()?;
+        Some(behind_by_amount(ms).english())
     }
 }
 

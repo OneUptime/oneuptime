@@ -6,9 +6,10 @@ use std::time::Duration;
 use crate::features::Composition;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use ou_cache::CacheBackend;
+use ou_admin::global_probes_behind::DevicePollCapacitySource;
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
+use ou_domain_core::probe_capacity_health::HealthDevicePollCapacity;
 use ou_domain_incidents::call_transcripts::CallTranscripts;
 use ou_domain_incidents::state::DomainError;
 use ou_jobs::EnqueueJob;
@@ -26,8 +27,9 @@ use ou_monitor::waiting_records::WaitingRecords;
 use ou_telemetry::named_logs::NamedLogFiler;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext, WorkerJobHandler};
+use ou_workers::executors::monitors::tell_owners_of_waiting_devices;
 use ou_workers::queues::QueueName;
-use ou_workers::{PgQueueBackend, WorkerQueueBackend, WorkerRuntime};
+use ou_workers::{ExecutorDeps, PgQueueBackend, WorkerQueueBackend, WorkerRuntime};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -39,13 +41,26 @@ use super::monitor_test_results::ProbeMonitorTestConsumer;
 // ============================================================================
 
 /// Real `NetworkDeviceMonitor:CheckStalePolls` sweep backed by
-/// [`ou_monitor::network_device_stale::run_stale_poll_sweep`] (`#14428`).
-#[derive(Clone)]
+/// [`ou_monitor::network_device_stale::run_stale_poll_sweep`] (`#14428`). The owners of the
+/// probes that devices wait for are told.
 pub(super) struct NetworkDeviceStalePollsExecutor {
-    pub(super) pool: PgPool,
     pub(super) evaluator: PgMonitorEvaluator,
     pub(super) receiving_coverage: ReceivingCoverage,
-    pub(super) cache: Option<Arc<dyn CacheBackend>>,
+    pub(super) deps: ExecutorDeps,
+    /// What a probe needs so that it keeps up with its devices.
+    pub(super) capacities: Arc<dyn DevicePollCapacitySource>,
+}
+
+impl NetworkDeviceStalePollsExecutor {
+    pub(super) fn new(evaluator: PgMonitorEvaluator, deps: ExecutorDeps) -> Self {
+        let cache = Some(Arc::clone(&deps.cache));
+        Self {
+            evaluator,
+            receiving_coverage: ReceivingCoverage::new(deps.pool.clone()),
+            capacities: Arc::new(HealthDevicePollCapacity::new(deps.pool.clone(), cache)),
+            deps,
+        }
+    }
 }
 
 impl std::fmt::Debug for NetworkDeviceStalePollsExecutor {
@@ -75,15 +90,17 @@ impl DomainJobExecutor for NetworkDeviceStalePollsExecutor {
             .map(|ms| (ms / 1000).max(1))
             .unwrap_or(300);
         let summary = run_stale_poll_sweep(
-            &self.pool,
+            &self.deps.pool,
             &self.evaluator,
             &self.receiving_coverage,
-            self.cache.as_deref(),
+            Some(&*self.deps.cache),
             now,
             remaining_secs,
         )
         .await
         .map_err(|e| HandlerError::Failed(e.to_string()))?;
+        let behind = &summary.probes_behind;
+        tell_owners_of_waiting_devices(&self.deps, &*self.capacities, behind).await;
 
         Ok(JobExecutionResult {
             records_processed: u64::try_from(summary.monitors_evaluated).unwrap_or(u64::MAX),
@@ -527,12 +544,8 @@ mod tests {
         );
 
         // 1. NetworkDeviceStalePollsExecutor (deadline passed + live sweep)
-        let stale_exec = NetworkDeviceStalePollsExecutor {
-            pool: pool.clone(),
-            evaluator: evaluator.clone(),
-            receiving_coverage: ReceivingCoverage::new(pool.clone()),
-            cache: Some(ds.cache_backend()),
-        };
+        let deps = ExecutorDeps::new(pool.clone(), app_db.service(), ds.cache_backend());
+        let stale_exec = NetworkDeviceStalePollsExecutor::new(evaluator.clone(), deps);
         assert!(format!("{stale_exec:?}").contains("NetworkDeviceStalePollsExecutor"));
         let r_exp = stale_exec
             .execute(spec("NetworkDeviceMonitor:CheckStalePolls"), &expired_ctx)

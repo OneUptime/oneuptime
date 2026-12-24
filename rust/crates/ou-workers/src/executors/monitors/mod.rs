@@ -6,6 +6,7 @@ mod criteria_not_judged;
 mod given_up;
 mod no_probe_can_check;
 mod owner_notices;
+mod probe_behind_notice;
 mod probe_status;
 mod probes_news;
 mod rule_move;
@@ -21,6 +22,7 @@ pub use given_up::{not_judged_job, not_opened_job, NotOpened, NOT_OPENED_JOB_NAM
 pub use no_probe_can_check::{
     checked_again_job, no_probe_can_check_job, no_probe_can_ping_job, NO_PROBE_CAN_CHECK_JOB_NAME,
 };
+pub use probe_behind_notice::{tell_owners_of_waiting_devices, DevicePollsBehind};
 pub use probe_status::*;
 pub use template_change_requests::{
     queue_template_change, stop_template_change, MONITOR_NOT_REACHED_STOPPED,
