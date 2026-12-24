@@ -77,6 +77,36 @@ pub(crate) async fn seed_row(
     Ok(id)
 }
 
+/// Somebody with the verified address `{name}@example.com`, on a team of their own that holds
+/// `permissions`, each for all the project unless it is limited to the label beside it.
+pub(crate) async fn seed_person(
+    pool: &PgPool,
+    project: &str,
+    name: &str,
+    permissions: &[(Value, Option<&str>)],
+) -> Result<String, sqlx::Error> {
+    let email = format!("{name}@example.com");
+    let person = json!({ "name": name, "email": email });
+    let person = seed_row(pool, project, "User", person).await?;
+    let address = json!({
+        "userId": person, "email": email, "isVerified": true, "verificationCode": "123456",
+    });
+    seed_row(pool, project, "UserEmail", address).await?;
+    let team = seed_row(pool, project, "Team", json!({ "name": name })).await?;
+    let member = json!({ "teamId": team, "userId": person, "hasAcceptedInvitation": true });
+    seed_row(pool, project, "TeamMember", member).await?;
+    for (permission, label) in permissions {
+        let mut permission = permission.clone();
+        permission["teamId"] = json!(team);
+        let held = seed_row(pool, project, "TeamPermission", permission).await?;
+        if let Some(label) = label {
+            let limit = json!({ "teamPermissionId": held, "labelId": label });
+            seed_row(pool, project, "TeamPermissionLabel", limit).await?;
+        }
+    }
+    Ok(person)
+}
+
 /// Capturing mail transport that records `(to, subject, html)` in memory.
 #[derive(Debug, Default)]
 pub(crate) struct CaptureMailTransport {
