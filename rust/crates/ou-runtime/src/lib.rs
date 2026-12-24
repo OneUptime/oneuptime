@@ -8,6 +8,7 @@
 //! - What the process prints, and the thread that does it for a server ([`printing`])
 //! - What the process does when its own code panics ([`faults`])
 //! - How many files and connections it may have open at once ([`open_files`])
+//! - Opening the port a program answers on, over IPv4 and IPv6 ([`listen`])
 //! - The first line of every program's `main` ([`start_program`])
 
 pub mod app_metrics;
@@ -16,6 +17,7 @@ pub mod fleet_logs;
 pub mod hidden_values;
 pub mod ingest_metrics;
 pub mod job_places;
+pub mod listen;
 pub mod log_level;
 mod log_lines;
 pub mod on_their_way;
