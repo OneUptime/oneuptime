@@ -26,6 +26,7 @@ use ou_ai::unified_approval::{
 use ou_ai::AiError;
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_db_pg::{DatabaseRequestType, FindBy, PgService};
+use ou_domain_incidents::public_note_approvals::PublicNoteAsks;
 use ou_model_hooks::runbook_access::{reaches_runbook, RUNBOOK_ADVANCE_GRANULAR_PERMISSIONS};
 use ou_runbook::{
     get_runbook_step_wait, EngineError, ManualStepAction, PgRunbookStore, RunbookExecutionEngine,
@@ -881,6 +882,8 @@ pub struct ApprovalInboxParts {
     pub runbook_engine: Arc<RunbookExecutionEngine>,
     /// The workflow engine, recording decisions and resuming runs.
     pub workflow_engine: Arc<WorkflowEngine>,
+    /// Decides public notes, as their pages do.
+    pub public_note_asks: PublicNoteAsks,
     /// The products switched off on this server.
     pub products: ServerProducts,
     /// Workspace messaging engine used to edit kept remediation fix cards in place (`#15545`).
@@ -925,7 +928,7 @@ pub fn approval_inbox_state(
             .with_server_products(parts.products.clone()),
         ))
         .with_source(Arc::new(
-            PublicNoteApprovals::new(parts.pool, Arc::clone(&parts.service))
+            PublicNoteApprovals::new(Arc::clone(&parts.service), parts.public_note_asks)
                 .with_server_products(parts.products),
         ))
         .with_source(Arc::new(ask_ai))

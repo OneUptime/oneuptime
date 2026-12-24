@@ -21,7 +21,9 @@ use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
+use ou_db_pg::service::RecordingWorkflowEmitter;
 use ou_db_pg::testing::RecordedChannels;
+use ou_db_pg::workspace_messaging::WorkspaceMessagingRelay;
 use ou_db_pg::{
     find_table, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, PlanType,
     SqlxPgExecutor, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
@@ -37,6 +39,7 @@ use ou_domain_incidents::state::{
     IncidentsDomainState, IncidentsSharedParts, SystemClock, UnconfiguredAiDraftProvider,
     UnconfiguredTranscriptProvider, UndeliveredNotificationDispatcher,
 };
+use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
 use ou_model_hooks::{
     register_model_hooks as register_base_model_hooks, DashboardUrl, ModelHookDeps,
 };
@@ -66,22 +69,22 @@ use tokio::sync::Semaphore as Gate;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+pub(crate) type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-const SECRET: &str = "public-note-approvers-secret";
-const HOST: &str = "oneuptime.example.com";
+pub(crate) const SECRET: &str = "public-note-approvers-secret";
+pub(crate) const HOST: &str = "oneuptime.example.com";
 /// `NotificationSettingEventType.SEND_PUBLIC_NOTE_APPROVAL_REQUESTED_NOTIFICATION`.
 const REQUESTED: &str = "Send notification when a public note is waiting for my approval";
 
-const PROJ: Uuid = Uuid::from_u128(0x11111111_1111_4111_8111_111111111111);
+pub(crate) const PROJ: Uuid = Uuid::from_u128(0x11111111_1111_4111_8111_111111111111);
 /// Writes the notes.
-const ANA: Uuid = Uuid::from_u128(0x22222222_2222_4222_8222_222222222221);
+pub(crate) const ANA: Uuid = Uuid::from_u128(0x22222222_2222_4222_8222_222222222221);
 /// Approve them.
-const BOB: Uuid = Uuid::from_u128(0x22222222_2222_4222_8222_222222222222);
-const CY: Uuid = Uuid::from_u128(0x22222222_2222_4222_8222_222222222223);
-const DEE: Uuid = Uuid::from_u128(0x22222222_2222_4222_8222_222222222224);
+pub(crate) const BOB: Uuid = Uuid::from_u128(0x22222222_2222_4222_8222_222222222222);
+pub(crate) const CY: Uuid = Uuid::from_u128(0x22222222_2222_4222_8222_222222222223);
+pub(crate) const DEE: Uuid = Uuid::from_u128(0x22222222_2222_4222_8222_222222222224);
 /// A member of the project who may not read its public notes.
-const EVE: Uuid = Uuid::from_u128(0x22222222_2222_4222_8222_222222222225);
+pub(crate) const EVE: Uuid = Uuid::from_u128(0x22222222_2222_4222_8222_222222222225);
 const PEOPLE: [(&str, Uuid); 5] = [
     ("ana", ANA),
     ("bob", BOB),
@@ -91,10 +94,10 @@ const PEOPLE: [(&str, Uuid); 5] = [
 ];
 /// Everybody but Eve; it may do what a member of the project may.
 const STAFF: Uuid = Uuid::from_u128(0x33333333_3333_4333_8333_333333333331);
-const LEGAL: Uuid = Uuid::from_u128(0x33333333_3333_4333_8333_333333333332);
+pub(crate) const LEGAL: Uuid = Uuid::from_u128(0x33333333_3333_4333_8333_333333333332);
 /// Eve's: it may read monitors.
 const GUESTS: Uuid = Uuid::from_u128(0x33333333_3333_4333_8333_333333333333);
-const INCIDENT: Uuid = Uuid::from_u128(0x44444444_4444_4444_8444_444444444441);
+pub(crate) const INCIDENT: Uuid = Uuid::from_u128(0x44444444_4444_4444_8444_444444444441);
 
 // ------------------------------------------------------------ what people get
 
@@ -146,12 +149,12 @@ impl MailTransports for ToMailbox {
     }
 }
 
-/// What Slack was sent: the method, and its body.
-type SlackCalls = Arc<Mutex<Vec<(String, Value)>>>;
+/// What a chat's server was sent: what was called there, and the body.
+pub(crate) type ChatCalls = Arc<Mutex<Vec<(String, Value)>>>;
 
 /// Answers as Slack's Web API does: a message to a person lands in the direct messages with
 /// them.
-async fn as_slack(State(calls): State<SlackCalls>, uri: Uri, body: Bytes) -> Json<Value> {
+async fn as_slack(State(calls): State<ChatCalls>, uri: Uri, body: Bytes) -> Json<Value> {
     let body: Value = serde_json::from_slice(&body).unwrap_or_else(|_| {
         Value::Object(
             url::form_urlencoded::parse(&body)
@@ -166,23 +169,133 @@ async fn as_slack(State(calls): State<SlackCalls>, uri: Uri, body: Bytes) -> Jso
     Json(json!({ "ok": true, "channel": format!("D-{to}"), "ts": format!("{}.1", calls.len()) }))
 }
 
+/// The direct messages with an approver in Mattermost, whose ids are 26 characters long.
+pub(crate) const MATTERMOST_DM: &str = "directmessages000000000001";
+
+/// Answers as a Mattermost server does. A post is kept with the id it got.
+async fn as_mattermost(
+    State(calls): State<ChatCalls>,
+    uri: Uri,
+    Json(mut body): Json<Value>,
+) -> Json<Value> {
+    let called = uri.path().trim_start_matches("/api/v4/").to_string();
+    let mut calls = calls.lock();
+    let id = match called.as_str() {
+        "channels/direct" => MATTERMOST_DM.to_string(),
+        _ => format!("post{:022}", calls.len()),
+    };
+    if called == "posts" {
+        body["id"] = json!(id);
+    }
+    calls.push((called, body));
+    Json(json!({ "id": id }))
+}
+
+/// Serves `chat`, and says where.
+async fn served(chat: Router) -> TestResult<String> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, chat).await;
+    });
+    Ok(address)
+}
+
 // ------------------------------------------------------------------ the world
 
-struct World {
+/// The service the Dashboard and the API write through, over `pool`.
+fn service_over(
+    pool: &PgPool,
+    relay: &ScheduleChangeTellerRelay,
+    channels: &Arc<RecordedChannels>,
+    workflows: &Arc<RecordingWorkflowEmitter>,
+) -> TestResult<Arc<PgService>> {
+    let workspaces = WorkspaceMessagingRelay::new();
+    assert!(workspaces.fill(Arc::clone(channels) as _));
+    let mut hooks = PgHookRegistry::new();
+    register_base_model_hooks(
+        &mut hooks,
+        &ModelHookDeps::default()
+            .with_postgres(pool.clone())
+            .with_dashboard_url(DashboardUrl::new(true, HOST)),
+    )?;
+    register_model_hooks(
+        &mut hooks,
+        &IncidentsHookDeps::new(false)
+            .with_postgres(pool.clone())
+            .with_encryption_secret(SECRET)
+            .with_dashboard_url(DashboardUrl::new(true, HOST))
+            .with_workspace_messaging(workspaces)
+            .with_schedule_change_teller(relay.clone()),
+    )?;
+    Ok(Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            encryption_secret: SECRET.to_string(),
+            workflow_emitter: Some(Arc::clone(workflows) as _),
+            ..PgServiceConfig::default()
+        },
+    )))
+}
+
+fn teller_over(
+    pool: &PgPool,
+    service: &Arc<PgService>,
+    channels: &Arc<RecordedChannels>,
+    dispatcher: ChannelDispatcher,
+) -> ScheduleChangeTeller {
+    ScheduleChangeTeller::new(
+        pool.clone(),
+        UserNotificationService::new(dispatcher),
+        Semaphore::in_process(),
+        PolicyChannels {
+            service: Arc::clone(service),
+            workspaces: Arc::clone(channels) as _,
+            dashboard_url: DashboardUrl::new(true, HOST),
+        },
+    )
+}
+
+/// What takes the approval of public notes over `pool`, for tests that look at what is decided
+/// and not at whom it tells.
+pub(crate) fn approvals_over(
+    pool: &PgPool,
+) -> TestResult<(Arc<PgService>, Arc<ScheduleChangeTeller>)> {
+    let relay = ScheduleChangeTellerRelay::default();
+    let channels = Arc::new(RecordedChannels::default());
+    let service = service_over(pool, &relay, &channels, &Arc::default())?;
+    let deps = ExecutorDeps::new(
+        pool.clone(),
+        Arc::clone(&service),
+        Arc::new(LocalCacheBackend::new(1_000)),
+    );
+    let dispatcher = ChannelDispatcher::from_executor_deps(&deps);
+    let teller = Arc::new(teller_over(pool, &service, &channels, dispatcher));
+    assert!(relay.fill(Arc::clone(&teller)));
+    Ok((service, teller))
+}
+
+pub(crate) struct World {
     _db: TestPgDatabase,
-    pool: PgPool,
-    service: Arc<PgService>,
+    pub(crate) pool: PgPool,
+    pub(crate) service: Arc<PgService>,
     relay: ScheduleChangeTellerRelay,
-    teller: Arc<ScheduleChangeTeller>,
+    pub(crate) teller: Arc<ScheduleChangeTeller>,
     mailbox: Arc<Mailbox>,
-    slack: SlackCalls,
+    pub(crate) slack: ChatCalls,
+    mattermost: ChatCalls,
+    mattermost_url: String,
+    /// What the channels of incidents, episodes and maintenance events were posted.
+    pub(crate) channels: Arc<RecordedChannels>,
+    pub(crate) workflows: Arc<RecordingWorkflowEmitter>,
     app: Router,
     auth: Arc<InMemoryAuthResolver>,
 }
 
 impl World {
     /// The project asks for its public notes to be approved, and tells its people.
-    async fn new() -> TestResult<Option<Self>> {
+    pub(crate) async fn new() -> TestResult<Option<Self>> {
         let world = Self::not_telling().await?;
         if let Some(world) = &world {
             world.start_telling();
@@ -197,6 +310,11 @@ impl World {
 
     /// The same, before the server handed its hooks what tells people.
     async fn not_telling() -> TestResult<Option<Self>> {
+        Self::on_a_server_that_signs(true).await
+    }
+
+    /// A server with a key to sign what the buttons of its messages carry, or without one.
+    async fn on_a_server_that_signs(signs: bool) -> TestResult<Option<Self>> {
         ou_testkit::trace_everything();
         let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(None);
@@ -207,40 +325,21 @@ impl World {
         seed(&pool).await?;
 
         let relay = ScheduleChangeTellerRelay::default();
-        let mut hooks = PgHookRegistry::new();
-        register_base_model_hooks(
-            &mut hooks,
-            &ModelHookDeps::default()
-                .with_postgres(pool.clone())
-                .with_dashboard_url(DashboardUrl::new(true, HOST)),
-        )?;
-        register_model_hooks(
-            &mut hooks,
-            &IncidentsHookDeps::new(false)
-                .with_postgres(pool.clone())
-                .with_encryption_secret(SECRET)
-                .with_dashboard_url(DashboardUrl::new(true, HOST))
-                .with_schedule_change_teller(relay.clone()),
-        )?;
-        let service = Arc::new(PgService::new(
-            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-            PgServiceConfig {
-                hooks,
-                encryption_secret: SECRET.to_string(),
-                ..PgServiceConfig::default()
-            },
-        ));
+        let channels = Arc::new(RecordedChannels::default());
+        let workflows = Arc::new(RecordingWorkflowEmitter::default());
+        let service = service_over(&pool, &relay, &channels, &workflows)?;
 
-        let slack = SlackCalls::default();
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let slack_client =
-            SlackClient::new(format!("http://{}/api", listener.local_addr()?), false);
-        let fake = Router::new()
-            .fallback(as_slack)
-            .with_state(Arc::clone(&slack));
-        tokio::spawn(async move {
-            let _ = axum::serve(listener, fake).await;
-        });
+        let (slack, mattermost) = (ChatCalls::default(), ChatCalls::default());
+        let to_slack = Router::new().fallback(as_slack);
+        let slack_url = served(to_slack.with_state(Arc::clone(&slack))).await?;
+        let slack_client = SlackClient::new(format!("{slack_url}/api"), false);
+        let to_mattermost = Router::new().fallback(as_mattermost);
+        let mattermost_url = served(to_mattermost.with_state(Arc::clone(&mattermost))).await?;
+        let own_servers = SsrfPolicy {
+            allow_private_networks: true,
+            allowlist: Vec::from_iter(AllowlistEntry::parse("127.0.0.1")),
+            ..SsrfPolicy::default()
+        };
 
         let mailbox = Arc::new(Mailbox::default());
         let mail = Arc::new(MailService::new(
@@ -265,22 +364,14 @@ impl World {
             ("HOST", HOST),
         ])))
         .with_mail_service(mail);
-        let dispatcher =
-            ChannelDispatcher::from_executor_deps(&deps).with_slack_client(slack_client.clone());
+        let dispatcher = ChannelDispatcher::from_executor_deps(&deps)
+            .with_slack_client(slack_client.clone())
+            .with_ssrf_policy(own_servers.clone());
         let teller = Arc::new(
-            ScheduleChangeTeller::new(
-                pool.clone(),
-                UserNotificationService::new(dispatcher),
-                Semaphore::in_process(),
-                PolicyChannels {
-                    service: Arc::clone(&service),
-                    workspaces: Arc::new(RecordedChannels::connected_to(Vec::new(), Vec::new())),
-                    dashboard_url: DashboardUrl::new(true, HOST),
-                },
-            )
-            .with_bot_posts(
+            teller_over(&pool, &service, &channels, dispatcher).with_bot_posts(
                 WorkspaceBotPosts::new(pool.clone(), Arc::clone(&service))
-                    .with_slack_client(slack_client),
+                    .with_slack_client(slack_client)
+                    .with_ssrf_policy(own_servers),
             ),
         );
 
@@ -304,7 +395,9 @@ impl World {
             IncidentsSharedParts::in_process(),
         );
         state.set_record_service(Arc::clone(&service));
-        state.set_schedule_change_teller(Arc::clone(&teller));
+        if signs {
+            state.set_schedule_change_teller(Arc::clone(&teller));
+        }
         Ok(Some(Self {
             _db: db,
             pool,
@@ -313,12 +406,16 @@ impl World {
             teller,
             mailbox,
             slack,
+            mattermost,
+            mattermost_url,
+            channels,
+            workflows,
             app: build_router(state),
             auth,
         }))
     }
 
-    async fn execute(&self, sql: impl Into<String>) -> TestResult {
+    pub(crate) async fn execute(&self, sql: impl Into<String>) -> TestResult {
         sqlx::raw_sql(AssertSqlSafe(sql.into()))
             .execute(&self.pool)
             .await?;
@@ -326,7 +423,12 @@ impl World {
     }
 
     /// Writes a row as `user`, a member of the project, or as OneUptime.
-    async fn create(&self, table: &str, row: Value, user: Option<Uuid>) -> TestResult<Uuid> {
+    pub(crate) async fn create(
+        &self,
+        table: &str,
+        row: Value,
+        user: Option<Uuid>,
+    ) -> TestResult<Uuid> {
         let props = self.props(user).await?;
         let created = self
             .service
@@ -343,7 +445,13 @@ impl World {
         )?)
     }
 
-    async fn update(&self, table: &str, id: Uuid, row: Value, user: Option<Uuid>) -> TestResult {
+    pub(crate) async fn update(
+        &self,
+        table: &str,
+        id: Uuid,
+        row: Value,
+        user: Option<Uuid>,
+    ) -> TestResult {
         let props = self.props(user).await?;
         let table = find_table(table).ok_or("no such table")?;
         let updated = self
@@ -354,7 +462,7 @@ impl World {
         Ok(())
     }
 
-    async fn delete(&self, table: &str, id: Uuid) -> TestResult {
+    pub(crate) async fn delete(&self, table: &str, id: Uuid) -> TestResult {
         let deleted = self
             .service
             .delete_by(
@@ -366,7 +474,7 @@ impl World {
         Ok(())
     }
 
-    async fn props(&self, user: Option<Uuid>) -> TestResult<InteractionProps> {
+    pub(crate) async fn props(&self, user: Option<Uuid>) -> TestResult<InteractionProps> {
         Ok(match user {
             Some(user) => {
                 props_of_person_in_project(&self.pool, &user.to_string(), &PROJ.to_string()).await?
@@ -379,11 +487,16 @@ impl World {
     }
 
     /// Adds an approval step of incidents' notes after the ones there are.
-    async fn step(&self, name: &str, people: &[Uuid], teams: &[Uuid]) -> TestResult<Uuid> {
+    pub(crate) async fn step(
+        &self,
+        name: &str,
+        people: &[Uuid],
+        teams: &[Uuid],
+    ) -> TestResult<Uuid> {
         self.step_for("Incident", name, people, teams).await
     }
 
-    async fn step_for(
+    pub(crate) async fn step_for(
         &self,
         event_type: &str,
         name: &str,
@@ -402,7 +515,7 @@ impl World {
     }
 
     /// Puts a step where `place_of` is.
-    async fn move_step(&self, step: Uuid, place_of: Uuid) -> TestResult {
+    pub(crate) async fn move_step(&self, step: Uuid, place_of: Uuid) -> TestResult {
         self.service
             .move_in_list(
                 find_table("PublicNoteApprovalStep").ok_or("no such table")?,
@@ -430,6 +543,17 @@ impl World {
         user: Uuid,
         note: Uuid,
         action: &str,
+        body: Value,
+    ) -> TestResult<(StatusCode, Value)> {
+        let path = format!("/incident-public-note/{note}/{action}");
+        self.post_to(user, &path, body).await
+    }
+
+    /// `POST <path>`, as `user`.
+    pub(crate) async fn post_to(
+        &self,
+        user: Uuid,
+        path: &str,
         body: Value,
     ) -> TestResult<(StatusCode, Value)> {
         let (id, project) = (user.to_string(), PROJ.to_string());
@@ -461,7 +585,7 @@ impl World {
             is_master_admin: false,
             exp: None,
         })?;
-        let request = Request::post(format!("/incident-public-note/{note}/{action}"))
+        let request = Request::post(path)
             .header("authorization", format!("Bearer {jwt}"))
             .header("tenantid", project)
             .header("content-type", "application/json")
@@ -493,7 +617,7 @@ impl World {
     }
 
     /// Whom a note's rounds asked, as it is written down, by the way they were asked.
-    async fn written_down(&self, note: Uuid) -> TestResult<Vec<(Uuid, String)>> {
+    pub(crate) async fn written_down(&self, note: Uuid) -> TestResult<Vec<(Uuid, String)>> {
         Ok(sqlx::query_as(
             r#"SELECT "userId", "kind" FROM "PublicNoteApprovalRequest"
                WHERE "noteId" = $1 ORDER BY "userId", "kind""#,
@@ -528,7 +652,7 @@ impl World {
     }
 
     /// Waits until nothing was sent or written down for a while.
-    async fn settle(&self) -> TestResult {
+    pub(crate) async fn settle(&self) -> TestResult {
         let mut last = None;
         loop {
             let asked: i64 =
@@ -550,7 +674,7 @@ impl World {
 
     /// The approval emails sent since this was last asked: one to each of `people`, and to
     /// nobody else.
-    async fn emailed(&self, people: &[&str]) -> TestResult<Vec<EmailMessage>> {
+    pub(crate) async fn emailed(&self, people: &[&str]) -> TestResult<Vec<EmailMessage>> {
         let expected: BTreeSet<String> = people
             .iter()
             .map(|name| format!("{name}@acme.test"))
@@ -573,20 +697,34 @@ impl World {
     }
 
     /// The next call Slack got, of `method`, taken off the list.
-    async fn slack_got(&self, method: &str) -> TestResult<Value> {
-        let position = || {
-            self.slack
-                .lock()
-                .iter()
-                .position(|(called, _)| called == method)
-        };
-        wait_until(&format!("Slack's {method}"), || position().is_some()).await?;
-        let index = position().ok_or("the call is gone")?;
-        Ok(self.slack.lock().remove(index).1)
+    pub(crate) async fn slack_got(&self, method: &str) -> TestResult<Value> {
+        next_call(&self.slack, method).await
+    }
+
+    /// The next call Mattermost got, of `path`, taken off the list.
+    pub(crate) async fn mattermost_got(&self, path: &str) -> TestResult<Value> {
+        next_call(&self.mattermost, path).await
+    }
+
+    /// Has the person asked in Mattermost alone.
+    pub(crate) async fn asked_in_mattermost(&self, user: Uuid) -> TestResult {
+        let connection = json!({
+            "serverUrl": self.mattermost_url, "accessToken": "bot-token",
+            "teamId": "team0000000000000000000001", "botUserId": "bot00000000000000000000001",
+        });
+        self.execute(format!(
+            r#"INSERT INTO "WorkspaceProjectAuthToken" ("projectId", "authToken", "workspaceType", "workspaceProjectId", "miscData", "version")
+               VALUES ('{PROJ}', '{connection}', 'Mattermost', 'team0000000000000000000001', '{{}}', 1);
+               INSERT INTO "UserMattermost" ("projectId", "userId", "mattermostUserId", "isVerified", "version")
+               VALUES ('{PROJ}', '{user}', 'user0000000000000000000001', TRUE, 1);
+               INSERT INTO "UserNotificationSetting" ("projectId", "userId", "eventType", "alertByEmail", "alertByPush", "alertByMattermost", "version")
+               VALUES ('{PROJ}', '{user}', '{REQUESTED}', FALSE, FALSE, TRUE, 1);"#
+        ))
+        .await
     }
 
     /// Has the person asked in Slack alone, as `account`.
-    async fn asked_in_slack(&self, user: Uuid, account: &str) -> TestResult {
+    pub(crate) async fn asked_in_slack(&self, user: Uuid, account: &str) -> TestResult {
         self.execute(format!(
             r#"INSERT INTO "WorkspaceProjectAuthToken" ("projectId", "authToken", "workspaceType", "workspaceProjectId", "miscData", "version")
                SELECT '{PROJ}', 'xoxb-acme', 'Slack', 'T_ACME', '{{}}', 1
@@ -609,7 +747,7 @@ impl World {
     }
 
     /// Waits until `count` approval messages are kept.
-    async fn wait_for_copies(&self, count: i64) -> TestResult {
+    pub(crate) async fn wait_for_copies(&self, count: i64) -> TestResult {
         let deadline = Instant::now() + Duration::from_secs(20);
         while self.copies_kept().await? != count {
             if Instant::now() > deadline {
@@ -625,7 +763,7 @@ impl World {
     }
 }
 
-async fn wait_until(what: &str, is_so: impl Fn() -> bool) -> TestResult {
+pub(crate) async fn wait_until(what: &str, is_so: impl Fn() -> bool) -> TestResult {
     wait_at_most(20, what, is_so).await
 }
 
@@ -640,11 +778,19 @@ async fn wait_at_most(seconds: u64, what: &str, is_so: impl Fn() -> bool) -> Tes
     Ok(())
 }
 
-fn object(value: Value) -> Map<String, Value> {
+/// The next call of `method` a chat's server got, taken off the list.
+async fn next_call(calls: &ChatCalls, method: &str) -> TestResult<Value> {
+    let position = || calls.lock().iter().position(|(called, _)| called == method);
+    wait_until(&format!("a call of {method}"), || position().is_some()).await?;
+    let index = position().ok_or("the call is gone")?;
+    Ok(calls.lock().remove(index).1)
+}
+
+pub(crate) fn object(value: Value) -> Map<String, Value> {
     value.as_object().cloned().unwrap_or_default()
 }
 
-fn ids(of: &[Uuid]) -> Value {
+pub(crate) fn ids(of: &[Uuid]) -> Value {
     of.iter().map(|id| json!({ "_id": id })).collect()
 }
 
@@ -657,7 +803,9 @@ fn asked_by_everything(people: &[Uuid]) -> Vec<(Uuid, String)> {
 }
 
 /// The text of a Slack message, and what its Approve button carries when it has one.
-fn read_message(message: &Value) -> TestResult<(String, Option<PublicNoteApprovalValue>)> {
+pub(crate) fn read_message(
+    message: &Value,
+) -> TestResult<(String, Option<PublicNoteApprovalValue>)> {
     let blocks: Vec<Value> = match &message["blocks"] {
         Value::String(blocks) => serde_json::from_str(blocks)?,
         blocks => blocks.as_array().cloned().unwrap_or_default(),
@@ -721,7 +869,7 @@ async fn seed(pool: &PgPool) -> TestResult {
 }
 
 /// Adds somebody to a team, as `TeamMember` keeps it.
-async fn join(world: &World, user: Uuid, team: Uuid, has_accepted: bool) -> TestResult {
+pub(crate) async fn join(world: &World, user: Uuid, team: Uuid, has_accepted: bool) -> TestResult {
     world
         .execute(format!(
             r#"INSERT INTO "TeamMember" ("version", "projectId", "teamId", "userId", "hasAcceptedInvitation")
@@ -1274,6 +1422,27 @@ async fn a_message_in_slack_says_what_became_of_the_note() -> TestResult {
     assert!(text.contains("This public note was deleted."), "{text}");
     world.settle().await?;
     assert_eq!(*world.slack.lock(), []);
+    Ok(())
+}
+
+/// Without a key the server cannot tell its own button from a made-up one, so it sends none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_server_without_a_signing_key_asks_without_buttons() -> TestResult {
+    let world = ou_testkit::or_skip!(World::on_a_server_that_signs(false).await?);
+    world.start_telling();
+    world.asked_in_slack(BOB, "U0BOB").await?;
+    world.asked_in_mattermost(CY).await?;
+    world.step("Support", &[BOB, CY], &[]).await?;
+    world.note("Checkout is slow.").await?;
+    let in_slack = world.slack_got("chat.postMessage").await?;
+    let in_mattermost = world.mattermost_got("posts").await?;
+    assert_eq!(in_mattermost["props"], Value::Null, "{in_mattermost}");
+    for asked in [in_slack, in_mattermost] {
+        let asked = asked.to_string();
+        assert!(!asked.contains("ApprovePublicNote"), "{asked}");
+        assert!(asked.contains("/public-notes"), "{asked}");
+    }
+    assert_eq!(world.copies_kept().await?, 0);
     Ok(())
 }
 

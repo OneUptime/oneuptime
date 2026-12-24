@@ -366,7 +366,8 @@ pub(super) fn notification(context: &Context<'_>, builder: &mut Builder) {
     // OneUptime AI in Slack (`/oneuptime ask`, `@mention`, DM) and Microsoft Teams (`#15091`):
     // read-only observability tools, project AI context, external read-only MCP servers, and
     // per-run limits capped at the chat app's 25-minute window.
-    let chat_ai = builder.shared(context).ai.clone();
+    let shared = builder.shared(context);
+    let chat_ai = shared.ai.clone();
     let reads_telemetry = ai_clickhouse_query_client(env, &context.datastores.clickhouse).is_some();
     let chat_ai_run_limits: Arc<dyn ou_ai::run_limits::AiRunLimitsSource> = Arc::new(
         ou_ai::run_limits::PgAiRunLimitsReader::new(context.datastores.postgres.clone())
@@ -424,6 +425,8 @@ pub(super) fn notification(context: &Context<'_>, builder: &mut Builder) {
             )
             .with_workspace_messaging(Arc::new(context.database.workspace_messaging())),
         )),
+        // A press of a public note's Approve or Reject is decided as its page decides.
+        public_note_approvals: Some(shared.incidents.public_note_approvals()),
         // A press of an AI remediation fix's buttons in Slack or Microsoft Teams (#15545, #16634),
         // resolving live Enterprise product branding with config fallback.
         remediation_approvals: Some(Arc::new(BrandedRemediationApprovalPresses {
