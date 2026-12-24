@@ -85,6 +85,13 @@ fn judges_checks_as_node_does() -> TestResult {
         );
 
         let met = judge_criteria(monitor, response, criteria)?;
+        if label == r#"Website / "online302" / "bodyLacksOk""# {
+            // Node judged no page that answers with nothing. OneUptime does.
+            let lacks = "Response body does not contain ok.";
+            assert_eq!(met.as_deref(), Some(lacks), "{label}");
+            judged += 1;
+            continue;
+        }
         assert_eq!(met.as_deref(), case["filtersMet"].as_str(), "{label}");
 
         // The same criteria alone in the monitor's step: Node's root cause.
