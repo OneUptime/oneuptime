@@ -224,7 +224,8 @@ pub struct SloRecord {
     pub monitor_timelines: Vec<MonitorTimelineEntry>,
     /// Optional `firstMeasuredAt` timestamp per monitor (time before is excluded).
     pub monitor_first_measured_at: BTreeMap<String, DateTime<Utc>>,
-    /// 5-minute `SloHistory` event buckets (for Request/Metric SLIs).
+    /// Counted 5-minute steps of a request or Metric SLO held in memory. An SLO read from the
+    /// database has none here: whoever needs them asks ClickHouse for the time they need.
     pub event_buckets: Vec<SloEventBucket>,
     /// Optional metric query configuration (for Metric SLIs).
     pub metric_query_config: Option<SloMetricQueryConfig>,
