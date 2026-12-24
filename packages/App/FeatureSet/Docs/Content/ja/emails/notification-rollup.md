@@ -83,6 +83,8 @@ flowchart TB
 
 1 時間あたりの上限はタイマーではなくデータベースが保証するため、何時間も続く集中的な通知の間も守られます。
 
+When the mail server does not take a rollup email, nothing is lost: its notifications stay queued and go out in the next rollup, five minutes later, together with whatever was held back since. OneUptime keeps trying for a day, or for an hour when the mail server refuses the email itself.
+
 ## 自分だけまとめをオフにする
 
 まとめを好む人もいれば、届いた通知をそのつど整理したり、受信トレイをそうした処理を行うツールに渡したりする人もいて、まとめメールはその妨げになります。そのため、まとめはユーザーごと、プロジェクトごとにオフにできます。

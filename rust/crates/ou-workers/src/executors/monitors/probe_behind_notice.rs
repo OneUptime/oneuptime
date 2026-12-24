@@ -2,7 +2,7 @@
 //! (Node's `NetworkDeviceProbeBehindNotice`): the monitors of these devices wait for it and page
 //! nobody meanwhile, so somebody has to hear of it.
 
-use super::probe_status::{notify_probe_owners_on_status_change, ProbeFlipCandidate};
+use super::probe_status::{tell_owners_it_is_behind, ProbeFlipCandidate};
 use crate::executors::support::ExecutorDeps;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_admin::global_probes_behind::{roughly, DevicePollCapacity, DevicePollCapacitySource};
@@ -141,7 +141,7 @@ async fn tell_once(
     }
     let capacity = capacities.capacity(behind.probe_id).await;
     let news = BehindNews::new(behind, capacity.as_ref());
-    notify_probe_owners_on_status_change(deps, &probe, Some(&news), Utc::now()).await?;
+    tell_owners_it_is_behind(deps, &probe, &news).await?;
     Ok(())
 }
 

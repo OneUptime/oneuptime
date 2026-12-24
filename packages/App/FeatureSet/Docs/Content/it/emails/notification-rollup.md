@@ -83,6 +83,8 @@ Riguarda solo le e-mail. SMS, telefonate, notifiche push, WhatsApp, Telegram, Sl
 
 Il limite orario è imposto dal database, non da un timer, quindi regge anche durante una tempesta che dura ore.
 
+When the mail server does not take a rollup email, nothing is lost: its notifications stay queued and go out in the next rollup, five minutes later, together with whatever was held back since. OneUptime keeps trying for a day, or for an hour when the mail server refuses the email itself.
+
 ## Disattivare il riepilogo per te
 
 C'è chi vuole il raggruppamento. Altri archiviano ogni notifica appena arriva, o affidano la casella a qualcosa che lo fa, e un'e-mail di riepilogo rompe questo flusso. Per questo il riepilogo si può disattivare, per persona e per progetto.

@@ -83,6 +83,8 @@ Solo afecta al correo. SMS, llamadas, notificaciones push, WhatsApp, Telegram, S
 
 El límite por hora lo aplica la base de datos, no un temporizador, así que se mantiene incluso durante una tormenta que dure horas.
 
+When the mail server does not take a rollup email, nothing is lost: its notifications stay queued and go out in the next rollup, five minutes later, together with whatever was held back since. OneUptime keeps trying for a day, or for an hour when the mail server refuses the email itself.
+
 ## Desactivar el resumen para ti
 
 Hay quien quiere el agrupamiento. Otros archivan cada notificación en cuanto llega, o pasan el buzón a algo que lo hace, y un correo de resumen rompe eso. Por eso el resumen se puede desactivar, por persona y por proyecto.

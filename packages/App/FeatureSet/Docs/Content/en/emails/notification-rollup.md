@@ -83,6 +83,8 @@ Only email is affected. SMS, phone calls, push notifications, WhatsApp, Telegram
 
 The hourly ceiling is enforced by the database, not by a timer, so it holds even during a storm that lasts for hours.
 
+When the mail server does not take a rollup email, nothing is lost: its notifications stay queued and go out in the next rollup, five minutes later, together with whatever was held back since. OneUptime keeps trying for a day, or for an hour when the mail server refuses the email itself.
+
 ## Turning rollup off for yourself
 
 Some people want the batching. Others file every notification as it lands, or feed the mailbox to something that does, and a rollup email breaks that. So rollup can be switched off, per person and per project.

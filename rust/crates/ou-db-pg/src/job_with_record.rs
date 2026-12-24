@@ -24,27 +24,67 @@ impl JobWithRecord {
     /// Queues the job on `conn`, in the transaction that one is in. A database without the
     /// queue's table, which only a unit test has, is left as it is.
     pub async fn queue_on(&self, conn: &mut PgConnection) -> Result<(), sqlx::Error> {
+        if !self.has_queue(conn).await? {
+            return Ok(());
+        }
+        self.insert(
+            r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "idempotency_key", "available_at")
+               VALUES ($1, $2, 'queued', $3, NOW() + make_interval(secs => $4))
+               ON CONFLICT DO NOTHING"#,
+            conn,
+        )
+        .await
+    }
+
+    /// [`Self::queue_on`] for news of which only the latest counts: the job of that name that
+    /// still waits, or waits for another try, is taken off the queue, and one that runs comes to
+    /// its end before this one begins.
+    pub async fn queue_latest_on(&self, conn: &mut PgConnection) -> Result<(), sqlx::Error> {
+        if !self.has_queue(conn).await? {
+            return Ok(());
+        }
+        sqlx::query(
+            r#"DELETE FROM "ou_jobs"
+               WHERE "queue" = $1 AND "waiting_dedup_key" = $2 AND "status" = 'queued'"#,
+        )
+        .bind(self.queue)
+        .bind(&self.idempotency_key)
+        .execute(&mut *conn)
+        .await?;
+        self.insert(
+            r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "waiting_dedup_key", "available_at")
+               VALUES ($1, $2, 'queued', $3, NOW() + make_interval(secs => $4))"#,
+            conn,
+        )
+        .await
+    }
+
+    async fn has_queue(&self, conn: &mut PgConnection) -> Result<bool, sqlx::Error> {
         let has_queue: bool = sqlx::query_scalar(r#"SELECT to_regclass('ou_jobs') IS NOT NULL"#)
-            .fetch_one(&mut *conn)
+            .fetch_one(conn)
             .await?;
         if !has_queue {
             tracing::warn!(
                 queue = self.queue,
                 "there is no table of jobs, so a new record has none"
             );
-            return Ok(());
         }
-        let queued = sqlx::query(
-            r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "idempotency_key", "available_at")
-               VALUES ($1, $2, 'queued', $3, NOW() + make_interval(secs => $4))
-               ON CONFLICT DO NOTHING"#,
-        )
-        .bind(self.queue)
-        .bind(&self.payload)
-        .bind(&self.idempotency_key)
-        .bind(self.held_for.as_secs_f64())
-        .execute(conn)
-        .await;
+        Ok(has_queue)
+    }
+
+    /// Runs `insert`, which is given the queue, the payload, the job's name and how long it waits.
+    async fn insert(
+        &self,
+        insert: &'static str,
+        conn: &mut PgConnection,
+    ) -> Result<(), sqlx::Error> {
+        let queued = sqlx::query(insert)
+            .bind(self.queue)
+            .bind(&self.payload)
+            .bind(&self.idempotency_key)
+            .bind(self.held_for.as_secs_f64())
+            .execute(conn)
+            .await;
         count_enqueue(
             self.queue,
             Enqueued::of_insert(&queued.as_ref().map(|done| done.rows_affected())),
