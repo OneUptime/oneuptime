@@ -29,7 +29,7 @@ flowchart TB
 
 ## روشن کردن آن‌ها
 
-تا وقتی OneUptime یک صادرکنندهٔ OpenTelemetry نداشته باشد هیچ چیزی ثبت نمی‌شود: بدون آن، متریک‌ها هزینه‌ای ندارند و هیچ‌جا نگه داشته نمی‌شوند. آن را به یک پروژهٔ OneUptime نشانه بروید، با یک [کلید دریافت داده](/docs/telemetry/ingestion-keys) از نوع سرور از همان پروژه، یا به هر بک‌اندی که OTLP روی HTTP می‌پذیرد. با آن یا بدون آن، صفحهٔ تحویل زیر سلامت OneUptime در داشبورد مدیریت پیام‌های روز گذشتهٔ هر پروژه را می‌شمارد، و اینکه چرا ناموفق ماندند.
+Nothing is sent until OneUptime has an OpenTelemetry exporter: without one, each service only keeps the metrics' totals in memory until it restarts, at most 5,000 series a metric. آن را به یک پروژهٔ OneUptime نشانه بروید، با یک [کلید دریافت داده](/docs/telemetry/ingestion-keys) از نوع سرور از همان پروژه، یا به هر بک‌اندی که OTLP روی HTTP می‌پذیرد. با آن یا بدون آن، صفحهٔ تحویل زیر سلامت OneUptime در داشبورد مدیریت پیام‌های روز گذشتهٔ هر پروژه را می‌شمارد، و اینکه چرا ناموفق ماندند.
 
 :::tabs
 @tab Kubernetes

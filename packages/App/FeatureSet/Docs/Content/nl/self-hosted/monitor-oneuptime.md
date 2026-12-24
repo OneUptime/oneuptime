@@ -131,7 +131,7 @@ Prometheus leest de metrics van OneUptime op een van twee manieren:
 - **Prometheus scrapet ze.** Elke service van OneUptime biedt zijn metrics in het formaat van Prometheus aan op `/metrics`, op de poort die `OPENTELEMETRY_PROMETHEUS_PORT` noemt (`metrics.prometheus` in de Helm-chart). De chart kan een ServiceMonitor, de waarschuwingen hieronder en een Grafana-dashboard toevoegen. Hiervoor is geen OTLP-endpoint nodig.
 - **OneUptime stuurt ze.** Start Prometheus 3 met `--web.enable-otlp-receiver`, en stel het endpoint van OneUptime in op `http://prometheus:9090/api/v1/otlp`, de headers op `none` en de temporaliteit van de metrics op leeg. Prometheus voegt dan de eenheid van elke metric toe aan de naam ervan, `http_server_request_duration_milliseconds_bucket` voor `http.server.request.duration`, en een gauge in `1` eindigt op `_ratio`. Het label `job` is de naam van de service. De waarschuwingen en het dashboard hieronder lezen de gescrapete namen: voeg de eenheid aan elke naam toe om ze op deze manier te lezen.
 
-De gescrapete namen zijn de namen van de metrics met `_` voor elke `.`. Een teller eindigt op `_total`, een histogram is `_bucket`, `_sum` en `_count`, en de eenheid staat niet in de naam: `worker.job.count` is `worker_job_count_total`, en `http.server.request.duration` is `http_server_request_duration_bucket`. De attributen van elke metric zijn de labels ervan, ook met `_` voor `.`. `target_info` bevat de eigen attributen van de service, zoals `service_name`. Tellers en histogrammen zijn lopende totalen, wat de temporaliteit van de metrics ook zegt. Elke metric houdt in elke service hoogstens 5.000 reeksen bij, net als de OTLP-export.
+De gescrapete namen zijn de namen van de metrics met `_` voor elke `.`. Een teller eindigt op `_total`, een histogram is `_bucket`, `_sum` en `_count`, en de eenheid staat niet in de naam: `worker.job.count` is `worker_job_count_total`, en `http.server.request.duration` is `http_server_request_duration_bucket`. De attributen van elke metric zijn de labels ervan, ook met `_` voor `.`. `target_info` bevat de eigen attributen van de service, zoals `service_name`. Tellers en histogrammen zijn lopende totalen, wat de temporaliteit van de metrics ook zegt. Elke metric houdt in elke service hoogstens 5.000 reeksen bij, net als de OTLP-export. What comes after them is counted in one more, `otel_metric_overflow="true"` (`otel.metric.overflow` over OTLP), so the totals stay right. A service keeps them in memory until it restarts, with or without an exporter.
 
 De poort is nooit openbaar. De Helm-chart biedt hem aan via een eigen ClusterIP-Service per workload, `<release>-<workload>-metrics`, die door geen ingress, Gateway-route of LoadBalancer wordt ontsloten. Docker Compose publiceert er geen poort voor.
 
@@ -342,7 +342,7 @@ This release records all of them, but for those the note above a table leaves ou
 
 ### HTTP-verzoeken
 
-Elk verzoek dat een server van OneUptime beantwoordt, en elk verzoek dat hij aan een andere server doet. `http.route` is het patroon van de route, zoals `/api/monitor/:id`, of `unmatched` voor een verzoek dat geen route aannam: nooit het adres zelf.
+Elk verzoek dat een server van OneUptime beantwoordt, en elk verzoek dat hij aan een andere server doet. `http.route` is het patroon van de route, zoals `/api/monitor/:id`, of `unmatched` voor een verzoek dat geen route aannam: nooit het adres zelf. `http.request.method` is one of HTTP's methods, or `_OTHER`.
 
 | Metric | Type | Eenheid | Attributen | Wat het meet |
 | --- | --- | --- | --- | --- |

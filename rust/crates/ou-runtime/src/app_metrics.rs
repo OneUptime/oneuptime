@@ -9,7 +9,7 @@
 //! OTLP/JSON, and [`prometheus_text`] in Prometheus's text format, as `/metrics` serves it.
 //!
 //! Attributes stay bounded, as Node's do: a monitor type, an outcome, a reason, never an
-//! id or an address.
+//! id or an address. A metric keeps at most [`MOST_SERIES`] series, whatever it is recorded with.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
@@ -81,6 +81,18 @@ enum Series {
 /// The series of one metric, by their attributes.
 type SeriesOf = BTreeMap<Attributes, Series>;
 
+/// The most series a metric keeps, as the Monitor OneUptime page says. What is recorded with any
+/// other attributes from then on is counted in one series more, [`OVERFLOW`], so its totals stay
+/// right.
+const MOST_SERIES: usize = 5_000;
+
+/// The attribute of the series that counts what came after [`MOST_SERIES`], as OpenTelemetry
+/// names it.
+const OVERFLOW: (&str, &str) = ("otel.metric.overflow", "true");
+
+/// The longest value of an attribute, in characters. A longer one is cut.
+const LONGEST_VALUE: usize = 256;
+
 #[derive(Default)]
 struct Registry {
     series: Mutex<BTreeMap<&'static str, (&'static Metric, SeriesOf)>>,
@@ -106,11 +118,32 @@ fn nanos_of(time: SystemTime) -> u128 {
 fn attributes_of(given: &[(&str, &str)]) -> Attributes {
     let mut attributes: Attributes = given
         .iter()
-        .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+        .map(|(key, value)| {
+            (
+                (*key).to_string(),
+                value.chars().take(LONGEST_VALUE).collect(),
+            )
+        })
         .collect();
     attributes.sort();
     attributes.dedup_by(|later, earlier| later.0 == earlier.0);
     attributes
+}
+
+/// The series `of_metric` counts `attributes` in: their own, made with `new` while there is room
+/// for it, else the one of all the rest.
+fn series_for(
+    of_metric: &mut SeriesOf,
+    attributes: Attributes,
+    new: impl FnOnce() -> Series,
+) -> &mut Series {
+    let is_kept = of_metric.len() < MOST_SERIES || of_metric.contains_key(&attributes);
+    let attributes = if is_kept {
+        attributes
+    } else {
+        attributes_of(&[OVERFLOW])
+    };
+    of_metric.entry(attributes).or_insert_with(new)
 }
 
 impl Metric {
@@ -131,10 +164,8 @@ impl Metric {
         let (_, of_metric) = series
             .entry(self.name)
             .or_insert_with(|| (self, BTreeMap::new()));
-        if let Series::Sum(sum) = of_metric
-            .entry(attributes_of(attributes))
-            .or_insert(Series::Sum(0.0))
-        {
+        let series = series_for(of_metric, attributes_of(attributes), || Series::Sum(0.0));
+        if let Series::Sum(sum) = series {
             *sum += value;
         }
     }
@@ -151,15 +182,13 @@ impl Metric {
         let (_, of_metric) = series
             .entry(self.name)
             .or_insert_with(|| (self, BTreeMap::new()));
-        let entry = of_metric
-            .entry(attributes_of(attributes))
-            .or_insert_with(|| Series::Histogram {
-                count: 0,
-                sum: 0.0,
-                min: value,
-                max: value,
-                buckets: vec![0; self.bounds.len() + 1],
-            });
+        let entry = series_for(of_metric, attributes_of(attributes), || Series::Histogram {
+            count: 0,
+            sum: 0.0,
+            min: value,
+            max: value,
+            buckets: vec![0; self.bounds.len() + 1],
+        });
         if let Series::Histogram {
             count,
             sum,
@@ -782,6 +811,109 @@ mod tests {
             TEST_COUNTER.recorded_attribute_keys(),
             BTreeSet::from(["outcome".to_string()])
         );
+    }
+
+    #[test]
+    fn a_metric_keeps_so_many_series_and_counts_the_rest_in_one_more() {
+        static COUNTED: Metric = counter("test.limited.count", "1", &["place"], "desc");
+        static ACTIVE: Metric = up_down_counter("test.limited.active", "1", &["place"], "desc");
+        static TIMED: Metric =
+            histogram("test.limited.duration", "ms", &["place"], &[10.0], "desc");
+        assert!(page_text("en").contains("at most 5,000 series"));
+        assert_eq!(MOST_SERIES, 5_000);
+
+        let places: Vec<String> = (0..MOST_SERIES + 3).map(|at| at.to_string()).collect();
+        for place in &places {
+            COUNTED.add(1.0, &[("place", place)]);
+            ACTIVE.add(1.0, &[("place", place)]);
+            TIMED.record(5.0, &[("place", place)]);
+        }
+        // A series that is kept goes on, and what has none of its own ends where it began.
+        let (first, last) = (places[0].as_str(), places[MOST_SERIES + 2].as_str());
+        for place in [first, last] {
+            COUNTED.add(1.0, &[("place", place)]);
+            ACTIVE.add(-1.0, &[("place", place)]);
+            TIMED.record(20.0, &[("place", place)]);
+        }
+        let of = |metric: &'static Metric| {
+            let sums = [("place", first), ("place", last), OVERFLOW];
+            sums.map(|attribute| metric.sum_of(&[attribute]))
+        };
+        assert_eq!(of(&COUNTED), [2.0, 0.0, 4.0]);
+        assert_eq!(of(&ACTIVE), [0.0, 0.0, 2.0]);
+        assert_eq!(of(&TIMED), [25.0, 0.0, 35.0]);
+        assert_eq!(TIMED.count_of(&[OVERFLOW]), 4);
+
+        // Sent and scraped with the rest, so the totals are right.
+        let counted = exported("test.limited.count").unwrap_or_default();
+        let points = counted["sum"]["dataPoints"].as_array().cloned();
+        let points = points.unwrap_or_default();
+        assert_eq!(points.len(), MOST_SERIES + 1);
+        let total: f64 = points
+            .iter()
+            .filter_map(|one| one["asDouble"].as_f64())
+            .sum();
+        assert_eq!(total, (MOST_SERIES + 5) as f64);
+        let rest = json!([{ "key": "otel.metric.overflow", "value": { "stringValue": "true" } }]);
+        assert!(points.iter().any(|one| one["attributes"] == rest));
+        let text = prometheus_text();
+        let line = "test_limited_count_total{otel_metric_overflow=\"true\"} 4\n";
+        assert!(text.contains(line));
+    }
+
+    #[test]
+    fn a_long_value_of_an_attribute_is_cut() {
+        static NAMED: Metric = counter("test.named.count", "1", &["name"], "desc");
+        let long = "ä".repeat(LONGEST_VALUE + 40);
+        NAMED.add(1.0, &[("name", long.as_str())]);
+        let cut = "ä".repeat(LONGEST_VALUE);
+        assert_eq!(NAMED.sum_of(&[("name", cut.as_str())]), 1.0);
+        let named = exported("test.named.count").unwrap_or_default();
+        let value = &named["sum"]["dataPoints"][0]["attributes"][0]["value"]["stringValue"];
+        assert_eq!(value, &json!(cut));
+    }
+
+    /// The attributes whose values the code has a list of.
+    const LISTED: &str = "auth.method billing.product cache cache.tier cause connection.kind \
+        cron.job cron.runner db.operation.name db.pool.role db.system.name dependency drop.reason \
+        encoding error.class error.type event gen_ai.operation.name gen_ai.provider.name \
+        gen_ai.token.type http.client.library http.client.target http.request.method \
+        http.response.status_class http.route job.kind job.subtype lane marketplace.provider \
+        mcp.tool.name messaging.destination.name messaging.system mode monitor.type \
+        notification.channel notification.destination notification.on_call_page \
+        notification.page.start notification.provider notification.provider.config \
+        notification.schedule notification.trigger.source notification.trigger.type \
+        on_call.page.role oneuptime.drop_filter.action oneuptime.fanin.held \
+        oneuptime.oncall_calendar.feed_kind oneuptime.oncall_shift_reminder.outcome \
+        oneuptime.realtime.event_type oneuptime.realtime.outcome oneuptime.realtime.table \
+        oneuptime.realtime.transport oneuptime.security.address_vault.outcome \
+        oneuptime.security.user_vault.outcome oneuptime.telemetry.signal operation outcome \
+        poll_mode quantile rate_limit.granularity rate_limit.scope reason redis.client result \
+        runbook.step.type scheduled_maintenance.state_change scope semaphore.kind severity state \
+        status_class telemetry.signal telemetry.surface";
+
+    /// Those that say what somebody signed in saved, or what another system answered. Only
+    /// [`MOST_SERIES`] holds them.
+    const HELD_BY_THE_LIMIT: &str = "ai.tool.name billing.event.type db.collection.name \
+        db.response.status_code gen_ai.request.model http.response.status_code \
+        messaging.operation.name notification.custom_channel.id \
+        notification.custom_channel.name oneuptime.drop_filter.id oneuptime.project.id \
+        semaphore.namespace workflow.component.id";
+
+    /// An attribute that is new belongs in one of the two lists. Its value is never one a
+    /// request, a webhook or a telemetry payload made up, as it came.
+    #[test]
+    fn what_holds_the_values_of_each_attribute_to_a_few_is_known() {
+        let attributes: BTreeSet<&str> = every_metric()
+            .into_iter()
+            .flat_map(|metric| metric.attributes.iter().copied())
+            .collect();
+        let known: Vec<&str> = [LISTED, HELD_BY_THE_LIMIT]
+            .into_iter()
+            .flat_map(str::split_whitespace)
+            .collect();
+        assert_eq!(known.iter().copied().collect::<BTreeSet<_>>(), attributes);
+        assert_eq!(known.len(), attributes.len(), "one stands in both");
     }
 
     #[test]

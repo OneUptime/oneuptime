@@ -131,7 +131,7 @@ Prometheus 以下列兩種方式之一讀取 OneUptime 的指標：
 - **由它抓取。** 每個 OneUptime 服務都會在 `OPENTELEMETRY_PROMETHEUS_PORT` 指定的連接埠（Helm chart 中為 `metrics.prometheus`）上，於 `/metrics` 以 Prometheus 的格式提供它的指標。chart 可以加入 ServiceMonitor、下方的警示和 Grafana 儀表板。這不需要 OTLP 端點。
 - **由 OneUptime 傳送。** 以 `--web.enable-otlp-receiver` 啟動 Prometheus 3，並把 OneUptime 的端點設為 `http://prometheus:9090/api/v1/otlp`、標頭設為 `none`，指標時間性留空。Prometheus 接著會把每個指標的單位加到它的名稱中，`http.server.request.duration` 會變成 `http_server_request_duration_milliseconds_bucket`，而單位為 `1` 的 Gauge 會以 `_ratio` 結尾。它的 `job` 標籤是服務的名稱。下方的警示和儀表板讀取的是抓取的名稱：若要以這種方式讀取它們，請在每個名稱中加上單位。
 
-抓取的名稱就是指標的名稱，只是把每個 `.` 換成 `_`。計數器以 `_total` 結尾，直方圖為 `_bucket`、`_sum` 和 `_count`，而單位不在名稱中：`worker.job.count` 是 `worker_job_count_total`，`http.server.request.duration` 是 `http_server_request_duration_bucket`。每個指標的屬性就是它的標籤，同樣把 `.` 換成 `_`。`target_info` 保存服務自己的屬性，例如 `service_name`。無論指標時間性怎麼設定，計數器和直方圖都是累計總數。與 OTLP 匯出一樣，每個指標在每個服務中最多保留 5,000 個序列。
+抓取的名稱就是指標的名稱，只是把每個 `.` 換成 `_`。計數器以 `_total` 結尾，直方圖為 `_bucket`、`_sum` 和 `_count`，而單位不在名稱中：`worker.job.count` 是 `worker_job_count_total`，`http.server.request.duration` 是 `http_server_request_duration_bucket`。每個指標的屬性就是它的標籤，同樣把 `.` 換成 `_`。`target_info` 保存服務自己的屬性，例如 `service_name`。無論指標時間性怎麼設定，計數器和直方圖都是累計總數。與 OTLP 匯出一樣，每個指標在每個服務中最多保留 5,000 個序列。 What comes after them is counted in one more, `otel_metric_overflow="true"` (`otel.metric.overflow` over OTLP), so the totals stay right. A service keeps them in memory until it restarts, with or without an exporter.
 
 這個連接埠絕不會公開。Helm chart 透過每個工作負載各自的 ClusterIP Service `<release>-<workload>-metrics` 提供它，任何 ingress、Gateway 路由或 LoadBalancer 都不會提供它。Docker Compose 不會為它發布任何連接埠。
 
@@ -342,7 +342,7 @@ This release records all of them, but for those the note above a table leaves ou
 
 ### HTTP 請求
 
-OneUptime 伺服器回應的每個請求，以及它向其他伺服器發出的每個請求。`http.route` 是路由的模式，例如 `/api/monitor/:id`；沒有任何路由接手的請求則為 `unmatched`：絕不會是位址本身。
+OneUptime 伺服器回應的每個請求，以及它向其他伺服器發出的每個請求。`http.route` 是路由的模式，例如 `/api/monitor/:id`；沒有任何路由接手的請求則為 `unmatched`：絕不會是位址本身。 `http.request.method` is one of HTTP's methods, or `_OTHER`.
 
 | 指標 | 類型 | 單位 | 屬性 | 衡量的內容 |
 | --- | --- | --- | --- | --- |
