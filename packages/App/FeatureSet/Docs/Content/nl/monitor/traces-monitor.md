@@ -94,7 +94,7 @@ Als u wilt dat geslaagde verzoeken als OK worden weergegeven, voeg dan onder **T
 ## Hoe hij wordt geëvalueerd
 
 - **Elke minuut.** Een traces-monitor wordt niet door sondes gecontroleerd, dus hij heeft geen interval om in te stellen en geen pagina **Sondes en interval**.
-- **Eén getal per evaluatie.** De monitor telt de spans die aan elk filter voldoen en binnen het **Tijdvenster** vóór de evaluatie zijn begonnen. Met **Laatste 5 minuten** kijkt elke evaluatie vijf minuten terug, dus de vensters van opeenvolgende evaluaties overlappen.
+- **Eén getal per evaluatie.** De monitor telt de spans die aan elk filter voldoen en binnen het **Tijdvenster** vóór de evaluatie zijn begonnen. Met **Laatste 5 minuten** kijkt elke evaluatie vijf minuten terug, dus de vensters van opeenvolgende evaluaties overlappen. Een span telt volgens zijn begin, maar komt pas binnen als hij is afgelopen: kies een venster dat langer is dan de traagste verzoeken die u wilt opmerken.
 - **Geen spans is een aantal van 0.** Een service die geen traces meer stuurt, levert 0 op, en daar zoekt **Verzoeken blijven weg** naar.
 - **De onderbreking van OneUptime zelf is geen stilte.** Zolang het tijdvenster tijd bevat waarin OneUptime zelf geen gegevens ontving (het startte opnieuw, werd geüpgraded of werkte een achterstand weg), wacht de controle: de status verandert niet, en er wordt geen incident of waarschuwing geopend of opgelost. Zie [Als OneUptime geen gegevens ontvangt](/docs/monitor/when-oneuptime-is-not-receiving).
 - **Criteria van boven naar beneden.** Het eerste criterium dat overeenkomt, beslist, dus zet het ernstigste bovenaan.

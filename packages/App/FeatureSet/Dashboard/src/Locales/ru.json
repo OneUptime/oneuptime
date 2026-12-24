@@ -58527,7 +58527,7 @@
   "We will ask Let's Encrypt for a brand new certificate for this domain, and replace the one we currently serve with it. Your status page stays online on the existing certificate while this happens, and the new certificate is served within 15 minutes.": "We will ask Let's Encrypt for a brand new certificate for this domain, and replace the one we currently serve with it. Your status page stays online on the existing certificate while this happens, and the new certificate is served within 15 minutes.",
   "We will be launching this feature very soon. Stay Tuned!": "We will be launching this feature very soon. Stay Tuned!",
   "We will evaluate exceptions generated within this time window.": "Мы будем оценивать исключения, сгенерированные в этом временном окне.",
-  "We will fetch all the security events that were generated in the last X time.": "We will fetch all the security events that were generated in the last X time.",
+  "Counts the security events that arrived within this time, even if they happened earlier.": "Считает события безопасности, которые поступили за это время, даже если они произошли раньше.",
   "We will read the profiles sent within this time window.": "Мы прочитаем профили, отправленные в этом интервале времени.",
   "We will send a new verification code to {{identifier}}. Only {{name}} can read it and enter it.": "Мы отправим новый код подтверждения на {{identifier}}. Прочитать и ввести его может только {{name}}.",
   "We're sorry, but no on-call engineer is currently available.": "Извините, но сейчас нет доступного дежурного инженера.",

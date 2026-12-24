@@ -777,6 +777,8 @@ Un monitor di eventi di sicurezza conta gli eventi che corrispondono ai suoi fil
 
 Il suo modulo mostra **Monitor events that include this text**, **Monitor Security Events for (time)**, **Event Severity** e **Classe di eventi**. **Filtra per servizio**, **Filtra per attributi** e **Filtra per elenchi di controllo** aspettano in **Altri campi**, la cui intestazione mostra quelli che un monitor usa. **Filtra per elenchi di controllo** tiene gli eventi il cui campo è, o non è, in uno dei tuoi [elenchi di controllo](#elenchi-di-controllo). I suoi criteri controllano **Numero di eventi di sicurezza**.
 
+Un evento conta da quando arriva, per tutta la durata della finestra, anche se si è verificato prima. Uno che arriva più di un giorno dopo essersi verificato non viene contato. Una connessione importa in una volta gli eventi di diversi minuti a ogni interrogazione: per avvisare su un numero di eventi, o quando non ne arrivano, scegli una finestra lunga almeno quanto il suo intervallo.
+
 | | Regola di rilevamento | Monitor di eventi di sicurezza |
 | --- | --- | --- |
 | Corrisponde a | Una regola Sigma | Filtri su gravità, classe, messaggio, servizio, attributi ed elenchi di controllo |

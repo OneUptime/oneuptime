@@ -20,7 +20,7 @@ flowchart TB
     Check -->|Inget| Default["Standardstatus"]
 ```
 
-Varje minut räknar OneUptime de loggar som matchar monitorns filter och har kommit in inom dess tidsfönster. Antalet jämförs med monitorns kriterier uppifrån och ned, och det första kriteriet som matchar avgör vad som händer. När inget matchar går monitorn tillbaka till sin standardstatus.
+Varje minut räknar OneUptime de loggar som matchar monitorns filter och skrevs inom dess tidsfönster. Antalet jämförs med monitorns kriterier uppifrån och ned, och det första kriteriet som matchar avgör vad som händer. När inget matchar går monitorn tillbaka till sin standardstatus.
 
 ## Innan du börjar
 
@@ -97,7 +97,7 @@ En logg utan allvarlighetsnummer får sin allvarlighetsgrad från sin allvarligh
 ## Så utvärderas den
 
 - **Varje minut.** En loggmonitor kontrolleras inte av sonder, så den har inget intervall att ange och ingen sida **Sonder och intervall**.
-- **Ett tal per utvärdering.** Monitorn räknar de loggar som matchar alla filter och har kommit in inom **Tidsfönster** före utvärderingen. Med **Senaste 5 minuterna** ser varje utvärdering fem minuter bakåt, så fönstren för utvärderingar i följd överlappar.
+- **Ett tal per utvärdering.** Monitorn räknar de loggar som matchar alla filter och skrevs inom **Tidsfönster** före utvärderingen. Med **Senaste 5 minuterna** ser varje utvärdering fem minuter bakåt, så fönstren för utvärderingar i följd överlappar.
 - **Inga loggar är ett antal på 0.** En tjänst som slutar logga ger 0, och det är vad **Loggar uteblir** letar efter.
 - **OneUptimes eget avbrott är inte tystnad.** Så länge tidsfönstret innehåller tid då OneUptime självt inte tog emot data (det startade om, uppgraderades eller arbetade ikapp en eftersläpning) väntar kontrollen: statusen ändras inte, och ingen incident eller larm öppnas eller löses. Se [När OneUptime inte tar emot data](/docs/monitor/when-oneuptime-is-not-receiving).
 - **Kriterier uppifrån och ned.** Det första kriteriet som matchar avgör, så lägg det allvarligaste överst. En grupperad monitor fungerar annorlunda: den kontrollerar alla kriterier för varje grupp (se [Utvärderingen av kriterier skiljer sig](#utvärderingen-av-kriterier-skiljer-sig)).

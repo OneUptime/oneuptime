@@ -777,6 +777,8 @@ En monitor för säkerhetshändelser räknar händelserna som träffar dess filt
 
 Dess formulär visar **Monitor events that include this text**, **Monitor Security Events for (time)**, **Event Severity** och **Händelseklass**. **Filtrera efter tjänst**, **Filtrera efter attribut** och **Filtrera efter bevakningslistor** väntar under **Fler fält**, vars rubrik visar vilka en monitor använder. **Filtrera efter bevakningslistor** behåller händelserna vars fält finns eller inte finns på någon av dina [bevakningslistor](#bevakningslistor). Dess kriterier kontrollerar **Antal säkerhetshändelser**.
 
+En händelse räknas från det att den kommer in, så länge som fönstret varar, även när den hände tidigare. En som kommer in mer än ett dygn efter att den hände räknas inte. En anslutning importerar flera minuters händelser på en gång varje gång den hämtar: välj ett fönster som är minst lika långt som dess intervall när du vill larmas vid ett antal händelser, eller när inga kommer in.
+
 | | Detektionsregel | Monitor för säkerhetshändelser |
 | --- | --- | --- |
 | Träffar | En Sigma-regel | Filter på allvarlighetsgrad, klass, meddelande, tjänst, attribut och bevakningslistor |

@@ -777,6 +777,8 @@ Ein Monitor für Sicherheitsereignisse zählt die Ereignisse, die auf seine Filt
 
 Sein Formular zeigt **Ereignisse überwachen, die diesen Text enthalten**, **Sicherheitsereignisse überwachen für (Zeit)**, **Ereignisschweregrad** und **Ereignisklasse**. **Nach Dienst filtern**, **Nach Attributen filtern** und **Nach Beobachtungslisten filtern** warten unter **Weitere Felder**, dessen Kopf die zeigt, die ein Monitor nutzt. **Nach Beobachtungslisten filtern** behält die Ereignisse, deren Feld auf einer Ihrer [Beobachtungslisten](#beobachtungslisten) steht oder nicht steht. Seine Kriterien prüfen **Anzahl der Sicherheitsereignisse**.
 
+Ein Ereignis zählt ab seinem Eintreffen, so lange wie das Fenster ist, auch wenn es früher stattgefunden hat. Eines, das mehr als einen Tag danach eintrifft, wird nicht gezählt. Eine Verbindung importiert bei jeder Abfrage die Ereignisse mehrerer Minuten auf einmal: Um bei einer Anzahl von Ereignissen zu alarmieren, oder wenn keine eintreffen, wählen Sie ein Fenster, das mindestens so lang ist wie ihr Intervall.
+
 | | Erkennungsregel | Monitor für Sicherheitsereignisse |
 | --- | --- | --- |
 | Passt auf | Eine Sigma-Regel | Filter auf Schweregrad, Klasse, Nachricht, Dienst, Attribute und Beobachtungslisten |

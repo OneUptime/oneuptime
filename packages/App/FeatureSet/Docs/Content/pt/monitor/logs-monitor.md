@@ -20,7 +20,7 @@ flowchart TB
     Check -->|Nenhum| Default["Status padrão"]
 ```
 
-A cada minuto, o OneUptime conta os logs que correspondem aos filtros do monitor e chegaram dentro da sua janela de tempo. Ele compara essa contagem com os critérios do monitor de cima para baixo, e o primeiro critério que corresponde decide o que acontece. Quando nenhum corresponde, o monitor volta ao seu status padrão.
+A cada minuto, o OneUptime conta os logs que correspondem aos filtros do monitor e foram escritos dentro da sua janela de tempo. Ele compara essa contagem com os critérios do monitor de cima para baixo, e o primeiro critério que corresponde decide o que acontece. Quando nenhum corresponde, o monitor volta ao seu status padrão.
 
 ## Antes de começar
 
@@ -97,7 +97,7 @@ Um log sem número de severidade recebe a severidade do seu texto de severidade,
 ## Como ele é avaliado
 
 - **A cada minuto.** Um monitor de logs não é verificado por sondas, por isso não tem intervalo para configurar nem página **Sondas e intervalo**.
-- **Um número por avaliação.** O monitor conta os logs que correspondem a todos os filtros e chegaram dentro da **Janela de tempo** antes da avaliação. Com **Últimos 5 minutos**, cada avaliação olha cinco minutos para trás, então as janelas de avaliações consecutivas se sobrepõem.
+- **Um número por avaliação.** O monitor conta os logs que correspondem a todos os filtros e foram escritos dentro da **Janela de tempo** antes da avaliação. Com **Últimos 5 minutos**, cada avaliação olha cinco minutos para trás, então as janelas de avaliações consecutivas se sobrepõem.
 - **Nenhum log é uma contagem de 0.** Um serviço que para de registrar logs produz 0, que é o que **Os logs param** procura.
 - **A indisponibilidade do próprio OneUptime não é silêncio.** Enquanto a janela de tempo contiver um período em que o próprio OneUptime não estava recebendo dados (estava reiniciando, sendo atualizado ou recuperando um atraso), a verificação espera: o status não muda, e nenhum incidente ou alerta é aberto ou resolvido. Veja [Quando o OneUptime não recebe dados](/docs/monitor/when-oneuptime-is-not-receiving).
 - **Critérios de cima para baixo.** O primeiro critério que corresponde decide, então coloque o mais grave primeiro. Um monitor agrupado funciona de outro jeito: verifica todos os critérios para cada grupo (veja [A avaliação dos critérios é diferente](#a-avaliação-dos-critérios-é-diferente)).

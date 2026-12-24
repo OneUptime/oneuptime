@@ -1,8 +1,10 @@
-//! A Security Events monitor, end to end: what a watchlist it reads holds, and that a check whose
-//! list is gone changes nothing.
+//! A Security Events monitor, end to end: which events its window holds, what a watchlist it reads
+//! holds, and that a check whose list is gone changes nothing.
 
 use crate::anomalies::Project;
 use chrono::Duration as ChronoDuration;
+use ou_db_ch::format_clickhouse_datetime;
+use ou_jobs::PgJobQueue;
 use ou_monitor::criteria_types::monitor_type;
 use serde_json::{json, Value};
 use std::error::Error;
@@ -95,6 +97,78 @@ fn event(project: &Project, source: Uuid, fields: Value) -> Value {
 
 fn above_none() -> Value {
     json!({ "checkOn": "Security Event Count", "filterType": "Greater Than", "value": 0 })
+}
+
+/// A connection imports what a product found every few minutes, and a new monitor looks at the last
+/// minute: most events had happened before that by the time they arrived, and no check counted them
+/// (#17729).
+#[tokio::test]
+async fn an_event_counts_from_when_it_arrived() -> TestResult {
+    let Some(project) = Project::open().await? else {
+        return Ok(());
+    };
+    let arrived = project.now - ChronoDuration::seconds(30);
+    for (happened_before, counts) in [
+        (ChronoDuration::zero(), 1),
+        (ChronoDuration::minutes(4), 1),
+        (ChronoDuration::hours(23), 1),
+        // History that somebody imports.
+        (ChronoDuration::hours(25), 0),
+        // A product whose clock runs ahead.
+        (ChronoDuration::minutes(-50), 1),
+    ] {
+        let source = Uuid::new_v4();
+        let fields = json!({
+            "message": "a finding", "createdAt": format_clickhouse_datetime(arrived),
+        });
+        let event = project.row(source, "time", arrived - happened_before, fields);
+        project.insert("SecurityEventItemV1", &[event]).await?;
+        let config = json!({ "telemetryServiceIds": [source] });
+        let config = ("securityEventsMonitor", config);
+        let monitor = project
+            .monitor(monitor_type::SECURITY_EVENTS, config, above_none())
+            .await?;
+        // One check counts it, and pages. Those before and after it do not.
+        for (minutes, expected) in [(-1, 0), (0, counts), (1, 0)] {
+            let at = project.now + ChronoDuration::minutes(minutes);
+            let opened = project.incidents_opened(monitor, at).await?;
+            assert_eq!(opened, expected, "{happened_before} {minutes}");
+            let check = project.log_of_check(monitor, at).await?;
+            assert_eq!(check["securityEventCount"], expected, "{happened_before}");
+        }
+    }
+    Ok(())
+}
+
+/// While OneUptime is behind in storing what it received, the window of a check ends where the
+/// stored telemetry ends. An event counts from when it was stored, so none is missing before the
+/// check was due.
+#[tokio::test]
+async fn events_count_while_other_telemetry_waits_to_be_stored() -> TestResult {
+    let Some(project) = Project::open().await? else {
+        return Ok(());
+    };
+    PgJobQueue::new(project.pool.clone())
+        .ensure_schema()
+        .await?;
+    sqlx::query(
+        r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "created_at", "updated_at")
+           VALUES ('Telemetry', '{}'::jsonb, 'queued', $1, $1)"#,
+    )
+    .bind(project.now - ChronoDuration::minutes(5))
+    .execute(&project.pool)
+    .await?;
+    let source = Uuid::new_v4();
+    let at = project.now - ChronoDuration::seconds(30);
+    let event = project.row(source, "time", at, json!({ "message": "a finding" }));
+    project.insert("SecurityEventItemV1", &[event]).await?;
+    let config = json!({ "telemetryServiceIds": [source] });
+    let config = ("securityEventsMonitor", config);
+    let opened = project
+        .incidents_of(monitor_type::SECURITY_EVENTS, config, above_none())
+        .await?;
+    assert_eq!(opened, 1);
+    Ok(())
 }
 
 /// The lists of a monitor are those of the Events page: whatever the case of a value, with a

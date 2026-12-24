@@ -777,6 +777,8 @@ En monitor for sikkerhetshendelser teller hendelsene som treffer filtrene, over 
 
 Skjemaet viser **Monitor events that include this text**, **Monitor Security Events for (time)**, **Event Severity** og **Hendelsesklasse**. **Filtrer etter tjeneste**, **Filtrer etter attributter** og **Filtrer etter overvåkingslister** venter under **Flere felt**, der overskriften viser hvilke en monitor bruker. **Filtrer etter overvåkingslister** beholder hendelsene der feltet står eller ikke står på en av [overvåkingslistene](#overvåkingslister) dine. Kriteriene sjekker **Antall sikkerhetshendelser**.
 
+En hendelse teller fra den kommer inn, så lenge vinduet varer, også når den skjedde tidligere. En som kommer mer enn et døgn etter at den skjedde, telles ikke. En tilkobling importerer flere minutters hendelser på én gang hver gang den henter: Velg et vindu som er minst like langt som intervallet dens når du vil varsles ved et antall hendelser, eller når ingen kommer inn.
+
 | | Deteksjonsregel | Monitor for sikkerhetshendelser |
 | --- | --- | --- |
 | Treffer | En Sigma-regel | Filtre på alvorlighetsgrad, klasse, melding, tjeneste, attributter og overvåkingslister |

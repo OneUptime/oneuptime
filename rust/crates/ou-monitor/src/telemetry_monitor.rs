@@ -11,7 +11,7 @@ use crate::anomaly::count_history::KeptCounts;
 use crate::anomaly::exception_reads::KeptExceptions;
 use crate::anomaly::metric_history::KeptBaselines;
 use crate::criteria::stored_id;
-use crate::criteria_types::TELEMETRY_MONITOR_TYPES;
+use crate::criteria_types::{monitor_type, TELEMETRY_MONITOR_TYPES};
 use crate::evaluation_summary::MonitorEvaluationWindow;
 use crate::evaluator::{
     find_step_to_judge, refusals, Evaluation, EvaluationError, PgMonitorEvaluator,
@@ -20,6 +20,7 @@ use crate::history::ClickHouseMonitorSeriesReader;
 use crate::infra_scoping::ch_quote;
 use crate::metric_formula::MetricPoint;
 use crate::monitor_log::ClickHouseMonitorLogWriter;
+use crate::receiving_coverage::INGEST_BACKLOG_ALLOWANCE_MS;
 use crate::records::steps_of_row;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -37,7 +38,7 @@ use sqlx::{PgPool, Row};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 mod attribute_filters;
@@ -93,6 +94,12 @@ pub(super) const DEFAULT_LOOKBACK_SECONDS: i64 = 300;
 const SWEEP_PAGE_SIZE: i64 = 500;
 /// Cooperative sweep deadline in seconds (below the 300s cron timeout).
 const SWEEP_DEADLINE_SECS: u64 = 240;
+/// Agents and collectors send what they gathered every five or ten seconds.
+const SENT_AFTER: ChronoDuration = ChronoDuration::seconds(10);
+/// How long after the end of its window a check judges when no later one makes up for it: what
+/// was sent by [`SENT_AFTER`] is stored by then, or the check looks again [`STORING_WAIT`] later.
+const LATE_DATA_WAIT: ChronoDuration = ChronoDuration::seconds(20);
+const STORING_WAIT: Duration = Duration::from_secs(5);
 /// Maximum distinct groups returned for grouped Logs / Traces monitors.
 pub(super) const MAX_TELEMETRY_GROUPS: usize = 100;
 /// How many log groups that recovered one evaluation reads
@@ -152,6 +159,30 @@ impl DueCheck {
             due_at,
             next_at: check_after(due_at),
         })
+    }
+}
+
+/// A monitor as its check reads it.
+struct CheckedMonitor {
+    id: Uuid,
+    project_id: Uuid,
+    mtype: String,
+    interval: Option<String>,
+    steps: Value,
+}
+
+impl CheckedMonitor {
+    fn step(&self) -> Option<&Map<String, Value>> {
+        find_step_to_judge(&self.steps, None)
+    }
+
+    /// Whether the check after the one due at `due_at` reads the last minute of its window again,
+    /// and so counts what arrives late.
+    fn is_read_again(&self, step: &Map<String, Value>, due_at: DateTime<Utc>) -> bool {
+        let (id, interval) = (self.id.to_string(), self.interval.as_deref());
+        let until_the_next = telemetry_next_run_at(&id, interval, due_at) - due_at;
+        let window = step_lookback_seconds(&self.mtype, step).saturating_mul(1000);
+        window >= until_the_next.num_milliseconds() + INGEST_BACKLOG_ALLOWANCE_MS
     }
 }
 
@@ -350,43 +381,92 @@ impl TelemetryMonitorEvaluator {
         monitor_id: Uuid,
         now: DateTime<Utc>,
     ) -> Result<Evaluation, EvaluationError> {
-        self.evaluate_check(monitor_id, now, now).await
+        let monitor = self.read_monitor(monitor_id).await?;
+        self.judge_check(&monitor, now, now).await
     }
 
-    /// Judges one telemetry or infrastructure monitor by the window that ended at `due_at`,
-    /// querying ClickHouse for its configured signal. What comes of it happens `now`. A due time
-    /// that is ahead of this server's clock ends the window now.
-    ///
-    /// The scheduler alone says when a monitor is due next: a check that runs late, or is tried
-    /// again, moves nothing.
-    async fn evaluate_check(
+    async fn read_monitor(&self, id: Uuid) -> Result<CheckedMonitor, EvaluationError> {
+        let row = sqlx::query(
+            r#"SELECT "projectId", "monitorType", "monitoringInterval", "monitorSteps"
+               FROM "Monitor"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(EvaluationError::Refused(refusals::MONITOR_NOT_FOUND))?;
+        let mtype: Option<String> = row.try_get("monitorType")?;
+        Ok(CheckedMonitor {
+            id,
+            project_id: row.try_get("projectId")?,
+            mtype: mtype.unwrap_or_default(),
+            interval: row.try_get("monitoringInterval")?,
+            steps: steps_of_row(&row)?,
+        })
+    }
+
+    /// Runs the check that was due at `due_at`, unless what belongs in its window can still be on
+    /// its way: then it says how much longer the check waits.
+    async fn run_check(
         &self,
         monitor_id: Uuid,
         due_at: DateTime<Utc>,
         now: DateTime<Utc>,
+    ) -> Result<Option<Duration>, EvaluationError> {
+        let monitor = self.read_monitor(monitor_id).await?;
+        let wait = self.wait_for_late_data(&monitor, due_at, now).await;
+        if wait.is_none() {
+            self.judge_check(&monitor, due_at, now).await?;
+        }
+        Ok(wait)
+    }
+
+    /// A check waits for late data when no later one reads the end of its window again: for
+    /// [`LATE_DATA_WAIT`], and longer while OneUptime still stores what it had received by then.
+    /// A due time far ahead says that a clock is wrong, and is not waited for.
+    async fn wait_for_late_data(
+        &self,
+        monitor: &CheckedMonitor,
+        due_at: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) -> Option<Duration> {
+        let step = monitor.step()?;
+        let late = now - due_at;
+        let allowance = ChronoDuration::milliseconds(INGEST_BACKLOG_ALLOWANCE_MS);
+        if late >= allowance || late < -LATE_DATA_WAIT || monitor.is_read_again(step, due_at) {
+            return None;
+        }
+        if late < LATE_DATA_WAIT {
+            return (LATE_DATA_WAIT - late).to_std().ok();
+        }
+        if monitor.mtype == monitor_type::SECURITY_EVENTS {
+            return None;
+        }
+        let coverage = self.evaluator.receiving_coverage()?;
+        let is_storing = coverage.is_storing_what_came_by(due_at + SENT_AFTER, now);
+        is_storing.await.then_some(STORING_WAIT)
+    }
+
+    /// Judges `monitor` by the window that ended at `due_at`, querying ClickHouse for its
+    /// configured signal. What comes of it happens `now`. A due time that is ahead of this
+    /// server's clock ends the window now.
+    ///
+    /// The scheduler alone says when a monitor is due next: a check that runs late, or is tried
+    /// again, moves nothing.
+    async fn judge_check(
+        &self,
+        monitor: &CheckedMonitor,
+        due_at: DateTime<Utc>,
+        now: DateTime<Utc>,
     ) -> Result<Evaluation, EvaluationError> {
-        let row = sqlx::query(
-            r#"SELECT "projectId", "monitorType", "monitorSteps"
-               FROM "Monitor"
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(monitor_id)
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or(EvaluationError::Refused(refusals::MONITOR_NOT_FOUND))?;
-
-        let project_id: Uuid = row.try_get("projectId")?;
-        let mtype: String = row
-            .try_get::<Option<String>, _>("monitorType")?
-            .unwrap_or_default();
-        let steps = steps_of_row(&row)?;
-
+        let (monitor_id, project_id) = (monitor.id, monitor.project_id);
+        let mtype = monitor.mtype.as_str();
         let nothing_changed = || Evaluation {
             monitor_id: monitor_id.to_string(),
             project_id: project_id.to_string(),
             ..Evaluation::default()
         };
-        let Some(step) = find_step_to_judge(&steps, None) else {
+        let Some(step) = monitor.step() else {
             return Ok(nothing_changed());
         };
         let step_id = stored_id(step.get("id"));
@@ -394,7 +474,7 @@ impl TelemetryMonitorEvaluator {
         // Consult ReceivingCoverage before evaluating telemetry windows (`#14425` Finding 3):
         // after an outage/restart of OneUptime itself, defer judging empty/incomplete windows
         // and clip evaluation to `evaluate_until` when ingest is behind.
-        let lookback_ms = step_lookback_seconds(&mtype, step).saturating_mul(1000);
+        let lookback_ms = step_lookback_seconds(mtype, step).saturating_mul(1000);
         let evaluate_until = if let Some(coverage) = self.evaluator.receiving_coverage() {
             let plan = coverage
                 .plan_telemetry_evaluation(lookback_ms, now, Some(due_at))
@@ -407,7 +487,12 @@ impl TelemetryMonitorEvaluator {
                 );
                 return Ok(nothing_changed());
             }
-            plan.evaluate_until
+            // An event counts from when it was stored, so none of its window still waits.
+            if mtype == monitor_type::SECURITY_EVENTS {
+                due_at.min(now)
+            } else {
+                plan.evaluate_until
+            }
         } else {
             due_at.min(now)
         };
@@ -415,7 +500,7 @@ impl TelemetryMonitorEvaluator {
         let (evaluator, step_id) = (&self.evaluator, step_id.as_deref());
         let ids = (project_id, monitor_id);
         let read = self
-            .query_clickhouse_for_step(ids, &mtype, step, evaluate_until)
+            .query_clickhouse_for_step(ids, mtype, step, evaluate_until)
             .await;
         let judged = match read {
             Ok(check) => {
@@ -433,7 +518,7 @@ impl TelemetryMonitorEvaluator {
         match judged {
             // Trying again changes nothing. Somebody has to correct the monitor.
             Err(EvaluationError::NotJudged(reason)) => {
-                evaluator.record_not_judged(ids, &mtype, &reason, now).await;
+                evaluator.record_not_judged(ids, mtype, &reason, now).await;
                 Ok(nothing_changed())
             }
             judged => judged,
@@ -476,7 +561,10 @@ impl TelemetryMonitorEvaluator {
         let mut evaluated = 0;
         for row in rows {
             let check = DueCheck::of_row(&row, now)?;
-            let judged = self.evaluate_check(check.monitor_id, check.due_at, now);
+            let judged = async {
+                let monitor = self.read_monitor(check.monitor_id).await?;
+                self.judge_check(&monitor, check.due_at, now).await
+            };
             match judged.await {
                 Ok(_) => {
                     self.stamp_next_check(&check, now).await?;
@@ -521,9 +609,22 @@ impl WorkerJobHandler for TelemetryMonitorEvaluationJob {
 
         match monitor_id {
             Some(mid) => {
-                let due_at = parse_optional_timestamp(ctx.payload.get("dueAt")).unwrap_or(now);
-                match self.evaluator.evaluate_check(mid, due_at, now).await {
-                    Ok(_) => Ok(()),
+                let due_at = parse_optional_timestamp(ctx.payload.get("dueAt"));
+                let ran = async {
+                    match due_at {
+                        Some(due_at) => self.evaluator.run_check(mid, due_at, now).await,
+                        None => {
+                            let judged = self.evaluator.evaluate_monitor(mid, now).await;
+                            judged.map(|_| None)
+                        }
+                    }
+                };
+                match ran.await {
+                    Ok(None) => Ok(()),
+                    Ok(Some(wait)) => Err(HandlerError::NotItsTurn {
+                        wait,
+                        reason: "telemetry of its window can still arrive".to_string(),
+                    }),
                     Err(EvaluationError::Refused(reason)) => {
                         tracing::debug!(monitor_id = %mid, "{reason} Skipping telemetry evaluation.");
                         Ok(())
@@ -811,6 +912,34 @@ mod incoming_email_and_lookback_tests {
             step_lookback_seconds("Host", host_step.as_object().unwrap_or(&Map::new())),
             180
         );
+    }
+
+    #[test]
+    fn the_end_of_a_window_is_read_again_when_it_outlasts_the_interval_by_a_minute() {
+        let after = DateTime::from_timestamp_nanos(1_781_524_800_000_000_000);
+        let (every_5_minutes, hourly) = (Some("*/5 * * * *"), Some("0 * * * *"));
+        for (window, interval, is_read_again) in [
+            (60, None, false),
+            (90, None, false),
+            (120, None, true),
+            (300, every_5_minutes, false),
+            (360, every_5_minutes, true),
+            (3600, hourly, false),
+            (7200, hourly, true),
+        ] {
+            let monitor = CheckedMonitor {
+                id: Uuid::new_v4(),
+                project_id: Uuid::new_v4(),
+                mtype: monitor_type::LOGS.to_string(),
+                interval: interval.map(str::to_string),
+                steps: Value::Null,
+            };
+            let step = json!({ "logMonitor": { "lastXSecondsOfLogs": window } });
+            let step = step.as_object().cloned().unwrap_or_default();
+            let due_at = telemetry_next_run_at(&monitor.id.to_string(), interval, after);
+            let found = monitor.is_read_again(&step, due_at);
+            assert_eq!(found, is_read_again, "{window} {interval:?}");
+        }
     }
 
     #[test]

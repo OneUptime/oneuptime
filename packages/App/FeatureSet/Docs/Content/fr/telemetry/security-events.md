@@ -777,6 +777,8 @@ Un moniteur d'événements de sécurité compte les événements qui corresponde
 
 Son formulaire affiche **Surveiller les événements contenant ce texte**, **Surveiller les événements de sécurité pendant (durée)**, **Gravité de l'événement** et **Classe d'événements**. **Filtrer par service**, **Filtrer par attributs** et **Filtrer par listes de surveillance** attendent sous **Plus de champs**, dont l'en-tête montre ceux qu'un moniteur utilise. **Filtrer par listes de surveillance** garde les événements dont le champ est, ou n'est pas, sur l'une de vos [listes de surveillance](#listes-de-surveillance). Ses critères vérifient **Nombre d'événements de sécurité**.
 
+Un événement compte à partir de son arrivée, pendant toute la durée de la fenêtre, même s'il s'est produit avant. Un événement qui arrive plus d'un jour après s'être produit n'est pas compté. Une connexion importe d'un coup les événements de plusieurs minutes à chaque interrogation : pour alerter sur un nombre d'événements, ou quand aucun n'arrive, choisissez une fenêtre au moins aussi longue que son intervalle.
+
 | | Règle de détection | Moniteur d'événements de sécurité |
 | --- | --- | --- |
 | Correspond à | Une règle Sigma | Des filtres sur la gravité, la classe, le message, le service, les attributs et les listes de surveillance |

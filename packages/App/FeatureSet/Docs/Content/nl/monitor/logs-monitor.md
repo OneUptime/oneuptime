@@ -20,7 +20,7 @@ flowchart TB
     Check -->|Geen| Default["Standaardstatus"]
 ```
 
-Elke minuut telt OneUptime de logs die aan de filters van de monitor voldoen en binnen het tijdvenster zijn binnengekomen. Dat aantal vergelijkt het van boven naar beneden met de criteria van de monitor, en het eerste criterium dat overeenkomt, bepaalt wat er gebeurt. Komt er geen overeen, dan gaat de monitor terug naar zijn standaardstatus.
+Elke minuut telt OneUptime de logs die aan de filters van de monitor voldoen en binnen het tijdvenster zijn geschreven. Dat aantal vergelijkt het van boven naar beneden met de criteria van de monitor, en het eerste criterium dat overeenkomt, bepaalt wat er gebeurt. Komt er geen overeen, dan gaat de monitor terug naar zijn standaardstatus.
 
 ## Voordat u begint
 
@@ -97,7 +97,7 @@ Een log zonder ernstnummer krijgt zijn ernst uit zijn ernsttekst, in hoofd- of k
 ## Hoe hij wordt geëvalueerd
 
 - **Elke minuut.** Een logs-monitor wordt niet door sondes gecontroleerd, dus hij heeft geen interval om in te stellen en geen pagina **Sondes en interval**.
-- **Eén getal per evaluatie.** De monitor telt de logs die aan elk filter voldoen en binnen het **Tijdvenster** vóór de evaluatie zijn binnengekomen. Met **Laatste 5 minuten** kijkt elke evaluatie vijf minuten terug, dus de vensters van opeenvolgende evaluaties overlappen.
+- **Eén getal per evaluatie.** De monitor telt de logs die aan elk filter voldoen en binnen het **Tijdvenster** vóór de evaluatie zijn geschreven. Met **Laatste 5 minuten** kijkt elke evaluatie vijf minuten terug, dus de vensters van opeenvolgende evaluaties overlappen.
 - **Geen logs is een aantal van 0.** Een service die geen logs meer schrijft, levert 0 op, en daar zoekt **Logs blijven weg** naar.
 - **De onderbreking van OneUptime zelf is geen stilte.** Zolang het tijdvenster tijd bevat waarin OneUptime zelf geen gegevens ontving (het startte opnieuw, werd geüpgraded of werkte een achterstand weg), wacht de controle: de status verandert niet, en er wordt geen incident of waarschuwing geopend of opgelost. Zie [Als OneUptime geen gegevens ontvangt](/docs/monitor/when-oneuptime-is-not-receiving).
 - **Criteria van boven naar beneden.** Het eerste criterium dat overeenkomt, beslist, dus zet het ernstigste bovenaan. Een gegroepeerde monitor werkt anders: hij controleert elk criterium voor elke groep (zie [De evaluatie van criteria verschilt](#de-evaluatie-van-criteria-verschilt)).

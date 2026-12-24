@@ -392,17 +392,22 @@ describe("every telemetry step's window holds its start and not its end", () => 
     expectCheckWindow(query.startTime, MINUTE_BEFORE, DUE_AT);
   });
 
+  // By when an event arrived, not by when it happened.
   test("Security Events", () => {
-    const query: Query<{ time: Date }> =
+    expect(
       MonitorStepSecurityEventsMonitorUtil.toQuery(
         {
           ...MonitorStepSecurityEventsMonitorUtil.getDefault(),
           lastXSecondsOfEvents: 60,
         },
         DUE_AT,
-      ) as unknown as Query<{ time: Date }>;
-
-    expectCheckWindow(query.time, MINUTE_BEFORE, DUE_AT);
+      ),
+    ).toMatchObject({
+      securityEventArrival: {
+        arrivedAfter: MINUTE_BEFORE.toISOString(),
+        arrivedUntil: DUE_AT.toISOString(),
+      },
+    });
   });
 
   test("AI: the window it counts, and the span query an incident links to", () => {

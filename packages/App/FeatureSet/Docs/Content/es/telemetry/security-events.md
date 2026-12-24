@@ -777,6 +777,8 @@ Un monitor de eventos de seguridad cuenta los eventos que coinciden con sus filt
 
 Su formulario muestra **Monitorear eventos que incluyan este texto**, **Monitorear eventos de seguridad durante (tiempo)**, **Gravedad del evento** y **Clase de evento**. **Filtrar por servicio**, **Filtrar por atributos** y **Filtrar por listas de seguimiento** esperan en **Más campos**, cuya cabecera muestra los que usa un monitor. **Filtrar por listas de seguimiento** conserva los eventos cuyo campo está, o no está, en una de tus [listas de seguimiento](#listas-de-seguimiento). Sus criterios comprueban **Número de eventos de seguridad**.
 
+Un evento cuenta desde que llega, durante tanto tiempo como dure la ventana, aunque haya ocurrido antes. Uno que llega más de un día después de ocurrir no se cuenta. Una conexión importa de una vez los eventos de varios minutos en cada consulta, así que, para alertar por una cantidad de eventos o porque no llegue ninguno, elige una ventana al menos tan larga como su intervalo.
+
 | | Regla de detección | Monitor de eventos de seguridad |
 | --- | --- | --- |
 | Coincide con | Una regla Sigma | Filtros de gravedad, clase, mensaje, servicio, atributos y listas de seguimiento |
