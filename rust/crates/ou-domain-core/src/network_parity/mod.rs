@@ -2,9 +2,7 @@
 //! fields & ClickHouse log sessions (`#14156`), Meraki `NetworkControllerApplianceLink`
 //! (`#14157`), and Network Naming preview redaction (`#13942`).
 
-pub(super) use crate::network_alert_policy_engine::{
-    MonitorPlanCheck, PolicyEngine, PolicyRunContext,
-};
+pub(super) use crate::network_alert_policy_engine::{MonitorPlanCheck, PolicyEngine};
 pub(super) use crate::network_import::names::DeviceNameSource;
 pub(super) use crate::network_manufacturer::{
     refresh_manufacturer, ManufacturerInputs, MANUFACTURER_INPUTS,
