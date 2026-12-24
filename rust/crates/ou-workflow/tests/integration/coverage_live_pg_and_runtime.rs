@@ -62,14 +62,13 @@ use ou_workflow::run_as::{
     RunAsAction, RunAsGiver,
 };
 use ou_workflow::{
-    build_teams_workflow_adaptive_card, enqueue_workflow_run, fit_text_to_length, ApprovalRecord,
-    ApprovalStatus, EnqueuedWorkflowRun, ExecuteWorkflowRequest, InMemoryWorkflowQueue,
-    InMemoryWorkflowStore, IntegrationBackend, LiveIntegrationBackend, PgRunQueue,
-    PgWorkspaceAuthLoader, QueuedRun, RunQueueError, RunRequest, WorkflowDefinition,
-    WorkflowEngine, WorkflowError, WorkflowGraph, WorkflowJobExecutor, WorkflowNode,
-    WorkflowQuotaCache, WorkflowRunAs, WorkspaceAuthLoader, WorkspaceAuthRecord,
-    DISCORD_MAX_MESSAGE_CHARS, MATTERMOST_MAX_MESSAGE_CHARS, WORKFLOW_RUN_JOB_NAME,
-    WORKFLOW_SCHEDULE_JOB_NAME, WORKFLOW_TIMEOUT_JOB_NAME,
+    build_teams_workflow_adaptive_card, enqueue_workflow_run, ApprovalRecord, ApprovalStatus,
+    EnqueuedWorkflowRun, ExecuteWorkflowRequest, InMemoryWorkflowQueue, InMemoryWorkflowStore,
+    IntegrationBackend, LiveIntegrationBackend, PgRunQueue, PgWorkspaceAuthLoader, QueuedRun,
+    RunQueueError, RunRequest, WorkflowDefinition, WorkflowEngine, WorkflowError, WorkflowGraph,
+    WorkflowJobExecutor, WorkflowNode, WorkflowQuotaCache, WorkflowRunAs, WorkspaceAuthLoader,
+    WorkspaceAuthRecord, DISCORD_MAX_MESSAGE_CHARS, MATTERMOST_MAX_MESSAGE_CHARS,
+    WORKFLOW_RUN_JOB_NAME, WORKFLOW_SCHEDULE_JOB_NAME, WORKFLOW_TIMEOUT_JOB_NAME,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -189,9 +188,6 @@ async fn live_integration_covers_slack_teams_discord_mattermost_telegram_email_s
     assert!(card_plain
         .pointer("/attachments/0/content/body/1")
         .is_none());
-    assert_eq!(fit_text_to_length("hello", 10), "hello");
-    assert_eq!(fit_text_to_length("hello world", 5), "hello");
-    assert!(fit_text_to_length(&"a".repeat(30), 20).ends_with("(truncated)"));
     assert_eq!(DISCORD_MAX_MESSAGE_CHARS, 2_000);
     assert_eq!(MATTERMOST_MAX_MESSAGE_CHARS, 16_383);
 

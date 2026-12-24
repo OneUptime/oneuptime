@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use ou_config::js;
 use ou_http_kit::SsrfPolicy;
+use ou_markdown::{fit_text_to_length, TRUNCATED_NAME_NOTE};
 use ou_notifications::email::{
     EmailMessage, MailTransport, SmtpAuth, SmtpRetries, SmtpTimeouts, SmtpTlsMode, SmtpTransport,
 };
@@ -14,7 +15,6 @@ use ou_notifications::smtp_egress::SMTP_SERVER_LABEL;
 use ou_sandbox::DnsLookup;
 use serde_json::{json, Map, Value};
 
-use crate::approval_cards::fit_text_to_length;
 use crate::egress_target::allowed_server_addresses;
 use crate::live_integration::optional_str;
 use crate::message_settings::required_setting;
@@ -240,7 +240,10 @@ fn unread_addresses(field: &str, text: &str) -> Result<Vec<String>, WorkflowErro
             None => std::slice::from_ref(entry),
         })
         .partition(|entry| entry.address.is_empty());
-    let quoted = |part: &str| format!("\"{}\"", fit_text_to_length(part, MAX_UNREAD_CHARS));
+    let quoted = |part: &str| {
+        let part = fit_text_to_length(part, MAX_UNREAD_CHARS, TRUNCATED_NAME_NOTE);
+        format!("\"{part}\"")
+    };
     let unread: Vec<String> = unread.iter().map(|entry| quoted(&entry.name)).collect();
     if addresses.is_empty() {
         let unread = if unread.is_empty() {

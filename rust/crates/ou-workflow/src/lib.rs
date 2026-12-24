@@ -110,8 +110,8 @@ pub use engine::{InMemoryWorkflowQueue, InMemoryWorkflowStore, NoopOAuth2Refresh
 pub use irc::{IrcAsyncStream, IrcTlsConnector, KitIrcTlsConnector};
 pub use kept_schedules::{KeptSchedule, ScheduledWorkflow};
 pub use live_integration::{
-    build_teams_workflow_adaptive_card, fit_text_to_length, LiveIntegrationBackend,
-    PgWorkspaceAuthLoader, WorkspaceAuthLoader, WorkspaceAuthRecord, DISCORD_MAX_MESSAGE_CHARS,
+    build_teams_workflow_adaptive_card, LiveIntegrationBackend, PgWorkspaceAuthLoader,
+    WorkspaceAuthLoader, WorkspaceAuthRecord, DISCORD_MAX_MESSAGE_CHARS,
     MATTERMOST_MAX_MESSAGE_CHARS,
 };
 pub use model_store::PgBaseModelStore;
