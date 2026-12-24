@@ -337,11 +337,18 @@ impl std::fmt::Debug for OperatorSlack {
     }
 }
 
+impl std::fmt::Debug for RememberedPlans {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RememberedPlans").finish_non_exhaustive()
+    }
+}
+
 impl std::fmt::Debug for SubscriptionNotices {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SubscriptionNotices")
             .field("has_cache", &self.cache.is_some())
             .field("operator_slack", &self.operator_slack)
+            .field("plans", &self.plans)
             .finish()
     }
 }
