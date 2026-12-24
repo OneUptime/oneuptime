@@ -8,6 +8,10 @@ description = "The certificate sidecar of the oneuptime/nginx image (ou-ingress)
 [lints]
 workspace = true
 
+[dev-dependencies.ou-runtime]
+workspace = true
+features = ["testing"]
+
 [dependencies]
 ou-ingress.workspace = true
 ou-runtime.workspace = true
