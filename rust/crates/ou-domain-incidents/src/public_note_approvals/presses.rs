@@ -64,7 +64,7 @@ impl PublicNoteApprovalPresses for PublicNoteAsks {
         {
             Ok(decided) => {
                 let answer = self.done(&note, value, decided).await;
-                Ok(PublicNotePressed::Answer(answer))
+                Ok(PublicNotePressed::Decided(answer))
             }
             // Somebody was a moment faster: what they decided is what there is to say.
             Err(DomainError::BadData(message)) if message == DECIDED_MEANWHILE => {

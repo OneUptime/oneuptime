@@ -1,12 +1,15 @@
 //! What was done in a record's channels, in Notification Logs: each message posted or refused, each
-//! channel opened or refused, each person invited (Node's `WorkspaceNotificationLogService`). Every
-//! row names the record: its Notification Logs page lists them by its id.
+//! channel opened or refused, each person invited, each button pressed (Node's
+//! `WorkspaceNotificationLogService`). Every row names the record: its Notification Logs page lists
+//! them by its id.
 
 use ou_db_pg::announce_insert;
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord, WorkspaceType};
 use ou_markdown::cut_to_length;
 use sqlx::PgPool;
 use uuid::Uuid;
+
+use crate::chat_members::{ChatMember, ChatRecordKind};
 
 /// The longest id the columns keep: a longer one is left out, as part of an id is no id.
 const MAX_ID_LENGTH: usize = 500;
@@ -20,6 +23,7 @@ pub(crate) enum Action {
     SendMessage,
     CreateChannel,
     InviteUser,
+    ButtonPressed,
     StartVideoCall,
 }
 
@@ -29,6 +33,7 @@ impl Action {
             Self::SendMessage => "SendMessage",
             Self::CreateChannel => "CreateChannel",
             Self::InviteUser => "InviteUser",
+            Self::ButtonPressed => "ButtonPressed",
             Self::StartVideoCall => "StartVideoCall",
         }
     }
@@ -39,6 +44,7 @@ impl Action {
             Self::SendMessage => "Message posted to workspace channel",
             Self::CreateChannel => "Channel created successfully",
             Self::InviteUser => "User invited to channel successfully",
+            Self::ButtonPressed => "Button interaction completed",
             Self::StartVideoCall => "Video call started",
         }
     }
@@ -100,6 +106,7 @@ struct Row<'a> {
     workspace: WorkspaceType,
     action: Action,
     channel_id: &'a str,
+    /// Empty when it is not known.
     channel_name: &'a str,
     thread_id: Option<&'a str>,
     message: Option<&'a str>,
@@ -148,7 +155,7 @@ async fn insert(pool: &PgPool, row: Row<'_>) -> Result<(), sqlx::Error> {
     .bind(row.project_id)
     .bind(row.workspace.as_str())
     .bind(id(row.channel_id))
-    .bind(cut_to_length(row.channel_name, MAX_TEXT_LENGTH))
+    .bind((!row.channel_name.is_empty()).then(|| cut_to_length(row.channel_name, MAX_TEXT_LENGTH)))
     .bind(row.thread_id.and_then(id))
     .bind(message)
     .bind(row.status)
@@ -206,6 +213,54 @@ pub(crate) async fn write(pool: &PgPool, entry: Entry<'_>) {
             action = entry.action.as_str(),
             error = %error,
             "what was done in a workspace channel could not be written in Notification Logs"
+        );
+    }
+}
+
+/// Where in a chat somebody pressed a button.
+#[derive(Debug, Clone, Copy)]
+pub struct PressedAt<'a> {
+    pub workspace: WorkspaceType,
+    /// The channel, in Microsoft Teams the conversation. None when the chat does not say.
+    pub channel_id: Option<&'a str>,
+}
+
+/// Writes that `member` pressed a button and it did what it says (`logButtonPressed`): `button` as
+/// the log names it, "acknowledge_incident", on `record` when it is about one. A row that cannot be
+/// written is logged: the button did its work all the same.
+pub async fn log_button_press(
+    pool: &PgPool,
+    member: &ChatMember,
+    at: PressedAt<'_>,
+    button: &str,
+    record: Option<(ChatRecordKind, Uuid)>,
+) {
+    let action = Action::ButtonPressed;
+    let message = format!("User pressed button: {button}");
+    let written = insert(
+        pool,
+        Row {
+            project_id: member.project_id,
+            record: record.map(|(kind, id)| (kind.event_type(), id)),
+            workspace: at.workspace,
+            action,
+            channel_id: at.channel_id.unwrap_or_default(),
+            channel_name: "",
+            thread_id: None,
+            message: Some(&message),
+            user_id: Some(member.user_id),
+            status: "Success",
+            status_message: action.done(),
+        },
+    )
+    .await;
+    if let Err(error) = written {
+        tracing::error!(
+            project_id = %member.project_id,
+            user_id = %member.user_id,
+            button,
+            %error,
+            "a button pressed in a chat could not be written in Notification Logs"
         );
     }
 }
