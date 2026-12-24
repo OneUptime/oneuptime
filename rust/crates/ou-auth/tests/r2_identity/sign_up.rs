@@ -9,6 +9,7 @@ use axum::http::{header, Method, Request, StatusCode};
 use chrono::{DateTime, Duration, Utc};
 use ou_auth::account_mail::{AccountMail, AccountMailKind, InMemoryAccountMailer};
 use ou_auth::passkeys::InMemoryChallengeStore;
+use ou_auth::pg_store::IDENTITY_STORE_UNAVAILABLE_MESSAGE;
 use ou_auth::router::{
     build_identity_router, EmailVerificationTokenRecord, GlobalAuthSettings, IdentityAppState,
     IdentityStore,
@@ -897,6 +898,48 @@ async fn self_hosted_with_email_set_by_environment_proves_address_by_email() -> 
     Ok(())
 }
 
+/// While a self-hosted server cannot read whether its email is set up, nobody signs up without
+/// proving their address: the sign-up is refused and makes nothing, until the server can.
+async fn a_sign_up_waits_while_the_servers_email_settings_cannot_be_read() -> TestResult {
+    let app = App::new()?;
+    let admin = user("admin@example.com", "Old-Password-1")?;
+    app.store.upsert_user(admin).await?;
+    app.store.set_server_email_config(Some(ServerEmailConfig {
+        smtp_host: Some("smtp.example.com".to_string()),
+        smtp_port: Some(587),
+        smtp_from_email: Some("noreply@example.com".to_string()),
+        smtp_from_name: Some("OneUptime".to_string()),
+        ..Default::default()
+    }));
+
+    app.store.simulate_server_email_config_outage(true);
+    let (status, headers, answer) = app
+        .post("/api/identity/signup", sign_up("ada@example.com"))
+        .await?;
+    let refused = (
+        StatusCode::SERVICE_UNAVAILABLE,
+        message(IDENTITY_STORE_UNAVAILABLE_MESSAGE),
+    );
+    assert_eq!((status, answer), refused);
+    assert!(!headers.contains_key(header::SET_COOKIE), "{headers:?}");
+    let account = app.store.find_user_by_email("ada@example.com").await?;
+    assert!(account.is_none(), "{account:?}");
+    assert!(app.outbox().await?.is_empty());
+
+    app.store.simulate_server_email_config_outage(false);
+    let (status, _, answer) = app
+        .post("/api/identity/signup", sign_up("ada@example.com"))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["_miscData"]["emailVerificationRequired"], true);
+    // The account is made, and its email sent, once the request is answered.
+    let mail = app.outbox().await?;
+    assert_eq!(mail.len(), 1, "{mail:?}");
+    assert_eq!(mail[0].kind, AccountMailKind::SignUpWelcome);
+    assert!(!app.account("ada@example.com").await?.is_email_verified);
+    Ok(())
+}
+
 /// On a self-hosted server known to have no email set up, signing up with an
 /// unclaimed invited account's address refuses with Node's registration link
 /// message (`REGISTRATION_LINK_CANNOT_BE_EMAILED_MESSAGE`, #13938).
@@ -1144,6 +1187,7 @@ ou_auth::twin_tests!(
     a_sign_up_whose_account_cannot_be_saved_is_answered_alike_and_sends_nothing,
     self_hosted_with_configured_email_proves_address_by_email_except_first_admin,
     self_hosted_with_email_set_by_environment_proves_address_by_email,
+    a_sign_up_waits_while_the_servers_email_settings_cannot_be_read,
     self_hosted_without_email_refuses_unclaimed_account_with_registration_link_message,
     enterprise_seat_limit_refuses_signup_on_both_email_proved_and_immediate_paths,
 );
