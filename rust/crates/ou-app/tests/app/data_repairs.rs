@@ -48,6 +48,78 @@ async fn insert(clickhouse: &ClickHouseClient, table: &str, rows: &[Value]) -> T
     Ok(())
 }
 
+/// The attributes a scrub rule names, which an earlier build stored as the text the Dashboard sent,
+/// are a list with every one of them. What is a list, or nothing, stays (#18156).
+#[tokio::test]
+async fn the_attributes_scrub_rules_name_become_lists() -> TestResult {
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let pool = services.db.connect().await?;
+    let project = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Rules', 'rules')"#,
+    )
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    let sixty: Vec<String> = (0..60).map(|number| format!("key_{number:02}")).collect();
+    let stored = [
+        ("a list", json!(["User", "user"])),
+        ("a list as JSON", json!(r#"["customer_name"]"#)),
+        ("many", json!(sixty.join("\n"))),
+        ("nothing", Value::Null),
+        ("typed", json!("customer_name\r\n request.headers,\n")),
+    ];
+    for table in ["LogScrubRule", "TraceScrubRule"] {
+        for (name, keys) in &stored {
+            let keys = (!keys.is_null()).then_some(keys);
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                r#"INSERT INTO "{table}" ("version", "projectId", "name", "patternType", "attributeKeys")
+                   VALUES (1, $1, $2, 'email', $3)"#
+            )))
+            .bind(project)
+            .bind(name)
+            .bind(keys)
+            .execute(&pool)
+            .await?;
+        }
+    }
+
+    let env = services.env(&[]);
+    let secret = ENCRYPTION_SECRET.to_string();
+    let runner = AppDomainDataMigrationRunner::new(pool.clone(), None, None, &env, secret, None);
+    for _ in 0..2 {
+        let name = "Repair:ScrubRulesListTheAttributesTheyName";
+        runner.run_domain_migration(name).await?;
+    }
+    for table in ["LogScrubRule", "TraceScrubRule"] {
+        let rules: Vec<(String, Option<Value>, i32)> = sqlx::query_as(sqlx::AssertSqlSafe(
+            format!(r#"SELECT "name", "attributeKeys", "version" FROM "{table}" ORDER BY "name""#),
+        ))
+        .fetch_all(&pool)
+        .await?;
+        let expected = [
+            ("a list", Some(json!(["User", "user"])), 1),
+            ("a list as JSON", Some(json!(["customer_name"])), 2),
+            ("many", Some(json!(sixty)), 2),
+            ("nothing", None, 1),
+            (
+                "typed",
+                Some(json!(["customer_name", "request.headers"])),
+                2,
+            ),
+        ];
+        assert_eq!(
+            rules,
+            expected.map(|(name, keys, version)| (name.to_string(), keys, version)),
+            "{table}"
+        );
+    }
+    pool.close().await;
+    Ok(())
+}
+
 /// An hour of a cluster's costs that was sent again, and read again, is counted once: as the Node
 /// release stored it, else as it was read last, under the key of the cluster (#17140).
 #[tokio::test]
