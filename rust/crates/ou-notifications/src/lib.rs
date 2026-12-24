@@ -56,6 +56,7 @@ pub mod on_call_answers;
 pub mod on_call_duty;
 pub mod on_call_pages;
 pub mod operator_slack;
+pub mod paging_methods;
 mod phone_number_providers;
 pub mod playbook_approval;
 mod policy_phone_numbers;
