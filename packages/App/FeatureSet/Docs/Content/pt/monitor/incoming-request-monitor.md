@@ -564,7 +564,7 @@ A requisição diz `Content-Type: application/json`, mas o corpo dela não é um
 
 ## Notas para instalações auto-hospedadas
 
-Um monitor que agrupa por um campo do payload mantém cada requisição no Valkey até chegar a sua vez, ou no PostgreSQL em um servidor sem Valkey. Em uma instalação auto-hospedada, três configurações limitam isso. Com Docker Compose, defina-as em `config.env`; com Helm, em `incomingRequests` nos valores do chart, que dá as mesmas aos pods do app e dos workers:
+Um monitor que agrupa por um campo do payload mantém cada requisição no PostgreSQL até chegar a sua vez. Em uma instalação auto-hospedada, três configurações limitam isso. Com Docker Compose, defina-as em `config.env`; com Helm, em `incomingRequests` nos valores do chart, que dá as mesmas aos pods do app e dos workers:
 
 | Configuração | Valor do Helm | Padrão | Intervalo | O que limita |
 | --- | --- | --- | --- | --- |
@@ -572,7 +572,7 @@ Um monitor que agrupa por um campo do payload mantém cada requisição no Valke
 | `INCOMING_REQUEST_MAX_PENDING_MEGABYTES_PER_MONITOR` | `incomingRequests.maxPendingMegabytesPerMonitor` | `16` | `1` a `512` | Os megabytes de requisições que um monitor mantém em espera. Além disso, as mais antigas em espera são puladas. |
 | `INCOMING_REQUEST_MAX_REQUESTS_PER_JOB` | `incomingRequests.maxRequestsPerJob` | `100` | `1` a `1000` | As requisições que um job avalia antes de o job do monitor voltar à fila, atrás de cada job que já espera. |
 
-Aumente as duas primeiras para remetentes que enviam rajadas mais fortes, como um switch de núcleo que cai e dispara milhares de alertas de uma vez, e diminua a segunda para um Valkey pequeno. Quando requisições são puladas, o cartão **Resumo do monitor** diz qual limite foi atingido. Um valor que não é um número inteiro dentro do seu intervalo não é usado: o padrão é, e o app registra um aviso que nomeia a configuração.
+Aumente as duas primeiras para remetentes que enviam rajadas mais fortes, como um switch de núcleo que cai e dispara milhares de alertas de uma vez, e diminua a segunda para um banco de dados pequeno. Quando requisições são puladas, o cartão **Resumo do monitor** diz qual limite foi atingido. Um valor que não é um número inteiro dentro do seu intervalo não é usado: o padrão é, e o app registra um aviso que nomeia a configuração.
 
 ## Próximos passos
 

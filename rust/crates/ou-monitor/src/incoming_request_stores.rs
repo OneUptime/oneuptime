@@ -1,20 +1,20 @@
-//! Stores and bounded settings for Incoming Request monitors (`#14207`, `#14216`), in Valkey
-//! where the server has one:
+//! Stores and bounded settings for Incoming Request monitors (`#14207`, `#14216`):
 //!
-//! - [`IncomingRequestReceivedAtStore`] (Node's `IncomingRequestReceivedAtStore.ts`):
-//!   records monotonic arrival timestamps at the ingest edge (`advance_if_tracked`),
-//!   creates/advances markers in the worker and heartbeat sweep (`track` / `track_batch`),
+//! - [`IncomingRequestReceivedAtStore`] (Node's `IncomingRequestReceivedAtStore.ts`), in Valkey
+//!   where the server has one: records monotonic arrival timestamps at the ingest edge
+//!   (`advance_if_tracked`), creates/advances markers in the worker and heartbeat sweep
+//!   (`track` / `track_batch`),
 //!   and tracks when the store began keeping arrivals (`get_keeping_since`) so a fresh or
 //!   restarted Valkey never mass-flips heartbeat monitors offline.
-//! - [`IncomingRequestLatestPayloadStore`] (Node's `IncomingRequestLatestPayloadStore.ts`):
-//!   upgrade-compatibility store read by queued jobs carrying `coalescedPayloadId`.
-//! - [`IncomingRequestPendingStore`] (Node's `IncomingRequestPendingStore.ts`):
-//!   bounded FIFO per-monitor waiting list in Valkey (`incoming-request:pending:<hash>` and
-//!   `incoming-request:pending-requests:<hash>`), or in PostgreSQL ([`postgres`]), with
-//!   request-count and byte-size caps, skipped-request accounting (`skippedOverLimit`,
-//!   `skippedOverRequestLimit`, `skippedOverByteLimit`, `skippedAfterFailures`), and per-request
-//!   failure counting.
+//! - [`IncomingRequestLatestPayloadStore`] (Node's `IncomingRequestLatestPayloadStore.ts`), in
+//!   Valkey where the server has one: upgrade-compatibility store read by queued jobs carrying
+//!   `coalescedPayloadId`.
+//! - [`IncomingRequestPendingStore`] (Node's `IncomingRequestPendingStore.ts`): bounded FIFO
+//!   per-monitor waiting list, in PostgreSQL on every server ([`postgres`]), with request-count and
+//!   byte-size caps, skipped-request accounting (`skippedOverLimit`, `skippedOverRequestLimit`,
+//!   `skippedOverByteLimit`, `skippedAfterFailures`), and per-request failure counting.
 
+mod left_in_valkey;
 mod postgres;
 
 use crate::incoming_request::{from_kept_text, to_kept_text};
@@ -23,13 +23,14 @@ use fred::clients::Client;
 use fred::cmd;
 use fred::interfaces::{ClientLike, KeysInterface, LuaInterface};
 use fred::types::Value as FredValue;
+use left_in_valkey::LeftIn;
 use ou_config::{ConfigWarning, EnvSource};
 use parking_lot::Mutex;
-use postgres::{without_a_job, WaitingLists, WaitingRequest};
+use postgres::{without_a_job, WaitingLists};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::PgPool;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -127,18 +128,6 @@ fn sha256_hex(input: &[u8]) -> String {
     ou_crypto::sha256_hex(input)
 }
 
-fn fred_value_to_string(value: &FredValue) -> Option<String> {
-    match value {
-        FredValue::Null => None,
-        FredValue::Boolean(false) => None,
-        FredValue::String(s) => Some(s.to_string()),
-        FredValue::Bytes(b) => Some(String::from_utf8_lossy(b).into_owned()),
-        FredValue::Integer(i) => Some(i.to_string()),
-        FredValue::Double(d) => Some(d.to_string()),
-        _ => None,
-    }
-}
-
 fn fred_value_to_i64(value: &FredValue) -> Option<i64> {
     match value {
         FredValue::Integer(i) => Some(*i),
@@ -149,14 +138,6 @@ fn fred_value_to_i64(value: &FredValue) -> Option<i64> {
             .and_then(|s| s.trim().parse::<i64>().ok()),
         _ => None,
     }
-}
-
-fn fred_value_to_count(value: Option<&FredValue>) -> u64 {
-    value
-        .and_then(fred_value_to_i64)
-        .filter(|n| *n > 0)
-        .and_then(|n| u64::try_from(n).ok())
-        .unwrap_or(0)
 }
 
 // ============================================================================
@@ -508,12 +489,6 @@ impl IncomingRequestReceivedAtStore {
         }
     }
 
-    /// Whether the requests that wait for their turn are lost with the arrivals: they are in the
-    /// same Valkey. A server without one keeps them in PostgreSQL (#17510).
-    pub(crate) fn is_lost_with_waiting_requests(&self) -> bool {
-        matches!(self.backend, ReceivedAtBackend::Valkey(_))
-    }
-
     /// Since when the arrival store has kept every arrival, or `None` when Valkey
     /// cannot say (`getKeepingSince`).
     ///
@@ -833,10 +808,6 @@ impl IncomingRequestLatestPayloadStore {
 // 3. IncomingRequestPendingStore
 // ============================================================================
 
-/// Valkey list key prefix (`incoming-request:pending:<hash>`).
-pub const PENDING_LIST_KEY_PREFIX: &str = "incoming-request:pending:";
-/// Valkey hash key prefix (`incoming-request:pending-requests:<hash>`).
-pub const PENDING_REQUESTS_KEY_PREFIX: &str = "incoming-request:pending-requests:";
 /// TTL in seconds (24 hours).
 pub const PENDING_TTL_SECONDS: u64 = 24 * 60 * 60;
 
@@ -899,203 +870,23 @@ pub struct PendingIncomingRequest {
     pub skipped: SkippedIncomingRequests,
 }
 
-const PENDING_PUSH_LUA: &str = r#"
-local function forgetRequest(id)
-  local size = redis.call('HSTRLEN', KEYS[2], id)
-  if size > 0 then redis.call('HINCRBY', KEYS[2], 'bytes', -size) end
-  redis.call('HDEL', KEYS[2], id, 'failures:' .. id)
-end
-redis.call('RPUSH', KEYS[1], ARGV[1])
-redis.call('HSET', KEYS[2], ARGV[1], ARGV[2])
-local bytes = redis.call('HINCRBY', KEYS[2], 'bytes', string.len(ARGV[2]))
-local waiting = redis.call('LLEN', KEYS[1])
-local maxRequests = tonumber(ARGV[3])
-local maxBytes = tonumber(ARGV[4])
-local skipped = 0
-local skippedOverRequestLimit = 0
-local skippedOverByteLimit = 0
-while waiting > 2 and (waiting > maxRequests or bytes > maxBytes) do
-  if waiting > maxRequests then
-    skippedOverRequestLimit = skippedOverRequestLimit + 1
-  else
-    skippedOverByteLimit = skippedOverByteLimit + 1
-  end
-  local oldest = redis.call('LPOP', KEYS[1])
-  local skippedId = redis.call('LPOP', KEYS[1])
-  redis.call('LPUSH', KEYS[1], oldest)
-  forgetRequest(skippedId)
-  bytes = tonumber(redis.call('HGET', KEYS[2], 'bytes') or '0')
-  waiting = waiting - 1
-  skipped = skipped + 1
-end
-if skipped > 0 then
-  if redis.call('HEXISTS', KEYS[2], 'skippedOverLimit') == 0 then
-    redis.call('HDEL', KEYS[2], 'skippedOverRequestLimit', 'skippedOverByteLimit', 'requestLimit', 'byteLimit')
-  end
-  redis.call('HINCRBY', KEYS[2], 'skippedOverLimit', skipped)
-end
-if skippedOverRequestLimit > 0 then
-  redis.call('HINCRBY', KEYS[2], 'skippedOverRequestLimit', skippedOverRequestLimit)
-  redis.call('HSET', KEYS[2], 'requestLimit', ARGV[3])
-end
-if skippedOverByteLimit > 0 then
-  redis.call('HINCRBY', KEYS[2], 'skippedOverByteLimit', skippedOverByteLimit)
-  redis.call('HSET', KEYS[2], 'byteLimit', ARGV[4])
-end
-redis.call('EXPIRE', KEYS[1], ARGV[5])
-redis.call('EXPIRE', KEYS[2], ARGV[5])
-return {waiting, skipped, skippedOverRequestLimit, skippedOverByteLimit}
-"#;
-
-const PENDING_PEEK_LUA: &str = r#"
-local function deleteWhenDone()
-  if redis.call('LLEN', KEYS[1]) == 0 then
-    local notes = redis.call('HMGET', KEYS[2], 'skippedOverLimit', 'skippedAfterFailures')
-    if not notes[1] and not notes[2] then redis.call('DEL', KEYS[2]) end
-  end
-end
-local lost = 0
-while true do
-  local id = redis.call('LINDEX', KEYS[1], tonumber(ARGV[1]))
-  local notes = redis.call('HMGET', KEYS[2], 'skippedOverLimit', 'skippedAfterFailures', 'skippedOverRequestLimit', 'skippedOverByteLimit', 'requestLimit', 'byteLimit')
-  if not id then
-    deleteWhenDone()
-    return {false, false, false, 0, notes[1], notes[2], lost, notes[3], notes[4], notes[5], notes[6]}
-  end
-  local values = redis.call('HMGET', KEYS[2], id, 'failures:' .. id)
-  if values[1] then
-    return {id, values[1], values[2], redis.call('LLEN', KEYS[1]), notes[1], notes[2], lost, notes[3], notes[4], notes[5], notes[6]}
-  end
-  redis.call('LREM', KEYS[1], 1, id)
-  redis.call('HDEL', KEYS[2], 'failures:' .. id)
-  lost = lost + 1
-end
-"#;
-
-const PENDING_REMOVE_LUA: &str = r#"
-local function deleteWhenDone()
-  if redis.call('LLEN', KEYS[1]) == 0 then
-    local notes = redis.call('HMGET', KEYS[2], 'skippedOverLimit', 'skippedAfterFailures')
-    if not notes[1] and not notes[2] then redis.call('DEL', KEYS[2]) end
-  end
-end
-local function forgetRequest(id)
-  local size = redis.call('HSTRLEN', KEYS[2], id)
-  if size > 0 then redis.call('HINCRBY', KEYS[2], 'bytes', -size) end
-  redis.call('HDEL', KEYS[2], id, 'failures:' .. id)
-end
-local removed = redis.call('LREM', KEYS[1], 1, ARGV[1])
-forgetRequest(ARGV[1])
-if removed > 0 and ARGV[2] == '1' then
-  redis.call('HINCRBY', KEYS[2], 'skippedAfterFailures', 1)
-end
-deleteWhenDone()
-return removed
-"#;
-
-const PENDING_REMOVE_THROUGH_LUA: &str = r#"
-local function deleteWhenDone()
-  if redis.call('LLEN', KEYS[1]) == 0 then
-    local notes = redis.call('HMGET', KEYS[2], 'skippedOverLimit', 'skippedAfterFailures')
-    if not notes[1] and not notes[2] then redis.call('DEL', KEYS[2]) end
-  end
-end
-local function forgetRequest(id)
-  local size = redis.call('HSTRLEN', KEYS[2], id)
-  if size > 0 then redis.call('HINCRBY', KEYS[2], 'bytes', -size) end
-  redis.call('HDEL', KEYS[2], id, 'failures:' .. id)
-end
-local ids = redis.call('LRANGE', KEYS[1], 0, -1)
-local through = 0
-for index, id in ipairs(ids) do
-  if id == ARGV[1] then through = index break end
-end
-for index = 1, through do
-  forgetRequest(redis.call('LPOP', KEYS[1]))
-end
-deleteWhenDone()
-return through
-"#;
-
-const PENDING_COUNT_FAILURE_LUA: &str = r#"
-if redis.call('HEXISTS', KEYS[2], ARGV[1]) == 0 then return 0 end
-return redis.call('HINCRBY', KEYS[2], 'failures:' .. ARGV[1], 1)
-"#;
-
-const PENDING_ACKNOWLEDGE_SKIPPED_LUA: &str = r#"
-local function deleteWhenDone()
-  if redis.call('LLEN', KEYS[1]) == 0 then
-    local notes = redis.call('HMGET', KEYS[2], 'skippedOverLimit', 'skippedAfterFailures')
-    if not notes[1] and not notes[2] then redis.call('DEL', KEYS[2]) end
-  end
-end
-local fields = {'skippedOverLimit', 'skippedAfterFailures', 'skippedOverRequestLimit', 'skippedOverByteLimit'}
-for index, field in ipairs(fields) do
-  local said = tonumber(ARGV[index])
-  if said and said > 0 then
-    local left = redis.call('HINCRBY', KEYS[2], field, -said)
-    if left <= 0 then redis.call('HDEL', KEYS[2], field) end
-  end
-end
-if redis.call('HEXISTS', KEYS[2], 'skippedOverLimit') == 0 then
-  redis.call('HDEL', KEYS[2], 'skippedOverRequestLimit', 'skippedOverByteLimit')
-end
-if redis.call('HEXISTS', KEYS[2], 'skippedOverRequestLimit') == 0 then
-  redis.call('HDEL', KEYS[2], 'requestLimit')
-end
-if redis.call('HEXISTS', KEYS[2], 'skippedOverByteLimit') == 0 then
-  redis.call('HDEL', KEYS[2], 'byteLimit')
-end
-deleteWhenDone()
-return 1
-"#;
-
-#[derive(Clone)]
-enum PendingBackend {
-    Valkey(Client),
-    Postgres(WaitingLists),
-}
-
 /// Bounded FIFO per-monitor waiting list for incoming requests
-/// (`IncomingRequestPendingStore.ts`).
-#[derive(Clone)]
+/// (`IncomingRequestPendingStore.ts`), in PostgreSQL on every server: whoever sent a request was
+/// told that it was received, so it is neither in the server's memory alone (#17510) nor in a
+/// Valkey, which may be empty after a restart (#18722).
+#[derive(Debug, Clone)]
 pub struct IncomingRequestPendingStore {
-    backend: PendingBackend,
+    lists: WaitingLists,
+    left_in: Option<LeftIn>,
     default_limits: PendingRequestLimits,
 }
 
-impl fmt::Debug for IncomingRequestPendingStore {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.backend {
-            PendingBackend::Valkey(client) => f
-                .debug_struct("IncomingRequestPendingStore")
-                .field("backend", &"valkey")
-                .field("connected", &client.is_connected())
-                .field("default_limits", &self.default_limits)
-                .finish(),
-            PendingBackend::Postgres(_) => f
-                .debug_struct("IncomingRequestPendingStore")
-                .field("backend", &"postgres")
-                .field("default_limits", &self.default_limits)
-                .finish(),
-        }
-    }
-}
-
 impl IncomingRequestPendingStore {
-    /// Creates a Valkey-backed pending store with `default_limits`.
-    pub fn valkey(client: Client, default_limits: PendingRequestLimits) -> Self {
-        Self {
-            backend: PendingBackend::Valkey(client),
-            default_limits,
-        }
-    }
-
-    /// The store of a server without Valkey: what a sender was told is received is not in the
-    /// server's memory alone (#17510).
+    /// The lists in the database `pool` connects to, with `default_limits`.
     pub fn postgres(pool: PgPool, default_limits: PendingRequestLimits) -> Self {
         Self {
-            backend: PendingBackend::Postgres(WaitingLists::new(pool)),
+            lists: WaitingLists::new(pool),
+            left_in: None,
             default_limits,
         }
     }
@@ -1103,16 +894,6 @@ impl IncomingRequestPendingStore {
     /// SHA-256 hex digest of `secret_key` as sent (exact match to Node `getSecretKeyHash`).
     pub fn get_secret_key_hash(secret_key: &str) -> String {
         sha256_hex(secret_key.as_bytes())
-    }
-
-    /// Valkey list key (`incoming-request:pending:<hash>`).
-    pub fn get_list_key(secret_key_hash: &str) -> String {
-        format!("{PENDING_LIST_KEY_PREFIX}{secret_key_hash}")
-    }
-
-    /// Valkey hash key (`incoming-request:pending-requests:<hash>`).
-    pub fn get_requests_key(secret_key_hash: &str) -> String {
-        format!("{PENDING_REQUESTS_KEY_PREFIX}{secret_key_hash}")
     }
 
     /// Configured default limits.
@@ -1132,70 +913,24 @@ impl IncomingRequestPendingStore {
         let kept = to_kept_text(payload).map_err(|err| err.to_string())?;
         let hash = Self::get_secret_key_hash(secret_key);
         let limits = limits.unwrap_or(self.default_limits);
-        self.push_kept(&hash, request_id, kept, limits).await
+        let pushed = self.lists.push(&hash, request_id, &kept, limits).await;
+        pushed.map_err(|err| err.to_string())
     }
 
-    async fn push_kept(
-        &self,
-        hash: &str,
-        request_id: &str,
-        kept: String,
-        limits: PendingRequestLimits,
-    ) -> Result<PushedIncomingRequest, String> {
-        match &self.backend {
-            PendingBackend::Valkey(client) => {
-                if !client.is_connected() {
-                    return Err(
-                        "Redis is not connected, so waiting incoming requests cannot be kept or read."
-                            .to_string(),
-                    );
-                }
-                let reply: FredValue = client
-                    .eval(
-                        PENDING_PUSH_LUA,
-                        vec![Self::get_list_key(hash), Self::get_requests_key(hash)],
-                        vec![
-                            request_id.to_string(),
-                            kept,
-                            limits.max_requests.to_string(),
-                            limits.max_bytes.to_string(),
-                            PENDING_TTL_SECONDS.to_string(),
-                        ],
-                    )
-                    .await
-                    .map_err(|err| err.to_string())?;
-                let items = match reply {
-                    FredValue::Array(arr) => arr,
-                    _ => Vec::new(),
-                };
-                Ok(PushedIncomingRequest {
-                    waiting: fred_value_to_count(items.first()),
-                    skipped: fred_value_to_count(items.get(1)),
-                    skipped_over_request_limit: fred_value_to_count(items.get(2)),
-                    skipped_over_byte_limit: fred_value_to_count(items.get(3)),
-                })
-            }
-            PendingBackend::Postgres(lists) => lists
-                .push(hash, request_id, &kept, limits)
-                .await
-                .map_err(|err| err.to_string()),
-        }
-    }
-
-    /// Peeks the oldest waiting request (`index = 0`).
+    /// Peeks the oldest waiting request.
     pub async fn peek_oldest(
         &self,
         secret_key_hash: &str,
     ) -> Result<Option<PendingIncomingRequest>, String> {
-        self.peek(secret_key_hash, 0).await
+        self.peek(secret_key_hash, false).await
     }
 
-    /// Peeks the newest waiting request (`index = -1`).
+    /// Peeks the newest waiting request.
     pub async fn peek_newest(
         &self,
         secret_key_hash: &str,
     ) -> Result<Option<PendingIncomingRequest>, String> {
-        self.peek(secret_key_hash, -1).await
+        self.peek(secret_key_hash, true).await
     }
 
     /// Reads skipped counters without peeking a request (`getSkipped`).
@@ -1203,48 +938,14 @@ impl IncomingRequestPendingStore {
         &self,
         secret_key_hash: &str,
     ) -> Result<SkippedIncomingRequests, String> {
-        match &self.backend {
-            PendingBackend::Valkey(client) => {
-                if !client.is_connected() {
-                    return Err(
-                        "Redis is not connected, so waiting incoming requests cannot be kept or read."
-                            .to_string(),
-                    );
-                }
-                let notes: Vec<FredValue> = client
-                    .custom(
-                        cmd!("HMGET"),
-                        vec![
-                            Self::get_requests_key(secret_key_hash),
-                            "skippedOverLimit".to_string(),
-                            "skippedAfterFailures".to_string(),
-                            "skippedOverRequestLimit".to_string(),
-                            "skippedOverByteLimit".to_string(),
-                            "requestLimit".to_string(),
-                            "byteLimit".to_string(),
-                        ],
-                    )
-                    .await
-                    .map_err(|err| err.to_string())?;
-                Ok(normalize_skipped(
-                    fred_value_to_count(notes.first()),
-                    fred_value_to_count(notes.get(1)),
-                    fred_value_to_count(notes.get(2)),
-                    fred_value_to_count(notes.get(3)),
-                    fred_value_to_count(notes.get(4)),
-                    fred_value_to_count(notes.get(5)),
-                ))
-            }
-            PendingBackend::Postgres(lists) => lists
-                .skipped(secret_key_hash)
-                .await
-                .map_err(|err| err.to_string()),
-        }
+        let skipped = self.lists.skipped(secret_key_hash).await;
+        skipped.map_err(|err| err.to_string())
     }
 
     /// Removes one request once evaluated (`remove`).
     pub async fn remove(&self, secret_key_hash: &str, request_id: &str) -> Result<bool, String> {
-        self.run_remove(secret_key_hash, request_id, false).await
+        let removed = self.lists.remove(secret_key_hash, request_id, false).await;
+        removed.map_err(|err| err.to_string())
     }
 
     /// Removes a request that failed `MAX_ATTEMPTS_PER_REQUEST` times and increments
@@ -1254,7 +955,8 @@ impl IncomingRequestPendingStore {
         secret_key_hash: &str,
         request_id: &str,
     ) -> Result<bool, String> {
-        self.run_remove(secret_key_hash, request_id, true).await
+        let removed = self.lists.remove(secret_key_hash, request_id, true).await;
+        removed.map_err(|err| err.to_string())
     }
 
     /// Removes every request from oldest through `request_id` (`removeThrough`).
@@ -1263,32 +965,8 @@ impl IncomingRequestPendingStore {
         secret_key_hash: &str,
         request_id: &str,
     ) -> Result<u64, String> {
-        match &self.backend {
-            PendingBackend::Valkey(client) => {
-                if !client.is_connected() {
-                    return Err(
-                        "Redis is not connected, so waiting incoming requests cannot be kept or read."
-                            .to_string(),
-                    );
-                }
-                let removed: i64 = client
-                    .eval(
-                        PENDING_REMOVE_THROUGH_LUA,
-                        vec![
-                            Self::get_list_key(secret_key_hash),
-                            Self::get_requests_key(secret_key_hash),
-                        ],
-                        vec![request_id.to_string()],
-                    )
-                    .await
-                    .map_err(|err| err.to_string())?;
-                Ok(u64::try_from(removed).unwrap_or(0))
-            }
-            PendingBackend::Postgres(lists) => lists
-                .remove_through(secret_key_hash, request_id)
-                .await
-                .map_err(|err| err.to_string()),
-        }
+        let removed = self.lists.remove_through(secret_key_hash, request_id).await;
+        removed.map_err(|err| err.to_string())
     }
 
     /// Increments and returns failure count for `request_id`, or `0` if no longer waiting.
@@ -1297,32 +975,8 @@ impl IncomingRequestPendingStore {
         secret_key_hash: &str,
         request_id: &str,
     ) -> Result<u64, String> {
-        match &self.backend {
-            PendingBackend::Valkey(client) => {
-                if !client.is_connected() {
-                    return Err(
-                        "Redis is not connected, so waiting incoming requests cannot be kept or read."
-                            .to_string(),
-                    );
-                }
-                let count: i64 = client
-                    .eval(
-                        PENDING_COUNT_FAILURE_LUA,
-                        vec![
-                            Self::get_list_key(secret_key_hash),
-                            Self::get_requests_key(secret_key_hash),
-                        ],
-                        vec![request_id.to_string()],
-                    )
-                    .await
-                    .map_err(|err| err.to_string())?;
-                Ok(u64::try_from(count).unwrap_or(0))
-            }
-            PendingBackend::Postgres(lists) => lists
-                .count_failure(secret_key_hash, request_id)
-                .await
-                .map_err(|err| err.to_string()),
-        }
+        let failures = self.lists.count_failure(secret_key_hash, request_id).await;
+        failures.map_err(|err| err.to_string())
     }
 
     /// Subtracts reported skipped counts (`acknowledgeSkipped`). Best-effort; never errors.
@@ -1334,35 +988,8 @@ impl IncomingRequestPendingStore {
         if !skipped.has_any() {
             return;
         }
-        let acknowledged = match &self.backend {
-            PendingBackend::Valkey(client) => {
-                if !client.is_connected() {
-                    return;
-                }
-                client
-                    .eval::<i64, _, _, _>(
-                        PENDING_ACKNOWLEDGE_SKIPPED_LUA,
-                        vec![
-                            Self::get_list_key(secret_key_hash),
-                            Self::get_requests_key(secret_key_hash),
-                        ],
-                        vec![
-                            skipped.over_limit.to_string(),
-                            skipped.after_failures.to_string(),
-                            skipped.over_request_limit.unwrap_or(0).to_string(),
-                            skipped.over_byte_limit.unwrap_or(0).to_string(),
-                        ],
-                    )
-                    .await
-                    .map(|_| ())
-                    .map_err(|err| err.to_string())
-            }
-            PendingBackend::Postgres(lists) => lists
-                .acknowledge_skipped(secret_key_hash, skipped)
-                .await
-                .map_err(|err| err.to_string()),
-        };
-        if let Err(error) = acknowledged {
+        let acknowledged = self.lists.acknowledge_skipped(secret_key_hash, skipped);
+        if let Err(error) = acknowledged.await {
             tracing::warn!(
                 %error,
                 "IncomingRequestPendingStore: could not mark skipped incoming requests as reported. They are reported again."
@@ -1370,194 +997,41 @@ impl IncomingRequestPendingStore {
         }
     }
 
-    /// The monitors, by their key's hash, whose requests wait in PostgreSQL with no job to work
-    /// through them: the server was killed before it queued one, or PostgreSQL was away when the
-    /// last attempt of one failed. A server that has a Valkey since they came has them there first.
+    /// The monitors, by their key's hash, whose requests wait with no job to work through them: the
+    /// server was killed before it queued one, or PostgreSQL was away when the last attempt of one
+    /// failed.
     pub(crate) async fn left_waiting(&self, pool: &PgPool) -> Result<Vec<String>, String> {
-        let lists = match &self.backend {
-            PendingBackend::Postgres(lists) => lists.clone(),
-            PendingBackend::Valkey(_) => WaitingLists::new(pool.clone()),
-        };
-        let monitors = lists.waiting().await.map_err(|err| err.to_string())?;
-        if matches!(self.backend, PendingBackend::Valkey(_)) {
-            for hash in &monitors {
-                self.move_to_valkey(&lists, hash).await?;
-            }
-        }
+        let monitors = self.lists.waiting().await.map_err(|err| err.to_string())?;
         without_a_job(pool, monitors)
             .await
             .map_err(|err| err.to_string())
     }
 
-    async fn move_to_valkey(&self, lists: &WaitingLists, hash: &str) -> Result<(), String> {
-        while let Some(oldest) = lists
-            .peek(hash, false)
-            .await
-            .map_err(|err| err.to_string())?
-        {
-            let limits = self.default_limits;
-            self.push_kept(hash, &oldest.request_id, oldest.payload, limits)
-                .await?;
-            lists
-                .remove(hash, &oldest.request_id, false)
-                .await
-                .map_err(|err| err.to_string())?;
+    /// Of the monitors with the `hashes`, those whose requests wait.
+    pub(crate) async fn that_wait(&self, hashes: &[String]) -> Result<HashSet<String>, String> {
+        if hashes.is_empty() {
+            return Ok(HashSet::new());
         }
-        Ok(())
-    }
-
-    /// Of the monitors with the `hashes`, those whose requests wait in Valkey with no job, for the
-    /// same reasons (#17511). [`Self::left_waiting`] finds all that wait in PostgreSQL.
-    pub(crate) async fn left_waiting_in_valkey(
-        &self,
-        hashes: &[String],
-        pool: &PgPool,
-    ) -> Result<Vec<String>, String> {
-        if !matches!(&self.backend, PendingBackend::Valkey(client) if client.is_connected()) {
-            return Ok(Vec::new());
-        }
-        let asked = hashes.iter().cloned().map(|hash| {
-            let store = self.clone();
-            async move { (store.has_pending(&hash).await, hash) }
-        });
-        let mut monitors = Vec::new();
-        for (has_waiting, hash) in futures_join_all(asked).await {
-            if has_waiting? {
-                monitors.push(hash);
-            }
-        }
-        without_a_job(pool, monitors)
-            .await
+        let monitors = self.lists.that_wait(hashes).await;
+        monitors
+            .map(HashSet::from_iter)
             .map_err(|err| err.to_string())
     }
 
     /// Returns whether at least one request is still waiting (`hasPending`).
     pub async fn has_pending(&self, secret_key_hash: &str) -> Result<bool, String> {
-        match &self.backend {
-            PendingBackend::Valkey(client) => {
-                if !client.is_connected() {
-                    return Err(
-                        "Redis is not connected, so waiting incoming requests cannot be kept or read."
-                            .to_string(),
-                    );
-                }
-                let len: i64 = client
-                    .custom(cmd!("LLEN"), vec![Self::get_list_key(secret_key_hash)])
-                    .await
-                    .map_err(|err| err.to_string())?;
-                Ok(len > 0)
-            }
-            PendingBackend::Postgres(lists) => lists
-                .has_waiting(secret_key_hash)
-                .await
-                .map_err(|err| err.to_string()),
-        }
-    }
-
-    async fn run_remove(
-        &self,
-        secret_key_hash: &str,
-        request_id: &str,
-        count_as_skipped: bool,
-    ) -> Result<bool, String> {
-        match &self.backend {
-            PendingBackend::Valkey(client) => {
-                if !client.is_connected() {
-                    return Err(
-                        "Redis is not connected, so waiting incoming requests cannot be kept or read."
-                            .to_string(),
-                    );
-                }
-                let removed: i64 = client
-                    .eval(
-                        PENDING_REMOVE_LUA,
-                        vec![
-                            Self::get_list_key(secret_key_hash),
-                            Self::get_requests_key(secret_key_hash),
-                        ],
-                        vec![
-                            request_id.to_string(),
-                            if count_as_skipped { "1" } else { "0" }.to_string(),
-                        ],
-                    )
-                    .await
-                    .map_err(|err| err.to_string())?;
-                Ok(removed == 1)
-            }
-            PendingBackend::Postgres(lists) => lists
-                .remove(secret_key_hash, request_id, count_as_skipped)
-                .await
-                .map_err(|err| err.to_string()),
-        }
+        let has_waiting = self.lists.has_waiting(secret_key_hash).await;
+        has_waiting.map_err(|err| err.to_string())
     }
 
     async fn peek(
         &self,
         secret_key_hash: &str,
-        index: i64,
+        newest: bool,
     ) -> Result<Option<PendingIncomingRequest>, String> {
         loop {
-            let found = match &self.backend {
-                PendingBackend::Valkey(client) => {
-                    if !client.is_connected() {
-                        return Err(
-                                "Redis is not connected, so waiting incoming requests cannot be kept or read."
-                                    .to_string(),
-                            );
-                    }
-                    let reply: FredValue = client
-                        .eval(
-                            PENDING_PEEK_LUA,
-                            vec![
-                                Self::get_list_key(secret_key_hash),
-                                Self::get_requests_key(secret_key_hash),
-                            ],
-                            vec![index.to_string()],
-                        )
-                        .await
-                        .map_err(|err| err.to_string())?;
-                    let items = match reply {
-                        FredValue::Array(arr) => arr,
-                        _ => Vec::new(),
-                    };
-                    let lost = fred_value_to_count(items.get(6));
-                    if lost > 0 {
-                        tracing::error!(
-                                "IncomingRequestPendingStore: {lost} waiting incoming request(s) of a monitor were lost from Redis before they were evaluated."
-                            );
-                    }
-                    let id = items.first().and_then(fred_value_to_string);
-                    let payload_json = items.get(1).and_then(fred_value_to_string);
-                    match (id, payload_json) {
-                        (Some(id), Some(payload_json)) => {
-                            let failures = fred_value_to_count(items.get(2));
-                            let waiting = fred_value_to_count(items.get(3));
-                            let skipped = normalize_skipped(
-                                fred_value_to_count(items.get(4)),
-                                fred_value_to_count(items.get(5)),
-                                fred_value_to_count(items.get(7)),
-                                fred_value_to_count(items.get(8)),
-                                fred_value_to_count(items.get(9)),
-                                fred_value_to_count(items.get(10)),
-                            );
-                            Some(WaitingRequest {
-                                request_id: id,
-                                payload: payload_json,
-                                failures,
-                                waiting,
-                                skipped,
-                            })
-                        }
-                        _ => None,
-                    }
-                }
-                PendingBackend::Postgres(lists) => lists
-                    .peek(secret_key_hash, index < 0)
-                    .await
-                    .map_err(|err| err.to_string())?,
-            };
-
-            let Some(found) = found else {
+            let found = self.lists.peek(secret_key_hash, newest).await;
+            let Some(found) = found.map_err(|err| err.to_string())? else {
                 return Ok(None);
             };
             if let Some(payload) = from_kept_text(&found.payload) {
@@ -1902,7 +1376,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn requests_wait_in_postgresql_as_they_do_in_valkey() -> TestResult {
+    async fn requests_wait_in_postgresql_as_they_did_in_valkey() -> TestResult {
         let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
         exercise_pending_store(IncomingRequestPendingStore::postgres(
             pool,
@@ -1919,38 +1393,11 @@ mod tests {
         let backend = ou_cache::ValkeyCacheBackend::connect(&url).await?;
         let client = backend.client().clone();
         exercise_received_at_store(IncomingRequestReceivedAtStore::valkey(client.clone())).await?;
-        exercise_latest_payload_store(IncomingRequestLatestPayloadStore::valkey(client.clone()))
-            .await?;
-        exercise_pending_store(IncomingRequestPendingStore::valkey(
-            client,
-            PendingRequestLimits::default(),
-        ))
-        .await?;
-        Ok(())
+        exercise_latest_payload_store(IncomingRequestLatestPayloadStore::valkey(client)).await
     }
 
     #[tokio::test]
     async fn fred_value_helpers_and_blank_keys_cover_edge_branches() {
-        assert_eq!(fred_value_to_string(&FredValue::Null), None);
-        assert_eq!(fred_value_to_string(&FredValue::Boolean(false)), None);
-        assert_eq!(
-            fred_value_to_string(&FredValue::String("hi".into())).as_deref(),
-            Some("hi")
-        );
-        assert_eq!(
-            fred_value_to_string(&FredValue::Bytes(b"by".to_vec().into())).as_deref(),
-            Some("by")
-        );
-        assert_eq!(
-            fred_value_to_string(&FredValue::Integer(42)).as_deref(),
-            Some("42")
-        );
-        assert_eq!(
-            fred_value_to_string(&FredValue::Double(3.5)).as_deref(),
-            Some("3.5")
-        );
-        assert_eq!(fred_value_to_string(&FredValue::Array(Vec::new())), None);
-
         assert_eq!(fred_value_to_i64(&FredValue::Integer(7)), Some(7));
         assert_eq!(fred_value_to_i64(&FredValue::Double(9.2)), Some(9));
         assert_eq!(fred_value_to_i64(&FredValue::Double(f64::NAN)), None);
@@ -1963,8 +1410,6 @@ mod tests {
             Some(13)
         );
         assert_eq!(fred_value_to_i64(&FredValue::Null), None);
-        assert_eq!(fred_value_to_count(Some(&FredValue::Integer(-5))), 0);
-        assert_eq!(fred_value_to_count(Some(&FredValue::Integer(5))), 5);
 
         let mem = IncomingRequestReceivedAtStore::in_memory();
         let now = Utc::now();
@@ -2020,29 +1465,9 @@ mod tests {
         let _ = vk_rec.track_batch(&[(Some("k1".to_string()), now)]).await;
         assert!(vk_rec.get_keeping_since(now).await.is_none());
 
-        let vk_lat = IncomingRequestLatestPayloadStore::valkey(disc.clone());
+        let vk_lat = IncomingRequestLatestPayloadStore::valkey(disc);
         assert!(vk_lat.store("k1", "id1", &json!({})).await.is_err());
         assert!(vk_lat.get_latest("k1").await.is_err());
         assert!(!vk_lat.clear_if_unchanged("k1", "id1").await);
-
-        let vk_pend = IncomingRequestPendingStore::valkey(disc, PendingRequestLimits::default());
-        assert!(vk_pend.push("k1", "id1", &json!({}), None).await.is_err());
-        assert!(vk_pend.peek_oldest("h1").await.is_err());
-        assert!(vk_pend.peek_newest("h1").await.is_err());
-        assert!(vk_pend.remove("h1", "id1").await.is_err());
-        assert!(vk_pend.skip_after_failures("h1", "id1").await.is_err());
-        assert!(vk_pend.remove_through("h1", "id1").await.is_err());
-        assert!(vk_pend.count_failure("h1", "id1").await.is_err());
-        assert!(vk_pend.has_pending("h1").await.is_err());
-        vk_pend
-            .acknowledge_skipped(
-                "h1",
-                &SkippedIncomingRequests {
-                    over_limit: 1,
-                    after_failures: 1,
-                    ..SkippedIncomingRequests::default()
-                },
-            )
-            .await;
     }
 }

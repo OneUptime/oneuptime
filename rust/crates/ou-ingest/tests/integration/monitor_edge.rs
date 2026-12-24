@@ -1213,7 +1213,7 @@ async fn checks_a_server_monitors_key_over_nodes_tables() -> TestResult {
 }
 
 #[tokio::test]
-async fn incoming_request_endpoint_coalesces_in_valkey_and_advances_received_at() -> TestResult {
+async fn incoming_request_endpoint_coalesces_and_advances_received_at() -> TestResult {
     let Some((_db, pool)) = fresh_pool().await? else {
         return Ok(());
     };
@@ -1236,10 +1236,8 @@ async fn incoming_request_endpoint_coalesces_in_valkey_and_advances_received_at(
     )
     .await?;
 
-    let pending_store = IncomingRequestPendingStore::valkey(
-        valkey.client().clone(),
-        PendingRequestLimits::default(),
-    );
+    let pending_store =
+        IncomingRequestPendingStore::postgres(pool.clone(), PendingRequestLimits::default());
     let received_at_store = IncomingRequestReceivedAtStore::valkey(valkey.client().clone());
 
     // Pre-track key at t0 so advance_if_tracked advances it when edge accepts a request.
@@ -1273,7 +1271,7 @@ async fn incoming_request_endpoint_coalesces_in_valkey_and_advances_received_at(
         assert_eq!(answer, json!({}));
     }
 
-    // Both requests wait in Valkey FIFO order.
+    // Both requests wait in the order they came.
     let hash = IncomingRequestPendingStore::get_secret_key_hash(&key);
     let first = pending_store
         .peek_oldest(&hash)
@@ -1349,21 +1347,16 @@ async fn incoming_request_endpoint_coalesces_in_valkey_and_advances_received_at(
     assert_eq!(direct_jobs[1].0["jobName"], jobs::INCOMING_REQUEST_INGEST);
 
     // Cleanup Valkey keys.
-    let mut keys_to_del = vec![
-        IncomingRequestPendingStore::get_list_key(&hash),
-        IncomingRequestPendingStore::get_requests_key(&hash),
-    ];
     if let Some(rk) = IncomingRequestReceivedAtStore::redis_key(&key) {
-        keys_to_del.push(rk);
+        let _: i64 = valkey.client().del(rk).await?;
     }
-    let _: i64 = valkey.client().del(keys_to_del).await?;
     Ok(())
 }
 
-/// A request is not turned away for a Valkey that is away: no sender but a few sends it again.
-/// The queue is PostgreSQL's, so the request waits there, on its own and with its content.
+/// A request is not turned away for a Valkey that is away: no sender but a few sends it again. It
+/// waits in PostgreSQL with its monitor's others, or on its own when it cannot be kept with them.
 #[tokio::test]
-async fn a_request_that_comes_while_valkey_is_away_is_queued_on_its_own() -> TestResult {
+async fn a_request_that_comes_while_valkey_is_away_waits_in_postgresql() -> TestResult {
     let Some((_db, pool)) = fresh_pool().await? else {
         return Ok(());
     };
@@ -1381,27 +1374,38 @@ async fn a_request_that_comes_while_valkey_is_away_is_queued_on_its_own() -> Tes
     )
     .await?;
 
-    let not_connected = Builder::default_centralized().build()?;
-    let mut state = MonitorIngestState::on_postgres(
-        pool.clone(),
-        secrets,
-        None::<Arc<LocalCacheBackend>>,
-        &signing_key(),
-        ClientIpResolver::default(),
-    )
-    .with_pending_store(
-        IncomingRequestPendingStore::valkey(not_connected.clone(), PendingRequestLimits::default()),
-        true,
-        PendingRequestLimits::default(),
-    )
-    .with_received_at_store(IncomingRequestReceivedAtStore::valkey(not_connected));
-    state.clock = node_now;
-    let app = monitor_ingest::router(state);
-
-    for body in [r#"{"seq":1}"#, r#"{"seq":2}"#] {
+    let limits = PendingRequestLimits::default();
+    let kept = IncomingRequestPendingStore::postgres(pool.clone(), limits);
+    let nowhere = sqlx::postgres::PgPoolOptions::new()
+        .acquire_timeout(Duration::from_millis(50))
+        .connect_lazy("postgres://nobody@127.0.0.1:1/nothing")?;
+    let not_kept = IncomingRequestPendingStore::postgres(nowhere, limits);
+    for (store, body) in [
+        (&kept, r#"{"seq":1}"#),
+        (&kept, r#"{"seq":2}"#),
+        (&not_kept, r#"{"seq":3}"#),
+    ] {
+        let mut state = MonitorIngestState::on_postgres(
+            pool.clone(),
+            secrets.clone(),
+            None::<Arc<LocalCacheBackend>>,
+            &signing_key(),
+            ClientIpResolver::default(),
+        )
+        .with_pending_store(store.clone(), true, limits)
+        .with_received_at_store(IncomingRequestReceivedAtStore::valkey(
+            Builder::default_centralized().build()?,
+        ));
+        state.clock = node_now;
+        let app = monitor_ingest::router(state);
         let (status, _, answer) = send(&app, post(&key, "198.51.100.42", &[], body)?).await?;
         assert_eq!((status, answer), (StatusCode::OK, json!({})));
     }
+
+    let hash = IncomingRequestPendingStore::get_secret_key_hash(&key);
+    let newest = kept.peek_newest(&hash).await?.ok_or("nothing waits")?;
+    assert_eq!(newest.waiting, 2);
+    assert_eq!(newest.payload["requestBody"]["seq"], 2);
     let queued: Vec<(Value,)> = sqlx::query_as(
         r#"SELECT "payload" FROM "ou_jobs" WHERE "queue" = 'MonitorIngest' AND "status" = 'queued' ORDER BY "id" ASC"#,
     )
@@ -1411,9 +1415,17 @@ async fn a_request_that_comes_while_valkey_is_away_is_queued_on_its_own() -> Tes
         .iter()
         .map(|(job,)| (&job["jobName"], &job["data"]["requestBodyText"]))
         .collect();
-    let own_job = json!(jobs::INCOMING_REQUEST_INGEST);
-    let (first, second) = (json!(r#"{"seq":1}"#), json!(r#"{"seq":2}"#));
-    assert_eq!(queued, [(&own_job, &first), (&own_job, &second)]);
+    let (of_the_list, own_job) = (
+        json!(jobs::INCOMING_REQUEST_PENDING),
+        json!(jobs::INCOMING_REQUEST_INGEST),
+    );
+    assert_eq!(
+        queued,
+        [
+            (&of_the_list, &Value::Null),
+            (&own_job, &json!(r#"{"seq":3}"#))
+        ]
+    );
     Ok(())
 }
 
@@ -1540,11 +1552,8 @@ async fn a_request_that_is_kept_is_taken_while_no_job_can_be_queued() -> TestRes
     let (_db, pool) = ou_testkit::or_skip!(fresh_pool().await?);
     let signed = SignedProject::new(pool.clone()).await?;
     let limits = PendingRequestLimits::default();
+    let waiting = IncomingRequestPendingStore::postgres(pool.clone(), limits);
     for server in each_server_cache().await? {
-        let waiting = match server.as_valkey() {
-            Some(valkey) => IncomingRequestPendingStore::valkey(valkey.client().clone(), limits),
-            None => IncomingRequestPendingStore::postgres(pool.clone(), limits),
-        };
         let key = signed.monitor().await?;
         let hash = IncomingRequestPendingStore::get_secret_key_hash(&key);
         let jobs = Arc::new(MemoryJobEnqueuer::new());
