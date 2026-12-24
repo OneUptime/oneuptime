@@ -4,7 +4,7 @@
 use serde::{Serialize, Serializer};
 
 use super::{
-    format_prom_value, header, EvalSeries, EvalValue, Evaluation, IntoResponse, LabelMap,
+    format_prom_value, header, Bytes, EvalSeries, EvalValue, Evaluation, IntoResponse, LabelMap,
     PromEvalError, Response, SamplePoint,
 };
 
@@ -111,6 +111,6 @@ pub(super) fn range_answer(
 }
 
 /// An answer that is JSON already.
-pub(super) fn json_response(answer: String) -> Response {
+pub(super) fn json_response(answer: Bytes) -> Response {
     ([(header::CONTENT_TYPE, "application/json")], answer).into_response()
 }
