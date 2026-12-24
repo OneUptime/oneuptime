@@ -17,7 +17,7 @@ use ou_runbook::{
     RunnerCapabilitySet, RunnerConfig, RunnerConnectionStatus, RunnerRuntime, ServerSecurityConfig,
 };
 use serde_json::{json, Value};
-use sqlx::{PgPool, Row as _};
+use sqlx::{AssertSqlSafe, PgPool, Row as _};
 use std::error::Error;
 use std::sync::Arc;
 use tokio::net::TcpListener;
@@ -111,9 +111,9 @@ impl Server {
     async fn stored(&self, project: &Project) -> Result<Vec<Value>, Box<dyn Error>> {
         let mut stored = Vec::new();
         for table in ["Runner", "KubernetesCluster", "KubernetesClusterFeed"] {
-            let rows: Vec<Value> = sqlx::query_scalar(&format!(
+            let rows: Vec<Value> = sqlx::query_scalar(AssertSqlSafe(format!(
                 r#"SELECT to_jsonb(t) FROM "{table}" t WHERE "projectId" = $1 ORDER BY "_id""#
-            ))
+            )))
             .bind(project.id)
             .fetch_all(&self.pool)
             .await?;
@@ -453,9 +453,9 @@ async fn of_two_registrations_at_once_one_makes_the_clusters_runner() -> TestRes
     assert_eq!((*made, *refused), (StatusCode::OK, StatusCode::FORBIDDEN));
     assert_eq!(why["reason"], "previous_instance_online");
     for table in ["Runner", "KubernetesCluster"] {
-        let rows: i64 = sqlx::query_scalar(&format!(
+        let rows: i64 = sqlx::query_scalar(AssertSqlSafe(format!(
             r#"SELECT COUNT(*) FROM "{table}" WHERE "projectId" = $1"#
-        ))
+        )))
         .bind(project.id)
         .fetch_one(&pool)
         .await?;
