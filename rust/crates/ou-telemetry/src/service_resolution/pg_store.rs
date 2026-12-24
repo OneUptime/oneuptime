@@ -134,18 +134,51 @@ impl PgTelemetryServiceStore {
         }))
     }
 
+    /// The resource an AI agent serves, added when the project does not have it yet (Node's
+    /// `resolveResource`), as its telemetry would add it. That an agent registers does not say
+    /// that the resource reports, so nothing is marked as seen. None for a database that
+    /// nobody added and that discovery may not add.
+    pub async fn resource_of_ai_agent(
+        &self,
+        project: Uuid,
+        resource: &DiscoveredResource,
+    ) -> Result<Option<Uuid>, ServiceResolutionError> {
+        let found = match &resource.database {
+            Some(report) => {
+                let dashboard = self.dashboard_url();
+                let writes = DatabaseServerWrites {
+                    pool: &self.pool,
+                    service: &self.pg_service,
+                    dashboard: &dashboard,
+                };
+                let heartbeat = resource.heartbeat;
+                self.find_or_create_database_by_endpoint(&writes, project, report, heartbeat)
+                    .await?
+                    .map(|found| found.resolution)
+            }
+            None => {
+                let project = project.to_string();
+                self.find_or_create_resource(&project, resource).await?
+            }
+        };
+        Ok(found.and_then(|found| Uuid::parse_str(&found.service_id).ok()))
+    }
+
     /// `findOrCreateByEndpoint` with the `collector` source: the row that owns `report`'s
     /// endpoint, the endpoint marked matched and the row told of the sighting (the engine
     /// reported weighed as a collector's, a row discovery archived restored); else, when the
     /// report may make one (a stable address of an engine whose address says which database
     /// it is), the endpoint means one database everywhere and the project's budget allows, a
-    /// new row. None, remembered a minute per permission, when neither is there.
+    /// new row. None, remembered a minute per permission, when neither is there. No collector
+    /// sighted a database whose `heartbeat` is only its agent's.
     pub(super) async fn find_or_create_database_by_endpoint(
         &self,
         writes: &DatabaseServerWrites<'_>,
         project: Uuid,
         report: &DatabaseReport,
+        heartbeat: Heartbeat,
     ) -> Result<Option<DatabaseFound>, ServiceResolutionError> {
+        let is_sighting = heartbeat == Heartbeat::Resource;
         let Some(endpoint) = report
             .endpoint()
             .filter(|endpoint| !endpoint.host.is_empty())
@@ -175,14 +208,18 @@ impl PgTelemetryServiceStore {
                 .find_row(project, owner.database_server_id)
                 .await
                 .map_err(store_error)?;
-            writes.mark_endpoint_matched(&owner, now).await;
+            if is_sighting {
+                writes.mark_endpoint_matched(&owner, now).await;
+            }
             let Some(row) = row else {
                 self.remember_unresolved(&memo);
                 return Ok(None);
             };
-            writes
-                .record_owner_sighting(&row, &resolved.system, DiscoverySource::Collector, now)
-                .await;
+            if is_sighting {
+                writes
+                    .record_owner_sighting(&row, &resolved.system, DiscoverySource::Collector, now)
+                    .await;
+            }
             return Ok(Some(DatabaseFound {
                 resolution: resolution_of_database(&row),
                 cacheable: true,
@@ -205,7 +242,7 @@ impl PgTelemetryServiceStore {
             endpoint,
             display_name: resolved.display_name.as_deref(),
             source: DiscoverySource::Collector,
-            collector: Some(CollectorReport {
+            collector: is_sighting.then_some(CollectorReport {
                 agent_version: report.agent_version.as_deref(),
                 db_version: resolved.version.as_deref(),
                 by_database_agent: report.by_database_agent,
@@ -375,9 +412,10 @@ impl PgTelemetryServiceStore {
                 .chain(&resource.on_create)
                 .map(|(column, value)| (*column, clamp_fact(column, value))),
         );
-        let seen: &[&str] = match kind {
+        let seen: &[&str] = match (kind, resource.heartbeat) {
             // Seen once its inventory is read, not when its agent is first heard.
-            NonServiceResourceKind::ProxmoxCluster | NonServiceResourceKind::XcpNgPool => &[],
+            (NonServiceResourceKind::ProxmoxCluster | NonServiceResourceKind::XcpNgPool, _)
+            | (_, Heartbeat::Agent) => &[],
             _ => &["lastSeenAt"],
         };
         let mut query =
@@ -775,7 +813,7 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
                 return Ok(Some(found));
             }
         }
-        self.find_or_create_database_by_endpoint(&writes, project, report)
+        self.find_or_create_database_by_endpoint(&writes, project, report, Heartbeat::Resource)
             .await
     }
 
