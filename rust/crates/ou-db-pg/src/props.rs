@@ -276,6 +276,16 @@ pub struct UserTenantAccessPermission {
     pub is_sso_sign_in_awaited: bool,
 }
 
+/// The plan a project is on, as Node's `ProjectService.getCurrentPlan` reads it (`CurrentPlan`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectPlan {
+    /// The plan.
+    pub plan: PlanType,
+    /// Whether its subscription, or its metered one, is unpaid.
+    pub is_subscription_unpaid: bool,
+}
+
 /// Where a write came from, when it was not made by the person's own hand (Node's `WriteSource`).
 /// For attribution only: no permission check reads it, and the write is the person's - made with
 /// their permissions, under their name.
@@ -359,6 +369,10 @@ pub struct InteractionProps {
     /// `true` when the tenant's subscription is unpaid/past-due.
     #[serde(default)]
     pub is_subscription_unpaid: bool,
+    /// The plans of the caller's projects, by lowercase project UUID, for a read across them: each
+    /// project's rows are read on its own plan.
+    #[serde(default)]
+    pub project_plans: HashMap<String, ProjectPlan>,
     /// Whether the running instance has an active Enterprise Edition license.
     #[serde(default = "default_true")]
     pub is_enterprise_edition: bool,
@@ -426,6 +440,7 @@ impl InteractionProps {
             user_team_ids: Vec::new(),
             current_plan: Some(PlanType::Enterprise),
             is_subscription_unpaid: false,
+            project_plans: HashMap::new(),
             is_enterprise_edition: true,
             api_key_id: None,
             api_key_name: None,
@@ -476,6 +491,7 @@ impl InteractionProps {
             user_team_ids: Vec::new(),
             current_plan: None,
             is_subscription_unpaid: false,
+            project_plans: HashMap::new(),
             is_enterprise_edition: true,
             api_key_id: None,
             api_key_name: None,
@@ -542,11 +558,17 @@ impl InteractionProps {
             .or_else(|| self.user_tenant_access_permission.get(tenant_id))
     }
 
-    /// Returns a cloned `InteractionProps` pinned to a single tenant (for multi-tenant fan-out).
+    /// Returns a cloned `InteractionProps` pinned to a single tenant (for multi-tenant fan-out),
+    /// on that tenant's plan where it is known (`project_plans`).
     pub fn pinned_to_tenant(&self, tenant_id: &str) -> Self {
+        let tenant_id = tenant_id.trim().to_ascii_lowercase();
         let mut copy = self.clone();
-        copy.tenant_id = Some(tenant_id.trim().to_ascii_lowercase());
         copy.is_multi_tenant_request = false;
+        if let Some(on) = self.project_plans.get(&tenant_id) {
+            copy.current_plan = Some(on.plan);
+            copy.is_subscription_unpaid = on.is_subscription_unpaid;
+        }
+        copy.tenant_id = Some(tenant_id);
         copy
     }
 
