@@ -19,31 +19,37 @@ async fn a_monitor_no_probe_can_ping_says_why_while_it_is_handed_out() -> TestRe
     .await?;
     let ben = person(&pool, project, "ben@example.com").await?;
     let shop = monitor(&pool, project, ben, Utc::now()).await?;
-    for statement in [
-        r#"UPDATE "Monitor" SET "monitorType" = 'Ping'"#,
-        r#"UPDATE "MonitorProbe" SET "lastPingAt" = now() + interval '1 minute'"#,
-    ] {
-        sqlx::query(statement).execute(&pool).await?;
-    }
+    sqlx::query(r#"UPDATE "MonitorProbe" SET "lastPingAt" = now() + interval '1 minute'"#)
+        .execute(&pool)
+        .await?;
     let mailbox = Arc::new(Mailbox::default());
     server_email(&pool).await?;
     let deps = deps(&pool, Vec::new())
         .0
         .with_mail_service(mail_to(&pool, &mailbox));
 
-    let job = no_probe_can_ping_job(shop, "It has no CAP_NET_RAW.");
-    assert_eq!(run(&deps, job).await?, 1);
-    assert_eq!(
-        says(&pool, shop).await?.as_deref(),
-        Some("It has no CAP_NET_RAW.")
-    );
-    let sent = mailbox.sent.lock().clone();
-    let [email] = sent.as_slice() else {
-        return Err(format!("one email: {sent:?}").into());
-    };
-    assert_eq!(email.to, "ben@example.com");
-    assert_eq!(email.subject, "[Monitor Not Checked] Checkout");
-    let why = "Its probes cannot send pings. It has no CAP_NET_RAW.";
-    assert!(format!("{email:?}").contains(why), "{email:?}");
+    for monitor_type in ["Ping", "Network Device"] {
+        sqlx::query(r#"UPDATE "Monitor" SET "monitorType" = $1, "noProbeCanCheckReason" = NULL"#)
+            .bind(monitor_type)
+            .execute(&pool)
+            .await?;
+        let job = no_probe_can_ping_job(shop, "It has no CAP_NET_RAW.");
+        assert_eq!(run(&deps, job).await?, 1, "{monitor_type}");
+        assert_eq!(
+            says(&pool, shop).await?.as_deref(),
+            Some("It has no CAP_NET_RAW.")
+        );
+        let sent = std::mem::take(&mut *mailbox.sent.lock());
+        let [email] = sent.as_slice() else {
+            return Err(format!("{monitor_type}: one email: {sent:?}").into());
+        };
+        assert_eq!(email.to, "ben@example.com");
+        assert_eq!(email.subject, "[Monitor Not Checked] Checkout");
+        let why = "Its probes cannot send pings. It has no CAP_NET_RAW.";
+        assert!(
+            format!("{email:?}").contains(why),
+            "{monitor_type}: {email:?}"
+        );
+    }
     Ok(())
 }

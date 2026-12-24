@@ -191,7 +191,7 @@ impl Words {
         let monitor = ("monitor_name", name.clone());
         let link = ("monitor_link", told.link.clone());
         let obstacle = match told.monitor_type.as_str() {
-            "Ping" | "IP" => "Its probes cannot send pings.",
+            "Ping" | "IP" | "Network Device" => "Its probes cannot send pings.",
             _ => "No browser to check it in.",
         };
         match reason {

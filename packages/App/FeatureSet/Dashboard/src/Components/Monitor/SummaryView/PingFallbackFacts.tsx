@@ -29,6 +29,9 @@ import { SummaryFact, SummaryFacts } from "./SummaryFacts";
  * not the probe's self-check, which OneUptime keeps from it, nor a fix for
  * a probe only the server's operator runs: what a project's member can do
  * instead (#13049).
+ *
+ * A network device's result says it too. A probe from before 18.8.0 did not
+ * connect to a device it could not ping: its result has no port.
  */
 
 export const PING_FALLBACK_FACTS_TEST_ID: string = "ping-monitor-fallback";
@@ -83,12 +86,16 @@ const PingFallbackFacts: FunctionComponent<ComponentProps> = (
         title={PING_FALLBACK_COPY.title}
         value={
           <div className="space-y-1">
-            <p>
-              {translator.translateTemplate(PING_FALLBACK_COPY.checkedWith, {
-                // A port is a number in no language's digits: 80, as typed.
-                port: String(pingFallback.port),
-              })}
-            </p>
+            {pingFallback.port ? (
+              <p>
+                {translator.translateTemplate(PING_FALLBACK_COPY.checkedWith, {
+                  // A port is a number in no language's digits: 80, as typed.
+                  port: String(pingFallback.port),
+                })}
+              </p>
+            ) : (
+              <></>
+            )}
             {pingFallback.reason && !isGlobalProbe ? (
               <ProbeMessageLine
                 message={pingFallback.reason}

@@ -166,6 +166,8 @@ Ping 모니터 상자를 체크하면 모니터 자체의 프로브인 **Ping fr
 
 프로브는 폴링이 함께 시작되는 IPv4 디바이스를 `fping` 프로세스 하나로 핑하며, 각 디바이스에 `ping`과 같이 1초 간격으로 에코 두 개를 보냅니다. 둘 다 응답하지 않은 디바이스는 운영 체제의 `ping`으로 한 번 더 핑하며, 이 명령이 그 이유를 보고합니다. 호스트 이름이나 IPv6 주소로 지정된 디바이스와 `fping`이 없는 프로브의 모든 디바이스는 `ping`으로 핑하므로 프로브의 CPU를 더 사용합니다.
 
+A probe that cannot send pings connects to TCP port `80` of the device instead. A device that accepts or refuses the connection is **Up**, and one that answered there before and has fallen silent is **Down**. The silence of a device that never answered there says nothing, as nobody pinged it: with SNMP credentials the walk alone decides, and without them the device keeps the status it had, its monitors are not judged, and after 15 minutes their owners are told. Round-trip time and packet loss are not measured without pings. See [What a probe needs to ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+
 | 결과 | 핑 전용 디바이스 | SNMP 자격 증명이 있는 디바이스 |
 | --- | --- | --- |
 | 상태(Up 또는 Down) | 핑에서 | 핑 또는 워크에서: 어느 쪽이든 응답하면 충분 |
@@ -1240,6 +1242,8 @@ PDF에는 다음이 들어 있습니다.
 - **프로브 없음**: 프로브를 할당하거나 **Polling Enabled**를 다시 켜세요. 그때까지 아무것도 디바이스를 폴링하지 않습니다.
 - **모니터 없음**: 디바이스가 [바인딩된 모니터 재정의](#바인딩된-모니터-재정의)를 쓰는데 아무것도 바인딩되지 않았습니다. 모니터를 바인딩하거나, **Switch to Probe Polling**으로 프로브가 핑을 보내게 하세요.
 - 한정어가 전혀 없음: 디바이스에 프로브가 있고 첫 폴링을 기다리는 중입니다. 디바이스가 많으면 프로브가 주기마다 정해진 수의 디바이스만 처리하므로, 첫 폴링이 디바이스의 간격보다 오래 걸릴 수 있습니다.
+
+A ping-only device also stays Pending when its probe cannot send pings and the device does not answer on TCP port `80` either. The probe's page says under **Self-Checks** whether it can, and why not.
 
 같은 프로브의 자격 증명 있는 디바이스는 괜찮은데 핑 전용 디바이스가 몇 시간째 대기 중이라면, 그 프로브의 버전을 확인하세요. 핑 우선 폴링 이전의 프로브는 디바이스에 핑을 보낼 수 없으며, 자격 증명 없는 디바이스를 맡기면 기본 커뮤니티로 워크해 정상 디바이스를 Down으로 보고하게 됩니다. 그래서 서버는 구형 프로브에 핑 전용 디바이스를 맡기지 않고, 묶음마다 프로브와 맡기지 않은 디바이스 수를 밝히는 경고를 하나씩 로그에 남깁니다. 그 디바이스들은 프로브가 업그레이드될 때까지 대기 중으로 남아, 기다리는 것이 보이고 잘못 Down이 되지 않습니다. 업그레이드 후에는 다른 할 일 없이 다음 주기에 보고합니다.
 :::
