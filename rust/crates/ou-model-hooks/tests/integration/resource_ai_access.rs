@@ -18,6 +18,7 @@ use ou_model_hooks::cloud_account::ONE_CLOUD_AT_A_TIME;
 use ou_model_hooks::owner_feeds::OWNED_RESOURCES;
 use ou_model_hooks::resource_ai_access::settings::{admin_refusal, Place};
 use ou_model_hooks::resource_ai_access::{allowlist, AiResourceType};
+use ou_model_hooks::runner::kubernetes_agent_runner_name;
 use ou_model_hooks::{register_model_hooks, ModelHookDeps};
 use ou_testkit::TestPgDatabase;
 use serde_json::{json, Map, Value};
@@ -867,5 +868,149 @@ async fn a_kubernetes_cluster_is_held_to_the_same_rules_in_its_own_words() -> Te
             Some("**Dismissed: the Kubernetes cluster \"prod\" this remediation was for was deleted.** None of its kubectl commands ran, and none will.".to_string())
         ]
     );
+    Ok(())
+}
+
+/// A Runner of the project, reporting `posture` when it reports one.
+async fn insert_runner(pool: &PgPool, name: &str, posture: Option<Value>) -> TestResult<Uuid> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Runner" (_id, version, "projectId", name, slug, key, "hostInfo")
+           VALUES ($1, 1, $2::uuid, $3, $4, $4, $5)"#,
+    )
+    .bind(id)
+    .bind(PROJECT)
+    .bind(name)
+    .bind(id.to_string())
+    .bind(posture.map(|posture| json!({ "kubernetes": posture })))
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+/// The project's cluster `identifier`, bound to `runner`.
+async fn insert_cluster(pool: &PgPool, identifier: &str, runner: Option<Uuid>) -> TestResult<Uuid> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "KubernetesCluster" (_id, version, "projectId", name, slug, "clusterIdentifier", "aiAccessRunnerId")
+           VALUES ($1, 1, $2::uuid, $3, $4, $3, $5)"#,
+    )
+    .bind(id)
+    .bind(PROJECT)
+    .bind(identifier)
+    .bind(id.to_string())
+    .bind(runner)
+    .execute(pool)
+    .await?;
+    Ok(id)
+}
+
+/// The Runners the project's clusters are bound to, by the clusters' names.
+async fn bindings(pool: &PgPool) -> TestResult<Vec<Option<Uuid>>> {
+    let bound = r#"SELECT "aiAccessRunnerId" FROM "KubernetesCluster" ORDER BY name"#;
+    Ok(sqlx::query_scalar(bound).fetch_all(pool).await?)
+}
+
+/// What a write was refused with, if it was.
+fn refusal<T>(written: Result<T, DbError>) -> Result<Option<String>, DbError> {
+    match written {
+        Ok(_) => Ok(None),
+        Err(DbError::BadData(message)) => Ok(Some(message)),
+        Err(error) => Err(error),
+    }
+}
+
+/// Only the Runner that the Kubernetes agent chart installed in a cluster reaches it, so the API
+/// and Terraform bind a cluster to no other (`validateAiAccessBindingPairs`).
+#[tokio::test]
+async fn a_cluster_is_bound_to_no_runner_but_its_own_in_cluster_one() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(database().await?);
+    let service = service(&pool)?;
+    let clusters = table("KubernetesCluster")?;
+    let of_another = |runner: &str| {
+        Some(format!("Runner \"{runner}\" is the in-cluster Runner the Kubernetes agent chart installed on another cluster. Its ServiceAccount reaches only the cluster its pod runs in, so it cannot run kubectl for this cluster. Leave the Runner empty to use this cluster's Kubernetes AI agent."))
+    };
+    let outside = |runner: &str| {
+        Some(format!("Runner \"{runner}\" runs outside this cluster, so it cannot run OneUptime AI's kubectl here: a Runner outside a cluster reached it only with a Kubernetes runbook credential, and runbook credentials were removed. Leave the Runner empty: OneUptime AI reaches the cluster through its Kubernetes AI agent, which the Kubernetes agent chart installs."))
+    };
+    let inside = |cluster: &str| Some(json!({ "inCluster": true, "clusterIdentifier": cluster }));
+    let near = Some(json!({ "inCluster": false, "clusterIdentifier": "prod-eu" }));
+    let long = "k".repeat(100);
+    let of_the_long = kubernetes_agent_runner_name(&long);
+    let (eus, uss) = ("kubernetes-agent/prod-eu", "kubernetes-agent/prod-us");
+    let cases = [
+        (eus, None, "prod-eu", None),
+        (
+            "Kubernetes-Agent/PROD-EU",
+            inside("Prod-EU"),
+            "prod-eu",
+            None,
+        ),
+        ("in-a-pod", inside(" PROD-eu "), "prod-eu", None),
+        (of_the_long.as_str(), None, long.as_str(), None),
+        (uss, None, "prod-eu", of_another(uss)),
+        (eus, inside("prod-us"), "prod-eu", of_another(eus)),
+        (
+            "in-a-pod",
+            inside("prod-us"),
+            "prod-eu",
+            of_another("in-a-pod"),
+        ),
+        ("build-host", None, "prod-eu", outside("build-host")),
+        ("build-host", near, "prod-eu", outside("build-host")),
+    ];
+    for (name, posture, cluster, expected) in cases {
+        let case = format!("{name} {posture:?}");
+        let runner = insert_runner(&pool, name, posture).await?;
+        // Only a master admin may make a cluster that has one.
+        let new = json!({
+            "projectId": PROJECT, "name": cluster, "clusterIdentifier": cluster,
+            "aiAccessRunnerId": runner.to_string(),
+        });
+        let props = InteractionProps::master_admin(None::<String>);
+        let made = service.create(clusters, row(new), &props, Vec::new()).await;
+        assert_eq!(refusal(made)?, expected, "a new cluster: {case}");
+        execute(&pool, r#"DELETE FROM "KubernetesCluster""#).await?;
+
+        let id = insert_cluster(&pool, cluster, None).await?;
+        let bound = row(json!({ "aiAccessRunnerId": runner.to_string() }));
+        let written = service
+            .update_by(clusters, UpdateBy::by_id(id, bound, owner()))
+            .await;
+        assert_eq!(refusal(written)?, expected, "{case}");
+        let now = expected.is_none().then_some(runner);
+        assert_eq!(bindings(&pool).await?, [now], "{case}");
+        execute(&pool, r#"DELETE FROM "KubernetesCluster""#).await?;
+        execute(&pool, r#"DELETE FROM "Runner""#).await?;
+    }
+
+    let build_host = insert_runner(&pool, "build-host", None).await?;
+    let own = insert_runner(&pool, eus, None).await?;
+    let eu = insert_cluster(&pool, "prod-eu", Some(build_host)).await?;
+    let us = insert_cluster(&pool, "prod-us", None).await?;
+    let update = |id: Uuid, data: &Value, props: InteractionProps| {
+        service.update_by(clusters, UpdateBy::by_id(id, row(data.clone()), props))
+    };
+    // What a cluster has already may be sent again, as Terraform sends every field: only while
+    // the cluster has it.
+    let again = json!({ "aiAccessRunnerId": build_host.to_string(), "aiRemediationMode": "RequireApproval" });
+    assert_eq!(update(eu, &again, owner()).await?, 1);
+    let cleared = json!({ "aiAccessRunnerId": null });
+    assert_eq!(update(eu, &cleared, owner()).await?, 1);
+    let refused = update(eu, &again, owner()).await;
+    assert_eq!(refusal(refused)?, outside("build-host"));
+    // A write of two clusters is refused for the one that its Runner cannot reach.
+    let both = UpdateBy::new(
+        row(json!({ "projectId": PROJECT })),
+        row(json!({ "aiAccessRunnerId": own.to_string() })),
+        owner(),
+    );
+    let refused = service.update_by(clusters, both).await;
+    assert_eq!(refusal(refused)?, of_another(eus));
+    assert_eq!(bindings(&pool).await?, [None, None]);
+    // What OneUptime writes itself is no choice of a person's.
+    let bound = json!({ "aiAccessRunnerId": build_host.to_string() });
+    assert_eq!(update(us, &bound, InteractionProps::root()).await?, 1);
+    assert_eq!(bindings(&pool).await?, [None, Some(build_host)]);
     Ok(())
 }

@@ -7,8 +7,6 @@
 //! an operator gave a Runner, and never binds a cluster whose Runner an operator took away.
 
 use crate::engine::RunnerConnectionStatus;
-use crate::kubectl_step::normalize_cluster_identifier;
-use crate::pg_store::sha256_hex;
 use crate::server_api::{
     is_runner_online, MAX_AI_AGENTS_PER_PROJECT, MAX_NEW_AI_AGENTS_PER_PROJECT_PER_HOUR,
     RUNNER_ALIVE_WINDOW_SECONDS,
@@ -20,14 +18,14 @@ use ou_crypto::timing_safe_equal;
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_model_hooks::feed::{BLUE_500, GREEN_500, YELLOW_500};
 use ou_model_hooks::resource_ai_access::settings::FixesMode;
-use ou_model_hooks::runner::KUBERNETES_AGENT_NAME_PREFIX;
+use ou_model_hooks::runner::{
+    is_kubernetes_agent_runner_of, is_kubernetes_agent_runner_row, reports_another_cluster,
+};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
-/// The longest name of a Runner, and of a cluster, in UTF-16 units (`ColumnLength.ShortText`).
+/// The longest name of a cluster, in UTF-16 units (`ColumnLength.ShortText`).
 const MAX_NAME_LENGTH: usize = 100;
-/// How much of its cluster's hash ends a name that was too long.
-const NAME_HASH_LENGTH: usize = 8;
 /// When a Runner refused because its cluster's Kubernetes AI agent is online tries again
 /// (`SUPERSEDED_BY_AI_AGENT_RETRY_AFTER_SECONDS`).
 const AI_AGENT_ONLINE_RETRY_AFTER_SECONDS: i64 = 60;
@@ -118,24 +116,8 @@ pub(crate) fn named_cluster(body: &Value) -> Result<&str, Refusal> {
     Ok(cluster)
 }
 
-/// The name of `cluster`'s in-cluster Runner (`getKubernetesAgentRunnerNameForCluster`), by which
-/// everything tells it from a Runner of the project's own. A cluster too long for it is cut, and
-/// told from others cut alike by its hash.
-pub(crate) fn runner_name(cluster: &str) -> String {
-    let name = format!("{KUBERNETES_AGENT_NAME_PREFIX}{cluster}");
-    if js::utf16_len(&name) <= MAX_NAME_LENGTH {
-        return name;
-    }
-    let kept = MAX_NAME_LENGTH - KUBERNETES_AGENT_NAME_PREFIX.len() - 1 - NAME_HASH_LENGTH;
-    let hash = sha256_hex(&normalize_cluster_identifier(cluster));
-    format!(
-        "{KUBERNETES_AGENT_NAME_PREFIX}{}-{}",
-        js::utf16_prefix(cluster, kept),
-        &hash[..NAME_HASH_LENGTH]
-    )
-}
-
-/// The name this server gave a cluster's in-cluster Runner before it gave it [`runner_name`].
+/// The name this server gave a cluster's in-cluster Runner before it gave it Node's
+/// ([`ou_model_hooks::runner::kubernetes_agent_runner_name`]).
 pub(crate) fn earlier_runner_name(cluster: &str) -> String {
     format!("k8s-runner-{cluster}").chars().take(100).collect()
 }
@@ -188,41 +170,13 @@ fn stored_posture(host_info: &Value) -> Option<Map<String, Value>> {
     Some(posture_fields(posture))
 }
 
-/// Whether a Runner's row says that it is in another cluster than `cluster`.
-fn names_another_cluster(host_info: &Value, cluster: &str) -> bool {
-    stored_posture(host_info)
-        .as_ref()
-        .and_then(|posture| posture.get("clusterIdentifier"))
-        .and_then(Value::as_str)
-        .map(normalize_cluster_identifier)
-        .is_some_and(|named| !named.is_empty() && named != normalize_cluster_identifier(cluster))
-}
-
-/// Whether the row of a Runner bound to `cluster` says that it is in it.
-fn says_it_is_in(host_info: &Value, cluster: &str) -> bool {
-    // Without a posture: as this server wrote it before it kept one.
-    if host_info.get("isKubernetesAgentMode") == Some(&Value::Bool(true)) {
-        return !names_another_cluster(host_info, cluster);
-    }
-    host_info.get("kubernetes").is_some_and(|posture| {
-        posture.get("inCluster") == Some(&Value::Bool(true))
-            && posture
-                .get("clusterIdentifier")
-                .and_then(Value::as_str)
-                .map(normalize_cluster_identifier)
-                .is_some_and(|named| named == normalize_cluster_identifier(cluster))
-    })
-}
-
-/// Whether a Runner that is bound to `cluster`, or bears its name, is its in-cluster Runner
-/// (`RunnerService.isKubernetesAgentRunnerOfCluster`).
+/// Whether a Runner that is bound to `cluster`, or bears its name, is its in-cluster Runner.
 pub(crate) fn is_runner_of(name: &str, host_info: &Value, cluster: &str) -> bool {
-    let name = js::trim(name).to_lowercase();
-    if name.starts_with(KUBERNETES_AGENT_NAME_PREFIX) {
-        name == runner_name(cluster).to_lowercase() && !names_another_cluster(host_info, cluster)
-    } else {
-        says_it_is_in(host_info, cluster)
-    }
+    // Of another name and without a posture: as this server wrote it before it gave it either.
+    let is_an_earlier_one = !is_kubernetes_agent_runner_row(Some(name), None)
+        && host_info.get("isKubernetesAgentMode") == Some(&Value::Bool(true))
+        && !reports_another_cluster(host_info, cluster);
+    is_an_earlier_one || is_kubernetes_agent_runner_of(name, host_info, cluster)
 }
 
 /// The Runner a registration finds: the one that has its cluster's name.
@@ -253,7 +207,7 @@ impl KnownRunner {
     pub(crate) fn admits(&self, asked: &Registration<'_>) -> Result<Admission, Refusal> {
         let cluster = asked.cluster;
         let name = &self.name;
-        if names_another_cluster(&self.host_info, cluster) {
+        if reports_another_cluster(&self.host_info, cluster) {
             return Err(Refusal::for_reason(
                 "runner_belongs_to_another_cluster",
                 format!("Upgrade the Kubernetes agent chart of cluster \"{cluster}\": its Kubernetes AI agent replaces the in-cluster Runner and does not need Runner \"{name}\". That Runner already exists in this project but reports that it is the in-cluster Runner of a different cluster, so it was not reused for cluster \"{cluster}\"."),
@@ -632,6 +586,7 @@ fn described(fixes: FixesMode) -> String {
 mod tests {
     use super::*;
     use chrono::Duration;
+    use ou_model_hooks::runner::kubernetes_agent_runner_name;
     use std::error::Error;
 
     const RECORDED: &str = include_str!("../tests/fixtures/in_cluster_runner_registrations.json");
@@ -643,7 +598,7 @@ mod tests {
         assert_eq!(names.len(), 7);
         for name in names {
             let cluster = name["cluster"].as_str().ok_or("no cluster")?;
-            assert_eq!(json!(runner_name(cluster)), name["runner"]);
+            assert_eq!(json!(kubernetes_agent_runner_name(cluster)), name["runner"]);
         }
         Ok(())
     }
@@ -662,7 +617,7 @@ mod tests {
         let admitted = |milliseconds: i64, status: RunnerConnectionStatus| {
             let runner = KnownRunner {
                 id: Uuid::nil(),
-                name: runner_name("prod-eu"),
+                name: kubernetes_agent_runner_name("prod-eu"),
                 key: Some("own-key".to_string()),
                 host_info: Value::Null,
                 last_alive: Some(now - Duration::milliseconds(milliseconds)),

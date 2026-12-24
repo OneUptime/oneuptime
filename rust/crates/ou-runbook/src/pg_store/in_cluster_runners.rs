@@ -5,12 +5,12 @@ use super::*;
 use crate::agent_ai_settings::Line;
 use crate::governance::generate_webhook_secret_key;
 use crate::in_cluster_runner::{
-    description, earlier_runner_name, is_runner_of, may_be_made, runner_name, Admission, Binding,
-    ClusterAccess, Holdings, KnownRunner, Refusal, Registered, Registration, Told,
+    description, earlier_runner_name, is_runner_of, may_be_made, Admission, Binding, ClusterAccess,
+    Holdings, KnownRunner, Refusal, Registered, Registration, Told,
 };
 use crate::server_api::is_ai_agent_online;
 use ou_model_hooks::resource_ai_access::settings::{FixesMode, Place};
-use ou_model_hooks::runner::KUBERNETES_AGENT_NAME_PREFIX;
+use ou_model_hooks::runner::{kubernetes_agent_runner_name, KUBERNETES_AGENT_NAME_PREFIX};
 use sqlx::PgConnection;
 
 /// An admitted registration: the Runner's row as it is now, and why it was admitted.
@@ -123,7 +123,7 @@ impl PgRunbookStore {
             "#,
         )
         .bind(asked.project_id)
-        .bind(runner_name(asked.cluster))
+        .bind(kubernetes_agent_runner_name(asked.cluster))
         .bind(access.runner_id)
         .bind(earlier_runner_name(asked.cluster))
         .fetch_optional(tx)
@@ -162,7 +162,7 @@ impl PgRunbookStore {
         let posture = runner.posture_now(asked);
         let name =
             if runner.name.to_lowercase() == earlier_runner_name(asked.cluster).to_lowercase() {
-                runner_name(asked.cluster)
+                kubernetes_agent_runner_name(asked.cluster)
             } else {
                 runner.name
             };
@@ -201,7 +201,7 @@ impl PgRunbookStore {
         key: &str,
     ) -> Result<Admitted, PgRunbookStoreError> {
         let id = Uuid::new_v4();
-        let name = runner_name(asked.cluster);
+        let name = kubernetes_agent_runner_name(asked.cluster);
         let posture = asked.posture.clone();
         sqlx::query(
             r#"
@@ -260,7 +260,7 @@ impl PgRunbookStore {
         )
         .bind(project_id)
         .bind(cluster_identifier)
-        .bind(runner_name(cluster_identifier))
+        .bind(kubernetes_agent_runner_name(cluster_identifier))
         .fetch_all(&self.pool)
         .await?;
         for row in &rows {
