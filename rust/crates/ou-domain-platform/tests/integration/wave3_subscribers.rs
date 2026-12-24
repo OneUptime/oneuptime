@@ -1246,6 +1246,93 @@ async fn a_status_page_sends_a_contact_only_so_many_messages() -> TestResult {
     Ok(())
 }
 
+/// Every sign-up from a network counts, also one that is refused: a refusal tells whether an
+/// address is subscribed, and is given only so often. The contact of a refused sign-up gets its
+/// own count back.
+#[tokio::test]
+async fn a_refused_sign_up_counts_for_its_network_and_not_for_its_contact() -> TestResult {
+    let (mut platform, store) = common::platform_parts();
+    // A hundred seconds before the end of a quarter of an hour.
+    let clock = Arc::new(ManualClock::new(1_700_000_000_000));
+    platform.rate_limit_store = Arc::new(InMemoryRateLimitStore::with_clock(clock));
+    let router = common::router(Arc::new(platform));
+    let pages = [Uuid::new_v4().to_string(), Uuid::new_v4().to_string()];
+    for page in &pages {
+        store.seed_status_page(StatusPageRecord {
+            id: page.clone(),
+            project_id: page.clone(),
+            name: "Acme Cloud".to_string(),
+            is_public: true,
+            ..StatusPageRecord::default()
+        });
+        store.seed_subscriber_policy(StatusPageSubscriberPolicy {
+            status_page_id: page.clone(),
+            project_id: page.clone(),
+            page_title: "Acme Cloud".to_string(),
+            enable_email_subscribers: true,
+            enable_webhook_subscribers: true,
+            show_subscriber_page_on_status_page: true,
+            ..StatusPageSubscriberPolicy::default()
+        });
+    }
+    store
+        .upsert_subscriber_full(StatusPageSubscriberFull::from_record(
+            StatusPageSubscriberRecord {
+                id: Uuid::new_v4().to_string(),
+                status_page_id: pages[0].clone(),
+                project_id: pages[0].clone(),
+                subscriber_email: Some("ada@example.com".to_string()),
+                unsubscribe_token: "0".repeat(64),
+                is_confirmed: true,
+                is_unsubscribed: false,
+                subscribed_resource_ids: Vec::new(),
+            },
+        ))
+        .await?;
+    let sign_up = |page: &str, network: &str, contact: &serde_json::Value| {
+        let path = format!("/api/status-page/subscribe/{page}");
+        let (router, network, contact) = (router.clone(), network.to_string(), contact.clone());
+        async move {
+            let headers = [("x-forwarded-for", network.as_str())];
+            let answer = send_json(&router, Method::POST, &path, &headers, &contact).await?;
+            let retry_after = answer.header("retry-after").map(str::to_string);
+            let message = answer.json()?["message"].as_str().map(str::to_string);
+            TestResult::Ok((answer.status, message, retry_after))
+        }
+    };
+
+    let ada = json!({ "subscriberEmail": "ada@example.com" });
+    let webhook = json!({ "subscriberWebhook": "https://10.0.0.5/hook" });
+    for (network, contact, refusal) in [
+        (
+            "203.0.113.7",
+            &webhook,
+            "Webhook URL points to a private network address and is not allowed. Use a webhook URL on the public internet.",
+        ),
+        ("203.0.113.8", &ada, ALREADY_SUBSCRIBED_MESSAGE),
+    ] {
+        for nth in 1..=60 {
+            let answer = sign_up(&pages[0], network, contact).await?;
+            let refused = (StatusCode::BAD_REQUEST, Some(refusal.to_string()), None);
+            assert_eq!(answer, refused, "sign-up {nth}");
+        }
+        let too_many =
+            "Too many sign-ups from your network. Please wait a few minutes and try again.";
+        assert_eq!(
+            sign_up(&pages[0], network, contact).await?,
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                Some(too_many.to_string()),
+                Some("100".to_string())
+            )
+        );
+    }
+    // An address may sign up ten times an hour: Ada's sixty refused ones do not count.
+    let (status, message, _) = sign_up(&pages[1], "198.51.100.9", &ada).await?;
+    assert_eq!(status, StatusCode::OK, "{message:?}");
+    Ok(())
+}
+
 #[derive(Debug)]
 struct DownRateLimitStore;
 
