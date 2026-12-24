@@ -193,8 +193,6 @@ impl Audited {
             run_budget: Duration::from_secs(60),
             retry_delay: Duration::from_millis(10),
             lock_timeout: Duration::from_secs(60),
-            dashboard_url: "https://oneuptime.test",
-            host: "oneuptime.test",
         };
         // An entry is timed as it is stored, and sent once nothing older can still come.
         let settled = Utc::now() + ChronoDuration::minutes(5);

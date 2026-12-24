@@ -171,8 +171,6 @@ fn audit_export_options(semaphore: &Semaphore) -> AuditLogExportRunOptions<'_> {
         run_budget: std::time::Duration::from_secs(120),
         retry_delay: std::time::Duration::from_millis(50),
         lock_timeout: std::time::Duration::from_secs(60),
-        dashboard_url: "https://oneuptime.test",
-        host: "",
     }
 }
 

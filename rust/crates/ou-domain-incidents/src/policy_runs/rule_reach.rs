@@ -8,12 +8,13 @@ use crate::policy_runs::schedule_handoff::{db_err, read_members};
 use crate::schedule_math::{ScheduleResolution, UserOverrideRecord};
 use crate::state::{DomainError, OnCallStore};
 use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
 /// What a row of an escalation rule pages: somebody, a team, or whoever is on call in a schedule.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum RuleTargetKind {
     User,
     Team,
@@ -21,6 +22,15 @@ pub(crate) enum RuleTargetKind {
 }
 
 impl RuleTargetKind {
+    /// The table of its rows.
+    pub(crate) const fn table(self) -> &'static str {
+        match self {
+            Self::User => "OnCallDutyPolicyEscalationRuleUser",
+            Self::Team => "OnCallDutyPolicyEscalationRuleTeam",
+            Self::Schedule => "OnCallDutyPolicyEscalationRuleSchedule",
+        }
+    }
+
     /// The column a row names what it pages by, and the relation that holds it.
     pub(crate) const fn columns(self) -> (&'static str, &'static str) {
         match self {
@@ -60,7 +70,7 @@ struct Path {
 }
 
 /// An escalation rule, with its policy and project.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct RuleIds {
     pub(crate) project: Uuid,
     pub(crate) policy: Uuid,
@@ -72,22 +82,25 @@ pub(crate) struct RuleIds {
 pub(crate) struct RuleReach(BTreeMap<Uuid, Vec<Path>>);
 
 impl RuleReach {
-    /// Reads it as of `now`. Without `with_schedules`, only whom it pages by name and by team.
+    /// Reads it as of `now`. Without `with_schedules`, only whom it pages by name and by team. With
+    /// `was_there_at`, through the rows that were taken out of it since then too.
     pub(crate) async fn read(
         pool: &PgPool,
         store: &dyn OnCallStore,
         rule: RuleIds,
         with_schedules: bool,
+        was_there_at: Option<DateTime<Utc>>,
         now: DateTime<Utc>,
     ) -> Result<Self, DomainError> {
         let mut found: Vec<(Uuid, Path)> = Vec::new();
         let by_name: Vec<(Uuid, DateTime<Utc>, Uuid)> = sqlx::query_as(
             r#"SELECT "_id", "createdAt", "userId" FROM "OnCallDutyPolicyEscalationRuleUser"
                WHERE "projectId" = $1 AND "onCallDutyPolicyEscalationRuleId" = $2
-                 AND "userId" IS NOT NULL AND "deletedAt" IS NULL"#,
+                 AND "userId" IS NOT NULL AND ("deletedAt" IS NULL OR "deletedAt" > $3)"#,
         )
         .bind(rule.project)
         .bind(rule.rule)
+        .bind(was_there_at)
         .fetch_all(pool)
         .await
         .map_err(db_err)?;
@@ -98,10 +111,11 @@ impl RuleReach {
                  ON member."teamId" = paged."teamId" AND member."projectId" = $1
                 AND member."hasAcceptedInvitation" = TRUE AND member."deletedAt" IS NULL
                WHERE paged."projectId" = $1 AND paged."onCallDutyPolicyEscalationRuleId" = $2
-                 AND paged."deletedAt" IS NULL"#,
+                 AND (paged."deletedAt" IS NULL OR paged."deletedAt" > $3)"#,
         )
         .bind(rule.project)
         .bind(rule.rule)
+        .bind(was_there_at)
         .fetch_all(pool)
         .await
         .map_err(db_err)?;
@@ -118,7 +132,8 @@ impl RuleReach {
             }));
         }
         if with_schedules {
-            found.extend(read_paged_through_schedules(pool, store, rule, now).await?);
+            let on_call = read_paged_through_schedules(pool, store, rule, was_there_at, now);
+            found.extend(on_call.await?);
         }
         let people: Vec<Uuid> = found.iter().map(|(person, _)| *person).collect();
         let members = read_members(pool, rule.project, &people)
@@ -169,11 +184,12 @@ impl RuleReach {
     }
 }
 
-/// Whom the schedules of `rule` page at `now`.
+/// Whom the schedules of `rule` page at `now`, those taken out of it after `was_there_at` too.
 async fn read_paged_through_schedules(
     pool: &PgPool,
     store: &dyn OnCallStore,
     rule: RuleIds,
+    was_there_at: Option<DateTime<Utc>>,
     now: DateTime<Utc>,
 ) -> Result<Vec<(Uuid, Path)>, DomainError> {
     let rows: Vec<(Uuid, DateTime<Utc>, Uuid, bool)> = sqlx::query_as(
@@ -181,10 +197,12 @@ async fn read_paged_through_schedules(
                   COALESCE("pageNextInRotation", FALSE)
            FROM "OnCallDutyPolicyEscalationRuleSchedule"
            WHERE "projectId" = $1 AND "onCallDutyPolicyEscalationRuleId" = $2
-             AND "onCallDutyPolicyScheduleId" IS NOT NULL AND "deletedAt" IS NULL"#,
+             AND "onCallDutyPolicyScheduleId" IS NOT NULL
+             AND ("deletedAt" IS NULL OR "deletedAt" > $3)"#,
     )
     .bind(rule.project)
     .bind(rule.rule)
+    .bind(was_there_at)
     .fetch_all(pool)
     .await
     .map_err(db_err)?;

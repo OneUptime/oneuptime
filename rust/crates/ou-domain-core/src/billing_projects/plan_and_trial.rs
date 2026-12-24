@@ -16,6 +16,7 @@ use ou_billing::{
     BillingError, BillingProvider, ChangePlanRequest, ExtendTrialRequest, ProductType,
     ServerMeteredPlan,
 };
+use ou_db_pg::owed_notices::{change_owing, OwedNotice};
 use ou_db_pg::PlanType;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -94,6 +95,12 @@ fn lookup_target_plan<'a>(
     Ok((target_plan, new_plan_type, is_yearly))
 }
 
+/// What people are owed for `change`, to be written down with it.
+fn owed_for(state: &CoreDomainState, change: &PlanChanged) -> Option<OwedNotice> {
+    let hooks = state.project_billing_hooks.as_ref()?;
+    hooks.owed_for(change)
+}
+
 async fn change_marketplace_project_plan(
     state: &CoreDomainState,
     mut project: ProjectRecord,
@@ -119,8 +126,14 @@ async fn change_marketplace_project_plan(
             .max(1),
     )
     .unwrap_or(1);
+    let change = PlanChanged {
+        project_id: pid,
+        from_plan_id,
+        to_plan_id: payment_provider_plan_id.to_string(),
+        subscription_ids_pending_cancellation: Vec::new(),
+    };
     if let Some(pool) = state.store.pg_pool() {
-        sqlx::query(
+        let update = sqlx::query(
             r#"UPDATE "Project"
                SET "paymentProviderPlanId" = $2,
                    "planName" = $3,
@@ -130,10 +143,10 @@ async fn change_marketplace_project_plan(
         )
         .bind(pid)
         .bind(payment_provider_plan_id)
-        .bind(new_plan_type.as_str())
-        .execute(pool)
-        .await
-        .map_err(|e| DomainError::Internal(e.to_string()))?;
+        .bind(new_plan_type.as_str());
+        change_owing(pool, update, owed_for(state, &change).as_ref())
+            .await
+            .map_err(|e| DomainError::Internal(e.to_string()))?;
     } else {
         project.payment_provider_plan_id = Some(payment_provider_plan_id.to_string());
         project.plan = new_plan_type;
@@ -148,7 +161,7 @@ async fn change_marketplace_project_plan(
                 pool,
                 &state.subscription_plans,
                 pid,
-                from_plan_id.as_deref(),
+                change.from_plan_id.as_deref(),
                 payment_provider_plan_id,
                 marketplace_seats,
             )
@@ -158,14 +171,7 @@ async fn change_marketplace_project_plan(
     // Edition hears of it (Node's `changeMarketplaceBilledPlan`): on Vercel the resource's
     // plan follows.
     if let Some(hooks) = &state.project_billing_hooks {
-        hooks
-            .after_plan_change(&PlanChanged {
-                project_id: pid,
-                from_plan_id,
-                to_plan_id: payment_provider_plan_id.to_string(),
-                subscription_ids_pending_cancellation: Vec::new(),
-            })
-            .await;
+        hooks.after_plan_change(&change).await;
         hooks
             .after_marketplace_plan_change(pid, marketplace, payment_provider_plan_id)
             .await;
@@ -230,6 +236,12 @@ async fn persist_plan_change_and_notify(
     change: PersistedPlanChange<'_>,
 ) -> Result<(), DomainError> {
     let seats_i32 = i32::try_from(change.seats).unwrap_or(i32::MAX);
+    let changed = PlanChanged {
+        project_id: change.pid,
+        from_plan_id: change.from_plan_id,
+        to_plan_id: change.payment_provider_plan_id.to_string(),
+        subscription_ids_pending_cancellation: change.pending_cancellation,
+    };
     if let Some(pool) = state.store.pg_pool() {
         let may_serve = projects_served_again::may_serve_again(
             None,
@@ -239,7 +251,7 @@ async fn persist_plan_change_and_notify(
         let served_before =
             projects_served_again::read_served_before(pool, &[change.pid], may_serve).await;
 
-        sqlx::query(
+        let update = sqlx::query(
             r#"UPDATE "Project"
                SET "paymentProviderPlanId" = $2,
                    "planName" = $3,
@@ -261,10 +273,10 @@ async fn persist_plan_change_and_notify(
         .bind(seats_i32)
         .bind(change.subscription_state.as_deref())
         .bind(change.metered_subscription_state.as_deref())
-        .bind(change.next_trial_end_dt)
-        .execute(pool)
-        .await
-        .map_err(|e| DomainError::Internal(e.to_string()))?;
+        .bind(change.next_trial_end_dt);
+        change_owing(pool, update, owed_for(state, &changed).as_ref())
+            .await
+            .map_err(|e| DomainError::Internal(e.to_string()))?;
 
         projects_served_again::resume(
             pool,
@@ -301,21 +313,14 @@ async fn persist_plan_change_and_notify(
                 pool,
                 &state.subscription_plans,
                 change.pid,
-                change.from_plan_id.as_deref(),
+                changed.from_plan_id.as_deref(),
                 change.payment_provider_plan_id,
                 change.seats.max(1),
             )
             .await;
     }
     if let Some(hooks) = &state.project_billing_hooks {
-        hooks
-            .after_plan_change(&PlanChanged {
-                project_id: change.pid,
-                from_plan_id: change.from_plan_id,
-                to_plan_id: change.payment_provider_plan_id.to_string(),
-                subscription_ids_pending_cancellation: change.pending_cancellation,
-            })
-            .await;
+        hooks.after_plan_change(&changed).await;
     }
     Ok(())
 }

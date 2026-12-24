@@ -30,12 +30,13 @@ use ou_crypto::encrypt as encrypt_secret_value;
 use ou_db_ch::testing::fresh_clickhouse;
 use ou_db_pg::enterprise_features::EnterpriseFeatures;
 use ou_db_pg::metadata::find_table;
+use ou_db_pg::owed_notices::OwedNotice;
 use ou_db_pg::service::{
     CountByGroupExecRequest, CountByGroupResult, CountExecRequest, DeleteExecRequest,
     FindExecRequest, InsertExecRequest, InsertExecResult, LockListExecRequest, LockedList,
     PgExecutor, UpdateExecRequest,
 };
-use ou_db_pg::testing::fresh_pool;
+use ou_db_pg::testing::{fresh_pool, owed_notices};
 use ou_db_pg::{
     AccessChange, AccessChangeAnnouncer, AccessChangeRelay, DbError, DeleteBy, HookContext,
     InteractionProps, ModelHooks, OnDelete, PermissionRefreshRelay, PgHookRegistry, PgRow,
@@ -370,8 +371,16 @@ struct RecordingBillingHooks {
     marketplace_changes: Mutex<Vec<(Uuid, String, String)>>,
 }
 
+/// The job that would tell people what [`RecordingBillingHooks`] says they are owed.
+const PLAN_NOTICE_JOB: &str = "Test:TellOfPlan";
+
 #[async_trait]
 impl ProjectBillingHooks for RecordingBillingHooks {
+    fn owed_for(&self, change: &PlanChanged) -> Option<OwedNotice> {
+        let moved = json!([change.project_id, change.from_plan_id, change.to_plan_id]);
+        Some(OwedNotice::new(PLAN_NOTICE_JOB, moved.to_string(), moved))
+    }
+
     async fn after_plan_change(&self, changed: &PlanChanged) {
         self.plan_changes.lock().push(changed.clone());
     }
@@ -1317,6 +1326,10 @@ async fn billing_projects_routes_cover_full_lifecycle() -> TestResult {
     .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(hooks.marketplace_changes.lock().len(), 1);
+    // What people are owed for the change is written down with it, and nothing for those refused.
+    let by_marketplace = json!([mkt_project_id, "plan_growth_m", "plan_scale_m"]);
+    let owed = owed_notices(pool, PLAN_NOTICE_JOB).await?;
+    assert_eq!(owed, std::slice::from_ref(&by_marketplace));
 
     // 3b. Card change_plan fallback path (BillingError::NotEnabled from change_plan_full) + bad endTrialAt on admin-change-plan
     let (st, _) = req_json(
@@ -1340,6 +1353,9 @@ async fn billing_projects_routes_cover_full_lifecycle() -> TestResult {
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
+    let by_card = json!([project_id, "plan_growth_m", "plan_scale_y"]);
+    let owed = owed_notices(pool, PLAN_NOTICE_JOB).await?;
+    assert_eq!(owed, [by_marketplace, by_card]);
 
     // 3c. extend_trial with voidOpenInvoices=true (one voided, one failed to void, plus error cases)
     let now = Utc::now();

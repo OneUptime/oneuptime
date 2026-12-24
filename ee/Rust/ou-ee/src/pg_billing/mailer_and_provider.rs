@@ -75,35 +75,6 @@ pub trait BillingMailer: Send + Sync + fmt::Debug {
         }
         Ok(())
     }
-
-    /// Emails `message` - HTML for the `SimpleMessage` info block - to `owner_id`, one of a
-    /// project's owners, under `subject` (`ProjectService.sendOwnerEmail`).
-    async fn send_owner_email(
-        &self,
-        recipient: &str,
-        owner_id: Uuid,
-        subject: &str,
-        message: &str,
-        project_id: Uuid,
-    ) -> Result<(), String> {
-        let _ = owner_id;
-        self.send_template(
-            recipient,
-            subject,
-            "SimpleMessage.hbs",
-            simple_message_vars(subject, message),
-            Some(project_id),
-        )
-        .await
-    }
-}
-
-/// What the `SimpleMessage` template is filled in with: its title and its info block.
-fn simple_message_vars(subject: &str, message: &str) -> Map<String, Value> {
-    let mut vars = Map::new();
-    vars.insert("subject".to_string(), Value::String(subject.to_string()));
-    vars.insert("message".to_string(), Value::String(message.to_string()));
-    vars
 }
 
 /// What `template` says with `vars`, under `subject` as it is written: a project's name in it is
@@ -243,34 +214,6 @@ impl BillingMailer for NotificationBillingMailer {
         let emails: Vec<OwedEmail> = recipients.iter().filter_map(owed).collect();
         self.service
             .owe_all(&emails)
-            .await
-            .map_err(|e| e.to_string())
-    }
-
-    async fn send_owner_email(
-        &self,
-        recipient: &str,
-        owner_id: Uuid,
-        subject: &str,
-        message: &str,
-        project_id: Uuid,
-    ) -> Result<(), String> {
-        let email = OutgoingEmail {
-            to_email: to_email(recipient)?,
-            envelope: envelope_of(
-                subject,
-                "SimpleMessage.hbs",
-                simple_message_vars(subject, message),
-            ),
-            ..OutgoingEmail::default()
-        };
-        let mut options = EmailSendOptions {
-            project_id: Some(project_id.to_string()),
-            ..EmailSendOptions::default()
-        };
-        options.about.user_id = Some(owner_id.to_string());
-        self.service
-            .send(&email, &options)
             .await
             .map_err(|e| e.to_string())
     }

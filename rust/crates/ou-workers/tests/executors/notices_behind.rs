@@ -16,12 +16,13 @@ use chrono::{Duration as ChronoDuration, Utc};
 use ou_config::EnvSource;
 use ou_notifications::saved_telephony::save_server_telephony;
 use ou_workers::execution::JobDeadline;
-use ou_workers::executors::monitors::no_probe_can_check_job;
+use ou_workers::executors::monitors::{no_probe_can_check_job, NO_PROBE_NOTICE_JOB_NAME};
 use ou_workers::executors::probe_major_release::{
     EVENT_PROBE_MAJOR_RELEASE_BEHIND, PROBE_MAJOR_RELEASE_JOB_NAME,
 };
 use ou_workers::executors::runner_status::{
-    EVENT_RUNNER_STATUS_CHANGED_OWNER, RUNNER_LIVE_STATUS_JOB_NAME,
+    EVENT_RUNNER_STATUS_CHANGED_OWNER, RUNNER_CONNECTION_NOTICE_JOB_NAME,
+    RUNNER_LIVE_STATUS_JOB_NAME,
 };
 use ou_workers::user_notifications::EVENT_INCIDENT_CREATED_OWNER;
 use ou_workers::{notices_on_their_way, ExecutorDeps};
@@ -171,6 +172,13 @@ impl World {
             .execute(pool)
             .await?;
         Ok(world)
+    }
+
+    /// The job `job_name` tells people what they are owed meanwhile. It waits for every email, to
+    /// tell those again who could not be told.
+    fn tell_owed(&self, job_name: &'static str) {
+        let worker = self.deps.clone();
+        tokio::spawn(async move { run_waiting_jobs(&worker, job_name).await.is_ok() });
     }
 
     /// `who`, in the project, told of `events` by all three methods.
@@ -360,6 +368,7 @@ async fn a_silent_mail_server_holds_up_no_notice_on_a_runner_a_probe_or_a_monito
         .await?;
     }
     world.start(RUNNER_LIVE_STATUS_JOB_NAME).await?;
+    world.tell_owed(RUNNER_CONNECTION_NOTICE_JOB_NAME);
     world.are_told(&both, 1).await?;
 
     let edge = probe(&pool, world.project, "Edge", Some("8.0.0")).await?;
@@ -386,16 +395,12 @@ async fn a_silent_mail_server_holds_up_no_notice_on_a_runner_a_probe_or_a_monito
         sqlx::query(statement).bind(of).execute(&pool).await?;
     }
     world.start("Probe:UpdateConnectionStatus").await?;
-    // The job that tells them waits for every email, to tell those again who could not be told.
-    let worker = world.deps.clone();
-    tokio::spawn(async move {
-        let notice = "Probe:TellOwnersItConnectedOrDisconnected";
-        run_waiting_jobs(&worker, notice).await.is_ok()
-    });
+    world.tell_owed("Probe:TellOwnersItConnectedOrDisconnected");
     world.are_told(&both, 4).await?;
 
     let job = no_probe_can_check_job(&[monitor], "No browser.", Utc::now());
     no_probe_can_check::start(&world.deps, job).await?;
+    world.tell_owed(NO_PROBE_NOTICE_JOB_NAME);
     world.are_told(&both, 5).await
 }
 

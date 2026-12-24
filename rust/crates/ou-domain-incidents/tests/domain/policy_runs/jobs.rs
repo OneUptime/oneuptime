@@ -19,7 +19,7 @@ use ou_domain_incidents::policy_runs::stuck::TIMEOUT_STUCK_EXECUTIONS;
 use ou_domain_incidents::policy_runs::user_on_call_pending::{
     USER_ON_CALL_EXECUTE_PENDING, USER_ON_CALL_SETTLE_STUCK_TIMELINES,
 };
-use ou_domain_incidents::readiness::digest::WEEKLY_READINESS_DIGEST;
+use ou_domain_incidents::readiness::digest::{EMAIL_WEEKLY_READINESS, WEEKLY_READINESS_DIGEST};
 use ou_jobs::PgJobQueue;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
@@ -122,11 +122,14 @@ async fn the_job_has_an_executor_of_its_own_and_runs_on_a_server() -> TestResult
     assert_eq!(
         of_people,
         [
-            "OnCallDutyPolicy:TellAddedOrRemoved",
             "OnCallDutyPolicy:TellWhoJoined",
             "OnCallDutyPolicy:TellWhoLeft",
             "OnCallDutyPolicy:SetUpWhoJoined",
-            "OnCallDutyPolicy:GiveDefaultRules"
+            "OnCallDutyPolicy:GiveDefaultRules",
+            "OnCallDutyPolicy:TellAddedOrRemoved",
+            "OnCallDutyPolicy:TellWhomANewRowPages",
+            "OnCallDutyPolicy:TellWhomRemovedRowsPaged",
+            EMAIL_WEEKLY_READINESS
         ]
     );
     expected.extend(of_people);

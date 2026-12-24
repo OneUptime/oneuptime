@@ -14,6 +14,7 @@ use aws_lc_rs::hmac as lc_hmac;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use ou_markdown::MarkdownText;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
@@ -53,7 +54,7 @@ pub fn is_public_note_approval_action(action_id: &str) -> bool {
 }
 
 /// Which public note model a signed approval button refers to (`PublicNoteKind`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PublicNoteKind {
     Incident,
     IncidentEpisode,

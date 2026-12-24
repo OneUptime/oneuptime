@@ -1,53 +1,29 @@
 use std::sync::Arc;
-use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::http::StatusCode;
 use axum::routing::post;
 use axum::Router;
 use chrono::{TimeZone, Utc};
-use ou_cache::{AtomicCacheBackend, CacheBackend, CacheError, LocalCacheBackend};
 use ou_db_pg::DbError;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use uuid::Uuid;
 
 use super::{
     build_dashboard_settings_link, cloud_marketplace_display_name, describe_person,
-    escape_slack_mrkdwn_text, format_js_usd_number, should_send_ai_credit_recharge_failed_notice,
-    AiAutoRechargeFailedOwnerNotice, AiBalanceRechargeOwnerNotice, AiCreditsUsedUpNoticeOutcome,
-    AiCreditsUsedUpOwnerNotice, AiNotificationSender, DailyLimitNoticeTracker,
-    HttpOperatorSlackSender, NoopAiNotificationSender, OperatorSlackMessage, OperatorSlackNotice,
-    OwnerEmailMessage, ProjectAiDailyLimitNoticeOutcome, ProjectAiDailyLimitOwnerNotice,
+    escape_slack_mrkdwn_text, format_js_usd_number, AiAutoRechargeFailedOwnerNotice,
+    AiBalanceRechargeOwnerNotice, AiCreditsUsedUpNoticeOutcome, AiCreditsUsedUpOwnerNotice,
+    AiNotificationSender, DailyLimitNoticeTracker, HttpOperatorSlackSender,
+    NoopAiNotificationSender, OperatorSlackMessage, OperatorSlackNotice, OwnerEmailMessage,
+    ProjectAiDailyLimitNoticeOutcome, ProjectAiDailyLimitOwnerNotice,
     RecordingAiNotificationSender, MAX_REMEMBERED_DAYS,
 };
 use crate::daily_limits::{ProjectAiDailyLimit, ProjectAiDailyLimitValues, ProjectAiDailyUsage};
-use crate::store::{ProjectAiRow, ProjectAiStore, ProjectBillingDetails, ProjectOwnerRecipient};
+use crate::owner_notices::AiDailyLimitNotice;
+use crate::store::{ProjectAiRow, ProjectAiStore, ProjectBillingDetails};
 use crate::usage::ProjectAiDailyLimitStatus;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-#[derive(Debug)]
-struct FailingAtomicCache;
-
-#[async_trait]
-impl AtomicCacheBackend for FailingAtomicCache {
-    async fn set_if_absent(
-        &self,
-        _key: &str,
-        _value: String,
-        _ttl: Duration,
-    ) -> Result<bool, CacheError> {
-        Err(CacheError::Backend("redis down".to_string()))
-    }
-
-    async fn take(&self, _key: &str) -> Result<Option<String>, CacheError> {
-        Err(CacheError::Backend("redis down".to_string()))
-    }
-
-    async fn delete_if_value(&self, _key: &str, _expected_value: &str) -> Result<bool, CacheError> {
-        Ok(false)
-    }
-}
 
 #[derive(Debug)]
 struct MockNoticeStore {
@@ -55,8 +31,6 @@ struct MockNoticeStore {
     fail_row: bool,
     claim_used_up: Result<bool, String>,
     claim_daily: Result<bool, String>,
-    fail_billing: bool,
-    fail_owners: bool,
 }
 
 impl Default for MockNoticeStore {
@@ -66,8 +40,6 @@ impl Default for MockNoticeStore {
             fail_row: false,
             claim_used_up: Ok(false),
             claim_daily: Ok(false),
-            fail_billing: false,
-            fail_owners: false,
         }
     }
 }
@@ -85,13 +57,7 @@ impl ProjectAiStore for MockNoticeStore {
         &self,
         _project_id: Uuid,
     ) -> Result<Option<ProjectBillingDetails>, DbError> {
-        if self.fail_billing {
-            return Err(DbError::Database("billing err".to_string()));
-        }
-        Ok(Some(ProjectBillingDetails {
-            name: Some("Acme".to_string()),
-            ..ProjectBillingDetails::default()
-        }))
+        Ok(None)
     }
 
     async fn deduct_ai_balance(&self, _project_id: Uuid, _amount: i64) -> Result<(), DbError> {
@@ -108,25 +74,10 @@ impl ProjectAiStore for MockNoticeStore {
 
     async fn mark_ai_daily_limit_reached(
         &self,
-        _project_id: Uuid,
-        _limit: ProjectAiDailyLimit,
+        _reached: &AiDailyLimitNotice,
         _now: chrono::DateTime<Utc>,
     ) -> Result<bool, DbError> {
         self.claim_daily.clone().map_err(DbError::Database)
-    }
-
-    async fn project_owner_recipients(
-        &self,
-        _project_id: Uuid,
-    ) -> Result<Vec<ProjectOwnerRecipient>, DbError> {
-        if self.fail_owners {
-            return Err(DbError::Database("owners err".to_string()));
-        }
-        Ok(vec![ProjectOwnerRecipient {
-            user_id: Uuid::new_v4(),
-            email: "owner@acme.test".to_string(),
-            name: Some("Owner".to_string()),
-        }])
     }
 }
 
@@ -334,59 +285,13 @@ async fn http_slack_sender_throttle_and_owner_notice_error_paths() -> TestResult
         .await?;
     srv.abort();
 
-    // Throttle: local atomic cache claims once, then denies; failing atomic fails open; None fails open
-    let local: Arc<dyn AtomicCacheBackend> = Arc::new(LocalCacheBackend::new(16));
-    assert!(should_send_ai_credit_recharge_failed_notice(pid, Some(&local), None).await);
-    assert!(!should_send_ai_credit_recharge_failed_notice(pid, Some(&local), None).await);
-    let failing: Arc<dyn AtomicCacheBackend> = Arc::new(FailingAtomicCache);
-    assert!(should_send_ai_credit_recharge_failed_notice(pid, Some(&failing), None).await);
-    let non_valkey: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(16));
-    assert!(should_send_ai_credit_recharge_failed_notice(pid, None, Some(&non_valkey)).await);
-    assert!(should_send_ai_credit_recharge_failed_notice(pid, None, None).await);
-
-    // AiCreditsUsedUpOwnerNotice error & edge paths
-    let notifier = RecordingAiNotificationSender::new();
+    // AiCreditsUsedUpOwnerNotice: owed to the first who finds them used up, and an error is said
     let claim_err = MockNoticeStore {
         claim_used_up: Err("db".to_string()),
         ..Default::default()
     };
     assert_eq!(
-        AiCreditsUsedUpOwnerNotice::notify_if_first(&claim_err, &notifier, None, pid, false, false)
-            .await,
-        AiCreditsUsedUpNoticeOutcome::Failed
-    );
-    let billing_err = MockNoticeStore {
-        claim_used_up: Ok(true),
-        fail_billing: true,
-        ..Default::default()
-    };
-    assert_eq!(
-        AiCreditsUsedUpOwnerNotice::notify_if_first(
-            &billing_err,
-            &notifier,
-            None,
-            pid,
-            false,
-            false
-        )
-        .await,
-        AiCreditsUsedUpNoticeOutcome::Failed
-    );
-    let owners_err = MockNoticeStore {
-        claim_used_up: Ok(true),
-        fail_owners: true,
-        ..Default::default()
-    };
-    assert_eq!(
-        AiCreditsUsedUpOwnerNotice::notify_if_first(
-            &owners_err,
-            &notifier,
-            None,
-            pid,
-            false,
-            false
-        )
-        .await,
+        AiCreditsUsedUpOwnerNotice::notify_if_first(&claim_err, pid, false).await,
         AiCreditsUsedUpNoticeOutcome::Failed
     );
     let ok_store = MockNoticeStore {
@@ -394,13 +299,19 @@ async fn http_slack_sender_throttle_and_owner_notice_error_paths() -> TestResult
         claim_daily: Ok(true),
         ..Default::default()
     };
-    notifier.set_fail_owner_emails(Some("smtp fail".to_string()));
     assert_eq!(
-        AiCreditsUsedUpOwnerNotice::notify_if_first(&ok_store, &notifier, None, pid, false, false)
-            .await,
-        AiCreditsUsedUpNoticeOutcome::Failed
+        AiCreditsUsedUpOwnerNotice::notify_if_first(&ok_store, pid, false).await,
+        AiCreditsUsedUpNoticeOutcome::Owed
     );
-    notifier.set_fail_owner_emails(None);
+    assert_eq!(
+        AiCreditsUsedUpOwnerNotice::notify_if_first(&ok_store, pid, true).await,
+        AiCreditsUsedUpNoticeOutcome::AlreadyTold
+    );
+    let claimed_by_another = MockNoticeStore::default();
+    assert_eq!(
+        AiCreditsUsedUpOwnerNotice::notify_if_first(&claimed_by_another, pid, false).await,
+        AiCreditsUsedUpNoticeOutcome::AlreadyTold
+    );
 
     // notify_if_used_up: row err, missing row, positive balance
     let row_err = MockNoticeStore {
@@ -408,11 +319,11 @@ async fn http_slack_sender_throttle_and_owner_notice_error_paths() -> TestResult
         ..Default::default()
     };
     assert_eq!(
-        AiCreditsUsedUpOwnerNotice::notify_if_used_up(&row_err, &notifier, None, pid).await,
+        AiCreditsUsedUpOwnerNotice::notify_if_used_up(&row_err, pid).await,
         AiCreditsUsedUpNoticeOutcome::Failed
     );
     assert_eq!(
-        AiCreditsUsedUpOwnerNotice::notify_if_used_up(&ok_store, &notifier, None, pid).await,
+        AiCreditsUsedUpOwnerNotice::notify_if_used_up(&ok_store, pid).await,
         AiCreditsUsedUpNoticeOutcome::NotUsedUp
     );
     let rich_store = MockNoticeStore {
@@ -423,11 +334,11 @@ async fn http_slack_sender_throttle_and_owner_notice_error_paths() -> TestResult
         ..Default::default()
     };
     assert_eq!(
-        AiCreditsUsedUpOwnerNotice::notify_if_used_up(&rich_store, &notifier, None, pid).await,
+        AiCreditsUsedUpOwnerNotice::notify_if_used_up(&rich_store, pid).await,
         AiCreditsUsedUpNoticeOutcome::NotUsedUp
     );
 
-    // DailyLimitNoticeTracker error paths + remember eviction
+    // DailyLimitNoticeTracker: owed once a day, an error is asked about again + remember eviction
     let tracker = DailyLimitNoticeTracker::new();
     let now = Utc
         .with_ymd_and_hms(2026, 6, 10, 12, 0, 0)
@@ -453,10 +364,17 @@ async fn http_slack_sender_throttle_and_owner_notice_error_paths() -> TestResult
     };
     assert_eq!(
         tracker
-            .notify_if_first_today(&daily_claim_err, &notifier, None, pid, &status, None, now)
+            .notify_if_first_today(&daily_claim_err, pid, &status, None, now)
             .await,
         ProjectAiDailyLimitNoticeOutcome::Failed
     );
+    for expected in [
+        ProjectAiDailyLimitNoticeOutcome::Owed,
+        ProjectAiDailyLimitNoticeOutcome::AlreadyTold,
+    ] {
+        let outcome = tracker.notify_if_first_today(&ok_store, pid, &status, None, now);
+        assert_eq!(outcome.await, expected);
+    }
     let pid2 = Uuid::new_v4();
     let daily_not_claimed = MockNoticeStore {
         claim_daily: Ok(false),
@@ -464,49 +382,9 @@ async fn http_slack_sender_throttle_and_owner_notice_error_paths() -> TestResult
     };
     assert_eq!(
         tracker
-            .notify_if_first_today(
-                &daily_not_claimed,
-                &notifier,
-                None,
-                pid2,
-                &status,
-                None,
-                now
-            )
+            .notify_if_first_today(&daily_not_claimed, pid2, &status, None, now)
             .await,
         ProjectAiDailyLimitNoticeOutcome::AlreadyTold
-    );
-    let pid3 = Uuid::new_v4();
-    let daily_bill_err = MockNoticeStore {
-        claim_daily: Ok(true),
-        fail_billing: true,
-        ..Default::default()
-    };
-    assert_eq!(
-        tracker
-            .notify_if_first_today(&daily_bill_err, &notifier, None, pid3, &status, None, now)
-            .await,
-        ProjectAiDailyLimitNoticeOutcome::Failed
-    );
-    let pid4 = Uuid::new_v4();
-    let daily_owner_err = MockNoticeStore {
-        claim_daily: Ok(true),
-        fail_owners: true,
-        ..Default::default()
-    };
-    assert_eq!(
-        tracker
-            .notify_if_first_today(&daily_owner_err, &notifier, None, pid4, &status, None, now)
-            .await,
-        ProjectAiDailyLimitNoticeOutcome::Failed
-    );
-    let pid5 = Uuid::new_v4();
-    notifier.set_fail_owner_emails(Some("smtp".to_string()));
-    assert_eq!(
-        tracker
-            .notify_if_first_today(&ok_store, &notifier, None, pid5, &status, None, now)
-            .await,
-        ProjectAiDailyLimitNoticeOutcome::Failed
     );
 
     // Fill remember map past MAX_REMEMBERED_DAYS (both same day -> clear, and older day -> retain)

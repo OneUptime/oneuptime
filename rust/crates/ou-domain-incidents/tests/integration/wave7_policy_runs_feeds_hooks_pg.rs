@@ -62,7 +62,7 @@ use ou_domain_incidents::policy_runs::shift_reminders::{
 use ou_domain_incidents::policy_runs::user_on_call_pending::{
     execute_pending_user_on_call_logs, UserOnCallPendingDeps,
 };
-use ou_domain_incidents::readiness::digest::{run_weekly_readiness_digest, DigestDeps};
+use ou_domain_incidents::readiness::digest::run_weekly_readiness_digest;
 use ou_domain_incidents::record_on_call::reevaluate_waiting_runs_on_record_change;
 use ou_domain_incidents::state::{OnCallStore, RecordingNotificationDispatcher};
 use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
@@ -78,8 +78,10 @@ use ou_notifications::email_settings::{
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::rules::{OnCallRuleClaimInFlight, ON_CALL_RULE_CLAIM_CACHE_NAMESPACE};
+use ou_workers::catalog::DomainExecutorRegistry;
 use ou_workers::execution::JobDeadline;
 use ou_workers::executors::support::ExecutorDeps;
+use ou_workers::testing::run_owed_notices;
 use ou_workers::user_notifications::{ChannelDispatcher, UserNotificationService};
 use serde_json::json;
 use sqlx::postgres::PgPoolOptions;
@@ -1484,7 +1486,7 @@ async fn wave7_shift_reminders_in_flight_reclaim_failure_release_and_change_pass
     let env = EnvSource::from_pairs([("HOST", "oneuptime.test")]);
     let dispatcher = ChannelDispatcher::new(
         pool.clone(),
-        Some(Arc::clone(&failing_mail)),
+        Some(failing_mail),
         &env,
         false,
         "https://oneuptime.test",
@@ -1523,7 +1525,7 @@ async fn wave7_shift_reminders_in_flight_reclaim_failure_release_and_change_pass
     let _ = run_change_pass(&deps, &change, now).await;
     on_their_way::finish().await;
 
-    // Debug impls on PageAgainDeps & DigestDeps!
+    // Debug impl on PageAgainDeps!
     let rmc = RunMessageConfig::default();
     let pa_deps = PageAgainDeps {
         pool: &pool,
@@ -1533,14 +1535,6 @@ async fn wave7_shift_reminders_in_flight_reclaim_failure_release_and_change_pass
         run_message_config: &rmc,
     };
     assert!(format!("{pa_deps:?}").contains("PageAgainDeps"));
-    let dg_deps = DigestDeps {
-        pool: pool.clone(),
-        store: Arc::new(PgOnCallStore::new(pool.clone(), SECRET, None)),
-        cache: Arc::new(LocalCacheBackend::new(1024)),
-        mail: failing_mail,
-        dashboard_url: DashboardUrl::from_env(&EnvSource::from_pairs([("HOST", "oneuptime.test")])),
-    };
-    assert!(format!("{dg_deps:?}").contains("DigestDeps"));
     Ok(())
 }
 
@@ -1713,16 +1707,18 @@ async fn wave7_page_again_failure_record_on_call_backfill_and_digest_pg() -> Tes
         let _ = reevaluate_waiting_runs_on_record_change(&pool, kind, s.project_id, id).await?;
     }
 
-    // Weekly readiness digest when project has unreachable user on policy and NO owner team (L131-137)!
-    let failing_mail = build_failing_mail_service(&pool);
-    let dg_deps = DigestDeps {
-        pool: pool.clone(),
-        store: Arc::new(PgOnCallStore::new(pool.clone(), SECRET, None)),
-        cache: Arc::new(LocalCacheBackend::new(1024)),
-        mail: failing_mail,
-        dashboard_url: DashboardUrl::from_env(&EnvSource::from_pairs([("HOST", "oneuptime.test")])),
-    };
+    // Weekly readiness digest when project has unreachable user on policy and NO owner team!
+    let dg_deps = ExecutorDeps::new(
+        pool.clone(),
+        build_hooked_service(&pool)?,
+        Arc::new(LocalCacheBackend::new(1024)),
+    )
+    .with_mail_service(build_failing_mail_service(&pool));
     let _ = run_weekly_readiness_digest(&dg_deps, &JobDeadline::none(), now).await?;
+    let mut registry = DomainExecutorRegistry::ported_only();
+    ou_workers::register_executors(&mut registry, &dg_deps);
+    ou_domain_incidents::register_executors(&mut registry, &dg_deps);
+    assert!(run_owed_notices(&registry, &pool).await?.is_empty());
 
     // Severity rule backfill
     let sem = Semaphore::in_process();

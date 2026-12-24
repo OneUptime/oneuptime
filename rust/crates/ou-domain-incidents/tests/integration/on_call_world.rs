@@ -73,6 +73,7 @@ use ou_testkit::TestPgDatabase;
 use ou_workers::catalog::DomainExecutorRegistry;
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
+use ou_workers::testing::run_owed_notices;
 use ou_workers::user_notifications::UserNotificationService;
 use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
@@ -1224,6 +1225,13 @@ impl OnCallWorld {
             run_sql(&self.pool, settings).await?;
         }
         Ok(())
+    }
+
+    /// Runs what people are owed once, as the workers do: why somebody could not be told.
+    pub(crate) async fn run_owed(&self) -> TestResult<Vec<String>> {
+        let mut registry = DomainExecutorRegistry::ported_only();
+        ou_domain_incidents::register_executors(&mut registry, &self.workers());
+        Ok(run_owed_notices(&registry, &self.pool).await?)
     }
 
     /// Runs the jobs that wait to tell people which policies page them, and what those queue, as

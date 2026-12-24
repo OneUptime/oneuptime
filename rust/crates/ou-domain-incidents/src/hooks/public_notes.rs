@@ -19,8 +19,9 @@
 //! - Posts `PublicNote` or `PublicNoteApproval` activity feed entries on creates and edits.
 //! - Refuses creating/updating a `PublicNoteApprovalStep` without at least one approver user or
 //!   team, and refuses deleting the last step of an enabled approval policy.
-//! - Has the people a note waits for asked, once it is written or the steps change, and the chat
-//!   messages that asked about it say what became of it ([`crate::public_note_approvals`]).
+//! - Writes down with a note that whoever it waits for is to be asked, and that the chat messages
+//!   that asked about it are to say what became of it; and has the approvers of the waiting notes
+//!   asked once the steps change ([`crate::public_note_approvals`]).
 
 use super::feeds::extract_relation_ids;
 use super::{
@@ -29,8 +30,8 @@ use super::{
 use crate::policy_runs::schedule_roster::ScheduleChangeTellerRelay;
 use crate::public_note_approvals::{
     dropped_edit, is_approval_required, waiting, ApprovalEventType, ApproverChange,
-    CopiesOfDeleted, Deleting, NoteState, PublicNoteAsks, Round, UPDATE_MESSAGE_COLUMN,
-    UPDATE_STATUS_COLUMN,
+    CopiesOfDeleted, Deleting, LooksAfterNotes, NoteState, PublicNoteAsks, Round,
+    UPDATE_MESSAGE_COLUMN, UPDATE_STATUS_COLUMN,
 };
 use async_trait::async_trait;
 use chrono::Utc;
@@ -134,13 +135,13 @@ pub(super) fn register(
     Ok(())
 }
 
-/// What asks the people who approve public notes, once the server handed it over. Without it
-/// nobody is asked, and nobody is written down as asked: whoever changes the note or its steps
-/// where it is there has them asked.
+/// What follows up a change of who approves public notes, and tells a record's feed of a note that
+/// waits, once the server handed it over. Whoever a written note waits for is asked without it too,
+/// by a job of the server.
 fn asks(teller: &ScheduleChangeTellerRelay) -> Option<&PublicNoteAsks> {
     let asks = teller.get().map(|teller| teller.public_note_asks());
     if asks.is_none() {
-        tracing::warn!("Public note approval: nothing here tells people, so nobody was asked to approve a public note");
+        tracing::warn!("Public note approval: nothing here tells people, so a change of a public note or of its approval steps was not told");
     }
     asks
 }
@@ -271,8 +272,8 @@ struct ApprovalOfEdit {
 }
 
 impl ApprovalOfEdit {
-    /// `update_by`, with this written once it is permitted, and `waiting` looked after once it
-    /// is written.
+    /// `update_by`, with this written once it is permitted, and `waiting` told of in its record's
+    /// feed once it is written.
     fn carried_by(
         self,
         mut update_by: UpdateBy,
@@ -458,21 +459,22 @@ impl ModelHooks for PublicNoteHooks {
             on_create.create_by.props.is_root || on_create.create_by.props.is_master_admin;
         // Root/master-admin writes that explicitly set `isPublished` (e.g., migrations/fixtures)
         // are respected; otherwise OneUptime stamps every approval column cleanly.
-        if is_oneuptime && data.contains_key("isPublished") {
-            return Ok(());
-        }
-
-        if carry.is_required {
+        let is_stamped = !(is_oneuptime && data.contains_key("isPublished"));
+        if is_stamped && carry.is_required {
             data.insert("isPublished".to_string(), json!(false));
             let mut round = Round::starting(Utc::now(), carry.submitted_by_user_id);
             round.keep_posted_at = carry.keep_posted_at;
             data.extend(waiting(&round));
             data.insert("pendingNote".to_string(), Value::Null);
-        } else {
+        } else if is_stamped {
             data.insert("isPublished".to_string(), json!(true));
             data.insert("approvalStatus".to_string(), Value::Null);
             data.insert("approval".to_string(), Value::Null);
             data.insert("pendingNote".to_string(), Value::Null);
+        }
+        if is_set(data, "approvalStatus") {
+            let looks_after = LooksAfterNotes(self.spec.kind);
+            on_create.create_by.writes.push(Arc::new(looks_after));
         }
         Ok(())
     }
@@ -496,7 +498,6 @@ impl ModelHooks for PublicNoteHooks {
         if let (Some(asks), Ok(note_id)) =
             (asks(&self.teller), Uuid::parse_str(&id_of(&created, "_id")))
         {
-            asks.after_notes_written(self.spec.kind, &[note_id]);
             asks.tell_sent(self.spec.kind, note_id, false, props).await;
         }
         Ok(created)
@@ -689,9 +690,8 @@ impl ModelHooks for PublicNoteHooks {
     }
 
     /// An edit that waits for approval is no update of the note yet: its record's feed says that
-    /// it was sent, and whoever it waits for is asked. One that wrote nothing found its note
-    /// changed since it was read - approved, rejected or edited - so whoever made it is told to
-    /// look again.
+    /// it was sent. One that wrote nothing found its note changed since it was read - approved,
+    /// rejected or edited - so whoever made it is told to look again.
     async fn on_update_success(
         &self,
         ctx: HookContext<'_>,
@@ -706,7 +706,6 @@ impl ModelHooks for PublicNoteHooks {
             }
             if let Some(asks) = asks(&self.teller) {
                 let (kind, props) = (self.spec.kind, &update_by.props);
-                asks.after_notes_written(kind, &[note_id]);
                 match turn {
                     EditTurn::Sent => asks.tell_sent(kind, note_id, false, props).await,
                     EditTurn::SentAgain => asks.tell_sent(kind, note_id, true, props).await,
@@ -714,17 +713,6 @@ impl ModelHooks for PublicNoteHooks {
                 }
             }
             return Ok(());
-        }
-        // Dropped, decided or published: whom it waits for changed, or what they were asked is no
-        // longer so.
-        let is_approval_written = update_by.data.contains_key("note")
-            || APPROVAL_COLUMNS
-                .iter()
-                .any(|column| update_by.data.contains_key(*column));
-        if is_approval_written && !updated_ids.is_empty() {
-            if let Some(asks) = asks(&self.teller) {
-                asks.after_notes_written(self.spec.kind, updated_ids);
-            }
         }
         let Some(of) =
             NoteTable::named(self.spec.table).filter(|_| is_set(&update_by.data, "note"))
@@ -760,21 +748,27 @@ impl ModelHooks for PublicNoteHooks {
             update_by.data.remove(UPDATE_STATUS_COLUMN);
             update_by.data.remove(UPDATE_MESSAGE_COLUMN);
         }
-        let Some(mut approval) = approval else {
-            return Ok(());
-        };
-        if approval.is_text_held {
-            update_by.data.remove("note");
-            let round = approval.columns.get_mut("approval");
-            if let Some(round) = round
-                .and_then(Value::as_object_mut)
-                .filter(|_| is_told_later)
-            {
-                // Once it is approved.
-                round.insert("notifySubscribersOfEdit".to_string(), json!(true));
+        if let Some(mut approval) = approval {
+            if approval.is_text_held {
+                update_by.data.remove("note");
+                let round = approval.columns.get_mut("approval");
+                if let Some(round) = round
+                    .and_then(Value::as_object_mut)
+                    .filter(|_| is_told_later)
+                {
+                    // Once it is approved.
+                    round.insert("notifySubscribersOfEdit".to_string(), json!(true));
+                }
             }
+            update_by.data.extend(approval.columns);
         }
-        update_by.data.extend(approval.columns);
+        // Sent, dropped, decided or published: whom it waits for changed, or what they were asked
+        // is no longer so.
+        let is_written = |column: &&str| update_by.data.contains_key(*column);
+        if APPROVAL_COLUMNS.iter().chain(&["note"]).any(is_written) {
+            let looks_after = LooksAfterNotes(self.spec.kind);
+            update_by.writes.push(Arc::new(looks_after));
+        }
         Ok(())
     }
 

@@ -61,7 +61,6 @@ pub(crate) struct AiCore {
     pub(super) billing: ou_ai::billing::AiBilling,
     pub(super) llm: Arc<dyn ou_ai::LlmCompletionBackend>,
     pub(crate) ai_service: Arc<ou_ai::AiService>,
-    pub(super) notifier: Arc<dyn ou_ai::notifications::AiNotificationSender>,
     pub(super) dashboard_url: String,
     pub(super) has_charger: bool,
 }
@@ -99,8 +98,6 @@ pub(super) fn build_ai_core(parts: WiringParts<'_>) -> AiCore {
         parts.database,
         Some(parts.datastores.cache_backend()),
     ));
-    let notifier = crate::ai_billing::build_ai_notifier(mail);
-    let dashboard_url = parts.dashboard_url();
     let charger = parts.billing_provider().map(|provider| {
         Arc::new(crate::ai_billing::BillingProviderAiCreditCharger::new(
             provider,
@@ -108,36 +105,30 @@ pub(super) fn build_ai_core(parts: WiringParts<'_>) -> AiCore {
     });
     let has_charger = charger.is_some();
     let billing = ou_ai::billing::AiBilling::new(store.clone(), guard, billing_enabled, charger)
-        .with_notifier(Arc::clone(&notifier))
+        .with_notifier(crate::ai_billing::build_ai_notifier(mail))
         .with_operator_slack_webhook(
             parts
                 .env
                 .get_non_empty("NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE"),
-        )
-        .with_atomic_cache(parts.datastores.atomic_cache());
+        );
     let llm: Arc<dyn ou_ai::LlmCompletionBackend> = Arc::new(
         ou_ai::LLMClient::new().with_block_private_addresses(parts.blocks_private_addresses()),
     );
-    let ai_service = Arc::new(
-        ou_ai::AiService::new(
-            store.clone(),
-            store.clone(),
-            store.clone(),
-            usage.clone(),
-            billing.clone(),
-            Arc::clone(&llm),
-        )
-        .with_notifier(Arc::clone(&notifier))
-        .with_dashboard_url(Some(dashboard_url.clone())),
-    );
+    let ai_service = Arc::new(ou_ai::AiService::new(
+        store.clone(),
+        store.clone(),
+        store.clone(),
+        usage.clone(),
+        billing.clone(),
+        Arc::clone(&llm),
+    ));
     AiCore {
         store,
         usage,
         billing,
         llm,
         ai_service,
-        notifier,
-        dashboard_url,
+        dashboard_url: parts.dashboard_url(),
         has_charger,
     }
 }
@@ -395,7 +386,6 @@ fn build_ai_pipeline_state(
         context.datastores.cache_backend(),
     ))
     .with_log_store(log_store)
-    .with_notifier(ai_core.notifier)
     .with_dashboard_url(ai_core.dashboard_url)
     .with_workspace_messaging(Arc::new(context.database.workspace_messaging()))
     // What the project's plan holds Ask AI's setup actions to before their card is shown, as

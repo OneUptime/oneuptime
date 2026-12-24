@@ -3,22 +3,18 @@
 //! no PostgreSQL is set up for tests). Every scenario runs on both, and must pass on both. The
 //! statements are Node's own; what Node writes is read here, and what is written here Node reads.
 
-use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use chrono::{Duration as ChronoDuration, Utc};
-use futures::future::BoxFuture;
+use ou_db_pg::testing::{owed_notices, Outage};
 use ou_realtime::collaborative_document::node_type;
 use ou_realtime::postmortem::{ADD_EDIT, INSERT_DOCUMENT, NODE_STATEMENTS};
 use ou_realtime::*;
 use ou_testkit::TestPgDatabase;
-use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::Barrier;
 use uuid::Uuid;
 use yrs::block::{
     BLOCK_ITEM_STRING_REF_NUMBER, BLOCK_ITEM_TYPE_REF_NUMBER, HAS_ORIGIN, HAS_RIGHT_ORIGIN,
@@ -116,38 +112,6 @@ struct World {
     _database: Option<TestPgDatabase>,
 }
 
-#[derive(Debug, Default)]
-struct RecordingMentionNotifier {
-    dispatches: Arc<Mutex<Vec<PostmortemMentionDispatch>>>,
-    /// Whether what the messages say cannot be read now.
-    cannot_read: AtomicBool,
-    /// Where servers that tell of the same mention wait for each other, their messages written.
-    meeting: Option<Arc<Barrier>>,
-}
-
-impl RecordingMentionNotifier {
-    fn dispatches(&self) -> Vec<PostmortemMentionDispatch> {
-        self.dispatches.lock().clone()
-    }
-}
-
-#[async_trait]
-impl PostmortemMentionNotifier for RecordingMentionNotifier {
-    async fn prepare(
-        &self,
-        dispatch: &PostmortemMentionDispatch,
-    ) -> Result<BoxFuture<'static, ()>, String> {
-        if let Some(meeting) = &self.meeting {
-            meeting.wait().await;
-        }
-        if self.cannot_read.load(Ordering::SeqCst) {
-            return Err("the incident cannot be read now".to_string());
-        }
-        let (dispatches, dispatch) = (Arc::clone(&self.dispatches), dispatch.clone());
-        Ok(Box::pin(async move { dispatches.lock().push(dispatch) }))
-    }
-}
-
 impl World {
     async fn new(backend: Backend) -> Result<Option<Self>, Box<dyn std::error::Error>> {
         let project = Uuid::new_v4();
@@ -189,12 +153,10 @@ impl World {
 
     /// Postmortem documents kept within `limits`.
     fn documents(&self, limits: PostmortemDocumentLimits) -> Documents {
-        let notifier = Arc::new(RecordingMentionNotifier::default());
         match &self.pool {
             None => {
                 let memory = Arc::new(
                     InMemoryPostmortemDocumentStore::with_limits(limits)
-                        .with_mention_notifier(notifier.clone())
                         .with_dashboard_url("https://oneuptime.test/dashboard"),
                 );
                 Documents {
@@ -202,20 +164,17 @@ impl World {
                     memory: Some(memory),
                     pool: None,
                     project: self.project,
-                    notifier,
                 }
             }
             Some(pool) => Documents {
                 store: Arc::new(
                     PgPostmortemDocumentStore::new(pool.clone())
                         .with_limits(limits)
-                        .with_mention_notifier(notifier.clone())
                         .with_dashboard_url("https://oneuptime.test/dashboard"),
                 ),
                 memory: None,
                 pool: Some(pool.clone()),
                 project: self.project,
-                notifier,
             },
         }
     }
@@ -235,10 +194,28 @@ struct Documents {
     memory: Option<Arc<InMemoryPostmortemDocumentStore>>,
     pool: Option<PgPool>,
     project: Uuid,
-    notifier: Arc<RecordingMentionNotifier>,
 }
 
 impl Documents {
+    /// What those are owed whom the closed sessions of `incident` mentioned first.
+    async fn mentions(
+        &self,
+        incident: &str,
+    ) -> Result<Vec<PostmortemMentionDispatch>, Box<dyn std::error::Error>> {
+        if let Some(memory) = &self.memory {
+            return Ok(memory.mentions(incident));
+        }
+        let Some(pool) = &self.pool else {
+            return Ok(Vec::new());
+        };
+        let mut owed = Vec::new();
+        for data in owed_notices(pool, POSTMORTEM_MENTION_NOTICE_JOB_NAME).await? {
+            owed.push(serde_json::from_value::<PostmortemMentionDispatch>(data)?);
+        }
+        owed.retain(|dispatch| dispatch.incident_id == incident);
+        Ok(owed)
+    }
+
     /// An incident whose postmortem note is `note`; deleted, if `is_deleted`.
     async fn incident_of(
         &self,
@@ -1291,7 +1268,7 @@ async fn settle_closes_idle_session_creates_version_feed_and_mention_dispatches(
     );
     assert_eq!(settled.mention_groups[0].user_ids, vec![carol.clone()]);
     assert!(settled.mention_groups[0].context_text.contains("@Carol"));
-    assert_eq!(documents.notifier.dispatches().len(), 1);
+    assert_eq!(documents.mentions(&incident).await?, settled.mention_groups);
 
     // Version & feed persisted.
     let versions = documents.versions(&incident).await?;
@@ -1809,34 +1786,25 @@ async fn settle_due(
     Ok(settled.len())
 }
 
-/// An editing session is closed together with its version, its line in the feed and whom it
-/// mentioned. While one of them cannot be written it stays open, and a later run closes it with
-/// each of them once (#17819).
+/// An editing session is closed together with its version, its line in the feed and what whoever it
+/// mentioned is owed. While one of them cannot be written it stays open, and a later run closes it
+/// with each of them once (#17819).
 #[tokio::test]
 async fn a_session_is_closed_with_all_that_is_kept_of_it_or_stays_open() -> TestResult {
     let world = ou_testkit::or_skip!(World::new(Backend::Postgres).await?);
     let pool = world.pool.clone().ok_or("a database")?;
-    let rename = |from: &str, to: &str| {
-        let sql = format!(r#"ALTER TABLE "{from}" RENAME TO "{to}""#);
-        let pool = pool.clone();
-        async move { sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).execute(&pool).await }
-    };
-    for table in [
-        "IncidentPostmortemVersion",
-        "IncidentFeed",
-        "ou_postmortem_mentions",
-    ] {
+    for table in ["IncidentPostmortemVersion", "IncidentFeed", "ou_jobs"] {
         let documents = world.documents(PostmortemDocumentLimits::default());
         let (incident, ..) = an_idle_session_that_mentions_carol(&documents).await?;
-        rename(table, "NotThere").await?;
+        let outage = Outage::of_writes(&pool, &[table]).await?;
         let settled = settle_due(documents.store.as_ref()).await;
-        rename("NotThere", table).await?;
+        outage.end(&pool).await?;
         assert_eq!(settled?, 0, "{table}");
         let row = documents.row(&incident).await?.ok_or("its document")?;
         assert_ne!(row["editingStartedAt"], Value::Null, "{table}: still open");
         assert!(documents.versions(&incident).await?.is_empty(), "{table}");
         assert!(documents.feed_items(&incident).await?.is_empty(), "{table}");
-        assert!(documents.notifier.dispatches().is_empty(), "{table}");
+        assert!(documents.mentions(&incident).await?.is_empty(), "{table}");
 
         for settled in [1, 0] {
             assert_eq!(settle_due(documents.store.as_ref()).await?, settled);
@@ -1844,63 +1812,42 @@ async fn a_session_is_closed_with_all_that_is_kept_of_it_or_stays_open() -> Test
             assert_eq!(row["editingStartedAt"], Value::Null, "{table}: closed");
             assert_eq!(documents.versions(&incident).await?.len(), 1, "{table}");
             assert_eq!(documents.feed_items(&incident).await?.len(), 1, "{table}");
-            assert_eq!(documents.notifier.dispatches().len(), 1, "{table}");
+            assert_eq!(documents.mentions(&incident).await?.len(), 1, "{table}");
         }
     }
     Ok(())
 }
 
-/// A server that stops right after it closed an editing session leaves whom the session
-/// mentioned to the next run, on whichever server, and nobody is told twice (#17819).
+/// Two servers find the same idle session, and one of them stops right after it closed it: whoever
+/// the session mentioned is owed the news once, for any server to tell (#17819).
 #[tokio::test]
-async fn whom_a_closed_session_mentioned_is_told_once_whichever_server_stops() -> TestResult {
+async fn whom_a_closed_session_mentioned_is_owed_it_once_whichever_server_stops() -> TestResult {
     let world = ou_testkit::or_skip!(World::new(Backend::Postgres).await?);
     let pool = world.pool.clone().ok_or("a database")?;
     let documents = world.documents(PostmortemDocumentLimits::default());
     let (incident, alice, carol) = an_idle_session_that_mentions_carol(&documents).await?;
-    let stopped = PgPostmortemDocumentStore::new(pool.clone());
-    stopped
+    let stops = PgPostmortemDocumentStore::new(pool.clone());
+    stops
         .write_back(&incident)
         .await
         .map_err(|refusal| format!("{refusal:?}"))?;
-    let closed = stopped
-        .close_editing_session(Uuid::parse_str(&incident)?, Utc::now())
-        .await
-        .map_err(|refusal| format!("{refusal:?}"))?;
-    assert!(closed.is_some());
+    let id = Uuid::parse_str(&incident)?;
+    let (closed, settled) = tokio::join!(
+        stops.close_editing_session(id, Utc::now()),
+        documents.store.settle(&incident, Utc::now())
+    );
+    let closed = closed.map_err(|refusal| format!("{refusal:?}"))?;
+    let settled = settled.map_err(|refusal| format!("{refusal:?}"))?;
+    assert_ne!(closed.is_some(), settled.closed_session.is_some());
 
-    // What the messages say cannot be read now: nobody is told yet.
-    documents.notifier.cannot_read.store(true, Ordering::SeqCst);
-    assert_eq!(settle_due(documents.store.as_ref()).await?, 0);
-
-    // Two servers have written the messages before either sends them.
-    let meeting = Arc::new(Barrier::new(2));
-    let server = || {
-        let notifier = Arc::new(RecordingMentionNotifier {
-            meeting: Some(Arc::clone(&meeting)),
-            ..RecordingMentionNotifier::default()
-        });
-        let store =
-            PgPostmortemDocumentStore::new(pool.clone()).with_mention_notifier(notifier.clone());
-        (store, notifier)
-    };
-    let ((one, told_by_one), (other, told_by_other)) = (server(), server());
-    let runs = tokio::join!(settle_due(&one), settle_due(&other));
-    assert_eq!((runs.0?, runs.1?), (0, 0));
-    let mut told = told_by_one.dispatches();
-    told.extend(told_by_other.dispatches());
-    assert_eq!(told.len(), 1, "{told:?}");
-    assert_eq!(told[0].project_id, world.project.to_string());
-    assert_eq!(told[0].incident_id, incident);
-    assert_eq!(told[0].mentioned_by_user_id, Some(alice));
-    assert_eq!(told[0].user_ids, [carol]);
-    assert!(told[0].context_text.contains("@Carol"), "{told:?}");
-
-    documents
-        .notifier
-        .cannot_read
-        .store(false, Ordering::SeqCst);
-    assert_eq!(settle_due(documents.store.as_ref()).await?, 0);
-    assert!(documents.notifier.dispatches().is_empty(), "told already");
+    for _ in 0..2 {
+        let owed = documents.mentions(&incident).await?;
+        assert_eq!(owed.len(), 1, "{owed:?}");
+        assert_eq!(owed[0].project_id, world.project.to_string());
+        assert_eq!(owed[0].mentioned_by_user_id, Some(alice.clone()));
+        assert_eq!(owed[0].user_ids, std::slice::from_ref(&carol));
+        assert!(owed[0].context_text.contains("@Carol"), "{owed:?}");
+        assert_eq!(settle_due(documents.store.as_ref()).await?, 0);
+    }
     Ok(())
 }

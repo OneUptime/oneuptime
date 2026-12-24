@@ -10,8 +10,9 @@ mod fake_marketplace;
 mod new_accounts;
 #[path = "support/new_project.rs"]
 mod new_project;
+#[path = "support/owed_mail.rs"]
+mod owed_mail;
 
-use async_trait::async_trait;
 use aws_lc_rs::encoding::AsDer;
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::rsa::{KeySize, PrivateDecryptingKey};
@@ -46,10 +47,9 @@ use ou_db_pg::{
     PgService, PgServiceConfig, PlanType, RecordingAuditEmitter, SqlxPgExecutor,
 };
 use ou_domain_core::billing_projects::ProjectBillingHooks;
-use ou_ee::billing::BillingMailer;
 use ou_ee::billing_hooks::{
     register_billing_model_hooks, BillingHookRuntime, BillingHookRuntimeCell,
-    MarketplacePlanChanges, PlanChangeNoticeSettings, VercelHookAccess,
+    MarketplacePlanChanges, VercelHookAccess,
 };
 use ou_ee::governance::{PgAuditLogRecorder, PgGovernanceStore};
 use ou_ee::license::{LicenseProvider, TrustedLicenseKeyRing};
@@ -82,8 +82,8 @@ use ou_telemetry::ManualClock;
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::{DeadlineReason, JobDeadline};
-use parking_lot::Mutex;
-use serde_json::{json, Map, Value};
+use owed_mail::OwedMail;
+use serde_json::{json, Value};
 use sqlx::{PgConnection, PgPool};
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -223,26 +223,6 @@ fn settings() -> Vec<(&'static str, &'static str)> {
     ]
 }
 
-/// The emails that would be sent: to whom, and their subject.
-#[derive(Debug, Default)]
-struct Mailbox(Mutex<Vec<(String, String)>>);
-
-#[async_trait]
-impl BillingMailer for Mailbox {
-    async fn send_template(
-        &self,
-        recipient: &str,
-        subject: &str,
-        _template: &str,
-        _vars: Map<String, Value>,
-        _project_id: Option<Uuid>,
-    ) -> Result<(), String> {
-        let sent = (recipient.to_string(), subject.to_string());
-        self.0.lock().push(sent);
-        Ok(())
-    }
-}
-
 /// What a server with `settings` checks requests with.
 fn access_checks(pool: &PgPool, settings: &[(&str, &str)]) -> PgAuthResolver {
     let settings = settings.iter();
@@ -274,7 +254,8 @@ struct Cloud {
     slack: FakeMarketplace,
     /// Who hears of a new project, and the product's analytics.
     hearers: Hearers,
-    mailbox: Arc<Mailbox>,
+    /// What a project's owners are owed, and their mail.
+    owed: OwedMail,
     access: Arc<PgAuthResolver>,
     signer: Signer,
     router: Router,
@@ -351,11 +332,7 @@ impl Cloud {
             notices: notices.clone(),
             ..BillingHookRuntime::default()
         });
-        let mailbox = Arc::new(Mailbox::default());
-        plan_changes.set_plan_change_notices(PlanChangeNoticeSettings {
-            mailer: Some(mailbox.clone()),
-            dashboard_url: "https://oneuptime.com/dashboard".to_string(),
-        });
+        let owed = OwedMail::new(pool, &env);
         let hearers = Hearers::default();
         let provider = VercelProvider::from_env(
             pool.clone(),
@@ -402,7 +379,7 @@ impl Cloud {
             vercel,
             slack,
             hearers,
-            mailbox,
+            owed,
             access,
             signer,
             router: build_vercel_marketplace_router(Arc::clone(&provider)),
@@ -2160,7 +2137,7 @@ async fn a_plan_changed_on_vercel_is_told_as_one_changed_in_the_dashboard() -> T
     assert_eq!(standing(&access, &project).await?, now_on(PlanType::Scale));
     assert_eq!(cloud.slack.slack_texts(1).await.len(), 1);
     assert_eq!(cloud.hearers.analytics.arrived(1).await.len(), 1);
-    assert!(cloud.mailbox.0.lock().is_empty());
+    assert!(cloud.owed.emails().await?.is_empty());
 
     // The project uses what the larger plan sells, at its price for a year. A new name, sent with
     // the plan the resource has, changes neither the plan nor the price, and tells nobody.
@@ -2203,8 +2180,8 @@ async fn a_plan_changed_on_vercel_is_told_as_one_changed_in_the_dashboard() -> T
             .await?;
     }
     let subject = "API keys stopped working and SCIM stopped adding people in Acme Store";
-    let told = vec![("ada@acme.test".to_string(), subject.to_string())];
-    assert_eq!(*cloud.mailbox.0.lock(), told);
+    let mut told = vec![("ada@acme.test".to_string(), subject.to_string())];
+    assert_eq!(cloud.owed.emails().await?, told);
 
     // Back to Growth, which ends the list of what the others heard.
     let to_growth = json!({ "billingPlanId": "growth" });
@@ -2233,7 +2210,7 @@ async fn a_plan_changed_on_vercel_is_told_as_one_changed_in_the_dashboard() -> T
     assert_eq!(json!(moves), json!(made));
 
     // OneUptime Cloud's own server, put together as it is there, goes by the plan at once and
-    // emails the owners too: this one has no mail server, which the project's email log says.
+    // owes the owners the email too, which the project's email log says.
     let server = Server::beside(&cloud).await?;
     cloud.router = server.router.clone();
     let checks = &server.resolver;
@@ -2241,11 +2218,13 @@ async fn a_plan_changed_on_vercel_is_told_as_one_changed_in_the_dashboard() -> T
     let (status, moved) = cloud.call(&adas(), Method::PATCH, &path, to_free).await?;
     assert_eq!(status, StatusCode::OK, "{moved}");
     assert_eq!(standing(checks, &project).await?, now_on(PlanType::Free));
-    let logged = cloud.row("EmailLog", "TRUE").await?;
+    let subject = "API keys stopped working in Acme Store";
+    told.push(("ada@acme.test".to_string(), subject.to_string()));
+    assert_eq!(cloud.owed.emails().await?, told);
+    let is_it = format!("\"subject\" = '{subject}'");
+    let logged = cloud.row("EmailLog", &is_it).await?;
     assert_eq!(logged["toEmail"], json!("ada@acme.test"));
     assert_eq!(logged["projectId"], project);
-    let subject = "API keys stopped working in Acme Store";
-    assert_eq!(logged["subject"], json!(subject));
     Ok(())
 }
 

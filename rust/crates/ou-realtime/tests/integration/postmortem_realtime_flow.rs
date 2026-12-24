@@ -5,9 +5,9 @@ use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use chrono::Utc;
-use futures::future::BoxFuture;
 use futures::{SinkExt as _, StreamExt as _};
 use ou_cache::{CacheError, PubSubBackend};
+use ou_db_pg::testing::owed_notices;
 use ou_realtime::collaborative_document::node_type;
 use ou_realtime::*;
 use parking_lot::Mutex;
@@ -125,28 +125,6 @@ impl PubSubBackend for LocalPubSub {
             .or_default()
             .push(tx);
         Ok(rx)
-    }
-}
-
-#[derive(Debug, Default)]
-struct CaptureMentions {
-    dispatches: Arc<Mutex<Vec<PostmortemMentionDispatch>>>,
-}
-
-impl CaptureMentions {
-    fn dispatches(&self) -> Vec<PostmortemMentionDispatch> {
-        self.dispatches.lock().clone()
-    }
-}
-
-#[async_trait]
-impl PostmortemMentionNotifier for CaptureMentions {
-    async fn prepare(
-        &self,
-        dispatch: &PostmortemMentionDispatch,
-    ) -> Result<BoxFuture<'static, ()>, String> {
-        let (dispatches, dispatch) = (Arc::clone(&self.dispatches), dispatch.clone());
-        Ok(Box::pin(async move { dispatches.lock().push(dispatch) }))
     }
 }
 
@@ -405,10 +383,7 @@ async fn websocket_opens_non_empty_note_skips_rejoin_echo_and_merges_external_no
 
 #[tokio::test]
 async fn debounced_write_back_max_wait_and_idle_session_close_run_on_node_timing() -> TestResult {
-    let mentions = Arc::new(CaptureMentions::default());
-    let store = Arc::new(
-        InMemoryPostmortemDocumentStore::default().with_mention_notifier(mentions.clone()),
-    );
+    let store = Arc::new(InMemoryPostmortemDocumentStore::default());
     let incident = Uuid::new_v4().to_string();
     store.set_incident(&incident, Some("## Summary\n\nInitial."));
 
@@ -514,7 +489,7 @@ async fn debounced_write_back_max_wait_and_idle_session_close_run_on_node_timing
     assert!(!store.is_write_back_pending(&incident));
     assert_eq!(store.versions(&incident).len(), 1);
     assert_eq!(store.feed_items(&incident).len(), 1);
-    let dispatches = mentions.dispatches();
+    let dispatches = store.mentions(&incident);
     assert_eq!(dispatches.len(), 1);
     assert_eq!(dispatches[0].mentioned_by_user_id.as_deref(), Some(ALICE));
     assert_eq!(dispatches[0].user_ids, vec![CAROL.to_string()]);
@@ -577,8 +552,6 @@ async fn two_replicas_co_edit_postmortem_over_postgres_and_settle_together() -> 
     .await?;
 
     let pubsub = Arc::new(LocalPubSub::default());
-    let mentions_r1 = Arc::new(CaptureMentions::default());
-    let mentions_r2 = Arc::new(CaptureMentions::default());
     let fast_timings = PostmortemWriteBackTimings {
         quiet_delay: Duration::from_millis(80),
         max_wait: Duration::from_millis(300),
@@ -589,9 +562,7 @@ async fn two_replicas_co_edit_postmortem_over_postgres_and_settle_together() -> 
 
     let replica1 = RealtimeServerBuilder::new(
         Arc::new(TokenAuthProvider),
-        Arc::new(
-            PgPostmortemDocumentStore::new(pool.clone()).with_mention_notifier(mentions_r1.clone()),
-        ),
+        Arc::new(PgPostmortemDocumentStore::new(pool.clone())),
         RealtimeBus::with_pubsub(pubsub.clone()),
     )
     .postmortem_timings(fast_timings)
@@ -599,9 +570,7 @@ async fn two_replicas_co_edit_postmortem_over_postgres_and_settle_together() -> 
     .await?;
     let replica2 = RealtimeServerBuilder::new(
         Arc::new(TokenAuthProvider),
-        Arc::new(
-            PgPostmortemDocumentStore::new(pool.clone()).with_mention_notifier(mentions_r2.clone()),
-        ),
+        Arc::new(PgPostmortemDocumentStore::new(pool.clone())),
         RealtimeBus::with_pubsub(pubsub),
     )
     .postmortem_timings(fast_timings)
@@ -731,12 +700,12 @@ async fn two_replicas_co_edit_postmortem_over_postgres_and_settle_together() -> 
     assert!(feed_md.contains("Incident #42"), "{feed_md}");
     assert!(feed_md.contains("Postmortem Note updated"), "{feed_md}");
 
-    // Exactly one of the two replicas closed the session (row-locked FOR UPDATE) and dispatched the mention attributing Carol to Bob.
-    let mut all_dispatches = mentions_r1.dispatches();
-    all_dispatches.extend(mentions_r2.dispatches());
-    assert_eq!(all_dispatches.len(), 1);
-    assert_eq!(all_dispatches[0].mentioned_by_user_id.as_deref(), Some(BOB));
-    assert_eq!(all_dispatches[0].user_ids, vec![CAROL.to_string()]);
+    // Exactly one of the two replicas closed the session (row-locked FOR UPDATE), and Carol is owed
+    // the news that Bob mentioned her.
+    let owed = owed_notices(&pool, POSTMORTEM_MENTION_NOTICE_JOB_NAME).await?;
+    assert_eq!(owed.len(), 1);
+    assert_eq!(owed[0]["mentionedByUserId"], json!(BOB));
+    assert_eq!(owed[0]["userIds"], json!([CAROL]));
 
     h1.abort();
     h2.abort();

@@ -32,6 +32,7 @@ mod report_visits;
 mod spend_alerts;
 mod telemetry_usage;
 mod unanswered_reports;
+pub(crate) use spend_alerts::TelemetrySpend;
 
 /// Who usage is reported to, and who may be charged for it.
 #[derive(Clone, Copy)]

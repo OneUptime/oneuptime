@@ -117,7 +117,6 @@ fn sms_or_call_auto_recharge(
         provider,
         datastores.cache_backend(),
         datastores.distributed_lock(),
-        datastores.atomic_cache(),
     )
     .with_owner_mail(mail)
     .with_operator_slack(

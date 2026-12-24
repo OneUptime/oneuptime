@@ -347,7 +347,7 @@ async fn a_recharge_whose_answer_did_not_come_is_not_said_to_have_failed() -> Te
     assert_eq!(automatic, not_known());
     assert!(guard.has_recent_failure(PROJECT).await);
     let row = store.project(PROJECT).ok_or("no project")?;
-    assert!(!row.failed_ai_balance_charge_notification_sent_to_owners);
+    assert!(row.owed_recharge_failures.is_empty());
     assert_eq!(balance(store.as_ref()).await?, 100);
     Ok(())
 }
@@ -377,7 +377,7 @@ async fn a_marketplace_recharge_is_not_added_twice_nor_called_failed_too_early()
     assert_eq!(automatic, not_known());
     assert!(guard.has_recent_failure(PROJECT).await);
     let row = store.project(PROJECT).ok_or("no project")?;
-    assert!(!row.failed_ai_balance_charge_notification_sent_to_owners);
+    assert!(row.owed_recharge_failures.is_empty());
     assert_eq!(balance(store.as_ref()).await?, 100);
     Ok(())
 }

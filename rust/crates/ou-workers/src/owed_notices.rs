@@ -15,10 +15,11 @@ use crate::user_notifications::{SendUserNotificationRequest, UserNotificationSer
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use futures::stream::{self, StreamExt};
+use ou_cache::CacheError;
 use ou_db_pg::owed_notices::{
     count_told, forget_old_readers, give_reader_back, note_unreachable, take_reader, OwedNotice,
 };
-use ou_db_pg::project_people;
+use ou_db_pg::project_people::{self, ProjectPerson};
 use ou_notifications::email::EmailError;
 use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_service::{EmailSendError, EmailSendOptions, OutgoingEmail};
@@ -27,6 +28,7 @@ use ou_runtime::job_places::WaitsOutside;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use std::fmt;
 use std::future::Future;
@@ -37,8 +39,10 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 /// How long a notice waits for a server without a mail server to have one, before it is asked
-/// again.
-const WAIT_FOR_A_MAIL_SERVER: Duration = Duration::from_secs(6 * 60 * 60);
+/// again: as long as it waited already, and at least and at most this long. Whoever is told in a
+/// chat too, which did not answer for a moment, does not wait for hours.
+const WAITS_FOR_A_MAIL_SERVER: [Duration; 2] =
+    [Duration::from_secs(60), Duration::from_secs(6 * 60 * 60)];
 
 /// How long a notice waits for a mail server in all, about as long as one is tried.
 const WAIT_FOR_A_MAIL_SERVER_DAYS: i64 = 3;
@@ -186,13 +190,17 @@ async fn tell_notice<N: Notice>(
         deps,
         ctx,
         name: &name,
+        owed_since,
         told: 0,
         not_told: Vec::new(),
+        claimed: None,
         has_mail_server: None,
         waits_for_a_mail_server: false,
     };
-    notice.tell(deps, &mut telling).await?;
-    let told = telling.end(owed_since)?;
+    let is_told = notice.tell(deps, &mut telling).await;
+    telling.give_claim_back().await;
+    is_told?;
+    let told = telling.end()?;
     if let Err(error) = forget_old_readers(&deps.pool).await {
         tracing::warn!(%error, "Who had the notices that are long over could not be cleared away");
     }
@@ -302,9 +310,12 @@ pub struct Telling<'a> {
     deps: &'a ExecutorDeps,
     ctx: &'a WorkerJobContext,
     name: &'a str,
+    owed_since: DateTime<Utc>,
     told: u64,
     /// Why each of those who still wait has it not.
     not_told: Vec<String>,
+    /// What no other notice is told under for a while ([`Self::claim`]).
+    claimed: Option<String>,
     /// Whether the server can send an email at all, once it was asked.
     has_mail_server: Option<bool>,
     waits_for_a_mail_server: bool,
@@ -377,6 +388,55 @@ impl Telling<'_> {
         self.not_told.push(format!("{}: {reason}", person(id)));
     }
 
+    /// Claims `key` for this notice, for one that goes out at most once in a `window`. False when
+    /// another was told under it since. The claim is given back as long as nobody has this one,
+    /// and a cache that does not answer holds up nothing.
+    pub async fn claim(&mut self, key: &str, window: Duration) -> bool {
+        let claims = self.deps.effective_claims();
+        let set = || claims.set_if_absent(key, self.name.to_string(), window);
+        let claimed = async {
+            // A run of this notice may have been cut off, or told only some of its readers.
+            Ok::<_, CacheError>(
+                set().await? || (claims.delete_if_value(key, self.name).await? && set().await?),
+            )
+        };
+        match claimed.await {
+            Ok(false) => false,
+            Ok(true) => {
+                self.claimed = Some(key.to_string());
+                true
+            }
+            Err(error) => {
+                tracing::warn!(notice = self.name, %error, "Whether another notice was told lately could not be read, so this one is told");
+                true
+            }
+        }
+    }
+
+    /// Gives back what this notice claimed when nobody has it: the next one may be told.
+    async fn give_claim_back(&mut self) {
+        let Some(key) = self.claimed.take() else {
+            return;
+        };
+        let claims = self.deps.effective_claims();
+        let given_back = match self.has_told_somebody().await {
+            Ok(true) => return,
+            Ok(false) => claims
+                .delete_if_value(&key, self.name)
+                .await
+                .map_err(failed),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = given_back {
+            tracing::warn!(notice = self.name, %error, "The claim of a notice that nobody has could not be given back");
+        }
+    }
+
+    /// How long the notice is owed already.
+    pub fn waited(&self) -> chrono::Duration {
+        Utc::now() - self.owed_since
+    }
+
     /// Whether somebody has the notice, by this run or one before.
     pub async fn has_told_somebody(&self) -> Result<bool, HandlerError> {
         self.count_told("").await.map(|told| told > 0)
@@ -423,6 +483,22 @@ impl Telling<'_> {
         while let Some((reader, turn)) = turns.next().await {
             self.note(&reader, turn);
         }
+        self.wait_for_a_mail_server_after(waiting).await;
+    }
+
+    /// Notes that these people could not be told by any method that their settings turn on, and
+    /// why, for a notice that keeps by itself whom it told: the next run tells them.
+    pub async fn tell_later(&mut self, not_told: Vec<(Uuid, String)>) {
+        let waiting = self.not_told.len();
+        for (id, reason) in not_told {
+            self.ask_again_about(id, reason);
+        }
+        self.wait_for_a_mail_server_after(waiting).await;
+    }
+
+    /// Has those who could not be told after the first `waiting` wait for a mail server, on a
+    /// server without one.
+    async fn wait_for_a_mail_server_after(&mut self, waiting: usize) {
         if self.not_told.len() > waiting && !self.has_mail_server().await {
             self.not_told.truncate(waiting);
             self.waits_for_a_mail_server = true;
@@ -436,17 +512,35 @@ impl Telling<'_> {
         subject: &str,
         html: &str,
     ) -> Result<(), HandlerError> {
-        let owners = project_people::owners(&self.deps.service, project_id)
+        self.email_each_project_owner(project_id, &simple_message(subject, html))
             .await
-            .map_err(failed)?;
+    }
+
+    /// Emails `envelope` to each Project Owner of `project_id` that has an address.
+    pub async fn email_each_project_owner(
+        &mut self,
+        project_id: Uuid,
+        envelope: &EmailEnvelope,
+    ) -> Result<(), HandlerError> {
+        let owners = project_people::owners(&self.deps.service, project_id).await;
+        self.email_people(project_id, owners.map_err(failed)?, envelope)
+            .await;
+        Ok(())
+    }
+
+    /// Emails `envelope` to each of `people` of `project_id` that has an address.
+    pub async fn email_people(
+        &mut self,
+        project_id: Uuid,
+        people: Vec<ProjectPerson>,
+        envelope: &EmailEnvelope,
+    ) {
         let mut has_somebody = false;
-        for owner in owners {
-            let Some(address) = owner.email.as_deref().map(str::trim) else {
-                continue;
-            };
+        for person in people {
+            let address = person.email.as_deref().map(str::trim).unwrap_or_default();
             if !address.is_empty() {
                 has_somebody = true;
-                self.email_person(project_id, owner.id, address, simple_message(subject, html))
+                self.email_person(project_id, person.id, address, envelope.clone())
                     .await;
             }
         }
@@ -454,10 +548,9 @@ impl Telling<'_> {
             tracing::warn!(
                 notice = self.name,
                 %project_id,
-                "A project has no Project Owner to tell of a notice"
+                "A project has nobody to tell of a notice"
             );
         }
-        Ok(())
     }
 
     /// Emails `envelope` to a person of `project_id`, for the project's Email Log.
@@ -491,6 +584,22 @@ impl Telling<'_> {
             ..EmailSendOptions::default()
         };
         let reader = format!("{}{what}", person(person_id));
+        self.email(&reader, address, envelope, &options).await;
+    }
+
+    /// Emails `envelope` to `address`, which is of nobody that is known, for the Email Log of
+    /// `project_id`. Who has the notice is kept without the address itself.
+    pub async fn email_address(
+        &mut self,
+        project_id: Uuid,
+        address: &str,
+        envelope: EmailEnvelope,
+    ) {
+        let options = EmailSendOptions {
+            project_id: Some(project_id.to_string()),
+            ..EmailSendOptions::default()
+        };
+        let reader = format!("address:{}", hex::encode(Sha256::digest(address)));
         self.email(&reader, address, envelope, &options).await;
     }
 
@@ -540,7 +649,7 @@ impl Telling<'_> {
 
     /// How many readers this run told. Fails when somebody still waits for the notice, so that
     /// its job runs again.
-    fn end(self, owed_since: DateTime<Utc>) -> Result<u64, HandlerError> {
+    fn end(self) -> Result<u64, HandlerError> {
         if !self.not_told.is_empty() {
             return Err(failed(format!(
                 "{} of those who are to have the notice {} could not be told: {}",
@@ -550,9 +659,11 @@ impl Telling<'_> {
             )));
         }
         if self.waits_for_a_mail_server {
-            if (Utc::now() - owed_since).num_days() < WAIT_FOR_A_MAIL_SERVER_DAYS {
+            let waited = self.waited();
+            if waited.num_days() < WAIT_FOR_A_MAIL_SERVER_DAYS {
+                let [shortest, longest] = WAITS_FOR_A_MAIL_SERVER;
                 return Err(HandlerError::NotItsTurn {
-                    wait: WAIT_FOR_A_MAIL_SERVER,
+                    wait: (waited.to_std().unwrap_or_default()).clamp(shortest, longest),
                     reason: format!("the server has no mail server to send {} with", self.name),
                 });
             }
@@ -598,6 +709,7 @@ mod tests {
     use crate::runtime::retry_backoff_of;
     use crate::test_helpers::test_deps;
     use crate::testing::{run_owed_notices, seed_project};
+    use ou_cache::testing::ValkeyAway;
     use ou_notifications::test_mail::TestMail;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -741,6 +853,87 @@ mod tests {
         assert!(run_owed_notices(&registry, &pool).await?.is_empty());
         assert!(mail.taken().is_empty());
         assert_eq!(owed(&pool).await?, 0);
+        Ok(())
+    }
+
+    /// A notice to the owners of a project that goes out once a day.
+    #[derive(Debug, Serialize, Deserialize)]
+    struct OnceADay {
+        project_id: Uuid,
+    }
+
+    #[async_trait]
+    impl Notice for OnceADay {
+        const JOB: &'static str = "Test:TellOwnersOnceADay";
+        const DOMAIN: JobDomain = JobDomain::Maintenance;
+
+        async fn tell(
+            &self,
+            _deps: &ExecutorDeps,
+            telling: &mut Telling<'_>,
+        ) -> Result<(), HandlerError> {
+            let day = Duration::from_secs(24 * 60 * 60);
+            let claim = format!("once-a-day-{}", self.project_id);
+            if !telling.claim(&claim, day).await {
+                return Ok(());
+            }
+            telling
+                .email_project_owners(self.project_id, "Look at it", "It is so.")
+                .await
+        }
+    }
+
+    #[tokio::test]
+    async fn a_day_is_claimed_only_by_a_notice_that_somebody_has() -> TestResult {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let mail = TestMail::default();
+        let deps = test_deps(pool.clone());
+        let deps = deps.clone().with_mail_service(mail.service(deps.service));
+        let mut registry = DomainExecutorRegistry::ported_only();
+        register_notice::<OnceADay>(&mut registry, &deps);
+        let (project_id, _) = seed_project(&pool, &["ada", "ben"]).await?;
+        let write = |name: &'static str| {
+            let owed = OnceADay { project_id }.owed(name);
+            let pool = pool.clone();
+            async move { owed.write_down(&pool).await }
+        };
+
+        // Nobody could be told, so the day is as free as before.
+        write("first").await?;
+        mail.refuse(2);
+        assert_eq!(run_owed_notices(&registry, &pool).await?.len(), 1);
+        let claim = format!("once-a-day-{project_id}");
+        let claims = deps.effective_claims();
+        assert_eq!(claims.take(&claim).await?, None);
+
+        // Ada is told, so it is the day's: no other notice goes out, and its own next run does.
+        mail.refuse_address("ben@example.com");
+        assert_eq!(run_owed_notices(&registry, &pool).await?.len(), 1);
+        write("second").await?;
+        assert_eq!(run_owed_notices(&registry, &pool).await?.len(), 1);
+        mail.take_every_address();
+        assert!(run_owed_notices(&registry, &pool).await?.is_empty());
+        let told: Vec<String> = mail.taken().into_iter().map(|(to, _)| to).collect();
+        assert_eq!(told, ["ada@example.com", "ben@example.com"]);
+        assert_eq!(claims.take(&claim).await?.as_deref(), Some("first"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn claims_that_cannot_be_read_hold_up_no_notice() -> TestResult {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let mail = TestMail::default();
+        let deps = test_deps(pool.clone()).with_claims(Arc::new(ValkeyAway));
+        let deps = deps.clone().with_mail_service(mail.service(deps.service));
+        let mut registry = DomainExecutorRegistry::ported_only();
+        register_notice::<OnceADay>(&mut registry, &deps);
+        let (project_id, _) = seed_project(&pool, &["ada"]).await?;
+        OnceADay { project_id }
+            .owed("a day")
+            .write_down(&pool)
+            .await?;
+        assert!(run_owed_notices(&registry, &pool).await?.is_empty());
+        assert_eq!(mail.taken().len(), 1);
         Ok(())
     }
 

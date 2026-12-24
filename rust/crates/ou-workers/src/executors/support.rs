@@ -10,6 +10,7 @@
 
 use crate::consumers::accepted_batches::AcceptedBatchIngest;
 use crate::cron::HandlerError;
+use crate::executors::public_note_notices::PublicNoteApprovals;
 use async_trait::async_trait;
 use ou_admin::health_findings::{InstallationHealthReport, PgInstallationHealthFindings};
 use ou_admin::health_history::HealthCheck;
@@ -32,7 +33,6 @@ use ou_notifications::email_settings::{
 };
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
-use ou_notifications::public_note_approval::PublicNoteApprovalPresses;
 use ou_notifications::smtp_egress::EgressPolicy;
 use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
 use ou_notifications::workspace_user_groups::WorkspaceUserGroupSync;
@@ -256,9 +256,10 @@ pub struct ExecutorDeps {
     /// keeps the tokens it reads between runs; one made from these stores for each run where
     /// none is set.
     pub workspace_bot_posts: Option<WorkspaceBotPosts>,
-    /// Who knows whom a public note waits for, which a note saved from a chat message says: the
-    /// server's approvals. Where none is set, such a note says only that it has to be approved.
-    pub public_note_approvals: Option<Arc<dyn PublicNoteApprovalPresses>>,
+    /// The server's approvals of public notes: they ask whoever a note waits for, tell whoever
+    /// sent it how it was decided, and know whom it waits for, which a note saved from a chat
+    /// message says. Where none is set, such a note says only that it has to be approved.
+    pub public_note_approvals: Option<Arc<dyn PublicNoteApprovals>>,
     /// Where a job claims what only one server may do, once: the cache every server shares.
     /// Where none is set, the process's own.
     pub claims: Option<Arc<dyn AtomicCacheBackend>>,
@@ -544,12 +545,9 @@ impl ExecutorDeps {
         self
     }
 
-    /// The same stores, saying whom a public note waits for as `approvals` knows it.
+    /// The same stores, asking the approvers of public notes through `approvals`.
     #[must_use]
-    pub fn with_public_note_approvals(
-        mut self,
-        approvals: Arc<dyn PublicNoteApprovalPresses>,
-    ) -> Self {
+    pub fn with_public_note_approvals(mut self, approvals: Arc<dyn PublicNoteApprovals>) -> Self {
         self.public_note_approvals = Some(approvals);
         self
     }

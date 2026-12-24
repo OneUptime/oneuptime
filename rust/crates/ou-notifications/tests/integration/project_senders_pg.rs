@@ -1,7 +1,8 @@
 //! A project's own phone account and mail server, as messages go out through them (#18118): one
-//! recipient who is refused says nothing of them, what stops them is written down, and the
-//! project's owners are told once each time. Every message is a test that an owner sends, through
-//! stand-ins of Twilio and of the project's mail server.
+//! recipient who is refused says nothing of them, what stops them is written down, and with it
+//! that the project's owners are owed the news, once each time. Every message is a test that an
+//! owner sends, through stand-ins of Twilio and of the project's mail server. How the owners are
+//! told is tested with the workers' job.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,28 +11,27 @@ use async_trait::async_trait;
 use axum::http::StatusCode;
 use axum::Router;
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
-use ou_config::EnvSource;
+use ou_db_pg::testing::owed_notices;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
-use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
+use ou_notifications::email_service::{EmailSendError, MailTransports};
 use ou_notifications::email_settings::{EmailServer, SendGridConfig};
+use ou_notifications::project_notices::{FailingSenderNotice, FAILING_SENDER_NOTICE_JOB_NAME};
 use ou_notifications::project_sending::{
     record_project_sending_outcome, FailingSender, ProjectFailure, ProjectMessage,
     ProjectSendingOutcome, Stopped,
 };
 use ou_notifications::router::NotificationRouterState;
-use ou_notifications::sending_settings::send_with_environment;
 use ou_notifications::voice_sms::TelephonyError;
 use ou_testkit::TestPgDatabase;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::{AssertSqlSafe, PgPool};
-use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::router_support::{
-    mail_service_through, post_json_with_headers, router, until, BoxError, FakeProvider,
-    PostOffice, TestAuthFixture, TestResult,
+    mail_service_through, post_json_with_headers, router, BoxError, FakeProvider, PostOffice,
+    TestAuthFixture, TestResult,
 };
 use crate::telephony_support::PUBLIC_URL;
 
@@ -159,9 +159,6 @@ struct World {
     app: Router,
     auth: TestAuthFixture,
     says: Arc<Mutex<Says>>,
-    mail: Arc<MailService>,
-    /// What OneUptime itself sends.
-    own: PostOffice,
     project: Uuid,
     account: Uuid,
     mail_server: Uuid,
@@ -172,15 +169,10 @@ impl World {
         let Some((database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(None);
         };
-        send_with_environment(&EnvSource::from_pairs([
-            ("HOST", "oneuptime.example.com"),
-            ("HTTP_PROTOCOL", "https"),
-        ]));
         let says = Arc::new(Mutex::new(Says::Taken));
-        let own = PostOffice::default();
         let mail_servers = MailServers {
             says: Arc::clone(&says),
-            own: own.clone(),
+            own: PostOffice::default(),
         };
         let provider = {
             let says = Arc::clone(&says);
@@ -193,7 +185,7 @@ impl World {
         let mail = mail_service_through(Arc::new(mail_servers), &service, PUBLIC_URL);
         let auth = TestAuthFixture::build()?;
         let state = NotificationRouterState {
-            mail_service: Some(Arc::clone(&mail)),
+            mail_service: Some(mail),
             twilio_api_base_url_override: Some(provider.base_url.clone()),
             ..NotificationRouterState::default()
         }
@@ -206,8 +198,6 @@ impl World {
             project: Uuid::parse_str(&auth.project_id)?,
             auth,
             says,
-            mail,
-            own,
             account: Uuid::nil(),
             mail_server: Uuid::nil(),
         };
@@ -355,33 +345,40 @@ impl World {
         Ok(())
     }
 
-    /// Both owners are told, and nobody else, in an email with these words in it.
-    async fn owners_are_told(&self, sender: &Sender, words: &[&str]) {
-        let emails = Mutex::new(Vec::new());
-        until(|| {
-            let mut emails = emails.lock();
-            emails.extend(self.own.take());
-            emails.len() >= 2
-        })
-        .await;
-        let mut emails = emails.into_inner();
-        emails.sort_by(|one, other| one.email.to.cmp(&other.email.to));
-        let to: Vec<&str> = emails.iter().map(|sent| sent.email.to.as_str()).collect();
-        assert_eq!(to, ["ada@example.com", "ben@example.com"]);
-        let link = format!(
-            "{PUBLIC_URL}/dashboard/{}/settings/{}",
-            self.project, sender.settings
-        );
-        for sent in &emails {
-            assert_eq!(sent.email.subject, sender.subject);
-            for words in words.iter().copied().chain([link.as_str()]) {
-                assert!(
-                    sent.email.html.contains(words),
-                    "{words}: {}",
-                    sent.email.html
-                );
-            }
+    /// What the project's owners are owed.
+    async fn owed(&self) -> Result<Vec<FailingSenderNotice>, BoxError> {
+        let owed = owed_notices(&self.pool, FAILING_SENDER_NOTICE_JOB_NAME).await?;
+        let owed = owed.into_iter().map(serde_json::from_value);
+        Ok(owed.collect::<Result<_, _>>()?)
+    }
+
+    /// The job that tells them has ended.
+    async fn end_the_job(&self) -> TestResult {
+        let done = r#"DELETE FROM "ou_jobs" WHERE "payload" ->> 'jobName' = $1"#;
+        let done = sqlx::query(done).bind(FAILING_SENDER_NOTICE_JOB_NAME);
+        done.execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// The project's owners are owed one email, about the sender and with these words in it.
+    /// Then they have it.
+    async fn owners_are_told(&self, sender: &Sender, words: &[&str]) -> TestResult {
+        let owed = self.owed().await?;
+        assert_eq!(owed.len(), 1, "{owed:?}");
+        let notice = owed[0];
+        let dashboard = format!("{PUBLIC_URL}/dashboard");
+        let email = notice.email(&self.pool, Some(&dashboard)).await?;
+        let email = email.ok_or("there is nothing to tell")?;
+        assert_eq!(email.project_id, self.project);
+        assert_eq!(email.subject, sender.subject);
+        let link = format!("{dashboard}/{}/settings/{}", self.project, sender.settings);
+        for words in words.iter().copied().chain([link.as_str()]) {
+            assert!(email.html.contains(words), "{words}: {}", email.html);
         }
+        notice.note_told(&self.pool).await?;
+        self.end_the_job().await?;
+        assert!(self.kept(sender).await?.is_told);
+        Ok(())
     }
 }
 
@@ -414,10 +411,10 @@ async fn check(
     assert_eq!(failing.stopped, stopped.0);
     let since = Utc::now() - failing.since;
     assert!(since >= TimeDelta::minutes(15), "{since}");
-    assert!(kept.is_told);
+    assert!(!kept.is_told, "nobody has it yet");
     world
         .owners_are_told(&sender, &[busy, "failed since"])
-        .await;
+        .await?;
 
     // The next message that goes out clears it.
     let kept = world.test(&sender, Says::Taken).await?;
@@ -427,8 +424,7 @@ async fn check(
     let refused = world.test(&sender, Says::NotYou).await?;
     let failing = sender.failing(&refused).ok_or("it does not fail")?;
     assert_eq!(failing.stopped, stopped.1);
-    assert!(refused.is_told);
-    world.owners_are_told(&sender, &[refusal]).await;
+    world.owners_are_told(&sender, &[refusal]).await?;
     // The same news is written once an hour.
     world.pass(&sender, 59).await?;
     let kept = world.kept(&sender).await?;
@@ -442,7 +438,7 @@ async fn check(
 
     let kept = world.test(&sender, Says::Taken).await?;
     assert_eq!((sender.failing(&kept), kept.is_told), (None, false));
-    let more: Vec<_> = world.own.take();
+    let more = world.owed().await?;
     assert!(more.is_empty(), "{more:?}");
     Ok(())
 }
@@ -480,34 +476,39 @@ async fn a_mail_server_fails_for_what_stops_every_email() -> TestResult {
     .await
 }
 
-/// While OneUptime's own mail server takes no email nobody is told, and the next news tells them.
+/// As long as nobody was told, the owners are owed the news, with every later news of it too. They
+/// are owed nothing any more once the account sends again.
 #[tokio::test]
-async fn owners_who_could_not_be_told_are_told_with_the_next_news() -> TestResult {
+async fn owners_whom_nobody_told_are_owed_it_with_the_next_news() -> TestResult {
     let world = ou_testkit::or_skip!(World::start().await?);
     let sender = world.sms();
-    world.own.refuse(Some("535 5.7.8 Authentication failed"));
-    let mut kept = world.test(&sender, Says::NotYou).await?;
-    assert!(sender.failing(&kept).is_some());
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while kept.is_told && Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(25)).await;
-        kept = world.kept(&sender).await?;
-    }
-    assert!(!kept.is_told);
-
-    world.own.refuse(None);
+    world.test(&sender, Says::NotYou).await?;
+    // The job tries for days, and then no more.
+    assert_eq!(world.owed().await?.len(), 1);
     world.pass(&sender, 60).await?;
-    assert!(world.test(&sender, Says::NotYou).await?.is_told);
-    world
-        .owners_are_told(&sender, &["Twilio error 20003"])
-        .await;
+    world.test(&sender, Says::NotYou).await?;
+    assert_eq!(world.owed().await?.len(), 1);
+    world.end_the_job().await?;
+
+    world.pass(&sender, 60).await?;
+    assert!(!world.test(&sender, Says::NotYou).await?.is_told);
+    let owed = world.owed().await?;
+    assert_eq!(owed.len(), 1, "{owed:?}");
+    let notice = owed[0];
+    assert!(notice.email(&world.pool, None).await?.is_some());
+
+    let kept = world.test(&sender, Says::Taken).await?;
+    assert!(notice.email(&world.pool, None).await?.is_none());
+    // Whoever was told in that moment is told anew when it fails the next time.
+    notice.note_told(&world.pool).await?;
+    assert_eq!(world.kept(&sender).await?, kept);
     Ok(())
 }
 
-/// Several servers can see the same at the same moment, and one of them tells the owners. What
+/// Several servers can see the same at the same moment, and the owners are owed it once. What
 /// names another project's account writes nothing.
 #[tokio::test]
-async fn one_server_tells_the_owners_of_what_several_see_at_once() -> TestResult {
+async fn the_owners_are_owed_once_what_several_servers_see_at_once() -> TestResult {
     let world = ou_testkit::or_skip!(World::start().await?);
     let sender = world.sms();
     let refused = |project_id| ProjectSendingOutcome {
@@ -523,27 +524,21 @@ async fn one_server_tells_the_owners_of_what_several_see_at_once() -> TestResult
     };
     let before = world.kept(&sender).await?;
     let of_another = refused(Uuid::new_v4());
-    record_project_sending_outcome(&world.pool, &of_another, Some(&world.mail)).await?;
+    record_project_sending_outcome(&world.pool, &of_another).await?;
     assert_eq!(world.kept(&sender).await?, before);
 
     let mut servers = tokio::task::JoinSet::new();
     for _ in 0..6 {
-        let (pool, mail) = (world.pool.clone(), Arc::clone(&world.mail));
+        let pool = world.pool.clone();
         let outcome = refused(world.project);
-        servers.spawn(
-            async move { record_project_sending_outcome(&pool, &outcome, Some(&mail)).await },
-        );
+        servers.spawn(async move { record_project_sending_outcome(&pool, &outcome).await });
     }
     while let Some(server) = servers.join_next().await {
         server??;
     }
     let kept = world.kept(&sender).await?;
-    assert!(sender.failing(&kept).is_some() && kept.is_told);
+    assert!(sender.failing(&kept).is_some());
     world
         .owners_are_told(&sender, &["Twilio error 20003"])
-        .await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let more = world.own.take();
-    assert!(more.is_empty(), "{more:?}");
-    Ok(())
+        .await
 }

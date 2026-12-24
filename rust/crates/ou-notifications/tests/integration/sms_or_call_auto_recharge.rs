@@ -7,7 +7,7 @@
 //! - An empty balance with Auto Recharge on is charged once, what Auto Recharge adds, invoiced
 //!   "SMS or Call Balance Recharge", and the SMS goes out, paid from the balance it added.
 //! - A charge that fails holds the SMS back, is not tried again within the hour, and the
-//!   project's owners are told once; after the hour, a card that works is charged.
+//!   project's owners are owed the news once; after the hour, a card that works is charged.
 //! - Two messages at once charge the card once.
 //! - A project without a payment method is not charged; one a cloud marketplace bills is
 //!   recharged through the marketplace.
@@ -29,9 +29,8 @@ use ou_billing::{
     NewCustomer, PaymentMethod, PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan,
     SubscriptionItemSpec, SubscriptionStatus, SubscriptionStatusPage,
 };
-use ou_cache::{
-    AtomicCacheBackend, CacheBackend, CacheError, DistributedLock, LocalCacheBackend, LockLease,
-};
+use ou_cache::{CacheBackend, CacheError, DistributedLock, LocalCacheBackend, LockLease};
+use ou_db_pg::testing::owed_notices;
 use ou_db_pg::{DbError, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
@@ -43,6 +42,7 @@ use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::project_messaging::{
     register_auto_recharge_handler, AutoRechargeHandler, MessagingCostConfig, ProjectSendChecks,
 };
+use ou_notifications::project_notices::{RechargeFailedNotice, RECHARGE_FAILED_NOTICE_JOB_NAME};
 use ou_notifications::router::NotificationRouterState;
 use ou_notifications::slack::SlackClient;
 use ou_notifications::sms_or_call_auto_recharge::{
@@ -447,7 +447,6 @@ impl World {
                 Arc::clone(&payments) as Arc<dyn BillingProvider>,
                 Arc::clone(&cache) as _,
                 Arc::clone(&cache) as _,
-                Arc::clone(&cache) as _,
             )
             .with_owner_mail(mail_service)
             .with_operator_slack(
@@ -578,6 +577,13 @@ impl World {
             .cache
             .get(&SmsOrCallAutoRecharge::failure_key(self.project_id))
             .await?)
+    }
+
+    /// What the owners are owed about recharges that failed.
+    async fn owed(&self) -> Result<Vec<RechargeFailedNotice>, BoxError> {
+        let owed = owed_notices(&self.pool, RECHARGE_FAILED_NOTICE_JOB_NAME).await?;
+        let owed = owed.into_iter().map(serde_json::from_value);
+        Ok(owed.collect::<Result<_, _>>()?)
     }
 
     /// The emails the owners were sent: their subject and body.
@@ -717,6 +723,7 @@ async fn an_empty_balance_with_auto_recharge_on_is_charged_once_and_the_sms_goes
     assert_eq!(world.sms_statuses().await?.len(), 1);
     assert_eq!(world.owner_notice_flags().await?, (false, false));
     assert_eq!(world.failure_remembered().await?, None);
+    assert!(world.owed().await?.is_empty());
     assert!(
         world.owner_emails().is_empty(),
         "{:?}",
@@ -747,9 +754,10 @@ async fn an_empty_balance_with_auto_recharge_on_is_charged_once_and_the_sms_goes
 
 /// A charge that fails holds the SMS back as Low Balance and is remembered for an hour, where
 /// Project Settings reads Auto Recharge's state: the messages sent meanwhile do not try the card
-/// again. The project's owners are told once what to put right, and
-/// `failedCallAndSMSBalanceChargeNotificationSentToOwners` is set. Once the hour is over, a card
-/// that works is charged, the SMS goes out, and the failure is forgotten.
+/// again. The project's owners are owed once what to put right, and
+/// `failedCallAndSMSBalanceChargeNotificationSentToOwners` is set once they have it. When the hour
+/// is over, a card that works is charged, the SMS goes out, the failure is forgotten, and there is
+/// nothing left to tell.
 #[tokio::test]
 async fn a_failed_charge_holds_the_sms_back_and_is_not_tried_again_within_the_hour() -> TestResult {
     let Some(world) = World::start(0, Billed::OnItsCard).await? else {
@@ -771,26 +779,31 @@ async fn a_failed_charge_holds_the_sms_back_and_is_not_tried_again_within_the_ho
             .is_some_and(|at| at.ends_with('Z')),
         "the failure is remembered, when it happened"
     );
-    let emails = world.owner_emails();
-    assert_eq!(emails.len(), 1, "{emails:?}");
+    let owed = world.owed().await?;
+    assert_eq!(owed.len(), 1, "{owed:?}");
+    let email = owed[0].email(&world.pool).await?;
+    let email = email.ok_or("there is nothing to tell")?;
+    assert_eq!(email.project_id, world.project_id);
     assert_eq!(
-        emails[0].0,
+        email.subject,
         "ACTION REQUIRED: SMS and Call Recharge Failed for project - Acme"
     );
     assert!(
-        emails[0].1.contains(
+        email.html.contains(
             "We have tried to recharge your SMS and Call balance for project - Acme and failed. Please make sure your payment method is up to date and has sufficient balance. You can add new payment methods in Project Settings."
         ),
         "{}",
-        emails[0].1
+        email.html
     );
+    assert!(!world.owner_notice_flags().await?.1, "nobody has it yet");
+    owed[0].note_told(&world.pool).await?;
     assert!(world.owner_notice_flags().await?.1);
 
-    // Within the hour: held back again, and the card is not tried again, nor the owners told.
+    // Within the hour: held back again, and the card is not tried again, nor more owed.
     world.sms().await?;
     assert_eq!(world.sent(), 0);
     assert_eq!(world.payments.tries(), 1, "not tried again within the hour");
-    assert_eq!(world.owner_emails().len(), 1, "told once");
+    assert_eq!(world.owed().await?, owed);
     assert_eq!(
         world.sms_statuses().await?,
         vec!["Low Balance".to_string(), "Low Balance".to_string()]
@@ -809,6 +822,7 @@ async fn a_failed_charge_holds_the_sms_back_and_is_not_tried_again_within_the_ho
     assert_eq!(world.balance().await?, 2500 - SMS_COST_CENTS);
     assert_eq!(world.failure_remembered().await?, None);
     assert_eq!(world.owner_notice_flags().await?, (false, false));
+    assert_eq!(owed[0].email(&world.pool).await?, None);
     Ok(())
 }
 
@@ -835,8 +849,8 @@ async fn two_messages_at_once_charge_the_card_once() -> TestResult {
 }
 
 /// A project without a payment method is not charged: the SMS is held back, the failure is
-/// remembered, and the owners are told once to add a payment method - not also that the card
-/// failed.
+/// remembered, and the owners are owed once that they add a payment method - not also that the
+/// card failed.
 #[tokio::test]
 async fn a_project_without_a_payment_method_is_not_charged_and_its_owners_are_told_once(
 ) -> TestResult {
@@ -850,14 +864,14 @@ async fn a_project_without_a_payment_method_is_not_charged_and_its_owners_are_to
     assert_eq!(world.sent(), 0);
     assert_eq!(world.payments.tries(), 0);
     assert!(world.failure_remembered().await?.is_some());
-    let emails = world.owner_emails();
-    assert_eq!(emails.len(), 1, "{emails:?}");
+    let owed = world.owed().await?;
+    assert_eq!(owed.len(), 1, "{owed:?}");
     assert!(
-        emails[0].1.contains(
+        owed[0].html.contains(
             "We have tried to recharge your SMS and Call balance for project - Acme and failed. We could not find a payment method for the project. Please add a payment method in Project Settings."
         ),
         "{}",
-        emails[0].1
+        owed[0].html
     );
     Ok(())
 }
@@ -1057,6 +1071,7 @@ async fn whoever_asked_reads_why_the_recharge_failed_and_nobody_else_is_told() -
     assert_eq!(world.balance().await?, 0);
     assert_eq!(world.failure_remembered().await?, None);
     assert!(world.owner_emails().is_empty());
+    assert!(world.owed().await?.is_empty());
     assert!(!world.owner_notice_flags().await?.1);
 
     *world.payments.declines.lock() = None;
@@ -1189,11 +1204,7 @@ async fn a_charge_whose_answer_did_not_come_is_not_said_to_have_failed() -> Test
     assert!(world.failure_remembered().await?.is_some());
     // By hand, as it was saved, and by the first of the two messages.
     assert_eq!(world.payments.fills_low_balance.lock().len(), 3);
-    assert!(
-        world.owner_emails().is_empty(),
-        "{:?}",
-        world.owner_emails()
-    );
+    assert!(world.owed().await?.is_empty());
     assert!(!world.owner_notice_flags().await?.1);
     assert_eq!(world.balance().await?, 0);
     Ok(())
@@ -1224,16 +1235,16 @@ async fn a_marketplace_recharge_is_not_added_twice_nor_called_failed_too_early()
     world.sms().await?;
     assert_eq!(world.payments.marketplace.lock().len(), 3);
     assert!(world.failure_remembered().await?.is_some());
+    assert!(world.owed().await?.is_empty());
     assert!(!world.owner_notice_flags().await?.1);
     let emails = world.owner_emails();
     assert_eq!(emails.len(), 1, "{emails:?}");
     Ok(())
 }
 
-/// Failing cache / lock / atomic-cache backend used to exercise every degraded error branch in
+/// Failing cache / lock backend used to exercise every degraded error branch in
 /// `SmsOrCallAutoRecharge` (`Debug`, `with_lock_timeouts`, lock timeout & backend error, cache
-/// read/write/delete error, owner-notice throttle fallback, failing Slack/mail, and `BadData`
-/// billing refusal wording).
+/// read/write/delete error, failing Slack, and `BadData` billing refusal wording).
 struct FaultyCacheAndLock {
     lock_mode: AtomicUsize, // 0 = acquire returns Err, 1 = acquire returns None (held), 2 = acquire Ok + release Err
 }
@@ -1248,19 +1259,6 @@ impl CacheBackend for FaultyCacheAndLock {
     }
     async fn delete(&self, _: &str) -> Result<(), CacheError> {
         Err(CacheError::Backend("cache del down".to_owned()))
-    }
-}
-
-#[async_trait]
-impl AtomicCacheBackend for FaultyCacheAndLock {
-    async fn set_if_absent(&self, _: &str, _: String, _: Duration) -> Result<bool, CacheError> {
-        Err(CacheError::Backend("atomic set down".to_owned()))
-    }
-    async fn take(&self, _: &str) -> Result<Option<String>, CacheError> {
-        Err(CacheError::Backend("atomic take down".to_owned()))
-    }
-    async fn delete_if_value(&self, _: &str, _: &str) -> Result<bool, CacheError> {
-        Err(CacheError::Backend("atomic del down".to_owned()))
     }
 }
 
@@ -1300,7 +1298,6 @@ async fn auto_recharge_degraded_lock_cache_missing_project_and_error_paths() -> 
         Arc::clone(&world.payments) as Arc<dyn BillingProvider>,
         Arc::clone(&faulty) as Arc<dyn CacheBackend>,
         Arc::clone(&faulty) as Arc<dyn DistributedLock>,
-        Arc::clone(&faulty) as Arc<dyn AtomicCacheBackend>,
     )
     .with_lock_timeouts(Duration::from_millis(50), Duration::from_millis(20))
     .with_operator_slack(
@@ -1340,7 +1337,7 @@ async fn auto_recharge_degraded_lock_cache_missing_project_and_error_paths() -> 
     assert_eq!(ar.recharge_balance(world.project_id, 20.0).await?, 4500);
     faulty.lock_mode.store(2, Ordering::SeqCst);
 
-    // 5. Lower balance again, set declined card + cache/notices failures -> remembers failure & handles owner mail without mail service
+    // 5. Lower balance again, set declined card + cache failures -> the owners are owed the news
     sqlx::query(r#"UPDATE "Project" SET "smsOrCallCurrentBalanceInUSDCents" = 0 WHERE "_id" = $1"#)
         .bind(world.project_id)
         .execute(&world.pool)
@@ -1348,6 +1345,7 @@ async fn auto_recharge_degraded_lock_cache_missing_project_and_error_paths() -> 
     *world.payments.declines.lock() = Some("Card rejected".to_owned());
     let decl = ar.recharge_if_balance_is_low(world.project_id).await;
     assert!(decl.is_err());
+    assert_eq!(world.owed().await?.len(), 1);
 
     // 6. No payment methods returns Err(NoPaymentMethods)
     *world.payments.declines.lock() = None;

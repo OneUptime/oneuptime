@@ -121,6 +121,7 @@ pub mod llm_context_window;
 pub mod llm_provider_choice;
 pub mod meaning;
 pub mod notifications;
+pub mod owner_notices;
 pub mod pipelines;
 pub mod policy_gateway;
 pub mod postmortem_memory;
@@ -288,12 +289,11 @@ pub use llm::{
 };
 pub use notifications::{
     billing_failure_notice_throttle_key, cloud_marketplace_display_name, escape_html,
-    format_reset_timestamp_utc, should_send_ai_credit_recharge_failed_notice,
-    AiAutoRechargeFailedOwnerNotice, AiBalanceRechargeOwnerNotice, AiCreditsUsedUpNoticeOutcome,
-    AiCreditsUsedUpOwnerNotice, AiNotificationSender, DailyLimitNoticeTracker,
-    HttpOperatorSlackSender, NoopAiNotificationSender, OperatorSlackMessage, OperatorSlackNotice,
-    OwnerEmailMessage, ProjectAiDailyLimitNoticeOutcome, ProjectAiDailyLimitOwnerNotice,
-    RecordingAiNotificationSender, AI_CREDIT_RECHARGE_FAILED_KIND,
+    format_reset_timestamp_utc, AiAutoRechargeFailedOwnerNotice, AiBalanceRechargeOwnerNotice,
+    AiCreditsUsedUpNoticeOutcome, AiCreditsUsedUpOwnerNotice, AiNotificationSender,
+    DailyLimitNoticeTracker, HttpOperatorSlackSender, NoopAiNotificationSender,
+    OperatorSlackMessage, OperatorSlackNotice, OwnerEmailMessage, ProjectAiDailyLimitNoticeOutcome,
+    ProjectAiDailyLimitOwnerNotice, RecordingAiNotificationSender, AI_CREDIT_RECHARGE_FAILED_KIND,
     BILLING_FAILURE_NOTICE_NAMESPACE, BILLING_FAILURE_NOTICE_WINDOW,
     PROJECT_AI_AUTO_RECHARGE_COULD_NOT_ADD_OWNER_SENTENCE, PROJECT_AI_BALANCE_OWNER_SENTENCE,
     PROJECT_AI_CREDITS_SETTINGS_PAGE, PROJECT_AI_CREDITS_SETTINGS_PATH,

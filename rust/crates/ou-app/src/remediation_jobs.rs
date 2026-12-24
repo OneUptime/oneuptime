@@ -14,7 +14,6 @@ use ou_ai::auto_remediation::{stranded, verifier, RemediationServices};
 use ou_ai::code_task::CodeTaskApiState;
 use ou_ai::external_mcp::toolkit::ExternalMcpAccess;
 use ou_ai::remediation::RUN_APPROVED_PLAN_JOB;
-use ou_ai::store::pg::PgAiStore;
 use ou_cache::redis_semaphore::Semaphore;
 use ou_db_pg::server_products::ServerProducts;
 use ou_model_hooks::resource_ai_access::fix_again::{DecideFixesAgain, DECIDE_FIXES_AGAIN_JOB};
@@ -277,8 +276,6 @@ impl DomainJobExecutor for EvaluateAutonomy {
             pool: deps.pool.clone(),
             db: Arc::clone(&deps.service),
             cache: Arc::clone(&deps.cache),
-            projects: Arc::new(PgAiStore::new(deps.pool.clone(), Arc::clone(&deps.service))),
-            emails: crate::ai_billing::build_ai_notifier(deps.effective_mail_service()),
             dashboard_url: self.dashboard_url.clone(),
         };
         let deadline = ctx.deadline.clone();

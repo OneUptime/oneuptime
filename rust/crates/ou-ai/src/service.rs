@@ -34,10 +34,7 @@ use crate::llm_provider_choice::{
     decide_llm_provider, LlmProviderCandidate, LlmProviderFallbackReason, LlmProviderOptions,
     RuleLlmProviderChoice,
 };
-use crate::notifications::{
-    AiCreditsUsedUpOwnerNotice, AiNotificationSender, DailyLimitNoticeTracker,
-    NoopAiNotificationSender,
-};
+use crate::notifications::{AiCreditsUsedUpOwnerNotice, DailyLimitNoticeTracker};
 use crate::prompt_text::omit_embedded_data_from_messages;
 use crate::run_queue::{
     QueueingSkip, BUDGET_CHECK_FAILED, BUDGET_CHECK_FAILED_REASON, DAILY_BUDGET_EXHAUSTED,
@@ -644,8 +641,6 @@ pub struct AiService {
     llm: Arc<dyn LlmCompletionBackend>,
     telemetry: Arc<dyn GenAiTelemetrySink>,
     capture_message_content_override: Option<bool>,
-    notifier: Arc<dyn AiNotificationSender>,
-    dashboard_url: Option<String>,
     daily_limit_tracker: Arc<DailyLimitNoticeTracker>,
 }
 
@@ -684,26 +679,8 @@ impl AiService {
             llm,
             telemetry: Arc::new(TracingGenAiTelemetrySink),
             capture_message_content_override: None,
-            notifier: Arc::new(NoopAiNotificationSender),
-            dashboard_url: None,
             daily_limit_tracker: Arc::new(DailyLimitNoticeTracker::new()),
         }
-    }
-
-    /// Installs an [`AiNotificationSender`] so `AiService` emails project owners once when
-    /// AI credits run out (`AiCreditsUsedUpOwnerNotice`) or a daily AI limit stops AI
-    /// (`ProjectAiDailyLimitOwnerNotice`).
-    pub fn with_notifier(mut self, notifier: Arc<dyn AiNotificationSender>) -> Self {
-        self.notifier = notifier;
-        self
-    }
-
-    /// Configures the Dashboard base URL included as clickable settings links in owner notices.
-    pub fn with_dashboard_url(mut self, dashboard_url: Option<String>) -> Self {
-        self.dashboard_url = dashboard_url
-            .map(|url| url.trim().to_string())
-            .filter(|url| !url.is_empty());
-        self
     }
 
     /// Installs a custom [`GenAiTelemetrySink`] to observe `gen_ai.*` span attributes and
@@ -936,8 +913,6 @@ impl AiService {
         self.daily_limit_tracker
             .notify_if_first_today(
                 self.projects.as_ref(),
-                self.notifier.as_ref(),
-                self.dashboard_url.as_deref(),
                 project_id,
                 &status,
                 last_reached_at,
@@ -990,10 +965,7 @@ impl AiService {
             if balance <= 0 {
                 AiCreditsUsedUpOwnerNotice::notify_if_first(
                     self.projects.as_ref(),
-                    self.notifier.as_ref(),
-                    self.dashboard_url.as_deref(),
                     request.project_id,
-                    is_auto_recharge_on,
                     project.low_ai_balance_notification_sent_to_owners,
                 )
                 .await;
@@ -1020,8 +992,6 @@ impl AiService {
             self.daily_limit_tracker
                 .notify_if_first_today(
                     self.projects.as_ref(),
-                    self.notifier.as_ref(),
-                    self.dashboard_url.as_deref(),
                     request.project_id,
                     &daily_limit,
                     last_reached_at,
@@ -1198,8 +1168,6 @@ impl AiService {
             ou_runtime::requests::spawn(after_billed_call(
                 self.billing.clone(),
                 Arc::clone(&self.projects),
-                Arc::clone(&self.notifier),
-                self.dashboard_url.clone(),
                 request.project_id,
                 request.user_id,
             ));
@@ -1215,8 +1183,6 @@ impl AiService {
 async fn after_billed_call(
     billing: AiBilling,
     projects: Arc<dyn ProjectAiStore>,
-    notifier: Arc<dyn AiNotificationSender>,
-    dashboard_url: Option<String>,
     project_id: Uuid,
     user_id: Option<Uuid>,
 ) {
@@ -1229,13 +1195,7 @@ async fn after_billed_call(
         }
     };
     if balance_after.is_none_or(|balance| balance <= 0) {
-        AiCreditsUsedUpOwnerNotice::notify_if_used_up(
-            projects.as_ref(),
-            notifier.as_ref(),
-            dashboard_url.as_deref(),
-            project_id,
-        )
-        .await;
+        AiCreditsUsedUpOwnerNotice::notify_if_used_up(projects.as_ref(), project_id).await;
     }
 }
 
@@ -1543,13 +1503,9 @@ impl ProjectLlm for AiService {
         if auto_state == AutoRechargeState::Ready {
             return None;
         }
-        let is_auto_recharge_on = auto_recharge_settings(&project, None).is_set_up;
         AiCreditsUsedUpOwnerNotice::notify_if_first(
             self.projects.as_ref(),
-            self.notifier.as_ref(),
-            self.dashboard_url.as_deref(),
             project_id,
-            is_auto_recharge_on,
             project.low_ai_balance_notification_sent_to_owners,
         )
         .await;

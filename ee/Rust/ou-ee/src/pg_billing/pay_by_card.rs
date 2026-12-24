@@ -15,7 +15,7 @@ use crate::billing::{
 };
 use crate::caller::{thrown, Caller};
 use crate::pg_marketplace::{one_billing_change_at_a_time, with_an_ended_purchase, ProjectToMove};
-use crate::plan_change_notices::PlanChangeNotices;
+use crate::plan_change_notices::StoppedByPlan;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
@@ -193,9 +193,18 @@ impl ToCard<'_> {
             return Err(refused(NOT_ON_A_MARKETPLACE));
         }
         let subscribed = self.subscribe(&project).await?;
+        let change = PlanChanged {
+            project_id: self.project_id,
+            from_plan_id: project.plan_id,
+            to_plan_id: self.plan_id.to_string(),
+            subscription_ids_pending_cancellation: subscribed
+                .outcome
+                .subscription_ids_pending_cancellation
+                .clone(),
+        };
 
         let served_before = read_served(&store.pool, &[self.project_id]).await;
-        let is_moved = self.write(&subscribed).await.map_err(|err| {
+        let is_moved = self.write(&subscribed, &change).await.map_err(|err| {
             let made = subscribed.subscription_ids().join(" and ");
             log_billing_error(&format!(
                 "Project {} is subscribed ({made}), and that could not be written: {err}. The next request to pay by card goes on with these.",
@@ -207,23 +216,11 @@ impl ToCard<'_> {
             return Err(refused(PURCHASE_HAS_NOT_ENDED));
         }
 
-        let change = PlanChanged {
-            project_id: self.project_id,
-            from_plan_id: project.plan_id,
-            to_plan_id: self.plan_id.to_string(),
-            subscription_ids_pending_cancellation: subscribed
-                .outcome
-                .subscription_ids_pending_cancellation,
-        };
         let subscriptions = store.notices();
-        let notices = PlanChangeNotices {
-            pool: &store.pool,
-            plans: &self.state.plans,
-            mailer: self.state.mailer.as_deref(),
-            dashboard_url: &format!("{}/dashboard", self.state.dashboard_url),
-            subscriptions,
-        };
-        notices.after_plan_change(&change).await;
+        let not_cancelled = &change.subscription_ids_pending_cancellation;
+        subscriptions
+            .subscription_changed(&store.pool, self.project_id, not_cancelled)
+            .await;
         let cache = subscriptions.cache.as_deref();
         resume(
             &store.pool,
@@ -282,10 +279,15 @@ impl ToCard<'_> {
         })
     }
 
-    /// Has the project name its subscriptions in place of the purchase. `false` when there is no
+    /// Has the project name its subscriptions in place of the purchase, and writes down with it
+    /// what its owners are owed for the `change` of its plan. `false` when there is no
     /// purchase that has ended any more, as it was renewed or the project was deleted meanwhile:
     /// the subscriptions are ended again then.
-    async fn write(&self, subscribed: &Subscribed) -> Result<bool, sqlx::Error> {
+    async fn write(
+        &self,
+        subscribed: &Subscribed,
+        change: &PlanChanged,
+    ) -> Result<bool, sqlx::Error> {
         let mut tx = self.state.store.pool.begin().await?;
         let project = ProjectToMove::hold(&mut tx, self.project_id).await?;
         let ended_by = project
@@ -331,6 +333,9 @@ impl ToCard<'_> {
         .bind(subscribed.outcome.trial_ends_at)
         .execute(&mut *tx)
         .await?;
+        if let Some(owed) = StoppedByPlan::owed_for(change) {
+            owed.write_on(&mut tx).await?;
+        }
         tx.commit().await?;
         Ok(true)
     }

@@ -5792,14 +5792,8 @@ async fn credit_balance_settled_prepaid_recharges_and_auto_recharge_save_succeed
             &charged_through,
         )))),
     );
-    let sms_or_call = SmsOrCallAutoRecharge::new(
-        pool.clone(),
-        service,
-        charged_through,
-        cache.clone(),
-        Arc::clone(&locks) as _,
-        locks,
-    );
+    let sms_or_call =
+        SmsOrCallAutoRecharge::new(pool.clone(), service, charged_through, cache.clone(), locks);
     let balance_recharges = BalanceRechargesRelay::default();
     let recharges = ServerBalanceRecharges::new(Arc::new(sms_or_call), ai);
     assert!(balance_recharges.fill(Some(Arc::new(recharges))));

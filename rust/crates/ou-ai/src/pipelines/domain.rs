@@ -22,9 +22,7 @@ use crate::governance::{
 #[cfg(any(test, feature = "testkit"))]
 use crate::llm::LLMClient;
 use crate::llm::{DnsLookup, LLMProviderConfig, LlmType, SystemDnsLookup};
-use crate::notifications::{
-    AiCreditsUsedUpOwnerNotice, AiNotificationSender, NoopAiNotificationSender,
-};
+use crate::notifications::AiCreditsUsedUpOwnerNotice;
 use crate::run_limits::{AiRunLimitsSource, PgAiRunLimitsReader};
 use crate::service::ProjectLlm;
 #[cfg(any(test, feature = "testkit"))]
@@ -543,9 +541,7 @@ pub struct AiState {
     pub(super) project_store: Option<Arc<dyn ProjectAiStore>>,
     /// Optional explicit `LlmLog` store for persisting pipeline LLM logs.
     pub(super) log_store: Option<Arc<dyn AiLogStore>>,
-    /// Owner email and operator Slack sender for AI credits/billing notices.
-    pub(super) notifier: Arc<dyn AiNotificationSender>,
-    /// Base dashboard URL for AI settings links in owner notifications.
+    /// Base dashboard URL for the links into the Dashboard.
     pub(super) dashboard_url: Option<String>,
     /// Workspace messaging engine used to refresh kept Slack/Teams remediation messages in place
     /// when a fix is approved or dismissed (`#15545`).
@@ -799,7 +795,6 @@ impl AiState {
             live_billing: None,
             project_store: None,
             log_store: None,
-            notifier: Arc::new(NoopAiNotificationSender),
             dashboard_url: None,
             workspace_messaging: None,
             plan_limits: crate::setup_actions::plan_limits::PlanLimits::default(),
@@ -1096,14 +1091,7 @@ impl AiState {
         self
     }
 
-    /// Attaches an [`AiNotificationSender`] for owner notices emitted by live pipeline billing.
-    pub fn with_notifier(mut self, notifier: Arc<dyn AiNotificationSender>) -> Self {
-        self.notifier = notifier;
-        self
-    }
-
-    /// Sets the base dashboard URL used in owner notification settings links, and in the note
-    /// that a project's limit stopped a run.
+    /// Sets the base dashboard URL used in the note that a project's limit stopped a run.
     pub fn with_dashboard_url(mut self, dashboard_url: impl Into<String>) -> Self {
         self.dashboard_url = Some(dashboard_url.into());
         self.read_run_limits_from_the_store();
@@ -1349,10 +1337,7 @@ impl AiState {
                 if balance <= 0 {
                     let _ = AiCreditsUsedUpOwnerNotice::notify_if_first(
                         project_store.as_ref(),
-                        self.notifier.as_ref(),
-                        self.dashboard_url.as_deref(),
                         project_uuid,
-                        row.enable_auto_recharge_ai_balance,
                         row.low_ai_balance_notification_sent_to_owners,
                     )
                     .await;
@@ -1502,8 +1487,6 @@ impl AiState {
                     if balance_after.is_none_or(|balance| balance <= 0) {
                         let _ = AiCreditsUsedUpOwnerNotice::notify_if_used_up(
                             project_store.as_ref(),
-                            self.notifier.as_ref(),
-                            self.dashboard_url.as_deref(),
                             project_uuid,
                         )
                         .await;
