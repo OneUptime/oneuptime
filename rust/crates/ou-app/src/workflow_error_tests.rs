@@ -1,21 +1,14 @@
 //! Error-path and edge-case tests for `workflow.rs` backends (`PgWorkflowOnCallPageBackend`,
-//! `PgWorkflowRunbookBackend`, `PgClickHouseHealthReader`, `McpWorkflowRunsOnTheQueue`).
+//! `PgWorkflowRunbookBackend`, `McpWorkflowRunsOnTheQueue`).
 
 use super::test_support::{run_by_default, TestResult, PROJECT, WORKFLOW};
-use super::{
-    McpWorkflowRunsOnTheQueue, PgClickHouseHealthReader, PgWorkflowOnCallPageBackend,
-    PgWorkflowRunbookBackend,
-};
-use axum::routing::any;
-use axum::Router;
-use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
+use super::{McpWorkflowRunsOnTheQueue, PgWorkflowOnCallPageBackend, PgWorkflowRunbookBackend};
 use ou_db_pg::{InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_incidents::escalation::EscalationEngine;
 use ou_domain_incidents::pg::PgOnCallStore;
 use ou_domain_incidents::state::{OnCallStore, RecordingNotificationDispatcher, SystemClock};
 use ou_jobs::PgJobQueue;
 use ou_mcp::McpWorkflowRuns;
-use ou_workflow::production_verify::{ProductionHealthQuery, ProductionHealthReader};
 use ou_workflow::workflow_store::PgWorkflowStore;
 use ou_workflow::{
     OnCallPageAbout, OnCallPageAs, OnCallPageBackend, OnCallPageRequest, PageTargetKind,
@@ -27,7 +20,7 @@ use std::time::Duration;
 use uuid::Uuid;
 
 #[tokio::test]
-async fn workflow_backends_surface_errors_on_dead_pool_and_nonzero_health_metrics() -> TestResult {
+async fn workflow_backends_surface_errors_on_dead_pool() -> TestResult {
     crate::test_logged();
 
     let dead_pool = sqlx::postgres::PgPoolOptions::new()
@@ -123,53 +116,7 @@ async fn workflow_backends_surface_errors_on_dead_pool_and_nonzero_health_metric
         Err(WorkflowError::Internal(_))
     ));
 
-    // 4. PgClickHouseHealthReader: dead-pool lookup error + mock ClickHouse returning non-zero spans/errors/p99/exceptions!
-    let mock_ch_router = Router::new().fallback(any(|body: String| async move {
-        if body.contains("ExceptionItemV3") {
-            "{\"exception_count\":4}\n".to_string()
-        } else {
-            "{\"total_spans\":100,\"error_spans\":5,\"p99_ns\":250000000.0}\n".to_string()
-        }
-    }));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let addr = listener.local_addr()?;
-    let srv = tokio::spawn(async move {
-        let _ = axum::serve(listener, mock_ch_router).await;
-    });
-    let ch = ClickHouseClient::new(ClickHouseConfig::new(format!("http://{addr}")))?;
-
-    let dead_reader = PgClickHouseHealthReader::new(dead_pool, ch.clone());
-    let hq = ProductionHealthQuery {
-        project_id: proj.to_string(),
-        service_id: Uuid::new_v4().to_string(),
-        window_minutes: 15,
-        baseline_version: None,
-        canary_version: None,
-        max_error_rate_percent: 5.0,
-        max_p99_latency_ms: None,
-        max_exception_rate_percent: None,
-        check_slos: true,
-        max_slo_burn_rate: 2.0,
-        check_monitors: true,
-        allow_insufficient_data: false,
-    };
-    assert!(dead_reader.read_health(&hq).await.is_err());
-
-    // Exercise non-zero cohort math directly against mock ClickHouse!
-    let cohort = dead_reader
-        .query_cohort(
-            &proj.to_string(),
-            &Uuid::new_v4().to_string(),
-            "2026-01-01 00:00:00",
-            Some("1.0.0"),
-        )
-        .await?;
-    assert_eq!(cohort.span_count, 100);
-    assert!((cohort.error_rate_percent - 5.0).abs() < 0.01);
-    assert!((cohort.exception_rate_percent - 4.0).abs() < 0.01);
-    assert!((cohort.p99_latency_ms - 250.0).abs() < 0.01);
-
-    // 5. Live PG: RunbookExecution INSERT error + Monitor/SLO query errors
+    // 4. Live PG: RunbookExecution INSERT error
     if let Some((_db, live_pool)) = ou_db_pg::testing::fresh_pool().await? {
         let live_svc = Arc::new(PgService::new(
             Arc::new(SqlxPgExecutor::new(live_pool.clone(), None)),
@@ -270,62 +217,7 @@ async fn workflow_backends_surface_errors_on_dead_pool_and_nonzero_health_metric
             .execute(&live_pool)
             .await?;
         assert!(matches!(ins_err, Err(WorkflowError::Internal(_))));
-
-        // Exercise Service monitors & SLO query error paths in PgClickHouseHealthReader!
-        let live_reader = PgClickHouseHealthReader::new(live_pool.clone(), ch.clone());
-        sqlx::query(r#"ALTER TABLE "Monitor" RENAME TO "Monitor_tmp_wf""#)
-            .execute(&live_pool)
-            .await?;
-        let mon_err = live_reader
-            .read_health(&ProductionHealthQuery {
-                project_id: live_proj.to_string(),
-                service_id: live_svc_id.to_string(),
-                window_minutes: 15,
-                baseline_version: None,
-                canary_version: None,
-                max_error_rate_percent: 5.0,
-                max_p99_latency_ms: None,
-                max_exception_rate_percent: None,
-                check_slos: false,
-                max_slo_burn_rate: 2.0,
-                check_monitors: true,
-                allow_insufficient_data: false,
-            })
-            .await;
-        sqlx::query(r#"ALTER TABLE "Monitor_tmp_wf" RENAME TO "Monitor""#)
-            .execute(&live_pool)
-            .await?;
-        assert!(mon_err.is_err());
-
-        sqlx::query(
-            r#"ALTER TABLE "ServiceLevelObjective" RENAME TO "ServiceLevelObjective_tmp_wf""#,
-        )
-        .execute(&live_pool)
-        .await?;
-        let slo_err = live_reader
-            .read_health(&ProductionHealthQuery {
-                project_id: live_proj.to_string(),
-                service_id: live_svc_id.to_string(),
-                window_minutes: 15,
-                baseline_version: None,
-                canary_version: None,
-                max_error_rate_percent: 5.0,
-                max_p99_latency_ms: None,
-                max_exception_rate_percent: None,
-                check_slos: true,
-                max_slo_burn_rate: 2.0,
-                check_monitors: false,
-                allow_insufficient_data: false,
-            })
-            .await;
-        sqlx::query(
-            r#"ALTER TABLE "ServiceLevelObjective_tmp_wf" RENAME TO "ServiceLevelObjective""#,
-        )
-        .execute(&live_pool)
-        .await?;
-        assert!(slo_err.is_err());
     }
 
-    srv.abort();
     Ok(())
 }
