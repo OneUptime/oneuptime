@@ -26,6 +26,7 @@ use crate::user_totp_auth::{
     assert_reauthenticated, count_verified_two_factor_methods, is_master_admin_two_factor_required,
     ReauthenticationPurpose,
 };
+use crate::wave4_defaults_and_checks::{PENDING_EMAIL, PENDING_EMAIL_EXPIRES};
 use async_trait::async_trait;
 use ou_db_pg::{
     find_table, AccessChange, AccessChangeAnnouncer, AccessChangeRelay, CarryForward, CreateBy,
@@ -604,8 +605,9 @@ impl ModelHooks for AccountWriteHooks {
         .await?;
 
         // A reset or sign-in link goes with the address it was sent to: whoever reads the old
-        // mailbox could otherwise take the account after it has moved. A person's own new
-        // address is not written yet, so theirs stay (`UserEmailChangeHooks`). Writing these
+        // mailbox could otherwise take the account after it has moved. So does another change of
+        // the address that still waits for its link. A person's own new address is not written
+        // yet, so theirs stay (`UserEmailChangeHooks`). Writing these
         // through `server_set_columns` commits them in the same atomic `UPDATE` statement as the
         // email change so a failed update (e.g. duplicate email) never burns active links (#16132).
         if new_email.is_some() && (props.is_root || props.is_master_admin) {
@@ -614,6 +616,7 @@ impl ModelHooks for AccountWriteHooks {
                 .any(|row| changes_email(row, new_email.as_deref()));
             if any_moving {
                 update_by.server_set_columns.extend(no_links());
+                update_by.server_set_columns.extend(no_waiting_address());
             }
         }
         if changes_password {
@@ -661,6 +664,10 @@ impl ModelHooks for AccountWriteHooks {
         }
         if writes_password(&update_by.data) {
             update_by.data.extend(no_links());
+            // One asked for in this very write waits as any other does.
+            if !update_by.data.contains_key(PENDING_EMAIL) {
+                update_by.data.extend(no_waiting_address());
+            }
         }
         Ok(())
     }
@@ -782,15 +789,24 @@ impl ModelHooks for AccountWriteHooks {
 
 /// The columns of the links an account was sent, cleared.
 fn no_links() -> Map<String, Value> {
-    [
+    cleared(&[
         "resetPasswordToken",
         "resetPasswordExpires",
         "magicLinkToken",
         "magicLinkExpires",
-    ]
-    .into_iter()
-    .map(|column| (column.to_string(), Value::Null))
-    .collect()
+    ])
+}
+
+/// The columns of a change of an account's address that waits for its link, cleared.
+fn no_waiting_address() -> Map<String, Value> {
+    cleared(&[PENDING_EMAIL, PENDING_EMAIL_EXPIRES])
+}
+
+fn cleared(columns: &[&str]) -> Map<String, Value> {
+    columns
+        .iter()
+        .map(|column| ((*column).to_string(), Value::Null))
+        .collect()
 }
 
 /// A write to the server's own sign-in providers waits until the master admin's session confirms

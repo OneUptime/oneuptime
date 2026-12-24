@@ -77,7 +77,7 @@ Fold **Sikkerhed** ud i sidemenuen i **Brugerprofil**. Afsnittet har fire sider.
 3. Klik på **Opdater adgangskode**.
 :::
 
-En ny adgangskode logger alle enheder ud af din konto, og ethvert nulstillingslink eller login-link, der allerede er sendt, holder op med at virke.
+En ny adgangskode logger alle enheder ud af din konto, og ethvert nulstillingslink eller login-link, der allerede er sendt, holder op med at virke. Den annullerer også en ændring af din adresse, hvis link endnu ikke er åbnet: var ændringen din, så lav den igen.
 
 Alle sider, der angiver en adgangskode, kræver det samme: tilmelding, nulstillingslinket fra **Glemt adgangskode?**, denne side og en serveradministrators **Angiv adgangskode**. En adgangskode, du har angivet før denne regel, virker fortsat, indtil du ændrer den.
 

@@ -77,7 +77,7 @@ Utvid **Sikkerhet** i sidemenyen til **Brukerprofil**. Delen har fire sider.
 3. Klikk på **Oppdater passord**.
 :::
 
-Et nytt passord logger alle enheter ut av kontoen din, og enhver tilbakestillingslenke eller innloggingslenke som allerede er sendt, slutter å virke.
+Et nytt passord logger alle enheter ut av kontoen din, og enhver tilbakestillingslenke eller innloggingslenke som allerede er sendt, slutter å virke. Det avbryter også en endring av adressen din der lenken ennå ikke er åpnet: var endringen din, gjør du den på nytt.
 
 Alle sider som angir et passord, krever det samme: registrering, tilbakestillingslenken fra **Glemt passord?**, denne siden og en serveradministrators **Angi passord**. Et passord du anga før denne regelen, fortsetter å virke til du endrer det.
 

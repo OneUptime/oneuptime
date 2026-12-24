@@ -9,6 +9,7 @@ use axum::http::{header, Method, Request, StatusCode};
 use chrono::{DateTime, Duration, Utc};
 use ou_auth::account_links::{
     EMAIL_CHANGE_ADDRESS_TAKEN_MESSAGE, MAGIC_LINK_INVALID_MESSAGE, RESET_LINK_INVALID_MESSAGE,
+    VERIFICATION_LINK_INVALID_MESSAGE,
 };
 use ou_auth::account_mail::{
     AccountMail, AccountMailKind, AccountMailer, AccountSecurityEvent, AccountSecurityMail,
@@ -280,12 +281,12 @@ async fn a_sign_in_link_is_mailed_kept_as_its_hash_and_signs_in_once() -> TestRe
     Ok(())
 }
 
-/// Confirms `address` as the new one of the account `id`, with the link sent to it.
-async fn confirm_address(
+/// Asks to move the account `id` to `address`: the token of the link sent there.
+async fn ask_for_address(
     app: &App,
     id: &str,
     address: &str,
-) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+) -> Result<String, Box<dyn std::error::Error>> {
     app.store
         .set_user_pending_email_change(id, Some(address))
         .await?;
@@ -299,9 +300,26 @@ async fn confirm_address(
             created_at: Utc::now(),
         })
         .await?;
+    Ok(token)
+}
+
+async fn open_address_link(
+    app: &App,
+    token: &str,
+) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
     let body = json!({ "data": { "token": token } });
     let (status, _, body) = app.post("/api/identity/verify-email", body).await?;
     Ok((status, body))
+}
+
+/// Confirms `address` as the new one of the account `id`, with the link sent to it.
+async fn confirm_address(
+    app: &App,
+    id: &str,
+    address: &str,
+) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+    let token = ask_for_address(app, id, address).await?;
+    open_address_link(app, &token).await
 }
 
 /// Whoever still reads the mailbox an account left cannot take it with a link they asked for
@@ -382,6 +400,47 @@ async fn a_new_address_ends_the_links_sent_to_the_old_one() -> TestResult {
     let own = json!({ "data": { "email": "ada@new.example.com", "password": "Ada-Password-1" } });
     let (status, _, body) = app.post("/api/identity/login", own).await?;
     assert_eq!(status, StatusCode::OK, "{body}");
+    Ok(())
+}
+
+/// An account stays with whoever chose its newest password: a move to another address asked for
+/// before is not confirmed after it.
+async fn a_new_password_ends_a_change_of_address_that_waits() -> TestResult {
+    let app = App::new()?;
+    sends_email(&app);
+    let ada = user("ada@example.com", "Ada-Password-1")?;
+    let ada = app.store.upsert_user(ada).await?;
+    let link = ask_for_address(&app, &ada.id, "ada@new.example.com").await?;
+
+    // The same password, hashed again, is no new one.
+    let (hash, salt) = (&ada.password_hash, ada.password_salt.as_deref());
+    app.store
+        .upgrade_password_hash(&ada.id, hash, salt, hash, salt.unwrap_or_default())
+        .await?;
+    let waiting = app.store.find_user_pending_email_change(&ada.id).await?;
+    assert_eq!(waiting.as_deref(), Some("ada@new.example.com"));
+
+    let asked = json!({ "data": { "email": "ada@example.com" } });
+    app.post("/api/identity/forgot-password", asked).await?;
+    let sent = app.outbox().await?;
+    let reset = token_of(sent.last().ok_or("no email")?, "reset-password")?;
+    let chosen = json!({ "resetPasswordToken": reset, "password": "a quiet harbour at dusk" });
+    let (status, _, body) = app
+        .post("/api/identity/reset-password", json!({ "data": chosen }))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let refused = open_address_link(&app, &link).await?;
+    let invalid = message(VERIFICATION_LINK_INVALID_MESSAGE);
+    assert_eq!(refused, (StatusCode::BAD_REQUEST, invalid));
+    assert_eq!(app.account("ada@example.com").await?.id, ada.id);
+    let waiting = app.store.find_user_pending_email_change(&ada.id).await?;
+    assert_eq!(waiting, None);
+
+    // One asked for since is confirmed as any other.
+    let (status, body) = confirm_address(&app, &ada.id, "ada@new.example.com").await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(app.account("ada@new.example.com").await?.id, ada.id);
     Ok(())
 }
 
@@ -973,6 +1032,7 @@ ou_auth::twin_tests!(
     an_account_with_no_password_is_sent_its_first_and_sso_accounts_nothing,
     a_sign_in_link_is_mailed_kept_as_its_hash_and_signs_in_once,
     a_new_address_ends_the_links_sent_to_the_old_one,
+    a_new_password_ends_a_change_of_address_that_waits,
     a_sign_in_link_is_spent_only_once_its_second_step_passes,
     while_sign_in_links_are_turned_off_none_is_sent_or_signs_anyone_in,
     reset_password_enforces_password_rule_and_clears_pending_magic_link,

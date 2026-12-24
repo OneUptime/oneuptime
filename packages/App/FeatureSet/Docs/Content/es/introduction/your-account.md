@@ -77,7 +77,7 @@ Despliega **Seguridad** en el menú lateral de **Perfil de usuario**. Tiene cuat
 3. Haz clic en **Actualizar contraseña**.
 :::
 
-Una contraseña nueva cierra la sesión de tu cuenta en todos los dispositivos, y cualquier enlace de restablecimiento o de inicio de sesión ya enviado deja de funcionar.
+Una contraseña nueva cierra la sesión de tu cuenta en todos los dispositivos, y cualquier enlace de restablecimiento o de inicio de sesión ya enviado deja de funcionar. También cancela un cambio de tu dirección cuyo enlace aún no se ha abierto: si el cambio era tuyo, vuelve a hacerlo.
 
 Todas las páginas que definen una contraseña piden lo mismo: el registro, el enlace de restablecimiento de **¿Olvidó su contraseña?**, esta página y **Definir contraseña** de un administrador del servidor. Una contraseña que definiste antes de esta regla sigue funcionando hasta que la cambies.
 

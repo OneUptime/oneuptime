@@ -285,6 +285,9 @@ pub trait UserStore: Send + Sync {
     async fn list_users(&self) -> Result<Vec<UserRecord>, DomainError>;
     /// Inserts or updates a user.
     async fn upsert_user(&self, user: UserRecord) -> Result<(), DomainError>;
+    /// Ends a change of `user_id`'s email address that waits for the link sent to the new one:
+    /// that link then confirms nothing.
+    async fn end_waiting_email_change(&self, user_id: &str) -> Result<(), DomainError>;
     /// Records in the audit log of each person's projects that their saved sign-in settings
     /// were cleared; nothing on an edition with no audit log.
     async fn record_sign_in_settings_cleared(&self, _events: &[SignInSettingsClearedAudit]) {}
@@ -1701,6 +1704,9 @@ mod coverage_push_tests {
         }
         async fn upsert_user(&self, user: UserRecord) -> Result<(), DomainError> {
             self.0.upsert_user(user).await
+        }
+        async fn end_waiting_email_change(&self, user_id: &str) -> Result<(), DomainError> {
+            self.0.end_waiting_email_change(user_id).await
         }
         async fn find_totp_authenticator(
             &self,

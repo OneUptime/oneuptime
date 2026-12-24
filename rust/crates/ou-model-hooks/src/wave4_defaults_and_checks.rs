@@ -64,6 +64,7 @@ use validations_and_guards::{
     ReminderRuleChecks, TeamBuiltInProtectionHooks, TeamOwnerBuiltInGuardHooks,
     UserEmailChangeHooks, UserNotificationSettingHooks,
 };
+pub(crate) use validations_and_guards::{PENDING_EMAIL, PENDING_EMAIL_EXPIRES};
 
 /// `miscDataProps` key carrying renamed dropdown custom-field options (`CustomFieldOptionEdit.ts`).
 pub const RENAMED_DROPDOWN_OPTIONS_KEY: &str = "renamedDropdownOptions";

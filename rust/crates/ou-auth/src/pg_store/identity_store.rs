@@ -243,6 +243,12 @@ impl IdentityStore for PgIdentityStore {
             "magicLinkToken": magic_link_token,
             "magicLinkExpires": magic_link_expires_at,
         );
+        // A change of the address asked for before the new password is confirmed no more.
+        if read.password_hash != changed.password_hash {
+            update.push(
+                r#", "newUnverifiedTemporaryEmail" = NULL, "newUnverifiedTemporaryEmailExpires" = NULL"#,
+            );
+        }
         update
             .push(r#" WHERE "_id" = "#)
             .push_bind(id)

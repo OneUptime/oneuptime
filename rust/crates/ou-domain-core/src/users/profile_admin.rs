@@ -1343,6 +1343,7 @@ pub(super) async fn admin_set_password(
     user.reset_password_expires_at_ms = None;
     user.magic_link_token_hash = None;
     user.magic_link_expires_at_ms = None;
+    state.store.end_waiting_email_change(&target_uid).await?;
     state.store.upsert_user(user.clone()).await?;
     state
         .store

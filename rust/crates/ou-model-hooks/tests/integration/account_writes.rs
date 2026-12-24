@@ -384,6 +384,49 @@ async fn a_new_address_waits_for_a_confirmation_but_a_saved_profile_does_not(
     Ok(())
 }
 
+/// A change of address that waits for its link ends with a new password, whoever writes it, and
+/// with the address a master admin gives the account.
+async fn what_moves_or_locks_an_account_ends_a_change_of_address_that_waits(
+    world: &World,
+) -> TestResult {
+    let admin = world.person(true).await?;
+    world.confirms(&admin).await?;
+    let new_password = json!({ "password": NEW_PASSWORD });
+    let new_address = json!({ "email": format!("moved-{}@example.com", Uuid::new_v4()) });
+    for (by_admin, change) in [
+        (false, new_password.clone()),
+        (true, new_password),
+        (true, new_address),
+    ] {
+        let person = world.person(false).await?;
+        world.confirms(&person).await?;
+        let wanted = format!("wanted-{}@example.com", person.id);
+        let asked = world.change(&person, &person.id, json!({ "email": wanted }));
+        let asked = asked.await?;
+        assert_eq!(asked.status, StatusCode::OK, "{asked:?}");
+        assert_eq!(world.addresses(&person.id).await?.1, Some(wanted));
+
+        let by = if by_admin { &admin } else { &person };
+        let changed = world.change(by, &person.id, change.clone()).await?;
+        assert_eq!(changed.status, StatusCode::OK, "{change} {changed:?}");
+        let (_, waiting, expires) = world.addresses(&person.id).await?;
+        assert_eq!((waiting, expires), (None, None), "{change}");
+    }
+
+    // One asked for in the same write waits as any other does.
+    let person = world.person(false).await?;
+    world.confirms(&person).await?;
+    let wanted = format!("wanted-{}@example.com", person.id);
+    let both = json!({ "email": wanted, "password": NEW_PASSWORD });
+    let changed = world.change(&person, &person.id, both).await?;
+    assert_eq!(changed.status, StatusCode::OK, "{changed:?}");
+    assert_eq!(world.password_and_links(&person.id).await?, (false, 0));
+    let (_, waiting, expires) = world.addresses(&person.id).await?;
+    assert_eq!(waiting, Some(wanted));
+    assert!(expires.is_some_and(|expires| expires > Utc::now()));
+    Ok(())
+}
+
 async fn two_factor_authentication_is_its_owners_to_switch(world: &World) -> TestResult {
     let person = world.person(false).await?;
     let (on, off) = (
@@ -707,6 +750,7 @@ async fn changes_to_how_people_sign_in_wait_for_a_confirmation_and_end_what_they
     };
     a_password_waits_for_a_confirmation_and_ends_what_was_given_under_the_old_one(&world).await?;
     a_new_address_waits_for_a_confirmation_but_a_saved_profile_does_not(&world).await?;
+    what_moves_or_locks_an_account_ends_a_change_of_address_that_waits(&world).await?;
     two_factor_authentication_is_its_owners_to_switch(&world).await?;
     a_master_admins_changes_to_accounts_wait_for_theirs(&world).await?;
     a_switch_sent_as_a_word_guards_accounts_as_true_does(&world).await?;
