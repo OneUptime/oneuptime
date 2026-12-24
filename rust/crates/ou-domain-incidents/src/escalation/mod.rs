@@ -215,6 +215,20 @@ pub const RUN_NOBODY_NOTIFIED_MESSAGE: &str = "Execution completed, but no one w
 /// (`ON_CALL_POLICY_RUN_WENT_THROUGH_EVERY_RULE_MESSAGE`, `OnCallDutyPolicyRunEnding.ts`).
 pub const RUN_WENT_THROUGH_EVERY_RULE_MESSAGE: &str = "Execution completed.";
 
+/// How long a test page waits for an answer before it ends
+/// (`ON_CALL_TEST_PAGE_ANSWER_WINDOW_IN_MINUTES`, `OnCallTestPage.ts`).
+pub(crate) const TEST_PAGE_ANSWER_MINUTES: i64 = 15;
+
+/// The run of a test of the first level alone, once that level was paged
+/// (`ON_CALL_TEST_PAGE_FIRST_LEVEL_PAGED_MESSAGE`).
+const TEST_PAGE_SENT_TO_FIRST_LEVEL_MESSAGE: &str =
+    "Test page sent to the first escalation level. Waiting for somebody to acknowledge it.";
+
+/// How a test of the first level alone ends that reached nobody there
+/// (`ON_CALL_TEST_PAGE_FIRST_LEVEL_REACHED_NOBODY_MESSAGE`).
+const TEST_PAGE_FIRST_LEVEL_REACHED_NOBODY_MESSAGE: &str =
+    "Test ended: the first escalation level reached nobody. Each person's line says why.";
+
 /// The line of a level passed over for a later one picked to page
 /// (`ON_CALL_LEVEL_SKIPPED_BY_ESCALATION_TIMELINE_MESSAGE`).
 pub const LEVEL_SKIPPED_BY_ESCALATION_MESSAGE: &str =
@@ -379,6 +393,12 @@ impl ExecutionLogRecord {
                 .map(str::to_lowercase),
             since: self.last_escalation_rule_executed_at,
         }
+    }
+
+    /// Whether it tests the first level of its policy alone (#13876). It pages no other level:
+    /// whoever sends it is shown the people of that one.
+    fn tests_first_level_only(&self) -> bool {
+        self.is_test_page && !self.walks_escalation
     }
 
     /// Whether its level is being paged, or stopped part way: whoever does that, or goes on with
