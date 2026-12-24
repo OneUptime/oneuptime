@@ -107,6 +107,83 @@ async fn a_check_has_one_random_text_wherever_it_stands_and_at_each_attempt(
 }
 
 #[tokio::test]
+async fn a_json_object_is_sent_as_a_multipart_form() -> Result<(), crate::test_support::BoxError> {
+    let received: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+    let log = Arc::clone(&received);
+    let answer = move |headers: AxumHeaders, body: String| async move {
+        let content_type = headers.get(header::CONTENT_TYPE);
+        let content_type = content_type.and_then(|value| value.to_str().ok());
+        let content_type = content_type.unwrap_or_default().to_string();
+        log.lock().push((content_type, body));
+        StatusCode::OK
+    };
+    let address = serve(Router::new().route("/", post(answer))).await?;
+    let written = "Multipart/Form-Data; boundary=mine";
+    let send = async |body: ApiRequestBody| {
+        let headers = BTreeMap::from([("content-TYPE".to_string(), written.to_string())]);
+        let url = format!("http://{address}/");
+        let policy = loopback_allowlist_policy();
+        let mut config = HttpMonitorRequestConfig::api(url, Method::POST, headers, body, policy);
+        let code = TotpSecretSpec {
+            secret: "JBSWY3DPEHPK3PXP".to_string(),
+            algorithm: TotpAlgorithm::Sha1,
+            digits: 6,
+            period: 30,
+        };
+        config.totp_secrets.insert("CODE".to_string(), code);
+        execute_http_monitor(&config).await
+    };
+
+    let object =
+        r#"{user: "zoë", code: "{{monitorSecrets.CODE}}", home: {city: "Oslo"}, tags: [1, 2]}"#;
+    let sent = send(ApiRequestBody::JsonText(object.to_string())).await;
+    assert!(sent.is_online, "{}", sent.failure_cause);
+    let (content_type, body) = received.lock().pop().ok_or("nothing was sent")?;
+    let boundary = content_type.strip_prefix("multipart/form-data; boundary=");
+    let boundary = boundary.ok_or("no boundary")?;
+    let parts: Vec<(&str, &str)> = body
+        .split(boundary)
+        .filter_map(|part| {
+            let field = part.strip_prefix("\r\nContent-Disposition: form-data; name=\"")?;
+            let (name, value) = field.split_once("\"\r\n\r\n")?;
+            Some((name, value.strip_suffix("\r\n--")?))
+        })
+        .collect();
+    let code = parts.get(1).map(|(_, code)| *code).unwrap_or_default();
+    assert!(code.len() == 6 && code.parse::<u32>().is_ok(), "{code}");
+    assert_eq!(
+        parts,
+        [
+            ("user", "zoë"),
+            ("code", code),
+            ("home[city]", "Oslo"),
+            ("tags[]", "1"),
+            ("tags[]", "2"),
+        ]
+    );
+
+    // Anything else is sent as it is written.
+    for (body, text) in [
+        (ApiRequestBody::JsonText("[1, 2]".to_string()), "[1, 2]"),
+        (ApiRequestBody::JsonText("7".to_string()), "7"),
+        (ApiRequestBody::Text("{\"a\":1}".to_string()), "{\"a\":1}"),
+    ] {
+        let sent = send(body).await;
+        assert!(sent.is_online, "{}", sent.failure_cause);
+        let expected = (written.to_string(), text.to_string());
+        assert_eq!(received.lock().pop(), Some(expected));
+    }
+
+    // A form has a limit of size.
+    let too_large = format!(r#"{{"file":"{}"}}"#, "x".repeat(10 * 1024 * 1024));
+    let refused = send(ApiRequestBody::JsonText(too_large)).await;
+    assert_eq!(refused.failure_cause, REQUEST_FORM_TOO_LARGE_CAUSE);
+    assert_eq!(refused.total_attempts, 1);
+    assert!(received.lock().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
 async fn an_answer_that_is_too_large_is_asked_for_once() -> Result<(), crate::test_support::BoxError>
 {
     let asked = Arc::new(AtomicUsize::new(0));
