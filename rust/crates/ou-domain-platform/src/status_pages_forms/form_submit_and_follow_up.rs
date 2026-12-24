@@ -27,6 +27,7 @@ use ou_notifications::email_templates::EmailEnvelope;
 use ou_security::{sanitize_key_segment, RateLimitDecision};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashSet};
+use std::net::IpAddr;
 use uuid::Uuid;
 
 pub(super) async fn send_form_follow_up_email(
@@ -98,6 +99,11 @@ pub(super) async fn dispatch_form_submission_webhook(webhook_url: &str, payload:
     if ips.is_empty() || policy.validate_url_and_ips(trimmed, &ips).is_err() {
         return;
     }
+    post_to_webhook(&policy, trimmed, ips, payload).await;
+}
+
+/// Posts `payload` to a form's webhook, at the addresses `policy` approved.
+async fn post_to_webhook(policy: &SsrfPolicy, url: &str, ips: Vec<IpAddr>, payload: &Value) {
     let mut headers = HeaderMap::new();
     headers.insert(
         header::CONTENT_TYPE,
@@ -109,10 +115,10 @@ pub(super) async fn dispatch_form_submission_webhook(webhook_url: &str, payload:
         ..RetryConfig::default()
     };
     if let Err(err) = send_pinned_request(
-        &policy,
+        policy,
         &retry,
         Method::POST,
-        trimmed,
+        url,
         ips,
         headers,
         Some(Bytes::from(payload.to_string())),
@@ -1431,6 +1437,7 @@ mod tests {
         PgHookRegistry, PgRow, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
         UserPermission, UserTenantAccessPermission, WorkflowTriggerEmitter,
     };
+    use ou_http_kit::AllowlistEntry;
     use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
     use ou_notifications::email_log::EmailLogRow;
     use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
@@ -1445,9 +1452,11 @@ mod tests {
         RateLimitStore, RateLimitStoreError,
     };
     use parking_lot::Mutex;
+    use std::io::{Read as _, Seek as _};
     use std::sync::Arc;
     use std::time::Duration;
     use tower::ServiceExt;
+    use tracing::instrument::WithSubscriber as _;
 
     #[derive(Debug)]
     struct FailingRateLimitStore;
@@ -1717,6 +1726,43 @@ mod tests {
             "access": { "credential": "c1", "submissionId": "s1" }
         }));
         assert!(ok_acc.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_webhook_that_cannot_be_reached_is_logged_without_its_address() -> TestResult {
+        // Nothing listens on a port that was just let go.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        drop(listener);
+        let policy = SsrfPolicy {
+            allowlist: AllowlistEntry::parse("hooks.example.com")
+                .into_iter()
+                .collect(),
+            ..SsrfPolicy::default()
+        };
+        let mut log = tempfile::tempfile()?;
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(log.try_clone()?)
+            .with_ansi(false)
+            .without_time()
+            .with_target(false)
+            .finish();
+        post_to_webhook(
+            &policy,
+            &format!("http://hooks.example.com:{port}/catch/1234?token=s3cr3t"),
+            vec![IpAddr::from([127, 0, 0, 1])],
+            &json!({ "ok": true }),
+        )
+        .with_subscriber(subscriber)
+        .await;
+        let mut logged = String::new();
+        log.rewind()?;
+        log.read_to_string(&mut logged)?;
+        assert_eq!(
+            logged.trim(),
+            format!("WARN Form post-submission webhook failed error=HTTP request failed: connect ECONNREFUSED 127.0.0.1:{port}")
+        );
+        Ok(())
     }
 
     #[tokio::test]
