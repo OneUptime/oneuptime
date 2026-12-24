@@ -4,10 +4,11 @@
 use std::net::{IpAddr, Ipv4Addr};
 
 use ou_config::PostgresTls;
-use ou_db_pg::testing::{outcome_over_tls, postgres_over_tls, NO_USER_IS_LET_IN as REACHED};
+use ou_db_pg::testing::outcome_over_tls;
 use ou_db_pg::tls::with_tls;
 use ou_tls::testing::{
-    cases, Certificate, Key, Server, Speaks, TestError, UsedBy, Wanted, HOST, RSA_KEY_EXCHANGE,
+    cases, postgres_over_tls, Certificate, Key, Server, Speaks, TestError, UsedBy, Wanted, HOST,
+    NO_USER_IS_LET_IN as REACHED, RSA_KEY_EXCHANGE,
 };
 use sqlx::postgres::PgConnectOptions;
 

@@ -34,7 +34,7 @@ ou-log-redaction = { version = "18.8.0", path = "../ou-log-redaction" }
 ou-mongodb-relay.workspace = true
 ou-network-events.workspace = true
 ou-oracle-reader.workspace = true
-ou-postgres-relay.workspace = true
+ou-postgres-relay = { workspace = true, features = ["openssl"] }
 ou-runtime.workspace = true
 ou-sandbox.workspace = true
 parking_lot.workspace = true

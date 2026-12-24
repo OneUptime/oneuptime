@@ -256,9 +256,10 @@ mod tests {
     use axum::routing::post;
     use axum::Router;
     use ou_app::boot::{self, BootPolicy};
-    use ou_db_pg::testing::postgres_over_tls;
     use ou_testkit::{or_skip, TestPgDatabase, TestPgRole};
-    use ou_tls::testing::{cases, Certificate, Server, Speaks, TestError, Wanted};
+    use ou_tls::testing::{
+        cases, postgres_over_tls, Certificate, Server, Speaks, TestError, Wanted,
+    };
     use tokio::net::TcpListener;
     use url::Url;
 

@@ -6,12 +6,12 @@ use std::io::Write;
 use std::time::Duration;
 
 use ou_config::datastores::{PostgresSettings, PostgresTls};
-use ou_db_pg::testing::{outcome_over_tls, postgres_over_tls, NO_USER_IS_LET_IN};
+use ou_db_pg::testing::outcome_over_tls;
 use ou_http_kit::testing::run_again;
 use ou_ingress::cli::{postgres_options, run_until};
 use ou_ingress::Env;
 use ou_testkit::{or_skip, TestPgRole};
-use ou_tls::testing::{Certificate, Speaks, Wanted};
+use ou_tls::testing::{postgres_over_tls, Certificate, Speaks, Wanted, NO_USER_IS_LET_IN};
 use serde_json::json;
 use sqlx::postgres::PgSslMode;
 use tokio::sync::oneshot;

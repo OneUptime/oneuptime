@@ -1311,13 +1311,15 @@ mod tests {
     use super::*;
     use ou_config::{ClickHouseTls, PostgresTls};
     use ou_db_ch::tls::testing::TestTls;
-    use ou_db_pg::testing::{outcome_over_tls, postgres_over_tls, NO_USER_IS_LET_IN};
+    use ou_db_pg::testing::outcome_over_tls;
     use ou_db_pg::DATA_MIGRATIONS_RUN_BY_THIS_RELEASE;
     use ou_http_kit::testing::{run_again, TestCa};
     use ou_setup::change_event::{instance_change_names, migrations_ran_summary};
     use ou_setup::data_migrations::REPAIRS;
     use ou_testkit::{TestClickHouseDatabase, TestPgDatabase};
-    use ou_tls::testing::{Certificate, Speaks, TestError, Wanted};
+    use ou_tls::testing::{
+        postgres_over_tls, Certificate, Speaks, TestError, Wanted, NO_USER_IS_LET_IN,
+    };
     use sqlx::postgres::PgSslMode;
     use std::ffi::OsString;
     use std::io::Write;

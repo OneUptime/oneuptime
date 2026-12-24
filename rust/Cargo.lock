@@ -4745,6 +4745,7 @@ dependencies = [
  "ou-http-kit",
  "ou-postgres-relay",
  "ou-testkit",
+ "ou-tls",
  "rcgen",
  "rustls",
  "sqlx",

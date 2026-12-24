@@ -55,7 +55,7 @@ ou-mongodb-relay.workspace = true
 ou-monitor.workspace = true
 ou-notifications = { version = "18.8.0", path = "../ou-notifications" }
 ou-oracle-reader.workspace = true
-ou-postgres-relay.workspace = true
+ou-postgres-relay = { workspace = true, features = ["openssl"] }
 ou-runtime.workspace = true
 ou-sandbox.workspace = true
 ou-schema-ir.workspace = true

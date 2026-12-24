@@ -631,3 +631,37 @@ impl Server {
         self.address.port()
     }
 }
+
+/// What the server of [`postgres_over_tls`] says to a client that got through TLS.
+pub const NO_USER_IS_LET_IN: &str = "no user is let in";
+
+/// A PostgreSQL on 127.0.0.1 that speaks TLS as `speaks` says, shows `certificate`, and lets no
+/// user in. With `clients`, it takes only a client whose certificate that authority signed.
+pub async fn postgres_over_tls(
+    speaks: Speaks,
+    certificate: &Certificate,
+    clients: Option<&Certificate>,
+) -> Result<Server, TestError> {
+    let context = speaks.server(certificate, clients)?;
+    Server::start(move |mut stream| {
+        let context = context.clone();
+        async move {
+            // The client's request for TLS, and the yes to it.
+            if stream.read_exact(&mut [0; 8]).await.is_err()
+                || stream.write_all(b"S").await.is_err()
+            {
+                return;
+            }
+            let Ok(mut stream) = accept(&context, stream).await else {
+                return;
+            };
+            let _ = stream.read(&mut [0; 1024]).await;
+            let fields = format!("SFATAL\0VFATAL\0C28000\0M{NO_USER_IS_LET_IN}\0\0");
+            let length = u32::try_from(fields.len() + 4).unwrap_or_default();
+            let refusal = [&b"E"[..], &length.to_be_bytes(), fields.as_bytes()].concat();
+            let _ = stream.write_all(&refusal).await;
+            let _ = stream.shutdown().await;
+        }
+    })
+    .await
+}

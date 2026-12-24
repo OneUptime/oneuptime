@@ -4419,6 +4419,7 @@ dependencies = [
 name = "ou-postgres-relay"
 version = "18.8.0"
 dependencies = [
+ "ou-tls",
  "rustls",
  "sqlx",
  "tokio",
