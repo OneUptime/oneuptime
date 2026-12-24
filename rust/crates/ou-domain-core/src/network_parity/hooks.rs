@@ -1,4 +1,6 @@
+use super::deleted_devices::delete_monitors_made_for_devices;
 use super::*;
+use std::collections::BTreeMap;
 
 // ============================================================================
 // #14429 — ModelHooks for NetworkSite, NetworkDevice, NetworkAlertPolicy, Scan
@@ -750,6 +752,8 @@ impl ModelHooks for NetworkDeviceHooks {
         Ok(())
     }
 
+    /// The monitors made for a device go before it does: the database keeps a device while one is
+    /// there ([`delete_monitors_made_for_devices`]).
     async fn on_before_delete(
         &self,
         ctx: HookContext<'_>,
@@ -773,6 +777,20 @@ impl ModelHooks for NetworkDeviceHooks {
                 ))
             })
             .collect();
+        if let Some(pool) = ctx.service.primary_pool() {
+            let mut device_ids: BTreeMap<Uuid, Vec<Uuid>> = BTreeMap::new();
+            for (device_id, project_id, _) in &devices {
+                device_ids.entry(*project_id).or_default().push(*device_id);
+            }
+            let policies = PolicyEngine::new(ctx.service, pool, &self.plans);
+            delete_monitors_made_for_devices(
+                (ctx.service, pool),
+                &policies,
+                &delete_by.props,
+                &device_ids,
+            )
+            .await?;
+        }
         Ok(OnDelete::with_carry_forward(
             delete_by,
             CarryForward::new(NetworkDeviceDeleteCarry { devices }),
@@ -791,21 +809,7 @@ impl ModelHooks for NetworkDeviceHooks {
         let Some(pool) = ctx.service.primary_pool() else {
             return Ok(());
         };
-        for (device_id, project_id, site_id) in carry.devices {
-            // Delete policy-owned monitors belonging to the deleted device.
-            let _ = sqlx::query(
-                r#"UPDATE "Monitor"
-                   SET "deletedAt" = NOW(), "updatedAt" = NOW()
-                   WHERE "projectId" = $1
-                     AND "autoProvisionedNetworkDeviceId" = $2
-                     AND "networkAlertPolicyId" IS NOT NULL
-                     AND "deletedAt" IS NULL"#,
-            )
-            .bind(project_id)
-            .bind(device_id)
-            .execute(pool)
-            .await;
-
+        for (_, project_id, site_id) in carry.devices {
             if let Some(sid) = site_id {
                 request_network_site_rollup(pool, project_id, sid).await;
             }
