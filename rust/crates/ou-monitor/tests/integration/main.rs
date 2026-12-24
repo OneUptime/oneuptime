@@ -27,6 +27,7 @@ mod expressions;
 mod finished_pods;
 mod flow_exporters;
 mod grouped_requests;
+mod hashed_addresses;
 mod incoming_jobs;
 mod incoming_request;
 mod incoming_request_coalescing_and_sweep;
