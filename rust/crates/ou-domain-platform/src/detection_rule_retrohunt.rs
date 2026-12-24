@@ -83,13 +83,6 @@ static RETROHUNT_CHECKS: [Check; 5] = [
     ),
 ];
 
-fn thrown_db_error(error: ou_db_pg::DbError) -> PlatformError {
-    PlatformError::Thrown {
-        code: error.exception_code(),
-        message: error.to_string(),
-    }
-}
-
 fn bad_data(message: impl Into<String>) -> PlatformError {
     PlatformError::Thrown {
         code: ExceptionCode::BadDataException,
@@ -1120,7 +1113,7 @@ async fn read_retrohunt_rule(
         let parsed_id = Uuid::parse_str(rule_id_text).map_err(|_| bad_data("Invalid ObjectID."))?;
         let found = service
             .find_by(
-                table("DetectionRule").map_err(thrown_db_error)?,
+                table("DetectionRule").map_err(PlatformError::thrown)?,
                 object([("_id", json!(parsed_id)), ("projectId", json!(project_id))]),
                 Some(&select(&[
                     "_id",
@@ -1138,7 +1131,7 @@ async fn read_retrohunt_rule(
                 false,
             )
             .await
-            .map_err(thrown_db_error)?
+            .map_err(PlatformError::thrown)?
             .rows
             .into_iter()
             .next();

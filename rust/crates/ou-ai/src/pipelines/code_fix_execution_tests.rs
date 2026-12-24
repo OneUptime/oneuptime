@@ -16,6 +16,8 @@ use ou_code_host::hosts::http::{
     CodeHostTransport,
 };
 use ou_db_pg::{DbError, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_runtime::testing::{answered, unexplained};
+use ou_wire::ErrorField;
 use serde_json::{json, Map, Value};
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -295,6 +297,12 @@ async fn covers_runner_llm_parsers_refusals_and_completion_helpers() -> TestResu
     let retry_json: Value =
         serde_json::from_slice(&to_bytes(retry_resp.into_body(), 1024 * 64).await?)?;
     assert!(retry_json.get("failureKind").is_some());
+    // A failure of the server's own says its kind, and not the database's words.
+    let why = "pool timed out while waiting for an open connection";
+    let failed = answered(move || model_call_refusal(&AiError::Internal(why.into()))).await?;
+    let mut told = unexplained(ErrorField::Message);
+    told["failureKind"] = json!(classify_failure(why).as_str());
+    assert_eq!((failed.status, failed.body), (500, told));
 
     // 4. code_fix_completion_answer stopReason
     let stop_ans = code_fix_completion_answer("done".to_string(), Vec::new(), Some(128_000));

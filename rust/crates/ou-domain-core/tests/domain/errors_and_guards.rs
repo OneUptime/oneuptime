@@ -10,7 +10,8 @@ use axum::response::IntoResponse;
 use http_body_util::BodyExt;
 use ou_db_pg::{DbError, UserPermission};
 use ou_domain_core::{build_api_router, CoreDomainConfig, DomainError, ProjectStore};
-use ou_wire::ExceptionCode;
+use ou_runtime::testing::{answered, unexplained};
+use ou_wire::{ErrorField, ExceptionCode};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tower::ServiceExt;
@@ -75,6 +76,11 @@ fn every_error_carries_its_oneuptime_exception_code_and_http_status() {
             500,
         ),
         (
+            DomainError::Failed(String::new()),
+            ExceptionCode::ServerException,
+            500,
+        ),
+        (
             DomainError::ServiceUnavailable(String::new()),
             ExceptionCode::ServiceUnavailableException,
             503,
@@ -124,6 +130,7 @@ fn database_and_auth_errors_keep_their_status_and_their_words() {
         DbError::NotAuthorized("Not yours.".to_string()),
         DbError::TooManyRequests("Slow down.".to_string()),
         DbError::Database("Broken.".to_string()),
+        DbError::Failed("No owner could be made.".to_string()),
         DbError::ServiceUnavailable("Busy.".to_string()),
         DbError::QueryTimeout("That read took too long.".to_string()),
     ];
@@ -134,6 +141,48 @@ fn database_and_auth_errors_keep_their_status_and_their_words() {
         assert_eq!(error.status_code().as_u16(), status, "{error:?}");
         assert_eq!(error.to_string(), message);
     }
+}
+
+/// A failure of the server's own tells the person nothing of the database, and gives the
+/// reference by which its reason is found in the log. One in words meant for them keeps the words.
+#[tokio::test]
+async fn an_unexplained_failure_gives_a_reference_and_not_the_databases_words() -> TestResult {
+    const WHY: &str = "error returned from database: canceling statement due to lock timeout";
+    const SAID: &str = "The status could not be changed. Try again.";
+    let failed = answered(|| DomainError::from(DbError::Database(WHY.to_string()))).await?;
+    assert_eq!(failed.status, 500);
+    assert_eq!(failed.body, unexplained(ErrorField::Message));
+    let line = "ERROR [ref 0f1e2d3c] GET /api/asked was answered";
+    assert_eq!(failed.log, [format!("{line} 500: {WHY}")]);
+
+    let explained: [(fn() -> DbError, u16); 3] = [
+        (|| DbError::Failed(SAID.to_string()), 500),
+        (|| DbError::ServiceUnavailable(SAID.to_string()), 503),
+        (|| DbError::QueryTimeout(SAID.to_string()), 504),
+    ];
+    for (error, status) in explained {
+        let told = answered(move || DomainError::from(error())).await?;
+        assert_eq!(told.status, status);
+        assert_eq!(
+            told.body,
+            json!({ "message": SAID, "reference": "0f1e2d3c" })
+        );
+        assert_eq!(told.log, [format!("{line} {status}: {SAID}")]);
+    }
+
+    // A refusal is told as it was.
+    let refused = answered(|| DomainError::TooManyRequestsWithRetryAfter {
+        message: "Slow down.".to_string(),
+        retry_after_secs: 0,
+    })
+    .await?;
+    assert_eq!(
+        (refused.status, refused.retry_after.as_deref()),
+        (429, Some("1"))
+    );
+    assert_eq!(refused.body, json!({ "message": "Slow down." }));
+    assert!(refused.log.is_empty(), "{:?}", refused.log);
+    Ok(())
 }
 
 /// A taken name or value is answered as Node's `PostgresErrorTranslator`

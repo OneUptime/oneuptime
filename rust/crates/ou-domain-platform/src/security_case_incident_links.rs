@@ -25,6 +25,7 @@ use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::incident_feed::IncidentFeedEventType;
 use ou_model_hooks::record_entries::{RecordEntry, RecordFeeds};
 use ou_model_hooks::DashboardUrl;
+use ou_wire::ExceptionCode;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::{BTreeMap, HashSet};
@@ -221,12 +222,17 @@ pub enum DeclareIncidentError {
     NotAuthorized(String),
     /// Database or unexpected internal error (HTTP 500).
     Internal(String),
+    /// A failure in words meant for the person, with the exception that says it.
+    Failed(ExceptionCode, String),
 }
 
 impl std::fmt::Display for DeclareIncidentError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::BadData(msg) | Self::NotAuthorized(msg) | Self::Internal(msg) => f.write_str(msg),
+            Self::BadData(msg)
+            | Self::NotAuthorized(msg)
+            | Self::Internal(msg)
+            | Self::Failed(_, msg) => f.write_str(msg),
         }
     }
 }
@@ -304,10 +310,8 @@ fn map_declare_db_error(err: DbError) -> DeclareIncidentError {
         | DbError::SsoRequired(msg)
         | DbError::NotAuthenticated(msg) => DeclareIncidentError::NotAuthorized(msg),
         DbError::NotFound(msg) | DbError::TenantNotFound(msg) => DeclareIncidentError::BadData(msg),
-        DbError::TooManyRequests(msg)
-        | DbError::Database(msg)
-        | DbError::ServiceUnavailable(msg)
-        | DbError::QueryTimeout(msg) => DeclareIncidentError::Internal(msg),
+        DbError::Database(why) => DeclareIncidentError::Internal(why),
+        said => DeclareIncidentError::Failed(said.exception_code(), said.to_string()),
     }
 }
 

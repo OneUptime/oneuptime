@@ -12,6 +12,9 @@ use axum::http::Method;
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 
+/// What a calendar app is told of a feed that could not be worked out.
+const MAINTENANCE_NOT_RENDERED: &str = "The maintenance calendar could not be rendered.";
+
 /// The rest of a scheduled maintenance feed's fetch, once its link is known: a calendar kept
 /// for the 300 s its `Cache-Control` promises, under the link, when its token was minted and
 /// the UTC day, with one render of a key shared by the requests that arrive while it runs
@@ -66,12 +69,7 @@ pub(super) async fn serve_maintenance_feed(
             }
             RenderClaim::Theirs(working) => match CalendarFeedCache::joined(working).await {
                 Some(made) => made,
-                None => {
-                    return PlatformError::Internal(
-                        "The maintenance calendar could not be rendered.".to_string(),
-                    )
-                    .into_response()
-                }
+                None => return PlatformError::failed(MAINTENANCE_NOT_RENDERED).into_response(),
             },
         },
     };
@@ -154,9 +152,7 @@ pub(super) async fn render_maintenance(
         .await;
     }
     if feed.simulate_render_error {
-        return Err(PlatformError::Internal(
-            "The maintenance calendar could not be rendered.".to_string(),
-        ));
+        return Err(PlatformError::failed(MAINTENANCE_NOT_RENDERED));
     }
     let window = maintenance_calendar::team_calendar_window(now);
     let data = state

@@ -948,7 +948,7 @@ pub(super) async fn incident_or_alert_task_details(
         state.pipeline_store.pg_pool(),
         state.pipeline_store.pg_service(),
     ) else {
-        return Err(AiError::Internal(
+        return Err(AiError::Failed(
             "A fix's details are read from PostgreSQL, which this server's AI store is not on."
                 .to_string(),
         ));
@@ -1578,7 +1578,7 @@ pub(super) async fn code_fix_get_code_task_details(
         records_of(state.pipeline_store.as_ref()),
         ids,
     ) else {
-        return Err(AiError::Internal(
+        return Err(AiError::Failed(
             "This server reads the tasks asked in Code from PostgreSQL only, so it cannot tell \
              a Runner this one."
                 .to_string(),

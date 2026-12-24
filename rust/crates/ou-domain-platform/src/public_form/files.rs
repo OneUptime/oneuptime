@@ -273,9 +273,7 @@ pub(crate) async fn store_form_files(
                     "Could not store the files of {context}"
                 );
                 delete_stored_form_files(state, form, &stored).await;
-                return Err(PlatformError::Internal(
-                    FORM_SUBMIT_FAILED_MESSAGE.to_string(),
-                ));
+                return Err(PlatformError::failed(FORM_SUBMIT_FAILED_MESSAGE));
             }
         }
         stored.push(StoredFormFile {

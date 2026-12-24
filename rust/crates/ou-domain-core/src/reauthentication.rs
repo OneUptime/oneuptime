@@ -1024,7 +1024,7 @@ async fn check_key(
 fn key_failure(err: AuthError) -> DomainError {
     match err {
         AuthError::BadData(message) => DomainError::BadData(message),
-        _ => DomainError::Internal(CHALLENGE_STORE_UNAVAILABLE_MESSAGE.to_string()),
+        _ => DomainError::Failed(CHALLENGE_STORE_UNAVAILABLE_MESSAGE.to_string()),
     }
 }
 

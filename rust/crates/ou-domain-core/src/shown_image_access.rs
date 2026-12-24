@@ -330,7 +330,10 @@ pub(crate) fn extract_row_uuid(value: Option<&Value>) -> Option<String> {
 pub(crate) const fn is_access_refusal(err: &DbError) -> bool {
     !matches!(
         err,
-        DbError::Database(_) | DbError::ServiceUnavailable(_) | DbError::QueryTimeout(_)
+        DbError::Database(_)
+            | DbError::Failed(_)
+            | DbError::ServiceUnavailable(_)
+            | DbError::QueryTimeout(_)
     )
 }
 

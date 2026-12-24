@@ -9,6 +9,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::IntoResponse;
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{InteractionProps, UserPermission, UserTenantAccessPermission};
+use ou_wire::ExceptionCode;
 use std::collections::{BTreeMap, HashSet};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -98,6 +99,16 @@ fn policy_id_parser_and_error_mappers_cover_all_variants() {
     assert!(matches!(
         map_declare_incident_error(DeclareIncidentError::Internal("i".into())),
         PlatformError::Internal(_)
+    ));
+    assert!(matches!(
+        map_declare_incident_error(DeclareIncidentError::Failed(
+            ExceptionCode::QueryTimeoutException,
+            "t".into()
+        )),
+        PlatformError::Refused {
+            code: ExceptionCode::QueryTimeoutException,
+            ..
+        }
     ));
 
     assert!(matches!(
@@ -418,13 +429,13 @@ async fn declare_incident_evidence_file_and_ai_decision_edge_branches_pg_and_inm
     .await?;
     assert_eq!(ok_resp.status(), StatusCode::OK);
 
-    // 4. reads_security_case error branch (closed pool -> PlatformError::Thrown)
+    // 4. reads_security_case error branch (closed pool -> PlatformError::ThrownInternal)
     let (_pg2, dead_pool) = ou_testkit::or_skip!(fresh_pool().await?);
     dead_pool.close().await;
     let dead_state = pg_state(&dead_pool);
     assert!(matches!(
         reads_security_case(&dead_state, &owner_hdrs(), &project_id.to_string(), case_id).await,
-        Err(PlatformError::Thrown { .. })
+        Err(PlatformError::ThrownInternal(_))
     ));
 
     // 5. In-memory fallback paths for declare_incident (happy + duplicate) and evidence_file
