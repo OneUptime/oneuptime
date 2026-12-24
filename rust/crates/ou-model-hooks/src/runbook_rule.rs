@@ -2,8 +2,12 @@
 //! scheduled maintenance rules, told apart by what triggers them, and each can match only on
 //! its own trigger's criteria: a condition on alert severities can never be true of an
 //! incident. Such a rule is refused instead of being saved as one that silently never runs.
+//!
+//! A rule starts its runbooks with nobody there, so whoever writes it names none that a block
+//! keeps them from running ([`crate::runbook_access`]).
 
 use crate::feed::columns;
+use crate::runbook_access::{check_runbooks_of_changed_rules, check_runbooks_of_new_rule};
 use async_trait::async_trait;
 use ou_db_pg::{CreateBy, DbError, HookContext, ModelHooks, OnCreate, OnUpdate, PgRow, UpdateBy};
 use serde_json::Value;
@@ -97,10 +101,11 @@ pub struct RunbookRuleHooks;
 impl ModelHooks for RunbookRuleHooks {
     async fn on_before_create(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
         assert_criteria_fit_trigger(create_by.data.get("triggerEntityType"), &create_by.data)?;
+        check_runbooks_of_new_rule(ctx, &create_by).await?;
         Ok(OnCreate::new(create_by))
     }
 
@@ -111,6 +116,7 @@ impl ModelHooks for RunbookRuleHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
+        check_runbooks_of_changed_rules(ctx, &mut update_by).await?;
         let data = &update_by.data;
         let changes_criteria = data.get("criteria").is_some_and(|value| !value.is_null())
             || CRITERIA.iter().any(|column| has_values(data, column));
