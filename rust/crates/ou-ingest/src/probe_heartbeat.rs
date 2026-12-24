@@ -25,10 +25,11 @@ use ou_cache::{
 use ou_monitor::monitor_keys::KeySecrets;
 use ou_monitor::probe_extras::{ProbePendingWork, ProbePendingWorkHints};
 use ou_monitor::probe_store::canonical_address;
+use ou_runtime::fleet_logs;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -643,8 +644,6 @@ pub struct ProbeHeartbeatStores {
     pub raised_log_level_override: Arc<Mutex<Option<Value>>>,
     /// In-memory interface addresses fallback (used when no PG pool is attached).
     pub local_interface_addresses: Arc<Mutex<HashMap<String, Vec<String>>>>,
-    /// In-memory fleet log lines fallback (used when no Valkey is attached / tests).
-    pub local_fleet_log_lines: Arc<Mutex<VecDeque<FleetProbeLogLine>>>,
     /// In-memory fleet process registry fallback (used when no Valkey is attached / tests).
     pub local_fleet_processes: Arc<Mutex<HashMap<String, FleetProbeProcess>>>,
 }
@@ -678,7 +677,6 @@ impl ProbeHeartbeatStores {
             self_monitoring: SelfMonitoringKeyReader::new(pool, secrets),
             raised_log_level_override: Arc::new(Mutex::new(None)),
             local_interface_addresses: Arc::new(Mutex::new(HashMap::new())),
-            local_fleet_log_lines: Arc::new(Mutex::new(VecDeque::new())),
             local_fleet_processes: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -867,17 +865,11 @@ impl ProbeHeartbeatStores {
         if lines.is_empty() {
             return;
         }
-        {
-            let mut guard = self.local_fleet_log_lines.lock();
-            for line in lines {
-                if guard.len() >= FLEET_LOG_STREAM_MAX_LENGTH as usize {
-                    guard.pop_front();
-                }
-                guard.push_back(line.clone());
-            }
-        }
-
         let Some(client) = &self.valkey else {
+            // This process answers for them, as for its own lines.
+            for line in lines {
+                fleet_logs::this_process().hold(line.held());
+            }
             return;
         };
         let mut normal_lines = Vec::new();
@@ -1482,7 +1474,21 @@ mod tests {
         // Global probe heartbeat writes fleet process and fleet log lines
         stores.record_alive_now(&probe_id, true, &body, now).await;
         assert_eq!(stores.local_fleet_processes.lock().len(), 1);
-        assert_eq!(stores.local_fleet_log_lines.lock().len(), 2);
+        let kept: Vec<_> = fleet_logs::this_process()
+            .lines()
+            .iter()
+            .filter(|line| {
+                line.sent_by
+                    .as_ref()
+                    .is_some_and(|by| (by.role, by.replica.as_str()) == ("probe", "g-host"))
+            })
+            .map(|line| (line.level, line.text.clone(), line.at.timestamp_millis()))
+            .collect();
+        let at = now.timestamp_millis();
+        assert_eq!(
+            kept,
+            [("WARN", "w".to_string(), at), ("INFO", "i".to_string(), at)]
+        );
 
         // Self-monitoring override, cache clear, raised log level from cache, pending work formatting
         stores

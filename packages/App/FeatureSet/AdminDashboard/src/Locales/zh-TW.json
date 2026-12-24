@@ -6599,6 +6599,7 @@
   "Every replica": "所有副本",
   "An error reference, such as 1a2b3c4d, or words in a line": "錯誤參考編號（例如 1a2b3c4d），或日誌行中的文字",
   "Valkey could not be read, so these are only the recent lines of the app process that answered, {{replica}}. Every process's lines are back once Valkey is.": "無法讀取 Valkey，因此這裡只顯示回應的 app 處理程序 {{replica}} 最近的日誌行。Valkey 恢復後，所有處理程序的日誌行就會回來。",
+  "This OneUptime runs without Valkey, so these are the warnings and errors {{replica}} logged since it started, and those its global probes sent it.": "此 OneUptime 在沒有 Valkey 的情況下執行，因此這裡顯示 {{replica}} 自啟動以來記錄的警告和錯誤，以及其全域探測器傳送給它的警告和錯誤。",
   "Every OneUptime process's warnings and errors of the last day: the app, the workers, ingest, the telemetry writers, the status pages, the global probes and the global Runner.": "過去一天內每個 OneUptime 處理程序的警告和錯誤：應用程式、背景工作程式、擷取服務、遙測寫入器、狀態頁面、全域探測器和全域 Runner。",
   "No lines match these filters.": "沒有符合這些篩選條件的日誌行。",
   "{{count}} lines, newest first.": "{{count}} 行，最新的排在最前面。",
