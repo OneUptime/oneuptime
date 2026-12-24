@@ -69,6 +69,10 @@ pub trait RecordOnCallPolicyStarter: Send + Sync {
         record_id: Uuid,
     ) -> Result<(), String>;
 
+    /// Pages for a change of a record what the server that wrote the change did not get to.
+    /// `change` is what that server queued with it.
+    async fn page_for_change(&self, change: &serde_json::Value) -> Result<(), String>;
+
     /// Whether the grouping rule that put an alert in its episode pages for the episode instead
     /// of each alert (`suppressAlertNotifications`): asked of an alert whose create ended before
     /// it said so. Starts what is left of an episode that was opened again for the alert, and one

@@ -84,6 +84,7 @@ mod reopened_episodes_pg;
 mod roles_of_paged_people_pg;
 mod rule_entries_pg;
 mod rule_patterns_pg;
+mod rules_on_change_pg;
 mod schedule_and_escalation;
 mod schedule_handoff_pg;
 mod schedule_layer_changes_pg;

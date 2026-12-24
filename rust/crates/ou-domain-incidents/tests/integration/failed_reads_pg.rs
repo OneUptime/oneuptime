@@ -133,6 +133,25 @@ async fn a_held_page_ends_only_when_its_policy_is_known_to_have_no_level() -> Te
     Ok(())
 }
 
+/// Has the working hours of an on-call rule begin in two hours.
+pub(crate) async fn outside_working_hours(w: &OnCallWorld, kind: Kind, rule: Uuid) -> TestResult {
+    let hour =
+        |from_now| json!({ "_type": "DateTime", "value": Utc::now() + Duration::hours(from_now) });
+    let hours = json!({ "_type": "RestrictionTimes", "value": {
+        "restictionType": "Daily",
+        "dayRestrictionTimes": { "startTime": hour(2), "endTime": hour(3) },
+        "weeklyRestrictionTimes": [] } });
+    run_sql(
+        w,
+        &format!(
+            r#"UPDATE "{}OnCallRule" SET "workingHours" = '{hours}', "workingHoursTimezone" = 'UTC'
+               WHERE "_id" = '{rule}'"#,
+            kind.table()
+        ),
+    )
+    .await
+}
+
 /// An incident about which a policy paged Ada, and pages again after five minutes, that `person`
 /// acknowledged, and the policy's run.
 async fn acknowledged_by(w: &OnCallWorld, person: Uuid) -> TestResult<(Uuid, Uuid)> {
@@ -365,22 +384,10 @@ async fn a_policy_that_could_not_be_started_is_started_by_the_next_try() -> Test
     let policy = w.policy("Payments", &[(&[ADA], 30)]).await?;
     let office = w.policy("Office", &[(&[BOB], 30)]).await?;
     let (when, critical) = ("Working Hours", Severity::Critical);
-    w.on_call_rule(Kind::Incident, "Office", when, critical, &[office])
+    let rule = w
+        .on_call_rule(Kind::Incident, "Office", when, critical, &[office])
         .await?;
-    let hour =
-        |from_now| json!({ "_type": "DateTime", "value": Utc::now() + Duration::hours(from_now) });
-    let hours = json!({ "_type": "RestrictionTimes", "value": {
-        "restictionType": "Daily",
-        "dayRestrictionTimes": { "startTime": hour(2), "endTime": hour(3) },
-        "weeklyRestrictionTimes": [] } });
-    run_sql(
-        &w,
-        &format!(
-            r#"UPDATE "IncidentOnCallRule"
-               SET "workingHours" = '{hours}', "workingHoursTimezone" = 'UTC'"#
-        ),
-    )
-    .await?;
+    outside_working_hours(&w, Kind::Incident, rule).await?;
     run_sql(
         &w,
         &format!(
