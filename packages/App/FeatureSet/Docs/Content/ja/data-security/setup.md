@@ -187,6 +187,8 @@ IAM のアクションにより、 **アクセス** は自身のポリシーで�
 - **OneUptime のワーカーから。** データストアの **設定** で、 **接続文字列** に `postgresql://reader:password@db.internal:5432/app` や、検索クラスターなら `https://reader:password@search.internal:9200` のような読み取りしかできない接続文字列を設定します。保存時に暗号化され、API から返されることはありません。読み取りだけができ、それ以外は何もできないユーザーを使ってください。OneUptime Cloud では、ワーカーが到達するのはインターネット上のアドレスだけです。
 - **ネットワーク内のプローブから。** **スキャン元プローブ** でプローブを選び、 **プローブ接続変数** に、そのプローブ上で接続文字列を保持している環境変数の名前を入力します。プローブはネットワークの内側からデータストアを読み取り、見つけたものだけを送り返します: 接続文字列が OneUptime に届くことはありません。プローブの実行方法は [カスタムプローブ](/docs/probe/custom-probe) を参照してください。以前のリリースのプローブにはデータベースだけが渡されます: 検索クラスターをスキャンするには、プローブを更新してください。
 
+A PostgreSQL or MySQL connection string asks for TLS, and says what is checked, as it does for Data Observability: see [TLS to PostgreSQL, Redshift and MySQL](/docs/data-observability/connect#tls-to-postgresql-redshift-and-mysql).
+
 ### 検索クラスターの接続文字列
 
 Elasticsearch と OpenSearch には独自の接続文字列がないため、OneUptime は curl が到達するとおりのクラスターのアドレスを受け取ります。アドレスに読み取り専用ユーザーを含めるか、アドレスの後に Elasticsearch の API キーを `id:key` の形式、または Elasticsearch が発行するエンコード済みの値で付けます:

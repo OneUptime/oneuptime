@@ -46,17 +46,17 @@ use chrono::{DateTime, Utc};
 use ou_database_agent::catalog::{
     is_busy, read_mysql_catalog, read_postgres_catalog, read_view_lineage_of, CatalogRead,
 };
+use ou_database_agent::connection_string::{
+    mysql_error, mysql_options, postgres_error, postgres_options,
+};
 use ou_database_agent::rows::{assemble_tables, read_check_rows, read_freshness_age, CheckValue};
 use ou_database_agent::session::{Param, ReadOnlySession, SessionError};
 use ou_database_agent::work::DatabaseAgentLineageEdge;
 use ou_http_kit::outbound_user_agent;
 use ou_security_connectors::transport::{ConnectorTransport, GuardedTransport};
 use serde_json::{json, Map, Value};
-use sqlx::mysql::MySqlConnectOptions;
-use sqlx::postgres::PgConnectOptions;
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
-use std::str::FromStr;
 use std::sync::Arc;
 
 /// The most tables one collection reads.
@@ -299,17 +299,6 @@ impl TableHealthCollectOptions {
             max_columns: MAX_COLUMNS_PER_COLLECTION,
             ..Self::default()
         }
-    }
-}
-
-/// The scheme MariaDB connection strings may use.
-fn without_mariadb_scheme(value: &str) -> String {
-    let trimmed = value.trim();
-    match trimmed.get(..10) {
-        Some(prefix) if prefix.eq_ignore_ascii_case("mariadb://") => {
-            format!("mysql://{}", &trimmed[10..])
-        }
-        _ => trimmed.to_string(),
     }
 }
 
@@ -682,34 +671,10 @@ where
     Err(failed.unwrap_or_else(|| SessionError("No database address to connect to.".to_string())))
 }
 
-/// Pins a parsed `MySqlConnectOptions` to the guard-approved IP addresses for its configured host
-/// while preserving the original hostname in `tls_sni_servername` (unless the caller already
-/// passed an explicit `tls-sni-servername` query override). Never weakens
-/// `MySqlSslMode::VerifyIdentity` when dialing the approved IP literal.
-fn pin_mysql_options(
-    options: MySqlConnectOptions,
-    approved: &ApprovedHosts,
-    has_explicit_sni: bool,
-) -> Result<(Vec<IpAddr>, MySqlConnectOptions), SessionError> {
-    let original_host = options
-        .get_host()
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .to_string();
-    let addresses = approved_addresses_of(approved, &original_host)?.to_vec();
-    let pinned = if has_explicit_sni {
-        options
-    } else {
-        options.tls_sni_servername(&original_host)
-    };
-    Ok((addresses, pinned))
-}
-
 /// How the session of a store's connection string is opened: at an address the egress guard
 /// approved for the host it names (`approved`), never by the name again, so a name that resolves
-/// elsewhere a moment later is never reached. Both PostgreSQL (`hostaddr`) and MySQL
-/// (`tls_sni_servername`) keep certificate hostname verification bound to the original host name
-/// when dialing the guard-approved IP literal.
+/// elsewhere a moment later is never reached. A certificate is checked for the host named all
+/// the same.
 pub(crate) async fn open_session(
     engine: &str,
     connection_string: &str,
@@ -719,8 +684,7 @@ pub(crate) async fn open_session(
         "postgresql" => {
             verify_postgres_hosts_approved("postgresql", connection_string, approved)
                 .map_err(SessionError)?;
-            let options =
-                PgConnectOptions::from_str(connection_string.trim()).map_err(SessionError::from)?;
+            let options = postgres_options(connection_string).await?;
             let addresses = resolve_postgres_approved_addresses(
                 "postgresql",
                 connection_string,
@@ -729,19 +693,17 @@ pub(crate) async fn open_session(
             )
             .map_err(SessionError)?;
             open_at_each(addresses, |address| {
-                ReadOnlySession::open_postgres(options.clone().hostaddr(address))
+                ReadOnlySession::open_postgres(options.clone().hostaddr(address), postgres_error)
             })
             .await
         }
         "mysql" => {
-            let normalized = without_mariadb_scheme(connection_string);
-            let options = MySqlConnectOptions::from_str(&normalized).map_err(SessionError::from)?;
-            let has_explicit_sni = url::Url::parse(&normalized)
-                .ok()
-                .is_some_and(|u| u.query_pairs().any(|(k, _)| k == "tls-sni-servername"));
-            let (addresses, pinned) = pin_mysql_options(options, approved, has_explicit_sni)?;
-            open_at_each(&addresses, |address| {
-                ReadOnlySession::open_mysql(pinned.clone().host(&address.to_string()))
+            let options = mysql_options(connection_string).await?;
+            let host = options.get_host().trim_matches(['[', ']']);
+            let addresses = approved_addresses_of(approved, host)?;
+            open_at_each(addresses, |address| {
+                let options = options.clone().host(&address.to_string());
+                ReadOnlySession::open_mysql(options, mysql_error)
             })
             .await
         }
@@ -1391,7 +1353,6 @@ mod tests {
     use ou_testkit::{DatabaseProtocol, TlsDatabase};
     use rustls::pki_types::pem::PemObject;
     use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-    use sqlx::mysql::MySqlSslMode;
     use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1510,58 +1471,43 @@ mod tests {
         }
     }
 
-    /// `sslmode=verify-ca`, and MySQL's `ssl-mode=VERIFY_CA`, check who signed a certificate and
-    /// not the name in it.
+    /// Whoever asks for TLS has the certificate checked, and hears which setting to change when
+    /// it is refused: a connection saved here names no file, so it trusts the public authorities
+    /// alone. Nobody gets a connection without TLS who asked for it.
     #[tokio::test]
-    async fn a_connection_that_checks_the_authority_alone_reads_the_database(
-    ) -> Result<(), TestError> {
+    async fn a_connection_string_asks_for_the_tls_it_asked_node_for() -> Result<(), TestError> {
         ou_runtime::choose_tls_cryptography();
         let ca = TestCa::new("Database CA")?;
-        let trusted = ca.pem_file()?;
+        let file = ca.pem_file()?;
+        let of_authority = format!("ssl-mode=VERIFY_CA&ssl-ca={}", file.path().display());
         let mut approved = ApprovedHosts::default();
-        approved.approve("127.0.0.1", vec![IpAddr::from([127, 0, 0, 1])]);
-        for (engine, scheme, protocol, settings, expected) in [
-            // A connection saved here names no file, so it trusts the public authorities alone.
-            (
-                "postgresql",
-                "postgres",
-                DatabaseProtocol::Postgres,
-                "sslmode=verify-ca".to_string(),
-                "certificate",
-            ),
-            (
-                "redshift",
-                "redshift",
-                DatabaseProtocol::Postgres,
-                "sslmode=verify-ca".to_string(),
-                "certificate",
-            ),
-            (
-                "mysql",
-                "mysql",
-                DatabaseProtocol::MySql,
-                "ssl-mode=VERIFY_CA".to_string(),
-                "certificate",
-            ),
-            (
-                "mysql",
-                "mysql",
-                DatabaseProtocol::MySql,
-                format!("ssl-mode=VERIFY_CA&ssl-ca={}", trusted.path().display()),
-                TlsDatabase::REFUSAL,
-            ),
+        approved.approve("shop.example.com", vec![IpAddr::from([127, 0, 0, 1])]);
+        let any_postgres = "Set sslmode=no-verify in the connection string to take any certificate";
+        let any_mysql = "Set ssl-mode=REQUIRED in the connection string to take any certificate";
+        for (engine, settings, expected) in [
+            ("postgresql", "sslmode=require", any_postgres),
+            ("postgresql", "sslmode=verify-ca", any_postgres),
+            ("postgresql", "ssl=true", any_postgres),
+            ("postgresql", "sslmode=no-verify", TlsDatabase::REFUSAL),
+            ("redshift", "sslmode=require", any_postgres),
+            ("redshift", "sslmode=no-verify", TlsDatabase::REFUSAL),
+            ("mysql", "ssl-mode=VERIFY_CA", any_mysql),
+            ("mysql", r#"ssl={"rejectUnauthorized":true}"#, any_mysql),
+            ("mysql", "ssl-mode=REQUIRED", TlsDatabase::REFUSAL),
+            // MySQL's own meaning: signed by that authority, for whatever name.
+            ("mysql", of_authority.as_str(), TlsDatabase::REFUSAL),
         ] {
-            let database =
-                TlsDatabase::start(protocol, ca.server_config(&["db.example.com"])?).await?;
-            let url = format!(
-                "{scheme}://reader:made-up@127.0.0.1:{}/shop?{settings}",
-                database.port()
-            );
-            let error =
-                collect_table_health(engine, &url, &approved, &TableHealthCollectOptions::new())
-                    .await
-                    .err()
-                    .ok_or("the database let someone in")?;
+            let protocol = match engine {
+                "mysql" => DatabaseProtocol::MySql,
+                _ => DatabaseProtocol::Postgres,
+            };
+            let tls = ca.server_config(&["db.example.com"])?;
+            let database = TlsDatabase::start(protocol, tls).await?;
+            let port = database.port();
+            let url = format!("{engine}://reader:made-up@shop.example.com:{port}/shop?{settings}");
+            let options = TableHealthCollectOptions::new();
+            let read = collect_table_health(engine, &url, &approved, &options).await;
+            let error = read.err().ok_or("the database let someone in")?;
             assert!(error.contains(expected), "{engine}?{settings}: {error}");
         }
         Ok(())
@@ -1569,29 +1515,19 @@ mod tests {
 
     #[tokio::test]
     async fn mysql_verify_identity_enforces_original_hostname_when_dialing_approved_ip() {
-        // 1. pin_mysql_options never downgrades VerifyIdentity to VerifyCa.
         let mut approved = ApprovedHosts::default();
         approved.approve("expected-host.example", vec![IpAddr::from([127, 0, 0, 1])]);
-        let parsed = MySqlConnectOptions::from_str(
-            "mysql://user:pass@expected-host.example:3306/db?ssl-mode=VERIFY_IDENTITY",
-        );
-        assert!(parsed.is_ok());
-        if let Ok(opts) = parsed {
-            let pinned = pin_mysql_options(opts, &approved, false);
-            assert!(pinned.is_ok());
-            if let Ok((addrs, opts)) = pinned {
-                assert_eq!(addrs, vec![IpAddr::from([127, 0, 0, 1])]);
-                assert!(matches!(opts.get_ssl_mode(), MySqlSslMode::VerifyIdentity));
-            }
-        }
 
-        // 2. Build a test CA and two CA-signed leaf certs: one for other-host.example, one for
+        // Build a test CA and two CA-signed leaf certs: one for other-host.example, one for
         // expected-host.example.
         let Ok(ca_key) = rcgen::KeyPair::generate() else {
             return;
         };
         let mut ca_params = rcgen::CertificateParams::default();
         ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        // A name of its own: a certificate with the name of its signer passes for self-signed.
+        let of_the_ca = &mut ca_params.distinguished_name;
+        of_the_ca.push(rcgen::DnType::CommonName, "Test CA");
         let Ok(ca_cert) = ca_params.self_signed(&ca_key) else {
             return;
         };
@@ -2120,15 +2056,6 @@ mod tests {
                 .is_err()
         );
 
-        // Explicit tls-sni-servername preserved by pin_mysql_options.
-        let mut approved = ApprovedHosts::default();
-        approved.approve("mysql.local", vec![IpAddr::from([127, 0, 0, 1])]);
-        if let Ok(opts) = MySqlConnectOptions::from_str(
-            "mysql://u:p@mysql.local:3306/db?tls-sni-servername=custom.sni",
-        ) {
-            assert!(pin_mysql_options(opts, &approved, true).is_ok());
-        }
-
         // 4. assemble_raw_tables warnings (table limit & column limit) + exclusions.
         let (assembled, warns) = assemble_raw_tables(
             vec![RawTable {
@@ -2387,12 +2314,8 @@ mod tests {
         .await;
         assert_eq!(ch_checks.ok().map(|r| r.len()), Some(1));
 
-        // 7. Extra helpers: without_mariadb_scheme, jdbc:sqlserver secret, url_user_info edge cases,
+        // 7. Extra helpers: jdbc:sqlserver secret, url_user_info edge cases,
         //    collect_table_health & read_check_values fast refusal paths.
-        assert_eq!(
-            without_mariadb_scheme("mariadb://u:p@h/d"),
-            "mysql://u:p@h/d"
-        );
         let jdbc_sec = connection_secrets("jdbc:sqlserver://u:myPass@h/d");
         assert!(jdbc_sec.iter().any(|s| s == "myPass"));
         assert!(url_user_info("1bad://u:p@h").is_none());
