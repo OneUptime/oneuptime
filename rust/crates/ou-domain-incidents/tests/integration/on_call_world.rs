@@ -457,6 +457,12 @@ impl OnCallWorld {
         let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(None);
         };
+        let pagers = pool_of(&pool);
+        Ok(Some(Self::on(db, pool, pagers).await?))
+    }
+
+    /// One on `db`, a fresh one, which it asks over `pool`, and what starts pages over `pagers`.
+    pub(crate) async fn on(db: TestPgDatabase, pool: PgPool, pagers: PgPool) -> TestResult<Self> {
         seed(&pool).await?;
         let dashboard = DashboardUrl::new(true, "oneuptime.example.com");
         let cache = Arc::new(LocalCacheBackend::new(500));
@@ -497,6 +503,7 @@ impl OnCallWorld {
                     "test-secret",
                     None,
                 )
+                .with_cache(Arc::clone(&cache) as Arc<dyn CacheBackend>)
                 .with_paging_feed(feed.clone())
                 .with_webhook_ssrf_policy(SsrfPolicy {
                     allow_private_networks: true,
@@ -506,7 +513,7 @@ impl OnCallWorld {
             )
         };
         let live = dispatcher_on(pool.clone());
-        let pager = dispatcher_on(pool_of(&pool));
+        let pager = dispatcher_on(pagers);
         let store: Arc<dyn OnCallStore> = Arc::new(
             PgOnCallStore::new(pool.clone(), "test-secret", None).with_paging_feed(feed.clone()),
         );
@@ -536,7 +543,7 @@ impl OnCallWorld {
         for (person, ..) in PEOPLE {
             world.notify(person, 0).await?;
         }
-        Ok(Some(world))
+        Ok(world)
     }
 
     /// Has `person` emailed `after_minutes` after a page of theirs, about every kind of record.
@@ -1095,6 +1102,15 @@ impl OnCallWorld {
         if at > Utc::now() + Duration::minutes(1) {
             self.levels_paged().await?;
         }
+        self.run_job_whatever_is_under_way(at, has_passed).await
+    }
+
+    /// The same, also while a level is under way whose job could not finish it.
+    pub(crate) async fn run_job_whatever_is_under_way(
+        &self,
+        at: DateTime<Utc>,
+        has_passed: &(dyn Fn() -> bool + Send + Sync),
+    ) -> TestResult {
         execute_pending_runs(
             ExecutePendingDeps {
                 pool: &self.pool,

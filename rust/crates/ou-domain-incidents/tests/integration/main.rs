@@ -41,6 +41,7 @@ mod oncall;
 mod owner_reminders_pg;
 mod page_again_pg;
 mod pages_side_by_side_pg;
+mod pages_while_postgres_is_silent_pg;
 mod paging_feed_pg;
 mod paging_ladder_pg;
 mod pg_rows;
