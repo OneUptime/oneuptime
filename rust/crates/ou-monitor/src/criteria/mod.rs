@@ -27,6 +27,7 @@
 pub(crate) mod recovery;
 pub mod types;
 
+pub(crate) use self::per_series::{standing_of_each_series, LeftOut, SeriesStanding};
 pub use self::recovery::SeriesOfCheck;
 use self::types::{
     device_says_nothing_of, every_series_times, extra_check_on, find_disk_metric,
@@ -39,8 +40,8 @@ use crate::anomaly::hour_baseline::BaselineWindow;
 use crate::anomaly::settings::AnomalySettings;
 use crate::claimed_monitor::WEBSITE;
 use crate::evaluation_summary::{
-    MonitorEvaluationCriteriaResult, MonitorEvaluationFilterResult, MonitorEvaluationSeries,
-    MonitorEvaluationSeriesRow, MonitorEvaluationSummary,
+    MonitorEvaluationCriteriaResult, MonitorEvaluationEvent, MonitorEvaluationFilterResult,
+    MonitorEvaluationSeries, MonitorEvaluationSeriesRow, MonitorEvaluationSummary,
 };
 use crate::evidence_redaction::redact_url;
 use crate::grouping::{compute_series_fingerprint, WHOLE_MONITOR_FINGERPRINT};
@@ -184,6 +185,9 @@ pub struct StepVerdict {
     /// The series behind the monitor's status once the check is acted on, for the next one to
     /// wait for; `None` when no list of them is kept (`seriesBehindStatus`).
     pub series_behind_status: Option<Vec<String>>,
+    /// The series with an incident or alert open that the check found and could not judge, by
+    /// fingerprint: it stays open.
+    pub series_not_judged: Vec<String>,
 }
 
 /// The monitor a check is judged for, and when (certificate expiry is

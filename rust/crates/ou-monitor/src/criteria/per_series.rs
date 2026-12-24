@@ -6,7 +6,9 @@
 //! - `behind_status`: which of them a monitor keeps its status for;
 //! - `device_parts`: the parts of a network device;
 //! - `grouped`: the series and groups of a telemetry query;
-//! - `series_gone`: a metric query that found no series at all.
+//! - `left_out`: what a check does not carry of what its query found;
+//! - `series_gone`: a metric query that found no series at all;
+//! - `standing`: what each series is to its monitor, when there are more than a check carries.
 //!
 //! Whether a monitor is judged so says its configuration, not what one check of it found: a
 //! device whose ports could not be read is still judged on every criteria.
@@ -18,15 +20,19 @@ use std::collections::HashMap;
 mod behind_status;
 mod device_parts;
 mod grouped;
+mod left_out;
 mod series_gone;
+mod standing;
 
 use behind_status::{wait_for_series_behind_status, JudgedOn};
 use device_parts::parts_of_device;
 use grouped::judge_step_grouped_check;
+pub(crate) use left_out::LeftOut;
 use series_gone::NO_SERIES_MET_IT;
 pub(crate) use series_gone::{
     counts_missing_series_as_zero, RESOURCE_STILL_REPORTS, SILENT_SERIES,
 };
+pub(crate) use standing::{standing_of_each_series, SeriesStanding};
 
 /// How many disks one criteria is judged on at most, and how many ports, how many optics and how
 /// many rows of each table: every kind is counted on its own, so a switch with more ports than
@@ -613,7 +619,7 @@ async fn judge_step_part_by_part(
         });
         Some(series.collect())
     };
-    write_down_series(input, out, criteria, rows, &judged_on);
+    write_down_series(input, out, criteria, rows, &judged_on, LeftOut::default());
     Ok(())
 }
 
@@ -641,19 +647,30 @@ fn named_finding(heading: &str, name: &str, finding: &str) -> String {
 
 /// Puts what was judged series by series in the verdict and in the summary of the evaluation.
 /// `rows` are those of the Series card; `None` for a check that has nothing to show there.
+/// `left_out` are the series that the check does not carry.
 fn write_down_series(
     input: &PerSeriesStepInput<'_>,
     out: &mut PerSeriesStepOut<'_>,
     mut criteria: Vec<CriteriaOverSeries<'_>>,
     rows: Option<Vec<MonitorEvaluationSeriesRow>>,
     judged_on: JudgedOn<'_>,
+    left_out: LeftOut,
 ) {
     let behind = wait_for_series_behind_status(input, &mut criteria, judged_on);
     let default_status = default_status(input);
     out.verdict.per_series_mode = true;
-    out.summary.series_judged = rows.as_ref().map(Vec::len);
-    out.summary.series =
-        rows.map(|rows| series_card(rows, &criteria, default_status.as_deref(), &behind.keeping));
+    let carried = rows.as_ref().map(Vec::len);
+    let beside = left_out.judged_beside(carried.unwrap_or(0));
+    out.summary.series_judged = carried.map(|carried| carried + beside);
+    out.summary.series = rows.map(|rows| {
+        let default_status = default_status.as_deref();
+        let card = series_card(rows, &criteria, default_status, &behind.keeping);
+        MonitorEvaluationSeries {
+            count: card.count + beside,
+            ..card
+        }
+    });
+    out.verdict.series_not_judged = left_out.open;
     out.verdict.series_keeping_status = behind.keeping;
     out.verdict.series_behind_status = behind.after;
     for judged in criteria {
