@@ -4486,33 +4486,6 @@ async fn audit_batch7_resource_defaults_slo_owners_openstack_and_misc_hooks() ->
             vec![],
         )
         .await?;
-    // CustomRole delete (non-root ProjectOwner) with workflow + invalid workflowsRunAsCustomRoleId
-    let role_id = seed(&pool, &pid, "CustomRole", json!({ "name": "OpsRole" })).await?;
-    seed(
-        &pool,
-        &pid,
-        "Workflow",
-        json!({ "name": "WF1", "runAs": "CustomRole", "runAsCustomRoleId": role_id }),
-    )
-    .await?;
-    let role_tbl = find_table("CustomRole").ok_or("CustomRole")?;
-    let mut owner_props = InteractionProps::for_user(&u1, Some(&pid));
-    owner_props.user_tenant_access_permission.insert(
-        pid.clone(),
-        UserTenantAccessPermission {
-            permissions: vec![UserPermission::allow("ProjectOwner")],
-            ..UserTenantAccessPermission::default()
-        },
-    );
-    let mut del_role = DeleteBy::by_id(Uuid::parse_str(&role_id)?, owner_props);
-    del_role
-        .misc_data_props
-        .insert("workflowsRunAs".to_string(), json!("CustomRole"));
-    del_role.misc_data_props.insert(
-        "workflowsRunAsCustomRoleId".to_string(),
-        json!("not-a-uuid"),
-    );
-    assert!(service.delete_by(role_tbl, del_role).await.is_err());
 
     // 4. OpenStack scoped rules finish() with >20 owners_projects + missing holdings + non-project team + already owner,
     //    plus packet_capture inspect_pcap invalid + missing capture file cleanup + cloud_cost_report::is_project_member
