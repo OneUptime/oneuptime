@@ -1,12 +1,12 @@
-//! A command for a resource AI agent is judged before it is queued, as Node's chokepoint judged it
-//! (`InfrastructureInvestigationToolkit`, `ResourceCommandJobRunner`), over a real PostgreSQL
-//! (`OU_TEST_PG_URL`; skipped without it unless `OU_TEST_REQUIRE_SERVICES=1`): what the agent's
-//! own policy denies is never queued, an investigation queues no change, and the job carries the
-//! policy's tier, never the one it was asked with.
+//! A command for an AI agent is judged before it is queued, as Node's chokepoints judged it
+//! (`KubectlInvestigationToolkit`, `InfrastructureInvestigationToolkit`, `RunnerJobService`), over
+//! a real PostgreSQL (`OU_TEST_PG_URL`; skipped without it unless `OU_TEST_REQUIRE_SERVICES=1`):
+//! what the agent's own policy denies is never queued, an investigation queues no change, and the
+//! job carries the command and the tier as the policy reads them.
 
-use ou_ai::enqueue_resource_command_job;
-use ou_ai::toolbox::EnqueueResourceCommandJobRequest;
-use serde_json::Value;
+use ou_ai::toolbox::{EnqueueKubectlJobRequest, EnqueueResourceCommandJobRequest};
+use ou_ai::{enqueue_kubectl_job, enqueue_resource_command_job};
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -44,7 +44,6 @@ async fn queue(
     pool: &PgPool,
     (project, host): (Uuid, Uuid),
     command: &str,
-    tier: &str,
     allow_writes: bool,
 ) -> Result<Uuid, String> {
     enqueue_resource_command_job(
@@ -60,7 +59,6 @@ async fn queue(
                 "AiInvestigation"
             }
             .to_string(),
-            tier: tier.to_string(),
             ai_run_id: None,
             suggestion_id: None,
             timeout_in_ms: None,
@@ -90,13 +88,13 @@ async fn a_resource_command_is_judged_by_its_agents_policy_before_it_is_queued()
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let at = docker_host(&pool).await?;
 
-    // What the agent's policy denies is never queued, whatever tier it was asked with.
+    // What the agent's policy denies is never queued.
     for command in [
         "docker inspect --type container --format '{{json .Config.Env}}' web",
         "docker exec web cat /run/secrets/db",
         "docker -H tcp://203.0.113.9:2375 ps",
     ] {
-        let refused = queue(&pool, at, command, "Read", false).await;
+        let refused = queue(&pool, at, command, false).await;
         assert!(
             refused.as_ref().is_err_and(|error| error
                 .starts_with("Refused by the Docker host command policy: ")
@@ -105,18 +103,18 @@ async fn a_resource_command_is_judged_by_its_agents_policy_before_it_is_queued()
         );
     }
 
-    // An investigation reads: a change is not queued for it, even asked as a read.
-    let change = queue(&pool, at, "docker restart web", "Read", false).await;
+    // An investigation reads: a change is not queued for it.
+    let change = queue(&pool, at, "docker restart web", false).await;
     assert_eq!(
         change,
         Err("\"docker restart web\" would change this Docker host (SafeWrite) and this is a read-only investigation, so it was NOT run. If a change is the fix, put it in your Suggested next steps for a human.".to_string())
     );
     assert_eq!(queued(&pool).await?, 0);
 
-    // A read is queued as one; a fix's change carries the policy's tier, not the caller's.
-    let read = queue(&pool, at, "docker ps", "Read", false).await?;
+    // A read is queued as one, and a fix's change with the tier the policy gives it.
+    let read = queue(&pool, at, "docker ps", false).await?;
     assert_eq!(queued_tier(&pool, read).await?.as_deref(), Some("Read"));
-    let fix = queue(&pool, at, "docker restart web", "Read", true).await?;
+    let fix = queue(&pool, at, "docker restart web", true).await?;
     assert_eq!(queued_tier(&pool, fix).await?.as_deref(), Some("SafeWrite"));
     assert_eq!(queued(&pool).await?, 2);
     Ok(())
@@ -169,7 +167,6 @@ async fn queue_on(
                 "AiInvestigation"
             }
             .to_string(),
-            tier: "Read".to_string(),
             ai_run_id: None,
             suggestion_id: None,
             timeout_in_ms: None,
@@ -252,10 +249,10 @@ async fn a_cloud_command_is_one_operation_of_the_catalog_and_is_queued_as_the_po
     assert_eq!(payload["program"], "cloud");
     assert_eq!(
         payload["args"],
-        serde_json::json!(["recent-events", service, "--limit", "5"])
+        json!(["recent-events", service, "--limit", "5"])
     );
     assert_eq!(
-        payload["command"],
+        payload["displayCommand"],
         format!("cloud recent-events {service} --limit 5")
     );
     assert_eq!(payload["tier"], "Read");
@@ -268,5 +265,156 @@ async fn a_cloud_command_is_one_operation_of_the_catalog_and_is_queued_as_the_po
     )
     .await?;
     assert_eq!(queued_payload(&pool, fix).await?["tier"], "RiskyWrite");
+    Ok(())
+}
+
+/// A cluster and a host with their agents connected, AI investigation on.
+async fn cluster_and_host(pool: &PgPool) -> TestResult<(Uuid, Uuid, Uuid)> {
+    let (project, cluster, host) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query(r#"INSERT INTO "Project" (_id, version, name, slug, "enableAi") VALUES ($1, 1, 'Acme', 'acme', TRUE)"#)
+        .bind(project)
+        .execute(pool)
+        .await?;
+    sqlx::query(
+        r#"INSERT INTO "KubernetesCluster" (_id, version, "projectId", name, slug, "clusterIdentifier", "isAiInvestigationEnabled")
+           VALUES ($1, 1, $2, 'prod', 'prod', 'prod', TRUE)"#,
+    )
+    .bind(cluster)
+    .bind(project)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "KubernetesAiAgent" (version, "projectId", "kubernetesClusterId", "connectionStatus", "lastAliveAt")
+           VALUES (1, $1, $2, 'connected', now())"#,
+    )
+    .bind(project)
+    .bind(cluster)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Host" (_id, version, "projectId", name, slug, "hostIdentifier", "isAiInvestigationEnabled")
+           VALUES ($1, 1, $2, 'web-1', 'web-1', 'web-1', TRUE)"#,
+    )
+    .bind(host)
+    .bind(project)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "ResourceAiAgent" (version, "projectId", "resourceType", "resourceId", "resourceIdentifier", "connectionStatus", "lastAliveAt")
+           VALUES (1, $1, 'Host', $2, 'web-1', 'connected', now())"#,
+    )
+    .bind(project)
+    .bind(host)
+    .execute(pool)
+    .await?;
+    Ok((project, cluster, host))
+}
+
+/// Queues what an investigation reads with kubectl.
+async fn look_with_kubectl(
+    pool: &PgPool,
+    project_id: Uuid,
+    cluster_id: Uuid,
+    command: &str,
+) -> Result<Uuid, String> {
+    enqueue_kubectl_job(
+        pool,
+        EnqueueKubectlJobRequest {
+            project_id,
+            cluster_id,
+            command: command.to_string(),
+            origin: "AiInvestigation".to_string(),
+            ai_run_id: None,
+            suggestion_id: None,
+            timeout_in_ms: None,
+            allow_writes: false,
+        },
+    )
+    .await
+    .map(|job| job.job_id)
+}
+
+#[tokio::test]
+async fn a_read_with_a_quoted_argument_reaches_its_agent_in_whole_words() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project, cluster, host) = cluster_and_host(&pool).await?;
+
+    for (command, args) in [
+        (
+            "kubectl get events -n shop --sort-by='.lastTimestamp'",
+            vec!["get", "events", "-n", "shop", "--sort-by=.lastTimestamp"],
+        ),
+        (
+            "kubectl get pods -n shop -l 'app in (cart, checkout)'",
+            vec!["get", "pods", "-n", "shop", "-l", "app in (cart, checkout)"],
+        ),
+        (
+            r#"get pods -o jsonpath='{range .items[?(@.status.restarts>3)]}{.metadata.name}{"\n"}{end}'"#,
+            vec![
+                "get",
+                "pods",
+                "-o",
+                r#"jsonpath={range .items[?(@.status.restarts>3)]}{.metadata.name}{"\n"}{end}"#,
+            ],
+        ),
+        // A word like any other, where it names no Secret.
+        (
+            "kubectl logs deployment/secret-santa -n shop --tail=50",
+            vec!["logs", "deployment/secret-santa", "-n", "shop", "--tail=50"],
+        ),
+    ] {
+        let job = look_with_kubectl(&pool, project, cluster, command)
+            .await
+            .map_err(|error| format!("{command}: {error}"))?;
+        let payload = queued_payload(&pool, job).await?;
+        assert_eq!(payload["args"], json!(args), "{command}");
+        assert_eq!(payload["tier"], "Read", "{command}");
+        assert_eq!(payload["clusterIdentifier"], "prod");
+        assert!(payload["displayCommand"]
+            .as_str()
+            .is_some_and(|shown| shown.starts_with("kubectl ")));
+    }
+    let journal = queue_on(
+        &pool,
+        (project, host),
+        "Host",
+        "journalctl -u nginx -g 'timeout|refused' -n 100",
+        false,
+    )
+    .await?;
+    let payload = queued_payload(&pool, journal).await?;
+    assert_eq!(payload["program"], "journalctl");
+    assert_eq!(
+        payload["args"],
+        json!(["-u", "nginx", "-g", "timeout|refused", "-n", "100"])
+    );
+    assert_eq!(
+        payload["displayCommand"],
+        "journalctl -u nginx -g 'timeout|refused' -n 100"
+    );
+    let so_far = queued(&pool).await?;
+
+    // A shell's own characters are no part of a command, and the run is told what to do instead.
+    for (command, why) in [
+        (
+            "kubectl get pods -n shop | grep cart",
+            "Refused by the kubectl policy: The command contains a pipe (|): pipes and redirects are not supported; run one command.",
+        ),
+        (
+            "kubectl get secrets -n shop",
+            "Refused by the kubectl policy: ",
+        ),
+        (
+            "kubectl delete pod cart-1 -n shop",
+            "\"kubectl delete pod cart-1 -n shop\" would change the cluster (SafeWrite) and this is a read-only investigation, so it was NOT run.",
+        ),
+    ] {
+        let refused = look_with_kubectl(&pool, project, cluster, command).await;
+        assert!(
+            refused.as_ref().is_err_and(|error| error.starts_with(why)),
+            "{command}: {refused:?}"
+        );
+    }
+    assert_eq!(queued(&pool).await?, so_far);
     Ok(())
 }
