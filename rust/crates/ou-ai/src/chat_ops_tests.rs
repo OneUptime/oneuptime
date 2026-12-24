@@ -255,7 +255,6 @@ async fn live_chat_ai_answerer_covers_gates_channel_lookup_tools_refusals_and_su
         )
         .with_external_mcp(None)
         .with_dashboard_url(Some("https://app.example.com/dashboard".to_string()))
-        .with_product_name("AcmeOps")
     };
 
     let disabled = make_answerer(MockChatLlm {

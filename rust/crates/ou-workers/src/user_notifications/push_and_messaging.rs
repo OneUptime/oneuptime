@@ -4,6 +4,7 @@ use chrono::Utc;
 use ou_db_pg::announce_insert;
 use ou_delivery_ledger::{DeliveryChannel, DeliveryConfig, DeliveryDispatch, DeliveryProvider};
 use ou_notifications::email_log::clip_text;
+use ou_notifications::installation_brand;
 use ou_notifications::messaging_push::{
     send_signed_webhook, telegram_failure_reason, whatsapp_failure_reason, ExpoPushTarget,
     TelegramMessage,
@@ -158,8 +159,10 @@ impl ChannelDispatcher {
         presentation: &PushPresentation,
         delivery: &mut DeliveryDispatch,
     ) -> ChannelDeliveryOutcome {
-        let title = target.title.clone();
-        let body = target.body.clone();
+        // Named here already, so that its log says what is sent.
+        let brand = installation_brand();
+        let title = brand.text(&target.title).into_owned();
+        let body = brand.text(&target.body).into_owned();
         let device_token = target.to.clone();
         let vapid_keys = if ou_notifications::push_support::classify_push_device_type(
             device_type,

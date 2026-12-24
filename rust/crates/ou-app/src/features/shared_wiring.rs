@@ -33,6 +33,7 @@ use ou_domain_platform::status_page_subscribers::NewSubscriberMessages;
 use ou_model_hooks::record_entries::RecordFeeds;
 use ou_model_hooks::{DashboardUrl, ScheduleRosterRefresher};
 use ou_notifications::on_call_pages::OnCallPages;
+use ou_notifications::InstallationBrand;
 use ou_telemetry::inventory;
 
 use super::ai_and_analytics::{
@@ -197,6 +198,7 @@ impl SharedWiring {
     /// the inventories read. Nothing here waits for a datastore.
     pub(crate) fn build(parts: WiringParts<'_>) -> Self {
         set_white_label_gate(parts.edition);
+        set_installation_brand(parts.edition);
         configure_inventories(parts.env, parts.datastores);
 
         let ai = build_ai_core(parts);
@@ -378,6 +380,25 @@ fn set_white_label_gate(edition: &Edition) {
         module
             .as_ref()
             .is_some_and(|module| module.is_white_label_allowed())
+    }));
+}
+
+/// Has the text messages, calls and push messages, the chat apps and the pages a message links to
+/// name the installation as its license allows it to. The Enterprise module is asked each time;
+/// the Community Edition has none, and goes by OneUptime's name.
+fn set_installation_brand(edition: &Edition) {
+    let module = edition.module().map(Arc::clone);
+    ou_notifications::set_installation_brand(Arc::new(move || {
+        let branding = module
+            .as_ref()
+            .and_then(|module| module.held_product_branding())
+            .unwrap_or_default()
+            .sanitized();
+        InstallationBrand {
+            product_name: branding.product_name,
+            logo_url: branding.logo_url,
+            icon_url: branding.favicon_url,
+        }
     }));
 }
 
