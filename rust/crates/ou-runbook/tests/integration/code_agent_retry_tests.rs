@@ -28,6 +28,7 @@ use ou_runbook::{
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use tempfile::TempDir;
+use tokio::time::Instant;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -56,6 +57,7 @@ struct Server {
     respond: Respond,
     sent: Mutex<Vec<Sent>>,
     kept_alive: Mutex<Vec<String>>,
+    kept_alive_at: Mutex<Vec<Instant>>,
 }
 
 impl fmt::Debug for Server {
@@ -72,6 +74,7 @@ impl Server {
             respond: Box::new(respond),
             sent: Mutex::new(Vec::new()),
             kept_alive: Mutex::new(Vec::new()),
+            kept_alive_at: Mutex::new(Vec::new()),
         })
     }
 
@@ -135,6 +138,7 @@ impl CodeAgentServer for Server {
 
     async fn keep_run_alive(&self, task_id: &str) {
         self.kept_alive.lock().push(task_id.to_string());
+        self.kept_alive_at.lock().push(Instant::now());
     }
 
     async fn open_pull_request(
@@ -601,6 +605,43 @@ async fn a_command_that_runs_long_keeps_the_run_alive() -> TestResult {
         !server.kept_alive.lock().is_empty(),
         "the run was never kept alive while its command ran"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_build_that_is_silent_for_a_quarter_of_an_hour_keeps_the_run_alive() -> TestResult {
+    let workspace = workspace(&[])?;
+    let copy = WorkingCopy::open(workspace.path()).await?;
+    let server = Server::scripted([refused(400, Some("ProviderRejected"), "No repair today.")]);
+    let (agent, _waits) = agent(server.clone());
+    let ctx = CodeFixTaskContext {
+        build_command: Some("sleep 3600".to_string()),
+        ..context()
+    };
+    // From here on the clock jumps to the next thing that is waited for.
+    tokio::time::pause();
+    let begun = Instant::now();
+
+    let verified = agent.verify_with_repairs(&ctx, &copy, "Fix it").await;
+
+    // The build ran for as long as it may.
+    let output = verified.output_tail.unwrap_or_default();
+    assert!(
+        output.contains(
+            "(The build command was killed after exceeding the 900s verification timeout.)"
+        ),
+        "{output}"
+    );
+    // The killed command takes a moment of its own to end, in which the clock goes on jumping.
+    let after: Vec<u64> = server
+        .kept_alive_at
+        .lock()
+        .iter()
+        .map(|at| at.duration_since(begun).as_secs() / 60)
+        .take_while(|minutes| *minutes < 15)
+        .collect();
+    assert_eq!(after, [2, 4, 6, 8, 10, 12, 14]);
+    assert!(server.kept_alive.lock().iter().all(|id| id == "task-1"));
     Ok(())
 }
 
