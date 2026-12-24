@@ -40,6 +40,8 @@ enum Watches {
     Website,
     /// Every disk of a server.
     Disks,
+    /// The same, and its processor, which a check names "".
+    DisksAndCpu,
     /// A metric of every host.
     Hosts,
 }
@@ -47,7 +49,7 @@ enum Watches {
 impl Watches {
     fn monitor_type(self) -> &'static str {
         match self {
-            Self::Cpu | Self::Disks => "Server",
+            Self::Cpu | Self::Disks | Self::DisksAndCpu => "Server",
             Self::Website => "Website",
             Self::Hosts => "Host",
         }
@@ -64,7 +66,7 @@ impl Watches {
                 "checkOn": "Response Time (in ms)", "filterType": filter_type,
                 "value": value * 10,
             }),
-            Self::Disks => json!({
+            Self::Disks | Self::DisksAndCpu => json!({
                 "checkOn": "Disk Usage (in %)", "filterType": filter_type, "value": value,
                 "serverMonitorOptions": { "diskPath": "*" },
             }),
@@ -192,12 +194,17 @@ impl Watched {
                     .evaluate_server_monitor(&check, None, now)
                     .await?
             }
-            Watches::Disks => {
+            Watches::Disks | Watches::DisksAndCpu => {
                 let disks: Vec<Value> = found
                     .iter()
+                    .filter(|(disk, _)| !disk.is_empty())
                     .map(|(disk, value)| json!({ "diskPath": disk, "percentUsed": value }))
                     .collect();
-                let check = report(json!({ "diskMetrics": disks }));
+                let mut measured = json!({ "diskMetrics": disks });
+                if let Some((_, used)) = found.iter().find(|(disk, _)| disk.is_empty()) {
+                    measured["cpuMetrics"] = json!({ "percentUsed": used, "cores": 2 });
+                }
+                let check = report(measured);
                 self.evaluator
                     .evaluate_server_monitor(&check, None, now)
                     .await?
@@ -384,6 +391,77 @@ async fn the_log_says_what_a_monitor_waits_for() -> TestResult {
         healthy.contains("Disk: /data met a criteria that changed the monitor's status"),
         "{healthy}"
     );
+    Ok(())
+}
+
+/// Issues #17822 and #18228: a server that judges each of its disks has one incident for its
+/// processor, and waits for that as for each of the disks.
+#[tokio::test]
+async fn a_server_waits_for_its_processor_as_for_each_of_its_disks() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let filters = |filter_type: &str, value: u32| {
+        let of = [Watches::Disks, Watches::Cpu];
+        of.map(|watches| watches.filter(filter_type, value))
+    };
+    let incident = json!([{
+        "id": "incident", "title": "Full", "description": "",
+        "autoResolveIncident": true, "incidentSeverityId": INCIDENT_SEVERITY,
+    }]);
+    let that_opens = |mut criteria: Value| {
+        criteria["createIncidents"] = json!(true);
+        criteria["incidents"] = incident.clone();
+        criteria
+    };
+    let [disk_full, busy] = filters("Greater Than", 90);
+    let mut either = that_opens(criteria("Full", OFFLINE, json!(null)));
+    either["filterCondition"] = json!("Any");
+    either["filters"] = json!([disk_full, busy]);
+    let mut healthy = criteria("Healthy", ONLINE, json!(null));
+    healthy["filters"] = json!(filters("Less Than Or Equal To", 81));
+
+    // One criteria for both, and one for each of them.
+    let disk = that_opens(criteria("Disk", OFFLINE, disk_full));
+    let processor = that_opens(criteria("Processor", OFFLINE, busy));
+    for criteria in [
+        vec![either, healthy.clone()],
+        vec![disk, processor, healthy],
+    ] {
+        let monitor = Watched::by(&pool, Watches::DisksAndCpu, &criteria).await?;
+        let before = monitor.open("Incident").await?;
+        for (processor, data, open, is_offline) in [
+            (20, 20, 0, false),
+            (96, 20, 1, true),
+            (89, 20, 0, true),
+            (96, 95, 2, true),
+            (89, 95, 1, true),
+            (89, 85, 0, true),
+            // The one is back, and the other is not.
+            (80, 85, 0, true),
+            (80, 80, 0, false),
+            (89, 85, 0, false),
+        ] {
+            monitor
+                .finds(&[("", processor), ("/data", data), ("/", 20)])
+                .await?;
+            let when = format!("{} criteria, {processor}, {data}", criteria.len());
+            let opened = monitor.open("Incident").await? - before;
+            assert_eq!(opened, open, "{when}");
+            assert_eq!(monitor.is_offline().await?, is_offline, "{when}");
+            let (kept, _) = monitor.last_said()?;
+            let waits = match (processor, data) {
+                (89, 20) => Some("the server or device itself"),
+                (89, 85) if is_offline => Some("Disk: /data; the server or device itself"),
+                (80, 85) => Some("Disk: /data"),
+                _ => None,
+            };
+            let waits = waits.map(|what| {
+                format!(
+                    "The monitor keeps its status: it waits for {what} to meet a criteria that brings it back."
+                )
+            });
+            assert_eq!(kept, waits, "{when}");
+        }
+    }
     Ok(())
 }
 

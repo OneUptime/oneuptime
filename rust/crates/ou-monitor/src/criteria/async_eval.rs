@@ -236,6 +236,15 @@ impl JudgedCriteria {
     }
 }
 
+/// What a check made of one filter of a criteria.
+pub(super) struct JudgedFilter<'a> {
+    pub(super) filter: &'a Map<String, Value>,
+    pub(super) judgement: CheckJudgement,
+    /// `false` for one that the monitor's log only shows: it is not about what the criteria is
+    /// judged on.
+    pub(super) counts: bool,
+}
+
 /// Judges every filter of a criteria.
 pub(super) async fn judge_criteria_async(
     ctx: &AsyncJudgeContext<'_>,
@@ -246,7 +255,11 @@ pub(super) async fn judge_criteria_async(
     let filters = filters.into_iter().flatten().filter_map(Value::as_object);
     let mut judged = Vec::new();
     for filter in filters {
-        judged.push((filter, judge_filter_async(ctx, input, filter).await?));
+        judged.push(JudgedFilter {
+            filter,
+            judgement: judge_filter_async(ctx, input, filter).await?,
+            counts: true,
+        });
     }
     Ok(sum_up(
         criteria,
@@ -259,19 +272,24 @@ pub(super) async fn judge_criteria_async(
 pub(super) fn sum_up(
     criteria: &Map<String, Value>,
     condition: &str,
-    filters: Vec<(&Map<String, Value>, CheckJudgement)>,
+    filters: Vec<JudgedFilter<'_>>,
 ) -> JudgedCriteria {
     let filter_condition = match condition {
         "Any" => "Any".to_string(),
         _ => "All".to_string(),
     };
-    let filter_count = filters.len();
-    let mut filter_results = Vec::with_capacity(filter_count);
+    let filter_count = filters.iter().filter(|filter| filter.counts).count();
+    let mut filter_results = Vec::with_capacity(filters.len());
     let mut met_findings: Vec<String> = Vec::new();
     let mut unread_count = 0;
-    for (filter, judgement) in filters {
-        unread_count += usize::from(judgement.is_unread);
-        if judgement.is_met {
+    for JudgedFilter {
+        filter,
+        judgement,
+        counts,
+    } in filters
+    {
+        unread_count += usize::from(counts && judgement.is_unread);
+        if counts && judgement.is_met {
             met_findings.push(judgement.message.clone());
         }
         filter_results.push(MonitorEvaluationFilterResult {
