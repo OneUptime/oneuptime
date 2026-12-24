@@ -9,11 +9,15 @@
 //!   `TurnOffDataType`, `AddScanExclusion`, `AddDataType`, and `FixTelemetryLeaksInCode`.
 
 use crate::common::TestResult;
+use crate::issue_group_ai::insert_gitlab_repo;
 use crate::support::{refused, Platform};
 use async_trait::async_trait;
 use axum::http::StatusCode;
 use ou_ai::store::{LlmLogRecord, LlmLogStatus};
 use ou_ai::{AiLogRequest, AiLogResponse, ProjectLlm};
+use ou_code_host::hosts::http::{
+    CodeHostHttpError, CodeHostHttpRequest, CodeHostHttpResponse, CodeHostTransport,
+};
 use ou_db_pg::DbError;
 use ou_domain_platform::data_security::ai::audit_evidence::EVIDENCE_NOTHING_TO_DRAFT_MESSAGE;
 use ou_domain_platform::data_security::ai::data_type_action::ADD_DATA_TYPE_FROM_FORM_MESSAGE;
@@ -24,7 +28,7 @@ use ou_domain_platform::data_security::ai::impact_assessment::NOT_NEEDED_MESSAGE
 use ou_domain_platform::data_security::ai::telemetry_fixes::TELEMETRY_FIX_UNDO_REFUSED_MESSAGE;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -814,5 +818,139 @@ async fn proposal_actions_approve_and_undo_for_scan_tuning_custom_type_confirm_a
         .await?;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{ans}");
     assert_eq!(ans, refused(TELEMETRY_FIX_UNDO_REFUSED_MESSAGE));
+    Ok(())
+}
+
+/// GitLab, whose repositories each hold one file: the code of the bucket `patient-files`.
+#[derive(Debug)]
+struct GitLab;
+
+#[async_trait]
+impl CodeHostTransport for GitLab {
+    async fn send(
+        &self,
+        _request: CodeHostHttpRequest,
+    ) -> Result<CodeHostHttpResponse, CodeHostHttpError> {
+        let tree = json!([{ "path": "stores/patient-files.tf", "type": "blob" }]);
+        let headers = BTreeMap::new();
+        Ok(CodeHostHttpResponse::new(200, tree.to_string(), headers))
+    }
+}
+
+/// A project with a connected repository, and a bucket of patients' files with `tags`.
+async fn a_bucket_of_patients(
+    model: &Arc<ScriptedModel>,
+    tags: &str,
+) -> TestResult<Option<(Platform, Uuid)>> {
+    let llm = Arc::clone(model) as Arc<dyn ProjectLlm>;
+    let Some(platform) =
+        Platform::start_full(None, Some(llm), Some(Arc::new(GitLab)), None).await?
+    else {
+        return Ok(None);
+    };
+    insert_gitlab_repo(&platform, "https://gitlab.example.com", "infra", "101").await?;
+    let store = Uuid::new_v4();
+    platform
+        .run(&[&format!(
+            r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind",
+                   "provider", "family", "cloudTags", "dataCategories")
+               VALUES ('{store}', 1, '{{project}}', 'patient-files', 's3:patient-files',
+                   'AWS S3 Bucket', 'aws', 'Object storage', '{tags}', '["Health"]')"#
+        )])
+        .await?;
+    Ok(Some((platform, store)))
+}
+
+/// The fact of the code that declares the bucket, as it is kept and shown.
+fn the_code() -> Value {
+    json!({
+        "id": "F3",
+        "key": "store:code",
+        "kind": "DeclaredCode",
+        "repository": "acme/infra",
+        "paths": ["stores/patient-files.tf"],
+        "codeKind": "Terraform"
+    })
+}
+
+#[tokio::test]
+async fn a_stores_paperwork_names_the_code_that_declares_it() -> TestResult {
+    let text = "Holds the files that patients send before a visit.";
+    for (tags, code) in [
+        (r#"{"terraform": "true"}"#, vec![the_code()]),
+        (r#"{"team": "care"}"#, Vec::new()),
+    ] {
+        let model = ScriptedModel::with_answers(&[
+            (
+                "AI Data Security Record Draft Request",
+                json!({ "purpose": { "text": text, "facts": ["F1"] } }),
+            ),
+            (
+                "AI Data Security Impact Assessment",
+                json!({ "processing": { "markdown": text, "facts": ["F1"] } }),
+            ),
+        ]);
+        let Some((platform, store)) = a_bucket_of_patients(&model, tags).await? else {
+            return Ok(());
+        };
+        let member = platform.member("SecurityMember").await?;
+        for (path, facts) in [
+            ("draft-record", "/row/facts"),
+            ("impact-assessment", "/facts"),
+            ("impact-assessment/draft", "/facts"),
+        ] {
+            let path = format!("/data-store/{store}/{path}");
+            let (status, answer) = platform.post_api(&member, &path, json!({})).await?;
+            assert_eq!(status, StatusCode::OK, "{path}: {answer}");
+            let facts = answer.pointer(facts).and_then(Value::as_array);
+            let mut named = facts.cloned().ok_or("an answer without its facts")?;
+            named.retain(|fact| fact["key"] == "store:code");
+            for fact in &mut named {
+                // Its number in the list, which another fact before it changes.
+                fact["id"] = json!("F3");
+            }
+            assert_eq!(named, code, "{path} with {tags}");
+        }
+        assert_eq!(model.calls().len(), 2);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_field_confirmed_on_the_code_that_declares_a_store_stands() -> TestResult {
+    let model = ScriptedModel::with_answers(&[]);
+    let tags = r#"{"terraform": "true"}"#;
+    let Some((platform, store)) = a_bucket_of_patients(&model, tags).await? else {
+        return Ok(());
+    };
+    // As Node kept it, with its hashes of the value and of the fact.
+    let kept = json!({
+        "version": 1,
+        "facts": [the_code()],
+        "fields": { "retention": { "confirmed": {
+            "valueHash": "8519b359f23d7163af5cca29a6cfd445e0544d20e6a528404c2201dc6725186b",
+            "factKeys": ["store:code"],
+            "factsHash": "5bc0862958541ed1c3f17532a0c4fb40710b55978f073a83ff0e304e96cf46db",
+            "facts": [the_code()],
+            "confirmedAt": "2026-10-01T08:00:00.000Z"
+        } } }
+    });
+    platform
+        .run(&[&format!(
+            r#"UPDATE "DataStore" SET "purpose" = 'The files of patients.',
+                   "retention" = 'Kept for ten years, as the code of its bucket says.',
+                   "legalBasis" = 'Legal obligation', "dataSubjects" = '["Patients"]',
+                   "recordDrafts" = '{kept}'
+               WHERE "_id" = '{store}'"#
+        )])
+        .await?;
+    let member = platform.member("SecurityMember").await?;
+    let path = format!("/data-store/{store}/draft-record");
+    let (status, answer) = platform.post_api(&member, &path, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["nothingDraftedBecause"], "nothing-to-draft");
+    let fields = answer["row"]["fields"].as_array().ok_or("no fields")?;
+    assert!(fields.iter().any(|field| field["status"] == "Confirmed"));
+    assert!(model.calls().is_empty());
     Ok(())
 }
