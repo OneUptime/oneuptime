@@ -286,7 +286,7 @@ Kubernetes पर, OneUptime के अलग-अलग हिस्सों �
 | `DATABASE_SSL_KEY` |  | a secret |  | `externalPostgres.ssl.key` | npm start / helm upgrade |
 | `DATABASE_SSL_CERT` |  | a secret |  | `externalPostgres.ssl.cert` | npm start / helm upgrade |
 | `DATABASE_SSL_ENABLED` |  | true or false |  | `externalPostgres.ssl.enabled` | npm start / helm upgrade |
-| `VALKEY_HOST` | Cache / queue settings. | text |  | `externalValkey.host` | npm start / helm upgrade |
+| `VALKEY_HOST` | Cache settings. | text |  | `externalValkey.host` | npm start / helm upgrade |
 | `VALKEY_PORT` |  | a whole number |  | `externalValkey.port` | npm start / helm upgrade |
 | `VALKEY_DB` |  | a whole number, 0 or more | `0` | `externalValkey.database` | npm start / helm upgrade |
 | `VALKEY_USERNAME` |  | a secret |  | `externalValkey.username` | npm start / helm upgrade |
@@ -568,7 +568,7 @@ Kubernetes पर, OneUptime के अलग-अलग हिस्सों �
 | `DISABLE_AUTOMATIC_INCIDENT_CREATION` | Use this when you want to disable incident creation. | true or false | `false` | `incidents.disableAutomaticCreation` | npm start / helm upgrade |
 | `DISABLE_AUTOMATIC_ALERT_CREATION` | Use this when you want to disable incident creation. | true or false | `false` | `alerts.disableAutomaticCreation` | npm start / helm upgrade |
 | `DISABLE_TELEMETRY_INGESTION` | When set to true, OneUptime will reject all incoming telemetry ingestion (OpenTelemetry traces / metrics / logs / profiles over HTTP and gRPC, Fluentd logs,... | true or false | `false` | `telemetry.disableIngestion` | npm start / helm upgrade |
-| `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` | Telemetry waits in Valkey until a worker stores it. | a whole number |  | `telemetry.projectQueueLimit` | npm start / helm upgrade |
+| `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` | Telemetry waits on the disk of the server that took it until ClickHouse has it, so the first of these refuses nothing any more. | a whole number |  | `telemetry.projectQueueLimit` | npm start / helm upgrade |
 | `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` |  | a whole number |  | `telemetry.valkeyMemoryLimitPercent` | npm start / helm upgrade |
 | `SERVER_PRODUCTS` | The products every project on this server offers, as the server starts. | text |  | `products.onThisServer` | applies live |
 | `HELP_AND_SUPPORT_SUPPORT_EMAIL` | Where this server sends its people for help (Admin Dashboard &gt; Settings &gt; Help and Support), set from here while nothing is saved on that page yet. | text |  | `helpAndSupport.supportEmail` | applies live |

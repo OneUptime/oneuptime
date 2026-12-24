@@ -1390,7 +1390,7 @@ DATABASE_PORT=6432
 | `telemetry-writer` | 固定規模的 ClickHouse 匯聚寫入層（`TELEMETRY_WRITER_REPLICAS`，預設 `2`）。 | 設定 `TELEMETRY_WRITER_URL=http://telemetry-writer:3002`。 |
 | `pgbouncer` | 監聽內部連接埠 `6432` 的 PgBouncer 交易連線集區。 | 設定 `DATABASE_HOST=pgbouncer` 與 `DATABASE_PORT=6432`。 |
 
-當 `config.env` 把工作交給一個不會執行的層時，`npm start` 會在啟動任何東西之前停止，並說明要加上什麼：設定了 `DISABLE_QUEUE_WORKERS=true` 卻沒有 `worker` 服務，佇列就沒有人處理，因此不會傳送任何通知，也不會執行任何排程工作；設定了 `WORKER_QUEUES=-critical` 卻沒有 `critical-worker` 服務，呼叫就沒有人處理。當某一層在另一台伺服器上執行時（例如共用這台伺服器 Valkey 的背景工作程式），請在 `config.env` 中指定它，例如 `ONEUPTIME_TIERS_ON_OTHER_HOSTS=worker`。
+當 `config.env` 把工作交給一個不會執行的層時，`npm start` 會在啟動任何東西之前停止，並說明要加上什麼：設定了 `DISABLE_QUEUE_WORKERS=true` 卻沒有 `worker` 服務，佇列就沒有人處理，因此不會傳送任何通知，也不會執行任何排程工作；設定了 `WORKER_QUEUES=-critical` 卻沒有 `critical-worker` 服務，呼叫就沒有人處理。當某一層在另一台伺服器上執行時（例如從這台伺服器的 PostgreSQL 領取工作的背景工作程式），請在 `config.env` 中指定它，例如 `ONEUPTIME_TIERS_ON_OTHER_HOSTS=worker`。
 
 `worker` 容器只啟動佇列背景工作程式（`APP_ROLE=worker`），`telemetry-writer` 容器只啟動遙測端點（`APP_ROLE=telemetry-writer`）：兩者都不提供 API、介面或文件，也不監聽透過 gRPC 的 OTLP 或 MQTT。如需讓其中之一同時啟動 API、介面與文件，請在 `config.env` 中設定 `WORKER_APP_ROLE=all` 或 `TELEMETRY_WRITER_APP_ROLE=all`。`critical-worker` 容器只啟動關鍵佇列的背景工作程式（`APP_ROLE=critical-worker`、`WORKER_QUEUES=critical`），不論 `config.env` 中的 `WORKER_QUEUES` 為其他容器指定了什麼。
 
@@ -1635,7 +1635,7 @@ docker compose -f compose.quickstart.yml up -d
 
 與 `npm run update` 一樣，新版本的資料庫遷移會在應用程式啟動時執行：`up -d` 最多會等待它們 20 分鐘，並在應用程式就緒後啟動 `ingress`、`probe-1` 和 `global-runner`。如果它以 `dependency failed to start` 停止，而 `docker compose -f compose.quickstart.yml logs app` 仍顯示 `Still applying`，請讓遷移執行完畢，然後再次執行 `docker compose -f compose.quickstart.yml up -d`。
 
-從 18.4.0 之後的版本起，快速開始的 Valkey 會把資料保存在 `valkey` 磁碟區中，並像完整安裝的 Valkey 一樣從 `.env` 讀取 `VALKEY_APPEND_ONLY`：未設定時為 `no`，Valkey 和以前一樣不在磁碟上保存任何內容。在那裡設定 `VALKEY_APPEND_ONLY=yes`，即可在 Valkey 重新啟動後保留等待執行的工作和已接收的遙測資料。隨附的 ClamAV 只有在 `.env` 中有 `COMPOSE_PROFILES=clamav` 時才會啟動，再加上 `CLAMAV_HOST=clamav` 後，OneUptime 會用它掃描上傳的檔案。
+從 18.4.0 之後的版本起，快速開始的 Valkey 會把資料保存在 `valkey` 磁碟區中，並像完整安裝的 Valkey 一樣從 `.env` 讀取 `VALKEY_APPEND_ONLY`：未設定時為 `no`，Valkey 和以前一樣不在磁碟上保存任何內容。在那裡設定 `VALKEY_APPEND_ONLY=yes`，即可在 Valkey 重新啟動後保留還沒有人答覆的工作流程核准，以及速率限制等計數器。隨附的 ClamAV 只有在 `.env` 中有 `COMPOSE_PROFILES=clamav` 時才會啟動，再加上 `CLAMAV_HOST=clamav` 後，OneUptime 會用它掃描上傳的檔案。
 
 新檔案也會像完整安裝一樣，把它旁邊的 `certs` 資料夾掛載到 ingress 中，並把 `TRUSTED_CA_CERTIFICATES_FILE` 指向的檔案掛載到應用程式、ingress、探測器、全域 Runner 和 doctor 中：你自己的憑證和你自己的憑證授權單位都可以透過 `.env` 使用。`certs` 資料夾不存在時，Docker 會建立一個空資料夾。如果你的 `.env` 已經設定了 `TRUSTED_CA_CERTIFICATES_FILE`（以前它不會傳到任何容器），請在更新前把該檔案放到位：在它不存在期間，`up -d` 會在取代任何容器之前以 Docker 的 `bind source path does not exist` 停止。
 
@@ -1671,7 +1671,7 @@ docker compose -f compose.quickstart.yml up -d
 npm run doctor
 ```
 
-它會列出出錯的地方，最嚴重的排在最前，每行都附有確切的修正方法，最後顯示 **Everything looks right.** 或需要修正的問題數量。它會檢查每個容器，並顯示未執行容器日誌的最後幾行，還會檢查 `config.env`、`HOST` 能否到達這台伺服器、前方的代理伺服器是否傳遞了主機名稱和 `X-Forwarded-Proto`、`PROVISION_SSL` 開啟時的憑證以及可用磁碟空間。它還會詢問 OneUptime 對自身的了解：PostgreSQL、ClickHouse 和 Valkey、遷移、佇列、過去一天內接受後又遺失的遙測資料以及沒有在接收的時段、因佇列中等待的資料過多而目前拒收的遙測資料、PostgreSQL、ClickHouse 和 Valkey 的時鐘是否與它自己的一致、版本，以及伺服器的初始設定步驟，例如電子郵件和探測器。OneUptime 無法執行的檢查絕不會算作通過：自身讀取失敗的檢查（例如逾時的查詢）會標記為 ! 並說明原因；只要有任何檢查無法執行，doctor 結束時就會說明伺服器的檢查中有多少沒有發現問題、有多少無法執行，而絕不會顯示 **Everything looks right.**。每項檢查都只有幾秒鐘，讓 OneUptime 能在 doctor 等待的 10 秒內回應：接受連線卻沒有及時回應的資料庫會標記為 ✗（太慢），逾時的檢查則標記為 !（無法執行）。當 OneUptime 完全沒有回應 doctor 時（例如某個資料庫停住了），也會標記為 ✗，並附上顯示應用程式日誌的指令。標記為 • 的行是值得了解的資訊，並非故障，也不計入數量：這台伺服器上關閉了哪些產品、是在哪裡設定的，以及因所需資料庫沒有回應而無法執行的檢查。如果 `SERVER_PRODUCTS` 中有 OneUptime 不認識的名稱，會標記為 ! 提醒你查看。`npm start` 結束時也會做同樣的檢查，只列出需要處理的問題。當 Docker 不會在開機時啟動，以致 OneUptime 在重新開機後不會恢復運作時，doctor 也會發出警告；無法判斷的伺服器則以 • 標記。
+它會列出出錯的地方，最嚴重的排在最前，每行都附有確切的修正方法，最後顯示 **Everything looks right.** 或需要修正的問題數量。它會檢查每個容器，並顯示未執行容器日誌的最後幾行，還會檢查 `config.env`、`HOST` 能否到達這台伺服器、前方的代理伺服器是否傳遞了主機名稱和 `X-Forwarded-Proto`、`PROVISION_SSL` 開啟時的憑證以及可用磁碟空間。它還會詢問 OneUptime 對自身的了解：PostgreSQL、ClickHouse 和 Valkey、遷移、佇列、過去一天內接受後又遺失的遙測資料以及沒有在接收的時段、因磁碟上的緩衝區或 Valkey 的記憶體快滿而目前拒收的遙測資料、PostgreSQL、ClickHouse 和 Valkey 的時鐘是否與它自己的一致、版本，以及伺服器的初始設定步驟，例如電子郵件和探測器。OneUptime 無法執行的檢查絕不會算作通過：自身讀取失敗的檢查（例如逾時的查詢）會標記為 ! 並說明原因；只要有任何檢查無法執行，doctor 結束時就會說明伺服器的檢查中有多少沒有發現問題、有多少無法執行，而絕不會顯示 **Everything looks right.**。每項檢查都只有幾秒鐘，讓 OneUptime 能在 doctor 等待的 10 秒內回應：接受連線卻沒有及時回應的資料庫會標記為 ✗（太慢），逾時的檢查則標記為 !（無法執行）。當 OneUptime 完全沒有回應 doctor 時（例如某個資料庫停住了），也會標記為 ✗，並附上顯示應用程式日誌的指令。標記為 • 的行是值得了解的資訊，並非故障，也不計入數量：這台伺服器上關閉了哪些產品、是在哪裡設定的，以及因所需資料庫沒有回應而無法執行的檢查。如果 `SERVER_PRODUCTS` 中有 OneUptime 不認識的名稱，會標記為 ! 提醒你查看。`npm start` 結束時也會做同樣的檢查，只列出需要處理的問題。當 Docker 不會在開機時啟動，以致 OneUptime 在重新開機後不會恢復運作時，doctor 也會發出警告；無法判斷的伺服器則以 • 標記。
 
 當啟動失敗時（因為 Docker Compose 無法啟動某個容器，或 OneUptime 沒有及時回應），`npm start` 會在停止之前執行 doctor：螢幕上最後顯示的就是出錯的地方及其修正方法。它仍會以錯誤結束，因此執行 `npm start` 的指令碼也會停止。`npm run update` 最後會執行 `npm start`，因此更新也是如此。
 
@@ -1774,16 +1774,16 @@ npm run --silent doctor -- --quiet
 | 位址 | 在下列情況回應 `200` |
 | --- | --- |
 | `/status/health` | **OneUptime 健康狀態** 上沒有任何需要修正的項目。 |
-| `/status/ready` | 應用程式已就緒，並能連到 PostgreSQL 和 Valkey。 |
+| `/status/ready` | 應用程式已就緒，並能連到 PostgreSQL。 |
 | `/status/database` | PostgreSQL 有回應。 |
-| `/status/global-cache` | Valkey 有回應。 |
+| `/status/global-cache` | Valkey 有回應，或 OneUptime 不使用 Valkey。 |
 | `/status/analytics-database` | ClickHouse 有回應。 |
 
 位址只有在伺服器運作時才會回應：整台伺服器停止運作時，只有心跳的沉默能說明這一點。請兩者並用。
 
 OneUptime 的背景工作每 5 分鐘檢查一次它對自身的了解，並將結果保留 90 天。**OneUptime 健康狀態** 會顯示最近一次檢查，包括每個問題從何時開始存在，以及過去 24 小時內已解除的問題；它的「歷程記錄」頁面則顯示過去 30 天：每個問題何時開始、何時解除，以及每天有多少比例的檢查沒有發現需要修正的問題。「歷程記錄」也會顯示伺服器上的變更：每個啟動的 `app` 或 `worker` 處理程序及其執行的版本、每次版本變更、每次遷移執行，以及每次儲存伺服器設定（顯示設定的名稱和儲存者，絕不顯示其值）。在版本變更、設定變更或遷移執行後 2 小時內開始的問題，會與該變更一起顯示。如果最近一次檢查已超過 15 分鐘，兩個頁面都會提示：請檢查 `app` 服務（或擴展覆寫設定的 `worker` 服務）是否正在執行。頁面上的「重新檢查」、`npm run doctor` 和 `diagnose.sh` 一律會立即檢查。
 
-應用程式啟動時會等待 PostgreSQL、Valkey 和 ClickHouse，直到每一個都有回應，而不是重新啟動。每次重試時，它的日誌都會說明在等哪一個、原因以及要檢查什麼。doctor 也會顯示同樣的原因：
+應用程式啟動時會等待 PostgreSQL、ClickHouse 以及（如果使用）Valkey，直到每一個都有回應，而不是重新啟動。每次重試時，它的日誌都會說明在等哪一個、原因以及要檢查什麼。doctor 也會顯示同樣的原因：
 
 ```text
 Waiting for Valkey at valkey:6379: authentication failed (WRONGPASS). Check VALKEY_PASSWORD in config.env (Helm: valkey.auth.password, or externalValkey.password or its existingSecret). Trying again in 20 s.

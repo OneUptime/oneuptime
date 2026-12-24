@@ -52,37 +52,37 @@ pub static JOB_WAIT_DURATION: Metric = histogram(
     "ms",
     JOB,
     WORKER_JOB_DURATION_BUCKETS_IN_MS,
-    "Queue wait time from a BullMQ job becoming eligible until a worker starts executing it.",
+    "Queue wait time from a job becoming eligible until a worker starts executing it.",
 );
 pub static JOB_RETRY_COUNT: Metric = counter(
     "worker.job.retry.count",
     "1",
     JOB,
-    "Number of BullMQ job retries started (attemptsMade > 0), partitioned by queue and job name.",
+    "Number of job retries started (after a first attempt), partitioned by queue and job name.",
 );
 pub static JOB_STALLED_COUNT: Metric = counter(
     "worker.job.stalled.count",
     "1",
     QUEUE,
-    "Number of BullMQ jobs detected as stalled (lock expired before completion), partitioned by queue.",
+    "Number of jobs detected as stalled (lock expired before completion), partitioned by queue.",
 );
 pub static ERROR_COUNT: Metric = counter(
     "worker.error.count",
     "1",
     QUEUE,
-    "Number of BullMQ worker-level errors (connection or fetch-loop failures), partitioned by queue.",
+    "Number of worker-level errors (connection or fetch-loop failures), partitioned by queue.",
 );
 pub static ENQUEUE_COUNT: Metric = counter(
     "queue.enqueue.count",
     "1",
     &["messaging.system", "messaging.destination.name", "outcome"],
-    "Number of jobs added to BullMQ queues, partitioned by destination queue and outcome.",
+    "Number of jobs added to the queues in PostgreSQL, partitioned by destination queue and outcome.",
 );
 pub static QUEUE_SIZE: Metric = gauge(
     "queue.size",
     "1",
     &["messaging.system", "messaging.destination.name", "state"],
-    "Number of BullMQ jobs in each queue, partitioned by job state.",
+    "Number of jobs in each queue, partitioned by job state.",
 );
 
 /// Every background-job metric the Monitor OneUptime page lists, in its order.

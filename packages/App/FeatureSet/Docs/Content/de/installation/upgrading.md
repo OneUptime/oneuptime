@@ -199,7 +199,7 @@ Was ein solcher Wechsel für ein Upgrade und für ein Zurückgehen bedeutet:
 
 - PostgreSQL startet nicht auf Daten, die eine andere Hauptversion erstellt hat, ob ältere oder neuere. Der Wechsel seiner Hauptversion erfordert einen Dump und eine Wiederherstellung, die kein Release für Sie erledigt; ein Zurückgehen über einen solchen Wechsel hinweg erfordert daher das Backup von davor. Docker Compose betreibt seit 7.0.738 die 15.
 - ClickHouse liest, was ein älteres ClickHouse geschrieben hat, aber ein älteres liest womöglich nicht, was ein neueres geschrieben hat. Ein Zurückgehen über einen Wechsel auf eine neuere Version hinweg, etwa von 11.6.1 auf ein Release davor, kann das ClickHouse-Backup von vor dem Upgrade erfordern. Das Zurückgehen von `26.7.38.18` auf `26.7` bleibt innerhalb einer Version.
-- Valkey enthält Warteschlangen und zwischengespeicherte Werte, keine Datensätze, und startet leer, wenn seine Engine wechselt, wie [Upgrade von OneUptime 12 → 13](#upgrade-von-oneuptime-12-13) beschreibt. Das Zurückgehen auf eine ältere Engine kostet die Jobs, die es enthielt, mehr nicht.
+- Valkey enthält zwischengespeicherte Werte und in Versionen vor 18.8.0 die Job-Warteschlangen, keine Datensätze, und startet leer, wenn seine Engine wechselt, wie [Upgrade von OneUptime 12 → 13](#upgrade-von-oneuptime-12-13) beschreibt. Das Zurückgehen auf eine ältere Engine kostet die Jobs, die es enthielt, mehr nicht.
 
 `npm run rollback` und `helm rollback` setzen die Images der Datenspeicher mit allem anderen zurück; ein Zurückgehen über eine Zeile der Tabelle hinweg startet also das ältere Image auf den Daten, die das neuere hinterlassen hat.
 

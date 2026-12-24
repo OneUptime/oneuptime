@@ -112,7 +112,7 @@ kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --previous --tail=20
 
 ### Valkey が応答しない
 
-Valkey は、OneUptime のキャッシュ、レート制限のカウンター、ロックを保持し、ライブ更新を伝えます。応答しない間は、ライブ更新と、カウンターやロックを必要とする処理が止まります。よくある原因: コンテナーやポッドが止まった、メモリ不足、OneUptime が接続に使うパスワードが Valkey のものと違う、です。
+Valkey は、OneUptime のキャッシュ、レート制限のカウンター、ロックを保持し、ライブ更新を伝えます。応答しない間は、ライブ更新が止まり、試行回数を数えられないため誰もサインインできません。モニター、オンコールの呼び出し、そのほかのバックグラウンドジョブは動き続けます。よくある原因: コンテナーやポッドが止まった、メモリ不足、OneUptime が接続に使うパスワードが Valkey のものと違う、です。
 
 :::tabs
 @tab Docker Compose
@@ -462,7 +462,7 @@ kubectl logs deploy/my-oneuptime-app --tail=200 | grep "TLS verification of Post
 
 ### Valkey の退避ポリシー
 
-Valkey は、`maxmemory-policy` が `noeviction` でないとき、空きを作るためにキーを削除します。バックグラウンドジョブのキューとそのロックは Valkey にあるため、ジョブやロックが何の知らせもなく削除されることがあります。
+Valkey は、`maxmemory-policy` が `noeviction` でないとき、空きを作るためにキーを削除します。OneUptime のロックとカウンターは Valkey にあるため、ロックやカウンターが何の知らせもなく削除されることがあります。
 
 :::tabs
 @tab Docker Compose
@@ -481,7 +481,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli CONFIG GET maxmemory-
 
 ### Valkey メモリ
 
-Valkey が `maxmemory` に近づいているか、`maxmemory` が設定されていません。いっぱいになると書き込みを拒否します: バックグラウンドジョブをキューに入れられなくなり、テレメトリも拒否されます。
+Valkey が `maxmemory` に近づいているか、`maxmemory` が設定されていません。いっぱいになると書き込みを拒否します: 誰もサインインできなくなり、テレメトリも拒否されます。
 
 OneUptime のヘルスは、検出結果、 **ヘルス > 容量** とそのメール、停止の通知のすべてで、これを同じ一つのルールで判定します。`maxmemory` の 70% からは確認する価値があります: 容量のページは上限に近いと示し、マスター管理者にメールを送ります。85% からは直すべきものです: OneUptime はそこでテレメトリを拒否し (`TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`。これをより低く設定した場合は、その値から直すべきものになります)、容量のメールはクリティカルと示され、停止の通知が送られます。Valkey が 70% を下回ると、通知は終わったと伝えます。`maxmemory` のない Valkey も確認する価値があります: サーバーのメモリがなくなるまで大きくなり、その後強制終了されます。
 
@@ -491,7 +491,7 @@ OneUptime のヘルスは、検出結果、 **ヘルス > 容量** とそのメ�
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO memory' | grep -E 'used_memory_human|maxmemory_human'
 ```
 
-`config.env` の `VALKEY_MAX_MEMORY` (空なら `2gb`) を引き上げてから、`npm start` を実行します。キューが増え続ける場合は、ワーカーが遅れています: [どのサーバーもキューを処理しないとき](/docs/self-hosted/architecture#どのサーバーもキューを処理しないとき) を参照してください。
+`config.env` の `VALKEY_MAX_MEMORY` (空なら `2gb`) を引き上げてから、`npm start` を実行します。OneUptime はそこにテレメトリもバックグラウンドジョブも保持しません。同じ Valkey を使う別のプログラムなど、何がメモリを埋めているのかを調べてください。
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E 'used_memory_human|maxmemory_human'
@@ -502,7 +502,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E
 
 ### Valkey キー退避
 
-Valkey が空きを作るためにキーを削除し、それとともにバックグラウンドジョブ、レート制限のカウンター、ロックが失われました。退避ポリシーが `noeviction` でなく、メモリがいっぱいのときに起きます。[Valkey の退避ポリシー](#valkey-の退避ポリシー) と [Valkey メモリ](#valkey-メモリ) のとおり、両方を直してください。
+Valkey が空きを作るためにキーを削除し、それとともにレート制限のカウンター、ロック、キャッシュされたデータが失われました。退避ポリシーが `noeviction` でなく、メモリがいっぱいのときに起きます。[Valkey の退避ポリシー](#valkey-の退避ポリシー) と [Valkey メモリ](#valkey-メモリ) のとおり、両方を直してください。
 
 Valkey は、起動した時点から退避したキーを数えます。OneUptime のヘルスは、直近 30 分間に退避された数を、起動以降の数とともに示します: 数分ごとに Valkey のカウンターの読み取り値を Valkey に保存し、それらを比べます。最後の退避から 30 分たつと、Valkey を再起動しなくても検出結果は消え、停止の通知も終わります。以前の読み取り値がない場合、起動から一時間未満の Valkey の数は最近のものとして数えます。それより長く動いている Valkey の数は、いつ起きたかを OneUptime が判断できないため、示しません。
 
@@ -519,7 +519,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO stats | grep evi
 
 ### Valkey 拒否された接続
 
-Valkey が `maxclients` に達したため、接続を拒否しました。アプリ、ワーカー、プローブの各接続が数えられます。
+Valkey が `maxclients` に達したため、接続を拒否しました。アプリとワーカーの各接続が数えられます。
 
 退避されたキーと同じように、OneUptime のヘルスは直近 30 分間に拒否された数を示し、最後の拒否から 30 分たつと検出結果は消えます。その間に 100 件からは直すべきものです。
 
@@ -733,7 +733,7 @@ helm test my-oneuptime --logs
 
 ### テレメトリの拒否
 
-OneUptime は、処理が追いつかないテレメトリを拒否し、送信元に後で再試行するよう伝えます。Valkey がメモリの `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` を超えて使っている間はすべてのプロジェクトのテレメトリを拒否し、あるプロジェクトのある種類のテレメトリが `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` を超えるバッチ分待っている間はその種類を拒否します。どちらの場合も、モニターはチェックを続けます。
+OneUptime は、処理が追いつかないテレメトリを拒否し、送信元に後で再試行するよう伝えます。Valkey がメモリの `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` を超えて使っている間は、すべてのプロジェクトのテレメトリを拒否します。テレメトリが ClickHouse を待つバッファーには独自の上限があります: [テレメトリバッファーがほぼ満杯](#テレメトリバッファーがほぼ満杯) を参照してください。どちらの場合も、モニターはチェックを続けます。
 
 :::tabs
 @tab Docker Compose
@@ -742,14 +742,14 @@ sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH
 npm run logs -- app
 ```
 
-すべてのプロジェクトの場合: `config.env` の `VALKEY_MAX_MEMORY` で Valkey にメモリを増やしてから、キューがそれほど多くを抱えている理由を突き止めます: 遅れているワーカー、またはワーカーが保存するものを ClickHouse が拒否していることです。一つのプロジェクトの場合: その **取り込み予算** ページで予算を設定するか、`config.env` の `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` を引き上げます。その後 `npm start` を実行します。
+すべてのプロジェクトの場合: `config.env` の `VALKEY_MAX_MEMORY` で Valkey のメモリを増やします。OneUptime はそこにテレメトリもバックグラウンドジョブも保持しません。同じ Valkey を使う別のプログラムなど、何がメモリを埋めているのかを調べてください。一つのプロジェクトの場合: その **取り込み予算** ページで予算を設定します。その後 `npm start` を実行します。
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E 'used_memory_human|maxmemory_human'
 kubectl logs deploy/my-oneuptime-app --tail=200
 ```
 
-すべてのプロジェクトの場合: `valkey.master.resources.limits.memory` を引き上げてから、キューがそれほど多くを抱えている理由を突き止めます: 遅れているワーカー、またはワーカーが保存するものを ClickHouse が拒否していることです。一つのプロジェクトの場合: その **取り込み予算** ページで予算を設定するか、`telemetry.projectQueueLimit` を引き上げます。その後 `helm upgrade` を実行します。
+すべてのプロジェクトの場合: `valkey.master.resources.limits.memory` を引き上げます。OneUptime はそこにテレメトリもバックグラウンドジョブも保持しません。同じ Valkey を使う別のプログラムなど、何がメモリを埋めているのかを調べてください。一つのプロジェクトの場合: その **取り込み予算** ページで予算を設定します。その後 `helm upgrade` を実行します。
 :::
 
 ### テレメトリバッファーがほぼ満杯

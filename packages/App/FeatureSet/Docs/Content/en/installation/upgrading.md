@@ -199,7 +199,7 @@ What a move means for an upgrade, and for going back:
 
 - PostgreSQL does not start on data that another major version made, older or newer. Moving its major version takes a dump and a restore, which no release does for you, so going back across such a move takes the backup from before it. Docker Compose has run 15 since 7.0.738.
 - ClickHouse reads what an older ClickHouse wrote, but an older one may not read what a newer one wrote. Going back across a move to a newer version, as from 11.6.1 to a release before it, can take the ClickHouse backup from before the upgrade. Going back from `26.7.38.18` to `26.7` stays within one version.
-- Valkey holds queues and cached values, not records, and starts empty when its engine changes, as [Upgrading from OneUptime 12 → 13](#upgrading-from-oneuptime-12-13) describes. Going back to an older engine costs the jobs it held, nothing more.
+- Valkey holds cached values and, in releases before 18.8.0, the job queues, not records, and starts empty when its engine changes, as [Upgrading from OneUptime 12 → 13](#upgrading-from-oneuptime-12-13) describes. Going back to an older engine costs the jobs it held, nothing more.
 
 `npm run rollback` and `helm rollback` take the datastore images back with the rest, so going back across a row of the table starts the older image on the data the newer one left.
 

@@ -651,7 +651,7 @@ export function evaluateProbeReplicaDiagnostics(
         hostname: replica.hostname,
         summary: `Replica ${replica.hostname} dropped ingest reports (monitor drops: ${replica.monitorBatcherDroppedCount}, queue: ${replica.monitorBatcherQueueSize}; device drops: ${replica.deviceBatcherDroppedCount}, queue: ${replica.deviceBatcherQueueSize}).`,
         recommendation:
-          "Check Probe-to-App connectivity, App ingest capacity, and Valkey/BullMQ queue backpressure.",
+          "Check Probe-to-App connectivity, App ingest capacity, and whether the MonitorIngest queue is behind (Admin Dashboard > Health).",
       });
     }
 

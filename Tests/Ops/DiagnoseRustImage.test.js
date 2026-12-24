@@ -9,10 +9,12 @@
  *     `ADDRESS_CHECK`, `check_otlp_grpc`, `bundle_from_app`) run
  *     `oneuptime in-container <subcommand>` first and fall back to `node -e`
  *     only when `oneuptime` is missing from the container (older Node.js images).
- *   - Literal pod env vars (`VALKEY_QUEUE_*`, `APP_ROLE`,
- *     `RECEIVES_INGRESS_TRAFFIC`, `DISABLE_QUEUE_WORKERS`, `WORKER_QUEUES`)
- *     are read from the Pod spec via `kubectl get pod -o jsonpath`, so they
- *     work on distroless images and even when pod exec is refused.
+ *   - The Rust server keeps its background jobs in PostgreSQL, so Valkey is
+ *     asked for the queues of BullMQ, and a queue Valkey of their own is looked
+ *     for, only beside a Node.js image. The pod env vars this takes
+ *     (`VALKEY_QUEUE_*`, `APP_ROLE`, `RECEIVES_INGRESS_TRAFFIC`,
+ *     `DISABLE_QUEUE_WORKERS`, `WORKER_QUEUES`) are read from the Pod spec via
+ *     `kubectl get pod -o jsonpath`, not from the container.
  */
 
 const { spawnSync } = require("child_process");
@@ -31,6 +33,41 @@ const which = (tool) => {
 
 const callsOf = (result) => {
   return result.calls.split("\n").filter(Boolean);
+};
+
+const QUEUE_VALKEY = [
+  { name: "VALKEY_QUEUE_HOST", value: "queue-valkey.internal" },
+  { name: "VALKEY_QUEUE_PORT", value: "6380" },
+];
+
+// A cluster whose app and worker pods run an older Node.js image.
+const nodeCluster = (appEnv) => {
+  const cluster = healthyCluster();
+  podOf(cluster, "oneuptime-app-").spec.containers[0].env = appEnv;
+  return cluster;
+};
+
+// BullMQ's queues in Valkey, with 1500 jobs waiting in each.
+const withBullQueues = (cluster, queues) => {
+  cluster.exec.unshift(
+    {
+      pod: "^oneuptime-valkey-",
+      command: "--scan --pattern bull:\\*:wait",
+      stdout: queues
+        .map((queue) => {
+          return `bull:${queue}:wait\n`;
+        })
+        .join(""),
+    },
+    ...queues.map((queue) => {
+      return {
+        pod: "^oneuptime-valkey-",
+        command: `LLEN bull:${queue}:wait`,
+        stdout: "1500\n",
+      };
+    }),
+  );
+  return cluster;
 };
 
 // A cluster whose app and worker pods run the distroless Rust image:
@@ -230,14 +267,45 @@ describe("diagnose.sh on the distroless Rust app image (#14270)", () => {
     ).toBe(false);
   });
 
-  test("reads VALKEY_QUEUE_HOST and VALKEY_QUEUE_PORT from the Pod spec via jsonpath without calling printenv", () => {
-    const cluster = distrolessRustCluster({
-      appEnv: [
-        { name: "VALKEY_QUEUE_HOST", value: "queue-valkey.internal" },
-        { name: "VALKEY_QUEUE_PORT", value: "6380" },
-      ],
-    });
-    const result = runDiagnose(cluster, ["--json"]);
+  test.each([
+    ["when the app pod can be asked", false],
+    ["when exec into pods is refused", true],
+  ])(
+    "says nothing of a queue Valkey or of BullMQ's queues, whose jobs are in PostgreSQL, %s",
+    (_when, refused) => {
+      const cluster = withBullQueues(
+        distrolessRustCluster({
+          appEnv: QUEUE_VALKEY,
+          // Unanswered, so check_valkey looks for itself.
+          serverFindingsStdout:
+            "SKIP|Could not ask OneUptime how it is: test skip.|Fix.\n",
+        }),
+        ["Worker"],
+      );
+
+      if (refused) {
+        cluster.refused.push("create pods/exec");
+      }
+
+      const result = runDiagnose(cluster, ["--json"]);
+
+      expect(result.report).not.toContain("Queue Valkey");
+      expect(result.report).not.toContain("bull:");
+      expect(
+        callsOf(result).filter((call) => {
+          return call.includes("bull:");
+        }),
+      ).toEqual([]);
+      expect(
+        JSON.parse(result.stdout).findings.filter((finding) => {
+          return finding.id === "queue-backlog";
+        }),
+      ).toEqual([]);
+    },
+  );
+
+  test("reads VALKEY_QUEUE_HOST and VALKEY_QUEUE_PORT of a Node.js image from the Pod spec via jsonpath without calling printenv", () => {
+    const result = runDiagnose(nodeCluster(QUEUE_VALKEY), ["--json"]);
     const calls = callsOf(result);
 
     expect(result.status).toBe(0);
@@ -257,57 +325,19 @@ describe("diagnose.sh on the distroless Rust app image (#14270)", () => {
     ).toBe(false);
   });
 
-  test("reads VALKEY_QUEUE_HOST from the Pod spec even when exec into pods is refused", () => {
-    const cluster = distrolessRustCluster({
-      appEnv: [
-        { name: "VALKEY_QUEUE_HOST", value: "queue-valkey.internal" },
-        { name: "VALKEY_QUEUE_PORT", value: "6380" },
-      ],
-    });
-
-    cluster.refused.push("create pods/exec");
-
-    const result = runDiagnose(cluster, []);
-    const calls = callsOf(result);
-
-    expect(result.report).toContain(
-      "Split Queue Valkey configured (VALKEY_QUEUE_HOST=queue-valkey.internal:6380)",
-    );
-    expect(
-      calls.some((call) => {
-        return / printenv /.test(call);
-      }),
-    ).toBe(false);
-  });
-
-  test("reads DISABLE_QUEUE_WORKERS and WORKER_QUEUES from the Pod spec to attribute queue backlogs to worker and criticalWorker tiers", () => {
-    const cluster = distrolessRustCluster({
-      appEnv: [
+  test("reads DISABLE_QUEUE_WORKERS and WORKER_QUEUES of a Node.js image from the Pod spec to attribute queue backlogs to worker and criticalWorker tiers", () => {
+    const cluster = withBullQueues(
+      nodeCluster([
         { name: "DISABLE_QUEUE_WORKERS", value: "true" },
         { name: "WORKER_QUEUES", value: "-critical" },
-      ],
-      // Server findings unanswered so check_valkey reports queue depths itself.
-      serverFindingsStdout:
-        "SKIP|Could not ask OneUptime how it is: test skip.|Fix.\n",
-    });
-
-    cluster.exec.unshift(
-      {
-        pod: "^oneuptime-valkey-",
-        command: "--scan --pattern bull:\\*:wait",
-        stdout: "bull:WorkerCritical:wait\nbull:Telemetry:wait\n",
-      },
-      {
-        pod: "^oneuptime-valkey-",
-        command: "LLEN bull:WorkerCritical:wait",
-        stdout: "1500\n",
-      },
-      {
-        pod: "^oneuptime-valkey-",
-        command: "LLEN bull:Telemetry:wait",
-        stdout: "1500\n",
-      },
+      ]),
+      ["WorkerCritical", "Telemetry"],
     );
+
+    // Server findings unanswered so check_valkey reports queue depths itself.
+    cluster.exec.find((rule) => {
+      return rule.command === "admin/health/doctor";
+    }).stdout = "SKIP|Could not ask OneUptime how it is: test skip.|Fix.\n";
 
     const result = runDiagnose(cluster, ["--json"]);
     const report = JSON.parse(result.stdout);
@@ -361,9 +391,7 @@ describe("diagnose.sh on the distroless Rust app image (#14270)", () => {
   (busybox ? test : test.skip)(
     "runs cleanly under BusyBox userland against a distroless Rust app pod",
     () => {
-      const cluster = distrolessRustCluster({
-        appEnv: [{ name: "VALKEY_QUEUE_HOST", value: "queue-valkey.internal" }],
-      });
+      const cluster = distrolessRustCluster();
       const host = runDiagnose(cluster, ["--json"]);
       const bb = runDiagnose(cluster, ["--json"], { userland: "busybox" });
 
@@ -372,8 +400,18 @@ describe("diagnose.sh on the distroless Rust app image (#14270)", () => {
       expect(JSON.parse(bb.stdout).findings).toEqual(
         JSON.parse(host.stdout).findings,
       );
+    },
+  );
+
+  (busybox ? test : test.skip)(
+    "reads the Pod spec of a Node.js image under BusyBox userland",
+    () => {
+      const bb = runDiagnose(nodeCluster(QUEUE_VALKEY), ["--json"], {
+        userland: "busybox",
+      });
+
       expect(bb.report).toContain(
-        "Split Queue Valkey configured (VALKEY_QUEUE_HOST=queue-valkey.internal)",
+        "Split Queue Valkey configured (VALKEY_QUEUE_HOST=queue-valkey.internal:6380)",
       );
     },
   );

@@ -882,7 +882,7 @@ describe("what it says (QuickstartDoctor.js)", () => {
         }),
     ).toEqual([
       [
-        "Valkey does not answer at cache.internal:6379 (no answer within 5 seconds), so background jobs and live updates stop.",
+        "Valkey does not answer at cache.internal:6379 (no answer within 5 seconds), so nobody can sign in, and open pages no longer update by themselves.",
         "Check that it runs at cache.internal:6379, as VALKEY_HOST in .env says, and that this server reaches it.",
       ],
       [

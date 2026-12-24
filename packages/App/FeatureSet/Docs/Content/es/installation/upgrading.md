@@ -199,7 +199,7 @@ Lo que un cambio significa para una actualización, y para volver atrás:
 
 - PostgreSQL no arranca con datos que creó otra versión principal, anterior o posterior. Cambiar su versión principal requiere un volcado y una restauración, que ninguna versión hace por usted, así que volver atrás a través de un cambio así requiere la copia de seguridad de antes del cambio. Docker Compose ejecuta la 15 desde la 7.0.738.
 - ClickHouse lee lo que escribió un ClickHouse más antiguo, pero uno más antiguo puede no leer lo que escribió uno más reciente. Volver atrás a través de un cambio a una versión más reciente, como de la 11.6.1 a una versión anterior a ella, puede requerir la copia de seguridad de ClickHouse de antes de la actualización. Volver de `26.7.38.18` a `26.7` se queda dentro de una misma versión.
-- Valkey guarda colas y valores en caché, no registros, y arranca vacío cuando cambia su motor, como describe [Actualización de OneUptime 12 → 13](#actualización-de-oneuptime-12-13). Volver a un motor más antiguo cuesta los trabajos que guardaba, nada más.
+- Valkey guarda valores en caché y, en las versiones anteriores a 18.8.0, las colas de trabajos, no registros, y arranca vacío cuando cambia su motor, como describe [Actualización de OneUptime 12 → 13](#actualización-de-oneuptime-12-13). Volver a un motor más antiguo cuesta los trabajos que guardaba, nada más.
 
 `npm run rollback` y `helm rollback` devuelven las imágenes de los almacenes de datos junto con el resto, así que volver atrás a través de una fila de la tabla arranca la imagen más antigua con los datos que dejó la más reciente.
 

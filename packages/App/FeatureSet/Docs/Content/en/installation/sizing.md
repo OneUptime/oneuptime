@@ -31,15 +31,15 @@ OneUptime needs three datastores in production. Each grows with something differ
 ```mermaid title="What each datastore grows with"
 flowchart TB
     Tel["Logs, metrics,<br/>traces"] -->|"ingest rate<br/>× retention"| CH[("ClickHouse")]
-    State["Monitors,<br/>incidents, users"] -->|"entity count<br/>and history"| PG[("PostgreSQL")]
-    Work["Queues,<br/>cache,<br/>sessions"] -->|"queue depth"| VK[("Valkey")]
+    State["Monitors,<br/>incidents, users,<br/>job queues"] -->|"entity count,<br/>history<br/>and jobs"| PG[("PostgreSQL")]
+    Work["Cache,<br/>counts,<br/>locks"] -->|"activity"| VK[("Valkey")]
 ```
 
 | Datastore      | What it stores                                                                                                     | What drives its size                                                                       |
 | -------------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------ |
 | **ClickHouse** | All telemetry — logs, metrics, traces, exceptions, profiles                                                        | Telemetry **ingest rate × retention**. This is ~95% of your storage and the dominant cost. |
-| **PostgreSQL** | Configuration and state — monitors, incidents, alerts, users, teams, projects, workflows, status pages, dashboards | **Entity count and history**, not telemetry volume. Grows slowly.                          |
-| **Valkey**     | Cache, work queues, and sessions                                                                                   | **Queue depth and active sessions**. Memory-bound and modest. Not a source of truth.       |
+| **PostgreSQL** | Configuration and state — monitors, incidents, alerts, users, teams, projects, workflows, status pages, dashboards. The queues of the background jobs | **Entity count and history**, not telemetry volume. Grows slowly. Its writes grow with the jobs. |
+| **Valkey**     | Cache, counts, locks and live updates                                                                              | **Activity**: requests, sign-ins and open pages at once. Memory-bound and modest. Not a source of truth.       |
 
 OneUptime never needs object storage (S3, MinIO) to run. With the Helm chart, ClickHouse can keep older telemetry in an S3, GCS or Azure bucket of yours, as its cold tier: see [S3 / GCS / Azure Cold Tiering](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/databases.md#s3--gcs--azure-cold-tiering). Object-store backups need a bucket too: the Barman Cloud plugin for CloudNativePG, or [clickhouse-backup](https://github.com/Altinity/clickhouse-backup) for ClickHouse. The chart's own CloudNativePG backup (`postgresOperator.cnpg.backup`) takes volume snapshots and needs no object store. CloudNativePG never deletes old snapshots: prune them yourself, or they keep growing.
 
@@ -84,13 +84,15 @@ Once the server runs, **Admin Dashboard → OneUptime Health → Capacity** show
 
 PostgreSQL stores your configuration and operational state, not telemetry, so it grows slowly and stays small next to ClickHouse. Even large deployments are typically in the tens of GB. The default **25 Gi** volume is fine for small installs; plan 50–100 GB for larger ones, with headroom for incident and alert history.
 
+It also holds the queues of OneUptime's background jobs: the probes' results, on-call paging, notifications, workflows and the scheduled jobs. Each job is a row that is written as it is queued, changed when a worker takes it and when it ends, and deleted later. PostgreSQL's writes therefore grow with how many checks your monitors run: put it on an SSD. Each server that works the queues also keeps one connection open, on which it hears of new jobs. While the workers keep up, the queues take little space, as each keeps only its latest finished jobs. When they fall behind, or no server works a queue, its jobs pile up on PostgreSQL's disk until they run: see [When no server works the queues](/docs/self-hosted/architecture#when-no-server-works-the-queues).
+
 Resolved incidents and alerts stay until each project picks how long to keep them. To hold every project to a limit, set **Keep for at most** under **Admin Dashboard → Settings → Server → Data Retention**: see [A limit for the whole server](/docs/incidents/settings#a-limit-for-the-whole-server).
 
 With many app, worker and probe replicas, database connections can run out before storage does. Each pod opens up to 50 connections by default, and the bundled PostgreSQL allows 500. The chart includes an optional **PgBouncer** connection pooler (`pgbouncer.enabled`) for exactly this: turn it on for deployments with many replicas.
 
-## Valkey — cache, queues, and sessions
+## Valkey — cache, counts and locks
 
-The cache tier runs [Valkey](https://valkey.io), the BSD-licensed fork of Redis 7.2, as a cache, a work queue and a session store. Any Redis-protocol server can stand in for it, and the sizing below applies either way. It is **memory-bound**, and persistence is **off by default**: it is not a source of truth and can be rebuilt. Size it by queue depth and concurrent sessions; 2–8 GB of memory covers most deployments. The chart gives it a 4 Gi memory limit and caps its data at 75% of that, 3 GiB (`valkey.maxmemory`), where it refuses writes. Its eviction policy is `noeviction`, so watch its memory if queues back up under sustained load.
+The cache tier runs [Valkey](https://valkey.io), the BSD-licensed fork of Redis 7.2, as a cache, and for counts such as those of the rate limits, locks and live updates. Any Redis-protocol server can stand in for it, and the sizing below applies either way. It is **memory-bound**, and persistence is **off by default**: it is not a source of truth and can be rebuilt. Background jobs wait in PostgreSQL, so a backlog of them does not fill it; 2–8 GB of memory covers most deployments. The chart gives it a 4 Gi memory limit and caps its data at 75% of that, 3 GiB (`valkey.maxmemory`), where it refuses writes. Its eviction policy is `noeviction`, so watch its memory: once it is full, nobody can sign in.
 
 ## Application compute
 

@@ -199,7 +199,7 @@ Che cosa significa uno spostamento per un aggiornamento, e per tornare indietro:
 
 - PostgreSQL non si avvia su dati creati da un'altra versione principale, più vecchia o più recente. Spostare la sua versione principale richiede un dump e un ripristino, che nessuna versione fa per voi, quindi tornare indietro attraverso uno spostamento del genere richiede il backup di prima. Docker Compose esegue la 15 dalla 7.0.738.
 - ClickHouse legge ciò che ha scritto un ClickHouse più vecchio, ma uno più vecchio potrebbe non leggere ciò che ha scritto uno più recente. Tornare indietro attraverso uno spostamento a una versione più recente, come dalla 11.6.1 a una versione precedente, può richiedere il backup di ClickHouse di prima dell'aggiornamento. Tornare da `26.7.38.18` a `26.7` resta all'interno di una stessa versione.
-- Valkey contiene code e valori in cache, non record, e parte vuoto quando cambia il suo motore, come descrive [Aggiornamento da OneUptime 12 → 13](#aggiornamento-da-oneuptime-12-13). Tornare a un motore più vecchio costa i job che conteneva, nient'altro.
+- Valkey contiene valori in cache e, nelle versioni precedenti alla 18.8.0, le code dei job, non record, e parte vuoto quando cambia il suo motore, come descrive [Aggiornamento da OneUptime 12 → 13](#aggiornamento-da-oneuptime-12-13). Tornare a un motore più vecchio costa i job che conteneva, nient'altro.
 
 `npm run rollback` e `helm rollback` riportano indietro le immagini dei datastore con il resto, quindi tornare indietro attraverso una riga della tabella avvia l'immagine più vecchia sui dati lasciati da quella più recente.
 

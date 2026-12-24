@@ -112,7 +112,7 @@ kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --previous --tail=20
 
 ### Valkey svarar inte
 
-Valkey innehåller OneUptimes cache, dess räknare för hastighetsgränser och dess lås, och förmedlar liveuppdateringarna. Så länge den inte svarar stannar liveuppdateringarna, liksom det som behöver en räknare eller ett lås. De vanliga orsakerna: dess container eller podd har stannat, minnet tog slut, eller lösenordet som OneUptime ansluter med är inte Valkeys.
+Valkey innehåller OneUptimes cache, dess räknare för hastighetsgränser och dess lås, och förmedlar liveuppdateringarna. Så länge den inte svarar stannar liveuppdateringarna, och ingen kan logga in, eftersom försöken inte kan räknas. Monitorer, jourutlarmningar och de andra bakgrundsjobben fortsätter. De vanliga orsakerna: dess container eller podd har stannat, minnet tog slut, eller lösenordet som OneUptime ansluter med är inte Valkeys.
 
 :::tabs
 @tab Docker Compose
@@ -462,7 +462,7 @@ kubectl logs deploy/my-oneuptime-app --tail=200 | grep "TLS verification of Post
 
 ### Valkey-utrensningspolicy
 
-Valkey rensar ut nycklar för att skapa utrymme när dess `maxmemory-policy` inte är `noeviction`. Köerna för bakgrundsjobb och deras lås finns i Valkey, så den kan tappa ett jobb eller ett lås utan förvarning.
+Valkey rensar ut nycklar för att skapa utrymme när dess `maxmemory-policy` inte är `noeviction`. OneUptimes lås och räknare finns i Valkey, så den kan tappa ett lås eller en räknare utan förvarning.
 
 :::tabs
 @tab Docker Compose
@@ -481,7 +481,7 @@ Chartets Valkey startar med `noeviction`: behåll det om du sätter `valkey.comm
 
 ### Valkey-minne
 
-Valkey närmar sig sitt `maxmemory`, eller har inget. När den är full avvisar den skrivningar: bakgrundsjobb kan inte köas, och telemetri avvisas.
+Valkey närmar sig sitt `maxmemory`, eller har inget. När den är full avvisar den skrivningar: ingen kan logga in, och telemetri avvisas.
 
 OneUptime-hälsa bedömer det efter en och samma regel i sina fynd, på **Hälsa > Kapacitet** och i dess e-post, och i aviseringarna om avbrott. Från 70 % av `maxmemory` är det värt en titt: Kapacitet säger att den är nära gränsen och mejlar huvudadministratörerna. Från 85 % är det något att åtgärda: OneUptime avvisar då telemetri (`TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`, som blir något att åtgärda från sin egen gräns när du sätter den lägre), e-postmeddelandet från Kapacitet markeras som kritiskt, och en avisering om avbrott skickas. Aviseringen säger att det är över när Valkey är tillbaka under 70 %. En Valkey utan `maxmemory` är också värd en titt: den växer tills dess server får slut på minne, och dödas då.
 
@@ -491,7 +491,7 @@ OneUptime-hälsa bedömer det efter en och samma regel i sina fynd, på **Hälsa
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO memory' | grep -E 'used_memory_human|maxmemory_human'
 ```
 
-Höj `VALKEY_MAX_MEMORY` i `config.env` (`2gb` när den är tom), och kör sedan `npm start`. Om köerna fortsätter att växa ligger arbetarna efter: se [När ingen server arbetar med köerna](/docs/self-hosted/architecture#när-ingen-server-arbetar-med-köerna).
+Höj `VALKEY_MAX_MEMORY` i `config.env` (`2gb` när den är tom), och kör sedan `npm start`. OneUptime sparar varken telemetri eller bakgrundsjobb där, så ta reda på vad som fyller den, till exempel ett annat program som använder samma Valkey.
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E 'used_memory_human|maxmemory_human'
@@ -502,7 +502,7 @@ Höj `valkey.master.resources.limits.memory` (Valkeys `maxmemory` är en andel a
 
 ### Valkey-nyckelutrensningar
 
-Valkey har rensat ut nycklar för att skapa utrymme, och med dem bakgrundsjobb, räknare för hastighetsbegränsning eller lås. Det händer när utrensningspolicyn inte är `noeviction` och minnet är fullt. Åtgärda båda, som i [Valkey-utrensningspolicy](#valkey-utrensningspolicy) och [Valkey-minne](#valkey-minne).
+Valkey har rensat ut nycklar för att skapa utrymme, och med dem räknare för hastighetsbegränsning, lås eller cachade data. Det händer när utrensningspolicyn inte är `noeviction` och minnet är fullt. Åtgärda båda, som i [Valkey-utrensningspolicy](#valkey-utrensningspolicy) och [Valkey-minne](#valkey-minne).
 
 Valkey räknar nycklarna som den har rensat ut sedan den startade. OneUptime-hälsa anger hur många den rensade ut under de senaste 30 minuterna, tillsammans med antalet sedan den startade: den sparar en avläsning av Valkeys räknare i Valkey med några minuters mellanrum och jämför dem. En halvtimme efter den senaste utrensningen försvinner fyndet, och aviseringen om avbrott med det, utan att Valkey startas om. Utan en tidigare avläsning räknas ett antal på en Valkey som startade för mindre än en timme sedan som nyligt; ett antal på en Valkey som har körts längre nämns inte, eftersom OneUptime inte kan veta när det hände.
 
@@ -519,7 +519,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO stats | grep evi
 
 ### Valkey avvisade anslutningar
 
-Valkey avvisade anslutningar eftersom den nådde `maxclients`. Varje anslutning från appen, arbetarna och sonderna räknas.
+Valkey avvisade anslutningar eftersom den nådde `maxclients`. Varje anslutning från appen och arbetarna räknas.
 
 Som med utrensade nycklar säger OneUptime-hälsa hur många den avvisade under de senaste 30 minuterna, och fyndet försvinner en halvtimme efter den senaste. Från 100 under den tiden är det något att åtgärda.
 
@@ -733,7 +733,7 @@ helm test my-oneuptime --logs
 
 ### Telemetri avvisad
 
-OneUptime avvisar telemetri som den inte hinner med, och ber avsändarna försöka igen senare. Den avvisar alla projekts telemetri medan Valkey använder mer än `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` av sitt minne, och ett projekts typ av telemetri medan mer än `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` batchar av den väntar. Monitorer fortsätter att kontrollera i båda fallen.
+OneUptime avvisar telemetri som den inte hinner med, och ber avsändarna försöka igen senare. Den avvisar alla projekts telemetri medan Valkey använder mer än `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT` av sitt minne. Bufferten där telemetri väntar på ClickHouse har egna gränser: se [Telemetribufferten nästan full](#telemetribufferten-nästan-full). Monitorer fortsätter att kontrollera i båda fallen.
 
 :::tabs
 @tab Docker Compose
@@ -742,14 +742,14 @@ sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH
 npm run logs -- app
 ```
 
-För alla projekt: ge Valkey mer minne med `VALKEY_MAX_MEMORY` i `config.env`, och ta sedan reda på varför kön innehåller så mycket: arbetare som ligger efter, eller ClickHouse som avvisar det de sparar. För ett projekt: ställ in dess budgetar på dess sida **Intagningsbudgetar**, eller höj `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` i `config.env`. Kör sedan `npm start`.
+För alla projekt: ge Valkey mer minne med `VALKEY_MAX_MEMORY` i `config.env`. OneUptime sparar varken telemetri eller bakgrundsjobb där, så ta reda på vad som fyller den, till exempel ett annat program som använder samma Valkey. För ett projekt: ställ in dess budgetar på dess sida **Intagningsbudgetar**. Kör sedan `npm start`.
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E 'used_memory_human|maxmemory_human'
 kubectl logs deploy/my-oneuptime-app --tail=200
 ```
 
-För alla projekt: höj `valkey.master.resources.limits.memory`, och ta sedan reda på varför kön innehåller så mycket: arbetare som ligger efter, eller ClickHouse som avvisar det de sparar. För ett projekt: ställ in dess budgetar på dess sida **Intagningsbudgetar**, eller höj `telemetry.projectQueueLimit`. Kör sedan `helm upgrade`.
+För alla projekt: höj `valkey.master.resources.limits.memory`. OneUptime sparar varken telemetri eller bakgrundsjobb där, så ta reda på vad som fyller den, till exempel ett annat program som använder samma Valkey. För ett projekt: ställ in dess budgetar på dess sida **Intagningsbudgetar**. Kör sedan `helm upgrade`.
 :::
 
 ### Telemetribufferten nästan full

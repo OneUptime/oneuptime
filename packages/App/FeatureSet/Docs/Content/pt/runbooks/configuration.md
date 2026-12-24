@@ -87,11 +87,11 @@ Para saber como funções e permissões granulares se combinam, consulte [Usuár
 
 ## Fila e worker
 
-As execuções de runbook rodam na fila BullMQ `Runbook`. Cada processo Worker executa até 25 execuções simultaneamente por padrão; defina `RUNBOOK_CONCURRENCY` para aumentar ou diminuir esse limite.
+As execuções de runbook rodam na fila `Runbook` no PostgreSQL. Cada processo Worker executa até 25 execuções simultaneamente por padrão; defina `RUNBOOK_CONCURRENCY` para aumentar ou diminuir esse limite.
 
 Quando uma etapa manual é marcada pela API, a execução volta para a fila para continuar a partir da próxima etapa. Ela espera como `Scheduled` até que um Worker a retome, e uma execução na fila nunca falha por esperar.
 
-O job de uma execução na fila pode se perder antes que um Worker o pegue: o Valkey reiniciou sem guardar os dados dele, ou o job falhou antes de a execução ser marcada como Em execução. A cada cinco minutos, o OneUptime procura o job de cada execução que está esperando há cinco minutos ou mais. Quando o job sumiu, a execução volta para a fila, então ela começa em até dez minutos, e a página dela diz quando. Uma execução cujo job se perde de novo depois de voltar para a fila três vezes, ou que já esperava havia um dia, falha com o motivo, para não segurar mais o agendamento do runbook dela. Uma execução cujo job ainda está na fila é deixada como está, por mais que espere.
+O job de uma execução na fila pode se perder antes que um Worker o pegue, por exemplo se o job falhou antes de a execução ser marcada como Em execução. A cada cinco minutos, o OneUptime procura o job de cada execução que está esperando há cinco minutos ou mais. Quando o job sumiu, a execução volta para a fila, então ela começa em até dez minutos, e a página dela diz quando. Uma execução cujo job se perde de novo depois de voltar para a fila três vezes, ou que já esperava havia um dia, falha com o motivo, para não segurar mais o agendamento do runbook dela. Uma execução cujo job ainda está na fila é deixada como está, por mais que espere.
 
 ## Notas de proteção
 

@@ -365,7 +365,7 @@ De taken die OneUptime in PostgreSQL in de wachtrij zet en op de achtergrond uit
 | `worker.job.retry.count` | Teller | `1` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | Taken die opnieuw zijn gestart na een mislukte poging |
 | `worker.job.stalled.count` | Teller | `1` | `messaging.system`, `messaging.destination.name` | Taken waarvan de worker de lock niet meer verlengde voordat ze klaar waren |
 | `worker.error.count` | Teller | `1` | `messaging.system`, `messaging.destination.name` | Fouten van de worker van een wachtrij zelf, zoals een verloren verbinding met PostgreSQL |
-| `queue.enqueue.count` | Teller | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | Taken die aan een wachtrij zijn toegevoegd, per `outcome`: `enqueued`, `deduplicated`, of `error` voor een taak die niet kon worden toegevoegd, zoals een taak die werd geweigerd terwijl de Valkey van de wachtrijen onbereikbaar is |
+| `queue.enqueue.count` | Teller | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | Taken die aan een wachtrij zijn toegevoegd, per `outcome`: `enqueued`, `deduplicated`, of `error` voor een taak die niet kon worden toegevoegd, zoals een taak die PostgreSQL niet aannam |
 | `queue.size` | Gauge | `1` | `messaging.system`, `messaging.destination.name`, `state` | Taken die nu in elke wachtrij staan, per `state`: `waiting`, `active`, `delayed`, `failed` en de rest |
 
 ### Geplande taken
@@ -401,7 +401,7 @@ De eigen PostgreSQL, ClickHouse en Valkey van OneUptime. `db.system.name` noemt 
 
 | Metric | Type | Eenheid | Attributen | Wat het meet |
 | --- | --- | --- | --- | --- |
-| `oneuptime.redis.reconnect.count` | Teller | `1` | `redis.client` | Herverbindingen met Valkey, per `redis.client`: `primary`, `bullmq` voor die van de wachtrijen, `bullmq-fail-fast` voor taken die buiten een wachtrijtaak worden toegevoegd en die worden geweigerd terwijl de Valkey van de wachtrijen onbereikbaar is, of `job-data` voor de gegevens die taken in de wachtrij lezen uit een aparte Valkey voor de wachtrijen |
+| `oneuptime.redis.reconnect.count` | Teller | `1` | `redis.client` | Herverbindingen met Valkey. `redis.client` is altijd `primary` |
 | `oneuptime.redis.connected` | Gauge | `1` | `redis.client` | `1` zolang de client met Valkey verbonden is, `0` zolang dat niet zo is |
 | `oneuptime.cache.request.count` | Teller | `1` | `cache.tier`, `outcome` | Opzoekingen in de cache, per `cache.tier` en `outcome`: `hit`, `miss` of `error` |
 | `oneuptime.cache.eviction.count` | Teller | `1` | `cache.tier`, `reason` | Vermeldingen die een cache in het geheugen liet vallen of weigerde, per `reason` |

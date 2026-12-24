@@ -31,15 +31,15 @@ OneUptime necesita tres almacenes de datos en producción. Cada uno crece con al
 ```mermaid title="Con qué crece cada almacén de datos"
 flowchart TB
     Tel["Registros,<br/>métricas, trazas"] -->|"tasa de<br/>ingesta ×<br/>retención"| CH[("ClickHouse")]
-    State["Monitores,<br/>incidentes,<br/>usuarios"] -->|"número de<br/>entidades<br/>e historial"| PG[("PostgreSQL")]
-    Work["Colas, caché,<br/>sesiones"] -->|"profundidad<br/>de las colas"| VK[("Valkey")]
+    State["Monitores,<br/>incidentes,<br/>usuarios, colas<br/>de trabajos"] -->|"número de<br/>entidades,<br/>historial<br/>y trabajos"| PG[("PostgreSQL")]
+    Work["Caché,<br/>contadores,<br/>bloqueos"] -->|"actividad"| VK[("Valkey")]
 ```
 
 | Almacén | Qué guarda | Qué determina su tamaño |
 | --- | --- | --- |
 | **ClickHouse** | Toda la telemetría – registros, métricas, trazas, excepciones, perfiles | La telemetría: **tasa de ingesta × retención**. Es ~95 % de tu almacenamiento y el coste principal. |
-| **PostgreSQL** | Configuración y estado – monitores, incidentes, alertas, usuarios, equipos, proyectos, workflows, páginas de estado, paneles | **El número de entidades y el historial**, no el volumen de telemetría. Crece despacio. |
-| **Valkey** | Caché, colas de trabajo y sesiones | **La profundidad de las colas y las sesiones activas**. Limitado por la memoria y modesto. No es una fuente de verdad. |
+| **PostgreSQL** | Configuración y estado – monitores, incidentes, alertas, usuarios, equipos, proyectos, workflows, páginas de estado, paneles. Las colas de los trabajos en segundo plano | **El número de entidades y el historial**, no el volumen de telemetría. Crece despacio. Sus escrituras crecen con los trabajos. |
+| **Valkey** | Caché, contadores, bloqueos y actualizaciones en vivo | **La actividad**: peticiones, inicios de sesión y páginas abiertas a la vez. Limitado por la memoria y modesto. No es una fuente de verdad. |
 
 OneUptime nunca necesita almacenamiento de objetos (S3, MinIO) para funcionar. Con el chart de Helm, ClickHouse puede guardar la telemetría antigua en un bucket propio de S3, GCS o Azure, como su capa fría: consulta [S3 / GCS / Azure Cold Tiering](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/databases.md#s3--gcs--azure-cold-tiering). Las copias de seguridad en almacenamiento de objetos también necesitan un bucket: el plugin Barman Cloud para CloudNativePG, o [clickhouse-backup](https://github.com/Altinity/clickhouse-backup) para ClickHouse. La copia de seguridad de CloudNativePG propia del chart (`postgresOperator.cnpg.backup`) toma instantáneas de volumen y no necesita almacenamiento de objetos. CloudNativePG nunca borra las instantáneas antiguas: elimínalas tú mismo, o no dejarán de crecer.
 
@@ -84,13 +84,15 @@ Una vez que el servidor está en marcha, **Admin Dashboard → Estado de OneUpti
 
 PostgreSQL guarda tu configuración y tu estado operativo, no la telemetría, así que crece despacio y se mantiene pequeño junto a ClickHouse. Incluso las instalaciones grandes suelen quedarse en decenas de GB. El volumen predeterminado de **25 Gi** basta para instalaciones pequeñas; prevé 50–100 GB para las más grandes, con margen para el historial de incidentes y alertas.
 
+También contiene las colas de los trabajos en segundo plano de OneUptime: los resultados de las sondas, los avisos de guardia, las notificaciones, los flujos de trabajo y los trabajos programados. Cada trabajo es una fila que se escribe al encolarse, se modifica cuando un worker lo toma y cuando termina, y se borra más tarde. Por eso las escrituras de PostgreSQL crecen con el número de comprobaciones que hacen tus monitores: ponlo en un SSD. Cada servidor que procesa las colas mantiene además una conexión abierta, por la que se entera de los trabajos nuevos. Mientras los workers van al día, las colas ocupan poco, porque cada una guarda solo sus últimos trabajos terminados. Cuando se retrasan, o ningún servidor procesa una cola, sus trabajos se acumulan en el disco de PostgreSQL hasta que se ejecutan: consulta [Cuando ningún servidor procesa las colas](/docs/self-hosted/architecture#cuando-ningún-servidor-procesa-las-colas).
+
 Los incidentes y las alertas resueltos se quedan hasta que cada proyecto elige cuánto tiempo conservarlos. Para someter todos los proyectos a un límite, fija **Conservar como máximo** en **Admin Dashboard → Ajustes → Servidor → Retención de datos**: consulta [Un límite para todo el servidor](/docs/incidents/settings#un-límite-para-todo-el-servidor).
 
 Con muchas réplicas de app, workers y sondas, las conexiones a la base de datos pueden agotarse antes que el almacenamiento. Cada pod abre hasta 50 conexiones de forma predeterminada, y el PostgreSQL incluido admite 500. Justo para esto, el chart incluye un pooler de conexiones **PgBouncer** opcional (`pgbouncer.enabled`): actívalo en instalaciones con muchas réplicas.
 
-## Valkey – caché, colas y sesiones
+## Valkey – caché, contadores y bloqueos
 
-La capa de caché ejecuta [Valkey](https://valkey.io), el fork de Redis 7.2 con licencia BSD, como caché, cola de trabajo y almacén de sesiones. Cualquier servidor compatible con el protocolo Redis puede sustituirlo, y el dimensionamiento de abajo se aplica igual. Está **limitado por la memoria**, y la persistencia está **desactivada de forma predeterminada**: no es una fuente de verdad y se puede reconstruir. Dimensiónalo según la profundidad de las colas y las sesiones simultáneas; 2–8 GB de memoria cubren la mayoría de las instalaciones. El chart le da un límite de memoria de 4 Gi y limita sus datos al 75 % de ese límite, 3 GiB (`valkey.maxmemory`), donde rechaza las escrituras. Su política de expulsión es `noeviction`, así que vigila su memoria si las colas se acumulan bajo una carga sostenida.
+La capa de caché ejecuta [Valkey](https://valkey.io), el fork de Redis 7.2 con licencia BSD, como caché y para contadores como los de los límites de frecuencia, bloqueos y actualizaciones en vivo. Cualquier servidor compatible con el protocolo Redis puede sustituirlo, y el dimensionamiento de abajo se aplica igual. Está **limitado por la memoria**, y la persistencia está **desactivada de forma predeterminada**: no es una fuente de verdad y se puede reconstruir. Los trabajos en segundo plano esperan en PostgreSQL, así que su acumulación no lo llena; 2–8 GB de memoria cubren la mayoría de las instalaciones. El chart le da un límite de memoria de 4 Gi y limita sus datos al 75 % de ese límite, 3 GiB (`valkey.maxmemory`), donde rechaza las escrituras. Su política de expulsión es `noeviction`, así que vigila su memoria: cuando se llena, nadie puede iniciar sesión.
 
 ## Cómputo de la aplicación
 

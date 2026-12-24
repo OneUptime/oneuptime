@@ -136,7 +136,7 @@ describe("diagnose.sh, when Kubernetes does not let it do something", () => {
       "The address people open",
       "PostgreSQL",
       "Clickhouse",
-      "Valkey (cache and queues)",
+      "Valkey (cache and locks)",
     ]) {
       expect({
         name,

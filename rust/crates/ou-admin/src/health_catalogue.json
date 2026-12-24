@@ -661,8 +661,8 @@
     },
     "queue-valkey": {
       "title": "Queue Valkey",
-      "words": "Queue Valkey does not answer, so background jobs, telemetry ingestion and probe updates stop.",
-      "fix": "Check that the Valkey configured by VALKEY_QUEUE_HOST is running and reachable, and read its log for the reason.",
+      "words": "Queue Valkey does not answer. OneUptime keeps its background jobs in PostgreSQL now, so nothing waits for it.",
+      "fix": "Take VALKEY_QUEUE_HOST and the other VALKEY_QUEUE settings out of your configuration: OneUptime does not read them any more.",
       "guide": "/docs/self-hosted/oneuptime-health#valkey-does-not-answer"
     },
     "realtime-connection-errors": {
@@ -806,10 +806,10 @@
     "telemetry-refused-all": {
       "title": "Telemetry refused",
       "words": "OneUptime is refusing every project's logs, traces, metrics and other telemetry: {{instance}} is using {{percent}}% of its memory, and OneUptime refuses telemetry from {{limit}}% (TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT). Senders are told to retry later, so their telemetry arrives late, or never once a sender gives up. Monitors keep checking.",
-      "fix": "Give {{instance}} more memory: raise VALKEY_MAX_MEMORY in config.env on Docker Compose, valkey.master.resources.limits.memory on Kubernetes (valkey.queue.master.resources.limits.memory for a separate queue Valkey), or the maxmemory of an external Valkey. Then find why the queue holds so much: workers that are behind, or ClickHouse refusing what they store.",
+      "fix": "Give {{instance}} more memory: raise VALKEY_MAX_MEMORY in config.env on Docker Compose, valkey.master.resources.limits.memory on Kubernetes, or the maxmemory of an external Valkey. OneUptime keeps no telemetry and no background jobs there, so find what fills it, such as another program that uses the same Valkey.",
       "guide": "/docs/self-hosted/oneuptime-health#telemetry-refused",
       "fixOn": {
-        "docker-compose-quickstart": "Give {{instance}} more memory: raise VALKEY_MAX_MEMORY in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d, or raise the maxmemory of an external Valkey. Then find why the queue holds so much: the app, which works the queues, being behind, or ClickHouse refusing what it stores."
+        "docker-compose-quickstart": "Give {{instance}} more memory: raise VALKEY_MAX_MEMORY in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d, or raise the maxmemory of an external Valkey. OneUptime keeps no telemetry and no background jobs there, so find what fills it, such as another program that uses the same Valkey."
       }
     },
     "telemetry-refused-buffer": {
@@ -949,7 +949,7 @@
     },
     "valkey": {
       "title": "Valkey",
-      "words": "Valkey does not answer, so background jobs and live updates stop.",
+      "words": "Valkey does not answer, so nobody can sign in, and open pages no longer update by themselves.",
       "fix": "Check that Valkey is running, and read its log for the reason.",
       "guide": "/docs/self-hosted/oneuptime-health#valkey-does-not-answer"
     },
@@ -967,7 +967,7 @@
     },
     "valkey-memory": {
       "title": "Valkey memory",
-      "words": "{{instance}} is using {{percent}}% of its memory limit ({{used}} of {{max}}). When memory fills, writes fail and jobs stop.",
+      "words": "{{instance}} is using {{percent}}% of its memory limit ({{used}} of {{max}}). When memory fills, writes fail and nobody can sign in.",
       "fix": "Give Valkey more memory: raise its maxmemory.",
       "guide": "/docs/self-hosted/oneuptime-health#valkey-memory"
     },
@@ -985,14 +985,9 @@
     },
     "valkey-restarted": {
       "title": "Valkey restarted",
-      "words": "{{instance}} restarted at {{restartedAt}} and came back empty, so the jobs queued in it then were lost, such as notifications not yet sent, workflow runs and retries. Scheduled jobs came back by themselves.",
-      "fix": "Have Valkey keep its queued jobs across a restart: on Docker Compose, set VALKEY_APPEND_ONLY=yes in config.env and run npm start; on Kubernetes, set valkey.queue.enabled: true for a queue Valkey kept on disk, or valkey.master.persistence.enabled: true, and run helm upgrade. It then writes every change to disk, which takes disk space and a little latency. Read its log for why it restarted.",
-      "guide": "/docs/self-hosted/oneuptime-health#valkey-restarted",
-      "fixOn": {
-        "docker-compose": "Set VALKEY_APPEND_ONLY=yes in config.env and run npm start, so Valkey keeps its queued jobs across a restart. It then writes every change to a file in its volume, which takes disk space and a little latency. Read its log (npm run logs -- valkey) for why it restarted.",
-        "docker-compose-quickstart": "Set VALKEY_APPEND_ONLY=yes in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d, so Valkey keeps its queued jobs across a restart. It then writes every change to a file in its volume, which takes disk space and a little latency. Read its log (docker compose -f compose.quickstart.yml logs valkey) for why it restarted.",
-        "kubernetes": "Set valkey.queue.enabled: true for a queue Valkey kept on disk, or valkey.master.persistence.enabled: true, and run helm upgrade, so Valkey keeps its queued jobs across a restart. It then writes every change to a volume, which wants a fast disk and adds a little latency, and its memory limit is set lower. Read the Valkey pod's events and log for why it restarted."
-      }
+      "words": "{{instance}} restarted at {{restartedAt}} and came back empty. Background jobs are kept in PostgreSQL, so none was lost, but what OneUptime kept in Valkey was: workflow approvals nobody had answered yet, the locks that stop two servers doing the same work at once, counts such as wrong two-factor codes, and caches.",
+      "fix": "Nothing queued was lost, and OneUptime makes its locks, counts and caches again as it goes. If no one restarted it, find why it did in its log and in its container's or pod's events, such as running out of memory.",
+      "guide": "/docs/self-hosted/oneuptime-health#valkey-restarted"
     },
     "workspace-app-failing": {
       "title": "Slack and Microsoft Teams",
@@ -1627,7 +1622,7 @@
     "setupUndelivered.push": "Failing: push notifications sent since {{time}} were not delivered.",
     "setupUndelivered.smsAndCalls": "Failing: SMS or calls sent since {{time}} were not delivered.",
     "telemetryLost.body-expired": "OneUptime accepted telemetry between {{from}} and {{to}} and lost it before it was stored: it waited in the queue longer than OneUptime keeps it, as the workers were too far behind.",
-    "telemetryLost.queue-lost": "OneUptime accepted telemetry between {{from}} and {{to}} and lost it before it was stored: the queue's Valkey lost what it held, as when it restarts without keeping its data.",
+    "telemetryLost.queue-lost": "OneUptime accepted telemetry between {{from}} and {{to}} and lost it before it was stored: the release that ran then kept it in Valkey, which lost what it held, as when it restarts without keeping its data.",
     "telemetryLost.scrub-rules-unreadable": "OneUptime accepted telemetry between {{from}} and {{to}} and did not store it: its project's scrub rules could not be read, and OneUptime never stores telemetry without them.",
     "telemetryLost.storage-refused": "OneUptime accepted telemetry between {{from}} and {{to}} and could not store it: ClickHouse refused it until OneUptime gave up.",
     "twilioCallbacksNotReaching.both": "{{sms}} and {{calls}} sent in the last day got no status from Twilio, the newest sent on {{time}}. SMS stay at Sending, OneUptime cannot tell whether calls were answered, and pressing 1 to acknowledge an on-call call does not work.",
@@ -1693,7 +1688,7 @@
     "setupFix": "Finish it on the Server Setup page.",
     "slowPing": "{{datastore}} took more than {{seconds}} to answer a ping.",
     "slowPingFix": "Check that {{datastore}} is not overloaded or stuck, and read its log for the reason.",
-    "telemetryLostQueues": "The queue's Valkey lost what it held between {{from}} and {{to}}, as when it restarts without keeping its data: the jobs waiting then were lost, by queue {{queues}}, and so was any telemetry OneUptime had accepted and not yet stored.",
+    "telemetryLostQueues": "Valkey lost what it held between {{from}} and {{to}}, as when it restarts without keeping its data. The release that ran then kept its queues there: the jobs waiting in them were lost, by queue {{queues}}, and so was any telemetry OneUptime had accepted and not yet stored.",
     "tlsExpiredReason": "The TLS certificate for {{domain}} has expired, so browsers will reject HTTPS connections. Its last order failed: {{reason}}",
     "tlsExpiring": "The TLS certificate for {{domain}} expires in {{expiresIn}}.",
     "tlsExpiringReason": "The TLS certificate for {{domain}} expires in {{expiresIn}}, and its last renewal failed: {{reason}}",
@@ -1705,11 +1700,9 @@
     "trustedCaNoCertificates": "The file of certificate authorities OneUptime was given to trust holds no certificate, so OneUptime refuses the servers your own certificate authority signed.",
     "unusedGlobalProbeFix": "Start the probe again if you still need it (its log says why it stopped), or delete it under Settings > Global Probes: no monitor uses it.",
     "valkeyEvictedLately": "{{instance}} evicted {{count}} keys in the last {{window}}, dropping rate-limit counters, distributed locks or cached data ({{total}} since it started).",
-    "valkeyMemoryRefusingTelemetry": "{{instance}} is using {{percent}}% of its memory limit ({{used}} of {{max}}), and OneUptime refuses telemetry from {{limit}}%, so every project's telemetry is being refused. When memory fills, writes fail and jobs stop.",
+    "valkeyMemoryRefusingTelemetry": "{{instance}} is using {{percent}}% of its memory limit ({{used}} of {{max}}), and OneUptime refuses telemetry from {{limit}}%, so every project's telemetry is being refused. When memory fills, writes fail and nobody can sign in.",
     "valkeyNoMemoryLimit": "{{instance}} has no memory limit (maxmemory): it uses {{used}}, and can grow until the server it runs on runs out of memory. Then it is killed, and what it holds is lost unless it keeps it on disk.",
     "valkeyRefusedLately": "{{instance}} rejected {{count}} client connections in the last {{window}} because it reached its client limit ({{total}} since it started).",
-    "valkeyRestartedEmpty": "{{instance}} restarted at {{restartedAt}} and came back empty. Background jobs are kept in PostgreSQL, so none was lost, but what OneUptime kept in Valkey was: the locks that stop two servers doing the same work at once, counts such as wrong two-factor codes, and caches.",
-    "valkeyRestartedEmptyFix": "Nothing queued was lost, and OneUptime makes its locks, counts and caches again as it goes. If no one restarted it, find why it did in its log and in its container's or pod's events, such as running out of memory.",
     "valkeyRestartedKept": "{{instance}} restarted at {{restartedAt}}. It keeps an append-only file, so it kept what it held, but for at most the last second of writes.",
     "valkeyRestartedKeptFix": "Nothing queued was lost. If no one restarted it, find why it did in its log and in its container's or pod's events, such as running out of memory."
   },
@@ -1947,8 +1940,7 @@
       "docker-compose-quickstart": "Give the app container, which stores telemetry, more CPU and memory, such as a larger server, and read the reasons under Why jobs failed on the Background Queues page of OneUptime Health."
     },
     "telemetryLost.queue-lost": {
-      "both": "Keep Valkey's data across restarts. On Docker Compose, set VALKEY_APPEND_ONLY=yes in config.env and run npm start. On Kubernetes, set valkey.master.persistence.enabled: true and run helm upgrade. If Valkey already keeps its data, read its log for a flush or a failover.",
-      "docker-compose-quickstart": "Keep Valkey's data across restarts: set VALKEY_APPEND_ONLY=yes in .env beside compose.quickstart.yml, then run docker compose -f compose.quickstart.yml up -d. If Valkey already keeps its data, read its log (docker compose -f compose.quickstart.yml logs valkey) for a flush or a failover."
+      "both": "Nothing is left to do: OneUptime now keeps telemetry in a buffer of its own until ClickHouse has it, and background jobs in PostgreSQL, so a restart of Valkey loses neither."
     },
     "telemetryLost.scrub-rules-unreadable": {
       "both": "Check that PostgreSQL answers and keeps up: read the PostgreSQL findings here, the queries under Lock waits on the PostgreSQL page of OneUptime Health, and PostgreSQL's log."

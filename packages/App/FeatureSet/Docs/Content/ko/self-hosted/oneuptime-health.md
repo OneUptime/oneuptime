@@ -112,7 +112,7 @@ kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --previous --tail=20
 
 ### Valkey가 응답하지 않음
 
-Valkey는 OneUptime의 캐시, 요청 제한 카운터, 잠금을 담고 실시간 업데이트를 전달합니다. 응답하지 않는 동안에는 실시간 업데이트와 카운터나 잠금이 필요한 일이 멈춥니다. 흔한 원인은 컨테이너나 파드가 멈춘 경우, 메모리가 부족한 경우, OneUptime이 연결할 때 쓰는 비밀번호가 Valkey의 비밀번호와 다른 경우입니다.
+Valkey는 OneUptime의 캐시, 요청 제한 카운터, 잠금을 담고 실시간 업데이트를 전달합니다. 응답하지 않는 동안에는 실시간 업데이트가 멈추고, 시도 횟수를 셀 수 없어 아무도 로그인할 수 없습니다. 모니터, 온콜 호출과 그 밖의 백그라운드 작업은 계속됩니다. 흔한 원인은 컨테이너나 파드가 멈춘 경우, 메모리가 부족한 경우, OneUptime이 연결할 때 쓰는 비밀번호가 Valkey의 비밀번호와 다른 경우입니다.
 
 :::tabs
 @tab Docker Compose
@@ -462,7 +462,7 @@ kubectl logs deploy/my-oneuptime-app --tail=200 | grep "TLS verification of Post
 
 ### Valkey 제거 정책
 
-`maxmemory-policy`가 `noeviction`이 아니면 Valkey는 공간을 만들기 위해 키를 버립니다. 백그라운드 작업 큐와 그 잠금은 Valkey에 있으므로, Valkey가 작업이나 잠금을 아무 말 없이 버릴 수 있습니다.
+`maxmemory-policy`가 `noeviction`이 아니면 Valkey는 공간을 만들기 위해 키를 버립니다. OneUptime의 잠금과 카운터는 Valkey에 있으므로, Valkey가 잠금이나 카운터를 아무 말 없이 버릴 수 있습니다.
 
 :::tabs
 @tab Docker Compose
@@ -481,7 +481,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli CONFIG GET maxmemory-
 
 ### Valkey 메모리
 
-Valkey가 `maxmemory`에 가까워졌거나, 그 값이 아예 없습니다. 가득 차면 쓰기를 거부합니다. 백그라운드 작업을 큐에 넣을 수 없고, 텔레메트리가 거부됩니다.
+Valkey가 `maxmemory`에 가까워졌거나, 그 값이 아예 없습니다. 가득 차면 쓰기를 거부합니다. 아무도 로그인할 수 없고, 텔레메트리가 거부됩니다.
 
 OneUptime 상태는 발견 사항, **상태 > 용량**과 그 이메일, 중단 알림에서 이를 하나의 규칙으로 판단합니다. `maxmemory`의 70%부터는 살펴볼 만한 것입니다. 용량 페이지가 한도에 가까워졌다고 알리고 마스터 관리자에게 이메일을 보냅니다. 85%부터는 고쳐야 할 것입니다. OneUptime이 그 지점에서 텔레메트리를 거부하고(`TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`. 이 값을 더 낮게 설정하면 그 값부터 고쳐야 할 것이 됩니다), 용량 이메일이 심각으로 표시되며, 중단 알림이 나갑니다. Valkey가 다시 70% 아래로 내려가면 알림이 상황이 끝났다고 알립니다. `maxmemory`가 없는 Valkey도 살펴볼 만한 것입니다. 서버의 메모리가 바닥날 때까지 커지다가 강제로 종료됩니다.
 
@@ -491,7 +491,7 @@ OneUptime 상태는 발견 사항, **상태 > 용량**과 그 이메일, 중단 
 sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli INFO memory' | grep -E 'used_memory_human|maxmemory_human'
 ```
 
-`config.env`의 `VALKEY_MAX_MEMORY`(비어 있으면 `2gb`)를 높인 다음 `npm start`를 실행하세요. 큐가 계속 커지면 워커가 뒤처진 것입니다. [어떤 서버도 큐를 처리하지 않을 때](/docs/self-hosted/architecture#어떤-서버도-큐를-처리하지-않을-때)를 참고하세요.
+`config.env`의 `VALKEY_MAX_MEMORY`(비어 있으면 `2gb`)를 높인 다음 `npm start`를 실행하세요. OneUptime은 그곳에 텔레메트리도 백그라운드 작업도 보관하지 않으므로, 같은 Valkey를 사용하는 다른 프로그램처럼 무엇이 메모리를 채우는지 찾으세요.
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E 'used_memory_human|maxmemory_human'
@@ -502,7 +502,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E
 
 ### Valkey 키 제거
 
-Valkey가 공간을 만들기 위해 키를 버렸고, 그와 함께 백그라운드 작업, 속도 제한 카운터 또는 잠금도 버려졌습니다. 제거 정책이 `noeviction`이 아니고 메모리가 가득 찼을 때 발생합니다. [Valkey 제거 정책](#valkey-제거-정책)과 [Valkey 메모리](#valkey-메모리)에 나온 대로 둘 다 고치세요.
+Valkey가 공간을 만들기 위해 키를 버렸고, 그와 함께 속도 제한 카운터, 잠금 또는 캐시된 데이터도 버려졌습니다. 제거 정책이 `noeviction`이 아니고 메모리가 가득 찼을 때 발생합니다. [Valkey 제거 정책](#valkey-제거-정책)과 [Valkey 메모리](#valkey-메모리)에 나온 대로 둘 다 고치세요.
 
 Valkey는 시작한 순간부터 제거한 키를 셉니다. OneUptime 상태는 시작 이후의 수와 함께 지난 30분 동안 제거된 키의 수를 알려 줍니다. 몇 분마다 Valkey의 카운터를 읽어 Valkey에 보관하고 비교하기 때문입니다. 마지막 제거 후 30분이 지나면 발견 사항이 사라지고 중단 알림도 끝나며, Valkey를 다시 시작할 필요는 없습니다. 이전에 읽은 값이 없으면, 시작한 지 1시간이 안 된 Valkey의 수는 최근의 것으로 셉니다. 더 오래 실행된 Valkey의 수는 언제 일어났는지 OneUptime이 알 수 없으므로 알리지 않습니다.
 
@@ -519,7 +519,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO stats | grep evi
 
 ### Valkey 거부된 연결
 
-Valkey가 `maxclients`에 도달해 연결을 거부했습니다. app, worker, 프로브의 연결이 모두 하나씩 계산됩니다.
+Valkey가 `maxclients`에 도달해 연결을 거부했습니다. app과 worker의 연결이 모두 하나씩 계산됩니다.
 
 제거된 키와 마찬가지로 OneUptime 상태는 지난 30분 동안 거부된 연결의 수를 알려 주며, 마지막 거부 후 30분이 지나면 발견 사항이 사라집니다. 그 시간 동안 100개부터는 고쳐야 할 것입니다.
 
@@ -733,7 +733,7 @@ helm test my-oneuptime --logs
 
 ### 텔레메트리 거부
 
-OneUptime은 따라잡을 수 없는 텔레메트리를 거부하고, 보낸 쪽에 나중에 다시 시도하라고 알립니다. Valkey가 메모리의 `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`보다 많이 쓰는 동안에는 모든 프로젝트의 텔레메트리를 거부하고, 한 프로젝트의 한 종류 텔레메트리가 `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT`개 넘는 배치로 대기하는 동안에는 그 텔레메트리를 거부합니다. 어느 경우든 모니터는 계속 검사합니다.
+OneUptime은 따라잡을 수 없는 텔레메트리를 거부하고, 보낸 쪽에 나중에 다시 시도하라고 알립니다. Valkey가 메모리의 `TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT`보다 많이 쓰는 동안에는 모든 프로젝트의 텔레메트리를 거부합니다. 텔레메트리가 ClickHouse를 기다리는 버퍼에는 자체 한도가 있습니다. [텔레메트리 버퍼가 거의 참](#텔레메트리-버퍼가-거의-참)을 참고하세요. 어느 경우든 모니터는 계속 검사합니다.
 
 :::tabs
 @tab Docker Compose
@@ -742,14 +742,14 @@ sh Scripts/Install/WithConfig.sh docker compose exec valkey sh -c 'REDISCLI_AUTH
 npm run logs -- app
 ```
 
-모든 프로젝트가 거부되면 `config.env`의 `VALKEY_MAX_MEMORY`로 Valkey에 메모리를 더 준 다음, 큐에 왜 그렇게 많이 쌓였는지 찾으세요. 워커가 뒤처졌거나 ClickHouse가 워커가 저장하려는 것을 거부하고 있을 것입니다. 한 프로젝트만 거부되면 그 프로젝트의 **수집 예산** 페이지에서 예산을 설정하거나 `config.env`의 `TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT` 값을 높이세요. 그런 다음 `npm start`를 실행하세요.
+모든 프로젝트가 거부되면 `config.env`의 `VALKEY_MAX_MEMORY`로 Valkey에 메모리를 더 주세요. OneUptime은 그곳에 텔레메트리도 백그라운드 작업도 보관하지 않으므로, 같은 Valkey를 사용하는 다른 프로그램처럼 무엇이 메모리를 채우는지 찾으세요. 한 프로젝트만 거부되면 그 프로젝트의 **수집 예산** 페이지에서 예산을 설정하세요. 그런 다음 `npm start`를 실행하세요.
 @tab Kubernetes
 ```bash
 kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli INFO memory | grep -E 'used_memory_human|maxmemory_human'
 kubectl logs deploy/my-oneuptime-app --tail=200
 ```
 
-모든 프로젝트가 거부되면 `valkey.master.resources.limits.memory`를 높인 다음, 큐에 왜 그렇게 많이 쌓였는지 찾으세요. 워커가 뒤처졌거나 ClickHouse가 워커가 저장하려는 것을 거부하고 있을 것입니다. 한 프로젝트만 거부되면 그 프로젝트의 **수집 예산** 페이지에서 예산을 설정하거나 `telemetry.projectQueueLimit` 값을 높이세요. 그런 다음 `helm upgrade`를 실행하세요.
+모든 프로젝트가 거부되면 `valkey.master.resources.limits.memory`를 높이세요. OneUptime은 그곳에 텔레메트리도 백그라운드 작업도 보관하지 않으므로, 같은 Valkey를 사용하는 다른 프로그램처럼 무엇이 메모리를 채우는지 찾으세요. 한 프로젝트만 거부되면 그 프로젝트의 **수집 예산** 페이지에서 예산을 설정하세요. 그런 다음 `helm upgrade`를 실행하세요.
 :::
 
 ### 텔레메트리 버퍼가 거의 참

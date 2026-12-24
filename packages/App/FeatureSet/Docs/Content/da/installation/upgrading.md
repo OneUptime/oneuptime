@@ -199,7 +199,7 @@ Hvad en flytning betyder for en opgradering og for at gå tilbage:
 
 - PostgreSQL starter ikke på data, som en anden hovedversion har lavet, ældre eller nyere. At flytte dens hovedversion kræver et dump og en gendannelse, som ingen udgivelse gør for dig, så at gå tilbage over sådan en flytning kræver backuppen fra før den. Docker Compose har kørt 15 siden 7.0.738.
 - ClickHouse læser det, en ældre ClickHouse har skrevet, men en ældre læser måske ikke det, en nyere har skrevet. At gå tilbage over en flytning til en nyere version, som fra 11.6.1 til en udgivelse før den, kan kræve ClickHouse-backuppen fra før opgraderingen. At gå tilbage fra `26.7.38.18` til `26.7` holder sig inden for én version.
-- Valkey indeholder køer og cachelagrede værdier, ikke poster, og starter tom, når dens motor skifter, som [Opgradering fra OneUptime 12 → 13](#opgradering-fra-oneuptime-12-13) beskriver. At gå tilbage til en ældre motor koster de job, den indeholdt, og intet andet.
+- Valkey indeholder cachelagrede værdier og, i udgivelser før 18.8.0, jobkøerne, ikke poster, og starter tom, når dens motor skifter, som [Opgradering fra OneUptime 12 → 13](#opgradering-fra-oneuptime-12-13) beskriver. At gå tilbage til en ældre motor koster de job, den indeholdt, og intet andet.
 
 `npm run rollback` og `helm rollback` tager datalagrenes images med tilbage sammen med resten, så at gå tilbage over en række i tabellen starter det ældre image på de data, det nyere efterlod.
 

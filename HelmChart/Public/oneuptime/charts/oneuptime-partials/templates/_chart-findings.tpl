@@ -327,7 +327,7 @@ and cluster, so a GitOps tool sees no change.
   "id" "deprecated-cache-values"
   "severity" "warn"
   "setting" (join ", " $legacyCacheKeys)
-  "words" (printf "Your values still use %s: the cache and queue tier runs Valkey, and its values moved to valkey: and externalValkey:. They still work, and where you set the same setting under both, the old name wins." (join " and " $legacyCacheKeys))
+  "words" (printf "Your values still use %s: the cache runs on Valkey, and its values moved to valkey: and externalValkey:. They still work, and where you set the same setting under both, the old name wins." (join " and " $legacyCacheKeys))
   "fix" "Rename redis: to valkey: and externalRedis: to externalValkey: when convenient, and run helm upgrade. Nothing breaks until you do."
 ) -}}
 {{- end -}}

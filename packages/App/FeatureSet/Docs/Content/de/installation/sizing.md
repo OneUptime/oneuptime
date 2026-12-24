@@ -31,15 +31,15 @@ OneUptime braucht in der Produktion drei Datenspeicher. Jeder wächst mit etwas 
 ```mermaid title="Womit jeder Datenspeicher wächst"
 flowchart TB
     Tel["Logs, Metriken,<br/>Traces"] -->|"Ingest-Rate ×<br/>Aufbewahrung"| CH[("ClickHouse")]
-    State["Monitore,<br/>Vorfälle,<br/>Benutzer"] -->|"Anzahl der<br/>Objekte<br/>und Verlauf"| PG[("PostgreSQL")]
-    Work["Warteschlangen,<br/>Cache, Sitzungen"] -->|"Warteschlangentiefe"| VK[("Valkey")]
+    State["Monitore,<br/>Vorfälle,<br/>Benutzer, Job-<br/>Warteschlangen"] -->|"Anzahl der<br/>Objekte, Verlauf<br/>und Jobs"| PG[("PostgreSQL")]
+    Work["Cache, Zähler,<br/>Sperren"] -->|"Aktivität"| VK[("Valkey")]
 ```
 
 | Datenspeicher | Was er speichert | Was seine Größe bestimmt |
 | --- | --- | --- |
 | **ClickHouse** | Die gesamte Telemetrie – Logs, Metriken, Traces, Exceptions, Profile | Telemetrie: **Ingest-Rate × Aufbewahrung**. Das sind rund 95 % Ihres Speichers und der größte Kostenfaktor. |
-| **PostgreSQL** | Konfiguration und Zustand – Monitore, Vorfälle, Alerts, Benutzer, Teams, Projekte, Workflows, Statusseiten, Dashboards | **Anzahl der Objekte und Verlauf**, nicht das Telemetrievolumen. Wächst langsam. |
-| **Valkey** | Cache, Arbeitswarteschlangen und Sitzungen | **Warteschlangentiefe und aktive Sitzungen**. Speichergebunden und bescheiden. Keine maßgebliche Datenquelle. |
+| **PostgreSQL** | Konfiguration und Zustand – Monitore, Vorfälle, Alerts, Benutzer, Teams, Projekte, Workflows, Statusseiten, Dashboards. Die Warteschlangen der Hintergrundjobs | **Anzahl der Objekte und Verlauf**, nicht das Telemetrievolumen. Wächst langsam. Seine Schreibvorgänge wachsen mit den Jobs. |
+| **Valkey** | Cache, Zähler, Sperren und Live-Aktualisierungen | **Aktivität**: gleichzeitige Anfragen, Anmeldungen und geöffnete Seiten. Speichergebunden und bescheiden. Keine maßgebliche Datenquelle. |
 
 OneUptime braucht für den Betrieb nie einen Objektspeicher (S3, MinIO). Mit dem Helm-Chart kann ClickHouse ältere Telemetrie in einem eigenen S3-, GCS- oder Azure-Bucket aufbewahren, als seine kalte Stufe: siehe [S3 / GCS / Azure Cold Tiering](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/databases.md#s3--gcs--azure-cold-tiering). Auch Backups in einen Objektspeicher brauchen einen Bucket: das Barman-Cloud-Plugin für CloudNativePG oder [clickhouse-backup](https://github.com/Altinity/clickhouse-backup) für ClickHouse. Das eigene CloudNativePG-Backup des Charts (`postgresOperator.cnpg.backup`) erstellt Volume-Snapshots und braucht keinen Objektspeicher. CloudNativePG löscht alte Snapshots nie: Bereinigen Sie sie selbst, sonst wachsen sie immer weiter.
 
@@ -84,13 +84,15 @@ Sobald der Server läuft, zeigt **Admin Dashboard → OneUptime-Zustand → Kapa
 
 PostgreSQL speichert Ihre Konfiguration und Ihren Betriebszustand, keine Telemetrie, deshalb wächst es langsam und bleibt neben ClickHouse klein. Selbst große Installationen liegen typischerweise im Bereich von einigen Dutzend GB. Das Standard-Volume von **25 Gi** genügt für kleine Installationen; planen Sie 50–100 GB für größere ein, mit Reserve für den Verlauf von Vorfällen und Alerts.
 
+Es enthält auch die Warteschlangen der Hintergrundjobs von OneUptime: die Ergebnisse der Sonden, Bereitschaftsalarmierungen, Benachrichtigungen, Workflows und die geplanten Jobs. Jeder Job ist eine Zeile, die beim Einreihen geschrieben, bei der Übernahme durch einen Worker und an ihrem Ende geändert und später gelöscht wird. Die Schreibvorgänge von PostgreSQL wachsen daher mit der Zahl der Prüfungen Ihrer Monitore: Legen Sie es auf eine SSD. Jeder Server, der die Warteschlangen abarbeitet, hält außerdem eine Verbindung offen, über die er von neuen Jobs erfährt. Solange die Worker mitkommen, brauchen die Warteschlangen wenig Platz, da jede nur ihre letzten beendeten Jobs behält. Geraten sie in Rückstand oder arbeitet kein Server eine Warteschlange ab, sammeln sich ihre Jobs auf der Festplatte von PostgreSQL, bis sie laufen: siehe [Wenn kein Server die Warteschlangen abarbeitet](/docs/self-hosted/architecture#wenn-kein-server-die-warteschlangen-abarbeitet).
+
 Behobene Vorfälle und Warnungen bleiben, bis jedes Projekt wählt, wie lange es sie behält. Um alle Projekte an ein Limit zu binden, setzen Sie **Höchstens behalten** unter **Admin Dashboard → Einstellungen → Server → Datenaufbewahrung**: Siehe [Ein Limit für den ganzen Server](/docs/incidents/settings#ein-limit-für-den-ganzen-server).
 
 Bei vielen Replikaten von App, Worker und Sonde können die Datenbankverbindungen vor dem Speicher knapp werden. Jeder Pod öffnet standardmäßig bis zu 50 Verbindungen, und das mitgelieferte PostgreSQL erlaubt 500. Genau dafür enthält das Chart den optionalen Connection-Pooler **PgBouncer** (`pgbouncer.enabled`): Schalten Sie ihn bei Installationen mit vielen Replikaten ein.
 
-## Valkey – Cache, Warteschlangen und Sitzungen
+## Valkey – Cache, Zähler und Sperren
 
-Die Cache-Schicht führt [Valkey](https://valkey.io) aus, den BSD-lizenzierten Fork von Redis 7.2, als Cache, Arbeitswarteschlange und Sitzungsspeicher. Jeder Server mit Redis-Protokoll kann es ersetzen, und die Dimensionierung unten gilt in beiden Fällen. Es ist **speichergebunden**, und die Persistenz ist **standardmäßig aus**: Es ist keine maßgebliche Datenquelle und lässt sich neu aufbauen. Dimensionieren Sie es nach Warteschlangentiefe und gleichzeitigen Sitzungen; 2–8 GB Arbeitsspeicher reichen für die meisten Installationen. Das Chart gibt ihm ein Speicher-Limit von 4 Gi und begrenzt seine Daten auf 75 % davon, 3 GiB (`valkey.maxmemory`), ab denen es Schreibvorgänge ablehnt. Seine Verdrängungsrichtlinie ist `noeviction`, also beobachten Sie seinen Arbeitsspeicher, wenn sich Warteschlangen unter anhaltender Last stauen.
+Die Cache-Schicht führt [Valkey](https://valkey.io) aus, den BSD-lizenzierten Fork von Redis 7.2, als Cache sowie für Zähler wie die der Ratenbegrenzungen, Sperren und Live-Aktualisierungen. Jeder Server mit Redis-Protokoll kann es ersetzen, und die Dimensionierung unten gilt in beiden Fällen. Es ist **speichergebunden**, und die Persistenz ist **standardmäßig aus**: Es ist keine maßgebliche Datenquelle und lässt sich neu aufbauen. Hintergrundjobs warten in PostgreSQL, ein Rückstau füllt es also nicht; 2–8 GB Arbeitsspeicher reichen für die meisten Installationen. Das Chart gibt ihm ein Speicher-Limit von 4 Gi und begrenzt seine Daten auf 75 % davon, 3 GiB (`valkey.maxmemory`), ab denen es Schreibvorgänge ablehnt. Seine Verdrängungsrichtlinie ist `noeviction`, also beobachten Sie seinen Arbeitsspeicher: Ist er voll, kann sich niemand anmelden.
 
 ## Rechenleistung der Anwendung
 

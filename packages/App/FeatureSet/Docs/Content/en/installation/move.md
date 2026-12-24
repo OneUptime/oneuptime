@@ -23,7 +23,7 @@ Every move takes the same steps, in this order:
 6. **Start, and check.** OneUptime starts only when `ENCRYPTION_SECRET` is the key its data was encrypted with. Sign in, find your monitors, and open **OneUptime Health** in the Admin Dashboard: it lists nothing to fix.
 7. **Switch DNS, and point your probes at the new installation.** Keep the old one stopped: two installations of the same data both page your team.
 
-Valkey holds caches and queues only: nothing in it moves. Keep the old installation, its volumes and its backups until the new one has run as you expect for a few days.
+Valkey holds caches, counts, locks and the workflow approvals nobody has answered yet: nothing in it moves. Keep the old installation, its volumes and its backups until the new one has run as you expect for a few days.
 
 On the Enterprise Edition, the backups the Admin Dashboard makes restore on the new installation, on Docker Compose or on Kubernetes, so they move an installation from Docker Compose to the Helm chart too: see [Move to a new server](/docs/installation/backups#move-to-a-new-server). Its first step is this page's first step: the keys.
 

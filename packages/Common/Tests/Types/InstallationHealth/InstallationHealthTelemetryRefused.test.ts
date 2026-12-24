@@ -248,7 +248,7 @@ describe("every project's telemetry refused", () => {
     expect(refused.sentence).toBe(
       "OneUptime is refusing every project's logs, traces, metrics and other telemetry: Queue Valkey is using 87% of its memory, and OneUptime refuses telemetry from 85% (TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT). Senders are told to retry later, so their telemetry arrives late, or never once a sender gives up. Monitors keep checking.",
     );
-    expect(refused.fixSentence).toContain("valkey.queue.master.resources");
+    expect(refused.fixSentence).toContain("valkey.master.resources");
     expect(refused.fixSentence).toContain("VALKEY_MAX_MEMORY");
     expect(refused.adminPath).toBe(INSTALLATION_HEALTH_ADMIN_PATHS.redis);
 
@@ -276,7 +276,7 @@ describe("every project's telemetry refused", () => {
     expect(queueMemory.level).toBe(InstallationHealthLevel.Fix);
     expect(queueMemory.words).toBe(VALKEY_MEMORY_REFUSING_TELEMETRY_WORDS);
     expect(queueMemory.sentence).toBe(
-      "Queue Valkey is using 87% of its memory limit (3.5 GB of 4 GB), and OneUptime refuses telemetry from 85%, so every project's telemetry is being refused. When memory fills, writes fail and jobs stop.",
+      "Queue Valkey is using 87% of its memory limit (3.5 GB of 4 GB), and OneUptime refuses telemetry from 85%, so every project's telemetry is being refused. When memory fills, writes fail and nobody can sign in.",
     );
 
     /*

@@ -76,7 +76,7 @@ const ANSWER = {
       level: "fix",
       title: "Valkey",
       sentence:
-        "Valkey does not answer, so background jobs and live updates stop.",
+        "Valkey does not answer, so nobody can sign in, and open pages no longer update by themselves.",
       fixSentence:
         "Check that Valkey is running, and read its log for the reason.",
     },
@@ -101,7 +101,7 @@ const ANSWER = {
 
 // What the script prints of ANSWER: each finding with OneUptime's id last (#12821).
 const ANSWER_LINES = [
-  "fix|Valkey|Valkey does not answer, so background jobs and live updates stop.|Check that Valkey is running, and read its log for the reason.|valkey",
+  "fix|Valkey|Valkey does not answer, so nobody can sign in, and open pages no longer update by themselves.|Check that Valkey is running, and read its log for the reason.|valkey",
   // A bar or a line break in the words cannot break a line apart.
   "fix|Email|Not set up yet: OneUptime cannot send invitations.|Finish it on the Server setup page.|setup-email",
   "warn|Version|This server runs OneUptime 14.0.100. 14.0.108 is out.||update-available",
@@ -1533,7 +1533,7 @@ describeWithBash("diagnose.sh reads them", () => {
     );
   });
 
-  test("check_valkey reports split Queue Valkey when VALKEY_QUEUE_HOST is configured on the app pod", () => {
+  test("check_valkey reports the split Queue Valkey of a Node.js release when VALKEY_QUEUE_HOST is configured on the app pod", () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "diagnose-vk-"));
     try {
       const script = [
@@ -1564,6 +1564,7 @@ describeWithBash("diagnose.sh reads them", () => {
         '    *"INFO stats") printf "evicted_keys:0\\n" ;;',
         "  esac",
         "}",
+        "APP_POD_RUNTIME=node",
         "check_valkey",
         'for f in "${FINDINGS[@]}"; do echo "FINDING $f"; done',
       ].join("\n");
@@ -1625,6 +1626,7 @@ describeWithBash("diagnose.sh reads them", () => {
         '    *"INFO stats") printf "evicted_keys:0\\n" ;;',
         "  esac",
         "}",
+        "APP_POD_RUNTIME=node",
         "check_valkey",
         'for f in "${FINDINGS[@]}"; do echo "FINDING $f"; done',
       ].join("\n");
@@ -1767,7 +1769,7 @@ describeWithBash("diagnose.sh reads them", () => {
   };
 
   const EVICTIONS_FIX =
-    "Increase Valkey memory immediately (values.yaml: valkey.master.resources.limits.memory). If used as a queue (BullMQ), eviction loses jobs — switch maxmemory-policy to 'noeviction' so the app fails fast instead, then size up.";
+    "Increase Valkey memory immediately (values.yaml: valkey.master.resources.limits.memory), and set maxmemory-policy to 'noeviction': OneUptime keeps its locks and counts in Valkey, and an evicted one is lost.";
 
   test("check_valkey: keys evicted on a Valkey up for less than an hour are recent (#12769)", () => {
     expect(valkeyEvictionRun(1500, true).findings).toEqual([
@@ -1857,8 +1859,15 @@ const runChartCheck = (configMapLines) => {
 /*
  * check_valkey with 1500 jobs in one queue (bull:Worker:wait unless one is
  * given), the app pod's environment given, after the lines given (#12931).
+ * The app pod runs a Node.js release, which keeps its jobs in Valkey, unless
+ * another runtime is given.
  */
-const runQueueCheck = (appEnv, before, queueKey = "bull:Worker:wait") => {
+const runQueueCheck = (
+  appEnv,
+  before,
+  queueKey = "bull:Worker:wait",
+  runtime = "node",
+) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "diagnose-qd-"));
 
   try {
@@ -1871,6 +1880,7 @@ const runQueueCheck = (appEnv, before, queueKey = "bull:Worker:wait") => {
       `DIAGNOSE_SOURCE_ONLY=1 source "${DIAGNOSE}" --no-color --output /dev/null`,
       "NAMESPACE=oneuptime",
       "RELEASE=oneuptime",
+      `APP_POD_RUNTIME="${runtime}"`,
       ...(before || []),
       "first_ready_pod() {",
       '  case "$1" in',
@@ -2064,6 +2074,26 @@ describeWithBash(
         "OneUptime's own checks above name each queue the workers are behind on, by how long its oldest job has waited.",
       );
       expect(findingsOf(result.stdout)).toEqual([]);
+    });
+
+    test("the Rust server, whose jobs are in PostgreSQL: what a Node.js release left in Valkey is nobody's work (#17287)", () => {
+      // Empty: no app pod could be asked which it runs.
+      for (const runtime of ["rust", ""]) {
+        const result = runQueueCheck(
+          {
+            DISABLE_QUEUE_WORKERS: "true",
+            VALKEY_QUEUE_HOST: "queue-valkey.internal",
+          },
+          [],
+          undefined,
+          runtime,
+        );
+
+        expect(result.status).toBe(0);
+        expect(result.stdout).toContain("memory used: 100M");
+        expect(result.stdout).not.toMatch(/bull|queue/i);
+        expect(findingsOf(result.stdout)).toEqual([]);
+      }
     });
 
     test("the script's own fixes are the words OneUptime's checks use on Kubernetes", () => {

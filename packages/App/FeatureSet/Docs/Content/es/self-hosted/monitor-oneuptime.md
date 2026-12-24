@@ -365,7 +365,7 @@ Los trabajos que OneUptime encola en PostgreSQL y ejecuta en segundo plano: la i
 | `worker.job.retry.count` | Contador | `1` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | Trabajos que se volvieron a empezar tras un intento fallido |
 | `worker.job.stalled.count` | Contador | `1` | `messaging.system`, `messaging.destination.name` | Trabajos cuyo worker dejó de renovar su bloqueo antes de que terminaran |
 | `worker.error.count` | Contador | `1` | `messaging.system`, `messaging.destination.name` | Errores del propio worker de una cola, como una conexión perdida con PostgreSQL |
-| `queue.enqueue.count` | Contador | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | Trabajos añadidos a una cola, por `outcome`: `enqueued`, `deduplicated`, o `error` para uno que no se pudo añadir, como uno rechazado mientras el Valkey de las colas no está disponible |
+| `queue.enqueue.count` | Contador | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | Trabajos añadidos a una cola, por `outcome`: `enqueued`, `deduplicated`, o `error` para uno que no se pudo añadir, como uno que PostgreSQL no aceptó |
 | `queue.size` | Indicador | `1` | `messaging.system`, `messaging.destination.name`, `state` | Trabajos en cada cola ahora, por `state`: `waiting`, `active`, `delayed`, `failed` y el resto |
 
 ### Trabajos programados
@@ -401,7 +401,7 @@ Los PostgreSQL, ClickHouse y Valkey propios de OneUptime. `db.system.name` nombr
 
 | Métrica | Tipo | Unidad | Atributos | Qué mide |
 | --- | --- | --- | --- | --- |
-| `oneuptime.redis.reconnect.count` | Contador | `1` | `redis.client` | Reconexiones a Valkey, por `redis.client`: `primary`, `bullmq` para las colas, `bullmq-fail-fast` para los trabajos añadidos fuera de un trabajo de cola, que se rechazan mientras el Valkey de colas no está, o `job-data` para los datos que leen los trabajos en cola desde un Valkey de colas aparte |
+| `oneuptime.redis.reconnect.count` | Contador | `1` | `redis.client` | Reconexiones a Valkey. `redis.client` es siempre `primary` |
 | `oneuptime.redis.connected` | Indicador | `1` | `redis.client` | `1` mientras el cliente está conectado a Valkey, `0` mientras no lo está |
 | `oneuptime.cache.request.count` | Contador | `1` | `cache.tier`, `outcome` | Búsquedas en caché, por `cache.tier` y `outcome`: `hit`, `miss` o `error` |
 | `oneuptime.cache.eviction.count` | Contador | `1` | `cache.tier`, `reason` | Entradas que una caché en memoria descartó o rechazó, por `reason` |

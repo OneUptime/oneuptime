@@ -3,7 +3,7 @@
 OneUptime uses three databases:
 
 - **PostgreSQL** — application data, users, and configuration.
-- **Valkey** — caching, queues and session management. The BSD-licensed fork of Redis 7.2; any Redis-protocol server can stand in for it.
+- **Valkey** — caches, locks, rate limit counters and live updates. The BSD-licensed fork of Redis 7.2; any Redis-protocol server can stand in for it.
 - **ClickHouse** — analytics, logs, and time-series data.
 
 Each one ships **built-in** (a single, standalone instance — great for getting
@@ -306,9 +306,9 @@ operations (including [PgBouncer connection pooling](../../../Docs/Postgres.md))
 
 ---
 
-## Valkey (cache and queues)
+## Valkey (cache and locks)
 
-The bundled cache/queue container is [Valkey](https://valkey.io), the
+The bundled cache container is [Valkey](https://valkey.io), the
 BSD-licensed fork of Redis 7.2 that most of the original Redis contributors
 moved to after Redis 7.4 left the BSD licence. It speaks the Redis wire
 protocol, so any Redis-protocol server can stand in for it — see **External**
@@ -365,12 +365,13 @@ valkey:
 The generated password lives in the `<release>-valkey` Secret under the key
 `valkey-password`.
 
-**Memory.** Valkey holds OneUptime's caches and every background queue,
-including each batch of telemetry waiting to be written to ClickHouse. It runs
-with a memory cap, `maxmemory`, of 75% of its container's memory limit (3 GiB
-of the 4Gi default) and `maxmemory-policy noeviction`: at the cap it refuses
-writes with an OOM error, which OneUptime answers with a retryable error, and
-keeps serving reads and the workers that drain the queues. The remaining
+**Memory.** Valkey holds OneUptime's caches, locks and rate limit counters, and
+the workflow approvals nobody has answered yet. The background jobs are in
+PostgreSQL, and telemetry waits for ClickHouse on the disk of the pod that took
+it. Valkey runs with a memory cap, `maxmemory`, of 75% of its container's memory
+limit (3 GiB of the 4Gi default) and `maxmemory-policy noeviction`: at the cap it
+refuses writes with an OOM error, so nobody can sign in until there is room, and
+keeps serving reads. The remaining
 quarter of the limit is headroom for what `maxmemory` does not count, so the
 kernel never kills the server first. Raise `resources.limits.memory` to give it
 more, or set `maxmemory` itself (`"6gb"`, or a Kubernetes quantity such as
@@ -378,11 +379,12 @@ more, or set `maxmemory` itself (`"6gb"`, or a Kubernetes quantity such as
 Valkey without a cap, growing until its node runs out of memory.
 
 **Persistence.** Off by default: nothing is written to disk (`appendonly no`,
-`save ""`), so a restarted Valkey starts empty and the jobs it was holding are
-lost. Every queued telemetry batch passes through Valkey, so an append-only file
-is written as fast as telemetry arrives, and on a slow disk the fsync stalls
-Valkey's single thread. Turn `persistence.enabled` on, on a fast disk, for queued
-work that must survive a restart: Valkey then writes an append-only file
+`save ""`), so a restarted Valkey starts empty. That loses no job, and little
+that has to be kept: see
+[What a restart of Valkey loses](#what-a-restart-of-valkey-loses). An append-only
+file is written as fast as what Valkey holds changes, and on a slow disk the
+fsync stalls Valkey's single thread. Turn `persistence.enabled` on, on a fast
+disk, for what must survive a restart: Valkey then writes an append-only file
 (`appendfsync everysec`, at most a second of writes lost) to a
 PersistentVolumeClaim at `/data`, and its cap is derived at 60% of the limit to
 leave room for the fork that rewrites that file. Switching persistence on or off
@@ -395,7 +397,7 @@ Growing an existing volume needs no such step: see
 [Growing a data volume](#growing-a-data-volume).
 
 **Health checks.** The liveness probe is a TCP connect to the Valkey port, so a
-server that is busy (draining a deep queue, loading its append-only file) is
+server that is busy (running a long command, loading its append-only file) is
 never restarted; only one that stopped listening is. Readiness runs
 `valkey-cli ping`.
 
@@ -443,11 +445,13 @@ both; `existingSecret.passwordKey` is `password` when empty. For TLS, see
 
 ### What a restart of Valkey loses
 
-Nothing that has to be kept. Valkey holds caches, rate limit counters, locks,
-live updates and other short-lived state, which OneUptime makes again as it
-goes. The jobs waiting to run are in PostgreSQL, so `valkey.queue` and
-`externalValkey.queue`, which gave the queues a Valkey of their own up to
-18.7.0, do nothing now.
+No job and no telemetry: the jobs waiting to run are in PostgreSQL, and telemetry
+waits on the disk of the pod that took it. Valkey holds caches, rate limit
+counters, locks, live updates and other short-lived state, which OneUptime makes
+again as it goes, and two things it does not: the workflow approvals nobody has
+answered yet, and when each scheduled job last ran. `valkey.queue` and
+`externalValkey.queue`, which gave the queues a Valkey of their own up to 18.7.0,
+do nothing now.
 
 ---
 

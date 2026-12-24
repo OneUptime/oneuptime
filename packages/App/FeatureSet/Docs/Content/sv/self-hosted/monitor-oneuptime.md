@@ -365,7 +365,7 @@ De jobb som OneUptime köar i PostgreSQL och kör i bakgrunden: intagning av tel
 | `worker.job.retry.count` | Räknare | `1` | `messaging.system`, `messaging.destination.name`, `messaging.operation.name` | Jobb som startades igen efter ett misslyckat försök |
 | `worker.job.stalled.count` | Räknare | `1` | `messaging.system`, `messaging.destination.name` | Jobb vars arbetare slutade förnya deras lås innan de blev klara |
 | `worker.error.count` | Räknare | `1` | `messaging.system`, `messaging.destination.name` | Fel i själva arbetaren för en kö, till exempel en förlorad anslutning till PostgreSQL |
-| `queue.enqueue.count` | Räknare | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | Jobb som lades till i en kö, efter `outcome`: `enqueued`, `deduplicated`, eller `error` för ett som inte kunde läggas till, till exempel ett som avvisades medan köernas Valkey inte gick att nå |
+| `queue.enqueue.count` | Räknare | `1` | `messaging.system`, `messaging.destination.name`, `outcome` | Jobb som lades till i en kö, efter `outcome`: `enqueued`, `deduplicated`, eller `error` för ett som inte kunde läggas till, till exempel ett som PostgreSQL inte tog emot |
 | `queue.size` | Gauge | `1` | `messaging.system`, `messaging.destination.name`, `state` | Jobb i varje kö just nu, efter `state`: `waiting`, `active`, `delayed`, `failed` och resten |
 
 ### Schemalagda jobb
@@ -401,7 +401,7 @@ OneUptimes egna PostgreSQL, ClickHouse och Valkey. `db.system.name` namnger data
 
 | Mätvärde | Typ | Enhet | Attribut | Vad det mäter |
 | --- | --- | --- | --- | --- |
-| `oneuptime.redis.reconnect.count` | Räknare | `1` | `redis.client` | Återanslutningar till Valkey, efter `redis.client`: `primary`, `bullmq` för köerna, `bullmq-fail-fast` för jobb som läggs till utanför ett köjobb och som avvisas medan köernas Valkey inte går att nå, eller `job-data` för de data som köade jobb läser från en separat Valkey för köerna |
+| `oneuptime.redis.reconnect.count` | Räknare | `1` | `redis.client` | Återanslutningar till Valkey. `redis.client` är alltid `primary` |
 | `oneuptime.redis.connected` | Gauge | `1` | `redis.client` | `1` medan klienten är ansluten till Valkey, `0` medan den inte är det |
 | `oneuptime.cache.request.count` | Räknare | `1` | `cache.tier`, `outcome` | Cacheuppslag, efter `cache.tier` och `outcome`: `hit`, `miss` eller `error` |
 | `oneuptime.cache.eviction.count` | Räknare | `1` | `cache.tier`, `reason` | Poster som en cache i minnet släppte eller avvisade, efter `reason` |

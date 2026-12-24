@@ -1390,7 +1390,7 @@ DATABASE_PORT=6432
 | `telemetry-writer` | 固定规模的 ClickHouse 汇聚写入层（`TELEMETRY_WRITER_REPLICAS`，默认为 `2`）。 | 设置 `TELEMETRY_WRITER_URL=http://telemetry-writer:3002`。 |
 | `pgbouncer` | 监听内部端口 `6432` 的 PgBouncer 事务级连接池。 | 设置 `DATABASE_HOST=pgbouncer` 与 `DATABASE_PORT=6432`。 |
 
-当 `config.env` 把工作交给一个不会运行的层时，`npm start` 会在启动任何内容之前停止，并说明需要添加什么：设置了 `DISABLE_QUEUE_WORKERS=true` 却没有 `worker` 服务，队列就无人处理，因此不会发送任何通知，也不会运行任何计划任务；设置了 `WORKER_QUEUES=-critical` 却没有 `critical-worker` 服务，呼叫就无人处理。当某个层运行在另一台服务器上时（例如共享这台服务器的 Valkey 的 worker），请在 `config.env` 中指定它，例如 `ONEUPTIME_TIERS_ON_OTHER_HOSTS=worker`。
+当 `config.env` 把工作交给一个不会运行的层时，`npm start` 会在启动任何内容之前停止，并说明需要添加什么：设置了 `DISABLE_QUEUE_WORKERS=true` 却没有 `worker` 服务，队列就无人处理，因此不会发送任何通知，也不会运行任何计划任务；设置了 `WORKER_QUEUES=-critical` 却没有 `critical-worker` 服务，呼叫就无人处理。当某个层运行在另一台服务器上时（例如从这台服务器的 PostgreSQL 领取任务的 worker），请在 `config.env` 中指定它，例如 `ONEUPTIME_TIERS_ON_OTHER_HOSTS=worker`。
 
 `worker` 容器只启动队列工作进程（`APP_ROLE=worker`），`telemetry-writer` 容器只启动遥测端点（`APP_ROLE=telemetry-writer`）：两者都不提供 API、界面或文档，也不监听基于 gRPC 的 OTLP 或 MQTT。如需让其中之一同时启动 API、界面和文档，请在 `config.env` 中设置 `WORKER_APP_ROLE=all` 或 `TELEMETRY_WRITER_APP_ROLE=all`。`critical-worker` 容器只启动关键队列的工作进程（`APP_ROLE=critical-worker`、`WORKER_QUEUES=critical`），无论 `config.env` 中的 `WORKER_QUEUES` 为其他容器设定了什么。
 
@@ -1635,7 +1635,7 @@ docker compose -f compose.quickstart.yml up -d
 
 与 `npm run update` 一样，新版本的数据库迁移会在应用启动时运行：`up -d` 最多等待它们 20 分钟，并在应用就绪后启动 `ingress`、`probe-1` 和 `global-runner`。如果它以 `dependency failed to start` 停止，而 `docker compose -f compose.quickstart.yml logs app` 仍显示 `Still applying`，请让迁移运行完，然后再次运行 `docker compose -f compose.quickstart.yml up -d`。
 
-从 18.4.0 之后的版本起，快速开始的 Valkey 把数据保存在 `valkey` 卷中，并像完整安装的 Valkey 一样从 `.env` 读取 `VALKEY_APPEND_ONLY`：不设置时为 `no`，Valkey 和以前一样不在磁盘上保存任何内容。在那里设置 `VALKEY_APPEND_ONLY=yes`，即可在 Valkey 重启后保留等待运行的任务和已接收的遥测数据。自带的 ClamAV 只有在 `.env` 中有 `COMPOSE_PROFILES=clamav` 时才会启动，再加上 `CLAMAV_HOST=clamav` 后，OneUptime 会用它扫描上传的文件。
+从 18.4.0 之后的版本起，快速开始的 Valkey 把数据保存在 `valkey` 卷中，并像完整安装的 Valkey 一样从 `.env` 读取 `VALKEY_APPEND_ONLY`：不设置时为 `no`，Valkey 和以前一样不在磁盘上保存任何内容。在那里设置 `VALKEY_APPEND_ONLY=yes`，即可在 Valkey 重启后保留还没有人答复的工作流审批，以及速率限制等计数器。自带的 ClamAV 只有在 `.env` 中有 `COMPOSE_PROFILES=clamav` 时才会启动，再加上 `CLAMAV_HOST=clamav` 后，OneUptime 会用它扫描上传的文件。
 
 新文件还会像完整安装一样，把它旁边的 `certs` 文件夹挂载到 ingress 中，并把 `TRUSTED_CA_CERTIFICATES_FILE` 指向的文件挂载到应用、ingress、探测器、全局 Runner 和 doctor 中：你自己的证书和你自己的证书颁发机构都可以通过 `.env` 使用。`certs` 文件夹不存在时，Docker 会创建一个空文件夹。如果你的 `.env` 已经设置了 `TRUSTED_CA_CERTIFICATES_FILE`（以前它不会传到任何容器），请在更新前把该文件放到位：在它不存在期间，`up -d` 会在替换任何容器之前以 Docker 的 `bind source path does not exist` 停止。
 
@@ -1671,7 +1671,7 @@ docker compose -f compose.quickstart.yml up -d
 npm run doctor
 ```
 
-它会列出出错的地方，最严重的排在最前，每行都附有确切的修复方法，最后显示 **Everything looks right.** 或需要修复的问题数量。它会检查每个容器，并显示未运行容器日志的最后几行，还会检查 `config.env`、`HOST` 能否到达这台服务器、前面的代理是否传递了主机名和 `X-Forwarded-Proto`、`PROVISION_SSL` 开启时的证书以及可用磁盘空间。它还会询问 OneUptime 对自身的了解：PostgreSQL、ClickHouse 和 Valkey、迁移、队列、过去一天中已接收后又丢失的遥测数据以及没有在接收的时段、因队列中等待的数据过多而正在拒绝的遥测数据、PostgreSQL、ClickHouse 和 Valkey 的时钟是否与它自己的一致、版本，以及服务器的设置步骤，例如电子邮件和探测器。OneUptime 无法运行的检查绝不会被算作通过：自身读取失败的检查（例如查询超时）会标记为 ! 并说明原因；只要有任何检查无法运行，doctor 最后就会说明服务器的检查中有多少项没有发现问题、有多少项无法运行，而绝不会显示 **Everything looks right.** 每项这样的检查只有几秒钟，因此 OneUptime 会在 doctor 等待的 10 秒内响应：接受连接但未能及时响应的数据库会标记为 ✗（太慢），超时的检查会标记为 !（无法运行）。当 OneUptime 完全不响应 doctor 时（例如某个数据库挂起），也会标记为 ✗，并附上查看应用日志的命令。标记为 • 的行是值得了解的信息，并非故障，也不计入数量：这台服务器上关闭了哪些产品、是在哪里设置的，以及因所需的数据库没有响应而无法运行的检查。如果 `SERVER_PRODUCTS` 中有 OneUptime 不认识的名称，会标记为 ! 提醒你查看。`npm start` 结束时也会做同样的检查，只列出需要处理的问题。doctor 还会在 Docker 不随开机启动（这样 OneUptime 在服务器重启后不会重新运行）时发出警告，并在无法判断的服务器上标记 •。
+它会列出出错的地方，最严重的排在最前，每行都附有确切的修复方法，最后显示 **Everything looks right.** 或需要修复的问题数量。它会检查每个容器，并显示未运行容器日志的最后几行，还会检查 `config.env`、`HOST` 能否到达这台服务器、前面的代理是否传递了主机名和 `X-Forwarded-Proto`、`PROVISION_SSL` 开启时的证书以及可用磁盘空间。它还会询问 OneUptime 对自身的了解：PostgreSQL、ClickHouse 和 Valkey、迁移、队列、过去一天中已接收后又丢失的遥测数据以及没有在接收的时段、因磁盘上的缓冲区或 Valkey 的内存快满而正在拒绝的遥测数据、PostgreSQL、ClickHouse 和 Valkey 的时钟是否与它自己的一致、版本，以及服务器的设置步骤，例如电子邮件和探测器。OneUptime 无法运行的检查绝不会被算作通过：自身读取失败的检查（例如查询超时）会标记为 ! 并说明原因；只要有任何检查无法运行，doctor 最后就会说明服务器的检查中有多少项没有发现问题、有多少项无法运行，而绝不会显示 **Everything looks right.** 每项这样的检查只有几秒钟，因此 OneUptime 会在 doctor 等待的 10 秒内响应：接受连接但未能及时响应的数据库会标记为 ✗（太慢），超时的检查会标记为 !（无法运行）。当 OneUptime 完全不响应 doctor 时（例如某个数据库挂起），也会标记为 ✗，并附上查看应用日志的命令。标记为 • 的行是值得了解的信息，并非故障，也不计入数量：这台服务器上关闭了哪些产品、是在哪里设置的，以及因所需的数据库没有响应而无法运行的检查。如果 `SERVER_PRODUCTS` 中有 OneUptime 不认识的名称，会标记为 ! 提醒你查看。`npm start` 结束时也会做同样的检查，只列出需要处理的问题。doctor 还会在 Docker 不随开机启动（这样 OneUptime 在服务器重启后不会重新运行）时发出警告，并在无法判断的服务器上标记 •。
 
 当启动失败时（因为 Docker Compose 无法启动某个容器，或 OneUptime 没有及时响应），`npm start` 会在停止之前运行 doctor：屏幕上最后显示的就是出错的地方以及修复方法。它仍会以错误结束，因此运行 `npm start` 的脚本也会停止。`npm run update` 以 `npm start` 结束，所以更新时也是如此。
 
@@ -1774,16 +1774,16 @@ npm run --silent doctor -- --quiet
 | 地址 | 以 `200` 响应的条件 |
 | --- | --- |
 | `/status/health` | **OneUptime 健康状况** 上没有需要修复的问题。 |
-| `/status/ready` | 应用已就绪，并能访问 PostgreSQL 和 Valkey。 |
+| `/status/ready` | 应用已就绪，并能访问 PostgreSQL。 |
 | `/status/database` | PostgreSQL 有响应。 |
-| `/status/global-cache` | Valkey 有响应。 |
+| `/status/global-cache` | Valkey 有响应，或者 OneUptime 不使用 Valkey。 |
 | `/status/analytics-database` | ClickHouse 有响应。 |
 
 地址只有在服务器响应时才会响应：当整台服务器宕机时，只有心跳的沉默能说明这一点。请两者都用。
 
 OneUptime 的后台任务每 5 分钟检查一次它对自身的观察，并把发现保留 90 天。**OneUptime 健康状况** 显示最近一次检查，以及每个问题从何时开始存在、过去 24 小时内哪些问题已消除；它的“历史记录”页面显示过去 30 天：每个问题何时开始、何时消除，以及每天没有发现需要修复的问题的检查所占的比例。“历史记录”页面还会显示服务器上发生的变化：每个启动的 `app` 或 `worker` 进程及其运行的版本、每次版本变更、每次迁移运行，以及每次保存服务器设置（包括设置的名称和保存者，但绝不包括它们的值）。在版本变更、设置变更或迁移运行之后 2 小时内开始的问题会与之一起显示。如果最近一次检查已超过 15 分钟，两个页面都会指出这一点：请检查 `app` 服务（或扩展覆盖配置的 `worker` 服务）是否在运行。页面上的“重新检查”、`npm run doctor` 和 `diagnose.sh` 始终会立即检查。
 
-应用启动时会等待 PostgreSQL、Valkey 和 ClickHouse，直到每一个都有响应，而不是重启。每次重试时，它的日志都会说明在等哪一个、原因以及要检查什么。doctor 也会显示同样的原因：
+应用启动时会等待 PostgreSQL、ClickHouse 以及（如果使用）Valkey，直到每一个都有响应，而不是重启。每次重试时，它的日志都会说明在等哪一个、原因以及要检查什么。doctor 也会显示同样的原因：
 
 ```text
 Waiting for Valkey at valkey:6379: authentication failed (WRONGPASS). Check VALKEY_PASSWORD in config.env (Helm: valkey.auth.password, or externalValkey.password or its existingSecret). Trying again in 20 s.
