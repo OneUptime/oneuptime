@@ -1,19 +1,16 @@
 //! Infrastructure & telemetry monitor resource scoping, lookback/bucket resolution,
-//! distribution-aware ClickHouse metric SQL, absence-series injection, anomaly
-//! baseline queries, and security watchlist SQL compilation (`#14431`).
+//! distribution-aware ClickHouse metric SQL, absence-series injection, and security
+//! watchlist SQL compilation (`#14431`).
 
 use crate::criteria::stored_id;
 use crate::criteria_types::monitor_type;
 use crate::grouping::compute_series_fingerprint;
-use crate::metric_eval::{
-    build_baseline_from_samples, convert_metric_unit, iso_hour_of_week, to_stored_hour_of_week,
-    LearnedBaseline,
-};
-use chrono::{DateTime, Datelike, Duration as ChronoDuration, Utc};
+use crate::metric_eval::convert_metric_unit;
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_ch::ClickHouseClient;
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::net::{Ipv4Addr, Ipv6Addr};
 use uuid::Uuid;
 
@@ -27,15 +24,16 @@ pub const DEFAULT_LLM_LOOKBACK_SECONDS: i64 = 900;
 pub const DEFAULT_METRICS_LOOKBACK_SECONDS: i64 = 300;
 pub const MAX_LLM_LOOKBACK_SECONDS: i64 = 7 * 86_400;
 
-/// Maximum rows fetched per aggregated metric query.
+/// Maximum rows fetched per aggregated metric query, the newest ones.
 pub const MAX_METRIC_QUERY_ROWS: usize = 100_000;
+/// Whether a metric row holds a value: a marker that its series went stale holds none.
+pub(crate) const METRIC_ROW_HAS_VALUE_SQL: &str = "(isNotNull(value) OR isNotNull(count) OR notEmpty(bucketCounts) OR notEmpty(positiveBucketCounts) OR notEmpty(summaryValues))";
+/// Until when the rows of a data point are kept.
+const KEPT_UNTIL_SQL: &str = "toUnixTimestamp(max(retentionDate)) AS keptUntil";
 /// Maximum finished pod UIDs excluded for Kubernetes request metrics.
 const MAX_FINISHED_POD_UIDS: usize = 5_000;
 /// Maximum absent hosts / fleet entities / IoT devices injected per check.
 const MAX_ABSENT_SERIES: usize = 500;
-/// Maximum baseline lookback window in days.
-const MAX_ANOMALY_WINDOW_DAYS: i64 = 90;
-
 /// Effective ClickHouse WHERE clauses and metadata resolved for a metric-backed monitor step.
 #[derive(Debug, Clone, Default)]
 pub struct ResolvedInfraScope {
@@ -479,9 +477,7 @@ pub async fn resolve_infra_scope(
         monitor_type::METRICS => {
             let service_ids = string_list(cfg.get("telemetryServiceIds"));
             if !service_ids.is_empty() {
-                scope
-                    .sql_clauses
-                    .push(format!("primaryEntityId IN ({})", ch_in_list(&service_ids)));
+                scope.sql_clauses.push(of_services(&service_ids));
             }
         }
         monitor_type::HOST
@@ -1044,6 +1040,22 @@ pub fn build_distribution_metric_sql(
     bucket_secs: Option<i64>,
     now: DateTime<Utc>,
 ) -> String {
+    let data_points =
+        distribution_metric_select(where_clauses, agg_type, group_by, bucket_secs, now, false);
+    format!("{data_points} ORDER BY bucketMs DESC LIMIT {MAX_METRIC_QUERY_ROWS}")
+}
+
+/// The data points [`build_distribution_metric_sql`] reads, all of them and in no order: each as
+/// `aggVal` at `bucketMs`, with the attributes it is grouped by as `g_0`, `g_1` and so on. With
+/// `reads_kept_until` each also says until when its rows are kept, as `keptUntil`.
+pub(crate) fn distribution_metric_select(
+    where_clauses: &[String],
+    agg_type: Option<&str>,
+    group_by: &[String],
+    bucket_secs: Option<i64>,
+    now: DateTime<Utc>,
+    reads_kept_until: bool,
+) -> String {
     let agg_norm = agg_type
         .map(|s| s.trim().to_ascii_lowercase())
         .unwrap_or_else(|| "avg".to_string());
@@ -1058,7 +1070,7 @@ pub fn build_distribution_metric_sql(
     };
 
     let mut all_where = where_clauses.to_vec();
-    all_where.push("(isNotNull(value) OR isNotNull(count) OR notEmpty(bucketCounts) OR notEmpty(positiveBucketCounts) OR notEmpty(summaryValues))".to_string());
+    all_where.push(METRIC_ROW_HAS_VALUE_SQL.to_string());
     let where_sql = all_where.join(" AND ");
 
     let bucket_expr = match bucket_secs {
@@ -1108,10 +1120,14 @@ pub fn build_distribution_metric_sql(
             outer_select.push(alias.clone());
             group_cols.push(alias);
         }
+        if reads_kept_until {
+            inner_cols.push("retentionDate".to_string());
+            outer_select.push(KEPT_UNTIL_SQL.to_string());
+        }
         return format!(
             "SELECT {} FROM (SELECT {}, arrayJoin({fanout}) AS __pcl_pair FROM MetricItemV3 WHERE {where_sql}) \
              WHERE __pcl_pair.2 > 0 \
-             GROUP BY {} ORDER BY bucketMs ASC LIMIT {MAX_METRIC_QUERY_ROWS}",
+             GROUP BY {}",
             outer_select.join(", "),
             inner_cols.join(", "),
             group_cols.join(", "),
@@ -1141,8 +1157,11 @@ pub fn build_distribution_metric_sql(
         select_cols.push(format!("attributes[{}] AS {alias}", ch_quote(attr_key)));
         group_cols.push(alias);
     }
+    if reads_kept_until {
+        select_cols.push(KEPT_UNTIL_SQL.to_string());
+    }
     format!(
-        "SELECT {} FROM MetricItemV3 WHERE {where_sql} GROUP BY {} ORDER BY bucketMs ASC LIMIT {MAX_METRIC_QUERY_ROWS}",
+        "SELECT {} FROM MetricItemV3 WHERE {where_sql} GROUP BY {}",
         select_cols.join(", "),
         group_cols.join(", "),
     )
@@ -1191,11 +1210,24 @@ pub fn build_scalar_metric_sql(
         group_cols.push(alias);
     }
     format!(
-        "SELECT {} FROM MetricItemV3 WHERE {} GROUP BY {} ORDER BY bucketMs ASC LIMIT {MAX_METRIC_QUERY_ROWS}",
+        "SELECT {} FROM MetricItemV3 WHERE {} GROUP BY {} ORDER BY bucketMs DESC LIMIT {MAX_METRIC_QUERY_ROWS}",
         select_cols.join(", "),
         all_where.join(" AND "),
         group_cols.join(", "),
     )
+}
+
+const OF_SERVICES: &str = "primaryEntityId IN (";
+
+/// The clause of a read of the rows of these services.
+pub(crate) fn of_services(service_ids: &[String]) -> String {
+    format!("{OF_SERVICES}{})", ch_in_list(service_ids))
+}
+
+/// Whether a clause is one of [`of_services`]: the hourly and minutely rollups know whose rows
+/// they count, and nothing else of them.
+pub(crate) fn names_services(clause: &str) -> bool {
+    clause.starts_with(OF_SERVICES)
 }
 
 /// Converts a series' values from `native_unit` to `legend_unit` when both are known
@@ -1375,268 +1407,6 @@ async fn query_fleet_ids(
         .fetch_all(pool)
         .await
         .unwrap_or_default()
-}
-
-/// Checks if any enabled criteria on `step` uses an anomaly filter (`Anomalously High`,
-/// `Anomalously Low`, `Anomalous`) and returns the max configured `windowDays` (default 14).
-pub fn step_anomaly_window_days(step: &Map<String, Value>) -> Option<i64> {
-    let instances = step
-        .get("monitorCriteria")
-        .and_then(|mc| mc.pointer("/value/monitorCriteriaInstanceArray"))
-        .and_then(Value::as_array)?;
-    let mut max_days: Option<i64> = None;
-    for inst in instances {
-        let Some(c) = inst.get("value").and_then(Value::as_object) else {
-            continue;
-        };
-        if c.get("isEnabled") == Some(&Value::Bool(false)) {
-            continue;
-        }
-        for key in ["filters", "recoveryFilters"] {
-            if let Some(arr) = c.get(key).and_then(Value::as_array) {
-                for f in arr {
-                    let ft = f.get("filterType").and_then(Value::as_str).unwrap_or("");
-                    if matches!(ft, "Anomalously High" | "Anomalously Low" | "Anomalous") {
-                        let days = f
-                            .pointer("/anomalyOptions/windowDays")
-                            .or_else(|| {
-                                f.pointer("/metricMonitorOptions/anomalyOptions/windowDays")
-                            })
-                            .and_then(Value::as_i64)
-                            .unwrap_or(14)
-                            .clamp(1, MAX_ANOMALY_WINDOW_DAYS);
-                        max_days = Some(max_days.map_or(days, |prev| prev.max(days)));
-                    }
-                }
-            }
-        }
-    }
-    max_days
-}
-
-/// Queries earlier-days baseline samples from ClickHouse `MetricItemV3` (with `MetricBaselineHourly`
-/// MV support using `to_stored_hour_of_week`) for a metric query, computing [`LearnedBaseline`].
-/// Always strictly excludes the judged day (`time < start_of_judged_day`) to prevent self-contamination.
-pub async fn fetch_metric_anomaly_baseline(
-    clickhouse: &ClickHouseClient,
-    project_id: Uuid,
-    metric_name: &str,
-    where_clauses: &[String],
-    window_days: i64,
-    now: DateTime<Utc>,
-) -> Option<LearnedBaseline> {
-    let judged_day_start = now.date_naive().and_hms_opt(0, 0, 0)?.and_utc();
-    let history_start =
-        judged_day_start - ChronoDuration::days(window_days.clamp(1, MAX_ANOMALY_WINDOW_DAYS));
-    let iso_hour = iso_hour_of_week(now);
-    let stored_hour = to_stored_hour_of_week(iso_hour);
-
-    // 1. Try raw earlier-days same-hour-of-week readings matching the exact monitor scope/filters!
-    //    (Using `((toDayOfWeek(time) - 1) * 24 + toHour(time))` matches ISO Monday=1..Sunday=7 -> 0..167,
-    //     or equivalently same `toHour(time)` across earlier days when < 2 weeks of data exist.)
-    let mut clauses = where_clauses.to_vec();
-    clauses.retain(|c| {
-        !c.starts_with("time >=") && !c.starts_with("time <=") && !c.starts_with("time < ")
-    });
-    clauses.push(format!("time >= {}", ch_ts(history_start)));
-    clauses.push(format!("time < {}", ch_ts(judged_day_start)));
-    clauses.push("value IS NOT NULL".to_string());
-
-    let sql = format!(
-        "SELECT toFloat64(value) AS v, \
-                toDate(time) AS d, \
-                toUInt8((toDayOfWeek(time) - 1) * 24 + toHour(time)) AS isoHour \
-         FROM MetricItemV3 \
-         WHERE {} \
-         ORDER BY time ASC LIMIT 50000",
-        clauses.join(" AND ")
-    );
-    if let Ok(rows) = clickhouse.query_json_rows::<Value>(&sql).await {
-        let mut same_hour_vals = Vec::new();
-        let mut same_hour_weeks: HashSet<(i32, u32)> = HashSet::new();
-        let mut all_earlier_vals = Vec::new();
-        let mut all_earlier_weeks: HashSet<(i32, u32)> = HashSet::new();
-
-        for row in rows {
-            let Some(v) = row
-                .get("v")
-                .and_then(|x| x.as_f64().or_else(|| x.as_str()?.parse::<f64>().ok()))
-                .filter(|x| x.is_finite())
-            else {
-                continue;
-            };
-            let day_str = row.get("d").and_then(Value::as_str).unwrap_or("");
-            let wk = chrono::NaiveDate::parse_from_str(day_str, "%Y-%m-%d")
-                .ok()
-                .map(|d| {
-                    let iw = d.iso_week();
-                    (iw.year(), iw.week())
-                });
-            let row_hour = row
-                .get("isoHour")
-                .and_then(|x| x.as_u64().or_else(|| x.as_str()?.parse::<u64>().ok()))
-                .map(|h| h as u8);
-            all_earlier_vals.push(v);
-            if let Some(w) = wk {
-                all_earlier_weeks.insert(w);
-            }
-            if row_hour == Some(iso_hour) {
-                same_hour_vals.push(v);
-                if let Some(w) = wk {
-                    same_hour_weeks.insert(w);
-                }
-            }
-        }
-
-        if same_hour_vals.len() >= 5 {
-            return Some(build_baseline_from_samples(
-                &same_hour_vals,
-                same_hour_weeks.len() as u32,
-                5,
-            ));
-        }
-        if all_earlier_vals.len() >= 5 {
-            return Some(build_baseline_from_samples(
-                &all_earlier_vals,
-                all_earlier_weeks.len() as u32,
-                5,
-            ));
-        }
-    }
-
-    // 2. Fallback to MetricBaselineHourly MV using `to_stored_hour_of_week` (Monday=232..255).
-    let mv_sql = format!(
-        "SELECT countMerge(sampleCountState) AS cnt, \
-                avgMerge(meanState) AS meanVal, \
-                stddevPopMerge(stddevState) AS stdVal, \
-                quantileBFloat16Merge(0.5)(medianState) AS medVal, \
-                minMerge(minObsState) AS minVal, \
-                maxMerge(maxObsState) AS maxVal, \
-                uniqExact(toISOWeek(day)) AS weeks \
-         FROM MetricBaselineHourly \
-         WHERE projectId = {} \
-           AND name = {} \
-           AND hourOfWeek = {stored_hour} \
-           AND day >= toDate({}) \
-           AND day < toDate({})",
-        ch_quote(&project_id.to_string()),
-        ch_quote(metric_name),
-        ch_quote(&history_start.format("%Y-%m-%d").to_string()),
-        ch_quote(&judged_day_start.format("%Y-%m-%d").to_string()),
-    );
-    let rows = clickhouse.query_json_rows::<Value>(&mv_sql).await.ok()?;
-    let row = rows.first()?;
-    let cnt = row
-        .get("cnt")
-        .and_then(|v| v.as_u64().or_else(|| v.as_str()?.parse::<u64>().ok()))
-        .unwrap_or(0);
-    if cnt == 0 {
-        return None;
-    }
-    let f = |k: &str| {
-        row.get(k)
-            .and_then(|v| v.as_f64().or_else(|| v.as_str()?.parse::<f64>().ok()))
-            .filter(|x| x.is_finite())
-    };
-    let mean = f("meanVal")?;
-    let stddev = f("stdVal").unwrap_or(0.0).max(0.0);
-    let median = f("medVal").unwrap_or(mean);
-    let weeks = row
-        .get("weeks")
-        .and_then(|v| v.as_u64().or_else(|| v.as_str()?.parse::<u64>().ok()))
-        .unwrap_or(0) as usize;
-    Some(LearnedBaseline {
-        sample_count: cnt,
-        mean,
-        stddev,
-        median: Some(median),
-        mad: Some(stddev / 1.4826),
-        min: Some(f("minVal").unwrap_or(mean)),
-        max: Some(f("maxVal").unwrap_or(mean)),
-        earlier_weeks: weeks as u32,
-        is_learning: cnt < 5,
-        is_flat_history: stddev < 1e-12,
-        level_variance: stddev * stddev,
-    })
-}
-
-/// Queries earlier-days baseline counts (normalized to per-window rate) for Logs, Traces,
-/// or Exceptions anomaly criteria (`CountAnomaly.ts`).
-pub async fn fetch_count_anomaly_baseline(
-    clickhouse: &ClickHouseClient,
-    table: &str,
-    time_col: &str,
-    where_clauses: &[String],
-    lookback_secs: i64,
-    window_days: i64,
-    now: DateTime<Utc>,
-) -> Option<LearnedBaseline> {
-    let judged_day_start = now.date_naive().and_hms_opt(0, 0, 0)?.and_utc();
-    let history_start =
-        judged_day_start - ChronoDuration::days(window_days.clamp(1, MAX_ANOMALY_WINDOW_DAYS));
-    let bucket_secs = lookback_secs.max(60);
-
-    let mut clauses = where_clauses.to_vec();
-    clauses.retain(|c| {
-        !c.starts_with(&format!("{time_col} >="))
-            && !c.starts_with(&format!("{time_col} <="))
-            && !c.starts_with(&format!("{time_col} < "))
-    });
-    clauses.push(format!("{time_col} >= {}", ch_ts(history_start)));
-    clauses.push(format!("{time_col} < {}", ch_ts(judged_day_start)));
-
-    let sql = format!(
-        "SELECT toStartOfInterval({time_col}, INTERVAL {bucket_secs} second) AS b, \
-                toFloat64(count()) AS cnt \
-         FROM {table} \
-         WHERE {} \
-         GROUP BY b ORDER BY b ASC LIMIT 50000",
-        clauses.join(" AND ")
-    );
-    let rows = clickhouse.query_json_rows::<Value>(&sql).await.ok()?;
-    let mut vals: Vec<f64> = rows
-        .iter()
-        .filter_map(|r| {
-            r.get("cnt")
-                .and_then(|v| v.as_f64().or_else(|| v.as_str()?.parse::<f64>().ok()))
-                .filter(|x| x.is_finite())
-        })
-        .collect();
-    if vals.is_empty() {
-        return None;
-    }
-    let n = vals.len() as f64;
-    let mean = vals.iter().sum::<f64>() / n;
-    let variance = vals.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / n;
-    let stddev = variance.sqrt();
-    vals.sort_by(|a, b| a.total_cmp(b));
-    let median = if vals.len() % 2 == 1 {
-        vals[vals.len() / 2]
-    } else {
-        (vals[vals.len() / 2 - 1] + vals[vals.len() / 2]) / 2.0
-    };
-    let mut abs_devs: Vec<f64> = vals.iter().map(|v| (v - median).abs()).collect();
-    abs_devs.sort_by(|a, b| a.total_cmp(b));
-    let mad = if abs_devs.len() % 2 == 1 {
-        abs_devs[abs_devs.len() / 2]
-    } else {
-        (abs_devs[abs_devs.len() / 2 - 1] + abs_devs[abs_devs.len() / 2]) / 2.0
-    };
-    let min = vals.first().copied().unwrap_or(mean);
-    let max = vals.last().copied().unwrap_or(mean);
-    Some(LearnedBaseline {
-        sample_count: vals.len() as u64,
-        mean,
-        stddev,
-        median: Some(median),
-        mad: Some(mad),
-        min: Some(min),
-        max: Some(max),
-        earlier_weeks: 1,
-        is_learning: vals.len() < 5,
-        is_flat_history: stddev < 1e-12,
-        level_variance: variance,
-    })
 }
 
 /// Allowed `SecurityWatchlistField` column names on `SecurityEventItemV1`.
@@ -1832,14 +1602,4 @@ pub fn build_watchlist_match_expr(col: &str, is_array: bool, items: &[String]) -
     } else {
         format!("({inner})")
     }
-}
-
-/// Serializes `LearnedBaseline` into the JSON shape consumed by `judge_metric_filter`.
-pub fn metric_baseline_to_json(stats: &LearnedBaseline) -> Value {
-    serde_json::to_value(stats).unwrap_or(Value::Null)
-}
-
-/// Serializes `LearnedBaseline` into the JSON shape consumed by `judge_log/trace/exception_filter`.
-pub fn count_baseline_to_json(stats: &LearnedBaseline) -> Value {
-    serde_json::to_value(stats).unwrap_or(Value::Null)
 }

@@ -10,9 +10,9 @@
 //!   `resolve_network_device_owners`, archived on-call policy, email attachments/headers formatting)
 //! - `network_device_walk.rs` (2nd walk updating existing `NetworkInterface` rows & hydrating interfaces)
 //! - `snmp_trap_routing.rs` (DNS cache resolution, `snmpEngineId` matching, standard trap OIDs, step fallback)
-//! - `infra_scoping.rs` (live PG resource tables + `SecurityWatchlist` IPv4/IPv6 CIDR/wildcard/exact + 5-week baseline)
+//! - `infra_scoping.rs` (live PG resource tables + `SecurityWatchlist` IPv4/IPv6 CIDR/wildcard/exact)
 //! - `probe_store/tests_and_scheduling.rs` (`claim_monitor_tests_for_request` + `ProbePendingWorkHints` + monitor secrets)
-//! - `telemetry_monitor/{mod,metric_queries}.rs` (`pool()`, `Debug`, deferred receiving coverage, LLM model filter, baseline unit scaling)
+//! - `telemetry_monitor/{mod,metric_queries}.rs` (`pool()`, `Debug`, deferred receiving coverage, LLM model filter)
 
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, TimeZone, Utc};
@@ -45,9 +45,7 @@ use ou_monitor::incoming_request_stores::{
     IncomingRequestLatestPayloadStore, IncomingRequestPendingStore, IncomingRequestReceivedAtStore,
     PendingRequestLimits,
 };
-use ou_monitor::infra_scoping::{
-    compile_security_watchlist_clauses, fetch_metric_anomaly_baseline, resolve_infra_scope,
-};
+use ou_monitor::infra_scoping::{compile_security_watchlist_clauses, resolve_infra_scope};
 use ou_monitor::js_expression::{
     build_expression_storage_map, describe_met_expression, evaluate_javascript_expression,
 };
@@ -422,7 +420,7 @@ async fn js_expression_formula_per_series_and_valkey_incoming_stores() -> TestRe
 // 2. Live PG + ClickHouse: evaluator openForEveryEmail, test response, order tracker,
 //    records owners/recovery/archived policy, 2nd SNMP walk update, trap DNS/engineId,
 //    infra_scoping PG tables & SecurityWatchlist, MonitorTest claiming + secrets,
-//    TelemetryMonitorEvaluator deferred/LLM/baselines
+//    TelemetryMonitorEvaluator deferred/LLM
 // ============================================================================
 
 struct TestCh5 {
@@ -1194,7 +1192,7 @@ async fn evaluator_email_records_owners_walk_update_traps_scoping_and_monitor_te
         .hide_monitor_test_secret_values(project_id, Some(nd_mon_id), &api_test_steps, &probe_resp)
         .await;
 
-    // --- 7. ClickHouse: 5-week same-hour anomaly baseline + PromQL escapes/unary/service_ids + TelemetryMonitorEvaluator ---
+    // --- 7. ClickHouse: PromQL escapes/unary/service_ids + TelemetryMonitorEvaluator ---
     let mut ndjson = String::new();
     for week in 1..=5 {
         let ts = now - ChronoDuration::days(week * 7);
@@ -1226,20 +1224,6 @@ async fn evaluator_email_records_owners_walk_update_traps_scoping_and_monitor_te
     ch.client
         .insert_json_each_row_bytes(METRIC_TABLE, ndjson.as_bytes())
         .await?;
-
-    let b5 = fetch_metric_anomaly_baseline(
-        &ch.client,
-        project_id,
-        "weekly_metric",
-        &[
-            format!("projectId = '{}'", project_id),
-            "name = 'weekly_metric'".to_string(),
-        ],
-        40,
-        now,
-    )
-    .await;
-    assert!(b5.is_some());
 
     let pql = evaluate_promql_query(
         &ch.client,

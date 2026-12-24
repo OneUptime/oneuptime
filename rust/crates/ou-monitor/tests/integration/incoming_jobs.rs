@@ -1019,6 +1019,39 @@ async fn the_heartbeat_sweep_judges_each_monitor_on_its_last_request_as_node_doe
     Ok(())
 }
 
+/// Criteria that ask when a request came in another spelling (#16968), as the API and scripts
+/// have stored them, are judged as the ones the Dashboard stores.
+#[tokio::test]
+async fn the_heartbeat_sweep_reads_criteria_written_another_way() -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let (store, state) = domain(&pool);
+    let now = Utc::now();
+    let project = seed_project(&pool, true).await?;
+    let steps: Value = serde_json::from_str(
+        &node_steps("heartbeat")?
+            .to_string()
+            .replace("Incoming Request", "incomingRequest")
+            .replace("Not Recieved In Minutes", "NOT_RECIEVED_IN_MINUTES")
+            .replace("\"Any\"", "\"or\""),
+    )?;
+    let silent = seed_monitor(&pool, project, &steps, UP).await?;
+    set_received(&pool, silent, Some(now - ChronoDuration::seconds(150))).await?;
+    let sweep = CheckHeartbeat::new(
+        pool.clone(),
+        core_evaluator(&pool, &state),
+        Arc::new(LocalCacheBackend::new(100)),
+        Arc::new(LocalCacheBackend::new(100)),
+    );
+    let outcome = sweep
+        .sweep(&sweep_context(JobDeadline::none()), now)
+        .await?;
+    assert_eq!(outcome.judged, 1);
+    assert_eq!(status_of(&store, silent).await?, DOWN);
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_sweep_reports_what_failed_and_stops_at_its_deadline() -> TestResult {
     ou_testkit::trace_everything();

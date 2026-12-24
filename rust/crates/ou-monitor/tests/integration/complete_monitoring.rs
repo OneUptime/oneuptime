@@ -46,12 +46,15 @@ use ou_monitor::lock_renewal::{
 };
 use ou_monitor::monitor_keys::KeySecrets;
 use ou_monitor::monitor_log::{ClickHouseMonitorLogWriter, MONITOR_LOG_TABLE};
+use ou_monitor::network_device_stale::run_stale_poll_sweep;
 use ou_monitor::probe_agreement::probe_verdict_cache_key;
 use ou_monitor::probe_behind::{update_probes_behind, LateWork, ProbeBehind};
+use ou_monitor::receiving_coverage::ReceivingCoverage;
 use ou_monitor::records::{MonitorRecords, RecordKind};
 use ou_monitor::telemetry_monitor::{
-    register_telemetry_monitor_evaluation, telemetry_evaluation_job, ProbeStatusMonitorEvaluator,
-    TelemetryMonitorEvaluator, TELEMETRY_EVALUATION_QUEUE, TELEMETRY_MONITOR_EVALUATION_JOB,
+    register_telemetry_monitor_evaluation, telemetry_evaluation_job,
+    CheckServerOnlineStatusExecutor, ProbeStatusMonitorEvaluator, TelemetryMonitorEvaluator,
+    TELEMETRY_EVALUATION_QUEUE, TELEMETRY_MONITOR_EVALUATION_JOB,
 };
 use ou_workers::catalog::{find_job_spec, DomainJobExecutor};
 use ou_workers::cron::WorkerJobContext;
@@ -147,8 +150,8 @@ impl ModelHooks for RecordStateHooks {
     }
 }
 
-struct SeededProject {
-    project_id: Uuid,
+pub(super) struct SeededProject {
+    pub(super) project_id: Uuid,
     online_status_id: Uuid,
     offline_status_id: Uuid,
     incident_severity_id: Uuid,
@@ -156,7 +159,7 @@ struct SeededProject {
     incident_resolved_state_id: Uuid,
 }
 
-async fn seed_project_fixture(pool: &PgPool) -> Result<SeededProject, sqlx::Error> {
+pub(super) async fn seed_project_fixture(pool: &PgPool) -> Result<SeededProject, sqlx::Error> {
     let project_id = Uuid::new_v4();
     let online_status_id = Uuid::new_v4();
     let offline_status_id = Uuid::new_v4();
@@ -268,7 +271,7 @@ async fn seed_project_fixture(pool: &PgPool) -> Result<SeededProject, sqlx::Erro
     })
 }
 
-fn build_evaluator_and_store(
+pub(super) fn build_evaluator_and_store(
     pool: &PgPool,
     lock: Arc<dyn DistributedLock>,
 ) -> Result<(PgMonitorEvaluator, Arc<InMemoryCoreStore>), Box<dyn Error + Send + Sync>> {
@@ -309,7 +312,7 @@ fn build_evaluator_and_store(
     Ok((evaluator, store))
 }
 
-async fn seed_monitor(
+pub(super) async fn seed_monitor(
     pool: &PgPool,
     store: &Arc<InMemoryCoreStore>,
     seeded: &SeededProject,
@@ -407,7 +410,7 @@ async fn attach_probe(
     Ok(())
 }
 
-fn single_criteria_steps(
+pub(super) fn single_criteria_steps(
     step_id: &str,
     criteria_id: &str,
     seeded: &SeededProject,
@@ -2571,5 +2574,198 @@ async fn an_incoming_email_monitor_gone_silent_changes_status_on_the_sweep() -> 
     .fetch_one(&pool)
     .await?;
     assert_eq!(stamped, 2);
+    Ok(())
+}
+
+// ============================================================================
+// Criteria written another way (#16968)
+// ============================================================================
+
+/// A monitor whose criteria, all of whose `filters` are to be met (`"and"`), was stored in a
+/// spelling of a script's own.
+async fn seed_monitor_written_another_way(
+    pool: &PgPool,
+    store: &Arc<InMemoryCoreStore>,
+    seeded: &SeededProject,
+    mtype: &str,
+    filters: Value,
+    extra_step_fields: Option<(&str, Value)>,
+) -> Result<Uuid, Box<dyn Error + Send + Sync>> {
+    let mut steps = single_criteria_steps("step", "crit", seeded, filters, extra_step_fields);
+    steps["value"]["monitorStepsInstanceArray"][0]["value"]["monitorCriteria"]["value"]
+        ["monitorCriteriaInstanceArray"][0]["value"]["filterCondition"] = json!("and");
+    let id = seed_monitor(pool, store, seeded, mtype, steps, None, true).await?;
+    // Made half an hour ago, and never heard from since.
+    sqlx::query(r#"UPDATE "Monitor" SET "createdAt" = $2 WHERE "_id" = $1"#)
+        .bind(id)
+        .bind(Utc::now() - ChronoDuration::minutes(30))
+        .execute(pool)
+        .await?;
+    Ok(id)
+}
+
+/// The API, the MCP server and scripts have stored criteria as `"and"`, `">="` or
+/// `"GreaterThan"`. Every job that judges a monitor reads them as the values they mean, from the
+/// rows as they are.
+#[tokio::test]
+async fn every_job_that_judges_a_monitor_reads_criteria_written_another_way() -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let seeded = seed_project_fixture(&pool).await?;
+    let (evaluator, store) =
+        build_evaluator_and_store(&pool, Arc::new(LocalCacheBackend::new(100)))?;
+    let now = Utc::now();
+    let stored = |mtype: &'static str, filters: Value, step_fields| {
+        seed_monitor_written_another_way(&pool, &store, &seeded, mtype, filters, step_fields)
+    };
+    let probe = seed_probe_row(&pool, seeded.project_id, "P", "disconnected", false).await?;
+
+    // A probe's check, and a test of the same monitor.
+    let server_error = json!([
+        { "checkOn": "ResponseStatusCode", "filterType": ">=", "value": 500 },
+        { "checkOn": "is_online", "filterType": "TRUE" },
+    ]);
+    let website = stored("Website", server_error, None).await?;
+    let failed = json!({
+        "monitorId": website, "probeId": probe, "monitorStepId": "step",
+        "isOnline": true, "responseCode": 503,
+    });
+    let steps: Value =
+        sqlx::query_scalar(r#"SELECT "monitorSteps" FROM "Monitor" WHERE "_id" = $1"#)
+            .bind(website)
+            .fetch_one(&pool)
+            .await?;
+    let tested = evaluator
+        .evaluate_monitor_test_response(
+            seeded.project_id,
+            website,
+            "Website",
+            &steps,
+            Some("step"),
+            &failed,
+            now,
+        )
+        .await?;
+    assert_eq!(tested["criteriaMetId"], json!("crit"));
+    attach_probe(&pool, seeded.project_id, website, probe, true).await?;
+    let checked = evaluator.evaluate_probe_response(&failed, now).await?;
+    assert_eq!(checked.incidents_opened.len(), 1);
+
+    // Servers and mailboxes that went silent.
+    let is_offline = json!([{ "checkOn": "isOnline", "filterType": "false" }]);
+    let server = stored(monitor_type::SERVER, is_offline, None).await?;
+    let swept = CheckServerOnlineStatusExecutor::new(pool.clone(), evaluator.clone())
+        .check_due_monitors(now, 10)
+        .await?;
+    assert_eq!(swept, 1);
+    let no_email = json!([{ "checkOn": "EmailReceived", "filterType": "not_recieved_in_minutes", "value": 5 }]);
+    let mailbox = stored(monitor_type::INCOMING_EMAIL, no_email, None).await?;
+    let spec = find_job_spec("IncomingEmailMonitor:CheckOnlineStatus", false)
+        .ok_or("the catalog has the job")?;
+    let ctx = WorkerJobContext::new(
+        spec.name,
+        spec.queue,
+        json!({}),
+        ou_workers::execution::JobDeadline::none(),
+    );
+    let swept = IncomingEmailOnlineStatusExecutor::new(pool.clone(), evaluator.clone())
+        .execute(spec, &ctx)
+        .await?;
+    assert_eq!(swept.records_processed, 1, "{}", swept.summary);
+
+    // A device that is no longer there.
+    let no_snmp = json!([{ "checkOn": "SNMP device is online", "filterType": "False" }]);
+    let device = stored(monitor_type::NETWORK_DEVICE, no_snmp, None).await?;
+    sqlx::query(
+        r#"INSERT INTO "MonitorNetworkDevice" ("_id", "version", "projectId", "monitorId", "networkDeviceId")
+           VALUES ($1, 1, $2, $3, $4)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(seeded.project_id)
+    .bind(device)
+    .bind(Uuid::new_v4())
+    .execute(&pool)
+    .await?;
+    let swept = run_stale_poll_sweep(
+        &pool,
+        &evaluator,
+        &ReceivingCoverage::new(pool.clone()),
+        None,
+        now,
+        30,
+    )
+    .await?;
+    assert_eq!(swept.monitors_evaluated, 1);
+
+    // Probes, watched by a monitor judged on its own and by one judged with all the others.
+    let watching = |filters: Value| {
+        stored(
+            monitor_type::PROBE_STATUS,
+            filters,
+            Some((
+                "probeStatusMonitor",
+                json!({ "probeIds": [probe.to_string()] }),
+            )),
+        )
+    };
+    let probes = ProbeStatusMonitorEvaluator::new(pool.clone(), evaluator);
+    let one_down =
+        json!([{ "checkOn": "disconnected probes", "filterType": "at least", "value": 1 }]);
+    let alone = watching(one_down).await?;
+    assert_eq!(probes.evaluate_monitor(alone, now).await?.len(), 1);
+    let none_up = json!([{ "checkOn": "connected_probes", "filterType": "<", "value": 1 }]);
+    let among_others = watching(none_up).await?;
+    probes
+        .evaluate_due_monitors(now, &ou_workers::execution::JobDeadline::none())
+        .await?;
+
+    for (judged, monitor) in [
+        ("a probe's check", website),
+        ("a silent server", server),
+        ("a silent mailbox", mailbox),
+        ("a device that is gone", device),
+        ("a probe that is down", alone),
+        ("no probe that is up", among_others),
+    ] {
+        let record = store.get_monitor(&monitor.to_string()).await?;
+        assert_eq!(
+            record.map(|record| record.current_monitor_status_id),
+            Some(seeded.offline_status_id.to_string()),
+            "{judged}"
+        );
+    }
+    Ok(())
+}
+
+/// A Logs monitor's criteria, judged by the telemetry job.
+#[tokio::test]
+async fn a_telemetry_monitor_reads_criteria_written_another_way() -> TestResult {
+    let Some((_pg_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some((_ch_db, ch_client)) = fresh_clickhouse().await? else {
+        return Ok(());
+    };
+    let seeded = seed_project_fixture(&pool).await?;
+    let (evaluator, store) =
+        build_evaluator_and_store(&pool, Arc::new(LocalCacheBackend::new(100)))?;
+    let monitor = seed_monitor_written_another_way(
+        &pool,
+        &store,
+        &seeded,
+        monitor_type::LOGS,
+        json!([{ "checkOn": "log count", "filterType": "<=", "value": 0 }]),
+        Some(("logMonitor", json!({ "lastXSecondsOfLogs": 300 }))),
+    )
+    .await?;
+    let evaluation = TelemetryMonitorEvaluator::new(pool.clone(), ch_client, evaluator)
+        .evaluate_monitor(monitor, Utc::now())
+        .await?;
+    assert_eq!(evaluation.incidents_opened.len(), 1);
+    assert_eq!(
+        evaluation.status_changed_to,
+        Some(seeded.offline_status_id.to_string())
+    );
     Ok(())
 }

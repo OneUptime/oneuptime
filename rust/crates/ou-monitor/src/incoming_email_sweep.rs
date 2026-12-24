@@ -4,7 +4,9 @@
 
 use crate::criteria_types::extra_check_on;
 use crate::evaluator::{EvaluationError, PgMonitorEvaluator};
+use crate::json::items;
 use crate::probe_store::ACTIVE_SUBSCRIPTION_STATUSES;
+use crate::records::{criteria_of_steps, steps_of_row};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult, JobSpec};
@@ -125,8 +127,8 @@ impl DomainJobExecutor for IncomingEmailOnlineStatusExecutor {
                 let project_id: Uuid = row
                     .try_get("projectId")
                     .map_err(|e| HandlerError::Failed(e.to_string()))?;
-                let steps: Option<Value> = row.try_get("monitorSteps").ok().flatten();
-                if steps.is_none() {
+                let steps = steps_of_row(row).map_err(|e| HandlerError::Failed(e.to_string()))?;
+                if steps.is_null() {
                     continue;
                 }
                 let last_checked: Option<DateTime<Utc>> = row
@@ -159,7 +161,7 @@ impl DomainJobExecutor for IncomingEmailOnlineStatusExecutor {
 
                 // Only a monitor whose criteria ask when an email was last received is
                 // judged here; the others are judged as each email arrives.
-                if !steps_check_on(steps.as_ref(), extra_check_on::EMAIL_RECEIVED_AT) {
+                if !steps_check_on(&steps, extra_check_on::EMAIL_RECEIVED_AT) {
                     continue;
                 }
 
@@ -239,39 +241,11 @@ impl DomainJobExecutor for IncomingEmailOnlineStatusExecutor {
     }
 }
 
-fn monitor_step_list(steps: Option<&Value>) -> Vec<&Value> {
-    let Some(root) = steps else {
-        return Vec::new();
-    };
-    let arr = root
-        .get("value")
-        .and_then(|v| v.get("monitorStepsInstanceArray"))
-        .or_else(|| root.get("monitorStepsInstanceArray"))
-        .and_then(Value::as_array);
-    arr.map(|a| a.iter().collect()).unwrap_or_default()
-}
-
-fn steps_check_on(steps: Option<&Value>, target_check_on: &str) -> bool {
-    for step in monitor_step_list(steps) {
-        let step_val = step.get("value").unwrap_or(step);
-        let criteria = step_val
-            .get("monitorCriteria")
-            .and_then(|c| c.get("value").or(Some(c)))
-            .and_then(|c| c.get("monitorCriteriaInstanceArray"))
-            .and_then(Value::as_array);
-        let Some(criteria_list) = criteria else {
-            continue;
-        };
-        for inst in criteria_list {
-            let inst_val = inst.get("value").unwrap_or(inst);
-            if let Some(filters) = inst_val.get("filters").and_then(Value::as_array) {
-                for filter in filters {
-                    if filter.get("checkOn").and_then(Value::as_str) == Some(target_check_on) {
-                        return true;
-                    }
-                }
-            }
-        }
-    }
-    false
+/// Whether a filter of any criteria in `steps` checks `target_check_on`.
+fn steps_check_on(steps: &Value, target_check_on: &str) -> bool {
+    criteria_of_steps(steps).into_iter().any(|criteria| {
+        items(criteria.get("filters"))
+            .iter()
+            .any(|filter| filter.get("checkOn").and_then(Value::as_str) == Some(target_check_on))
+    })
 }

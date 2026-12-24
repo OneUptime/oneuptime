@@ -14,14 +14,16 @@
 //! and merges the owners of the network device its step watches.
 
 use crate::criteria::stored_id;
+use crate::criteria_filter_values::read_criteria_values;
+use crate::criteria_types::monitor_type;
 use crate::evaluation_summary::OnCallPageTiming;
 use crate::evidence_redaction::to_stored_check;
 use crate::grouping::{IncomingRequestRecoveries, WHOLE_MONITOR_FINGERPRINT};
-use crate::incoming_request::to_storable_json;
+use crate::incoming_request::{to_storable_json, INCOMING_REQUEST};
 use crate::json::{is_uuid, items, truthy};
 use crate::record_text::{
     build_series_debug_commands, js_trim, render_markdown, render_title, storage_map,
-    title_storage_map, Json, MonitorIdentity,
+    title_storage_map, Json, MonitorIdentity, MAX_RECORD_TITLE_LENGTH,
 };
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use data_encoding::HEXLOWER;
@@ -58,16 +60,15 @@ const OPEN_RECORDS_READ: i64 = 10_000;
 pub const MAX_OPENED_FROM_EMAILS_PER_HOUR: i64 = 60;
 
 /// Stored monitor evidence attached to a newly opened incident or alert
-/// (`createdStateLog`, `monitorSummary`, `evaluationDetails`, `telemetryQuery`,
-/// `rolledUpSeriesFingerprints`).
+/// (`createdStateLog`, `monitorSummary`, `evaluationDetails`, `telemetryQuery`).
 #[derive(Debug, Clone)]
 pub struct RecordEvidence<'a> {
     pub keep_response_content: bool,
     pub configured_destination: Option<&'a str>,
     pub monitor_summary: Option<Value>,
+    /// Why the criteria was met. A record of one series of a grouped check keeps none of it.
     pub evaluation_details: Option<Value>,
     pub telemetry_query: Option<Value>,
-    pub rolled_up_fingerprints: Option<Vec<String>>,
     pub probe_name: Option<&'a str>,
 }
 
@@ -79,7 +80,6 @@ impl Default for RecordEvidence<'_> {
             monitor_summary: None,
             evaluation_details: None,
             telemetry_query: None,
-            rolled_up_fingerprints: None,
             probe_name: None,
         }
     }
@@ -163,7 +163,8 @@ impl RecordKind {
         }
     }
 
-    const fn creates_key(self) -> &'static str {
+    /// The switch of a criteria that opens the kind.
+    pub(crate) const fn creates_key(self) -> &'static str {
         match self {
             Self::Incident => "createIncidents",
             Self::Alert => "createAlerts",
@@ -292,6 +293,16 @@ impl ProjectStates {
     }
 }
 
+/// The steps of `row`, a monitor's as they are stored in its `monitorSteps`, with the values of
+/// its criteria read ([`read_criteria_values`]); `Null` when it has none.
+pub(crate) fn steps_of_row(row: &sqlx::postgres::PgRow) -> Result<Value, sqlx::Error> {
+    let mut steps = row
+        .try_get::<Option<Value>, _>("monitorSteps")?
+        .unwrap_or(Value::Null);
+    read_criteria_values(&mut steps);
+    Ok(steps)
+}
+
 /// Every criteria of every step (`MonitorAutoResolveTemplates.getCriteriaInstances`).
 pub fn criteria_of_steps(steps: &Value) -> Vec<&Map<String, Value>> {
     items(steps.pointer("/value/monitorStepsInstanceArray"))
@@ -310,6 +321,8 @@ pub fn criteria_of_steps(steps: &Value) -> Vec<&Map<String, Value>> {
 pub struct AutoResolveTemplates {
     pub incidents: HashMap<String, Vec<Option<String>>>,
     pub alerts: HashMap<String, Vec<Option<String>>>,
+    /// The name of each criteria that has one, for what a resolution says of it.
+    criteria_names: HashMap<String, String>,
 }
 
 impl AutoResolveTemplates {
@@ -319,6 +332,11 @@ impl AutoResolveTemplates {
             let Some(criteria_id) = stored_id(criteria.get("id")) else {
                 continue;
             };
+            let name = criteria.get("name").and_then(Value::as_str).map(js_trim);
+            if let Some(name) = name.filter(|name| !name.is_empty()) {
+                let names = &mut templates.criteria_names;
+                names.insert(criteria_id.clone(), name.to_string());
+            }
             for kind in [RecordKind::Incident, RecordKind::Alert] {
                 let resolving: Vec<Option<String>> = items(criteria.get(kind.templates_key()))
                     .iter()
@@ -340,6 +358,14 @@ impl AutoResolveTemplates {
             }
         }
         templates
+    }
+
+    /// Keeps what these criteria opened open, whatever their templates say.
+    pub(crate) fn keep_open(&mut self, criteria_ids: &[String]) {
+        for criteria_id in criteria_ids {
+            self.incidents.remove(criteria_id);
+            self.alerts.remove(criteria_id);
+        }
     }
 
     fn of(&self, kind: RecordKind) -> &HashMap<String, Vec<Option<String>>> {
@@ -365,6 +391,8 @@ pub struct OpenRecord {
     pub created_criteria_id: Option<String>,
     pub created_template_id: Option<String>,
     pub series_fingerprint: Option<String>,
+    /// The series it stands for, when it is the one record of many; none for any other.
+    pub rolled_up_fingerprints: Vec<String>,
 }
 
 /// `shouldCloseIncident` and `shouldCloseAlert` for a check judged on its
@@ -807,22 +835,34 @@ fn non_empty(row: &sqlx::postgres::PgRow, column: &str) -> Result<Option<String>
 }
 
 fn open_record(row: &sqlx::postgres::PgRow) -> Result<OpenRecord, sqlx::Error> {
+    let rolled_up: Option<Value> = row.try_get("rolledUpSeriesFingerprints")?;
     Ok(OpenRecord {
         id: row.try_get("_id")?,
         created_criteria_id: non_empty(row, "createdCriteriaId")?,
         created_template_id: non_empty(row, "createdTemplateId")?,
         series_fingerprint: non_empty(row, "seriesFingerprint")?,
+        // A JSON column holds whatever was written to it: what is no fingerprint is left out.
+        rolled_up_fingerprints: items(rolled_up.as_ref())
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|series| !series.is_empty())
+            .map(str::to_string)
+            .collect(),
     })
 }
 
+mod check_of_series;
 mod formatting;
+mod series_pass;
+mod series_rollup;
 mod store;
 
-pub(crate) use formatting::inject_series_labels_into_storage_map;
 use formatting::*;
 pub use formatting::{
     email_message_fingerprint, extract_email_thread_fingerprints, is_auto_reply_email,
 };
+pub(crate) use series_pass::{RecordToOpen, SeriesToOpen};
+pub(crate) use store::read_project_states;
 pub use store::{EmailReplyNote, MonitorRecords};
 
 #[cfg(test)]

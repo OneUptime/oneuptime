@@ -422,9 +422,10 @@ pub async fn persist_probe_last_monitoring_log(
     now: DateTime<Utc>,
 ) -> Result<(), sqlx::Error> {
     let mut stored_check = redact_check_for_log(check_payload, keep_response_content);
+    // By the server's clock, as the monitor's series is: judging the check again reads the
+    // series as it was then, and the probe's clock may be ahead of it or behind.
     if let Some(obj) = stored_check.as_object_mut() {
-        obj.entry("monitoredAt".to_string())
-            .or_insert_with(|| Value::String(now.to_rfc3339()));
+        obj.insert("monitoredAt".to_string(), Value::String(now.to_rfc3339()));
     }
     let step_key = if step_id.is_empty() {
         "default"

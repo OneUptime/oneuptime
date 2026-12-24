@@ -1,0 +1,294 @@
+//! Judging each series of a grouped check on its own: the series of a metric query, and the
+//! groups of a log or trace search. All of them are judged, however many there are.
+
+use super::*;
+use crate::anomaly::payload::METRIC_BASELINES;
+
+/// How many series are judged before other work of the server gets its turn.
+const SERIES_BETWEEN_TURNS: usize = 64;
+
+/// What a grouped check found, as its series are read from the response.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GroupedCheck {
+    /// The series of a metric query.
+    Metric,
+    /// The groups of a log search, each with how many logs it has.
+    Logs,
+    /// The groups of a trace search, each with how many spans it has.
+    Spans,
+}
+
+impl GroupedCheck {
+    /// The key of the response that lists the series.
+    const fn list(self) -> &'static str {
+        match self {
+            Self::Metric => "seriesBreakdown",
+            Self::Logs | Self::Spans => "groupBreakdown",
+        }
+    }
+
+    /// What a series is called before its name in a finding.
+    const fn heading(self) -> &'static str {
+        match self {
+            Self::Metric => "Series",
+            Self::Logs | Self::Spans => "Group",
+        }
+    }
+
+    /// What the Series card shows of a series (`MonitorEvaluationSeriesValueKind`).
+    const fn value_kind(self) -> &'static str {
+        match self {
+            Self::Metric => METRIC_VALUE_KIND,
+            Self::Logs => "Logs",
+            Self::Spans => "Spans",
+        }
+    }
+
+    /// The keys of the response a series has a value of its own for.
+    const fn own_keys(self) -> &'static [&'static str] {
+        match self {
+            Self::Metric => &[
+                "metricResult",
+                "metricResultArrivals",
+                METRIC_BASELINES,
+                "seriesLabels",
+            ],
+            Self::Logs => &["logCount", "seriesLabels", "groupContext"],
+            Self::Spans => &["spanCount", "seriesLabels", "groupContext"],
+        }
+    }
+
+    /// The value a series has of its own for one of [`Self::own_keys`].
+    fn own_value(self, series: &CheckedSeries<'_>, key: &str) -> Option<Value> {
+        let own = |key: &str| series.item.get(key).cloned();
+        match key {
+            "seriesLabels" => Some(Value::Object(series.labels.clone())),
+            "groupContext" => series.context.clone().map(Value::Object),
+            "logCount" | "spanCount" => Some(json!(series.value.unwrap_or(0.0))),
+            "metricResult" => own("aggregatedResults").or_else(|| own("metricResult")),
+            "metricResultArrivals" => own("arrivals"),
+            _ => own(key),
+        }
+    }
+
+    /// The value of a series the Series card shows: its newest one, or how many it counts.
+    fn value_of(self, item: &Value) -> Option<f64> {
+        match self {
+            Self::Metric => item
+                .get("aggregatedResults")
+                .or_else(|| item.get("metricResult"))
+                .and_then(|results| results.pointer("/0/data"))
+                .and_then(Value::as_array)
+                .and_then(|points| points.last())
+                .and_then(|point| point.get("value"))
+                .and_then(Value::as_f64),
+            Self::Logs | Self::Spans => {
+                Some(item.get("count").and_then(Value::as_f64).unwrap_or(0.0))
+            }
+        }
+    }
+}
+
+/// One series of a grouped check.
+struct CheckedSeries<'a> {
+    item: &'a Value,
+    fingerprint: String,
+    labels: Map<String, Value>,
+    context: Option<Map<String, Value>>,
+    value: Option<f64>,
+}
+
+/// The labels of a series, and the fingerprint its records carry: the one the query gave it, else
+/// the one of its labels.
+fn identity_of(item: &Value) -> (String, Map<String, Value>) {
+    let labels = item.get("labels").and_then(Value::as_object).cloned();
+    let labels = labels.unwrap_or_default();
+    let given = item.get("fingerprint").and_then(Value::as_str);
+    let fingerprint = given
+        .map(str::trim)
+        .filter(|given| !given.is_empty())
+        .map_or_else(|| compute_series_fingerprint(&labels), str::to_string);
+    (fingerprint, labels)
+}
+
+/// The response as one series sees it. What the series share is there once for all of them: to
+/// show the next one, only its own values are put in the place of the last one's.
+pub(super) struct SeriesView {
+    view: Value,
+    /// What the response itself says for each key a series may have a value of its own for.
+    shared: Vec<(&'static str, Option<Value>)>,
+}
+
+impl SeriesView {
+    pub(super) fn new(shared: Map<String, Value>, own_keys: &[&'static str]) -> Self {
+        Self {
+            shared: own_keys
+                .iter()
+                .map(|key| (*key, shared.get(*key).cloned()))
+                .collect(),
+            view: Value::Object(shared),
+        }
+    }
+
+    pub(super) fn of(&mut self, own: impl Fn(&str) -> Option<Value>) -> &Value {
+        if let Value::Object(view) = &mut self.view {
+            for (key, shared) in &self.shared {
+                match own(key).or_else(|| shared.clone()) {
+                    Some(value) => view.insert((*key).to_string(), value),
+                    None => view.remove(*key),
+                };
+            }
+        }
+        &self.view
+    }
+}
+
+/// What the series of a check share of its response: all of it but the lists of the series, and
+/// of a metric query's data points only how often they come and how far they reach.
+fn shared_view(check: GroupedCheck, response: &Value) -> Map<String, Value> {
+    let is_of_series = |key: &str| match check {
+        GroupedCheck::Metric => {
+            matches!(
+                key,
+                "metricResult" | "metricResultArrivals" | "seriesBreakdown"
+            )
+        }
+        GroupedCheck::Logs | GroupedCheck::Spans => {
+            matches!(key, "groupBreakdown" | "resolvedGroups")
+        }
+    };
+    let mut view: Map<String, Value> = response
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(key, _)| !is_of_series(key))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    if check == GroupedCheck::Metric {
+        view.insert(
+            EVERY_SERIES_TIMES.to_string(),
+            json!(every_series_times(response)),
+        );
+    }
+    view
+}
+
+/// The groups a log or trace search says are resolved, when the monitor asks for them: only
+/// their records resolve then.
+fn resolved_groups(response: &Value) -> Option<Vec<String>> {
+    if response.get("hasResolvedByAttributes") != Some(&Value::Bool(true)) {
+        return None;
+    }
+    let mut seen = HashSet::new();
+    let groups = response.get("resolvedGroups").and_then(Value::as_array);
+    Some(
+        groups
+            .into_iter()
+            .flatten()
+            .map(|item| identity_of(item).0)
+            .filter(|fingerprint| seen.insert(fingerprint.clone()))
+            .collect(),
+    )
+}
+
+/// Which grouped check the response is, when it is one.
+fn grouped_check(kind_of_monitor: &str, response: &Value) -> Option<GroupedCheck> {
+    if is_metric_backed_monitor_type(kind_of_monitor) {
+        let series = response.get("seriesBreakdown").and_then(Value::as_array);
+        return series
+            .is_some_and(|series| !series.is_empty())
+            .then_some(GroupedCheck::Metric);
+    }
+    let check = match kind_of_monitor {
+        monitor_type::LOGS => GroupedCheck::Logs,
+        monitor_type::TRACES => GroupedCheck::Spans,
+        _ => return None,
+    };
+    let is_grouped = response.get("groupBreakdown").is_some()
+        || response.get("hasResolvedByAttributes") == Some(&Value::Bool(true));
+    is_grouped.then_some(check)
+}
+
+/// Judges every criteria on every series of a grouped check. `false` when the check is not one.
+pub(super) async fn judge_step_grouped_check(
+    input: &PerSeriesStepInput<'_>,
+    out: &mut PerSeriesStepOut<'_>,
+) -> Result<bool, NotJudged> {
+    let monitor = input.ctx.monitor;
+    let Some(check) = grouped_check(monitor.monitor_type, input.response) else {
+        return Ok(false);
+    };
+    if check != GroupedCheck::Metric {
+        out.verdict.explicit_resolved_fingerprints = resolved_groups(input.response);
+    }
+
+    let items = input.response.get(check.list()).and_then(Value::as_array);
+    let mut view = SeriesView::new(shared_view(check, input.response), check.own_keys());
+    let mut criteria = criteria_of_step(input);
+    let mut rows: Vec<MonitorEvaluationSeriesRow> = Vec::new();
+    for (index, item) in items.into_iter().flatten().enumerate() {
+        if index > 0 && index % SERIES_BETWEEN_TURNS == 0 {
+            tokio::task::yield_now().await;
+        }
+        let (fingerprint, labels) = identity_of(item);
+        let series = CheckedSeries {
+            item,
+            fingerprint,
+            labels,
+            context: item.get("context").and_then(Value::as_object).cloned(),
+            value: check.value_of(item),
+        };
+        judge_series(input, check, &series, &mut view, &mut criteria).await?;
+        rows.push(MonitorEvaluationSeriesRow {
+            fingerprint: series.fingerprint,
+            labels: labels_to_btree(&series.labels),
+            value_kind: check.value_kind().to_string(),
+            value: series.value,
+            unit: None,
+            metric_name: None,
+            met_criteria_ids: Vec::new(),
+            is_keeping_status: None,
+        });
+    }
+    write_down_series(input, out, criteria, rows);
+    Ok(true)
+}
+
+/// Judges every criteria that is active on one series.
+async fn judge_series(
+    input: &PerSeriesStepInput<'_>,
+    check: GroupedCheck,
+    series: &CheckedSeries<'_>,
+    view: &mut SeriesView,
+    criteria: &mut [CriteriaOverSeries<'_>],
+) -> Result<(), NotJudged> {
+    let response = view.of(|key| check.own_value(series, key));
+    let failure_cause = response.get("failureCause").and_then(Value::as_str);
+    for judged in criteria.iter_mut().filter(|criteria| criteria.is_active) {
+        let judged_series = JudgedSeries {
+            response,
+            criteria: judged.criteria,
+            stored_criteria: judged.criteria,
+            fingerprint: &series.fingerprint,
+        };
+        let on_series = judge_criteria_with_recovery(input, &judged_series).await?;
+        let hit = on_series.finding.as_ref().map(|finding| {
+            let name = format_series_label_summary(&series.labels);
+            let finding = named_finding(check.heading(), &name, finding);
+            let context = request_context(input.ctx.monitor, input.step, response);
+            SeriesHit {
+                fingerprint: series.fingerprint.clone(),
+                labels: series.labels.clone(),
+                context: series.context.clone(),
+                root_cause: render_root_cause(
+                    judged.criteria,
+                    &finding,
+                    context.as_ref(),
+                    failure_cause,
+                ),
+            }
+        });
+        judged.add(on_series, hit);
+    }
+    Ok(())
+}

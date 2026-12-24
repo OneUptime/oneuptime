@@ -25,6 +25,7 @@ use crate::criteria::PerSeriesMatch;
 use crate::criteria_types::monitor_type;
 use crate::evaluation_summary::{MonitorEvaluationEvent, MonitorEvaluationSummary};
 use crate::json::truthy;
+use crate::records::RecordKind;
 use chrono::{DateTime, Utc};
 use ou_cache::CacheBackend;
 use ou_domain_core::openstack_reach::hosts_of_zone;
@@ -610,45 +611,37 @@ pub fn record_monitor_suppressed(
     }
 }
 
-/// Records `incident-skipped` / `alert-skipped` summary events for a single suppressed series.
+/// Notes in the evaluation that the series got no incident, or no alert, because what it is
+/// about is under maintenance.
 pub fn record_series_suppressed(
     summary: &mut MonitorEvaluationSummary,
-    criteria: &Map<String, Value>,
+    kind: RecordKind,
     fingerprint: &str,
     now: DateTime<Utc>,
 ) {
-    if truthy(criteria.get("createIncidents")) {
-        summary.push_event(MonitorEvaluationEvent {
-            event_type: "incident-skipped".to_string(),
-            title: "Incident suppressed by scheduled maintenance".to_string(),
-            message: Some(
-                "Skipped creating incidents for this series because its resource is under an active scheduled maintenance window."
-                    .to_string(),
-            ),
-            at: Some(now),
-            related_status_id: None,
-            related_incident_id: None,
-            related_alert_id: None,
-            series_fingerprint: Some(fingerprint.to_string()),
-            not_evaluated_reason: None,
-        });
-    }
-    if truthy(criteria.get("createAlerts")) {
-        summary.push_event(MonitorEvaluationEvent {
-            event_type: "alert-skipped".to_string(),
-            title: "Alert suppressed by scheduled maintenance".to_string(),
-            message: Some(
-                "Skipped creating alerts for this series because its resource is under an active scheduled maintenance window."
-                    .to_string(),
-            ),
-            at: Some(now),
-            related_status_id: None,
-            related_incident_id: None,
-            related_alert_id: None,
-            series_fingerprint: Some(fingerprint.to_string()),
-            not_evaluated_reason: None,
-        });
-    }
+    let (event_type, title, message) = match kind {
+        RecordKind::Incident => (
+            "incident-skipped",
+            "Incident suppressed by scheduled maintenance",
+            "Skipped creating incidents for this series because its resource is under an active scheduled maintenance window.",
+        ),
+        RecordKind::Alert => (
+            "alert-skipped",
+            "Alert suppressed by scheduled maintenance",
+            "Skipped creating alerts for this series because its resource is under an active scheduled maintenance window.",
+        ),
+    };
+    summary.push_event(MonitorEvaluationEvent {
+        event_type: event_type.to_string(),
+        title: title.to_string(),
+        message: Some(message.to_string()),
+        at: Some(now),
+        related_status_id: None,
+        related_incident_id: None,
+        related_alert_id: None,
+        series_fingerprint: Some(fingerprint.to_string()),
+        not_evaluated_reason: None,
+    });
 }
 
 type CachedMaintenanceEntry = (Instant, Arc<MaintainedResourceKeys>);
@@ -1365,7 +1358,7 @@ mod tests {
         PerSeriesMatch {
             criteria_id: "c1".to_string(),
             root_cause: "breach".to_string(),
-            criteria: Map::new(),
+            criteria: Arc::default(),
             fingerprint: fp.to_string(),
             labels: labels.as_object().cloned().unwrap_or_default(),
             context: None,

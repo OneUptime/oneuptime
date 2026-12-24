@@ -1815,25 +1815,19 @@ fn criteria_types_telemetry_and_metrics_exhaustive() {
         .map(|d| d.with_timezone(&Utc))
         .unwrap_or_else(|_| Utc::now());
 
-    let baseline = json!({
-        "mean": 10.0,
-        "stddev": 2.0,
-        "median": 10.0,
-        "mad": 1.5,
-        "sampleCount": 30,
-        "earlierWeeks": 2,
-        "isLearning": false,
-        "isFlatHistory": false,
-        "levelVariance": 0.0
-    });
-
-    // Logs & Traces (normal + anomaly + unrecognized)
-    let log_resp = json!({ "logCount": 500, "countBaseline": baseline });
-    assert!(judge_ext(monitor_type::LOGS, now, &log_resp, &obj(json!({
-        "checkOn": extra_check_on::LOG_COUNT,
-        "filterType": extra_filter_type::ANOMALOUSLY_HIGH,
-        "anomalyOptions": { "sensitivity": "Medium", "method": "Standard Deviation", "minimumCount": 5 }
-    }))).is_some());
+    // Logs & Traces (threshold + unrecognized)
+    let log_resp = json!({ "logCount": 500 });
+    assert!(judge_ext(
+        monitor_type::LOGS,
+        now,
+        &log_resp,
+        &filter(
+            extra_check_on::LOG_COUNT,
+            filter_type::GREATER_THAN,
+            json!(499)
+        )
+    )
+    .is_some());
     assert!(judge_ext(
         monitor_type::LOGS,
         now,
@@ -1842,15 +1836,15 @@ fn criteria_types_telemetry_and_metrics_exhaustive() {
     )
     .is_none());
 
-    let trace_resp = json!({ "spanCount": 400, "countBaseline": baseline });
+    let trace_resp = json!({ "spanCount": 400 });
     assert!(judge_ext(
         monitor_type::TRACES,
         now,
         &trace_resp,
         &filter(
             extra_check_on::SPAN_COUNT,
-            extra_filter_type::ANOMALOUS,
-            Value::Null
+            filter_type::LESS_THAN,
+            json!(401)
         )
     )
     .is_some());
@@ -1862,7 +1856,7 @@ fn criteria_types_telemetry_and_metrics_exhaustive() {
     )
     .is_none());
 
-    // Exceptions (all 8 checkOns + anomaly + unrecognized)
+    // Exceptions (all 8 checkOns + unrecognized)
     let ex_resp = json!({
         "exceptionCount": 250,
         "newExceptionCount": 4,
@@ -1871,8 +1865,7 @@ fn criteria_types_telemetry_and_metrics_exhaustive() {
         "sessionsWithExceptionsPercent": 12.5,
         "sessionCount": 100,
         "installsWithExceptionsPercent": 8.0,
-        "installCount": 50,
-        "countBaseline": baseline
+        "installCount": 50
     });
     for (co, thresh) in [
         (extra_check_on::EXCEPTION_COUNT, 100),
@@ -1892,17 +1885,6 @@ fn criteria_types_telemetry_and_metrics_exhaustive() {
         )
         .is_some());
     }
-    assert!(judge_ext(
-        monitor_type::EXCEPTIONS,
-        now,
-        &ex_resp,
-        &filter(
-            extra_check_on::EXCEPTION_COUNT,
-            extra_filter_type::ANOMALOUSLY_HIGH,
-            Value::Null
-        )
-    )
-    .is_some());
     assert!(judge_ext(
         monitor_type::EXCEPTIONS,
         now,
@@ -2018,7 +2000,7 @@ fn criteria_types_telemetry_and_metrics_exhaustive() {
 
     // Metrics: alias resolution (queryConfigs, formulaConfigs, metricResult alias fallback),
     // extraction (data, values, scalar, top-level value), Is Empty/Is Not Empty, NoDataPolicy,
-    // Anomaly (additive partial-bucket), Forecast (<3 vs >=3), WindowCoverage, all 6 agg types + unknown fallback.
+    // Forecast (<3 vs >=3), WindowCoverage, all 6 agg types + unknown fallback.
     let start = now - ChronoDuration::minutes(10);
     let m_resp = json!({
         "startAndEndDate": { "startValue": start.to_rfc3339(), "endValue": now.to_rfc3339() },
@@ -2045,8 +2027,7 @@ fn criteria_types_telemetry_and_metrics_exhaustive() {
             },
             { "alias": "f1", "values": [1.0, 2.0, 3.0] },
             { "alias": "scalar_alias", "value": 42.0 }
-        ],
-        "metricBaselinesByAlias": { "a": baseline }
+        ]
     });
 
     assert!(judge_ext(
@@ -2108,12 +2089,6 @@ fn criteria_types_telemetry_and_metrics_exhaustive() {
         "metricMonitorOptions": { "onNoDataPolicy": "Ignore" }
     }))).is_none());
 
-    // Anomaly on metric (with additive partial-bucket check)
-    assert!(judge_ext(monitor_type::METRICS, now, &m_resp, &obj(json!({
-        "checkOn": extra_check_on::METRIC_VALUE, "filterType": extra_filter_type::ANOMALOUSLY_HIGH,
-        "metricMonitorOptions": { "metricAlias": "a", "anomalySensitivity": "Medium", "anomalyMethod": "Standard Deviation" }
-    }))).is_some());
-
     // Forecast (<3 timed points returns None; >=3 triggers Forecast Above)
     assert!(judge_ext(monitor_type::METRICS, now, &json!({
         "metricResult": [{ "alias": "a", "data": [{ "timestamp": start.to_rfc3339(), "value": 10.0 }] }]
@@ -2125,24 +2100,32 @@ fn criteria_types_telemetry_and_metrics_exhaustive() {
         "forecastOptions": { "horizonInHours": 1 }
     }))).is_some());
 
-    // All aggregation types (plus unrecognized fallback + coverage gate)
-    for (agg, thresh) in [
-        ("All Values", 50.0),
-        ("Any Value", 250.0),
-        ("Sum", 500.0),
-        ("Maximum Value", 290.0),
-        ("Minimum Value", 90.0),
-        ("Average", 150.0),
-        ("WeirdUnknownAgg", 250.0),
+    // Every aggregation. The data points are up to four minutes apart, so "All Values" is judged
+    // without the window here; one that does not exist is read as it is.
+    let mut resp_without_window = m_resp.clone();
+    if let Some(response) = resp_without_window.as_object_mut() {
+        response.remove("startAndEndDate");
+    }
+    for (agg, thresh, matches) in [
+        ("All Values", 50.0, true),
+        ("Any Value", 250.0, true),
+        ("Sum", 500.0, true),
+        ("Maximum Value", 290.0, true),
+        ("Minimum Value", 90.0, true),
+        ("Average", 150.0, true),
+        ("WeirdUnknownAgg", 50.0, true),
+        ("WeirdUnknownAgg", 250.0, false),
     ] {
-        let mut resp_for_agg = m_resp.clone();
-        if let Some(obj) = resp_for_agg.as_object_mut() {
-            obj.insert("criteriaAlreadyInEffect".to_string(), Value::Bool(true));
-        }
-        assert!(judge_ext(monitor_type::METRICS, now, &resp_for_agg, &obj(json!({
-            "checkOn": extra_check_on::METRIC_VALUE, "filterType": filter_type::GREATER_THAN, "value": thresh,
-            "metricMonitorOptions": { "metricAlias": "a", "metricAggregationType": agg }
-        }))).is_some(), "agg {agg} should match");
+        let met = judge_ext(
+            monitor_type::METRICS,
+            now,
+            &resp_without_window,
+            &obj(json!({
+                "checkOn": extra_check_on::METRIC_VALUE, "filterType": filter_type::GREATER_THAN, "value": thresh,
+                "metricMonitorOptions": { "metricAlias": "a", "metricAggregationType": agg }
+            })),
+        );
+        assert_eq!(met.is_some(), matches, "{agg} over {thresh}");
     }
 
     // Window coverage gate returns None when points only cover a tiny fraction of a large window
@@ -2208,8 +2191,6 @@ impl MonitorSeriesReader for FakeSeriesReader {
             min: Some(min),
             max: Some(max),
             percentile_value: Some(max),
-            min_time: samples.first().map(|s| s.time),
-            max_time: samples.last().map(|s| s.time),
         })
     }
 
@@ -2511,6 +2492,7 @@ async fn per_series_and_async_eval_cover_all_modes_and_recovery() -> TestResult 
                 "name": "High Latency",
                 "changeMonitorStatus": true,
                 "createIncidents": true,
+                "incidents": [{ "title": "High latency" }],
                 "monitorStatusId": Uuid::new_v4().to_string(),
                 "filters": [{
                     "checkOn": extra_check_on::METRIC_VALUE,
@@ -2530,10 +2512,7 @@ async fn per_series_and_async_eval_cover_all_modes_and_recovery() -> TestResult 
             {
                 "fingerprint": fp_s1,
                 "labels": { "resource.host.name": "web-1", "extra": 42, "empty": Value::Null },
-                "aggregatedResults": [{ "alias": "a", "data": [{ "timestamp": now.to_rfc3339(), "value": 70.0 }] }],
-                "metricBaseline": { "mean": 10.0, "stddev": 2.0, "sampleCount": 20 },
-                "metricBaselinesByAlias": { "a": { "mean": 10.0, "stddev": 2.0, "sampleCount": 20 } },
-                "metricWindowCoverage": { "covered": true }
+                "aggregatedResults": [{ "alias": "a", "data": [{ "timestamp": now.to_rfc3339(), "value": 70.0 }] }]
             },
             {
                 "labels": { "resource.host.name": "web-2" },
@@ -2594,8 +2573,7 @@ async fn per_series_and_async_eval_cover_all_modes_and_recovery() -> TestResult 
         "groupBreakdown": [{
             "labels": { "service": "api" },
             "count": 5,
-            "context": { "device.name": "router-1" },
-            "countBaseline": { "mean": 1.0, "stddev": 0.5, "sampleCount": 10 }
+            "context": { "device.name": "router-1" }
         }]
     });
     let ctx_l = AsyncJudgeContext {
@@ -2651,6 +2629,7 @@ async fn per_series_and_async_eval_cover_all_modes_and_recovery() -> TestResult 
     mh_reader.match_history.insert(
         fkey1,
         vec![
+            (now - ChronoDuration::minutes(5), true),
             (now - ChronoDuration::minutes(4), true),
             (now - ChronoDuration::minutes(2), true),
         ],
@@ -2689,7 +2668,10 @@ async fn per_series_and_async_eval_cover_all_modes_and_recovery() -> TestResult 
         receiving_coverage: None,
     };
     let (v_api, _) = judge_step_async(&ctx_api, &api_step, &api_resp).await?;
-    assert!(v_api.first_met.is_some());
+    assert_eq!(
+        v_api.first_met.map(|met| met.criteria_id).as_deref(),
+        Some("c-mh1")
+    );
     // Both c-mh1 and unjudged c-mh2 recorded match history!
     assert_eq!(mh_reader.recorded.lock().map(|g| g.len()).unwrap_or(0), 2);
 
@@ -3166,7 +3148,7 @@ async fn telemetry_evaluator_and_extra_monitors_live_pg_ch() -> TestResult {
                     "filters": [{
                         "checkOn": extra_check_on::LOG_COUNT,
                         "filterType": extra_filter_type::ANOMALOUSLY_HIGH,
-                        "anomalyOptions": { "baselineWindowDays": 7 }
+                        "metricMonitorOptions": { "anomalyDetection": { "windowDays": 7 } }
                     }]
                 }
             }] } }
@@ -3194,7 +3176,7 @@ async fn telemetry_evaluator_and_extra_monitors_live_pg_ch() -> TestResult {
                     "id": "c-tr", "name": "Quiet Trace", "changeMonitorStatus": true, "monitorStatusId": down_id.to_string(),
                     "filters": [
                         { "checkOn": extra_check_on::SPAN_COUNT, "filterType": filter_type::EQUAL_TO, "value": 0 },
-                        { "checkOn": extra_check_on::SPAN_COUNT, "filterType": extra_filter_type::ANOMALOUSLY_HIGH, "anomalyOptions": { "baselineWindowDays": 7 } }
+                        { "checkOn": extra_check_on::SPAN_COUNT, "filterType": extra_filter_type::ANOMALOUSLY_HIGH, "metricMonitorOptions": { "anomalyDetection": { "windowDays": 7 } } }
                     ]
                 }
             }] } }
@@ -3242,7 +3224,7 @@ async fn telemetry_evaluator_and_extra_monitors_live_pg_ch() -> TestResult {
                     "id": "c-ex", "name": "Ex", "filters": [{
                         "checkOn": extra_check_on::EXCEPTION_COUNT,
                         "filterType": extra_filter_type::ANOMALOUSLY_HIGH,
-                        "anomalyOptions": { "baselineWindowDays": 7 }
+                        "metricMonitorOptions": { "anomalyDetection": { "windowDays": 7 } }
                     }]
                 }
             }] } }
@@ -3355,7 +3337,7 @@ async fn telemetry_evaluator_and_extra_monitors_live_pg_ch() -> TestResult {
             "monitorCriteria": { "_type": "MonitorCriteria", "value": { "monitorCriteriaInstanceArray": [{
                 "_type": "MonitorCriteriaInstance", "value": {
                     "id": "c-met", "name": "Anom",
-                    "filters": [{ "checkOn": extra_check_on::METRIC_VALUE, "filterType": extra_filter_type::ANOMALOUSLY_HIGH, "anomalyOptions": { "baselineWindowDays": 7 } }]
+                    "filters": [{ "checkOn": extra_check_on::METRIC_VALUE, "filterType": extra_filter_type::ANOMALOUSLY_HIGH, "metricMonitorOptions": { "anomalyDetection": { "windowDays": 7 } } }]
                 }
             }] } }
         } }] }
@@ -3574,15 +3556,54 @@ async fn telemetry_evaluator_and_extra_monitors_live_pg_ch() -> TestResult {
         .apply(&json!({ "workflowSecretKey": Uuid::new_v4().to_string() }))
         .await?
         .is_none());
-    // Active workflow key -> creates WorkflowLog & enqueues job
+    // Active workflow key -> creates WorkflowLog & enqueues job with normalized fields
+    // and cross-resource monitor/workflow bearer keys redacted.
+    let cross_monitor_uuid = Uuid::new_v4();
+    let cross_workflow_uuid = Uuid::new_v4();
     assert!(email_job
         .apply(&json!({
             "workflowSecretKey": wf_key_uuid.to_string(),
             "emailFrom": "alert@ext.test",
-            "emailSubject": "Trigger me"
+            "emailToAddresses": [
+                format!("workflow-{wf_key_uuid}@inbound.test"),
+                format!("monitor-{cross_monitor_uuid}@inbound.test")
+            ],
+            "emailCcAddresses": [format!("workflow-{cross_workflow_uuid}@inbound.test")],
+            "emailSubject": "Trigger me",
+            "emailBody": format!("See monitor-{cross_monitor_uuid}"),
+            "emailBodyHtml": "<p>Trigger</p>",
+            "emailHeaders": { "X-Trace-Id": "abc-123", "Delivered-To": "workflow-ok@inbound.test" }
         }))
         .await?
         .is_none());
+    let log_row: Option<(Option<String>,)> = sqlx::query_as(
+        r#"SELECT "triggerValues" FROM "WorkflowLog" WHERE "workflowId" = $1 ORDER BY "createdAt" DESC LIMIT 1"#,
+    )
+    .bind(wf_id)
+    .fetch_optional(&pool)
+    .await?;
+    let stored_trigger_str = log_row
+        .and_then(|(tv,)| tv)
+        .ok_or("expected WorkflowLog.triggerValues")?;
+    let stored_trigger: Value = serde_json::from_str(&stored_trigger_str)?;
+    assert_eq!(stored_trigger["html-body"], "<p>Trigger</p>");
+    assert!(stored_trigger.get("htmlBody").is_none());
+    assert!(stored_trigger
+        .get("received-at")
+        .and_then(Value::as_str)
+        .is_some());
+    assert!(stored_trigger.get("receivedAt").is_none());
+    assert_eq!(
+        stored_trigger["to"],
+        "workflow-[REDACTED]@inbound.test, monitor-[REDACTED]@inbound.test"
+    );
+    assert_eq!(stored_trigger["cc"], "workflow-[REDACTED]@inbound.test");
+    assert_eq!(stored_trigger["headers"]["x-trace-id"], "abc-123");
+    let lower_trigger = stored_trigger_str.to_ascii_lowercase();
+    assert!(!lower_trigger.contains(&wf_key_uuid.to_string()));
+    assert!(!lower_trigger.contains(&cross_monitor_uuid.to_string()));
+    assert!(!lower_trigger.contains(&cross_workflow_uuid.to_string()));
+
     let log_cnt: i64 =
         sqlx::query_scalar(r#"SELECT COUNT(*) FROM "WorkflowLog" WHERE "workflowId" = $1"#)
             .bind(wf_id)

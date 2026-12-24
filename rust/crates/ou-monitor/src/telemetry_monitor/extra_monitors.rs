@@ -21,7 +21,7 @@ use crate::ingest_jobs::{IngestError, IngestJob};
 use crate::monitor_keys::{MonitorKeyColumn, MonitorKeys, PresentedKey};
 use crate::probe_behind::ProbeBehind;
 use crate::probe_store::{ACTIVE_SUBSCRIPTION_STATUSES, CONNECTED};
-use crate::records::criteria_of_steps;
+use crate::records::{criteria_of_steps, steps_of_row};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use fred::interfaces::{ClientLike, KeysInterface, LuaInterface};
@@ -338,10 +338,7 @@ impl CheckServerOnlineStatusExecutor {
 
         let mut candidates = Vec::new();
         for row in rows {
-            let steps: Value = row
-                .try_get::<Option<Value>, _>("monitorSteps")?
-                .unwrap_or(Value::Null);
-            if !should_process_server_monitor(&steps) {
+            if !should_process_server_monitor(&steps_of_row(&row)?) {
                 continue;
             }
             candidates.push(Candidate {
@@ -944,130 +941,6 @@ impl IncomingEmailIngestJob {
     }
 }
 
-/// Builds the email object handed to a workflow's Incoming Email trigger, masking the
-/// workflow's bearer secret key everywhere (`IncomingEmailWorkflowDelivery.getEmail`).
-pub fn build_workflow_trigger_email(
-    data: &Value,
-    workflow_secret_key: &str,
-    now: DateTime<Utc>,
-) -> Value {
-    let from = data
-        .get("emailFrom")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
-    let to: Vec<String> = data
-        .get("emailToAddresses")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string)
-                .collect()
-        })
-        .filter(|v: &Vec<String>| !v.is_empty())
-        .unwrap_or_else(|| {
-            data.get("emailTo")
-                .and_then(Value::as_str)
-                .map(|s| {
-                    s.split(',')
-                        .map(str::trim)
-                        .filter(|p| !p.is_empty())
-                        .map(ToString::to_string)
-                        .collect()
-                })
-                .unwrap_or_default()
-        });
-    let cc: Vec<String> = data
-        .get("emailCcAddresses")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
-    let subject = data
-        .get("emailSubject")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
-    let body = data
-        .get("emailBody")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
-    let received_at = data
-        .get("emailReceivedAt")
-        .or_else(|| data.get("receivedAt"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .map(ToString::to_string)
-        .unwrap_or_else(|| now.to_rfc3339());
-
-    let mut obj = Map::new();
-    obj.insert("from".to_string(), Value::String(from));
-    obj.insert("to".to_string(), json!(to));
-    obj.insert("cc".to_string(), json!(cc));
-    obj.insert("subject".to_string(), Value::String(subject));
-    obj.insert("body".to_string(), Value::String(body));
-    if let Some(html) = data.get("emailBodyHtml").and_then(Value::as_str) {
-        obj.insert("htmlBody".to_string(), Value::String(html.to_string()));
-    }
-    if let Some(headers) = data.get("emailHeaders") {
-        obj.insert("headers".to_string(), headers.clone());
-    }
-    if let Some(attachments) = data.get("attachments") {
-        obj.insert("attachments".to_string(), attachments.clone());
-    }
-    obj.insert("receivedAt".to_string(), Value::String(received_at));
-
-    mask_secret_in_value(&Value::Object(obj), workflow_secret_key)
-}
-
-fn mask_secret_in_value(value: &Value, secret: &str) -> Value {
-    if secret.is_empty() {
-        return value.clone();
-    }
-    match value {
-        Value::String(s) => Value::String(replace_ascii_case_insensitive(s, secret, "[REDACTED]")),
-        Value::Array(items) => Value::Array(
-            items
-                .iter()
-                .map(|v| mask_secret_in_value(v, secret))
-                .collect(),
-        ),
-        Value::Object(map) => Value::Object(
-            map.iter()
-                .map(|(k, v)| (k.clone(), mask_secret_in_value(v, secret)))
-                .collect(),
-        ),
-        other => other.clone(),
-    }
-}
-
-fn replace_ascii_case_insensitive(haystack: &str, needle: &str, replacement: &str) -> String {
-    if needle.is_empty() {
-        return haystack.to_string();
-    }
-    let hay_lower = haystack.to_ascii_lowercase();
-    let needle_lower = needle.to_ascii_lowercase();
-    let mut out = String::with_capacity(haystack.len());
-    let mut last = 0;
-    for (idx, _) in hay_lower.match_indices(&needle_lower) {
-        out.push_str(&haystack[last..idx]);
-        out.push_str(replacement);
-        last = idx + needle.len();
-    }
-    out.push_str(&haystack[last..]);
-    out
-}
-
 /// Extracts the configured rolling lookback window (in seconds) for any telemetry or
 /// infrastructure monitor step (`TelemetryMonitorEvaluator::evaluate_monitor`).
 pub fn step_lookback_seconds(mtype: &str, step: &Map<String, Value>) -> i64 {
@@ -1402,9 +1275,7 @@ impl ProbeStatusMonitorEvaluator {
         let monitor = ProbeStatusMonitor {
             id: monitor_id,
             project_id: row.try_get("projectId")?,
-            steps: row
-                .try_get::<Option<Value>, _>("monitorSteps")?
-                .unwrap_or(Value::Null),
+            steps: steps_of_row(&row)?,
         };
         self.evaluate(&monitor, now).await
     }
@@ -1433,9 +1304,7 @@ impl ProbeStatusMonitorEvaluator {
                 Ok(ProbeStatusMonitor {
                     id: row.try_get("_id")?,
                     project_id: row.try_get("projectId")?,
-                    steps: row
-                        .try_get::<Option<Value>, _>("monitorSteps")?
-                        .unwrap_or(Value::Null),
+                    steps: steps_of_row(row)?,
                 })
             })
             .collect()

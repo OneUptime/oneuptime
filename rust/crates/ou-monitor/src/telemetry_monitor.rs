@@ -7,6 +7,9 @@
 //! and infrastructure monitor types and feeds the resulting check payload into
 //! [`PgMonitorEvaluator::evaluate_telemetry_response`].
 
+use crate::anomaly::count_history::KeptCounts;
+use crate::anomaly::exception_reads::KeptExceptions;
+use crate::anomaly::metric_history::KeptBaselines;
 use crate::criteria::stored_id;
 use crate::criteria_types::TELEMETRY_MONITOR_TYPES;
 use crate::evaluator::{
@@ -16,6 +19,7 @@ use crate::history::ClickHouseMonitorSeriesReader;
 use crate::infra_scoping::ch_quote;
 use crate::metric_formula::MetricPoint;
 use crate::monitor_log::ClickHouseMonitorLogWriter;
+use crate::records::steps_of_row;
 use crate::schedule::resolve_next_ping_at;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -33,11 +37,16 @@ use std::sync::Arc;
 use std::time::Instant;
 use uuid::Uuid;
 
+mod count_baselines;
 mod extra_monitors;
+mod metric_arrivals;
+mod metric_baselines;
 mod metric_queries;
 mod queries;
+mod workflow_email;
 
 pub use extra_monitors::*;
+pub use workflow_email::build_workflow_trigger_email;
 
 /// Queue used for scheduled telemetry & infrastructure monitor evaluations.
 pub const TELEMETRY_EVALUATION_QUEUE: QueueName = QueueName::TelemetryMonitorEvaluation;
@@ -70,6 +79,10 @@ const SWEEP_PAGE_SIZE: i64 = 500;
 const SWEEP_DEADLINE_SECS: u64 = 240;
 /// Maximum distinct groups returned for grouped Logs / Traces monitors.
 pub(super) const MAX_TELEMETRY_GROUPS: usize = 100;
+/// How many log groups that recovered one evaluation reads
+/// (`MaxResolvedLogGroupsPerEvaluation`). Each closes a record at most and opens none, and a
+/// switch that comes back brings every one of its ports up in the same minute.
+pub(super) const MAX_RECOVERED_LOG_GROUPS: usize = 5_000;
 /// Maximum `groupByAttributes` keys honored on Logs / Traces monitors.
 pub(super) const MAX_GROUP_BY_ATTRS: usize = 10;
 
@@ -98,6 +111,10 @@ pub struct TelemetryMonitorEvaluator {
     pool: PgPool,
     clickhouse: ClickHouseClient,
     evaluator: PgMonitorEvaluator,
+    /// What was read of the earlier weeks, for the checks of the hours to come.
+    kept_baselines: Arc<KeptBaselines>,
+    kept_counts: Arc<KeptCounts>,
+    kept_exceptions: Arc<KeptExceptions>,
 }
 
 impl fmt::Debug for TelemetryMonitorEvaluator {
@@ -135,6 +152,9 @@ impl TelemetryMonitorEvaluator {
             pool,
             clickhouse,
             evaluator,
+            kept_baselines: Arc::default(),
+            kept_counts: Arc::default(),
+            kept_exceptions: Arc::default(),
         }
     }
 
@@ -281,9 +301,7 @@ impl TelemetryMonitorEvaluator {
         let mtype: String = row
             .try_get::<Option<String>, _>("monitorType")?
             .unwrap_or_default();
-        let steps: Value = row
-            .try_get::<Option<Value>, _>("monitorSteps")?
-            .unwrap_or(Value::Null);
+        let steps = steps_of_row(&row)?;
         let monitoring_interval: Option<String> = row.try_get("monitoringInterval")?;
 
         let Some(step) = find_step_to_judge(&steps, None) else {
@@ -777,25 +795,6 @@ mod incoming_email_and_lookback_tests {
             step_lookback_seconds("Host", host_step.as_object().unwrap_or(&Map::new())),
             180
         );
-    }
-
-    #[test]
-    fn build_workflow_trigger_email_redacts_workflow_secret_key_case_insensitively() {
-        let secret = "AbCdEf12-3456-7890-aBcD-Ef1234567890";
-        let payload = json!({
-            "emailFrom": "alerts@vendor.example",
-            "emailTo": format!("workflow-{}@inbound.example", secret.to_ascii_lowercase()),
-            "emailSubject": format!("Trigger {}", secret.to_ascii_uppercase()),
-            "emailBody": format!("Sent to workflow-{secret}@inbound.example"),
-            "emailHeaders": { "Delivered-To": format!("workflow-{secret}@inbound.example") }
-        });
-        let out = build_workflow_trigger_email(&payload, secret, Utc::now());
-        let serialized = out.to_string();
-        assert!(!serialized
-            .to_ascii_lowercase()
-            .contains(&secret.to_ascii_lowercase()));
-        assert!(serialized.contains("[REDACTED]"));
-        assert_eq!(out["from"], "alerts@vendor.example");
     }
 
     #[test]

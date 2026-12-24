@@ -5,13 +5,17 @@
 //! status codes are healthy, whether slow responses are retried, and whether a
 //! DNS step checks DNSSEC.
 
+use crate::criteria_filter_values::read_criteria_values;
 use crate::json::{items, object_id};
 use crate::retry_hints::{check_on, read_ranges, retry_hints_of};
 use serde_json::{json, Map, Value};
 
 /// The release of the probe steps a monitor row keeps (`probeMonitorStepsVersion`):
 /// steps kept under another release are made again (`PROBE_MONITOR_STEPS_VERSION`).
-pub const PROBE_MONITOR_STEPS_VERSION: i32 = 2;
+/// Release 2 of the Rust server made the hints without reading criteria written another way
+/// ([`read_criteria_values`]): a website whose criteria is on `"ResponseBody"` was to be
+/// checked with `HEAD`, which answers no body.
+pub const PROBE_MONITOR_STEPS_VERSION: i32 = 3;
 
 /// `MonitorType.Website`.
 pub const WEBSITE: &str = "Website";
@@ -111,12 +115,14 @@ fn is_readable_step(step: &Value) -> bool {
 }
 
 /// Stored steps as Node reads them back: unreadable ones as no steps (the
-/// column's lenient read), the default status as a bare id.
+/// column's lenient read), the default status as a bare id, the values of
+/// criteria as OneUptime writes them.
 fn read_monitor_steps(stored: &Value) -> Value {
     if !is_readable_steps(stored) {
         return unreadable_monitor_steps();
     }
     let mut steps = stored.clone();
+    read_criteria_values(&mut steps);
     // Readable steps always hold a `value` object.
     let values = steps.get_mut("value").and_then(Value::as_object_mut);
     for value in values.into_iter() {
@@ -238,11 +244,13 @@ pub fn compute_use_head_request(
 /// stored steps with the criteria taken out and the hints put in, or `None`
 /// when they cannot be read as steps (`ClaimedMonitor.deriveProbeMonitorSteps`).
 pub fn derive_probe_monitor_steps(stored: &Value, monitor_type: Option<&str>) -> Option<Value> {
-    let value = stored.get("value")?.as_object()?;
-    let steps = value.get("monitorStepsInstanceArray")?.as_array()?;
     if !is_readable_steps(stored) {
         return None;
     }
+    let mut read = stored.clone();
+    read_criteria_values(&mut read);
+    let value = read.get("value")?.as_object()?;
+    let steps = value.get("monitorStepsInstanceArray")?.as_array()?;
     let default_status_id = value.get("defaultMonitorStatusId");
 
     let mut derived_steps: Vec<Value> = steps

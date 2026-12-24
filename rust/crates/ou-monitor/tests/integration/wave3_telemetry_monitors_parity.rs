@@ -6,7 +6,7 @@
 //!   + Host & IoT Device absence series (`Is Empty` firing for silent resources)
 //! - Histogram P95 / P75 / weighted average (never false-firing on sum `value`), unit conversion
 //!   (`thresholdUnit: "GB"` vs bytes), `Is Empty`/`Is Not Empty`, `Forecast Above`, `Anomalously High`
-//!   against earlier-days ClickHouse baseline, and 20 `RollingTime` windows
+//!   against the same hour of the two weeks before, and 20 `RollingTime` windows
 //! - Non-metric telemetry monitors: Logs (`entityKeys`, `groupByAttributes`, `resolvedByAttributes`),
 //!   Traces (`minimumDurationInMs`, `entityKeys`, `groupByAttributes`), Exceptions (`environments`,
 //!   `unhandledOnly`, `includeResolved = false`, 24h-scaled Increase %), Profiles (filtered share),
@@ -15,7 +15,7 @@
 //! - Keyset-paginated sweep enqueueing > 100 due telemetry monitors in a single sweep!
 
 use async_trait::async_trait;
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Timelike, Utc};
 use ou_base_api::InMemoryAuthResolver;
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
@@ -31,6 +31,7 @@ use ou_domain_core::{
 };
 use ou_monitor::criteria_types::monitor_type;
 use ou_monitor::evaluator::{CoreStatusWriter, PgMonitorEvaluator};
+use ou_monitor::history::CriteriaInEffect;
 use ou_monitor::infra_scoping::parse_rolling_time_seconds;
 use ou_monitor::metric_formula::evaluate_promql_query;
 use ou_monitor::probe_flow_syslog::{
@@ -1354,7 +1355,7 @@ async fn metric_histograms_units_forecast_anomaly_and_non_metric_telemetry_filte
         "10 GB must exceed 8 GB"
     );
 
-    // 3. Forecast Above + Anomaly (`Anomalously High`) against earlier-days baseline in ClickHouse!
+    // 3. Forecast Above + Anomaly (`Anomalously High`) against the same hour of the two weeks before!
     let mut fc_rows = Vec::new();
     for mins_ago in [50, 40, 30, 20, 10, 1] {
         // Rising linearly from 20 -> 70 over 50 minutes (~1/min -> projects > 100 within 1h!).
@@ -1368,25 +1369,23 @@ async fn metric_histograms_units_forecast_anomaly_and_non_metric_telemetry_filte
             now - ChronoDuration::minutes(mins_ago),
         ));
     }
-    // Earlier-days baseline (days 2..10 ago: steady ~10.0) + current spike (90.0) for anomaly!
-    for day in 2..=10 {
-        fc_rows.push(metric_row(
-            env.project_id,
-            "anom-svc",
-            "custom.orders.latency",
-            10.0 + (day % 2) as f64 * 0.5,
-            json!({}),
-            now - ChronoDuration::days(day),
-        ));
+    // The spike (90) and its hour a week and two weeks ago, steady around 10. In another region the
+    // metric is always that high, which is not what the monitor reads.
+    let spike = now - ChronoDuration::seconds(30);
+    let hour_of_spike = spike - ChronoDuration::minutes(i64::from(spike.minute()));
+    let latency = |region: &str, value: f64, at: DateTime<Utc>| {
+        let attributes = json!({ "region": region });
+        let metric = "custom.orders.latency";
+        metric_row(env.project_id, "anom-svc", metric, value, attributes, at)
+    };
+    for week in 1..=2 {
+        for (minute, value) in [(5, 9.5), (25, 10.0), (45, 10.5)] {
+            let at = hour_of_spike - ChronoDuration::weeks(week) + ChronoDuration::minutes(minute);
+            fc_rows.push(latency("eu", value, at));
+            fc_rows.push(latency("us", 90.0, at));
+        }
     }
-    fc_rows.push(metric_row(
-        env.project_id,
-        "anom-svc",
-        "custom.orders.latency",
-        90.0,
-        json!({}),
-        now - ChronoDuration::seconds(30),
-    ));
+    fc_rows.push(latency("eu", 90.0, spike));
     insert_metric_rows(&ch.client, &fc_rows).await?;
 
     let m_fc = insert_mon(
@@ -1409,7 +1408,7 @@ async fn metric_histograms_units_forecast_anomaly_and_non_metric_telemetry_filte
             "checkOn": "Metric Value",
             "filterType": "Forecast Above",
             "value": 90,
-            "metricMonitorOptions": { "metricAlias": "a", "forecastHorizonInHours": 2 }
+            "metricMonitorOptions": { "metricAlias": "a", "forecast": { "horizonInHours": 2 } }
         }]),
         "Disk will fill",
     )
@@ -1435,15 +1434,21 @@ async fn metric_histograms_units_forecast_anomaly_and_non_metric_telemetry_filte
             "metricViewConfig": {
                 "queryConfigs": [{
                     "metricAliasData": { "metricVariable": "a" },
-                    "metricQueryData": { "filterData": { "metricName": "custom.orders.latency", "aggegationType": "Avg" } }
+                    "metricQueryData": { "filterData": {
+                        "metricName": "custom.orders.latency",
+                        "aggegationType": "Avg",
+                        "attributes": { "region": "eu" }
+                    } }
                 }]
             }
         }),
         json!([{
             "checkOn": "Metric Value",
             "filterType": "Anomalously High",
-            "metricMonitorOptions": { "metricAlias": "a" },
-            "anomalyOptions": { "windowDays": 14, "sensitivity": "Medium", "minSamples": 5 }
+            "metricMonitorOptions": {
+                "metricAlias": "a",
+                "anomalyDetection": { "windowDays": 14, "sensitivity": "Medium", "minSamples": 5 }
+            }
         }]),
         "Anomalous spike",
     )
@@ -1949,5 +1954,372 @@ async fn promql_regex_matchers_are_full_string_anchored_on_live_clickhouse() -> 
         name_match.series
     );
 
+    Ok(())
+}
+
+/// Issue #16965: a switch that comes back brings every one of its ports up in the same minute.
+/// The ports past the hundredth stayed down in OneUptime: a monitor that waits for a log that says
+/// so does not see it again.
+#[tokio::test]
+async fn every_log_group_that_recovered_closes_its_record() -> TestResult {
+    let Some(pg) = TestPg::open().await? else {
+        return Ok(());
+    };
+    let Some(ch) = TestClickHouse::open().await? else {
+        return Ok(());
+    };
+    let env = setup_tel_env(&pg.pool, ch.client.clone()).await?;
+    let now = Utc::now();
+    // A line of the switch's log about each of the ports.
+    let insert = |ports: Vec<String>, state: &'static str, at: DateTime<Utc>| {
+        let lines: Vec<String> = ports
+            .into_iter()
+            .map(|port| {
+                json!({
+                    "_id": Uuid::now_v7().to_string(),
+                    "createdAt": format_ch_datetime(at),
+                    "projectId": env.project_id.to_string(),
+                    "primaryEntityId": "switch",
+                    "time": format_ch_datetime64(at),
+                    "severityText": "INFO",
+                    "attributes": { "port": port, "link": state },
+                    "attributeKeys": ["port", "link"],
+                    "body": format!("link {state}"),
+                    "retentionDate": format_ch_retention_date(at, 15),
+                })
+                .to_string()
+            })
+            .collect();
+        let client = ch.client.clone();
+        async move {
+            let lines = lines.join("\n");
+            client
+                .insert_json_each_row_bytes("LogItemV3", lines.as_bytes())
+                .await
+        }
+    };
+    let watched: Vec<String> = (1..=40).map(|n| format!("uplink-{n:02}")).collect();
+    let others: Vec<String> = (1..=120).map(|n| format!("desk-{n:03}")).collect();
+
+    let monitor = insert_mon(
+        &pg.pool,
+        &env,
+        monitor_type::LOGS,
+        "Ports",
+        "logMonitor",
+        json!({
+            "attributes": { "link": "down" },
+            "groupByAttributes": ["port"],
+            "resolvedByAttributes": { "link": "up" },
+            "lastXSecondsOfLogs": 60
+        }),
+        json!([{ "checkOn": "Log Count", "filterType": "Greater Than", "value": 0 }]),
+        "{{port}} is down",
+    )
+    .await?;
+    insert(watched.clone(), "down", now - ChronoDuration::seconds(20)).await?;
+    let down = env.telemetry.evaluate_monitor(monitor, now).await?;
+    assert_eq!(down.incidents_opened.len(), 40);
+
+    let back = now + ChronoDuration::seconds(120);
+    let all: Vec<String> = others.into_iter().chain(watched).collect();
+    insert(all, "up", back - ChronoDuration::seconds(20)).await?;
+    let up = env.telemetry.evaluate_monitor(monitor, back).await?;
+    assert_eq!(up.incidents_resolved.len(), 40);
+    assert!(up.incidents_opened.is_empty());
+    Ok(())
+}
+
+/// Issue #16883: data that is late is not data that stopped. All three hosts report 90 every
+/// minute; "All Values over the last 30 minutes" is judged for the two whose data still arrives.
+#[tokio::test]
+async fn metric_data_that_is_late_is_judged_as_long_as_it_keeps_arriving() -> TestResult {
+    let Some(pg) = TestPg::open().await? else {
+        return Ok(());
+    };
+    let Some(ch) = TestClickHouse::open().await? else {
+        return Ok(());
+    };
+    let env = setup_tel_env(&pg.pool, ch.client.clone()).await?;
+    let now = Utc::now();
+    let ago = |minutes: i64| now - ChronoDuration::minutes(minutes);
+    let row = |host: &str, measured: DateTime<Utc>, arrived: DateTime<Utc>| {
+        let host_name = json!({ "resource.host.name": host });
+        let mut row = metric_row(
+            env.project_id,
+            host,
+            "queue.depth",
+            90.0,
+            host_name,
+            measured,
+        );
+        row["createdAt"] = json!(format_ch_datetime(arrived));
+        row
+    };
+    let mut rows: Vec<Value> = (0..60)
+        .map(|minutes| row("prompt", ago(minutes), ago(minutes)))
+        .collect();
+    for minutes in 20..60 {
+        // Its collector sends each reading 20 minutes after it was made.
+        rows.push(row("late", ago(minutes), ago(minutes - 20)));
+        rows.push(row("stopped", ago(minutes), ago(minutes)));
+    }
+    insert_metric_rows(&ch.client, &rows).await?;
+
+    let step = json!({
+        "rollingTime": "Past 30 Minutes",
+        "metricViewConfig": {
+            "queryConfigs": [{
+                "metricAliasData": { "metricVariable": "a" },
+                "metricQueryData": {
+                    "filterData": { "metricName": "queue.depth", "aggegationType": "Avg" },
+                    "groupByAttributeKeys": ["resource.host.name"]
+                }
+            }]
+        }
+    });
+    for (aggregation, expected) in [
+        ("All Values", vec!["late", "prompt"]),
+        ("Average", vec!["late", "prompt"]),
+        ("Any Value", vec!["late", "prompt", "stopped"]),
+    ] {
+        let filters = json!([{
+            "checkOn": "Metric Value",
+            "filterType": "Greater Than",
+            "value": 80,
+            "metricMonitorOptions": { "metricAlias": "a", "metricAggregationType": aggregation }
+        }]);
+        let monitor = insert_mon(
+            &pg.pool,
+            &env,
+            monitor_type::METRICS,
+            aggregation,
+            "metricMonitor",
+            step.clone(),
+            filters,
+            "{{resource.host.name}}",
+        )
+        .await?;
+        let opened = env.telemetry.evaluate_monitor(monitor, now).await?;
+        let mut hosts: Vec<String> =
+            sqlx::query_scalar(r#"SELECT "title" FROM "Incident" WHERE "_id" = ANY($1)"#)
+                .bind(opened.incidents_opened)
+                .fetch_all(&pg.pool)
+                .await?;
+        hosts.sort();
+        assert_eq!(hosts, expected, "{aggregation}");
+    }
+    Ok(())
+}
+
+/// Issue #16883: which series a criteria already has a record open for, and so does not wait
+/// for again.
+#[tokio::test]
+async fn a_criteria_is_in_effect_for_the_series_of_its_open_records() -> TestResult {
+    let Some(pg) = TestPg::open().await? else {
+        return Ok(());
+    };
+    let project_id = Uuid::new_v4();
+    let (monitor_id, other_monitor_id) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'P16883', $2)"#,
+    )
+    .bind(project_id)
+    .bind(format!("p16883-{project_id}"))
+    .execute(&pg.pool)
+    .await?;
+    let status_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "priority", "isOperationalState", "isOfflineState")
+           VALUES ($1, 1, $2, 'Offline', $3, '#ff0000', 1, false, true)"#,
+    )
+    .bind(status_id)
+    .bind(project_id)
+    .bind(format!("offline-{status_id}"))
+    .execute(&pg.pool)
+    .await?;
+    for id in [monitor_id, other_monitor_id] {
+        sqlx::query(
+            r#"INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId")
+               VALUES ($1, 1, $2, 'm', $3, 'Metrics', $4)"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(format!("m-{id}"))
+        .bind(status_id)
+        .execute(&pg.pool)
+        .await?;
+    }
+    let status_id = status_id.to_string();
+    // A state after the resolved one is resolved, though it has no flag that says so.
+    let [open, resolved, reviewed] = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+    for (id, name, order, is_created, is_resolved) in [
+        (open, "Investigating", 1i16, true, false),
+        (resolved, "Resolved", 2, false, true),
+        (reviewed, "Reviewed", 3, false, false),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "AlertState" ("_id", "version", "projectId", "name", "color", "order", "isCreatedState", "isAcknowledgedState", "isResolvedState")
+               VALUES ($1, 1, $2, $3, '#ff0000', $4, $5, false, $6)"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(name)
+        .bind(order)
+        .bind(is_created)
+        .bind(is_resolved)
+        .execute(&pg.pool)
+        .await?;
+    }
+    let severity = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "AlertSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order", "isArchived")
+           VALUES ($1, 1, $2, 'Critical', $3, '#ff0000', 1, false)"#,
+    )
+    .bind(severity)
+    .bind(project_id)
+    .bind(format!("sev-{severity}"))
+    .execute(&pg.pool)
+    .await?;
+    for (number, (monitor, state, criteria, series, rolled_up, is_deleted)) in [
+        (
+            monitor_id,
+            open,
+            Some("of-a-series"),
+            Some("s1"),
+            json!(null),
+            false,
+        ),
+        (
+            monitor_id,
+            resolved,
+            Some("of-a-series"),
+            Some("s2"),
+            json!(null),
+            false,
+        ),
+        (
+            monitor_id,
+            reviewed,
+            Some("of-a-series"),
+            Some("s3"),
+            json!(null),
+            false,
+        ),
+        (
+            monitor_id,
+            open,
+            Some("of-a-series"),
+            Some("s4"),
+            json!(null),
+            true,
+        ),
+        (
+            other_monitor_id,
+            open,
+            Some("of-a-series"),
+            Some("s5"),
+            json!(null),
+            false,
+        ),
+        (monitor_id, open, None, Some("s6"), json!(null), false),
+        (
+            monitor_id,
+            open,
+            Some("of-many"),
+            Some("m1"),
+            json!(["m1", "m2", 3, ""]),
+            false,
+        ),
+        (
+            monitor_id,
+            open,
+            Some("of-the-monitor"),
+            None,
+            json!(null),
+            false,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        sqlx::query(
+            r#"INSERT INTO "Alert" ("_id", "version", "projectId", "monitorId", "title", "currentAlertStateId", "alertSeverityId", "createdCriteriaId", "seriesFingerprint", "rolledUpSeriesFingerprints", "alertNumber", "deletedAt")
+               VALUES ($1, 1, $2, $3, 'a', $4, $5, $6, $7, $8, $9, CASE WHEN $10 THEN NOW() END)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(monitor)
+        .bind(state)
+        .bind(severity)
+        .bind(criteria)
+        .bind(series)
+        .bind(rolled_up)
+        .bind(i32::try_from(number)?)
+        .bind(is_deleted)
+        .execute(&pg.pool)
+        .await?;
+    }
+
+    let in_effect = CriteriaInEffect::load_for_monitor(
+        &pg.pool,
+        project_id,
+        monitor_id,
+        Some(status_id.clone()),
+    )
+    .await?;
+    let alerts = json!([{ "title": "Down" }]);
+    let opens = |id: &str| json!({ "id": id, "createAlerts": true, "alerts": alerts });
+    let whole_monitor = None;
+    for (criteria, series, expected) in [
+        (opens("of-a-series"), Some("s1"), true),
+        (opens("of-a-series"), Some("s2"), false),
+        (opens("of-a-series"), Some("s3"), false),
+        (opens("of-a-series"), Some("s4"), false),
+        (opens("of-a-series"), Some("s5"), false),
+        (opens("of-a-series"), Some("s6"), false),
+        (opens("of-a-series"), whole_monitor, false),
+        (opens("of-many"), Some("m1"), true),
+        (opens("of-many"), Some("m2"), true),
+        (opens("of-many"), whole_monitor, false),
+        (opens("of-the-monitor"), whole_monitor, true),
+        (opens("of-the-monitor"), Some("s1"), false),
+        (opens("another"), whole_monitor, false),
+        // One that only sets the monitor's status is while the monitor has that status, also when
+        // it is switched on to open alerts and has none to open.
+        (
+            json!({ "id": "sets", "changeMonitorStatus": true, "monitorStatusId": status_id }),
+            Some("s1"),
+            true,
+        ),
+        (
+            json!({
+                "id": "sets",
+                "changeMonitorStatus": true,
+                "monitorStatusId": status_id,
+                "createAlerts": true,
+                "alerts": []
+            }),
+            whole_monitor,
+            true,
+        ),
+        (
+            json!({ "id": "sets", "changeMonitorStatus": true, "monitorStatusId": "another" }),
+            whole_monitor,
+            false,
+        ),
+        (
+            json!({ "id": "sets", "monitorStatusId": status_id }),
+            whole_monitor,
+            false,
+        ),
+    ] {
+        let criteria = criteria.as_object().cloned().unwrap_or_default();
+        assert_eq!(
+            in_effect.is_in_effect_for_series(&criteria, series),
+            expected,
+            "{criteria:?} for {series:?}"
+        );
+    }
     Ok(())
 }

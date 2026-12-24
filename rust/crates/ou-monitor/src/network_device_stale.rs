@@ -15,6 +15,7 @@
 use crate::criteria_types::extra_check_on;
 use crate::evaluator::{EvaluationError, PgMonitorEvaluator};
 use crate::receiving_coverage::ReceivingCoverage;
+use crate::records::steps_of_row;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::CacheBackend;
 use serde_json::{json, Value};
@@ -338,9 +339,7 @@ async fn evaluate_device_stale_monitors(
     for mrow in monitors {
         let monitor_id: Uuid = mrow.try_get("_id")?;
         let monitor_created_at: DateTime<Utc> = mrow.try_get("createdAt")?;
-        let steps: Value = mrow
-            .try_get::<Option<Value>, _>("monitorSteps")?
-            .unwrap_or(Value::Null);
+        let steps = steps_of_row(&mrow)?;
 
         let cls = classify_stale_poll(
             device,
@@ -453,9 +452,7 @@ async fn evaluate_gone_devices(
         let monitor_id: Uuid = row.try_get("monitorId")?;
         let device_id: Uuid = row.try_get("networkDeviceId")?;
         let project_id: Uuid = row.try_get("projectId")?;
-        let steps: Value = row
-            .try_get::<Option<Value>, _>("monitorSteps")?
-            .unwrap_or(Value::Null);
+        let steps = steps_of_row(&row)?;
         let Some(step_val) = first_unreachable_step(&steps) else {
             continue;
         };

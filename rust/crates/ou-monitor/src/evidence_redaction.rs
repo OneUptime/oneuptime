@@ -13,6 +13,7 @@
 //! - Agent credential stripping (`strip_agent_credentials`) and stored check preparation
 //!   (`to_stored_check`).
 
+use crate::anomaly::payload::remove_baselines;
 use crate::incoming_request::to_storable_json;
 use crate::json::js_number_text;
 use crate::subscription_confirmation::{apply_fields_to_keep, get_fields_to_keep};
@@ -740,6 +741,7 @@ pub fn to_stored_check(
     let Some(mut obj) = persisted.as_object().cloned() else {
         return persisted;
     };
+    remove_baselines(&mut obj);
 
     let is_incoming_email = monitor_type == Some("Incoming Email");
     let governs_content =
