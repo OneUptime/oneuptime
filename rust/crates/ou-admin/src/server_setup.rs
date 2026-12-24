@@ -357,10 +357,16 @@ pub fn setup_findings(answer: &Value, install_kind: InstallKind) -> Vec<HealthFi
         if words.is_empty() {
             continue;
         }
+        // Backups that need the command 18.8.0 brought say which it is (#18753).
+        let fix = if flag(step, "isBackupCommandChanged") {
+            catalogue.word("setupKubernetesBackups.commandChanged")
+        } else {
+            catalogue.sentence("setupFix")
+        };
         let mut built = finding(&format!("{SETUP_FINDING_PREFIX}{id}"), level, install_kind)
             .title(catalogue.word(&format!("setupTitle.{id}")))
             .words(words)
-            .fix(catalogue.sentence("setupFix"))
+            .fix(fix)
             .admin_path(catalogue.admin_path(&format!("setup.{id}")))
             .guide_path(catalogue.guide(&format!("setup.{id}")));
         for (key, value) in setup_values(step, id, status) {
@@ -524,6 +530,27 @@ mod tests {
         assert_eq!(
             stopped[0].sentence,
             "Scheduled backups are off; the last one finished on 2026-12-01 03:00 UTC."
+        );
+    }
+
+    /// What to do is the command, not the page: nothing there makes the backups report (#18753).
+    #[test]
+    fn backups_that_need_the_new_command_are_told_which_it_is() {
+        let stale = |fields: Value| {
+            let time = json!({ "time": "2026-12-01T03:00:00.000Z", "backupMadeBy": "kubernetes" });
+            let step = with(step("backups", "recommended", "stale"), time);
+            findings_of(vec![with(step, fields)]).remove(0)
+        };
+        let found = stale(json!({ "isBackupCommandChanged": true }));
+        assert_eq!(found.level, InstallationHealthLevel::Fix);
+        assert_eq!(
+            found.sentence,
+            "Out of date: the last backup finished on 2026-12-01 03:00 UTC, more than a week ago."
+        );
+        assert_eq!(found.fix.as_deref(), Some("From OneUptime 18.8 on, your backups report with another command: in your backup jobs and in Velero's hook, change node scripts/backup-check-in.js to oneuptime backup-check-in."));
+        assert_eq!(
+            stale(json!({})).fix.as_deref(),
+            Some("Finish it on the Server Setup page.")
         );
     }
 

@@ -126,7 +126,7 @@ npm run upgrade
 
 | 업그레이드 | 해야 할 일 |
 | --- | --- |
-| [17 → 18](#oneuptime-17-18-업그레이드) | 네트워크 안의 앱을 검사하는 합성 모니터를 실행하는 프로브가 프라이빗 주소에 접근할 수 있게 합니다. 주소가 인증되지 않았다고 하는 OpenID Connect 공급자를 바꿉니다. 런북, 코드 저장소, Runner 또는 프로젝트의 시크릿에 쓰는 API 키, Terraform 구성, 워크플로에 이제 그 쓰기에 필요한 권한을 줍니다. |
+| [17 → 18](#oneuptime-17-18-업그레이드) | 네트워크 안의 앱을 검사하는 합성 모니터를 실행하는 프로브가 프라이빗 주소에 접근할 수 있게 합니다. 주소가 인증되지 않았다고 하는 OpenID Connect 공급자를 바꿉니다. 런북, 코드 저장소, Runner 또는 프로젝트의 시크릿에 쓰는 API 키, Terraform 구성, 워크플로에 이제 그 쓰기에 필요한 권한을 줍니다. 18.8.0부터는 합성 모니터를 검사하는 자체 프로브 옆에 browser runner를 시작하고, 자체 connection pooler가 prepared statement를 유지하는지 확인하고, Kubernetes 백업이 보고에 쓰는 명령을 바꾸고, 프로브를 새 이름으로 통과시킵니다. |
 | [16 → 17](#oneuptime-16-17-업그레이드) | API 스크립트에서는 행의 `order`를 쓰는 대신 이동 요청으로 행을 옮기고, 목록 중간에 행을 추가할 때는 행을 만든 다음 옮깁니다. Terraform과 OpenTofu는 바꿀 것이 없습니다. |
 | [15 → 16](#oneuptime-15-16-업그레이드) | Terraform 프로바이더를 서버와 함께 업그레이드하고, 16이 더 이상 반환하지 않는 SCIM Bearer 토큰, 웹훅 주소, SNMP 자격 증명을 API 읽기에서 뺍니다. Runner를 업데이트합니다. 15의 서버는 모두 곧 교체하고, 롤백은 하루 안에만 합니다. |
 | [14 → 15](#oneuptime-14-15-업그레이드) | 관리자 대시보드에서 마스터 API 키를 확인한다면 먼저 복사합니다. Terraform 프로바이더를 서버와 함께 업그레이드하고, 15가 더 이상 반환하지 않는 자격 증명을 API 읽기에서 뺍니다. 프록시 뒤에서는 프록시가 ID 공급자, 캘린더, MCP 서버, 백업 스토리지에 연결할 수 있게 합니다. 일반 텍스트를 받는 수신 요청 모니터를 확인합니다. 14의 서버는 모두 곧 교체합니다. |
@@ -319,6 +319,8 @@ CloudNativePG에서는 `helm.sh/resource-policy: keep`이 차트의 `Cluster`와
 - **전환 직전 1분 동안의 인시던트**는 선언된 뒤 최대 6분이 지나서야 온콜 담당자를 호출할 수 있습니다.
 - **예약된 워크플로가 두 번 실행될 수 있습니다.** Kubernetes에서 두 릴리스의 파드가 함께 실행되는 1분 동안의 일입니다.
 - **업그레이드 이후 만들거나 바꾼 워크플로 일정**은 이전 릴리스가 대기열을 별도의 Valkey에 두는 경우(`VALKEY_QUEUE_HOST`) 최대 한 시간 늦게 시작될 수 있습니다. 제시간에 시작하게 하려면 되돌리기 전에 그 Valkey의 키 `queue:schedules-reconciled:*`를 삭제하십시오.
+- **진행 중인 런북 실행**은 아무도 이어받지 않으며, 각각 단계의 시간이 지나면 실패로 끝납니다. 되돌리기 전에 끝나기를 기다리거나, 해당 런북을 직접 다시 실행하십시오. **런북 → 실행**에서 목록을 볼 수 있습니다.
+- **ClickHouse가 아직 받아들이지 않은 텔레메트리**는 Docker Compose에서는 `telemetry-wal` 볼륨에 남으며, 이전 릴리스는 이 볼륨을 읽지 않습니다. ClickHouse가 응답하는 동안 되돌리십시오. 그러면 앱이 보관하던 것을 몇 초 안에 기록합니다. 그래도 볼륨에 남아 있는 것은 다시 업그레이드할 때 기록됩니다.
 
 #### 업그레이드 전에 만드는 백업
 
@@ -405,6 +407,8 @@ OneUptime 18은 XCP-ng를 모니터링합니다. Xen Orchestra 옆에서 실행�
    ```
 
    Three things no longer pass. A CA in a `BEGIN TRUSTED CERTIFICATE` block is not read in these settings: write it anew, with `openssl x509 -in old.pem -out new.pem`. A certificate for `localhost` is not taken for a PostgreSQL that `DATABASE_HOST` names by its IP address: make one that names the address, with `IP:10.0.0.5` in place of `DNS:db.example.com` above. And a CA that may sign only for certain names (`nameConstraints`) is held to them whatever way the certificate names the datastore: make one that may sign for it.
+7. **Kubernetes 백업이 결과를 OneUptime에 알린다면, 업그레이드한 직후에 그 명령을 바꾸십시오.** 18.8.0부터 이미지에는 Node.js가 없습니다. 백업 작업에서 `node scripts/backup-check-in.js`를 `oneuptime backup-check-in`으로 바꾸고, 그 뒤에 오는 부분은 그대로 두십시오. Velero 훅에서는 `node`와 `/usr/src/app/scripts/backup-check-in.js`를 `/usr/local/bin/oneuptime`과 `backup-check-in`으로 바꾸십시오. 바꾸기 전까지는 백업이 만들어졌어도 백업 작업이 실패하고, 로그에 `exec: "node": executable file not found in $PATH`가 나옵니다. Velero는 아무 말도 하지 않으며, 7일이 지나면 **서버 설정**에서 백업을 오래된 것으로 표시합니다. 차트가 CloudNativePG 백업에 대해 보고하는 것은 바꿀 필요가 없습니다. [OneUptime에 백업 알리기](/docs/installation/kubernetes#oneuptime에-백업-알리기)를 참고하십시오.
+8. **방화벽이나 봇 필터가 프로브를 이름으로 통과시킨다면, 업그레이드하기 전에 새 이름을 통과시키십시오.** 18.8.0부터 웹사이트 모니터와 API 모니터의 검사는 `User-Agent`로 `OneUptime-Probe/<version>`을 보냅니다. 예를 들면 `OneUptime-Probe/18.8.0`입니다. 18.7까지는 `axios/<version>`이었습니다. 이전 이름만 아는 규칙은 프로브가 업데이트되자마자 검사를 거부하고, 웹사이트가 정상인데도 모니터가 오프라인이 됩니다. 자체 `User-Agent` 헤더를 설정한 API 모니터는 계속 그것을 보냅니다.
 
 ### 18의 다른 변경 사항
 

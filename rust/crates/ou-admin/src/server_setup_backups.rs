@@ -25,6 +25,8 @@ use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row as _};
 
+use crate::health_catalogue::catalogue;
+
 /// A run of `npm run backup` older than this is out of date
 /// (`SERVER_SETUP_BACKUP_STALE_AFTER_DAYS`).
 pub const BACKUP_STALE_AFTER_DAYS: i64 = 7;
@@ -32,6 +34,10 @@ pub const BACKUP_STALE_AFTER_DAYS: i64 = 7;
 /// Restore checks on a schedule prove a backup restorable for this long
 /// (`BACKUP_RESTORE_PROVEN_FOR_DAYS`).
 pub const BACKUP_RESTORE_PROVEN_FOR_DAYS: i64 = 30;
+
+/// This long without a word, once the server moved on from a release that ran on Node.js, a backup
+/// made every night has been missed: its job still runs the command of that release (#18753).
+const BACKUP_COMMAND_MISSED_AFTER_HOURS: i64 = 26;
 
 /// The license feature of scheduled backups (`EnterpriseFeature.Backups`).
 pub const BACKUPS_FEATURE: &str = "backups";
@@ -153,6 +159,9 @@ pub struct BackupScriptRun {
     pub restore_checks: Option<RestoreChecks>,
     /// Made by a Kubernetes install's own backups (#12904).
     pub is_kubernetes: bool,
+    /// Told to a release before 18.8.0, with `node scripts/backup-check-in.js`. The image has no
+    /// Node.js since: the command is `oneuptime backup-check-in` (#18753).
+    pub is_told_with_node: bool,
 }
 
 /// What made the last backup the step reads (`ServerSetupBackupMadeBy`).
@@ -243,6 +252,9 @@ pub struct BackupsCheck {
     pub next_backup_at: Option<DateTime<Utc>>,
     pub restore_checks: Option<RestoreChecks>,
     pub is_restore_unproven: bool,
+    /// The backups of a Kubernetes install said nothing since the server moved on from a release
+    /// that ran on Node.js: they need the new command (#18753).
+    pub is_command_changed: bool,
 }
 
 impl BackupsCheck {
@@ -260,6 +272,7 @@ impl BackupsCheck {
             next_backup_at: None,
             restore_checks: None,
             is_restore_unproven: false,
+            is_command_changed: false,
         }
     }
 
@@ -356,6 +369,9 @@ pub fn evaluate_backups(facts: &BackupFacts, now: DateTime<Utc>) -> BackupsCheck
                 reason,
                 is_refused_for_room,
                 offsite,
+                is_command_changed: script.is_kubernetes
+                    && script.is_told_with_node
+                    && now - script.at > Duration::hours(BACKUP_COMMAND_MISSED_AFTER_HOURS),
                 ..BackupsCheck::of(status)
             },
             Some(if script.is_kubernetes {
@@ -569,7 +585,26 @@ pub fn read_backup_script_run(value: Option<&Value>) -> Option<BackupScriptRun> 
         },
         restore_checks: read_restore_checks(value.get("restoreChecks")),
         is_kubernetes: text("source") == Some("kubernetes"),
+        // Every release since says which it is (`POST /backup-run`).
+        is_told_with_node: text("release").is_none(),
     })
+}
+
+/// What the log of the migrate Job says to a Kubernetes install whose backups last reported to a
+/// release that ran on Node.js: the command they need now (#18753). The backup job's own log cannot
+/// say it, as Kubernetes finds no `node` to run. Nothing when the last report was not read: the
+/// Backups step says it too.
+pub async fn changed_command_notice(pool: &PgPool) -> Option<&'static str> {
+    let last_run: Option<Value> = sqlx::query_scalar(
+        r#"SELECT "backupScriptLastRun" FROM "GlobalConfig"
+            WHERE "deletedAt" IS NULL AND "backupScriptLastRun" IS NOT NULL LIMIT 1"#,
+    )
+    .fetch_optional(pool)
+    .await
+    .ok()?;
+    let run = read_backup_script_run(last_run.as_ref())?;
+    (run.is_kubernetes && run.is_told_with_node)
+        .then(|| catalogue().word("setupKubernetesBackups.commandChanged"))
 }
 
 /// The newest backup the server made itself, on its schedule or by Back up
@@ -779,6 +814,7 @@ mod tests {
             offsite: None,
             restore_checks: None,
             is_kubernetes: false,
+            is_told_with_node: false,
         }
     }
 
@@ -787,6 +823,37 @@ mod tests {
             last_script_backup: Some(run),
             ..BackupFacts::default()
         }
+    }
+
+    /// The command changed with 18.8.0 (#18753). It is said once a nightly backup would have been
+    /// told since, whether the last one worked, failed or is out of date.
+    #[test]
+    fn kubernetes_backups_that_say_nothing_since_the_upgrade_need_the_new_command() {
+        let told = |at_: &str, succeeded: bool, is_told_with_node: bool| {
+            let run = BackupScriptRun {
+                is_kubernetes: true,
+                is_told_with_node,
+                ..script(at_, succeeded)
+            };
+            let check = evaluate_backups(&scripted(run), now());
+            (check.status, check.is_command_changed)
+        };
+        let yesterday = "2026-12-15T03:00:00Z";
+        assert_eq!(told(yesterday, true, true), (BackupsStatus::Done, true));
+        assert_eq!(told(yesterday, false, true), (BackupsStatus::Failing, true));
+        let last_week = "2026-12-08T03:00:00Z";
+        assert_eq!(told(last_week, true, true), (BackupsStatus::Stale, true));
+        // Told with the new command, or not missed yet.
+        assert_eq!(told(last_week, true, false), (BackupsStatus::Stale, false));
+        let last_night = "2026-12-16T03:00:00Z";
+        assert_eq!(told(last_night, true, true), (BackupsStatus::Done, false));
+
+        // `npm run backup` tells the server itself, whatever the release.
+        let npm_run_backup = BackupScriptRun {
+            is_told_with_node: true,
+            ..script(last_week, true)
+        };
+        assert!(!evaluate_backups(&scripted(npm_run_backup), now()).is_command_changed);
     }
 
     #[test]
@@ -1105,8 +1172,13 @@ mod tests {
             read_backup_script_run(Some(
                 &json!({ "at": "2026-12-15T03:00:00Z", "succeeded": false, "source": "kubernetes" })
             ))
-            .map(|run| run.is_kubernetes),
-            Some(true)
+            .map(|run| (run.is_kubernetes, run.is_told_with_node)),
+            Some((true, true))
+        );
+        let told_since = json!({ "at": "2026-12-15T03:00:00Z", "succeeded": true, "source": "kubernetes", "release": "18.8.0" });
+        assert_eq!(
+            read_backup_script_run(Some(&told_since)).map(|run| run.is_told_with_node),
+            Some(false)
         );
         assert_eq!(
             BackupFrequency::parse(Some("every-6-hours")).interval(),

@@ -12,6 +12,7 @@ import {
 } from "Common/Types/ServerSending/ServerSendingStatus";
 import { BackupScriptOffsiteOutcome } from "Common/Types/Backup/BackupScriptRun";
 import { SERVER_SETUP_BACKUP_SCHEDULE_WORDS } from "Common/Types/ServerSetup/ServerSetupBackupSchedule";
+import { SERVER_SETUP_KUBERNETES_BACKUP_WORDS } from "Common/Types/ServerSetup/ServerSetupKubernetesBackups";
 import { getServerSetupRestoreCheckLines } from "Common/Types/ServerSetup/ServerSetupRestoreChecks";
 import ServerSetupChecklistUtil, {
   getServerSetupBackupGuides,
@@ -750,6 +751,14 @@ export const getServerSetupRow: (data: {
         }
       } else if (check.status === ServerSetupStatus.Failing && check.reason) {
         checked.push({ template: check.reason, values: {} });
+      }
+
+      // The command its backups need to report since 18.8.0 (#18753).
+      if (check.isBackupCommandChanged) {
+        checked.push({
+          template: SERVER_SETUP_KUBERNETES_BACKUP_WORDS.commandChanged,
+          values: {},
+        });
       }
 
       // When a restore drill or `npm run backup -- --verify` last restored a backup, and how long it took (#12907).

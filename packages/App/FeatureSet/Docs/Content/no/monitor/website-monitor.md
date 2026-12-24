@@ -37,7 +37,7 @@ En sonde som har mistet sin egen nettverkstilkobling, rapporterer ikke noe resul
 ## Før du starter
 
 - **En rolle som kan opprette monitorer**: Prosjekteier, Prosjektadministrator, Prosjektmedlem, Monitoradministrator eller Monitormedlem, eller en egendefinert rolle med tillatelsen Create Monitor.
-- **En sonde som når nettstedet.** Prosjektets standardsonder velges for hver nye monitor. Står det en brannmur foran nettstedet, tillater du [OneUptime Clouds sonde-IP-adresser](/docs/configuration/ip-addresses). Et nettsted på et privat nettverk trenger en [egendefinert sonde](/docs/probe/custom-probe) i det nettverket, som får nå private adresser: se [Tilgang til privat nettverk](/docs/self-hosted/private-network-access).
+- **En sonde som når nettstedet.** Prosjektets standardsonder velges for hver nye monitor. Står det en brannmur foran nettstedet, tillater du [OneUptime Clouds sonde-IP-adresser](/docs/configuration/ip-addresses). Kontrollene bærer `User-Agent` `OneUptime-Probe/<version>`, så et botfilter kan slippe dem inn på navnet `OneUptime-Probe`. Enhver klient kan sende det navnet, så gå etter adressene der du kjenner dem. Et nettsted på et privat nettverk trenger en [egendefinert sonde](/docs/probe/custom-probe) i det nettverket, som får nå private adresser: se [Tilgang til privat nettverk](/docs/self-hosted/private-network-access).
 
 ## Opprett en nettstedsmonitor
 
@@ -219,7 +219,7 @@ For å komme gjennom en omstart slår du på **Evaluer disse kriteriene over en 
 :::details Monitoren er offline, men nettstedet lastes i nettleseren min
 Sonden fikk et annet svar enn nettleseren din. Hendelsens rotårsak og **Overvåkingslogger** på monitoren viser hva sonden så. Vanlige årsaker:
 
-- En brannmur eller et botfilter blokkerer sondene. Tillat [OneUptime Clouds sonde-IP-adresser](/docs/configuration/ip-addresses).
+- En brannmur eller et botfilter blokkerer sondene. Tillat [OneUptime Clouds sonde-IP-adresser](/docs/configuration/ip-addresses). Et botfilter kan også slippe kontrollene inn på den `User-Agent` de bærer, `OneUptime-Probe/<version>`.
 - Nettstedet kan bare nås på nettverket ditt. Bruk en [egendefinert sonde](/docs/probe/custom-probe) inne i det.
 - Sertifikatet er selvsignert eller fra en privat sertifikatutsteder. Slå på **Tillat selvsignerte sertifikater**, eller overvåk sertifikatet for seg med en [SSL-sertifikatmonitor](/docs/monitor/ssl-certificate-monitor).
 :::

@@ -35,7 +35,7 @@ sequenceDiagram
 ## 開始之前
 
 - **可以建立監測器的角色**：專案擁有者、專案管理員、專案成員、監測器管理員或監測器成員，或者擁有 Create Monitor 權限的自訂角色。
-- **能夠連到該 API 的探測器。** 每個新的監測器都會選取您專案的預設探測器。如果 API 前面有防火牆，請允許 [OneUptime Cloud 探測器 IP 位址](/docs/configuration/ip-addresses)。私有網路中的 API 需要在該網路內執行、並獲准連到私有位址的 [自訂探測器](/docs/probe/custom-probe)：請參閱 [私有網路存取](/docs/self-hosted/private-network-access)。
+- **能夠連到該 API 的探測器。** 每個新的監測器都會選取您專案的預設探測器。如果 API 前面有防火牆，請允許 [OneUptime Cloud 探測器 IP 位址](/docs/configuration/ip-addresses)。除非監測器設定了自己的值，否則檢查攜帶的 `User-Agent` 是 `OneUptime-Probe/<version>`，因此機器人過濾器可以依 `OneUptime-Probe` 這個名稱放行它們。任何用戶端都可以傳送這個名稱，所以在你知道位址的地方，請以位址為準。私有網路中的 API 需要在該網路內執行、並獲准連到私有位址的 [自訂探測器](/docs/probe/custom-probe)：請參閱 [私有網路存取](/docs/self-hosted/private-network-access)。
 - **儲存為監測器密鑰的認證資訊。** 如果 API 需要金鑰或權杖，請先將其儲存為 [監測器密鑰](/docs/monitor/monitor-secrets)，這樣監測器只會保存對它的參照。
 
 ## 建立 API 監測器
@@ -232,7 +232,7 @@ JSON 回應會以精簡形式檢查，鍵和值之間沒有空格。若要以 **
 ## 疑難排解
 
 :::details API 會回應我的請求，但監測器顯示離線
-探測器得到的回應與您不同。事件的根本原因，以及監測器上的 **監測日誌**，會顯示探測器看到的內容。請檢查探測器是否傳送了 API 預期的內容：方法、`Authorization` 標頭和內文。API 前面的防火牆或速率限制器也可能封鎖探測器：請允許 [OneUptime Cloud 探測器 IP 位址](/docs/configuration/ip-addresses)。
+探測器得到的回應與您不同。事件的根本原因，以及監測器上的 **監測日誌**，會顯示探測器看到的內容。請檢查探測器是否傳送了 API 預期的內容：方法、`Authorization` 標頭和內文。API 前面的防火牆或速率限制器也可能封鎖探測器：請允許 [OneUptime Cloud 探測器 IP 位址](/docs/configuration/ip-addresses)。機器人過濾器也可以依檢查攜帶的 `User-Agent`（`OneUptime-Probe/<version>`）放行它們。
 :::
 
 :::details 監測器原封不動地傳送 `{{monitorSecrets.NAME}}`
