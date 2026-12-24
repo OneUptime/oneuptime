@@ -10,13 +10,10 @@
 
 use super::model::{iso, ScheduleReason, SCHEDULE_GAP_LOOKAHEAD_IN_DAYS};
 use crate::schedule_math::{
-    schedule_on_call_hours, step_rotation, LayerInput, ScheduleEvent, ScheduleResolution,
-    SimulationCaps, UserOverrideRecord, UtcInterval,
+    off_hours_among, on_call_hours_around, step_rotation, LayerInput, ScheduleEvent,
+    ScheduleResolution, SimulationCaps, UserOverrideRecord, UtcInterval,
 };
 use chrono::{DateTime, Duration, Utc};
-
-/// How far ahead on-call hours are read (`ON_CALL_HOURS_LOOKAHEAD_DAYS`).
-pub const ON_CALL_HOURS_LOOKAHEAD_DAYS: i64 = 62;
 
 /// Seconds a hole between shifts may last and still be no gap (`CONTIGUITY_TOLERANCE_SECONDS`).
 pub const CONTIGUITY_TOLERANCE_SECONDS: i64 = 5;
@@ -214,22 +211,6 @@ fn clip(intervals: &[UtcInterval], windows: &[UtcInterval]) -> Vec<UtcInterval> 
     sort_windows(&parts)
 }
 
-/// When on-call hours next begin at or after `at`: `at` itself within them
-/// (`ScheduleOnCallHours.getNextStart`).
-fn next_start(windows: &[UtcInterval], at: DateTime<Utc>) -> Option<DateTime<Utc>> {
-    let time = millis(at);
-    let mut next: Option<DateTime<Utc>> = None;
-    for (start, end) in windows {
-        if millis(*start) <= time && time < millis(*end) {
-            return Some(at);
-        }
-        if millis(*start) > time && next.is_none_or(|known| millis(*start) < millis(known)) {
-            next = Some(*start);
-        }
-    }
-    next
-}
-
 // ============================================================================
 // Coverage (`ScheduleShiftUtil.getCoverageState`)
 // ============================================================================
@@ -275,19 +256,10 @@ pub fn coverage_state(
         CoverageStatus::NoUsers
     } else if has_current_shift(shifts, now) {
         CoverageStatus::Covered
+    } else if on_call_hours.is_some_and(|hours| off_hours_among(&hours, now).is_some()) {
+        CoverageStatus::OffHours
     } else {
-        let lookahead = now
-            .checked_add_signed(Duration::days(ON_CALL_HOURS_LOOKAHEAD_DAYS))
-            .unwrap_or(DateTime::<Utc>::MAX_UTC);
-        let begins_soon = on_call_hours
-            .as_deref()
-            .and_then(|hours| next_start(hours, now))
-            .is_some_and(|begin| millis(begin) > millis(now) && begin <= lookahead);
-        if begins_soon {
-            CoverageStatus::OffHours
-        } else {
-            CoverageStatus::UncoveredNow
-        }
+        CoverageStatus::UncoveredNow
     };
     (status, gaps)
 }
@@ -436,12 +408,9 @@ pub fn schedule_reason_over_week(
         (segments, resolved.truncated)
     };
     let shifts = group_events_into_shifts(&events);
-    let on_call_hours = inputs.covers_only_active_hours.then(|| {
-        let until = now
-            .checked_add_signed(Duration::days(ON_CALL_HOURS_LOOKAHEAD_DAYS))
-            .unwrap_or(DateTime::<Utc>::MAX_UTC);
-        schedule_on_call_hours(&inputs.layers, now, until)
-    });
+    let on_call_hours = inputs
+        .covers_only_active_hours
+        .then(|| on_call_hours_around(&inputs.layers, now));
     let (status, gaps) = coverage_state(
         inputs.layer_count,
         inputs.assigned_user_count,
@@ -456,6 +425,10 @@ pub fn schedule_reason_over_week(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::schedule_math::{
+        DailyRestriction, LayerConfig, RestrictionTimes, RestrictionType, RotationInterval,
+        RotationUnit, WallClockTime,
+    };
     use chrono::TimeZone;
 
     fn at(hour: u32, minute: u32) -> DateTime<Utc> {
@@ -575,6 +548,61 @@ mod tests {
         ];
         let (_, gaps) = coverage_state(1, 1, &later, at(8, 0), at(20, 0), Some(&hours));
         assert_eq!(gaps, vec![(at(12, 0), at(14, 0))]);
+    }
+
+    /// Ana alone is on call from 08:00 to 16:00 each day, and away for two days from 09:00.
+    #[test]
+    fn nobody_on_call_is_said_while_the_hours_run_and_a_gap_ahead_outside_them() {
+        let layer = LayerInput {
+            layer_id: "office".to_string(),
+            priority: 1,
+            users: vec!["ana".to_string()],
+            config: LayerConfig {
+                start_date_time_of_layer: at(0, 0) - Duration::days(7),
+                hand_off_time: at(0, 0) - Duration::days(7),
+                rotation: RotationInterval::new(RotationUnit::Week, 1),
+                restriction_times: RestrictionTimes {
+                    restriction_type: RestrictionType::Daily,
+                    day_restriction_times: Some(DailyRestriction {
+                        start_time: WallClockTime::new(8, 0, 0),
+                        end_time: WallClockTime::new(16, 0, 0),
+                    }),
+                    weekly_restriction_times: Vec::new(),
+                },
+                timezone: Some("UTC".to_string()),
+            },
+            holidays: Vec::new(),
+        };
+        let inputs = ScheduleInputs {
+            layers: vec![layer],
+            layer_count: 1,
+            assigned_user_count: 1,
+            user_ids: vec!["ana".to_string()],
+            covers_only_active_hours: true,
+            base_policy_id: None,
+        };
+        let away = [UserOverrideRecord {
+            override_user_id: "ana".to_string(),
+            route_alerts_to_user_id: None,
+            on_call_duty_policy_id: None,
+            starts_at: at(9, 0),
+            ends_at: at(9, 0) + Duration::days(2),
+        }];
+        assert_eq!(
+            schedule_reason_over_week(&inputs, &away, at(10, 0)),
+            (Some(ScheduleReason::NobodyNow), None)
+        );
+        assert_eq!(
+            schedule_reason_over_week(&inputs, &away, at(20, 0)),
+            (
+                Some(ScheduleReason::GapAhead),
+                Some("2026-12-15T08:00:00.000Z".to_string())
+            )
+        );
+        assert_eq!(
+            schedule_reason_over_week(&inputs, &[], at(20, 0)),
+            (None, None)
+        );
     }
 
     #[test]

@@ -1203,6 +1203,26 @@ impl EscalationRuleTargetHooks {
             );
         }
     }
+
+    /// Works out again who is on call in `schedule_ids`, whose shifts are the same as before.
+    pub(super) async fn refresh_rosters(&self, pool: &PgPool, schedule_ids: &[Uuid]) {
+        let store = self.on_call_store(pool);
+        let now = Utc::now();
+        if let Some(teller) = self.teller.get() {
+            teller
+                .refresh_rosters(&store, self.dashboard_url.as_str(), schedule_ids, now)
+                .await;
+            return;
+        }
+        for schedule_id in schedule_ids {
+            if let Err(error) =
+                refresh_schedule_roster_and_bump_shift_config(pool, &store, *schedule_id, now).await
+            {
+                error!(%schedule_id, %error, "Could not work out again who is on call in a schedule");
+            }
+        }
+    }
+
     /// A row of the table, read as OneUptime with what its policy is told of it.
     pub(super) async fn read_target(&self, ctx: HookContext<'_>, id: &str) -> Option<RuleTarget> {
         let found = ctx

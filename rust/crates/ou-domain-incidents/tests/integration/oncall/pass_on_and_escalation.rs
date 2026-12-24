@@ -1,3 +1,4 @@
+use super::schedules_and_engine::active_hours_schedule;
 use super::*;
 
 // ============================================================================
@@ -1030,13 +1031,10 @@ async fn a_test_of_the_first_level_waits_there_for_its_answer() -> TestResult {
 }
 
 async fn a_test_page_is_never_held_for_a_schedule_s_off_hours() -> TestResult {
-    // A schedule in its off hours holds a run of the policy, but never its test.
+    // A schedule in its off hours holds a run of the policy, but never its test. t0 is 10:00.
     let w = world().await?;
     w.policy(0).await?;
-    let mut schedule = w.schedule(&[]).await?;
-    schedule.covers_only_active_hours = true;
-    schedule.roster_off_hours_until = Some(t0() + Duration::hours(2));
-    w.store.upsert_schedule(schedule).await?;
+    active_hours_schedule(&w, SCHEDULE, &[], 12, 17).await?;
     w.store
         .upsert_escalation_rule(EscalationRuleRecord {
             id: RULE_1.to_string(),

@@ -324,7 +324,6 @@ async fn execution_engine_covers_working_hours_holds_schedule_wake_resume_and_pa
             name: "OffHours".to_string(),
             timezone: Some("UTC".to_string()),
             covers_only_active_hours: true,
-            roster_off_hours_until: Some(now + Duration::hours(4)),
             layers: vec![off_layer],
             ..OnCallScheduleRecord::default()
         })
@@ -545,7 +544,7 @@ async fn execution_engine_covers_working_hours_holds_schedule_wake_resume_and_pa
         assert!(adv.is_ok());
     }
 
-    // 7. resolve_rule_targets captures earliest_off_hours_end for covers_only_active_hours schedule
+    // 7. resolve_rule_targets says when the on-call hours of a schedule in its off hours begin
     if let Ok(Some(policy)) = store.get_policy(&policy_id).await {
         let rules = store
             .list_escalation_rules(&policy_id)
@@ -555,7 +554,8 @@ async fn execution_engine_covers_working_hours_holds_schedule_wake_resume_and_pa
             let res = engine
                 .resolve_rule_targets(&policy, r1, &[], &HashSet::new(), now)
                 .await;
-            assert!(res.is_ok_and(|(_, off)| off.is_some()));
+            let tuesday_at_nine = now + Duration::hours(30);
+            assert!(res.is_ok_and(|(_, off)| off == Some(tuesday_at_nine)));
         }
     }
 }
