@@ -54,6 +54,7 @@ mod rule_run;
 mod scrub_rule_helpers;
 mod scrub_rule_readers;
 mod security_attack_campaigns_pg_ch;
+mod security_audit_log_pg;
 mod security_block_cloud_waf_hooks;
 mod security_blocklist_feed_health_pg;
 mod security_blocklist_feed_hooks;

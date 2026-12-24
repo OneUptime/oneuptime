@@ -64,7 +64,10 @@ pub use ou_db_pg::enterprise_features::{CommunityEditionFeatures, EnterpriseFeat
 use ou_db_pg::server_products::{
     parse_server_products_settings, switchable_products, ProductKey, ServerProductsSettings,
 };
-use ou_db_pg::{InteractionProps, PermissionRefreshRelay, PlanType, SignInSettingsClearedAudit};
+use ou_db_pg::{
+    AuditEvent, AuditUpdate, InteractionProps, PermissionRefreshRelay, PlanType,
+    SignInSettingsClearedAudit,
+};
 #[cfg(any(test, feature = "testkit"))]
 use ou_security::InMemoryRateLimitStore;
 use ou_security::{

@@ -733,13 +733,7 @@ impl PgAuditLogRecorder {
         now: DateTime<Utc>,
     ) -> Result<bool, String> {
         let action = normalize_audit_action(&event.operation);
-        // A packet capture asked to stop, which its route records itself: the one update of a
-        // capture that is told without what it changed (`PacketCaptureService.requestStop`).
-        let is_stopped_capture = event.table_name == "PacketCapture" && action == "Update";
-        if given_changes.is_none()
-            && !is_stopped_capture
-            && is_operation_excluded_from_audit(&event.table_name, action)
-        {
+        if given_changes.is_none() && is_operation_excluded_from_audit(&event.table_name, action) {
             return Ok(false);
         }
 

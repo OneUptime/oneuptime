@@ -22,8 +22,8 @@ use ou_config::EnvSource;
 use ou_crypto::encrypt;
 use ou_db_pg::server_products::SERVER_PRODUCTS_ENV_VAR;
 use ou_db_pg::{
-    AuditEmitter, AuditEvent, ModelEventEmitters, ModelHooks, PgHookRegistry, PgService,
-    PgServiceConfig, SqlxPgExecutor,
+    AuditEmitter, ModelEventEmitters, ModelHooks, PgHookRegistry, PgRow, PgService,
+    PgServiceConfig, RecordingAuditEmitter, SqlxPgExecutor,
 };
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::security_connections::SecurityConnections;
@@ -623,18 +623,6 @@ async fn undo_releases_contained_targets_across_all_six_products_and_refuses_inv
     Ok(())
 }
 
-#[derive(Default)]
-struct RecordingAuditEmitter {
-    events: Mutex<Vec<AuditEvent>>,
-}
-
-#[async_trait]
-impl AuditEmitter for RecordingAuditEmitter {
-    async fn emit_audit(&self, event: AuditEvent) {
-        self.events.lock().push(event);
-    }
-}
-
 /// Regression test for `#16574` (`R3-T4-02`):
 /// 1. Non-undoable actions (including names containing "Block" like `"Block Data Store Public
 ///    Access"`, even with IP-shaped target values) are refused with 400 and never lift blocks.
@@ -930,20 +918,22 @@ async fn undo_block_address_enforces_rbac_run_scope_covering_cidr_hooks_and_audi
         "expected playbook undo timeline line, got {feeds:?}"
     );
 
-    let audit_tables: Vec<String> = audit
-        .events
-        .lock()
-        .iter()
-        .map(|ev| ev.table_name.clone())
-        .collect();
-    assert!(
-        audit_tables.iter().any(|t| t == "SecurityBlock"),
-        "expected AuditLog on SecurityBlock, got {audit_tables:?}"
-    );
-    assert!(
-        audit_tables.iter().any(|t| t == "SecurityPlaybookRun"),
-        "expected AuditLog on SecurityPlaybookRun, got {audit_tables:?}"
-    );
+    let told = audit.updates();
+    let changed = |table: &str, id: Uuid| {
+        told.iter()
+            .find(|told| told.event.table_name == table && told.event.record_id == id.to_string())
+            .ok_or_else(|| format!("no entry of {table} {id} in {told:?}"))
+    };
+    let block = changed("SecurityBlock", block_run_a)?;
+    assert_eq!(block.event.user_id.as_deref(), Some(uid.as_str()));
+    assert_eq!(block.before["state"], "Active");
+    assert_eq!(block.after["state"], "Lifted");
+    let run = changed("SecurityPlaybookRun", run_a)?;
+    assert_eq!(run.event.user_id.as_deref(), Some(uid.as_str()));
+    let target_state = |row: &PgRow| row["stepResults"][0]["targets"][0]["state"].clone();
+    assert_eq!(target_state(&run.before), "Done");
+    assert_eq!(target_state(&run.after), "Undone");
+    assert_eq!(run.after.len(), 1, "{:?}", run.after);
 
     // 4. Unrelated manual Edge block on same IP (securityPlaybookRunId IS NULL): undoing a
     //    playbook run that has no active block of its own must NEVER lift the manual block.
