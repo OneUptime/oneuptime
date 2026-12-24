@@ -10,7 +10,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::task::JoinSet;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -75,7 +75,7 @@ async fn appends_that_wait_share_a_sync_and_a_crash_loses_none_that_was_answered
     let mut appends = JoinSet::new();
     for number in 0..200 {
         let log = Arc::clone(&log);
-        appends.spawn(async move { log.append_batch(&[record(number)]).await.map(|()| number) });
+        appends.spawn(async move { log.append_batch(&[record(number)]).await.map(|_| number) });
     }
     let mut answered = Vec::new();
     while let Some(done) = appends.join_next().await {
@@ -90,6 +90,47 @@ async fn appends_that_wait_share_a_sync_and_a_crash_loses_none_that_was_answered
     assert_eq!(numbers(&log)?, (0..200).collect::<Vec<_>>());
     let syncs = disk.syncs.load(Ordering::SeqCst);
     assert!(syncs < 40, "{syncs} syncs for 200 appends");
+    Ok(())
+}
+
+/// The log's disk is often that of the whole machine.
+#[tokio::test]
+async fn the_log_leaves_the_disk_to_others_between_two_writes() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let log = wal_synced_with(WalConfig::new(dir.path()), |_| {
+        std::thread::sleep(Duration::from_millis(10));
+        Ok(())
+    })?;
+    let begun = Instant::now();
+    for number in 0..10 {
+        log.append(&record(number)).await?;
+    }
+    // Ten writes of 10 ms, and nine times 40 ms between them.
+    let took = begun.elapsed();
+    assert!(took >= Duration::from_millis(460), "{took:?}");
+    assert_eq!(numbers(&log)?, (0..10).collect::<Vec<_>>());
+    Ok(())
+}
+
+#[tokio::test]
+async fn rows_count_as_waiting_with_all_their_bytes_until_the_disk_has_them() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let log = Arc::new(wal_synced_with(WalConfig::new(dir.path()), |_| {
+        std::thread::sleep(Duration::from_millis(200));
+        Ok(())
+    })?);
+    let rows = WalRecord {
+        table: "LogItemV3".into(),
+        payload: b"{\"n\":1}\n".repeat(100_000),
+    };
+    let bytes = rows.payload.len() as u64;
+    let appending = Arc::clone(&log);
+    let append = tokio::spawn(async move { appending.append(&rows).await });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(log.waiting_bytes(), bytes);
+    append.await??;
+    assert_eq!(log.waiting_bytes(), 0);
+    assert!(log.total_bytes() * 5 < bytes);
     Ok(())
 }
 

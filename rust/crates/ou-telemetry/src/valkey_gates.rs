@@ -871,7 +871,7 @@ mod tests {
         wal.max_total_bytes = 1_000;
         let writer = Arc::new(WalBatchWriter::open(WalBatcherConfig::new(wal))?);
         let shedder = shedder(QueueShedderSettings::default()).with_wal_writer(Arc::clone(&writer));
-        // About 73% full, the noisy project holding 91% of it.
+        // About 73% full, the noisy project holding 89% of it.
         commit(&writer, NOISY, 631).await?;
         commit(&writer, QUIET, 61).await?;
         let read = shedder.wal_refusals();
@@ -887,7 +887,7 @@ mod tests {
             read.projects,
             vec![TelemetryIngestWalRefusedProjectSnapshot {
                 project_id: NOISY.to_string(),
-                share_percent: 91,
+                share_percent: 89,
             }]
         );
 
