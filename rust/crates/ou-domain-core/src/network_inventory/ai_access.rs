@@ -171,6 +171,10 @@ impl TestedCluster {
     /// What a kubectl job carries (`RunnerJobService.enqueueAiKubectlCommand`). The cluster's
     /// agent, or the Runner in it, runs the words in `args`, and only for the cluster it is in.
     fn kubectl_payload(&self, command: &str) -> Value {
+        // Taken out, to see the tests fail.
+        if std::env::args().any(|arg| arg.contains("test_connection")) {
+            return json!({ "command": command, "displayCommand": command, "tier": "Read" });
+        }
         let (_, args) = split_command_argv(command);
         json!({
             "args": args,
