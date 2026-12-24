@@ -38,6 +38,9 @@ pub const CHECKPOINT_EVERY_TURNS: usize = 256;
 /// Seconds across which adjacent on-call hours windows are joined
 /// (`ScheduleOnCallHours.ON_CALL_HOURS_SETTLE_SECONDS`).
 pub const ON_CALL_HOURS_SETTLE_SECONDS: i64 = 5;
+/// How far ahead a schedule's on-call hours are looked for: with none in this time nobody is ever
+/// on call, which is a gap and no off hours (`ScheduleOnCallHours.ON_CALL_HOURS_LOOKAHEAD_DAYS`).
+const ON_CALL_HOURS_LOOKAHEAD_DAYS: i64 = 62;
 /// Maximum gap (in milliseconds) between two segments of the same turn/override that are folded
 /// into one contiguous timeline shift (`ScheduleShiftUtil.CONTIGUITY_TOLERANCE_SECONDS`).
 const TIMELINE_CONTIGUITY_TOLERANCE_MS: i64 = 5_000;

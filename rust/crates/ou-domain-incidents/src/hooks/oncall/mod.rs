@@ -121,6 +121,13 @@ pub(super) fn register(
             schedules: target_hooks(RuleTargetKind::Schedule),
         }),
     )?;
+    registry.register_additional(
+        "OnCallDutyPolicySchedule",
+        Arc::new(OnCallHoursHooks {
+            postgres: deps.postgres.clone(),
+            schedules: target_hooks(RuleTargetKind::Schedule),
+        }),
+    )?;
     registry.register(
         "HolidayCalendar",
         Arc::new(HolidayCalendarHooks {
@@ -1403,6 +1410,7 @@ mod already_paged;
 mod first_responders;
 mod in_service;
 mod methods_and_runs;
+mod on_call_hours;
 mod schedules_and_holidays;
 
 use first_responders::{are_in_project, FirstResponders};
@@ -1413,6 +1421,7 @@ pub use methods_and_runs::{
     OnCallRunCreateCarryForward, ON_CALL_POLICY_ARCHIVED_NOT_EXECUTED_MESSAGE,
     ON_CALL_POLICY_REQUIRED_MESSAGE, ON_CALL_TEST_PAGE_STARTED_ELSEWHERE_MESSAGE,
 };
+use on_call_hours::OnCallHoursHooks;
 pub(crate) use schedules_and_holidays::open_policy_time_log_if_needed;
 use schedules_and_holidays::*;
 

@@ -490,7 +490,7 @@ async fn every_record_kind_names_itself_by_its_route_slug() -> TestResult {
 
 /// A schedule of `users` that `covers_only_active_hours`, on call from `from` to `to` o'clock
 /// UTC each day.
-async fn active_hours_schedule(
+pub(super) async fn active_hours_schedule(
     w: &World,
     id: &str,
     users: &[&str],
@@ -618,6 +618,70 @@ async fn a_run_waits_for_the_first_schedule_to_begin_its_hours() -> TestResult {
         .await?;
     assert!(!again.claimed);
     assert_eq!(again.status, OnCallDutyPolicyStatus::Executing);
+    Ok(())
+}
+
+/// MEMBER is the only person of a schedule on call from 09:00 to 17:00, and away for two days with
+/// nobody to cover. A page within its hours finds a gap: it goes through the levels and ends,
+/// having reached nobody. One outside them waits until they begin, whoever is there then.
+async fn a_page_waits_for_a_schedule_s_hours_and_not_for_its_person() -> TestResult {
+    let w = world().await?;
+    w.policy(3).await?;
+    active_hours_schedule(&w, SCHEDULE, &[MEMBER], 9, 17).await?;
+    w.store
+        .upsert_override(StoredUserOverride {
+            id: "45454545-4545-4545-8545-454545454502".to_string(),
+            project_id: PROJ.to_string(),
+            record: UserOverrideRecord {
+                override_user_id: MEMBER.to_string(),
+                route_alerts_to_user_id: None,
+                on_call_duty_policy_id: None,
+                starts_at: t0() - Duration::hours(2),
+                ends_at: t0() + Duration::hours(46),
+            },
+        })
+        .await?;
+    level_of(&w, RULE_1, 1, &[], &[], &[SCHEDULE], &[]).await?;
+    level_of(&w, RULE_2, 2, &[], &[], &[], &[SCHEDULE]).await?;
+    let reached_nobody = OnCallDutyPolicyStatus::ExecutionCompletedNoOneNotified;
+
+    // t0 is 10:00.
+    let in_the_hours = w.start(INCIDENT).await?;
+    assert_eq!(in_the_hours.status, reached_nobody);
+    assert_eq!(in_the_hours.wait_until, None);
+    let lines = w
+        .store
+        .list_execution_log_timelines(&in_the_hours.id)
+        .await?;
+    let mut levels: Vec<Option<i32>> = lines
+        .iter()
+        .map(|line| line.escalation_rule_order)
+        .collect();
+    levels.sort_unstable();
+    levels.dedup();
+    assert_eq!(levels, [Some(1), Some(2)]);
+
+    // The evening, and 09:00 of the second day, on which they are away too.
+    let nine = t0() + Duration::hours(23);
+    w.clock.set(t0() + Duration::hours(10));
+    let at_night = w.start(&Uuid::new_v4().to_string()).await?;
+    assert_eq!(
+        (at_night.status, at_night.wait_until),
+        (OnCallDutyPolicyStatus::Waiting, Some(nine))
+    );
+    w.clock.set(nine + Duration::seconds(5));
+    let engine = &w.state.escalation_engine;
+    let woken = engine.wake_waiting_execution(&at_night.id).await?;
+    assert_eq!((woken.status, woken.wait_until), (reached_nobody, None));
+
+    // They are back at 08:00 of the third day: a page of the evening before reaches them.
+    w.clock.set(t0() + Duration::hours(34));
+    let last_night = w.start(&Uuid::new_v4().to_string()).await?;
+    let nine = nine + Duration::hours(24);
+    assert_eq!(last_night.wait_until, Some(nine));
+    w.clock.set(nine);
+    let woken = engine.wake_waiting_execution(&last_night.id).await?;
+    assert_eq!(woken.paged_user_ids, [MEMBER]);
     Ok(())
 }
 
@@ -1358,6 +1422,7 @@ ou_domain_incidents::twin_tests!(
     a_holiday_calendar_is_read_now_as_the_refresher_reads_it,
     a_level_pages_its_people_its_teams_and_who_is_next_in_rotation,
     a_run_waits_for_the_first_schedule_to_begin_its_hours,
+    a_page_waits_for_a_schedule_s_hours_and_not_for_its_person,
     a_page_in_the_second_before_a_layer_takes_over_reaches_somebody,
     the_schedule_reads_refuse_a_range_or_schedule_they_cannot_read,
     the_engine_answers_a_run_policy_or_page_it_cannot_find,
