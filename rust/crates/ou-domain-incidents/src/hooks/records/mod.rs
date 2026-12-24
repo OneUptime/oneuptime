@@ -36,6 +36,7 @@ use super::incident_templates::{
 };
 use super::lifecycle::{self, TimelineStateLock};
 use super::moved_together::{self, TakenAlongBy};
+use super::public_notes::is_told_by_its_note;
 use super::state_on_update::{
     StateWrittenByUpdate, ALERT_EPISODE_STATE, ALERT_STATE, INCIDENT_EPISODE_STATE, INCIDENT_STATE,
 };
@@ -437,6 +438,9 @@ pub(super) const SUBSCRIBERS_SKIPPED_ON_EPISODE_CREATE_MESSAGE: &str =
 pub(super) const SUBSCRIBERS_SKIPPED_ON_INCIDENT_EPISODE_STATE_CHANGE_MESSAGE: &str =
     "Notifications skipped as subscribers are not to be notified for this incident episode state change.";
 pub(super) const SUBSCRIBERS_SKIPPED_ON_SCHEDULED_MAINTENANCE_STATE_CHANGE_MESSAGE: &str = "Notifications skipped as subscribers are not to be notified for this scheduled maintenance state change.";
+/// What a state change says whose public note is the message subscribers get about it
+/// (`StateChangeSubscriberNotification.sentByPublicNoteMessage`).
+pub(super) const SUBSCRIBERS_TOLD_BY_NOTE_MESSAGE: &str = "Subscribers are notified by the public note posted with this state change, so they get one message instead of two.";
 
 /// What a multi-incident status page scope update is told when matched incidents hold different
 /// status pages that the caller cannot read (`IncidentService.getScopedStatusPageIdsHiddenFromCaller`).
@@ -789,27 +793,30 @@ pub(super) fn write_number(data: &mut PgRow, names: &Names, number: i64, prefix:
     );
 }
 
-/// Node's `StateChangeSubscriberNotification.getDecision` with no public note: a create whose
-/// `switch` says subscribers are not told is skipped, in `skipped`'s words; one that says they
-/// are is pending.
+/// Node's `StateChangeSubscriberNotification.getDecision`: a create whose `switch` says
+/// subscribers are not told is skipped, in `skipped`'s words; one that says they are is pending,
+/// or told already by the public note posted with it.
 pub(super) fn decide_subscribers(
     data: &mut PgRow,
     switch: &str,
     status_column: &str,
     skipped: &str,
+    is_told_by_note: bool,
 ) {
-    match data.get(switch) {
-        Some(Value::Bool(false)) => {
-            data.insert(status_column.to_string(), json!("Skipped"));
-            data.insert(
-                "subscriberNotificationStatusMessage".to_string(),
-                json!(skipped),
-            );
+    let (status, message) = match data.get(switch) {
+        Some(Value::Bool(false)) => ("Skipped", Some(skipped)),
+        Some(Value::Bool(true)) if is_told_by_note => {
+            ("Success", Some(SUBSCRIBERS_TOLD_BY_NOTE_MESSAGE))
         }
-        Some(Value::Bool(true)) => {
-            data.insert(status_column.to_string(), json!("Pending"));
-        }
-        _ => {}
+        Some(Value::Bool(true)) => ("Pending", None),
+        _ => return,
+    };
+    data.insert(status_column.to_string(), json!(status));
+    if let Some(message) = message {
+        data.insert(
+            "subscriberNotificationStatusMessage".to_string(),
+            json!(message),
+        );
     }
 }
 

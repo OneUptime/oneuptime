@@ -36,11 +36,14 @@ impl ModelHooks for EpisodeTimelineHooks {
 
         let project_id = project_of(data, create_by.props.tenant_id.as_deref()).unwrap_or_default();
         let side_effects = lifecycle::extract_and_check_state_change_side_effects(
+            ctx,
             names.kind,
             &project_id,
+            &record_id,
             &create_by.misc_data_props,
             &create_by.props,
-        )?;
+        )
+        .await?;
         let lock = TimelineStateLock::acquire(names.timeline_table, &record_id).await;
 
         let starts_at = timeline_starts_at(data.get("startsAt"));
@@ -110,11 +113,14 @@ impl ModelHooks for EpisodeTimelineHooks {
         }
 
         if self.episode == EpisodeRecord::Incident {
+            let is_told_by_note =
+                is_told_by_its_note(ctx, names.kind, &project_id, &side_effects).await?;
             decide_subscribers(
                 data,
                 "shouldStatusPageSubscribersBeNotified",
                 "subscriberNotificationStatus",
                 SUBSCRIBERS_SKIPPED_ON_INCIDENT_EPISODE_STATE_CHANGE_MESSAGE,
+                is_told_by_note,
             );
         }
 
@@ -214,12 +220,15 @@ impl ModelHooks for EpisodeTimelineHooks {
 
         lifecycle::apply_state_change_side_effects(
             ctx,
-            names.kind,
-            &project_id,
-            &episode_id,
-            created.get("startsAt"),
-            &on_create.create_by.props,
-            &side_effects,
+            lifecycle::SavedStateChange {
+                kind: names.kind,
+                project_id: &project_id,
+                record_id: &episode_id,
+                state_id: &state_id,
+                row: &created,
+                create_by: &on_create.create_by,
+                effects: &side_effects,
+            },
         )
         .await;
 
