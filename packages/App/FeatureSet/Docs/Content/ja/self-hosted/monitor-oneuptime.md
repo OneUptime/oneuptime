@@ -226,6 +226,8 @@ sum by (notification_channel, notification_provider) (increase(notification_send
 
 OneUptime のプロジェクトでは、セレクターを省いた式を監視し、比較を **アラートする条件** に移した [メトリクス モニター](/docs/monitor/metrics-monitor) を作成します。
 
+A OneUptime project has no label `pod`. Where an expression groups by it, write `resource_k8s_pod_name` in its place, or `resource_host_name` outside Kubernetes, and each process gets an alert of its own.
+
 ### OneUptimeCriticalJobFailing
 
 `WorkerCritical` キューのジョブが、15 分間に 3 回以上失敗またはタイムアウトしました。このキューはオンコールの呼び出し、エスカレーション、ハートビート、オンライン状態、SLA のチェックを実行するため、呼び出しやインシデントが送られないおそれがあります。5 分後に、重大度 critical で発火します。
