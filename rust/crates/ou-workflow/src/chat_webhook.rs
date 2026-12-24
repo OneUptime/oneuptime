@@ -137,7 +137,7 @@ impl WebhookPost<'_> {
             resolved_ips: self.addresses.clone(),
             headers,
             body: Some(Bytes::from(self.payload.to_string())),
-            certificate_check: CertificateCheck::Required,
+            certificate_check: CertificateCheck::of_process(),
             tls_options: TlsOptions::default(),
         };
         let asked_at = Instant::now();

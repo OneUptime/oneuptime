@@ -78,21 +78,45 @@ async fn greeting_over_tls(
     Ok((port, greeting))
 }
 
+/// How the mail server at `port` greets a client that has to speak TLS, or why it does not.
+async fn greeted_by(port: OsString) -> Result<Result<(u16, String), String>, TestError> {
+    let port: u16 = port.into_string().map_err(|_| "not text")?.parse()?;
+    let tcp: Box<dyn SmtpStream> = Box::new(TcpStream::connect(("127.0.0.1", port)).await?);
+    let ten_seconds = Duration::from_secs(10);
+    let deadline = Instant::now() + ten_seconds;
+    let greeted = async {
+        let tls = tls_of(true);
+        let mut conn = smtp_tls(tls, "127.0.0.1", tcp, "TLS", deadline, ten_seconds).await?;
+        smtp_read_reply(&mut conn).await
+    };
+    Ok(greeted.await.map_err(|error| error.to_string()))
+}
+
+/// With `NODE_TLS_REJECT_UNAUTHORIZED=0` mail goes to a server with any certificate, also where
+/// it has to speak TLS (#17957).
+#[tokio::test]
+async fn where_no_certificate_is_checked_mail_goes_to_any_server() -> Result<(), TestError> {
+    if let Some(port) = std::env::var_os(CHILD_SMTP_PORT) {
+        let greeting = (220, "220 secure ESMTP".to_owned());
+        assert_eq!(greeted_by(port).await?, Ok(greeting));
+        return Ok(());
+    }
+    let (port, greeting) = greeting_over_tls(&TestCa::new("Internal SMTP Root")?, 1).await?;
+    let set = [
+        (CHILD_SMTP_PORT, port.to_string().into()),
+        ("NODE_TLS_REJECT_UNAUTHORIZED", "0".into()),
+    ];
+    let test = "email::tests::where_no_certificate_is_checked_mail_goes_to_any_server";
+    run_again(test, &set, &["NODE_EXTRA_CA_CERTS"]).await?;
+    greeting.await??;
+    Ok(())
+}
+
 #[tokio::test]
 async fn smtp_trusts_the_certificates_node_extra_ca_certs_names_beside_the_web_pkis(
 ) -> Result<(), TestError> {
     if let Some(port) = std::env::var_os(CHILD_SMTP_PORT) {
-        let port: u16 = port.into_string().map_err(|_| "not text")?.parse()?;
-        let tcp: Box<dyn SmtpStream> = Box::new(TcpStream::connect(("127.0.0.1", port)).await?);
-        let ten_seconds = Duration::from_secs(10);
-        let deadline = Instant::now() + ten_seconds;
-        let greeted = async {
-            let tls = tls_of(true);
-            let mut conn = smtp_tls(tls, "127.0.0.1", tcp, "TLS", deadline, ten_seconds).await?;
-            smtp_read_reply(&mut conn).await
-        }
-        .await
-        .map_err(|error| error.to_string());
+        let greeted = greeted_by(port).await?;
         if std::env::var_os(CHILD_SMTP_TRUSTED).is_some() {
             assert_eq!(greeted, Ok((220, "220 secure ESMTP".to_owned())));
         } else {

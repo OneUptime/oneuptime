@@ -62,9 +62,9 @@ pub use step_failure::{
 };
 pub use tls::{
     node_tls_config, node_tls_config_trusting, node_tls_config_with, node_tls_config_with_options,
-    trusting_only, trusting_process_roots, with_process_roots, CertificateCheck,
-    CertificateProblem, ClientTls, NameMismatch, PresentedCertificate, TlsOptions, TlsStream,
-    TrustRoots,
+    trusting_only, trusting_process_roots, warn_if_nothing_is_checked, with_process_roots,
+    CertificateCheck, CertificateProblem, ClientTls, NameMismatch, PresentedCertificate,
+    TlsOptions, TlsStream, TrustRoots, CHECKS_NOTHING,
 };
 pub use uri::encode_uri_component;
 pub use user_agent::outbound_user_agent;

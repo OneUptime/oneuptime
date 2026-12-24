@@ -287,7 +287,7 @@ async fn read_up_to(
 }
 
 /// TLS as the connection string asks for it. The authorities it names are trusted alone, as Node's
-/// driver did.
+/// driver did. Where it says nothing of the check, the installation does (#17957).
 fn connector(options: &TlsOptions) -> Result<Connector, String> {
     let read = |path: &PathBuf| {
         std::fs::read(path)
@@ -306,6 +306,7 @@ fn connector(options: &TlsOptions) -> Result<Connector, String> {
         options.allow_invalid_hostnames,
     ) {
         (Some(true), _) => Check::Skipped,
+        (None, _) if Check::of_process() == Check::Skipped => Check::Skipped,
         (_, Some(true)) => Check::ChainOnly,
         _ => Check::Required,
     };

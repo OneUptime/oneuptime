@@ -29,12 +29,12 @@ use crate::proxy::through_the_outbound_proxy;
 
 pub use library::NameMismatch;
 
-/// Whether a client checks the certificate a server presents.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// Whether a client checks the certificate a server presents. A client that nothing was said to
+/// about it has [`CertificateCheck::of_process`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CertificateCheck {
-    /// It must chain to a certificate the client trusts and name the host, as
-    /// Node's `https` agents require unless told otherwise.
-    #[default]
+    /// It must chain to a certificate the client trusts and name the host,
+    /// whatever this installation says of its other clients (`rejectUnauthorized: true`).
     Required,
     /// Any certificate is taken, as Node takes one with `rejectUnauthorized:
     /// false`; the server must still prove it holds the certificate's key.
@@ -80,6 +80,30 @@ pub enum CertificateProblem {
         words: &'static str,
     },
 }
+
+impl CertificateCheck {
+    /// As this installation has it: [`CertificateCheck::Required`], or with
+    /// `NODE_TLS_REJECT_UNAUTHORIZED=0` (the chart's `ssl.skipVerification`) `Skipped`, as each
+    /// client of Node's that named no `rejectUnauthorized` (#17957). The setting is read once.
+    pub fn of_process() -> Self {
+        library::check_of_process()
+    }
+}
+
+/// Logs, as a warning, that this program checks no server's certificate, if that is so. For the
+/// start of a program, once its logs are set up.
+pub fn warn_if_nothing_is_checked() {
+    if CertificateCheck::of_process() == CertificateCheck::Skipped {
+        tracing::warn!("{CHECKS_NOTHING}");
+    }
+}
+
+/// What a program says at its start with `NODE_TLS_REJECT_UNAUTHORIZED=0`.
+pub const CHECKS_NOTHING: &str = "NODE_TLS_REJECT_UNAUTHORIZED=0: this program takes any \
+    certificate from the servers it connects to, so whoever is on the way can read and change \
+    what it sends. Remove the setting (Helm: ssl.skipVerification) and have OneUptime trust \
+    your own certificate authority instead: TRUSTED_CA_CERTIFICATES_FILE on Docker Compose, \
+    ssl.trustedCaBundle on Kubernetes, NODE_EXTRA_CA_CERTS elsewhere";
 
 impl CertificateProblem {
     /// Node's code for the refusal (`error.code`), which Node's MCP client
@@ -349,35 +373,45 @@ impl TrustRoots {
     }
 }
 
-/// `builder`, trusting this process's roots (see [`TrustRoots::of_process`]),
-/// as every HTTPS client of Node's that names no `ca` trusts them. Its requests take the outbound
-/// proxy the settings name for them ([`through_the_outbound_proxy`]). Which addresses the client
-/// connects to is said afterwards ([`crate::pinned_client`]).
+/// `builder`, trusting this process's roots (see [`TrustRoots::of_process`]) and checking as
+/// this installation says (see [`CertificateCheck::of_process`]), as every HTTPS client of
+/// Node's that names neither `ca` nor `rejectUnauthorized`. Its requests take the outbound
+/// proxy the settings name for them ([`through_the_outbound_proxy`]). Which addresses the
+/// client connects to is said afterwards ([`crate::pinned_client`]).
 pub fn trusting_process_roots(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
     through_the_outbound_proxy(with_process_roots(builder))
 }
 
-/// `builder`, trusting this process's roots, its proxy left as it is: for the
-/// host agent and the command line, which read their proxies by rules of their
-/// own, and for a client whose proxy is chosen apart.
+/// The same with its proxy left as it is: for the host agent and the command line, which read
+/// their proxies by rules of their own, and for a client whose proxy is chosen apart.
 pub fn with_process_roots(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
-    library::trusting_process_roots(going_through_addresses(builder))
+    let builder = library::trusting_process_roots(going_through_addresses(builder));
+    checking_as_the_process(builder)
+}
+
+fn checking_as_the_process(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+    match CertificateCheck::of_process() {
+        CertificateCheck::Required => builder,
+        CertificateCheck::Skipped => builder.danger_accept_invalid_certs(true),
+    }
 }
 
 /// `builder`, trusting the certificates of the PEM `bundle` alone, read up to
 /// the first that cannot be, as a client of Node's given `bundle` as its `ca`
 /// trusts them: in place of this process's roots, the web PKI's and
-/// `NODE_EXTRA_CA_CERTS`'s alike. A bundle that holds none trusts nothing.
-/// Its requests take the outbound proxy, as [`trusting_process_roots`]'s do.
+/// `NODE_EXTRA_CA_CERTS`'s alike. A bundle that holds none trusts nothing. The
+/// installation says here too whether it checks at all, and which outbound
+/// proxy the requests take, as [`trusting_process_roots`]'s do.
 pub fn trusting_only(builder: reqwest::ClientBuilder, bundle: &[u8]) -> reqwest::ClientBuilder {
     let builder = through_the_outbound_proxy(going_through_addresses(builder));
-    library::read_pem(bundle)
+    let builder = library::read_pem(bundle)
         .iter()
         .filter_map(|certificate| reqwest::Certificate::from_der(certificate).ok())
         .fold(
             builder.tls_built_in_root_certs(false),
             reqwest::ClientBuilder::add_root_certificate,
-        )
+        );
+    checking_as_the_process(builder)
 }
 
 /// Per-request TLS options matching Node's `https.Agent` TLS configuration.
