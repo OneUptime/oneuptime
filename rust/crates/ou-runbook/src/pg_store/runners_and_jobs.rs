@@ -622,11 +622,10 @@ impl PgRunbookStore {
                 .map(ToOwned::to_owned);
         }
 
-        // Hydrate inputs, trigger, secret_variable_names, external_mcp_server_id from parent execution if present.
+        // Hydrate inputs, trigger, secret_variable_names from parent execution if present.
         let mut inputs = Value::Object(Map::new());
         let mut trigger = None;
         let mut secret_variable_names = Vec::new();
-        let mut external_mcp_server_id = None;
         if let Some(exec_id) = runbook_execution_id {
             if let Ok(Some(exec)) = self.get_execution(exec_id).await {
                 inputs = Value::Object(exec.inputs);
@@ -634,13 +633,6 @@ impl PgRunbookStore {
                 if let Some(step_state) = exec.step_executions.iter().find(|s| s.step.id == step_id)
                 {
                     secret_variable_names = step_state.step.secret_variable_names.clone();
-                    external_mcp_server_id = step_state.step.external_mcp_server_id;
-                    if cluster_identifier.is_none() {
-                        cluster_identifier = step_state.step.cluster_identifier.clone();
-                    }
-                    if resource_identifier.is_none() {
-                        resource_identifier = step_state.step.resource_identifier.clone();
-                    }
                 }
             }
         }
@@ -661,7 +653,6 @@ impl PgRunbookStore {
             script: row.try_get("script")?,
             payload,
             secret_variable_names,
-            external_mcp_server_id,
             inputs,
             trigger,
             timeout_in_ms: u64::try_from(timeout_i32.max(1)).unwrap_or(30_000),
@@ -740,7 +731,7 @@ impl PgRunbookStore {
         .bind(job.claimed_at)
         .bind(job.lease_expires_at)
         .bind(completed_at)
-        .bind(step_type_to_str(job.step_type))
+        .bind(job.step_type.name())
         .bind(job.runner_id)
         .bind(&job.payload)
         .bind(job_origin_to_str(job.origin))
@@ -898,7 +889,7 @@ impl PgRunbookStore {
         .bind(job.claimed_at)
         .bind(job.lease_expires_at)
         .bind(completed_at)
-        .bind(step_type_to_str(job.step_type))
+        .bind(job.step_type.name())
         .bind(job.runner_id)
         .bind(&job.payload)
         .bind(job_origin_to_str(job.origin))
@@ -933,7 +924,7 @@ impl PgRunbookStore {
         let step_types: Vec<&str> = allowed_step_types
             .iter()
             .copied()
-            .map(step_type_to_str)
+            .map(RunbookStepType::name)
             .collect();
         let lease_expires_at = now + ChronoDuration::milliseconds(JOB_LEASE_MS as i64);
 

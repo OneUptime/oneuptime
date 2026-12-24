@@ -18,6 +18,7 @@ use ou_runbook::{
     build_router, ExternalMcpServerConfig, InMemoryRunbookQueue, RegisteredRunner, Runbook,
     RunbookExecutionEngine, RunbookExecutionStatus, RunbookServerState, RunbookStep,
     RunbookStepExecutionStatus, RunbookStepType, RunnerCapabilitySet, RunnerConnectionStatus,
+    RunnerJob, RunnerJobOrigin, RunnerJobStatus,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -31,14 +32,10 @@ fn step(id: &str, step_type: RunbookStepType) -> RunbookStep {
     RunbookStep {
         id: id.to_string(),
         name: format!("step-{id}"),
-        step_type,
+        step_type: step_type.into(),
         script: String::new(),
         payload: json!({}),
         runner_id: None,
-        resource_ai_agent_id: None,
-        cluster_identifier: None,
-        resource_identifier: None,
-        external_mcp_server_id: None,
         secret_variable_names: Vec::new(),
         claim_timeout_ms: None,
         timeout_in_ms: 30_000,
@@ -764,11 +761,43 @@ async fn a_step_action_or_a_cancel_needs_a_signed_in_caller_and_a_run_id() -> Te
     Ok(())
 }
 
+/// A call to an External MCP Server, as OneUptime AI sends it through a Runner.
+fn mcp_proxy_call(project_id: Uuid, runner_id: Uuid, server_id: Option<Uuid>) -> RunnerJob {
+    RunnerJob {
+        job_id: Uuid::new_v4(),
+        project_id,
+        runbook_execution_id: None,
+        runner_id: Some(runner_id),
+        kubernetes_ai_agent_id: None,
+        resource_ai_agent_id: None,
+        cluster_identifier: None,
+        resource_identifier: None,
+        origin: RunnerJobOrigin::Runbook,
+        step_id: "mcp-proxy-listtools-1".to_string(),
+        step_type: RunbookStepType::McpProxy,
+        status: RunnerJobStatus::Pending,
+        script: String::new(),
+        payload: match server_id {
+            Some(id) => json!({ "serverId": id.to_string() }),
+            None => json!({}),
+        },
+        secret_variable_names: Vec::new(),
+        inputs: json!({}),
+        trigger: None,
+        timeout_in_ms: 30_000,
+        created_at: Utc::now(),
+        claimed_at: None,
+        lease_expires_at: None,
+        resolved_secret_values: Vec::new(),
+        result: None,
+    }
+}
+
 /// A Runner proxying an External MCP Server call is handed the server's
 /// endpoint and headers only for a server of the job's own project, and
 /// told to hide every header value it was handed.
 #[tokio::test]
-async fn an_mcp_proxy_step_is_handed_its_own_projects_server_only() -> TestResult {
+async fn an_mcp_proxy_call_is_handed_its_own_projects_server_only() -> TestResult {
     let operator = Operator::new();
     let state = Arc::new(RunbookServerState::new(operator.engine.clone()));
     let app = build_router(state.clone());
@@ -813,10 +842,8 @@ async fn an_mcp_proxy_step_is_handed_its_own_projects_server_only() -> TestResul
         (Some(Uuid::new_v4()), false),
         (None, false),
     ] {
-        let mut proxy = step("mcp", RunbookStepType::McpProxy);
-        proxy.runner_id = Some(runner_id);
-        proxy.external_mcp_server_id = server_id;
-        operator.started_run(vec![proxy]).await?;
+        let call = mcp_proxy_call(operator.project_id, runner_id, server_id);
+        operator.engine.upsert_job(call, None);
         let (status, body) = send(
             &app,
             "/runner-ingest/claim-next-job",

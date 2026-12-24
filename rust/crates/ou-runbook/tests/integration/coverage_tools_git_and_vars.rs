@@ -643,7 +643,6 @@ fn variables_cover_all_problem_reasons_debug_redaction_resolution_ssh_and_kubeco
         script: script.to_string(),
         payload,
         secret_variable_names: Vec::new(),
-        external_mcp_server_id: None,
         inputs: Value::Null,
         trigger: None,
         timeout_in_ms: 10_000,
@@ -1208,14 +1207,10 @@ async fn engine_status_wire_formats_approval_helpers_and_manual_steps_are_covere
     let mk_step = |id: &str, step_type: RunbookStepType, pre: bool, post: bool| RunbookStep {
         id: id.to_string(),
         name: id.to_string(),
-        step_type,
+        step_type: step_type.into(),
         script: "echo hi".to_string(),
         payload: json!({}),
         runner_id: None,
-        resource_ai_agent_id: None,
-        cluster_identifier: None,
-        resource_identifier: None,
-        external_mcp_server_id: None,
         secret_variable_names: Vec::new(),
         claim_timeout_ms: None,
         timeout_in_ms: 5_000,
@@ -1225,7 +1220,9 @@ async fn engine_status_wire_formats_approval_helpers_and_manual_steps_are_covere
         require_approval: post,
     };
     let manual = mk_step("m1", RunbookStepType::Manual, true, true);
-    assert!(!can_step_type_require_approval(RunbookStepType::Manual));
+    assert!(!can_step_type_require_approval(
+        &RunbookStepType::Manual.into()
+    ));
     assert!(!step_requires_approval_before_running(&manual));
     assert!(!has_approval_after_step(&manual));
     assert!(is_step_a_stop_for_a_person(&manual));
@@ -1344,14 +1341,10 @@ async fn engine_status_wire_formats_approval_helpers_and_manual_steps_are_covere
     let full_step = RunbookStep {
         id: "wire-1".to_string(),
         name: "Wire Step".to_string(),
-        step_type: RunbookStepType::Ssh,
+        step_type: RunbookStepType::Ssh.into(),
         script: "uptime".to_string(),
         payload: json!({ "description": "Check uptime", "host": "10.0.0.1" }),
         runner_id: Some(Uuid::new_v4()),
-        resource_ai_agent_id: Some(Uuid::new_v4()),
-        cluster_identifier: Some("eks-1".to_string()),
-        resource_identifier: Some("host-1".to_string()),
-        external_mcp_server_id: Some(Uuid::new_v4()),
         secret_variable_names: vec!["SSH_KEY".to_string()],
         claim_timeout_ms: Some(45_000),
         timeout_in_ms: 15_000,
@@ -1394,8 +1387,7 @@ async fn engine_status_wire_formats_approval_helpers_and_manual_steps_are_covere
         "order": "7",
         "runnerId": "",
         "timeoutInMs": 8000.0,
-        "claimTimeoutMs": "5000",
-        "resourceAiAgentId": ""
+        "claimTimeoutMs": "5000"
     }))?;
     assert_eq!(tolerant_str_order.order, Some(7));
     assert!(tolerant_str_order.runner_id.is_none());

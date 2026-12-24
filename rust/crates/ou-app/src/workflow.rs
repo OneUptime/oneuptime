@@ -28,8 +28,8 @@ use ou_domain_incidents::policy_runs::jobs::paging_engine;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy, TrustRoots};
 use ou_jobs::PgJobQueue;
 use ou_runbook::{
-    move_approvals_before_their_steps, PgRunbookQueueDispatcher, QueuedRunbookJob,
-    RunbookQueueDispatcher, RunbookStep,
+    move_approvals_before_their_steps, read_runbook_steps, PgRunbookQueueDispatcher,
+    QueuedRunbookJob, RunbookQueueDispatcher, RunbookStep,
 };
 use ou_security::{
     CacheRateLimitStore, ClientIpResolver, ClusterKeyAuthorization, WrongClusterKeyLimit,
@@ -463,8 +463,7 @@ const WORKFLOW_RUNBOOK_NOT_QUEUED_REASON: &str =
     "OneUptime could not queue this run, so none of its steps ran. Run the runbook again.";
 
 fn build_workflow_runbook_step_executions(steps: Option<&Value>) -> Option<Value> {
-    let steps_val = steps?;
-    let parsed: Vec<RunbookStep> = serde_json::from_value(steps_val.clone()).ok()?;
+    let parsed = read_runbook_steps(steps);
     if parsed.is_empty() {
         return None;
     }

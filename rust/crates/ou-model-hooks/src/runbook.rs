@@ -688,6 +688,69 @@ fn step_display_name(step: &Map<String, Value>) -> String {
     format!("of type {ty}")
 }
 
+/// The types a person gives a runbook's step (`RunbookStepType`, without the three of the
+/// commands OneUptime AI sends itself).
+pub const RUNBOOK_STEP_TYPES: &[&str] = &[
+    "Manual",
+    "JavaScript",
+    "HttpRequest",
+    "Bash",
+    "SSH",
+    "Kubernetes",
+    "AI",
+];
+
+/// Why `steps` cannot be saved: a run could not carry one of them out. Node saved such a step
+/// and failed it in every run. The type is read as the engine reads it, by either name.
+fn get_unknown_step_refusal(steps: &Value) -> Option<String> {
+    let items = match steps {
+        Value::Null => return None,
+        Value::Array(items) => items,
+        _ => return Some("A runbook's steps are a list. Send a list of steps.".to_string()),
+    };
+    items.iter().enumerate().find_map(|(index, step)| {
+        let number = index + 1;
+        let Some(step) = step.as_object() else {
+            return Some(format!(
+                "Step {number} of this runbook is empty or is not a step. Give it a type and a title, or remove it."
+            ));
+        };
+        let name = step
+            .get("title")
+            .and_then(Value::as_str)
+            .map(js::trim)
+            .filter(|title| !title.is_empty())
+            .map_or_else(
+                || format!("Step {number} of this runbook"),
+                |title| format!("The step \"{}\"", js::slice(title, 80)),
+            );
+        let step_type = ["type", "stepType"]
+            .into_iter()
+            .filter_map(|field| step.get(field))
+            .find(|step_type| !step_type.is_null());
+        let problem = match step_type {
+            None => "has no type".to_string(),
+            Some(step_type) => {
+                if RUNBOOK_STEP_TYPES
+                    .iter()
+                    .any(|known| step_type.as_str() == Some(*known))
+                {
+                    return None;
+                }
+                let step_type = js::to_string(step_type);
+                format!(
+                    "has the type \"{}\", which a runbook's step cannot have",
+                    js::slice(&step_type, 80)
+                )
+            }
+        };
+        Some(format!(
+            "{name} {problem}. A step's type is one of: {}.",
+            RUNBOOK_STEP_TYPES.join(", ")
+        ))
+    })
+}
+
 fn get_step_secret_field_refusal(steps: &Value) -> Option<String> {
     let items = steps.as_array()?;
     for step in items {
@@ -1051,6 +1114,9 @@ impl ModelHooks for RunbookHooks {
         // Who may write a step that runs, before anything about the steps is read.
         assert_may_write_steps_that_run(&create_by.data, &create_by.props, project_id.as_deref())?;
         if let Some(steps) = create_by.data.get("steps") {
+            if let Some(refusal) = get_unknown_step_refusal(steps) {
+                return Err(DbError::BadData(refusal));
+            }
             if let Some(refusal) = get_step_secret_field_refusal(steps) {
                 return Err(DbError::BadData(refusal));
             }
@@ -1104,6 +1170,9 @@ impl ModelHooks for RunbookHooks {
             )?;
         }
         if let Some(steps) = update_by.data.get("steps").cloned() {
+            if let Some(refusal) = get_unknown_step_refusal(&steps) {
+                return Err(DbError::BadData(refusal));
+            }
             if let Some(refusal) = get_step_secret_field_refusal(&steps) {
                 return Err(DbError::BadData(refusal));
             }
@@ -1442,6 +1511,46 @@ mod tests {
         assert_eq!(get_step_credential_ids(&dup_creds).len(), 1);
         let held = [HashSet::from([id1.to_ascii_lowercase()])];
         assert_eq!(get_removed_credential_refusal(&dup_creds, &held), None);
+    }
+
+    #[test]
+    fn a_step_no_run_could_carry_out_is_refused_by_name() {
+        let kinds = "Manual, JavaScript, HttpRequest, Bash, SSH, Kubernetes, AI";
+        for step_type in RUNBOOK_STEP_TYPES {
+            let steps = json!([{ "type": step_type }, { "stepType": step_type }]);
+            assert_eq!(get_unknown_step_refusal(&steps), None);
+        }
+        for steps in [json!([]), Value::Null] {
+            assert_eq!(get_unknown_step_refusal(&steps), None);
+        }
+        for (steps, refusal) in [
+            (
+                json!([{ "type": "Bash" }, { "type": "Kubectl", "title": " Restart " }]),
+                format!("The step \"Restart\" has the type \"Kubectl\", which a runbook's step cannot have. A step's type is one of: {kinds}."),
+            ),
+            (
+                json!([{ "type": "McpProxy" }]),
+                format!("Step 1 of this runbook has the type \"McpProxy\", which a runbook's step cannot have. A step's type is one of: {kinds}."),
+            ),
+            (
+                json!([{ "type": "httprequest", "title": "Ping" }]),
+                format!("The step \"Ping\" has the type \"httprequest\", which a runbook's step cannot have. A step's type is one of: {kinds}."),
+            ),
+            (
+                json!([{ "title": "Ping", "type": null }]),
+                format!("The step \"Ping\" has no type. A step's type is one of: {kinds}."),
+            ),
+            (
+                json!([{ "type": "Bash" }, null]),
+                "Step 2 of this runbook is empty or is not a step. Give it a type and a title, or remove it.".to_string(),
+            ),
+            (
+                json!({ "0": { "type": "Bash" } }),
+                "A runbook's steps are a list. Send a list of steps.".to_string(),
+            ),
+        ] {
+            assert_eq!(get_unknown_step_refusal(&steps), Some(refusal), "{steps}");
+        }
     }
 
     #[test]

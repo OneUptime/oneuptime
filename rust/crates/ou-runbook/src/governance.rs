@@ -220,6 +220,37 @@ pub enum RunbookStepType {
 }
 
 impl RunbookStepType {
+    /// The type's name, as steps and jobs are stored with it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Manual => "Manual",
+            Self::HttpRequest => "HttpRequest",
+            Self::Ai => "AI",
+            Self::JavaScript => "JavaScript",
+            Self::Bash => "Bash",
+            Self::Ssh => "SSH",
+            Self::Kubernetes => "Kubernetes",
+            Self::Kubectl => "Kubectl",
+            Self::McpProxy => "McpProxy",
+            Self::ResourceCommand => "ResourceCommand",
+        }
+    }
+
+    /// Whether a person gives a runbook's step this type. The other three are of the commands
+    /// OneUptime AI sends itself, under its own rules, and no runbook runs them.
+    pub fn is_authored(self) -> bool {
+        match self {
+            Self::Manual
+            | Self::HttpRequest
+            | Self::Ai
+            | Self::JavaScript
+            | Self::Bash
+            | Self::Ssh
+            | Self::Kubernetes => true,
+            Self::Kubectl | Self::McpProxy | Self::ResourceCommand => false,
+        }
+    }
+
     /// Returns `true` when executed inside the server-side `ou-runbook` worker.
     pub fn is_worker_side(self) -> bool {
         matches!(self, Self::Manual | Self::HttpRequest | Self::Ai)
@@ -283,8 +314,6 @@ pub struct RunnerJob {
     pub payload: Value,
     /// Runbook variable references needed only at claim time for `Runbook` origin.
     pub secret_variable_names: Vec<String>,
-    /// External MCP server ID when `step_type == McpProxy`.
-    pub external_mcp_server_id: Option<Uuid>,
     /// Runbook inputs handed as data (`ONEUPTIME_INPUT_*` / `args.inputs`).
     pub inputs: Value,
     /// Trigger label handed as `ONEUPTIME_TRIGGER` / `args.trigger`.
@@ -322,7 +351,6 @@ impl fmt::Debug for RunnerJob {
             .field("step_type", &self.step_type)
             .field("status", &self.status)
             .field("secret_variable_names", &self.secret_variable_names)
-            .field("external_mcp_server_id", &self.external_mcp_server_id)
             .field("trigger", &self.trigger)
             .field("timeout_in_ms", &self.timeout_in_ms)
             .field("created_at", &self.created_at)

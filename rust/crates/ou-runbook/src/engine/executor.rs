@@ -461,7 +461,6 @@ impl RunbookExecutionEngine {
             payload,
             // NEVER attach project secret variable references to AI-origin jobs.
             secret_variable_names: Vec::new(),
-            external_mcp_server_id: None,
             inputs: Value::Object(Map::new()),
             trigger: None,
             timeout_in_ms: timeout_in_ms.clamp(1_000, MAX_CLAIM_TIMEOUT_MS),
@@ -558,7 +557,7 @@ impl RunbookExecutionEngine {
                     if exec.step_executions[idx].started_at.is_none() {
                         exec.step_executions[idx].started_at = Some(now);
                     }
-                    count_step(step.step_type, "waiting", Instant::now());
+                    count_step(&step.step_type, "waiting", Instant::now());
                     exec.status = RunbookExecutionStatus::WaitingForManualStep;
                     exec.next_look_at = None;
                     exec.stuck_after = None;
@@ -569,14 +568,16 @@ impl RunbookExecutionEngine {
 
                 // Each step is timed from when this pass takes it up, as Node timed it.
                 let step_started = Instant::now();
-                let result = match step.step_type {
-                    RunbookStepType::Manual => {
+                let result = match step.step_type.known() {
+                    // The step fails; what comes after it still runs where it may.
+                    None => failed_step_result(format!("Unknown step type: {}", step.step_type)),
+                    Some(RunbookStepType::Manual) => {
                         exec.step_executions[idx].status =
                             RunbookStepExecutionStatus::WaitingForManualStep;
                         if exec.step_executions[idx].started_at.is_none() {
                             exec.step_executions[idx].started_at = Some(now);
                         }
-                        count_step(step.step_type, "waiting", step_started);
+                        count_step(&step.step_type, "waiting", step_started);
                         exec.status = RunbookExecutionStatus::WaitingForManualStep;
                         exec.next_look_at = None;
                         exec.stuck_after = None;
@@ -584,11 +585,11 @@ impl RunbookExecutionEngine {
                         self.executions.write().insert(exec.id, exec.clone());
                         return Ok(exec);
                     }
-                    RunbookStepType::HttpRequest | RunbookStepType::Ai => {
+                    Some(step_type @ (RunbookStepType::HttpRequest | RunbookStepType::Ai)) => {
                         exec.step_executions[idx].status = RunbookStepExecutionStatus::Running;
                         exec.step_executions[idx].started_at = Some(now);
                         exec.stuck_after = compute_execution_stuck_after(&exec, now);
-                        let result = if step.step_type == RunbookStepType::HttpRequest {
+                        let result = if step_type == RunbookStepType::HttpRequest {
                             let http_ctx = self.build_http_step_context(&exec, &step).await;
                             self.worker_executor
                                 .execute_http_step_with_context(&http_ctx, &step)
@@ -626,7 +627,7 @@ impl RunbookExecutionEngine {
                     }
                     // A script step with nothing to run is done at once,
                     // sending nothing (dispatchToAgent's isNoOp).
-                    RunbookStepType::JavaScript | RunbookStepType::Bash
+                    Some(RunbookStepType::JavaScript | RunbookStepType::Bash)
                         if step.script.is_empty() =>
                     {
                         RunnerJobResult {
@@ -637,13 +638,7 @@ impl RunbookExecutionEngine {
                             error_message: None,
                         }
                     }
-                    RunbookStepType::JavaScript
-                    | RunbookStepType::Bash
-                    | RunbookStepType::Ssh
-                    | RunbookStepType::Kubernetes
-                    | RunbookStepType::Kubectl
-                    | RunbookStepType::McpProxy
-                    | RunbookStepType::ResourceCommand => {
+                    Some(step_type) => {
                         let claim_timeout_ms = clamp_claim_timeout_ms(step.claim_timeout_ms);
                         match self.look_at_step_job(
                             exec.id,
@@ -657,7 +652,7 @@ impl RunbookExecutionEngine {
                             StepJobLook::Unclaimed => {
                                 // Still within claim window: remain parked without blocking,
                                 // preserving the step's original `stuck_after` deadline (`A4-T6-10`).
-                                count_step(step.step_type, "waiting", step_started);
+                                count_step(&step.step_type, "waiting", step_started);
                                 exec.status = RunbookExecutionStatus::WaitingOnRunner;
                                 exec.stuck_after = prior_stuck_after
                                     .or_else(|| compute_execution_stuck_after(&exec, now));
@@ -668,7 +663,7 @@ impl RunbookExecutionEngine {
                             StepJobLook::Held => {
                                 // Claimed or Running: re-schedule check-back and stay parked,
                                 // preserving the step's original `stuck_after` deadline (`A4-T6-10`).
-                                count_step(step.step_type, "waiting", step_started);
+                                count_step(&step.step_type, "waiting", step_started);
                                 exec.status = RunbookExecutionStatus::WaitingOnRunner;
                                 exec.stuck_after = prior_stuck_after
                                     .or_else(|| compute_execution_stuck_after(&exec, now));
@@ -700,6 +695,7 @@ impl RunbookExecutionEngine {
                                         exec.project_id,
                                         exec.id,
                                         &step,
+                                        step_type,
                                     )
                                     .await
                                 {
@@ -721,12 +717,13 @@ impl RunbookExecutionEngine {
                                     .send_step_job(
                                         exec,
                                         idx,
+                                        step_type,
                                         effective_runner_id,
                                         claim_timeout_ms,
                                         now,
                                     )
                                     .await;
-                                count_step(step.step_type, "waiting", step_started);
+                                count_step(&step.step_type, "waiting", step_started);
                                 return Ok(parked);
                             }
                         }
@@ -781,18 +778,14 @@ impl RunbookExecutionEngine {
     }
 
     /// Resolves the target Runner UUID (`None` for Global Runner) or returns a refusal
-    /// message when the chosen Runner is invalid or disallowed for `step.step_type` (`A4-T6-09`).
+    /// message when the chosen Runner is invalid or disallowed for `step_type` (`A4-T6-09`).
     async fn resolve_effective_runner_for_step(
         &self,
         project_id: Uuid,
         execution_id: Uuid,
         step: &RunbookStep,
+        step_type: RunbookStepType,
     ) -> Result<Option<Uuid>, String> {
-        let uses_runner = step.step_type != RunbookStepType::ResourceCommand
-            && !(step.step_type == RunbookStepType::Kubectl && step.cluster_identifier.is_some());
-        if !uses_runner {
-            return Ok(step.runner_id);
-        }
         let picked_global_choice = step.runner_id.is_none()
             && step
                 .payload
@@ -804,7 +797,7 @@ impl RunbookExecutionEngine {
             match store
                 .resolve_step_runner_choice(
                     project_id,
-                    step.step_type,
+                    step_type,
                     step.runner_id,
                     picked_global_choice,
                 )
@@ -822,7 +815,7 @@ impl RunbookExecutionEngine {
                     Err(format!("Failed to resolve Runner for step: {err}"))
                 }
             }
-        } else if picked_global_choice && !step.step_type.is_global_runner_allowed() {
+        } else if picked_global_choice && !step_type.is_global_runner_allowed() {
             Err(
                 "This step picked a global Runner, but global Runners run JavaScript steps only. Open the step and pick one of your Runners."
                     .to_owned(),
@@ -934,7 +927,7 @@ impl RunbookExecutionEngine {
                 None
             };
             if let Some(kind) = timeout_kind {
-                let msg = describe_step_job_timeout(job, kind, claim_timeout_ms);
+                let msg = describe_step_job_timeout(job, kind);
                 job.status = RunnerJobStatus::TimedOut;
                 job.result = Some(failed_step_result(msg.clone()));
                 return StepJobLook::Finished(failed_step_result(msg));
@@ -944,7 +937,7 @@ impl RunbookExecutionEngine {
         if !claim_deadline.is_some_and(|deadline| now >= deadline) {
             return StepJobLook::Unclaimed;
         }
-        let msg = describe_step_job_timeout(job, StepJobTimeoutKind::Unclaimed, claim_timeout_ms);
+        let msg = describe_step_job_timeout(job, StepJobTimeoutKind::Unclaimed);
         job.status = RunnerJobStatus::TimedOut;
         job.result = Some(failed_step_result(msg.clone()));
         StepJobLook::Finished(failed_step_result(msg))
@@ -956,6 +949,7 @@ impl RunbookExecutionEngine {
         &self,
         mut exec: RunbookExecution,
         idx: usize,
+        step_type: RunbookStepType,
         effective_runner_id: Option<Uuid>,
         claim_timeout_ms: u64,
         now: DateTime<Utc>,
@@ -964,7 +958,7 @@ impl RunbookExecutionEngine {
         // A job no Runner of the project's own is named for goes to the
         // global Runners, which run a step for five minutes at most (Node's
         // clampGlobalRunnerExecutionTimeoutInMs).
-        let step_timeout_ms = if runs_on_global_runner(effective_runner_id, step.step_type) {
+        let step_timeout_ms = if runs_on_global_runner(effective_runner_id, step_type) {
             resolve_step_timeout_ms(step.timeout_in_ms).min(GLOBAL_RUNNER_MAX_STEP_TIMEOUT_MS)
         } else {
             resolve_step_timeout_ms(step.timeout_in_ms)
@@ -975,17 +969,16 @@ impl RunbookExecutionEngine {
             runbook_execution_id: Some(exec.id),
             runner_id: effective_runner_id,
             kubernetes_ai_agent_id: None,
-            resource_ai_agent_id: step.resource_ai_agent_id,
-            cluster_identifier: step.cluster_identifier.clone(),
-            resource_identifier: step.resource_identifier.clone(),
+            resource_ai_agent_id: None,
+            cluster_identifier: None,
+            resource_identifier: None,
             origin: RunnerJobOrigin::Runbook,
             step_id: step.id.clone(),
-            step_type: step.step_type,
+            step_type,
             status: RunnerJobStatus::Pending,
             script: step.script.clone(),
             payload: step.payload.clone(),
             secret_variable_names: step.secret_variable_names.clone(),
-            external_mcp_server_id: step.external_mcp_server_id,
             inputs: Value::Object(exec.inputs.clone()),
             trigger: Some(exec.trigger_type.as_str().to_string()),
             timeout_in_ms: step_timeout_ms,

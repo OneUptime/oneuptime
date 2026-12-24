@@ -182,7 +182,6 @@ fn what_the_runbook_server_holds_secret_is_never_printed() -> TestResult {
         script: "echo {{global.variables.DB_TOKEN}}".to_string(),
         payload: json!({}),
         secret_variable_names: vec!["DB_TOKEN".to_string()],
-        external_mcp_server_id: None,
         inputs: json!({}),
         trigger: Some("Manual".to_string()),
         timeout_in_ms: 30_000,

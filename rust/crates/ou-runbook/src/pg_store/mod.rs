@@ -5,8 +5,8 @@
 //! `"ExternalMcpServer"`, `"TelemetryIngestionKey"`, and `"RunbookSecret"`.
 
 use crate::engine::{
-    DefaultWorkerStepExecutor, PgRunbookQueueDispatcher, Runbook, RunbookExecution,
-    RunbookExecutionEngine, RunbookExecutionStatus, RunbookStep, RunbookStepExecutionState,
+    read_runbook_steps, DefaultWorkerStepExecutor, PgRunbookQueueDispatcher, Runbook,
+    RunbookExecution, RunbookExecutionEngine, RunbookExecutionStatus, RunbookStepExecutionState,
     RunbookTriggerType, RunnerConnectionStatus, WorkerStepExecutor, DEFAULT_CLAIM_TIMEOUT_MS,
 };
 use crate::governance::{
@@ -300,21 +300,6 @@ fn connection_status_from_str(raw: Option<&str>) -> RunnerConnectionStatus {
     }
 }
 
-fn step_type_to_str(step_type: RunbookStepType) -> &'static str {
-    match step_type {
-        RunbookStepType::Manual => "Manual",
-        RunbookStepType::HttpRequest => "HttpRequest",
-        RunbookStepType::Ai => "AI",
-        RunbookStepType::JavaScript => "JavaScript",
-        RunbookStepType::Bash => "Bash",
-        RunbookStepType::Ssh => "SSH",
-        RunbookStepType::Kubernetes => "Kubernetes",
-        RunbookStepType::Kubectl => "Kubectl",
-        RunbookStepType::McpProxy => "McpProxy",
-        RunbookStepType::ResourceCommand => "ResourceCommand",
-    }
-}
-
 fn step_type_from_str(raw: &str) -> RunbookStepType {
     match raw {
         "Manual" => RunbookStepType::Manual,
@@ -556,26 +541,6 @@ impl PgRunbookStore {
             return Ok(None);
         };
         let steps_json: Option<Value> = row.try_get("steps")?;
-        let steps: Vec<RunbookStep> = match steps_json {
-            Some(Value::Array(arr)) => {
-                serde_json::from_value(Value::Array(arr)).map_err(|err| {
-                    tracing::error!(
-                        runbook_id = %id,
-                        error = %err,
-                        "failed to deserialize Runbook.steps JSON from PostgreSQL"
-                    );
-                    PgRunbookStoreError::Json(err)
-                })?
-            }
-            Some(Value::Null) | None => Vec::new(),
-            Some(other) => {
-                tracing::error!(
-                    runbook_id = %id,
-                    "unexpected non-array JSON in Runbook.steps column"
-                );
-                serde_json::from_value(other)?
-            }
-        };
         Ok(Some(Runbook {
             id: row.try_get("_id")?,
             project_id: row.try_get("projectId")?,
@@ -583,7 +548,7 @@ impl PgRunbookStore {
             is_enabled: row.try_get("isEnabled")?,
             is_webhook_enabled: row.try_get("isWebhookEnabled")?,
             webhook_secret_key: self.decrypt_secret_column(row.try_get("webhookSecretKey")?),
-            steps,
+            steps: read_runbook_steps(steps_json.as_ref()),
             next_scheduled_run_at: row.try_get("scheduleNextRunAt")?,
             schedule_interval_secs: None,
         }))
@@ -717,8 +682,10 @@ impl PgRunbookStore {
         let version_i32: i32 = row.try_get("version")?;
         let step_execs_json: Option<Value> = row.try_get("stepExecutions")?;
         let step_executions: Vec<RunbookStepExecutionState> = match step_execs_json {
-            Some(Value::Array(arr)) => {
-                serde_json::from_value(Value::Array(arr)).map_err(|err| {
+            Some(Value::Array(mut states)) => {
+                // What was no object in the runbook was no step there, nor is it one here.
+                states.retain(|state| state.get("step").is_some_and(Value::is_object));
+                serde_json::from_value(Value::Array(states)).map_err(|err| {
                     tracing::error!(
                         execution_id = %exec_id,
                         error = %err,

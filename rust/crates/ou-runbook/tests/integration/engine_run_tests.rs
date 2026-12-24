@@ -49,14 +49,10 @@ fn step(id: &str, name: &str, step_type: RunbookStepType) -> RunbookStep {
     RunbookStep {
         id: id.to_string(),
         name: name.to_string(),
-        step_type,
+        step_type: step_type.into(),
         script: "echo working".to_string(),
         payload: json!({}),
         runner_id: None,
-        resource_ai_agent_id: None,
-        cluster_identifier: None,
-        resource_identifier: None,
-        external_mcp_server_id: None,
         secret_variable_names: Vec::new(),
         claim_timeout_ms: Some(5_000),
         timeout_in_ms: 10_000,
@@ -510,14 +506,11 @@ async fn an_ai_step_without_a_prompt_says_what_to_do() -> TestResult {
 #[tokio::test]
 async fn a_step_nobody_picked_up_says_who_did_not_and_what_to_do() -> TestResult {
     // RunnerJobService.describeRunnerJobTimeout, kind "unclaimed", for a
-    // runbook step: worded for the project's own agent, for the global
-    // Runners, or for an MCP proxy request.
+    // runbook step: worded for the project's own agent or for the global
+    // Runners.
     let h = harness();
     let mut global = step("check", "Check the API", RunbookStepType::JavaScript);
     global.runner_id = None;
-    let mut mcp = h.runner_step("ask", "Ask the MCP server");
-    mcp.step_type = RunbookStepType::McpProxy;
-    mcp.claim_timeout_ms = Some(12_400);
     for (step, claim_window_ms, expected) in [
         (
             h.runner_step("restart", "Restart the API"),
@@ -529,12 +522,6 @@ async fn a_step_nobody_picked_up_says_who_did_not_and_what_to_do() -> TestResult
             global,
             5_000,
             "No global Runner picked up this step before the wait window expired. The global Runners may be busy with other steps or offline. Run the runbook again, raise the step's claim timeout, or pick one of your own Runners for the step."
-                .to_string(),
-        ),
-        (
-            mcp,
-            12_400,
-            "The project's Runner did not pick up this MCP proxy request within 12s — it may be offline, restarting or busy with other work."
                 .to_string(),
         ),
     ] {

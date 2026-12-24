@@ -7,6 +7,7 @@ use crate::governance::{
     GovernanceError, HourlyAiQuotaTracker, RunbookInputsRefusal, RunbookStepType, RunnerJob,
     RunnerJobOrigin, RunnerJobResult, RunnerJobStatus, JOB_LEASE_MS,
 };
+use crate::js_json::js_truthy;
 use crate::pg_store::{PgRunbookStore, StepRunnerResolution};
 use crate::variables::{
     describe_runbook_variable_problems, fill_http_step_payload,
@@ -340,24 +341,24 @@ pub enum RunbookStepWait {
     ApprovalToContinue,
 }
 
-/// Returns `true` when `step_type` can ask for approval (every step type except `Manual`).
-pub fn can_step_type_require_approval(step_type: RunbookStepType) -> bool {
-    step_type != RunbookStepType::Manual
+/// Returns `true` when a step of `step_type` can ask for approval (every type except `Manual`).
+pub fn can_step_type_require_approval(step_type: &AuthoredStepType) -> bool {
+    step_type.is_named() && *step_type != RunbookStepType::Manual
 }
 
 /// Returns `true` when `step` asks for approval before running.
 pub fn step_requires_approval_before_running(step: &RunbookStep) -> bool {
-    can_step_type_require_approval(step.step_type) && step.require_approval_before_running
+    can_step_type_require_approval(&step.step_type) && step.require_approval_before_running
 }
 
 /// Returns `true` when `step` carries the legacy post-step `requireApproval` flag.
 pub fn has_approval_after_step(step: &RunbookStep) -> bool {
-    can_step_type_require_approval(step.step_type) && step.require_approval
+    can_step_type_require_approval(&step.step_type) && step.require_approval
 }
 
 /// Returns `true` when `step` stops the run for a person (Manual, pre-step approval, or legacy post-step approval).
 pub fn is_step_a_stop_for_a_person(step: &RunbookStep) -> bool {
-    !can_step_type_require_approval(step.step_type)
+    !can_step_type_require_approval(&step.step_type)
         || step_requires_approval_before_running(step)
         || has_approval_after_step(step)
 }
@@ -400,7 +401,7 @@ pub fn move_approvals_before_their_steps(steps: &[RunbookStep]) -> Vec<RunbookSt
             continue;
         }
         if let Some(&next_idx) = run_order.get(pos + 1) {
-            if can_step_type_require_approval(steps[next_idx].step_type) {
+            if can_step_type_require_approval(&steps[next_idx].step_type) {
                 approved_before.insert(next_idx);
             }
         } else {
@@ -434,14 +435,10 @@ pub fn move_approvals_before_their_steps(steps: &[RunbookStep]) -> Vec<RunbookSt
             read.push(RunbookStep {
                 id,
                 name: APPROVAL_AFTER_LAST_STEP_TITLE.to_string(),
-                step_type: RunbookStepType::Manual,
+                step_type: RunbookStepType::Manual.into(),
                 script: String::new(),
                 payload: json!({ "description": APPROVAL_AFTER_LAST_STEP_DESCRIPTION }),
                 runner_id: None,
-                resource_ai_agent_id: None,
-                cluster_identifier: None,
-                resource_identifier: None,
-                external_mcp_server_id: None,
                 secret_variable_names: Vec::new(),
                 claim_timeout_ms: None,
                 timeout_in_ms: DEFAULT_STEP_TIMEOUT_MS,
@@ -461,7 +458,7 @@ pub fn get_runbook_step_wait(step_exec: &RunbookStepExecutionState) -> Option<Ru
     if step_exec.status != RunbookStepExecutionStatus::WaitingForManualStep {
         return None;
     }
-    if !can_step_type_require_approval(step_exec.step.step_type) {
+    if !can_step_type_require_approval(&step_exec.step.step_type) {
         return Some(RunbookStepWait::Manual);
     }
     if step_requires_approval_before_running(&step_exec.step) && step_exec.approved_at.is_none() {
@@ -492,7 +489,7 @@ pub struct RunbookStep {
     /// Human-readable step name (`title` on the wire).
     pub name: String,
     /// Step kind (`type` on the wire).
-    pub step_type: RunbookStepType,
+    pub step_type: AuthoredStepType,
     /// Script body (`Bash`, `JavaScript`, or kubectl/SSH script).
     pub script: String,
     /// Structured step configuration (`url`, `method`, `headers`, `headersJson`, `body`,
@@ -500,14 +497,6 @@ pub struct RunbookStep {
     pub payload: Value,
     /// Target Runner ID (optional; `None` allows Global Runner for `JavaScript`).
     pub runner_id: Option<Uuid>,
-    /// Target Resource AI Agent ID when `step_type == ResourceCommand`.
-    pub resource_ai_agent_id: Option<Uuid>,
-    /// Target cluster identifier for in-cluster `Kubectl` steps.
-    pub cluster_identifier: Option<String>,
-    /// Target resource identifier for `ResourceCommand` steps.
-    pub resource_identifier: Option<String>,
-    /// External MCP server ID for `McpProxy` steps.
-    pub external_mcp_server_id: Option<Uuid>,
     /// Secret variable names referenced by this step (resolved ephemerally at claim time only).
     pub secret_variable_names: Vec<String>,
     /// Optional claim timeout override (clamped to `1s..=1h`).
@@ -550,14 +539,6 @@ fn parse_step_opt_u64(value: &Value) -> Option<u64> {
         .or_else(|| value.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
 }
 
-fn parse_step_opt_uuid(value: &Value) -> Option<Uuid> {
-    let text = value.as_str()?.trim();
-    if text.is_empty() {
-        return None;
-    }
-    Uuid::parse_str(text).ok()
-}
-
 fn parse_step_opt_runner_uuid(value: &Value) -> Option<Uuid> {
     let text = value.as_str()?.trim();
     if text.is_empty() || text.eq_ignore_ascii_case("global") {
@@ -571,9 +552,9 @@ impl Serialize for RunbookStep {
         let mut out = Map::new();
         out.insert("id".to_string(), Value::String(self.id.clone()));
         out.insert("order".to_string(), json!(self.order.unwrap_or(0)));
-        let step_type_val =
-            serde_json::to_value(self.step_type).map_err(serde::ser::Error::custom)?;
-        out.insert("type".to_string(), step_type_val);
+        if let Some(step_type) = self.step_type.saved() {
+            out.insert("type".to_string(), step_type.clone());
+        }
         out.insert("title".to_string(), Value::String(self.name.clone()));
 
         let mut config = match &self.payload {
@@ -609,18 +590,6 @@ impl Serialize for RunbookStep {
             config.remove("claimTimeoutMs");
             config.insert("claimTimeoutInMs".to_string(), json!(claim_timeout_ms));
         }
-        if let Some(id) = self.resource_ai_agent_id {
-            config.insert("resourceAiAgentId".to_string(), json!(id));
-        }
-        if let Some(ref cid) = self.cluster_identifier {
-            config.insert("clusterIdentifier".to_string(), Value::String(cid.clone()));
-        }
-        if let Some(ref rid) = self.resource_identifier {
-            config.insert("resourceIdentifier".to_string(), Value::String(rid.clone()));
-        }
-        if let Some(id) = self.external_mcp_server_id {
-            config.insert("externalMcpServerId".to_string(), json!(id));
-        }
         if !self.secret_variable_names.is_empty() {
             config.insert(
                 "secretVariableNames".to_string(),
@@ -648,10 +617,38 @@ impl Serialize for RunbookStep {
 
 impl<'de> Deserialize<'de> for RunbookStep {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = Value::deserialize(deserializer)?;
-        let Some(obj) = value.as_object() else {
-            return Err(de::Error::custom("runbook step must be a JSON object"));
-        };
+        let saved = Value::deserialize(deserializer)?;
+        Self::read(&saved).ok_or_else(|| de::Error::custom("runbook step must be a JSON object"))
+    }
+}
+
+/// The steps a runbook's stored `steps` hold. A step is whatever a save, an import or an older
+/// version wrote: it is read as it stands and judged when its run reaches it, so that one odd
+/// step keeps no other from running. What is no object is no step, and `steps` that are no list
+/// hold none.
+pub fn read_runbook_steps(saved: Option<&Value>) -> Vec<RunbookStep> {
+    saved
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(RunbookStep::read)
+        .collect()
+}
+
+/// A script as a job carries it: text as it stands, nothing for a missing or falsy value, and
+/// anything else as its text, which runs and fails like any other wrong script.
+fn read_script(saved: Option<&Value>) -> String {
+    match saved.filter(|value| js_truthy(Some(value))) {
+        None => String::new(),
+        Some(Value::String(script)) => script.clone(),
+        Some(other) => other.to_string(),
+    }
+}
+
+impl RunbookStep {
+    /// Reads one stored step; `None` for what is no object.
+    fn read(saved: &Value) -> Option<Self> {
+        let obj = saved.as_object()?;
 
         let id = obj
             .get("id")
@@ -664,17 +661,15 @@ impl<'de> Deserialize<'de> for RunbookStep {
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
             .or_else(|| obj.get("name").and_then(Value::as_str))
-            .or_else(|| obj.get("title").and_then(Value::as_str))
             .unwrap_or("")
             .to_string();
 
-        let step_type_val = obj
-            .get("type")
-            .filter(|v| !v.is_null())
-            .or_else(|| obj.get("stepType").filter(|v| !v.is_null()))
-            .ok_or_else(|| de::Error::missing_field("type"))?;
-        let step_type: RunbookStepType =
-            serde_json::from_value(step_type_val.clone()).map_err(de::Error::custom)?;
+        let step_type = AuthoredStepType::read(
+            obj.get("type")
+                .filter(|v| !v.is_null())
+                .or_else(|| obj.get("stepType").filter(|v| !v.is_null()))
+                .or_else(|| obj.get("type")),
+        );
 
         let config_obj = obj.get("config").and_then(Value::as_object);
 
@@ -698,18 +693,14 @@ impl<'de> Deserialize<'de> for RunbookStep {
                 .or_insert_with(|| instructions.clone());
         }
 
-        let script = obj
-            .get("script")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                config_obj
-                    .and_then(|c| c.get("script"))
-                    .and_then(Value::as_str)
-            })
-            .or_else(|| obj.get("script").and_then(Value::as_str))
-            .unwrap_or("")
-            .to_string();
+        let script = [
+            obj.get("script"),
+            config_obj.and_then(|config| config.get("script")),
+        ]
+        .into_iter()
+        .map(read_script)
+        .find(|script| !script.is_empty())
+        .unwrap_or_default();
 
         let runner_id = obj
             .get("runnerId")
@@ -724,48 +715,6 @@ impl<'de> Deserialize<'de> for RunbookStep {
                 config_obj
                     .and_then(|c| c.get("runnerId"))
                     .and_then(parse_step_opt_runner_uuid)
-            });
-
-        let resource_ai_agent_id = obj
-            .get("resourceAiAgentId")
-            .and_then(parse_step_opt_uuid)
-            .or_else(|| {
-                config_obj
-                    .and_then(|c| c.get("resourceAiAgentId"))
-                    .and_then(parse_step_opt_uuid)
-            });
-
-        let cluster_identifier = obj
-            .get("clusterIdentifier")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                config_obj
-                    .and_then(|c| c.get("clusterIdentifier"))
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-            })
-            .map(ToOwned::to_owned);
-
-        let resource_identifier = obj
-            .get("resourceIdentifier")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                config_obj
-                    .and_then(|c| c.get("resourceIdentifier"))
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-            })
-            .map(ToOwned::to_owned);
-
-        let external_mcp_server_id = obj
-            .get("externalMcpServerId")
-            .and_then(parse_step_opt_uuid)
-            .or_else(|| {
-                config_obj
-                    .and_then(|c| c.get("externalMcpServerId"))
-                    .and_then(parse_step_opt_uuid)
             });
 
         let secret_variable_names = obj
@@ -805,45 +754,31 @@ impl<'de> Deserialize<'de> for RunbookStep {
             })
             .unwrap_or(DEFAULT_STEP_TIMEOUT_MS);
 
-        let continue_on_error = obj
-            .get("continueOnFailure")
-            .or_else(|| obj.get("continueOnError"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        // Read as JavaScript reads it, so that a "true" an older editor wrote is on. The two
+        // approvals are on only when they are exactly `true`.
+        let continue_on_error = js_truthy(
+            obj.get("continueOnFailure")
+                .or_else(|| obj.get("continueOnError")),
+        );
+        let is_on = |flag: &str| obj.get(flag) == Some(&Value::Bool(true));
 
-        let order = obj
-            .get("order")
-            .filter(|v| !v.is_null())
-            .and_then(parse_step_opt_i64);
-
-        let require_approval_before_running = obj
-            .get("requireApprovalBeforeRunning")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-
-        let require_approval = obj
-            .get("requireApproval")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-
-        Ok(Self {
+        Some(Self {
             id,
             name,
             step_type,
             script,
             payload: Value::Object(payload_map),
             runner_id,
-            resource_ai_agent_id,
-            cluster_identifier,
-            resource_identifier,
-            external_mcp_server_id,
             secret_variable_names,
             claim_timeout_ms,
             timeout_in_ms,
             continue_on_error,
-            order,
-            require_approval_before_running,
-            require_approval,
+            order: obj
+                .get("order")
+                .filter(|v| !v.is_null())
+                .and_then(parse_step_opt_i64),
+            require_approval_before_running: is_on("requireApprovalBeforeRunning"),
+            require_approval: is_on("requireApproval"),
         })
     }
 }
@@ -1194,10 +1129,12 @@ pub enum EngineError {
 mod backends;
 mod executor;
 mod jobs_and_sweeps;
+mod step_type;
 
 use backends::failed_step_result;
 pub use backends::*;
 use jobs_and_sweeps::*;
+pub use step_type::AuthoredStepType;
 
 // ============================================================================
 // RunbookExecutionEngine

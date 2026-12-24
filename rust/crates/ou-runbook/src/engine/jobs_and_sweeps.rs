@@ -577,25 +577,19 @@ pub(super) fn compute_execution_stuck_after(
         return Some(written_at + ChronoDuration::milliseconds(STUCK_EXECUTION_GRACE_MS as i64));
     };
     let step = &step_exec.step;
-    let max_runtime_ms = match step.step_type {
-        RunbookStepType::JavaScript
-        | RunbookStepType::Bash
-        | RunbookStepType::Ssh
-        | RunbookStepType::Kubernetes
-        | RunbookStepType::Kubectl
-        | RunbookStepType::McpProxy
-        | RunbookStepType::ResourceCommand => {
+    let max_runtime_ms = match step.step_type.known() {
+        None | Some(RunbookStepType::Manual) => 0,
+        Some(RunbookStepType::HttpRequest) => resolve_step_timeout_ms(step.timeout_in_ms),
+        Some(RunbookStepType::Ai) => MAX_STEP_TIMEOUT_MS,
+        Some(step_type) => {
             let claim_ms = clamp_claim_timeout_ms(step.claim_timeout_ms);
-            let exec_ms = if runs_on_global_runner(step.runner_id, step.step_type) {
+            let exec_ms = if runs_on_global_runner(step.runner_id, step_type) {
                 resolve_step_timeout_ms(step.timeout_in_ms).min(GLOBAL_RUNNER_MAX_STEP_TIMEOUT_MS)
             } else {
                 resolve_step_timeout_ms(step.timeout_in_ms)
             };
             claim_ms.saturating_add(exec_ms)
         }
-        RunbookStepType::HttpRequest => resolve_step_timeout_ms(step.timeout_in_ms),
-        RunbookStepType::Manual => 0,
-        RunbookStepType::Ai => MAX_STEP_TIMEOUT_MS,
     };
     let anchor = step_exec.started_at.unwrap_or(written_at);
     Some(
@@ -613,11 +607,7 @@ fn describe_seconds(ms: u64) -> String {
 
 /// Why a runbook step's job timed out, matching Node's `describeRunnerJobTimeout`
 /// (`RunnerJobService.ts`, `A4-T6-10`).
-pub(super) fn describe_step_job_timeout(
-    job: &RunnerJob,
-    kind: StepJobTimeoutKind,
-    claim_timeout_ms: u64,
-) -> String {
+pub(super) fn describe_step_job_timeout(job: &RunnerJob, kind: StepJobTimeoutKind) -> String {
     if runs_on_global_runner(job.runner_id, job.step_type) {
         return match kind {
             StepJobTimeoutKind::Unclaimed => "No global Runner picked up this step before the wait window expired. The global Runners may be busy with other steps or offline. Run the runbook again, raise the step's claim timeout, or pick one of your own Runners for the step.".to_string(),
@@ -626,19 +616,6 @@ pub(super) fn describe_step_job_timeout(
                 "This step did not finish within its execution timeout ({}) on a global Runner, which runs a step for {} minutes at most. Make the script finish sooner, raise the step's timeout, or pick one of your own Runners for the step.",
                 describe_seconds(job.timeout_in_ms),
                 GLOBAL_RUNNER_MAX_STEP_TIMEOUT_MS / 60_000
-            ),
-        };
-    }
-    if job.step_type == RunbookStepType::McpProxy {
-        return match kind {
-            StepJobTimeoutKind::Unclaimed => format!(
-                "The project's Runner did not pick up this MCP proxy request within {} — it may be offline, restarting or busy with other work.",
-                describe_seconds(claim_timeout_ms)
-            ),
-            StepJobTimeoutKind::LeaseExpired => "The project's Runner stopped responding while proxying this MCP request — it may have restarted or lost its connection.".to_string(),
-            StepJobTimeoutKind::Overall => format!(
-                "The project's Runner did not report a result for this MCP proxy request within {}.",
-                describe_seconds(job.timeout_in_ms)
             ),
         };
     }
@@ -677,27 +654,16 @@ pub(super) fn count_execution_pass(
     );
 }
 
-/// A step's type as Node names it (`RunbookStepType`): `HttpRequest`, `AI`, `SSH` and the rest.
-pub(super) fn step_type_name(step_type: RunbookStepType) -> String {
-    match serde_json::to_value(step_type) {
-        Ok(Value::String(name)) => name,
-        _ => "unknown".to_string(),
-    }
-}
-
 /// A step counted in OneUptime's own metrics (`recordStepMetric`): by its type and `outcome`
 /// (`completed`, `failed`, or `waiting` for a person or a runner), timed from `started`, when
 /// the pass took the step up.
-pub(super) fn count_step(step_type: RunbookStepType, outcome: &str, started: Instant) {
-    let step_type = step_type_name(step_type);
+pub(super) fn count_step(step_type: &AuthoredStepType, outcome: &str, started: Instant) {
+    let step_type = step_type.known().map_or("unknown", RunbookStepType::name);
     automation::record(
         &automation::RUNBOOK_STEP_COUNT,
         &automation::RUNBOOK_STEP_DURATION,
         started.elapsed().as_secs_f64() * 1000.0,
-        &[
-            ("runbook.step.type", step_type.as_str()),
-            ("outcome", outcome),
-        ],
+        &[("runbook.step.type", step_type), ("outcome", outcome)],
     );
 }
 
@@ -709,7 +675,7 @@ pub(super) fn record_step_result(
     started: Instant,
 ) {
     count_step(
-        state.step.step_type,
+        &state.step.step_type,
         if result.success {
             "completed"
         } else {

@@ -202,11 +202,9 @@ pub(super) async fn prepare_mcp_proxy_claim(
             return Err(AI_COMMANDS_OFF_CLAIM_MESSAGE.to_string());
         }
     }
-    let server_id = job.external_mcp_server_id.or_else(|| {
-        field("serverId")
-            .and_then(Value::as_str)
-            .and_then(|id| Uuid::parse_str(id.trim()).ok())
-    });
+    let server_id = field("serverId")
+        .and_then(Value::as_str)
+        .and_then(|id| Uuid::parse_str(id.trim()).ok());
     let Some(server_id) = server_id else {
         return Err(MCP_PROXY_INVALID_SERVER_MESSAGE.to_string());
     };

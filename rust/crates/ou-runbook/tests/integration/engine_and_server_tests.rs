@@ -16,7 +16,7 @@ use ou_runbook::{
     ManualStepAction, PgRunbookQueueDispatcher, QueuedRunbookJob, RegisteredKubernetesAiAgent,
     RegisteredResourceAiAgent, RegisteredRunner, Runbook, RunbookExecutionEngine,
     RunbookExecutionStatus, RunbookServerState, RunbookStep, RunbookStepExecutionStatus,
-    RunbookStepType, RunbookTriggerType, RunnerCapabilitySet, RunnerConnectionStatus,
+    RunbookStepType, RunbookTriggerType, RunnerCapabilitySet, RunnerConnectionStatus, RunnerJob,
     RunnerJobOrigin, RunnerJobResult, RunnerJobStatus, ServerSecurityConfig, StartRunbookRequest,
     WorkerStepExecutor as _, DATA_OBSERVABILITY_NOT_SERVED_MESSAGE, DEFAULT_CLAIM_TIMEOUT_MS,
     MAX_CLAIM_TIMEOUT_MS, MIN_CLAIM_TIMEOUT_MS, RUNBOOK_INPUTS_MAX_BYTES,
@@ -38,14 +38,10 @@ fn make_step(id: &str, step_type: RunbookStepType) -> RunbookStep {
     RunbookStep {
         id: id.to_string(),
         name: format!("step-{id}"),
-        step_type,
+        step_type: step_type.into(),
         script: String::new(),
         payload: json!({}),
         runner_id: None,
-        resource_ai_agent_id: None,
-        cluster_identifier: None,
-        resource_identifier: None,
-        external_mcp_server_id: None,
         secret_variable_names: Vec::new(),
         claim_timeout_ms: None,
         timeout_in_ms: 30_000,
@@ -53,6 +49,40 @@ fn make_step(id: &str, step_type: RunbookStepType) -> RunbookStep {
         order: None,
         require_approval_before_running: false,
         require_approval: false,
+    }
+}
+
+/// A job for `runner_id` that no runbook's step can send, as OneUptime sends it itself.
+fn job_of_oneuptime(
+    project_id: Uuid,
+    runner_id: Uuid,
+    step_type: RunbookStepType,
+    payload: Value,
+) -> RunnerJob {
+    RunnerJob {
+        job_id: Uuid::new_v4(),
+        project_id,
+        runbook_execution_id: None,
+        runner_id: Some(runner_id),
+        kubernetes_ai_agent_id: None,
+        resource_ai_agent_id: None,
+        cluster_identifier: None,
+        resource_identifier: None,
+        origin: RunnerJobOrigin::Runbook,
+        step_id: "own-1".to_string(),
+        step_type,
+        status: RunnerJobStatus::Pending,
+        script: String::new(),
+        payload,
+        secret_variable_names: Vec::new(),
+        inputs: json!({}),
+        trigger: None,
+        timeout_in_ms: 30_000,
+        created_at: Utc::now(),
+        claimed_at: None,
+        lease_expires_at: None,
+        resolved_secret_values: Vec::new(),
+        result: None,
     }
 }
 
@@ -1027,41 +1057,17 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
     assert!(hdrs_dup.contains_key(header::RETRY_AFTER));
 
     // Ephemeral secret omission: Runbook job on k8s-agent runner NEVER resolves project secrets!
-    let rb_k8s_id = Uuid::new_v4();
-    let mut k8s_step = make_step("k1", RunbookStepType::Kubectl);
-    k8s_step.runner_id = Some(k8s_runner_id);
-    k8s_step.cluster_identifier = Some("eks-prod".to_string());
-    k8s_step.script = "kubectl get pods # {{variables.TOP_SECRET}}".to_string();
-    k8s_step.secret_variable_names = vec!["TOP_SECRET".to_string()];
-    engine.upsert_runbook(Runbook {
-        id: rb_k8s_id,
+    let mut k8s_job = job_of_oneuptime(
         project_id,
-        name: "K8s Secret Omission".to_string(),
-        is_enabled: true,
-        is_webhook_enabled: false,
-        webhook_secret_key: None,
-        steps: vec![k8s_step],
-        next_scheduled_run_at: None,
-        schedule_interval_secs: None,
-    });
-    let k8s_exec = engine
-        .start_execution(
-            StartRunbookRequest {
-                runbook_id: rb_k8s_id,
-                project_id,
-                trigger_type: RunbookTriggerType::Manual,
-                trigger_details: None,
-                inputs_body: None,
-                raw_body_len: None,
-                incident_id: None,
-                alert_id: None,
-                scheduled_maintenance_id: None,
-                triggered_by_user_id: None,
-            },
-            Utc::now(),
-        )
-        .await?;
-    let _ = engine.run_execution(k8s_exec.id, Utc::now()).await?;
+        k8s_runner_id,
+        RunbookStepType::Kubectl,
+        json!({}),
+    );
+    k8s_job.cluster_identifier = Some("eks-prod".to_string());
+    k8s_job.script = "kubectl get pods # {{variables.TOP_SECRET}}".to_string();
+    k8s_job.secret_variable_names = vec!["TOP_SECRET".to_string()];
+    let k8s_job_id = k8s_job.job_id;
+    engine.upsert_job(k8s_job, None);
 
     let (st_kclaim, _, kclaim_body) = send_req(
         &app,
@@ -1079,6 +1085,7 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
     )
     .await?;
     assert_eq!(st_kclaim, StatusCode::OK);
+    assert_eq!(kclaim_body["job"]["jobId"], k8s_job_id.to_string());
     // Secret MUST NOT be substituted for k8s-agent runner!
     assert!(!kclaim_body["job"]["script"]
         .as_str()
@@ -1155,39 +1162,15 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
     assert_eq!(st_404, StatusCode::NOT_FOUND);
 
     // McpProxy credential injection on Project Runner
-    let rb_mcp = Uuid::new_v4();
-    let mut mcp_step = make_step("mcp1", RunbookStepType::McpProxy);
-    mcp_step.runner_id = Some(proj_runner_id);
-    mcp_step.external_mcp_server_id = Some(mcp_id);
-    engine.upsert_runbook(Runbook {
-        id: rb_mcp,
-        project_id,
-        name: "MCP Step".to_string(),
-        is_enabled: true,
-        is_webhook_enabled: false,
-        webhook_secret_key: None,
-        steps: vec![mcp_step],
-        next_scheduled_run_at: None,
-        schedule_interval_secs: None,
-    });
-    let mcp_exec = engine
-        .start_execution(
-            StartRunbookRequest {
-                runbook_id: rb_mcp,
-                project_id,
-                trigger_type: RunbookTriggerType::Manual,
-                trigger_details: None,
-                inputs_body: None,
-                raw_body_len: None,
-                incident_id: None,
-                alert_id: None,
-                scheduled_maintenance_id: None,
-                triggered_by_user_id: None,
-            },
-            Utc::now(),
-        )
-        .await?;
-    let _ = engine.run_execution(mcp_exec.id, Utc::now()).await?;
+    engine.upsert_job(
+        job_of_oneuptime(
+            project_id,
+            proj_runner_id,
+            RunbookStepType::McpProxy,
+            json!({ "serverId": mcp_id.to_string() }),
+        ),
+        None,
+    );
     let (st_mclaim, _, mclaim_body) = send_req(
         &app,
         Method::POST,
@@ -2011,12 +1994,11 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
     let mut ssh_pin = make_step("sp", RunbookStepType::Ssh);
     ssh_pin.runner_id = Some(runner_id);
     ssh_pin.payload = json!({ "hostKey": "SHA256:abc", "script": "uptime" });
-    let mut mcp_s = make_step("mp", RunbookStepType::McpProxy);
-    mcp_s.runner_id = Some(runner_id);
 
-    for step in [k_script, ssh_pin, mcp_s] {
+    let mut gated_types = Vec::new();
+    for step in [k_script, ssh_pin] {
         let rb_fg = Uuid::new_v4();
-        let st_type = step.step_type;
+        gated_types.extend(step.step_type.known());
         engine.upsert_runbook(Runbook {
             id: rb_fg,
             project_id,
@@ -2046,6 +2028,14 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
             )
             .await?;
         let _ = engine.run_execution(ex_fg.id, now).await?;
+    }
+    engine.upsert_job(
+        job_of_oneuptime(project_id, runner_id, RunbookStepType::McpProxy, json!({})),
+        None,
+    );
+    gated_types.push(RunbookStepType::McpProxy);
+    assert_eq!(gated_types.len(), 3);
+    for st_type in gated_types {
         // Claim with EMPTY `features: []` -> server refuses & returns `{ job: null }`!
         let (st, _, body) = send_req(
             &app,
