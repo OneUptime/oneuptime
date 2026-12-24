@@ -167,6 +167,29 @@ async fn every_series_of_a_metric_query_is_judged() -> TestResult {
     Ok(())
 }
 
+/// Issue #18345: of the hosts that do not meet a criteria, the log is about the first that it can
+/// say more of than its value.
+#[tokio::test]
+async fn the_log_names_a_series_that_was_left_out_at_some_minute() -> TestResult {
+    let hosts = [("fine", 10.0), ("flapping", 95.0), ("late", 20.0)];
+    let mut check = metric_of_hosts(hosts.map(|(host, value)| (host.to_string(), vec![value; 5])));
+    check["seriesBreakdown"][1]["aggregatedResults"][0]["notReturned"] =
+        json!({ "lastAt": "2026-12-25T10:01:07Z", "times": 1 });
+    let mut filters = above(90);
+    filters[0]["metricMonitorOptions"] = json!({ "metricAggregationType": "All Values" });
+    let step = step_with(&[("critical", "offline", filters)]);
+    let (verdict, summary) = judge("Metrics", &step, &check).await?;
+
+    assert!(hosts_met(&verdict).is_empty());
+    let [of_critical] = &summary.criteria_results[..] else {
+        return Err("the log of one criteria".into());
+    };
+    let message = &of_critical.filters[0].message;
+    let named = "The expression did not return the series host=flapping at 2026-12-25 10:01:07 UTC";
+    assert!(message.starts_with(named), "{message}");
+    Ok(())
+}
+
 /// The groups a log search says are resolved each close a record: none is left out.
 #[tokio::test]
 async fn every_group_of_a_log_search_is_judged_and_every_resolved_one_is_kept() -> TestResult {
