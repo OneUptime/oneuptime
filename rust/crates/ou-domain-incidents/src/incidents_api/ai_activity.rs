@@ -1,6 +1,12 @@
 //! `IncidentAlertAiActivityAPI` and related HTTP route handlers.
 
 use super::*;
+use crate::ai_activity::{canonical_log_kind, outcomes_window_start, AI_INSIGHTS_MAX_PREVENTIVE};
+use crate::ai_outcomes_data_security::{any_of, date_of, id_of, text_of, window_query};
+use crate::state::{AiActivityStoreExtras, AiHeldPageRow, AiPreventiveInsightRow};
+use ou_db_pg::ai_run_privacy::{AiRunCondition, AiRunReader};
+use ou_db_pg::table_permission::check_model_permissions;
+use ou_db_pg::ScopePredicate;
 
 pub(super) const AUTO_REMEDIATION_SUGGESTION_READ: TableAccess = TableAccess::from_ir(
     ir_table_permissions::AUTO_REMEDIATION_SUGGESTION,
@@ -36,18 +42,36 @@ pub(super) const CODE_REPOSITORY_READ: TableAccess = TableAccess::from_ir(
 pub(super) const SERVICE_READ: TableAccess =
     TableAccess::from_ir(ir_table_permissions::SERVICE, DatabaseRequestType::Read);
 
+/// The states of a finding of AI Insights that is still open.
+const OPEN_FINDING_STATUSES: [&str; 3] = ["Detected", "ActionRequired", "FixOpened"];
+
+/// `props` as they read in `project_id` alone.
+fn in_project(props: &InteractionProps, project_id: &str) -> InteractionProps {
+    InteractionProps {
+        tenant_id: Some(project_id.to_string()),
+        is_multi_tenant_request: false,
+        ..props.clone()
+    }
+}
+
 /// Computes the caller's read permissions across all tables consulted by AI Activity readers.
 pub(super) fn ai_activity_access_for(
     props: &InteractionProps,
     project_id: &str,
 ) -> AiActivityAccess {
+    // On-call and pull requests come with some plans only.
+    let reader = in_project(props, project_id);
+    let is_held_and_on_plan = |read: &TableAccess| {
+        read.is_held(props, project_id)
+            && check_model_permissions(&read.model, &reader, read.op).is_ok()
+    };
     AiActivityAccess {
         can_read_incidents: INCIDENT_READ.is_held(props, project_id),
         can_read_alerts: ALERT_READ.is_held(props, project_id),
         can_read_fixes: AUTO_REMEDIATION_SUGGESTION_READ.is_held(props, project_id),
         can_read_commands: RUNNER_JOB_READ.is_held(props, project_id),
-        can_read_pages: ONCALL_EXECUTION_LOG_READ.is_held(props, project_id),
-        can_read_pull_requests: AI_AGENT_TASK_PULL_REQUEST_READ.is_held(props, project_id),
+        can_read_pages: is_held_and_on_plan(&ONCALL_EXECUTION_LOG_READ),
+        can_read_pull_requests: is_held_and_on_plan(&AI_AGENT_TASK_PULL_REQUEST_READ),
         can_read_models: LLM_LOG_READ.is_held(props, project_id),
         can_read_preventive_insights: AI_INSIGHT_READ.is_held(props, project_id),
         can_read_monitors: MONITOR_READ.is_held(props, project_id),
@@ -69,9 +93,8 @@ pub(super) fn ai_subject_read_access(subject_kind: &str) -> &'static TableAccess
 }
 
 /// Builds the map of incidents and alerts in `project_id` that the caller may read, as Node's AI
-/// readers read them with the caller's props: their table permissions, private records and, on
-/// a server with the app's database service, everything else that service checks - labels and
-/// what the caller owns ([`readable_ids_through_service`]).
+/// readers read them with the caller's props: their table permissions, private records, labels and
+/// what the caller owns ([`readable_rows`]).
 pub(super) async fn readable_ai_subjects(
     state: &IncidentsDomainState,
     props: &InteractionProps,
@@ -79,7 +102,6 @@ pub(super) async fn readable_ai_subjects(
     access: AiActivityAccess,
 ) -> Result<HashMap<(String, String), ReadableSubject>, DomainError> {
     let teams = caller_teams(state, props, project_id).await;
-    let service = state.record_service();
     let mut subjects: HashMap<(String, String), ReadableSubject> = HashMap::new();
     if access.can_read_incidents {
         let incidents: Vec<_> = state
@@ -90,12 +112,10 @@ pub(super) async fn readable_ai_subjects(
             .filter(|inc| can_access_related_record(&inc.privacy, project_id, props, &teams))
             .collect();
         let ids = incidents.iter().map(|inc| inc.id.to_lowercase()).collect();
-        let readable =
-            readable_ids_through_service(service.as_deref(), props, project_id, "Incident", ids)
-                .await?;
+        let readable = readable_rows(state, props, project_id, &INCIDENT_READ, ids).await?;
         for inc in incidents {
             let s = ReadableSubject::from_incident(&inc);
-            if readable.as_ref().is_none_or(|ids| ids.contains(&s.id)) {
+            if readable.contains(&s.id) {
                 subjects.insert(("incident".to_string(), s.id.clone()), s);
             }
         }
@@ -109,12 +129,10 @@ pub(super) async fn readable_ai_subjects(
             .filter(|alert| can_access_related_record(&alert.privacy, project_id, props, &teams))
             .collect();
         let ids = alerts.iter().map(|alert| alert.id.to_lowercase()).collect();
-        let readable =
-            readable_ids_through_service(service.as_deref(), props, project_id, "Alert", ids)
-                .await?;
+        let readable = readable_rows(state, props, project_id, &ALERT_READ, ids).await?;
         for alert in alerts {
             let s = ReadableSubject::from_alert(&alert);
-            if readable.as_ref().is_none_or(|ids| ids.contains(&s.id)) {
+            if readable.contains(&s.id) {
                 subjects.insert(("alert".to_string(), s.id.clone()), s);
             }
         }
@@ -122,80 +140,270 @@ pub(super) async fn readable_ai_subjects(
     Ok(subjects)
 }
 
-/// The ids of `ids` (lower-cased) of `table` the caller may read, read through the app's
-/// database service with their props - labels, what they own and private records included - as
-/// Node's AI readers read the incidents and alerts their entries are about
-/// (`IncidentService.findBy` under the caller's props). A read refused for permission or plan
-/// reads none. `None` on a server without the service (the in-memory stores), where the
-/// store's own privacy check stands alone.
-pub(super) async fn readable_ids_through_service(
-    service: Option<&PgService>,
+/// A read of `columns` of the project's rows that `query` names, by `props`.
+fn read_in_project<const N: usize>(
     props: &InteractionProps,
     project_id: &str,
+    query: [(&str, Value); N],
+    columns: &[&str],
+) -> FindBy {
+    let mut asked = Map::from_iter([("projectId".to_string(), json!(project_id))]);
+    asked.extend(query.map(|(column, value)| (column.to_string(), value)));
+    let mut read = FindBy::new(asked, in_project(props, project_id));
+    let select = columns
+        .iter()
+        .map(|column| ((*column).to_string(), Value::Bool(true)));
+    read.select = Some(select.collect());
+    read
+}
+
+/// The newest `limit` rows that `read` finds, by `column`.
+fn newest_first(mut read: FindBy, column: &str, limit: usize) -> FindBy {
+    read.sort = Some(Map::from_iter([(column.to_string(), json!("DESC"))]));
+    read.limit = u32::try_from(limit).unwrap_or(u32::MAX);
+    read
+}
+
+/// The rows of `table` that `read` finds through the server's record service, which holds a read to
+/// what its reader may see: the permissions of their role, the labels and the ownership it is
+/// limited to, and private records. None where their role or the project's plan reads none of them
+/// (`readIfPermitted` of Node's AI readers).
+async fn permitted_rows(
+    service: &PgService,
     table: &str,
-    ids: Vec<String>,
-) -> Result<Option<HashSet<String>>, DomainError> {
-    let Some(service) = service else {
-        return Ok(None);
-    };
-    if ids.is_empty() {
-        return Ok(Some(HashSet::new()));
-    }
-    let descriptor = find_table(table)
+    read: FindBy,
+) -> Result<Vec<PgRow>, DomainError> {
+    let table = find_table(table)
         .ok_or_else(|| DomainError::Internal(format!("The schema has no table {table}.")))?;
-    let limit = u32::try_from(ids.len()).unwrap_or(u32::MAX);
-    let query = Map::from_iter([
-        ("projectId".to_string(), json!(project_id)),
-        (
-            "_id".to_string(),
-            json!({ "_type": "Includes", "value": ids }),
-        ),
-    ]);
-    let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
-    match service
-        .find_by(
-            descriptor,
-            query,
-            Some(&select),
-            None,
-            0,
-            limit,
-            props,
-            false,
-        )
-        .await
-    {
-        Ok(found) => Ok(Some(
-            found
-                .rows
-                .iter()
-                .filter_map(|row| row.get("_id").and_then(ou_db_pg::relation_id::read))
-                .map(|id| id.to_lowercase())
-                .collect(),
-        )),
-        Err(DbError::NotAuthorized(_) | DbError::PaymentRequired(_)) => Ok(Some(HashSet::new())),
+    match service.find_with(table, read).await {
+        Ok(found) => Ok(found.rows),
+        Err(DbError::NotAuthorized(_) | DbError::PaymentRequired(_)) => Ok(Vec::new()),
         Err(error) => Err(error.into()),
     }
 }
 
-/// The project's AI log entries whose incident/alert subject is in `subjects`.
-pub(super) async fn readable_ai_logs(
+/// The ids of `rows`, lower-cased.
+fn ids_of(rows: &[PgRow]) -> HashSet<String> {
+    rows.iter()
+        .filter_map(|row| id_of(row.get("_id")))
+        .collect()
+}
+
+/// Those of `ids` (lower-cased) whose rows of the table `read` is about the caller may read. In a
+/// store without a record service (in memory) their role alone decides.
+async fn readable_rows(
     state: &IncidentsDomainState,
+    props: &InteractionProps,
+    project_id: &str,
+    read: &TableAccess,
+    ids: Vec<String>,
+) -> Result<HashSet<String>, DomainError> {
+    if ids.is_empty() || !read.is_held(props, project_id) {
+        return Ok(HashSet::new());
+    }
+    let Some(service) = pg_service_for_request(state) else {
+        return Ok(ids.into_iter().collect());
+    };
+    let mut by_id = read_in_project(props, project_id, [("_id", any_of(&ids))], &["_id"]);
+    by_id.limit = u32::try_from(ids.len()).unwrap_or(u32::MAX);
+    let rows = permitted_rows(&service, read.model.table_name, by_id).await?;
+    Ok(ids_of(&rows))
+}
+
+/// Those of `tasks` (ids of AI runs, lower-cased) that are Code tasks the caller may read as Code
+/// lists them (`AIRunOutputReadFilter.applyToRunRow`): none that carries a private incident or
+/// alert they do not see. Whoever reads the incident or alert a task is about needs no permission
+/// for AI runs.
+async fn readable_fix_tasks(
+    state: &IncidentsDomainState,
+    props: &InteractionProps,
+    project_id: &str,
+    tasks: Vec<String>,
+) -> Result<HashSet<String>, DomainError> {
+    let Some(service) = pg_service_for_request(state) else {
+        return Ok(tasks.into_iter().collect());
+    };
+    if tasks.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let root = InteractionProps::root();
+    let mut by_id = read_in_project(&root, project_id, [("_id", any_of(&tasks))], &["_id"]);
+    by_id.limit = u32::try_from(tasks.len()).unwrap_or(u32::MAX);
+    let reader = AiRunReader::of(&in_project(props, project_id));
+    by_id.narrowed_by = vec![ScopePredicate::AiRun(AiRunCondition::Run(reader))];
+    Ok(ids_of(&permitted_rows(&service, "AIRun", by_id).await?))
+}
+
+/// The names of those of `ids` that the caller may read in the table `read` is about, by id: a
+/// monitor or a service that they may not read is never named (`readNames`).
+async fn readable_names(
+    state: &IncidentsDomainState,
+    props: &InteractionProps,
+    project_id: &str,
+    read: &TableAccess,
+    ids: HashSet<String>,
+) -> Result<HashMap<String, String>, DomainError> {
+    let Some(service) = pg_service_for_request(state) else {
+        return Ok(HashMap::new());
+    };
+    if ids.is_empty() || !read.is_held(props, project_id) {
+        return Ok(HashMap::new());
+    }
+    let ids: Vec<String> = ids.into_iter().collect();
+    let columns = ["_id", "name"];
+    let mut by_id = read_in_project(props, project_id, [("_id", any_of(&ids))], &columns);
+    by_id.limit = u32::try_from(ids.len()).unwrap_or(u32::MAX);
+    let rows = permitted_rows(&service, read.model.table_name, by_id).await?;
+    let named = |row: &PgRow| Some((id_of(row.get("_id"))?, text_of(row, "name")?));
+    Ok(rows.iter().filter_map(named).collect())
+}
+
+/// The newest open findings of AI Insights, as the caller finds them there.
+async fn readable_open_findings(
+    service: &PgService,
+    props: &InteractionProps,
+    project_id: &str,
+) -> Result<Vec<AiPreventiveInsightRow>, DomainError> {
+    let is_open = json!({ "_type": "Includes", "value": OPEN_FINDING_STATUSES });
+    let columns = [
+        "_id",
+        "title",
+        "insightType",
+        "severity",
+        "status",
+        "lastSeenAt",
+        "occurrenceCount",
+    ];
+    let open = read_in_project(props, project_id, [("status", is_open)], &columns);
+    let newest = newest_first(open, "lastSeenAt", AI_INSIGHTS_MAX_PREVENTIVE);
+    let rows = permitted_rows(service, AI_INSIGHT_READ.model.table_name, newest).await?;
+    let finding = |row: &PgRow| {
+        let text = |column| text_of(row, column).unwrap_or_default();
+        Some(AiPreventiveInsightRow {
+            id: id_of(row.get("_id"))?,
+            title: text("title"),
+            insight_type: text("insightType"),
+            severity: text("severity"),
+            status: text("status"),
+            last_seen_at: date_of(row.get("lastSeenAt")),
+            occurrence_count: row.get("occurrenceCount").and_then(Value::as_i64),
+        })
+    };
+    Ok(rows.iter().filter_map(finding).collect())
+}
+
+/// The pages held for OneUptime AI since `start`, up to `end` when there is one, of the on-call
+/// policies that the caller may read.
+async fn readable_held_pages(
+    service: &PgService,
+    props: &InteractionProps,
+    project_id: &str,
+    start: DateTime<Utc>,
+    end: Option<DateTime<Utc>>,
+) -> Result<Vec<AiHeldPageRow>, DomainError> {
+    let held = [
+        ("aiHoldOutcome", json!({ "_type": "NotNull" })),
+        ("createdAt", window_query(start, end)),
+    ];
+    let columns = [
+        "_id",
+        "createdAt",
+        "aiHoldOutcome",
+        "triggeredByIncidentId",
+        "triggeredByAlertId",
+    ];
+    let held = read_in_project(props, project_id, held, &columns);
+    let newest = newest_first(held, "createdAt", AI_OUTCOMES_SCAN_LIMIT as usize);
+    let table = ONCALL_EXECUTION_LOG_READ.model.table_name;
+    let rows = permitted_rows(service, table, newest).await?;
+    let page = |row: &PgRow| {
+        let about = |kind: &str, column: &str| Some((kind.to_string(), id_of(row.get(column))?));
+        let subject = about("incident", "triggeredByIncidentId")
+            .or_else(|| about("alert", "triggeredByAlertId"));
+        let (subject_kind, subject_id) = subject.unzip();
+        Some(AiHeldPageRow {
+            id: id_of(row.get("_id"))?,
+            subject_kind,
+            subject_id,
+            outcome: text_of(row, "aiHoldOutcome")?.trim().to_string(),
+            created_at: date_of(row.get("createdAt"))?,
+        })
+    };
+    Ok(rows.iter().filter_map(page).collect())
+}
+
+/// What AI Results counts since `start`, up to `end` when there is one, as the caller may read it:
+/// the log entries about `subjects`, the pages held for OneUptime AI and the pull requests of its
+/// fixes. A pull request is counted by its own row, never by the entry of its Code task: that
+/// stands for it only in a store without a record service (in memory), which has no such rows.
+async fn readable_outcome_rows(
+    state: &IncidentsDomainState,
+    props: &InteractionProps,
     project_id: &str,
     subjects: &HashMap<(String, String), ReadableSubject>,
+    start: DateTime<Utc>,
+    end: Option<DateTime<Utc>>,
+) -> Result<(Vec<AiActivityLogEntry>, AiActivityStoreExtras), DomainError> {
+    let service = pg_service_for_request(state);
+    let is_counted = |log: &AiActivityLogEntry| {
+        log.created_at >= start
+            && end.is_none_or(|end| log.created_at <= end)
+            && (service.is_none() || canonical_log_kind(&log.kind) != "FixTask")
+    };
+    let logs = readable_ai_logs(state, props, project_id, subjects, is_counted).await?;
+    let mut extras = state
+        .incidents_store
+        .list_ai_activity_extras(project_id)
+        .await?;
+    if let Some(service) = &service {
+        extras.held_pages = readable_held_pages(service, props, project_id, start, end).await?;
+    }
+    let fixes = &extras.pull_request_fixes;
+    let ids = fixes.iter().map(|fix| fix.id.to_lowercase()).collect();
+    let pull_requests = &AI_AGENT_TASK_PULL_REQUEST_READ;
+    let readable = readable_rows(state, props, project_id, pull_requests, ids).await?;
+    extras
+        .pull_request_fixes
+        .retain(|fix| readable.contains(&fix.id.to_lowercase()));
+    Ok((logs, extras))
+}
+
+/// The project's AI log entries that `is_asked_for` keeps and the caller may read: each is about an
+/// incident or alert of `subjects`, and they may read a fix itself, and the Code task of a fix pull
+/// request.
+pub(super) async fn readable_ai_logs(
+    state: &IncidentsDomainState,
+    props: &InteractionProps,
+    project_id: &str,
+    subjects: &HashMap<(String, String), ReadableSubject>,
+    is_asked_for: impl Fn(&AiActivityLogEntry) -> bool,
 ) -> Result<Vec<AiActivityLogEntry>, DomainError> {
-    let logs = state
+    let mut logs = state
         .incidents_store
         .list_ai_activity_logs(project_id)
-        .await?
-        .into_iter()
-        .filter(|log| {
-            subjects.contains_key(&(
-                log.subject_kind.to_lowercase(),
-                log.subject_id.to_lowercase(),
-            ))
-        })
-        .collect();
+        .await?;
+    logs.retain(|log| {
+        let subject = (
+            log.subject_kind.to_lowercase(),
+            log.subject_id.to_lowercase(),
+        );
+        is_asked_for(log) && subjects.contains_key(&subject)
+    });
+    let of_kind = |kind: &str| -> Vec<String> {
+        let of_kind = logs
+            .iter()
+            .filter(|log| canonical_log_kind(&log.kind) == kind);
+        of_kind.map(|log| log.id.to_lowercase()).collect()
+    };
+    let (fixes, tasks) = (of_kind("Fix"), of_kind("FixTask"));
+    let suggestions = &AUTO_REMEDIATION_SUGGESTION_READ;
+    let fixes = readable_rows(state, props, project_id, suggestions, fixes).await?;
+    let tasks = readable_fix_tasks(state, props, project_id, tasks).await?;
+    logs.retain(|log| match canonical_log_kind(&log.kind) {
+        "Fix" => fixes.contains(&log.id.to_lowercase()),
+        "FixTask" => tasks.contains(&log.id.to_lowercase()),
+        _ => true,
+    });
     Ok(logs)
 }
 
@@ -274,7 +482,8 @@ pub(super) async fn ai_activity_logs(
 
     let access = ai_activity_access_for(&props, &project_id);
     let subjects = readable_ai_subjects(&state, &props, &project_id, access).await?;
-    let logs = readable_ai_logs(&state, &project_id, &subjects).await?;
+    let is_of_page = |log: &AiActivityLogEntry| log.subject_kind.eq_ignore_ascii_case(subject_kind);
+    let logs = readable_ai_logs(&state, &props, &project_id, &subjects, is_of_page).await?;
     let body_out = build_logs_response(
         subject_kind,
         &logs,
@@ -321,11 +530,17 @@ pub(super) async fn ai_activity_insights(
     let window_start = now - Duration::days(AI_INSIGHTS_WINDOW_DAYS);
     let access = ai_activity_access_for(&props, &project_id);
     let subjects = readable_ai_subjects(&state, &props, &project_id, access).await?;
-    let logs = readable_ai_logs(&state, &project_id, &subjects).await?;
-    let extras = state
+    let is_of_page = |log: &AiActivityLogEntry| {
+        log.subject_kind.eq_ignore_ascii_case(subject_kind) && log.created_at >= window_start
+    };
+    let logs = readable_ai_logs(&state, &props, &project_id, &subjects, is_of_page).await?;
+    let mut extras = state
         .incidents_store
         .list_ai_activity_extras(&project_id)
         .await?;
+    if let Some(service) = pg_service_for_request(&state) {
+        extras.preventive_insights = readable_open_findings(&service, &props, &project_id).await?;
+    }
 
     let window_subjects: Vec<ReadableSubject> = subjects
         .values()
@@ -333,30 +548,17 @@ pub(super) async fn ai_activity_insights(
         .cloned()
         .collect();
 
-    let mut monitor_names: HashMap<String, String> = HashMap::new();
-    let mut service_names: HashMap<String, String> = HashMap::new();
-    if access.can_read_monitors || access.can_read_services {
-        for m in state.incidents_store.list_monitors(&project_id).await? {
-            if access.can_read_monitors {
-                monitor_names.insert(m.id.to_lowercase(), m.name);
-            }
-        }
-        for res in state
-            .incidents_store
-            .list_affected_resources(&project_id)
-            .await?
-        {
-            if res.kind.eq_ignore_ascii_case("monitor") && access.can_read_monitors {
-                monitor_names
-                    .entry(res.id.to_lowercase())
-                    .or_insert(res.name);
-            } else if res.kind.eq_ignore_ascii_case("service") && access.can_read_services {
-                service_names
-                    .entry(res.id.to_lowercase())
-                    .or_insert(res.name);
-            }
-        }
-    }
+    let of_logs = logs
+        .iter()
+        .filter_map(|log| subjects.get(&(subject_kind.to_string(), log.subject_id.to_lowercase())));
+    let told_of: Vec<&ReadableSubject> = window_subjects.iter().chain(of_logs).collect();
+    let monitors = told_of.iter().flat_map(|s| s.monitor_ids.iter().cloned());
+    let services = told_of.iter().flat_map(|s| s.service_ids.iter().cloned());
+    let (monitors, services) = (monitors.collect(), services.collect());
+    let monitor_names =
+        readable_names(&state, &props, &project_id, &MONITOR_READ, monitors).await?;
+    let service_names =
+        readable_names(&state, &props, &project_id, &SERVICE_READ, services).await?;
 
     let caller_uid = props.user_id.as_deref();
     let body_out = build_insights_response(
@@ -405,11 +607,9 @@ pub async fn read_ai_outcomes(
     let now = state.clock.now();
     let access = ai_activity_access_for(props, project_id);
     let subjects = readable_ai_subjects(state, props, project_id, access).await?;
-    let logs = readable_ai_logs(state, project_id, &subjects).await?;
-    let extras = state
-        .incidents_store
-        .list_ai_activity_extras(project_id)
-        .await?;
+    let start = outcomes_window_start(now);
+    let (logs, extras) =
+        readable_outcome_rows(state, props, project_id, &subjects, start, None).await?;
     // Data Security is read through the app's database service, which the in-memory stores
     // have none of: there it is left out.
     let data_security = match state.record_service() {
@@ -497,11 +697,9 @@ pub async fn read_ai_outcome_records(
 
     let access = ai_activity_access_for(props, project_id);
     let subjects = readable_ai_subjects(state, props, project_id, access).await?;
-    let logs = readable_ai_logs(state, project_id, &subjects).await?;
-    let extras = state
-        .incidents_store
-        .list_ai_activity_extras(project_id)
-        .await?;
+    let start = outcomes_window_start(window_end);
+    let (logs, extras) =
+        readable_outcome_rows(state, props, project_id, &subjects, start, Some(window_end)).await?;
     build_outcomes_records_response(
         part,
         outcome,

@@ -1183,31 +1183,7 @@ impl PgIncidentsStore {
                 .insert((kind, id.to_lowercase()), code);
         }
 
-        // 2. Held on-call execution logs with aiHoldOutcome.
-        let held_rows = self
-            .all(
-                r#"SELECT jsonb_build_object(
-                       'id', e."_id"::text,
-                       'subjectKind', CASE
-                           WHEN e."triggeredByIncidentId" IS NOT NULL THEN 'incident'
-                           WHEN e."triggeredByAlertId" IS NOT NULL THEN 'alert'
-                           ELSE NULL
-                       END,
-                       'subjectId', COALESCE(e."triggeredByIncidentId", e."triggeredByAlertId")::text,
-                       'outcome', btrim(e."aiHoldOutcome"),
-                       'createdAt', e."createdAt"
-                   )
-                   FROM "OnCallDutyPolicyExecutionLog" e
-                   WHERE e."projectId" = $1 AND e."deletedAt" IS NULL
-                     AND NULLIF(btrim(e."aiHoldOutcome"), '') IS NOT NULL
-                   ORDER BY e."createdAt" DESC, e."_id" DESC
-                   LIMIT 5000"#,
-                project_id,
-            )
-            .await?;
-        extras.held_pages = decode_all::<AiHeldPageRow>(held_rows)?;
-
-        // 3. Fix pull requests with productionStatus, each with the fix task it was opened by
+        // 2. Fix pull requests with productionStatus, each with the fix task it was opened by
         //    (`AiOutcomesReader.readFixTaskRuns`): a pull request a later turn of a Code task
         //    opened - the fix asked again, a reply - is its task's, so what it was a fix of and
         //    when it started are the first turn's. Only a fix task (`CodeFix`) is a fix of an
@@ -1252,28 +1228,6 @@ impl PgIncidentsStore {
             )
             .await?;
         extras.pull_request_fixes = decode_all::<AiPullRequestFixRow>(pr_rows)?;
-
-        // 4. Open preventive AIInsight rows.
-        let insight_rows = self
-            .all(
-                r#"SELECT jsonb_build_object(
-                       'id', i."_id"::text,
-                       'title', COALESCE(i."title", ''),
-                       'insightType', COALESCE(i."insightType", ''),
-                       'severity', COALESCE(i."severity", ''),
-                       'status', COALESCE(i."status", ''),
-                       'lastSeenAt', i."lastSeenAt",
-                       'occurrenceCount', i."occurrenceCount"::bigint
-                   )
-                   FROM "AIInsight" i
-                   WHERE i."projectId" = $1 AND i."deletedAt" IS NULL
-                     AND COALESCE(i."status", '') NOT IN ('Resolved', 'Dismissed', 'Ignored')
-                   ORDER BY i."lastSeenAt" DESC NULLS LAST, i."createdAt" DESC
-                   LIMIT 20"#,
-                project_id,
-            )
-            .await?;
-        extras.preventive_insights = decode_all::<AiPreventiveInsightRow>(insight_rows)?;
 
         Ok(extras)
     }
