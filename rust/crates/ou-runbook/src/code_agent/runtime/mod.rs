@@ -1,6 +1,7 @@
 //! Server-mediated `InHouseCodeAgent` and `WorkspaceToolRuntime`.
 
 mod after_change;
+mod narration;
 mod workspace_tools;
 
 pub(in crate::code_agent) use workspace_tools::io_error;
@@ -18,10 +19,11 @@ use crate::code_agent_retry::{
 };
 use crate::code_agent_tools::{
     apply_edits, build_system_prompt, code_agent_tool_definitions, command_max_seconds,
-    describe_command_timed_out, describe_edit, find_files, git_command, list_directory, parse_plan,
-    read_file_window, read_repository_instructions, read_tool_output, render_plan,
-    repository_files, requested_command_timeout_seconds, search_files, shorten_tool_output,
-    CodeAgentRunLimits, PlanStep, RunStop, RunStopReason, SystemPromptOptions, CODE_AGENT_BEGIN,
+    describe_command_timed_out, describe_edit, find_files, git_command, list_directory,
+    optional_str, parse_plan, plural, read_file_window, read_repository_instructions,
+    read_tool_output, render_plan, repository_files, requested_command_timeout_seconds,
+    search_files, shorten_tool_output, CodeAgentRunLimits, PlanStep, RunStop, RunStopReason,
+    SystemPromptOptions, CODE_AGENT_BEGIN,
 };
 use crate::code_fix_git::{git_changed_files, GIT_DEFAULT_TIMEOUT};
 use crate::code_fix_log::CodeFixTaskLog;
@@ -427,7 +429,7 @@ struct ToolRoundFlags<'a> {
 struct ToolRun {
     output: String,
     is_error: bool,
-    /// What the log says of it, when that is more than that it ran.
+    /// What the log says of it (`narration`); none of a call that was not made.
     narration: Option<String>,
 }
 
@@ -1109,7 +1111,11 @@ impl InHouseCodeAgent {
             Err(error) => ToolRun {
                 output: self.redactor.redact(&format!("Error: {error}"), &[]),
                 is_error: true,
-                narration: None,
+                narration: Some(narration::telemetry_failed(
+                    &self.redactor,
+                    &call.name,
+                    &error,
+                )),
             },
         }
     }
@@ -1164,13 +1170,14 @@ impl InHouseCodeAgent {
         tools_rt: &mut WorkspaceToolRuntime,
         repro: &mut ReproductionStateMachine,
     ) -> ToolRun {
-        let error = |output: String| ToolRun {
+        let error = |narration: String, output: String| ToolRun {
             output,
             is_error: true,
-            narration: None,
+            narration: Some(narration),
         };
         if call.name == "run_command" && !flags.can_run_cmds {
-            return error("run_command is not available on this Runner. Make the change with the file tools (read_file, edit_file, write_file, search_files and the others); the repository's own CI and the reviewer build and test it after the pull request opens.".to_string());
+            let refused = narration::refused_on_global_runner(&self.redactor, &call.arguments);
+            return error(refused, "run_command is not available on this Runner. Make the change with the file tools (read_file, edit_file, write_file, search_files and the others); the repository's own CI and the reviewer build and test it after the pull request opens.".to_string());
         }
         if WORKSPACE_TOOL_NAMES.contains(&call.name.as_str()) {
             let before = repro.phase();
@@ -1190,7 +1197,7 @@ impl InHouseCodeAgent {
             return ToolRun {
                 output,
                 is_error,
-                narration: None,
+                narration: Some(tools_rt.narration().to_string()),
             };
         }
         if flags
@@ -1204,11 +1211,14 @@ impl InHouseCodeAgent {
             .iter()
             .map(|tool| tool.name.as_str())
             .collect();
-        error(format!(
-            "Error: unknown tool {:?}. The tools you have are: {}.",
-            call.name,
-            names.join(", ")
-        ))
+        error(
+            narration::unknown_tool(&self.redactor, &call.name),
+            format!(
+                "Error: unknown tool {:?}. The tools you have are: {}.",
+                call.name,
+                names.join(", ")
+            ),
+        )
     }
 
     async fn execute_session_tool_calls(
@@ -1238,12 +1248,9 @@ impl InHouseCodeAgent {
                 }
             };
 
-            if let Some(log) = &self.task_log {
-                let narration = ran.narration.unwrap_or_else(|| {
-                    let verb = if ran.is_error { "failed" } else { "ran" };
-                    format!("Tool {} {verb}", tc.name)
-                });
-                log.tool_call(&tc.name, &narration, &tc.arguments, &ran.output);
+            // As Node: a call that a limit of the run stopped was not made, so it is no step.
+            if let (Some(log), Some(narration)) = (&self.task_log, &ran.narration) {
+                log.tool_call(&tc.name, narration, &tc.arguments, &ran.output);
             }
 
             messages.push(LlmMessage {
@@ -1415,7 +1422,7 @@ impl InHouseCodeAgent {
                 if let Some(log) = &self.task_log {
                     log.tool_call(
                         ASK_QUESTION_TOOL_NAME,
-                        &format!("asked: {}", question.chars().take(200).collect::<String>()),
+                        &narration::asked(&self.redactor, &question),
                         &json!({ "question": question }),
                         "",
                     );
