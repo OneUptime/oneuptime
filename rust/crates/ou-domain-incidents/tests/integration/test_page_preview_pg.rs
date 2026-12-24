@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 /// A way to reach a person: its channel, the table it is kept in, the column by which a rule
 /// names it, and where it goes.
+#[derive(Clone, Copy)]
 struct Way {
     channel: &'static str,
     table: &'static str,
@@ -107,6 +108,13 @@ async fn turn_paid_channels(w: &OnCallWorld, are_on: bool) -> TestResult {
         ),
     )
     .await
+}
+
+/// Has the project fall back on the methods people verified, or not.
+async fn fall_back(w: &OnCallWorld, is_on: bool) -> TestResult {
+    let is_off = !is_on;
+    let sql = format!(r#"UPDATE "Project" SET "disableOnCallNotificationFallback" = {is_off}"#);
+    run_sql(&w.pool, sql).await
 }
 
 /// A schedule with Ada on call for four hours a day from `begins`, and nobody meant to be on
@@ -249,13 +257,23 @@ async fn a_channel_that_the_project_has_off_is_warned_about() -> TestResult {
         })
     };
 
+    // Their rules go through these channels alone, and the fallback has none of them left.
+    let by_rules = |code: &str, channels: &[&str], becomes: &str| {
+        json!({
+            "code": code, "channels": channels,
+            "message": format!("Every on-call rule for this severity goes through a channel that is off ({}), {becomes}", channels.join(", ")),
+        })
+    };
     reached_by(&w, BOB, &[SMS, CALL, WHATSAPP, TELEGRAM], Rules::NameEach).await?;
     let shown = preview(&w, json!({ "userId": BOB })).await?;
-    let mut warned: Vec<Value> = ways
-        .iter()
-        .map(|(way, is_off, it)| off(way, is_off, it))
-        .collect();
+    let mut warned = vec![by_rules(
+        "ChannelsOffNothingToFallBackTo",
+        &["SMS", "Call", "WhatsApp", "Telegram"],
+        "and no other verified method can be used instead, so nothing is sent.",
+    )];
+    warned.extend(ways.iter().map(|(way, is_off, it)| off(way, is_off, it)));
     assert_eq!(shown["people"][0]["warningCodes"], json!(warned));
+    assert_eq!(shown["people"][0]["hasNoRule"], json!(false));
     assert_eq!(
         shown["people"][0]["methods"].as_array().map(Vec::len),
         Some(4)
@@ -265,11 +283,11 @@ async fn a_channel_that_the_project_has_off_is_warned_about() -> TestResult {
         [0, 0, 0, 0].map(|count| json!(count)).each_ref()
     );
 
-    // With no rule, the fallback has none of them left: each is why.
-    warned.insert(0, json!({
+    // With no rule, the fallback has none of them left either: each is why.
+    warned[0] = json!({
         "code": "NoRuleNothingToFallBackTo",
         "message": "No on-call rule covers this severity, and no verified method can be used instead: the test sends nothing.",
-    }));
+    });
     reached_by(&w, BOB, &[SMS, CALL, WHATSAPP, TELEGRAM], Rules::NameNone).await?;
     let shown = preview(&w, json!({ "userId": BOB })).await?;
     assert_eq!(shown["people"][0]["methods"], json!([]));
@@ -288,6 +306,43 @@ async fn a_channel_that_the_project_has_off_is_warned_about() -> TestResult {
         codes(&shown["people"][0]["warningCodes"]),
         ["NoRuleFallsBackToListed"]
     );
+
+    // An address they verified, and rules by channels that are off: the test goes to the address,
+    // unless the project turned that off.
+    for (person, (way, is_off, it)) in [BOB, CAT, DAN, FAY].into_iter().zip(ways) {
+        reached_by(&w, person, &[way], Rules::NameEach).await?;
+        let address = json!({
+            "projectId": PROJECT, "userId": person, "isVerified": true, "verificationCode": "123456",
+            EMAIL.address_column: EMAIL.address,
+        });
+        written(&w.pool, EMAIL.table, address).await?;
+
+        fall_back(&w, false).await?;
+        let shown = preview(&w, json!({ "userId": person })).await?;
+        let by_rules_alone = by_rules(
+            "ChannelsOffNoFallback",
+            &[way.channel],
+            "and this project does not fall back to verified methods, so nothing is sent.",
+        );
+        let warned = json!([by_rules_alone, off(&way, is_off, it)]);
+        assert_eq!(shown["people"][0]["warningCodes"], warned);
+        assert_eq!(shown["people"][0]["methods"][0]["channel"], way.channel);
+
+        fall_back(&w, true).await?;
+        let shown = preview(&w, json!({ "userId": person })).await?;
+        let instead = by_rules(
+            "ChannelsOffFallsBack",
+            &[way.channel],
+            "so their other verified methods are used instead.",
+        );
+        let warned = json!([instead, off(&way, is_off, it)]);
+        assert_eq!(shown["people"][0]["warningCodes"], warned);
+        assert_eq!(shown["people"][0]["methods"][0]["channel"], EMAIL.channel);
+        assert_eq!(shown["people"][0]["methods"][0]["isFallback"], true);
+        let to_them = json!({ "userId": person });
+        ask(&w, "/on-call-test-page/page-person", to_them).await?;
+        assert_eq!(tried(&w, person).await?, [EMAIL.channel], "{}", way.channel);
+    }
     Ok(())
 }
 

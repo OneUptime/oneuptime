@@ -121,7 +121,7 @@ pub async fn allows_unverified_admin_phones(pool: &PgPool, is_billing_enabled: b
 
 /// Whether the server has push notifications turned off (`getPushNotificationsTurnedOff`): a
 /// read that fails leaves the fallback as it was.
-async fn is_push_turned_off(pool: &PgPool) -> bool {
+pub(super) async fn is_push_turned_off(pool: &PgPool) -> bool {
     match sqlx::query_scalar::<_, Option<bool>>(
         r#"SELECT "disablePushNotifications" FROM "GlobalConfig"
            WHERE "_id" = $1 AND "deletedAt" IS NULL"#,

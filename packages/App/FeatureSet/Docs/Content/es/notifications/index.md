@@ -91,7 +91,7 @@ Cuando estás en una política de guardia y tu configuración no está terminada
 
 ## Cuando ninguna regla coincide
 
-Un aviso puede llegarte para un tipo y una gravedad para los que no tienes regla: por ejemplo, una gravedad añadida después de que te unieras. OneUptime te avisa igualmente, por lo que tienes verificado:
+Un aviso puede llegarte para un tipo y una gravedad para los que no tienes regla: por ejemplo, una gravedad añadida después de que te unieras. O cada una de tus reglas para ella usa un canal desactivado, como los SMS en un proyecto que los tiene desactivados. OneUptime te avisa igualmente, por lo que tienes verificado:
 
 1. Cada método gratuito que tengas: dispositivos push, direcciones de correo, Slack, Microsoft Teams y Mattermost. Slack y Microsoft Teams solo se usan mientras la conexión del proyecto con ellos funcione.
 2. Si no tienes ninguno, un método de pago, en este orden: SMS, una llamada, WhatsApp, Telegram. Es el primero que tengas verificado, en un canal que el proyecto ha activado.

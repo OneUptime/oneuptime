@@ -382,6 +382,10 @@ interface SetupStepDetailCopyShape {
   severitiesWithoutRule: PluralTemplate;
   // The first three by name, and how many more.
   moreSeveritiesWithoutRule: PluralTemplate;
+  // Severities with rules, none of which can page the person now (#18293).
+  severitiesWithoutWorkingRule: string;
+  // The same, with the channels of those rules that are switched off.
+  severitiesWithChannelsOff: string;
   undeliverableChannels: string;
   emptyFields: PluralTemplate;
 }
@@ -407,6 +411,10 @@ export const SetupStepDetailCopy: SetupStepDetailCopyShape = {
     one: "{{names}} and {{count}} more have no rule.",
     other: "{{names}} and {{count}} more have no rule.",
   },
+  severitiesWithoutWorkingRule: translationKey("{{names}}: no rule works now."),
+  severitiesWithChannelsOff: translationKey(
+    "{{names}}: no rule works now. Switched off: {{channels}}.",
+  ),
   undeliverableChannels: translationKey(
     "You switched on {{channels}}, but have no verified method there, so those updates are not sent.",
   ),
@@ -615,6 +623,101 @@ const describeGapSeverities: DescribeGapsFunction = (
     values: {
       names: composedValue((translator: Translator): string => {
         return formatList(namesIn(translator, shown), translator);
+      }),
+    },
+  };
+};
+
+/*
+ * The severities whose rules cannot page the person now (#18293): the first
+ * three by name, and the channels of those rules that are switched off.
+ */
+const describeUnusableRules: DescribeGapsFunction = (
+  gaps: Array<ReadinessCoverageCellWire>,
+  severityTable: StateListType,
+): SetupStepDetailWords => {
+  const channels: Array<string> = Array.from(
+    new Set<string>(
+      gaps.flatMap((gap: ReadinessCoverageCellWire): Array<string> => {
+        return gap.channelsOff || [];
+      }),
+    ),
+  );
+
+  return {
+    sentence:
+      channels.length > 0
+        ? SetupStepDetailCopy.severitiesWithChannelsOff
+        : SetupStepDetailCopy.severitiesWithoutWorkingRule,
+    values: {
+      names: composedValue((translator: Translator): string => {
+        const names: Array<string> = gaps
+          .slice(0, MAX_NAMED_SEVERITIES)
+          .map((gap: ReadinessCoverageCellWire): string => {
+            return translateRecordName(
+              translator,
+              severityTable,
+              gap.severityName || "",
+            );
+          });
+
+        return formatList(
+          gaps.length > MAX_NAMED_SEVERITIES ? [...names, "…"] : names,
+          translator,
+        );
+      }),
+      channels: composedValue((translator: Translator): string => {
+        return formatList(
+          channels.map((channel: string): string => {
+            return NotificationMethodUtil.getMethodName(translator, channel);
+          }),
+          translator,
+        );
+      }),
+    },
+  };
+};
+
+// What a rule step has left: the severities with no rule, then those with none that works.
+const describeGaps: DescribeGapsFunction = (
+  gaps: Array<ReadinessCoverageCellWire>,
+  severityTable: StateListType,
+): SetupStepDetailWords => {
+  const isUnusable: (gap: ReadinessCoverageCellWire) => boolean = (
+    gap: ReadinessCoverageCellWire,
+  ): boolean => {
+    return Boolean(gap.hasUnusableRule && gap.severityName);
+  };
+  const unusable: Array<ReadinessCoverageCellWire> = gaps.filter(isUnusable);
+
+  if (unusable.length === 0) {
+    return describeGapSeverities(gaps, severityTable);
+  }
+
+  const second: SetupStepDetailWords = describeUnusableRules(
+    unusable,
+    severityTable,
+  );
+
+  if (unusable.length === gaps.length) {
+    return second;
+  }
+
+  const first: SetupStepDetailWords = describeGapSeverities(
+    gaps.filter((gap: ReadinessCoverageCellWire): boolean => {
+      return !isUnusable(gap);
+    }),
+    severityTable,
+  );
+
+  return {
+    sentence: "{{first}} {{second}}",
+    values: {
+      first: composedValue((translator: Translator): string => {
+        return getSetupStepDetailText(first, translator);
+      }),
+      second: composedValue((translator: Translator): string => {
+        return getSetupStepDetailText(second, translator);
       }),
     },
   };
@@ -927,7 +1030,7 @@ const buildRuleSteps: BuildStepsFunction = (
         status === SetupStepStatus.NotApplicable
           ? fixedDetail(definition.noSeveritiesDetail)
           : status === SetupStepStatus.Incomplete
-            ? describeGapSeverities(gapsForType, definition.severityTable)
+            ? describeGaps(gapsForType, definition.severityTable)
             : null;
 
       const fixPage: SettingsPageLink = getSettingsPageForRuleType(

@@ -1465,7 +1465,7 @@ describe("MonitorWhoIsToldCard", () => {
       }),
     ).toEqual([
       `Ana Lopez${mark}SMS, Email`,
-      `Ben Ito${mark}Schedule Primary${mark}Email${mark}Picked by the fallback: no on-call rule of theirs covers this severity`,
+      `Ben Ito${mark}Schedule Primary${mark}Email${mark}Picked by the fallback: no on-call rule of theirs can page them for this severity`,
     ]);
     // Said once, on the fallback's line only.
     expect(screen.getAllByTestId("who-is-told-fallback")).toHaveLength(1);

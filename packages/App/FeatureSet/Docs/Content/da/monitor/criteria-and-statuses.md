@@ -208,7 +208,7 @@ Det finder kæden, sådan som en rigtig hændelse eller advarsel gør: med dit p
 | En person, som en politik tilkalder, kan ikke nås: vedkommende har fravalgt det, har ingen bekræftet metode, tilkaldes kun der, hvor de seneste tilkald ikke blev leveret, eller har ingen regel for alvorligheden i et projekt uden reserveløsning. | **Åbn parathed** |
 | SMS, opkald, WhatsApp eller Telegram er slået fra i projektet. | **Åbn notifikationskanaler** |
 | Projektet har ingen saldo tilbage til SMS og opkald (OneUptime Cloud). | **Åbn fakturering** |
-| Serveren kan endnu ikke sende e-mails eller SMS eller foretage opkald. | **Åbn Admin-dashboardet**, for serverens administratorer |
+| Serveren kan endnu ikke sende e-mails eller SMS eller foretage opkald, eller push-notifikationer er slået fra på den. | **Åbn Admin-dashboardet**, for serverens administratorer |
 
 En advarsel, som en hændelsesregel for advarsler gør til en hændelse, der tilkalder nogen, er ikke et brud: I stedet tjekkes hændelsens egne politikker. Det er en hændelse eller advarsel heller ikke, når kun den episode, dens grupperingsregel åbner, tilkalder nogen: I stedet tjekkes episodens politikker.
 
