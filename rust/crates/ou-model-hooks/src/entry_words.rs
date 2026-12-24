@@ -76,12 +76,14 @@ pub fn members_moved(moved: usize, noun: &str, state: &str) -> MarkdownText {
     )
 }
 
-/// Why a state changed, said beside its entry; none for no cause.
+/// Why a state changed, said beside its entry; none for no cause. The cause stands right under its
+/// label: there the Dashboard reads it, to say it in its reader's language
+/// (`StateChangeFeedCause.ts`).
 pub fn cause(root_cause: Option<&str>) -> Option<String> {
     let cause = root_cause
         .map(str::trim)
         .filter(|cause| !cause.is_empty())?;
-    Some(format!("**Cause:**\n\n{cause}"))
+    Some(format!("**Cause:**\n{cause}"))
 }
 
 /// What a record's channels are told last: `**[Incident INC-7](…)** is resolved. Archiving
@@ -508,7 +510,7 @@ mod tests {
         assert!(members_moved(0, "alert", "Resolved").is_empty());
         assert_eq!(
             cause(Some(" A bad deploy ")).as_deref(),
-            Some("**Cause:**\n\nA bad deploy")
+            Some("**Cause:**\nA bad deploy")
         );
         assert_eq!(cause(Some(" ")), None);
         assert_eq!(

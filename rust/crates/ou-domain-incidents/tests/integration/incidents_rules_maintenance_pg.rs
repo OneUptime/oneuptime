@@ -2417,7 +2417,7 @@ async fn a_state_change_by_hand_says_who_made_it() -> TestResult {
         .await?;
         assert_eq!(
             in_feed,
-            [by_alice, by_bob, given.to_string()].map(|cause| format!("**Cause:**\n\n{cause}")),
+            [by_alice, by_bob, given.to_string()].map(|cause| format!("**Cause:**\n{cause}")),
             "{record}"
         );
     }
