@@ -137,6 +137,16 @@ pub fn take_firing(kept: Option<&Value>, firing_key: Option<&str>) -> Vec<String
     keys.split_off(start)
 }
 
+/// `name` as a detection can keep it: a digest in place of one longer than
+/// [`SECURITY_FIRING_KEY_MAX_LENGTH`]. Some products give their alerts ids of hundreds of
+/// characters.
+pub fn name_to_keep(name: String) -> String {
+    if name.encode_utf16().count() <= SECURITY_FIRING_KEY_MAX_LENGTH {
+        return name;
+    }
+    format!("sha256:{}", ou_crypto::sha256_hex(name.as_bytes()))
+}
+
 /// The key a case groups detections about `value` by (`getEntityCaseGroupingKey`).
 pub fn entity_case_grouping_key(value: &str) -> String {
     format!(
@@ -570,6 +580,17 @@ mod tests {
         let taken = take_firing(Some(&serde_json::json!(many)), Some("new"));
         assert_eq!(taken.len(), SECURITY_FIRING_KEYS_KEPT);
         assert_eq!(taken.last().map(String::as_str), Some("new"));
+    }
+
+    #[test]
+    fn a_name_longer_than_a_detection_keeps_is_kept_as_its_digest() {
+        let longest = "a".repeat(SECURITY_FIRING_KEY_MAX_LENGTH);
+        assert_eq!(name_to_keep(longest.clone()), longest);
+        let [one, other] = ["b", "c"].map(|end| name_to_keep(format!("{longest}{end}")));
+        assert_ne!(one, other);
+        let taken = serde_json::json!(take_firing(None, Some(&one)));
+        assert!(has_taken_firing(Some(&taken), Some(&one)));
+        assert!(!has_taken_firing(Some(&taken), Some(&other)));
     }
 
     #[test]

@@ -23,7 +23,7 @@ fn at(minutes_ago: i64) -> String {
 }
 
 /// An alert as CrowdSec's notification plugin sends it.
-fn alert(scenario: &str, address: &str, uuid: &str, extra: Value) -> Value {
+pub(super) fn alert(scenario: &str, address: &str, uuid: &str, extra: Value) -> Value {
     let mut alert = json!({
         "capacity": 5,
         "decisions": [{
@@ -53,7 +53,7 @@ fn alert(scenario: &str, address: &str, uuid: &str, extra: Value) -> Value {
 
 /// What CrowdSec sends: a brute force and an AppSec exploit, its test notification and a person's
 /// ban - two of CrowdSec's detections, and two that are none.
-fn alerts() -> Vec<Value> {
+pub(super) fn alerts() -> Vec<Value> {
     vec![
         alert(
             "crowdsecurity/ssh-bf",
@@ -89,7 +89,7 @@ fn alerts() -> Vec<Value> {
 }
 
 /// The alerts as the ingest hands them over: read as CrowdSec's.
-fn normalized(alerts: &[Value]) -> Vec<NormalizedEvent> {
+pub(super) fn normalized(alerts: &[Value]) -> Vec<NormalizedEvent> {
     alerts
         .iter()
         .filter_map(|alert| match parse(&alert.to_string()) {
@@ -99,7 +99,7 @@ fn normalized(alerts: &[Value]) -> Vec<NormalizedEvent> {
         .collect()
 }
 
-async fn connect_crowdsec(server: &Server) -> TestResult<Uuid> {
+pub(super) async fn connect_crowdsec(server: &Server) -> TestResult<Uuid> {
     let connection = server
         .connect(
             "crowdsec",
@@ -114,7 +114,7 @@ async fn connect_crowdsec(server: &Server) -> TestResult<Uuid> {
     Ok(connection)
 }
 
-fn connections(server: &Server) -> SecurityConnections {
+pub(super) fn connections(server: &Server) -> SecurityConnections {
     SecurityConnections::new(server.deps.clone())
 }
 
