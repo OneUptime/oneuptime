@@ -515,7 +515,7 @@ where
 // Job Variable Field Inspection (`RunbookJobVariableFields.ts`)
 // ============================================================================
 
-fn payload_str<'a>(payload: &'a Value, key: &str) -> &'a str {
+pub(crate) fn payload_str<'a>(payload: &'a Value, key: &str) -> &'a str {
     payload.get(key).and_then(Value::as_str).unwrap_or("")
 }
 

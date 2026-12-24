@@ -1,6 +1,7 @@
 //! The Runner ingress (`/runner-ingest/*`) against Node's
 //! `packages/App/FeatureSet/Runbook/API/RunnerIngress.ts`.
 
+use crate::server_api_operator_tests::refusal;
 use axum::{
     body::Body,
     http::{Method, Request, StatusCode},
@@ -361,7 +362,7 @@ async fn the_step_types_a_runner_asks_for_must_be_runner_step_types() -> TestRes
                 .await?;
             assert_eq!(
                 (status, body),
-                (StatusCode::BAD_REQUEST, json!({ "message": message })),
+                (StatusCode::BAD_REQUEST, refusal(&message)),
                 "{step_types}"
             );
         }
@@ -501,7 +502,7 @@ async fn every_runner_route_refuses_a_caller_it_cannot_authenticate() -> TestRes
             (status, body),
             (
                 StatusCode::BAD_REQUEST,
-                json!({ "message": "agentId or agentKey is missing" })
+                refusal("agentId or agentKey is missing")
             ),
             "{uri}"
         );

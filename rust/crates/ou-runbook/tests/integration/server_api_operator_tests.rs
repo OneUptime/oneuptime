@@ -28,6 +28,11 @@ use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+/// What a route refuses with: its text under `error`, and under `message` beside it.
+pub(crate) fn refusal(message: &str) -> Value {
+    json!({ "error": message, "message": message })
+}
+
 fn step(id: &str, step_type: RunbookStepType) -> RunbookStep {
     RunbookStep {
         id: id.to_string(),
@@ -474,7 +479,7 @@ async fn cancelling_a_run_answers_the_status_it_is_left_in() -> TestResult {
         (status, body),
         (
             StatusCode::NOT_FOUND,
-            json!({ "message": "OneUptime could not find this runbook run. It may have been deleted." })
+            refusal("OneUptime could not find this runbook run. It may have been deleted.")
         )
     );
     Ok(())
@@ -514,13 +519,6 @@ async fn a_step_is_completed_or_skipped_as_node_does() -> TestResult {
         Some("dashboards are green")
     );
 
-    // A step that is not waiting is refused as Node refuses a step action.
-    let (status, body) = operator
-        .post(&action("check", "complete"), Some(EXECUTE), json!({}))
-        .await?;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert!(body["message"].is_string());
-
     // Skip reads `reason`.
     operator.engine.run_execution(run, Utc::now()).await?;
     let (status, body) = operator
@@ -539,6 +537,46 @@ async fn a_step_is_completed_or_skipped_as_node_does() -> TestResult {
     assert_eq!(
         skipped.step_executions[1].note.as_deref(),
         Some("not needed tonight")
+    );
+
+    // Somebody else was faster, the run is not there yet, or it is over: the reason names the
+    // step by its title.
+    let run_ahead = operator
+        .started_run(vec![
+            step("first", RunbookStepType::Manual),
+            step("second", RunbookStepType::Manual),
+        ])
+        .await?;
+    let act = |step_id: &str, action: &str| {
+        let uri = format!("/runbook/execution/{run_ahead}/step/{step_id}/{action}");
+        let operator = &operator;
+        async move { operator.post(&uri, Some(EXECUTE), json!({})).await }
+    };
+    let ahead = "Step \"step-second\" has not been reached yet. Only the step the execution is waiting on can be completed. This execution is waiting on \"step-first\".";
+    let gate = "Step \"step-second\" is a manual step, so it can only be completed or skipped once the execution reaches it. This execution is waiting on \"step-first\".";
+    let late = "Step \"step-first\" is already Completed.";
+    assert_eq!(
+        act("second", "complete").await?,
+        (StatusCode::BAD_REQUEST, refusal(ahead))
+    );
+    assert_eq!(
+        act("second", "skip").await?,
+        (StatusCode::BAD_REQUEST, refusal(gate))
+    );
+    assert_eq!(act("first", "complete").await?, ok);
+    for action in ["complete", "skip"] {
+        assert_eq!(
+            act("first", action).await?,
+            (StatusCode::BAD_REQUEST, refusal(late))
+        );
+    }
+    operator.engine.run_execution(run_ahead, Utc::now()).await?;
+    assert_eq!(act("second", "skip").await?, ok);
+    operator.engine.run_execution(run_ahead, Utc::now()).await?;
+    let over = "Cannot update step on a Completed execution";
+    assert_eq!(
+        act("second", "complete").await?,
+        (StatusCode::BAD_REQUEST, refusal(over))
     );
 
     // Only text is a note, and no body at all is no note.
@@ -592,7 +630,7 @@ async fn a_step_is_completed_or_skipped_as_node_does() -> TestResult {
             (status, body),
             (
                 StatusCode::NOT_FOUND,
-                json!({ "message": "Step or execution not found" })
+                refusal("Step or execution not found")
             ),
             "{uri}"
         );
@@ -603,7 +641,7 @@ async fn a_step_is_completed_or_skipped_as_node_does() -> TestResult {
 #[tokio::test]
 async fn a_run_is_started_or_refused_in_nodes_words() -> TestResult {
     let operator = Operator::new();
-    let refused = |status: StatusCode, message: &str| (status, json!({ "message": message }));
+    let refused = |status: StatusCode, message: &str| (status, refusal(message));
 
     let (status, body) = operator
         .post(
@@ -693,10 +731,119 @@ async fn a_run_is_started_or_refused_in_nodes_words() -> TestResult {
             .await?;
         assert_eq!(response.status(), expected);
     }
-    let (status, _) = operator
+    let answer = operator
         .post("/runbook/run/not-a-runbook", Some(EXECUTE), json!({}))
         .await?;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        answer,
+        (
+            StatusCode::BAD_REQUEST,
+            no_id("runbookId", "\"not-a-runbook\"")
+        )
+    );
+    Ok(())
+}
+
+/// What is said of `given`, which stands where the ID `name` belongs.
+fn no_id(name: &str, given: &str) -> Value {
+    refusal(&format!(
+        "Invalid ID for \"{name}\" in the query: {given}. An ID is a UUID, such as \"550e8400-e29b-41d4-a716-446655440000\"."
+    ))
+}
+
+/// A run about an incident, an alert or a maintenance event starts with the one it names, or not
+/// at all.
+#[tokio::test]
+async fn a_run_does_not_start_when_the_record_it_names_is_not_its_projects() -> TestResult {
+    let operator = Operator::new();
+    let rb = runbook(
+        operator.project_id,
+        vec![step("s1", RunbookStepType::Manual)],
+    );
+    let uri = format!("/runbook/run/{}", rb.id);
+    operator.engine.upsert_runbook(rb);
+    let another_projects = Uuid::new_v4();
+    operator
+        .engine
+        .register_linked_record(another_projects, Uuid::new_v4());
+    for (field, kind) in [
+        ("incidentId", "Incident"),
+        ("alertId", "Alert"),
+        ("scheduledMaintenanceId", "Scheduled Maintenance"),
+    ] {
+        let not_ours = refusal(&format!("{kind} does not belong to this project"));
+        for (sent, expected) in [
+            (json!("nope"), no_id(field, "\"nope\"")),
+            // The number of an incident is not its ID.
+            (json!(42), no_id(field, "the value 42")),
+            (json!(another_projects), not_ours.clone()),
+            (json!(Uuid::new_v4()), not_ours),
+        ] {
+            let answer = operator
+                .post(&uri, Some(EXECUTE), json!({ field: sent }))
+                .await?;
+            assert_eq!(
+                answer,
+                (StatusCode::BAD_REQUEST, expected),
+                "{field}: {sent}"
+            );
+        }
+    }
+    assert!(operator.queue.snapshot().is_empty());
+    assert!(operator.engine.audit_logs().is_empty());
+
+    // A field that is empty names nothing.
+    let names_none = json!({ "incidentId": "", "alertId": null });
+    let (status, _) = operator.post(&uri, Some(EXECUTE), names_none).await?;
+    assert_eq!(status, StatusCode::OK);
+    Ok(())
+}
+
+/// Clients read why a request was refused under `error`, on these routes as on all others.
+#[tokio::test]
+async fn every_runbook_route_says_under_error_why_it_refused() -> TestResult {
+    let operator = Operator::new();
+    let run = Uuid::new_v4();
+    for (uri, status, why) in [
+        (
+            format!("/runbook/run/{run}"),
+            StatusCode::NOT_FOUND,
+            "Runbook not found",
+        ),
+        (
+            format!("/runbook/execution/{run}/step/s1/complete"),
+            StatusCode::NOT_FOUND,
+            "Step or execution not found",
+        ),
+        (
+            format!("/runbook/execution/{run}/step/s1/skip"),
+            StatusCode::NOT_FOUND,
+            "Step or execution not found",
+        ),
+        (
+            format!("/runbook/execution/{run}/cancel"),
+            StatusCode::NOT_FOUND,
+            "OneUptime could not find this runbook run. It may have been deleted.",
+        ),
+        (
+            format!("/runbook/webhook/{run}/no-key"),
+            StatusCode::NOT_FOUND,
+            "No runbook webhook answers at this URL.",
+        ),
+        (
+            format!("/runbook/webhook-secret/{run}"),
+            StatusCode::NOT_FOUND,
+            "Runbook not found.",
+        ),
+        (
+            format!("/runbook/webhook-secret/{run}/reset"),
+            StatusCode::NOT_FOUND,
+            "Runbook not found.",
+        ),
+    ] {
+        let answer = operator.post(&uri, Some(EXECUTE), json!({})).await?;
+        assert_eq!(answer, (status, refusal(why)), "{uri}");
+    }
     Ok(())
 }
 
@@ -723,19 +870,22 @@ async fn a_step_action_or_a_cancel_needs_a_signed_in_caller_and_a_run_id() -> Te
             (status, body),
             (
                 StatusCode::UNAUTHORIZED,
-                json!({ "message": "Authentication required. Please sign in to access this resource." })
+                refusal("Authentication required. Please sign in to access this resource.")
             ),
             "{uri}"
         );
     }
-    let (status, _) = operator
-        .post(
-            "/runbook/execution/run-7/step/s1/skip",
-            Some(EXECUTE),
-            json!({}),
-        )
-        .await?;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    for uri in [
+        "/runbook/execution/run-7/step/s1/skip",
+        "/runbook/execution/run-7/cancel",
+    ] {
+        let answer = operator.post(uri, Some(EXECUTE), json!({})).await?;
+        assert_eq!(
+            answer,
+            (StatusCode::BAD_REQUEST, no_id("executionId", "\"run-7\"")),
+            "{uri}"
+        );
+    }
 
     // Inputs the runbook may not take are refused in their own words.
     let rb = runbook(
@@ -755,7 +905,7 @@ async fn a_step_action_or_a_cancel_needs_a_signed_in_caller_and_a_run_id() -> Te
         (status, body),
         (
             StatusCode::BAD_REQUEST,
-            json!({ "message": "A value in the request body contains a NUL character." })
+            refusal("A value in the request body contains a NUL character.")
         )
     );
     Ok(())

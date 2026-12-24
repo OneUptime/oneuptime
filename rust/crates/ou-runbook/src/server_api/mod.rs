@@ -1111,7 +1111,7 @@ impl RunbookServerState {
                     {
                         return Err(json_error_with_retry_after(
                             StatusCode::TOO_MANY_REQUESTS,
-                            json!({ "message": INGESTION_KEY_LIMIT_MESSAGE }),
+                            error_body(INGESTION_KEY_LIMIT_MESSAGE),
                             retry_after,
                         ));
                     }

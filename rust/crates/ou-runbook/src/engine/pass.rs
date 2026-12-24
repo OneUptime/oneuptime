@@ -67,7 +67,7 @@ enum StepOutcome {
 /// What a Runner's job says when its run looks at it.
 enum JobLook {
     Ended,
-    TimedOut(StepJobTimeoutKind),
+    TimedOut(RunnerJobTimeoutKind),
     /// Still in its time; when to look again.
     InFlight(DateTime<Utc>),
 }
@@ -305,24 +305,10 @@ impl Pass<'_> {
         let sent = self.engine.latest_step_job(self.run.id, &step.id).await?;
         let job = match sent {
             Some(job) => job,
-            None => {
-                let runner = self
-                    .engine
-                    .resolve_effective_runner_for_step(
-                        self.run.project_id,
-                        self.run.id,
-                        step,
-                        step_type,
-                    )
-                    .await;
-                match runner {
-                    Ok(runner_id) => {
-                        self.send_job(step, step_type, runner_id, claim_timeout_ms)
-                            .await?
-                    }
-                    Err(refusal) => return Ok(StepOutcome::Done(failed_step_result(refusal))),
-                }
-            }
+            None => match self.send_job(step, step_type, claim_timeout_ms).await? {
+                Ok(job) => job,
+                Err(refusal) => return Ok(StepOutcome::Done(failed_step_result(refusal))),
+            },
         };
         self.run.step_executions[index].runner_job_id = Some(job.job_id);
 
@@ -331,7 +317,7 @@ impl Pass<'_> {
             JobLook::Ended => Ok(StepOutcome::Done(step_result_of_job(&job))),
             JobLook::InFlight(next_look_at) => Ok(StepOutcome::WaitsForRunner(next_look_at)),
             JobLook::TimedOut(kind) => {
-                let message = describe_step_job_timeout(&job, kind);
+                let message = describe_step_job_timeout(&job, claim_timeout_ms, kind);
                 if self.engine.time_job_out(&job, &message, now).await? {
                     return Ok(StepOutcome::Done(failed_step_result(message)));
                 }
@@ -342,13 +328,25 @@ impl Pass<'_> {
         }
     }
 
+    /// Sends a step's job to its Runner, or answers why the step cannot be carried out. It is
+    /// asked before there is a job, so that the run says so even while no Runner is there.
     async fn send_job(
         &self,
         step: &RunbookStep,
         step_type: RunbookStepType,
-        runner_id: Option<Uuid>,
         claim_timeout_ms: u64,
-    ) -> Result<RunnerJob, Stop> {
+    ) -> Result<Result<RunnerJob, String>, Stop> {
+        if let Some(refusal) = refusal_of_step(step_type, &step.payload) {
+            return Ok(Err(refusal));
+        }
+        let chosen = self
+            .engine
+            .resolve_effective_runner_for_step(self.run.project_id, self.run.id, step, step_type)
+            .await;
+        let runner_id = match chosen {
+            Ok(runner_id) => runner_id,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
         let now = self.clock.now();
         // A job no Runner of the project's own is named for goes to the global Runners, which run
         // a step for five minutes at most.
@@ -382,10 +380,17 @@ impl Pass<'_> {
             resolved_secret_values: Vec::new(),
             result: None,
         };
+        let refusal = self
+            .engine
+            .refusal_of_variables(&job, self.run.runbook_id)
+            .await?;
+        if let Some(refusal) = refusal {
+            return Ok(Err(refusal));
+        }
         self.engine
             .keep_new_job(&job, now + Duration::from_millis(claim_timeout_ms))
             .await?;
-        Ok(job)
+        Ok(Ok(job))
     }
 
     /// Hands the run back until its step's Runner answers, or until its next look, which is
@@ -477,18 +482,18 @@ fn look_at_job(job: &RunnerJob, claim_timeout_ms: u64, now: DateTime<Utc>) -> Jo
     let claim_deadline = job.created_at + Duration::from_millis(claim_timeout_ms);
     let look_at = if job.status == RunnerJobStatus::Pending {
         if now >= claim_deadline {
-            return JobLook::TimedOut(StepJobTimeoutKind::Unclaimed);
+            return JobLook::TimedOut(RunnerJobTimeoutKind::Unclaimed);
         }
         claim_deadline.min(now + LOOK_WHILE_UNCLAIMED)
     } else {
         if job.lease_expires_at.is_some_and(|lease| now > lease) {
-            return JobLook::TimedOut(StepJobTimeoutKind::LeaseExpired);
+            return JobLook::TimedOut(RunnerJobTimeoutKind::LeaseExpired);
         }
         let deadline = job.claimed_at.unwrap_or(claim_deadline)
             + Duration::from_millis(job.timeout_in_ms)
             + RUNNER_ANSWER_GRACE;
         if now >= deadline {
-            return JobLook::TimedOut(StepJobTimeoutKind::Overall);
+            return JobLook::TimedOut(RunnerJobTimeoutKind::Overall);
         }
         let while_held = now + LOOK_WHILE_HELD;
         deadline.min(

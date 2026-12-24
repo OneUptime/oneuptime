@@ -73,7 +73,7 @@ pub(super) fn record_legacy_agent_if_needed(
 pub(super) fn wrong_agent_keys_refusal(refusal: &WrongKeyRefusal) -> Response {
     json_error_with_retry_after(
         StatusCode::TOO_MANY_REQUESTS,
-        json!({ "message": ComponentKeyKind::Agent.refusal_message() }),
+        error_body(ComponentKeyKind::Agent.refusal_message()),
         refusal.retry_after_seconds,
     )
 }
@@ -1001,23 +1001,11 @@ async fn prepare_claimed_job_variables(
         None
     };
 
-    let mut records = if let Some(ref store) = state.pg_store {
-        store
-            .load_runbook_variables(job.project_id, runbook_id, &references)
-            .await
-            .map_err(variables_unread)?
-    } else {
-        Vec::new()
-    };
-    let existing_ids: HashSet<Uuid> = records.iter().map(|r| r.id).collect();
-    for mem_rec in state
+    let records = state
         .engine
-        .get_runbook_variables_for_project(job.project_id)
-    {
-        if !existing_ids.contains(&mem_rec.id) {
-            records.push(mem_rec);
-        }
-    }
+        .read_named_variables(job.project_id, runbook_id, &references)
+        .await
+        .map_err(variables_unread)?;
 
     let access = if runner.is_global_runner {
         RunbookVariableAccess::GlobalRunner

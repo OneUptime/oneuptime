@@ -16,10 +16,11 @@ use ou_runbook::{
     ManualStepAction, PgRunbookQueueDispatcher, QueuedRunbookJob, RegisteredKubernetesAiAgent,
     RegisteredResourceAiAgent, RegisteredRunner, Runbook, RunbookExecutionEngine,
     RunbookExecutionStatus, RunbookServerState, RunbookStep, RunbookStepExecutionStatus,
-    RunbookStepType, RunbookTriggerType, RunnerCapabilitySet, RunnerConnectionStatus, RunnerJob,
-    RunnerJobOrigin, RunnerJobResult, RunnerJobStatus, ServerSecurityConfig, StartRunbookRequest,
-    WorkerStepExecutor as _, DATA_OBSERVABILITY_NOT_SERVED_MESSAGE, DEFAULT_CLAIM_TIMEOUT_MS,
-    MAX_CLAIM_TIMEOUT_MS, MIN_CLAIM_TIMEOUT_MS, RUNBOOK_INPUTS_MAX_BYTES,
+    RunbookStepType, RunbookTriggerType, RunbookVariableRecord, RunnerCapabilitySet,
+    RunnerConnectionStatus, RunnerJob, RunnerJobOrigin, RunnerJobResult, RunnerJobStatus,
+    ServerSecurityConfig, StartRunbookRequest, WorkerStepExecutor as _,
+    DATA_OBSERVABILITY_NOT_SERVED_MESSAGE, DEFAULT_CLAIM_TIMEOUT_MS, MAX_CLAIM_TIMEOUT_MS,
+    MIN_CLAIM_TIMEOUT_MS, RUNBOOK_INPUTS_MAX_BYTES,
 };
 use ou_runtime::app_metrics::automation::{
     RUNBOOK_EXECUTION_COUNT, RUNBOOK_EXECUTION_DURATION, RUNBOOK_STEP_COUNT, RUNBOOK_STEP_DURATION,
@@ -512,7 +513,7 @@ async fn non_blocking_runner_parking_cas_rollback_ssrf_http_and_sweepers(
     });
     let app = build_router(state.clone());
 
-    // Operator start rejects foreign linked incident (403 ProjectMismatch).
+    // Operator start rejects foreign linked incident.
     let uid_s = user_id.to_string();
     let pid_s = project_id.to_string();
     let op_hdrs = [
@@ -521,7 +522,7 @@ async fn non_blocking_runner_parking_cas_rollback_ssrf_http_and_sweepers(
         ("x-permissions", "runbook:execute,runbook:manage-webhook"),
         ("content-type", "application/json"),
     ];
-    let (st_foreign, _, _) = send_req(
+    let (st_foreign, _, foreign) = send_req(
         &app,
         Method::POST,
         &format!("/runbook/run/{rb_id}"),
@@ -529,7 +530,8 @@ async fn non_blocking_runner_parking_cas_rollback_ssrf_http_and_sweepers(
         serde_json::to_vec(&json!({ "incidentId": inc_foreign.to_string() }))?,
     )
     .await?;
-    assert_eq!(st_foreign, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(st_foreign, StatusCode::BAD_REQUEST);
+    assert_eq!(foreign["error"], "Incident does not belong to this project");
 
     // Valid operator start with same-project linked incident succeeds!
     let (st_start, _, body_start) = send_req(
@@ -1990,7 +1992,25 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
     k_script.payload = json!({ "script": "kubectl get pods" });
     let mut ssh_pin = make_step("sp", RunbookStepType::Ssh);
     ssh_pin.runner_id = Some(runner_id);
-    ssh_pin.payload = json!({ "hostKey": "SHA256:abc", "script": "uptime" });
+    ssh_pin.payload = json!({
+        "host": "db.example.com",
+        "username": "deploy",
+        "signIn": "{{global.variables.DEPLOY_KEY}}",
+        "hostKey": "SHA256:nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8",
+        "script": "uptime",
+    });
+    engine.upsert_runbook_variable(RunbookVariableRecord {
+        id: Uuid::new_v4(),
+        project_id,
+        runbook_id: None,
+        name: "DEPLOY_KEY".to_string(),
+        is_secret: true,
+        value: None,
+        secret_value: Some("a key".to_string()),
+        is_available_to_global_runners: false,
+        allow_all_project_runners: false,
+        runner_ids: vec![runner_id],
+    });
 
     let mut gated_types = Vec::new();
     for step in [k_script, ssh_pin] {
@@ -2024,7 +2044,8 @@ async fn engine_and_server_edge_paths_feature_gates_continue_on_error_and_auth_e
                 now,
             )
             .await?;
-        let _ = engine.run_execution(ex_fg.id, now).await?;
+        let sent = engine.run_execution(ex_fg.id, now).await?;
+        assert_eq!(sent.status, RunbookExecutionStatus::WaitingOnRunner);
     }
     engine.upsert_job(
         job_of_oneuptime(project_id, runner_id, RunbookStepType::McpProxy, json!({})),
