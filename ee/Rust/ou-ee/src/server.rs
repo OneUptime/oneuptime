@@ -34,6 +34,7 @@ use ou_app::enterprise::{
     EnterpriseContext, EnterpriseError, EnterpriseModule, EnterpriseMount, EnterpriseRouter,
 };
 use ou_app::licensing::EnterpriseLicensing;
+use ou_auth::request_origin::RequestOriginReader;
 use ou_auth::session_length::SessionLengthSource;
 use ou_base_api::{AuthResolver, PgAuthResolver, PgAuthSettings};
 use ou_billing::BillingProvider;
@@ -762,6 +763,7 @@ impl EnterpriseModule for OneUptimeEnterprise {
             signing_key: license_signing_key,
             rate_limiter,
             captcha: CaptchaVerifier::from_env(context.env),
+            request_origins: RequestOriginReader::from_env(context.env),
         });
 
         let gov_state = Arc::new(PgGovernanceApiState {
