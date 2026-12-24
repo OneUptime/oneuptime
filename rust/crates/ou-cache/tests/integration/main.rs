@@ -1,6 +1,7 @@
 //! Consolidated integration tests for `ou-cache` (#15509).
 
 mod cache_mode;
+mod every_cache;
 mod failed_sign_ins;
 mod local_backend;
 mod outage;
