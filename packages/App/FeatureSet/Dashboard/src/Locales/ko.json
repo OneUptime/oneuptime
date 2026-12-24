@@ -34290,6 +34290,7 @@
   "OneUptime docs": "OneUptime 문서",
   "OneUptime does not connect to this address": "OneUptime은 이 주소에 연결하지 않습니다",
   "OneUptime does not know the time zone {{timezone}}, so the schedule uses UTC.": "OneUptime이 시간대 {{timezone}}을(를) 알지 못하므로 스케줄은 UTC를 사용합니다.",
+  "OneUptime does not know this timezone, so it reads every time below in UTC. Choose another one.": "OneUptime이 이 시간대를 알지 못하므로 아래의 모든 시간을 UTC로 읽습니다. 다른 시간대를 선택하세요.",
   "OneUptime does not know this status.": "OneUptime이 알지 못하는 상태입니다.",
   "OneUptime does not manage this host's collector. It was installed by hand, and its config.yaml is kept on the host.": "OneUptime은 이 호스트의 컬렉터를 관리하지 않습니다. 수동으로 설치되었으며 config.yaml은 호스트에 있습니다.",
   "OneUptime does not measure this SLI type. Choose what this SLO measures in Settings: monitor uptime, request success, request latency or a metric.": "OneUptime은 이 SLI 유형을 측정하지 않습니다. 설정에서 이 SLO가 측정할 대상을 선택하세요: 모니터 가동률, 요청 성공률, 요청 지연 시간 또는 메트릭.",

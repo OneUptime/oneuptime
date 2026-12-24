@@ -413,9 +413,10 @@ pub fn calendar_description(
     parts.join(" ")
 }
 
-/// Whether the time zone database knows `zone` (`isValidTimezone`).
-pub fn is_valid_timezone(zone: Option<&str>) -> bool {
-    zone.is_some_and(|zone| !zone.trim().is_empty() && zone.parse::<ou_tz::Tz>().is_ok())
+/// The name of `zone` as the time zone database spells it, the only spelling a calendar app takes;
+/// none for a zone the database does not know (`isValidTimezone`).
+fn zone_name(zone: Option<&str>) -> Option<&'static str> {
+    zone?.parse::<ou_tz::Tz>().ok().map(ou_tz::Tz::name)
 }
 
 /// The calendar's header (`buildCalendarHeader`): its zone, when the database knows it, else
@@ -433,12 +434,7 @@ pub fn calendar_header(
         name: Some(name),
         display_name: Some(shown),
         description: Some(calendar_description(kind, names, notes)),
-        timezone: Some(
-            timezone
-                .filter(|zone| is_valid_timezone(Some(*zone)))
-                .unwrap_or("UTC")
-                .to_string(),
-        ),
+        timezone: Some(zone_name(timezone).unwrap_or("UTC").to_string()),
         refresh_interval: Some(REFRESH_INTERVAL.to_string()),
         last_modified,
     }
@@ -521,11 +517,8 @@ fn policy_name_of(policies: &[&ShiftPolicy], policy_id: &str) -> String {
 
 /// The zone a shift's wall clock is written in: the schedule's, or UTC for one set in none
 /// (`getScheduleZone`).
-fn schedule_zone(shift: &MaterializedShift) -> String {
-    match shift.schedule_timezone.as_deref() {
-        Some(zone) if is_valid_timezone(Some(zone)) => zone.to_string(),
-        _ => "UTC".to_string(),
-    }
+fn schedule_zone(shift: &MaterializedShift) -> &'static str {
+    zone_name(shift.schedule_timezone.as_deref()).unwrap_or("UTC")
 }
 
 /// `at` in each of `zones`, on a 24-hour clock (`formatInZones`).
@@ -549,7 +542,8 @@ fn shift_time_lines(
     if zone != "UTC" {
         zones.push("UTC");
     }
-    if let Some(viewer) = viewer_timezone.filter(|viewer| is_valid_timezone(Some(*viewer))) {
+    let viewer_timezone = zone_name(viewer_timezone);
+    if let Some(viewer) = viewer_timezone {
         if !zones.contains(&viewer) {
             zones.push(viewer);
         }
@@ -703,7 +697,7 @@ fn shift_description(shift: &MaterializedShift, context: &EventContext<'_>) -> S
     )];
 
     let zone = schedule_zone(shift);
-    let is_legacy_zone = !is_valid_timezone(shift.schedule_timezone.as_deref());
+    let is_legacy_zone = zone_name(shift.schedule_timezone.as_deref()).is_none();
     let schedule = Some(clean_name(Some(&shift.schedule_name)))
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| "Schedule".to_string());
@@ -712,7 +706,7 @@ fn shift_description(shift: &MaterializedShift, context: &EventContext<'_>) -> S
         if is_legacy_zone {
             LEGACY_TIMEZONE_NOTE
         } else {
-            zone.as_str()
+            zone
         }
     ));
     if let Some(layer) = shift.layer_name.as_deref().filter(|name| !name.is_empty()) {
@@ -720,7 +714,7 @@ fn shift_description(shift: &MaterializedShift, context: &EventContext<'_>) -> S
     }
     lines.extend(shift_time_lines(
         shift,
-        &zone,
+        zone,
         is_legacy_zone,
         context.viewer_timezone,
     ));
@@ -745,8 +739,8 @@ fn shift_description(shift: &MaterializedShift, context: &EventContext<'_>) -> S
             }
             _ => "global override".to_string(),
         };
-        let from = in_zone(cover.override_starts_at, &zone);
-        let until = in_zone(cover.override_ends_at, &zone);
+        let from = in_zone(cover.override_starts_at, zone);
+        let until = in_zone(cover.override_ends_at, zone);
         let original = original.as_deref().unwrap_or_default();
         lines.push(if cover.is_skip {
             format!("Skipped: {original} is away from {from} to {until}, so the next person in the rotation has this turn ({scope})")
@@ -769,7 +763,7 @@ fn shift_description(shift: &MaterializedShift, context: &EventContext<'_>) -> S
             )
         });
     } else if let Some(index) = &context.variants {
-        lines.extend(variant_mirror_lines(shift, index, kind, &zone));
+        lines.extend(variant_mirror_lines(shift, index, kind, zone));
     }
 
     if shift.start < context.now {
@@ -1698,6 +1692,14 @@ mod tests {
             FEED_DISABLED_REASON,
         )?;
         assert!(empty_ics.contains("X-WR-TIMEZONE:UTC"));
+        // One in another case is written as calendar apps know it.
+        let empty_ics = render_empty(
+            OnCallFeedKind::Personal,
+            &CalendarNames::default(),
+            Some(" america/new_york"),
+            FEED_DISABLED_REASON,
+        )?;
+        assert!(empty_ics.contains("X-WR-TIMEZONE:America/New_York"));
 
         // User-Agent classification across all 8 client families + blank/None.
         assert_eq!(classify_calendar_client(None), None);

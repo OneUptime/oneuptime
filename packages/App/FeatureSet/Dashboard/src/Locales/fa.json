@@ -34290,6 +34290,7 @@
   "OneUptime docs": "مستندات OneUptime",
   "OneUptime does not connect to this address": "OneUptime به این نشانی متصل نمی‌شود",
   "OneUptime does not know the time zone {{timezone}}, so the schedule uses UTC.": "OneUptime منطقه زمانی {{timezone}} را نمی‌شناسد، پس زمان‌بندی از UTC استفاده می‌کند.",
+  "OneUptime does not know this timezone, so it reads every time below in UTC. Choose another one.": "OneUptime این منطقه زمانی را نمی‌شناسد، بنابراین همه زمان‌های زیر را به وقت UTC می‌خواند. منطقه دیگری انتخاب کنید.",
   "OneUptime does not know this status.": "OneUptime این وضعیت را نمی‌شناسد.",
   "OneUptime does not manage this host's collector. It was installed by hand, and its config.yaml is kept on the host.": "OneUptime کالکتور این میزبان را مدیریت نمی‌کند. این کالکتور به‌صورت دستی نصب شده و config.yaml آن روی میزبان نگه داشته می‌شود.",
   "OneUptime does not measure this SLI type. Choose what this SLO measures in Settings: monitor uptime, request success, request latency or a metric.": "OneUptime این نوع SLI را نمی‌سنجد. در تنظیمات انتخاب کنید این SLO چه چیزی را بسنجد: زمان کارکرد مانیتور، موفقیت درخواست، تأخیر درخواست یا یک متریک.",
