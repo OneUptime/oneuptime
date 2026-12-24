@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::code_agent::is_same_server_redirect;
-use crate::governance::{RunbookStepType, RunnerJobOrigin, RunnerJobResult};
+use crate::governance::{redact_secrets, RunbookStepType, RunnerJobOrigin, RunnerJobResult};
 use crate::server_api::RunnerCapabilitySet;
 use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
@@ -169,6 +169,28 @@ pub fn is_retryable_ingest_status(status: StatusCode) -> bool {
     status.is_server_error()
         || status == StatusCode::REQUEST_TIMEOUT
         || status == StatusCode::TOO_MANY_REQUESTS
+}
+
+/// Why a heartbeat was answered with `status`: what the server said in `answer`, without the
+/// Runner's `key`. A 404 did not come from the Runners' part of OneUptime, which never saw the
+/// key then (Node's `describeRegistrationFailure`).
+fn explain_refusal(status: u16, answer: &Value, key: &str) -> String {
+    let said = answer
+        .get("message")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|said| !said.is_empty());
+    let refusal = said.map_or_else(
+        || format!("HTTP {status}"),
+        |said| format!("HTTP {status}: {}", redact_secrets(said, &[], Some(key))),
+    );
+    if status != 404 {
+        return refusal;
+    }
+    format!(
+        "{}. This request did not reach the part of OneUptime that Runners talk to, so the Runner's key was not checked. Check that ONEUPTIME_URL is the address of your OneUptime server, and that the proxy in front of it sends /runner-ingest there.",
+        refusal.trim_end_matches('.')
+    )
 }
 
 /// A request to OneUptime that got no usable answer.
@@ -1095,14 +1117,16 @@ impl RunnerIngestClient {
             .await
             .map_err(ingest_error)?;
 
-        if !resp.status().is_success() {
-            let status = resp.status().as_u16();
+        let status = resp.status();
+        let answer: Value = resp.json().await.unwrap_or_default();
+        if !status.is_success() {
+            let status = status.as_u16();
             return Err(RunnerRuntimeError::Refused {
                 status,
                 reason: format!("HTTP {status}"),
+                explanation: explain_refusal(status, &answer, &self.runner_key()),
             });
         }
-        let answer: Value = resp.json().await.unwrap_or_default();
         Ok(RunnerHeartbeatReply::from_answer(&answer))
     }
 

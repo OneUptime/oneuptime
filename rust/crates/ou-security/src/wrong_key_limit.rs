@@ -325,6 +325,10 @@ pub const WRONG_PROBE_KEYS_MESSAGE: &str = "This address has sent too many diffe
 /// (`WRONG_AGENT_KEYS_MESSAGE`).
 pub const WRONG_AGENT_KEYS_MESSAGE: &str = "This address has sent too many different wrong keys for this Runner, so its requests for this Runner are refused for now. Wait for the time in the Retry-After header, then send the key the Runner has in OneUptime.";
 
+/// What a global AI agent is told, whose key is right (`GLOBAL_AI_AGENT_GONE_MESSAGE`): global
+/// Runners do what it did. A Runner started with its ID and key logs it.
+pub const GLOBAL_AI_AGENT_GONE_MESSAGE: &str = "This is a global AI agent, which OneUptime no longer uses: global Runners do its AI code fixes now. In the Admin Dashboard, open Settings > Global Runners, create a global Runner, and start this Runner with that Runner's ID and key instead.";
+
 /// What a client refused for its wrong probe registration keys is told
 /// (`WRONG_PROBE_REGISTRATION_KEYS_MESSAGE`).
 pub const WRONG_PROBE_REGISTRATION_KEYS_MESSAGE: &str = "This address has sent too many different wrong probe registration keys, so its registrations are refused for now. Wait for the time in the Retry-After header, then register with the REGISTER_PROBE_KEY the OneUptime server is set to.";

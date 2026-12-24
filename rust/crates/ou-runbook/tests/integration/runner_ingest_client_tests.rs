@@ -290,6 +290,49 @@ async fn every_call_to_a_server_that_does_not_answer_fails() -> TestResult {
     Ok(())
 }
 
+/// Whoever reads the Runner's log learns what OneUptime said of a heartbeat, and of one that
+/// never reached it where to look.
+#[tokio::test]
+async fn a_refused_heartbeat_says_why() -> TestResult {
+    let key = "the-runners-own-key";
+    for (status, answer, says) in [
+        (
+            StatusCode::BAD_REQUEST,
+            json!({"message": "Invalid agentId or agentKey"}),
+            "HTTP 400: Invalid agentId or agentKey",
+        ),
+        (
+            StatusCode::TOO_MANY_REQUESTS,
+            json!({"message": format!("{key} is one of too many wrong keys.")}),
+            "is one of too many wrong keys.",
+        ),
+        (StatusCode::BAD_GATEWAY, json!("a proxy's page"), "HTTP 502"),
+        (StatusCode::NOT_FOUND, json!({}), "HTTP 404. This request"),
+        (
+            StatusCode::NOT_FOUND,
+            json!({"message": "Not Found."}),
+            "HTTP 404: Not Found. This request",
+        ),
+    ] {
+        let answered = answer.clone();
+        let (base, _) = serve(Arc::new(move |_: &str, _: &Value| {
+            (status, answered.clone())
+        }))
+        .await?;
+        let client = RunnerIngestClient::new(&base, Uuid::new_v4(), key)?;
+        let heartbeat = client.heartbeat("1.0.0", json!({}), false, None).await;
+        let error = heartbeat.err().ok_or("a refused heartbeat was taken")?;
+        let explanation = error.explanation();
+        assert!(explanation.contains(says), "{explanation}");
+        assert!(!explanation.contains(key), "{explanation}");
+        let names_the_address = explanation.contains("Check that ONEUPTIME_URL is the address")
+            && explanation.contains("the proxy in front of it");
+        assert_eq!(names_the_address, status == StatusCode::NOT_FOUND);
+        assert_eq!(error.reason(), format!("HTTP {}", status.as_u16()));
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn answers_the_runner_cannot_use_are_errors() -> TestResult {
     let (base, _) = serve(Arc::new(|path: &str, _body: &Value| {
