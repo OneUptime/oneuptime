@@ -6,6 +6,7 @@ pub(in crate::criteria) mod database;
 pub(in crate::criteria) mod device;
 mod others;
 pub(in crate::criteria) mod probes;
+pub(in crate::criteria) mod profiles;
 mod request;
 mod script;
 mod server;
@@ -107,7 +108,7 @@ pub(crate) fn observed(judged: Judged<'_>) -> Option<EvaluationText> {
         extra_check_on::SPAN_COUNT => telemetry::spans(judged),
         extra_check_on::SECURITY_EVENT_COUNT => telemetry::security_events(judged),
         extra_check_on::PROFILE_COUNT | extra_check_on::PROFILE_FUNCTION_SHARE => {
-            telemetry::profiles(judged)
+            profiles::observed(judged)
         }
         extra_check_on::LLM_BAD_ANSWER_PERCENT
         | extra_check_on::LLM_BAD_ANSWER_COUNT

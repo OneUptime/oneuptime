@@ -1,4 +1,4 @@
-//! What was counted in the logs, spans, exceptions and profiles of a window.
+//! What was counted in the logs, spans and exceptions of a window.
 
 use super::*;
 use crate::anomaly::exception_history::{days_of_exceptions, describe_count, ExceptionBaseline};
@@ -111,28 +111,6 @@ pub(super) fn answers(judged: Judged<'_>) -> Option<EvaluationText> {
     let percent = number_to_string(judged.count("/llmBadAnswerPercent"));
     let were = counted(answers, "AI answer was", "AI answers were");
     Some(format!("{bad} of {were} bad ({percent}%).").into())
-}
-
-pub(super) fn profiles(judged: Judged<'_>) -> Option<EvaluationText> {
-    let count = number_to_string(judged.number("/profileCount")?);
-    if judged.check_on() == extra_check_on::PROFILE_COUNT {
-        return Some(format!("Profile count was {count}.").into());
-    }
-    if judged.at("/functionShare").is_none() {
-        return Some("No function is set on this monitor, so there is no share to compare.".into());
-    }
-    let name = judged.at("/functionShare/functionName");
-    let name = name.map(Value::to_string).unwrap_or_default();
-    let samples = judged.count("/functionShare/windowSampleCount");
-    if samples <= 0.0 {
-        return Some(
-            format!("Nothing was profiled in the window, so {name} has no share to compare.")
-                .into(),
-        );
-    }
-    let share = number_to_string(judged.count("/functionShare/sharePercent"));
-    let samples = number_to_string(samples);
-    Some(format!("{name} was {share}% of the window ({samples} samples).").into())
 }
 
 pub(super) fn exceptions(judged: Judged<'_>) -> Option<EvaluationText> {

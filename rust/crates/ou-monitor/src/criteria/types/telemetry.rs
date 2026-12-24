@@ -180,7 +180,8 @@ pub(super) fn judge_profile_filter(
             let share = response
                 .pointer("/functionShare/sharePercent")
                 .and_then(Value::as_f64);
-            cmp_num(check_on, share, threshold, ft)
+            let found = cmp_num(check_on, share, threshold, ft)?;
+            Some(profiles::share_found(response, found))
         }
         _ => None,
     }
