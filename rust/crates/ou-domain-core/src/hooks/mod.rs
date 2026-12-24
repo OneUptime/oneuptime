@@ -8,6 +8,7 @@
 //! each crate's, into the one `PgHookRegistry` it hands every `PgService`.
 
 mod delete_guards;
+mod invited_name;
 mod invited_phone;
 mod monitor_probe_ties;
 mod monitors_of_devices;

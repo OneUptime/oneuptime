@@ -1,5 +1,6 @@
-//! The phone number typed with an invitation (#17460), on PostgreSQL with the hooks the server
-//! has: whose number it becomes and where, and what an invitation is without it.
+//! What is typed of somebody with an invitation, on PostgreSQL with the hooks the server has:
+//! whose number their phone number becomes and where, and what an invitation is without it
+//! (#17460), and the name of their account (#17490).
 
 use super::leaving_a_project_pg::TestResult;
 use super::logged::logged_while;
@@ -17,6 +18,7 @@ use ou_testkit::or_skip;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
+use std::time::Duration;
 use uuid::Uuid;
 
 const TYPED: &str = "+1 (415) 555-0161";
@@ -278,5 +280,35 @@ async fn an_invitation_stands_without_the_number_that_could_not_be_added() -> Te
     };
     assert!(texts.contains("No Twilio account is set up to send SMS."));
     assert!(calls.contains("No Twilio account is set up to make phone calls."));
+    Ok(())
+}
+
+/// An account that the first invitation made without a name takes the next one's.
+#[tokio::test]
+async fn an_account_nobody_has_claimed_takes_the_name_of_the_next_invitation() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let acme = Acme::start(pool).await?;
+    let another_team = Uuid::new_v4();
+    add_team(&acme.pool, acme.project, another_team).await?;
+    let unnamed = json!({ "email": "ada@example.com" });
+    let ada = acme.invite(acme.team, acme.olive(), unnamed).await??;
+    let named = json!({ "email": "ada@example.com", "name": " Ada Lovelace " });
+    assert_eq!(acme.invite(another_team, acme.olive(), named).await??, ada);
+    // It is written beside the answer.
+    let name = async {
+        loop {
+            let name: Option<String> =
+                sqlx::query_scalar(r#"SELECT "name" FROM "User" WHERE "_id" = $1"#)
+                    .bind(ada)
+                    .fetch_one(&acme.pool)
+                    .await?;
+            if name.is_some() {
+                return Ok::<_, sqlx::Error>(name);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let name = tokio::time::timeout(Duration::from_secs(30), name).await??;
+    assert_eq!(name.as_deref(), Some("Ada Lovelace"));
     Ok(())
 }
