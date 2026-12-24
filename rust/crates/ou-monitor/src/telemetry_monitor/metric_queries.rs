@@ -28,7 +28,9 @@ use crate::metric_zero_fill::{is_total, MetricCatalog, ZeroFill};
 use crate::platform_metric_units::catalogue_unit;
 use crate::retry_hints::judged_criteria;
 use crate::silent_series::ExpectedSeries;
+use crate::step_metrics::view_of_step;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_model_hooks::metric_name::stored_metric_name;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use uuid::Uuid;
@@ -538,9 +540,8 @@ impl TelemetryMonitorEvaluator {
         );
         let start = now - ChronoDuration::seconds(lookback);
 
-        let view_config = cfg
-            .and_then(|c| c.get("metricViewConfig"))
-            .or_else(|| step.get("metricViewConfig"));
+        let view_config = view_of_step(cfg, step);
+        let view_config = view_config.as_ref();
 
         if cfg.is_none() && view_config.is_none() {
             let why = format!("This {mtype} monitor has no settings that say what it checks.");
@@ -589,10 +590,10 @@ impl TelemetryMonitorEvaluator {
         let query_configs = view_config
             .and_then(|vc| vc.get("queryConfigs"))
             .and_then(Value::as_array);
-        let all_metric_names = collect_metric_names(query_configs, cfg);
-        let catalog = load_metric_catalog(&self.pool, project_id, &all_metric_names).await;
-
         let StepQueries { specs, group_by } = queries_of_step(query_configs, cfg, mtype);
+        let names = specs.iter().filter_map(|spec| spec.metric_name.clone());
+        let names: Vec<String> = names.collect();
+        let catalog = load_metric_catalog(&self.pool, project_id, &names).await;
         let baselines_asked = BaselinesAsked::by_step(step, view_config);
         let step_read = MetricStepRead {
             project_id,
@@ -1152,29 +1153,6 @@ impl MetricQuerySpec<'_> {
     }
 }
 
-fn collect_metric_names(
-    query_configs: Option<&Vec<Value>>,
-    cfg: Option<&Map<String, Value>>,
-) -> Vec<String> {
-    let mut all_metric_names: Vec<String> = Vec::new();
-    if let Some(configs) = query_configs {
-        for qc in configs {
-            let name = qc
-                .pointer("/metricQueryData/filterData/metricName")
-                .and_then(Value::as_str)
-                .or_else(|| qc.get("metricName").and_then(Value::as_str));
-            if let Some(n) = name.map(str::trim).filter(|s| !s.is_empty()) {
-                if !all_metric_names.iter().any(|x| x == n) {
-                    all_metric_names.push(n.to_string());
-                }
-            }
-        }
-    } else if let Some(n) = cfg.and_then(|c| non_empty_str(c.get("metricName"))) {
-        all_metric_names.push(n.to_string());
-    }
-    all_metric_names
-}
-
 /// The queries of a metric step.
 struct StepQueries<'a> {
     specs: Vec<MetricQuerySpec<'a>>,
@@ -1254,7 +1232,7 @@ fn queries_of_step<'a>(
         group_by = extract_group_by_keys(cfg);
         specs.push(MetricQuerySpec {
             alias: "a".to_string(),
-            metric_name: Some(metric_name.to_string()),
+            metric_name: Some(stored_metric_name(metric_name)),
             filter_data: cfg,
             agg_type,
             legend_unit: None,
