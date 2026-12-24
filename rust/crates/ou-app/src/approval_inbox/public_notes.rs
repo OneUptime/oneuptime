@@ -9,7 +9,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use ou_ai::unified_approval::{
     clean_reason, compute_approval_fingerprint, row_text, row_time, subject_type, truncate_text,
-    ApprovalContext, ApprovalError, ApprovalSource, UnifiedApprovalDecisionAction,
+    ApprovalContext, ApprovalError, ApprovalPage, ApprovalSource, UnifiedApprovalDecisionAction,
     UnifiedApprovalDecisionRequest, UnifiedApprovalDecisionResult, UnifiedApprovalEngine,
     UnifiedApprovalItem, UnifiedApprovalRiskLevel, UnifiedApprovalStatus, PREVIEW_MAX_LENGTH,
 };
@@ -56,12 +56,14 @@ fn subject_type_of(kind: PublicNoteKind) -> &'static str {
 
 /// The page of the notes on the record `record_id`.
 fn page_of(kind: PublicNoteKind, project_id: &str, record_id: &str) -> String {
-    let records = match kind {
-        PublicNoteKind::Incident => "incidents",
-        PublicNoteKind::IncidentEpisode => "incidents/episodes",
-        PublicNoteKind::ScheduledMaintenance => "scheduled-maintenance-events",
+    let page = match kind {
+        PublicNoteKind::Incident => ApprovalPage::IncidentPublicNotes(record_id),
+        PublicNoteKind::IncidentEpisode => ApprovalPage::IncidentEpisodePublicNotes(record_id),
+        PublicNoteKind::ScheduledMaintenance => {
+            ApprovalPage::ScheduledMaintenancePublicNotes(record_id)
+        }
     };
-    format!("/dashboard/{project_id}/{records}/{record_id}/public-notes")
+    page.path(project_id)
 }
 
 /// Parses `"<PublicNoteKind>:<noteId>"` (`parsePublicNoteSourceRecordId`).

@@ -1572,6 +1572,14 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_link_of_an_approval_opens_a_page_of_the_dashboard() -> std::io::Result<()> {
+        let routes = ou_testkit::DashboardRoutes::read()?;
+        let link = format!("/dashboard/{PROJECT}/workflows/{WORKFLOW}/logs");
+        assert!(routes.has(&link, &[PROJECT, WORKFLOW]), "{link}");
+        Ok(())
+    }
+
     #[tokio::test]
     async fn settings_are_read_as_node_reads_them() {
         // (settings, risk level, approvals, timeout as logged, wait, fingerprint)
