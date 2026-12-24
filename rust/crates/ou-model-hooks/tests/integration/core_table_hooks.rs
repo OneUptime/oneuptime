@@ -978,6 +978,32 @@ async fn workflow_signing_secret_run_as_trigger_denorm_and_graph_revision() -> T
     assert!(hash_present.is_some_and(|h| h.len() == 64));
     assert_eq!(given_by, Some(h.user_id));
 
+    // OneUptime never gives the secret back, so an empty one, or null, sent with the rest of the
+    // workflow keeps the one that is saved (#17267). On its own it leaves nothing to save.
+    for none in [Value::Null, json!(""), json!("  ")] {
+        let renamed = json!({ "name": "Incident Flow", "webhookSigningSecret": none });
+        let update = UpdateBy::by_id(wf_id, row(renamed), owner.clone());
+        assert_eq!(h.service.update_by(tbl, update).await?, 1);
+        let alone = row(json!({ "webhookSigningSecret": none }));
+        let refused = h
+            .service
+            .update_by(tbl, UpdateBy::by_id(wf_id, alone, owner.clone()))
+            .await;
+        assert!(
+            matches!(&refused, Err(DbError::BadData(problem)) if problem
+                == "Paste the endpoint's signing secret from Huntress to save it."),
+            "{none}: {refused:?}"
+        );
+    }
+    let kept: (String, bool, bool) = sqlx::query_as(
+        r#"SELECT "name", "isWebhookSigningSecretSet", "webhookSigningSecret" IS NOT NULL
+           FROM "Workflow" WHERE _id = $1"#,
+    )
+    .bind(wf_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(kept, ("Incident Flow".to_string(), true, true));
+
     // Stale optimistic misc_data_props.graphRevision -> 409 Conflict
     let mut stale_upd = UpdateBy::by_id(
         wf_id,

@@ -912,6 +912,9 @@ fn strip_server_managed_columns(data: &mut PgRow) {
 const SIGNING_SECRET_PROBLEM: &str = "The signing secret is not one Huntress issues. In Huntress, open the endpoint's menu (⋯), choose View Signing Secret and copy all of it. It starts with whsec_.";
 const EMPTY_SIGNING_SECRET_PROBLEM: &str =
     "Paste the endpoint's signing secret from Huntress to save it.";
+const SIGNING_SECRET_SAVED_PROBLEM: &str =
+    "Webhook Signing Secret Saved follows the signing secret. Save a signing secret instead.";
+const GRAPH_REVISION_WRITTEN_PROBLEM: &str = "Graph Revision is counted by OneUptime as the graph is saved. To save a graph only if nobody has saved one since you read the workflow, send the revision you read as miscDataProps.graphRevision with the graph.";
 const RUN_AS_PROBLEM: &str = "Run As is one of: Default, ProjectOwner, CustomRole.";
 
 /// A signing secret as a Standard Webhooks sender issues one (`readWebhookSigningSecret`):
@@ -1278,25 +1281,27 @@ impl ModelHooks for WorkflowHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
+        // What an update is told that holds only one of these, and so leaves nothing to write.
+        let nothing_left_problem = [
+            ("webhookSigningSecret", EMPTY_SIGNING_SECRET_PROBLEM),
+            ("isWebhookSigningSecretSet", SIGNING_SECRET_SAVED_PROBLEM),
+            ("graphRevision", GRAPH_REVISION_WRITTEN_PROBLEM),
+        ]
+        .into_iter()
+        .find(|(column, _)| update_by.data.contains_key(*column));
         strip_server_managed_columns(&mut update_by.data);
 
-        // webhookSigningSecret handling
-        if let Some(raw_val) = update_by.data.get("webhookSigningSecret").cloned() {
-            match read_signing_secret(&raw_val)? {
-                Some(secret) => {
-                    update_by
-                        .data
-                        .insert("webhookSigningSecret".to_string(), Value::String(secret));
-                }
-                // An empty one leaves the stored secret as it is, and `null` takes it away.
-                None if !raw_val.is_null() => {
-                    update_by.data.remove("webhookSigningSecret");
-                    if update_by.data.is_empty() {
-                        return Err(DbError::BadData(EMPTY_SIGNING_SECRET_PROBLEM.to_string()));
-                    }
-                }
-                None => {}
+        // An empty secret, or `null`, keeps the one that is saved: OneUptime never gives it back, so
+        // whoever saves the rest of the workflow has none to send.
+        if let Some(sent) = update_by.data.remove("webhookSigningSecret") {
+            if let Some(secret) = read_signing_secret(&sent)? {
+                update_by
+                    .data
+                    .insert("webhookSigningSecret".to_string(), Value::String(secret));
             }
+        }
+        if let Some((_, problem)) = nothing_left_problem.filter(|_| update_by.data.is_empty()) {
+            return Err(DbError::BadData(problem.to_string()));
         }
 
         // runAs handling
@@ -1493,18 +1498,14 @@ impl ModelHooks for WorkflowHooks {
     }
 }
 
+/// Marks a signing secret saved in the write that saves it: `on_before_update` leaves one in the
+/// write only then. It also clears the refusal the old secret, or none, left, so the trigger's
+/// panel is waiting again (Node's `WorkflowService.onUpdateSuccess`, `signingSecretSaved`).
 fn apply_signing_secret_update_flags(data: &mut Map<String, Value>) {
-    if let Some(secret_val) = data.get("webhookSigningSecret") {
-        let is_set = !secret_val.is_null();
-        data.insert("isWebhookSigningSecretSet".to_string(), Value::Bool(is_set));
-        // Saving a new signing secret clears any prior refusal left by the old/missing
-        // secret so the trigger's panel immediately returns to "waiting" (Node's
-        // `WorkflowService.onUpdateSuccess` `signingSecretSaved` handling, E2E
-        // `HuntressIncidents.spec.ts:444`).
-        if is_set {
-            data.insert("lastWebhookError".to_string(), Value::Null);
-            data.insert("lastWebhookErrorAt".to_string(), Value::Null);
-        }
+    if data.contains_key("webhookSigningSecret") {
+        data.insert("isWebhookSigningSecretSet".to_string(), Value::Bool(true));
+        data.insert("lastWebhookError".to_string(), Value::Null);
+        data.insert("lastWebhookErrorAt".to_string(), Value::Null);
     }
 }
 
@@ -1693,12 +1694,8 @@ mod tests {
         assert_eq!(save_data.get("lastWebhookError"), Some(&Value::Null));
         assert_eq!(save_data.get("lastWebhookErrorAt"), Some(&Value::Null));
 
-        let mut clear_data = Map::from_iter([("webhookSigningSecret".to_string(), Value::Null)]);
-        apply_signing_secret_update_flags(&mut clear_data);
-        assert_eq!(
-            clear_data.get("isWebhookSigningSecretSet"),
-            Some(&Value::Bool(false))
-        );
-        assert!(clear_data.get("lastWebhookError").is_none());
+        let mut renamed = Map::from_iter([("name".to_string(), json!("Huntress"))]);
+        apply_signing_secret_update_flags(&mut renamed);
+        assert_eq!(renamed.len(), 1);
     }
 }
