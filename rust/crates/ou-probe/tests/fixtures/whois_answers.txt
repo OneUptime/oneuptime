@@ -10,6 +10,39 @@
 No Data Found
 @@@ facts
 The WHOIS server for qx7rk2-nobody-owns-this.ae reports that this domain is not registered (answer: No Data Found).
+@@@ registered google.am
+   Domain name: google.am
+   Registrar:   abcdomain (ABCDomain LLC)
+   Status:      active, registrar locked
+
+   Registrant:
+      Example Organization
+      1 Example Street
+
+   Administrative contact:
+      Example Organization
+      1 Example Street
+
+   Technical contact:
+      Example Organization
+      1 Example Street
+
+   DNS servers:
+      ns1.google.com
+      ns2.google.com
+      ns3.google.com
+      ns4.google.com
+
+   Registered:    1999-06-05
+   Last modified: 2026-03-19
+   Expires:       2027-04-15
+@@@ facts
+registrar: abcdomain (ABCDomain LLC)
+created: 1999-06-05T00:00:00Z
+updated: 2026-03-19T00:00:00Z
+expires: 2027-04-15T00:00:00Z
+name servers: ns1.google.com, ns2.google.com, ns3.google.com, ns4.google.com
+status: active, registrarLocked
 @@@ free qx7rk2-nobody-owns-this.am
 No match
 @@@ facts
@@ -125,14 +158,125 @@ name servers: ns1.google.com, ns2.google.com, ns3.google.com, ns4.google.com
 % nothing found
 @@@ facts
 The WHOIS server for qx7rk2-nobody-owns-this.at reports that this domain is not registered (answer: nothing found).
+@@@ registered google.aw
+Domain name: google.aw
+Status:      active
+
+Registrar:
+   SETAR N.V.
+   1 Example Street
+
+DNSSEC:      no
+
+Domain nameservers:
+   ns1.googledomains.com
+   ns2.googledomains.com
+   ns3.googledomains.com
+   ns4.googledomains.com
+
+Creation Date: 2017-09-13
+
+Updated Date: 2018-05-21
+
+Record maintained by: AW Domain Registry
+@@@ facts
+registrar: SETAR N.V.
+created: 2017-09-13T00:00:00Z
+updated: 2018-05-21T00:00:00Z
+name servers: ns1.googledomains.com, ns2.googledomains.com, ns3.googledomains.com, ns4.googledomains.com
+status: active
+dnssec: no
 @@@ free qx7rk2-nobody-owns-this.aw
 qx7rk2-nobody-owns-this.aw is free
 @@@ facts
 The WHOIS server for qx7rk2-nobody-owns-this.aw reports that this domain is not registered (answer: qx7rk2-nobody-owns-this.aw is free).
+@@@ registered google.ax
+domain...............: google.ax
+status...............: Registered
+created..............: 08.09.2016
+expires..............: 08.09.2027
+available............: 09.10.2027
+modified.............: 05.06.2022
+RegistryLock.........: no
+
+Nameservers
+
+nserver..............: kate.ns.cloudflare.com
+nserver..............: merlin.ns.cloudflare.com
+
+Holder
+
+name.................: Example Registrant
+register number......: 000000
+address..............: 1 Example Street
+address..............: 1 Example Street
+address..............: 1 Example Street
+country..............: US
+phone................: +1.5555550100
+holder email.........: hostmaster@example.com
+
+Registrar
+
+registrar............: xTom GmbH
+www..................: https://xtom.com/
+@@@ facts
+registrar: xTom GmbH
+page: https://xtom.com/
+created: 2016-09-08T00:00:00Z
+updated: 2022-06-05T00:00:00Z
+expires: 2027-09-08T00:00:00Z
+name servers: kate.ns.cloudflare.com, merlin.ns.cloudflare.com
+status: Registered
 @@@ free qx7rk2-nobody-owns-this.ax
 Domain not found
 @@@ facts
 The WHOIS server for qx7rk2-nobody-owns-this.ax reports that this domain is not registered (answer: Domain not found).
+@@@ registered google.bd
+Domain Name: google.bd
+Registrant's Name: Example Registrant
+Email: hostmaster@example.com
+Activation Date: 20/01/2026
+Expiry Date: 19/01/2028
+Primary DNS: ns1.markmonitor.com
+Secondary DNS: ns2.markmonitor.com
+Tertiary DNS: ns3.markmonitor.com
+Status: success
+-- End of WHOIS Record --
+@@@ facts
+created: 2026-01-20T00:00:00Z
+expires: 2028-01-19T00:00:00Z
+name servers: ns1.markmonitor.com, ns2.markmonitor.com, ns3.markmonitor.com
+status: success
+@@@ registered google.be
+Domain:	google.be
+Status:	NOT AVAILABLE
+Registered:	Tue Dec 12 2000
+
+Registrant:
+	Example Organization
+
+Registrar Technical Contacts:
+
+Registrar:
+	Name:	Markmonitor Inc.
+	Website:	https://www.markmonitor.com
+
+Nameservers:
+	ns3.google.com
+	ns1.google.com
+	ns2.google.com
+	ns4.google.com
+
+Keys:
+
+Flags:
+	clientTransferProhibited
+@@@ facts
+registrar: Markmonitor Inc.
+page: https://www.markmonitor.com
+created: 2000-12-12T00:00:00Z
+name servers: ns3.google.com, ns1.google.com, ns2.google.com, ns4.google.com
+status: notAvailable, clientTransferProhibited
 @@@ free qx7rk2-nobody-owns-this.be
 Domain:	qx7rk2-nobody-owns-this.be
 Status:	AVAILABLE
@@ -143,16 +287,92 @@ Domain Name: qx7rk2-nobody-owns-this.bf
 Domain Status: No Object Found
 @@@ facts
 The WHOIS server for qx7rk2-nobody-owns-this.bf reports that this domain is not registered (status: noObjectFound).
+@@@ registered google.bg
+DOMAIN NAME: google.bg (google.bg)
+registration status: busy, active
+
+NAME SERVER INFORMATION:
+ns2.google.com
+ns4.google.com
+ns3.google.com
+ns1.google.com
+
+DNSSEC: inactive
+@@@ facts
+name servers: ns2.google.com, ns4.google.com, ns3.google.com, ns1.google.com
+status: busy, active
+dnssec: inactive
 @@@ free qx7rk2-nobody-owns-this.bg
 DOMAIN NAME: qx7rk2-nobody-owns-this.bg (qx7rk2-nobody-owns-this.bg)
 registration status: available
 @@@ facts
 The WHOIS server for qx7rk2-nobody-owns-this.bg reports that this domain is not registered (status: available).
+@@@ registered google.bo
+Dominio: google.bo
+
+TITULAR:
+Email: hostmaster@example.com
+Pais: US
+Ciudad: Example City
+Direccion: 1 Example Street
+Telefono: +1.5555550100
+
+CONTACTO ADMINISTRATIVO:
+Nombre: Example Registrant
+Email: hostmaster@example.com
+Pais: US
+Ciudad: Example City
+Direccion: 1 Example Street
+Telefono: +1.5555550100
+
+CONTACTO TECNICO:
+Nombre: Example Registrant
+Email: hostmaster@example.com
+Pais: US
+Ciudad: Example City
+Direccion: 1 Example Street
+Telefono: +1.5555550100
+
+CONTACTO FINANCIERO:
+Nombre: Example Registrant
+Email: hostmaster@example.com
+Pais: US
+Ciudad: Example City
+Direccion: 1 Example Street
+Telefono: +1.5555550100
+
+Fecha de registro: 2019-01-15
+Fecha de vencimiento: 2028-01-15
+@@@ facts
+created: 2019-01-15T00:00:00Z
+expires: 2028-01-15T00:00:00Z
 @@@ free qx7rk2-nobody-owns-this.bw
 Domain Name: qx7rk2-nobody-owns-this.bw
 Domain Status: Prohibited String - Domain Cannot Be Registered
 @@@ facts
 The WHOIS server for qx7rk2-nobody-owns-this.bw reports that this domain is not registered (status: prohibitedString).
+@@@ registered google.by
+Domain name: google.by
+Registrar: Open Contact, Ltd
+Org: Example Organization
+Country: US
+Address: 1 Example Street
+Registration or other identification number: 000000
+Phone: +1.5555550100
+Email: hostmaster@example.com
+Name Server: ns1.google.com
+Name Server: ns2.google.com
+Name Server: ns3.google.com
+Name Server: ns4.google.com
+Update Date: 2026-04-08
+Creation Date: 2004-05-14
+Expiration Date: 2027-02-10
+@@@ facts
+registrar: Open Contact, Ltd
+created: 2004-05-14T00:00:00Z
+updated: 2026-04-08T00:00:00Z
+expires: 2027-02-10T00:00:00Z
+name servers: ns1.google.com, ns2.google.com, ns3.google.com, ns4.google.com
 @@@ free qx7rk2-nobody-owns-this.by
 object does not exist
 @@@ facts
@@ -170,10 +390,52 @@ Domain Name: qx7rk2-nobody-owns-this.ci
 The queried object does not exist: No Object Found
 @@@ facts
 The WHOIS server for qx7rk2-nobody-owns-this.ci reports that this domain is not registered (answer: The queried object does not exist: No Object Found).
+@@@ registered google.cl
+Registrant name: Example Registrant
+Registrant organisation: Example Organization
+Registrar name: MarkMonitor Inc.
+Registrar URL: https://markmonitor.com/
+Creation date: 2002-10-22 17:48:23 CLST
+Expiration date: 2027-11-20 14:48:02 CLST
+Name server: ns1.google.com
+Name server: ns2.google.com
+Name server: ns3.google.com
+Name server: ns4.google.com
+@@@ facts
+registrar: MarkMonitor Inc.
+page: https://markmonitor.com/
+created: 2002-10-22T20:48:23Z
+expires: 2027-11-20T17:48:02Z
+name servers: ns1.google.com, ns2.google.com, ns3.google.com, ns4.google.com
 @@@ free qx7rk2-nobody-owns-this.cl
 qx7rk2-nobody-owns-this.cl: no entries found.
 @@@ facts
 The WHOIS server for qx7rk2-nobody-owns-this.cl reports that this domain is not registered (answer: qx7rk2-nobody-owns-this.cl: no entries found).
+@@@ registered google.cn
+Domain Name: google.cn
+ROID: 20030311s10001s00033735-cn
+Domain Status: clientDeleteProhibited
+Domain Status: serverDeleteProhibited
+Domain Status: serverUpdateProhibited
+Domain Status: clientTransferProhibited
+Domain Status: serverTransferProhibited
+Registrant: EXAMPLE-1
+Registrant Contact Email: hostmaster@example.com
+Sponsoring Registrar: 厦门易名科技股份有限公司
+Name Server: ns2.google.com
+Name Server: ns1.google.com
+Name Server: ns3.google.com
+Name Server: ns4.google.com
+Registration Time: 2003-03-17 12:20:05
+Expiration Time: 2027-03-17 12:48:36
+DNSSEC: unsigned
+@@@ facts
+registrar: 厦门易名科技股份有限公司
+created: 2003-03-17T12:20:05Z
+expires: 2027-03-17T12:48:36Z
+name servers: ns2.google.com, ns1.google.com, ns3.google.com, ns4.google.com
+status: clientDeleteProhibited, serverDeleteProhibited, serverUpdateProhibited, clientTransferProhibited, serverTransferProhibited
+dnssec: unsigned
 @@@ free qx7rk2-nobody-owns-this.cn
 No matching record.
 @@@ facts
@@ -291,6 +553,56 @@ registrar.  Users may consult the sponsoring registrar's Whois database to
 view the registrar's reported date of expiration for this registration.
 @@@ facts
 The WHOIS server for qx7rk2-nobody-owns-this.com reports that this domain is not registered (answer: No match for domain "QX7RK2-NOBODY-OWNS-THIS.COM").
+@@@ registered google.cz
+domain:       google.cz
+registrant:   EXAMPLE-1
+admin-c:      EXAMPLE-1
+nsset:        MM1543911
+registrar:    REG-MARKMONITOR
+registered:   21.07.2000 15:21:00
+changed:      23.04.2018 20:24:01
+expire:       22.07.2027
+
+contact:      EXAMPLE-1
+org:          Example Organization
+name:         Example Registrant
+address:      1 Example Street
+address:      1 Example Street
+address:      1 Example Street
+address:      1 Example Street
+address:      1 Example Street
+registrar:    REG-MARKMONITOR
+created:      02.03.2018 18:52:05
+changed:      20.05.2026 12:52:13
+
+nsset:        MM1543911
+nserver:      ns2.google.com
+nserver:      ns4.google.com
+nserver:      ns3.google.com
+nserver:      ns1.google.com
+tech-c:       EXAMPLE-1
+registrar:    REG-MARKMONITOR
+created:      18.05.2011 23:27:16
+changed:      11.12.2024 14:52:23
+
+contact:      EXAMPLE-1
+org:          Example Organization
+name:         Example Registrant
+address:      1 Example Street
+address:      1 Example Street
+address:      1 Example Street
+address:      1 Example Street
+address:      1 Example Street
+address:      1 Example Street
+registrar:    REG-MARKMONITOR
+created:      03.02.2011 18:24:34
+changed:      29.06.2021 23:29:20
+@@@ facts
+registrar: REG-MARKMONITOR
+created: 2000-07-21T15:21:00Z
+updated: 2018-04-23T20:24:01Z
+expires: 2027-07-22T00:00:00Z
+name servers: ns2.google.com, ns4.google.com, ns3.google.com, ns1.google.com
 @@@ free qx7rk2-nobody-owns-this.cz
 %ERROR:101: no entries found
 @@@ facts
@@ -329,6 +641,40 @@ Domain: qx7rk2-nobody-owns-this.de
 Status: free
 @@@ facts
 The WHOIS server for qx7rk2-nobody-owns-this.de reports that this domain is not registered (status: free).
+@@@ registered google.dk
+Domain:               google.dk
+DNS:                  google.dk
+Registered:           1999-01-10
+Expires:              2027-03-31
+Registrar:            MarkMonitor Inc.
+Registration period:  1 year
+VID:                  000000
+DNSSEC:               Unsigned delegation
+Status:               Active
+
+Registrant
+Handle:               DATA REDACTED
+Name:                 Example Registrant
+Address:              1 Example Street
+Postalcode:           00000
+City:                 Example City
+Country:              US
+Phone:                +1.5555550100
+Email:                hostmaster@example.com
+ID status:            ID verified by submission of documentation
+
+Nameservers
+Hostname:             ns1.google.com
+Hostname:             ns2.google.com
+Hostname:             ns3.google.com
+Hostname:             ns4.google.com
+@@@ facts
+registrar: MarkMonitor Inc.
+created: 1999-01-10T00:00:00Z
+expires: 2027-03-31T00:00:00Z
+name servers: ns1.google.com, ns2.google.com, ns3.google.com, ns4.google.com
+status: Active
+dnssec: Unsigned delegation
 @@@ free qx7rk2-nobody-owns-this.dk
 No entries found for the selected source.
 @@@ facts
@@ -342,11 +688,92 @@ The WHOIS server for qx7rk2-nobody-owns-this.dm reports that this domain is not 
 % No match for domain 'QX7RK2-NOBODY-OWNS-THIS.DZ'.
 @@@ facts
 The WHOIS server for qx7rk2-nobody-owns-this.dz reports that this domain is not registered (answer: No match for domain 'QX7RK2-NOBODY-OWNS-THIS.DZ').
+@@@ registered mit.edu
+Domain Name: MIT.EDU
+
+Registrant:
+	Example Organization
+	1 Example Street
+
+Administrative Contact:
+	Example Organization
+	1 Example Street
+
+Technical Contact:
+	Example Organization
+	1 Example Street
+
+Name Servers:
+	EUR5.AKAM.NET
+	USW2.AKAM.NET
+	ASIA1.AKAM.NET
+	USE5.AKAM.NET
+	USE2.AKAM.NET
+	ASIA2.AKAM.NET
+	NS1-173.AKAM.NET
+	NS1-37.AKAM.NET
+
+Domain record activated:    23-May-1985
+Domain record last updated: 25-Jun-2026
+Domain expires:             31-Jul-2027
+@@@ facts
+created: 1985-05-23T00:00:00Z
+updated: 2026-06-25T00:00:00Z
+expires: 2027-07-31T00:00:00Z
+name servers: eur5.akam.net, usw2.akam.net, asia1.akam.net, use5.akam.net, use2.akam.net, asia2.akam.net, ns1-173.akam.net, ns1-37.akam.net
 @@@ free qx7rk2-nobody-owns-this.edu
 Domain Name: qx7rk2-nobody-owns-this.edu
 The domain name you requested was not found in our database.
 @@@ facts
 The WHOIS server for qx7rk2-nobody-owns-this.edu reports that this domain is not registered (answer: The domain name you requested was not found in our database).
+@@@ registered google.ee
+Domain:
+name:       google.ee
+status:     ok (paid and in zone)
+registered: 2010-07-04 04:34:46 +03:00
+changed:    2026-10-19 19:45:09 +03:00
+expire:     2027-11-09
+outzone:
+delete:
+
+Registrant:
+name:       Example Registrant
+org id:     000000
+country:    US
+email:      hostmaster@example.com
+phone:      +1.5555550100
+changed:    2026-10-19 19:45:09 +03:00
+
+Administrative contact:
+name:       Example Registrant
+email:      hostmaster@example.com
+changed:    Not Disclosed - Visit www.internet.ee for webbased WHOIS
+
+Technical contact:
+name:       Example Registrant
+email:      hostmaster@example.com
+changed:    Not Disclosed - Visit www.internet.ee for webbased WHOIS
+
+Registrar:
+name:       Zone Media OÜ
+url:        http://www.zone.ee
+phone:      +1.5555550100
+changed:    2026-07-24 10:58:40 +03:00
+
+Name servers:
+nserver:   ns4.google.com
+nserver:   ns3.google.com
+nserver:   ns2.google.com
+nserver:   ns1.google.com
+changed:   2010-11-10 14:15:06 +02:00
+@@@ facts
+registrar: Zone Media OÜ
+page: http://www.zone.ee
+created: 2010-07-04T01:34:46Z
+updated: 2026-10-19T16:45:09Z
+expires: 2027-11-09T00:00:00Z
+name servers: ns4.google.com, ns3.google.com, ns2.google.com, ns1.google.com
+status: ok, paidAndInZone
 @@@ free qx7rk2-nobody-owns-this.ee
 Domain not found
 @@@ facts
@@ -470,6 +897,119 @@ Script: LATIN
 Status: AVAILABLE
 @@@ facts
 The WHOIS server for qx7rk2-nobody-owns-this.eu reports that this domain is not registered (status: AVAILABLE).
+@@@ registered google.fi
+domain.............: google.fi
+status.............: Registered
+created............: 30.6.2006 00:00:00
+expires............: 4.7.2027 10:15:55
+available..........: 4.8.2027 10:15:55
+modified...........: 2.6.2026 13:04:19
+holder transfer....: 20.11.2018 00:15:59
+RegistryLock.......: locked
+
+Nameservers
+
+nserver............: ns3.google.com [OK]
+nserver............: ns4.google.com [OK]
+nserver............: ns1.google.com [OK]
+nserver............: ns2.google.com [OK]
+
+DNSSEC
+
+dnssec.............: no
+
+Holder
+
+name...............: Example Registrant
+register number....: 000000
+address............: 1 Example Street
+postal.............: 1 Example Street
+city...............: Example City
+country............: US
+phone..............:
+holder email.......:
+
+Registrar
+
+registrar..........: MarkMonitor Inc.
+www................: www.markmonitor.com
+
+Tech
+
+name...............: Example Registrant
+email..............: hostmaster@example.com
+
+Copyright (c) Finnish Transport and Communications Agency Traficom
+@@@ facts
+registrar: MarkMonitor Inc.
+page: www.markmonitor.com
+created: 2006-06-30T00:00:00Z
+updated: 2026-06-02T13:04:19Z
+expires: 2027-07-04T10:15:55Z
+name servers: ns3.google.com, ns4.google.com, ns1.google.com, ns2.google.com
+status: Registered
+dnssec: no
+@@@ registered google.fr
+domain:                        google.fr
+status:                        ACTIVE
+eppstatus:                     serverUpdateProhibited
+eppstatus:                     serverTransferProhibited
+eppstatus:                     serverDeleteProhibited
+eppstatus:                     serverRecoverProhibited
+hold:                          NO
+holder-c:                      EXAMPLE-1
+admin-c:                       EXAMPLE-1
+tech-c:                        EXAMPLE-1
+registrar:                     MARKMONITOR Inc.
+Expiry Date:                   2027-12-30T17:16:48Z
+created:                       2000-07-26T22:00:00Z
+last-update:                   2026-12-03T10:12:01.297506Z
+source:                        FRNIC
+
+nserver:                       ns1.google.com
+nserver:                       ns2.google.com
+nserver:                       ns3.google.com
+nserver:                       ns4.google.com
+source:                        FRNIC
+
+registrar:                     MARKMONITOR Inc.
+address:                       1 Example Street
+address:                       1 Example Street
+country:                       US
+phone:                         +1.5555550100
+fax-no:                        +1.5555550100
+e-mail:                        hostmaster@example.com
+website:                       http://www.markmonitor.com
+anonymous:                     No
+registered:                    2002-01-07T00:00:00Z
+source:                        FRNIC
+
+nic-hdl:                       EXAMPLE-1
+type:                          ORGANIZATION
+contact:                       Example Registrant
+address:                       1 Example Street
+address:                       1 Example Street
+address:                       1 Example Street
+country:                       US
+phone:                         +1.5555550100
+e-mail:                        hostmaster@example.com
+registrar:                     MARKMONITOR Inc.
+changed:                       2026-04-11T15:32:34.961253Z
+anonymous:                     NO
+obsoleted:                     NO
+eppstatus:                     serverUpdateProhibited
+eppstatus:                     associated
+eligstatus:                    not identified
+reachstatus:                   not identified
+source:                        FRNIC
+@@@ facts
+registrar: MARKMONITOR Inc.
+page: http://www.markmonitor.com
+created: 2000-07-26T22:00:00Z
+updated: 2026-12-03T10:12:01.297506Z
+expires: 2027-12-30T17:16:48Z
+name servers: ns1.google.com, ns2.google.com, ns3.google.com, ns4.google.com
+status: ACTIVE, serverUpdateProhibited, serverTransferProhibited, serverDeleteProhibited, serverRecoverProhibited
 @@@ free qx7rk2-nobody-owns-this.fr
 %% NOT FOUND
 @@@ facts
@@ -618,6 +1158,73 @@ The WHOIS server for qx7rk2-nobody-owns-this.hu reports that this domain is not 
 Not found: qx7rk2-nobody-owns-this.ie
 @@@ facts
 The WHOIS server for qx7rk2-nobody-owns-this.ie reports that this domain is not registered (answer: Not found: qx7rk2-nobody-owns-this.ie).
+@@@ registered google.co.il
+query:        google.co.il
+
+reg-name:     google
+domain:       google.co.il
+
+registrant:   Example Registrant
+e-mail:       hostmaster@example.com
+nserver:      ns1.google.com
+nserver:      ns2.google.com
+nserver:      ns3.google.com
+nserver:      ns4.google.com
+assigned:     05-06-1999
+validity:     05-06-2027
+DNSSEC:       unsigned
+status:       Transfer Locked
+changed:      registrar AT ns.il 19990605 (Assigned)
+changed:      domain-registrar AT isoc.org.il 20020926 (Changed)
+changed:      domain-registrar AT isoc.org.il 20050706 (Changed)
+changed:      domain-registrar AT isoc.org.il 20070118 (Changed)
+changed:      domain-registrar AT isoc.org.il 20170517 (Transferred)
+changed:      domain-registrar AT isoc.org.il 20170517 (Changed)
+changed:      domain-registrar AT isoc.org.il 20181216 (Changed)
+changed:      domain-registrar AT isoc.org.il 20181216 (Changed)
+
+admin e-mail: hostmaster@example.com
+changed:      Managing Registrar 20170329
+
+tech e-mail:  hostmaster@example.com
+changed:      Managing Registrar 20161005
+changed:      Managing Registrar 20170816
+
+registrar name: Domain The Net Technologies Ltd
+registrar info: https://www.domainthenet.com
+@@@ facts
+registrar: Domain The Net Technologies Ltd
+created: 1999-06-05T00:00:00Z
+expires: 2027-06-05T00:00:00Z
+name servers: ns1.google.com, ns2.google.com, ns3.google.com, ns4.google.com
+status: transferLocked
+dnssec: unsigned
+@@@ registered google.im
+Domain Name:	google.im
+Domain Managers
+Name: Example Registrant
+1 Example Street
+Domain Owners / Registrant
+Name: Example Registrant
+1 Example Street
+Administrative Contact
+Name: Example Registrant
+1 Example Street
+Billing Contact
+Name: Example Registrant
+1 Example Street
+Technical Contact
+Name: Example Registrant
+1 Example Street
+Domain Details
+Expiry Date: 16/08/2027 23:59:39
+Name Server:ns1.google.com.
+Name Server:ns2.google.com.
+Name Server:ns3.google.com.
+Name Server:ns4.google.com.
+@@@ facts
+expires: 2027-08-16T23:59:39Z
+name servers: ns1.google.com, ns2.google.com, ns3.google.com, ns4.google.com
 @@@ free qx7rk2-nobody-owns-this.im
 Domain Name:	qx7rk2-nobody-owns-this.im
 The domain qx7rk2-nobody-owns-this.im was not found.
@@ -908,6 +1515,33 @@ updated: 2026-05-31T16:05:03Z
 expires: 2027-05-31T00:00:00Z
 name servers: ns1.google.com, ns2.google.com, ns3.google.com, ns4.google.com
 status: Active, DomainTransferLocked, AgentChangeLocked
+@@@ registered google.co.jp
+[ JPRS database provides information on network administration. Its use is    ]
+[ restricted to network administration purposes. For further information,     ]
+[ use 'whois -h whois.jprs.jp help'. To suppress Japanese output, add'/e'     ]
+[ at the end of command, e.g. 'whois -h whois.jprs.jp xxx/e'.                 ]
+Domain Information:
+a. [Domain Name]                GOOGLE.CO.JP
+g. [Organization]               Example Organization
+l. [Organization Type]          GK
+m. [Administrative Contact]     EXAMPLE-1
+n. [Technical Contact]          EXAMPLE-1
+p. [Name Server]                ns1.google.com
+p. [Name Server]                ns2.google.com
+p. [Name Server]                ns3.google.com
+p. [Name Server]                ns4.google.com
+s. [Signing Key]
+[State]                         Connected (2027/03/31)
+[Lock Status]                   AgentChangeLocked
+[Registered Date]               2001/03/22
+[Connected Date]                2001/03/22
+[Last Update]                   2026/04/01 01:02:00 (JST)
+@@@ facts
+created: 2001-03-22T00:00:00Z
+updated: 2026-03-31T16:02:00Z
+expires: 2027-03-31T00:00:00Z
+name servers: ns1.google.com, ns2.google.com, ns3.google.com, ns4.google.com
+status: Connected, AgentChangeLocked
 @@@ free qx7rk2-nobody-owns-this.jp
 [ JPRS database provides information on network administration. Its use is    ]
 [ restricted to network administration purposes. For further information,     ]
@@ -930,6 +1564,60 @@ For IP address information, please refer to the following WHOIS servers:
     - AfriNIC WHOIS (whois.afrinic.net)
 @@@ facts
 The WHOIS server for qx7rk2-nobody-owns-this.jp reports that this domain is not registered (answer: No match).
+@@@ registered google.kr
+도메인이름                  : google.kr
+등록인                      : Example Registrant
+등록인 주소                 : 1 Example Street
+등록인 우편번호             : 00000
+책임자                      : Example Registrant
+책임자 전자우편             : hostmaster@example.com
+책임자 전화번호             : +1.5555550100
+등록일                      : 2007. 03. 02.
+최근 정보 변경일            : 2026. 04. 15.
+사용 종료일                 : 2027. 03. 02.
+정보공개여부                : Y
+등록대행자                  : (주)후이즈(http://whois.co.kr)
+DNSSEC                      : 미서명
+등록정보 보호               : clientTransferProhibited
+등록정보 보호               : clientUpdateProhibited
+
+1차 네임서버 정보
+   호스트이름               : ns1.google.com
+
+2차 네임서버 정보
+   호스트이름               : ns2.google.com
+
+네임서버 이름이 .kr이 아닌 경우는 IP주소가 보이지 않습니다.
+
+Domain Name                 : google.kr
+Registrant                  : Example Registrant
+Registrant Address          : 1 Example Street
+Registrant Zip Code         : 00000
+Administrative Contact(AC)  : Example Registrant
+AC E-Mail                   : hostmaster@example.com
+AC Phone Number             : +1.5555550100
+Registered Date             : 2007. 03. 02.
+Last Updated Date           : 2026. 04. 15.
+Expiration Date             : 2027. 03. 02.
+Publishes                   : Y
+Authorized Agency           : Whois Corp.(http://whois.co.kr)
+DNSSEC                      : unsigned
+Domain Status               : clientTransferProhibited
+Domain Status               : clientUpdateProhibited
+
+Primary Name Server
+   Host Name                : ns1.google.com
+
+Secondary Name Server
+   Host Name                : ns2.google.com
+@@@ facts
+registrar: Whois Corp.(http://whois.co.kr)
+created: 2007-03-02T00:00:00Z
+updated: 2026-04-15T00:00:00Z
+expires: 2027-03-02T00:00:00Z
+name servers: ns1.google.com, ns2.google.com
+status: clientTransferProhibited, clientUpdateProhibited
+dnssec: unsigned
 @@@ free qx7rk2-nobody-owns-this.kr
 query : qx7rk2-nobody-owns-this.kr
 상기 도메인이름은 등록되어 있지 않습니다.
@@ -938,6 +1626,56 @@ query : qx7rk2-nobody-owns-this.kr
 The requested domain was not found in the Registry or Registrar’s WHOIS Server.
 @@@ facts
 The WHOIS server for qx7rk2-nobody-owns-this.kr reports that this domain is not registered (answer: The requested domain was not found in the Registry or Registrar’s WHOIS Server).
+@@@ registered google.kz
+Domain Name............: google.kz
+
+Registrant
+Name...................: Example Registrant
+Organization Name......: Example Organization
+Street Address.........: 1 Example Street
+City...................: Example City
+State..................: Example State
+Postal Code............: 00000
+Country................: US
+Phone Number...........: +1.5555550100
+Fax Number.............: +1.5555550100
+Email Address..........: hostmaster@example.com
+
+Administrative Contact
+Name...................: Example Registrant
+Organization Name......: Example Organization
+Street Address.........: 1 Example Street
+City...................: Example City
+State..................: Example State
+Postal Code............: 00000
+Country................: US
+Phone Number...........: +1.5555550100
+Fax Number.............: +1.5555550100
+Email Address..........: hostmaster@example.com
+
+Name Server list
+
+Name Server............: ns1.google.com
+IP Address.............: 216.239.32.10
+
+Name Server............: ns2.google.com
+IP Address.............: 216.239.34.10
+
+Domain created.........: 1999-06-07 14:01:43 (GMT+0:00)
+Last modified..........: 2012-11-28 04:16:59 (GMT+0:00)
+Expiration date........: 2027-06-06 19:00:00 (GMT+0:00)
+
+Domain status..........: ok - Normal state.
+
+Registrar created......: KAZNIC
+Current Registrar......: KAZNIC
+@@@ facts
+registrar: KAZNIC
+created: 1999-06-07T14:01:43Z
+updated: 2012-11-28T04:16:59Z
+expires: 2027-06-06T19:00:00Z
+name servers: ns1.google.com, ns2.google.com
+status: ok
 @@@ free qx7rk2-nobody-owns-this.kz
 Whois Server for the .kz and .xn--80ao21a top level domains.
 This server is maintained by the KazNIC, the ccTLD manager for the Republic of Kazakhstan.
@@ -952,15 +1690,89 @@ The WHOIS server for qx7rk2-nobody-owns-this.la reports that this domain is not 
 No record found for 'qx7rk2-nobody-owns-this.ls'.
 @@@ facts
 The WHOIS server for qx7rk2-nobody-owns-this.ls reports that this domain is not registered (answer: No record found for 'qx7rk2-nobody-owns-this.ls').
+@@@ registered google.lt
+Domain:			google.lt
+Status:			registered
+Registered:		2018-12-07
+Expires:		2027-12-08
+Registrar:		MarkMonitor, Inc.
+Registrar website:	http://www.markmonitor.com
+Registrar email:	hostmaster@example.com
+Contact organization:	Example Organization
+Contact email:		hostmaster@example.com
+Nameserver:		ns1.google.com
+Nameserver:		ns2.google.com
+Nameserver:		ns3.google.com
+@@@ facts
+registrar: MarkMonitor, Inc.
+page: http://www.markmonitor.com
+created: 2018-12-07T00:00:00Z
+expires: 2027-12-08T00:00:00Z
+name servers: ns1.google.com, ns2.google.com, ns3.google.com
+status: registered
 @@@ free qx7rk2-nobody-owns-this.lt
 Domain:			qx7rk2-nobody-owns-this.lt
 Status:			available
 @@@ facts
 The WHOIS server for qx7rk2-nobody-owns-this.lt reports that this domain is not registered (status: available).
+@@@ registered google.lu
+domainname:     google.lu
+domaintype:     ACTIVE
+nserver:        ns1.google.com
+nserver:        ns2.google.com
+nserver:        ns3.google.com
+nserver:        ns4.google.com
+ownertype:      ORGANISATION
+org-country:    US
+registrar-name:         Markmonitor
+registrar-email:        hostmaster@example.com
+registrar-url:          http://www.markmonitor.com/
+registrar-country:      GB
+@@@ facts
+registrar: Markmonitor
+page: http://www.markmonitor.com/
+name servers: ns1.google.com, ns2.google.com, ns3.google.com, ns4.google.com
+status: ACTIVE
 @@@ free qx7rk2-nobody-owns-this.lu
 % No such domain
 @@@ facts
 The WHOIS server for qx7rk2-nobody-owns-this.lu reports that this domain is not registered (answer: No such domain).
+@@@ registered google.lv
+[Domain]
+Domain: google.lv
+Status: active
+
+[Holder]
+Type: Legal person
+Country: US
+Name: Example Registrant
+Address: 1 Example Street
+RegNr: 000000
+Visit: https://www.nic.lv/whois/contact/google.lv to contact.
+
+[Tech]
+Type: Natural person
+Visit: https://www.nic.lv/whois/contact/google.lv to contact.
+
+[Registrar]
+Type: Legal person
+Name: MarkMonitor Inc.
+Address: 1 Example Street
+RegNr: 000000
+Visit: https://www.nic.lv/whois/contact/google.lv to contact.
+
+[Nservers]
+Nserver: ns1.google.com
+Nserver: ns2.google.com
+Nserver: ns3.google.com
+Nserver: ns4.google.com
+
+[Whois]
+Updated: 2026-12-25T00:12:38.221276+00:00
+@@@ facts
+registrar: MarkMonitor Inc.
+name servers: ns1.google.com, ns2.google.com, ns3.google.com, ns4.google.com
+status: active
 @@@ free qx7rk2-nobody-owns-this.lv
 [Domain]
 Domain: qx7rk2-nobody-owns-this.lv
@@ -982,10 +1794,70 @@ The WHOIS server for qx7rk2-nobody-owns-this.lv reports that this domain is not 
 >> No data found for domain : qx7rk2-nobody-owns-this.mc
 @@@ facts
 The WHOIS server for qx7rk2-nobody-owns-this.mc reports that this domain is not registered (answer: No data found for domain : qx7rk2-nobody-owns-this.mc).
+@@@ registered google.md
+Domain  name:   google.md
+Domain state:   OK
+
+Registered on:  2006-05-02
+Expires on:     2027-05-02
+
+NameServer:     ns1.google.com
+NameServer:     ns2.google.com
+@@@ facts
+created: 2006-05-02T00:00:00Z
+expires: 2027-05-02T00:00:00Z
+name servers: ns1.google.com, ns2.google.com
+status: OK
 @@@ free qx7rk2-nobody-owns-this.md
 No entries found [ No match for ]
 @@@ facts
 The WHOIS server for qx7rk2-nobody-owns-this.md reports that this domain is not registered (answer: No entries found [ No match for ]).
+@@@ registered google.mk
+domain:       google.mk
+registrant:   EXAMPLE-1
+admin-c:      EXAMPLE-1
+nsset:        UNET-NS191
+registrar:    UNET-REG
+registered:   13.05.2008 14:00:00
+changed:      17.04.2014 12:50:32
+expire:       13.05.2027
+
+contact:      EXAMPLE-1
+org:          Example Organization
+name:         Example Registrant
+address:      1 Example Street
+address:      1 Example Street
+address:      1 Example Street
+address:      1 Example Street
+phone:        +1.5555550100
+e-mail:       hostmaster@example.com
+registrar:    UNET-REG
+created:      DATA REDACTED
+
+contact:      EXAMPLE-1
+name:         Example Registrant
+address:      1 Example Street
+address:      1 Example Street
+address:      1 Example Street
+address:      1 Example Street
+phone:        +1.5555550100
+e-mail:       hostmaster@example.com
+registrar:    UNET-REG
+created:      DATA REDACTED
+
+nsset:        UNET-NS191
+nserver:      ns2.google.com
+nserver:      ns1.google.com
+tech-c:       EXAMPLE-1
+registrar:    UNET-REG
+created:      17.04.2014 12:50:22
+changed:      17.04.2014 21:02:14
+@@@ facts
+registrar: UNET-REG
+created: 2008-05-13T14:00:00Z
+updated: 2014-04-17T12:50:32Z
+expires: 2027-05-13T00:00:00Z
+name servers: ns2.google.com, ns1.google.com
 @@@ free qx7rk2-nobody-owns-this.mk
 %ERROR:101: no entries found
 @@@ facts
@@ -994,6 +1866,53 @@ The WHOIS server for qx7rk2-nobody-owns-this.mk reports that this domain is not 
 No match for qx7rk2-nobody-owns-this.mo
 @@@ facts
 The WHOIS server for qx7rk2-nobody-owns-this.mo reports that this domain is not registered (answer: No match for qx7rk2-nobody-owns-this.mo).
+@@@ registered google.mx
+Domain Name:       google.mx
+
+Created On:        2009-05-12
+Expiration Date:   2027-05-11
+Last Updated On:   2026-04-12
+Registrar:         Markmonitor
+URL:               http://www.markmonitor.com/
+
+Registrant:
+   Name:           Example Registrant
+   City:           Example City
+   State:          Example State
+   Country:        US
+
+Administrative Contact:
+   Name:           Example Registrant
+   City:           Example City
+   State:          Example State
+   Country:        US
+
+Technical Contact:
+   Name:           Example Registrant
+   City:           Example City
+   State:          Example State
+   Country:        US
+
+Billing Contact:
+   Name:           Example Registrant
+   City:           Example City
+   State:          Example State
+   Country:        US
+
+Name Servers:
+   DNS:            ns2.google.com
+   DNS:            ns4.google.com
+   DNS:            ns3.google.com
+   DNS:            ns1.google.com
+
+DNSSEC DS Records:
+@@@ facts
+registrar: Markmonitor
+page: http://www.markmonitor.com/
+created: 2009-05-12T00:00:00Z
+updated: 2026-04-12T00:00:00Z
+expires: 2027-05-11T00:00:00Z
+name servers: ns2.google.com, ns4.google.com, ns3.google.com, ns1.google.com
 @@@ free qx7rk2-nobody-owns-this.mx
 No_Se_Encontro_El_Objeto/Object_Not_Found
 @@@ facts
@@ -1010,6 +1929,29 @@ The WHOIS server for qx7rk2-nobody-owns-this.net reports that this domain is not
 % No match
 @@@ facts
 The WHOIS server for qx7rk2-nobody-owns-this.no reports that this domain is not registered (answer: No match).
+@@@ registered google.nu
+state:            active
+domain:           google.nu
+holder:           EXAMPLE-1
+created:          1999-06-07
+modified:         2026-05-06
+expires:          2027-06-07
+nserver:          ns1.google.com
+nserver:          ns2.google.com
+nserver:          ns3.google.com
+nserver:          ns4.google.com
+dnssec:           unsigned delegation
+registry-lock:    unlocked
+status:           ok
+registrar:        MarkMonitor Inc
+@@@ facts
+registrar: MarkMonitor Inc
+created: 1999-06-07T00:00:00Z
+updated: 2026-05-06T00:00:00Z
+expires: 2027-06-07T00:00:00Z
+name servers: ns1.google.com, ns2.google.com, ns3.google.com, ns4.google.com
+status: active, ok
+dnssec: unsigned delegation
 @@@ free qx7rk2-nobody-owns-this.nu
 domain "qx7rk2-nobody-owns-this.nu" not found.
 @@@ facts
@@ -1026,6 +1968,23 @@ The WHOIS server for qx7rk2-nobody-owns-this.om reports that this domain is not 
 Domain not found.
 @@@ facts
 The WHOIS server for qx7rk2-nobody-owns-this.org reports that this domain is not registered (answer: Domain not found).
+@@@ registered google.pe
+Domain Name: google.pe
+Sponsoring Registrar: MarkMonitor Inc.
+Domain Status: clientDeleteProhibited
+Domain Status: clientUpdateProhibited
+Domain Status: clientTransferProhibited
+Registrant Name: Example Registrant
+Admin Name: Example Registrant
+Admin Email: hostmaster@example.com
+Name Server: ns1.google.com
+Name Server: ns2.google.com
+Name Server: ns3.google.com
+Name Server: ns4.google.com
+@@@ facts
+registrar: MarkMonitor Inc.
+name servers: ns1.google.com, ns2.google.com, ns3.google.com, ns4.google.com
+status: clientDeleteProhibited, clientUpdateProhibited, clientTransferProhibited
 @@@ free qx7rk2-nobody-owns-this.pe
 Domain Name: qx7rk2-nobody-owns-this.pe
 Domain Status: No Object Found
@@ -1036,6 +1995,35 @@ The WHOIS server for qx7rk2-nobody-owns-this.pe reports that this domain is not 
     Status: Not Registered, and may be available if valid
 @@@ facts
 The WHOIS server for qx7rk2-nobody-owns-this.pk reports that this domain is not registered (status: notRegistered, andMayBeAvailableIfValid).
+@@@ registered google.pl
+DOMAIN NAME:                    google.pl
+registrant type:                organization
+nameservers:                    ns1.google.com.
+                                ns2.google.com.
+                                ns3.google.com.
+                                ns4.google.com.
+created:                        2002.09.19 13:00:00
+last modified:                  2026.08.17 12:47:01
+renewal date:                   2027.09.18 14:00:00
+
+option created:                 2025.04.16 20:05:10
+option expiration date:         2028.04.16 20:05:10
+
+dnssec:                         Unsigned
+
+REGISTRAR:
+Markmonitor, Inc.
+1 Example Street
+Tel: +1.5555550100
+https://www.markmonitor.com/
+1 Example Street
+@@@ facts
+registrar: Markmonitor, Inc.
+created: 2002-09-19T13:00:00Z
+updated: 2026-08-17T12:47:01Z
+expires: 2027-09-18T14:00:00Z
+name servers: ns1.google.com, ns2.google.com, ns3.google.com, ns4.google.com
+dnssec: Unsigned
 @@@ free qx7rk2-nobody-owns-this.pl
 No information available about domain name qx7rk2-nobody-owns-this.pl in the Registry NASK database.
 @@@ facts
@@ -1044,10 +2032,75 @@ The WHOIS server for qx7rk2-nobody-owns-this.pl reports that this domain is not 
 No Data Found
 @@@ facts
 The WHOIS server for qx7rk2-nobody-owns-this.qa reports that this domain is not registered (answer: No Data Found).
+@@@ registered google.ro
+  Domain Name: google.ro
+  Registered On: 2000-07-17
+  Registrar: MarkMonitor Inc.
+  Referral URL: www.markmonitor.com
+
+  DNSSEC: Inactive
+
+  Nameserver: ns1.google.com
+  Nameserver: ns2.google.com
+  Nameserver: ns3.google.com
+  Nameserver: ns4.google.com
+
+  Domain Status: UpdateProhibited
+@@@ facts
+registrar: MarkMonitor Inc.
+page: www.markmonitor.com
+created: 2000-07-17T00:00:00Z
+name servers: ns1.google.com, ns2.google.com, ns3.google.com, ns4.google.com
+status: UpdateProhibited
+dnssec: Inactive
 @@@ free qx7rk2-nobody-owns-this.ro
 % No entries found for the selected source(s).
 @@@ facts
 The WHOIS server for qx7rk2-nobody-owns-this.ro reports that this domain is not registered (answer: No entries found for the selected source(s)).
+@@@ registered google.rs
+Domain name: google.rs
+Domain status: Active https://www.rnids.rs/en/domain-name-status-codes#Active
+Domain status: clientUpdateProhibited https://www.rnids.rs/en/domain-name-status-codes#ClientUpdateProhibited
+Registration date: 10.03.2008 12:31:19
+Modification date: 17.02.2026 22:18:21
+Expiration date: 10.03.2027 12:31:19
+Confirmed: 10.03.2008 12:31:19
+Registrar: Webglobe d.o.o.
+
+Registrant: Example Registrant
+Address: 1 Example Street
+Postal Code:
+ID Number: 000000
+Tax ID:
+
+Administrative contact: Example Registrant
+Address: 1 Example Street
+Postal Code:
+ID Number: 000000
+Tax ID:
+
+Technical contact: Example Registrant
+Address: 1 Example Street
+Postal Code:
+ID Number: 000000
+Tax ID:
+
+DNS: ns1.google.com -
+DNS: ns2.google.com -
+DNS: ns3.google.com - 216.239.36.10
+DNS: ns4.google.com - 216.239.38.10
+
+DNSSEC signed: no
+
+Whois Timestamp: 25.12.2026 04:10:51
+@@@ facts
+registrar: Webglobe d.o.o.
+created: 2008-03-10T12:31:19Z
+updated: 2026-02-17T22:18:21Z
+expires: 2027-03-10T12:31:19Z
+name servers: ns1.google.com, ns2.google.com, ns3.google.com, ns4.google.com
+status: Active, clientUpdateProhibited
+dnssec: no
 @@@ free qx7rk2-nobody-owns-this.rs
 %ERROR:103: Domain is not registered
 @@@ facts
@@ -1161,6 +2214,50 @@ The WHOIS server for qx7rk2-nobody-owns-this.sg reports that this domain is not 
 % No entries found for the selected source(s).
 @@@ facts
 The WHOIS server for qx7rk2-nobody-owns-this.si reports that this domain is not registered (answer: No entries found for the selected source(s)).
+@@@ registered google.sk
+Domain:                       google.sk
+Created:                      2003-07-24
+Valid Until:                  2027-07-24
+Updated:                      2026-06-22
+Domain Status:                clientTransferProhibited, clientUpdateProhibited, clientDeleteProhibited
+Nameserver:                   ns1.google.com
+Nameserver:                   ns2.google.com
+Nameserver:                   ns3.google.com
+Nameserver:                   ns4.google.com
+
+Domain registrant:            EXAMPLE-1
+Name:                         Example Registrant
+Organization:                 Example Organization
+Organization ID:              000000
+Phone:                        +1.5555550100
+Email:                        hostmaster@example.com
+Street:                       1 Example Street
+City:                         Example City
+Postal Code:                  00000
+Country Code:                 US
+Authorised Registrar:         MARK-0292
+Created:                      2019-06-07
+Updated:                      2019-06-07
+
+Registrar:                    MARK-0292
+Name:                         MarkMonitor International Limited
+Organization:                 MarkMonitor International Limited
+Organization ID:              000000
+Phone:                        +1.5555550100
+Email:                        hostmaster@example.com
+Street:                       1 Example Street
+City:                         Example City
+Postal Code:                  00000
+Country Code:                 US
+Created:                      2018-06-27
+Updated:                      2026-12-01
+@@@ facts
+registrar: MarkMonitor International Limited
+created: 2003-07-24T00:00:00Z
+updated: 2026-06-22T00:00:00Z
+expires: 2027-07-24T00:00:00Z
+name servers: ns1.google.com, ns2.google.com, ns3.google.com, ns4.google.com
+status: clientTransferProhibited, clientUpdateProhibited, clientDeleteProhibited
 @@@ free qx7rk2-nobody-owns-this.sk
 Domain not found.
 @@@ facts
@@ -1177,15 +2274,122 @@ The WHOIS server for qx7rk2-nobody-owns-this.st reports that this domain is not 
 No entries found for the selected source(s).
 @@@ facts
 The WHOIS server for qx7rk2-nobody-owns-this.su reports that this domain is not registered (answer: No entries found for the selected source(s)).
+@@@ registered google.th
+Domain Name:                GOOGLE.TH
+Registrar:                  THNIC
+Reseller Name:
+Name Server:                NS4.GOOGLE.COM
+Name Server:                NS3.GOOGLE.COM
+Name Server:                NS2.GOOGLE.COM
+Name Server:                NS1.GOOGLE.COM
+DNSSEC:                     unsigned
+Status:                     ACTIVE
+Updated date:               23 Jun 2026
+Created date:               17 Jul 2014
+Exp date:                   16 Jul 2027
+Domain Holder Organization: Example Organization
+Domain Holder Street:       1 Example Street
+Domain Holder Country:      US
+
+Tech Contact:               Example Registrant
+Tech Organization:          Personal Information
+Tech Street:                1 Example Street
+Tech Country:               Personal Information
+@@@ facts
+registrar: THNIC
+created: 2014-07-17T00:00:00Z
+updated: 2026-06-23T00:00:00Z
+expires: 2027-07-16T00:00:00Z
+name servers: ns4.google.com, ns3.google.com, ns2.google.com, ns1.google.com
+status: ACTIVE
+dnssec: unsigned
 @@@ free qx7rk2-nobody-owns-this.th
 Whois Server Version 2.1.7
 % No match found.
 @@@ facts
 The WHOIS server for qx7rk2-nobody-owns-this.th reports that this domain is not registered (answer: No match found).
+@@@ registered google.tm
+Domain : google.tm
+Status : Client Updt+Delt Lock
+Expiry : 2027-01-30
+
+NS 1   : ns1.google.com
+NS 2   : ns2.google.com
+NS 3   : ns3.google.com
+NS 4   : ns4.google.com
+
+Owner Name    : Example Registrant
+Owner OrgName : Example Organization
+Owner Addr    : 1 Example Street
+Owner Addr    : 1 Example Street
+Owner Addr    : 1 Example Street
+Owner Addr    : 1 Example Street
+@@@ facts
+expires: 2027-01-30T00:00:00Z
+name servers: ns1.google.com, ns2.google.com, ns3.google.com, ns4.google.com
+status: clientUpdt+deltLock
 @@@ free qx7rk2-nobody-owns-this.tm
 Domain qx7rk2-nobody-owns-this.tm is available for purchase
 @@@ facts
 The WHOIS server for qx7rk2-nobody-owns-this.tm reports that this domain is not registered (answer: Domain qx7rk2-nobody-owns-this.tm is available for purchase).
+@@@ registered google.tn
+Domain name.........: google.tn
+Details:
+Creation date.......: 05-12-2018 11:02:02 GMT+1
+Domain status.......: Active
+Registrar...........: ELB
+
+Owner Contact
+Name................: Example Registrant
+First name..........:
+Address.............: 1 Example Street
+address2............:
+City................:
+stateProvince.......:
+Zip code............:
+Country.............:
+Phone...............: +1.5555550100
+Fax.................: +1.5555550100
+Email...............: hostmaster@example.com
+
+Administrativ contact
+Name................: Example Registrant
+First name..........:
+Address.............: 1 Example Street
+address2............:
+City................:
+stateProvince.......:
+Zip code............:
+Country.............:
+Phone...............: +1.5555550100
+Fax.................: +1.5555550100
+Email...............: hostmaster@example.com
+
+Technical contact
+Name................: Example Registrant
+First name..........:
+Address.............: 1 Example Street
+address2............:
+City................:
+stateProvince.......:
+Zip code............:
+Country.............:
+Phone...............: +1.5555550100
+Fax.................: +1.5555550100
+Email...............: hostmaster@example.com
+dnssec..............: unsigned
+
+DNS servers
+Name................: ns4.google.com.
+Name................: ns1.google.com.
+Name................: ns3.google.com.
+Name................: ns2.google.com.
+@@@ facts
+registrar: ELB
+created: 2018-12-05T10:02:02Z
+name servers: ns4.google.com, ns1.google.com, ns3.google.com, ns2.google.com
+status: Active
+dnssec: unsigned
 @@@ free qx7rk2-nobody-owns-this.tn
 NIC Whois server for cTLDs : .tn , .تونس
 All rights reserved
@@ -1195,14 +2399,141 @@ Sectorial domains : .com.tn,.ens.tn,.fin.tn,.gov.tn,.ind.tn,.intl.tn,.nat.tn,.ne
 NO OBJECT FOUND!
 @@@ facts
 The WHOIS server for qx7rk2-nobody-owns-this.tn reports that this domain is not registered (answer: NO OBJECT FOUND).
+@@@ registered google.com.tr
+** Domain Name: google.com.tr
+Domain Status: Active
+Frozen Status: -
+Transfer Status: The domain is LOCKED to transfer.
+
+** Registrant:
+Example Organization
+1 Example Street
+
+** Registrar:
+NIC Handle		: 000000
+Organization Name	: ODTÜ GELİŞTİRME VAKFI BİLGİ TEKNOLOJİLERİ SAN. VE TİC. A.Ş.
+Address			: 1 Example Street
+			  1 Example Street
+Phone			: +1.5555550100
+Fax			: +1.5555550100
+
+** Domain Servers:
+ns4.google.com
+ns1.google.com
+ns3.google.com
+ns2.google.com
+
+** Additional Info:
+Created on..............: 2001-Aug-23.
+Expires on..............: 2027-Aug-22.
+
+** Whois Server:
+Last Update Time: 2026-12-25T06:16:37+03:00
+@@@ facts
+registrar: ODTÜ GELİŞTİRME VAKFI BİLGİ TEKNOLOJİLERİ SAN. VE TİC. A.Ş.
+created: 2001-08-23T00:00:00Z
+expires: 2027-08-22T00:00:00Z
+name servers: ns4.google.com, ns1.google.com, ns3.google.com, ns2.google.com
+status: Active
 @@@ free qx7rk2-nobody-owns-this.tr
 No match found for qx7rk2-nobody-owns-this.tr
 @@@ facts
 The WHOIS server for qx7rk2-nobody-owns-this.tr reports that this domain is not registered (answer: No match found for qx7rk2-nobody-owns-this.tr).
+@@@ registered google.tz
+domain:       google.tz
+registrant:   EXAMPLE-1
+admin-c:      EXAMPLE-1
+admin-c:      EXAMPLE-1
+nsset:        NS-GOOGLEDOMAINS-COM
+registrar:    REG-ITFARM
+registered:   05.03.2022 08:48:34
+expire:       05.03.2027
+
+contact:      EXAMPLE-1
+registrar:    REG-ITFARM
+created:      18.05.2011 12:22:33
+changed:      08.12.2018 10:10:55
+
+contact:      EXAMPLE-1
+registrar:    REG-ITFARM
+created:      10.07.2010 11:26:44
+changed:      03.03.2017 10:57:29
+
+contact:      EXAMPLE-1
+registrar:    REG-ITFARM
+created:      26.02.2010 20:57:29
+changed:      07.10.2026 09:49:57
+
+nsset:        NS-GOOGLEDOMAINS-COM
+nserver:      ns1.googledomains.com
+nserver:      ns2.googledomains.com
+nserver:      ns3.googledomains.com
+nserver:      ns4.googledomains.com
+tech-c:       EXAMPLE-1
+registrar:    REG-ITFARM
+created:      01.03.2022 03:11:24
+@@@ facts
+registrar: REG-ITFARM
+created: 2022-03-05T08:48:34Z
+expires: 2027-03-05T00:00:00Z
+name servers: ns1.googledomains.com, ns2.googledomains.com, ns3.googledomains.com, ns4.googledomains.com
 @@@ free qx7rk2-nobody-owns-this.tz
 %ERROR:101: no entries found
 @@@ facts
 The WHOIS server for qx7rk2-nobody-owns-this.tz reports that this domain is not registered (answer: ERROR:101: no entries found).
+@@@ registered google.ua
+domain:           google.ua
+dom-public:       NO
+license:          82319
+mnt-by:           ua.markmonitor
+nserver:          ns1.google.com
+nserver:          ns2.google.com
+nserver:          ns3.google.com
+nserver:          ns4.google.com
+status:           clientDeleteProhibited
+status:           clientTransferProhibited
+status:           clientUpdateProhibited
+created:          2011-07-21 18:03:50+03
+modified:         2026-06-19 13:07:10+03
+expires:          2027-07-21 18:03:50+03
+source:           UAEPP
+
+registrar:        ua.markmonitor
+organization:     MarkMonitor Inc.
+organization-loc: Example Organization
+url:              http://markmonitor.com
+city:             Example City
+country:          US
+abuse-email:      hostmaster@example.com
+abuse-phone:      +1.5555550100
+abuse-postal:     1 Example Street
+source:           UAEPP
+
+person:           Example Registrant
+person-loc:       Example Registrant
+organization-loc: Example Organization
+e-mail:           hostmaster@example.com
+address:          1 Example Street
+address-loc:      1 Example Street
+address-loc:      1 Example Street
+address-loc:      1 Example Street
+postal-code-loc:  00000
+country-loc:      US
+phone:            +1.5555550100
+fax:              +1.5555550100
+mnt-by:           ua.markmonitor
+status:           ok
+status:           linked
+created:          2018-02-27 21:07:26+02
+source:           UAEPP
+@@@ facts
+registrar: MarkMonitor Inc.
+page: http://markmonitor.com
+created: 2011-07-21T15:03:50Z
+updated: 2026-06-19T10:07:10Z
+expires: 2027-07-21T15:03:50Z
+name servers: ns1.google.com, ns2.google.com, ns3.google.com, ns4.google.com
+status: clientDeleteProhibited, clientTransferProhibited, clientUpdateProhibited
 @@@ free qx7rk2-nobody-owns-this.ua
 % No entries found for qx7rk2-nobody-owns-this.ua
 @@@ facts
@@ -1324,6 +2655,46 @@ Registry Services, LLC makes this information available to you "as is" and does 
 (3) to enable high volume, automated, electronic processes that apply to the registry (or its systems).
 @@@ facts
 The WHOIS server for qx7rk2-nobody-owns-this.us reports that this domain is not registered (answer: No Data Found).
+@@@ registered google.uz
+   Domain Name: GOOGLE.UZ
+   Registrar: Tomas
+   Whois Server: www.whois.uz
+   Referral URL: http://www.cctld.uz/
+   Name Server: ns1.google.com.
+   Name Server: ns2.google.com.
+   Name Server: not.defined.
+   Name Server: not.defined.
+   Status: ACTIVE
+   Updated Date: 28-Apr-2026
+   Creation Date: 13-Apr-2006
+   Expiration Date: 01-May-2027
+
+Domain Name: GOOGLE.UZ
+
+Registrant:
+    Example Organization
+    1 Example Street
+
+Creation Date: 13-Apr-2006
+Expiration Date: 01-May-2027
+
+Domain servers in listed order:
+    ns1.google.com.
+    ns2.google.com.
+    not.defined.
+    not.defined.
+
+Administrative Contact:
+    Example Organization
+    1 Example Street
+@@@ facts
+registrar: Tomas
+page: http://www.cctld.uz/
+created: 2006-04-13T00:00:00Z
+updated: 2026-04-28T00:00:00Z
+expires: 2027-05-01T00:00:00Z
+name servers: ns1.google.com, ns2.google.com
+status: ACTIVE
 @@@ free qx7rk2-nobody-owns-this.uz
 Sorry, but domain: "qx7rk2-nobody-owns-this.uz", not found in database
 @@@ facts
@@ -1340,6 +2711,39 @@ The WHOIS server for qx7rk2-nobody-owns-this.vu reports that this domain is not 
 The queried object does not exist: qx7rk2-nobody-owns-this.ws.
 @@@ facts
 The WHOIS server for qx7rk2-nobody-owns-this.ws reports that this domain is not registered (answer: The queried object does not exist: qx7rk2-nobody-owns-this.ws).
+@@@ registered google.xn--kprw13d
+Domain Name: google.台灣
+   Domain Status: clientUpdateProhibited,clientTransferProhibited,clientDeleteProhibited
+   Registrant:
+
+      Example Organization
+      1 Example Street
+
+   Administrative Contact:
+      Example Organization
+
+   Technical Contact:
+      Example Organization
+
+   Record expires on 2028-01-15 06:59:05 (UTC+8)
+   Record created on 2020-01-15 06:59:05 (UTC+8)
+
+   Domain servers in listed order:
+      ns3.googledomains.com
+      ns1.googledomains.com
+      ns2.googledomains.com
+      ns4.googledomains.com
+
+Registration Service Provider: Markmonitor, Inc.
+Registration Service URL: https://www.markmonitor.com/
+Provided by Registry Services, LLC. Registry Gateway Services
+@@@ facts
+registrar: Markmonitor, Inc.
+page: https://www.markmonitor.com/
+created: 2020-01-14T22:59:05Z
+expires: 2028-01-14T22:59:05Z
+name servers: ns3.googledomains.com, ns1.googledomains.com, ns2.googledomains.com, ns4.googledomains.com
+status: clientUpdateProhibited, clientTransferProhibited, clientDeleteProhibited
 @@@ free qx7rk2-nobody-owns-this.xn--kprw13d
 No Found
 @@@ facts

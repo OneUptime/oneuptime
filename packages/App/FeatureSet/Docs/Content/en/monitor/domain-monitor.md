@@ -183,7 +183,7 @@ RDAP goes through the probe's proxy settings, WHOIS does not. Allow outbound TCP
 :::
 
 :::details The expiry date is empty, and the expiry criteria never fire
-The registry publishes no expiry date, or one in a form that cannot be parsed. Expiry criteria cannot decide without a date, so they stay quiet. **Is Online** still tells you whether the record can be read.
+The registry publishes no expiry date, or one in a form that cannot be parsed. The registries of `.at`, `.be`, `.de` and `.eu`, for example, publish none. Expiry criteria cannot decide without a date, so they stay quiet. **Is Online** still tells you whether the record can be read.
 :::
 
 ## Next steps
