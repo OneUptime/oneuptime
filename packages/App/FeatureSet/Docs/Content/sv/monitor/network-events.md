@@ -96,7 +96,7 @@ Varje händelse har också:
 Varje sond lyssnar efter syslog på port 5140, över UDP och över TCP. Över TCP är ett meddelande en rad, eller föregås av sin längd, så som RFC 6587 beskriver. Sonden vidarebefordrar det den hör till OneUptime med några sekunders mellanrum, och OneUptime kopplar varje meddelande till en enhet utifrån adressen det kom från:
 
 1. en enhet som sonden pollar vars värdnamn är den adressen (eller slås upp till den), eller som har den under **Övriga adresser** på sin **Inställningar**-sida;
-2. på din egen (anpassade) sond, vilken enhet som helst i projektet med den adressen, eller med värdnamnet som meddelandet bär när exakt en enhet har det namnet;
+2. på din egen (anpassade) sond, vilken enhet som helst i projektet med den adressen (om platser numrerar sina nätverk likadant, bara en enhet på en plats där sonden pollar enheter eller är standardsond), eller med värdnamnet som meddelandet bär när exakt en enhet har det namnet;
 3. annars sparas meddelandet på din egen sond för nätverkets Händelser-sida, under **Skickar syslog eller SNMP-traps, ännu inte en enhet**, tills du anger vilken enhet det hör till. En global sond kastar det.
 
 En rad från en okänd adress som saknar syslog-prioritet och inte är en händelse räknas som brus och kastas.

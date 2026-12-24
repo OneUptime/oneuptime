@@ -36,7 +36,7 @@ Hver sonde kører en flowopsamler. Den lytter på tre UDP-porte, og hver port l�
 Sonden afkoder posterne, ganger samplede tal op igen med samplingraten, lægger posterne for én samtale sammen hvert par sekunder og sender dem til OneUptime. Hver post knyttes til en enhed efter den adresse, enheden sender den fra - for sFlow agentadressen i datagrammet:
 
 1. en enhed, som sonden poller, hvis værtsnavn er den adresse (eller slås op til den), eller som har den under **Andre adresser** på sin **Indstillinger**-side;
-2. på din egen (brugerdefinerede) sonde en hvilken som helst enhed i projektet med adressen som værtsnavn eller blandt sine andre adresser;
+2. på din egen (brugerdefinerede) sonde en hvilken som helst enhed i projektet med adressen som værtsnavn eller blandt sine andre adresser (nummererer lokationer deres netværk ens, kun en enhed på en lokation, hvor sonden poller enheder eller er standardsonde);
 3. ellers gemmes flowene på din egen sonde til netværkets Trafik-side under **Afsendere af flows**, indtil du siger, hvilken enhed de hører til. En global sonde smider dem væk.
 
 Flows gemmes i 30 dage, og en side viser højst 31 dage.
