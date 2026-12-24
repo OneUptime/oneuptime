@@ -58,10 +58,12 @@ pub(super) use uuid::Uuid;
 
 mod linked_alerts;
 mod model_hooks;
+mod unsaved;
 
 use linked_alerts::{follow_as_linked, resolve_incidents_of};
 pub(crate) use linked_alerts::{follow_incident, follow_incidents};
 pub(crate) use model_hooks::*;
+pub(crate) use unsaved::{Part, Unsaved};
 
 /// Registers `IncidentAlertHooks`, `ScheduledMaintenanceTemplateHooks`, and the three
 /// `*ReminderRule` hooks into `registry` via `register_additional`.
@@ -195,13 +197,13 @@ pub(crate) struct SavedStateChange<'a> {
 
 /// Applies validated `privateNote`, `publicNote`, and `writtenRootCause` side effects
 /// through `ctx.service` as whoever made the change, so public note approval policies,
-/// feed items, and subscriber notifications all execute cleanly. Answers whether the written
-/// root cause was saved (`StateChangeRootCause.save`): the investigation of a record the change
-/// resolves is graded against it then.
+/// feed items, and subscriber notifications all execute cleanly. Answers what of them could not be
+/// saved: the investigation of a record the change resolves is graded against its root cause only
+/// when that was, and the change's own answer names the rest.
 pub(crate) async fn apply_state_change_side_effects(
     ctx: HookContext<'_>,
     change: SavedStateChange<'_>,
-) -> bool {
+) -> Unsaved {
     let SavedStateChange {
         kind: record_kind,
         project_id,
@@ -212,10 +214,10 @@ pub(crate) async fn apply_state_change_side_effects(
         ..
     } = change;
     let caller_props = &create_by.props;
+    let mut unsaved = Unsaved::default();
     if project_id.is_empty() || record_id.is_empty() {
-        return false;
+        return unsaved;
     }
-    let mut is_root_cause_written = false;
     let posted_at = row
         .get("startsAt")
         .filter(|v| !v.is_null())
@@ -223,41 +225,21 @@ pub(crate) async fn apply_state_change_side_effects(
         .unwrap_or_else(|| json!(now_text()));
 
     // 1. Written root cause on parent record (Incident, Alert, IncidentEpisode, AlertEpisode).
-    if let Some(ref rc) = effects.written_root_cause {
-        let parent_table_name = match record_kind {
-            StateTimelineRecordKind::Incident => Some("Incident"),
-            StateTimelineRecordKind::Alert => Some("Alert"),
-            StateTimelineRecordKind::IncidentEpisode => Some("IncidentEpisode"),
-            StateTimelineRecordKind::AlertEpisode => Some("AlertEpisode"),
-            StateTimelineRecordKind::ScheduledMaintenance => None,
-        };
-        if let (Some(tbl_name), Ok(rec_uuid)) = (parent_table_name, Uuid::parse_str(record_id)) {
-            if let Ok(tbl) = table(tbl_name) {
-                let patch = object([("rootCause", json!(rc))]);
-                match ctx
-                    .service
-                    .update_one_by_id(tbl, rec_uuid, patch, None, caller_props)
-                    .await
-                {
-                    Ok(_) => is_root_cause_written = true,
-                    Err(err) => tracing::error!(
-                        table = tbl_name,
-                        record_id,
-                        project_id,
-                        error = %err,
-                        "Failed saving writtenRootCause side effect after state change"
-                    ),
-                }
-            }
+    if let Some(root_cause) = &effects.written_root_cause {
+        let saved = save_root_cause(ctx, &change, root_cause).await;
+        if let Err(error) = &saved {
+            tracing::error!(record_id, project_id, %error, "Failed saving writtenRootCause side effect after state change");
         }
+        unsaved.note(Part::RootCause, saved);
     }
 
     // 2. Public note posted as the caller so approval policies and subscriber notifications apply.
-    post_note_of_change(ctx, &change, posted_at.clone()).await;
+    let posted = post_note_of_change(ctx, &change, posted_at.clone()).await;
+    unsaved.note(Part::PublicNote, posted);
 
     // 3. Private / internal note posted as the caller.
-    if let Some(ref note) = effects.private_note {
-        let (note_tbl_name, fk_col) = match record_kind {
+    if let Some(note) = &effects.private_note {
+        let (notes, record_column) = match record_kind {
             StateTimelineRecordKind::Incident => ("IncidentInternalNote", "incidentId"),
             StateTimelineRecordKind::Alert => ("AlertInternalNote", "alertId"),
             StateTimelineRecordKind::IncidentEpisode => {
@@ -268,29 +250,53 @@ pub(crate) async fn apply_state_change_side_effects(
                 ("ScheduledMaintenanceInternalNote", "scheduledMaintenanceId")
             }
         };
-        if let Ok(note_tbl) = table(note_tbl_name) {
-            let row = object([
-                ("projectId", json!(project_id)),
-                (fk_col, json!(record_id)),
-                ("note", json!(note)),
-                ("postedAt", posted_at),
-            ]);
-            if let Err(err) = ctx
-                .service
-                .create(note_tbl, row, caller_props, Vec::new())
-                .await
-            {
-                tracing::error!(
-                    table = note_tbl_name,
-                    record_id,
-                    project_id,
-                    error = %err,
-                    "Failed posting privateNote side effect after state change"
-                );
+        let row = object([
+            ("projectId", json!(project_id)),
+            (record_column, json!(record_id)),
+            ("note", json!(note)),
+            ("postedAt", posted_at),
+        ]);
+        let posted = match table(notes) {
+            Ok(table) => {
+                let posting = ctx.service.create(table, row, caller_props, Vec::new());
+                posting.await.map(|_| ())
             }
+            Err(error) => Err(error),
+        };
+        if let Err(error) = &posted {
+            tracing::error!(table = notes, record_id, project_id, %error, "Failed posting privateNote side effect after state change");
         }
+        unsaved.note(Part::PrivateNote, posted);
     }
-    is_root_cause_written
+    unsaved
+}
+
+/// Writes the root cause a change came with on its record, as whoever made the change. A
+/// maintenance event has none.
+async fn save_root_cause(
+    ctx: HookContext<'_>,
+    change: &SavedStateChange<'_>,
+    root_cause: &str,
+) -> Result<(), DbError> {
+    let records = match change.kind {
+        StateTimelineRecordKind::Incident => "Incident",
+        StateTimelineRecordKind::Alert => "Alert",
+        StateTimelineRecordKind::IncidentEpisode => "IncidentEpisode",
+        StateTimelineRecordKind::AlertEpisode => "AlertEpisode",
+        StateTimelineRecordKind::ScheduledMaintenance => return Ok(()),
+    };
+    let id = Uuid::parse_str(change.record_id)
+        .map_err(|_| DbError::BadData("The record of the change has no valid ID.".to_string()))?;
+    let written = object([("rootCause", json!(root_cause))]);
+    let by = &change.create_by.props;
+    let updating = ctx
+        .service
+        .update_one_by_id(table(records)?, id, written, None, by);
+    match updating.await? {
+        // Its writer may edit only records of their own, or of some labels, and not this one.
+        0 => refuse("You may not edit its root cause."),
+        _ => Ok(()),
+    }
 }
 
 /// What grading OneUptime AI's investigation of a record that a change resolves needs
