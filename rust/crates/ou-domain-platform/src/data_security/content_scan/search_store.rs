@@ -21,6 +21,7 @@ use ou_data_classifier::field_classifier::ModelRecognitions;
 use ou_data_classifier::field_collector::{FieldCollector, FieldCollectorLimits};
 use ou_data_classifier::field_value::FieldValue;
 use ou_data_classifier::fingerprint::FingerprintAccumulator;
+use ou_data_classifier::index_mapping::{MappedFields, MappingRules};
 use ou_data_classifier::js::JsString;
 use ou_data_classifier::json::JsonValue;
 use ou_data_classifier::ner_model::{
@@ -88,6 +89,12 @@ const EXCLUDED_FROM_SOURCE_TYPES: [&str; 5] = [
     "knn_vector",
     "rank_features",
 ];
+
+const MAPPING_RULES: MappingRules<'static> = MappingRules {
+    skipped: &SKIPPED_SEARCH_TYPES,
+    left_out: &EXCLUDED_FROM_SOURCE_TYPES,
+    longest_address: MAX_SEARCH_URL_LENGTH,
+};
 
 fn push_warning(warnings: &mut Vec<String>, msg: String) {
     if warnings.len() < MAX_WARNINGS && !warnings.contains(&msg) {
@@ -351,54 +358,6 @@ fn group_indices(indices: &[ListedIndex], data_streams: &[ListedDataStream]) -> 
 
     groups.sort_by(|a, b| a.name.cmp(&b.name));
     groups
-}
-
-fn read_mapping_fields(body: Option<&Value>) -> Vec<(String, String)> {
-    fn walk(props: &Value, prefix: &str, depth: usize, out: &mut Vec<(String, String)>) {
-        if depth > 12 {
-            return;
-        }
-        let Some(map) = props.as_object() else {
-            return;
-        };
-        for (name, def) in map {
-            let Some(def_obj) = def.as_object() else {
-                continue;
-            };
-            let path = if prefix.is_empty() {
-                name.clone()
-            } else {
-                format!("{prefix}.{name}")
-            };
-            if let Some(sub) = def_obj.get("properties") {
-                walk(sub, &path, depth + 1, out);
-                continue;
-            }
-            let ty = def_obj
-                .get("type")
-                .and_then(Value::as_str)
-                .unwrap_or("object")
-                .to_string();
-            out.push((path, ty));
-        }
-    }
-    let mut fields = Vec::new();
-    let Some(root) = body.and_then(Value::as_object) else {
-        return fields;
-    };
-    if let Some((_, index_val)) = root.iter().next() {
-        if let Some(mut mappings) = index_val.get("mappings").and_then(Value::as_object) {
-            if !mappings.contains_key("properties") && mappings.len() == 1 {
-                if let Some(inner) = mappings.values().next().and_then(Value::as_object) {
-                    mappings = inner;
-                }
-            }
-            if let Some(props) = mappings.get("properties") {
-                walk(props, "", 0, &mut fields);
-            }
-        }
-    }
-    fields
 }
 
 fn encode_search_target(target: &str) -> String {
@@ -1007,7 +966,7 @@ async fn sample_single_search_group(
     let clean = |err: &str| sanitize_error_message(err, ctx.secrets);
     let deadline = ctx.setup.limits.deadline;
 
-    let mapped: Vec<(String, String)> = match search_get(
+    let mapped = match search_get(
         ctx.http,
         &format!(
             "{}/{}/_mapping",
@@ -1020,8 +979,8 @@ async fn sample_single_search_group(
     .await
     {
         Ok((code, body)) if (200..300).contains(&code) => {
-            let parsed = serde_json::from_str::<Value>(&body).ok();
-            read_mapping_fields(parsed.as_ref())
+            let mapping = serde_json::from_str::<Value>(&body).unwrap_or_default();
+            MappedFields::read(&mapping, MAPPING_RULES)
         }
         Err(SearchGetError::Timeout(e)) => {
             acc.consecutive_failures += 1;
@@ -1032,25 +991,14 @@ async fn sample_single_search_group(
             );
             return;
         }
-        _ => Vec::new(),
+        _ => MappedFields::default(),
     };
 
-    let readable_field_count = mapped
-        .iter()
-        .filter(|(_, ty)| !SKIPPED_SEARCH_TYPES.contains(&ty.as_str()))
-        .count();
-    let sort_field = group.timestamp_field.clone().or_else(|| {
-        mapped
-            .iter()
-            .any(|(path, ty)| path == "@timestamp" && matches!(ty.as_str(), "date" | "date_nanos"))
-            .then(|| "@timestamp".to_string())
-    });
-    let excluded_fields: Vec<String> = mapped
-        .iter()
-        .filter(|(_, ty)| EXCLUDED_FROM_SOURCE_TYPES.contains(&ty.as_str()))
-        .map(|(path, _)| path.clone())
-        .collect();
-    let width = readable_field_count.clamp(1, MAX_FIELDS_PER_INDEX).max(1);
+    let sort_field = group
+        .timestamp_field
+        .clone()
+        .or_else(|| mapped.has_timestamp.then(|| "@timestamp".to_string()));
+    let width = mapped.readable.clamp(1, MAX_FIELDS_PER_INDEX);
     let wanted = ctx
         .setup
         .limits
@@ -1075,7 +1023,7 @@ async fn sample_single_search_group(
             sources.len(),
             size,
             sort_field.as_deref(),
-            &excluded_fields,
+            &mapped.left_out,
         );
         match search_get(
             ctx.http,
@@ -1103,7 +1051,7 @@ async fn sample_single_search_group(
                     0,
                     SEARCH_PAGE_SIZE.min(wanted),
                     None,
-                    &excluded_fields,
+                    &mapped.left_out,
                 );
                 match search_get(
                     ctx.http,
@@ -1721,35 +1669,6 @@ mod tests {
         assert_eq!(groups[0].timestamp_field.as_deref(), Some("event_time"));
         assert_eq!(groups[1].name, "orders-*");
         assert_eq!(groups[1].target, "orders-2026.01");
-
-        // read_mapping_fields: legacy ES6 wrapper, nested properties, depth > 12 cutoff, default type
-        let mut deep = json!({"leaf": {"type": "keyword"}});
-        for i in 0..14 {
-            deep = json!({format!("l{i}"): {"properties": deep}});
-        }
-        let mapping = json!({
-            "orders-2026.01": {
-                "mappings": {
-                    "_doc": {
-                        "properties": {
-                            "user": {
-                                "properties": {
-                                    "email": {"type": "keyword"},
-                                    "meta": {}
-                                }
-                            },
-                            "bad": "ignored",
-                            "deep": {"properties": deep}
-                        }
-                    }
-                }
-            }
-        });
-        let fields = read_mapping_fields(Some(&mapping));
-        assert!(fields.contains(&("user.email".to_string(), "keyword".to_string())));
-        assert!(fields.contains(&("user.meta".to_string(), "object".to_string())));
-        assert!(!fields.iter().any(|(p, _)| p.ends_with(".leaf")));
-        assert!(read_mapping_fields(None).is_empty());
 
         // build_search_path: normal, with excludes, and over MAX_SEARCH_URL_LENGTH
         let p1 = build_search_path("idx,idx2", 10, 50, Some("@timestamp"), &["vec".to_string()]);
