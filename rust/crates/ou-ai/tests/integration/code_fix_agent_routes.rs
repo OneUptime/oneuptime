@@ -439,7 +439,7 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
         json!({ "aiAgentId": global_runner_id, "aiAgentKey": "secret" }),
     )
     .await?;
-    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    assert_eq!(st, StatusCode::BAD_REQUEST);
 
     // 2. Retired global AIAgent (projectId = None) is rejected.
     let (st, _) = post_json(
@@ -448,7 +448,7 @@ async fn code_fix_routes_enforce_runner_auth_run_ownership_and_global_runner_res
         json!({ "aiAgentId": global_agent_id, "aiAgentKey": global_agent_key }),
     )
     .await?;
-    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    assert_eq!(st, StatusCode::BAD_REQUEST);
 
     // 3. Global Runner heartbeats and reads PositiveNumber pending count.
     let (st, body) = post_json(
@@ -1361,7 +1361,7 @@ async fn pg_code_fix_runner_auth_encrypted_keys_k8s_exclusion_and_fk_safe_prs() 
             json!({ "aiAgentId": k8s_runner_id, "aiAgentKey": k8s_runner_key }),
         )
         .await?;
-        assert_eq!(st, StatusCode::UNAUTHORIZED);
+        assert_eq!(st, StatusCode::BAD_REQUEST);
     }
 
     // 2. Project Runner with encrypted key authenticates, heartbeats Runner table, counts & claims task!
@@ -3105,8 +3105,8 @@ async fn too_many_different_wrong_keys_for_an_agent_are_refused_on_the_code_fix_
     });
     let alive = "/api/ai-agent/alive";
     let wrong = (
-        StatusCode::UNAUTHORIZED,
-        json!("Invalid aiAgentId or aiAgentKey."),
+        StatusCode::BAD_REQUEST,
+        json!("Invalid AI Agent ID or AI Agent Key"),
     );
     let pair = |id: &str, key: &str| json!({ "aiAgentId": id, "aiAgentKey": key });
 
@@ -3161,6 +3161,45 @@ async fn too_many_different_wrong_keys_for_an_agent_are_refused_on_the_code_fix_
         // Another address with the right key goes on.
         let (status, _, _) = post_from(&app, "198.51.100.80", alive, pair(id, key)).await?;
         assert_eq!(status, StatusCode::OK, "{id}");
+    }
+    Ok(())
+}
+
+/// An agent or a Runner writes the answer to its request into its log: every route for code
+/// fixes tells it of a wrong key in the words, and with the status, that it always had (#17555).
+#[tokio::test]
+async fn every_route_for_code_fixes_tells_of_a_wrong_key_alike() -> TestResult {
+    let store = Arc::new(InMemoryAiPipelinesStore::with_default_global_llm(
+        &default_provider(),
+    ));
+    let (app, runner_id, _) = runner_app(&store, &Uuid::new_v4().to_string(), None);
+    for route in [
+        "ai-agent/alive",
+        "ai-agent-task/get-pending-task-count",
+        "ai-agent-task/get-pending-task",
+        "ai-agent-task/update-task-status",
+        "ai-agent-task-log/create-log",
+        "ai-agent-data/get-exception-details",
+        "ai-agent-data/get-code-repositories",
+        "ai-agent-data/get-instrumentation-task-details",
+        "ai-agent-data/get-github-task-details",
+        "ai-agent-data/get-code-task-details",
+        "ai-agent-data/get-repository-token",
+        "ai-agent-data/open-pull-request",
+        "ai-agent-data/record-pull-request",
+        "ai-agent-data/post-github-review",
+        "ai-agent-data/llm-completion",
+        "ai-agent-data/get-telemetry-tools",
+        "ai-agent-data/run-telemetry-tool",
+    ] {
+        let wrong = json!({ "aiAgentId": runner_id, "aiAgentKey": "an-old-key" });
+        let (status, _, answer) =
+            post_from(&app, "203.0.113.81", &format!("/api/{route}"), wrong).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{route}: {answer}");
+        assert_eq!(
+            answer["message"], "Invalid AI Agent ID or AI Agent Key",
+            "{route}"
+        );
     }
     Ok(())
 }

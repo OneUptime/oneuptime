@@ -1066,13 +1066,13 @@ async fn a_runner_with_an_old_ai_agents_id_and_key_does_its_code_fixes_and_nothi
 /// whoever reads the Runner's log.
 #[tokio::test]
 async fn a_runner_whose_id_and_key_are_no_ai_agents_goes_on_as_a_runner() -> TestResult {
-    let refused = |said: &str| (StatusCode::UNAUTHORIZED, json!({ "message": said }));
+    let refused = |said: &str| (StatusCode::BAD_REQUEST, json!({ "message": said }));
     let a_runners_own = (
         StatusCode::OK,
         json!({"status": "ok", "agentKind": "Runner"}),
     );
     for (answer, says_what_to_start) in [
-        (refused("Invalid aiAgentId or aiAgentKey."), 0),
+        (refused("Invalid AI Agent ID or AI Agent Key"), 0),
         (refused(GLOBAL_AI_AGENT_GONE_MESSAGE), 1),
         (a_runners_own, 0),
     ] {
