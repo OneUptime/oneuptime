@@ -23,6 +23,7 @@ use crate::rule_emptied_limits;
 use crate::stored_boolean::{
     make_switches_booleans, refuse_values_no_switch_stores, to_stored_boolean,
 };
+use crate::typed_columns::{read_typed_values, store_typed_values};
 use crate::unique_constraints::is_numbers_taken_name;
 use chrono::{SecondsFormat, Utc};
 use ou_schema_ir::PgTableDescriptor;
@@ -116,6 +117,7 @@ impl PgService {
         // Node's coerceBooleanColumns: every switch as it will be stored, before any check, plan
         // or hook reads one.
         make_switches_booleans(table, &mut update_by.data);
+        read_typed_values(table, &mut update_by.data)?;
         RbacEngine::assert_credential_can_write(&update_by.props, DatabaseRequestType::Update)?;
         boxed(|| self.assert_product_is_on_for_write(table, &update_by.props)).await?;
         let hooks = hooks.filter(|_| !update_by.props.ignore_hooks);
@@ -279,6 +281,7 @@ impl PgService {
                 .data
                 .extend(on_update.update_by.server_set_columns.clone());
         }
+        store_typed_values(table, &mut on_update.update_by.data, true)?;
 
         let branches = narrowed(branches, &on_update.update_by.narrowed_by);
         // A record OneUptime renames for the person takes the next free numbered name when its

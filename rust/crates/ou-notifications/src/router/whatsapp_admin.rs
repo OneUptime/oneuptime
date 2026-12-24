@@ -22,7 +22,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use ou_setup::node_values::phone;
+use ou_db_pg::typed_values::phone;
 use ou_wire::ExceptionCode;
 use serde_json::{json, Map, Value};
 use std::sync::Arc;

@@ -1,6 +1,7 @@
 //! PostgreSQL row decoders, SSO provider loaders, and private-resource table metadata.
 
 use super::*;
+use ou_db_pg::typed_values::stored_url;
 
 /// The ID `text` names, if it is one: a row's `_id` is a UUID, so no row has another.
 pub(super) fn id_of(text: &str) -> Option<Uuid> {
@@ -607,6 +608,7 @@ impl PgIdentityStore {
                 .await
                 .and_then(|r| r.try_get::<Option<String>, _>("singleLogoutURL"))
                 .map_err(failed)?
+                .map(|url| stored_url(&url))
         } else {
             None
         };
@@ -617,7 +619,7 @@ impl PgIdentityStore {
                 name: row.try_get("name")?,
                 description: row.try_get("description")?,
                 is_enabled: row.try_get("isEnabled")?,
-                sign_on_url: row.try_get("signOnURL")?,
+                sign_on_url: stored_url(row.try_get("signOnURL")?),
                 sign_out_url,
                 sign_out_of_identity_provider: row.try_get("signsOut")?,
                 issuer_url: row.try_get("issuerURL")?,
@@ -644,7 +646,7 @@ impl PgIdentityStore {
                 name: row.try_get("name")?,
                 description: row.try_get("description")?,
                 is_enabled: row.try_get("isEnabled")?,
-                discovery_url: row.try_get("discoveryURL")?,
+                discovery_url: stored_url(row.try_get("discoveryURL")?),
                 issuer_url: row.try_get("issuerURL")?,
                 // Not kept: read from the discovery document at sign-in.
                 authorization_endpoint: String::new(),

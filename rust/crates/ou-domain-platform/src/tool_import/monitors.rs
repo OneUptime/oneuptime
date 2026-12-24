@@ -16,7 +16,7 @@
 //! the import never fails on an address the preview called fine.
 
 use super::types::{ImportedKeyword, ImportedMonitor, ImportedStatusCodeRange};
-use ou_notifications::node_url::{hostname_from_text, port_from_text, url_from_string};
+use ou_db_pg::typed_values::{hostname_from_text, port_from_text, url_from_string};
 use serde_json::{json, Map, Value};
 use std::net::{Ipv4Addr, Ipv6Addr};
 use uuid::Uuid;
