@@ -272,6 +272,8 @@ pub(super) struct JudgedCriteria {
     pub(super) result: MonitorEvaluationCriteriaResult,
     /// Whether it might be met, had what its filters look back on been read.
     pub(super) is_undecided: bool,
+    /// Whether it was in effect until now, and its recovery condition ends that.
+    pub(super) has_recovered: bool,
 }
 
 impl JudgedCriteria {
@@ -280,6 +282,7 @@ impl JudgedCriteria {
     pub(super) fn take_in_recovery(&mut self, recovery: &Self) {
         self.is_undecided = false;
         if recovery.finding.is_some() {
+            self.has_recovered = true;
             self.result.message = describe_recovered(&recovery.result);
             return;
         }
@@ -365,6 +368,7 @@ pub(super) async fn judge_criteria_async(
         finding: summary_text,
         result,
         is_undecided,
+        has_recovered: false,
     })
 }
 
