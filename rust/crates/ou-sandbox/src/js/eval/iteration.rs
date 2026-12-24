@@ -329,9 +329,9 @@ impl Evaluator {
         depth: usize,
     ) -> Result<Code, SandboxError> {
         let evaluator = self.shared()?;
-        let body = Arc::clone(&func.body);
+        let code = Arc::clone(&func.code);
         Ok(Code::new(async move {
-            let ended = evaluator.exec_block(&body, scope, depth + 1).await;
+            let ended = evaluator.exec_block(&code.body, scope, depth + 1).await;
             evaluator.call_result(ended)
         }))
     }
