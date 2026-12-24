@@ -48,6 +48,21 @@ pub fn number_of(value: Option<&Value>) -> Option<f64> {
     numeric.filter(|n| n.is_finite())
 }
 
+/// Up to three names and how many more, for a sentence: "a", "a and b", "a, b and c", "a, b, c
+/// and 2 more".
+pub fn name_a_few<S: AsRef<str>>(names: &[S]) -> String {
+    let named: Vec<&str> = names.iter().take(3).map(AsRef::as_ref).collect();
+    let more = names.len().saturating_sub(named.len());
+    if more > 0 {
+        return format!("{} and {more} more", named.join(", "));
+    }
+    match named.as_slice() {
+        [] => String::new(),
+        [only] => (*only).to_string(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
 /// Picks the most common currency code from `counts` (breaking ties by lexicographically earliest
 /// code, matching `getMostCommonCloudCurrency`), falling back to `default_currency` when empty.
 pub fn most_common_currency(counts: &BTreeMap<String, u64>, default_currency: &str) -> String {
@@ -92,6 +107,15 @@ mod tests {
         assert_eq!(read_text(Some(&json!("  hello\u{00A0} "))), "hello");
         assert_eq!(read_text(Some(&json!(42))), "");
         assert_eq!(read_text(None), "");
+    }
+
+    #[test]
+    fn a_sentence_names_three_and_says_how_many_more() {
+        assert_eq!(name_a_few::<&str>(&[]), "");
+        assert_eq!(name_a_few(&["a"]), "a");
+        assert_eq!(name_a_few(&["a", "b"]), "a and b");
+        assert_eq!(name_a_few(&["a", "b", "c"]), "a, b and c");
+        assert_eq!(name_a_few(&["a", "b", "c", "d", "e"]), "a, b, c and 2 more");
     }
 
     #[test]

@@ -61317,7 +61317,7 @@
   "Write down what the team does as this SLO's error budget runs down. Start from the recommended policy, or add tiers of your own.": "دوّن ما يفعله الفريق مع نفاد ميزانية الأخطاء لهدف SLO هذا. ابدأ من السياسة الموصى بها، أو أضف مستويات خاصة بك.",
   "Write each as a percent of the budget from 1 to 1000, such as 80, 100.": "اكتب كلًّا منها نسبةً مئوية من الميزانية من 1 إلى 1000، مثل 80، 100.",
   "Write each as a whole number of days, separated by commas, such as 90, 30, 7.": "اكتب كلًّا منها عددًا صحيحًا من الأيام، مفصولة بفواصل، مثل 90، 30، 7.",
-  "Write each group's rules, or let OneUptime make a group per tag value or per owner team.": "اكتب قواعد كل مجموعة، أو دع OneUptime ينشئ مجموعة لكل قيمة وسم أو لكل فريق مالك.",
+  "Write each group's rules, or let OneUptime make a group per tag value or per owner team. A later change here replaces the groups it made.": "اكتب قواعد كل مجموعة، أو دع OneUptime ينشئ مجموعة لكل قيمة وسم أو لكل فريق مالك. أي تغيير لاحق هنا يستبدل المجموعات التي أنشأها.",
   "Write each group's rules: accounts, services, tags, owners and labels.": "اكتب قواعد كل مجموعة: الحسابات والخدمات والوسوم والمالكين والتسميات.",
   "Write endurance left on each drive: plan the replacement of a drive near 0.": "التحمّل المتبقي للكتابة في كل محرك أقراص: خطّط لاستبدال محرك الأقراص القريب من 0.",
   "Write explanation and suggested fix": "كتابة الشرح والإصلاح المقترح",

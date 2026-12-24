@@ -273,7 +273,7 @@ const CloudCostGroups: FunctionComponent<
             dropdownOptions: GROUPING_OPTIONS,
             required: true,
             description:
-              "Write each group's rules, or let OneUptime make a group per tag value or per owner team.",
+              "Write each group's rules, or let OneUptime make a group per tag value or per owner team. A later change here replaces the groups it made.",
           },
           {
             field: { tagKey: true },

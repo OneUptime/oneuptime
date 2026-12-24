@@ -61317,7 +61317,7 @@
   "Write down what the team does as this SLO's error budget runs down. Start from the recommended policy, or add tiers of your own.": "Запишите, что команда делает по мере расходования бюджета ошибок этого SLO. Начните с рекомендуемой политики или добавьте свои уровни.",
   "Write each as a percent of the budget from 1 to 1000, such as 80, 100.": "Укажите каждое значение в процентах от бюджета, от 1 до 1000, например 80, 100.",
   "Write each as a whole number of days, separated by commas, such as 90, 30, 7.": "Запишите каждое целым числом дней через запятую, например 90, 30, 7.",
-  "Write each group's rules, or let OneUptime make a group per tag value or per owner team.": "Напишите правила каждой группы или позвольте OneUptime создать группу на каждое значение тега или каждую команду-владельца.",
+  "Write each group's rules, or let OneUptime make a group per tag value or per owner team. A later change here replaces the groups it made.": "Напишите правила каждой группы или позвольте OneUptime создать группу на каждое значение тега или каждую команду-владельца. Последующее изменение здесь заменяет группы, созданные OneUptime.",
   "Write each group's rules: accounts, services, tags, owners and labels.": "Напишите правила каждой группы: аккаунты, сервисы, теги, владельцы и метки.",
   "Write endurance left on each drive: plan the replacement of a drive near 0.": "Оставшийся ресурс записи каждого накопителя: запланируйте замену накопителя около 0.",
   "Write explanation and suggested fix": "Составить объяснение и предлагаемое исправление",

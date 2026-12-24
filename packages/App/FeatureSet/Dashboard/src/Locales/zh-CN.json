@@ -61317,7 +61317,7 @@
   "Write down what the team does as this SLO's error budget runs down. Start from the recommended policy, or add tiers of your own.": "写下此 SLO 的错误预算减少时团队要做的事。从推荐的策略开始，或添加你自己的级别。",
   "Write each as a percent of the budget from 1 to 1000, such as 80, 100.": "请将每个值写成预算的百分比，范围 1 到 1000，例如 80, 100。",
   "Write each as a whole number of days, separated by commas, such as 90, 30, 7.": "将每个值写成整数天数，用逗号分隔，例如 90, 30, 7。",
-  "Write each group's rules, or let OneUptime make a group per tag value or per owner team.": "编写每个组的规则，或让 OneUptime 按标记值或按所有者团队创建组。",
+  "Write each group's rules, or let OneUptime make a group per tag value or per owner team. A later change here replaces the groups it made.": "编写每个组的规则，或让 OneUptime 按标记值或按所有者团队创建组。以后在此处更改会替换 OneUptime 创建的组。",
   "Write each group's rules: accounts, services, tags, owners and labels.": "编写每个组的规则：账户、服务、标记、所有者和标签。",
   "Write endurance left on each drive: plan the replacement of a drive near 0.": "每个驱动器剩余的写入耐久度：请计划更换接近 0 的驱动器。",
   "Write explanation and suggested fix": "撰写解释和建议的修复",

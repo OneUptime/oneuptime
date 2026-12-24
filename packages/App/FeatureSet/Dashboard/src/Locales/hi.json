@@ -61317,7 +61317,7 @@
   "Write down what the team does as this SLO's error budget runs down. Start from the recommended policy, or add tiers of your own.": "लिखें कि इस SLO का एरर बजट घटने पर टीम क्या करती है। सुझाई गई नीति से शुरू करें, या अपने स्तर जोड़ें।",
   "Write each as a percent of the budget from 1 to 1000, such as 80, 100.": "हर एक को बजट के प्रतिशत के रूप में 1 से 1000 तक लिखें, जैसे 80, 100।",
   "Write each as a whole number of days, separated by commas, such as 90, 30, 7.": "हर एक को दिनों की पूर्ण संख्या में लिखें, अल्पविराम से अलग, जैसे 90, 30, 7।",
-  "Write each group's rules, or let OneUptime make a group per tag value or per owner team.": "हर समूह के नियम लिखें, या OneUptime को हर टैग मान या हर स्वामी टीम के लिए समूह बनाने दें।",
+  "Write each group's rules, or let OneUptime make a group per tag value or per owner team. A later change here replaces the groups it made.": "हर समूह के नियम लिखें, या OneUptime को हर टैग मान या हर स्वामी टीम के लिए समूह बनाने दें। बाद में यहाँ बदलाव करने पर OneUptime के बनाए समूह बदल जाते हैं।",
   "Write each group's rules: accounts, services, tags, owners and labels.": "हर समूह के नियम लिखें: खाते, सेवाएँ, टैग, स्वामी और लेबल।",
   "Write endurance left on each drive: plan the replacement of a drive near 0.": "हर ड्राइव पर बचा राइट एंड्योरेंस: 0 के पास की ड्राइव को बदलने की योजना बनाएँ।",
   "Write explanation and suggested fix": "व्याख्या और सुझाया गया सुधार लिखें",

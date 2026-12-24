@@ -43,6 +43,8 @@ Open **Cloud → Spend → Cost Groups**. A project without a view yet is offere
 
 OneUptime makes the groups of a view by tag or by owner team when you save it. After that, a view by owner team gets a group within the hour for each new owner. A view by tag gets one for each new tag value within the hour after your costs are read, which is when new values arrive. You can rename those groups, link them to a team or share them. Their rules stay OneUptime's. To make the missing groups now, open the view and press **Make Groups Now**.
 
+To sort by another tag, change the view's **Tag Key**, or its **Groups** between a tag and owner teams. OneUptime puts the groups of the new tag, or of the teams, in the place of those it made before. Groups you made keep their place and their rules. OneUptime takes away no group that was changed since it was made, or that a budget, a line item, a report, a dashboard or a shared group's percentages name. While the view has one, the change is refused: make a new view instead.
+
 ## Write a group's rules
 
 Open a view, then **Create Cost Group** under **Groups**. A cost is the group's when **any** of its rules matches it, and a rule matches when **all** of its conditions do. A condition compares one thing a cost carries with the values you pick or type:

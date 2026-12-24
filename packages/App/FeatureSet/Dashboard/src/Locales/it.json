@@ -61317,7 +61317,7 @@
   "Write down what the team does as this SLO's error budget runs down. Start from the recommended policy, or add tiers of your own.": "Annota cosa fa il team man mano che il budget di errore di questo SLO si esaurisce. Parti dalla policy consigliata o aggiungi livelli tuoi.",
   "Write each as a percent of the budget from 1 to 1000, such as 80, 100.": "Scrivi ciascuno come percentuale del budget da 1 a 1000, ad esempio 80, 100.",
   "Write each as a whole number of days, separated by commas, such as 90, 30, 7.": "Scrivi ciascuno come numero intero di giorni, separati da virgole, ad esempio 90, 30, 7.",
-  "Write each group's rules, or let OneUptime make a group per tag value or per owner team.": "Scrivi le regole di ogni gruppo, oppure lascia che OneUptime crei un gruppo per valore di tag o per team proprietario.",
+  "Write each group's rules, or let OneUptime make a group per tag value or per owner team. A later change here replaces the groups it made.": "Scrivi le regole di ogni gruppo, oppure lascia che OneUptime crei un gruppo per valore di tag o per team proprietario. Una modifica successiva qui sostituisce i gruppi creati da OneUptime.",
   "Write each group's rules: accounts, services, tags, owners and labels.": "Scrivi le regole di ogni gruppo: account, servizi, tag, proprietari ed etichette.",
   "Write endurance left on each drive: plan the replacement of a drive near 0.": "Durata in scrittura rimasta a ciascuna unità: pianifica la sostituzione di un'unità vicina a 0.",
   "Write explanation and suggested fix": "Scrivi spiegazione e correzione suggerita",

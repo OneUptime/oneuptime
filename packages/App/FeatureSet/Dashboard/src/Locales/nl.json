@@ -61317,7 +61317,7 @@
   "Write down what the team does as this SLO's error budget runs down. Start from the recommended policy, or add tiers of your own.": "Leg vast wat het team doet terwijl het foutbudget van deze SLO opraakt. Begin met het aanbevolen beleid of voeg eigen niveaus toe.",
   "Write each as a percent of the budget from 1 to 1000, such as 80, 100.": "Schrijf elk als een percentage van het budget van 1 tot 1000, bijvoorbeeld 80, 100.",
   "Write each as a whole number of days, separated by commas, such as 90, 30, 7.": "Schrijf elk als een geheel aantal dagen, gescheiden door komma's, zoals 90, 30, 7.",
-  "Write each group's rules, or let OneUptime make a group per tag value or per owner team.": "Schrijf de regels van elke groep, of laat OneUptime een groep per tagwaarde of per eigenaarsteam maken.",
+  "Write each group's rules, or let OneUptime make a group per tag value or per owner team. A later change here replaces the groups it made.": "Schrijf de regels van elke groep, of laat OneUptime een groep per tagwaarde of per eigenaarsteam maken. Een latere wijziging hier vervangt de groepen die OneUptime maakte.",
   "Write each group's rules: accounts, services, tags, owners and labels.": "Schrijf de regels van elke groep: accounts, services, tags, eigenaren en labels.",
   "Write endurance left on each drive: plan the replacement of a drive near 0.": "Resterende schrijfduurzaamheid van elke schijf: plan de vervanging van een schijf bij 0.",
   "Write explanation and suggested fix": "Uitleg en voorgestelde oplossing schrijven",

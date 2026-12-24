@@ -43,6 +43,8 @@ flowchart TB
 
 OneUptime erstellt die Gruppen einer Ansicht nach Tag oder nach Eigentümer-Team beim Speichern und danach stündlich, sobald neue Tag-Werte und Eigentümer auftauchen. Sie können diese Gruppen umbenennen, mit einem Team verknüpfen oder gemeinsam machen. Ihre Regeln bleiben die von OneUptime. Um fehlende Gruppen sofort zu erstellen, öffnen Sie die Ansicht und klicken Sie auf **Gruppen jetzt erstellen**.
 
+Um nach einem anderen Tag zu sortieren, ändern Sie den **Tag-Schlüssel** der Ansicht oder stellen ihre **Gruppen** zwischen einem Tag und Eigentümer-Teams um. OneUptime setzt die Gruppen des neuen Tags oder der Teams an die Stelle derer, die es vorher erstellt hat. Gruppen, die Sie erstellt haben, behalten ihren Platz und ihre Regeln. OneUptime entfernt keine Gruppe, die seit ihrer Erstellung geändert wurde oder die ein Budget, eine Position, ein Bericht, ein Dashboard oder die Prozentsätze einer gemeinsamen Gruppe nennen. Solange die Ansicht eine solche Gruppe hat, wird die Änderung abgelehnt: Erstellen Sie stattdessen eine neue Ansicht.
+
 ## Die Regeln einer Gruppe schreiben
 
 Öffnen Sie eine Ansicht und dann **Kostengruppe erstellen** unter **Gruppen**. Ein Kostenposten gehört zur Gruppe, wenn **eine** ihrer Regeln auf ihn zutrifft, und eine Regel trifft zu, wenn **alle** ihre Bedingungen zutreffen. Eine Bedingung vergleicht etwas, das ein Kostenposten trägt, mit den Werten, die Sie auswählen oder eingeben:

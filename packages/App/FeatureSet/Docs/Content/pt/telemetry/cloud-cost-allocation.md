@@ -43,6 +43,8 @@ Abra **Nuvem → Gastos → Grupos de custos**. Um projeto ainda sem visão rece
 
 O OneUptime cria os grupos de uma visão por tag ou por equipe proprietária quando você a salva e, depois, a cada hora, conforme surgem novos valores de tag e proprietários. Você pode renomear esses grupos, vinculá-los a uma equipe ou compartilhá-los. As regras deles continuam sendo do OneUptime. Para criar agora os grupos que faltam, abra a visão e clique em **Criar grupos agora**.
 
+Para ordenar por outra tag, mude a **Chave da tag** da visão, ou os **Grupos** dela entre uma tag e as equipes proprietárias. O OneUptime coloca os grupos da nova tag, ou das equipes, no lugar dos que criou antes. Os grupos que você criou mantêm o lugar e as regras. O OneUptime não retira nenhum grupo alterado depois de criado, nem um que seja citado por um orçamento, um lançamento, um relatório, um painel ou as porcentagens de um grupo compartilhado. Enquanto a visão tiver um, a mudança é recusada: crie uma nova visão.
+
 ## Escrever as regras de um grupo
 
 Abra uma visão e depois **Criar: Grupo de custos** em **Grupos**. Um custo é do grupo quando **qualquer** uma das regras corresponde a ele, e uma regra corresponde quando **todas** as suas condições correspondem. Uma condição compara algo que um custo traz com os valores que você escolhe ou digita:

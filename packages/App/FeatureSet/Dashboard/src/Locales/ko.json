@@ -61317,7 +61317,7 @@
   "Write down what the team does as this SLO's error budget runs down. Start from the recommended policy, or add tiers of your own.": "이 SLO의 오류 예산이 줄어드는 동안 팀이 할 일을 적어 두세요. 추천 정책으로 시작하거나 직접 단계를 추가하세요.",
   "Write each as a percent of the budget from 1 to 1000, such as 80, 100.": "각 값을 예산의 1~1000 퍼센트로 입력하세요(예: 80, 100).",
   "Write each as a whole number of days, separated by commas, such as 90, 30, 7.": "각각을 일 단위 정수로 쉼표로 구분해 쓰세요. 예: 90, 30, 7.",
-  "Write each group's rules, or let OneUptime make a group per tag value or per owner team.": "각 그룹의 규칙을 작성하거나, OneUptime이 태그 값별 또는 소유자 팀별로 그룹을 만들게 하세요.",
+  "Write each group's rules, or let OneUptime make a group per tag value or per owner team. A later change here replaces the groups it made.": "각 그룹의 규칙을 작성하거나, OneUptime이 태그 값별 또는 소유자 팀별로 그룹을 만들게 하세요. 나중에 여기서 바꾸면 OneUptime이 만든 그룹이 교체됩니다.",
   "Write each group's rules: accounts, services, tags, owners and labels.": "각 그룹의 규칙을 작성하세요: 계정, 서비스, 태그, 소유자, 레이블.",
   "Write endurance left on each drive: plan the replacement of a drive near 0.": "각 드라이브에 남은 쓰기 내구성입니다. 0에 가까운 드라이브의 교체를 계획하세요.",
   "Write explanation and suggested fix": "설명 및 수정 제안 작성",

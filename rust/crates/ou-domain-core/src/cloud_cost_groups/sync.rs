@@ -4,9 +4,10 @@
 //! costliest first, as many as a view holds - and a view made per owner team a group for each
 //! team that owns cloud resources, linked to the team. Each group's rule is OneUptime's ("Tag
 //! team is payments", "Owner team is Payments"), and what it was made for is kept
-//! (`CloudCostGroup.automaticKey`), so a value or a team never gets a second group. A group is
-//! never taken away: a value no longer seen keeps its history, and a person may delete a group
-//! they do not want.
+//! (`CloudCostGroup.automaticKey`), so a value or a team never gets a second group. A value no
+//! longer seen keeps its group and its history, and a person may delete a group they do not want.
+//! OneUptime takes one away only when its view is made per something else now, and only while it
+//! is nobody's (`super::grouping`).
 //!
 //! A view per tag value reads its tag's values over the whole of the cost history kept, and a
 //! new value can only come with costs written - by a read of an account's costs, twice a day.
@@ -14,6 +15,7 @@
 //! after a person changed the view since its groups were made, and reads each tag once per
 //! project however many views ask for it.
 
+use super::grouping::{read_groups, GroupOfView, MadePer, Standing};
 use chrono::{DateTime, Duration, Utc};
 use ou_analytics_api::cloud_cost::allocation::query::tag_values;
 use ou_analytics_api::cloud_cost::allocation::split::MAX_GROUPS_PER_VIEW;
@@ -21,12 +23,12 @@ use ou_analytics_api::cloud_cost::allocation::AllocationReader;
 use ou_analytics_api::cloud_cost::days::{CostWindow, CLOUD_COST_MAX_DAYS};
 use ou_analytics_api::cloud_cost::numbers::locale_compare;
 use ou_analytics_api::cloud_cost::reader::json_text;
-use ou_analytics_api::cloud_cost::rules::{rules_json, Condition, Field, Operator, Rule};
+use ou_analytics_api::cloud_cost::rules::rules_json;
 use ou_analytics_api::AnalyticsApiError;
 use ou_db_ch::ClickHouseClient;
-use ou_db_pg::{DbError, InteractionProps, PgService};
+use ou_db_pg::{DbError, DeleteBy, InteractionProps, PgService};
 use ou_model_hooks::js;
-use ou_schema_ir::find_pg_table;
+use ou_schema_ir::{find_pg_table, PgTableDescriptor};
 use serde_json::{json, Map};
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -95,26 +97,19 @@ struct WantedGroup {
     key: String,
     /// What it is called, when the name is free.
     name: String,
-    /// What its rule compares with the key.
-    field: Field,
-    /// The tag, for a group of a tag's value.
-    tag_key: Option<String>,
     /// The team it is linked to.
     team_id: Option<String>,
 }
 
-impl WantedGroup {
-    /// Its rule (`makeCloudCostRule`): "Tag team is payments", "Owner team is Payments".
-    fn rule(&self) -> Rule {
-        Rule {
-            conditions: vec![Condition {
-                field: self.field,
-                operator: Operator::Is,
-                key: self.tag_key.clone(),
-                values: vec![self.key.clone()],
-            }],
-        }
-    }
+/// A name or a tag's value as it compares with another, as rules compare values: whatever its
+/// case.
+fn compared(text: &str) -> String {
+    text.trim().to_lowercase()
+}
+
+fn groups_table() -> Result<&'static PgTableDescriptor, DbError> {
+    find_pg_table("CloudCostGroup")
+        .ok_or_else(|| DbError::Database("CloudCostGroup missing from Schema-IR".to_string()))
 }
 
 /// Makes the groups of views, reading each tag's values once per project.
@@ -201,8 +196,40 @@ impl<'a> GroupMaker<'a> {
         Ok(teams)
     }
 
+    /// The groups a view made per `made_per` is to have: of a tag's values the costliest first, of
+    /// teams by name.
+    async fn wanted_groups(
+        &mut self,
+        project_id: Uuid,
+        made_per: &MadePer,
+    ) -> Result<Vec<WantedGroup>, GroupsError> {
+        Ok(match made_per {
+            MadePer::TagValue(tag_key) => self
+                .values_of(project_id, tag_key)
+                .await?
+                .into_iter()
+                .map(|value| WantedGroup {
+                    name: value.clone(),
+                    key: value,
+                    team_id: None,
+                })
+                .collect(),
+            MadePer::OwnerTeam => self
+                .owner_teams(project_id)
+                .await?
+                .into_iter()
+                .map(|(id, name)| WantedGroup {
+                    name: if name.is_empty() { id.clone() } else { name },
+                    key: id.clone(),
+                    team_id: Some(id),
+                })
+                .collect(),
+        })
+    }
+
     /// Makes the groups a view made per tag value or owner team is missing, and says how many
-    /// it made (`makeGroupsForView`). Nothing for a view written by hand, or gone.
+    /// it made (`makeGroupsForView`). Nothing for a view written by hand, or gone. In a view that
+    /// was made per something else before, they come in the place of the groups made for that.
     pub async fn make_for_view(&mut self, view_id: Uuid) -> Result<usize, GroupsError> {
         let Some(view) = sqlx::query(
             r#"SELECT "projectId", "grouping", "tagKey" FROM "CloudCostView"
@@ -217,69 +244,49 @@ impl<'a> GroupMaker<'a> {
         let project_id: Uuid = view.try_get("projectId")?;
         let grouping: String = view.try_get("grouping")?;
         let tag_key: Option<String> = view.try_get("tagKey")?;
-        let existing = sqlx::query(
-            r#"SELECT "name", "automaticKey" FROM "CloudCostGroup"
-               WHERE "cloudCostViewId" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(view_id)
-        .fetch_all(self.pool)
-        .await?;
-        let mut taken: BTreeSet<String> = BTreeSet::new();
-        // Tag values compare as rules do: without regard to case.
-        let mut made_for: BTreeSet<String> = BTreeSet::new();
-        for group in &existing {
-            let name: Option<String> = group.try_get("name")?;
-            taken.insert(name.unwrap_or_default().trim().to_lowercase());
-            let key: Option<String> = group.try_get("automaticKey")?;
-            if let Some(key) = key.filter(|key| !key.is_empty()) {
-                made_for.insert(key.trim().to_lowercase());
-            }
-        }
-        let room = MAX_GROUPS_PER_VIEW.saturating_sub(existing.len());
-
-        let wanted: Vec<WantedGroup> = match (grouping.as_str(), tag_key) {
-            ("TagValue" | "OwnerTeam", _) if room == 0 => return Ok(0),
-            ("TagValue", Some(tag_key)) if !tag_key.is_empty() => self
-                .values_of(project_id, &tag_key)
-                .await?
-                .into_iter()
-                .map(|value| WantedGroup {
-                    name: value.clone(),
-                    key: value,
-                    field: Field::Tag,
-                    tag_key: Some(tag_key.clone()),
-                    team_id: None,
-                })
-                .collect(),
-            ("OwnerTeam", _) => self
-                .owner_teams(project_id)
-                .await?
-                .into_iter()
-                .map(|(id, name)| WantedGroup {
-                    name: if name.is_empty() { id.clone() } else { name },
-                    key: id.clone(),
-                    field: Field::OwnerTeam,
-                    tag_key: None,
-                    team_id: Some(id),
-                })
-                .collect(),
-            _ => return Ok(0),
+        let Some(made_per) = MadePer::of_view(Some(&grouping), tag_key.as_deref()) else {
+            return Ok(0);
         };
 
+        let wanted = self.wanted_groups(project_id, &made_per).await?;
+        // Read after the costs, which can take a while: the view's groups as they are now.
+        let (replaced, kept): (Vec<GroupOfView>, Vec<GroupOfView>) =
+            read_groups(self.pool, view_id, &made_per)
+                .await?
+                .into_iter()
+                .partition(GroupOfView::is_replaced);
+        let mut made_for: BTreeSet<String> = kept
+            .iter()
+            .filter_map(|group| match &group.standing {
+                Standing::MadeFor(value) => Some(compared(value)),
+                Standing::Written | Standing::LeftOver { .. } => None,
+            })
+            .collect();
+        let missing: Vec<WantedGroup> = wanted
+            .into_iter()
+            .filter(|group| made_for.insert(compared(&group.key)))
+            .collect();
+        let room = MAX_GROUPS_PER_VIEW.saturating_sub(kept.len());
+        let first = self
+            .make_room(&replaced, &kept, missing.len().min(room))
+            .await?;
+        self.take_away(&replaced).await?;
+
+        let mut taken: BTreeSet<String> = kept.iter().map(|group| compared(&group.name)).collect();
         let mut made = 0;
         let mut refused: Vec<String> = Vec::new();
-        for group in wanted {
+        for group in missing {
             if made >= room {
                 break;
             }
-            if made_for.contains(&group.key.trim().to_lowercase()) {
-                continue;
-            }
             let name = free_group_name(&group.name, &taken);
-            match self.create(project_id, view_id, &name, &group).await {
+            let order = first.map(|first| first + made as i64);
+            match self
+                .create(project_id, view_id, &name, order, &group, &made_per)
+                .await
+            {
                 Ok(()) => {
                     taken.insert(name.to_lowercase());
-                    made_for.insert(group.key.trim().to_lowercase());
                     made += 1;
                 }
                 // The others are still made; the next run tries this one again.
@@ -302,28 +309,84 @@ impl<'a> GroupMaker<'a> {
         }
     }
 
+    /// Where the first of `count` new groups goes to come in the place of the `replaced` ones:
+    /// where the first of those stands, with the groups `kept` behind it moved on as far as the
+    /// new ones need. `None` when none is replaced: the new ones are added to the end of the list.
+    async fn make_room(
+        &self,
+        replaced: &[GroupOfView],
+        kept: &[GroupOfView],
+        count: usize,
+    ) -> Result<Option<i64>, sqlx::Error> {
+        let Some(first) = replaced.first().map(|group| group.order) else {
+            return Ok(None);
+        };
+        let behind: Vec<&GroupOfView> = kept.iter().filter(|group| group.order >= first).collect();
+        let step = behind
+            .first()
+            .map_or(0, |next| first + count as i64 - next.order);
+        if step > 0 {
+            let ids: Vec<Uuid> = behind.iter().map(|group| group.id).collect();
+            sqlx::query(
+                r#"UPDATE "CloudCostGroup"
+                   SET "order" = "order" + $2, "updatedAt" = NOW(), "version" = "version" + 1
+                   WHERE "_id" = ANY($1) AND "deletedAt" IS NULL"#,
+            )
+            .bind(ids)
+            .bind(step)
+            .execute(self.pool)
+            .await?;
+        }
+        Ok(Some(first))
+    }
+
+    /// Takes away groups OneUptime made. One that somebody changed since it was read stays.
+    async fn take_away(&self, groups: &[GroupOfView]) -> Result<(), DbError> {
+        if groups.is_empty() {
+            return Ok(());
+        }
+        let ids: Vec<String> = groups.iter().map(|group| group.id.to_string()).collect();
+        let query = Map::from_iter([
+            (
+                "_id".to_string(),
+                json!({ "_type": "Includes", "value": ids }),
+            ),
+            ("lastModifiedAt".to_string(), json!({ "_type": "IsNull" })),
+        ]);
+        self.service
+            .delete_by(groups_table()?, DeleteBy::new(query, self.server.clone()))
+            .await
+            .map(|_| ())
+    }
+
+    /// Creates a group of the view, at `order` in its list or at the end of it.
     async fn create(
         &self,
         project_id: Uuid,
         view_id: Uuid,
         name: &str,
+        order: Option<i64>,
         group: &WantedGroup,
+        made_per: &MadePer,
     ) -> Result<(), DbError> {
-        let table = find_pg_table("CloudCostGroup").ok_or_else(|| {
-            DbError::Database("CloudCostGroup missing from Schema-IR".to_string())
-        })?;
         let mut data = Map::from_iter([
             ("projectId".to_string(), json!(project_id.to_string())),
             ("cloudCostViewId".to_string(), json!(view_id.to_string())),
             ("name".to_string(), json!(name)),
             ("automaticKey".to_string(), json!(group.key)),
-            ("rules".to_string(), rules_json(&[group.rule()])),
+            (
+                "rules".to_string(),
+                rules_json(&[made_per.rule_for(&group.key)]),
+            ),
         ]);
+        if let Some(order) = order {
+            data.insert("order".to_string(), json!(order));
+        }
         if let Some(team_id) = &group.team_id {
             data.insert("teamId".to_string(), json!(team_id));
         }
         self.service
-            .create(table, data, &self.server, Vec::new())
+            .create(groups_table()?, data, &self.server, Vec::new())
             .await
             .map(|_| ())
     }
@@ -428,22 +491,5 @@ mod tests {
         assert_eq!(free_group_name("Core", &taken), "Core");
         assert_eq!(free_group_name("  ", &taken), "Untitled");
         assert_eq!(free_group_name(&"x".repeat(200), &taken).len(), 90);
-    }
-
-    #[test]
-    fn a_made_groups_rule_is_what_it_is_made_for() {
-        let group = WantedGroup {
-            key: "payments".to_string(),
-            name: "payments".to_string(),
-            field: Field::Tag,
-            tag_key: Some("team".to_string()),
-            team_id: None,
-        };
-        assert_eq!(
-            rules_json(&[group.rule()]),
-            json!([{"conditions": [
-                {"field": "tag", "operator": "is", "key": "team", "values": ["payments"]}
-            ]}])
-        );
     }
 }

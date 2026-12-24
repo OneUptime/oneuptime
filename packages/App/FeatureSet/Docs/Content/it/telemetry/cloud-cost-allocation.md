@@ -43,6 +43,8 @@ Apri **Cloud → Spesa → Gruppi di costi**. A un progetto senza viste vengono 
 
 OneUptime crea i gruppi di una vista per tag o per team proprietario quando la salvi, poi ogni ora man mano che compaiono nuovi valori di tag e proprietari. Puoi rinominare questi gruppi, collegarli a un team o condividerli. Le loro regole restano di OneUptime. Per creare subito i gruppi mancanti, apri la vista e premi **Crea gruppi ora**.
 
+Per ordinare in base a un altro tag, cambia la **Chiave del tag** della vista, oppure i suoi **Gruppi** tra un tag e i team proprietari. OneUptime mette i gruppi del nuovo tag, o dei team, al posto di quelli che aveva creato prima. I gruppi creati da te mantengono il loro posto e le loro regole. OneUptime non toglie nessun gruppo modificato dopo la creazione, né uno nominato da un budget, una voce, un report, una dashboard o dalle percentuali di un gruppo condiviso. Finché la vista ne ha uno, la modifica viene rifiutata: crea invece una nuova vista.
+
 ## Scrivere le regole di un gruppo
 
 Apri una vista, poi **Crea: Gruppo di costi** in **Gruppi**. Un costo appartiene al gruppo quando **una qualsiasi** delle sue regole gli corrisponde, e una regola corrisponde quando corrispondono **tutte** le sue condizioni. Una condizione confronta qualcosa che un costo porta con i valori che scegli o digiti:

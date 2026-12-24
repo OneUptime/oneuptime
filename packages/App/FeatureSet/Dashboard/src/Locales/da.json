@@ -61317,7 +61317,7 @@
   "Write down what the team does as this SLO's error budget runs down. Start from the recommended policy, or add tiers of your own.": "Skriv ned, hvad teamet gør, mens denne SLO's fejlbudget bliver brugt. Start med den anbefalede politik, eller tilføj jeres egne niveauer.",
   "Write each as a percent of the budget from 1 to 1000, such as 80, 100.": "Skriv hver som en procentdel af budgettet fra 1 til 1000, for eksempel 80, 100.",
   "Write each as a whole number of days, separated by commas, such as 90, 30, 7.": "Skriv hver som et helt antal dage, adskilt af kommaer, f.eks. 90, 30, 7.",
-  "Write each group's rules, or let OneUptime make a group per tag value or per owner team.": "Skriv hver gruppes regler, eller lad OneUptime oprette en gruppe pr. tag-værdi eller pr. ejer-team.",
+  "Write each group's rules, or let OneUptime make a group per tag value or per owner team. A later change here replaces the groups it made.": "Skriv hver gruppes regler, eller lad OneUptime oprette en gruppe pr. tag-værdi eller pr. ejer-team. En senere ændring her erstatter de grupper, OneUptime har oprettet.",
   "Write each group's rules: accounts, services, tags, owners and labels.": "Skriv hver gruppes regler: konti, tjenester, tags, ejere og etiketter.",
   "Write endurance left on each drive: plan the replacement of a drive near 0.": "Skriveudholdenhed tilbage på hvert drev: planlæg udskiftningen af et drev nær 0.",
   "Write explanation and suggested fix": "Skriv forklaring og foreslået rettelse",

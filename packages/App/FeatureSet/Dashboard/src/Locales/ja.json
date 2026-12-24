@@ -61317,7 +61317,7 @@
   "Write down what the team does as this SLO's error budget runs down. Start from the recommended policy, or add tiers of your own.": "この SLO のエラーバジェットが減っていくなかでチームがすることを書き留めます。おすすめのポリシーから始めるか、独自の段階を追加してください。",
   "Write each as a percent of the budget from 1 to 1000, such as 80, 100.": "それぞれを予算に対する 1〜1000 のパーセントで入力してください (例: 80, 100)。",
   "Write each as a whole number of days, separated by commas, such as 90, 30, 7.": "それぞれ日数を整数でカンマ区切りで入力します (例: 90, 30, 7)。",
-  "Write each group's rules, or let OneUptime make a group per tag value or per owner team.": "各グループのルールを書くか、タグの値ごと、または所有者チームごとのグループを OneUptime に作成させます。",
+  "Write each group's rules, or let OneUptime make a group per tag value or per owner team. A later change here replaces the groups it made.": "各グループのルールを書くか、タグの値ごと、または所有者チームごとのグループを OneUptime に作成させます。あとでここを変更すると、OneUptime が作成したグループは置き換えられます。",
   "Write each group's rules: accounts, services, tags, owners and labels.": "各グループのルールを書きます: アカウント、サービス、タグ、所有者、ラベル。",
   "Write endurance left on each drive: plan the replacement of a drive near 0.": "各ドライブに残っている書き込み耐久性。0 に近いドライブの交換を計画してください。",
   "Write explanation and suggested fix": "説明と修正案を作成",

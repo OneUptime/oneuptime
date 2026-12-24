@@ -23,6 +23,7 @@ use super::azure_metric_reads::{
     NotReadKind, ResourceRead,
 };
 use crate::cloud_savings::cloud::{CloudError, FailureKind};
+use crate::cloud_shared::name_a_few;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashSet};
@@ -516,21 +517,6 @@ pub fn remember_batch_refusals(
     warnings
 }
 
-/// Up to three names and how many more: "a", "a and b", "a, b and c", "a, b, c and 2 more"
-/// (`nameAzureResources`).
-pub fn name_resources(names: &[String]) -> String {
-    let named: Vec<&str> = names.iter().take(3).map(String::as_str).collect();
-    let more = names.len().saturating_sub(named.len());
-    if more > 0 {
-        return format!("{} and {more} more", named.join(", "));
-    }
-    match named.split_last() {
-        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
-        Some((last, _)) => (*last).to_string(),
-        None => String::new(),
-    }
-}
-
 fn recheck_day(now: DateTime<Utc>) -> String {
     iso(now + Duration::milliseconds(AZURE_UNSUPPORTED_METRIC_RECHECK_MS))
         .get(..10)
@@ -549,7 +535,7 @@ pub fn describe_unresolved_resources(names: &[String], said: &str, now: DateTime
         names.len(),
         if one { "resource" } else { "resources" },
         if one { "it" } else { "them" },
-        name_resources(names),
+        name_a_few(names),
         as_sentence(said),
         if one { "Its" } else { "Their" },
         recheck_day(now)
@@ -822,16 +808,13 @@ mod tests {
                 .map(|name| (*name).to_string())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(name_resources(&names(&["a"])), "a");
-        assert_eq!(name_resources(&names(&["a", "b"])), "a and b");
-        assert_eq!(name_resources(&names(&["a", "b", "c"])), "a, b and c");
-        assert_eq!(
-            name_resources(&names(&["a", "b", "c", "d", "e"])),
-            "a, b, c and 2 more"
-        );
         assert_eq!(
             describe_unresolved_resources(&names(&["pe-1.nic"]), "The request includes a resource that could not be resolved", now),
             "Azure Monitor could not resolve 1 resource, so it has no metrics of it: pe-1.nic. The request includes a resource that could not be resolved. Its metrics are not asked for again until 2026-12-19."
+        );
+        assert_eq!(
+            describe_unresolved_resources(&names(&["pe-1.nic", "pe-2.nic"]), "Not found", now),
+            "Azure Monitor could not resolve 2 resources, so it has no metrics of them: pe-1.nic and pe-2.nic. Not found. Their metrics are not asked for again until 2026-12-19."
         );
         assert_eq!(
             describe_not_read(&not_read("Hits", NotReadKind::Unsupported, "Sampling type is not found."), 2, now),
