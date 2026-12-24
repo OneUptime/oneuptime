@@ -56,6 +56,40 @@ pub(super) fn fingerprint_of_a_series(fingerprint: Option<&str>) -> Option<&str>
         .filter(|fingerprint| !fingerprint.is_empty() && *fingerprint != WHOLE_MONITOR_FINGERPRINT)
 }
 
+/// A series that an open incident or alert speaks for.
+#[derive(Debug, Clone)]
+pub(crate) struct SeriesOfRecord {
+    pub(crate) fingerprint: String,
+    /// `None` for one of the many that a record stands for: it says no more of them.
+    pub(crate) labels: Option<Map<String, Value>>,
+    /// The criteria that opened the record, when it resolves by itself.
+    pub(crate) criteria_id: Option<String>,
+}
+
+impl SeriesOfRecord {
+    /// Those of a record: none for one of the monitor as a whole.
+    pub(super) fn all_of(record: OpenRecord, resolves_by_itself: bool) -> Vec<Self> {
+        let criteria_id = record.created_criteria_id.filter(|_| resolves_by_itself);
+        if record.rolled_up_fingerprints.is_empty() {
+            let own = fingerprint_of_a_series(record.series_fingerprint.as_deref());
+            let own = own.map(|fingerprint| Self {
+                fingerprint: fingerprint.to_string(),
+                labels: record.series_labels,
+                criteria_id,
+            });
+            return own.into_iter().collect();
+        }
+        let of_many = record.rolled_up_fingerprints.into_iter();
+        of_many
+            .map(|fingerprint| Self {
+                fingerprint,
+                labels: None,
+                criteria_id: criteria_id.clone(),
+            })
+            .collect()
+    }
+}
+
 /// Which of the series that meet a criteria at once get a record of their own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OwnRecords {

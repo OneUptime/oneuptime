@@ -8,19 +8,23 @@
 //! the one it met, or is gone from a check that read others. The other series count neither way.
 //! While no criteria sets the status, the series that are still behind it keep it.
 //!
+//! A series that has gone silent is not let go like one that is over ([`super::silent`]), whichever
+//! criteria its monitor has.
+//!
 //! Beyond Node: a criteria with a recovery condition of its own remembers its series also when no
 //! other criteria brings the monitor back, and a check that could not read a single disk or port
 //! leaves the status as it is. A server or device is behind the status itself too, beside its
 //! parts, once it meets what a criteria asks of it: the use of its processor, or its packet loss.
 //! It is until it meets what a criteria that brings the monitor back asks of it.
 
+use super::silent::{silent_behind_status, silent_by_fingerprint};
 use super::*;
 use crate::criteria::recovery::{may_wait_for_series, names_of_series, role_of, CriteriaRole};
 use crate::retry_hints::has_recovery_condition;
 use std::collections::BTreeSet;
 
 /// How many series behind a status are remembered (`MAX_SERIES_BEHIND_STATUS`).
-const MAX_SERIES_BEHIND_STATUS: usize = 10_000;
+pub(super) const MAX_SERIES_BEHIND_STATUS: usize = 10_000;
 
 /// The series each of `criteria` was judged on; `None` for one that was judged on the check as a
 /// whole, and so waits for none.
@@ -160,7 +164,8 @@ fn wait_for_series(
     let nothing = HashSet::new();
     let before = input.ctx.criteria_in_effect;
     let before = before.map_or(&nothing, CriteriaInEffect::series_behind_status);
-    if problems.is_empty() && before.is_empty() {
+    let silent = silent_behind_status(input, criteria);
+    if problems.is_empty() && before.is_empty() && silent.is_empty() {
         return BehindStatus::default();
     }
 
@@ -174,7 +179,8 @@ fn wait_for_series(
     let holds_series = |judged: &CriteriaOverSeries<'_>| {
         role(judged) == CriteriaRole::Problem && has_recovery_condition(judged.criteria)
     };
-    if bring_back.is_empty() && !criteria.iter().any(holds_series) {
+    let reads_metrics = is_metric_backed_monitor_type(input.ctx.monitor.monitor_type);
+    if bring_back.is_empty() && !reads_metrics && !criteria.iter().any(holds_series) {
         return BehindStatus::default();
     }
 
@@ -191,9 +197,16 @@ fn wait_for_series(
         .collect();
     let recovered = criteria.iter().flat_map(|judged| &judged.recovered);
     let recovered: HashSet<String> = recovered.cloned().collect();
-    let judgement = judge(before, &problems, &recoveries, &recovered);
+    let mut read = criteria.iter().filter_map(|one| judged_on(one.criteria));
+    let found = Found {
+        problems: &problems,
+        recovered: &recovered,
+        silent: &silent,
+        is_any_read: reads_metrics && read.any(|read| !read.is_empty()),
+    };
+    let judgement = judge(before, &recoveries, &found);
 
-    let mut names: HashMap<String, SeriesOfCheck> = HashMap::new();
+    let mut names = silent_by_fingerprint(input);
     for ((at, read), waiting) in bring_back.into_iter().zip(&judgement.waiting_for) {
         names.extend(read.into_iter().map(|one| (one.fingerprint.clone(), one)));
         let judged = &mut criteria[at];
@@ -277,35 +290,50 @@ struct Judgement {
     after: Vec<String>,
 }
 
-/// `before` are the series behind the status before the check, `problems` those that met a
-/// criteria of a problem on it, and `recovered` those that met the recovery condition of the
-/// criteria that held them.
-fn judge(
-    before: &HashSet<String>,
-    problems: &HashSet<String>,
-    recoveries: &[Recovery],
-    recovered: &HashSet<String>,
-) -> Judgement {
-    let behind = before.iter().chain(problems);
+/// What a check found of its series, by their fingerprints.
+struct Found<'a> {
+    /// Those that met a criteria of a problem.
+    problems: &'a HashSet<String>,
+    /// Those that met the recovery condition of the criteria that held them.
+    recovered: &'a HashSet<String>,
+    /// Those that have gone silent, and that the monitor has its status from.
+    silent: &'a HashSet<String>,
+    /// Whether it is known to have read any, when no criteria brings the monitor back.
+    is_any_read: bool,
+}
+
+/// `before` are the series behind the status before the check. One that has gone silent meets
+/// nothing, whatever a criteria makes of its silence.
+fn judge(before: &HashSet<String>, recoveries: &[Recovery], found: &Found<'_>) -> Judgement {
+    let Found {
+        problems,
+        recovered,
+        silent,
+        is_any_read,
+    } = *found;
+    let behind = before.iter().chain(problems).chain(silent);
     let behind: BTreeSet<&String> = behind.filter(|one| is_series(one)).collect();
     let awaited_by = |recovery: &Recovery| -> Vec<String> {
         let is_awaited = |one: &&&String| {
-            recovery.judged.contains(**one)
-                && !recovery.met.contains(**one)
-                && !recovered.contains(**one)
+            silent.contains(**one)
+                || (recovery.judged.contains(**one)
+                    && !recovery.met.contains(**one)
+                    && !recovered.contains(**one))
         };
         let awaited = behind.iter().filter(is_awaited);
         awaited.map(ToString::to_string).collect()
     };
     let is_let_go = |one: &String| {
-        recovered.contains(one)
-            || recoveries.iter().any(|recovery| recovery.met.contains(one))
-            || !recoveries
-                .iter()
-                .any(|recovery| recovery.judged.contains(one))
+        !silent.contains(one)
+            && (recovered.contains(one)
+                || recoveries.iter().any(|recovery| recovery.met.contains(one))
+                || !recoveries
+                    .iter()
+                    .any(|recovery| recovery.judged.contains(one)))
     };
     // A check that read no series says nothing of those behind the status.
-    let has_read_any = recovered.iter().chain(problems).any(|one| is_series(one))
+    let has_read_any = is_any_read
+        || recovered.iter().chain(problems).any(|one| is_series(one))
         || recoveries
             .iter()
             .any(|recovery| !recovery.judged.is_empty());
@@ -353,12 +381,13 @@ mod tests {
                     met: series(criteria.get(1)),
                 })
                 .collect();
-            let judged = judge(
-                &series(check.get("before")),
-                &series(check.get("problems")),
-                &recoveries,
-                &series(check.get("recovered")),
-            );
+            let found = Found {
+                problems: &series(check.get("problems")),
+                recovered: &series(check.get("recovered")),
+                silent: &HashSet::new(),
+                is_any_read: false,
+            };
+            let judged = judge(&series(check.get("before")), &recoveries, &found);
             for (what, judged) in [
                 ("waitingFor", json!(judged.waiting_for)),
                 ("keeping", json!(judged.keeping)),

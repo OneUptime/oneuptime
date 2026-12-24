@@ -3,10 +3,12 @@
 //! series behind the status are kept between two checks (`SeriesBehindStatus.ts`).
 
 use super::*;
-use crate::criteria::recovery::{names_of_series, waits_for_criteria};
+use crate::criteria::recovery::{names_of_series, role_of, waits_for_criteria, CriteriaRole};
+use crate::retry_hints::judged_criteria;
 
 /// Where they are kept, as Node keeps them: a key for each step of a monitor, with their
-/// fingerprints as a JSON array.
+/// fingerprints as a JSON array. Beyond Node an object may stand behind them, with the labels
+/// that name the resource of each series the check acted on; Node reads over it.
 const NAMESPACE: &str = "monitor-series-behind-status";
 
 /// Every check that finds a series behind the status keeps them again: they are lost only once
@@ -19,6 +21,8 @@ pub(super) enum KeptFor {
     /// Series that have not met a criteria that brings the monitor back yet, by name; `None` when
     /// the check read none of them.
     Series(Option<String>),
+    /// Series that have gone silent, by name, when no criteria brings the monitor back.
+    Silent(String),
     /// The criteria that only bring it back, by name.
     Criteria(Vec<String>),
 }
@@ -27,7 +31,7 @@ impl KeptFor {
     /// Why the records resolve that no criteria holds any more.
     pub(super) const fn root_cause(&self) -> &'static str {
         match self {
-            Self::Series(_) => no_criteria_root_causes::KEPT_FOR_SERIES,
+            Self::Series(_) | Self::Silent(_) => no_criteria_root_causes::KEPT_FOR_SERIES,
             Self::Criteria(_) => no_criteria_root_causes::KEPT_FOR_CRITERIA,
         }
     }
@@ -48,6 +52,9 @@ impl KeptFor {
                 "The monitor keeps its status: this check read none of the series it waits for."
                     .to_string()
             }
+            Self::Silent(series) => format!(
+                "The monitor keeps its status: nothing is heard of {series}, so nobody knows whether it has recovered."
+            ),
             Self::Criteria(names) => {
                 let what = if is_met {
                     "no criteria that changes the status matched"
@@ -87,7 +94,7 @@ impl Judged<'_> {
         if self.hold_status || same_id(Some(current), default) {
             return None;
         }
-        match self.keeping_status {
+        let kept_for = match self.keeping_status {
             Some([]) => None,
             Some(series) => {
                 let named = series.iter().filter(|one| one.has_name()).cloned();
@@ -98,6 +105,16 @@ impl Judged<'_> {
             None => {
                 waits_for_criteria(self.step, default, current, self.now).map(KeptFor::Criteria)
             }
+        };
+        let is_brought_back = || {
+            let mut judged = judged_criteria(self.step).into_iter();
+            judged.any(|criteria| role_of(criteria, Some(default)) == CriteriaRole::Recovery)
+        };
+        match kept_for {
+            Some(KeptFor::Series(Some(names))) if !is_brought_back() => {
+                Some(KeptFor::Silent(names))
+            }
+            kept_for => kept_for,
         }
     }
 }
@@ -116,20 +133,7 @@ impl PgMonitorEvaluator {
         monitor_id: Uuid,
         step: &Map<String, Value>,
     ) -> Result<HashSet<String>, EvaluationError> {
-        let Some(key) = key_of(monitor_id, step) else {
-            return Ok(HashSet::new());
-        };
-        let kept = self.series_behind_status.get(&key).await;
-        let kept = kept.map_err(|error| {
-            EvaluationError::Telemetry(format!("the series behind its status: {error}"))
-        })?;
-        let Some(kept) = kept else {
-            return Ok(HashSet::new());
-        };
-        let kept: Vec<Value> = serde_json::from_str(&kept).unwrap_or_else(|error| {
-            tracing::warn!(%monitor_id, %error, "the series behind a monitor's status are not a list");
-            Vec::new()
-        });
+        let kept = self.read_what_is_kept(monitor_id, step).await?;
         let kept = kept.iter().filter_map(Value::as_str);
         Ok(kept
             .filter(|one| !one.is_empty())
@@ -137,22 +141,63 @@ impl PgMonitorEvaluator {
             .collect())
     }
 
-    /// Keeps the series behind the status of a monitor for its next check. The check is acted on
-    /// by now, so what cannot be kept is only logged.
+    /// The labels that name the resource of each series that the last check acted on, by
+    /// fingerprint.
+    pub(super) async fn read_resources_of_series(
+        &self,
+        monitor_id: Uuid,
+        step: &Map<String, Value>,
+    ) -> Result<Map<String, Value>, EvaluationError> {
+        let mut kept = self.read_what_is_kept(monitor_id, step).await?;
+        Ok(match kept.pop() {
+            Some(Value::Object(resources)) => resources,
+            _ => Map::new(),
+        })
+    }
+
+    async fn read_what_is_kept(
+        &self,
+        monitor_id: Uuid,
+        step: &Map<String, Value>,
+    ) -> Result<Vec<Value>, EvaluationError> {
+        let Some(key) = key_of(monitor_id, step) else {
+            return Ok(Vec::new());
+        };
+        let kept = self.series_behind_status.get(&key).await;
+        let kept = kept.map_err(|error| {
+            EvaluationError::Telemetry(format!("the series behind its status: {error}"))
+        })?;
+        let Some(kept) = kept else {
+            return Ok(Vec::new());
+        };
+        Ok(serde_json::from_str(&kept).unwrap_or_else(|error| {
+            tracing::warn!(%monitor_id, %error, "the series behind a monitor's status are not a list");
+            Vec::new()
+        }))
+    }
+
+    /// Keeps the series behind the status of a monitor for its next check, and who sends those
+    /// that this one acted on. The check is acted on by now, so what cannot be kept is only
+    /// logged.
     pub(super) async fn keep_series_behind_status(
         &self,
         monitor_id: Uuid,
         step: &Map<String, Value>,
         series: &[String],
+        resources: &Map<String, Value>,
     ) {
         let Some(key) = key_of(monitor_id, step) else {
             return;
         };
-        let kept = if series.is_empty() {
+        let mut kept: Vec<Value> = series.iter().map(|one| json!(one)).collect();
+        if !resources.is_empty() {
+            kept.push(Value::Object(resources.clone()));
+        }
+        let kept = if kept.is_empty() {
             self.series_behind_status.delete(&key).await
         } else {
-            let series = json!(series).to_string();
-            self.series_behind_status.set(&key, series, KEPT_FOR).await
+            let kept = Value::Array(kept).to_string();
+            self.series_behind_status.set(&key, kept, KEPT_FOR).await
         };
         if let Err(error) = kept {
             tracing::warn!(%monitor_id, %error, "the series behind a monitor's status could not be kept");

@@ -65,13 +65,15 @@ impl SeriesOfCheck {
 }
 
 /// Whether a monitor may have its status from some of its series: it judges each of them, and has
-/// a criteria that brings it back, or one that says itself when it is over.
+/// a criteria that brings it back, or one that says itself when it is over. A series of a metric
+/// may go silent, and then it keeps the status without either.
 pub(crate) fn may_wait_for_series(
     kind_of_monitor: &str,
     step: &Map<String, Value>,
     default_status: Option<&str>,
 ) -> bool {
-    let judges_series = is_metric_backed_monitor_type(kind_of_monitor)
+    let reads_metrics = is_metric_backed_monitor_type(kind_of_monitor);
+    let judges_series = reads_metrics
         || matches!(
             kind_of_monitor,
             monitor_type::SERVER
@@ -81,7 +83,7 @@ pub(crate) fn may_wait_for_series(
         );
     let waits = |criteria: &&Map<String, Value>| match role_of(criteria, default_status) {
         CriteriaRole::Recovery => true,
-        CriteriaRole::Problem => has_recovery_condition(criteria),
+        CriteriaRole::Problem => reads_metrics || has_recovery_condition(criteria),
         CriteriaRole::Other => false,
     };
     judges_series && judged_criteria(step).iter().any(waits)

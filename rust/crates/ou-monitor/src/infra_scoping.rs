@@ -346,7 +346,7 @@ fn attribute_name(key: &str) -> &str {
 /// (`InfrastructureResourceBinding.ts`). The name is asked first, in any case, because the form
 /// changes nothing else when another resource is picked. The id finds a resource that was renamed
 /// since, and one that is not known at all is taken at its word.
-async fn resolve_bound_resource_identifier(
+pub(crate) async fn resolve_bound_resource_identifier(
     pool: &PgPool,
     project_id: Uuid,
     mtype: &str,

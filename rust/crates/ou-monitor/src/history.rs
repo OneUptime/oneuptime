@@ -1002,6 +1002,8 @@ pub struct CriteriaInEffect {
     open_series: HashMap<String, HashSet<String>>,
     /// The series the monitor has its status from, when it is off its default one.
     behind_status: HashSet<String>,
+    /// The series it acts on that have gone silent.
+    silent: Vec<crate::silent_series::SilentSeries>,
 }
 
 impl CriteriaInEffect {
@@ -1024,6 +1026,7 @@ impl CriteriaInEffect {
             current_status_id,
             open_series: HashMap::new(),
             behind_status: HashSet::new(),
+            silent: Vec::new(),
         };
         for criteria_id in open_criteria_ids {
             in_effect.add(criteria_id, WHOLE_MONITOR.to_string());
@@ -1103,6 +1106,27 @@ impl CriteriaInEffect {
         &self.behind_status
     }
 
+    /// The same, with the series that nothing is heard of any more.
+    pub(crate) fn with_silent_series(
+        mut self,
+        series: Vec<crate::silent_series::SilentSeries>,
+    ) -> Self {
+        self.silent = series;
+        self
+    }
+
+    pub(crate) fn silent_series(&self) -> &[crate::silent_series::SilentSeries] {
+        &self.silent
+    }
+
+    /// Whether the monitor has another status than its default one.
+    pub(crate) fn is_off(&self, default_status: Option<&str>) -> bool {
+        let current = self.current_status_id.as_deref();
+        current
+            .zip(default_status)
+            .is_some_and(|(current, default)| !current.eq_ignore_ascii_case(default))
+    }
+
     /// Whether `criteria` acts on a series until that meets its recovery condition: it has a
     /// record open for the series, or the monitor has its status from it. Any other series the
     /// criteria never acted on, whatever status the monitor has.
@@ -1116,7 +1140,7 @@ impl CriteriaInEffect {
     }
 
     /// Whether the monitor has the status that `criteria` sets.
-    fn is_status_of(&self, criteria: &Map<String, Value>) -> bool {
+    pub(crate) fn is_status_of(&self, criteria: &Map<String, Value>) -> bool {
         if !truthy(criteria.get("changeMonitorStatus")) {
             return false;
         }
