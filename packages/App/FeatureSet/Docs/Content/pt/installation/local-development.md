@@ -1,6 +1,6 @@
 # Desenvolvimento local
 
-Execute o OneUptime a partir do código-fonte no seu próprio computador para trabalhar nele. O stack de desenvolvimento constrói cada serviço a partir da sua cópia do repositório, monta o seu código-fonte nos contêineres e os recarrega quando você salva um arquivo.
+Execute o OneUptime a partir do código-fonte no seu próprio computador para trabalhar nele. O stack de desenvolvimento constrói cada serviço a partir da sua cópia do repositório. Para ver uma alteração, construa de novo a imagem do serviço a que ela pertence.
 
 Para executar uma versão publicada, use o [Docker Compose](/docs/installation/docker-compose).
 
@@ -12,19 +12,19 @@ Para executar uma versão publicada, use o [Docker Compose](/docs/installation/d
 flowchart TB
     Dev["npm run dev"] --> Mode["Mudar config.env para desenvolvimento"]
     Mode --> Prep["Preparar ferramentas e Dockerfiles"]
-    Prep --> Build["Construir imagens a partir do código"]
+    Prep --> Build["Construir as imagens que faltam"]
     Build --> Run["Iniciar os contêineres"]
-    Src["Seu código-fonte"] -.->|"montado em"| Run
-    Run --> Reload["Recarregar a cada salvamento"]
+    Src["Seu código-fonte"] -.->|"copiado em"| Build
+    Run --> Change["Após uma alteração, reconstruir a imagem dela"]
 ```
 
 | Etapa | O que acontece |
 | --- | --- |
 | Mudar para desenvolvimento | Define `ENVIRONMENT=development` em `config.env`. |
 | Preparar | Pede a sua senha de sudo, instala as ferramentas que faltam (Git, curl, Node.js, Docker, gomplate, ts-node), executa `git pull` no seu branch atual, adiciona ao `config.env` as novas configurações de `config.example.env` e gera um `Dockerfile` a partir de cada `Dockerfile.tpl`. |
-| Construir | Constrói uma imagem para cada serviço a partir do código-fonte. A primeira construção demora um pouco. |
-| Executar | Inicia os contêineres com o seu código-fonte montado neles. |
-| Recarregar | O App reinicia a sua API quando um arquivo do servidor muda e reconstrói os painéis enquanto você os edita. |
+| Construir | Constrói a partir do código-fonte uma imagem para cada serviço que ainda não tem uma. A primeira construção demora um pouco. |
+| Executar | Inicia os contêineres. Cada um executa o código com que a imagem dele foi construída. |
+| Após uma alteração | Nada recarrega sozinho: construa de novo a imagem do serviço que você alterou, como explica [Trabalhar no código](#trabalhar-no-código). |
 
 Quando a pasta `ee/` do repositório existe, o App carrega dela a Enterprise Edition. Defina `ONEUPTIME_EDITION=community` em `config.env` para executar a Community Edition.
 
@@ -71,9 +71,18 @@ Abra o link de cadastro que o App escreve no log dele ao iniciar, na linha que c
 
 ## Trabalhar no código
 
-Edite os arquivos em `packages/` e salve: os contêineres captam a alteração.
+Os contêineres executam o código com que as imagens deles foram construídas, então salvar um arquivo ainda não muda nada. Construa de novo a imagem a que a sua alteração pertence e inicie o contêiner dela outra vez:
 
-Antes de abrir um pull request, verifique a sua alteração no seu computador, fora dos contêineres. Para isso, instale as dependências uma vez: execute `npm install` na raiz do repositório, para o ESLint e as ferramentas de migração, e depois `npm run install-modules`, que apaga e reinstala os `node_modules` de cada pacote e demora um pouco.
+| Você alterou | Em | Comando |
+| --- | --- | --- |
+| O servidor | `rust/`, `ee/Rust/` | `npm run build --services=app && npm run dev --services=app` |
+| Um painel ou as páginas de status | `packages/App/FeatureSet/`, `packages/Common/` | `npm run build --services=app && npm run dev --services=app` |
+| Esta documentação | `packages/App/FeatureSet/Docs/Content/` | `npm run build --services=app && npm run dev --services=app` |
+| A página inicial | `packages/Home/` | `npm run build --services=home && npm run dev --services=home` |
+
+Dê a qualquer outro serviço o nome que `Scripts/Dev/docker-compose.dev.yml` lhe dá, como `probe-1`. Só o `test-server` capta uma alteração quando você a salva: o código-fonte dele está montado no contêiner.
+
+Antes de abrir um pull request, verifique a sua alteração no seu computador, fora dos contêineres. Para isso, instale as dependências uma vez: execute `npm install` na raiz do repositório, para o ESLint, e depois `npm run install-modules`, que apaga e reinstala os `node_modules` de cada pacote e demora um pouco.
 
 :::steps
 ### Compilar o que você alterou
@@ -124,10 +133,12 @@ cargo build -p oneuptime
 
 ### Migrações de banco de dados
 
+[Database migrations](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/Docs/migrations/README.md), no repositório, explica como escrever uma e do que a versão anterior precisa para continuar funcionando. Em resumo:
+
 | Banco de dados | Como adicionar uma migração |
 | --- | --- |
-| PostgreSQL | Altere o modelo e depois execute `npm run generate-postgres-migration` em vez de escrever a migração à mão. Registre o novo arquivo em `packages/Common/Server/Infrastructure/Postgres/SchemaMigrations/Index.ts`: ele só é executado depois de listado ali. `npm run check-postgres-schema-drift` mostra qualquer instrução que ainda falte. |
-| ClickHouse | Escreva a migração à mão em `packages/App/FeatureSet/Workers/DataMigrations`, seguindo as existentes. |
+| PostgreSQL | Em `rust/`, execute `cargo run --bin oneuptime -- generate schema-unpack` e altere o esquema que o comando grava. Traga-o de volta com `generate schema-pack` e depois execute `generate all`, ambos do mesmo modo. Escreva as instruções em `rust/crates/ou-db-pg/migrations/<timestamp>-<Name>.sql` e liste o arquivo em `rust_schema_migrations()` em `rust/crates/ou-db-pg/src/release.rs`: ele só é executado depois de listado ali. |
+| ClickHouse | Adicione uma entrada a `BUILTIN_CLICKHOUSE_MIGRATIONS` em `rust/crates/ou-db-ch/src/schema.rs`, seguindo as existentes. |
 
 ## Referência
 
@@ -138,7 +149,8 @@ Execute-os na raiz do repositório.
 | Tarefa | Comando |
 | --- | --- |
 | Iniciar o stack, ou aplicar alterações do `config.env` | `npm run dev` |
-| Reconstruir as imagens, após uma mudança de dependências | `npm run build`, depois `npm run dev` |
+| Ver uma alteração em um serviço, como `app` | `npm run build --services=app && npm run dev --services=app` |
+| Reconstruir todas as imagens, após uma mudança de dependências | `npm run build`, depois `npm run dev` |
 | Reconstruir as imagens do zero | `npm run force-build-dev`, depois `npm run dev` |
 | Listar os contêineres em execução | `docker ps` |
 | Acompanhar os logs de um serviço | `docker logs -f oneuptime-app-1` |

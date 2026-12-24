@@ -193,8 +193,6 @@ RUN set -e \
         echo "SERVER_APP_HOSTNAME=localhost"; \
         echo "DATABASE_HOST=localhost"; \
         echo "DATABASE_PORT=5400"; \
-        echo "DATABASE_MIGRATIONS_HOST=localhost"; \
-        echo "DATABASE_MIGRATIONS_PORT=5400"; \
         echo "DATABASE_PASSWORD=$(secret)"; \
         echo "VALKEY_HOST=localhost"; \
         echo "VALKEY_PORT=6310"; \

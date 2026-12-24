@@ -1,6 +1,6 @@
 # توسعه محلی
 
-OneUptime را از کد منبع روی رایانهٔ خودتان اجرا کنید تا روی آن کار کنید. پشتهٔ توسعه هر سرویس را از کد دریافت‌شدهٔ شما می‌سازد، کد منبع را درون کانتینرها سوار می‌کند و هر بار که فایلی را ذخیره می‌کنید آن‌ها را دوباره بارگذاری می‌کند.
+OneUptime را از کد منبع روی رایانهٔ خودتان اجرا کنید تا روی آن کار کنید. پشتهٔ توسعه هر سرویس را از کد دریافت‌شدهٔ شما می‌سازد. برای دیدن یک تغییر، ایمیج سرویسی را که تغییر به آن تعلق دارد دوباره بسازید.
 
 برای اجرای یک نسخهٔ منتشرشده، از [Docker Compose](/docs/installation/docker-compose) استفاده کنید.
 
@@ -12,19 +12,19 @@ OneUptime را از کد منبع روی رایانهٔ خودتان اجرا ک
 flowchart TB
     Dev["npm run dev"] --> Mode["تغییر config.env به حالت توسعه"]
     Mode --> Prep["آماده‌سازی ابزارها و Dockerfileها"]
-    Prep --> Build["ساخت ایمیج‌ها از کد منبع"]
+    Prep --> Build["ساخت ایمیج‌هایی که وجود ندارند"]
     Build --> Run["راه‌اندازی کانتینرها"]
-    Src["کد منبع شما"] -.->|"سوار می‌شود در"| Run
-    Run --> Reload["بارگذاری دوباره با هر ذخیره"]
+    Src["کد منبع شما"] -.->|"کپی می‌شود در"| Build
+    Run --> Change["پس از هر تغییر، ساخت دوبارهٔ ایمیج آن"]
 ```
 
 | مرحله | چه اتفاقی می‌افتد |
 | --- | --- |
 | تغییر به حالت توسعه | `ENVIRONMENT=development` را در `config.env` تنظیم می‌کند. |
 | آماده‌سازی | گذرواژهٔ sudo شما را می‌پرسد، ابزارهایی را که نیستند نصب می‌کند (Git، curl، Node.js، Docker، gomplate، ts-node)، روی شاخهٔ فعلی شما `git pull` اجرا می‌کند، تنظیمات تازهٔ `config.example.env` را به `config.env` می‌افزاید و از هر `Dockerfile.tpl` یک `Dockerfile` می‌سازد. |
-| ساخت | برای هر سرویس از کد منبع یک ایمیج می‌سازد. نخستین ساخت مدتی طول می‌کشد. |
-| اجرا | کانتینرها را با کد منبع سوارشدهٔ شما راه می‌اندازد. |
-| بارگذاری دوباره | App با تغییر یک فایل سرور، API خود را دوباره راه می‌اندازد و هم‌زمان با ویرایش شما داشبوردها را دوباره می‌سازد. |
+| ساخت | برای هر سرویسی که هنوز ایمیج ندارد، از کد منبع یکی می‌سازد. نخستین ساخت مدتی طول می‌کشد. |
+| اجرا | کانتینرها را راه می‌اندازد. هر کدام کدی را اجرا می‌کند که ایمیجش از آن ساخته شده است. |
+| پس از یک تغییر | هیچ‌چیز خودبه‌خود دوباره بارگذاری نمی‌شود: ایمیج سرویسی را که تغییر داده‌اید دوباره بسازید، همان‌طور که [کار روی کد](#کار-روی-کد) می‌گوید. |
 
 وقتی پوشهٔ `ee/` در مخزن هست، App نسخهٔ Enterprise Edition را از آن بارگذاری می‌کند. برای اجرای Community Edition به‌جای آن، `ONEUPTIME_EDITION=community` را در `config.env` تنظیم کنید.
 
@@ -71,9 +71,18 @@ npm run dev
 
 ## کار روی کد
 
-فایل‌های زیر `packages/` را ویرایش و ذخیره کنید: کانتینرها تغییر را دریافت می‌کنند.
+کانتینرها کدی را اجرا می‌کنند که ایمیج‌هایشان از آن ساخته شده است، پس ذخیره کردن یک فایل هنوز چیزی را عوض نمی‌کند. ایمیجی را که تغییر شما به آن تعلق دارد دوباره بسازید و کانتینر آن را از نو راه بیندازید:
 
-پیش از باز کردن یک pull request، تغییر خود را روی رایانهٔ خودتان و بیرون از کانتینرها بررسی کنید. برای این کار وابستگی‌ها را یک بار نصب کنید: `npm install` را در ریشهٔ مخزن اجرا کنید (برای ESLint و ابزارهای مهاجرت)، سپس `npm run install-modules` را، که `node_modules` هر بسته را پاک و دوباره نصب می‌کند و مدتی طول می‌کشد.
+| آنچه تغییر داده‌اید | در | فرمان |
+| --- | --- | --- |
+| سرور | `rust/`, `ee/Rust/` | `npm run build --services=app && npm run dev --services=app` |
+| یک داشبورد یا صفحه‌های وضعیت | `packages/App/FeatureSet/`, `packages/Common/` | `npm run build --services=app && npm run dev --services=app` |
+| همین مستندات | `packages/App/FeatureSet/Docs/Content/` | `npm run build --services=app && npm run dev --services=app` |
+| صفحهٔ اصلی | `packages/Home/` | `npm run build --services=home && npm run dev --services=home` |
+
+هر سرویس دیگر را همان‌طور نام ببرید که `Scripts/Dev/docker-compose.dev.yml` نام می‌برد، مانند `probe-1`. فقط `test-server` هنگام ذخیره کردن تغییر را می‌گیرد: کد منبع آن درون کانتینرش سوار شده است.
+
+پیش از باز کردن یک pull request، تغییر خود را روی رایانهٔ خودتان و بیرون از کانتینرها بررسی کنید. برای این کار وابستگی‌ها را یک بار نصب کنید: `npm install` را در ریشهٔ مخزن اجرا کنید (برای ESLint)، سپس `npm run install-modules` را، که `node_modules` هر بسته را پاک و دوباره نصب می‌کند و مدتی طول می‌کشد.
 
 :::steps
 ### آنچه را تغییر داده‌اید کامپایل کنید
@@ -124,10 +133,12 @@ cargo build -p oneuptime
 
 ### مهاجرت‌های پایگاه داده
 
+[Database migrations](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/Docs/migrations/README.md) در مخزن می‌گوید چطور یک مهاجرت بنویسید و نسخهٔ پیش از آن برای ادامهٔ کار به چه نیاز دارد. به‌طور خلاصه:
+
 | پایگاه داده | چگونه یک مهاجرت اضافه کنید |
 | --- | --- |
-| PostgreSQL | مدل را تغییر دهید، سپس به‌جای نوشتن دستی مهاجرت، `npm run generate-postgres-migration` را اجرا کنید. فایل تازه را در `packages/Common/Server/Infrastructure/Postgres/SchemaMigrations/Index.ts` ثبت کنید: تا آنجا فهرست نشود اجرا نمی‌شود. `npm run check-postgres-schema-drift` هر دستوری را که هنوز جا مانده است نشان می‌دهد. |
-| ClickHouse | مهاجرت را به‌صورت دستی در `packages/App/FeatureSet/Workers/DataMigrations` و به سبک مهاجرت‌های موجود بنویسید. |
+| PostgreSQL | در `rust/`، فرمان `cargo run --bin oneuptime -- generate schema-unpack` را اجرا کنید و اسکیمایی را که می‌نویسد تغییر دهید. آن را با `generate schema-pack` بازگردانید و سپس `generate all` را اجرا کنید، هر دو به همان شکل. دستورها را در `rust/crates/ou-db-pg/migrations/<timestamp>-<Name>.sql` بنویسید و فایل را در `rust_schema_migrations()` در `rust/crates/ou-db-pg/src/release.rs` فهرست کنید: تا آنجا فهرست نشود اجرا نمی‌شود. |
+| ClickHouse | یک مدخل به `BUILTIN_CLICKHOUSE_MIGRATIONS` در `rust/crates/ou-db-ch/src/schema.rs` و به سبک مدخل‌های موجود اضافه کنید. |
 
 ## مرجع
 
@@ -138,7 +149,8 @@ cargo build -p oneuptime
 | کار | فرمان |
 | --- | --- |
 | راه‌اندازی پشته، یا اعمال تغییرات `config.env` | `npm run dev` |
-| ساخت دوبارهٔ ایمیج‌ها پس از تغییر وابستگی‌ها | `npm run build`، سپس `npm run dev` |
+| دیدن تغییر یک سرویس، مانند `app` | `npm run build --services=app && npm run dev --services=app` |
+| ساخت دوبارهٔ همهٔ ایمیج‌ها پس از تغییر وابستگی‌ها | `npm run build`، سپس `npm run dev` |
 | ساخت دوبارهٔ ایمیج‌ها از صفر | `npm run force-build-dev`، سپس `npm run dev` |
 | فهرست کانتینرهای در حال اجرا | `docker ps` |
 | دنبال کردن لاگ‌های یک سرویس | `docker logs -f oneuptime-app-1` |

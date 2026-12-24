@@ -18,6 +18,8 @@ CALL_PROVIDER	OneUptime takes the call provider from GLOBAL_CALL_PROVIDER, or el
 CLICKHOUSE_COMPRESSION_RESPONSE	OneUptime does not ask ClickHouse to compress its answers, so there is nothing to turn off.
 CLICKHOUSE_INSERT_JSON_COMPACT	OneUptime sends rows to ClickHouse as JSONEachRow, the format this setting switched back to, so there is nothing to switch.
 CRITICAL_WORKER_NODE_MAX_HEAP_MB	OneUptime's services run no Node.js any more, so there is no heap to size.
+DATABASE_MIGRATIONS_HOST	The commands that wrote a database migration from the models are gone: a migration is an SQL file in the repository.
+DATABASE_MIGRATIONS_PORT	The commands that wrote a database migration from the models are gone: a migration is an SQL file in the repository.
 DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS	A job waits for a PostgreSQL connection as long as a request does: DATABASE_CONNECTION_TIMEOUT_MS sets both.
 DISABLE_TELEMETRY_FOR_TEST_SERVER	The test server sends no telemetry of its own, so there is nothing to turn off.
 ENABLE_PROFILING_FOR_TEST_SERVER	The test server has no profiler, so there is nothing to turn on.
