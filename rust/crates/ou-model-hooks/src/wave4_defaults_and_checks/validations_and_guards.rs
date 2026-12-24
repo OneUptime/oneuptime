@@ -8,6 +8,7 @@ use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_db_pg::enterprise_features::EnterpriseFeatures;
 use ou_db_pg::metadata::find_table;
+use ou_db_pg::query::written_boolean;
 use ou_db_pg::{
     relation_id, CarryForward, CreateBy, DbError, DeleteBy, HookContext, InteractionProps,
     ModelHooks, OnCreate, OnDelete, OnUpdate, PgRow, UpdateBy,
@@ -381,7 +382,14 @@ impl ModelHooks for UserNotificationSettingHooks {
 }
 
 #[derive(Debug, Default)]
-pub(super) struct ReminderIntervalValidationHooks;
+pub(super) struct ReminderRuleChecks;
+
+/// Refusal when an update takes a reminder rule's conditions away.
+const CONDITIONS_CLEARED_MESSAGE: &str = "Configured criteria cannot be cleared from this rule. Save an empty criteria set to match every resource.";
+
+/// Refusal when an update of a reminder rule's conditions leaves out whether the rule is on.
+const SWITCH_LEFT_OUT_MESSAGE: &str =
+    "isEnabled must be supplied when updating criteria for this rule.";
 
 fn validate_reminder_interval(data: &PgRow) -> Result<(), DbError> {
     if let Some(val) = data.get("reminderIntervalInMinutes") {
@@ -399,23 +407,51 @@ fn validate_reminder_interval(data: &PgRow) -> Result<(), DbError> {
     Ok(())
 }
 
+/// Settles whether a rule with conditions is on, which both it and its conditions may say. The
+/// conditions win: the Dashboard's form always sends `isEnabled: false` beside them, so that a
+/// server from before conditions does not run the rule on every record
+/// (`DatabaseService.applyRelationOnlyRuleRolloutState`).
+fn settle_reminder_rule_switch(data: &mut PgRow, is_update: bool) -> Result<(), DbError> {
+    let beside_them = data.get("isEnabled").and_then(written_boolean);
+    let criteria = match data.get_mut("criteria") {
+        Some(Value::Object(criteria)) => criteria,
+        Some(Value::Null) if is_update => {
+            return Err(DbError::BadData(CONDITIONS_CLEARED_MESSAGE.to_string()));
+        }
+        _ => return Ok(()),
+    };
+    let sent = criteria.get("isEnabled").and_then(Value::as_bool);
+    let is_on = match sent.or(beside_them) {
+        Some(is_on) => is_on,
+        None if is_update => {
+            return Err(DbError::BadData(SWITCH_LEFT_OUT_MESSAGE.to_string()));
+        }
+        None => true,
+    };
+    criteria.insert("isEnabled".to_string(), Value::Bool(is_on));
+    data.insert("isEnabled".to_string(), Value::Bool(is_on));
+    Ok(())
+}
+
 #[async_trait]
-impl ModelHooks for ReminderIntervalValidationHooks {
+impl ModelHooks for ReminderRuleChecks {
     async fn on_before_create(
         &self,
         _ctx: HookContext<'_>,
-        create_by: CreateBy,
+        mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
         validate_reminder_interval(&create_by.data)?;
+        settle_reminder_rule_switch(&mut create_by.data, false)?;
         Ok(OnCreate::new(create_by))
     }
 
     async fn on_before_update(
         &self,
         _ctx: HookContext<'_>,
-        update_by: UpdateBy,
+        mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
         validate_reminder_interval(&update_by.data)?;
+        settle_reminder_rule_switch(&mut update_by.data, true)?;
         Ok(OnUpdate::new(update_by))
     }
 }

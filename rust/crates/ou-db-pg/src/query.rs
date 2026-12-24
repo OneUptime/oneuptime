@@ -13,6 +13,7 @@
 //! - `CappedCount` (`LIMIT upTo + 1`), `CountByGroup` (`1..=3` cols, max `1000` groups, `hasMore`)
 //! - `RetiredColumns` query/select/sort handling and soft-delete `"deletedAt" IS NULL` default
 
+use crate::criteria_switch;
 use crate::metadata::{
     find_column, find_relation, is_count_by_group_column, is_retired_column, list_order_spec,
     target_table_of, ListOrderSpec,
@@ -215,19 +216,25 @@ pub fn virtual_column_sql(table_name: &str, col_name: &str, alias: &str) -> Opti
     }
 }
 
-/// Formats a column for a `SELECT` projection list (`({virtual_sql}) AS "col"` or `alias."col"`).
+/// What a column is read as, where that is not what is stored in it.
+fn computed_column_sql(table_name: &str, col_name: &str, alias: &str) -> Option<String> {
+    virtual_column_sql(table_name, col_name, alias)
+        .or_else(|| criteria_switch::read_sql(table_name, col_name, alias))
+}
+
+/// Formats a column for a `SELECT` projection list (`({computed_sql}) AS "col"` or `alias."col"`).
 pub fn select_column_sql(table_name: &str, col_name: &str, alias: &str) -> Result<String, DbError> {
     let qcol = quote_ident(col_name)?;
-    Ok(match virtual_column_sql(table_name, col_name, alias) {
+    Ok(match computed_column_sql(table_name, col_name, alias) {
         Some(expr) => format!("({expr}) AS {qcol}"),
         None => format!("{alias}.{qcol}"),
     })
 }
 
-/// Formats a column for `WHERE`, `ORDER BY`, or `GROUP BY` (`({virtual_sql})` or `alias."col"`).
+/// Formats a column for `WHERE`, `ORDER BY`, or `GROUP BY` (`({computed_sql})` or `alias."col"`).
 pub fn column_expr_sql(table_name: &str, col_name: &str, alias: &str) -> Result<String, DbError> {
     let qcol = quote_ident(col_name)?;
-    Ok(match virtual_column_sql(table_name, col_name, alias) {
+    Ok(match computed_column_sql(table_name, col_name, alias) {
         Some(expr) => format!("({expr})"),
         None => format!("{alias}.{qcol}"),
     })
@@ -1265,6 +1272,9 @@ pub fn compile_update_with_row_sql(
     let q_table = quote_table_ident(table.table_name)?;
     let mut binder = ParamBinder::new();
     let mut sets = Vec::new();
+    let with_switch =
+        criteria_switch::with_switch_in_criteria(table.table_name, patch, row_write_sql);
+    let row_write_sql = with_switch.as_ref().unwrap_or(row_write_sql);
 
     for (key, val) in patch {
         if key == "updatedAt"

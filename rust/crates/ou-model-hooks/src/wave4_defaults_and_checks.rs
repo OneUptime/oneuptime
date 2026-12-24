@@ -61,7 +61,7 @@ use user_notification_rule::UserNotificationRuleHooks;
 use validations_and_guards::{validate_totp_secret_value, BlockedEmailDomains};
 use validations_and_guards::{
     CodeRepositoryHooks, MonitorSecretTotpHooks, MonitorStepLimitHooks, MonitorTestHooks,
-    ReminderIntervalValidationHooks, TeamBuiltInProtectionHooks, TeamOwnerBuiltInGuardHooks,
+    ReminderRuleChecks, TeamBuiltInProtectionHooks, TeamOwnerBuiltInGuardHooks,
     UserEmailChangeHooks, UserNotificationSettingHooks,
 };
 
@@ -127,7 +127,7 @@ pub const RECORDING_RULE_TABLES: &[&str] = &[
     "TraceRecordingRule",
 ];
 
-/// Reminder rule tables needing `reminderIntervalInMinutes` validation.
+/// The tables of reminder rules.
 pub const REMINDER_RULE_TABLES: &[&str] = &[
     "IncidentReminderRule",
     "AlertReminderRule",
@@ -302,7 +302,7 @@ pub fn register_wave4_hooks(
         )?;
     }
     for &table in REMINDER_RULE_TABLES {
-        registry.register_additional(table, Arc::new(ReminderIntervalValidationHooks))?;
+        registry.register_additional(table, Arc::new(ReminderRuleChecks))?;
     }
     registry.register_additional("AutoRemediationRule", Arc::new(AutoRemediationRuleHooks))?;
     registry.register_additional("CodeRepository", Arc::new(CodeRepositoryHooks))?;

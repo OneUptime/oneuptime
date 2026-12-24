@@ -3442,7 +3442,7 @@ async fn audit_batch6_global_config_wave4_guards_and_resource_rules() -> TestRes
     );
 
     // 2. wave4_defaults_and_checks/validations_and_guards: UserNotificationRule, UserNotificationSetting,
-    // OnCallRuleHooks, ReminderIntervalValidationHooks, AutoRemediationRuleHooks, Team built-in & UserEmailChange
+    // OnCallRuleHooks, ReminderRuleChecks, AutoRemediationRuleHooks, Team built-in & UserEmailChange
     let u1_id = seed(
         &pool,
         &pid,

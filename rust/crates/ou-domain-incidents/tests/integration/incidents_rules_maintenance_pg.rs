@@ -38,17 +38,17 @@ use sqlx::PgPool;
 use std::sync::Arc;
 use uuid::Uuid;
 
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+pub(crate) type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-fn table(name: &str) -> TestResult<&'static ou_schema_ir::PgTableDescriptor> {
+pub(crate) fn table(name: &str) -> TestResult<&'static ou_schema_ir::PgTableDescriptor> {
     find_table(name).ok_or_else(|| format!("missing table {name}").into())
 }
 
-fn obj(value: Value) -> Map<String, Value> {
+pub(crate) fn obj(value: Value) -> Map<String, Value> {
     value.as_object().cloned().unwrap_or_default()
 }
 
-fn id_of(row: &PgRow) -> TestResult<Uuid> {
+pub(crate) fn id_of(row: &PgRow) -> TestResult<Uuid> {
     let raw = row
         .get("_id")
         .and_then(Value::as_str)
@@ -56,7 +56,8 @@ fn id_of(row: &PgRow) -> TestResult<Uuid> {
     Ok(Uuid::parse_str(raw)?)
 }
 
-fn build_service(pool: &PgPool) -> TestResult<PgService> {
+/// The hooks of every crate that has some for the records these tests write.
+pub(crate) fn all_hooks(pool: &PgPool) -> TestResult<PgHookRegistry> {
     let mut hooks = PgHookRegistry::new();
     let base_deps = ModelHookDeps::default().with_postgres(pool.clone());
     register_base_model_hooks(&mut hooks, &base_deps)?;
@@ -69,17 +70,21 @@ fn build_service(pool: &PgPool) -> TestResult<PgService> {
         Arc::new(LocalCacheBackend::new(1_000)),
         ou_model_hooks::DashboardUrl::new(false, "localhost"),
     )?;
+    Ok(hooks)
+}
+
+pub(crate) fn build_service(pool: &PgPool) -> TestResult<PgService> {
     Ok(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig {
-            hooks,
+            hooks: all_hooks(pool)?,
             encryption_secret: "wave4-test-secret".to_string(),
             ..PgServiceConfig::default()
         },
     ))
 }
 
-fn build_executor_deps(pool: &PgPool, service: PgService) -> ExecutorDeps {
+pub(crate) fn build_executor_deps(pool: &PgPool, service: PgService) -> ExecutorDeps {
     ExecutorDeps::new(
         pool.clone(),
         Arc::new(service),
@@ -87,7 +92,7 @@ fn build_executor_deps(pool: &PgPool, service: PgService) -> ExecutorDeps {
     )
 }
 
-async fn run_domain_job(deps: &ExecutorDeps, job_name: &str) -> TestResult<u64> {
+pub(crate) async fn run_domain_job(deps: &ExecutorDeps, job_name: &str) -> TestResult<u64> {
     let mut registry = DomainExecutorRegistry::ported_only();
     ou_workers::register_executors(&mut registry, deps);
     register_executors(&mut registry, deps);
@@ -98,39 +103,39 @@ async fn run_domain_job(deps: &ExecutorDeps, job_name: &str) -> TestResult<u64> 
     Ok(res.records_processed)
 }
 
-async fn ensure_ou_jobs_table(pool: &PgPool) -> TestResult {
+pub(crate) async fn ensure_ou_jobs_table(pool: &PgPool) -> TestResult {
     PgJobQueue::new(pool.clone()).ensure_schema().await?;
     Ok(())
 }
 
 #[allow(dead_code)]
-struct SeededProject {
-    project_id: Uuid,
-    user_a: Uuid,
-    user_b: Uuid,
-    team_id: Uuid,
-    inc_created: Uuid,
-    inc_ack: Uuid,
-    inc_investigating: Uuid,
-    inc_resolved: Uuid,
-    inc_closed: Uuid,
-    alert_created: Uuid,
-    alert_ack: Uuid,
-    alert_resolved: Uuid,
-    alert_closed: Uuid,
-    maint_scheduled: Uuid,
-    maint_ongoing: Uuid,
-    maint_ended: Uuid,
-    sev_high: Uuid,
-    sev_low: Uuid,
-    alert_sev_high: Uuid,
-    alert_sev_low: Uuid,
-    mon_status_op: Uuid,
-    mon_status_down: Uuid,
-    mon_status_maint: Uuid,
+pub(crate) struct SeededProject {
+    pub(crate) project_id: Uuid,
+    pub(crate) user_a: Uuid,
+    pub(crate) user_b: Uuid,
+    pub(crate) team_id: Uuid,
+    pub(crate) inc_created: Uuid,
+    pub(crate) inc_ack: Uuid,
+    pub(crate) inc_investigating: Uuid,
+    pub(crate) inc_resolved: Uuid,
+    pub(crate) inc_closed: Uuid,
+    pub(crate) alert_created: Uuid,
+    pub(crate) alert_ack: Uuid,
+    pub(crate) alert_resolved: Uuid,
+    pub(crate) alert_closed: Uuid,
+    pub(crate) maint_scheduled: Uuid,
+    pub(crate) maint_ongoing: Uuid,
+    pub(crate) maint_ended: Uuid,
+    pub(crate) sev_high: Uuid,
+    pub(crate) sev_low: Uuid,
+    pub(crate) alert_sev_high: Uuid,
+    pub(crate) alert_sev_low: Uuid,
+    pub(crate) mon_status_op: Uuid,
+    pub(crate) mon_status_down: Uuid,
+    pub(crate) mon_status_maint: Uuid,
 }
 
-async fn seed_project(pool: &PgPool) -> TestResult<SeededProject> {
+pub(crate) async fn seed_project(pool: &PgPool) -> TestResult<SeededProject> {
     let project_id = Uuid::new_v4();
     let user_a = Uuid::new_v4();
     let user_b = Uuid::new_v4();
