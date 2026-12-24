@@ -95,7 +95,7 @@ Eine Stufe, von deren Alarmierungen keine zugestellt wurde, wird ebenfalls sofor
 - ein Anruf, bei dem es klingelte, der aber nicht angenommen wurde: Er hat das Telefon erreicht;
 - eine Person, deren Regeln noch etwas zu senden haben, etwa einen Anruf nach 5 Minuten oder eine Benachrichtigung, die sich bis zur Bestätigung wiederholt.
 
-Eine Alarmierung, die nach einem Fehlschlag erneut gesendet wird, gilt erst als fehlgeschlagen, wenn ihr letzter Versuch fehlschlägt. Die letzte Stufe der Richtlinie wartet immer ihre Wartezeit ab, bevor die Richtlinie wieder beginnt oder aufhört, damit ein ausgeschaltetes Telefon nicht innerhalb einer Minute erneut alarmiert wird. Die Alarmierung endet wie gewohnt, sobald der Vorfall oder die Warnung bestätigt oder behoben ist.
+Auch eine Nachricht, die nicht hinausgeht, weil ihr Anbieter nicht antwortet, gilt als fehlgeschlagen: Die Richtlinie geht weiter, und OneUptime versucht weiterhin, sie zu senden, bis die Alarmierung beantwortet ist, höchstens einen Tag lang. Die letzte Stufe der Richtlinie wartet immer ihre Wartezeit ab, bevor die Richtlinie wieder beginnt oder aufhört, damit ein ausgeschaltetes Telefon nicht innerhalb einer Minute erneut alarmiert wird. Die Alarmierung endet wie gewohnt, sobald der Vorfall oder die Warnung bestätigt oder behoben ist.
 
 Um eine Richtlinie zu wiederholen, klicken Sie auf der Karte **Wiederholungsrichtlinie** auf **Bearbeiten**, wählen **Erneut bei Level 1 beginnen** und legen **Wie oft noch?** fest.
 

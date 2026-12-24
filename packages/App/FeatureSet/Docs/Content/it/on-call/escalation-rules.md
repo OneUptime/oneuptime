@@ -95,7 +95,7 @@ Viene superato subito anche un livello di cui nessun avviso è stato consegnato.
 - una chiamata che ha squillato ma a cui nessuno ha risposto: ha raggiunto il telefono;
 - una persona le cui regole hanno ancora qualcosa da inviare, come una chiamata dopo 5 minuti, o una notifica che si ripete fino alla conferma.
 
-Un avviso inviato di nuovo dopo un errore non è considerato fallito finché non fallisce il suo ultimo tentativo. L'ultimo livello della policy attende sempre la fine della sua attesa prima che la policy ricominci o si fermi, così un telefono spento non viene avvisato di nuovo entro un minuto. Gli avvisi si fermano come sempre appena l'incidente o l'avviso viene confermato o risolto.
+Anche un messaggio che non parte perché il suo provider non risponde conta come fallito: la policy va avanti, e OneUptime continua a provare a inviarlo finché qualcuno non risponde all'avviso, per un giorno al massimo. L'ultimo livello della policy attende sempre la fine della sua attesa prima che la policy ricominci o si fermi, così un telefono spento non viene avvisato di nuovo entro un minuto. Gli avvisi si fermano come sempre appena l'incidente o l'avviso viene confermato o risolto.
 
 Per ripetere una policy, fai clic su **Modifica** nella scheda **Criterio di ripetizione**, scegli **Ricomincia da Level 1** e imposta **Quante volte ancora?**.
 
