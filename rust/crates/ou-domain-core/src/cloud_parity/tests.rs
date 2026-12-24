@@ -1,4 +1,5 @@
 use super::*;
+use ou_notifications::email_settings::is_aws_role_arn;
 
 #[test]
 fn stream_key_generation_and_rotation_preserve_24h_previous_keys() {
@@ -275,19 +276,17 @@ fn json_secret_merging_ssrf_and_cloud_validation_cover_all_branches() {
         .unwrap_or_default();
     assert!(validate_config_urls(&bad_cfg, false).is_err());
 
-    // extract_uuid_value, is_valid_role_arn_str, waf helpers
+    // extract_uuid_value, is_aws_role_arn, waf helpers
     let id = Uuid::new_v4();
     assert_eq!(
         extract_uuid_value(Some(&json!({"_id": id.to_string()}))),
         Some(id)
     );
-    assert!(is_valid_role_arn_str(
-        "arn:aws:iam::123456789012:role/ReadOnly"
-    ));
-    assert!(is_valid_role_arn_str(
+    assert!(is_aws_role_arn("arn:aws:iam::123456789012:role/ReadOnly"));
+    assert!(is_aws_role_arn(
         "arn:aws-us-gov:iam::123456789012:role/ReadOnly"
     ));
-    assert!(!is_valid_role_arn_str("arn:aws:iam::123:role/Bad"));
+    assert!(!is_aws_role_arn("arn:aws:iam::123:role/Bad"));
     assert!(is_waf_blocklist_on(Some(&json!("rule"))));
     assert!(is_waf_blocklist_on(Some(&json!("code"))));
     assert!(!is_waf_blocklist_on(Some(&json!("off"))));
@@ -355,7 +354,7 @@ fn connection_hooks_coverage_push_secret_merging() {
     )
     .is_ok());
 
-    // 3. extract_uuid_value, is_valid_role_arn_str, random_hex_secret_32, WAF helpers
+    // 3. extract_uuid_value, is_aws_role_arn, random_hex_secret_32, WAF helpers
     let u = Uuid::new_v4();
     assert_eq!(
         extract_uuid_value(Some(&json!({"_id": u.to_string()}))),
@@ -363,10 +362,8 @@ fn connection_hooks_coverage_push_secret_merging() {
     );
     assert_eq!(extract_uuid_value(Some(&json!(42))), None);
     assert_eq!(random_hex_secret_32().len(), 64);
-    assert!(is_valid_role_arn_str(
-        "arn:aws:iam::123456789012:role/ReadOnly"
-    ));
-    assert!(!is_valid_role_arn_str("arn:aws:iam::short:role/ReadOnly"));
+    assert!(is_aws_role_arn("arn:aws:iam::123456789012:role/ReadOnly"));
+    assert!(!is_aws_role_arn("arn:aws:iam::short:role/ReadOnly"));
     assert!(is_waf_blocklist_on(Some(&json!("rule"))));
     assert!(is_waf_blocklist_on(Some(&json!("code"))));
     assert!(!is_waf_blocklist_on(Some(&json!("off"))));
