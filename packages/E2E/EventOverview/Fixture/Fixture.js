@@ -1757,7 +1757,7 @@ const LATER_ALERT_EPISODE_NUMBER = 8;
 
 // ?fail=resend: why the first delivery failed, and why the retry is refused.
 const RESEND_FAILURE_STATUS_MESSAGE =
-  "The email provider rejected the batch: 421 too many connections.";
+  "The email provider rejected the batch: 421 too many connections. Retry sends it only to the subscribers who were not sent it yet.";
 const RESEND_FAILURE_MESSAGE =
   "Notifications cannot be resent while the email provider is rate limiting this project.";
 

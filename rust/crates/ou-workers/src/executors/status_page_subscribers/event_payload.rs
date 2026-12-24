@@ -1,12 +1,17 @@
 //! One run of a subscriber notification job: which rows wait, what each of them tells its
 //! subscribers, and what became of it.
 
-use super::added_pages::{queue_again_for_added_pages, record_told_pages};
-use super::delivery::{deliver_event_to_subscribers, ChatClients};
-use super::delivery_record::Settlement;
+use super::added_pages::queue_again_for_added_pages;
+use super::delivery::{record_of, Sender};
+use super::delivery_record::{PageDelivery, Settlement, Stopped};
 use super::feed_text::write_feed_entry;
-use super::pages::prepare_send;
+use super::pages::{prepare_send, PreparedPage, PreparedSend};
+use super::sending::{
+    asks_for_everybody, claim, cut_short_message, forget, take, News, Notification, Place,
+    Progress, Said,
+};
 use super::skip_reasons::{is_in_first_state, reason_to_skip, skip_pending_row};
+use super::turn::{Ended, Turn};
 use super::*;
 use crate::cron::HandlerError;
 use crate::execution::JobDeadline;
@@ -14,7 +19,7 @@ use crate::executors::incident_custom_fields::IncidentCustomFields;
 use crate::executors::support::{failed, ExecutorDeps};
 use crate::user_notifications::ChannelDispatcher;
 use chrono::{DateTime, Utc};
-use futures::stream::{self, Stream, StreamExt, TryStreamExt};
+use futures::future::join_all;
 use ou_cache::redis_semaphore::Semaphore;
 use ou_db_pg::announce_update;
 use ou_db_pg::heap_future::boxed;
@@ -22,79 +27,566 @@ use ou_markdown::description_for_visitors;
 use parking_lot::Mutex;
 use serde_json::Value;
 use sqlx::postgres::PgRow;
+use sqlx::types::Json;
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
-use tokio::sync::{Mutex as TokioMutex, Semaphore as Places};
+use std::time::{Duration, Instant};
+use tokio::sync::{Mutex as TokioMutex, Notify};
 use uuid::Uuid;
 
+/// How long a run goes on with a notification before the next one has its turn, and when it looks
+/// and writes.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Pace {
+    pub(super) turn: Duration,
+    /// How often it looks for what else waits while something is sent.
+    pub(super) looks_every: Duration,
+    /// How often a turn writes down how far it has come.
+    pub(super) keeps_every: Duration,
+}
+
+impl Default for Pace {
+    fn default() -> Self {
+        Self {
+            turn: Duration::from_secs(60),
+            looks_every: Duration::from_secs(5),
+            keeps_every: Duration::from_millis(250),
+        }
+    }
+}
+
+/// How long before its job's time is up a run begins its last message, so that all of them end
+/// in time: one to an endpoint that does not answer takes minutes.
+const KEPT_FOR_THE_LAST_MESSAGES: Duration = Duration::from_secs(10 * 60);
+/// The shortest turn a run begins: with less time left, the notification waits for the next run.
+const SHORTEST_TURN: Duration = Duration::from_secs(30);
+/// How long a run leaves alone what it could do nothing about.
+const LEFT_ALONE: Duration = Duration::from_secs(30);
+/// How many turns in a row may tell nobody before the notification ends as failed.
+const MAX_TRIES: i32 = 5;
+
 /// Runs one of the 15 event/update/note/timeline/postmortem/announcement/maintenance
-/// status page subscriber notification jobs (`#14049`), delivering notifications across
-/// projects concurrently while capping each project to
-/// `SUBSCRIBER_NOTIFICATION_MAX_CONCURRENT_SENDS_PER_PROJECT` (`#14693`).
+/// status page subscriber notification jobs (`#14049`): it sends what waits, and goes on with
+/// what an earlier run did not finish (#18834). Several notifications are sent at once, up to
+/// `SUBSCRIBER_NOTIFICATION_MAX_CONCURRENT_SENDS_PER_PROJECT` of one project (`#14693`), and they
+/// take turns, so that a large one holds up nobody else's.
 pub async fn run_subscriber_notification_job(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
     kind: SubscriberNotificationJobKind,
 ) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
+    run_at_pace(deps, deadline, kind, Pace::default()).await
+}
+
+/// The same, at a pace of its own.
+pub(super) async fn run_at_pace(
+    deps: &ExecutorDeps,
+    deadline: &JobDeadline,
+    kind: SubscriberNotificationJobKind,
+    pace: Pace,
+) -> Result<u64, HandlerError> {
+    let run = Run::new(deps, deadline, kind, pace);
+    skip_disabled_pending_rows(&deps.pool, kind, Utc::now()).await;
+    let at_once = run.of_one_project.saturating_add(2).max(4);
+    join_all((0..at_once).map(|_| run.work())).await;
+    let Hands {
+        processed, problem, ..
+    } = run.hands.into_inner();
+    problem.map_or(Ok(processed), Err)
+}
+
+/// One run of a job.
+struct Run<'a> {
+    deps: &'a ExecutorDeps,
+    deadline: &'a JobDeadline,
+    kind: SubscriberNotificationJobKind,
+    pace: Pace,
+    dispatcher: ChannelDispatcher,
+    semaphore: Semaphore,
+    /// How many notifications of one project are sent at once.
+    of_one_project: usize,
+    /// When the last message and the last turn may begin. `None` for a run without an end.
+    last_message: Option<Instant>,
+    last_turn: Option<Instant>,
+    hands: Mutex<Hands>,
+    /// Only one of the hands that have nothing to do looks for more.
+    looks: TokioMutex<()>,
+    has_free_hand: Notify,
+}
+
+/// What the hands of a run have to do with, and what they did.
+#[derive(Default)]
+struct Hands {
+    /// The notifications that have their turn, with their projects.
+    under_way: HashMap<Uuid, Uuid>,
+    /// Those that are left alone until then.
+    left_alone: HashMap<Uuid, Instant>,
+    processed: u64,
+    /// The first one.
+    problem: Option<HandlerError>,
+}
+
+/// A notification that waits for its turn.
+struct Waiting {
+    of: Notification,
+    version: i32,
+    /// It waits to be sent, for the first time or by Retry. Else it is under way.
+    is_queued: bool,
+    /// How it stands with the notification this one tells an update of.
+    original: Option<String>,
+    /// How far it has come.
+    progress: Progress,
+    /// It is to be sent to everybody again.
+    starts_over: bool,
+}
+
+/// What became of a notification that had its turn.
+enum Moved {
+    /// It has ended.
+    Ended,
+    /// It waits for its next turn.
+    On,
+    /// Nothing: it is not due yet, or another run has it.
+    Not,
+}
+
+impl Hands {
+    /// The notifications that are not to be read now, and the projects that have as many turns as
+    /// one may have at once.
+    fn taken(&mut self, of_one_project: usize) -> (Vec<Uuid>, Vec<Uuid>) {
+        let now = Instant::now();
+        self.left_alone.retain(|_, until| *until > now);
+        let notifications = self.under_way.keys().chain(self.left_alone.keys());
+        let mut turns: HashMap<Uuid, usize> = HashMap::new();
+        for project in self.under_way.values() {
+            *turns.entry(*project).or_default() += 1;
+        }
+        turns.retain(|_, turns| *turns >= of_one_project);
+        (
+            notifications.copied().collect(),
+            turns.into_keys().collect(),
+        )
     }
-    let meta = kind.meta();
-    let now = Utc::now();
+}
 
-    // Rows with shouldNotify = FALSE are skipped directly.
-    skip_disabled_pending_rows(&deps.pool, kind, now).await;
+impl Waiting {
+    /// What [`waiting_query`] read.
+    fn of_row(meta: JobMetadata, row: &PgRow) -> Result<Self, sqlx::Error> {
+        let status: String = row.try_get("status")?;
+        let is_queued = status == "Pending";
+        let progress: Option<Json<Progress>> = row.try_get("progress")?;
+        let progress = progress.map(|Json(progress)| progress).unwrap_or_default();
+        let message: Option<String> = row.try_get("message")?;
+        // An incident names the pages that were told. Emptied, it asks for all of them again.
+        let has_no_told_page: Option<bool> = row.try_get("hasNoToldPage")?;
+        let is_emptied = has_no_told_page == Some(true) && progress.values().any(Place::is_told);
+        let starts_over = is_queued && (is_emptied || asks_for_everybody(message.as_deref()));
+        Ok(Self {
+            of: Notification {
+                meta,
+                id: row.try_get("_id")?,
+                project_id: row.try_get("projectId")?,
+            },
+            version: row.try_get("version")?,
+            is_queued,
+            original: row.try_get("originalStatus")?,
+            progress: if starts_over {
+                Progress::default()
+            } else {
+                progress
+            },
+            starts_over,
+        })
+    }
+}
 
-    let processed = Arc::new(AtomicU64::new(0));
-    let dispatcher = ChannelDispatcher::from_executor_deps(deps);
-    let max_per_project = max_concurrent_sends_per_project_from_env(&deps.env);
-    let batch_concurrency = max_per_project.saturating_add(2).max(4);
-    let semaphore = Semaphore::from_backend(deps.valkey.as_deref());
-    let job_name = kind.job_name();
-    let first_error: Arc<TokioMutex<Option<HandlerError>>> = Arc::new(TokioMutex::new(None));
+impl<'a> Run<'a> {
+    fn new(
+        deps: &'a ExecutorDeps,
+        deadline: &'a JobDeadline,
+        kind: SubscriberNotificationJobKind,
+        pace: Pace,
+    ) -> Self {
+        let left = deadline.remaining_ms(Utc::now()).map(Duration::from_millis);
+        let messages = left.map(|left| left - KEPT_FOR_THE_LAST_MESSAGES.min(left / 2));
+        let turns = left
+            .zip(messages)
+            .map(|(left, messages)| messages.saturating_sub(SHORTEST_TURN.min(left / 4)));
+        let now = Instant::now();
+        Self {
+            deps,
+            deadline,
+            kind,
+            pace,
+            dispatcher: ChannelDispatcher::from_executor_deps(deps),
+            semaphore: Semaphore::from_backend(deps.valkey.as_deref()),
+            of_one_project: max_concurrent_sends_per_project_from_env(&deps.env),
+            last_message: messages.map(|messages| now + messages),
+            last_turn: turns.map(|turns| now + turns),
+            hands: Mutex::default(),
+            looks: TokioMutex::default(),
+            has_free_hand: Notify::new(),
+        }
+    }
 
-    let run_ctx = PendingSubscriberEventRunContext {
-        deps,
-        dispatcher: &dispatcher,
-        semaphore: &semaphore,
-        deadline,
-        kind,
-        meta,
-        job_name,
-        max_per_project,
-        now,
-        processed: &processed,
-    };
+    /// Whether the run goes on beyond now, when `last` is the last moment for it.
+    fn has_time(&self, last: Option<Instant>) -> bool {
+        !self.deadline.has_passed()
+            && !self.deps.is_stopping()
+            && last.is_none_or(|last| Instant::now() < last)
+    }
 
-    // Every row waits for its turn: so many of one project are sent at once, and so many in all.
-    // One that waits holds up no other project's.
-    let turns = Turns {
-        of_projects: Mutex::default(),
-        of_one_project: max_per_project,
-        of_all: Places::new(batch_concurrency),
-    };
-    pending_rows(&run_ctx)
-        .for_each_concurrent(None, |row| {
-            let (run_ctx, turns) = (&run_ctx, &turns);
-            let first_error = Arc::clone(&first_error);
-            async move {
-                if let Err(err) = turns.tell(run_ctx, row).await {
-                    let mut slot = first_error.lock().await;
-                    if slot.is_none() {
-                        *slot = Some(err);
-                    }
+    /// Gives one notification after the other its turn, until there is no other.
+    async fn work(&self) {
+        while let Some(waiting) = self.next().await {
+            let id = waiting.of.id;
+            let moved = boxed(|| self.tell(waiting)).await;
+            let mut hands = self.hands.lock();
+            hands.under_way.remove(&id);
+            if !matches!(moved, Ok(Moved::Ended | Moved::On)) {
+                hands.left_alone.insert(id, Instant::now() + LEFT_ALONE);
+            }
+            match moved {
+                Ok(Moved::Ended) => hands.processed += 1,
+                Ok(Moved::On | Moved::Not) => {}
+                Err(error) => {
+                    hands.problem.get_or_insert(error);
                 }
             }
-        })
-        .await;
-
-    if let Some(err) = first_error.lock().await.take() {
-        return Err(err);
+            drop(hands);
+            self.has_free_hand.notify_one();
+        }
     }
 
-    Ok(processed.load(Ordering::Relaxed))
+    /// The notification that has waited longest. While others are sent, it waits for one. `None`
+    /// when nothing is left to send, and when the time is up.
+    async fn next(&self) -> Option<Waiting> {
+        let _looks = self.looks.lock().await;
+        loop {
+            if !self.has_time(self.last_turn) {
+                return None;
+            }
+            match self.look().await {
+                Ok(Some(waiting)) => {
+                    let of = waiting.of;
+                    self.hands.lock().under_way.insert(of.id, of.project_id);
+                    return Some(waiting);
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    self.hands.lock().problem.get_or_insert(error);
+                    return None;
+                }
+            }
+            if self.hands.lock().under_way.is_empty() {
+                return None;
+            }
+            tokio::select! {
+                () = self.has_free_hand.notified() => {}
+                () = tokio::time::sleep(self.pace.looks_every) => {
+                    skip_disabled_pending_rows(&self.deps.pool, self.kind, Utc::now()).await;
+                }
+            }
+        }
+    }
+
+    /// Reads which notification has waited longest, of those that no hand has and whose project
+    /// has not as many turns as it may have at once.
+    async fn look(&self) -> Result<Option<Waiting>, HandlerError> {
+        let meta = self.kind.meta();
+        loop {
+            let (in_hand, busy) = self.hands.lock().taken(self.of_one_project);
+            let sql = waiting_query(self.kind);
+            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql))
+                .bind(meta.table)
+                .bind(meta.status_col)
+                .bind(in_hand)
+                .bind(busy);
+            if is_due(self.kind, "$5").is_some() {
+                query = query.bind(Utc::now());
+            }
+            let row = query.fetch_optional(&self.deps.pool).await;
+            let Some(row) = row.map_err(failed)? else {
+                return Ok(None);
+            };
+            match Waiting::of_row(meta, &row) {
+                Ok(waiting) => return Ok(Some(waiting)),
+                // Perhaps a later release wrote how far it has come. It holds up no other.
+                Err(error) => {
+                    let id = row.try_get("_id").map_err(failed)?;
+                    let mut hands = self.hands.lock();
+                    hands.left_alone.insert(id, Instant::now() + LEFT_ALONE);
+                    hands.problem.get_or_insert(failed(error));
+                }
+            }
+        }
+    }
+
+    /// Gives a notification its turn.
+    async fn tell(&self, waiting: Waiting) -> Result<Moved, HandlerError> {
+        let (deps, kind, of) = (self.deps, self.kind, waiting.of);
+        // Update-vs-Create coordination (Jobs #4, #8, #13, #16).
+        if waiting.is_queued && waiting.original.as_deref() == Some("Pending") {
+            let reason = "Subscribers have not been notified about the original post yet.";
+            return self.skip(&waiting, reason).await;
+        }
+
+        // All that the message needs is read before the row is claimed: what cannot be read now is
+        // read again by the next run, and nobody was sent anything.
+        let now = Utc::now();
+        let payload = load_event_payload(&deps.pool, kind, of.id, of.project_id, now).await;
+        let Some(mut payload) = payload.map_err(failed)? else {
+            // Hidden, private, unpublished postmortem, future announcement, or zero monitors.
+            let reason = reason_to_skip(&deps.pool, kind, of.id, now).await;
+            return match reason.map_err(failed)? {
+                Some(reason) => self.skip(&waiting, reason).await,
+                None => Ok(Moved::Not),
+            };
+        };
+        // How far those have come is known better than whether they were told.
+        let is_kept = |page: &String| {
+            let page: Result<Uuid, _> = page.parse();
+            page.is_ok_and(|page| waiting.progress.contains_key(&page))
+        };
+        payload.already_notified_pages.retain(|page| !is_kept(page));
+        let prepared = prepare_send(deps, kind, &payload).await.map_err(failed)?;
+
+        // Per-project fairness slot (`SubscriberNotificationRunLimit.takeProjectSlot`, #14693):
+        // at most SUBSCRIBER_NOTIFICATION_MAX_CONCURRENT_SENDS_PER_PROJECT notifications
+        // of one project are sent at once; excess notifications stay Pending while other
+        // projects proceed immediately.
+        let (slots, job) = (&self.semaphore, kind.job_name());
+        let slot = take_project_slot(slots, job, of.project_id, self.of_one_project).await;
+        let ProjectSlotOutcome::Acquired(permit) = slot else {
+            return Ok(Moved::Not);
+        };
+        let moved = self.send(&waiting, &payload, &prepared).await;
+        release_project_slot(slots, permit, job, of.project_id).await;
+        moved
+    }
+
+    /// Ends a notification that has nothing to tell now, for `reason`.
+    async fn skip(&self, waiting: &Waiting, reason: &str) -> Result<Moved, HandlerError> {
+        let (pool, of) = (&self.deps.pool, waiting.of);
+        if waiting.is_queued {
+            if waiting.starts_over {
+                let mut connection = pool.acquire().await.map_err(failed)?;
+                forget(&mut connection, of).await.map_err(failed)?;
+            }
+            let skipped = skip_pending_row(pool, of.meta, of.id, waiting.version, reason).await;
+            let is_skipped = skipped.map_err(failed)?;
+            return Ok(if is_skipped { Moved::Ended } else { Moved::Not });
+        }
+        let Some((held, progress)) = take(pool, of).await.map_err(failed)? else {
+            return Ok(Moved::Not);
+        };
+        let sent: u64 = progress.values().map(|place| place.told.sent()).sum();
+        let news = News {
+            progress,
+            ..News::default()
+        };
+        let said = Said {
+            message: &cut_short_message(reason, sent),
+            told_pages: None,
+        };
+        let ended = held.end(pool, of, &news, ("Skipped", sent > 0), said).await;
+        Ok(if ended.map_err(failed)? {
+            Moved::Ended
+        } else {
+            Moved::Not
+        })
+    }
+
+    /// Sends the notification for the time of one turn, and settles it when everybody was told.
+    async fn send(
+        &self,
+        waiting: &Waiting,
+        payload: &EventNotificationPayload,
+        prepared: &PreparedSend,
+    ) -> Result<Moved, HandlerError> {
+        let (deps, kind, of) = (self.deps, self.kind, waiting.of);
+        let pool = &deps.pool;
+        let held = if waiting.is_queued {
+            claim(pool, of, waiting.version, waiting.starts_over).await
+        } else {
+            take(pool, of).await
+        };
+        let Some((held, progress)) = held.map_err(failed)? else {
+            return Ok(Moved::Not);
+        };
+        let mut news = News {
+            progress,
+            ..News::default()
+        };
+        let turn = Turn {
+            pool,
+            held,
+            sender: Sender::new(deps, &self.dispatcher, kind, payload, prepared),
+            keeps_every: self.pace.keeps_every,
+        };
+        let ends_at = Instant::now() + self.pace.turn;
+        let may_begin = || Instant::now() < ends_at && self.has_time(self.last_message);
+        let ended = if held.tries > MAX_TRIES {
+            // Every turn before this one was cut off, as when its messages end the server.
+            Ended::Through
+        } else {
+            turn.tell(prepared, &mut news, &may_begin).await
+        };
+
+        let tries = if news.has_come_on { 1 } else { held.tries };
+        let (rest, problem) = match ended {
+            Ended::Lost => return Ok(Moved::Not),
+            Ended::Paused => (Some(Duration::ZERO), None),
+            Ended::Unread(error) if tries < MAX_TRIES => {
+                let minutes = u64::try_from(tries).unwrap_or(1);
+                (Some(Duration::from_secs(60 * minutes)), Some(error))
+            }
+            Ended::Unread(_) | Ended::Through => (None, None),
+        };
+        let told_pages = (kind == SubscriberNotificationJobKind::IncidentCreated)
+            .then(|| told_pages(payload, &news.progress));
+        let has_ended = rest.is_none();
+        let record = record_of(
+            payload,
+            prepared,
+            deliveries(prepared, &news.progress, has_ended),
+        );
+        if let Some(rest) = rest {
+            let said = Said {
+                message: &record.message_under_way(),
+                told_pages,
+            };
+            let paused = held.pause(pool, of, &news, rest, said).await;
+            let is_paused = paused.map_err(failed)?;
+            return match problem {
+                Some(error) => Err(failed(error)),
+                None if is_paused => Ok(Moved::On),
+                None => Ok(Moved::Not),
+            };
+        }
+
+        let is_update =
+            kind.is_note_update() || kind == SubscriberNotificationJobKind::AnnouncementUpdated;
+        let sent_message = if is_update {
+            "Update notifications sent successfully to all subscribers."
+        } else {
+            "Notifications sent successfully to all subscribers."
+        };
+        let settlement = record.settlement();
+        let status = settlement.status();
+        let said = Said {
+            message: &record.status_message(sent_message),
+            told_pages,
+        };
+        // One that a blocked project cut short is sent on by Resend, as Retry sends on another.
+        let can_go_on = settlement == Settlement::FellShort
+            || (settlement == Settlement::Skipped && record.sent() > 0);
+        let ended = held.end(pool, of, &news, (status, can_go_on), said).await;
+        if !ended.map_err(failed)? {
+            return Ok(Moved::Not);
+        }
+        write_feed_entry(deps, kind, payload, &record).await;
+        // Retry of one that fell short sends it to every page that was not told, an added one too.
+        if kind == SubscriberNotificationJobKind::IncidentCreated
+            && settlement != Settlement::FellShort
+        {
+            queue_again_for_added_pages(deps, payload, prepared, status).await;
+        }
+        Ok(Moved::Ended)
+    }
+}
+
+/// What a notification did so far on each page, in the order of `prepared`, and behind them the
+/// pages it was sent on that it does not go to any more. `has_ended`: a page that is not through
+/// was given up.
+fn deliveries(prepared: &PreparedSend, progress: &Progress, has_ended: bool) -> Vec<PageDelivery> {
+    let mut deliveries = Vec::with_capacity(prepared.pages.len());
+    for PreparedPage { page, send } in &prepared.pages {
+        let place = progress.get(&page.id);
+        deliveries.push(match (send, place) {
+            (Ok(_), place) => {
+                let nothing = || PageDelivery::to(&page.dashboard_name, None);
+                let mut told = place.map_or_else(nothing, |place| place.told.clone());
+                if has_ended && !place.is_some_and(Place::has_ended) {
+                    told.stop(Stopped::Failed);
+                }
+                told
+            }
+            // It was told until its settings turned that off. Nobody is missing there since.
+            (Err(_), Some(place)) if place.told.sent() > 0 => place.told.clone().without_failures(),
+            (Err(reason), _) => PageDelivery::passed_over(&page.dashboard_name, *reason),
+        });
+    }
+    let is_prepared = |id: &Uuid| prepared.pages.iter().any(|known| known.page.id == *id);
+    let left = progress
+        .iter()
+        .filter(|(id, place)| place.told.sent() > 0 && !is_prepared(id));
+    deliveries.extend(left.map(|(_, place)| place.told.clone().without_failures()));
+    deliveries
+}
+
+/// The pages whose subscribers were all told of a new incident, by this notification or one
+/// before it.
+fn told_pages(payload: &EventNotificationPayload, progress: &Progress) -> Vec<String> {
+    let told = progress.iter().filter(|(_, place)| place.is_told());
+    let mut pages: Vec<String> = payload.already_notified_pages.iter().cloned().collect();
+    pages.extend(told.map(|(id, _)| id.to_string()));
+    pages.sort();
+    pages
+}
+
+/// Reads the notification of `kind` that has waited longest: one that is queued, or one that is
+/// under way and that no turn has. One that is due later is not read, and neither is one whose
+/// original is under way. Not those of the records `$3`, nor any of the projects `$4`.
+fn waiting_query(kind: SubscriberNotificationJobKind) -> String {
+    let meta = kind.meta();
+    let published = if meta.requires_published {
+        r#"AND it."isPublished" = TRUE"#
+    } else {
+        ""
+    };
+    let should_notify = meta
+        .should_notify_col
+        .map(|column| format!(r#"AND COALESCE(it."{column}", FALSE) = TRUE"#))
+        .unwrap_or_default();
+    let (original, original_has_ended) = match meta.create_status_col_for_update {
+        Some(column) => (
+            format!(r#"it."{column}""#),
+            format!(r#"AND it."{column}" IS DISTINCT FROM 'InProgress'"#),
+        ),
+        None => ("NULL::text".to_owned(), String::new()),
+    };
+    let has_no_told_page = if kind == SubscriberNotificationJobKind::IncidentCreated {
+        r#"it."statusPagesNotifiedOnCreation" = '[]'::jsonb"#
+    } else {
+        "NULL::boolean"
+    };
+    format!(
+        r#"SELECT it."_id", it."projectId", it."version", it."{status}" AS "status",
+                  it."{message}" AS "message", {original} AS "originalStatus",
+                  {has_no_told_page} AS "hasNoToldPage", kept."progress"
+           FROM "{table}" it
+           LEFT JOIN public."ou_subscriber_sendings" kept
+             ON kept."record_table" = $1 AND kept."status_column" = $2
+            AND kept."record_id" = it."_id"
+           WHERE it."deletedAt" IS NULL
+             AND it."{status}" IN ('Pending', 'InProgress')
+             AND ((it."{status}" = 'Pending' {should_notify})
+                  OR (it."{status}" = 'InProgress' AND kept."id" IS NOT NULL
+                      AND kept."ended_at" IS NULL))
+             AND (kept."id" IS NULL OR kept."free_at" <= now())
+             {original_has_ended}
+             {published}
+             {due}
+             AND NOT (it."_id" = ANY($3::uuid[]))
+             AND NOT (it."projectId" = ANY($4::uuid[]))
+           ORDER BY COALESCE(kept."free_at", it."createdAt"), it."_id"
+           LIMIT 1"#,
+        table = meta.table,
+        status = meta.status_col,
+        message = meta.msg_col,
+        due = is_due(kind, "$5").unwrap_or_default(),
+    )
 }
 
 /// The condition that the time of a row of `kind` has come, which the parameter `now` gives: an
@@ -158,341 +650,6 @@ async fn skip_disabled_pending_rows(
             tracing::warn!(table = meta.table, %error, "Notifications that are turned off could not be marked as skipped");
         }
     }
-}
-
-/// The row a page of rows ended with: when it was made, and its id.
-type LastRead = (DateTime<Utc>, Uuid);
-
-/// The next rows that wait to be told and are due, the oldest first, those after `after`. One
-/// that is due later is not among them, and takes the place of none that is due now.
-async fn select_pending_subscriber_event_rows(
-    pool: &PgPool,
-    kind: SubscriberNotificationJobKind,
-    now: DateTime<Utc>,
-    after: Option<LastRead>,
-) -> Result<Vec<PgRow>, HandlerError> {
-    let meta = kind.meta();
-    let published_pred = if meta.requires_published {
-        r#"AND "isPublished" = TRUE"#
-    } else {
-        ""
-    };
-    let should_pred = match meta.should_notify_col {
-        Some(col) => format!(r#"AND COALESCE("{col}", FALSE) = TRUE"#),
-        None => String::new(),
-    };
-    let create_col_select = match meta.create_status_col_for_update {
-        Some(col) => format!(r#", "{col}" AS "createStatus""#),
-        None => r#", NULL::text AS "createStatus""#.to_string(),
-    };
-    let is_due = is_due(kind, "$4");
-    let select_sql = format!(
-        r#"SELECT "_id", "projectId", "version", "createdAt"{create_col_select}
-           FROM "{table}"
-           WHERE "deletedAt" IS NULL
-             AND "{status}" = 'Pending'
-             {should_pred}
-             {published_pred}
-             {due_pred}
-             AND ($2::timestamptz IS NULL OR ("createdAt", "_id") > ($2, $3))
-           ORDER BY "createdAt" ASC, "_id" ASC
-           LIMIT $1"#,
-        table = meta.table,
-        status = meta.status_col,
-        due_pred = is_due.as_deref().unwrap_or_default(),
-    );
-
-    let mut select = sqlx::query(sqlx::AssertSqlSafe(select_sql.as_str()))
-        .bind(BATCH_LIMIT)
-        .bind(after.map(|(created_at, _)| created_at))
-        .bind(after.map(|(_, id)| id));
-    if is_due.is_some() {
-        select = select.bind(now);
-    }
-    select.fetch_all(pool).await.map_err(failed)
-}
-
-/// Everything that waits to be told and is due, the oldest first, read a page at a time.
-fn pending_rows<'a>(
-    ctx: &'a PendingSubscriberEventRunContext<'a>,
-) -> impl Stream<Item = Result<PgRow, HandlerError>> + 'a {
-    // What the next page comes after: nothing for the first one, and none after the last one.
-    let first: Option<Option<LastRead>> = Some(None);
-    stream::try_unfold(first, move |next| async move {
-        let Some(after) = next else {
-            return Ok(None);
-        };
-        let rows =
-            select_pending_subscriber_event_rows(&ctx.deps.pool, ctx.kind, ctx.now, after).await?;
-        let last = match rows.last() {
-            Some(row) => Some((
-                row.try_get("createdAt").map_err(failed)?,
-                row.try_get("_id").map_err(failed)?,
-            )),
-            None => None,
-        };
-        let is_full = i64::try_from(rows.len()).is_ok_and(|rows| rows >= BATCH_LIMIT);
-        let next = is_full.then_some(last);
-        Ok(Some((stream::iter(rows).map(Ok), next)))
-    })
-    .try_flatten()
-}
-
-/// How many rows of a run are sent at once.
-struct Turns {
-    of_projects: Mutex<HashMap<Uuid, Arc<Places>>>,
-    of_one_project: usize,
-    of_all: Places,
-}
-
-impl Turns {
-    /// Tells of `row` when its turn comes, unless the run's time is up by then.
-    async fn tell(
-        &self,
-        ctx: &PendingSubscriberEventRunContext<'_>,
-        row: Result<PgRow, HandlerError>,
-    ) -> Result<(), HandlerError> {
-        let row = row?;
-        let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
-        let of_project = {
-            let mut of_projects = self.of_projects.lock();
-            let places = of_projects
-                .entry(project_id)
-                .or_insert_with(|| Arc::new(Places::new(self.of_one_project)));
-            Arc::clone(places)
-        };
-        let _of_project = of_project.acquire().await.map_err(failed)?;
-        let _of_all = self.of_all.acquire().await.map_err(failed)?;
-        if ctx.deadline.has_passed() {
-            return Ok(());
-        }
-        boxed(|| process_pending_subscriber_event_row(ctx, row)).await
-    }
-}
-
-struct PendingSubscriberEventRunContext<'a> {
-    deps: &'a ExecutorDeps,
-    dispatcher: &'a ChannelDispatcher,
-    semaphore: &'a Semaphore,
-    deadline: &'a JobDeadline,
-    kind: SubscriberNotificationJobKind,
-    meta: JobMetadata,
-    job_name: &'a str,
-    max_per_project: usize,
-    now: DateTime<Utc>,
-    processed: &'a AtomicU64,
-}
-
-async fn process_pending_subscriber_event_row(
-    ctx: &PendingSubscriberEventRunContext<'_>,
-    row: PgRow,
-) -> Result<(), HandlerError> {
-    let PendingSubscriberEventRunContext {
-        deps,
-        semaphore,
-        kind,
-        meta,
-        job_name,
-        max_per_project,
-        now,
-        processed,
-        ..
-    } = *ctx;
-    let id: Uuid = row.try_get("_id").map_err(failed)?;
-    let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
-    let version: i32 = row.try_get("version").unwrap_or(1);
-    let create_status: Option<String> = row.try_get("createStatus").ok().flatten();
-
-    // Update-vs-Create coordination (Jobs #4, #8, #13, #16).
-    if let Some(ref c_st) = create_status {
-        if c_st == "InProgress" {
-            // Leave Pending while original post is still sending.
-            return Ok(());
-        }
-        if c_st == "Pending" {
-            let reason = "Subscribers have not been notified about the original post yet.";
-            if skip_pending_row(&deps.pool, meta, id, version, reason)
-                .await
-                .map_err(failed)?
-            {
-                processed.fetch_add(1, Ordering::Relaxed);
-            }
-            return Ok(());
-        }
-    }
-
-    // All that the message needs is read before the row is claimed: what cannot be read now is
-    // read again by the next run, and nobody was sent anything.
-    let payload = load_event_payload(&deps.pool, kind, id, project_id, now).await;
-    let Some(payload) = payload.map_err(failed)? else {
-        // Hidden, private, unpublished postmortem, future announcement, or zero monitors.
-        let reason = reason_to_skip(&deps.pool, kind, id, now)
-            .await
-            .map_err(failed)?;
-        let Some(reason) = reason else {
-            return Ok(());
-        };
-        if skip_pending_row(&deps.pool, meta, id, version, reason)
-            .await
-            .map_err(failed)?
-        {
-            processed.fetch_add(1, Ordering::Relaxed);
-        }
-        return Ok(());
-    };
-
-    // Per-project fairness slot (`SubscriberNotificationRunLimit.takeProjectSlot`, #14693):
-    // at most SUBSCRIBER_NOTIFICATION_MAX_CONCURRENT_SENDS_PER_PROJECT notifications
-    // of one project are sent at once; excess notifications stay Pending while other
-    // projects proceed immediately.
-    let permit = match take_project_slot(semaphore, job_name, project_id, max_per_project).await {
-        ProjectSlotOutcome::Acquired(permit) => permit,
-        ProjectSlotOutcome::Busy => return Ok(()),
-    };
-    let sent = send_event(ctx, &payload, id, version).await;
-    release_project_slot(semaphore, permit, job_name, project_id).await;
-    if sent? {
-        processed.fetch_add(1, Ordering::Relaxed);
-    }
-    Ok(())
-}
-
-/// Sends the notification of the row `id`, settles the row and writes the feed. Whether this run
-/// was the one to send it.
-async fn send_event(
-    ctx: &PendingSubscriberEventRunContext<'_>,
-    payload: &EventNotificationPayload,
-    id: Uuid,
-    version: i32,
-) -> Result<bool, HandlerError> {
-    let (deps, kind, meta) = (ctx.deps, ctx.kind, ctx.meta);
-    let prepared = prepare_send(deps, kind, payload).await.map_err(failed)?;
-    // Atomic hook-free CAS claim: Pending -> InProgress (preserving version).
-    if !claim_pending_row(&deps.pool, meta, id, version, ctx.now)
-        .await
-        .map_err(failed)?
-    {
-        return Ok(false);
-    }
-    let record = deliver_event_to_subscribers(
-        deps,
-        ctx.dispatcher,
-        kind,
-        payload,
-        &prepared,
-        ChatClients::default(),
-        ctx.deadline,
-    )
-    .await;
-    let is_update =
-        kind.is_note_update() || kind == SubscriberNotificationJobKind::AnnouncementUpdated;
-    let sent_message = if is_update {
-        "Update notifications sent successfully to all subscribers."
-    } else {
-        "Notifications sent successfully to all subscribers."
-    };
-    // Only a new incident remembers the pages that were told.
-    let retries_only_missed = kind == SubscriberNotificationJobKind::IncidentCreated;
-    let message = record.status_message(sent_message, retries_only_missed);
-    let status = record.settlement().status();
-    if kind == SubscriberNotificationJobKind::IncidentCreated {
-        record_told_pages(&deps.pool, id, &record.told_pages).await;
-    }
-    let settled = settle_notification_status(&deps.pool, meta, id, status, &message).await;
-    write_feed_entry(deps, kind, payload, &record).await;
-    settled.map_err(failed)?;
-    // Retry of one that fell short sends it to every page that was not told, an added one too.
-    if kind == SubscriberNotificationJobKind::IncidentCreated
-        && record.settlement() != Settlement::FellShort
-    {
-        queue_again_for_added_pages(deps, payload, &prepared, status).await;
-    }
-    Ok(true)
-}
-
-async fn claim_pending_row(
-    pool: &PgPool,
-    meta: JobMetadata,
-    id: Uuid,
-    version: i32,
-    now: DateTime<Utc>,
-) -> Result<bool, sqlx::Error> {
-    let claimed_set = match meta.claimed_at_col {
-        Some(col) => format!(r#", "{col}" = $3"#),
-        None => String::new(),
-    };
-    let sql = format!(
-        r#"UPDATE "{table}"
-           SET "{status}" = 'InProgress'{claimed_set},
-               "updatedAt" = NOW()
-           WHERE "_id" = $1
-             AND "version" = $2
-             AND "{status}" = 'Pending'
-             AND "deletedAt" IS NULL"#,
-        table = meta.table,
-        status = meta.status_col,
-    );
-    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(id)
-        .bind(version);
-    if meta.claimed_at_col.is_some() {
-        query = query.bind(now);
-    }
-    let res = query.execute(pool).await?;
-    if res.rows_affected() == 1 {
-        if let Some((upd_status_col, upd_msg_col)) = meta.also_skip_update_col {
-            let skip_upd = format!(
-                r#"UPDATE "{table}"
-                   SET "{upd_status_col}" = 'Skipped',
-                       "{upd_msg_col}" = 'Covered by original note notification.',
-                       "updatedAt" = NOW()
-                   WHERE "_id" = $1
-                     AND "{upd_status_col}" = 'Pending'
-                     AND "deletedAt" IS NULL"#,
-                table = meta.table,
-            );
-            let _ = sqlx::query(sqlx::AssertSqlSafe(skip_upd.as_str()))
-                .bind(id)
-                .execute(pool)
-                .await;
-        }
-        Ok(true)
-    } else {
-        Ok(false)
-    }
-}
-
-async fn settle_notification_status(
-    pool: &PgPool,
-    meta: JobMetadata,
-    id: Uuid,
-    status: &str,
-    message: &str,
-) -> Result<(), sqlx::Error> {
-    let sql = format!(
-        r#"UPDATE "{table}" it
-           SET "{status}" = $2, "{message}" = $3, "updatedAt" = NOW()
-           FROM "{table}" was
-           WHERE it."_id" = $1 AND was."_id" = it."_id" AND it."deletedAt" IS NULL
-           RETURNING was."{status}" IS DISTINCT FROM it."{status}",
-                     was."{message}" IS DISTINCT FROM it."{message}""#,
-        table = meta.table,
-        status = meta.status_col,
-        message = meta.msg_col,
-    );
-    let is_new: Option<(bool, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
-        .bind(id)
-        .bind(status)
-        .bind(message)
-        .fetch_optional(pool)
-        .await?;
-    let (status, message) = is_new.unwrap_or_default();
-    let changed: Vec<&str> = [(meta.status_col, status), (meta.msg_col, message)]
-        .into_iter()
-        .filter_map(|(column, is_new)| is_new.then_some(column))
-        .collect();
-    announce_update(meta.table, &[id], &changed).await;
-    Ok(())
 }
 
 /// What the notification `kind` of the row `id` tells its subscribers. `None` when there is

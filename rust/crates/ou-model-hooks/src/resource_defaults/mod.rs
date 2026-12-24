@@ -25,6 +25,7 @@ mod status_page_users;
 mod subscriber_contacts;
 mod subscriber_notifications;
 mod subscribers_roles;
+mod subscribers_told_again;
 #[cfg(test)]
 mod tests;
 mod workspace_rule_updates;
@@ -41,6 +42,7 @@ pub use status_page_users::*;
 pub use subscriber_contacts::*;
 pub use subscriber_notifications::*;
 pub use subscribers_roles::*;
+pub use subscribers_told_again::*;
 
 pub(super) use crate::archivable_value_guard::same_text;
 pub(super) use crate::cache_generations::{bump_cache_generations, DEFAULT_GENERATION_TTL};

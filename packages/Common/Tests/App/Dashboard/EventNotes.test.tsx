@@ -365,6 +365,7 @@ import {
   PrivateRecordScopeContext,
 } from "../../../UI/Utils/PrivateRecordScope";
 import StatusPageSubscriberNotificationStatus from "../../../Types/StatusPage/StatusPageSubscriberNotificationStatus";
+import SubscriberNotificationResend from "../../../Types/StatusPage/SubscriberNotificationResend";
 import SubscriberUpdateNotification from "../../../Types/StatusPage/SubscriberUpdateNotification";
 import PrivateRecordPublicNotes, {
   PrivateRecordKind,
@@ -2716,6 +2717,48 @@ describe("event notes: subscriber notifications", () => {
     });
   });
 
+  test.each([false, true])(
+    "an update notification whose Retry goes on can be sent to everybody again: %s",
+    async (isToEverybody: boolean) => {
+      seedPublicNotes();
+      tableOf(IncidentPublicNote).find((note: Row) => {
+        return note["_id"] === noteId(3);
+      })!["subscriberNotificationStatusMessageOnNoteUpdated"] =
+        `Update bounced. ${SubscriberNotificationResend.retryGoesOnMessage}`;
+      await renderPublic();
+
+      fireEvent.click(
+        within(card("Investigating reports")).getByTestId(
+          "note-update-notification-status",
+        ),
+      );
+      const dialog: HTMLElement = screen.getByRole("dialog", {
+        name: "Update notification",
+      });
+      const box: HTMLElement = within(dialog).getByTestId(
+        "note-notification-retry-to-everybody",
+      );
+      expect(box).not.toBeChecked();
+
+      if (isToEverybody) {
+        fireEvent.click(box);
+      }
+
+      await act(async () => {
+        fireEvent.click(within(dialog).getByText("Retry notification"));
+      });
+
+      expect(
+        (updateByIdMock.mock.calls[0]![0] as { miscDataProps?: JSONObject })
+          .miscDataProps,
+      ).toEqual(
+        isToEverybody
+          ? { sendNotificationToAllSubscribersAgain: true }
+          : undefined,
+      );
+    },
+  );
+
   test("a refused retry keeps the dialog open with the reason", async () => {
     seedPublicNotes();
     await renderPublic();
@@ -3315,7 +3358,7 @@ describe("event notes: sending a note's notification again", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  test("a failed note offers Retry, which says a note goes to every page again", async () => {
+  test("a failed note whose message doesn't say whom Retry reaches goes to every page again", async () => {
     seedPublicNotes();
     await renderPublic(withResend());
 
@@ -3340,7 +3383,10 @@ describe("event notes: sending a note's notification again", () => {
 
     expect(
       within(confirm).getByTestId("note-notification-resend-description"),
-    ).toHaveTextContent(SubscriberNotificationResendCopy.noteRetryDescription);
+    ).toHaveTextContent(SubscriberNotificationResendCopy.noteResendDescription);
+    expect(
+      within(confirm).queryByTestId("note-notification-retry-to-everybody"),
+    ).toBeNull();
     expect(within(confirm).getByTestId("resend-audience")).toBeVisible();
 
     await act(async () => {
@@ -3353,6 +3399,66 @@ describe("event notes: sending a note's notification again", () => {
       (updateByIdMock.mock.calls[0]![0] as { id: ObjectID }).id.toString(),
     ).toBe(noteId(2));
   });
+
+  test.each([false, true])(
+    "Retry goes on with those who were not sent the note, or to everybody again: %s",
+    async (isToEverybody: boolean) => {
+      seedPublicNotes();
+      tableOf(IncidentPublicNote).find((note: Row) => {
+        return note["_id"] === noteId(2);
+      })!["subscriberNotificationStatusMessage"] =
+        `The SMTP relay refused. ${SubscriberNotificationResend.retryGoesOnMessage}`;
+      await renderPublic(withResend());
+
+      const details: HTMLElement = openPostedStatus("Identified.");
+      // It is asked where the choice is confirmed.
+      expect(
+        within(details).queryByTestId("note-notification-retry-to-everybody"),
+      ).toBeNull();
+
+      fireEvent.click(
+        within(details).getByText(
+          SubscriberNotificationResendCopy.retryNoteNotificationButton,
+        ),
+      );
+
+      const confirm: HTMLElement = screen.getByRole("dialog", {
+        name: SubscriberNotificationResendCopy.retryConfirmTitle,
+      });
+      const description: HTMLElement = within(confirm).getByTestId(
+        "note-notification-resend-description",
+      );
+      expect(description).toHaveTextContent(
+        SubscriberNotificationResendCopy.noteRetryDescription,
+      );
+
+      if (isToEverybody) {
+        fireEvent.click(
+          within(confirm).getByTestId("note-notification-retry-to-everybody"),
+        );
+        expect(description).toHaveTextContent(
+          SubscriberNotificationResendCopy.noteResendDescription,
+        );
+      }
+
+      await act(async () => {
+        fireEvent.click(
+          within(confirm).getByText(
+            SubscriberNotificationResendCopy.retryButton,
+          ),
+        );
+      });
+
+      expect(
+        (updateByIdMock.mock.calls[0]![0] as { miscDataProps?: JSONObject })
+          .miscDataProps,
+      ).toEqual(
+        isToEverybody
+          ? { sendNotificationToAllSubscribersAgain: true }
+          : undefined,
+      );
+    },
+  );
 
   test("Cancel sends nothing", async () => {
     seedPublicNotes();

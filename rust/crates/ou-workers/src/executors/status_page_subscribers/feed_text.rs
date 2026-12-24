@@ -151,7 +151,7 @@ fn sentence(
             ),
             FellShort => (
                 "📧 **Subscriber Incident Created Notification Failed for some subscribers of ",
-                "**:\nNot every status page subscriber was sent the notification that this incident was created. Retry sends it to the status pages that were not sent it in full.",
+                "**:\nNot every status page subscriber was sent the notification that this incident was created. Retry sends it only to the subscribers who were not sent it yet.",
             ),
             Skipped => (NOT_SENT_FOR_THE_CREATION, "."),
         },

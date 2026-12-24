@@ -181,7 +181,11 @@ interface ProjectState {
 }
 
 let mockProjectStates: Record<string, Array<ProjectState>> = {};
-const updates: Array<{ id: string; data: Record<string, unknown> }> = [];
+const updates: Array<{
+  id: string;
+  data: Record<string, unknown>;
+  miscDataProps?: Record<string, unknown> | undefined;
+}> = [];
 
 // The record's timeline, in any order; the column naming the record.
 let timeline: Array<TimelineRow> = [];
@@ -204,8 +208,13 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
       updateById: async (data: {
         id: { toString: () => string };
         data: Record<string, unknown>;
+        miscDataProps?: Record<string, unknown> | undefined;
       }): Promise<void> => {
-        updates.push({ id: data.id.toString(), data: data.data });
+        updates.push({
+          id: data.id.toString(),
+          data: data.data,
+          miscDataProps: data.miscDataProps,
+        });
       },
       getList: async (read: ListRead): Promise<unknown> => {
         const projectStates: Array<ProjectState> | undefined =
@@ -274,6 +283,7 @@ import LessThanOrEqual from "../../../Types/BaseDatabase/LessThanOrEqual";
 import NotEqual from "../../../Types/BaseDatabase/NotEqual";
 import TimeRange from "../../../Types/Time/TimeRange";
 import StatusPageSubscriberNotificationStatus from "../../../Types/StatusPage/StatusPageSubscriberNotificationStatus";
+import SubscriberNotificationResend from "../../../Types/StatusPage/SubscriberNotificationResend";
 import Project from "../../../Models/DatabaseModels/Project";
 import Navigation from "../../../UI/Utils/Navigation";
 import ProjectUtil from "../../../UI/Utils/Project";
@@ -1060,6 +1070,43 @@ describe.each(SUBSCRIBER_PAGES)(
       ]);
       // The timeline reads its rows again, to show it pending.
       expect(recordedTimelineProps!.refreshToggle).not.toBe(refreshBefore);
+    });
+
+    test("asks for everybody again where the box beside Retry is ticked", async () => {
+      await renderPage(pageCase);
+
+      const row: TimelineRow = {
+        ...stateRow(pageCase, ROW_TWO, "Acknowledged", daysAgo(1), null),
+        id: new ObjectID(ROW_TWO),
+        subscriberNotificationStatus:
+          StatusPageSubscriberNotificationStatus.Failed,
+        subscriberNotificationStatusMessage:
+          SubscriberNotificationResend.retryGoesOnMessage,
+      };
+
+      render(
+        <div data-testid="entry-details">
+          {recordedTimelineProps!.renderEntryDetails!(row, () => {})}
+        </div>,
+      );
+
+      fireEvent.click(
+        within(screen.getByTestId("entry-details")).getByRole("button", {
+          name: "more details",
+        }),
+      );
+      fireEvent.click(
+        screen.getByTestId("subscriber-notification-retry-to-everybody"),
+      );
+
+      await act(async (): Promise<void> => {
+        fireEvent.click(screen.getByTestId("modal-footer-submit-button"));
+      });
+
+      expect(updates).toHaveLength(1);
+      expect(updates[0]!.miscDataProps).toEqual({
+        sendNotificationToAllSubscribersAgain: true,
+      });
     });
   },
 );

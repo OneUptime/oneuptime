@@ -1,4 +1,5 @@
 import SubscriberNotificationResendCopy from "../../FeatureSet/Dashboard/src/Components/StatusPageSubscribers/SubscriberNotificationResendCopy";
+import SubscriberNotificationResend from "Common/Types/StatusPage/SubscriberNotificationResend";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -19,7 +20,10 @@ import { DASHBOARD_LANGUAGES } from "Common/Tests/Helpers/TranslatedLanguages";
  *     its public notes do, with the incident's audience in the confirmation;
  *     the episode and scheduled maintenance notes, the state timelines, the
  *     postmortem, the scheduled maintenance overview and announcements keep
- *     Retry after a failure only;
+ *     Retry after a failure only, and pass on whether it is to go to
+ *     everybody again;
+ *   - the words and the request the server and the dashboard share are the
+ *     same in both;
  *   - en.json maps each string to itself, and all sixteen other locales carry
  *     a real translation.
  */
@@ -68,6 +72,7 @@ describe("SubscriberNotificationResendCopy wiring", () => {
       "resendConfirmTitle",
       "retryConfirmTitle",
       "cancelButton",
+      "retryToAllSubscribersLabel",
     ]) {
       expect(source).toContain(`SubscriberNotificationResendCopy.${key}`);
     }
@@ -94,6 +99,7 @@ describe("SubscriberNotificationResendCopy wiring", () => {
       "resendConfirmTitle",
       "retryConfirmTitle",
       "cancelButton",
+      "retryToAllSubscribersLabel",
       "queueError",
     ]) {
       expect(source).toContain(`SubscriberNotificationResendCopy.${key}`);
@@ -130,6 +136,7 @@ describe("SubscriberNotificationResendCopy wiring", () => {
     for (const key of [
       "incidentCreatedResendDescription",
       "incidentCreatedRetryDescription",
+      "incidentCreatedRetryStartsOverDescription",
       "incidentCreatedRetryToAllStatusPagesLabel",
       "incidentCreatedResendToAllStatusPagesDescription",
     ]) {
@@ -198,6 +205,71 @@ describe("SubscriberNotificationResendCopy wiring", () => {
       expect(source).not.toContain("resendConfirmation");
     },
   );
+
+  test.each([
+    ["Components", "EventNotes", "EventNotes.tsx", 1],
+    ["Pages", "Incidents/View/StateTimeline.tsx", "", 1],
+    ["Pages", "Incidents/View/Postmortem.tsx", "", 1],
+    ["Pages", "ScheduledMaintenanceEvents/View/Index.tsx", "", 1],
+    ["Pages", "ScheduledMaintenanceEvents/View/StateTimeline.tsx", "", 1],
+    // The announcement's own notification, and the one about its update.
+    ["Pages", "StatusPages/AnnouncementView.tsx", "", 2],
+  ])(
+    "%s/%s/%s asks the server for everybody where that box is ticked",
+    (folder: string, file: string, rest: string, requests: number) => {
+      const source: string = readSource(folder, file, rest);
+
+      expect(
+        source.split(
+          "miscDataProps: SubscriberNotificationResend.getMiscDataProps({ isToAllSubscribers: options.isToAllStatusPages, }),",
+        ).length - 1,
+      ).toBe(requests);
+    },
+  );
+
+  test("the server writes and reads the same words", () => {
+    type ReadRustFunction = (...relativePath: Array<string>) => string;
+
+    const readRust: ReadRustFunction = (
+      ...relativePath: Array<string>
+    ): string => {
+      return fs.readFileSync(
+        path.join(
+          __dirname,
+          "..",
+          "..",
+          "..",
+          "..",
+          "rust",
+          "crates",
+          ...relativePath,
+        ),
+        "utf8",
+      );
+    };
+
+    expect(
+      readRust(
+        "ou-workers",
+        "src",
+        "executors",
+        "status_page_subscribers",
+        "sending.rs",
+      ).replace(/\s+/g, " "),
+    ).toContain(
+      `RETRY_GOES_ON: &str = "${SubscriberNotificationResend.retryGoesOnMessage}";`,
+    );
+    expect(
+      readRust(
+        "ou-model-hooks",
+        "src",
+        "resource_defaults",
+        "subscribers_told_again.rs",
+      ).replace(/\s+/g, " "),
+    ).toContain(
+      `SUBSCRIBERS_ALL_AGAIN_KEY: &str = "${SubscriberNotificationResend.toAllSubscribersMiscDataKey}";`,
+    );
+  });
 });
 
 describe("SubscriberNotificationResendCopy strings in the dashboard locales", () => {

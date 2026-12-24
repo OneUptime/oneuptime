@@ -355,7 +355,7 @@ Varje prenumerantavisering har en egen status, bredvid det den handlar om. För 
 | Status | På en offentlig anteckning | Vad det betyder |
 | --- | --- | --- |
 | **Sending Soon** | **Aviserar prenumeranter snart** | I kö. Jobbet som skickar den körs varje minut. |
-| **Notifications Being Sent** | **Aviserar prenumeranter** | Jobbet arbetar sig igenom prenumeranterna. |
+| **Notifications Being Sent** | **Aviserar prenumeranter** | Jobbet arbetar sig igenom prenumeranterna. Meddelandet säger hur många som har skickats hittills. |
 | **Aviseringar skickade** | **Prenumeranterna har aviserats** | Den har skickats. Se nedan vad det betyder. |
 | **Misslyckades** | **Aviseringen misslyckades** | Inte alla prenumeranter fick den, eller så stoppades utskicket. Meddelandet säger vad som skickades och vad **Försök igen** gör. |
 | **Notifications skipped.** | **Prenumeranterna har inte aviserats** | Inget skulle skickas, till exempel för att incidenten är dold på statussidor. Meddelandet säger varför. |
@@ -366,25 +366,25 @@ Varje avisering räknas meddelande för meddelande, vare sig den gäller en inci
 
 - **Ett meddelande räknas som skickat** när e-postservern eller SMS-leverantören har tagit emot det, eller när slutpunkten hos Slack, Microsoft Teams eller webhooken har svarat. "Skickat" är så långt OneUptime kan se: en e-postserver kan fortfarande studsa ett e-postmeddelande senare.
 - **Ett meddelande räknas som misslyckat** när det avvisas, när skickandet ger ett fel eller när det inte får något svar inom 4 minuter. Ett enda fel gör aviseringen **Misslyckades**; de andra prenumeranterna får den fortfarande.
-- **Alla prenumeranter nås.** En statussidas prenumeranter gås igenom fram till den sista, med 20 meddelanden på väg samtidigt. En avisering slutar starta nya meddelanden 20 minuter efter att den startade: statussidorna och prenumeranterna den inte nådde till dess listas som inte skickade, och den markeras som **Misslyckades**.
+- **Alla prenumeranter nås.** En statussidas prenumeranter gås igenom fram till den sista, med 20 meddelanden på väg samtidigt. Hur många de än är står aviseringen kvar som **Notifications Being Sent** tills var och en har haft sin tur. Den turas om med de andra aviseringarna som väntar, så den håller inte upp dem.
 - **Antalen registreras per statussida.** Statusmeddelandet listar för varje statussida hur många meddelanden som skickades och misslyckades i varje kanal, till exempel `Site 03: 41 email sent. Site 07: 16 email, 2 SMS sent; 2 email failed.` Posten **Prenumerantavisering skickad** i flödet för incidenten, episoden eller underhållet listar samma antal med ämnet som varje sidas e-postmeddelande skickades med. **Aviseringsloggar** på varje statussida visar varje meddelande.
 
 ### Utskick som avbröts
 
-Ett utskick vars server startar om eller slutar svara halvvägs kan inte slutföras, och inget annat skulle avgöra det. Därför markeras en avisering som fortfarande står på **Notifications Being Sent** efter 40 minuter, längre än något utskick får ta, som **Misslyckades**, med ett meddelande som börjar med `Interrupted:` och säger vad **Försök igen** kommer att göra. Det gäller alla aviseringar ovan, även schemalagt underhåll och meddelanden. Kontrollen körs var 5:e minut.
+Ett utskick vars server startar om eller slutar svara halvvägs fortsätter av sig självt med de prenumeranter som inte har fått det än. Bara ett meddelande som var på väg i det ögonblicket kan komma fram två gånger. En avisering som en tidigare version av OneUptime höll på att skicka när den stannade markeras som **Misslyckades** efter 40 minuter, med ett meddelande som börjar med `Interrupted:` och säger vad **Försök igen** kommer att göra.
 
 ### Försök igen och skicka igen
 
-**Försök igen** erbjuds på en avisering som **Misslyckades**. Den lägger tillbaka aviseringen i kön, och nästa körning av utskicksjobbet, inom en minut, skickar den igen. På en incident erbjuds det också att skicka igen efter att en avisering har gått ut: **Skicka meddelandet igen** på en offentlig anteckning, och **Skicka igen** på incidentens avisering om "skapad", på dess **Översikt**. Båda frågar först och listar statussidorna den skulle nå nu med ett antal "upp till" per kanal. Ingen av dem erbjuds på en avisering som hoppades över, eller medan en fortfarande står i kö eller håller på att skickas. Se [Incidentanteckningar, ägare och flöde](/docs/incidents/notes-owners-and-feed#när-en-offentlig-anteckning-faktiskt-når-prenumeranterna).
+**Försök igen** erbjuds på en avisering som **Misslyckades**. Den lägger tillbaka aviseringen i kön, och nästa körning av utskicksjobbet, inom en minut, skickar den till de prenumeranter som inte har fått den än. På en incident erbjuds det också att skicka igen efter att en avisering har gått ut: **Skicka meddelandet igen** på en offentlig anteckning, och **Skicka igen** på incidentens avisering om "skapad", på dess **Översikt**. Båda frågar först och listar statussidorna den skulle nå nu med ett antal "upp till" per kanal. Ingen av dem erbjuds på en avisering som hoppades över, eller medan en fortfarande står i kö eller håller på att skickas. Se [Incidentanteckningar, ägare och flöde](/docs/incidents/notes-owners-and-feed#när-en-offentlig-anteckning-faktiskt-når-prenumeranterna).
 
-En avisering som skickas igen skickas som läget är när den går ut: till de statussidor den når då, och till deras prenumeranter då. För en incident betyder det att sidorna som sedan dess har lagts till i eller tagits bort från dess omfång räknas, liksom de personer som har registrerat eller avregistrerat sig sedan dess.
+En avisering som skickas igen skickas som läget är när den går ut: till de statussidor den når då, och till deras prenumeranter då. För en incident betyder det att sidorna som sedan dess har lagts till i eller tagits bort från dess omfång räknas, liksom de personer som har registrerat eller avregistrerat sig sedan dess. **Försök igen** fortsätter där utskicket stannade, så någon som har börjat prenumerera sedan dess får den kanske inte; **Skicka igen** når även den personen.
 
-**Förloppet sparas per statussida, inte per prenumerant.**
+**Vem som har fått en avisering sparas för varje prenumerant** i 30 dagar efter att den misslyckades. Därefter börjar **Försök igen** om från början, och statusmeddelandet säger det.
 
-- **Incidentens avisering om "skapad"** registrerar varje statussida när alla dess prenumeranter har fått den, och **Försök igen** hoppar över de sidorna. En sida där ett meddelande misslyckades, eller där utskicket stoppades halvvägs, får den igen i sin helhet, så prenumeranterna på den sidan som redan fick den får den en gång till. För att skicka den till alla sidor igen använder du **Skicka igen till alla sidor** (se [Lägga till statussidor](/docs/status-pages/one-status-page-per-audience#lägga-till-statussidor)).
-- **Alla andra aviseringar** — en tillståndsändring, en offentlig anteckning, en efteranalys och de för episoder, underhållshändelser och meddelanden — har ingen sådan registrering. **Försök igen** skickar den igen till alla statussidor, även till de prenumeranter som redan fick den.
+- **Försök igen** skickar den bara till de prenumeranter som inte har fått den än: de vars meddelande misslyckades, och de som utskicket inte hade kommit till. För en incident skickas den även till sidorna som har lagts till sedan dess.
+- **För att skicka den till alla igen**, till exempel efter att du har rättat en mall, kryssar du i **Skicka det igen till alla prenumeranter, även dem som redan har fått det** bredvid **Försök igen**. För incidentens avisering om "skapad" är det **Skicka igen till alla sidor** (se [Lägga till statussidor](/docs/status-pages/one-status-page-per-audience#lägga-till-statussidor)). Via API:et lägger du till `"miscDataProps": {"sendNotificationToAllSubscribersAgain": true}` i uppdateringen som sätter aviseringens status till `Pending`.
 
-För en incident som är begränsad till vissa statussidor gäller regeln om ett e-postmeddelande eller SMS per person inom varje utskick, så ett nytt försök, som är ett eget utskick, kan nå någon som fick det första. Se [Ett e-postmeddelande per person](/docs/status-pages/one-status-page-per-audience#ett-e-postmeddelande-per-person).
+För en incident som är begränsad till vissa statussidor gäller regeln om ett e-postmeddelande eller SMS per person för en avisering och dess nya försök tillsammans. Se [Ett e-postmeddelande per person](/docs/status-pages/one-status-page-per-audience#ett-e-postmeddelande-per-person).
 
 ## E-postrapporter
 

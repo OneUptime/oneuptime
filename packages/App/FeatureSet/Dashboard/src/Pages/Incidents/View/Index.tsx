@@ -1010,8 +1010,8 @@ const IncidentView: FunctionComponent<
 
   /*
    * Sends the incident-created notification again. Retry after a failure
-   * puts it back to Pending, and the server keeps its record of the status
-   * pages already reached, so the send resumes after them. Resend after a
+   * puts it back to Pending, and the server goes on with the subscribers who
+   * were not sent it (SubscriberNotificationResend). Resend after a
    * success - and Retry with "every status page" ticked - asks the server to
    * send it to every page again (IncidentCreatedResend), which empties that
    * record in the same write.
@@ -2073,6 +2073,8 @@ const IncidentView: FunctionComponent<
                                             SubscriberNotificationResendCopy.incidentCreatedResendDescription,
                                           retryDescription:
                                             SubscriberNotificationResendCopy.incidentCreatedRetryDescription,
+                                          retryStartsOverDescription:
+                                            SubscriberNotificationResendCopy.incidentCreatedRetryStartsOverDescription,
                                           retryToAllStatusPagesLabel:
                                             SubscriberNotificationResendCopy.incidentCreatedRetryToAllStatusPagesLabel,
                                           retryToAllStatusPagesDescription:

@@ -10,6 +10,7 @@ import IconProp from "Common/Types/Icon/IconProp";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import StatusPageSubscriberNotificationStatus from "Common/Types/StatusPage/StatusPageSubscriberNotificationStatus";
+import SubscriberNotificationResend from "Common/Types/StatusPage/SubscriberNotificationResend";
 import SubscriberUpdateNotification from "Common/Types/StatusPage/SubscriberUpdateNotification";
 import ErrorMessageText from "Common/UI/Components/ErrorMessage/ErrorMessageText";
 import { FormType } from "Common/UI/Components/Forms/ModelForm";
@@ -57,6 +58,7 @@ import {
 import NoteCard, { NoteActionGate } from "./NoteCard";
 import { NoteResendConfirmation } from "./NoteNotificationBadge";
 import SubscriberNotificationResendCopy from "../StatusPageSubscribers/SubscriberNotificationResendCopy";
+import { ResendNotificationOptions } from "../StatusPageSubscribers/SubscriberNotificationStatus";
 import {
   AUDIENCE_STYLES,
   NoteComposerValues,
@@ -1031,9 +1033,11 @@ function EventNotes<TNote extends BaseModel>(
   const resendNotification: (
     note: TNote,
     kind: "posted" | "update",
+    options: ResendNotificationOptions,
   ) => Promise<void> = async (
     note: TNote,
     kind: "posted" | "update",
+    options: ResendNotificationOptions,
   ): Promise<void> => {
     const noteId: string | null = getNoteId(note as NoteRecord);
 
@@ -1058,6 +1062,9 @@ function EventNotes<TNote extends BaseModel>(
                 subscriberNotificationStatusMessageOnNoteUpdated:
                   SubscriberUpdateNotification.resendQueuedMessage,
               },
+        miscDataProps: SubscriberNotificationResend.getMiscDataProps({
+          isToAllSubscribers: options.isToAllStatusPages,
+        }),
       });
     } catch (err) {
       throw new Error(API.getFriendlyMessage(err));
@@ -1309,15 +1316,23 @@ function EventNotes<TNote extends BaseModel>(
                       }}
                       onRetryPostedNotification={
                         canResendPostedNotification
-                          ? () => {
-                              return resendNotification(note, "posted");
+                          ? (options: ResendNotificationOptions) => {
+                              return resendNotification(
+                                note,
+                                "posted",
+                                options,
+                              );
                             }
                           : undefined
                       }
                       onRetryUpdateNotification={
                         canResendUpdateNotification
-                          ? () => {
-                              return resendNotification(note, "update");
+                          ? (options: ResendNotificationOptions) => {
+                              return resendNotification(
+                                note,
+                                "update",
+                                options,
+                              );
                             }
                           : undefined
                       }
