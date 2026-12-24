@@ -3,16 +3,24 @@
 //! `OnCallJoinNotices` and `OnCallLeaveNotices`).
 
 use crate::on_call_world::{
-    Level, OnCallWorld, TestResult, ADA, BOB, CAT, DAN, EVE, PROJECT, TEAM,
+    without_links, Level, OnCallWorld, TestResult, ADA, BOB, CAT, DAN, EVE, PROJECT, TEAM,
 };
+use crate::schedule_handoff_pg::{said_of, Said};
+use chrono::{DateTime, Duration, DurationRound, SecondsFormat, Utc};
 use ou_auth::pg_store::PgIdentityStore;
 use ou_auth::store::IdentityStore as _;
 use ou_auth::{AuthConfig, HttpProtocol};
+use ou_db_pg::testing::RecordedChannels;
+use ou_db_pg::workspace_messaging::{
+    WorkspaceAccount, WorkspaceMessaging, WorkspaceType, WorkspaceUpdateKind,
+};
 use ou_db_pg::{
     find_table, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
 };
 use ou_domain_core::hooks::{register_model_hooks_with_deps, CoreHookDeps};
+use ou_domain_incidents::node_dates::dates_in_timezones;
 use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
+use ou_notifications::workspace_message_time::date_and_time_in_zone;
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
@@ -109,6 +117,29 @@ async fn on_call(world: &OnCallWorld, name: &str, person: Uuid) -> TestResult<Uu
     )
     .bind(schedule)
     .bind(person)
+    .execute(&world.pool)
+    .await?;
+    Ok(schedule)
+}
+
+/// The schedule `name`, in which `on_call` has the shift until `until` and `next` the one after.
+async fn shift(
+    world: &OnCallWorld,
+    name: &str,
+    [on_call, next]: [Uuid; 2],
+    until: DateTime<Utc>,
+) -> TestResult<Uuid> {
+    let schedule = world.schedule(name, &[on_call, next]).await?;
+    sqlx::query(
+        r#"UPDATE "OnCallDutyPolicySchedule"
+           SET "currentUserIdOnRoster" = $2, "nextUserIdOnRoster" = $3,
+               "rosterHandoffAt" = $4, "rosterNextStartAt" = $4
+           WHERE "_id" = $1"#,
+    )
+    .bind(schedule)
+    .bind(on_call)
+    .bind(next)
+    .bind(until)
     .execute(&world.pool)
     .await?;
     Ok(schedule)
@@ -216,6 +247,131 @@ async fn whoever_accepts_an_invitation_is_told_which_policies_page_them_now() ->
     let because = "You have joined the team Billing, so this on-call policy pages you from now on.";
     assert!(read.contains(because), "{read}");
     assert!(!read.contains("Level 2"), "{read}");
+    Ok(())
+}
+
+/// Eve was only invited while she has the shift of one schedule and the next one of another: the
+/// channels of the policies that page them heard that nobody is paged. They hear once that she
+/// joined, and nothing of a team she joins later.
+#[tokio::test]
+async fn a_policys_channels_are_told_who_joined_the_project_during_their_shift() -> TestResult {
+    let world = ou_testkit::or_skip!(OnCallWorld::new().await?);
+    let account = WorkspaceAccount {
+        id: "U0EVE".to_string(),
+        name: Some("eve.curie".to_string()),
+        connected_as: None,
+    };
+    let channels = Arc::new(RecordedChannels::connected_to(
+        vec![WorkspaceType::Slack, WorkspaceType::Mattermost],
+        vec![(EVE.to_string(), WorkspaceType::Slack, account)],
+    ));
+    world
+        .chats
+        .fill(Arc::clone(&channels) as Arc<dyn WorkspaceMessaging>);
+    let teams = Teams::of(&world)?;
+    let backend = world.team("Backend", &[]).await?;
+    let support = world.team("Support", &[]).await?;
+    let until = (Utc::now() + Duration::days(2)).duration_trunc(Duration::minutes(1))?;
+    let primary = shift(&world, "Primary", [EVE, BOB], until).await?;
+    let secondary = shift(&world, "Secondary", [BOB, EVE], until).await?;
+    // Who has the next shift of this one is told at the hand-off, which is due.
+    let ended = shift(&world, "Nights", [EVE, BOB], Utc::now()).await?;
+    let mut policies = Vec::new();
+    for (name, schedules) in [
+        // Two of its rules page the shift.
+        ("Payments", vec![primary, primary]),
+        ("Search", vec![secondary]),
+        ("Reports", vec![ended]),
+    ] {
+        let each: Vec<[Uuid; 1]> = schedules.into_iter().map(|schedule| [schedule]).collect();
+        let levels: Vec<Level<'_>> = each.iter().map(|one| level(&[], &[], one)).collect();
+        policies.push(world.policy_of(name, &levels).await?);
+    }
+    let [payments, search, reports] = policies[..] else {
+        return Err("three policies".into());
+    };
+
+    let invitation = teams.add(backend, EVE, false).await?;
+    world.told_of_policies().await?;
+    assert_eq!(channels.take(), []);
+    teams.accept(invitation).await?;
+    world.told_of_policies().await?;
+    let posted = channels.take();
+
+    let at = until.to_rfc3339_opts(SecondsFormat::Secs, true);
+    let in_slack = format!("{{{{DATE({at}, SHORT)}}}} at {{{{TIME({at})}}}}");
+    let elsewhere = date_and_time_in_zone(until, Some("UTC"), Utc::now()).into_string();
+    let on_call = |eve: &str, until: &str| {
+        format!("📞 {eve} has joined the project and is now on call for Payments until {until}")
+    };
+    let is_next = |eve: &str, from: &str| {
+        format!("➡️ {eve} has joined the project and is next on call for Search, from {from}.")
+    };
+    let (now_kind, next_kind) = (
+        WorkspaceUpdateKind::OnCallNow,
+        WorkspaceUpdateKind::OnCallNext,
+    );
+    // A channel hears it in the words its rules chose: with who takes over then or without, and
+    // with Eve mentioned or named.
+    let mut expected: Vec<Said> = Vec::new();
+    for (wants_next, then) in [(true, ", then Bob Kahn."), (false, ".")] {
+        for (is_mentioned, eve) in [(true, "<@U0EVE>"), (false, "@eve.curie")] {
+            expected.push((
+                vec![now_kind],
+                wants_next.then(|| vec![next_kind]),
+                (!wants_next).then(|| vec![next_kind]),
+                Some(is_mentioned),
+                on_call(eve, &in_slack) + then,
+                on_call("Eve Curie", &elsewhere) + then,
+            ));
+        }
+    }
+    let said = |policy: Uuid| -> Vec<Said> {
+        said_of(&posted, policy)
+            .into_iter()
+            .map(|(wanted, also, not, mentioning, slack, mattermost)| {
+                let [slack, mattermost] = [slack, mattermost].map(|words| without_links(&words));
+                (wanted, also, not, mentioning, slack, mattermost)
+            })
+            .collect()
+    };
+    assert_eq!(said(payments), expected);
+    let next: Said = (
+        vec![next_kind],
+        None,
+        None,
+        None,
+        is_next("@eve.curie", &in_slack),
+        is_next("Eve Curie", &elsewhere),
+    );
+    assert_eq!(said(search), [next]);
+    assert_eq!(said(reports), []);
+
+    // Each policy's feed says it too.
+    let in_feed = dates_in_timezones(until, &["UTC"], true).join("");
+    for (policy, says) in [
+        (
+            payments,
+            vec![on_call("**Eve Curie**", &in_feed) + ", then **Bob Kahn**."],
+        ),
+        (search, vec![is_next("**Eve Curie**", &in_feed)]),
+        (reports, Vec::new()),
+    ] {
+        let entries: Vec<String> = sqlx::query_scalar(
+            r#"SELECT "feedInfoInMarkdown" FROM "OnCallDutyPolicyFeed"
+               WHERE "onCallDutyPolicyId" = $1 AND "onCallDutyPolicyFeedEventType" = 'RosterHandoff'"#,
+        )
+        .bind(policy)
+        .fetch_all(&world.pool)
+        .await?;
+        let entries: Vec<String> = entries.iter().map(|entry| without_links(entry)).collect();
+        assert_eq!(entries, says);
+    }
+
+    // Every page reached Eve before she joined another team.
+    teams.add(support, EVE, true).await?;
+    world.told_of_policies().await?;
+    assert_eq!(channels.take(), []);
     Ok(())
 }
 

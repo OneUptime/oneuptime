@@ -12,11 +12,18 @@
 //! Each hears of a policy once, however many of its rules it is about. A job decides this
 //! ([`ou_auth::joined_and_left`]), and queues what it tells everybody in one go
 //! ([`policy_notices`](super::policy_notices)): one that fails and runs again tells nobody twice.
+//!
+//! Whoever joined the project while they are on call in a schedule, or next, is also told of to
+//! the policies that page it ([`handoff_posts`](super::handoff_posts)): the hand-off that put them
+//! there said that nothing pages them.
 
+use super::handoff_posts::{Handoff, JustJoined};
 use super::policy_notices::{named, rules_in_words, PolicyNotice};
 use super::schedule_handoff::{
-    db_err, join_names, read_members, read_policies_still_paging, rules_in_order, HandoffRule,
+    db_err, join_names, read_handoff_policies, read_members, read_policies_still_paging,
+    rules_in_order, HandoffRule,
 };
+use super::schedule_roster::read_stored_roster;
 use crate::hooks::open_policy_time_log_if_needed;
 use crate::state::{DomainError, OnCallStore};
 use chrono::{DateTime, Utc};
@@ -212,15 +219,26 @@ fn notice_of_leaving(project_id: Uuid, rules: &[&RuleOfTeam]) -> Option<PolicyNo
     })
 }
 
-/// What somebody who `joined` is told, one job for each policy. Their on-call time is logged from
-/// now on, where it is not yet: a sign-in accepts invitations without the hooks that do that.
+/// What follows when somebody joined, or left.
+#[derive(Debug, Default)]
+pub(crate) struct News {
+    /// What people are told of the policies, one job for each of both.
+    pub(crate) notices: Vec<EnqueueJob>,
+    /// What the policies are told: the shifts that somebody joined the project in.
+    pub(crate) shifts: Vec<Handoff>,
+}
+
+/// What somebody who `joined` is told, and at `now` the policies that page them by a schedule.
+/// Their on-call time is logged from now on, where it is not yet: a sign-in accepts invitations
+/// without the hooks that do that.
 pub(crate) async fn read_news_of_joining(
     pool: &PgPool,
     joined: &MemberJoined,
-) -> Result<Vec<EnqueueJob>, DomainError> {
+    now: DateTime<Utc>,
+) -> Result<News, DomainError> {
     let memberships = read_memberships(pool, joined).await.map_err(db_err)?;
     if memberships.is_empty() {
-        return Ok(Vec::new());
+        return Ok(News::default());
     }
     let rules = read_rules_that_page(pool, joined, &memberships)
         .await
@@ -243,13 +261,68 @@ pub(crate) async fn read_news_of_joining(
         }
     }
     let Some((what, rules)) = news(&memberships, rules, joined.membership_id) else {
-        return Ok(Vec::new());
+        return Ok(News::default());
     };
-    Ok(rules
-        .chunk_by(|a, b| a.policy_id == b.policy_id)
-        .filter_map(|of_policy| notice_of_joining(joined.project_id, &what, of_policy))
-        .map(|notice| notice.job_for(joined.user_id))
-        .collect())
+    Ok(News {
+        notices: rules
+            .chunk_by(|a, b| a.policy_id == b.policy_id)
+            .filter_map(|of_policy| notice_of_joining(joined.project_id, &what, of_policy))
+            .map(|notice| notice.job_for(joined.user_id))
+            .collect(),
+        shifts: match what {
+            Joined::Project => read_shifts_joined_in(pool, joined, now).await?,
+            // Every page reached them before.
+            Joined::Team(_) => Vec::new(),
+        },
+    })
+}
+
+/// The shifts at `now` in which somebody who `joined` the project is on call, or next, one for
+/// each policy that pages the schedule (`OnCallHandoffPosts.postJoinedDuringShift`). Who is on
+/// call is read off the rosters; one whose time is over is the next hand-off's to tell.
+async fn read_shifts_joined_in(
+    pool: &PgPool,
+    joined: &MemberJoined,
+    now: DateTime<Utc>,
+) -> Result<Vec<Handoff>, DomainError> {
+    let schedules: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "OnCallDutyPolicySchedule"
+           WHERE "projectId" = $1 AND $2 IN ("currentUserIdOnRoster", "nextUserIdOnRoster")
+             AND ("rosterHandoffAt" IS NULL OR "rosterHandoffAt" > $3) AND "deletedAt" IS NULL
+           ORDER BY "createdAt", "_id""#,
+    )
+    .bind(joined.project_id)
+    .bind(joined.user_id)
+    .bind(now)
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
+    let mut shifts = Vec::new();
+    for schedule in schedules {
+        let Some(roster) = read_stored_roster(pool, schedule).await? else {
+            continue;
+        };
+        let policies = read_handoff_policies(pool, schedule)
+            .await
+            .map_err(db_err)?;
+        let people: Vec<Uuid> = [roster.current_user_id, roster.next_user_id]
+            .into_iter()
+            .flatten()
+            .collect();
+        let members = read_members(pool, joined.project_id, &people)
+            .await
+            .map_err(db_err)?;
+        let just_joined = if roster.current_user_id == Some(joined.user_id) {
+            JustJoined::OnCall
+        } else {
+            JustJoined::Next
+        };
+        shifts.extend(policies.iter().map(|policy| Handoff {
+            just_joined: Some(just_joined),
+            ..policy.handoff(schedule, &roster, &roster, |id| members.contains(&id))
+        }));
+    }
+    Ok(shifts)
 }
 
 /// What those who `left` teams are told at `now`, one job for each of them and policy.
@@ -258,12 +331,12 @@ pub(crate) async fn read_news_of_leaving(
     store: &dyn OnCallStore,
     left: &MembersLeft,
     now: DateTime<Utc>,
-) -> Result<Vec<EnqueueJob>, DomainError> {
+) -> Result<News, DomainError> {
     let people: Vec<Uuid> = left.leavers.iter().map(|it| it.user_id).collect();
     let members = read_members(pool, left.project_id, &people)
         .await
         .map_err(db_err)?;
-    let mut jobs = Vec::new();
+    let mut notices = Vec::new();
     for leaver in &left.leavers {
         if !members.contains(&leaver.user_id) {
             continue;
@@ -295,11 +368,14 @@ pub(crate) async fn read_news_of_leaving(
                 .copied()
                 .collect();
             if let Some(notice) = notice_of_leaving(left.project_id, &of_policy) {
-                jobs.push(notice.job_for(leaver.user_id));
+                notices.push(notice.job_for(leaver.user_id));
             }
         }
     }
-    Ok(jobs)
+    Ok(News {
+        notices,
+        shifts: Vec::new(),
+    })
 }
 
 /// The teams they are members of now.
