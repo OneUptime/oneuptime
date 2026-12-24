@@ -1,4 +1,5 @@
 use super::*;
+use crate::no_answer::not_reached;
 use crate::tries::{Tries, WayOut};
 
 /// The methods of Slack's Web API that would make a second message, or channel, when they are
@@ -250,6 +251,12 @@ impl Default for SlackClient {
     fn default() -> Self {
         Self::new("https://slack.com/api", true)
     }
+}
+
+/// Why what Slack answered is not taken for an answer.
+fn unreadable(error: reqwest::Error) -> String {
+    let why = error.without_url();
+    format!("Slack's answer could not be read: {why}.")
 }
 
 impl SlackClient {
@@ -513,12 +520,12 @@ impl SlackClient {
             .tries_of(method)
             .response(|| self.client.post(url).bearer_auth(auth_token).form(form))
             .await
-            .map_err(|err| err.to_string())?;
+            .map_err(|err| not_reached("Slack", err))?;
         let status = resp.status();
         if !status.is_success() {
             return Err(format!("HTTP {}", status.as_u16()));
         }
-        let body: Value = resp.json().await.map_err(|e| e.to_string())?;
+        let body: Value = resp.json().await.map_err(unreadable)?;
         if body.get("ok").and_then(Value::as_bool) != Some(true) {
             return Err(body
                 .get("error")
@@ -541,7 +548,7 @@ impl SlackClient {
             .tries_of(method)
             .response(|| self.client.post(&url).bearer_auth(auth_token).json(payload))
             .await
-            .map_err(|err| SlackError::Transport(err.to_string()))?;
+            .map_err(|err| SlackError::Transport(not_reached("Slack", err)))?;
         let status = resp.status();
         // A non-2xx answer is its HTTP status whatever its body (an HTML page
         // from a proxy included), as Node reads an `HTTPErrorResponse`.
@@ -551,10 +558,8 @@ impl SlackClient {
                 message: resp.text().await.unwrap_or_default(),
             });
         }
-        let body: Value = resp
-            .json()
-            .await
-            .map_err(|e| SlackError::Transport(e.to_string()))?;
+        let answer = resp.json().await;
+        let body: Value = answer.map_err(|err| SlackError::Transport(unreadable(err)))?;
         if body.get("ok").and_then(Value::as_bool) != Some(true) {
             let code = body
                 .get("error")
@@ -781,8 +786,7 @@ impl SlackClient {
             .tries(WayOut::ChatPost)
             .response(|| self.client.post(webhook_url).json(&payload))
             .await
-            // Its address is its password.
-            .map_err(|err| SlackError::Transport(err.without_url().to_string()))?;
+            .map_err(|err| SlackError::Transport(not_reached("Slack", err)))?;
         let status = resp.status();
         if !status.is_success() {
             let code = status.as_u16();
@@ -1054,7 +1058,7 @@ impl SlackClient {
             .await?;
         body.get("channel")
             .and_then(read_channel_info)
-            .ok_or_else(|| SlackError::Transport("Slack named no channel".to_owned()))
+            .ok_or_else(|| SlackError::Transport("Slack named no channel.".to_owned()))
     }
 
     /// Who is in a channel, by their Slack ids, via `conversations.members` (single page of
@@ -1447,7 +1451,7 @@ impl SlackClient {
             .tries(WayOut::ChatPost)
             .response(|| self.client.post(response_url).json(payload))
             .await
-            .map_err(|e| SlackError::Transport(e.to_string()))?;
+            .map_err(|e| SlackError::Transport(not_reached("Slack", e)))?;
         if !resp.status().is_success() {
             return Err(SlackError::Api {
                 code: format!("HTTP {}", resp.status().as_u16()),

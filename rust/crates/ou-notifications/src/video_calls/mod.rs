@@ -24,6 +24,7 @@ pub(super) use sqlx::{PgPool, Row};
 pub(super) use url::Url;
 pub(super) use uuid::Uuid;
 
+use crate::no_answer::WhyNoAnswer;
 pub(super) use crate::teams::MicrosoftTeamsCloud;
 
 mod connection_settings;
@@ -553,10 +554,7 @@ async fn send_provider_request(
                 VIDEO_CALL_HTTP_TIMEOUT.as_secs()
             )
         } else {
-            format!(
-                "{step_label} failed: {}",
-                redact_video_call_error(&err.to_string())
-            )
+            format!("{step_label} failed: {}.", WhyNoAnswer::of(&err))
         }
     })?;
     let status = resp.status().as_u16();

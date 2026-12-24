@@ -197,7 +197,7 @@ fn token_error(result: Result<String, TeamsError>) -> Result<String, Box<dyn std
     }
 }
 
-/// Why nobody was signed in for now: Microsoft was busy, was not reached or gave no token.
+/// Why nobody was signed in for now: Microsoft was busy or gave no token.
 fn unanswered(result: Result<String, TeamsError>) -> Result<String, Box<dyn std::error::Error>> {
     match result {
         Err(TeamsError::SignInNotAnswered(reason)) => Ok(reason),
@@ -401,8 +401,14 @@ async fn token_answer_without_a_usable_token_is_refused() -> TestResult {
 #[tokio::test]
 async fn a_sign_in_that_is_not_reached_is_not_refused() -> TestResult {
     let client = client_for(&closed_base().await?, MicrosoftTeamsCloud::Commercial);
-    let reason = unanswered(client.get_bot_access_token("tenant-1", "app-1", "s").await)?;
-    assert!(!reason.is_empty());
+    let result = client.get_bot_access_token("tenant-1", "app-1", "s").await;
+    let Err(TeamsError::SignInNotReached(why)) = result else {
+        return Err(format!("expected nobody to answer, got {result:?}").into());
+    };
+    assert_eq!(
+        why,
+        "Microsoft Entra ID could not be reached: the connection was refused."
+    );
     Ok(())
 }
 

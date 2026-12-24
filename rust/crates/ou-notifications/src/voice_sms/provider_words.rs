@@ -6,7 +6,7 @@ use serde_json::Value;
 use url::Url;
 
 use super::{TelephonyProviderKind, CALL_AND_SMS_GATEWAY_NAME};
-use crate::messaging_push::certificate_refusal_of;
+use crate::no_answer::WhyNoAnswer;
 
 /// The longest text of a provider that is repeated (Node `MAX_ERROR_BODY_LENGTH`).
 const MAX_REPEATED_CHARACTERS: usize = 500;
@@ -202,16 +202,9 @@ pub(super) fn not_allowed(kind: TelephonyProviderKind, is_call: bool, refusal: &
 /// Why `provider` gave no answer. What the network said is for the server's log: it can name an
 /// address in the server's network, or the proxy the server goes out through.
 pub(crate) fn unanswered(provider: &str, error: reqwest::Error) -> String {
-    let why = if error.is_builder() {
-        "the credentials cannot be sent as they are written"
-    } else if certificate_refusal_of(&error).is_some() {
-        "its certificate was not accepted"
-    } else if error.is_timeout() {
-        "it did not answer in time"
-    } else if error.is_connect() {
-        "it could not be connected to"
-    } else {
-        "the connection broke off"
+    let why = match WhyNoAnswer::of(&error) {
+        WhyNoAnswer::NotARequest => "the credentials cannot be sent as they are written".to_owned(),
+        why => why.to_string(),
     };
     tracing::warn!(
         provider,

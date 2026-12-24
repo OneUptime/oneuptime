@@ -69,8 +69,8 @@ pub enum SlackError {
         /// Human-readable message.
         message: String,
     },
-    /// Transport error.
-    #[error("Slack HTTP transport error: {0}")]
+    /// Slack was not reached, or gave no answer: why.
+    #[error("{0}")]
     Transport(String),
 }
 
