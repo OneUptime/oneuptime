@@ -374,6 +374,7 @@ mod tests {
     use super::*;
     use crate::auth::KeyType;
     use crate::node_fixtures::{self, TestResult};
+    use crate::wire::ProtoWriter;
     use axum::http::HeaderValue;
 
     /// Requests to Datadog's intake, and what the last Node server's own code made of them.
@@ -477,6 +478,62 @@ mod tests {
                 }
                 Err(refusal) => assert_refused(&case, refusal).await?,
             }
+        }
+        Ok(())
+    }
+
+    /// The protobuf message with one field, `number`.
+    fn message_of(number: u32, value: &[u8]) -> Vec<u8> {
+        let mut message = ProtoWriter::new();
+        message.write_bytes_field(number, value);
+        message.into_bytes()
+    }
+
+    #[test]
+    fn a_list_in_a_list_is_a_part_of_an_attributes_json() -> TestResult {
+        let word = r#"a "word""#;
+        let mut lists = json!([word]);
+        let mut in_json = json!({ "type": 0, "string_value": word });
+        let mut in_protobuf = message_of(2, word.as_bytes());
+        for level in 0..20 {
+            if level > 0 {
+                lists = json!([lists]);
+            }
+            in_json = json!({ "type": 4, "array_value": { "values": [in_json] } });
+            let mut list = ProtoWriter::new();
+            list.write_varint_field(1, 4);
+            list.write_bytes_field(6, &message_of(1, &in_protobuf));
+            in_protobuf = list.into_bytes();
+        }
+        let event = json!({ "name": "paid", "attributes": { "lists": in_json } });
+        let traces = json!([[{ "name": "pay", "span_events": [event] }]]);
+        let mut attribute = ProtoWriter::new();
+        attribute.write_string_field(1, "lists");
+        attribute.write_bytes_field(2, &in_protobuf);
+        // An event of a span of a chunk of a tracer.
+        let agent = [3, 15, 3, 6, 5]
+            .into_iter()
+            .fold(attribute.into_bytes(), |inner, number| {
+                message_of(number, &inner)
+            });
+        let lists = lists.to_string();
+        for (route, body) in [
+            (TracesRoute::TracerV04, traces.to_string().into_bytes()),
+            (TracesRoute::Agent, agent),
+        ] {
+            let payload = route
+                .read(&HeaderMap::new(), &body)
+                .map_err(|_| "it is refused")?;
+            let event = payload
+                .tracers
+                .first()
+                .and_then(|tracer| tracer.chunks.first()?.spans.first()?.events.first())
+                .ok_or("an event")?;
+            let attribute = event.attributes.first().ok_or("an attribute")?;
+            let AnyValue::String(text) = &attribute.value else {
+                return Err("a text".into());
+            };
+            assert!(*text == lists, "{route:?}: {} bytes", text.len());
         }
         Ok(())
     }
