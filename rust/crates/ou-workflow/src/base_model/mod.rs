@@ -47,6 +47,7 @@ use ou_base_api::wire_response::encode_row_for_wire;
 use ou_db_pg::rows_kept::rows_kept;
 use ou_db_pg::unwrap_typed_wire_scalar;
 use ou_schema_ir::{pg_tables, PgTableDescriptor};
+use ou_wire::{length_of_held_bytes, AsSent};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
@@ -80,6 +81,9 @@ const NULL_DOCUMENT: &str = "Cannot read properties of null (reading '_id')";
 
 /// The return value of On Create or Update that says which it was.
 const WHAT_HAPPENED_ID: &str = "what-happened";
+
+/// The most bytes of files that a step hands on, with a number for each.
+const MAX_FILE_BYTES: usize = 4 * 1024 * 1024;
 
 /// How many characters of a value a message quotes (`QUOTED_VALUE_MAX_LENGTH`).
 const QUOTED_VALUE_MAX_LENGTH: usize = 40;
@@ -298,6 +302,23 @@ pub(crate) fn model_of(table_name: &str, record: Value, select: &Map<String, Val
 /// database reads a select.
 fn is_selected(value: &Value) -> bool {
     value != &Value::Bool(false)
+}
+
+/// `values` with the bytes of their files as the API answers them, a number for each.
+///
+/// # Errors
+/// When they are more than a step hands on.
+fn with_file_bytes(values: Value) -> Result<Value, String> {
+    match length_of_held_bytes(&values) {
+        0 => Ok(values),
+        1..=MAX_FILE_BYTES => {
+            serde_json::to_value(AsSent(&values)).map_err(|error| error.to_string())
+        }
+        _ => Err(format!(
+            "The files in the selected records are larger than {} MB together, which is the most a step can hand on. Leave \"file\" out of Select, or read fewer records.",
+            MAX_FILE_BYTES / 1024 / 1024
+        )),
+    }
 }
 
 /// `a.localeCompare(b)` for field names, as ICU orders them: punctuation
@@ -941,7 +962,9 @@ async fn run_trigger(
                 };
                 return Err(stop(not_found, logs, WorkflowError::BadData));
             };
-            values.insert("model".to_string(), table.model(record, Some(&select)));
+            let model = with_file_bytes(table.model(record, Some(&select)))
+                .map_err(|refusal| stop(refusal, logs, WorkflowError::BadData))?;
+            values.insert("model".to_string(), model);
         }
         _ => {
             let misc = data.get("miscData").cloned().unwrap_or(Value::Null);

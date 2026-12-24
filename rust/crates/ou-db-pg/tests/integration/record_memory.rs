@@ -121,7 +121,8 @@ async fn a_list_of_more_than_its_memory_is_refused_in_plain_words() -> TestResul
 #[tokio::test]
 async fn a_related_record_counts_for_every_record_that_names_it() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let picture_bytes = EIGHT_MEGABYTES / 32;
+    // The server holds a file's bytes as text, with four letters for three bytes.
+    let picture_bytes = EIGHT_MEGABYTES / 4 * 3;
     let service = project_with(&pool, &[
         format!("INSERT INTO \"StatusPage\" (_id, version, \"projectId\", name, slug, \"subscriberEmailNotificationFooterText\") VALUES ('{STATUS_PAGE}', 1, '{PROJECT}', 'Acme', 'acme', repeat('x', {EIGHT_MEGABYTES}))"),
         format!("INSERT INTO \"EmailLog\" (version, \"projectId\", \"statusPageId\", subject, status) SELECT 1, '{PROJECT}', '{STATUS_PAGE}', 'Maintenance', 'Success' FROM generate_series(1, 40)"),
@@ -148,8 +149,8 @@ async fn a_related_record_counts_for_every_record_that_names_it() -> TestResult 
     let told = list(&service, announcements, &pictures, 10).await?;
     assert_eq!(told.len(), 10);
     for announcement in &told {
-        let bytes = announcement["attachments"][0]["file"]["value"]["data"].as_array();
-        assert_eq!(bytes.map(Vec::len), Some(picture_bytes));
+        let bytes = ou_wire::bytes_of_buffer(&announcement["attachments"][0]["file"]);
+        assert_eq!(bytes.map(|bytes| bytes.len()), Some(picture_bytes));
     }
     Ok(())
 }

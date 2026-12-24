@@ -27,8 +27,24 @@ pub(super) fn parse_sanitized_body(bytes: &Bytes) -> Result<Map<String, Value>, 
     if bytes.is_empty() {
         return Ok(Map::new());
     }
-    let mut raw: Value = serde_json::from_slice(bytes)
-        .map_err(|e| DbError::BadData(format!("Invalid JSON body: {e}")))?;
+    sanitized(serde_json::from_slice(bytes))
+}
+
+/// [`parse_sanitized_body`] of a create in `table`: the bytes of a file are held as text from here
+/// until the answer is written ([`ou_wire::held_bytes`]).
+pub(super) fn parse_record_body(
+    table: &PgTableDescriptor,
+    bytes: &Bytes,
+) -> Result<Map<String, Value>, DbError> {
+    let has_files = table.columns().iter().any(|col| col.sql_type == "bytea");
+    if !has_files || bytes.is_empty() {
+        return parse_sanitized_body(bytes);
+    }
+    sanitized(read_holding_bytes(bytes))
+}
+
+fn sanitized(read: serde_json::Result<Value>) -> Result<Map<String, Value>, DbError> {
+    let mut raw = read.map_err(|e| DbError::BadData(format!("Invalid JSON body: {e}")))?;
     read_whole_numbers(&mut raw);
     let wire = deserialize_value(&raw, false)
         .map_err(|e| DbError::BadData(format!("Invalid wire payload: {e}")))?;
@@ -428,7 +444,7 @@ pub(super) async fn handle_create(
     raw_body: Bytes,
 ) -> Response {
     let req_id = extract_request_id(&headers);
-    let body = match parse_sanitized_body(&raw_body) {
+    let body = match parse_record_body(table, &raw_body) {
         Ok(b) => b,
         Err(e) => return error_response(&e, req_id.as_deref()),
     };
@@ -498,7 +514,11 @@ pub(super) async fn handle_create(
                 extra_headers.push((header::CACHE_CONTROL, HeaderValue::from_static("no-store")));
             }
             let wire_record = encode_row_for_wire(table, answer_of_create(table, res.record));
-            json_response(StatusCode::OK, wire_record, extra_headers)
+            json_response(
+                StatusCode::OK,
+                AsSent(&Value::Object(wire_record)),
+                extra_headers,
+            )
         }
         Err(e) => error_response(&e, req_id.as_deref()),
     }
@@ -515,7 +535,7 @@ impl Serialize for WrittenOnce {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let row = self.row.take();
         let row = row.ok_or_else(|| serde::ser::Error::custom("the record was written before"))?;
-        encode_row_for_wire(self.table, row).serialize(serializer)
+        AsSent(&Value::Object(encode_row_for_wire(self.table, row))).serialize(serializer)
     }
 }
 
@@ -777,7 +797,8 @@ pub(super) async fn handle_get_item(
         .await
     {
         Ok(Some(item)) => {
-            json_response(StatusCode::OK, encode_row_for_wire(table, item), Vec::new())
+            let item = Value::Object(encode_row_for_wire(table, item));
+            json_response(StatusCode::OK, AsSent(&item), Vec::new())
         }
         Ok(None) => error_response(
             &DbError::NotFound(format!("{} not found.", table.singular_name)),
@@ -1379,7 +1400,7 @@ fn csv_cell(value: Option<&Value>) -> Option<String> {
             Some(csv_quoted(&format!("'{s}")))
         }
         Value::String(s) => Some(csv_quoted(s)),
-        other => Some(csv_quoted(&other.to_string())),
+        other => Some(csv_quoted(&AsSent(other).to_json())),
     }
 }
 

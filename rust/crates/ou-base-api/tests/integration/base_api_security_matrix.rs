@@ -2187,6 +2187,7 @@ async fn base_api_file_and_large_model_writes_accept_bodies_over_two_mib(
     )
     .await?;
     assert_eq!(file_status, StatusCode::OK, "file_body={file_body}");
+    assert_eq!(file_body["file"]["value"]["data"], json!(file_bytes));
 
     // Large custom CSS (> 2 MiB) on `POST /api/status-page` and `PUT /api/status-page/{id}`.
     let big_css = "a".repeat(2_200_000);
