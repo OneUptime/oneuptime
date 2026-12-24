@@ -19,6 +19,7 @@ use ou_ai::closed_loop::{
 };
 use ou_domain_core::cloud_reads::changes::CLOUD_CHANGE_CLAIM_NAMESPACE;
 use ou_domain_core::cloud_reads::oneuptime_aws_sessions::ONEUPTIME_AWS_SESSION_NAMESPACE;
+use ou_domain_core::cloud_streams::reader::REACHED_OFFSETS_NAMESPACE;
 use ou_domain_core::custom_domain_certificates::orders::FAILURE_NAMESPACE as FAILED_CERTIFICATE_ORDERS;
 use ou_domain_incidents::policy_runs::in_flight::{
     LEVELS_IN_FLIGHT_NAMESPACE, MOVE_ONS_IN_FLIGHT_NAMESPACE, PAGES_AGAIN_IN_FLIGHT_NAMESPACE,
@@ -43,6 +44,8 @@ use ou_telemetry::inventory::openstack::events::EVENT_KEYS_START;
 use ou_telemetry::openstack_log_defaults;
 use ou_telemetry_jobs::rum::tombstone::{ERASED_SESSIONS_NAMESPACE, ERASURE_USER_KEYS_NAMESPACE};
 use ou_workers::consumers::probe_offline::PROBE_OFFLINE_EMAIL_CACHE_NAMESPACE;
+use ou_workers::executors::monitors::PROBE_GRACE_NAMESPACE;
+use ou_workers::executors::runner_status::RUNNER_DOWNTIME_GRACE_NAMESPACE;
 use ou_workflow::api::HUNTRESS_DELIVERY_CACHE_NAMESPACE;
 
 /// What a server without Valkey keeps in PostgreSQL and not in its memory, by the namespace of its
@@ -60,6 +63,8 @@ pub const KEPT_IN_POSTGRES: &[&str] = &[
     // Which projects were given OpenStack's log filters: nobody who deleted them gets them back
     // (#17567).
     openstack_log_defaults::CACHE_NAMESPACE,
+    // How far a stream was read, so a read that is cut short ingests nothing twice (#17585).
+    REACHED_OFFSETS_NAMESPACE,
     // What was chosen, or was done or said once, and holds for a day up to a year (#17582).
     AGENT_WEBHOOK_STORE_NAMESPACE,
     ERASED_SESSIONS_NAMESPACE,
@@ -94,6 +99,9 @@ pub fn copied_keys_start() -> impl Iterator<Item = &'static str> {
         .into_iter()
         // The server's processes, and how each of their boots ended.
         .chain(PROCESS_REGISTRY_KEYS)
+        // When probes and Runners were last looked at: a server that was down for longer gives
+        // them time to report before it calls them offline, and no more than once in ten minutes.
+        .chain([PROBE_GRACE_NAMESPACE, RUNNER_DOWNTIME_GRACE_NAMESPACE])
         // What was sent today, or this month, of a budget, and who was told so.
         .chain([
             BUDGET_DAY_KEY_PREFIX,

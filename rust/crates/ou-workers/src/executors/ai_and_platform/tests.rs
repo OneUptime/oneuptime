@@ -144,6 +144,7 @@ async fn pg_tokens_tool_import_bridge_agents_and_stranded_command_plan_parity() 
     .bind(now - ChronoDuration::minutes(10))
     .fetch_one(&pool)
     .await?;
+    crate::test_helpers::has_been_up(&deps).await?;
     run_spec(&deps, "Runner:UpdateLiveStatus").await?;
     assert_eq!(
         sqlx::query_scalar::<_, String>(
