@@ -27,7 +27,7 @@ ou-code-host.workspace = true
 ou-codegen.workspace = true
 ou-config.workspace = true
 ou-crypto.workspace = true
-ou-db-ch.workspace = true
+ou-db-ch = { workspace = true, features = ["openssl"] }
 ou-db-pg.workspace = true
 ou-domain-core = { version = "18.8.0", path = "../ou-domain-core" }
 ou-domain-incidents = { version = "18.8.0", path = "../ou-domain-incidents" }
