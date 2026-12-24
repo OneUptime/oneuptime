@@ -3,16 +3,23 @@
 //! `SyslogIngestService.readVendorMessage` did (#15059): the device is found by what the line says
 //! (a MAC address, a serial number, an address or a name one device of the project has), its
 //! attributes put the log on the device's pages, and a server's sshd line is no network event.
+//! What a scrub rule hides in a line's fields is hidden in the copies of the line (#18687).
 
+use crate::otlp_service::Pipeline;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use http_body_util::BodyExt;
+use ou_db_ch::IngestBuffer as _;
 use ou_db_pg::testing::fresh_pool;
 use ou_ingest::auth::{TelemetryKeyPolicy, TelemetryState};
+use ou_ingest::otlp_bridge::synthetic_project_authorized;
 use ou_ingest::secondary;
+use ou_telemetry::otlp_codec::decode_logs_json;
+use ou_telemetry::pipelines::{ScrubActionType, ScrubFieldsTarget, ScrubPatternType, ScrubRule};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::error::Error;
+use std::sync::Arc;
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -88,8 +95,61 @@ async fn post_lines(
         project_id.to_string(),
         "syslog-15059",
     ));
-    let app = secondary::router(state);
-    let response = app
+    post(state, lines).await?;
+    Ok(buffer
+        .rows_for_table("LogItemV3")
+        .iter()
+        .map(|row| {
+            (
+                row["body"].as_str().unwrap_or("").to_string(),
+                row["attributes"].as_object().cloned().unwrap_or_default(),
+            )
+        })
+        .collect())
+}
+
+/// Posts `lines` through `pipeline`, which reads them by the project's rules.
+async fn post_lines_through(
+    pipeline: &Pipeline,
+    pool: Option<&PgPool>,
+    project_id: Uuid,
+    lines: &[&str],
+) -> TestResult {
+    let (mut state, store, _, _, _) = TelemetryState::in_memory();
+    state.pg_pool = pool.cloned();
+    store.upsert_key(TelemetryKeyPolicy::server(
+        "k-15059",
+        project_id.to_string(),
+        "syslog-15059",
+    ));
+    post(
+        state.with_otlp_service(Arc::clone(&pipeline.service)),
+        lines,
+    )
+    .await
+}
+
+/// The rows of the logs that `pipeline` stored.
+async fn logs_stored_by(pipeline: &Pipeline) -> Result<Vec<Value>, Box<dyn Error + Send + Sync>> {
+    let written = &pipeline.service.wal_writer;
+    written.flush_all_to_wal().await?;
+    let mut rows = Vec::new();
+    for record in written.wal().read_pending().await? {
+        if record.table != "LogItemV3" {
+            continue;
+        }
+        for line in record.payload.split(|byte| *byte == b'\n') {
+            if !line.is_empty() {
+                rows.push(serde_json::from_slice(line)?);
+            }
+        }
+    }
+    Ok(rows)
+}
+
+/// Posts `lines` to the syslog endpoint over `state`, which takes them all.
+async fn post(state: TelemetryState, lines: &[&str]) -> TestResult {
+    let response = secondary::router(state)
         .oneshot(
             Request::builder()
                 .method(Method::POST)
@@ -102,16 +162,7 @@ async fn post_lines(
     let answer: Value = serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(answer, json!({ "ingested": lines.len() }));
-    Ok(buffer
-        .rows_for_table("LogItemV3")
-        .iter()
-        .map(|row| {
-            (
-                row["body"].as_str().unwrap_or("").to_string(),
-                row["attributes"].as_object().cloned().unwrap_or_default(),
-            )
-        })
-        .collect())
+    Ok(())
 }
 
 fn attributes_of<'a>(
@@ -309,5 +360,73 @@ async fn a_servers_sshd_line_keeps_its_event_name_but_is_no_network_event() -> T
     assert_eq!(text(gateway, "event.domain"), Some("network"));
     assert_eq!(text(gateway, "event.name"), Some("auth.login_failed"));
     assert_eq!(text(gateway, "event.device"), Some("edge-gw"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_secret_hidden_in_a_field_of_a_posted_line_is_hidden_in_the_copies_of_the_line(
+) -> TestResult {
+    let project_id = Uuid::new_v4();
+    let pipeline = Pipeline::in_memory().map_err(|error| error.to_string())?;
+    pipeline.scrub_rules.set_log_rules(
+        project_id.to_string(),
+        vec![ScrubRule {
+            id: "s-1".to_string(),
+            name: "Secrets".to_string(),
+            pattern_type: ScrubPatternType::SensitiveKeys,
+            custom_regex: None,
+            scrub_action: ScrubActionType::Redact,
+            fields_to_scrub: ScrubFieldsTarget::Both,
+            service_id: None,
+            attribute_keys: Vec::new(),
+            sort_order: 1,
+        }],
+    );
+
+    let line = r#"<38>1 2026-12-19T08:00:00Z web-1 sshd - - [auth@32473 user="ada" password="s3cret"] login ok"#;
+    post_lines_through(&pipeline, None, project_id, &[line]).await?;
+    // The same names on a log of OpenTelemetry: its sender's own texts, read as any other.
+    let sent = json!({ "resourceLogs": [{ "scopeLogs": [{ "logRecords": [{
+        "body": { "stringValue": "logged out" },
+        "attributes": [
+            { "key": "syslog.structured.auth_1.password", "value": { "stringValue": "s3cret" } },
+            { "key": "syslog.raw", "value": { "stringValue": "a text of its own" } },
+        ],
+    }] }] }] });
+    let key = synthetic_project_authorized(&project_id.to_string(), "k-otlp", None);
+    let logs = decode_logs_json(sent.to_string().as_bytes())?;
+    pipeline
+        .service
+        .ingest_typed_logs(&key, &logs, None)
+        .await?;
+
+    let stored = logs_stored_by(&pipeline).await?;
+    assert_eq!(stored.len(), 2, "{stored:#?}");
+    let log = |body: &str| {
+        let found = stored.iter().find(|row| row["body"] == body);
+        found.ok_or_else(|| format!("no log of {body:?} in {stored:#?}"))
+    };
+    let (posted, otlp) = (log("login ok")?, log("logged out")?);
+    let text = |log: &Value, key: &str| log["attributes"][key].as_str().map(str::to_string);
+    let hidden = Some("[REDACTED]".to_string());
+    assert_eq!(
+        text(posted, "syslog.structured.auth_32473.password"),
+        hidden
+    );
+    assert_eq!(
+        text(posted, "syslog.structured.auth_32473.user").as_deref(),
+        Some("ada")
+    );
+    assert_eq!(
+        text(posted, "syslog.structured.raw").as_deref(),
+        Some(r#"[auth@32473 user="ada" password="[REDACTED\]"]"#)
+    );
+    assert!(!posted.to_string().contains("s3cret"), "{posted:#}");
+
+    assert_eq!(text(otlp, "syslog.structured.auth_1.password"), hidden);
+    assert_eq!(
+        text(otlp, "syslog.raw").as_deref(),
+        Some("a text of its own")
+    );
     Ok(())
 }
