@@ -77,7 +77,7 @@ pub const INVALID_VERDICT_MESSAGE: &str = "verdict must be \"Confirmed\" or \"Di
 
 /// Who may test and read AI connections (`LlmObservabilityConnectionAPI.assertCanOperate`).
 pub const LLM_CONNECTION_OPERATE_FORBIDDEN_MESSAGE: &str =
-    "Project Owners and Project Admins can test and read AI connections.";
+    "Project Owners, Project Admins and LLM Observability Admins can test and read AI connections.";
 
 /// A read-now for something that is not a connection id.
 pub const LLM_CONNECTION_INVALID_ID_MESSAGE: &str = "A valid connection ID is required.";
@@ -97,7 +97,8 @@ const NOT_A_USER_MESSAGE: &str = "A logged-in user session is required.";
 const NOT_A_PROJECT_MEMBER_MESSAGE: &str = "You are not authorized to access this project's data.";
 
 /// The permissions that may test and read AI connections: the model's update permissions.
-const LLM_CONNECTION_OPERATE_PERMISSIONS: &[&str] = &["ProjectOwner", "ProjectAdmin"];
+const LLM_CONNECTION_OPERATE_PERMISSIONS: &[&str] =
+    &["ProjectOwner", "ProjectAdmin", "LlmObservabilityAdmin"];
 
 /// The title an AI connection's provider goes by (`LlmConnectionCatalog`).
 pub fn llm_connection_provider_title(provider: &str) -> Option<&'static str> {

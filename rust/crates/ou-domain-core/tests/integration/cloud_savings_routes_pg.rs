@@ -358,40 +358,63 @@ fn resolver_of(
         is_subscription_unpaid: false,
         requires_sso: false,
     });
-    let mut signed_in = Vec::new();
-    for (id, permissions) in people {
-        resolver.set_user_global_permissions(
-            id.to_string(),
-            UserGlobalAccessPermission {
-                project_ids: vec![project_id.to_string()],
-                global_permissions: vec!["User".to_string()],
-            },
-        );
-        resolver.set_user_tenant_permissions(
-            id.to_string(),
-            project_id.to_string(),
-            UserTenantAccessPermission {
-                is_sso_sign_in_awaited: false,
-                permissions: permissions
-                    .iter()
-                    .copied()
-                    .map(UserPermission::allow)
-                    .collect(),
-            },
-            Vec::new(),
-        );
-        let jwt = resolver.sign_user_jwt(&UserSessionClaims {
-            user_id: id.to_string(),
-            is_master_admin: false,
-            session_id: None,
-            exp: None,
-        })?;
-        signed_in.push(Person {
-            id: *id,
-            jwt: Some(jwt),
-        });
-    }
+    let signed_in = people
+        .iter()
+        .map(|(id, permissions)| sign_in(&resolver, project_id, *id, permissions))
+        .collect::<Result<Vec<Person>, AnyError>>()?;
     Ok((resolver, signed_in))
+}
+
+/// Signs a person in to the project, with the permissions given.
+fn sign_in(
+    resolver: &InMemoryAuthResolver,
+    project_id: Uuid,
+    id: Uuid,
+    permissions: &[&str],
+) -> Result<Person, AnyError> {
+    resolver.set_user_global_permissions(
+        id.to_string(),
+        UserGlobalAccessPermission {
+            project_ids: vec![project_id.to_string()],
+            global_permissions: vec!["User".to_string()],
+        },
+    );
+    resolver.set_user_tenant_permissions(
+        id.to_string(),
+        project_id.to_string(),
+        UserTenantAccessPermission {
+            is_sso_sign_in_awaited: false,
+            permissions: permissions
+                .iter()
+                .copied()
+                .map(UserPermission::allow)
+                .collect(),
+        },
+        Vec::new(),
+    );
+    let jwt = resolver.sign_user_jwt(&UserSessionClaims {
+        user_id: id.to_string(),
+        is_master_admin: false,
+        session_id: None,
+        exp: None,
+    })?;
+    Ok(Person { id, jwt: Some(jwt) })
+}
+
+/// Adds a person to the server.
+async fn add_user(pool: &PgPool, id: Uuid, name: &str) -> TestResult {
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "email", "name", "slug", "isEmailVerified",
+               "createdAt", "updatedAt", "version")
+           VALUES ($1, $2, $3, $4, TRUE, NOW(), NOW(), 1)"#,
+    )
+    .bind(id)
+    .bind(format!("{}@example.com", id.simple()))
+    .bind(name)
+    .bind(format!("usr-{}", id.simple()))
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 async fn send(
@@ -451,6 +474,7 @@ struct World {
     connection: Uuid,
     /// The server's clock: moved on between one press and the next.
     clock: Arc<ManualClock>,
+    resolver: Arc<InMemoryAuthResolver>,
 }
 
 async fn world(pool: PgPool) -> Result<World, AnyError> {
@@ -480,17 +504,7 @@ async fn world_with(
         .iter()
         .zip(["Olivia Owner", "Max Member", "Vera Viewer"])
     {
-        sqlx::query(
-            r#"INSERT INTO "User" ("_id", "email", "name", "slug", "isEmailVerified",
-                   "createdAt", "updatedAt", "version")
-               VALUES ($1, $2, $3, $4, TRUE, NOW(), NOW(), 1)"#,
-        )
-        .bind(id)
-        .bind(format!("{}@example.com", id.simple()))
-        .bind(name)
-        .bind(format!("usr-{}", id.simple()))
-        .execute(&pool)
-        .await?;
+        add_user(&pool, *id, name).await?;
     }
     let (resolver, people) = resolver_of(
         project_id,
@@ -507,7 +521,7 @@ async fn world_with(
             encryption_secret: SECRET.to_string(),
             ..CoreDomainConfig::default()
         },
-        resolver,
+        resolver.clone(),
         Arc::new(PgCoreStore::new(pool.clone())) as Arc<dyn CoreStore>,
     );
     let clock = Arc::new(ManualClock::new(
@@ -556,10 +570,18 @@ async fn world_with(
         account,
         connection,
         clock,
+        resolver,
     })
 }
 
 impl World {
+    /// Another person of the project, who holds these permissions.
+    async fn person(&self, permissions: &[&str]) -> Result<Person, AnyError> {
+        let id = Uuid::new_v4();
+        add_user(&self.pool, id, "Pat Person").await?;
+        sign_in(&self.resolver, self.project_id, id, permissions)
+    }
+
     async fn post(
         &self,
         who: &Person,
@@ -1027,6 +1049,149 @@ async fn a_members_request_waits_for_the_resources_owner() -> TestResult {
         .await?;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(message_of(&missing), "This change was not found.");
+    Ok(())
+}
+
+/// Each route asks what the records it is about ask (#18827): the savings, or a cloud
+/// resource read or edited. Cloud's own levels and a custom role's permission are let in, no
+/// other product's role is. Node let in neither Cloud's levels nor App Platform's.
+#[tokio::test]
+async fn each_route_lets_in_who_may_do_the_same_with_cloud_resources() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let w = world(pool).await?;
+    // Nothing goes by this id: whoever is let in is told so, or reads an empty strip.
+    let none = Uuid::new_v4();
+    let saving = json!({ "cloudCostRecommendationId": none.to_string() });
+    let reads: &[&str] = &[
+        "CloudAdmin",
+        "CloudMember",
+        "CloudViewer",
+        "ReadCloudResource",
+    ];
+    let edits: &[&str] = &["CloudAdmin", "CloudMember", "EditCloudResource"];
+    let app_platform: &[&str] = &["AppPlatformAdmin", "AppPlatformMember"];
+    // App Platform's levels read and edit cloud resources, but no page of theirs lists savings.
+    let not_savings: &[&str] = &["AppPlatformAdmin", "AppPlatformViewer"];
+    let not_edits: &[&str] = &["CloudViewer", "ReadCloudResource", "AppPlatformViewer"];
+    for (path, body, let_in, also, refused) in [
+        (
+            "offer".to_string(),
+            saving.clone(),
+            reads,
+            &[][..],
+            not_savings,
+        ),
+        ("summary".to_string(), json!({}), reads, &[], not_savings),
+        (
+            format!("schedule/{none}/preview"),
+            json!({}),
+            reads,
+            &[],
+            not_savings,
+        ),
+        (
+            format!("action/{none}/approve"),
+            json!({}),
+            reads,
+            app_platform,
+            &[],
+        ),
+        (
+            format!("action/{none}/dismiss"),
+            json!({}),
+            reads,
+            app_platform,
+            &[],
+        ),
+        (
+            format!("action/{none}/undo"),
+            json!({}),
+            reads,
+            app_platform,
+            &[],
+        ),
+        (
+            "apply".to_string(),
+            saving.clone(),
+            edits,
+            app_platform,
+            not_edits,
+        ),
+        (
+            "fix-in-code".to_string(),
+            saving.clone(),
+            edits,
+            app_platform,
+            not_edits,
+        ),
+    ] {
+        let path = format!("/api/cloud-savings/{path}");
+        for role in let_in.iter().chain(also) {
+            let who = w.person(&[role]).await?;
+            let (_, answer) = w.post(&who, &path, body.clone()).await?;
+            assert_ne!(
+                message_of(&answer),
+                ROUTE_REFUSED_MESSAGE,
+                "{path} as {role}"
+            );
+        }
+        for role in refused
+            .iter()
+            .chain(&["NetworkAdmin", "ReadProjectMonitor"])
+        {
+            let who = w.person(&[role]).await?;
+            let (status, answer) = w.post(&who, &path, body.clone()).await?;
+            assert_eq!(
+                (status, message_of(&answer).as_str()),
+                (StatusCode::UNPROCESSABLE_ENTITY, ROUTE_REFUSED_MESSAGE),
+                "{path} as {role}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A Cloud Admin runs the project's clouds, as a Project Admin does (#18827): where nobody
+/// owns the resource, both approve a change of it.
+#[tokio::test]
+async fn a_cloud_admin_approves_where_nobody_owns_the_resource() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let w = world(pool).await?;
+    let resource = w
+        .instance("dev-api", INSTANCE, json!({"env": "dev"}))
+        .await?;
+    let saving = w
+        .saving(Some(resource), INSTANCE, "idle", "Stop", None, None, 10.0)
+        .await?;
+    let body = json!({ "cloudCostRecommendationId": saving.to_string() });
+    let admin = w.person(&["CloudAdmin"]).await?;
+    let member = w.person(&["CloudMember"]).await?;
+    for (who, can_approve) in [(&admin, true), (&member, false)] {
+        let (_, offer) = w
+            .post(who, "/api/cloud-savings/offer", body.clone())
+            .await?;
+        assert_eq!(offer["canRequest"], true, "{offer}");
+        assert_eq!(offer["canApprove"], can_approve, "{offer}");
+    }
+
+    let (status, asked) = w.post(&member, "/api/cloud-savings/apply", body).await?;
+    assert_eq!(status, StatusCode::OK, "{asked}");
+    assert_eq!(asked["status"], "Proposed");
+    let change = id_of(&asked, "actionId")?;
+    let approve = format!("/api/cloud-savings/action/{change}/approve");
+    let (status, refused) = w.post(&member, &approve, json!({})).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    assert_eq!(
+        message_of(&refused),
+        "Nobody owns this resource, so only a Project Owner, Project Admin or Cloud Admin can approve or undo this change."
+    );
+    let (status, approved) = w.post(&admin, &approve, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{approved}");
+    assert_eq!(approved["status"], "Applied");
+    assert_eq!(w.fake.instance_state(INSTANCE).as_deref(), Some("stopped"));
+    let row = w.row(change).await?;
+    assert_eq!(row["requestedByUserId"], member.id.to_string());
+    assert_eq!(row["approvedByUserId"], admin.id.to_string());
     Ok(())
 }
 

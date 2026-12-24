@@ -107,7 +107,7 @@ Click **Generate with AI**. The **Generate Postmortem with AI** dialog offers an
 
 Click **Generate with AI** at the bottom of the dialog. OneUptime AI reads the incident (its description, root cause and remediation, its state timeline, its public and private notes, the messages in its Slack or Microsoft Teams channel, and what was said on [its calls](/docs/workspace-connections/video-calls#call-transcripts)) and writes the postmortem in your outline. It goes in as a template does.
 
-Generating needs AI turned on for the project, under **Project Settings → AI → AI Features**, and an LLM provider: see [LLM Providers](/docs/ai/llm-provider). It also takes the Project Owner or Project Admin role, or a custom role with the Edit Incident permission: other roles can write the postmortem, but not generate it.
+Generating needs AI turned on for the project, under **Project Settings → AI → AI Features**, and an LLM provider: see [LLM Providers](/docs/ai/llm-provider). It also takes the Project Owner, Project Admin, Project Member, Incident Admin or Incident Member role, or a custom role with the Edit Incident permission: whoever can write the postmortem can generate it.
 
 ### Let OneUptime AI draft it when an incident resolves
 
@@ -252,7 +252,7 @@ Reading action items takes what reading the incident takes. Adding, changing and
 
 An incident episode has a **Postmortem** page too, under **Investigation**: one write-up for every incident in the episode. Click **Edit Postmortem** to write it, and **Save Changes** to save it: an episode's postmortem is written in a dialog, not together, and has no comments or version history. **Apply Template** and **Generate with AI**, on its card, open that dialog with the postmortem filled in, to read and change before you save it, and the AI reads the episode and its member incidents.
 
-An episode's postmortem is the note alone: it has no attachments, and no status page shows it. OneUptime AI does not draft one on its own when an episode resolves. Generating one takes the Project Owner or Project Admin role, or a custom role with the Edit Incident Episode permission. It has no status either, and the postmortems list leaves it out.
+An episode's postmortem is the note alone: it has no attachments, and no status page shows it. OneUptime AI does not draft one on its own when an episode resolves. Generating one takes the Project Owner, Project Admin, Project Member, Incident Admin or Incident Member role, or a custom role with the Edit Incident Episode permission. It has no status either, and the postmortems list leaves it out.
 
 Alerts and maintenance events have no postmortem.
 
@@ -287,7 +287,7 @@ The project has no postmortem template yet, or your role cannot read them. Creat
 :::
 
 :::details Generate with AI says AI is off, or that you lack permission
-Turn AI on under **Project Settings → AI → AI Features**. Generating takes the Project Owner or Project Admin role, or a custom role with the Edit Incident permission, even for someone who can edit the postmortem.
+Turn AI on under **Project Settings → AI → AI Features**. Generating takes the Project Owner, Project Admin, Project Member, Incident Admin or Incident Member role, or a custom role with the Edit Incident permission.
 :::
 
 :::details The postmortem is not on the status page

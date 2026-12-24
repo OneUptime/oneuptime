@@ -107,7 +107,7 @@ Klik på **Generate with AI**. Dialogen **Lav postmortem med AI** tilbyder en di
 
 Klik på **Generate with AI** nederst i dialogen. OneUptime AI læser hændelsen (dens beskrivelse, grundårsag og afhjælpning, dens statustidslinje, dens offentlige og private noter, beskederne i dens Slack- eller Microsoft Teams-kanal og det, der blev sagt i [dens opkald](/docs/workspace-connections/video-calls#transskriptioner-af-opkald)) og skriver postmortem efter din disposition. Den sættes ind på samme måde som en skabelon.
 
-At generere kræver, at AI er slået til for projektet under **Projektindstillinger → AI → AI-funktioner**, og en LLM-udbyder: se [LLM-udbydere](/docs/ai/llm-provider). Det kræver også rollen Projektejer eller Projektadministrator, eller en brugerdefineret rolle med tilladelsen Edit Incident: andre roller kan skrive postmortem, men ikke generere den.
+At generere kræver, at AI er slået til for projektet under **Projektindstillinger → AI → AI-funktioner**, og en LLM-udbyder: se [LLM-udbydere](/docs/ai/llm-provider). Det kræver også rollen Projektejer, Projektadministrator, Projektmedlem, Hændelsesadministrator eller Hændelsesmedlem, eller en brugerdefineret rolle med tilladelsen Edit Incident: den, der kan skrive postmortem, kan også generere den.
 
 ### Lad OneUptime AI skrive et udkast, når en hændelse løses
 
@@ -252,7 +252,7 @@ At læse handlingspunkter kræver det samme som at læse hændelsen. At tilføje
 
 En hændelsesepisode har også en side **Postmortem** under **Undersøgelse**: én gennemgang for alle hændelser i episoden. Klik på **Rediger obduktion** for at skrive den, og på **Gem ændringer** for at gemme den: en episodes postmortem skrives i en dialog, ikke sammen, og har hverken kommentarer eller versionshistorik. **Anvend skabelon** og **Generate with AI** på dens kort åbner den dialog med postmortem udfyldt, så du kan læse og rette den, før du gemmer, og AI læser episoden og dens medlemshændelser.
 
-En episodes postmortem er kun noten: den har ingen vedhæftninger, og ingen statusside viser den. OneUptime AI skriver ikke et udkast af sig selv, når en episode løses. At generere en kræver rollen Projektejer eller Projektadministrator, eller en brugerdefineret rolle med tilladelsen Edit Incident Episode. Den har heller ingen status, og listen over postmortems udelader den.
+En episodes postmortem er kun noten: den har ingen vedhæftninger, og ingen statusside viser den. OneUptime AI skriver ikke et udkast af sig selv, når en episode løses. At generere en kræver rollen Projektejer, Projektadministrator, Projektmedlem, Hændelsesadministrator eller Hændelsesmedlem, eller en brugerdefineret rolle med tilladelsen Edit Incident Episode. Den har heller ingen status, og listen over postmortems udelader den.
 
 Advarsler og vedligeholdelseshændelser har ingen postmortem.
 
@@ -287,7 +287,7 @@ Projektet har endnu ingen postmortem-skabelon, eller din rolle kan ikke læse de
 :::
 
 :::details Generate with AI siger, at AI er slået fra, eller at du mangler tilladelse
-Slå AI til under **Projektindstillinger → AI → AI-funktioner**. At generere kræver rollen Projektejer eller Projektadministrator, eller en brugerdefineret rolle med tilladelsen Edit Incident, også for nogen, der kan redigere postmortem.
+Slå AI til under **Projektindstillinger → AI → AI-funktioner**. At generere kræver rollen Projektejer, Projektadministrator, Projektmedlem, Hændelsesadministrator eller Hændelsesmedlem, eller en brugerdefineret rolle med tilladelsen Edit Incident.
 :::
 
 :::details Postmortem er ikke på statussiden

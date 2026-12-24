@@ -29,7 +29,7 @@ Die Chats kommen so an wie die KI-Aufrufe Ihrer Apps, also gelten Scrub-Regeln, 
 
 ## Bevor Sie beginnen
 
-- Die Rolle Projektinhaber oder Projektadministrator. Nur sie können ein Tool verbinden, ändern oder entfernen.
+- Die Rolle Projektinhaber, Projektadministrator oder KI-/LLM-Administrator. Nur sie können ein Tool verbinden, ändern oder entfernen.
 - Eine Administratorin oder ein Administrator des Tools, um die Zugangsdaten zu erstellen: Der Abschnitt jedes Tools unten nennt, wer.
 - Ihre Leute informiert, und die Antwort Ihrer Rechts- oder Personalabteilung.
 
@@ -139,7 +139,7 @@ Erteilen Sie bei Copilot die Administratorzustimmung für die Graph-Berechtigung
 :::
 
 :::details Jemand sieht die Unterhaltungen nicht
-**Wer Unterhaltungen lesen kann** steht auf **Projektinhaber und Projektadministratoren**. Ein Projektinhaber oder Projektadministrator kann es mit **Bearbeiten** in der Zeile der Verbindung ändern.
+**Wer Unterhaltungen lesen kann** steht auf **Projektinhaber und Projektadministratoren**. Ein Projektinhaber, Projektadministrator oder KI-/LLM-Administrator kann es mit **Bearbeiten** in der Zeile der Verbindung ändern.
 :::
 
 :::details Die Unterhaltungen zeigen, wer gefragt hat, aber keine Worte

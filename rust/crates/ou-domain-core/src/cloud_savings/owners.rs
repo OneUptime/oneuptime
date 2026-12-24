@@ -3,15 +3,16 @@
 //!
 //! An owner of the resource approves: a person named as one of its owners, or an accepted
 //! member of a team that is. A resource nobody owns is the project's: its owners and admins
-//! approve. Who may ask is anyone who may edit the project's cloud resources; the change
-//! still waits for an approver. And an approver must be allowed to edit the resource
-//! itself - its edit permissions, label-scoped as a CRUD update of it is - since the change
-//! is made as OneUptime.
+//! approve, and its Cloud Admins. Who may ask is anyone who may edit the project's cloud
+//! resources; the change still waits for an approver. And an approver must be allowed to
+//! edit the resource itself - its edit permissions, label-scoped as a CRUD update of it is -
+//! since the change is made as OneUptime.
 
 use crate::{holds_any_of, DomainError};
+use ou_db_pg::table_permission::{CLOUD_CONNECTION, CLOUD_RESOURCE};
 use ou_db_pg::{
-    find_table, DbError, InteractionProps, PgService, PgServiceConfig, RbacEngine, SqlxPgExecutor,
-    UpdateBy,
+    find_table, DatabaseRequestType, DbError, InteractionProps, PgService, PgServiceConfig,
+    RbacEngine, SqlxPgExecutor, UpdateBy,
 };
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -24,19 +25,6 @@ pub const MAY_NOT_EDIT_RESOURCE: &str = "You may not edit this cloud resource, s
 
 /// At most this many owners are named on a dialog or a card.
 pub const MAX_OWNERS_NAMED: i64 = 50;
-
-/// Those who may ask OneUptime to act on a saving: who may edit cloud resources.
-pub const REQUEST_PERMISSIONS: [&str; 6] = [
-    "ProjectOwner",
-    "ProjectAdmin",
-    "ProjectMember",
-    "SettingsAdmin",
-    "SettingsMember",
-    "EditCloudResource",
-];
-
-/// Who approves a change to a resource nobody owns.
-pub const UNOWNED_APPROVER_PERMISSIONS: [&str; 2] = ["ProjectOwner", "ProjectAdmin"];
 
 /// The owners of a resource.
 #[derive(Debug, Clone, Default)]
@@ -80,7 +68,7 @@ impl Owners {
         DomainError::NotAuthorized(if self.has_owners() {
             "Only an owner of the resource can approve or undo this change.".to_string()
         } else {
-            "Nobody owns this resource, so only a Project Owner or Project Admin can approve or undo this change.".to_string()
+            "Nobody owns this resource, so only a Project Owner, Project Admin or Cloud Admin can approve or undo this change.".to_string()
         })
     }
 }
@@ -172,7 +160,8 @@ pub fn user_of(props: &InteractionProps) -> Option<Uuid> {
 }
 
 /// Whether the person may approve a change to the resource: one of its owners, or - for a
-/// resource nobody owns - a project owner or admin.
+/// resource nobody owns - whoever may change the project's cloud connections: its owners,
+/// its admins and its Cloud Admins.
 pub fn can_approve(props: &InteractionProps, owners: &Owners, project_id: &str) -> bool {
     let Some(user_id) = user_of(props) else {
         return false;
@@ -180,12 +169,14 @@ pub fn can_approve(props: &InteractionProps, owners: &Owners, project_id: &str) 
     if owners.has_owners() {
         return owners.user_ids.contains(&user_id);
     }
-    holds_any_of(props, project_id, &UNOWNED_APPROVER_PERMISSIONS)
+    let runs_the_clouds = CLOUD_CONNECTION.names(DatabaseRequestType::Update);
+    holds_any_of(props, project_id, &runs_the_clouds)
 }
 
-/// Whether the person may ask for a change at all.
+/// Whether the person may ask for a change at all: who may edit cloud resources.
 pub fn can_request(props: &InteractionProps, project_id: &str) -> bool {
-    user_of(props).is_some() && holds_any_of(props, project_id, &REQUEST_PERMISSIONS)
+    let edit = CLOUD_RESOURCE.names(DatabaseRequestType::Update);
+    user_of(props).is_some() && holds_any_of(props, project_id, &edit)
 }
 
 /// What checks a person's edit of a resource, as a CRUD update of it would.

@@ -107,7 +107,7 @@ Klicken Sie auf **Mit KI generieren**. Der Dialog **Postmortem mit KI generieren
 
 Klicken Sie unten im Dialog auf **Mit KI generieren**. OneUptime AI liest den Vorfall (seine Beschreibung, Ursache und Behebung, seine Status-Zeitachse, seine öffentlichen und privaten Notizen, die Nachrichten in seinem Slack- oder Microsoft Teams-Kanal und was in [seinen Anrufen](/docs/workspace-connections/video-calls#anruf-transkripte) gesagt wurde) und schreibt das Postmortem in Ihrer Gliederung. Es wird wie eine Vorlage eingefügt.
 
-Das Generieren erfordert, dass KI für das Projekt eingeschaltet ist, unter **Projekteinstellungen → KI → KI-Funktionen**, und einen LLM-Anbieter: siehe [LLM-Anbieter](/docs/ai/llm-provider). Außerdem erfordert es die Rolle Projektinhaber oder Projektadministrator oder eine benutzerdefinierte Rolle mit der Berechtigung Edit Incident: Andere Rollen können das Postmortem schreiben, aber nicht generieren.
+Das Generieren erfordert, dass KI für das Projekt eingeschaltet ist, unter **Projekteinstellungen → KI → KI-Funktionen**, und einen LLM-Anbieter: siehe [LLM-Anbieter](/docs/ai/llm-provider). Außerdem erfordert es die Rolle Projektinhaber, Projektadministrator, Projektmitglied, Vorfall-Administrator oder Vorfall-Mitglied oder eine benutzerdefinierte Rolle mit der Berechtigung Edit Incident: Wer das Postmortem schreiben kann, kann es auch generieren.
 
 ### OneUptime AI den Entwurf schreiben lassen, wenn ein Vorfall behoben wird
 
@@ -252,7 +252,7 @@ Maßnahmen zu lesen erfordert dasselbe, wie den Vorfall zu lesen. Sie hinzuzufü
 
 Eine Vorfallepisode hat ebenfalls eine Seite **Postmortem**, unter **Untersuchung**: eine Aufarbeitung für jeden Vorfall der Episode. Klicken Sie auf **Postmortem bearbeiten**, um sie zu schreiben, und auf **Änderungen speichern**, um sie zu speichern: Das Postmortem einer Episode wird in einem Dialog geschrieben, nicht gemeinsam, und hat keine Kommentare und keinen Versionsverlauf. **Vorlage anwenden** und **Mit KI generieren** auf seiner Karte öffnen diesen Dialog mit ausgefülltem Postmortem, das Sie vor dem Speichern lesen und ändern können, und die KI liest die Episode und ihre zugehörigen Vorfälle.
 
-Das Postmortem einer Episode ist nur die Notiz: Es hat keine Anhänge, und keine Statusseite zeigt es. OneUptime AI entwirft keines von selbst, wenn eine Episode behoben wird. Das Generieren erfordert die Rolle Projektinhaber oder Projektadministrator oder eine benutzerdefinierte Rolle mit der Berechtigung Edit Incident Episode. Es hat auch keinen Status, und die Postmortem-Liste lässt es aus.
+Das Postmortem einer Episode ist nur die Notiz: Es hat keine Anhänge, und keine Statusseite zeigt es. OneUptime AI entwirft keines von selbst, wenn eine Episode behoben wird. Das Generieren erfordert die Rolle Projektinhaber, Projektadministrator, Projektmitglied, Vorfall-Administrator oder Vorfall-Mitglied oder eine benutzerdefinierte Rolle mit der Berechtigung Edit Incident Episode. Es hat auch keinen Status, und die Postmortem-Liste lässt es aus.
 
 Warnungen und Wartungsereignisse haben kein Postmortem.
 
@@ -287,7 +287,7 @@ Das Projekt hat noch keine Postmortem-Vorlage, oder Ihre Rolle kann sie nicht le
 :::
 
 :::details Mit KI generieren meldet, dass KI aus ist oder Ihnen die Berechtigung fehlt
-Schalten Sie KI unter **Projekteinstellungen → KI → KI-Funktionen** ein. Das Generieren erfordert die Rolle Projektinhaber oder Projektadministrator oder eine benutzerdefinierte Rolle mit der Berechtigung Edit Incident, auch für jemanden, der das Postmortem bearbeiten kann.
+Schalten Sie KI unter **Projekteinstellungen → KI → KI-Funktionen** ein. Das Generieren erfordert die Rolle Projektinhaber, Projektadministrator, Projektmitglied, Vorfall-Administrator oder Vorfall-Mitglied oder eine benutzerdefinierte Rolle mit der Berechtigung Edit Incident.
 :::
 
 :::details Das Postmortem steht nicht auf der Statusseite

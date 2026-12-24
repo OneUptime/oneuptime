@@ -119,6 +119,37 @@ fn code_connect_access_plan_and_page_helpers_cover_all_branches() {
     assert!(assert_may_start(&viewer, false).is_err());
 }
 
+/// Connecting a repository asks what adding one by hand asks (#18827): Code's own levels and a
+/// custom role's permission do, no other product's role does.
+#[test]
+fn whoever_may_add_a_code_repository_connects_one() {
+    let project_id = Uuid::new_v4().to_string();
+    let holding = |permission: &str| {
+        let mut props =
+            InteractionProps::for_user(Uuid::new_v4().to_string(), Some(project_id.clone()));
+        props.user_tenant_access_permission.insert(
+            project_id.clone(),
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow(permission)],
+                is_sso_sign_in_awaited: false,
+            },
+        );
+        props
+    };
+    for role in [
+        "ProjectMember",
+        "SettingsMember",
+        "CodeAdmin",
+        "CodeMember",
+        "CreateCodeRepository",
+    ] {
+        assert!(assert_may_start(&holding(role), false).is_ok(), "{role}");
+    }
+    for role in ["Viewer", "CodeViewer", "EditCodeRepository", "NetworkAdmin"] {
+        assert!(assert_may_start(&holding(role), false).is_err(), "{role}");
+    }
+}
+
 #[tokio::test]
 async fn code_connection_router_covers_guarded_state_product_off_and_routes() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
