@@ -10,10 +10,11 @@
 use crate::monitors::custom_code::js_number_to_string;
 use crate::monitors::sql::{
     js_iso_string, js_number_value, socket_error_message, validator::runnable_query, DbError,
-    JsRow, SqlConnectionConfig,
+    JsRow, RowsRead, SqlConnectionConfig,
 };
 use crate::trusted_ca::NODE_EXTRA_CA_CERTS;
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, Utc};
+use futures::TryStreamExt;
 #[cfg(ou_mssql_integrated_auth)]
 use ou_runtime::faults;
 use parking_lot::Mutex;
@@ -485,12 +486,23 @@ impl MsSqlSession {
 
     /// Runs a batch and reads its first result set (`result.recordset`).
     pub(crate) async fn fetch(&mut self, sql: &str) -> Result<Vec<JsRow>, DbError> {
+        self.fetch_into(sql, RowsRead::kept()).await
+    }
+
+    async fn fetch_into(&mut self, sql: &str, mut rows: RowsRead) -> Result<Vec<JsRow>, DbError> {
+        let client = &mut self.client;
         let run = async {
-            self.client
-                .simple_query(sql)
-                .await?
-                .into_first_result()
-                .await
+            let mut stream = client.simple_query(sql).await?.into_row_stream();
+            while let Some(row) = stream.try_next().await? {
+                // An error may come after the rows of a later result, so they are read too.
+                if row.result_index() > 0 {
+                    continue;
+                }
+                if let Err(refused) = rows.push(|| mssql_row(&row)) {
+                    return Ok::<_, tiberius::error::Error>(Err(refused));
+                }
+            }
+            Ok(Ok(()))
         };
         let said = Arc::new(Mutex::new(Vec::new()));
         let run = SERVER_ERRORS.scope(
@@ -498,7 +510,7 @@ impl MsSqlSession {
             run.with_subscriber(SERVER_ERROR_LOG.clone()),
         );
         match tokio::time::timeout(self.request_timeout, run).await {
-            Ok(Ok(rows)) => Ok(rows.iter().map(mssql_row).collect()),
+            Ok(Ok(read)) => read.map(|()| rows.into_rows()),
             Ok(Err(error)) => Err(request_error(mssql_error(error), said.lock().split_off(0))),
             Err(_) => Err(DbError::coded(
                 format!(
@@ -533,7 +545,10 @@ pub(crate) async fn run_query(
                 .await
             {
                 Err(error) => Err(error),
-                Ok(()) => session.fetch(runnable_query(query)).await,
+                Ok(()) => {
+                    let counted = RowsRead::counted();
+                    session.fetch_into(runnable_query(query), counted).await
+                }
             };
             let rollback = tokio::time::timeout(
                 TEARDOWN_TIMEOUT,

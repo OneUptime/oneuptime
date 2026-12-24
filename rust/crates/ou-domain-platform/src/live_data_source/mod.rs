@@ -7,6 +7,7 @@
 //!   Elasticsearch, REST API, ClickHouse, PostgreSQL, MySQL, and Microsoft SQL Server;
 //! - Read-only `SqlQueryGuard` with dashboard time-macro interpolation.
 
+mod rows_read;
 mod sql_engines;
 mod sql_safety_and_net;
 #[cfg(test)]
