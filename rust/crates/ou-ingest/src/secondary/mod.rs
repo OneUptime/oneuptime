@@ -47,9 +47,9 @@ pub(super) use crate::otlp_bridge::{
     materialize_otlp_metrics_to_json, service_name_header, OverBudget,
 };
 pub(super) use crate::secondary_decoders::{
-    cloudwatch_log_event_to_otlp, decode_pyroscope_profile, decompress_pyroscope_if_needed,
-    requested_unix_nano, service_of_profile, service_of_series, unpack_pyroscope_upload,
-    wrap_scope_logs, PyroscopeDecodeError, PyroscopeDecodeInput, JFR_UNSUPPORTED_MESSAGE,
+    decode_pyroscope_profile, decompress_pyroscope_if_needed, requested_unix_nano,
+    service_of_profile, service_of_series, unpack_pyroscope_upload, wrap_scope_logs,
+    PyroscopeDecodeError, PyroscopeDecodeInput, JFR_UNSUPPORTED_MESSAGE,
     MAX_DECOMPRESSED_PYROSCOPE_PROFILE_BYTES, MAX_DECOMPRESSED_PYROSCOPE_REQUEST_BYTES,
     PYROSCOPE_TOO_LARGE_MESSAGE,
 };
@@ -482,23 +482,4 @@ pub(super) fn json_value_to_string(v: &Value) -> String {
         Value::String(s) => s.clone(),
         other => other.to_string(),
     }
-}
-
-pub(super) fn flatten_string_map(obj: &Map<String, Value>) -> Map<String, Value> {
-    let mut out = Map::new();
-    for (k, v) in obj {
-        match v {
-            Value::String(s) => {
-                out.insert(k.clone(), json!(s));
-            }
-            Value::Number(n) => {
-                out.insert(k.clone(), json!(n.to_string()));
-            }
-            Value::Bool(b) => {
-                out.insert(k.clone(), json!(b.to_string()));
-            }
-            _ => {}
-        }
-    }
-    out
 }
