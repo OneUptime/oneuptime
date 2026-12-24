@@ -494,7 +494,7 @@ pub(super) async fn handle_create(
             if table.columns().iter().any(|c| c.shown_once) {
                 extra_headers.push((header::CACHE_CONTROL, HeaderValue::from_static("no-store")));
             }
-            let wire_record = encode_row_for_wire(table, res.record);
+            let wire_record = encode_row_for_wire(table, answer_of_create(table, res.record));
             json_response(StatusCode::OK, wire_record, extra_headers)
         }
         Err(e) => error_response(&e, req_id.as_deref()),

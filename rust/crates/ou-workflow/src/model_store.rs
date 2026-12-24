@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use ou_base_api::{read_record_files, record_not_found, MarkdownFiles, PgMarkdownFilesResolver};
+use ou_db_pg::rbac::answer_of_create;
 use ou_db_pg::{
     find_column, find_table, CreateBy, DatabaseRequestType, DbError, DeleteBy, InteractionProps,
     PgRow, PgService, UpdateBy,
@@ -460,7 +461,7 @@ impl BaseModelStore for PgBaseModelStore {
                 );
             }
         }
-        Ok(Value::Object(created.record))
+        Ok(Value::Object(answer_of_create(table, created.record)))
     }
 
     async fn update_many_merging_custom_fields(
