@@ -759,61 +759,38 @@ impl MetricRollupRouter {
             .get("name")
             .and_then(|v| wire_value_to_string(v).ok())
             .unwrap_or_default();
-        let is_classic = is_classic_histogram_bucket_name(&metric_name);
-        let where_stmt = gen.to_where_statement(&req.query, None)?;
-        let read_filter = gen.read_filter_sql(None);
+        let samples = PercentileSamples::of_metric(&metric_name, level);
 
-        // Each row fans out into its samples, with its time, its group and its keys' values
-        // beside each.
+        // Beside each sample: its time, its group and its keys' values, out of the attributes of
+        // its series.
         let mut kept = vec![req.aggregation_timestamp_column_name.as_str()];
         for column in &req.group_by {
-            if !kept.contains(&column.as_str()) {
+            if column != "attributes" && !kept.contains(&column.as_str()) {
                 kept.push(column.as_str());
             }
         }
         let mut source = Statement::from_sql(" FROM (SELECT ");
         push_identifier_list(&mut source, &kept);
-        if is_classic {
-            // The buckets of one scrape of one series are one histogram.
-            push_attribute_group_values(&mut source, req, "__classic_attributes");
-            source.push_sql(&format!(
-                ", arrayJoin({}) AS __pcl_pair FROM (SELECT ",
-                classic_histogram_fanout_expression()
-            ));
-            push_identifier_list(&mut source, &kept);
-            source.push_sql(
-                ", mapSort(mapFilter((k, v) -> k != 'le', attributes)) AS __classic_attributes, \
-                arraySort(b -> b.1, groupArray(tuple(toFloat64OrZero(attributes['le']), toFloat64(coalesce(value, 0))))) AS __classic_buckets \
-                FROM ",
-            );
-            source.push_identifier(&self.database);
-            source.push_sql(".MetricItemV3 WHERE TRUE");
-            source.append(&where_stmt);
-            source.push_sql(&read_filter);
-            source.push_sql(
-                " AND NOT isNaN(ifNull(toFloat64OrNull(attributes['le']), nan)) \
-                GROUP BY primaryEntityId, timeUnixNano, ",
-            );
-            push_identifier_list(&mut source, &kept);
-            source.push_sql(", __classic_attributes))");
-        } else {
-            push_attribute_group_values(&mut source, req, "attributes");
-            source.push_sql(&format!(
-                ", arrayJoin({}) AS __pcl_pair FROM ",
-                percentile_sample_fanout_expression(level)
-            ));
-            source.push_identifier(&self.database);
-            source.push_sql(".MetricItemV3 WHERE TRUE");
-            source.append(&where_stmt);
-            source.push_sql(&read_filter);
-            source.push_sql(")");
+        if req.group_by.iter().any(|column| column == "attributes") {
+            source.push_sql(", __series AS attributes");
         }
+        push_attribute_group_values(&mut source, req, "__series");
+        source.push_sql(", arrayJoin(__samples) AS __sample FROM (SELECT ");
+        push_identifier_list(&mut source, &kept);
+        source.push_sql(&format!(", {} FROM ", samples.select));
+        source.push_identifier(&self.database);
+        source.push_sql(".MetricItemV3 WHERE TRUE");
+        source.append(&gen.to_where_statement(&req.query, None)?);
+        source.push_sql(&gen.read_filter_sql(None));
+        if let Some(scrape) = samples.scrape {
+            source.push_sql(&format!(" GROUP BY {scrape}, "));
+            push_identifier_list(&mut source, &kept);
+        }
+        source.push_sql(&format!(") WHERE {})", PercentileSamples::COUNTED));
         gen.to_grouped_statement(AggregateShape {
             req,
             interval,
-            value: &format!(
-                "quantileExactWeighted({level})(__pcl_pair.1, toUInt64(greatest(0, round(__pcl_pair.2))))"
-            ),
+            value: &PercentileSamples::percentile(level),
             source: &source,
             // The samples are what it is a percentile of: there is no column to rank by.
             ranks_by_column: false,
