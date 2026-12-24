@@ -1,8 +1,6 @@
 //! What the tests of the workflow's backends share: a project with somebody to page, in a
 //! database with every model hook the app registers, and runs of a workflow of it.
 
-use std::collections::BTreeSet;
-
 use ou_db_pg::UserPermission;
 use ou_workflow::principal::{RunAsGrant, RunAsKind};
 use ou_workflow::{RunPrincipal, WorkflowRunAs};
@@ -88,7 +86,7 @@ pub(super) fn run_as_a_role(permissions: Vec<UserPermission>) -> RunPrincipal {
         run_as: WorkflowRunAs::CustomRole {
             role_id: role.to_string(),
             role_name: Some("Reporter".to_string()),
-            permissions: BTreeSet::new(),
+            permissions: permissions.clone(),
         },
         grant: Some(RunAsGrant {
             run_as: RunAsKind::CustomRole,

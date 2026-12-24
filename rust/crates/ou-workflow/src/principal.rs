@@ -199,6 +199,22 @@ impl RunAsGrant {
         }
     }
 
+    /// What a workflow that runs with it runs as, with the rows its custom role gave the run.
+    pub fn runs_as(&self) -> WorkflowRunAs {
+        match self.run_as {
+            RunAsKind::Default => WorkflowRunAs::Default,
+            RunAsKind::ProjectOwner => WorkflowRunAs::ProjectOwner,
+            RunAsKind::CustomRole => WorkflowRunAs::CustomRole {
+                role_id: self.custom_role_id.clone().unwrap_or_default(),
+                role_name: self
+                    .custom_role_name
+                    .clone()
+                    .filter(|name| !name.is_empty()),
+                permissions: self.role_permissions.clone(),
+            },
+        }
+    }
+
     /// The rows it adds to a member's (`getRunAsRows`).
     pub fn rows(&self) -> Vec<UserPermission> {
         match self.run_as {
