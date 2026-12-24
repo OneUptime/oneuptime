@@ -60,9 +60,18 @@ pub fn config(worker: &str, pairs: &[(&str, &str)]) -> WorkerConfig {
 
 /// A runtime on `pool`, as a server builds it.
 pub fn runtime(pool: &PgPool, config: WorkerConfig) -> WorkerRuntime {
+    runtime_hearing_on(pool, None, config)
+}
+
+/// [`runtime`], one that hears of new jobs on `session`, as a server's behind a pooler does.
+pub fn runtime_hearing_on(
+    pool: &PgPool,
+    session: Option<PgPool>,
+    config: WorkerConfig,
+) -> WorkerRuntime {
     WorkerRuntime::new(
         config,
-        Arc::new(PgQueueBackend::new(pool.clone())),
+        Arc::new(PgQueueBackend::new(pool.clone()).hearing_on(session)),
         Arc::new(PgCronLeaseStore::new(pool.clone())),
         Arc::new(LocalCacheBackend::new(1_000)),
         Arc::new(PgProcessRegistry::new(pool.clone())),

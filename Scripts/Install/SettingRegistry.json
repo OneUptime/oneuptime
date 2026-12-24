@@ -243,6 +243,8 @@
     {"name":"CLICKHOUSE_TLS_KEY","group":"datastores","type":"secret","secret":true,"restart":"process","readBy":["app"],"helm":"externalClickhouse.tls.key","owner":"oneuptime"},
     {"name":"DATABASE_CONNECTION_MAX_LIFETIME_MS","group":"datastores","type":"duration","default":"600000","min":0,"restart":"process","readBy":["app"],"owner":"oneuptime"},
     {"name":"DATABASE_CONNECTION_TIMEOUT_MS","group":"datastores","type":"duration","default":"5000","min":1,"restart":"process","readBy":["app"],"owner":"oneuptime"},
+    {"name":"DATABASE_DIRECT_HOST","group":"datastores","type":"string","restart":"process","readBy":["app"],"helm":"externalPostgres.direct.host","owner":"oneuptime"},
+    {"name":"DATABASE_DIRECT_PORT","group":"datastores","type":"integer","restart":"process","readBy":["app"],"helm":"externalPostgres.direct.port","owner":"oneuptime"},
     {"name":"DATABASE_DISABLE_JIT","group":"datastores","type":"boolean","default":"true","restart":"process","readBy":["app"],"owner":"oneuptime"},
     {"name":"DATABASE_IDLE_IN_TRANSACTION_TIMEOUT_MS","group":"datastores","type":"duration","default":"60000","min":0,"restart":"process","readBy":["app"],"owner":"oneuptime"},
     {"name":"DATABASE_IDLE_SESSION_TIMEOUT_MS","group":"datastores","type":"duration","default":"300000","min":0,"restart":"process","readBy":["app"],"owner":"oneuptime"},

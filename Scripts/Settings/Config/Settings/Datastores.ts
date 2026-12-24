@@ -335,8 +335,9 @@ const DatastoresSettings: SettingGroupDefinition = {
           "PgBouncer the app reaches with DATABASE_HOST=pgbouncer and DATABASE_PORT=6432.",
           "Leave empty for its defaults: it pools onto postgres:5432 in transaction mode,",
           "takes up to 10000 clients, keeps a pool of 200 a database and at most 450",
-          "connections to PostgreSQL, closes a connection idle for 600 seconds, and",
-          "fails a query that waited 30 seconds for one.",
+          "connections to PostgreSQL, and one more for each server that runs background",
+          "jobs, closes a connection idle for 600 seconds, and fails a query that waited",
+          "30 seconds for one.",
         ],
       },
     },
@@ -706,6 +707,20 @@ const DatastoresSettings: SettingGroupDefinition = {
       type: SettingType.Duration,
       defaultValue: "5000",
       min: 1,
+    },
+    {
+      name: "DATABASE_DIRECT_HOST",
+      type: SettingType.String,
+      description:
+        "PostgreSQL's own address, when DATABASE_HOST is a connection pooler that hands out its connections by transaction: queue workers hear of new jobs there, on one connection a process, and migrations hold their locks there. Unset behind such a pooler, each job starts up to 10 seconds late, and the log says so. The PgBouncer that OneUptime brings needs none.",
+      helm: "externalPostgres.direct.host",
+    },
+    {
+      name: "DATABASE_DIRECT_PORT",
+      type: SettingType.Integer,
+      description:
+        "The port of DATABASE_DIRECT_HOST; unset, 5432. Set alone, another port of DATABASE_HOST, such as the one a pooler hands out whole sessions on.",
+      helm: "externalPostgres.direct.port",
     },
     {
       name: "DATABASE_DISABLE_JIT",

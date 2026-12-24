@@ -3,8 +3,7 @@
 //! whose records are in PostgreSQL. Who may call each is asked here as Node asked it, beside
 //! what the routes ask of every caller.
 
-use super::auto_import::{AutoImporter, RunRefusal};
-use super::lock::{AdvisoryLock, LockSpace};
+use super::auto_import::{AutoImporter, RunRefusal, AUTO_IMPORT_LOCK};
 use super::model::{ImportRow, ImportSource};
 use super::runner::ImportError;
 use super::start::Asker;
@@ -25,6 +24,7 @@ use ou_db_pg::table_permission::{
     assert_may_change_every_record, check_table_level_permissions, ModelPermissions,
 };
 use ou_db_pg::{find_table, DatabaseRequestType, InteractionProps, PgService};
+use ou_jobs::lock::SharedLock;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::HashSet;
@@ -432,13 +432,12 @@ impl NetworkWork {
         let lock = if is_dry_run {
             None
         } else {
-            let lock =
-                AdvisoryLock::wait_for(&self.pool, LockSpace::AutoImportSweep, "", SWEEP_WAIT)
-                    .await
-                    .map_err(server)?
-                    .ok_or_else(|| {
-                        bad("An automatic import sweep is currently running. Try again in a minute — hosts it imports are skipped by your run anyway.")
-                    })?;
+            let lock = SharedLock::wait_for(&self.pool, AUTO_IMPORT_LOCK, SWEEP_WAIT)
+                .await
+                .map_err(server)?
+                .ok_or_else(|| {
+                    bad("An automatic import sweep is currently running. Try again in a minute — hosts it imports are skipped by your run anyway.")
+                })?;
             Some(lock)
         };
         let ran = importer
