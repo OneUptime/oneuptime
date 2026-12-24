@@ -1,6 +1,8 @@
 //! What Ask AI changes on a store: its responses through the cloud, and its owners.
 
 use super::*;
+use ou_domain_core::cloud_savings::aws::AwsKeys;
+use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_domain_platform::data_security::response::actions::ALL_RESPONSE_ACTIONS;
 use std::collections::BTreeSet;
 
@@ -175,7 +177,13 @@ async fn a_response_that_cannot_run_is_not_offered_and_says_why() -> TestResult 
 /// A response Ask AI makes is the person's: the timelines of the store and of its issue say who.
 #[tokio::test]
 async fn a_response_is_made_in_the_name_of_the_person_who_approved_it() -> TestResult {
-    let Some(platform) = Platform::start(None).await? else {
+    let keys = AwsKeys {
+        access_key_id: "SERVERKEY".to_string(),
+        secret_access_key: "SERVERSECRET".to_string(),
+        session_token: None,
+    };
+    let clouds = Arc::new(Clouds::local("http://127.0.0.1:9", keys)?);
+    let Some(platform) = Platform::start_with_clouds(clouds).await? else {
         return Ok(());
     };
     let ada = Asker::owner(&platform).await?;

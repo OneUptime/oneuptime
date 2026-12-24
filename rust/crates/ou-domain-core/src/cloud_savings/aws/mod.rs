@@ -22,10 +22,10 @@ pub(super) use crate::cloud_reads::oneuptime_aws_sessions::{
     remember as remember_aws_session, AwsRolePurpose, RememberAwsSession,
 };
 pub(super) use chrono::{DateTime, Duration as ChronoDuration, Utc};
+pub(super) use ou_notifications::aws_role_checks::AwsRoleCheckVerdict;
 pub(super) use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 pub(super) use serde_json::{json, Value};
 pub(super) use sha2::{Digest, Sha256};
-pub(super) use std::time::Instant;
 
 mod compute_database;
 mod storage_dispatch;
@@ -53,9 +53,6 @@ const SESSION_REUSE_MARGIN_SECONDS: i64 = 5 * 60;
 const ROLE_CHECK_SESSION_SECONDS: i64 = 900;
 const ROLE_CHECK_SESSION_POLICY: &str =
     r#"{"Version":"2012-10-17","Statement":[{"Effect":"Deny","Action":"*","Resource":"*"}]}"#;
-/// How long a check holds: a pass a day, a refusal an hour.
-const ROLE_CHECK_PASS_SECONDS: u64 = 24 * 60 * 60;
-const ROLE_CHECK_REFUSAL_SECONDS: u64 = 60 * 60;
 
 /// What AWS answers a sign-in the role's trust policy does not allow.
 const TRUST_REFUSAL_CODE: &str = "AccessDenied";
@@ -144,15 +141,6 @@ impl std::fmt::Debug for AwsKeys {
             .field("access_key_id", &self.access_key_id)
             .finish_non_exhaustive()
     }
-}
-
-/// What the role check found: the role requires the project's external id, or takes any.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RoleVerdict {
-    /// Signed in to only with the project's own external id.
-    RequiresExternalId,
-    /// Signed in to with any id: not used.
-    TakesAnyExternalId,
 }
 
 /// The external id an AWS role trusts OneUptime with, for one project (Node's
@@ -1073,9 +1061,9 @@ pub struct AssumeRoleOptions {
     /// Skip cached sessions and cached role verdicts so the `#10405` random-ExternalId probe
     /// always runs afresh (`noCache`).
     pub no_cache: bool,
-    /// When `no_cache` is set on a saved connection test, retain the fresh `#10405` verdict in
-    /// `Clouds::aws_role_checks` (and evict stale sessions on refusal) so reads pick it up
-    /// immediately (`keepsVerdict`, `#10424`).
+    /// With `no_cache`, a test of a saved connection: what the check finds is kept all the same,
+    /// so that every read of the connection, on every server, goes by it at once
+    /// (`keepsVerdict`, `#10424`).
     pub keeps_verdict: bool,
 }
 
@@ -1233,9 +1221,9 @@ async fn request_role_session(
 }
 
 /// Signs in to the role with the project's own external id, once a check found that the
-/// role refuses any other (Node's `assumeRole`). Sessions and verdicts are kept in this
-/// process: a session until five minutes before it ends, a pass for a day, a refusal for
-/// an hour.
+/// role refuses any other (Node's `assumeRole`). What a check found is kept for every server
+/// (`AwsRoleChecks`). A session is kept here, until five minutes before it ends, and is used
+/// only while the role's last check is a pass.
 async fn assume_role_with_options(
     clouds: &Clouds,
     settings: &ConnectionSettings,
@@ -1246,7 +1234,12 @@ async fn assume_role_with_options(
     let key = format!("{}|{}|{role_arn}", project_id, settings.connection_id);
     let keeps = !options.no_cache || options.keeps_verdict;
     let now = Utc::now();
-    if !options.no_cache {
+    let kept = if options.no_cache {
+        None
+    } else {
+        clouds.aws_role_checks.verdict(&key).await
+    };
+    if kept == Some(AwsRoleCheckVerdict::RequiresExternalId) {
         if let Some(keys) = clouds
             .aws_sessions
             .lock()
@@ -1267,28 +1260,16 @@ async fn assume_role_with_options(
         CloudError::settings(words::NO_SERVER_IDENTITY)
     })?;
     let session_name = role_session_name(&settings.connection_id.to_string());
-    let kept = if options.no_cache {
-        None
-    } else {
-        clouds
-            .aws_role_checks
-            .lock()
-            .get(&key)
-            .and_then(|(verdict, at)| {
-                let lifetime = match verdict {
-                    RoleVerdict::RequiresExternalId => ROLE_CHECK_PASS_SECONDS,
-                    RoleVerdict::TakesAnyExternalId => ROLE_CHECK_REFUSAL_SECONDS,
-                };
-                (at.elapsed().as_secs() < lifetime).then_some(*verdict)
-            })
-    };
-    if kept == Some(RoleVerdict::TakesAnyExternalId) {
+    if kept == Some(AwsRoleCheckVerdict::TakesAnyExternalId) {
+        clouds.aws_sessions.lock().remove(&key);
         return Err(CloudError::settings(role_without_external_id_message(
             &project_id,
         )));
     }
-    let mut checked_now = false;
+    // When this sign-in checked the role itself: a pass from then on, once it works.
+    let mut checked_at_ms = None;
     if kept.is_none() {
+        let started_ms = Utc::now().timestamp_millis();
         let probe_id = format!("oneuptime-{}", hex::encode(rand::random::<[u8; 16]>()));
         let probe = request_role_session(
             clouds,
@@ -1313,10 +1294,8 @@ async fn assume_role_with_options(
                     settings.connection_id
                 );
                 if keeps {
-                    clouds.aws_role_checks.lock().insert(
-                        key.clone(),
-                        (RoleVerdict::TakesAnyExternalId, Instant::now()),
-                    );
+                    let verdict = AwsRoleCheckVerdict::TakesAnyExternalId;
+                    clouds.aws_role_checks.keep(&key, verdict, started_ms).await;
                     clouds.aws_sessions.lock().remove(&key);
                 }
                 return Err(CloudError::settings(role_without_external_id_message(
@@ -1324,7 +1303,7 @@ async fn assume_role_with_options(
                 )));
             }
             Err(error) if error_code(&error.body) == TRUST_REFUSAL_CODE => {
-                checked_now = true;
+                checked_at_ms = Some(started_ms);
             }
             Err(error) => return Err(describe_role_failure(error, true)),
         }
@@ -1357,11 +1336,12 @@ async fn assume_role_with_options(
             body: String::new(),
         });
     }
-    if checked_now && keeps {
-        clouds.aws_role_checks.lock().insert(
-            key.clone(),
-            (RoleVerdict::RequiresExternalId, Instant::now()),
-        );
+    if let Some(checked_at_ms) = checked_at_ms.filter(|_| keeps) {
+        let verdict = AwsRoleCheckVerdict::RequiresExternalId;
+        clouds
+            .aws_role_checks
+            .keep(&key, verdict, checked_at_ms)
+            .await;
     }
     let until = DateTime::parse_from_rfc3339(&read_tag(&text, "Expiration"))
         .map(|at| at.with_timezone(&Utc))
