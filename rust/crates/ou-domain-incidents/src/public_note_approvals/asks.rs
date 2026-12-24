@@ -36,7 +36,7 @@ const EVENT_REQUESTED: &str = "Send notification when a public note is waiting f
 
 /// `NotificationSettingEventType.SEND_PUBLIC_NOTE_APPROVAL_DECIDED_NOTIFICATION`: that of whoever
 /// sent the note.
-const EVENT_DECIDED: &str =
+pub(super) const EVENT_DECIDED: &str =
     "Send notification when a public note I sent for approval is approved or rejected";
 
 /// What an approval message's link to the note says.
@@ -151,7 +151,6 @@ impl Ask<'_> {
             .with_tag("public-note-approval-requested")
             .with_require_interaction(true)
             .carry_data_in(&mut vars);
-        let about_record = |kind: PublicNoteKind| (note.kind == kind).then_some(note.record_id);
         SendUserNotificationRequest {
             project_id: note.project_id,
             user_id,
@@ -177,14 +176,7 @@ impl Ask<'_> {
             whatsapp: None,
             telegram_html: None,
             workspace_markdown: Some(markdown_of(&without_buttons)),
-            about: NotificationAbout {
-                project_id: Some(note.project_id),
-                user_id: Some(user_id),
-                incident_id: about_record(PublicNoteKind::Incident),
-                incident_episode_id: about_record(PublicNoteKind::IncidentEpisode),
-                scheduled_maintenance_id: about_record(PublicNoteKind::ScheduledMaintenance),
-                ..NotificationAbout::default()
-            },
+            about: note.about(user_id),
         }
     }
 
@@ -283,6 +275,21 @@ impl Ask<'_> {
             value,
             blocks,
             text,
+        }
+    }
+}
+
+impl Note {
+    /// What a message about it to `user_id` is kept as being about.
+    pub(super) fn about(&self, user_id: Uuid) -> NotificationAbout {
+        let record = |kind: PublicNoteKind| (self.kind == kind).then_some(self.record_id);
+        NotificationAbout {
+            project_id: Some(self.project_id),
+            user_id: Some(user_id),
+            incident_id: record(PublicNoteKind::Incident),
+            incident_episode_id: record(PublicNoteKind::IncidentEpisode),
+            scheduled_maintenance_id: record(PublicNoteKind::ScheduledMaintenance),
+            ..NotificationAbout::default()
         }
     }
 }
@@ -453,7 +460,7 @@ impl PublicNoteAsks {
     /// Sends `request`, to somebody who has their settings for these events first: a member who
     /// joined before the events existed has none yet
     /// (`UserNotificationSettingService.addPublicNoteApprovalNotificationSettings`).
-    async fn send(
+    pub(super) async fn send(
         &self,
         request: &SendUserNotificationRequest,
         options: &UserNotificationDeliveryOptions,
@@ -483,7 +490,7 @@ impl PublicNoteAsks {
 
     /// A member of the project who can read the note: a notification is the note in another
     /// place.
-    async fn may_be_told(&self, note: &Note, user_id: Uuid) -> Result<bool, AskError> {
+    pub(super) async fn may_be_told(&self, note: &Note, user_id: Uuid) -> Result<bool, AskError> {
         let (user, project) = (user_id.to_string(), note.project_id.to_string());
         let mut props = props_of_person_in_project(&self.0.pool, &user, &project).await?;
         if !is_project_member(&props, &project) {
@@ -544,7 +551,7 @@ impl PublicNoteAsks {
         Some((value, signed))
     }
 
-    async fn project_name(&self, project_id: Uuid) -> String {
+    pub(super) async fn project_name(&self, project_id: Uuid) -> String {
         sqlx::query_scalar::<_, Option<String>>(r#"SELECT "name" FROM "Project" WHERE "_id" = $1"#)
             .bind(project_id)
             .fetch_optional(&self.0.pool)
@@ -558,13 +565,13 @@ impl PublicNoteAsks {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::waiting::{ApprovalColumns, NoteState};
     use super::*;
 
     const ALEX: Uuid = Uuid::from_u128(9);
 
-    fn note(is_edit: bool) -> Note {
+    pub(in super::super) fn note(is_edit: bool) -> Note {
         Note {
             kind: PublicNoteKind::Incident,
             id: Uuid::from_u128(1),
@@ -586,7 +593,7 @@ mod tests {
         }
     }
 
-    fn record() -> Record {
+    pub(in super::super) fn record() -> Record {
         Record {
             label: "Incident INC-42".to_string(),
             title: "Check*out is down".to_string(),
