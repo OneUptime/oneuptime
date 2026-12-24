@@ -216,6 +216,8 @@ Hver rapport inneholder serverens vertsnavn og:
 
 Verdier som operativsystemet ikke leverer, utelates, og et kriterium for en verdi rapporten ikke har, er ikke oppfylt: en manglende verdi er ikke 0. Monitorens fane **Målinger** viser diagrammer over tilgjengelighet, CPU, minne, diskbruk og disk-I/O, belastningsgjennomsnitt, swap, nettverkstrafikk og -feil, tilkoblinger, oppetid og antall prosesser.
 
+På macOS deler volumene på en disk den ledige plassen, så bruken av hvert av dem, for eksempel `/`, er hele diskens. `df` teller der bare filene på det ene volumet som brukt.
+
 ## Overvåkingskriterier
 
 Kriterier avgjør når monitoren er tilkoblet, redusert eller offline, og når den åpner et varsel eller en hendelse. Hvert filter i et kriterium har en **Filtertype**, et **Filtervilkår** og for de fleste typer en verdi.

@@ -205,7 +205,9 @@ winget show --id OneUptime.InfrastructureAgent --versions
     `uninstall`.
 
   Each checks that the service verifies its secret key and sends reports its
-  host's readers filled in: host name, CPU cores, memory and disks.
+  host's readers filled in: host name, CPU cores, memory and disks. On Linux
+  and macOS a report must also describe a program the test starts, whose name
+  has blanks, and the disk of `/` as the system does; the log shows the report.
 - `Tests/Ops/package-repository-e2e.sh` (Docker) publishes two releases with
   `PublishPackageRepository.sh` and runs the docs page's apt and dnf commands
   against the result on Ubuntu and Rocky Linux 8. The "Ops Config Test"
