@@ -325,9 +325,7 @@ pub async fn post_status_page_test_email_report(
     {
         Ok(Ok(report)) => report,
         Ok(Err(refusal)) => return thrown(ExceptionCode::BadDataException, refusal.message()),
-        Err(err) => {
-            return wire_answer(route_error_answer(&failed(err), request_id_of(&headers)));
-        }
+        Err(err) => return wire_answer(route_error_answer(&err, request_id_of(&headers))),
     };
     // Node sends the report without waiting for the mail server, as each subscriber's.
     tokio::spawn(async move {

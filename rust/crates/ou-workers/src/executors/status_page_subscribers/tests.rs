@@ -1,5 +1,8 @@
 use super::delivery::*;
+use super::event_on_page::EventOnPage;
 use super::event_payload::*;
+use super::own_texts::own_chat;
+use super::pages::*;
 use super::reports::*;
 use super::rollups::*;
 use super::skip_reasons::*;
@@ -7,6 +10,7 @@ use super::*;
 use crate::execution::{DeadlineReason, JobDeadline};
 use crate::executors::incident_custom_fields::IncidentCustomField;
 use crate::executors::support::ExecutorDeps;
+use crate::subscriber_webhook::post_to_subscriber_webhook;
 use crate::test_helpers::{capture_mail_service, seed_row, test_deps};
 use crate::uptime_precision::UptimePrecision;
 use axum::body::Bytes;
@@ -23,20 +27,25 @@ use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_i18n::ServerTranslator;
 use ou_notifications::email_settings::EmailServer;
 use ou_notifications::email_templates::render_email_template;
-use ou_notifications::slack::SlackClient;
+use ou_notifications::slack::{markdown_to_webhook_text, SlackClient};
+use ou_notifications::subscriber_messages::{MessageValue, ResourcesInWords};
 use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
 use serde_json::json;
 use sqlx::{PgPool, Row};
+use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::sync::Mutex as TokioMutex;
 
+mod deliveries;
+mod delivery_records;
 mod first_states;
 mod next_reports;
 mod postmortems;
 mod report_figures;
 mod skip_reasons;
 mod subscribed;
+mod texts;
 mod webhook_addresses;
 
 #[test]
@@ -668,23 +677,10 @@ async fn live_pg_incident_notifications_coordination_reminders_reports_and_rollu
 fn status_page_subscriber_report_template_renders_full_sections(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let page = LoadedStatusPage {
-        id: Uuid::new_v4(),
-        project_id: Uuid::new_v4(),
-        name: "Acme Status".to_string(),
-        is_public: true,
-        url: "https://status.acme.test".to_string(),
-        logo_url: String::new(),
         footer_text: "Thank you for subscribing.".to_string(),
-        default_language: "en".to_string(),
-        smtp_config_id: None,
-        call_sms_config_id: None,
-        send_subscriber_notifications: true,
         allow_choose_resources: true,
         allow_choose_event_types: true,
-        limit_to_private_users: false,
-        allowed_email_domains: Vec::new(),
-        subscriber_timezones: vec!["UTC".to_string()],
-        only_show_scoped_incidents: false,
+        ..page_dated_in(&json!(["UTC"]))
     };
     let row = json!({
         "isGroup": false,
@@ -818,604 +814,20 @@ fn decrypt_subscriber_secret_handles_encrypted_rotated_and_plaintext_values() {
     );
 }
 
-#[test]
-fn all_15_subscriber_hbs_templates_render_with_complete_content_and_colors(
-) -> Result<(), Box<dyn std::error::Error>> {
-    let page = LoadedStatusPage {
-        id: Uuid::new_v4(),
-        project_id: Uuid::new_v4(),
-        name: "Acme Status".to_string(),
-        is_public: true,
-        url: "https://status.acme.test".to_string(),
-        logo_url: String::new(),
-        footer_text: "Acme footer.".to_string(),
-        default_language: "en".to_string(),
-        smtp_config_id: None,
-        call_sms_config_id: None,
-        send_subscriber_notifications: true,
-        allow_choose_resources: false,
-        allow_choose_event_types: false,
-        limit_to_private_users: false,
-        allowed_email_domains: Vec::new(),
-        subscriber_timezones: vec!["America/New_York".to_string(), "UTC".to_string()],
-        only_show_scoped_incidents: false,
-    };
-    let dt = Utc
-        .with_ymd_and_hms(2026, 12, 20, 2, 0, 0)
-        .single()
-        .ok_or("invalid dt")?;
-    let en = ServerTranslator::for_reader(Some("en"));
-    let resources = vec!["API Gateway".to_string(), "Checkout".to_string()];
-
-    let cf_payload = IncidentCustomFields(vec![IncidentCustomField {
-        name: "Customer Impact".to_string(),
-        variable_key: Some("region".to_string()),
-        field_type: Some("Text".to_string()),
-        is_included: true,
-        value: Some(json!("EU region only")),
-    }]);
-
-    let cases: Vec<(
-        SubscriberNotificationJobKind,
-        EventNotificationPayload,
-        &[&str],
-    )> = vec![
-        (
-            SubscriberNotificationJobKind::IncidentCreated,
-            EventNotificationPayload {
-                project_id: page.project_id,
-                title: "Database Failover".to_string(),
-                description_markdown: "**Primary** node failed over".to_string(),
-                summary_markdown: "**Primary** node failed over".to_string(),
-                details_path: "/incidents/1".to_string(),
-                incident_number: "42".to_string(),
-                severity_name: Some("Critical".to_string()),
-                severity_color: Some("#ef4444".to_string()),
-                state_name: Some("Investigating".to_string()),
-                state_color: Some("#f59e0b".to_string()),
-                note_markdown: None,
-                postmortem_markdown: None,
-                posted_at: None,
-                starts_at: None,
-                ends_at: None,
-                incident_labels: vec!["prod".to_string(), "tier-1".to_string()],
-                incident_custom_fields: cf_payload.clone(),
-                monitor_ids: Vec::new(),
-                incident_reaches: None,
-                explicit_page_ids: None,
-                already_notified_pages: HashSet::new(),
-                incident_id: Some(Uuid::new_v4()),
-                episode_id: None,
-                scheduled_maintenance_id: None,
-                announcement_id: None,
-            },
-            &[
-                "Database Failover",
-                "Critical",
-                "#ef4444",
-                "EU region only",
-                "Primary",
-            ],
-        ),
-        (
-            SubscriberNotificationJobKind::IncidentPostmortemPublished,
-            EventNotificationPayload {
-                project_id: page.project_id,
-                title: "Database Failover".to_string(),
-                description_markdown: "Desc".to_string(),
-                summary_markdown: "Root cause was disk saturation".to_string(),
-                details_path: "/incidents/1".to_string(),
-                incident_number: "42".to_string(),
-                severity_name: Some("Critical".to_string()),
-                severity_color: Some("#ef4444".to_string()),
-                state_name: Some("Resolved".to_string()),
-                state_color: Some("#10b981".to_string()),
-                note_markdown: None,
-                postmortem_markdown: Some("Root cause was **disk saturation**.".to_string()),
-                posted_at: None,
-                starts_at: None,
-                ends_at: None,
-                incident_labels: vec!["prod".to_string()],
-                incident_custom_fields: cf_payload.clone(),
-                monitor_ids: Vec::new(),
-                incident_reaches: None,
-                explicit_page_ids: None,
-                already_notified_pages: HashSet::new(),
-                incident_id: Some(Uuid::new_v4()),
-                episode_id: None,
-                scheduled_maintenance_id: None,
-                announcement_id: None,
-            },
-            &["Database Failover", "disk saturation", "EU region only"],
-        ),
-        (
-            SubscriberNotificationJobKind::IncidentNoteCreated,
-            EventNotificationPayload {
-                project_id: page.project_id,
-                title: "Database Failover".to_string(),
-                description_markdown: "Desc".to_string(),
-                summary_markdown: "Mitigation deployed".to_string(),
-                details_path: "/incidents/1".to_string(),
-                incident_number: "42".to_string(),
-                severity_name: Some("Critical".to_string()),
-                severity_color: Some("#ef4444".to_string()),
-                state_name: Some("Identified".to_string()),
-                state_color: Some("#3b82f6".to_string()),
-                note_markdown: Some("Mitigation deployed in **eu-west-1**.".to_string()),
-                postmortem_markdown: None,
-                posted_at: Some(dt),
-                starts_at: None,
-                ends_at: None,
-                incident_labels: vec!["prod".to_string()],
-                incident_custom_fields: cf_payload.clone(),
-                monitor_ids: Vec::new(),
-                incident_reaches: None,
-                explicit_page_ids: None,
-                already_notified_pages: HashSet::new(),
-                incident_id: Some(Uuid::new_v4()),
-                episode_id: None,
-                scheduled_maintenance_id: None,
-                announcement_id: None,
-            },
-            &[
-                "Database Failover",
-                "Mitigation deployed",
-                "Identified",
-                "EU region only",
-            ],
-        ),
-        (
-            SubscriberNotificationJobKind::IncidentNoteUpdated,
-            EventNotificationPayload {
-                project_id: page.project_id,
-                title: "Database Failover".to_string(),
-                description_markdown: "Desc".to_string(),
-                summary_markdown: "Revised mitigation note".to_string(),
-                details_path: "/incidents/1".to_string(),
-                incident_number: "42".to_string(),
-                severity_name: Some("Critical".to_string()),
-                severity_color: Some("#ef4444".to_string()),
-                state_name: Some("Identified".to_string()),
-                state_color: Some("#3b82f6".to_string()),
-                note_markdown: Some("Revised mitigation note text".to_string()),
-                postmortem_markdown: None,
-                posted_at: Some(dt),
-                starts_at: None,
-                ends_at: None,
-                incident_labels: Vec::new(),
-                incident_custom_fields: cf_payload.clone(),
-                monitor_ids: Vec::new(),
-                incident_reaches: None,
-                explicit_page_ids: None,
-                already_notified_pages: HashSet::new(),
-                incident_id: Some(Uuid::new_v4()),
-                episode_id: None,
-                scheduled_maintenance_id: None,
-                announcement_id: None,
-            },
-            &["Revised mitigation note text", "EU region only"],
-        ),
-        (
-            SubscriberNotificationJobKind::IncidentStateChanged,
-            EventNotificationPayload {
-                project_id: page.project_id,
-                title: "Database Failover".to_string(),
-                description_markdown: "Desc".to_string(),
-                summary_markdown: "Desc".to_string(),
-                details_path: "/incidents/1".to_string(),
-                incident_number: "42".to_string(),
-                severity_name: Some("Critical".to_string()),
-                severity_color: Some("#ef4444".to_string()),
-                state_name: Some("Resolved".to_string()),
-                state_color: Some("#10b981".to_string()),
-                note_markdown: None,
-                postmortem_markdown: None,
-                posted_at: None,
-                starts_at: None,
-                ends_at: None,
-                incident_labels: Vec::new(),
-                incident_custom_fields: cf_payload.clone(),
-                monitor_ids: Vec::new(),
-                incident_reaches: None,
-                explicit_page_ids: None,
-                already_notified_pages: HashSet::new(),
-                incident_id: Some(Uuid::new_v4()),
-                episode_id: None,
-                scheduled_maintenance_id: None,
-                announcement_id: None,
-            },
-            &[
-                "Incident on API Gateway, Checkout is Resolved",
-                "#10b981",
-                "EU region only",
-            ],
-        ),
-        (
-            SubscriberNotificationJobKind::EpisodeCreated,
-            EventNotificationPayload {
-                project_id: page.project_id,
-                title: "Regional Latency".to_string(),
-                description_markdown: "Multiple APIs slow".to_string(),
-                summary_markdown: "Multiple APIs slow".to_string(),
-                details_path: "/incidents/2".to_string(),
-                incident_number: String::new(),
-                severity_name: Some("Major".to_string()),
-                severity_color: Some("#f97316".to_string()),
-                state_name: Some("Investigating".to_string()),
-                state_color: Some("#f59e0b".to_string()),
-                note_markdown: None,
-                postmortem_markdown: None,
-                posted_at: None,
-                starts_at: None,
-                ends_at: None,
-                incident_labels: Vec::new(),
-                incident_custom_fields: IncidentCustomFields::default(),
-                monitor_ids: Vec::new(),
-                incident_reaches: None,
-                explicit_page_ids: None,
-                already_notified_pages: HashSet::new(),
-                incident_id: None,
-                episode_id: Some(Uuid::new_v4()),
-                scheduled_maintenance_id: None,
-                announcement_id: None,
-            },
-            &["Regional Latency", "Major", "#f97316", "Multiple APIs slow"],
-        ),
-        (
-            SubscriberNotificationJobKind::EpisodeNoteCreated,
-            EventNotificationPayload {
-                project_id: page.project_id,
-                title: "Regional Latency".to_string(),
-                description_markdown: "Desc".to_string(),
-                summary_markdown: "Episode note body".to_string(),
-                details_path: "/incidents/2".to_string(),
-                incident_number: String::new(),
-                severity_name: Some("Major".to_string()),
-                severity_color: Some("#f97316".to_string()),
-                state_name: None,
-                state_color: None,
-                note_markdown: Some("Episode note body here".to_string()),
-                postmortem_markdown: None,
-                posted_at: Some(dt),
-                starts_at: None,
-                ends_at: None,
-                incident_labels: Vec::new(),
-                incident_custom_fields: IncidentCustomFields::default(),
-                monitor_ids: Vec::new(),
-                incident_reaches: None,
-                explicit_page_ids: None,
-                already_notified_pages: HashSet::new(),
-                incident_id: None,
-                episode_id: Some(Uuid::new_v4()),
-                scheduled_maintenance_id: None,
-                announcement_id: None,
-            },
-            &["Regional Latency", "Episode note body here"],
-        ),
-        (
-            SubscriberNotificationJobKind::EpisodeNoteUpdated,
-            EventNotificationPayload {
-                project_id: page.project_id,
-                title: "Regional Latency".to_string(),
-                description_markdown: "Desc".to_string(),
-                summary_markdown: "Episode note updated".to_string(),
-                details_path: "/incidents/2".to_string(),
-                incident_number: String::new(),
-                severity_name: Some("Major".to_string()),
-                severity_color: Some("#f97316".to_string()),
-                state_name: None,
-                state_color: None,
-                note_markdown: Some("Episode updated note body".to_string()),
-                postmortem_markdown: None,
-                posted_at: Some(dt),
-                starts_at: None,
-                ends_at: None,
-                incident_labels: Vec::new(),
-                incident_custom_fields: IncidentCustomFields::default(),
-                monitor_ids: Vec::new(),
-                incident_reaches: None,
-                explicit_page_ids: None,
-                already_notified_pages: HashSet::new(),
-                incident_id: None,
-                episode_id: Some(Uuid::new_v4()),
-                scheduled_maintenance_id: None,
-                announcement_id: None,
-            },
-            &["Regional Latency", "Episode updated note body"],
-        ),
-        (
-            SubscriberNotificationJobKind::EpisodeStateChanged,
-            EventNotificationPayload {
-                project_id: page.project_id,
-                title: "Regional Latency".to_string(),
-                description_markdown: "Desc".to_string(),
-                summary_markdown: "Desc".to_string(),
-                details_path: "/incidents/2".to_string(),
-                incident_number: String::new(),
-                severity_name: Some("Major".to_string()),
-                severity_color: Some("#f97316".to_string()),
-                state_name: Some("Resolved".to_string()),
-                state_color: Some("#10b981".to_string()),
-                note_markdown: None,
-                postmortem_markdown: None,
-                posted_at: None,
-                starts_at: None,
-                ends_at: None,
-                incident_labels: Vec::new(),
-                incident_custom_fields: IncidentCustomFields::default(),
-                monitor_ids: Vec::new(),
-                incident_reaches: None,
-                explicit_page_ids: None,
-                already_notified_pages: HashSet::new(),
-                incident_id: None,
-                episode_id: Some(Uuid::new_v4()),
-                scheduled_maintenance_id: None,
-                announcement_id: None,
-            },
-            &["Incident on API Gateway, Checkout is Resolved", "#10b981"],
-        ),
-        (
-            SubscriberNotificationJobKind::ScheduledMaintenanceCreated,
-            EventNotificationPayload {
-                project_id: page.project_id,
-                title: "Cluster Upgrade".to_string(),
-                description_markdown: "Planned upgrade".to_string(),
-                summary_markdown: "Planned upgrade".to_string(),
-                details_path: "/scheduled-events/3".to_string(),
-                incident_number: String::new(),
-                severity_name: None,
-                severity_color: None,
-                state_name: Some("Scheduled".to_string()),
-                state_color: Some("#3b82f6".to_string()),
-                note_markdown: None,
-                postmortem_markdown: None,
-                posted_at: None,
-                starts_at: Some(dt),
-                ends_at: Some(dt + ChronoDuration::hours(2)),
-                incident_labels: Vec::new(),
-                incident_custom_fields: IncidentCustomFields::default(),
-                monitor_ids: Vec::new(),
-                incident_reaches: None,
-                explicit_page_ids: None,
-                already_notified_pages: HashSet::new(),
-                incident_id: None,
-                episode_id: None,
-                scheduled_maintenance_id: Some(Uuid::new_v4()),
-                announcement_id: None,
-            },
-            &["Cluster Upgrade", "EST", "UTC", "Planned upgrade"],
-        ),
-        (
-            SubscriberNotificationJobKind::ScheduledMaintenanceNoteCreated,
-            EventNotificationPayload {
-                project_id: page.project_id,
-                title: "Cluster Upgrade".to_string(),
-                description_markdown: "Planned upgrade".to_string(),
-                summary_markdown: "Maintenance note".to_string(),
-                details_path: "/scheduled-events/3".to_string(),
-                incident_number: String::new(),
-                severity_name: None,
-                severity_color: None,
-                state_name: Some("Ongoing".to_string()),
-                state_color: Some("#f59e0b".to_string()),
-                note_markdown: Some("Upgrade is 50% complete".to_string()),
-                postmortem_markdown: None,
-                posted_at: Some(dt),
-                starts_at: Some(dt),
-                ends_at: None,
-                incident_labels: Vec::new(),
-                incident_custom_fields: IncidentCustomFields::default(),
-                monitor_ids: Vec::new(),
-                incident_reaches: None,
-                explicit_page_ids: None,
-                already_notified_pages: HashSet::new(),
-                incident_id: None,
-                episode_id: None,
-                scheduled_maintenance_id: Some(Uuid::new_v4()),
-                announcement_id: None,
-            },
-            &["Cluster Upgrade", "Upgrade is 50% complete", "Ongoing"],
-        ),
-        (
-            SubscriberNotificationJobKind::ScheduledMaintenanceNoteUpdated,
-            EventNotificationPayload {
-                project_id: page.project_id,
-                title: "Cluster Upgrade".to_string(),
-                description_markdown: "Planned upgrade".to_string(),
-                summary_markdown: "Updated maintenance note".to_string(),
-                details_path: "/scheduled-events/3".to_string(),
-                incident_number: String::new(),
-                severity_name: None,
-                severity_color: None,
-                state_name: Some("Ongoing".to_string()),
-                state_color: Some("#f59e0b".to_string()),
-                note_markdown: Some("Upgrade is 90% complete".to_string()),
-                postmortem_markdown: None,
-                posted_at: Some(dt),
-                starts_at: Some(dt),
-                ends_at: None,
-                incident_labels: Vec::new(),
-                incident_custom_fields: IncidentCustomFields::default(),
-                monitor_ids: Vec::new(),
-                incident_reaches: None,
-                explicit_page_ids: None,
-                already_notified_pages: HashSet::new(),
-                incident_id: None,
-                episode_id: None,
-                scheduled_maintenance_id: Some(Uuid::new_v4()),
-                announcement_id: None,
-            },
-            &["Cluster Upgrade", "Upgrade is 90% complete"],
-        ),
-        (
-            SubscriberNotificationJobKind::ScheduledMaintenanceStateChanged,
-            EventNotificationPayload {
-                project_id: page.project_id,
-                title: "Cluster Upgrade".to_string(),
-                description_markdown: "Planned upgrade".to_string(),
-                summary_markdown: "Planned upgrade".to_string(),
-                details_path: "/scheduled-events/3".to_string(),
-                incident_number: String::new(),
-                severity_name: None,
-                severity_color: None,
-                state_name: Some("Completed".to_string()),
-                state_color: Some("#10b981".to_string()),
-                note_markdown: None,
-                postmortem_markdown: None,
-                posted_at: None,
-                starts_at: Some(dt),
-                ends_at: None,
-                incident_labels: Vec::new(),
-                incident_custom_fields: IncidentCustomFields::default(),
-                monitor_ids: Vec::new(),
-                incident_reaches: None,
-                explicit_page_ids: None,
-                already_notified_pages: HashSet::new(),
-                incident_id: None,
-                episode_id: None,
-                scheduled_maintenance_id: Some(Uuid::new_v4()),
-                announcement_id: None,
-            },
-            &["Cluster Upgrade", "Completed", "#10b981"],
-        ),
-        (
-            SubscriberNotificationJobKind::AnnouncementCreated,
-            EventNotificationPayload {
-                project_id: page.project_id,
-                title: "New EU Region".to_string(),
-                description_markdown: "EU region is now live!".to_string(),
-                summary_markdown: "EU region is now live!".to_string(),
-                details_path: "/announcements/4".to_string(),
-                incident_number: String::new(),
-                severity_name: None,
-                severity_color: None,
-                state_name: None,
-                state_color: None,
-                note_markdown: None,
-                postmortem_markdown: None,
-                posted_at: None,
-                starts_at: None,
-                ends_at: None,
-                incident_labels: Vec::new(),
-                incident_custom_fields: IncidentCustomFields::default(),
-                monitor_ids: Vec::new(),
-                incident_reaches: None,
-                explicit_page_ids: None,
-                already_notified_pages: HashSet::new(),
-                incident_id: None,
-                episode_id: None,
-                scheduled_maintenance_id: None,
-                announcement_id: Some(Uuid::new_v4()),
-            },
-            &["New EU Region", "EU region is now live!"],
-        ),
-        (
-            SubscriberNotificationJobKind::AnnouncementUpdated,
-            EventNotificationPayload {
-                project_id: page.project_id,
-                title: "New EU Region".to_string(),
-                description_markdown: "Updated launch schedule".to_string(),
-                summary_markdown: "Updated launch schedule".to_string(),
-                details_path: "/announcements/4".to_string(),
-                incident_number: String::new(),
-                severity_name: None,
-                severity_color: None,
-                state_name: None,
-                state_color: None,
-                note_markdown: None,
-                postmortem_markdown: None,
-                posted_at: None,
-                starts_at: None,
-                ends_at: None,
-                incident_labels: Vec::new(),
-                incident_custom_fields: IncidentCustomFields::default(),
-                monitor_ids: Vec::new(),
-                incident_reaches: None,
-                explicit_page_ids: None,
-                already_notified_pages: HashSet::new(),
-                incident_id: None,
-                episode_id: None,
-                scheduled_maintenance_id: None,
-                announcement_id: Some(Uuid::new_v4()),
-            },
-            &["New EU Region", "Updated launch schedule"],
-        ),
-    ];
-
-    assert_eq!(
-        cases.len(),
-        15,
-        "all 15 Subscriber*.hbs templates must be tested"
-    );
-    for (kind, payload, expected_snippets) in cases {
-        let (email_vars, plain_vars) = build_event_template_vars(
-            &EventRenderContext {
-                kind,
-                page: &page,
-                payload: &payload,
-                resources_names: &resources,
-                details_url: "https://status.acme.test/details",
-                unsubscribe_url: "https://status.acme.test/unsub",
-            },
-            "Acme Status",
-            &en,
-        );
-        let html =
-            render_email_template(kind.meta().default_hbs_template, &Value::Object(email_vars))?;
-        for snippet in expected_snippets {
-            assert!(
-                html.contains(snippet),
-                "template {} missing expected snippet {snippet:?}:\n{html}",
-                kind.meta().default_hbs_template
-            );
-        }
-        // Plain vars must never contain rendered HTML tags for SMS/Slack/Teams custom templates
-        if let Some(note_plain) = plain_vars.get("note").and_then(Value::as_str) {
-            assert!(
-                !note_plain.contains("<p>"),
-                "plain note var must not contain HTML for {kind:?}: {note_plain}"
-            );
-        }
-        if let Some(desc_plain) = plain_vars
-            .get("incidentDescription")
-            .and_then(Value::as_str)
-        {
-            assert!(
-                !desc_plain.contains("<p>"),
-                "plain description var must not contain HTML for {kind:?}: {desc_plain}"
-            );
-        }
-        // No raw RFC 3339 timestamps in scheduledAt
-        if let Some(sched) = plain_vars.get("scheduledAt").and_then(Value::as_str) {
-            assert!(
-                !sched.contains("+00:00"),
-                "scheduledAt must be formatted in subscriberTimezones, got {sched}"
-            );
-        }
-    }
-    Ok(())
-}
-
 /// A page in English whose subscribers read its dates in `zones`.
 fn page_dated_in(zones: &Value) -> LoadedStatusPage {
     LoadedStatusPage {
         id: Uuid::new_v4(),
         project_id: Uuid::new_v4(),
         name: "Acme Status".to_string(),
+        dashboard_name: "Acme".to_string(),
         is_public: true,
         url: "https://status.acme.test".to_string(),
-        logo_url: String::new(),
-        footer_text: String::new(),
         default_language: "en".to_string(),
-        smtp_config_id: None,
-        call_sms_config_id: None,
         send_subscriber_notifications: true,
-        allow_choose_resources: false,
-        allow_choose_event_types: false,
-        limit_to_private_users: false,
-        allowed_email_domains: Vec::new(),
+        shows_event: true,
         subscriber_timezones: parse_subscriber_timezones(Some(zones)),
-        only_show_scoped_incidents: false,
+        ..LoadedStatusPage::default()
     }
 }
 
@@ -1460,49 +872,17 @@ fn a_maintenance_is_dated_in_the_reader_s_language_and_the_page_s_time_zones(
         .with_ymd_and_hms(2026, 12, 20, 2, 0, 0)
         .single()
         .ok_or("no such time")?;
-    let event = EventNotificationPayload {
-        project_id: Uuid::new_v4(),
+    let maintenance = EventNotificationPayload {
         title: "Database upgrade".to_string(),
-        description_markdown: String::new(),
-        summary_markdown: String::new(),
-        details_path: "/scheduled-events/1".to_string(),
-        incident_number: String::new(),
-        severity_name: None,
-        severity_color: None,
-        state_name: None,
-        state_color: None,
-        note_markdown: None,
-        postmortem_markdown: None,
         posted_at: Some(starts_at),
         starts_at: Some(starts_at),
-        ends_at: None,
-        incident_labels: Vec::new(),
-        incident_custom_fields: IncidentCustomFields::default(),
-        monitor_ids: Vec::new(),
-        incident_reaches: None,
-        explicit_page_ids: None,
-        already_notified_pages: HashSet::new(),
-        incident_id: None,
-        episode_id: None,
         scheduled_maintenance_id: Some(Uuid::new_v4()),
-        announcement_id: None,
+        ..EventNotificationPayload::default()
     };
-    let kind = SubscriberNotificationJobKind::ScheduledMaintenanceCreated;
-    let vars = |page: &LoadedStatusPage, event: &EventNotificationPayload, language: &str| {
-        let translator = ServerTranslator::for_reader(Some(language));
-        build_event_template_vars(
-            &EventRenderContext {
-                kind,
-                page,
-                payload: event,
-                resources_names: &[],
-                details_url: "",
-                unsubscribe_url: "",
-            },
-            "",
-            &translator,
-        )
-    };
+    let nowhere = ResourcesInWords::default();
+    let created = SubscriberNotificationJobKind::ScheduledMaintenanceCreated;
+    let german = ServerTranslator::for_reader(Some("de"));
+    let english = ServerTranslator::for_reader(Some("en"));
 
     // A page that chose two zones, one of them twice, and one that is none.
     let two = page_dated_in(&json!([
@@ -1511,55 +891,59 @@ fn a_maintenance_is_dated_in_the_reader_s_language_and_the_page_s_time_zones(
         "Nowhere/Else",
         "Asia/Tokyo"
     ]));
-    let (html, text) = vars(&two, &event, "de");
+    let two = LoadedStatusPage {
+        default_language: "de".to_string(),
+        ..two
+    };
+    let event = EventOnPage::new(created, &maintenance, &two, &nowhere);
+    let starts = event.starts_on_page(&german);
     assert_eq!(
-        html["scheduledAt"],
+        starts.html,
         "19. Dez. 2026, 9:00 PM EST<br/>20. Dez. 2026, 11:00 AM JST"
     );
-    assert_eq!(
-        text["scheduledAt"],
-        "19. Dez. 2026, 9:00 PM EST, 20. Dez. 2026, 11:00 AM JST"
-    );
-    assert_eq!(text["scheduledStartTime"], "20. Dez. 2026, 2:00 AM UTC");
-    assert_eq!(text["scheduledEndTime"], "");
-    assert_eq!(html["postedAt"], "20. Dez. 2026, 2:00 AM UTC");
+    let in_text = "19. Dez. 2026, 9:00 PM EST, 20. Dez. 2026, 11:00 AM JST";
+    assert_eq!(starts.text, in_text);
+    // The page's own template, in the page's language.
+    let values = event.template_values("");
+    for (name, date) in [
+        ("scheduledAt", in_text),
+        ("scheduledStartTime", "20. Dez. 2026, 2:00 AM UTC"),
+        ("scheduledEndTime", ""),
+    ] {
+        let placeholder = format!("{{{{{name}}}}}");
+        assert_eq!(values.in_text(&placeholder, ""), date, "{name}");
+    }
+    let note = EventNotificationPayload {
+        note: Some(MessageValue::of_words("We have begun.")),
+        ..maintenance.clone()
+    };
+    let noted = SubscriberNotificationJobKind::ScheduledMaintenanceNoteCreated;
+    let values = EventOnPage::new(noted, &note, &two, &nowhere).template_values("");
+    let posted = values.in_text("{{postedAt}}", "");
+    assert_eq!(posted, "20. Dez. 2026, 2:00 AM UTC");
 
     // One that chose none: Node's six.
     let none = page_dated_in(&json!([]));
-    let (html, _) = vars(&none, &event, "en");
+    let starts = EventOnPage::new(created, &maintenance, &none, &nowhere).starts_on_page(&english);
     assert_eq!(
-        html["scheduledAt"],
+        starts.html,
         "Dec 20, 2026, 2:00 AM UTC<br/>Dec 20, 2026, 2:00 AM GMT<br/>\
          Dec 19, 2026, 9:00 PM EST<br/>Dec 19, 2026, 6:00 PM PST<br/>\
          Dec 20, 2026, 7:30 AM IST<br/>Dec 20, 2026, 1:00 PM AEDT"
     );
 
     // Slack and Teams say when it starts.
-    let copy = build_localized_default_copy(
-        &EventRenderContext {
-            kind,
-            page: &two,
-            payload: &event,
-            resources_names: &[],
-            details_url: "",
-            unsubscribe_url: "",
-        },
-        &ServerTranslator::for_reader(Some("de")),
-        false,
-    );
-    let line = "Geplanter Termin:* 20. Dez. 2026, 2:00 AM UTC";
-    assert!(copy.slack_text.contains(line), "{}", copy.slack_text);
+    let teams = own_chat(&event, "", &german).into_string();
     let line = "Geplanter Termin:** 20. Dez. 2026, 2:00 AM UTC";
-    assert!(
-        copy.teams_markdown.contains(line),
-        "{}",
-        copy.teams_markdown
-    );
+    assert!(teams.contains(line), "{teams}");
+    let slack = markdown_to_webhook_text(&teams);
+    let line = "Geplanter Termin:* 20. Dez. 2026, 2:00 AM UTC";
+    assert!(slack.contains(line), "{slack}");
 
     // So does an incident's date and time field, on a line of its own.
     let incident = EventNotificationPayload {
+        title: "Database is slow".to_string(),
         incident_id: Some(Uuid::new_v4()),
-        scheduled_maintenance_id: None,
         incident_custom_fields: IncidentCustomFields(vec![IncidentCustomField {
             name: "Next update".to_string(),
             variable_key: Some("nextUpdate".to_string()),
@@ -1567,175 +951,17 @@ fn a_maintenance_is_dated_in_the_reader_s_language_and_the_page_s_time_zones(
             is_included: true,
             value: Some(json!("2026-12-20T02:00:00.000Z")),
         }]),
-        ..event
+        ..EventNotificationPayload::default()
     };
-    let copy = build_localized_default_copy(
-        &EventRenderContext {
-            kind: SubscriberNotificationJobKind::IncidentCreated,
-            page: &two,
-            payload: &incident,
-            resources_names: &[],
-            details_url: "",
-            unsubscribe_url: "",
-        },
-        &ServerTranslator::for_reader(Some("de")),
-        false,
-    );
+    let created = SubscriberNotificationJobKind::IncidentCreated;
+    let event = EventOnPage::new(created, &incident, &two, &nowhere);
+    let teams = own_chat(&event, "", &german).into_string();
+    let slack = markdown_to_webhook_text(&teams);
     let dates = "Dec 19, 2026, 9:00 PM EST, Dec 20, 2026, 11:00 AM JST";
-    let (slack, teams) = (
-        format!("\n*Next update:* {dates}\n"),
-        format!("\n**Next update:** {dates}\n"),
-    );
-    assert!(copy.slack_text.contains(&slack), "{}", copy.slack_text);
-    assert!(
-        copy.teams_markdown.contains(&teams),
-        "{}",
-        copy.teams_markdown
-    );
-    Ok(())
-}
-
-#[test]
-fn webhook_payloads_match_node_documented_contract_golden() -> Result<(), Box<dyn std::error::Error>>
-{
-    let page = LoadedStatusPage {
-        id: Uuid::parse_str("11111111-1111-4111-8111-111111111111")?,
-        project_id: Uuid::new_v4(),
-        name: "Acme Status".to_string(),
-        is_public: true,
-        url: "https://status.acme.test".to_string(),
-        logo_url: String::new(),
-        footer_text: String::new(),
-        default_language: "en".to_string(),
-        smtp_config_id: None,
-        call_sms_config_id: None,
-        send_subscriber_notifications: true,
-        allow_choose_resources: false,
-        allow_choose_event_types: false,
-        limit_to_private_users: false,
-        allowed_email_domains: Vec::new(),
-        subscriber_timezones: vec!["UTC".to_string()],
-        only_show_scoped_incidents: false,
-    };
-    let cf = IncidentCustomFields(vec![IncidentCustomField {
-        name: "Region".to_string(),
-        variable_key: Some("region".to_string()),
-        field_type: Some("Text".to_string()),
-        is_included: true,
-        value: Some(json!("us-east-1")),
-    }]);
-
-    let inc_id = Uuid::parse_str("22222222-2222-4222-8222-222222222222")?;
-    let inc_payload = EventNotificationPayload {
-        project_id: page.project_id,
-        title: "Checkout Outage".to_string(),
-        description_markdown: "Checkout returns 500".to_string(),
-        summary_markdown: "Checkout returns 500".to_string(),
-        details_path: format!("/incidents/{inc_id}"),
-        incident_number: "99".to_string(),
-        severity_name: Some("Critical".to_string()),
-        severity_color: Some("#ef4444".to_string()),
-        state_name: Some("Investigating".to_string()),
-        state_color: Some("#f59e0b".to_string()),
-        note_markdown: None,
-        postmortem_markdown: Some("Postmortem details".to_string()),
-        posted_at: None,
-        starts_at: None,
-        ends_at: None,
-        incident_labels: Vec::new(),
-        incident_custom_fields: cf,
-        monitor_ids: Vec::new(),
-        incident_reaches: None,
-        explicit_page_ids: None,
-        already_notified_pages: HashSet::new(),
-        incident_id: Some(inc_id),
-        episode_id: None,
-        scheduled_maintenance_id: None,
-        announcement_id: None,
-    };
-    let wh = build_subscriber_webhook_payload(
-        SubscriberNotificationJobKind::IncidentPostmortemPublished,
-        &page,
-        &inc_payload,
-        "Checkout API",
-        "https://status.acme.test/incidents/22222222-2222-4222-8222-222222222222",
-        "https://status.acme.test/unsubscribe/sub-tok",
-    );
-    assert_eq!(wh["eventType"], "IncidentPostmortemPublished");
-    assert_eq!(wh["data"]["incidentId"], inc_id.to_string());
-    assert_eq!(wh["data"]["incidentNumber"], "99");
-    assert_eq!(wh["data"]["incidentTitle"], "Checkout Outage");
-    assert_eq!(wh["data"]["incidentDescription"], "Checkout returns 500");
-    assert_eq!(wh["data"]["incidentSeverity"], "Critical");
-    assert_eq!(wh["data"]["incidentState"], "Investigating");
-    assert_eq!(wh["data"]["resourcesAffected"], "Checkout API");
-    assert_eq!(wh["data"]["postmortemNote"], "Postmortem details");
-    assert_eq!(
-        wh["data"]["customFields"]["region"],
-        json!({ "name": "Region", "type": "Text", "value": "us-east-1" })
-    );
-    assert_eq!(
-        wh["data"]["detailsUrl"],
-        "https://status.acme.test/incidents/22222222-2222-4222-8222-222222222222"
-    );
-    // Concise aliases preserved alongside Node's keys
-    assert_eq!(wh["data"]["title"], "Checkout Outage");
-
-    let ep_id = Uuid::parse_str("33333333-3333-4333-8333-333333333333")?;
-    let ep_payload = EventNotificationPayload {
-        incident_id: None,
-        episode_id: Some(ep_id),
-        ..inc_payload.clone()
-    };
-    let ep_wh = build_subscriber_webhook_payload(
-        SubscriberNotificationJobKind::EpisodeCreated,
-        &page,
-        &ep_payload,
-        "Checkout API",
-        "https://status.acme.test/incidents/ep",
-        "https://status.acme.test/unsub",
-    );
-    assert_eq!(ep_wh["data"]["episodeId"], ep_id.to_string());
-    assert_eq!(ep_wh["data"]["episodeTitle"], "Checkout Outage");
-    assert_eq!(ep_wh["data"]["episodeDescription"], "Checkout returns 500");
-    assert_eq!(ep_wh["data"]["incidentSeverity"], "Critical");
-    assert_eq!(ep_wh["data"]["incidentState"], "Investigating");
-    assert_eq!(ep_wh["data"]["resourcesAffected"], "Checkout API");
-
-    let sm_id = Uuid::parse_str("44444444-4444-4444-8444-444444444444")?;
-    let dt = Utc
-        .with_ymd_and_hms(2026, 12, 20, 2, 0, 0)
-        .single()
-        .ok_or("invalid dt")?;
-    let sm_payload = EventNotificationPayload {
-        incident_id: None,
-        scheduled_maintenance_id: Some(sm_id),
-        starts_at: Some(dt),
-        ends_at: Some(dt + ChronoDuration::hours(1)),
-        ..inc_payload
-    };
-    let sm_wh = build_subscriber_webhook_payload(
-        SubscriberNotificationJobKind::ScheduledMaintenanceCreated,
-        &page,
-        &sm_payload,
-        "Checkout API",
-        "https://status.acme.test/scheduled-events/sm",
-        "https://status.acme.test/unsub",
-    );
-    assert_eq!(sm_wh["data"]["scheduledMaintenanceId"], sm_id.to_string());
-    assert_eq!(
-        sm_wh["data"]["scheduledMaintenanceTitle"],
-        "Checkout Outage"
-    );
-    assert_eq!(
-        sm_wh["data"]["scheduledMaintenanceDescription"],
-        "Checkout returns 500"
-    );
-    assert_eq!(sm_wh["data"]["scheduledMaintenanceState"], "Investigating");
-    assert_eq!(sm_wh["data"]["resourcesAffected"], "Checkout API");
-    assert!(sm_wh["data"]["scheduledStartTime"]
-        .as_str()
-        .is_some_and(|s| s.contains("Dec 20, 2026")));
+    let line = format!("\n**Next update:** {dates}\n");
+    assert!(teams.contains(&line), "{teams}");
+    let line = format!("\n*Next update:* {dates}\n");
+    assert!(slack.contains(&line), "{slack}");
     Ok(())
 }
 
@@ -1851,7 +1077,7 @@ fn report_period_and_dst_safe_schedule_match_node() -> Result<(), Box<dyn std::e
         );
     }
     assert_eq!(
-        markdown_to_slack_mrkdwn("## Outage\nSee [status](https://status.acme.test) **now**."),
+        markdown_to_webhook_text("## Outage\nSee [status](https://status.acme.test) **now**."),
         "*Outage*\nSee <https://status.acme.test|status> *now*."
     );
     Ok(())
@@ -2135,7 +1361,7 @@ async fn live_pg_announcements_and_grouped_reports_with_monitor_groups_and_incid
         .execute(&pool)
         .await?;
 
-    let loaded = load_eligible_status_pages(
+    let loaded = load_status_pages(
         &pool,
         "https://oneuptime.test",
         project_id,
@@ -2693,16 +1919,6 @@ fn intervals_of_any_count_make_a_time() -> Result<(), Box<dyn std::error::Error>
 }
 
 #[test]
-fn a_color_with_other_letters_in_it_is_shown_with_white_text() {
-    for color in ["aéaaa", "#é12a1", "é1", "#ффф", "цвет"] {
-        assert_eq!(contrast_text_color(color), "#ffffff", "{color}");
-    }
-    assert_eq!(contrast_text_color("#ffffff"), "#000000");
-    assert_eq!(contrast_text_color("#fff"), "#000000");
-    assert_eq!(contrast_text_color("#1e293b"), "#ffffff");
-}
-
-#[test]
 fn max_concurrent_sends_per_project_reads_env_and_defaults_to_two() {
     let empty = EnvSource::new();
     assert_eq!(max_concurrent_sends_per_project_from_env(&empty), 2);
@@ -2787,77 +2003,13 @@ async fn project_send_slots_cap_one_project_while_letting_other_projects_proceed
 }
 
 #[test]
-fn localized_copy_all_job_kinds_report_periods_and_pure_helpers() {
+fn report_periods_and_pure_helpers() {
     let now = Utc.with_ymd_and_hms(2026, 7, 15, 14, 30, 0).single();
     let Some(now) = now else {
         return;
     };
     let page = page_dated_in(&json!(["UTC"]));
-    let payload = EventNotificationPayload {
-        project_id: page.project_id,
-        title: "Database Maintenance".to_string(),
-        description_markdown: "**Details**".to_string(),
-        summary_markdown: "Summary".to_string(),
-        details_path: "/incidents/1".to_string(),
-        incident_number: "INC-9".to_string(),
-        severity_name: Some("Critical".to_string()),
-        severity_color: Some("#ef4444".to_string()),
-        state_name: Some("Resolved".to_string()),
-        state_color: Some("#10b981".to_string()),
-        note_markdown: Some("Note body".to_string()),
-        postmortem_markdown: Some("Postmortem body".to_string()),
-        posted_at: Some(now),
-        starts_at: Some(now),
-        ends_at: Some(now + ChronoDuration::hours(2)),
-        incident_labels: vec!["db".to_string()],
-        incident_custom_fields: IncidentCustomFields::default(),
-        monitor_ids: Vec::new(),
-        incident_reaches: None,
-        explicit_page_ids: None,
-        already_notified_pages: HashSet::new(),
-        incident_id: Some(Uuid::new_v4()),
-        episode_id: Some(Uuid::new_v4()),
-        scheduled_maintenance_id: Some(Uuid::new_v4()),
-        announcement_id: Some(Uuid::new_v4()),
-    };
     let translator = ServerTranslator::plain(Some("en"));
-    let all_kinds = [
-        SubscriberNotificationJobKind::IncidentCreated,
-        SubscriberNotificationJobKind::IncidentPostmortemPublished,
-        SubscriberNotificationJobKind::IncidentNoteCreated,
-        SubscriberNotificationJobKind::IncidentNoteUpdated,
-        SubscriberNotificationJobKind::IncidentStateChanged,
-        SubscriberNotificationJobKind::EpisodeCreated,
-        SubscriberNotificationJobKind::EpisodeNoteCreated,
-        SubscriberNotificationJobKind::EpisodeNoteUpdated,
-        SubscriberNotificationJobKind::EpisodeStateChanged,
-        SubscriberNotificationJobKind::ScheduledMaintenanceCreated,
-        SubscriberNotificationJobKind::ScheduledMaintenanceNoteCreated,
-        SubscriberNotificationJobKind::ScheduledMaintenanceNoteUpdated,
-        SubscriberNotificationJobKind::ScheduledMaintenanceStateChanged,
-        SubscriberNotificationJobKind::AnnouncementCreated,
-        SubscriberNotificationJobKind::AnnouncementUpdated,
-    ];
-    for kind in all_kinds {
-        for (res, is_rem) in [(&[][..], false), (&["API".to_string()][..], true)] {
-            let render_ctx = EventRenderContext {
-                kind,
-                page: &page,
-                payload: &payload,
-                resources_names: res,
-                details_url: "https://status.acme.test/d",
-                unsubscribe_url: "https://status.acme.test/u",
-            };
-            let (ev, pv) = build_event_template_vars(&render_ctx, "Acme Status", &translator);
-            assert!(ev.contains_key("statusPageName"));
-            assert!(pv.contains_key("statusPageName"));
-            let copy = build_localized_default_copy(&render_ctx, &translator, is_rem);
-            assert!(!copy.email_subject.is_empty());
-            assert!(!copy.sms_body.is_empty());
-            assert!(!copy.slack_text.is_empty());
-        }
-    }
-
     // Report periods: Rolling 1 day + PreviousCalendarPeriod for Hour, Day, Week, Month, Year, multi-unit, unknown
     let roll1 = resolve_status_page_report_period(Some("Rolling"), None, Some(1), Some("UTC"), now);
     assert_eq!(roll1.texts(&translator).period_name, "the last day");
@@ -3238,8 +2390,12 @@ async fn live_subscriber_notes_timelines_postmortem_channels_reports_and_rollups
         }),
     )
     .await?;
-    let priv_pages =
-        load_status_pages(&pool, "https://ou.test", proj_id, &[priv_page_id], "").await?;
+    let shows_incidents = "showIncidentsOnStatusPage";
+    let load = |ids: Vec<Uuid>| {
+        let pool = &pool;
+        async move { load_status_pages(pool, "https://ou.test", proj_id, &ids, shows_incidents).await }
+    };
+    let priv_pages = load(vec![priv_page_id]).await?;
     let batch = query_subscribers_batch(&deps, &priv_pages[0], None).await?;
     assert_eq!(batch.subscribers.len(), 1);
     assert_eq!(batch.subscribers[0].email.as_deref(), Some("ok@acme.com"));
@@ -3706,20 +2862,15 @@ async fn live_subscriber_notes_timelines_postmortem_channels_reports_and_rollups
         Some(TestReportRefusal::ProjectBlocked)
     );
 
-    // 7. send_unsigned_subscriber_webhook failure path (400 + invalid URL)
+    // 7. A subscriber's webhook that answers 400, and one that is no address
     let allow_ssrf = ou_http_kit::ssrf::SsrfPolicy {
         allow_private_networks: true,
         ..ou_http_kit::ssrf::SsrfPolicy::default()
     };
-    assert!(
-        !send_unsigned_subscriber_webhook(
-            &format!("http://{addr}/sub-hook-fail"),
-            &json!({}),
-            &allow_ssrf
-        )
-        .await
-    );
-    assert!(!send_unsigned_subscriber_webhook("not-a-url", &json!({}), &allow_ssrf).await);
+    for url in [&format!("http://{addr}/sub-hook-fail"), "not-a-url"] {
+        let posted = post_to_subscriber_webhook(&allow_ssrf, url, &json!({})).await;
+        assert!(posted.is_err(), "{url}");
+    }
 
     // 8. Email rollups: unverified/non-member Skip + disabled-event Skip + legacy Pending batch flush + passed deadline
     let expired_dl = JobDeadline::none();
@@ -3800,7 +2951,7 @@ async fn live_subscriber_notes_timelines_postmortem_channels_reports_and_rollups
     .await?;
     assert_eq!(legacy_st, "Sent");
 
-    // 7. send_unsigned_subscriber_webhook live HTTP 200 OK & 400 retry-exhausted paths
+    // 7. One that answers 200, and one that answers 400
     let loopback_ssrf = ou_http_kit::SsrfPolicy {
         allow_private_networks: true,
         allowlist: ou_http_kit::AllowlistEntry::parse("127.0.0.1")
@@ -3808,22 +2959,11 @@ async fn live_subscriber_notes_timelines_postmortem_channels_reports_and_rollups
             .collect(),
         ..ou_http_kit::SsrfPolicy::default()
     };
-    assert!(
-        send_unsigned_subscriber_webhook(
-            &format!("http://{addr}/sub-hook-ok"),
-            &json!({"ok": true}),
-            &loopback_ssrf
-        )
-        .await
-    );
-    assert!(
-        !send_unsigned_subscriber_webhook(
-            &format!("http://{addr}/sub-hook-fail"),
-            &json!({"ok": false}),
-            &loopback_ssrf
-        )
-        .await
-    );
+    for (path, is_taken) in [("sub-hook-ok", true), ("sub-hook-fail", false)] {
+        let url = format!("http://{addr}/{path}");
+        let posted = post_to_subscriber_webhook(&loopback_ssrf, &url, &json!({ "ok": true })).await;
+        assert_eq!(posted.is_ok(), is_taken, "{path}");
+    }
 
     // 8. Scoped incidents report (onlyShowScopedIncidents = true) + StatusPageReport:SendReports
     sqlx::query(r#"UPDATE "StatusPage" SET "onlyShowScopedIncidents" = TRUE WHERE "_id" = $1"#)
@@ -3847,40 +2987,7 @@ async fn live_subscriber_notes_timelines_postmortem_channels_reports_and_rollups
     assert_eq!(rep_sent, 1);
     assert_eq!(send_status_page_reports(&deps, &expired_dl).await?, 0);
 
-    // 9. event_payload helpers: format_delivery_settlement, reason_to_skip, custom footer/logo/domain URL, blocked project
-    let (st_unreached, msg_unreached) = format_delivery_settlement(&Ok(DeliveryReport {
-        pages_attempted: 1,
-        total_sent: 2,
-        total_failed: 1,
-        unreached: 3,
-    }));
-    assert_eq!(st_unreached, "Failed");
-    assert!(msg_unreached.contains("3 subscriber(s) were not reached"));
-    assert_eq!(
-        format_delivery_settlement(&Ok(DeliveryReport {
-            pages_attempted: 1,
-            total_sent: 0,
-            total_failed: 0,
-            unreached: 0,
-        }))
-        .0,
-        "Skipped"
-    );
-    assert_eq!(
-        format_delivery_settlement(&Ok(DeliveryReport {
-            pages_attempted: 0,
-            total_sent: 0,
-            total_failed: 0,
-            unreached: 0,
-        }))
-        .0,
-        "Skipped"
-    );
-    assert_eq!(
-        format_delivery_settlement(&Err("boom".to_string())).0,
-        "Failed"
-    );
-
+    // 9. reason_to_skip, custom footer/logo/domain URL, blocked project
     let fut_sm = Uuid::parse_str(
         &seed_row(
             &pool,
@@ -4008,18 +3115,14 @@ async fn live_subscriber_notes_timelines_postmortem_channels_reports_and_rollups
     .bind(logo_id)
     .execute(&pool)
     .await?;
-    let loaded_pages = load_status_pages(&pool, "https://ou.test", proj_id, &[page_id], "").await?;
+    let loaded_pages = load(vec![page_id]).await?;
     assert_eq!(loaded_pages.len(), 1);
     assert_eq!(loaded_pages[0].url, "https://status.acme.test");
     assert_eq!(loaded_pages[0].footer_text, "Custom Footer Text");
     assert!(loaded_pages[0]
         .logo_url
         .ends_with(&format!("/status-page-api/logo/{page_id}")));
-    assert!(
-        load_status_pages(&pool, "https://ou.test", proj_id, &[], "")
-            .await?
-            .is_empty()
-    );
+    assert!(load(Vec::new()).await?.is_empty());
 
     server.abort();
     Ok(())
@@ -4069,18 +3172,10 @@ fn report_schedule_date_math_covers_dst_gaps_all_intervals_and_overflow_guards()
 }
 
 #[tokio::test]
-async fn subscriber_mod_helpers_cover_colors_markdown_templates_domains_and_slots() {
-    // contrast_text_color: 3-char hex, dark/light, invalid length, invalid chars, non-ASCII
-    assert_eq!(contrast_text_color("#fff"), "#000000");
-    assert_eq!(contrast_text_color("#000"), "#ffffff");
-    assert_eq!(contrast_text_color("#zzz"), "#ffffff");
-    assert_eq!(contrast_text_color("#12345z"), "#ffffff");
-    assert_eq!(contrast_text_color("#1234"), "#ffffff");
-    assert_eq!(contrast_text_color("#éééééé"), "#ffffff");
-
-    // markdown_to_slack_mrkdwn: code fence, ATX headings, inline code, strike, mailto, unsafe scheme
+async fn subscriber_mod_helpers_cover_markdown_templates_domains_and_slots() {
+    // markdown_to_webhook_text: code fence, ATX headings, inline code, strike, mailto, unsafe scheme
     let md = "# Heading **Bold**\n```rust\n**keep**\n```\nUse `**code**` and ~~old~~ [mail](mailto:a@b.com) [bad](javascript:alert(1))";
-    let slack = markdown_to_slack_mrkdwn(md);
+    let slack = markdown_to_webhook_text(md);
     assert!(slack.contains("*Heading *Bold**"));
     assert!(slack.contains("**keep**"));
     assert!(slack.contains("`**code**`"));
@@ -4148,84 +3243,6 @@ async fn subscriber_mod_helpers_cover_colors_markdown_templates_domains_and_slot
             }
         }
     }
-
-    // build_subscriber_webhook_payload for AnnouncementCreated & ScheduledMaintenanceNoteCreated
-    let dummy_page = LoadedStatusPage {
-        id: Uuid::new_v4(),
-        project_id: Uuid::new_v4(),
-        name: "Acme Status".into(),
-        is_public: true,
-        url: "https://status.acme.test".into(),
-        logo_url: String::new(),
-        footer_text: "Footer".into(),
-        default_language: "en".into(),
-        smtp_config_id: None,
-        call_sms_config_id: None,
-        send_subscriber_notifications: true,
-        allow_choose_resources: false,
-        allow_choose_event_types: false,
-        limit_to_private_users: false,
-        allowed_email_domains: Vec::new(),
-        subscriber_timezones: Vec::new(),
-        only_show_scoped_incidents: false,
-    };
-    let ann_payload = EventNotificationPayload {
-        project_id: dummy_page.project_id,
-        title: "Planned Upgrade".into(),
-        description_markdown: "Upgrading storage".into(),
-        summary_markdown: "Upgrading storage".into(),
-        details_path: "/announcements/1".into(),
-        incident_number: String::new(),
-        severity_name: None,
-        severity_color: None,
-        state_name: None,
-        state_color: None,
-        note_markdown: None,
-        postmortem_markdown: None,
-        posted_at: None,
-        starts_at: None,
-        ends_at: None,
-        incident_labels: Vec::new(),
-        incident_custom_fields: IncidentCustomFields::default(),
-        monitor_ids: Vec::new(),
-        incident_reaches: None,
-        explicit_page_ids: None,
-        already_notified_pages: HashSet::new(),
-        incident_id: None,
-        episode_id: None,
-        scheduled_maintenance_id: None,
-        announcement_id: Some(Uuid::new_v4()),
-    };
-    let ann_wh = build_subscriber_webhook_payload(
-        SubscriberNotificationJobKind::AnnouncementCreated,
-        &dummy_page,
-        &ann_payload,
-        "API, DB",
-        "https://status.acme.test/announcements/1",
-        "https://status.acme.test/unsub",
-    );
-    assert_eq!(
-        ann_wh["data"]["announcementTitle"],
-        json!("Planned Upgrade")
-    );
-    assert_eq!(ann_wh["data"]["resourcesAffected"], json!("API, DB"));
-
-    let mut sm_payload = ann_payload;
-    sm_payload.announcement_id = None;
-    sm_payload.scheduled_maintenance_id = Some(Uuid::new_v4());
-    sm_payload.state_name = Some("Ongoing".into());
-    sm_payload.note_markdown = Some("Halfway done".into());
-    sm_payload.starts_at = Some(Utc::now());
-    sm_payload.ends_at = Some(Utc::now() + ChronoDuration::hours(1));
-    let sm_wh = build_subscriber_webhook_payload(
-        SubscriberNotificationJobKind::ScheduledMaintenanceNoteCreated,
-        &dummy_page,
-        &sm_payload,
-        "API",
-        "https://status.acme.test/sm/1",
-        "https://status.acme.test/unsub",
-    );
-    assert_eq!(sm_wh["data"]["note"], json!("Halfway done"));
 }
 
 /// Regression test for #16304: when status page subscriber delivery fails for
@@ -4511,8 +3528,9 @@ async fn live_pg_failed_note_and_state_subscriber_delivery_posts_workspace_notif
     .await?;
     assert_eq!(note_status, "Failed");
 
-    let note_feeds: Vec<(String, String)> = sqlx::query_as(
-        r#"SELECT "displayColor", "feedInfoInMarkdown" FROM "IncidentFeed"
+    let note_feeds: Vec<(String, String, String)> = sqlx::query_as(
+        r#"SELECT "displayColor", "feedInfoInMarkdown", "moreInformationInMarkdown"
+           FROM "IncidentFeed"
            WHERE "incidentId" = $1 AND "incidentFeedEventType" = 'SubscriberNotificationSent'
            ORDER BY "createdAt" ASC"#,
     )
@@ -4521,11 +3539,10 @@ async fn live_pg_failed_note_and_state_subscriber_delivery_posts_workspace_notif
     .await?;
     assert_eq!(note_feeds.len(), 1);
     assert_eq!(note_feeds[0].0, "#ef4444");
-    assert!(
-        note_feeds[0].1.contains("1 failed"),
-        "expected failure summary in feed, got: {}",
-        note_feeds[0].1
-    );
+    let said = "Not every subscriber was sent the notification** that a public note is added";
+    assert!(note_feeds[0].1.contains(said), "{}", note_feeds[0].1);
+    let counted = "**Acme Status**: nothing sent; 1 email failed.";
+    assert!(note_feeds[0].2.contains(counted), "{}", note_feeds[0].2);
     {
         let posts = slack_posts.lock().await;
         assert_eq!(
@@ -4534,8 +3551,9 @@ async fn live_pg_failed_note_and_state_subscriber_delivery_posts_workspace_notif
             "failed IncidentPublicNote delivery must post workspace notification"
         );
         assert_eq!(posts[0].0, "C_INC");
+        let said = "Not every subscriber was sent the notification";
         assert!(
-            posts[0].1.contains("1 failed"),
+            posts[0].1.contains(said),
             "workspace post must carry failed-delivery feed text: {}",
             posts[0].1
         );
@@ -4583,7 +3601,8 @@ async fn live_pg_failed_note_and_state_subscriber_delivery_posts_workspace_notif
             "failed IncidentStateTimeline delivery must post workspace notification"
         );
         assert_eq!(posts[1].0, "C_INC");
-        assert!(posts[1].1.contains("1 failed"));
+        let said = "Not every Status Page Subscriber was notified";
+        assert!(posts[1].1.contains(said), "{}", posts[1].1);
     }
 
     // 3. IncidentPublicNote with succeeding email transport -> IncidentFeed (blue), NO workspace post!
@@ -4678,7 +3697,7 @@ async fn a_subscriber_s_webhook_goes_through_a_proxy_named_by_its_host_name(
         };
         let told = json!({ "text": "Checkout is down" });
         let url = "http://localhost:8093/hook";
-        assert!(send_unsigned_subscriber_webhook(url, &told, &allowing_localhost).await);
+        post_to_subscriber_webhook(&allowing_localhost, url, &told).await?;
         return Ok(());
     }
     let asked = run_behind_a_proxy(

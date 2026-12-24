@@ -1539,7 +1539,7 @@ async fn broken_sql_and_status_literal_fixes_work_on_live_postgres() -> TestResu
     assert_eq!(ann_status, "Skipped");
     assert_eq!(
         ann_msg.as_deref(),
-        Some("No matching confirmed subscribers to notify.")
+        Some("Not sent to any subscriber. Status: nothing sent, no subscriber matched.")
     );
 
     // 2. CustomNotificationChannel (no "projectId") queried cleanly via UserNotificationService

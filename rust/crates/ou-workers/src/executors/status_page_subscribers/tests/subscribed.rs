@@ -96,7 +96,12 @@ impl Subscribed {
         self.subscriber(hook, is_added_by_team).await
     }
 
-    async fn subscriber(&self, address: Value, is_added_by_team: bool) -> TestResult<Uuid> {
+    /// A subscriber of the page who gave the columns of `address`.
+    pub(super) async fn subscriber(
+        &self,
+        address: Value,
+        is_added_by_team: bool,
+    ) -> TestResult<Uuid> {
         let subscriber = json!({
             "statusPageId": self.page,
             "isAddedByTeam": is_added_by_team,
@@ -114,14 +119,54 @@ impl Subscribed {
         Ok(id.parse()?)
     }
 
+    /// A row that says no more than which two rows belong together.
+    pub(super) async fn link(&self, table: &str, value: Value) -> TestResult {
+        seed_row(&self.pool, &self.project.to_string(), table, value).await?;
+        Ok(())
+    }
+
     /// An incident on the monitor, shown on the page, with `with` on top.
     pub(super) async fn incident(&self, with: Value) -> TestResult<Uuid> {
         let id = self.incident_on_no_monitor(with).await?;
-        sqlx::query(r#"INSERT INTO "IncidentMonitor" ("incidentId", "monitorId") VALUES ($1, $2)"#)
-            .bind(id)
-            .bind(self.monitor)
-            .execute(&self.pool)
+        let on = json!({ "incidentId": id, "monitorId": self.monitor });
+        self.link("IncidentMonitor", on).await?;
+        Ok(id)
+    }
+
+    /// A maintenance event on the monitor and the page that begins in an hour, with `with` on
+    /// top.
+    pub(super) async fn maintenance(&self, with: Value) -> TestResult<Uuid> {
+        let state = json!({ "name": "Scheduled", "color": "#2563eb", "order": 1, "isScheduledState": true });
+        let state = self.row("ScheduledMaintenanceState", state).await?;
+        let event = json!({
+            "title": "New database",
+            "description": "It is faster.",
+            "currentScheduledMaintenanceStateId": state,
+            "startsAt": Utc::now() + ChronoDuration::hours(1),
+            "endsAt": Utc::now() + ChronoDuration::hours(2),
+            "isVisibleOnStatusPage": true,
+        });
+        let id = self
+            .row("ScheduledMaintenance", merged(event, with))
             .await?;
+        let on = json!({ "scheduledMaintenanceId": id, "monitorId": self.monitor });
+        self.link("ScheduledMaintenanceMonitor", on).await?;
+        let on = json!({ "scheduledMaintenanceId": id, "statusPageId": self.page });
+        self.link("ScheduledMaintenanceStatusPage", on).await?;
+        Ok(id)
+    }
+
+    /// An announcement on the page, with `with` on top.
+    pub(super) async fn announcement(&self, with: Value) -> TestResult<Uuid> {
+        let announcement = json!({
+            "title": "We have moved",
+            "description": "Our new address is on the website.",
+            "showAnnouncementAt": Utc::now() - ChronoDuration::minutes(1),
+        });
+        let announcement = merged(announcement, with);
+        let id = self.row("StatusPageAnnouncement", announcement).await?;
+        let on = json!({ "announcementId": id, "statusPageId": self.page });
+        self.link("AnnouncementStatusPage", on).await?;
         Ok(id)
     }
 
@@ -143,7 +188,12 @@ impl Subscribed {
         kind: SubscriberNotificationJobKind,
     ) -> TestResult<Vec<Value>> {
         run_subscriber_notification_job(&self.deps, &JobDeadline::none(), kind).await?;
-        Ok(std::mem::take(&mut *self.posted.lock().await))
+        Ok(self.webhooks().await)
+    }
+
+    /// What the webhook was sent since the last time.
+    pub(super) async fn webhooks(&self) -> Vec<Value> {
+        std::mem::take(&mut *self.posted.lock().await)
     }
 
     /// Who was sent an email since the last time, and its subject.
@@ -153,6 +203,31 @@ impl Subscribed {
             .into_iter()
             .map(|(to, subject, _)| (to, subject))
             .collect()
+    }
+
+    /// What the entries of a feed say, and what stands beside them, the oldest first.
+    pub(super) async fn feed(&self, table: &str) -> TestResult<Vec<(String, String)>> {
+        let sql = format!(
+            r#"SELECT "feedInfoInMarkdown", COALESCE("moreInformationInMarkdown", '')
+               FROM "{table}" ORDER BY "createdAt""#
+        );
+        let entries = sqlx::query_as(sqlx::AssertSqlSafe(sql));
+        Ok(entries.fetch_all(&self.pool).await?)
+    }
+
+    /// Takes the one entry of a feed: what it says, what stands beside it, and its colour.
+    pub(super) async fn only_entry(&self, table: &str) -> TestResult<(String, String, String)> {
+        let sql = format!(
+            r#"DELETE FROM "{table}"
+               RETURNING "feedInfoInMarkdown", COALESCE("moreInformationInMarkdown", ''),
+                         "displayColor""#
+        );
+        let taken = sqlx::query_as(sqlx::AssertSqlSafe(sql));
+        let mut taken = taken.fetch_all(&self.pool).await?;
+        match (taken.pop(), taken.is_empty()) {
+            (Some(entry), true) => Ok(entry),
+            (entry, _) => Err(format!("{table}: {entry:?} is not the only entry").into()),
+        }
     }
 
     /// How the message of `kind` about the row `id` ended, and why.
@@ -171,6 +246,17 @@ impl Subscribed {
             .fetch_one(&self.pool)
             .await?)
     }
+}
+
+/// The columns of a row that the job of `kind` sends next.
+pub(super) fn waiting(kind: SubscriberNotificationJobKind) -> Value {
+    let meta = kind.meta();
+    let mut columns = Map::from_iter([(meta.status_col.to_string(), json!("Pending"))]);
+    columns.extend(
+        meta.should_notify_col
+            .map(|name| (name.to_string(), json!(true))),
+    );
+    Value::Object(columns)
 }
 
 /// `row` with the columns of `with` on top.

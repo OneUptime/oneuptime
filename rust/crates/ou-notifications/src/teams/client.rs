@@ -1,4 +1,5 @@
 use super::*;
+use crate::chat_tries::{self, may_be_taken_later, Tries};
 use ou_runtime::job_places::WaitsOutside;
 
 /// Maximum cached Entra ID OAuth tokens kept per [`MicrosoftTeamsClient`] instance.
@@ -240,13 +241,28 @@ impl MicrosoftTeamsClient {
             sign_in_origin_override: None,
             graph_origin_override: None,
             enforce_microsoft_hosts,
-            retry_max_attempts: DEFAULT_TEAMS_RETRY_MAX_ATTEMPTS,
-            retry_base_delay: DEFAULT_TEAMS_RETRY_BASE_DELAY,
-            retry_max_delay: DEFAULT_TEAMS_RETRY_MAX_DELAY,
+            retry_max_attempts: chat_tries::RETRIES,
+            retry_base_delay: chat_tries::FIRST_WAIT,
+            retry_max_delay: chat_tries::LONGEST_WAIT,
             client,
             token_cache: Arc::new(Mutex::new(HashMap::new())),
             token_refresh_locks: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    /// Whether a request Microsoft could not take is sent again, once it has waited as long as
+    /// Microsoft asks, else longer each time.
+    async fn waits_for_next_try(
+        &self,
+        attempt: &mut usize,
+        headers: Option<&reqwest::header::HeaderMap>,
+    ) -> bool {
+        let tries = Tries {
+            retries: self.retry_max_attempts,
+            first_wait: self.retry_base_delay,
+            longest_wait: self.retry_max_delay,
+        };
+        tries.waits_for_next(attempt, headers).await
     }
 
     /// The Microsoft Graph origin calls go to: the cloud's, unless a test
@@ -388,37 +404,17 @@ impl MicrosoftTeamsClient {
                 .await
             {
                 Ok(resp) => {
-                    let status = resp.status();
-                    if !status.is_success()
-                        && attempt < self.retry_max_attempts
-                        && is_retryable_teams_status(status)
+                    if may_be_taken_later(resp.status())
+                        && self
+                            .waits_for_next_try(&mut attempt, Some(resp.headers()))
+                            .await
                     {
-                        let delay = teams_retry_delay(
-                            Some(resp.headers()),
-                            attempt,
-                            self.retry_base_delay,
-                            self.retry_max_delay,
-                        );
-                        attempt += 1;
-                        if !delay.is_zero() {
-                            tokio::time::sleep(delay).await;
-                        }
                         continue;
                     }
                     break resp;
                 }
                 Err(err) => {
-                    if attempt < self.retry_max_attempts {
-                        let delay = teams_retry_delay(
-                            None,
-                            attempt,
-                            self.retry_base_delay,
-                            self.retry_max_delay,
-                        );
-                        attempt += 1;
-                        if !delay.is_zero() {
-                            tokio::time::sleep(delay).await;
-                        }
+                    if self.waits_for_next_try(&mut attempt, None).await {
                         continue;
                     }
                     let message = err.to_string();
@@ -769,37 +765,17 @@ impl MicrosoftTeamsClient {
                 .await
             {
                 Ok(resp) => {
-                    let status = resp.status();
-                    if !status.is_success()
-                        && attempt < self.retry_max_attempts
-                        && is_retryable_teams_status(status)
+                    if may_be_taken_later(resp.status())
+                        && self
+                            .waits_for_next_try(&mut attempt, Some(resp.headers()))
+                            .await
                     {
-                        let delay = teams_retry_delay(
-                            Some(resp.headers()),
-                            attempt,
-                            self.retry_base_delay,
-                            self.retry_max_delay,
-                        );
-                        attempt += 1;
-                        if !delay.is_zero() {
-                            tokio::time::sleep(delay).await;
-                        }
                         continue;
                     }
                     break resp;
                 }
                 Err(err) => {
-                    if attempt < self.retry_max_attempts {
-                        let delay = teams_retry_delay(
-                            None,
-                            attempt,
-                            self.retry_base_delay,
-                            self.retry_max_delay,
-                        );
-                        attempt += 1;
-                        if !delay.is_zero() {
-                            tokio::time::sleep(delay).await;
-                        }
+                    if self.waits_for_next_try(&mut attempt, None).await {
                         continue;
                     }
                     return Err(TeamsError::Transport(err.to_string()));
@@ -1444,40 +1420,21 @@ impl MicrosoftTeamsClient {
                 .await
             {
                 Ok(resp) => {
-                    let status = resp.status();
-                    if !status.is_success()
-                        && attempt < self.retry_max_attempts
-                        && is_retryable_teams_status(status)
+                    if may_be_taken_later(resp.status())
+                        && self
+                            .waits_for_next_try(&mut attempt, Some(resp.headers()))
+                            .await
                     {
-                        let delay = teams_retry_delay(
-                            Some(resp.headers()),
-                            attempt,
-                            self.retry_base_delay,
-                            self.retry_max_delay,
-                        );
-                        attempt += 1;
-                        if !delay.is_zero() {
-                            tokio::time::sleep(delay).await;
-                        }
                         continue;
                     }
                     break resp;
                 }
                 Err(err) => {
-                    if attempt < self.retry_max_attempts {
-                        let delay = teams_retry_delay(
-                            None,
-                            attempt,
-                            self.retry_base_delay,
-                            self.retry_max_delay,
-                        );
-                        attempt += 1;
-                        if !delay.is_zero() {
-                            tokio::time::sleep(delay).await;
-                        }
+                    if self.waits_for_next_try(&mut attempt, None).await {
                         continue;
                     }
-                    return Err(TeamsError::Transport(err.to_string()));
+                    // Its address is its password.
+                    return Err(TeamsError::Transport(err.without_url().to_string()));
                 }
             }
         };

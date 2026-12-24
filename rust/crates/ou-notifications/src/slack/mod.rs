@@ -4,13 +4,14 @@
 pub(super) use base64::engine::general_purpose::STANDARD;
 pub(super) use base64::Engine as _;
 pub(super) use chrono::{DateTime, Utc};
-pub(super) use ou_http_kit::{parse_retry_after, trusting_process_roots};
+pub(super) use ou_http_kit::trusting_process_roots;
 pub(super) use ou_markdown::{
     chunk_slack_section_text, convert_markdown_tables_for_slack, cut_to_length, fit_text_to_length,
     is_slack_inline_image_supported, split_slack_section_text, ChatInlineImages, ChatMarkdownPiece,
-    InlineImageDataUri, SLACK_HEADER_TEXT_MAX_LENGTH, SLACK_MAX_BLOCKS_PER_MESSAGE,
-    SLACK_MAX_BLOCKS_PER_MODAL, SLACK_MAX_IMAGES_PER_MESSAGE, SLACK_MAX_IMAGE_BYTES_PER_MESSAGE,
-    SLACK_MAX_SECTIONS_PER_MARKDOWN_BLOCK, SLACK_SECTION_TEXT_MAX_LENGTH, TRUNCATED_NAME_NOTE,
+    InlineImageDataUri, SLACK_HEADER_TEXT_MAX_LENGTH, SLACK_MARKDOWN_MAX_LENGTH,
+    SLACK_MAX_BLOCKS_PER_MESSAGE, SLACK_MAX_BLOCKS_PER_MODAL, SLACK_MAX_IMAGES_PER_MESSAGE,
+    SLACK_MAX_IMAGE_BYTES_PER_MESSAGE, SLACK_MAX_SECTIONS_PER_MARKDOWN_BLOCK,
+    SLACK_SECTION_TEXT_MAX_LENGTH, SLACK_TRUNCATED_SECTION_NOTE, TRUNCATED_NAME_NOTE,
     TRUNCATED_TEXT_NOTE,
 };
 pub(super) use parking_lot::Mutex;
@@ -303,7 +304,7 @@ pub(crate) fn trim_trailing_blank_lines_outside_fence(markdown: &str) -> &str {
 /// Converts standard Markdown into Slack `mrkdwn` (`#14450` Finding 9):
 /// - fenced code blocks (`` ```...``` ``) and inline code spans (`` `...` ``) are preserved verbatim
 /// - headings (`# Heading`) become `*Heading*`
-/// - bold (`**text**` / `__text__`) becomes `*text*`
+/// - bold (`**text**` / `__text__`) becomes `*text*`, italic (`*text*`) `_text_`
 /// - strikethrough (`~~text~~`) becomes `~text~`
 /// - links (`[label](https://...)`) become `<https://...|label>`
 /// - unordered list markers (`- item` / `* item`) become `• item`
@@ -364,6 +365,21 @@ pub fn markdown_to_slack_mrkdwn(markdown: &str) -> String {
     out
 }
 
+/// A message in Markdown as the text of an incoming webhook
+/// (`SlackUtil.convertMarkdownToSlackRichText`): an image with a `data:` address is its alt text,
+/// as a webhook uploads none, and what no message holds is cut off, which the text then says.
+pub fn markdown_to_webhook_text(markdown: &str) -> String {
+    let markdown = ChatInlineImages::to_text(markdown);
+    let cut = cut_to_length(&markdown, SLACK_MARKDOWN_MAX_LENGTH);
+    let is_cut_short = cut.len() < markdown.len();
+    let text = markdown_to_slack_mrkdwn(&convert_markdown_tables_for_slack(cut));
+    if is_cut_short {
+        format!("{}{SLACK_TRUNCATED_SECTION_NOTE}", text.trim_end())
+    } else {
+        text
+    }
+}
+
 fn strip_markdown_heading(trimmed: &str) -> Option<&str> {
     let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
     if (1..=6).contains(&hashes) {
@@ -384,6 +400,14 @@ fn is_slack_angle_token(inner: &str) -> bool {
         || inner.starts_with("mailto:")
 }
 
+/// Whether a link to `address` would run what stands in it. It stays as typed, as no link.
+fn is_script(address: &str) -> bool {
+    let scheme = address.split(':').next().unwrap_or_default();
+    ["javascript", "data", "vbscript"]
+        .iter()
+        .any(|script| scheme.eq_ignore_ascii_case(script))
+}
+
 fn escape_slack_mrkdwn_char(out: &mut String, ch: char) {
     match ch {
         '&' => out.push_str("&amp;"),
@@ -393,11 +417,43 @@ fn escape_slack_mrkdwn_char(out: &mut String, ch: char) {
     }
 }
 
+fn is_in_word(ch: Option<char>) -> bool {
+    ch.is_some_and(char::is_alphanumeric)
+}
+
+/// Whether the `*` at `at` may open italic text. Slack draws it around whole words only, so
+/// `a*b*c` and `5 * 3 * 2` stay as they are.
+fn opens_italic(line: &str, at: usize) -> bool {
+    let first = line[at + 1..].chars().next();
+    first.is_some_and(|first| first != '*' && !first.is_whitespace())
+        && !is_in_word(line[..at].chars().next_back())
+}
+
+/// The `*` that closes the italic text which the one at `start` opens. Two in a row are bold's.
+fn italic_end(line: &str, start: usize) -> Option<usize> {
+    let mut chars = line[start + 1..].char_indices().peekable();
+    let mut before = ' ';
+    while let Some((at, ch)) = chars.next() {
+        let is_pair = ch == '*' && chars.next_if(|(_, next)| *next == '*').is_some();
+        if ch == '\\' {
+            chars.next();
+        } else if ch == '*' && !is_pair && !before.is_whitespace() {
+            let end = start + 1 + at;
+            if !is_in_word(line[end + 1..].chars().next()) {
+                return Some(end);
+            }
+        }
+        before = ch;
+    }
+    None
+}
+
 fn convert_inline_markdown_to_mrkdwn(line: &str) -> String {
     let bytes = line.as_bytes();
     let len = bytes.len();
     let mut i = 0usize;
     let mut out = String::with_capacity(len + 16);
+    let mut has_italic = true;
 
     while i < len {
         // A character escaped in Markdown is the character itself
@@ -446,7 +502,9 @@ fn convert_inline_markdown_to_mrkdwn(line: &str) -> String {
                     let url_end = url_start + rel_close_paren;
                     let label = &line[label_start..label_end];
                     let url = line[url_start..url_end].trim();
-                    if !url.is_empty() && !url.contains(char::is_whitespace) {
+                    let is_link =
+                        !url.is_empty() && !url.contains(char::is_whitespace) && !is_script(url);
+                    if is_link {
                         out.push('<');
                         out.push_str(&url.replace('&', "&amp;"));
                         if !label.is_empty() && label != url {
@@ -465,6 +523,9 @@ fn convert_inline_markdown_to_mrkdwn(line: &str) -> String {
         if i + 1 < len && bytes[i] == b'*' && bytes[i + 1] == b'*' {
             if let Some(rel_end) = line[i + 2..].find("**") {
                 if rel_end > 0 {
+                    // Of three stars the first closes what is italic inside: **a *b***.
+                    let is_three = line[i + 2 + rel_end + 2..].starts_with('*');
+                    let rel_end = rel_end + usize::from(is_three);
                     let inner = &line[i + 2..i + 2 + rel_end];
                     out.push('*');
                     out.push_str(&convert_inline_markdown_to_mrkdwn(inner));
@@ -473,6 +534,19 @@ fn convert_inline_markdown_to_mrkdwn(line: &str) -> String {
                     continue;
                 }
             }
+        }
+
+        // Italic: *text* -> _text_
+        if bytes[i] == b'*' && has_italic && opens_italic(line, i) {
+            if let Some(end) = italic_end(line, i) {
+                out.push('_');
+                out.push_str(&convert_inline_markdown_to_mrkdwn(&line[i + 1..end]));
+                out.push('_');
+                i = end + 1;
+                continue;
+            }
+            // What closes none that opens here closes none that opens later.
+            has_italic = false;
         }
 
         // Bold: __text__ -> *text*
@@ -748,5 +822,27 @@ mod tests {
             markdown_to_slack_mrkdwn("```\n**raw**\n\n```\n\n"),
             "```\n**raw**\n\n```"
         );
+    }
+
+    #[test]
+    fn italic_text_is_written_as_slack_draws_it() {
+        for (markdown, mrkdwn) in [
+            ("*Typo* in _one_ place", "_Typo_ in _one_ place"),
+            (
+                "**Fixed** (*for now*), **by *us***, ***both***",
+                "*Fixed* (_for now_), *by _us_*, *_both_*",
+            ),
+            (
+                "*see [it](https://a.example/x) & **more***",
+                "_see <https://a.example/x|it> &amp; *more*_",
+            ),
+            ("- *one*\n- `*two*`", "• _one_\n• `*two*`"),
+            // No italic text: between words' own stars, and what somebody escaped.
+            ("5 * 3 * 2, a*b*c and *.log", "5 * 3 * 2, a*b*c and *.log"),
+            (r"\*as typed\*", "*as typed*"),
+            ("*opened only", "*opened only"),
+        ] {
+            assert_eq!(markdown_to_slack_mrkdwn(markdown), mrkdwn);
+        }
     }
 }
