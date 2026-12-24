@@ -66,6 +66,11 @@ const LISTED: &[(&str, usize, &str)] = &[
         "the schema of a connected server's tool, not on linear_regexp yet",
     ),
     (
+        "rust/crates/ou-ai/src/ask_ai/tool_choice.rs",
+        1,
+        "the file's own patterns",
+    ),
+    (
         "rust/crates/ou-ai/src/auto_remediation/command_policy.rs",
         1,
         "the file's own patterns",
