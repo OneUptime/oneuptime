@@ -1,8 +1,11 @@
 //! Blob offload and ClickHouse persistence for session replay chunks.
 
+use super::session_memory::{
+    form_fields_key, session_carry_key, Recalled, SessionHeaderCarry, SessionMemory,
+};
 use super::*;
+use ou_cache::{LocalCacheBackend, ServerCache};
 use ou_config::EnvSource;
-use ou_telemetry::replay_footage::ReplayChunk;
 use std::borrow::Cow;
 
 // ============================================================================
@@ -96,19 +99,35 @@ pub(super) struct ProvisionalHeaderInput<'a> {
     pub(super) version: u64,
 }
 
-/// Whether the chunk shows something of the visit.
-fn has_footage(env: &SessionReplayChunkEnvelope) -> bool {
-    let length_ms = env
-        .chunk_end_offset_ms
-        .saturating_sub(env.chunk_start_offset_ms);
-    ReplayChunk {
-        event_count: i64::from(env.event_count),
-        recorder_kind: &env.recorder_kind,
-        is_final: env.is_final,
-        has_full_snapshot: env.has_full_snapshot,
-        length_ms: i64::try_from(length_ms).unwrap_or(i64::MAX),
-    }
-    .has_footage()
+/// Runs the project's rules over `events` off the request's thread, with the form fields of the
+/// page (#11563): whether the walk read the whole chunk.
+async fn scrub_with_rules(
+    events: &mut Vec<Value>,
+    rules: &Arc<Vec<CompiledScrubRule>>,
+    scrub: ReplayScrubRules<'_>,
+    form_fields: ReplayFormFields,
+) -> bool {
+    let rules = Arc::clone(rules);
+    let project_id = scrub.project_id.to_string();
+    let rum_application_id = scrub.rum_application_id.to_string();
+    let secret = scrub.secret.to_string();
+    let mut owned = std::mem::take(events);
+    let walked = tokio::task::spawn_blocking(move || {
+        let rules = ReplayScrubRules {
+            rules: &rules,
+            project_id: &project_id,
+            rum_application_id: &rum_application_id,
+            secret: &secret,
+        };
+        let result = scrub_replay_events(&mut owned, rules, &form_fields);
+        (owned, result)
+    })
+    .await;
+    let Ok((walked_events, result)) = walked else {
+        return false;
+    };
+    *events = walked_events;
+    result.is_complete
 }
 
 /// Charge parameters for [`SessionReplayChunkStorage::consume_chunk_limits`].
@@ -123,8 +142,8 @@ pub(super) struct ChunkLimitCharge<'a> {
 
 /// Manages session replay chunk persistence: scrubs and writes real ClickHouse
 /// `RumSessionChunkV1` + `RumSessionV1` rows, offloads large raw payloads to
-/// tab-scoped `ou-blob` keys, and maintains bounded per-session carry, form-field
-/// memory, and per-project rate/budget counters.
+/// tab-scoped `ou-blob` keys, remembers what the next chunk of a session needs, and
+/// maintains per-project rate/budget counters.
 #[derive(Clone)]
 pub struct SessionReplayChunkStorage {
     pub(super) blob_store: BlobStore,
@@ -132,7 +151,7 @@ pub struct SessionReplayChunkStorage {
     pub(super) offload_threshold_bytes: usize,
     pub(super) offload_all_chunks: bool,
     pub(super) max_chunks_per_minute: i64,
-    pub(super) memo: Arc<Mutex<SessionReplayRuntimeMemo>>,
+    pub(super) memory: SessionMemory,
 }
 
 impl std::fmt::Debug for SessionReplayChunkStorage {
@@ -180,7 +199,7 @@ impl SessionReplayChunkStorage {
             offload_threshold_bytes: BLOB_OFFLOAD_THRESHOLD_BYTES,
             offload_all_chunks,
             max_chunks_per_minute: Self::max_chunks_per_minute_from_env(env),
-            memo: Arc::new(Mutex::new(SessionReplayRuntimeMemo::default())),
+            memory: SessionMemory::new(Arc::new(LocalCacheBackend::new(MAX_REMEMBERED_IN_PROCESS))),
         }
     }
 
@@ -193,6 +212,13 @@ impl SessionReplayChunkStorage {
     ) -> Self {
         let env = EnvSource::from_process_env().unwrap_or_default();
         Self::from_env(blob_store, ingest_buffer, offload_all_chunks, &env)
+    }
+
+    /// Keeps what the next chunk of a session needs in `cache`, the server's own: another server
+    /// can take that chunk, or this one after a restart (#17814).
+    pub fn with_cache(mut self, cache: Arc<dyn ServerCache>) -> Self {
+        self.memory = SessionMemory::new(cache);
+        self
     }
 
     /// Sets a custom byte threshold for `ou-blob` offload.
@@ -333,18 +359,26 @@ impl SessionReplayChunkStorage {
             Cow::Borrowed(frame.payload.as_slice())
         };
 
-        let form_key = format!("{project_id}:{}", env.session_id);
+        // What the chunks before this one said, whichever server took them.
+        let ((page, mut form_fields), (session, known)): (
+            (Recalled, ReplayFormFields),
+            (Recalled, SessionHeaderCarry),
+        ) = tokio::join!(
+            self.memory
+                .recall(form_fields_key(project_id, rum_application_id, env)),
+            self.memory
+                .recall(session_carry_key(project_id, rum_application_id, env)),
+        );
         let scrubbed_payload_text: String = match js_json::from_slice::<Value>(&raw_bytes) {
             Ok(Value::Array(mut events)) => {
-                {
-                    let mut guard = self.memo.lock();
-                    let sensitive = guard.form_fields.get_or_insert_default(form_key.clone());
-                    scrub_rrweb_events(&mut events, masking_mode, sensitive);
-                }
+                scrub_rrweb_events(&mut events, masking_mode, &mut form_fields);
+                self.memory
+                    .add(page, |known: &mut ReplayFormFields| {
+                        known.merge(form_fields.clone());
+                    })
+                    .await;
                 if !rules.is_empty()
-                    && !self
-                        .scrub_with_rules(&mut events, rules, scrub, &form_key)
-                        .await
+                    && !scrub_with_rules(&mut events, rules, scrub, form_fields).await
                 {
                     tracing::warn!(
                         project_id,
@@ -403,8 +437,11 @@ impl SessionReplayChunkStorage {
         } else {
             client_start_ms
         };
-        let session_start_dt =
-            DateTime::<Utc>::from_timestamp_millis(effective_start_ms).unwrap_or(now);
+        // A session begins once: its first chunk said when, for all of them. A visitor's clock
+        // that is wrong would begin it again with each.
+        let session_start_dt = known.session_start.unwrap_or_else(|| {
+            DateTime::<Utc>::from_timestamp_millis(effective_start_ms).unwrap_or(now)
+        });
         let client_reported_dt = if client_start_ms > 0 {
             DateTime::<Utc>::from_timestamp_millis(client_start_ms).unwrap_or(session_start_dt)
         } else {
@@ -531,13 +568,13 @@ impl SessionReplayChunkStorage {
         .map_err(|e| format!("chunk metadata write failed: {e}"))?;
 
         // 5. Update monotonic SessionHeaderCarry and write provisional RumSessionV1 header row.
-        // The session's tags as the project's rules leave them, before they reach the carry
-        // or a row (#11458).
+        // The session's tags as the project's rules leave them, before they reach the carry,
+        // the cache or a row (#11458).
         let scrubbed_tags = env
             .meta
             .as_ref()
             .map(|meta| scrub_replay_tags(&meta.tags, scrub));
-        let header_row = self.build_and_update_provisional_header(&ProvisionalHeaderInput {
+        let input = ProvisionalHeaderInput {
             project_id,
             rum_application_id,
             scrubbed_tags: scrubbed_tags.as_ref(),
@@ -554,7 +591,10 @@ impl SessionReplayChunkStorage {
             created_at_str: &created_at_str,
             retention_str: &retention_str,
             version,
-        });
+        };
+        let header_row = self
+            .build_and_update_provisional_header(session, &input)
+            .await;
         write_ch_rows(self.ingest_buffer.as_ref(), "RumSessionV1", &[header_row])
             .await
             .map_err(|e| format!("session header write failed: {e}"))?;
@@ -571,222 +611,32 @@ impl SessionReplayChunkStorage {
         }))
     }
 
-    /// Runs the project's rules over `events` off the request's thread, with the session's form
-    /// fields (#11563): whether the walk read the whole chunk.
-    pub(super) async fn scrub_with_rules(
+    /// Adds the chunk to what is known of its `session`, and answers with the header row of that.
+    pub(super) async fn build_and_update_provisional_header(
         &self,
-        events: &mut Vec<Value>,
-        rules: &Arc<Vec<CompiledScrubRule>>,
-        scrub: ReplayScrubRules<'_>,
-        form_key: &str,
-    ) -> bool {
-        let mut fields = self
-            .memo
-            .lock()
-            .rule_form_fields
-            .remove(form_key)
-            .unwrap_or_default();
-        let rules = Arc::clone(rules);
-        let project_id = scrub.project_id.to_string();
-        let rum_application_id = scrub.rum_application_id.to_string();
-        let secret = scrub.secret.to_string();
-        let mut owned = std::mem::take(events);
-        let walked = tokio::task::spawn_blocking(move || {
-            let rules = ReplayScrubRules {
-                rules: &rules,
-                project_id: &project_id,
-                rum_application_id: &rum_application_id,
-                secret: &secret,
-            };
-            let result = scrub_replay_events(&mut owned, rules, &mut fields);
-            (owned, fields, result)
-        })
-        .await;
-        let Ok((walked_events, fields, result)) = walked else {
-            return false;
-        };
-        *events = walked_events;
-        let mut guard = self.memo.lock();
-        guard.rule_form_fields.insert(form_key.to_string(), fields);
-        result.is_complete
-    }
-
-    pub(super) fn build_and_update_provisional_header(
-        &self,
+        session: Recalled,
         input: &ProvisionalHeaderInput<'_>,
     ) -> Value {
+        let carry = self
+            .memory
+            .add(session, |carry: &mut SessionHeaderCarry| {
+                carry.add_piece(input);
+            })
+            .await;
         let ProvisionalHeaderInput {
             project_id,
             rum_application_id,
-            scrubbed_tags,
-            capture_user_identity,
             sample_percentage,
-            encryption_secret,
             country_code,
             env,
-            chunk_url,
-            chunk_routes,
             session_start_dt,
             client_reported_dt,
             clock_skew_ms,
             created_at_str,
             retention_str,
             version,
+            ..
         } = *input;
-        let carry_key = format!("{project_id}:{rum_application_id}:{}", env.session_id);
-        let carry = {
-            let mut guard = self.memo.lock();
-            let c = guard.carries.get_or_insert_default(carry_key);
-            if c.session_start.is_none() {
-                c.session_start = Some(session_start_dt);
-            }
-            c.chunk_count = c.chunk_count.saturating_add(1);
-            c.max_chunk_index = c
-                .max_chunk_index
-                .max(i32::try_from(env.chunk_index).unwrap_or(i32::MAX));
-            c.event_count = c.event_count.saturating_add(i64::from(env.event_count));
-            c.payload_bytes = c
-                .payload_bytes
-                .saturating_add(i64::try_from(env.payload_bytes).unwrap_or(0));
-            c.error_count = c.error_count.saturating_add(env.signals.error_count);
-            c.rage_click_count = c
-                .rage_click_count
-                .saturating_add(env.signals.rage_click_count);
-            c.dead_click_count = c
-                .dead_click_count
-                .saturating_add(env.signals.dead_click_count);
-            c.error_click_count = c
-                .error_click_count
-                .saturating_add(env.signals.error_click_count);
-            c.refresh_rage_count = c
-                .refresh_rage_count
-                .saturating_add(env.signals.refresh_rage_count);
-            c.click_count = c.click_count.saturating_add(env.signals.click_count);
-            c.custom_event_count = c
-                .custom_event_count
-                .saturating_add(env.signals.custom_event_count);
-            c.custom_signal_count = c
-                .custom_signal_count
-                .saturating_add(env.signals.custom_signal_count);
-            c.custom_signal_frustration_count = c
-                .custom_signal_frustration_count
-                .saturating_add(env.signals.custom_signal_frustration_count);
-            for name in &env.signals.custom_signal_names {
-                if c.custom_signal_names.len() < MAX_CUSTOM_SIGNAL_NAMES
-                    && !c.custom_signal_names.contains(name)
-                {
-                    c.custom_signal_names.push(name.clone());
-                }
-            }
-            c.chunk_end_offset_ms = c.chunk_end_offset_ms.max(env.chunk_end_offset_ms);
-            if has_footage(env) {
-                c.footage_end_offset_ms = c.footage_end_offset_ms.max(env.chunk_end_offset_ms);
-            }
-            for route in chunk_routes {
-                if c.routes.len() < PROVISIONAL_HEADER_MAX_ROUTES && !c.routes.contains(route) {
-                    c.routes.push(route.clone());
-                }
-            }
-            // Not their sum: a chunk can arrive twice, and Product Analytics keeps the highest
-            // number any header of the session ever had.
-            c.page_count = c.page_count.max(env.signals.route_count);
-            for tid in &env.trace_ids {
-                if c.trace_ids.len() < PROVISIONAL_HEADER_MAX_TRACE_IDS
-                    && !c.trace_ids.contains(tid)
-                {
-                    c.trace_ids.push(tid.clone());
-                }
-            }
-            for notice in &env.fidelity_notices {
-                if c.fidelity_notices.len() < 32 && !c.fidelity_notices.contains(notice) {
-                    c.fidelity_notices.push(notice.clone());
-                }
-            }
-            if env.has_full_snapshot {
-                let idx = i32::try_from(env.chunk_index).unwrap_or(i32::MAX);
-                if !c.full_snapshot_chunk_indexes.contains(&idx) {
-                    c.full_snapshot_chunk_indexes.push(idx);
-                    c.full_snapshot_chunk_indexes.sort_unstable();
-                }
-            }
-            if !env.capabilities.is_empty() {
-                c.capabilities = env.capabilities.clone();
-            }
-            if !chunk_url.is_empty() {
-                c.exit_url = chunk_url.to_string();
-            }
-            if c.trigger_reason.is_empty()
-                || (c.trigger_reason == "sampled" && env.trigger_reason != "sampled")
-            {
-                c.trigger_reason = env.trigger_reason.clone();
-            }
-
-            if let Some(ref meta) = env.meta {
-                if c.entry_url.is_empty() && !meta.entry_url.is_empty() {
-                    c.entry_url = scrub_replay_url(&meta.entry_url);
-                }
-                if !meta.browser_name.is_empty() {
-                    c.browser_name = meta.browser_name.clone();
-                }
-                if !meta.browser_version.is_empty() {
-                    c.browser_version = meta.browser_version.clone();
-                }
-                if !meta.os_name.is_empty() {
-                    c.os_name = meta.os_name.clone();
-                }
-                if !meta.device_type.is_empty() {
-                    c.device_type = meta.device_type.clone();
-                }
-                if meta.viewport_width > 0 {
-                    c.viewport_width = meta.viewport_width;
-                }
-                if meta.viewport_height > 0 {
-                    c.viewport_height = meta.viewport_height;
-                }
-                if let Some(ref ver) = meta.app_version {
-                    c.app_version = ver.clone();
-                }
-                if let Some(ref vid) = meta.visitor_id {
-                    c.visitor_id = vid.clone();
-                }
-                if !meta.tags.is_empty() {
-                    c.tags = scrubbed_tags.cloned().unwrap_or_else(|| meta.tags.clone());
-                }
-                if capture_user_identity {
-                    if let Some(ref user_ref) = meta.identified_user_ref {
-                        if is_usable_user_ref(user_ref) {
-                            let key =
-                                derive_identified_user_key(encryption_secret, project_id, user_ref);
-                            let label: String =
-                                user_ref.trim().chars().take(MAX_USER_REF_LEN).collect();
-                            let same_person = c.identified_user_key == key;
-                            c.identified_user_key = key;
-                            c.identified_user_label = label;
-                            if !meta.identified_user_traits.is_empty() {
-                                c.identified_user_traits = meta.identified_user_traits.clone();
-                            } else if !same_person {
-                                c.identified_user_traits.clear();
-                            }
-                        }
-                    } else if !meta.identified_user_traits.is_empty()
-                        && !c.identified_user_key.is_empty()
-                    {
-                        c.identified_user_traits = meta.identified_user_traits.clone();
-                    }
-                }
-            }
-            if c.entry_url.is_empty() {
-                c.entry_url = c
-                    .routes
-                    .first()
-                    .cloned()
-                    .unwrap_or_else(|| chunk_url.to_string());
-            }
-            if c.exit_url.is_empty() {
-                c.exit_url = c.entry_url.clone();
-            }
-            c.clone()
-        };
 
         let start_dt = carry.session_start.unwrap_or(session_start_dt);
         let recorded_ms = i64::try_from(carry.chunk_end_offset_ms).unwrap_or(0);
@@ -1142,6 +992,18 @@ mod tests {
         }
     }
 
+    /// The header row of a chunk, with what is known of its session.
+    async fn header(
+        storage: &SessionReplayChunkStorage,
+        chunk: &ProvisionalHeaderInput<'_>,
+    ) -> Value {
+        let key = session_carry_key(chunk.project_id, chunk.rum_application_id, chunk.env);
+        let (session, _) = storage.memory.recall::<SessionHeaderCarry>(key).await;
+        storage
+            .build_and_update_provisional_header(session, chunk)
+            .await
+    }
+
     #[tokio::test]
     async fn consume_chunk_limits_and_chunk_payload_paths() -> Result<(), Box<dyn std::error::Error>>
     {
@@ -1320,24 +1182,28 @@ mod tests {
                 identified_user_traits: BTreeMap::from([("plan".to_string(), "pro".to_string())]),
             }),
         };
-        let h1 = storage.build_and_update_provisional_header(&ProvisionalHeaderInput {
-            project_id: "p1",
-            rum_application_id: "app-1",
-            scrubbed_tags: None,
-            capture_user_identity: true,
-            sample_percentage: 100.0,
-            encryption_secret: "sec",
-            country_code: "US",
-            env: &env,
-            chunk_url: "https://example.com/start",
-            chunk_routes: &["/start".to_string()],
-            session_start_dt: now,
-            client_reported_dt: now,
-            clock_skew_ms: 0,
-            created_at_str: "2026-05-01 00:00:00",
-            retention_str: "2026-05-08 00:00:00",
-            version: 1,
-        });
+        let h1 = header(
+            &storage,
+            &ProvisionalHeaderInput {
+                project_id: "p1",
+                rum_application_id: "app-1",
+                scrubbed_tags: None,
+                capture_user_identity: true,
+                sample_percentage: 100.0,
+                encryption_secret: "sec",
+                country_code: "US",
+                env: &env,
+                chunk_url: "https://example.com/start",
+                chunk_routes: &["/start".to_string()],
+                session_start_dt: now,
+                client_reported_dt: now,
+                clock_skew_ms: 0,
+                created_at_str: "2026-05-01 00:00:00",
+                retention_str: "2026-05-08 00:00:00",
+                version: 1,
+            },
+        )
+        .await;
         assert_eq!(
             h1.get("identifiedUserLabel"),
             Some(&json!("alice@example.com"))
@@ -1353,24 +1219,28 @@ mod tests {
             meta.identified_user_traits =
                 BTreeMap::from([("tier".to_string(), "gold".to_string())]);
         }
-        let h2 = storage.build_and_update_provisional_header(&ProvisionalHeaderInput {
-            project_id: "p1",
-            rum_application_id: "app-1",
-            scrubbed_tags: None,
-            capture_user_identity: true,
-            sample_percentage: 100.0,
-            encryption_secret: "sec",
-            country_code: "US",
-            env: &env,
-            chunk_url: "https://example.com/next",
-            chunk_routes: &[],
-            session_start_dt: now,
-            client_reported_dt: now,
-            clock_skew_ms: 0,
-            created_at_str: "2026-05-01 00:00:00",
-            retention_str: "2026-05-08 00:00:00",
-            version: 2,
-        });
+        let h2 = header(
+            &storage,
+            &ProvisionalHeaderInput {
+                project_id: "p1",
+                rum_application_id: "app-1",
+                scrubbed_tags: None,
+                capture_user_identity: true,
+                sample_percentage: 100.0,
+                encryption_secret: "sec",
+                country_code: "US",
+                env: &env,
+                chunk_url: "https://example.com/next",
+                chunk_routes: &[],
+                session_start_dt: now,
+                client_reported_dt: now,
+                clock_skew_ms: 0,
+                created_at_str: "2026-05-01 00:00:00",
+                retention_str: "2026-05-08 00:00:00",
+                version: 2,
+            },
+        )
+        .await;
         assert_eq!(
             h2.get("identifiedUserTraits"),
             Some(&json!({"tier": "gold"}))
@@ -1381,24 +1251,28 @@ mod tests {
             meta.identified_user_ref = Some("bob@example.com".to_string());
             meta.identified_user_traits.clear();
         }
-        let h3 = storage.build_and_update_provisional_header(&ProvisionalHeaderInput {
-            project_id: "p1",
-            rum_application_id: "app-1",
-            scrubbed_tags: None,
-            capture_user_identity: true,
-            sample_percentage: 100.0,
-            encryption_secret: "sec",
-            country_code: "US",
-            env: &env,
-            chunk_url: "https://example.com/bob",
-            chunk_routes: &[],
-            session_start_dt: now,
-            client_reported_dt: now,
-            clock_skew_ms: 0,
-            created_at_str: "2026-05-01 00:00:00",
-            retention_str: "2026-05-08 00:00:00",
-            version: 3,
-        });
+        let h3 = header(
+            &storage,
+            &ProvisionalHeaderInput {
+                project_id: "p1",
+                rum_application_id: "app-1",
+                scrubbed_tags: None,
+                capture_user_identity: true,
+                sample_percentage: 100.0,
+                encryption_secret: "sec",
+                country_code: "US",
+                env: &env,
+                chunk_url: "https://example.com/bob",
+                chunk_routes: &[],
+                session_start_dt: now,
+                client_reported_dt: now,
+                clock_skew_ms: 0,
+                created_at_str: "2026-05-01 00:00:00",
+                retention_str: "2026-05-08 00:00:00",
+                version: 3,
+            },
+        )
+        .await;
         assert_eq!(
             h3.get("identifiedUserLabel"),
             Some(&json!("bob@example.com"))
@@ -1571,24 +1445,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn lru_eviction_preserves_active_session_masking_and_single_pass_32mib_cap_enforced(
+    async fn a_full_memory_keeps_active_sessions_masked_and_single_pass_32mib_cap_enforced(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        // 1. BoundedLruMap evicts only oldest idle entries (never global clear).
-        let mut lru: BoundedLruMap<HashSet<i64>> = BoundedLruMap::with_capacity(10);
-        for i in 0..10 {
-            lru.get_or_insert_default(format!("sess-{i}")).insert(i);
-        }
-        // Touch sess-0 so it becomes most-recently-used while sess-1 is now oldest.
-        assert!(lru.get_or_insert_default("sess-0".to_string()).contains(&0));
-        // Inserting sess-10 triggers 10% eviction (1 entry -> sess-1), NOT sess-0!
-        lru.get_or_insert_default("sess-10".to_string()).insert(10);
-        assert!(lru.contains_key("sess-0"));
-        assert!(!lru.contains_key("sess-1"));
-        assert!(lru.contains_key("sess-10"));
-        assert_eq!(lru.len(), 10);
-
-        // 2. End-to-end storage LRU: active session retains sensitive DOM input masking
-        //    after MAX_IN_PROCESS_SESSIONS (2,000) other sessions arrive.
+        // 1. An active session retains sensitive DOM input masking when the server's memory is
+        //    full of idle ones, in the server's own process alone.
         let blob = BlobStore::from_config(&BlobBackendConfig::Memory)?;
         let buffer = Arc::new(MemoryIngestBuffer::default());
         let storage = SessionReplayChunkStorage::new(blob.clone(), buffer.clone(), true);
@@ -1632,15 +1492,15 @@ mod tests {
                 decompressed_payload: None,
             };
 
-        // Pre-fill 1,999 idle sessions, then ingest chunk 0 for our active session (with password input id=10).
-        {
-            let mut guard = storage.memo.lock();
-            for i in 0..(MAX_IN_PROCESS_SESSIONS - 1) {
-                guard
-                    .form_fields
-                    .get_or_insert_default(format!("p1:idle-{i}"))
-                    .insert(99);
-            }
+        // Pre-fill all but one place with idle sessions, then ingest chunk 0 for our active session
+        // (with password input id=10).
+        for i in 1..MAX_REMEMBERED_IN_PROCESS {
+            let idle = format!("idle-{i}");
+            let (idle, _) = storage.memory.recall::<ReplayFormFields>(idle).await;
+            storage
+                .memory
+                .add(idle, |_: &mut ReplayFormFields| ())
+                .await;
         }
         let snapshot = serde_json::to_vec(&json!([
             {
@@ -1666,8 +1526,8 @@ mod tests {
             )
             .await?;
 
-        // Push 5 more sessions over the 2,000 cap -> triggers 10% eviction of oldest idle sessions,
-        // NOT our active session!
+        // 5 more sessions are more than there is room for: the oldest idle ones go, NOT our active
+        // session!
         for i in 0..5 {
             storage
                 .store_frame_with_policy(
@@ -1700,11 +1560,11 @@ mod tests {
         let stored = String::from_utf8(blob.get(key).await?.to_vec())?;
         assert!(
             !stored.contains("TypedAfterEvictionSecret!"),
-            "active session lost password masking after LRU eviction: {stored}"
+            "active session lost password masking when the memory was full: {stored}"
         );
         assert!(stored.contains("****"));
 
-        // 3. Multi-frame aggregate > 32 MiB decompressed cap rejected with PayloadTooLarge (413),
+        // 2. Multi-frame aggregate > 32 MiB decompressed cap rejected with PayloadTooLarge (413),
         //    and single-pass decompression populates `decompressed_payload` without re-gunzipping.
         let seven_mib = vec![b'a'; 7 * 1024 * 1024];
         let mut gz = GzEncoder::new(Vec::new(), Compression::fast());

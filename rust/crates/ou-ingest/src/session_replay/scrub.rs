@@ -369,10 +369,44 @@ pub(super) fn mask_value_text(text: &str) -> String {
     }
 }
 
+/// Whether the masking mode hides every form field's value.
+fn masks_every_input(masking_mode: &str) -> bool {
+    matches!(masking_mode, "MaskAllInputs" | "MaskAllText")
+}
+
+/// Whether the attributes of a form field say that what is typed into it is a secret.
+fn is_sensitive_field(attributes: &Map<String, Value>) -> bool {
+    [
+        "type",
+        "name",
+        "id",
+        "autocomplete",
+        "placeholder",
+        "aria-label",
+        "data-testid",
+    ]
+    .into_iter()
+    .any(|key| {
+        attributes
+            .get(key)
+            .and_then(Value::as_str)
+            .is_some_and(|value| {
+                (key == "type" && value.eq_ignore_ascii_case("password"))
+                    || is_sensitive_field_name(value)
+            })
+    })
+}
+
+fn mask_value_attribute(attributes: &mut Map<String, Value>) {
+    if let Some(Value::String(value)) = attributes.get_mut("value") {
+        *value = mask_value_text(value);
+    }
+}
+
 pub(super) fn inspect_and_scrub_dom_node(
     node: &mut Value,
     masking_mode: &str,
-    sensitive_nodes: &mut HashSet<i64>,
+    form_fields: &mut ReplayFormFields,
 ) {
     let Some(obj) = node.as_object_mut() else {
         return;
@@ -394,63 +428,47 @@ pub(super) fn inspect_and_scrub_dom_node(
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_ascii_lowercase();
-        let is_form_field = matches!(tag.as_str(), "input" | "textarea" | "select");
-        if is_form_field {
-            let mut is_sensitive = false;
-            if let Some(attrs) = obj.get("attributes").and_then(Value::as_object) {
-                for key in [
-                    "type",
-                    "name",
-                    "id",
-                    "autocomplete",
-                    "placeholder",
-                    "aria-label",
-                    "data-testid",
-                ] {
-                    if let Some(v) = attrs.get(key).and_then(Value::as_str) {
-                        if (key == "type" && v.eq_ignore_ascii_case("password"))
-                            || is_sensitive_field_name(v)
-                        {
-                            is_sensitive = true;
-                            break;
-                        }
-                    }
-                }
-            }
-            if is_sensitive {
+        let mut none = Map::new();
+        let attributes = obj
+            .get_mut("attributes")
+            .and_then(Value::as_object_mut)
+            .unwrap_or(&mut none);
+        match tag.as_str() {
+            "input" | "textarea" | "select" => {
+                let mut is_hidden = is_sensitive_field(attributes);
                 if let Some(id) = node_id {
-                    if sensitive_nodes.len() < MAX_FORM_FIELDS_PER_SESSION {
-                        sensitive_nodes.insert(id);
-                    }
+                    form_fields.remember(id, attributes, is_hidden);
+                    is_hidden = form_fields.is_hidden(node_id);
+                }
+                if is_hidden || masks_every_input(masking_mode) {
+                    mask_value_attribute(attributes);
                 }
             }
-            let mask_input =
-                is_sensitive || masking_mode == "MaskAllInputs" || masking_mode == "MaskAllText";
-            if mask_input {
-                if let Some(attrs) = obj.get_mut("attributes").and_then(Value::as_object_mut) {
-                    if let Some(Value::String(v)) = attrs.get_mut("value") {
-                        if !v.is_empty() {
-                            *v = mask_value_text(v);
-                        }
-                    }
+            // The value of these is a number that the page shows, and no text: it may change.
+            "progress" | "meter" | "li" => {
+                let is_shown = tag != "li" || attributes.contains_key("value");
+                if let Some(id) = node_id.filter(|_| is_shown) {
+                    form_fields.remember(id, &Map::new(), false);
                 }
             }
+            _ => {}
         }
     }
 
     if let Some(children) = obj.get_mut("childNodes").and_then(Value::as_array_mut) {
         for child in children {
-            inspect_and_scrub_dom_node(child, masking_mode, sensitive_nodes);
+            inspect_and_scrub_dom_node(child, masking_mode, form_fields);
         }
     }
 }
 
-/// Scrubs an rrweb event array in place according to `masking_mode` and the
-/// session's remembered sensitive form field node IDs.
+/// Scrubs an rrweb event array in place according to `masking_mode`, and adds its form fields to
+/// the page's `form_fields`. What is typed into a field names it by its id alone: when no piece so
+/// far serialized the field, the text is hidden, since nothing says that it is no secret (#17814).
 pub(super) fn scrub_rrweb_events(
     events: &mut [Value],
     masking_mode: &str,
-    sensitive_nodes: &mut HashSet<i64>,
+    form_fields: &mut ReplayFormFields,
 ) {
     for ev in events {
         let Some(obj) = ev.as_object_mut() else {
@@ -461,7 +479,7 @@ pub(super) fn scrub_rrweb_events(
             // FullSnapshot: inspect DOM tree for form fields & mask according to policy.
             2 => {
                 if let Some(node) = obj.get_mut("data").and_then(|d| d.get_mut("node")) {
-                    inspect_and_scrub_dom_node(node, masking_mode, sensitive_nodes);
+                    inspect_and_scrub_dom_node(node, masking_mode, form_fields);
                 }
             }
             // IncrementalSnapshot: mutations (source=0) and inputs (source=5).
@@ -474,7 +492,7 @@ pub(super) fn scrub_rrweb_events(
                     if let Some(adds) = data.get_mut("adds").and_then(Value::as_array_mut) {
                         for add in adds {
                             if let Some(node) = add.get_mut("node") {
-                                inspect_and_scrub_dom_node(node, masking_mode, sensitive_nodes);
+                                inspect_and_scrub_dom_node(node, masking_mode, form_fields);
                             }
                         }
                     }
@@ -492,29 +510,19 @@ pub(super) fn scrub_rrweb_events(
                     if let Some(attrs) = data.get_mut("attributes").and_then(Value::as_array_mut) {
                         for entry in attrs {
                             let id = entry.get("id").and_then(Value::as_i64);
-                            let mask_input = masking_mode == "MaskAllInputs"
-                                || masking_mode == "MaskAllText"
-                                || id.is_some_and(|nid| sensitive_nodes.contains(&nid));
-                            if mask_input {
-                                if let Some(map) =
+                            if form_fields.is_hidden(id) || masks_every_input(masking_mode) {
+                                if let Some(changed) =
                                     entry.get_mut("attributes").and_then(Value::as_object_mut)
                                 {
-                                    if let Some(Value::String(v)) = map.get_mut("value") {
-                                        if !v.is_empty() {
-                                            *v = mask_value_text(v);
-                                        }
-                                    }
+                                    mask_value_attribute(changed);
                                 }
                             }
                         }
                     }
                 } else if source == 5 {
                     let id = data.get("id").and_then(Value::as_i64);
-                    let mask_input = masking_mode == "MaskAllInputs"
-                        || masking_mode == "MaskAllText"
-                        || id.is_some_and(|nid| sensitive_nodes.contains(&nid));
                     if let Some(Value::String(text)) = data.get_mut("text") {
-                        if mask_input {
+                        if form_fields.is_hidden(id) || masks_every_input(masking_mode) {
                             *text = mask_value_text(text);
                         } else {
                             *text = scrub_inline_sensitive_text(text);
@@ -558,146 +566,6 @@ pub(super) fn scrub_rrweb_events(
             _ => {}
         }
     }
-}
-
-/// Monotonic provisional session header carry across chunks of one session
-/// (matches Node's `SessionHeaderCarry` in `SessionReplayIngestService.ts`).
-#[derive(Debug, Clone, Default)]
-pub(super) struct SessionHeaderCarry {
-    pub(super) error_count: i32,
-    pub(super) rage_click_count: i32,
-    pub(super) dead_click_count: i32,
-    pub(super) error_click_count: i32,
-    pub(super) refresh_rage_count: i32,
-    pub(super) custom_signal_count: i32,
-    pub(super) custom_signal_frustration_count: i32,
-    pub(super) custom_signal_names: Vec<String>,
-    pub(super) page_count: i32,
-    pub(super) click_count: i32,
-    pub(super) custom_event_count: i32,
-    pub(super) event_count: i64,
-    pub(super) payload_bytes: i64,
-    pub(super) chunk_count: i32,
-    pub(super) max_chunk_index: i32,
-    pub(super) chunk_end_offset_ms: u64,
-    /// Where the last chunk ends that there is something to play in.
-    pub(super) footage_end_offset_ms: u64,
-    pub(super) routes: Vec<String>,
-    pub(super) trace_ids: Vec<String>,
-    pub(super) fidelity_notices: Vec<String>,
-    pub(super) full_snapshot_chunk_indexes: Vec<i32>,
-    pub(super) entry_url: String,
-    pub(super) exit_url: String,
-    pub(super) browser_name: String,
-    pub(super) browser_version: String,
-    pub(super) os_name: String,
-    pub(super) device_type: String,
-    pub(super) viewport_width: i32,
-    pub(super) viewport_height: i32,
-    pub(super) app_version: String,
-    pub(super) trigger_reason: String,
-    pub(super) visitor_id: String,
-    pub(super) identified_user_key: String,
-    pub(super) identified_user_label: String,
-    pub(super) identified_user_traits: BTreeMap<String, String>,
-    pub(super) tags: BTreeMap<String, String>,
-    pub(super) capabilities: Vec<String>,
-    pub(super) session_start: Option<DateTime<Utc>>,
-}
-
-/// Bounded LRU cache keyed by session identifier. When capacity is reached on a
-/// new key, evicts only the oldest 10% (at least 1) idle entries by last-touch
-/// sequence number so active sessions never lose their tracked DOM form-field
-/// masking indexes or header carry state.
-#[derive(Debug)]
-pub(super) struct BoundedLruMap<V> {
-    entries: HashMap<String, (u64, V)>,
-    clock: u64,
-    capacity: usize,
-}
-
-impl<V> Default for BoundedLruMap<V> {
-    fn default() -> Self {
-        Self::with_capacity(MAX_IN_PROCESS_SESSIONS)
-    }
-}
-
-impl<V> BoundedLruMap<V> {
-    pub(super) fn with_capacity(capacity: usize) -> Self {
-        Self {
-            entries: HashMap::new(),
-            clock: 0,
-            capacity: capacity.max(1),
-        }
-    }
-
-    fn next_tick(&mut self) -> u64 {
-        self.clock = self.clock.saturating_add(1);
-        self.clock
-    }
-
-    fn evict_oldest(&mut self) {
-        if self.entries.len() < self.capacity {
-            return;
-        }
-        let evict_count = (self.capacity / 10).max(1).min(self.entries.len());
-        let mut by_age: Vec<(u64, String)> = self
-            .entries
-            .iter()
-            .map(|(k, (ts, _))| (*ts, k.clone()))
-            .collect();
-        by_age.sort_unstable_by_key(|(ts, _)| *ts);
-        for (_, key) in by_age.into_iter().take(evict_count) {
-            self.entries.remove(&key);
-        }
-    }
-
-    pub(super) fn get_or_insert_default(&mut self, key: String) -> &mut V
-    where
-        V: Default,
-    {
-        let tick = self.next_tick();
-        if !self.entries.contains_key(&key) {
-            self.evict_oldest();
-        }
-        let entry = self
-            .entries
-            .entry(key)
-            .or_insert_with(|| (tick, V::default()));
-        entry.0 = tick;
-        &mut entry.1
-    }
-
-    pub(super) fn insert(&mut self, key: String, value: V) {
-        let tick = self.next_tick();
-        if !self.entries.contains_key(&key) {
-            self.evict_oldest();
-        }
-        self.entries.insert(key, (tick, value));
-    }
-
-    pub(super) fn remove(&mut self, key: &str) -> Option<V> {
-        self.entries.remove(key).map(|(_, v)| v)
-    }
-
-    #[cfg(test)]
-    pub(super) fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    #[cfg(test)]
-    pub(super) fn contains_key(&self, key: &str) -> bool {
-        self.entries.contains_key(key)
-    }
-}
-
-#[derive(Debug, Default)]
-pub(super) struct SessionReplayRuntimeMemo {
-    pub(super) carries: BoundedLruMap<SessionHeaderCarry>,
-    pub(super) form_fields: BoundedLruMap<HashSet<i64>>,
-    /// Each session's form fields and the names their values are read under by the project's
-    /// scrub rules (`SessionReplayFormFields`, #11563).
-    pub(super) rule_form_fields: BoundedLruMap<ReplayFormFieldNames>,
 }
 
 #[cfg(test)]
@@ -759,7 +627,7 @@ mod tests {
         assert_eq!(mask_value_text(""), "");
 
         // scrub_rrweb_events across MaskAllText and Default modes: FullSnapshot, Incremental mutations + texts + attrs + inputs, Meta, Custom network/route
-        let mut sensitive = HashSet::new();
+        let mut fields = ReplayFormFields::default();
         let mut events = vec![
             json!("non-object"),
             json!({
@@ -816,9 +684,9 @@ mod tests {
                 }
             }),
         ];
-        scrub_rrweb_events(&mut events, "MaskAllText", &mut sensitive);
-        assert!(sensitive.contains(&10));
-        assert!(sensitive.contains(&11));
+        scrub_rrweb_events(&mut events, "MaskAllText", &mut fields);
+        assert!(fields.is_hidden(Some(10)));
+        assert!(fields.is_hidden(Some(11)));
         assert_eq!(
             events[1]["data"]["node"]["childNodes"][0]["textContent"],
             "***********"
@@ -847,11 +715,65 @@ mod tests {
         );
 
         // Non-sensitive input under Default mode still runs inline secret scrubber
-        let mut default_events = vec![json!({
-            "type": 3,
-            "data": { "source": 5, "id": 999, "text": "123-45-6789" }
-        })];
-        scrub_rrweb_events(&mut default_events, "MaskSensitiveInputs", &mut sensitive);
-        assert_eq!(default_events[0]["data"]["text"], "***-**-****");
+        let mut default_events = vec![
+            json!({ "type": 3, "data": { "source": 0, "adds": [
+                { "node": { "type": 2, "id": 999, "tagName": "input", "attributes": { "name": "note" } } }
+            ] } }),
+            json!({ "type": 3, "data": { "source": 5, "id": 999, "text": "123-45-6789" } }),
+        ];
+        scrub_rrweb_events(&mut default_events, "MaskSensitiveInputs", &mut fields);
+        assert_eq!(default_events[1]["data"]["text"], "***-**-****");
+    }
+
+    /// The value a page changes, as the server keeps it: what was typed into a field that no piece
+    /// of the recording serialized is hidden, and so is any other value of a node it has not seen.
+    /// A number that the page shows is left as it is.
+    #[test]
+    fn a_value_is_kept_only_of_a_node_that_the_server_has_seen() {
+        let page = json!({ "type": 2, "data": { "node": { "type": 0, "id": 1, "childNodes": [
+            { "type": 2, "id": 2, "tagName": "input", "attributes": { "name": "city" } },
+            { "type": 2, "id": 3, "tagName": "select" },
+            { "type": 2, "id": 4, "tagName": "progress", "attributes": { "max": "100" } },
+            { "type": 2, "id": 5, "tagName": "meter", "attributes": { "value": "0.4" } },
+            { "type": 2, "id": 6, "tagName": "li", "attributes": { "value": "3" } },
+            { "type": 2, "id": 7, "tagName": "li", "attributes": {} },
+            { "type": 2, "id": 8, "tagName": "input",
+              "attributes": { "type": "password", "value": "hunter2" } }
+        ] } } });
+        // The password is shown, and the page recorded whole once more.
+        let shown = json!({ "type": 2, "data": { "node": { "type": 2, "id": 8, "tagName": "input",
+            "attributes": { "type": "text", "value": "hunter2" } } } });
+        let mut fields = ReplayFormFields::default();
+        let mut pages = [page, shown];
+        scrub_rrweb_events(&mut pages, "MaskSensitiveInputsOnly", &mut fields);
+        assert_eq!(
+            pages[1]["data"]["node"]["attributes"]["value"],
+            mask_value_text("hunter2")
+        );
+
+        for (id, is_kept) in [
+            (json!(2), true),
+            (json!(3), true),
+            (json!(4), true),
+            (json!(5), true),
+            (json!(6), true),
+            (json!(7), false),
+            (json!(8), false),
+            (json!(9), false),
+            (Value::Null, false),
+        ] {
+            let mut events = [
+                json!({ "type": 3, "data": { "source": 5, "id": id, "text": "12" } }),
+                json!({ "type": 3, "data": { "source": 0, "attributes": [
+                    { "id": id, "attributes": { "value": "12", "title": "12" } }
+                ] } }),
+            ];
+            scrub_rrweb_events(&mut events, "MaskSensitiveInputsOnly", &mut fields);
+            let kept = if is_kept { "12" } else { "***" };
+            assert_eq!(events[0]["data"]["text"], kept, "{id}");
+            let changed = &events[1]["data"]["attributes"][0]["attributes"];
+            assert_eq!(changed["value"], kept, "{id}");
+            assert_eq!(changed["title"], "12", "{id}");
+        }
     }
 }

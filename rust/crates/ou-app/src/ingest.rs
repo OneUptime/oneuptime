@@ -1419,7 +1419,8 @@ pub fn session_replay_router(context: &Context<'_>) -> Router {
             context.datastores.clickhouse.clone(),
         )),
         false,
-    );
+    )
+    .with_cache(context.datastores.server_cache());
     if !blob_explicit {
         // Without an explicitly configured persistent blob store, keep replay chunks
         // durably inside ClickHouse (`RumSessionChunkV1.payload`) as Node did, rather

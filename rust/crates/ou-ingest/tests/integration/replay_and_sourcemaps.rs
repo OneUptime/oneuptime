@@ -55,14 +55,14 @@ fn golden_fixture_map() -> String {
     .to_string()
 }
 
-fn make_replay_frame(envelope: Value, payload: &[u8]) -> Vec<u8> {
+pub(crate) fn make_replay_frame(envelope: Value, payload: &[u8]) -> Vec<u8> {
     let mut out = envelope.to_string().into_bytes();
     out.push(b'\n');
     out.extend_from_slice(payload);
     out
 }
 
-async fn send(
+pub(crate) async fn send(
     app: &axum::Router,
     req: Request<Body>,
 ) -> Result<(StatusCode, axum::http::HeaderMap, Vec<u8>), Box<dyn std::error::Error>> {
@@ -2106,7 +2106,7 @@ async fn a_source_map_upload_is_read_only_once_its_key_is_accepted() -> TestResu
 }
 
 /// A rule of the project's log scrub rules, as a person saves it.
-fn log_scrub_rule(
+pub(crate) fn log_scrub_rule(
     id: &str,
     pattern_type: ScrubPatternType,
     service_id: Option<&str>,
