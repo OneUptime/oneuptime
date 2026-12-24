@@ -1,6 +1,7 @@
 //! Which records a criteria opens for the series that met it, and which open record already
 //! speaks for a series.
 
+use super::named_exceptions::names_exceptions;
 use super::series_rollup::MAX_SERIES_RECORDS_PER_EVALUATION;
 use super::store::OpenOneInput;
 use super::*;
@@ -101,6 +102,14 @@ impl<'a> RecordToOpen<'a> {
     /// What says which resources the series it is about is linked to.
     pub(crate) fn series_identity(&self) -> Option<&'a Map<String, Value>> {
         self.series()?.identity
+    }
+
+    /// Whether one of its texts places the exceptions of an Exceptions monitor.
+    pub(super) fn names_exceptions(&self) -> bool {
+        ["title", "description", "remediationNotes"]
+            .iter()
+            .filter_map(|text| self.template.get(*text)?.as_str())
+            .any(names_exceptions)
     }
 }
 
