@@ -1,17 +1,18 @@
-//! Default `UserNotificationSetting`, verified `UserEmail`, default
-//! `UserNotificationRule`, and default 24h `UserOnCallShiftReminder` seeding
-//! when a user joins a project or verifies their email (`#14336`, matching
-//! Node's `TeamMemberService.addDefaultNotificationSettingsAndRules`,
+//! What a member of a project starts with (`#14336`): their account's address as a verified way to
+//! reach them, the rules that page them there, a shift reminder 24 hours ahead, and their
+//! notification settings. They get it as they join, or once their address is verified
+//! ([`crate::member_set_up`]), matching Node's
+//! `TeamMemberService.addDefaultNotificationSettingsAndRules`,
 //! `UserNotificationSettingService.addDefaultNotificationSettingsForUser`,
 //! `UserNotificationRuleService.addDefaultNotificationRuleForUser`,
-//! and `UserService.onUpdateSuccess`).
+//! and `UserService.onUpdateSuccess`.
 
 use crate::user_notification_rule_defaults::{
-    add_default_notification_rules_for_verified_method_with_options, default_steps,
-    insert_default_rules, lock_defaults, DefaultLadderSource, VerifiedNotificationMethod,
+    default_steps, insert_default_rules, lock_defaults, DefaultLadderSource,
+    VerifiedNotificationMethod,
 };
-use ou_db_pg::{DbError, PgService};
-use sqlx::PgPool;
+use serde::{Deserialize, Serialize};
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 /// Exact 55 default `UserNotificationSetting.eventType` rows seeded when a
@@ -244,91 +245,100 @@ pub const DEFAULT_NOTIFICATION_SETTING_EVENTS: &[(&str, bool)] = &[
 /// Default shift reminder lead time (24 hours = 1440 minutes).
 const DEFAULT_SHIFT_REMINDER_MINUTES: i32 = 1440;
 
-/// Idempotently seeds verified `UserEmail`, its default `UserNotificationRule` rows,
-/// default 24h `UserOnCallShiftReminder`, and all 55 default `UserNotificationSetting`
-/// rows for `(project_id, user_id)` in PostgreSQL, then the rules of every custom
-/// channel that pages everyone. Answers how many settings it wrote.
-///
-/// Only seeds when `User.isEmailVerified = TRUE` and `User.email` is non-empty,
-/// matching Node's `TeamMemberService.addDefaultNotificationSettingsAndRules`.
-pub async fn seed_default_notification_settings_for_user(
-    pool: &PgPool,
+/// The settings that say that somebody was given what a member starts with. Nothing else writes
+/// these: the settings of other events are also given to whoever has none of them yet, by an
+/// upgrade or with the first notice of such an event.
+pub const SETTINGS_OF_WHO_IS_SET_UP: [&str; 4] = [
+    "Send incident created notification when I am the owner of the incident",
+    "Send incident state changed notification when I am the owner of the incident",
+    "Send alert created notification when I am the owner of the alert",
+    "Send alert state changed notification when I am the owner of the alert",
+];
+
+/// Where the ways are that somebody has to be paged, and which of the rows there are one: a rule
+/// of theirs, or a method they verified. The rules of a custom channel that pages everyone are
+/// everybody's.
+const WAYS_TO_BE_PAGED: [(&str, &str); 11] = [
+    (
+        "UserNotificationRule",
+        r#""customNotificationChannelId" IS NULL"#,
+    ),
+    ("UserEmail", r#""isVerified""#),
+    ("UserSMS", r#""isVerified""#),
+    ("UserCall", r#""isVerified""#),
+    ("UserWhatsApp", r#""isVerified""#),
+    ("UserTelegram", r#""isVerified""#),
+    ("UserPush", r#""isVerified""#),
+    ("UserSlack", r#""isVerified""#),
+    ("UserMicrosoftTeams", r#""isVerified""#),
+    ("UserMattermost", r#""isVerified""#),
+    ("UserWebhook", "TRUE"),
+];
+
+/// When a member of a project is given what one starts with. The settings say who had it before
+/// ([`SETTINGS_OF_WHO_IS_SET_UP`]): they are written with the rest, and nobody takes them away.
+/// What such a member lacks of the rest, they removed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Occasion {
+    /// They join the project: they get all of it.
+    Joined,
+    /// Their account has a verified address, or another one. Who had the rest before gets the
+    /// address and its rules, if they had no such method yet.
+    AddressVerified,
+    /// They have been in the project for longer. Who had it before gets nothing, and who was left
+    /// without gets all of it: but no way to be paged where they have found one themselves.
+    LeftWithout,
+}
+
+/// Writes in `conn`'s transaction what a member of a project starts with, as far as they lack it:
+/// their account's address as a verified way to reach them, its rules and those of every custom
+/// channel that pages everyone, the 24 hour shift reminder and the 55 settings. Answers how many
+/// settings it wrote. Nothing while the account's address is not verified, matching Node's
+/// `TeamMemberService.addDefaultNotificationSettingsAndRules`: it follows once it is.
+pub(crate) async fn write_defaults(
+    conn: &mut PgConnection,
     project_id: Uuid,
     user_id: Uuid,
+    occasion: Occasion,
 ) -> Result<u64, sqlx::Error> {
-    let user_row: Option<(Option<String>, bool)> = sqlx::query_as(
+    // An address that is being verified is waited for, and one that is verified later waits for
+    // this: whoever comes second finds what the first wrote.
+    let account: Option<(Option<String>, bool)> = sqlx::query_as(
         r#"SELECT "email", COALESCE("isEmailVerified", FALSE)
            FROM "User"
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+           WHERE "_id" = $1 AND "deletedAt" IS NULL
+           FOR SHARE"#,
     )
     .bind(user_id)
-    .fetch_optional(pool)
+    .fetch_optional(&mut *conn)
     .await?;
-
-    let Some((Some(email), true)) = user_row else {
+    let Some((Some(email), true)) = account else {
         return Ok(0);
     };
-    let email = email.trim().to_string();
+    let email = email.trim();
     if email.is_empty() {
         return Ok(0);
     }
+    lock_defaults(&mut *conn, project_id, user_id).await?;
 
-    let steps = default_steps(
-        pool,
-        project_id,
-        Some("Email"),
-        DefaultLadderSource::ReadFromProject,
-    )
-    .await;
-
-    let mut tx = pool.begin().await?;
-    lock_defaults(&mut tx, project_id, user_id).await?;
-
-    // 1. Ensure verified `UserEmail` row exists for (projectId, userId, email).
-    let existing_email_id: Option<Uuid> = sqlx::query_scalar(
-        r#"SELECT "_id" FROM "UserEmail"
-           WHERE "projectId" = $1 AND "userId" = $2 AND LOWER("email") = LOWER($3)
-             AND "deletedAt" IS NULL
-           LIMIT 1"#,
-    )
-    .bind(project_id)
-    .bind(user_id)
-    .bind(&email)
-    .fetch_optional(&mut *tx)
-    .await?;
-
-    let email_id = match existing_email_id {
-        Some(id) => id,
-        None => {
-            let new_id = Uuid::new_v4();
-            sqlx::query(
-                r#"INSERT INTO "UserEmail"
-                   ("_id", "version", "projectId", "userId", "email",
-                    "isVerified", "verificationCode", "createdByActorType",
-                    "createdAt", "updatedAt")
-                   VALUES ($1, 1, $2, $3, $4, TRUE, '', 'System', NOW(), NOW())"#,
-            )
-            .bind(new_id)
-            .bind(project_id)
-            .bind(user_id)
-            .bind(&email)
-            .execute(&mut *tx)
-            .await?;
-            new_id
+    let (had_it_before, has_ways) = match occasion {
+        Occasion::Joined => (false, false),
+        Occasion::AddressVerified | Occasion::LeftWithout => {
+            kept_by_a_member(&mut *conn, project_id, user_id).await?
         }
     };
+    let gets_address = match occasion {
+        Occasion::Joined | Occasion::AddressVerified => true,
+        Occasion::LeftWithout => !had_it_before && !has_ways,
+    };
+    if gets_address {
+        write_ways(&mut *conn, project_id, user_id, email, had_it_before).await?;
+    }
+    if had_it_before {
+        return Ok(0);
+    }
 
-    // 2. The address is in the person's rules for every severity, and in the shift rules.
-    insert_default_rules(
-        &mut tx,
-        project_id,
-        user_id,
-        VerifiedNotificationMethod::Email(email_id),
-        &steps,
-    )
-    .await?;
-
-    // 3. Ensure default 24h `UserOnCallShiftReminder` exists.
     sqlx::query(
         r#"INSERT INTO "UserOnCallShiftReminder"
            ("_id", "version", "projectId", "userId", "minutesBeforeShift",
@@ -343,125 +353,174 @@ pub async fn seed_default_notification_settings_for_user(
     .bind(project_id)
     .bind(user_id)
     .bind(DEFAULT_SHIFT_REMINDER_MINUTES)
-    .execute(&mut *tx)
+    .execute(&mut *conn)
     .await?;
 
-    // 4. Insert all 55 default `UserNotificationSetting` rows idempotently.
-    let mut inserted = 0u64;
-    for &(event_type, alert_by_push) in DEFAULT_NOTIFICATION_SETTING_EVENTS {
-        let res = sqlx::query(
-            r#"INSERT INTO "UserNotificationSetting" (
-                   "_id", "version", "projectId", "userId", "eventType",
-                   "alertByEmail", "alertBySMS", "alertByCall", "alertByPush",
-                   "alertByWhatsApp", "alertByTelegram", "alertByWebhook",
-                   "alertBySlack", "alertByMicrosoftTeams", "alertByMattermost",
-                   "alertByCustomChannel", "createdByActorType", "createdAt", "updatedAt"
-               )
-               SELECT $1, 1, $2, $3, $4,
-                      TRUE, FALSE, FALSE, $5,
-                      FALSE, FALSE, FALSE,
-                      FALSE, FALSE, FALSE,
-                      FALSE, 'System', NOW(), NOW()
-               WHERE NOT EXISTS (
-                   SELECT 1 FROM "UserNotificationSetting"
-                   WHERE "projectId" = $2 AND "userId" = $3
-                     AND "eventType" = $4 AND "deletedAt" IS NULL
-               )"#,
+    let (events, pushed): (Vec<&str>, Vec<bool>) =
+        DEFAULT_NOTIFICATION_SETTING_EVENTS.iter().copied().unzip();
+    let written = sqlx::query(
+        r#"INSERT INTO "UserNotificationSetting" (
+               "_id", "version", "projectId", "userId", "eventType",
+               "alertByEmail", "alertBySMS", "alertByCall", "alertByPush",
+               "alertByWhatsApp", "alertByTelegram", "alertByWebhook",
+               "alertBySlack", "alertByMicrosoftTeams", "alertByMattermost",
+               "alertByCustomChannel", "createdByActorType", "createdAt", "updatedAt"
+           )
+           SELECT gen_random_uuid(), 1, $1, $2, event."type",
+                  TRUE, FALSE, FALSE, event."isPushed",
+                  FALSE, FALSE, FALSE,
+                  FALSE, FALSE, FALSE,
+                  FALSE, 'System', NOW(), NOW()
+           FROM unnest($3::text[], $4::boolean[]) AS event("type", "isPushed")
+           WHERE NOT EXISTS (
+               SELECT 1 FROM "UserNotificationSetting"
+               WHERE "projectId" = $1 AND "userId" = $2
+                 AND "eventType" = event."type" AND "deletedAt" IS NULL
+           )"#,
+    )
+    .bind(project_id)
+    .bind(user_id)
+    .bind(events)
+    .bind(pushed)
+    .execute(conn)
+    .await?;
+    Ok(written.rows_affected())
+}
+
+/// Whether somebody was given what a member of the project starts with, and whether they have a way
+/// to be paged there.
+async fn kept_by_a_member(
+    conn: &mut PgConnection,
+    project_id: Uuid,
+    user_id: Uuid,
+) -> Result<(bool, bool), sqlx::Error> {
+    let has = |(table, counts): (&str, &str)| {
+        format!(
+            r#"EXISTS (SELECT 1 FROM "{table}" WHERE "projectId" = $1 AND "userId" = $2
+                       AND "deletedAt" IS NULL AND {counts})"#
         )
-        .bind(Uuid::new_v4())
+    };
+    let read = format!(
+        "SELECT {}, {}",
+        has((
+            "UserNotificationSetting",
+            r#""eventType" = ANY($3::text[])"#
+        )),
+        WAYS_TO_BE_PAGED.map(has).join(" OR ")
+    );
+    sqlx::query_as(sqlx::AssertSqlSafe(read))
         .bind(project_id)
         .bind(user_id)
-        .bind(event_type)
-        .bind(alert_by_push)
-        .execute(&mut *tx)
-        .await?;
-        inserted = inserted.saturating_add(res.rows_affected());
-    }
-
-    tx.commit().await?;
-    add_custom_channels_paging_everyone(pool, project_id, user_id).await;
-    Ok(inserted)
+        .bind(&SETTINGS_OF_WHO_IS_SET_UP[..])
+        .fetch_one(conn)
+        .await
 }
 
-/// Adds every custom channel that pages everyone to the rules of somebody who joins, as it was
-/// added to everybody else's when it began to (Node's `addCustomChannelsPagingEveryoneForUser`).
-/// Whether a page reaches one is asked as it is sent, so that a license renewed later finds the
-/// rules of those who joined meanwhile. A channel that cannot be added stops nobody from joining.
-async fn add_custom_channels_paging_everyone(pool: &PgPool, project_id: Uuid, user_id: Uuid) {
-    let channels: Vec<Uuid> = match sqlx::query_scalar(
-        r#"SELECT "_id" FROM "CustomNotificationChannel"
-           WHERE "isEnabled" = TRUE AND "pageEveryoneByDefault" = TRUE AND "deletedAt" IS NULL
-           ORDER BY "createdAt" ASC, "_id" ASC"#,
-    )
-    .fetch_all(pool)
-    .await
-    {
-        Ok(channels) => channels,
-        Err(error) => {
-            tracing::error!(%project_id, %user_id, %error, "the custom channels that page everyone could not be read");
-            return;
-        }
-    };
-    for channel in channels {
-        let added = add_default_notification_rules_for_verified_method_with_options(
-            pool,
-            None,
-            project_id,
-            user_id,
-            VerifiedNotificationMethod::CustomChannel(channel),
-            DefaultLadderSource::ReadFromProject,
-        )
-        .await;
-        if let Err(error) = added {
-            tracing::error!(%project_id, %user_id, %channel, %error, "a custom channel was not added to the rules of somebody who joined");
-        }
-    }
-}
-
-/// Seeds default notification settings across every project where `user_id`
-/// currently holds an accepted `"TeamMember"` row (used when a user verifies
-/// their email after already accepting an invitation).
-pub async fn seed_default_notification_settings_for_user_all_projects(
-    pool: &PgPool,
+/// Writes the ways a page reaches a member: the rules of `email`, for every severity and for their
+/// shifts, and those of the custom channels that page everyone, as they were added to everybody
+/// else's when they began to (Node's `addCustomChannelsPagingEveryoneForUser`). Whether a page
+/// reaches one of these is asked as it is sent, so that a license renewed later finds the rules of
+/// those who joined meanwhile. Who `had_it_before` gets the rules of an address that is new to
+/// them, and no others.
+async fn write_ways(
+    conn: &mut PgConnection,
+    project_id: Uuid,
     user_id: Uuid,
-) -> Result<u64, sqlx::Error> {
-    let project_ids: Vec<Uuid> = sqlx::query_scalar(
-        r#"SELECT DISTINCT "projectId"
-           FROM "TeamMember"
-           WHERE "userId" = $1
-             AND "hasAcceptedInvitation" = TRUE
-             AND "deletedAt" IS NULL"#,
-    )
-    .bind(user_id)
-    .fetch_all(pool)
-    .await?;
-
-    let mut total = 0u64;
-    for project_id in project_ids {
-        total = total.saturating_add(
-            seed_default_notification_settings_for_user(pool, project_id, user_id).await?,
+    email: &str,
+    had_it_before: bool,
+) -> Result<(), sqlx::Error> {
+    let (address, is_new) = verified_address(&mut *conn, project_id, user_id, email).await?;
+    if had_it_before && !is_new {
+        return Ok(());
+    }
+    let mut methods = vec![VerifiedNotificationMethod::Email(address)];
+    if !had_it_before {
+        let channels: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT "_id" FROM "CustomNotificationChannel"
+               WHERE "isEnabled" = TRUE AND "pageEveryoneByDefault" = TRUE AND "deletedAt" IS NULL
+               ORDER BY "createdAt" ASC, "_id" ASC"#,
+        )
+        .fetch_all(&mut *conn)
+        .await?;
+        methods.extend(
+            channels
+                .into_iter()
+                .map(VerifiedNotificationMethod::CustomChannel),
         );
     }
-    Ok(total)
+    for method in methods {
+        let steps = default_steps(
+            &mut *conn,
+            project_id,
+            method.channel(),
+            DefaultLadderSource::ReadFromProject,
+        )
+        .await?;
+        insert_default_rules(&mut *conn, project_id, user_id, method, &steps).await?;
+    }
+    Ok(())
 }
 
-/// [`seed_default_notification_settings_for_user`] for `ModelHooks`, which hold the
-/// [`PgService`] of the database somebody joined a project in.
-pub async fn seed_default_notification_settings_via_service(
-    service: &PgService,
-    project_id: &str,
-    user_id: &str,
-) -> Result<u64, DbError> {
-    let (Some(pool), Ok(project_id), Ok(user_id)) = (
-        service.primary_pool(),
-        Uuid::parse_str(project_id.trim()),
-        Uuid::parse_str(user_id.trim()),
-    ) else {
-        return Ok(0);
-    };
-    seed_default_notification_settings_for_user(pool, project_id, user_id)
-        .await
-        .map_err(|error| DbError::Database(error.to_string()))
+/// The `UserEmail` of somebody's own verified address in a project, and whether that is a new way
+/// to reach them: the one that is there, which is verified with the account, or one made here.
+async fn verified_address(
+    conn: &mut PgConnection,
+    project_id: Uuid,
+    user_id: Uuid,
+    email: &str,
+) -> Result<(Uuid, bool), sqlx::Error> {
+    let kept: Option<(Uuid, bool)> = sqlx::query_as(
+        r#"SELECT "_id", "isVerified" FROM "UserEmail"
+           WHERE "projectId" = $1 AND "userId" = $2 AND LOWER("email") = LOWER($3)
+             AND "deletedAt" IS NULL
+           ORDER BY "isVerified" DESC
+           LIMIT 1"#,
+    )
+    .bind(project_id)
+    .bind(user_id)
+    .bind(email)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if let Some((address, is_verified)) = kept {
+        if !is_verified {
+            sqlx::query(
+                r#"UPDATE "UserEmail"
+                   SET "isVerified" = TRUE, "version" = "version" + 1, "updatedAt" = NOW()
+                   WHERE "_id" = $1"#,
+            )
+            .bind(address)
+            .execute(conn)
+            .await?;
+        }
+        return Ok((address, !is_verified));
+    }
+    let address = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "UserEmail"
+           ("_id", "version", "projectId", "userId", "email",
+            "isVerified", "verificationCode", "createdByActorType",
+            "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, $4, TRUE, '', 'System', NOW(), NOW())"#,
+    )
+    .bind(address)
+    .bind(project_id)
+    .bind(user_id)
+    .bind(email)
+    .execute(conn)
+    .await?;
+    Ok((address, true))
+}
+
+/// [`write_defaults`] of somebody new in a transaction of its own.
+pub async fn seed_default_notification_settings_for_user(
+    pool: &PgPool,
+    project_id: Uuid,
+    user_id: Uuid,
+) -> Result<u64, sqlx::Error> {
+    let mut write = pool.begin().await?;
+    let written = write_defaults(&mut write, project_id, user_id, Occasion::Joined).await?;
+    write.commit().await?;
+    Ok(written)
 }
 
 #[cfg(test)]
@@ -481,8 +540,8 @@ mod tests {
             .map(|(ev, _)| *ev)
             .collect();
         assert_eq!(unique.len(), 55, "every default eventType must be unique");
-        assert!(unique
-            .contains("Send incident created notification when I am the owner of the incident"));
-        assert!(unique.contains("Send alert created notification when I am the owner of the alert"));
+        for event in SETTINGS_OF_WHO_IS_SET_UP {
+            assert!(unique.contains(event), "{event}");
+        }
     }
 }

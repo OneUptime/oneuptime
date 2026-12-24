@@ -19,6 +19,7 @@ pub mod identity_provider_sign_out;
 pub mod invitation_email_window;
 pub mod invitation_sso_sign_in;
 pub mod joined_and_left;
+pub mod member_set_up;
 pub mod message_limits;
 pub mod message_page;
 pub mod oidc;

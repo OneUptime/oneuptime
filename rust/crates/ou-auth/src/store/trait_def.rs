@@ -58,7 +58,9 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     /// Writes what `changed` changes of the account `read`, and nothing else:
     /// whatever somebody changed since it was read - a block, an admin's
     /// right taken away, a new password - stays as they left it. Nothing is
-    /// written for an account deleted since.
+    /// written for an account deleted since. When `changed` has a verified
+    /// address that `read` had not, its owner gets with it, in every project they
+    /// are in, what a member starts with ([`crate::member_set_up`]).
     async fn update_user(&self, read: &UserRecord, changed: &UserRecord) -> Result<(), AuthError>;
     /// Gives the account `read` its new password, written as [`IdentityStore::update_user`]
     /// writes it, and ends all its live sessions as a reset password ends them: both, or after
@@ -491,12 +493,6 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         team_ids: &[String],
     ) -> Result<SsoTeamMembershipOutcome, AuthError>;
 
-    /// Called once a user's email address is verified so default notification
-    /// settings can be seeded across every project the user already belongs to
-    /// (`#14336`, Node's `UserService.onUpdateSuccess`).
-    async fn on_email_verified(&self, _user_id: &str) -> Result<(), AuthError> {
-        Ok(())
-    }
     /// Projects `user_id` currently belongs to (accepted invitations).
     async fn user_projects(&self, user_id: &str) -> Result<HashSet<String>, AuthError>;
 
