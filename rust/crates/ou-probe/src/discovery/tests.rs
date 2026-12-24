@@ -5,7 +5,9 @@ use super::*;
 use crate::monitors::snmp::{
     decode_snmp_message, encode_snmp_v1_v2c_message, SnmpValue, SnmpVarbind, PDU_GET_RESPONSE,
 };
-use crate::test_support::{own_address, probe_client, serve, write_script, FakeDns};
+use crate::test_support::{
+    dns_name, dns_question, dns_reply, own_address, probe_client, serve, write_script, FakeDns,
+};
 use axum::{routing::post, Json, Router};
 use ou_config::EnvSource;
 use tokio::net::UdpSocket;
@@ -190,6 +192,66 @@ async fn reverse_dns_resolver_queries_fake_ptr_server_and_enforces_budget() -> T
 
     let _ = stop_tx.send(());
     let _ = dns_task.await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_few_addresses_are_named_by_the_hosts_file_and_the_first_server_that_answers(
+) -> TestResult {
+    let broken = FakeDns::start(|query| Some(dns_reply(query, 2, &[]))).await?;
+    let dns = FakeDns::start(|query| {
+        let name = match dns_question(query).as_str() {
+            "9.0.0.10.in-addr.arpa" => "core.example.net",
+            "9.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.b.d.0.1.0.0.2.ip6.arpa" => {
+                "core6.example.net"
+            }
+            "8.0.0.10.in-addr.arpa" => return None,
+            _ => return Some(dns_reply(query, 3, &[])),
+        };
+        let answer = (None, DNS_PTR_TYPE, 300, dns_name(name));
+        Some(dns_reply(query, 0, &[answer]))
+    })
+    .await?;
+    let dir = tempfile::tempdir()?;
+    let hosts_file = dir.path().join("hosts");
+    std::fs::write(&hosts_file, "10.0.0.1 gateway.example.com\n")?;
+    let resolv_conf = dir.path().join("resolv.conf");
+    let servers = format!(
+        "nameserver {}\nnameserver {}\n",
+        broken.address, dns.address
+    );
+    std::fs::write(&resolv_conf, servers)?;
+
+    // The server says nothing about 10.0.0.8, and that 10.0.0.7 has no name.
+    let mut addresses: Vec<IpAddr> = vec!["2001:db8::9".parse()?];
+    for host in [1, 7, 8, 9] {
+        addresses.push(IpAddr::from([10, 0, 0, host]));
+    }
+    let within = Duration::from_secs(2);
+    let names = names_of(addresses, &hosts_file, &resolv_conf, within).await;
+    let mut names: Vec<String> = names
+        .iter()
+        .map(|(address, name)| format!("{address} {name}"))
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "10.0.0.1 gateway.example.com",
+            "10.0.0.9 core.example.net",
+            "2001:db8::9 core6.example.net",
+        ]
+    );
+    // The hosts file has the last word, and a server that has answered is the last one asked.
+    let asked = |dns: &FakeDns| -> BTreeSet<String> {
+        dns.queries()
+            .iter()
+            .map(|query| dns_question(query))
+            .collect()
+    };
+    assert_eq!(asked(&broken).len(), 4);
+    assert!(!asked(&broken).contains("1.0.0.10.in-addr.arpa"));
+    assert_eq!(asked(&dns), asked(&broken));
     Ok(())
 }
 

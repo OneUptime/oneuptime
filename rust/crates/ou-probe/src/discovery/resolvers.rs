@@ -236,8 +236,24 @@ pub fn to_reverse_lookup_name(ip: &str) -> Option<String> {
     if addr.to_string() != ip {
         return None;
     }
-    let [a, b, c, d] = addr.octets();
-    Some(format!("{d}.{c}.{b}.{a}.in-addr.arpa"))
+    Some(reverse_name(IpAddr::V4(addr)))
+}
+
+/// The name a PTR question about an address is asked under.
+pub(crate) fn reverse_name(address: IpAddr) -> String {
+    match address {
+        IpAddr::V4(address) => {
+            let [a, b, c, d] = address.octets();
+            format!("{d}.{c}.{b}.{a}.in-addr.arpa")
+        }
+        IpAddr::V6(address) => {
+            let digits = address.octets().into_iter().rev();
+            let digits: String = digits
+                .map(|octet| format!("{:x}.{:x}.", octet & 0x0f, octet >> 4))
+                .collect();
+            format!("{digits}ip6.arpa")
+        }
+    }
 }
 
 /// The name a hosts file gives each address: the first of its names that is one, on the first
@@ -354,6 +370,42 @@ pub(super) async fn query_ptr_on_server(
             reason: err.to_string(),
         },
     }
+}
+
+/// How many DNS servers are asked for a name, one after the other.
+const NAME_SERVERS_ASKED: usize = 2;
+
+/// The names these addresses have in the hosts file, or else by the first DNS server that
+/// answers. They are all looked up at once, and one that has no name `within` that time is left
+/// out.
+pub(crate) async fn names_of(
+    addresses: impl IntoIterator<Item = IpAddr>,
+    hosts_file: &Path,
+    resolv_conf: &Path,
+    within: Duration,
+) -> HashMap<IpAddr, String> {
+    let listed = &hosts_file_names(hosts_file);
+    let servers = &system_dns_servers(resolv_conf).await;
+    let lookups = addresses.into_iter().map(|address| async move {
+        if let Some(name) = listed.get(&address) {
+            return Some((address, name.clone()));
+        }
+        let name = tokio::time::timeout(within, name_by_dns(address, servers, within));
+        Some((address, name.await.ok()??))
+    });
+    join_all(lookups).await.into_iter().flatten().collect()
+}
+
+async fn name_by_dns(address: IpAddr, servers: &[SocketAddr], within: Duration) -> Option<String> {
+    let name = reverse_name(address);
+    for server in servers.iter().take(NAME_SERVERS_ASKED) {
+        match query_ptr_on_server(&name, *server, within / 2).await {
+            PtrAttempt::Named(name) => return Some(name),
+            PtrAttempt::NoRecord | PtrAttempt::UnusableName => return None,
+            PtrAttempt::Failure { .. } => {}
+        }
+    }
+    None
 }
 
 /// Configuration knobs for [`attach_reverse_dns_hostnames`].
