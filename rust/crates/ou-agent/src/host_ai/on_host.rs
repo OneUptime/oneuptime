@@ -7,6 +7,7 @@
 //! the name it registers under when its settings give none.
 
 use super::HostProcess;
+use crate::health::HealthState;
 use crate::posture::{shown_limit, RawProbe};
 use crate::resource_ai::{
     await_identity, exec_result_from_capture, host_command_environment, never_ran, redact_output,
@@ -50,11 +51,10 @@ const SYSTEMD_PROGRAMS: [&str; 4] = ["systemctl", "journalctl", "hostnamectl", "
 const SHARED_HOST_NAMES: [&str; 2] = ["localhost", "localhost.localdomain"];
 
 /// The settings that name the host, in the order they are read.
-const HOST_NAME_SETTINGS: [&str; 4] = [
+const HOST_NAME_SETTINGS: [&str; 3] = [
     "ONEUPTIME_AI_AGENT_RESOURCE_NAME",
     "RESOURCE_IDENTIFIER",
     "HOST_NAME",
-    "ONEUPTIME_HOST_NAME",
 ];
 
 /// How long one command of a look may take. A look runs three rounds at most, within
@@ -521,10 +521,11 @@ async fn read_hostname(host: &HostProcess) -> Result<String, String> {
 /// until the host says it; `None` when the agent shuts down first.
 pub(crate) async fn await_hostname(
     host: &HostProcess,
+    health: &HealthState,
     shutdown: &mut watch::Receiver<bool>,
 ) -> Option<String> {
-    let unknown = "HOST_NAME is not set, and the agent could not read this Host's name itself.";
-    let (hostname, _) = await_identity(unknown, shutdown, || read_hostname(host)).await?;
+    let unknown = "HOST_NAME is not set, and the agent could not read this host's name itself. Set it (or ONEUPTIME_AI_AGENT_RESOURCE_NAME) to the name the host's collector reports.";
+    let (hostname, _) = await_identity(unknown, health, shutdown, || read_hostname(host)).await?;
     info!("HOST_NAME is not set; serving the host \"{hostname}\", which is this host's hostname.");
     Some(hostname)
 }

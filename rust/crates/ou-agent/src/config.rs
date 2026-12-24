@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
 use std::io::Write;
+use std::net::IpAddr;
 #[cfg(unix)]
 use std::os::unix::fs::{fchown, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -112,6 +113,11 @@ impl CollectorKind {
             Self::K8sAi => "k8s-ai",
             Self::ResourceAi => "resource-ai",
         }
+    }
+
+    /// Whether it is an agent that runs commands for OneUptime AI.
+    pub const fn is_ai_agent(self) -> bool {
+        matches!(self, Self::HostAi | Self::K8sAi | Self::ResourceAi)
     }
 
     /// All supported collector variants in canonical order.
@@ -606,6 +612,12 @@ pub fn default_health_port_for_collectors(collectors: &[CollectorKind], env: &En
     13133
 }
 
+/// Where an AI agent serves `/status`.
+const AI_AGENT_HEALTH_HOST_ENV: &str = "ONEUPTIME_AI_AGENT_HEALTH_HOST";
+
+/// This machine, or this container, only.
+const LOOPBACK_ADDRESS: &str = "127.0.0.1";
+
 /// Returns the default health server bind host for `collectors`.
 ///
 /// `resource-ai` and `host-ai` default to loopback `127.0.0.1` (matching Node
@@ -618,9 +630,24 @@ pub fn default_health_host_for_collectors(collectors: &[CollectorKind]) -> &'sta
             .iter()
             .all(|c| matches!(c, CollectorKind::ResourceAi | CollectorKind::HostAi))
     {
-        return "127.0.0.1";
+        return LOOPBACK_ADDRESS;
     }
     "0.0.0.0"
+}
+
+/// Where an AI agent is told to serve `/status`: an IPv4 or IPv6 address, in brackets or not.
+/// Anything else neither keeps the agent from starting nor opens it wider than was asked for
+/// (`parseHealthHost`).
+fn ai_agent_health_host(env: &EnvSource) -> Option<String> {
+    let host = env.get_non_empty(AI_AGENT_HEALTH_HOST_ENV)?;
+    let inner = host
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'));
+    if let Ok(address) = inner.unwrap_or(&host).parse::<IpAddr>() {
+        return Some(address.to_string());
+    }
+    warn!("{AI_AGENT_HEALTH_HOST_ENV}=\"{host}\" is not an IP address, so the health server listens on {LOOPBACK_ADDRESS}. Set it to an address such as 0.0.0.0 to serve it on every interface.");
+    Some(LOOPBACK_ADDRESS.to_string())
 }
 
 /// Returns whether the local health HTTP server should be started by default
@@ -629,9 +656,7 @@ pub fn default_health_host_for_collectors(collectors: &[CollectorKind]) -> &'sta
 pub fn default_health_server_enabled(collectors: &[CollectorKind], env: &EnvSource) -> bool {
     if env.get_non_empty("HEALTH_PORT").is_some()
         || env.get_non_empty("HEALTH_HOST").is_some()
-        || env
-            .get_non_empty("ONEUPTIME_AI_AGENT_HEALTH_HOST")
-            .is_some()
+        || env.get_non_empty(AI_AGENT_HEALTH_HOST_ENV).is_some()
     {
         return true;
     }
@@ -718,8 +743,7 @@ impl AgentRuntimeConfig {
             .or_else(|| env.get_non_empty("no_proxy"));
         let proxy_url = https_proxy.clone().or_else(|| http_proxy.clone());
         let health_server_enabled = default_health_server_enabled(&collectors, env);
-        let health_host = env
-            .get_non_empty("ONEUPTIME_AI_AGENT_HEALTH_HOST")
+        let health_host = ai_agent_health_host(env)
             .or_else(|| env.get_non_empty("HEALTH_HOST"))
             .unwrap_or_else(|| default_health_host_for_collectors(&collectors).to_string());
         let health_port = match env.get_non_empty("HEALTH_PORT") {
@@ -1296,6 +1320,19 @@ mod tests {
             AgentRuntimeConfig::from_env(vec![CollectorKind::HostAi], &ai_override_env)?;
         assert_eq!(ai_override.health_port, 3899);
         assert_eq!(ai_override.health_host, "0.0.0.0");
+        for (host, listens_on) in [
+            ("::", "::"),
+            ("[::1]", "::1"),
+            (" 10.0.0.7 ", "10.0.0.7"),
+            // No address: it goes on, open no wider than before.
+            ("localhost", "127.0.0.1"),
+            ("0.0.0.0:3877", "127.0.0.1"),
+        ] {
+            ai_override_env.set("ONEUPTIME_AI_AGENT_HEALTH_HOST", host);
+            let config =
+                AgentRuntimeConfig::from_env(vec![CollectorKind::ResourceAi], &ai_override_env)?;
+            assert_eq!(config.health_host, listens_on, "{host}");
+        }
 
         // Kubernetes collectors continue binding 0.0.0.0 by default for kubelet probes.
         assert_eq!(k8s_ai_cfg.health_host, "0.0.0.0");

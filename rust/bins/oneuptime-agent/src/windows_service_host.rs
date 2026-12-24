@@ -46,7 +46,7 @@ use windows_service::service_dispatcher;
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 
 use crate::{
-    append_rotated_log_bytes, execute_cli, read_log_file_tail, AgentCli, AgentCommand,
+    append_rotated_log_bytes, execute_cli, log_filter, read_log_file_tail, AgentCli, AgentCommand,
     ServiceController, INFRA_SERVICE_NAME, MAX_LOG_FILE_BYTES,
 };
 use clap::Parser;
@@ -250,10 +250,7 @@ fn report_state(
 /// `starting` line is: a service's output goes nowhere.
 fn init_log_file_tracing(path: PathBuf) {
     let _ = tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
+        .with_env_filter(log_filter())
         .with_ansi(false)
         .with_writer(move || LogFile { path: path.clone() })
         .try_init();

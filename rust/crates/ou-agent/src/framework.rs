@@ -15,7 +15,8 @@ use std::time::Duration;
 use thiserror::Error;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
-use url::Url;
+use tracing::{error, info};
+use url::{Position, Url};
 
 /// Maximum redirects allowed by `same_server_redirects_only`.
 pub const MAX_REDIRECTS: usize = 10;
@@ -262,6 +263,68 @@ pub fn build_http_client_with_proxy(
     builder
         .build()
         .map_err(http_error("failed to build HTTP client"))
+}
+
+/// The client the collectors of one program share, through the proxies of `config`.
+///
+/// An agent that runs commands for OneUptime AI goes on without a proxy whose address is not
+/// valid, says so, and leaves the proxies out of `config` and `env` (Node's `setUpProxy`): one
+/// that ended would start over and over again. The other collectors end with the error.
+pub fn build_shared_http_client(
+    collectors: &[CollectorKind],
+    config: &mut AgentRuntimeConfig,
+    env: &mut EnvSource,
+) -> AgentResult<Client> {
+    let build = |config: &AgentRuntimeConfig| {
+        build_http_client_with_proxy(
+            config.http_proxy.as_deref(),
+            config.https_proxy.as_deref(),
+            config.no_proxy.as_deref(),
+            Duration::from_secs(30),
+            true,
+        )
+    };
+    let built = build(config);
+    let has_proxy = config.http_proxy.is_some() || config.https_proxy.is_some();
+    if !has_proxy || !collectors.iter().all(|kind| kind.is_ai_agent()) {
+        return built;
+    }
+    let shown = |address: &Option<String>| address.as_deref().map(shown_proxy);
+    let (https_proxy, http_proxy) = (shown(&config.https_proxy), shown(&config.http_proxy));
+    let (https_proxy, http_proxy) = (https_proxy.as_deref(), http_proxy.as_deref());
+    if built.is_ok() {
+        let no_proxy = config.no_proxy.as_deref();
+        info!(
+            https_proxy,
+            http_proxy, no_proxy, "Connecting to OneUptime through the configured proxy"
+        );
+        return built;
+    }
+    error!(https_proxy, http_proxy, "The proxy settings are not valid, so the agent connects to OneUptime directly. Fix HTTPS_PROXY / HTTP_PROXY in the agent's environment.");
+    config.proxy_url = None;
+    config.http_proxy = None;
+    config.https_proxy = None;
+    for name in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] {
+        env.set(name, "");
+    }
+    build(config)
+}
+
+/// The address of a proxy as the log may show it: never the login it may hold. Without a scheme
+/// it is an `http` one, as the client reads it.
+fn shown_proxy(address: &str) -> String {
+    let scheme = if address.contains("://") {
+        ""
+    } else {
+        "http://"
+    };
+    match Url::parse(&format!("{scheme}{address}")) {
+        Ok(url) if url.has_host() => {
+            let host = &url[Position::BeforeHost..Position::AfterPort];
+            format!("{}://{host}", url.scheme())
+        }
+        _ => "(not a URL)".to_string(),
+    }
 }
 
 /// Builds a pooled `reqwest::Client` explicitly bypassing all HTTP(S) proxies,
@@ -545,6 +608,7 @@ impl Drop for PanicStatusGuard {
 mod tests {
     use super::*;
     use crate::otlp::OtlpExporterConfig;
+    use crate::test_support::LogCapture;
     use ou_http_kit::testing::{run_again, TestCa};
     use std::future::IntoFuture;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -800,6 +864,41 @@ mod tests {
         let (_tx3, rx3) = watch::channel(true);
         let err2 = reg.run_selected(&[CollectorKind::Proxmox], ctx, rx3).await;
         assert!(err2.is_err());
+        Ok(())
+    }
+
+    /// A proxy address nobody can use ends a collector, and never an AI agent, which would
+    /// start over and over again.
+    #[test]
+    fn an_ai_agent_goes_on_without_a_proxy_whose_address_is_wrong(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let logs = LogCapture::start()?;
+        let start = |kind, proxy: &str| {
+            let mut env = EnvSource::from_pairs([
+                ("HTTPS_PROXY", proxy),
+                ("HTTP_PROXY", "http://me:secret@proxy.example.com:3128"),
+            ]);
+            let mut config = AgentRuntimeConfig::from_env(vec![kind], &env)?;
+            build_shared_http_client(&[kind], &mut config, &mut env)?;
+            Ok::<_, AgentError>((config, env))
+        };
+        let wrong = "http://me:secret@proxy example.com";
+        let (config, env) = start(CollectorKind::HostAi, wrong)?;
+        assert_eq!(config.proxy_url, None);
+        assert_eq!((config.http_proxy, config.https_proxy), (None, None));
+        for name in ["HTTPS_PROXY", "HTTP_PROXY"] {
+            assert_eq!(env.get_non_empty(name), None, "{name}");
+        }
+        assert!(logs.text()?.contains("The proxy settings are not valid, so the agent connects to OneUptime directly. Fix HTTPS_PROXY / HTTP_PROXY in the agent's environment. https_proxy=\"(not a URL)\" http_proxy=\"http://proxy.example.com:3128\""));
+
+        let valid = "me:secret@proxy.example.com:8080";
+        let (config, _) = start(CollectorKind::ResourceAi, valid)?;
+        assert_eq!(config.https_proxy.as_deref(), Some(valid));
+        let text = logs.text()?;
+        assert!(text.contains("Connecting to OneUptime through the configured proxy https_proxy=\"http://proxy.example.com:8080\""), "{text}");
+        assert!(!text.contains("secret"), "{text}");
+
+        assert!(start(CollectorKind::Host, wrong).is_err());
         Ok(())
     }
 
