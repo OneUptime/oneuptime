@@ -23,6 +23,7 @@ mod edition;
 mod enterprise;
 mod exact_numbers;
 mod files;
+mod first_telemetry;
 mod frontend;
 mod health;
 mod healthcheck;

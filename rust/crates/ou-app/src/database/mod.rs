@@ -998,23 +998,24 @@ fn announced_status_page_writes(
     Ok(generations)
 }
 
-/// Has the rows ClickHouse stores for this server read for the milestones of their projects, and
-/// for which projects the security pipelines have something to do. Returns what notes the
-/// latter; none without a Valkey.
+/// Has the telemetry somebody sends read for the milestones of its projects, and all rows
+/// ClickHouse stores for this server for which projects the security pipelines have something to
+/// do. Returns what notes the latter; none without a Valkey.
 fn observe_stored_rows(
     datastores: &Datastores,
     milestones: &Arc<ProjectMilestones>,
 ) -> Option<SecurityDataArrivals> {
+    let clickhouse = &datastores.clickhouse;
+    let milestones = Arc::clone(milestones);
+    clickhouse.set_received_telemetry_observer(Arc::new(move |table: &str, rows: &[u8]| {
+        milestones.note_clickhouse_insert(table, rows);
+    }));
     let arrivals = datastores.cache.clone().map(SecurityDataArrivals::new);
-    let (milestones, noted) = (Arc::clone(milestones), arrivals.clone());
-    datastores
-        .clickhouse
-        .set_insert_observer(Arc::new(move |table: &str, rows: &[u8]| {
-            milestones.note_clickhouse_insert(table, rows);
-            if let Some(noted) = &noted {
-                noted.note(table, rows);
-            }
+    if let Some(noted) = arrivals.clone() {
+        clickhouse.set_insert_observer(Arc::new(move |table: &str, rows: &[u8]| {
+            noted.note(table, rows);
         }));
+    }
     arrivals
 }
 

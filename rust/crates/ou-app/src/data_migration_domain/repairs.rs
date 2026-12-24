@@ -1,6 +1,7 @@
 //! One-time repairs of what an earlier build of this server stored wrongly
 //! (`ou_setup::data_migrations::REPAIRS`). The Node release has none of them.
 
+mod first_metrics;
 mod record_actors;
 
 use ou_db_ch::ClickHouseClient;
@@ -33,6 +34,9 @@ pub(super) async fn run_repair(name: &str, deps: &ExecutorDeps) -> Option<Result
         }
         "Repair:RecordsSayWhichKeyOrAssistantMadeThem" => {
             Some(record_actors::say_who_made_records(deps).await)
+        }
+        "Repair:OwnMeasurementsAreNobodysFirstMetrics" => {
+            Some(first_metrics::take_back_marks(deps).await)
         }
         _ => None,
     }

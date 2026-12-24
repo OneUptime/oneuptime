@@ -14,7 +14,8 @@
 
 use crate::auth::{KeyType, TelemetryKeyPolicy, TelemetryState};
 use crate::wire::{
-    header_str, json_error_with_retry_after, write_ch_rows, write_rows_http, WireCodecError,
+    header_str, json_error_with_retry_after, write_ch_rows, write_own_rows, write_rows_http,
+    WireCodecError,
 };
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -828,7 +829,7 @@ pub async fn ingest_reserved_metrics_kept_from_their_time(
         }
     }
     let count = rows.len();
-    write_ch_rows(buffer, "MetricItemV3", &rows).await?;
+    write_own_rows(buffer, "MetricItemV3", &rows).await?;
     Ok(count)
 }
 

@@ -813,7 +813,7 @@ pub(super) async fn write_dbt_test_metric_rows(
         return Ok(());
     }
     for chunk in rows.chunks(5_000) {
-        write_rows_http(state.ingest_buffer.as_ref(), "MetricItemV3", chunk).await?;
+        write_own_rows_http(state.ingest_buffer.as_ref(), "MetricItemV3", chunk).await?;
     }
     if let Some(service) = state.otlp_service.as_ref() {
         service
@@ -844,7 +844,7 @@ pub(super) async fn write_data_pipeline_metric_rows(
         return Ok(());
     }
     for chunk in rows.chunks(5_000) {
-        write_rows_http(state.ingest_buffer.as_ref(), "MetricItemV3", chunk).await?;
+        write_own_rows_http(state.ingest_buffer.as_ref(), "MetricItemV3", chunk).await?;
     }
     if let Some(service) = state.otlp_service.as_ref() {
         let entries: Vec<MetricTypeEntry> = DATA_PIPELINE_METRICS

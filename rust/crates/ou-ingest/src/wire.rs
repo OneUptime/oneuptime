@@ -1140,18 +1140,33 @@ pub async fn write_ch_rows(
     if rows.is_empty() {
         return Ok(());
     }
+    buffer.append(&ndjson_record(table, rows)).await
+}
+
+/// [`write_ch_rows`] of what OneUptime worked out itself from what it was sent: no telemetry a
+/// project sent ([`IngestBuffer::append_own`]).
+pub(crate) async fn write_own_rows(
+    buffer: &dyn IngestBuffer,
+    table: &str,
+    rows: &[Value],
+) -> Result<(), ClickHouseError> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    buffer.append_own(&ndjson_record(table, rows)).await
+}
+
+fn ndjson_record(table: &str, rows: &[Value]) -> WalRecord {
     let mut payload = Vec::with_capacity(rows.len() * 128);
     for row in rows {
         // A `Value` always serializes: its Display is its compact JSON.
         payload.extend_from_slice(row.to_string().as_bytes());
         payload.push(b'\n');
     }
-    buffer
-        .append(&WalRecord {
-            table: table.to_string(),
-            payload,
-        })
-        .await
+    WalRecord {
+        table: table.to_string(),
+        payload,
+    }
 }
 
 /// Builds a JSON `{ "message": ... }` error response with the given HTTP status.
@@ -1292,6 +1307,17 @@ pub async fn write_rows_http(
     rows: &[Value],
 ) -> Result<(), Response> {
     write_ch_rows(buffer, table, rows)
+        .await
+        .map_err(|err| map_wire_codec_error(WireCodecError::Buffer(err)))
+}
+
+/// [`write_rows_http`] of what OneUptime worked out itself ([`write_own_rows`]).
+pub(crate) async fn write_own_rows_http(
+    buffer: &dyn IngestBuffer,
+    table: &str,
+    rows: &[Value],
+) -> Result<(), Response> {
+    write_own_rows(buffer, table, rows)
         .await
         .map_err(|err| map_wire_codec_error(WireCodecError::Buffer(err)))
 }
