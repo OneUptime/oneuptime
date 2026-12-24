@@ -18,6 +18,7 @@ mod prom_metadata;
 mod promql_eval;
 mod promql_eval_ops;
 mod promql_parser;
+mod quoted;
 
 use answer_cache::*;
 pub use evaluator::{PromqlAnswer, PromqlEvaluator, PromqlExpression, PromqlProblem, PromqlTimes};

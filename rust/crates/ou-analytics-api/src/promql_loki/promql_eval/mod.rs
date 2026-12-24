@@ -362,6 +362,17 @@ impl<'e> Evaluation<'e> {
             }
             (_, Some(_)) => {
                 let parameter = self.scalar(parameters("aggregation"), 0)?;
+                let ranked = match op {
+                    PromAggOp::Topk => Some("topk"),
+                    PromAggOp::Bottomk => Some("bottomk"),
+                    _ => None,
+                };
+                let is_no_number = parameter.iter().any(|sample| sample.value.is_nan());
+                if let Some(name) = ranked.filter(|_| is_no_number) {
+                    return Err(PromEvalError::Execution(format!(
+                        "The number of series {name}() keeps is not a number."
+                    )));
+                }
                 eval_aggregation(op, grouping, &parameter, &input, steps)
             }
             (_, None) => eval_aggregation(op, grouping, &[], &input, steps),
