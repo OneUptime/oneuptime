@@ -66,6 +66,7 @@ pub mod rehash_on_use;
 mod related_columns;
 pub mod relation_id;
 pub mod release;
+pub mod rows_kept;
 pub mod rule_emptied_limits;
 pub mod schema_migrations;
 pub mod seal;
