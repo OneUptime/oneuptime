@@ -131,6 +131,8 @@ Docker Compose에서는 `config.env`에 설정하고 `npm start`를 다시 실�
 
 **모니터 그룹은 그 안의 모든 모니터를 대표합니다.** 페이지의 리소스는 모니터이거나 모니터 그룹이며, 모니터 그룹을 고른 구독자는 그룹의 어느 모니터에 대한 인시던트, 유지 관리 이벤트(그 노트 포함), 공지든 그 모니터를 고른 것과 똑같이 알림을 받습니다. 상태 페이지도 그렇게 보여 줍니다. 다른 리소스만 고른 사람은 알림을 받지 않으며, 모니터와 그 모니터를 담은 그룹을 모두 고른 사람은 알림을 두 번이 아니라 한 번 받습니다.
 
+**Whoever picked every resource of a group gets what you add to the group.** The subscribe form lists the page's resources group by group. A subscriber who has all the resources of a group also hears about one you add to it later, or move into it, and has nothing to update. A subscriber who left some of them out keeps exactly what they picked, and a resource in no group is added to nobody's picks.
+
 선택은 구독자 레코드에 **Is Subscribed to All Resources**(`isSubscribedToAllResources`, 기본값 true), **Is Subscribed to All Event Types**(`isSubscribedToAllEventTypes`, 기본값 true), **Subscribed to Resources**, **Subscribed to Event Types**로 기록됩니다.
 
 **구독자는 자기 페이지의 리소스 중에서 고릅니다.** **Subscribed to Resources**는 누가 쓰든 구독자 자신의 상태 페이지의 리소스를 가리킵니다. 페이지의 방문자, 대시보드의 팀원, API 키 또는 워크플로입니다. 방문자는 페이지가 보여 주는 것 중에서 고르므로, 모니터가 보관되어 페이지가 숨기는 리소스는 고를 수 없습니다. 다른 상태 페이지의 리소스나 페이지가 방문자에게 숨기는 리소스는, 아무것과도 일치하지 않는 ID와 마찬가지로 필드와 ID를 알려 주는 `400`으로 거부됩니다. 변경은 추가하는 리소스에 대해서만 확인하므로, 구독은 이미 가리키고 있는 리소스(고른 뒤에 모니터가 보관된 리소스 등)를 유지합니다. 구독자는 자기 페이지의 리소스를 통해서만 이벤트에 대한 알림을 받습니다.
