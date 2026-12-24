@@ -367,7 +367,7 @@ Groepering hoort bij het criterium waarin ze is ingeschakeld. De andere criteria
 
 Paden moeten beginnen met het letterlijke voorvoegsel `requestBody.`. Een pad zonder dit voorvoegsel, zoals `alerts[*].labels.alertname`, vindt in geen enkel verzoek een waarde. De omhulling `{{ }}` is optioneel: `requestBody.status` en `{{requestBody.status}}` gedragen zich hetzelfde.
 
-- `[*]` waaiert uit over een array: één incident per **afwijkende** waarde. Twee elementen met dezelfde waarde vallen samen tot één incident, en de status daarvan (actief/opgelost) komt van het **eerste** overeenkomende element. **Alleen de eerste `[*]` in een pad is een jokerteken**; `requestBody.groups[*].alerts[*].name` komt nergens mee overeen.
+- `[*]` waaiert uit over een array: één incident per **afwijkende** waarde. Elementen met dezelfde waarde delen één incident: het gaat open en blijft open zolang **een** van hen nog actief is, en wordt opgelost zodra **alle** in de payload hersteld zijn. **Alleen de eerste `[*]` in een pad is een jokerteken**; `requestBody.groups[*].alerts[*].name` komt nergens mee overeen.
 - `[0]` en `[last]` selecteren één element, en mogen na een `[*]` komen.
 - Object- en arraywaarden, lege tekenreeksen en null-waarden worden overgeslagen. `0` en `false` zijn geldige sleutels.
 - De body moet een JSON-object zijn; een payload waarvan het hoogste niveau een array is, wordt niet gegroepeerd.
@@ -393,7 +393,7 @@ Ook bij een waarschuwing die u zelf aan een criterium toevoegt, staat **Waarschu
 
 Een herstel lost alleen de incidenten en waarschuwingen op van het criterium dat het leest: het criterium waarvan **Veld dat herstel aangeeft** en **Waarde die hersteld betekent** overeenkomen met de payload. De incidenten en waarschuwingen van een ander criterium voor dezelfde waarde blijven open, en die van een criterium dat deze velden leeg laat, los je met de hand op.
 
-**Max. incidenten per verzoek** begrenst het uitlezen, niet alleen het aanmaken. Sleutels voorbij de grens zijn ook onzichtbaar voor het herstel, dus in een payload met meer verschillende sleutels dan de grens sluit een waarschuwing die voorbij die grens `resolved` meldt, haar incident niet.
+**Max. incidenten per verzoek** begrenst hoeveel waarden van één payload een incident kunnen openen: de eerste die actief zijn, in de volgorde van de payload. Een waarde telt één keer, hoeveel elementen haar ook hebben. Waarden die hersteld zijn tellen niet mee, en hun incidenten worden opgelost waar ze ook in de payload staan. Zijn er meer waarden actief, dan gaat voor de overige niets nieuws open, en de kaart **Monitorsamenvatting** meldt hoeveel het er zijn.
 
 > [!NOTE]
 > Een monitor met een criterium dat groepeert op een veld van de payload toetst elk verzoek dat hij krijgt, één tegelijk en in de volgorde van binnenkomst, dus een vlaag waarschuwingen en herstellen opent en lost het incident en de waarschuwing van elke waarde op. Tot 1.000 verzoeken, of 16 MB ervan, wachten op hun toetsing; daarboven worden de oudste wachtende overgeslagen, en de kaart **Monitorsamenvatting** zegt hoeveel. Ze noemt ook de grens die werd bereikt, en een zelf gehoste installatie kan beide wijzigen: zie [Opmerkingen voor zelfhosting](#opmerkingen-voor-zelfhosting). Een monitor zonder groepering toetst alleen het nieuwste van de verzoeken die op hem wachten.

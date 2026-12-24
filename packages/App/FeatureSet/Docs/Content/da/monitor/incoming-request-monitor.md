@@ -367,7 +367,7 @@ Grupperingen hører til det kriterium, den er slået til i. Monitorens andre kri
 
 Stier skal starte med det bogstavelige præfiks `requestBody.`. En sti uden det — `alerts[*].labels.alertname` — finder ingen værdi i nogen anmodning. Indpakningen `{{ }}` er valgfri: `requestBody.status` og `{{requestBody.status}}` opfører sig ens.
 
-- `[*]` folder sig ud over et array — én hændelse pr. **særskilt** værdi. To elementer med samme værdi slås sammen til én hændelse, og den hændelses tilstand (aktiv/løst) tages fra det **første** matchende element. **Kun den første `[*]` i en sti er et jokertegn**; `requestBody.groups[*].alerts[*].name` matcher ingenting.
+- `[*]` folder sig ud over et array — én hændelse pr. **særskilt** værdi. Elementer med samme værdi deler én hændelse: den åbnes og forbliver åben, så længe **ét** af dem stadig er aktivt, og løses først, når **alle** i payloaden er løst. **Kun den første `[*]` i en sti er et jokertegn**; `requestBody.groups[*].alerts[*].name` matcher ingenting.
 - `[0]` og `[last]` vælger et enkelt element og må komme efter en `[*]`.
 - Objekt- og arrayværdier, tomme strenge og null-værdier springes over. `0` og `false` er gyldige nøgler.
 - Brødteksten skal være et JSON-objekt; en payload, hvis øverste niveau er et array, grupperes ikke.
@@ -393,7 +393,7 @@ En advarsel, du selv føjer til et kriterium, starter også med **Løs advarsel 
 
 En genopretning løser kun hændelserne og advarslerne fra det kriterium, der læser den: det, hvis **Felt, der signalerer genopretning** og **Værdi, der betyder genoprettet** matcher payloaden. Et andet kriteriums hændelser og advarsler for samme værdi forbliver åbne, og dem fra et kriterium, der lader felterne stå tomme, løses manuelt.
 
-**Maks. hændelser pr. anmodning** begrænser udtrækningen, ikke kun oprettelsen. Nøgler ud over loftet er også usynlige for løsningen, så i en payload med flere særskilte nøgler end loftet lukker en advarsel, der melder `resolved` ud over loftet, ikke sin hændelse.
+**Maks. hændelser pr. anmodning** begrænser, hvor mange værdier i én payload der kan åbne en hændelse: de første, der er aktive, i payloadens rækkefølge. En værdi tæller én gang, uanset hvor mange elementer der har den. Værdier, der er løst, tæller ikke med, og deres hændelser løses, uanset hvor i payloaden de står. Er flere værdier aktive, åbnes der intet nyt for resten, og kortet **Monitor-resumé** siger, hvor mange de er.
 
 > [!NOTE]
 > En monitor med et kriterium, der grupperer efter et felt i indholdet, evaluerer hver anmodning, den modtager, én ad gangen og i den rækkefølge, de kom, så en byge af advarsler og genopretninger åbner og løser hver værdis hændelse og advarsel. Op til 1.000 anmodninger, eller 16 MB af dem, venter på at blive evalueret; derudover springes de ældste ventende over, og kortet **Monitor-resumé** siger hvor mange. Det nævner også den grænse, der blev nået, og en selvhostet installation kan ændre begge: se [Noter om selvhosting](#noter-om-selvhosting). En monitor uden gruppering evaluerer kun den nyeste af de anmodninger, der venter på den.

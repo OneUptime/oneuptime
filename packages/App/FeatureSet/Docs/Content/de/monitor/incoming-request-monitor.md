@@ -367,7 +367,7 @@ Die Gruppierung gehört zu dem Kriterium, in dem sie eingeschaltet ist. Die ande
 
 Pfade müssen mit dem wörtlichen Präfix `requestBody.` beginnen. Ein Pfad ohne es — `alerts[*].labels.alertname` — findet in keiner Anfrage einen Wert. Die Hülle `{{ }}` ist optional: `requestBody.status` und `{{requestBody.status}}` verhalten sich gleich.
 
-- `[*]` fächert über ein Array auf — ein Vorfall pro **unterschiedlichem** Wert. Zwei Elemente mit demselben Wert fallen zu einem Vorfall zusammen, und dessen Zustand (auslösend/behoben) stammt vom **ersten** passenden Element. **Nur das erste `[*]` eines Pfads ist ein Platzhalter**; `requestBody.groups[*].alerts[*].name` trifft auf nichts zu.
+- `[*]` fächert über ein Array auf — ein Vorfall pro **unterschiedlichem** Wert. Elemente mit demselben Wert teilen sich einen Vorfall: Er wird eröffnet und bleibt offen, solange **eines** von ihnen noch auslöst, und wird erst behoben, wenn sich **alle** in der Nutzlast erholt haben. **Nur das erste `[*]` eines Pfads ist ein Platzhalter**; `requestBody.groups[*].alerts[*].name` trifft auf nichts zu.
 - `[0]` und `[last]` wählen ein einzelnes Element und dürfen auf ein `[*]` folgen.
 - Objekt- und Array-Werte, leere Zeichenketten und Nullwerte werden übersprungen. `0` und `false` sind gültige Schlüssel.
 - Der Body muss ein JSON-Objekt sein; eine Nutzlast, deren oberste Ebene ein Array ist, wird nicht gruppiert.
@@ -393,7 +393,7 @@ Auch eine Warnung, die Sie einem Kriterium selbst hinzufügen, beginnt mit ausge
 
 Eine Erholung behebt nur die Vorfälle und Warnungen des Kriteriums, das sie liest: des Kriteriums, dessen **Feld, das die Erholung signalisiert** und **Wert, der „wiederhergestellt“ bedeutet** zur Nutzlast passen. Die Vorfälle und Warnungen eines anderen Kriteriums für denselben Wert bleiben offen, und die eines Kriteriums, das diese Felder leer lässt, werden von Hand behoben.
 
-**Max. Vorfälle pro Anfrage** begrenzt das Auslesen, nicht nur das Erstellen. Schlüssel jenseits der Grenze sind auch für die Erholung unsichtbar, in einer Nutzlast mit mehr unterschiedlichen Schlüsseln als die Grenze schließt eine Warnung, die jenseits davon `resolved` meldet, ihren Vorfall also nicht.
+**Max. Vorfälle pro Anfrage** begrenzt, wie viele Werte einer Nutzlast einen Vorfall eröffnen können: die ersten, die auslösen, in der Reihenfolge der Nutzlast. Ein Wert zählt einmal, egal wie viele Elemente ihn haben. Werte, die sich erholt haben, zählen nicht, und ihre Vorfälle werden behoben, wo auch immer sie in der Nutzlast stehen. Lösen mehr Werte aus, wird für die übrigen nichts Neues eröffnet, und die Karte **Monitor-Zusammenfassung** sagt, wie viele es sind.
 
 > [!NOTE]
 > Ein Monitor, bei dem ein Kriterium nach einem Feld der Anfrage gruppiert, prüft jede Anfrage, die er erhält, einzeln und in der Reihenfolge ihres Eingangs, sodass ein Schwall von Warnungen und Erholungen den Vorfall und die Warnung jedes Werts eröffnet und behebt. Bis zu 1.000 Anfragen oder 16 MB davon warten auf ihre Prüfung; darüber hinaus werden die ältesten wartenden übersprungen, und die Karte **Monitor-Zusammenfassung** nennt, wie viele. Sie nennt auch die Grenze, die erreicht wurde, und eine selbst gehostete Installation kann beide ändern: siehe [Hinweise zum Selbsthosting](#hinweise-zum-selbsthosting). Ein Monitor ohne Gruppierung prüft nur die neueste der Anfragen, die auf ihn warten.
