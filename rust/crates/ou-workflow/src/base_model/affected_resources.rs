@@ -560,9 +560,12 @@ mod tests {
             table: &str,
             principal: &RunPrincipal,
             query: &Map<String, Value>,
+            skip: usize,
             limit: usize,
         ) -> Result<usize, WorkflowError> {
-            self.held.delete_many(table, principal, query, limit).await
+            self.held
+                .delete_many(table, principal, query, skip, limit)
+                .await
         }
     }
 

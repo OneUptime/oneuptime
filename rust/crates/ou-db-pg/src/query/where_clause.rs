@@ -9,6 +9,7 @@ use crate::metadata::{
     OwnerTableRegistry,
 };
 use crate::props::{DbError, InteractionProps};
+use crate::rows_kept::RowsKept;
 use ou_schema_ir::{PgColumnDescriptor, PgRelationDescriptor, PgTableDescriptor};
 use ou_wire::ObjectType;
 use serde_json::{Map, Value};
@@ -181,6 +182,13 @@ pub enum ScopePredicate {
         said_in: String,
         /// What it says `true` of (`"_isSharedWithProject"`).
         shared: String,
+    },
+    /// The rows of a state timeline a delete by query leaves (`rows_kept`), or those it may take.
+    KeptOnDelete {
+        /// What it leaves.
+        kept: &'static RowsKept,
+        /// Whether the rows are those that stay.
+        stays: bool,
     },
     /// Logical OR of two or more predicates (e.g. Label Grant OR Owned Grant).
     Or(Vec<ScopePredicate>),
@@ -458,6 +466,10 @@ impl ScopePredicate {
                 Ok(format!(
                     "({alias}.\"createdByUserId\" = {person} OR {alias}.{said_in} -> {shared}::text = 'true'::jsonb)"
                 ))
+            }
+            Self::KeptOnDelete { kept, stays } => {
+                let not = if *stays { "" } else { "NOT " };
+                Ok(format!("{not}{}", kept.compile(alias, binder)))
             }
             Self::PrivateRecord(condition) => condition.compile(alias, binder),
             Self::AiRun(condition) => condition.compile(alias, binder),

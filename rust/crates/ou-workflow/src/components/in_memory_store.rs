@@ -214,6 +214,7 @@ impl BaseModelStore for InMemoryBaseModelStore {
         table_name: &str,
         principal: &RunPrincipal,
         query: &Map<String, Value>,
+        skip: usize,
         limit: usize,
     ) -> Result<usize, WorkflowError> {
         let project_id = principal.project_id.as_str();
@@ -228,6 +229,7 @@ impl BaseModelStore for InMemoryBaseModelStore {
                     && rec.get("isPrivate").and_then(Value::as_bool) != Some(true)
                     && Self::matches_query(rec, query)
             })
+            .skip(skip)
             .take(limit)
             .map(|(k, _)| k.clone())
             .collect();

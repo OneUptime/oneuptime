@@ -44,6 +44,7 @@ mod record_privacy;
 mod rehash_on_use_live;
 mod relation_join_columns;
 mod relation_sorts_live;
+mod rows_kept;
 mod rule_emptied_limits;
 mod security_and_query_matrix;
 mod server_products;
