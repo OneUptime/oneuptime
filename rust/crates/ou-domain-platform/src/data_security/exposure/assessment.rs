@@ -48,7 +48,7 @@ use chrono::{DateTime, Utc};
 use ou_ai::run_queue::{INSUFFICIENT_AI_BALANCE, PROJECT_DAILY_LIMIT_REACHED, PROVIDER_MISSING};
 use ou_ai::ProjectLlm;
 use ou_db_ch::ClickHouseClient;
-use ou_db_pg::{DbError, InteractionProps, PgService};
+use ou_db_pg::{DbError, InteractionProps, PgService, UserType};
 use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::feed::{
@@ -1042,7 +1042,9 @@ async fn to_response(
     context: Option<&Context>,
 ) -> Result<Value, DbError> {
     let is_ai_enabled = is_ai_enabled(desk.pool, desk.project_id).await?;
-    let can_change = may_change(desk.service, scope.security_case_id, props).await?;
+    // Assessing, drafting and editing take a person, whatever an API key may write.
+    let can_change = props.user_type != UserType::Api
+        && may_change(desk.service, scope.security_case_id, props).await?;
     let stored = context.map(|context| &context.stored);
     let facts: Vec<Value> = context
         .map(|context| context.built.facts.clone())
