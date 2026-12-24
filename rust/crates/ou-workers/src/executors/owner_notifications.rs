@@ -458,7 +458,8 @@ pub enum OwnerDeliveryOutcome {
     Delivered(Option<Uuid>),
     /// User has no notification setting / no enabled channels — nothing to transmit.
     NoEnabledChannels(Option<Uuid>),
-    /// Delivery failed on all attempted channels, still under retry cap (`Pending`).
+    /// Delivery failed on all attempted channels, or what it takes could not be read; still
+    /// under retry cap (`Pending`).
     TransportFailed(Option<Uuid>),
     /// Delivery failed and reached `MAX_DELIVERY_ATTEMPTS` (`Failed`).
     Exhausted(Option<Uuid>),
@@ -545,7 +546,7 @@ pub async fn deliver_to_owner(
     params: &DeliveryRowParams<'_>,
     req: &SendUserNotificationRequest,
 ) -> OwnerDeliveryOutcome {
-    let existing = sqlx::query(
+    let existing = match sqlx::query(
         r#"SELECT "_id", "status", COALESCE("attempts", 0) AS "attempts", "attemptedAt"
            FROM "OwnerNotificationDelivery"
            WHERE "projectId" = $1
@@ -566,8 +567,19 @@ pub async fn deliver_to_owner(
     .bind(params.user_id)
     .fetch_optional(pool)
     .await
-    .ok()
-    .flatten();
+    {
+        Ok(existing) => existing,
+        Err(err) => {
+            tracing::error!(
+                kind = params.kind,
+                resource_id = %params.resource_id,
+                user_id = %params.user_id,
+                error = %err,
+                "Could not read whether an owner was told already; they are told by the next run"
+            );
+            return OwnerDeliveryOutcome::TransportFailed(None);
+        }
+    };
 
     let (delivery_id, attempts) = if let Some(row) = existing {
         let id: Uuid = match row.try_get("_id") {

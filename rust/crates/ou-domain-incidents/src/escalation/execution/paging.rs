@@ -4,6 +4,7 @@ use super::super::*;
 use super::*;
 use crate::paging_feed::run_text::PAGE_AGAIN_MESSAGE_START;
 use crate::record_locks::{LockName, LockTimes, RecordLock};
+use crate::state::DispatchPageOutcome;
 use futures::future::BoxFuture;
 use std::collections::HashMap;
 
@@ -155,8 +156,12 @@ impl LinesSoFar {
 
 impl EscalationEngine {
     /// Gives back the claim of a move that failed while the run is still on the level it was
-    /// on `before` (`giveBackMoveOnClaim`).
-    pub(in crate::escalation) async fn give_back_move_from(&self, before: &ExecutionLogRecord) {
+    /// on `before` (`giveBackMoveOnClaim`). Whether that is settled: it was given back, or the
+    /// run is past it. It is not when the database fails.
+    pub(in crate::escalation) async fn give_back_move_from(
+        &self,
+        before: &ExecutionLogRecord,
+    ) -> bool {
         let was_at = before.last_escalation_rule_executed_at;
         let given_back = match self.oncall_store.get_execution_log(&before.id).await {
             Ok(Some(now)) => match now.last_escalation_rule_executed_at {
@@ -175,9 +180,10 @@ impl EscalationEngine {
             Ok(None) => Ok(()),
             Err(err) => Err(err),
         };
-        if let Err(err) = given_back {
-            tracing::error!(run_id = %before.id, error = %err, "Could not give back the claim to move an on-call run on; it waits out its level again");
+        if let Err(err) = &given_back {
+            tracing::error!(run_id = %before.id, error = %err, "Could not give back the claim to move an on-call run on");
         }
+        given_back.is_ok()
     }
 
     /// Moves a run on, or starts a page again, as `options` say: what
@@ -296,31 +302,17 @@ impl EscalationEngine {
                 },
             )
             .await;
-        if let Some(c) = cache {
-            match &res {
-                Ok(_) => {
-                    tokio::join!(
-                        forget_move_on_in_flight(c, &before_claim.id),
-                        forget_level_in_flight(c, &before_claim.id),
-                    );
-                }
-                Err(_) => {
-                    self.give_back_move_from(&before_claim).await;
-                    let still_on_claim = self
-                        .oncall_store
-                        .get_execution_log(&before_claim.id)
-                        .await
-                        .ok()
-                        .flatten()
-                        .is_some_and(|cur| {
-                            cur.last_escalation_rule_executed_at == Some(claim_at)
-                                && cur.last_executed_escalation_rule_id
-                                    == before_claim.last_executed_escalation_rule_id
-                        });
-                    if !still_on_claim {
-                        forget_move_on_in_flight(c, &before_claim.id).await;
-                    }
-                }
+        // A move that failed before its next level started gives its claim back, so that the run
+        // waits out what was left of its level's wait, and not all of it again. One the database
+        // did not take back stays marked, and the job that moves runs on gives it back.
+        let is_settled = match &res {
+            Ok(_) => true,
+            Err(_) => self.give_back_move_from(&before_claim).await,
+        };
+        if let Some(c) = cache.filter(|_| is_settled) {
+            forget_move_on_in_flight(c, &before_claim.id).await;
+            if res.is_ok() {
+                forget_level_in_flight(c, &before_claim.id).await;
             }
         }
         res
@@ -816,8 +808,9 @@ impl EscalationEngine {
     /// and runs the person's notification rules that are due: each rule claims its run on the
     /// page and writes its own notification. Their open page about the same record from another
     /// run stands for it when it may (`person.may_merge`): both say which run is paging them
-    /// already, and nothing is sent. A page the dispatcher could not send did not go out
-    /// (`isOnCallPageLineReached`): its line and page end in error, saying so.
+    /// already, and nothing is sent. A page that reaches nobody ends in error with its line,
+    /// saying so (`isOnCallPageLineReached`); one whose start failed stays open and is started
+    /// again, so the level is paging the person.
     pub(crate) async fn page_person(
         &self,
         log: &mut ExecutionLogRecord,
@@ -988,45 +981,30 @@ impl EscalationEngine {
         // (`#14414` Finding 5): one unreachable/erroring responder NEVER aborts paging
         // the remaining responders, and a responder whose first rule is delayed
         // (`WaitingForDelayedRules`) counts as reached!
-        let not_sent = match self
+        let outcome = self
             .dispatcher
             .dispatch_page_outcome(&log.project_id, &log.id, uid, &log.trigger_title)
-            .await
-        {
-            Ok(outcome) if outcome.is_reached() => {
-                // Transition the run's timeline row from `"Executing"` -> `"Notification Sent"`
-                // matching Node's `UserOnCallLogService.onCreateSuccess` unless the dispatcher
-                // already wrote a more specific status/message.
-                let already_updated = self
-                    .oncall_store
-                    .list_execution_log_timelines(&log.id)
-                    .await?
-                    .into_iter()
-                    .find(|row| row.id.eq_ignore_ascii_case(line_id))
-                    .is_some_and(|row| row.status != "Executing");
-                if !already_updated {
-                    self.oncall_store
-                        .set_execution_log_timeline_status(
-                            line_id,
-                            "Notification Sent",
-                            ON_CALL_PAGE_SENT_STATUS_MESSAGE,
-                        )
-                        .await?;
+            .await;
+        let is_reached = match outcome {
+            Ok(DispatchPageOutcome::Sent | DispatchPageOutcome::WaitingForDelayedRules) => {
+                // The page went out: a line that cannot say so does not page anybody again.
+                if let Err(error) = self.mark_line_sent(&log.id, line_id).await {
+                    tracing::error!(execution_log_id = %log.id, user_id = %uid, %error, "Could not write that a page went out");
                 }
-                log.user_notification_event_count += 1;
-                return Ok(PersonPaged::Reached);
+                true
             }
-            Ok(_) => format!("The page to this person{on_level} could not go out."),
-            Err(err) => {
-                tracing::error!(
-                    execution_log_id = %log.id,
-                    user_id = %uid,
-                    error = %err,
-                    "Per-person page dispatch failed; recording error and paging the others"
-                );
-                format!("The page to this person{on_level} failed: {err}")
+            Ok(DispatchPageOutcome::StartsLater) => true,
+            Ok(DispatchPageOutcome::NotSent(_)) => false,
+            Err(error) => {
+                tracing::error!(execution_log_id = %log.id, user_id = %uid, %error, "Could not start a person's page; it is started again");
+                true
             }
         };
+        if is_reached {
+            log.user_notification_event_count += 1;
+            return Ok(PersonPaged::Reached);
+        }
+        let not_sent = format!("The page to this person{on_level} could not go out.");
         if let Err(err) = self
             .end_page_not_sent(page_id, line_id, &not_sent, now)
             .await
@@ -1039,6 +1017,32 @@ impl EscalationEngine {
             );
         }
         Ok(PersonPaged::NotSent)
+    }
+
+    /// Marks the run's line that pages somebody as sent, once their page went out, unless the
+    /// dispatcher wrote already what became of it (`UserOnCallLogService.onCreateSuccess`).
+    pub(crate) async fn mark_line_sent(
+        &self,
+        execution_log_id: &str,
+        line_id: &str,
+    ) -> Result<(), DomainError> {
+        let is_written = self
+            .oncall_store
+            .list_execution_log_timelines(execution_log_id)
+            .await?
+            .into_iter()
+            .find(|line| line.id.eq_ignore_ascii_case(line_id))
+            .is_some_and(|line| line.status != "Executing");
+        if !is_written {
+            self.oncall_store
+                .set_execution_log_timeline_status(
+                    line_id,
+                    "Notification Sent",
+                    ON_CALL_PAGE_SENT_STATUS_MESSAGE,
+                )
+                .await?;
+        }
+        Ok(())
     }
 
     /// The person's open page about the run's record from another run that stands for a page of

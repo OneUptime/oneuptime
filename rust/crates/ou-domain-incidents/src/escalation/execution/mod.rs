@@ -725,20 +725,12 @@ impl EscalationEngine {
     /// so the policy never starts again, or ends, sooner than it would have. The level says so
     /// in its line. Past later levels that page nobody, the run waits until the level's own
     /// wait would have run out.
-    ///
-    /// A move that fails before its next level started gives its claim back, so the run waits
-    /// out what was left of the level's wait, and not all of it again.
     pub async fn advance_from_undelivered(
         &self,
         execution_log_id: &str,
         level: &NotDeliveredLevel,
     ) -> Result<AdvanceOutcome, DomainError> {
-        let before = self
-            .oncall_store
-            .get_execution_log(execution_log_id)
-            .await?
-            .ok_or_else(|| DomainError::NotFound("Execution log not found.".to_string()))?;
-        let moved = timing::run_as_scheduled_send(
+        timing::run_as_scheduled_send(
             ScheduledSendMoment {
                 due_at: self.clock.now(),
                 schedule: SendSchedule::Escalation,
@@ -752,10 +744,6 @@ impl EscalationEngine {
                 },
             ),
         )
-        .await;
-        if moved.is_err() {
-            self.give_back_move_from(&before).await;
-        }
-        moved
+        .await
     }
 }

@@ -63,7 +63,13 @@ impl RecordOnCallPolicyStarter for FollowUpPaging {
                 .tell_run(run_id, OnCallRunFeedNews::Created)
                 .await;
         }
-        Ok(())
+        // The job runs again then, and starts those that are left.
+        match scheduled.not_started {
+            0 => Ok(()),
+            count => Err(format!(
+                "{count} on-call policies of {record_type} {record_id} could not be started"
+            )),
+        }
     }
 
     async fn is_paged_by_episode(&self, project_id: Uuid, alert_id: Uuid) -> Result<bool, String> {
