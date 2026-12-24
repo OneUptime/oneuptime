@@ -7,7 +7,11 @@ use crate::who_is_told::context::read_severities;
 use crate::who_is_told::declarations::declared_incident_severity;
 use ou_db_pg::workspace_messaging::RECORD_FOLLOW_UP_QUEUE;
 use ou_db_pg::{find_relation, find_table};
+use ou_model_hooks::alert_feed::{AlertFeedEventType, ALERT_FEED};
+use ou_model_hooks::entry_words::alert_incident_rule_executed;
+use ou_model_hooks::feed::{create_feed_item_once, FeedItem, RED_500};
 use ou_model_hooks::service_references::affected_resource_lists;
+use ou_model_hooks::DashboardUrl;
 use sqlx::postgres::PgRow;
 
 // ============================================================================
@@ -29,6 +33,9 @@ pub enum AlertIncidentRuleResult {
     DeclaredIncident(Uuid),
 }
 
+/// What an incident's create carries of the rule that declares it: how many minutes it waited.
+pub(crate) const RULE_WAITED_KEY: &str = "alertIncidentRuleWaitedInMinutes";
+
 struct AlertRuleSnapshot {
     title: String,
     description: Option<String>,
@@ -44,19 +51,22 @@ struct AlertRuleSnapshot {
 /// - If the first matching rule has `declareAfterInMinutes > 0` and wait has not elapsed,
 ///   schedules `Alert.nextIncidentRuleCheckAt` and returns [`AlertIncidentRuleResult::Waiting`].
 /// - Otherwise either groups into an existing open incident (when `groupAlertsIntoExistingIncident`)
-///   or declares a new `Incident` through `service` (full hooks, number, timeline, owners, link).
+///   or declares a new `Incident` through `service` (full hooks, number, timeline, owners, link),
+///   and says so in the alert's feed, with a link into the Dashboard at `dashboard_url`.
 /// - A check that fails, whatever the reason, is run again [`MINUTES_TO_THE_NEXT_TRY`] minutes later
 ///   by the job that declares when a rule's wait is up.
 pub async fn evaluate_alert_incident_rules(
     pool: &PgPool,
     service: &PgService,
     encryption_secret: &str,
+    dashboard_url: &DashboardUrl,
     project_id: Uuid,
     alert_id: Uuid,
     now: DateTime<Utc>,
 ) -> Result<AlertIncidentRuleResult, DomainError> {
     let alert = (project_id, alert_id);
-    let result = run_alert_incident_rules(pool, service, encryption_secret, alert, now).await;
+    let result =
+        run_alert_incident_rules(pool, service, encryption_secret, dashboard_url, alert, now).await;
     if result.is_err() {
         let next_try = now.max(Utc::now()) + Duration::minutes(MINUTES_TO_THE_NEXT_TRY);
         if let Err(error) = schedule_incident_rule_check(pool, alert_id, next_try).await {
@@ -74,6 +84,7 @@ async fn run_alert_incident_rules(
     pool: &PgPool,
     service: &PgService,
     encryption_secret: &str,
+    dashboard_url: &DashboardUrl,
     (project_id, alert_id): (Uuid, Uuid),
     now: DateTime<Utc>,
 ) -> Result<AlertIncidentRuleResult, DomainError> {
@@ -150,11 +161,19 @@ async fn run_alert_incident_rules(
             rule_id,
             alert: &alert,
             group,
+            waited: declare_after_mins,
             now,
         },
     )
     .await;
     locks.release().await;
+    // One that it declared says so itself as it is made.
+    if let Ok(AlertIncidentRuleResult::LinkedToExistingIncident(incident_id)) = &result {
+        let alert = (project_id, alert_id);
+        let name: String = rule.try_get("name").unwrap_or_default();
+        let rule = (name.as_str(), declare_after_mins);
+        tell_incident_joined(pool, service, dashboard_url, alert, rule, *incident_id).await;
+    }
     result
 }
 
@@ -188,6 +207,88 @@ async fn join_or_declare(
         }
     }
     declare_incident_from_alert_rule(pool, service, ctx).await
+}
+
+/// Says in the feed of an alert that a rule linked to an open incident which one that is.
+async fn tell_incident_joined(
+    pool: &PgPool,
+    service: &PgService,
+    dashboard_url: &DashboardUrl,
+    (project_id, alert_id): (Uuid, Uuid),
+    rule: (&str, i32),
+    incident_id: Uuid,
+) {
+    let number: Result<Option<Option<String>>, sqlx::Error> = sqlx::query_scalar(
+        r#"SELECT COALESCE(NULLIF("incidentNumberWithPrefix", ''), '#' || "incidentNumber"::text)
+           FROM "Incident" WHERE "_id" = $1"#,
+    )
+    .bind(incident_id)
+    .fetch_optional(pool)
+    .await;
+    let incident = match number {
+        Ok(number) => number
+            .flatten()
+            .map_or("An incident".to_string(), |number| {
+                format!("Incident {number}")
+            }),
+        Err(error) => {
+            tracing::error!(
+                %alert_id,
+                %incident_id,
+                error = %error,
+                "What an alert incident rule did could not be written in the alert's feed"
+            );
+            return;
+        }
+    };
+    let link = dashboard_url.add_route(&format!("/{project_id}/incidents/{incident_id}"));
+    let (project_id, alert_id) = (project_id.to_string(), alert_id.to_string());
+    let alert = (project_id.as_str(), alert_id.as_str());
+    tell_rule_executed(service, alert, rule, (&incident, &link), false).await;
+}
+
+/// Says in the alert's feed, unless it does already, which rule ran, after waiting how many
+/// minutes, and what came of it: the incident it declared, or the open one the alert joined, by
+/// its name and its page. An entry that cannot be written is logged: the incident stays.
+pub(crate) async fn tell_rule_executed(
+    service: &PgService,
+    (project_id, alert_id): (&str, &str),
+    (rule_name, waited): (&str, i32),
+    incident: (&str, &str),
+    is_declared: bool,
+) {
+    let waited = (waited > 0).then(|| wait_in_words(waited));
+    let item = FeedItem {
+        record_id: alert_id.to_string(),
+        project_id: project_id.to_string(),
+        event_type: AlertFeedEventType::INCIDENT_RULE_EXECUTED
+            .as_str()
+            .to_string(),
+        feed_info_in_markdown: alert_incident_rule_executed(
+            rule_name,
+            incident,
+            is_declared,
+            waited.as_deref(),
+        ),
+        display_color: Some(RED_500.to_string()),
+        ..FeedItem::default()
+    };
+    create_feed_item_once(service, ALERT_FEED, item).await;
+}
+
+/// A rule's wait as a person says it (`formatAlertIncidentRuleWait`): "1 minute", "1 hour 30
+/// minutes", "2 days".
+fn wait_in_words(minutes: i32) -> String {
+    [
+        ("day", minutes / (24 * 60)),
+        ("hour", minutes % (24 * 60) / 60),
+        ("minute", minutes % 60),
+    ]
+    .into_iter()
+    .filter(|(_, count)| *count > 0)
+    .map(|(unit, count)| format!("{count} {unit}{}", if count == 1 { "" } else { "s" }))
+    .collect::<Vec<_>>()
+    .join(" ")
 }
 
 async fn is_alert_linked_to_incident(
@@ -595,6 +696,8 @@ struct DeclareIncidentContext<'a> {
     alert: &'a AlertRuleSnapshot,
     /// The alerts it is put together with, for a rule that does.
     group: Option<AlertGroup>,
+    /// How many minutes the rule waited.
+    waited: i32,
     now: DateTime<Utc>,
 }
 
@@ -674,12 +777,6 @@ async fn declare_incident_from_alert_rule(
         );
     }
     data.insert("lastAlertLinkedAt".to_string(), json!(ctx.now.to_rfc3339()));
-    data.insert(
-        "rootCause".to_string(),
-        json!(format!(
-            "Incident automatically declared by alert incident rule \"{rule_name}\"."
-        )),
-    );
     if let Some(mid) = ctx.alert.monitor_id {
         data.insert("monitors".to_string(), json!([{"_id": mid.to_string()}]));
     }
@@ -705,11 +802,15 @@ async fn declare_incident_from_alert_rule(
     create_by
         .misc_data_props
         .insert("carryOverAlertOwners".to_string(), json!(true));
-    // Named in the incident's "Declared from 1 alert" entry, and so in its channels.
+    // Named in the incident's "Declared from 1 alert" entry, and so in its channels, and in the
+    // alert's feed, which says how long the rule waited too.
     create_by.misc_data_props.insert(
         crate::hooks::DECLARED_BY_ALERT_INCIDENT_RULE_KEY.to_string(),
         json!(rule_name.as_str()),
     );
+    create_by
+        .misc_data_props
+        .insert(RULE_WAITED_KEY.to_string(), json!(ctx.waited));
 
     let created = service
         .create_with(inc_table, create_by)
@@ -795,4 +896,26 @@ async fn clear_next_incident_rule_check(pool: &PgPool, alert_id: Uuid) -> Result
     .await
     .map_err(|e| pg_failed("Alert.clear_next_incident_rule_check", e))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wait_in_words;
+
+    #[test]
+    fn a_wait_is_said_in_its_largest_units() {
+        let said = [1, 15, 60, 90, 1_440, 1_501, 10_080].map(wait_in_words);
+        assert_eq!(
+            said,
+            [
+                "1 minute",
+                "15 minutes",
+                "1 hour",
+                "1 hour 30 minutes",
+                "1 day",
+                "1 day 1 hour 1 minute",
+                "7 days",
+            ]
+        );
+    }
 }
