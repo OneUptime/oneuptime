@@ -174,6 +174,21 @@ pub fn is_sensitive_header_name(name: &str) -> bool {
 /// Masks credentials, email addresses, and Luhn-valid card numbers in arbitrary text
 /// (`MonitorEvidenceRedaction.redactText`). Idempotent on already-redacted text.
 pub fn redact_text(text: &str) -> String {
+    mask_text(text, |masked| {
+        mask_card_numbers(&mask_email_addresses(&masked))
+    })
+}
+
+/// Masks the credentials in a text and in the addresses in it, and leaves what is only personal,
+/// such as an email address: what the audit log tells of a text. Idempotent on already-redacted
+/// text.
+pub fn redact_credentials(text: &str) -> String {
+    let mask = |text: &str| mask_text(text, |masked| masked);
+    redact_urls_in_text_with(&mask(text), |url| redact_url_with(url, mask))
+}
+
+/// Masks the credentials in `text`, then whatever else `mask_more` finds in what is left.
+fn mask_text(text: &str, mask_more: impl FnOnce(String) -> String) -> String {
     if text.is_empty() {
         return String::new();
     }
@@ -186,13 +201,12 @@ pub fn redact_text(text: &str) -> String {
 
     let after_log = redact_log_string(&protected);
     let closed = close_markers_once(&protected, &after_log);
-    let after_email = mask_email_addresses(&closed);
-    let after_cards = mask_card_numbers(&after_email);
+    let masked = mask_more(closed);
 
-    if after_cards.contains(MASKED_PLACEHOLDER) {
-        after_cards.replace(MASKED_PLACEHOLDER_STR, REDACTED)
+    if masked.contains(MASKED_PLACEHOLDER) {
+        masked.replace(MASKED_PLACEHOLDER_STR, REDACTED)
     } else {
-        after_cards
+        masked
     }
 }
 
@@ -284,6 +298,11 @@ pub fn redact_headers(headers: &Map<String, Value>) -> Map<String, Value> {
 /// Masks userinfo passwords and secret-looking query/fragment parameters in a URL
 /// without re-encoding placeholders (`MonitorEvidenceRedaction.redactUrl`).
 pub fn redact_url(url: &str) -> String {
+    redact_url_with(url, redact_text)
+}
+
+/// [`redact_url`], with `redact_part` for the text of its path, its query and its fragment.
+fn redact_url_with(url: &str, redact_part: impl Fn(&str) -> String) -> String {
     if url.is_empty() {
         return String::new();
     }
@@ -331,12 +350,12 @@ pub fn redact_url(url: &str) -> String {
 
     let mut out = String::with_capacity(url.len());
     out.push_str(&prefix_and_authority);
-    out.push_str(&redact_text(path));
+    out.push_str(&redact_part(path));
 
     if let Some(query) = query_opt {
         out.push('?');
         let masked_query = mask_key_value_pairs(query);
-        out.push_str(&redact_text(&masked_query));
+        out.push_str(&redact_part(&masked_query));
     }
 
     if let Some(fragment) = fragment_opt {
@@ -346,7 +365,7 @@ pub fn redact_url(url: &str) -> String {
         } else {
             fragment.to_string()
         };
-        out.push_str(&redact_text(&masked_fragment));
+        out.push_str(&redact_part(&masked_fragment));
     }
 
     out
@@ -385,6 +404,11 @@ fn is_sensitive_query_parameter(raw_name: &str) -> bool {
 
 /// Redacts every URL inside arbitrary text (`MonitorEvidenceRedaction.redactUrlsInText`).
 pub fn redact_urls_in_text(input: &str) -> String {
+    redact_urls_in_text_with(input, redact_url)
+}
+
+/// [`redact_urls_in_text`], with `redact` for each URL.
+fn redact_urls_in_text_with(input: &str, redact: impl Fn(&str) -> String) -> String {
     if !input.contains("://") {
         return input.to_string();
     }
@@ -415,7 +439,7 @@ pub fn redact_urls_in_text(input: &str) -> String {
             end += 1;
         }
         result.push_str(&text[cursor..start]);
-        result.push_str(&redact_url(&text[start..end]));
+        result.push_str(&redact(&text[start..end]));
         cursor = end;
     }
 
@@ -1092,6 +1116,26 @@ mod tests {
             redact_url("https://example.com/api?token={{monitorSecrets.ApiKey}}&region=us"),
             "https://example.com/api?token=[REDACTED]&region=us"
         );
+    }
+
+    /// The audit log says what an address or a contact was changed to, and hides what signs in.
+    #[test]
+    fn credentials_are_masked_and_personal_data_stays() {
+        for (text, told) in [
+            (
+                "Ask jane@example.com, or open https://jane:pw@example.com/u/jane@example.com?sig=ab1&page=2",
+                "Ask jane@example.com, or open https://jane:[REDACTED]@example.com/u/jane@example.com?sig=[REDACTED]&page=2",
+            ),
+            (
+                "Paid with 4111-1111-1111-1111, password=hunter2",
+                "Paid with 4111-1111-1111-1111, password=[REDACTED]",
+            ),
+            ("Restart the API", "Restart the API"),
+            ("", ""),
+        ] {
+            assert_eq!(redact_credentials(text), told);
+            assert_eq!(redact_credentials(told), told, "again");
+        }
     }
 
     #[test]
