@@ -42,7 +42,7 @@ const TELEMETRY_TABLES: &[&str] = &[
 const STACK: &str = "Error: Something broke\n    at handler (app.js:10:5)";
 
 /// The write-ahead log's directory, removed with the test.
-struct WalDir(PathBuf);
+pub struct WalDir(pub PathBuf);
 
 impl Drop for WalDir {
     fn drop(&mut self) {
@@ -50,11 +50,11 @@ impl Drop for WalDir {
     }
 }
 
-fn string(key: &str, value: &str) -> Value {
+pub fn string(key: &str, value: &str) -> Value {
     json!({"key": key, "value": {"stringValue": value}})
 }
 
-fn ingest_service(pool: &PgPool, wal: &WalDir) -> Result<OtlpIngestService, AnyError> {
+pub fn ingest_service(pool: &PgPool, wal: &WalDir) -> Result<OtlpIngestService, AnyError> {
     Ok(OtlpIngestService {
         switch: Arc::new(TelemetryIngestionSwitch::new(false)),
         key_lookup: Arc::new(InMemoryKeyStore::default()),
@@ -76,7 +76,7 @@ fn ingest_service(pool: &PgPool, wal: &WalDir) -> Result<OtlpIngestService, AnyE
     })
 }
 
-fn authorized(project_id: Uuid) -> AuthorizedIngest {
+pub fn authorized(project_id: Uuid) -> AuthorizedIngest {
     AuthorizedIngest {
         policy: TelemetryIngestionKeyPolicy {
             ingestion_key_id: Uuid::new_v4().to_string(),
