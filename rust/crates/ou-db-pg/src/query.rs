@@ -46,6 +46,8 @@ pub use where_clause::{
 };
 #[cfg(test)]
 use where_clause::{compile_owned_by, compile_relation_filter, m2m_join_table, m2o_join_column};
+#[cfg(any(test, feature = "testkit"))]
+pub(crate) use where_clause::{extract_wildcard_patterns, searched_text};
 use where_clause::{parse_uuid_list, relation_target};
 
 /// Example UUID cited in malformed UUID validation errors.
@@ -1602,6 +1604,61 @@ mod tests {
         assert!(s4.contains("FALSE"));
         assert!(s4.contains("TRUE"));
 
+        Ok(())
+    }
+
+    #[test]
+    fn a_search_takes_a_number_by_its_digits_and_no_space_around_a_text(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        let bound = |tag: &str, value: &Value| {
+            let filter = match tag {
+                "MultiSearch" => json!({
+                    "_search": { "_type": tag, "value": value, "fields": ["title"] }
+                }),
+                _ => json!({ "title": { "_type": tag, "value": value } }),
+            };
+            let mut binder = ParamBinder::new();
+            let root = InteractionProps::root();
+            compile_branches_where(incident, "t0", &[branch(filter)], &root, false, &mut binder)?;
+            Ok::<_, DbError>(binder.into_params())
+        };
+        for (tag, pattern) in [
+            ("Search", "%104822%"),
+            ("NotContains", "%104822%"),
+            ("StartsWith", "104822%"),
+            ("EndsWith", "%104822"),
+            ("MultiSearch", "%104822%"),
+        ] {
+            let pattern = [SqlParam::Text(pattern.to_string())];
+            for value in [
+                json!(104822),
+                json!(104822.0),
+                json!("104822"),
+                json!(" 104822\n"),
+                json!({ "_type": "Name", "value": "104822 " }),
+            ] {
+                assert_eq!(bound(tag, &value)?, pattern, "{tag} {value}");
+            }
+            for value in [json!(true), json!([104822]), json!({ "name": "104822" })] {
+                let refused = bound(tag, &value).err();
+                let refused = refused.ok_or_else(|| format!("{tag} takes {value}"))?;
+                assert_eq!(refused.http_status(), 400);
+                assert_eq!(
+                    refused.to_string(),
+                    format!("{tag} takes a text or a number as its value.")
+                );
+            }
+        }
+        for tag in ["Wildcard", "NotWildcard"] {
+            for value in [json!(" web-* "), json!([" web-*\t"])] {
+                assert_eq!(
+                    bound(tag, &value)?,
+                    [SqlParam::Text("web-%".to_string())],
+                    "{tag} {value}"
+                );
+            }
+        }
         Ok(())
     }
 

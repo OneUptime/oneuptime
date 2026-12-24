@@ -1,6 +1,6 @@
 //! The values of a filter as Node reads them, over a real PostgreSQL holding the Node release's
 //! schema (`OU_TEST_PG_URL`; skipped without it unless `OU_TEST_REQUIRE_SERVICES=1`): a list is any
-//! of its values, and an address is compared as it is stored.
+//! of its values, an address is compared as it is stored, and a search looks for what was meant.
 
 use ou_db_pg::testing::{any_record, store_record};
 use ou_db_pg::{InteractionProps, PgRow, PgService, PgServiceConfig, SqlxPgExecutor};
@@ -205,5 +205,44 @@ async fn an_address_is_found_as_it_was_typed() -> TestResult {
     ] {
         assert_eq!(database.found(kind, &filter).await?, [FIRST], "{filter}");
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_search_finds_a_number_and_a_text_that_was_pasted() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let database = Database::over(pool);
+    for (id, name) in [(FIRST, "web-1"), (SECOND, "Order 104822")] {
+        let incident = json!({ "title": name, "customFields": { "Host": name } });
+        database.store("Incident", id, incident).await?;
+    }
+    for (search, found) in [
+        (json!({ "_type": "Search", "value": 104822 }), SECOND),
+        (json!({ "_type": "Search", "value": "web-1 " }), FIRST),
+        (json!({ "_type": "NotContains", "value": 104822 }), FIRST),
+        (json!({ "_type": "StartsWith", "value": "\tweb" }), FIRST),
+        (json!({ "_type": "EndsWith", "value": 822 }), SECOND),
+        (json!({ "_type": "Wildcard", "value": " web-* " }), FIRST),
+        (
+            json!({ "_type": "NotWildcard", "value": ["web-* "] }),
+            SECOND,
+        ),
+    ] {
+        for filter in [
+            json!({ "title": search }),
+            json!({ "customFields": { "Host": search } }),
+        ] {
+            assert_eq!(
+                database.found("Incident", &filter).await?,
+                [found],
+                "{filter}"
+            );
+        }
+    }
+    let anywhere = json!({
+        "_type": "MultiSearch", "value": 104822, "fields": ["title", "description"]
+    });
+    let anywhere = json!({ "_search": anywhere });
+    assert_eq!(database.found("Incident", &anywhere).await?, [SECOND]);
     Ok(())
 }
