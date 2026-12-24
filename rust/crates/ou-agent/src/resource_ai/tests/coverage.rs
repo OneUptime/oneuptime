@@ -196,7 +196,7 @@ async fn proxmox_api_executor_and_resource_dispatch_cover_all_branches() -> Test
         ("PODMAN_HOST", "unix:///tmp/podman.sock"),
         ("DOCKER_API_VERSION", "1.43"),
     ]);
-    let g_pod = mk_guarded(AiResourceType::PodmanHost, "podman ps")?;
+    let g_pod = mk_guarded(AiResourceType::PodmanHost, "docker ps")?;
     let r_pod = execute_resource_guarded_command(&cfg, &podman_env, &g_pod, Some("echo")).await;
     assert!(r_pod.success, "{r_pod:?}");
 
