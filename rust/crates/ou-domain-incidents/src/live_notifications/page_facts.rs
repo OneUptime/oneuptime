@@ -137,7 +137,7 @@ impl PageFacts {
 }
 
 /// The affected resources in one line: "Checkout API, web-1".
-fn in_one_line(mut names: Vec<String>) -> String {
+pub(crate) fn in_one_line(mut names: Vec<String>) -> String {
     if names.len() > MOST_RESOURCES_NAMED {
         names.truncate(MOST_RESOURCES_NAMED);
         names.push("…".to_string());

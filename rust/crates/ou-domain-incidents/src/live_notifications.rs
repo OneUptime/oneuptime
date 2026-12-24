@@ -25,6 +25,7 @@ pub use calendar::{
 };
 pub(crate) use delivery::LaterRule;
 pub(crate) use on_its_way::sent_right_now;
+pub(crate) use page_facts::in_one_line;
 pub(crate) use waiting::{waits_for_its_next_try, DueAgain, NOT_KNOWN_YET, NOT_SENT_YET};
 
 use crate::escalation::ON_CALL_PAGE_SENT_STATUS_MESSAGE;

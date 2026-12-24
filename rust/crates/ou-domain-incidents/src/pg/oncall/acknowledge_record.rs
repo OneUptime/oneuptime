@@ -50,17 +50,6 @@ const fn state_timeline_of(kind: TriggeredRecordKind) -> Option<StateTimeline> {
     })
 }
 
-/// The kind of record as the runs' jobs name it. None for a test page, which has no record.
-const fn pending_kind_of(kind: TriggeredRecordKind) -> Option<PendingRecordKind> {
-    Some(match kind {
-        TriggeredRecordKind::Incident => PendingRecordKind::Incident,
-        TriggeredRecordKind::Alert => PendingRecordKind::Alert,
-        TriggeredRecordKind::IncidentEpisode => PendingRecordKind::IncidentEpisode,
-        TriggeredRecordKind::AlertEpisode => PendingRecordKind::AlertEpisode,
-        TriggeredRecordKind::TestPage => return None,
-    })
-}
-
 impl PgOnCallStore {
     /// Acknowledges the record a page is about, credited to whoever answered the page
     /// (`acknowledgeIncident`, `acknowledgeAlert`, both `acknowledgeEpisode`). It writes the state
@@ -136,7 +125,7 @@ impl PgOnCallStore {
         goes_on_until_answered: bool,
     ) -> Result<bool, DomainError> {
         let (Some(kind), Some(project_id), Some(record_id)) = (
-            pending_kind_of(record_kind),
+            PendingRecordKind::of(record_kind),
             uuid_of(project_id),
             uuid_of(record_id),
         ) else {
@@ -198,7 +187,7 @@ impl PgOnCallStore {
         record_id: &str,
     ) -> Result<Option<String>, DomainError> {
         let (Some(kind), Some(project_id), Some(record_id)) = (
-            pending_kind_of(record_kind),
+            PendingRecordKind::of(record_kind),
             uuid_of(project_id),
             uuid_of(record_id),
         ) else {
