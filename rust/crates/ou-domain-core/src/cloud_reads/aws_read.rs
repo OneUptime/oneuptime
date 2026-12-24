@@ -82,7 +82,7 @@ pub const CLOUD_READ_MAX_REQUESTS: u32 = 3000;
 pub const CLOUD_READ_MAX_DURATION: std::time::Duration = std::time::Duration::from_secs(6 * 60);
 
 /// Regions or Region-namespace pairs asked at once.
-const CONCURRENCY: usize = 8;
+pub(super) const CONCURRENCY: usize = 8;
 /// A Region's other namespaces asked at once, once it answered.
 const NAMESPACE_CONCURRENCY: usize = 4;
 
@@ -217,7 +217,7 @@ fn pair_key(region: &str, namespace: &str) -> String {
     format!("{region}|{namespace}")
 }
 
-fn read_pair(key: &str) -> Option<(&str, &str)> {
+pub(super) fn read_pair(key: &str) -> Option<(&str, &str)> {
     let index = key.find('|')?;
     (index > 0).then(|| (&key[..index], &key[index + 1..]))
 }
@@ -232,7 +232,7 @@ pub fn configured_regions(settings: &ConnectionSettings) -> Vec<String> {
 }
 
 /// The namespaces read in a Region: all of them but those bound to another (`namespacesFor`).
-fn namespaces_for(region: &str) -> Vec<&'static AwsNamespaceKeyMetrics> {
+pub(super) fn namespaces_for(region: &str) -> Vec<&'static AwsNamespaceKeyMetrics> {
     aws_catalog::key_metrics()
         .iter()
         .filter(|entry| {
@@ -308,16 +308,24 @@ fn refused(error: &ReadError) -> Option<CloudError> {
 
 /// What the sweep found: the pairs with resources, and the Regions it could not read.
 #[derive(Debug, Default)]
-struct Swept {
-    active_pairs: Vec<String>,
-    unreachable_regions: Vec<String>,
+pub(super) struct Swept {
+    pub(super) active_pairs: Vec<String>,
+    pub(super) unreachable_regions: Vec<String>,
+}
+
+/// What a read, and a test, says of the Regions the connection names that it could not read.
+pub(super) fn regions_not_read(regions: &[String]) -> String {
+    format!(
+        "Could not read {}: the Region is not enabled for the account, or could not be reached.",
+        regions.join(", ")
+    )
 }
 
 /// The read's calls, as one credential in one account.
-struct Reader<'a> {
-    clouds: &'a Clouds,
-    keys: &'a AwsKeys,
-    budget: &'a ReadBudget,
+pub(super) struct Reader<'a> {
+    pub(super) clouds: &'a Clouds,
+    pub(super) keys: &'a AwsKeys,
+    pub(super) budget: &'a ReadBudget,
 }
 
 impl Reader<'_> {
@@ -330,13 +338,13 @@ impl Reader<'_> {
         }
     }
 
-    /// Whether the namespace has a resource reporting its first key metric - or any of its
-    /// probe metrics, asked in turn until one is listed (`hasResources`).
-    async fn has_resources(
+    /// The first page of the namespace's first key metric, or of the first of its probe metrics
+    /// that is listed at all: a series of each resource that reports.
+    pub(super) async fn first_listed(
         &self,
         region: &str,
         namespace: &AwsNamespaceKeyMetrics,
-    ) -> Result<bool, ReadError> {
+    ) -> Result<Vec<ListedMetric>, ReadError> {
         for metric_name in aws_catalog::probe_metric_names(namespace) {
             let listed = self
                 .cloudwatch(region)
@@ -348,16 +356,33 @@ impl Reader<'_> {
                 )
                 .await?;
             if !listed.is_empty() {
-                return Ok(true);
+                return Ok(listed);
             }
         }
-        Ok(false)
+        Ok(Vec::new())
     }
 
-    /// Which pairs of one Region have resources: its first namespace alone first, then the
-    /// rest. A failure of the first is the Region's; of another, that namespace's alone.
-    async fn sweep_region(&self, region: &str) -> Result<Vec<String>, ReadError> {
-        let namespaces = namespaces_for(region);
+    /// Whether the namespace has a resource that reports (`hasResources`).
+    async fn has_resources(
+        &self,
+        region: &str,
+        namespace: &AwsNamespaceKeyMetrics,
+    ) -> Result<bool, ReadError> {
+        Ok(!self.first_listed(region, namespace).await?.is_empty())
+    }
+
+    /// Which pairs of one Region have resources, of the namespaces in `only` or of all: its
+    /// first namespace alone first, then the rest. A failure of the first is the Region's; of
+    /// another, that namespace's alone.
+    async fn sweep_region(
+        &self,
+        region: &str,
+        only: Option<&[&str]>,
+    ) -> Result<Vec<String>, ReadError> {
+        let namespaces: Vec<_> = namespaces_for(region)
+            .into_iter()
+            .filter(|entry| only.is_none_or(|only| only.contains(&entry.namespace.as_str())))
+            .collect();
         let Some((first, rest)) = namespaces.split_first() else {
             return Ok(Vec::new());
         };
@@ -387,10 +412,19 @@ impl Reader<'_> {
     /// Which Region-namespace pairs have resources (`sweep`). A refused permission ends the
     /// sweep, and so does a spent budget; when not one Region answered, its error is the
     /// read's.
-    async fn sweep(&self, regions: &[String]) -> Result<Swept, ReadError> {
+    pub(super) async fn sweep(&self, regions: &[String]) -> Result<Swept, ReadError> {
+        self.sweep_of(regions, None).await
+    }
+
+    /// The same, of the namespaces in `only` alone when it names some.
+    pub(super) async fn sweep_of(
+        &self,
+        regions: &[String],
+        only: Option<&[&str]>,
+    ) -> Result<Swept, ReadError> {
         let asks: Vec<_> = regions
             .iter()
-            .map(|region| self.sweep_region(region))
+            .map(|region| self.sweep_region(region, only))
             .collect();
         let outcomes: Vec<Result<Vec<String>, ReadError>> =
             stream::iter(asks).buffered(CONCURRENCY).collect().await;
@@ -900,10 +934,7 @@ async fn sweep_aws_active_pairs(
             });
             active_pairs.extend(swept.active_pairs);
             if !is_auto && !swept.unreachable_regions.is_empty() {
-                warnings.push(format!(
-                    "Could not read {}: the Region is not enabled for the account, or could not be reached.",
-                    swept.unreachable_regions.join(", ")
-                ));
+                warnings.push(regions_not_read(&swept.unreachable_regions));
             }
             if full_sweep_due {
                 state.insert("fullSweepAt".to_string(), json!(iso(now)));
