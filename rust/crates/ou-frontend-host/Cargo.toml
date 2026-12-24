@@ -40,6 +40,7 @@ ou-runtime.workspace = true
 ou-schema-ir.workspace = true
 ou-security.workspace = true
 ou-testkit = { workspace = true, optional = true }
+ou-wire.workspace = true
 parking_lot.workspace = true
 percent-encoding.workspace = true
 pulldown-cmark.workspace = true

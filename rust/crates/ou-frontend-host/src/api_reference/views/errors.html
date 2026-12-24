@@ -1,0 +1,93 @@
+<div class="py-8">
+   <article class="prose">
+      <!-- Hero Section -->
+      <div class="mb-7">
+         <div class="mb-3.5 flex items-center gap-2">
+            <span class="ref-eyebrow-pill">
+               <svg aria-hidden="true" class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path>
+               </svg>
+               <span>{{ t("pages.errors.badge") }}</span>
+            </span>
+         </div>
+         <h1 class="mb-2.5 text-3xl font-bold tracking-[-0.03em] text-ink sm:text-4xl">{{ t("pages.errors.title") }}</h1>
+         <p class="max-w-2xl text-base leading-relaxed text-ink-muted sm:text-[1.0625rem]">{{ t("pages.errors.intro") }}</p>
+      </div>
+
+      <p class="text-ink-muted leading-relaxed">{{ t("pages.errors.body") }}</p>
+
+      <div class="my-6 flex gap-3 rounded-xl border border-accent/25 bg-accent-soft/70 p-4">
+         <div class="flex-shrink-0">
+            <svg viewBox="0 0 16 16" aria-hidden="true" class="h-5 w-5 fill-accent stroke-surface">
+               <circle cx="8" cy="8" r="8" stroke-width="0"></circle>
+               <path fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M6.75 7.75h1.5v3.5"></path>
+               <circle cx="8" cy="4" r=".5" fill="none"></circle>
+            </svg>
+         </div>
+         <p class="text-sm text-accent-strong">{{ t("pages.errors.warning") }}</p>
+      </div>
+
+      <h2 id="status-codes" class="scroll-mt-24 text-xl font-semibold text-ink mb-4 mt-12 pt-8 border-t border-line">
+         {{ t("pages.errors.statusCodes") }}
+      </h2>
+      <p class="text-ink-muted leading-relaxed mb-6">{{ t("pages.errors.statusCodesBody") }}</p>
+
+      <div class="rounded-xl border border-line bg-surface overflow-hidden">
+         <ul role="list" class="m-0 list-none divide-y divide-line-soft p-0">
+            {% for status in pageData.statuses %}
+            <li class="m-0 px-5 py-4">
+               <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
+                  <dt class="sr-only">{{ t("ui.srValue") }}</dt>
+                  <dd><code class="inline-flex items-center rounded-md px-2 py-1 text-xs font-medium ring-1 ring-inset {{ {"success": "bg-success-soft text-success ring-success/30", "warn": "bg-warn-soft text-warn ring-warn/30", "danger": "bg-danger-soft text-danger ring-danger/30"}[status.tone] }}">{{ status.code }}</code></dd>
+                  <dt class="sr-only">{{ t("ui.srDescription") }}</dt>
+                  <dd class="w-full flex-none text-sm text-ink-muted mt-1">{{ t("pages.errors.status" ~ status.code) | safe }}</dd>
+               </dl>
+            </li>
+            {% endfor %}
+         </ul>
+      </div>
+
+      <h2 id="error-types" class="scroll-mt-24 text-xl font-semibold text-ink mb-4 mt-12 pt-8 border-t border-line">
+         {{ t("pages.errors.errorMessages") }}
+      </h2>
+      <div class="grid grid-cols-1 items-start gap-x-16 gap-y-10 2xl:max-w-none 2xl:grid-cols-2">
+         <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
+            <p class="text-ink-muted leading-relaxed">{{ t("pages.errors.errorMessagesBody") | safe }}</p>
+            <p class="text-ink-muted leading-relaxed">{{ t("pages.errors.errorMessagesExample") }}</p>
+         </div>
+         <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0 2xl:sticky 2xl:top-20">
+            {% with title = t("pages.errors.exampleResponseTitle"), requestUrl = "", requestType = "", code = pageData.exampleResponse %}{% include "code.html" %}{% endwith %}
+         </div>
+      </div>
+
+      <!-- Common Machine-Readable refusalCode Reference -->
+      <h2 id="refusal-codes" class="mt-12 mb-4 scroll-mt-24 border-t border-line pt-8 text-xl font-semibold text-ink">
+         {{ t("pages.errors.refusalCodesTitle") }}
+      </h2>
+      <p class="mb-6 leading-relaxed text-ink-muted">{{ t("pages.errors.refusalCodesBody") }}</p>
+      <div class="overflow-hidden rounded-xl border border-line bg-surface">
+         <ul role="list" class="m-0 list-none divide-y divide-line-soft p-0">
+            {% for refusal in pageData.refusals %}
+            <li class="m-0 px-5 py-3.5">
+               <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <dt class="sr-only">{{ t("ui.srValue") }}</dt>
+                  <dd><code class="inline-code">{{ refusal.code }}</code></dd>
+                  <dt class="sr-only">{{ t("ui.srType") }}</dt>
+                  <dd class="font-mono text-xs text-warn">400</dd>
+                  <dt class="sr-only">{{ t("ui.srDescription") }}</dt>
+                  <dd class="mt-1 w-full flex-none text-sm text-ink-muted">{{ t("pages.errors." ~ refusal.key) | safe }}</dd>
+               </dl>
+            </li>
+            {% endfor %}
+         </ul>
+      </div>
+
+      <!-- Exponential Backoff Retry Pattern -->
+
+      <h2 id="retry-strategy" class="mt-12 mb-4 scroll-mt-24 border-t border-line pt-8 text-xl font-semibold text-ink">
+         {{ t("pages.errors.retryTitle") }}
+      </h2>
+      <p class="leading-relaxed text-ink-muted">{{ t("pages.errors.retryBody") }}</p>
+      {% with title = t("pages.errors.retryCodeTitle"), requestUrl = "", requestType = "", code = pageData.retryCode, language = "typescript" %}{% include "code.html" %}{% endwith %}
+   </article>
+</div>

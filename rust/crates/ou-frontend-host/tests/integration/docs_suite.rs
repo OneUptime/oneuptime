@@ -2722,9 +2722,11 @@ async fn pages_follow_the_servers_help_and_support_settings() -> TestResult {
         .with_site_links(Arc::new(GitHubHidden)),
     );
     let links = reference.site_links(&HeaderMap::new()).await;
+    let on_one_line = |page: String| page.split_whitespace().collect::<Vec<_>>().join(" ");
     let reference_page = reference
         .render_page_html("en", "introduction", links.as_ref())
         .await
+        .map(on_one_line)
         .ok_or("no reference page")?;
     assert!(!reference_page.to_lowercase().contains(GITHUB));
     assert!(!reference_page.contains("data-reference-chat"));
@@ -2732,6 +2734,7 @@ async fn pages_follow_the_servers_help_and_support_settings() -> TestResult {
     let always = reference
         .render_page_html("en", "introduction", None)
         .await
+        .map(on_one_line)
         .ok_or("no reference page")?;
     assert!(
         always.contains(r#"data-reference-github href="https://github.com/oneuptime/oneuptime""#)
