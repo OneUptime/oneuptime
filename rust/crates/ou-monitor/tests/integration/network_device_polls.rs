@@ -5,6 +5,7 @@ use crate::complete_monitoring::{
     build_evaluator_and_store, seed_monitor, seed_probe_row, seed_project_fixture,
     single_criteria_steps, steps_of_template, SeededProject,
 };
+use crate::metric_list::list_of_metrics;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_db_ch::testing::fresh_clickhouse_tables;
@@ -558,5 +559,32 @@ async fn a_table_that_a_poll_did_not_read_is_kept_and_not_judged() -> TestResult
         let opened = network.opened(monitor).await?.len();
         assert_eq!(opened, usize::from(is_judged), "{case}");
     }
+    Ok(())
+}
+
+/// Issue #17346: the Metrics page and every metric picker offer what a poll stored.
+#[tokio::test]
+async fn the_metrics_of_a_poll_are_in_the_projects_list() -> TestResult {
+    let Some(network) = Network::open().await? else {
+        return Ok(());
+    };
+    let device = network.device().await?;
+    network.polled(device, "SNMP and ping answer").await?;
+    let sql = format!(
+        "SELECT DISTINCT name FROM MetricItemV3 WHERE primaryEntityId = '{device}' ORDER BY name"
+    );
+    let stored: Vec<Value> = network.clickhouse.query_json_rows(&sql).await?;
+    let list = list_of_metrics(&network.pool, network.seeded.project_id).await?;
+    let listed: Vec<Value> = list
+        .iter()
+        .map(|metric| json!({ "name": metric.0 }))
+        .collect();
+    assert_eq!(listed, stored);
+    let round_trip = (
+        "oneuptime.monitor.ping.round.trip.time".to_string(),
+        "Ping round-trip time to this network device".to_string(),
+        "ms".to_string(),
+    );
+    assert!(list.contains(&round_trip), "{list:?}");
     Ok(())
 }
