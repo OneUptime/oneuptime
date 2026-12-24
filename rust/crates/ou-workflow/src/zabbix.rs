@@ -7,7 +7,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use http::header::{AUTHORIZATION, CONTENT_TYPE};
 use http::{HeaderMap, HeaderValue, Method};
-use ou_http_kit::{send_pinned_request_direct, RetryConfig, SsrfPolicy};
+use ou_http_kit::{not_sent, CertificateCheck, PinnedRequest, RetryConfig, SsrfPolicy, TlsOptions};
 use ou_sandbox::DnsLookup;
 use serde_json::{json, Map, Value};
 use url::Url;
@@ -198,7 +198,7 @@ fn choose_zabbix_update(
 
 struct ZabbixRpcEndpoint<'a> {
     ssrf_policy: &'a SsrfPolicy,
-    api_url: &'a str,
+    api_url: &'a Url,
     ips: &'a [IpAddr],
     token: &'a str,
     token_in_body: bool,
@@ -244,17 +244,19 @@ async fn call_zabbix_rpc(
         max_response_bytes: 1024 * 1024,
     };
 
-    let resp = send_pinned_request_direct(
-        ssrf_policy,
-        &retry,
-        Method::POST,
-        api_url,
-        ips.to_vec(),
+    let request = PinnedRequest {
+        method: Method::POST,
+        url: api_url.as_str(),
+        resolved_ips: ips.to_vec(),
         headers,
-        Some(Bytes::from(body)),
-    )
-    .await
-    .map_err(|e| format!("Could not reach Zabbix: {e}"))?;
+        body: Some(Bytes::from(body)),
+        certificate_check: CertificateCheck::Required,
+        tls_options: TlsOptions::default(),
+    };
+    let resp = request.send(ssrf_policy, &retry).await.map_err(|error| {
+        let why = not_sent(&error, api_url).unwrap_or_else(|| error.to_string());
+        format!("Could not reach Zabbix: {why}")
+    })?;
 
     if !resp.status.is_success() {
         return Err(format!("Zabbix returned HTTP {}.", resp.status.as_u16()));
@@ -361,7 +363,7 @@ pub(crate) async fn run_zabbix_update_problem(
 
     let zabbix_endpoint = ZabbixRpcEndpoint {
         ssrf_policy,
-        api_url: &api_url,
+        api_url: &parsed_url,
         ips: &ips,
         token,
         token_in_body,

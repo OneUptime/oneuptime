@@ -68,6 +68,35 @@ impl fmt::Display for StepFailure {
     }
 }
 
+/// Why a request to `url` that failed with `error` never left for its server, in words that say
+/// what to do: the outbound proxy did not let it through, or a setting of it cannot be used.
+/// `None` when it was sent. Of the URL only the host and port are said, and nothing of the proxy.
+pub fn not_sent(error: &PinnedRequestError, url: &Url) -> Option<String> {
+    match error {
+        PinnedRequestError::Unanswered { reason, .. } => match reason {
+            Unanswered::NotSent(words) => Some(words.clone()),
+            Unanswered::Other(words) => proxy_refused(words, url),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// What the client's `words` say of an outbound proxy that opened no connection to `url`'s server
+/// (`ProxyTunnelRefusal`), for want of a login or not, or that was itself not reached.
+fn proxy_refused(words: &str, url: &Url) -> Option<String> {
+    let (_, why) = words.split_once("tunnel error: ")?;
+    let host = url.host_str().unwrap_or_default();
+    let port = url.port_or_known_default().unwrap_or_default();
+    Some(if why.starts_with("proxy authorization required") {
+        format!("The outbound proxy answered 407 Proxy Authentication Required: it did not take OneUptime's user name and password, so the request to {host}:{port} was not sent. Ask whoever runs this OneUptime server to check the user name and password in HTTPS_PROXY, HTTP_PROXY or ALL_PROXY.")
+    } else if why.starts_with("failed to create underlying connection") {
+        format!("The outbound proxy could not be reached, so the request to {host}:{port} was not sent. Ask whoever runs this OneUptime server to check the proxy set in HTTPS_PROXY, HTTP_PROXY or ALL_PROXY.")
+    } else {
+        format!("The outbound proxy did not open a connection to {host}:{port}, so the request was not sent. Ask whoever runs this OneUptime server to let the proxy reach that host.")
+    })
+}
+
 impl StepRequest<'_> {
     /// Why the request failed with `error`, `elapsed` after it was sent.
     pub fn failure(&self, error: &PinnedRequestError, elapsed: Duration) -> StepFailure {
@@ -117,22 +146,7 @@ impl StepRequest<'_> {
         if elapsed >= self.time_limit {
             return self.out_of_time();
         }
-        StepFailure::Reason(match words.split_once("tunnel error: ") {
-            Some((_, why)) => self.proxy_refused(why.starts_with("proxy authorization required")),
-            None => words.to_string(),
-        })
-    }
-
-    /// The outbound proxy opened no connection to the server (`ProxyTunnelRefusal`), and when it
-    /// did so for want of a login. Its address, the operator's, is not said.
-    fn proxy_refused(&self, wants_login: bool) -> String {
-        let port = self.url.port_or_known_default().unwrap_or_default();
-        let server = format!("{}:{port}", self.host());
-        if wants_login {
-            format!("The outbound proxy answered 407 Proxy Authentication Required: it did not take OneUptime's user name and password, so the request to {server} was not sent. Ask whoever runs this OneUptime server to check the user name and password in HTTPS_PROXY, HTTP_PROXY or ALL_PROXY.")
-        } else {
-            format!("The outbound proxy did not open a connection to {server}, so the request was not sent. Ask whoever runs this OneUptime server to let the proxy reach that host.")
-        }
+        StepFailure::Reason(proxy_refused(words, self.url).unwrap_or_else(|| words.to_string()))
     }
 
     fn host(&self) -> &str {

@@ -21,6 +21,7 @@ use ou_db_pg::{
     find_table, InteractionProps, PgRow, PgService, PgServiceConfig, SqlxPgExecutor,
     UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
+use ou_http_kit::testing::{is_behind_a_proxy, run_behind_a_proxy, TestError};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_testkit::TestPgDatabase;
 use ou_workflow::oauth2_token::{
@@ -1427,6 +1428,34 @@ async fn a_token_endpoint_that_gives_no_answer_is_told_without_its_url() -> Test
         let expected = format!("Could not reach the token endpoint: {why}");
         assert_eq!(reason, Some(expected));
     }
+    Ok(())
+}
+
+/// The test runs itself again as a child process behind an outbound proxy that opens no
+/// connection.
+#[tokio::test]
+async fn a_token_request_the_outbound_proxy_held_back_says_so() -> Result<(), TestError> {
+    if is_behind_a_proxy() {
+        let policy = SsrfPolicy {
+            allowlist: vec![AllowlistEntry::ExactHost("127.0.0.1".to_string())],
+            ..SsrfPolicy::default()
+        };
+        let transport = PinnedTokenTransport::new(policy, outbound_user_agent("18.8.0"));
+        let config = OAuth2TokenRequestConfig {
+            token_url: "https://127.0.0.1:8443/oauth2/token".to_string(),
+            ..client_credentials()
+        };
+        let asked = request_token(&transport, &config, now(), Duration::from_secs(20)).await;
+        let reason = asked.err().map(|error| error.to_string());
+        let expected = "Could not reach the token endpoint: The outbound proxy did not open a connection to 127.0.0.1:8443, so the request was not sent. Ask whoever runs this OneUptime server to let the proxy reach that host.";
+        assert_eq!(reason.as_deref(), Some(expected));
+        return Ok(());
+    }
+    let test = "oauth2_token::a_token_request_the_outbound_proxy_held_back_says_so";
+    assert_eq!(
+        run_behind_a_proxy(test, "").await?,
+        ["CONNECT 127.0.0.1:8443"]
+    );
     Ok(())
 }
 
