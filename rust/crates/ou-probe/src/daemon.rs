@@ -39,9 +39,9 @@ use crate::monitors::icmp_capability::ICMP_RECHECK_INTERVAL;
 use crate::monitors::probe_egress::{self, PROBE_EGRESS_CHECK_INTERVAL};
 use crate::monitors::MonitorExecutor;
 use crate::network_device::{
-    poll_network_device, run_network_device_diagnostic, DevicePollBatch, DeviceReachabilityCheck,
-    NetworkDeviceBatcherConfig, NetworkDevicePollReport, NetworkDeviceResponseBatcher,
-    DIAGNOSTIC_CONCURRENCY, NETWORK_DEVICE_DIAGNOSTIC_CLAIM_LIMIT,
+    poll_network_device, report_of_a_diagnostic_not_run, run_network_device_diagnostic,
+    DevicePollBatch, DeviceReachabilityCheck, NetworkDeviceBatcherConfig, NetworkDevicePollReport,
+    NetworkDeviceResponseBatcher, DIAGNOSTIC_CONCURRENCY, NETWORK_DEVICE_DIAGNOSTIC_CLAIM_LIMIT,
 };
 use crate::packet_capture::describe_packet_capture_settings;
 use crate::pending_work::{AnswerDueHint, ProbePendingWorkFeature, ProbePendingWorkGate};
@@ -65,6 +65,7 @@ use axum::routing::get as axum_get;
 use chrono::{DateTime, SecondsFormat, Utc};
 use futures::stream::{self, StreamExt};
 use http::{header, HeaderName, HeaderValue, StatusCode};
+use ou_runtime::faults::{self, Panicked};
 use ou_runtime::log_level::{apply_raised_log_level, LogLevelSwitch, RaiseApplied, RaisedLogLevel};
 use ou_runtime::own_telemetry::describe_serve_failure;
 use ou_runtime::{read_process_rss_bytes, RuntimeState, ShutdownSignal};
@@ -748,7 +749,17 @@ impl ProbeDaemon {
                             Some((place, reservation.slot().await))
                         }
                     };
-                    run_monitor_check(&exec, &batcher, &monitor, &probe_id, deadline_ms).await;
+                    // An error in its code ends the check alone: its slot is given back, and
+                    // the monitor is checked again when it is due.
+                    let check =
+                        run_monitor_check(&exec, &batcher, &monitor, &probe_id, deadline_ms);
+                    if let Err(panicked) = faults::caught(check).await {
+                        tracing::error!(
+                            "Monitor {} was not checked: {}",
+                            monitor_label(&monitor, &["_id", "id"]),
+                            panicked.with_place()
+                        );
+                    }
                     // A check has ended (#12298): the newest hand-out of its monitor that
                     // waited for it starts now, in its slot. A synthetic check's slot goes
                     // back to the checks waiting for one, and its place in the lane passes on.
@@ -1079,13 +1090,27 @@ impl ProbeDaemon {
                     tracker.dec_waiting();
                     tracker.inc_in_flight();
                     let started = Instant::now();
-                    let report = match tokio::time::timeout(
-                        deadline,
-                        poll_network_device(&exec, &device),
-                    )
-                    .await
-                    {
-                        Ok(report) => {
+                    let mode = || {
+                        device.poll_mode.clone().unwrap_or_else(|| {
+                            if device.snmp_monitor.is_some() {
+                                "snmp".to_string()
+                            } else {
+                                "ping".to_string()
+                            }
+                        })
+                    };
+                    let poll = faults::caught(poll_network_device(&exec, &device));
+                    let report = match tokio::time::timeout(deadline, poll).await {
+                        Ok(Err(panicked)) => {
+                            tracing::error!(
+                                device_id = %device.network_device_id,
+                                "network device was not polled: {}",
+                                panicked.with_place()
+                            );
+                            record_device_poll(&mode(), "error", started.elapsed());
+                            None
+                        }
+                        Ok(Ok(report)) => {
                             if let Some(report) = &report {
                                 let outcome = if report.is_online {
                                     "online"
@@ -1102,13 +1127,7 @@ impl ProbeDaemon {
                                 deadline_secs = deadline.as_secs(),
                                 "network device poll exceeded per-device deadline; releasing slot"
                             );
-                            let mode = device.poll_mode.clone().unwrap_or_else(|| {
-                                if device.snmp_monitor.is_some() {
-                                    "snmp".to_string()
-                                } else {
-                                    "ping".to_string()
-                                }
-                            });
+                            let mode = mode();
                             record_device_poll(&mode, "timeout", started.elapsed());
                             Some(NetworkDevicePollReport {
                                 network_device_id: device.network_device_id.clone(),
@@ -1194,7 +1213,15 @@ impl ProbeDaemon {
         let count = jobs.len();
         stream::iter(jobs)
             .for_each_concurrent(DIAGNOSTIC_CONCURRENCY, |job| async move {
-                if let Some(report) = run_network_device_diagnostic(&self.executor, &job).await {
+                let ran = faults::caught(run_network_device_diagnostic(&self.executor, &job));
+                let report = ran.await.unwrap_or_else(|panicked| {
+                    tracing::error!(
+                        "network device diagnostic was not run: {}",
+                        panicked.with_place()
+                    );
+                    report_of_a_diagnostic_not_run(&job)
+                });
+                if let Some(report) = report {
                     if let Err(err) = self.client.ingest_network_device_diagnostic(report).await {
                         tracing::warn!(error = %err, "failed to report network device diagnostic");
                     }
@@ -1550,6 +1577,8 @@ fn record_device_poll(poll_mode: &str, outcome: &str, took: Duration) {
 
 #[cfg(test)]
 mod tests {
+    mod own_faults;
+
     use super::*;
     use crate::monitors::icmp_capability::IcmpCapability;
     use crate::monitors::online_check::OnlineCheck;

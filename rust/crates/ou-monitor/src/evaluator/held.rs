@@ -70,6 +70,14 @@ impl PgMonitorEvaluator {
         else {
             return Err(EvaluationError::Refused(refusals::PROBE_NOT_ASSIGNED));
         };
+        if let Some(why) = why_not_run(response) {
+            let summary = MonitorEvaluationSummary::not_run(now, why);
+            let ids = (monitor.project_id, monitor_id);
+            let check = (response, monitor.keep_response_content);
+            self.log_not_evaluated(ids, &monitor.identity.monitor_type, check, summary)
+                .await;
+            return Ok(evaluation);
+        }
         self.stamp_first_measured(&monitor, monitor_id, now).await;
 
         let reported_step_id = stored_id(response.get("monitorStepId"));

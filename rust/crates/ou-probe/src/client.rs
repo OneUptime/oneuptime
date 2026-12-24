@@ -23,6 +23,7 @@ use chrono::{DateTime, Utc};
 use flate2::{write::GzEncoder, Compression};
 use http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use ou_http_kit::parse_retry_after;
+use ou_runtime::faults::Panicked;
 use parking_lot::Mutex;
 use reqwest::{redirect, Client};
 use serde::Serialize;
@@ -86,6 +87,9 @@ pub enum ProbeClientError {
     /// JSON serialization or deserialization error.
     #[error("wire JSON error: {0}")]
     Json(String),
+    /// An error in the probe's own code ended the work.
+    #[error("{0}")]
+    Panicked(#[from] Panicked),
 }
 
 /// What OneUptime made of a batch of SNMP traps (`SnmpTrapBatchAnswer`).

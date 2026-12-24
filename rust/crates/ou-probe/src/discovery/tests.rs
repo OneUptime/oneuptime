@@ -408,6 +408,42 @@ async fn full_discovery_scan_multi_credential_snmp_progress_and_global_probe_net
 }
 
 #[tokio::test]
+async fn a_scan_that_an_error_in_the_probe_s_code_ended_is_reported_as_failed() -> TestResult {
+    let uploads: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let told = Arc::clone(&uploads);
+    let app = Router::new().route(
+        "/probe-ingest/probe/discovery-scan/result",
+        post(move |Json(body): Json<Value>| async move {
+            told.lock().push(body);
+            Json(json!({ "ok": true }))
+        }),
+    );
+    let client = probe_client(&format!("http://{}", serve(app).await?))?;
+    answer_for(&client, "scan-1", async {
+        std::panic::resume_unwind(Box::new("index out of bounds"))
+    })
+    .await;
+    // A scan that ends by itself has reported what it found.
+    answer_for(&client, "scan-2", async {}).await;
+    let uploads = uploads.lock();
+    let told = uploads
+        .iter()
+        .map(|report| ["scanId", "success", "statusMessage"].map(|field| report[field].clone()));
+    assert_eq!(
+        told.collect::<Vec<_>>(),
+        [[
+            json!("scan-1"),
+            json!(false),
+            json!(
+                "The probe could not finish this scan because of an error in OneUptime's own \
+                 code. The error is in the probe's log: please report it."
+            ),
+        ]]
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn discovery_validates_v3_credentials_orders_adaptively_and_handles_icmp_only_and_fping(
 ) -> TestResult {
     // 1. Unrecognized SNMPv3 security level fails upfront before sweeping.

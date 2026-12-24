@@ -69,9 +69,11 @@ use crate::xcp_ng::{
 };
 use chrono::{SecondsFormat, Utc};
 use futures::stream::{self, StreamExt};
+use ou_runtime::faults;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -112,6 +114,16 @@ impl Drop for RunningSetGuard {
     fn drop(&mut self) {
         self.set.lock().remove(&self.id);
     }
+}
+
+/// Starts `work`, the collection or the test that `what` names. An error in the probe's own code
+/// ends it alone, and the log says which it was.
+fn start(what: String, work: impl Future<Output = ()> + Send + 'static) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        if let Err(panicked) = faults::caught(work).await {
+            tracing::error!("{what} was ended by {}", panicked.with_place());
+        }
+    })
 }
 
 /// Tracks in-flight auxiliary & agentless jobs across a `ProbeDaemon` instance.
@@ -327,11 +339,11 @@ impl AgentlessCoordinator {
                 let running_set = Arc::clone(&self.running_discovery_scans);
                 let overrides = overrides.clone();
                 async move {
+                    let _running_guard = RunningSetGuard::new(running_set, scan_id.clone());
                     execute_and_report_discovery_scan(
                         &config, &client, &scan_id, &scan, &overrides,
                     )
                     .await;
-                    running_set.lock().remove(&scan_id);
                 }
             })
             .await;
@@ -439,7 +451,8 @@ impl AgentlessCoordinator {
             let state = self.host_state.clone();
             let deps = Arc::clone(&deps);
             let running_set = Arc::clone(&self.running_host_ids);
-            let handle = tokio::spawn(async move {
+            let what = format!("The collection of host {}", job.host_id);
+            let handle = start(what, async move {
                 let host_id = job.host_id.clone();
                 let _running_guard = RunningSetGuard::new(running_set, host_id.clone());
                 let report = HostCollectorRouter::collect_with_deps(&job, &state, &deps).await;
@@ -506,7 +519,8 @@ impl AgentlessCoordinator {
             let client = self.client.clone();
             let deps = Arc::clone(&deps);
             let running_tests = Arc::clone(&self.running_host_test_ids);
-            let handle = tokio::spawn(async move {
+            let what = format!("Host connection test {}", job.host_connection_test_id);
+            let handle = start(what, async move {
                 let test_id = job.host_connection_test_id.clone();
                 let _running_guard = RunningSetGuard::new(running_tests, test_id.clone());
                 let report = HostCollectorRouter::test_with_deps(&job, &deps).await;
@@ -835,7 +849,8 @@ impl AgentlessCoordinator {
             let client = self.client.clone();
             let deps = Arc::clone(&deps);
             let running_set = Arc::clone(&self.running_openstack_ids);
-            let handle = tokio::spawn(async move {
+            let what = format!("The collection of OpenStack cloud {cloud_id}");
+            let handle = start(what, async move {
                 let _running_guard = RunningSetGuard::new(running_set, cloud_id.clone());
                 let (label, report) = match parsed {
                     Ok(job) => {
@@ -927,7 +942,8 @@ impl AgentlessCoordinator {
             let client = self.client.clone();
             let deps = Arc::clone(&deps);
             let running_tests = Arc::clone(&self.running_openstack_test_ids);
-            let handle = tokio::spawn(async move {
+            let what = format!("OpenStack connection test {test_id}");
+            let handle = start(what, async move {
                 let _running_guard = RunningSetGuard::new(running_tests, test_id.clone());
                 let report = match parsed {
                     Ok(job) => test_openstack(&job, &deps).await,
@@ -1069,7 +1085,8 @@ impl AgentlessCoordinator {
             let client = self.client.clone();
             let deps = Arc::clone(&deps);
             let running_set = Arc::clone(&self.running_openstack_api_checks);
-            let handle = tokio::spawn(async move {
+            let what = format!("OpenStack API check {check_id}");
+            let handle = start(what, async move {
                 let _running_guard = RunningSetGuard::new(running_set, check_id.clone());
                 let (settings_version, result) = match parsed {
                     Ok(job) => (
@@ -1128,7 +1145,8 @@ impl AgentlessCoordinator {
             let client = self.client.clone();
             let deps = Arc::clone(&deps);
             let running_set = Arc::clone(&self.running_openstack_lifecycle_checks);
-            let handle = tokio::spawn(async move {
+            let what = format!("OpenStack lifecycle check {check_id}");
+            let handle = start(what, async move {
                 let _running_guard = RunningSetGuard::new(running_set, check_id.clone());
                 let (settings_version, runs) = match parsed {
                     Ok(job) => {
@@ -1423,6 +1441,7 @@ mod tests {
     use super::*;
     use crate::host::ssh::{SshCommandExecutor, SshExecResult};
     use crate::host::types::HostCollectionCredentials;
+    use crate::monitors::sql::fakes::{self, script, Answer, FakeColumn};
     use crate::openstack::client::SystemOpenStackClock;
     use crate::openstack::keystone::{OpenStackBackoffMemory, OpenStackCollectorMemory};
     use crate::openstack::transport::{
@@ -1433,7 +1452,7 @@ mod tests {
         StorageArrayHttpRequest, StorageArrayHttpResponse, StorageArrayTransport,
         StorageArrayTransportError,
     };
-    use crate::test_support::{decode_json_body, serve};
+    use crate::test_support::{capture_logs, decode_json_body, serve};
     use crate::vmware::tls::{
         VSphereHttpRequest, VSphereHttpResponse, VSphereTransport, VSphereTransportError,
     };
@@ -2171,6 +2190,93 @@ mod tests {
             json!("The probe has no environment variable LEGACY_PG_CONN.")
         );
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_a_database_driver_cannot_read_ends_that_store_alone() -> TestResult {
+        let column = FakeColumn::pg("table_schema", 25);
+        let first = fakes::postgres(script(vec![("SELECT", Answer::Unreadable(column))])).await?;
+        // An empty database.
+        let second = fakes::postgres(script(Vec::new())).await?;
+        let store = |id: &str, variable: &str| {
+            json!({
+                "dataStoreId": id,
+                "kind": "Postgres",
+                "engine": "postgresql",
+                "probeConnectionVariable": variable,
+            })
+        };
+        let stores = json!({ "stores": [
+            store("store-1", "FIRST_STORE"),
+            store("store-2", "SECOND_STORE"),
+        ] });
+        let reports: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let hands_out = || {
+            let stores = stores.clone();
+            post(move || async move { Json(stores) })
+        };
+        let is_told = || {
+            let reports = Arc::clone(&reports);
+            post(move |Json(body): Json<Value>| async move {
+                reports.lock().push(body);
+                Json(json!({ "accepted": true }))
+            })
+        };
+        let app = Router::new()
+            .route("/probe-ingest/probe/data-security/work", hands_out())
+            .route("/probe-ingest/probe/data-security/result", is_told())
+            .route("/probe-ingest/probe/data-observability/work", hands_out())
+            .route("/probe-ingest/probe/data-observability/result", is_told());
+        let base = format!("http://{}", serve(app).await?);
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", base.as_str()),
+            ("PROBE_ID", "probe-stores"),
+            ("PROBE_KEY", "a-strong-random-key-stores"),
+        ]);
+        let cfg = ProbeConfig::from_env(&env, None)?;
+        let client = ProbeApiClient::new(&cfg)?;
+        let coord = AgentlessCoordinator::new(
+            cfg,
+            client,
+            ProbePendingWorkGate::new(),
+            ServerBusyTracker::new(),
+        );
+        let (first_port, second_port) = (first.addr.port(), second.addr.port());
+        let connections = move |name: &str| {
+            let port = match name {
+                "FIRST_STORE" => first_port,
+                "SECOND_STORE" => second_port,
+                _ => return None,
+            };
+            Some(format!("postgres://reader@127.0.0.1:{port}/app"))
+        };
+        assert_eq!(coord.poll_data_security_once(1_000, &connections).await?, 2);
+        let collected = coord.poll_data_observability_once(1_000, &connections);
+        assert_eq!(collected.await?, 2);
+        let not_read = "The probe could not read this store because of an error in OneUptime's \
+                        own code. The error is in the probe's log: please report it.";
+        let reports = reports.lock().clone();
+        let said: Vec<_> = reports
+            .iter()
+            .map(|report| (report["dataStoreId"].as_str(), report["error"].as_str()))
+            .collect();
+        let of_one_job = [(Some("store-1"), Some(not_read)), (Some("store-2"), None)];
+        assert_eq!(said, [of_one_job, of_one_job].concat());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_error_in_the_code_of_a_collection_ends_it_alone() -> TestResult {
+        let (logs, _guard) = capture_logs();
+        let what = "The collection of host host-1".to_string();
+        start(what, async {
+            std::panic::resume_unwind(Box::new("index out of bounds"))
+        })
+        .await?;
+        let said = "The collection of host host-1 was ended by an error in OneUptime's code: \
+                    index out of bounds";
+        assert_eq!(logs.count(said), 1, "{logs:?}");
         Ok(())
     }
 

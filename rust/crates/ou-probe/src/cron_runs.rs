@@ -5,12 +5,13 @@
 //! Counted as Node counted them: the heartbeat's tick fails when the heartbeat does
 //! (`Basic:Alive` rethrows), and the page's `OneUptimeCronFailing` alert reads that; every
 //! other job logs its failure and carries on, as the probe does here too, so its tick ends as
-//! a success either way.
+//! a success either way, unless an error in the probe's own code ended it.
 
 use std::future::Future;
 use std::time::Instant;
 
 use ou_runtime::app_metrics::cron::{record_run, Outcome, Runner};
+use ou_runtime::faults::{self, Panicked};
 
 /// The heartbeat (`Jobs/Alive.ts`).
 pub const ALIVE: &str = "Basic:Alive";
@@ -65,25 +66,36 @@ pub async fn counted<T, E>(job: &str, tick: impl Future<Output = Result<T, E>>) 
 }
 
 /// Runs one tick of the probe's scheduled job `job`, which logs its failure and carries on, and
-/// counts it as a success with how long it took, as Node counted it. Counted only where Node's
+/// counts it as a success with how long it took, as Node counted it. One that an error in the
+/// probe's own code ended is a failure, and ends nothing but itself. Counted only where Node's
 /// probe scheduled the job (`scheduled`): packet captures where they are on, the collections
 /// that take customers' credentials where a probe may hold them. The tick runs either way.
-pub async fn counted_carrying_on<T, E>(
+pub async fn counted_carrying_on<T, E: From<Panicked>>(
     scheduled: bool,
     job: &str,
     tick: impl Future<Output = Result<T, E>>,
 ) -> Result<T, E> {
     let started = Instant::now();
-    let result = tick.await;
+    let ran = faults::caught(tick).await;
     if scheduled {
-        record_run(job, Runner::Timer, Outcome::Success, started.elapsed());
+        let outcome = if ran.is_ok() {
+            Outcome::Success
+        } else {
+            Outcome::Error
+        };
+        record_run(job, Runner::Timer, outcome, started.elapsed());
     }
-    result
+    ran.unwrap_or_else(|panicked| {
+        let why = panicked.with_place();
+        tracing::error!("{job} was ended by {why}. It runs again when it is due.");
+        Err(panicked.into())
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::client::ProbeClientError;
     use ou_runtime::app_metrics::cron;
 
     fn of(job: &'static str, outcome: &'static str) -> [(&'static str, &'static str); 3] {
@@ -111,19 +123,38 @@ mod tests {
     #[tokio::test]
     async fn a_tick_that_carries_on_from_its_failure_is_a_success_where_node_scheduled_it() {
         let job = "Probe:TestCarryingOnTick";
-        let failed: Result<usize, String> =
-            counted_carrying_on(true, job, async { Err("refused".to_string()) }).await;
+        let refused = || ProbeClientError::Transport("refused".to_string());
+        let failed: Result<usize, ProbeClientError> =
+            counted_carrying_on(true, job, async { Err(refused()) }).await;
         // What the tick says is what it said: only the count is Node's.
-        assert_eq!(failed, Err("refused".to_string()));
+        assert!(
+            matches!(&failed, Err(ProbeClientError::Transport(said)) if said == "refused"),
+            "{failed:?}"
+        );
         assert_eq!(cron::RUN_COUNT.sum_of(&of(job, "success")), 1.0);
         assert_eq!(cron::RUN_COUNT.sum_of(&of(job, "error")), 0.0);
         assert_eq!(cron::RUN_DURATION.count_of(&of(job, "success")), 1);
 
         // Where Node did not schedule the job, the tick runs uncounted.
         let unscheduled = "Probe:TestUnscheduledTick";
-        let ran: Result<usize, String> =
+        let ran: Result<usize, ProbeClientError> =
             counted_carrying_on(false, unscheduled, async { Ok(1) }).await;
-        assert_eq!(ran, Ok(1));
+        assert!(matches!(ran, Ok(1)), "{ran:?}");
         assert_eq!(cron::RUN_COUNT.sum_of(&of(unscheduled, "success")), 0.0);
+    }
+
+    #[tokio::test]
+    async fn a_tick_that_an_error_in_the_probe_s_code_ended_is_a_failure_of_its_own() {
+        let job = "Probe:TestPanickingTick";
+        let ended: Result<usize, ProbeClientError> = counted_carrying_on(true, job, async {
+            std::panic::resume_unwind(Box::new("index out of bounds"))
+        })
+        .await;
+        assert_eq!(
+            ended.map_err(|error| error.to_string()),
+            Err("an error in OneUptime's code: index out of bounds".to_string())
+        );
+        assert_eq!(cron::RUN_COUNT.sum_of(&of(job, "success")), 0.0);
+        assert_eq!(cron::RUN_COUNT.sum_of(&of(job, "error")), 1.0);
     }
 }

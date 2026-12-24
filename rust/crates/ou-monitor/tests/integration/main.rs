@@ -8,6 +8,7 @@ mod answered_bodies;
 mod attribute_filters;
 mod check_windows;
 mod checks_at_once;
+mod checks_not_run;
 mod claimed_monitor;
 mod complete_monitoring;
 mod coverage_criteria_and_telemetry;

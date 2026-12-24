@@ -19,8 +19,10 @@ use crate::trusted_ca::TrustedCas;
 use chrono::Utc;
 use futures::future::{BoxFuture, FutureExt, Shared};
 use ou_http_kit::SsrfPolicy;
+use ou_runtime::faults;
 use parking_lot::Mutex;
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -98,7 +100,7 @@ struct ReferenceSites {
 struct RoundInProgress {
     started_at: Instant,
     id: u64,
-    verdict: Shared<BoxFuture<'static, ReferenceSitesVerdict>>,
+    verdict: Shared<BoxFuture<'static, Option<ReferenceSitesVerdict>>>,
 }
 
 /// What is known for a protocol.
@@ -278,7 +280,8 @@ impl OnlineCheck {
 
     async fn check(&self, protocol: OnlineCheckProtocol) -> bool {
         if self.on_cloud {
-            return self.ask_references(protocol).await.is_online;
+            let verdict = self.ask_references(protocol).await;
+            return verdict.is_none_or(|verdict| verdict.is_online);
         }
         // The sites are asked outside the check that failed (`outsideAnyCheck`): the time left
         // to it does not cut their attempts short.
@@ -287,13 +290,14 @@ impl OnlineCheck {
             tokio::spawn(async move { asking.check_website_references().await })
                 .await
                 .ok()
+                .flatten()
         };
         self.egress.can_report_failed_check(ask_websites).await
     }
 
     /// Whether a reference site answers a request (`checkWebsiteReferences`), and why none
-    /// did.
-    pub(crate) async fn check_website_references(&self) -> ReferenceSitesVerdict {
+    /// did. `None` when an error in the probe's own code ended the asking.
+    pub(crate) async fn check_website_references(&self) -> Option<ReferenceSitesVerdict> {
         self.ask_references(OnlineCheckProtocol::Website).await
     }
 
@@ -304,8 +308,9 @@ impl OnlineCheck {
         ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             ticks.tick().await;
-            let verdict = self.check_website_references().await;
-            self.egress.record(&verdict, Utc::now());
+            if let Some(verdict) = self.check_website_references().await {
+                self.egress.record(&verdict, Utc::now());
+            }
         }
     }
 
@@ -315,15 +320,25 @@ impl OnlineCheck {
     }
 
     /// Asks the sites over `protocol` (`askReferences`), or shares a round already asking.
-    async fn ask_references(&self, protocol: OnlineCheckProtocol) -> ReferenceSitesVerdict {
-        let sites = &self.reference_sites;
+    async fn ask_references(&self, protocol: OnlineCheckProtocol) -> Option<ReferenceSitesVerdict> {
+        let sites = Arc::clone(&self.reference_sites);
+        let ask = async move { ask_sites(&sites, protocol).await };
+        self.share_round(protocol, ask).await
+    }
+
+    /// What `ask` finds of the sites, or the round that already asks them over `protocol`.
+    async fn share_round(
+        &self,
+        protocol: OnlineCheckProtocol,
+        ask: impl Future<Output = ReferenceSitesVerdict> + Send + 'static,
+    ) -> Option<ReferenceSitesVerdict> {
         let verdict = {
             let mut book = self.book.lock();
             let now = book.now();
             let state = book.protocols.entry(protocol).or_default();
             if let Some(online_at) = state.last_online_at {
                 if now.duration_since(online_at) < POSITIVE_TTL {
-                    return ReferenceSitesVerdict::ONLINE;
+                    return Some(ReferenceSitesVerdict::ONLINE);
                 }
                 state.last_online_at = None;
             }
@@ -333,10 +348,9 @@ impl OnlineCheck {
                 }
                 _ => {
                     let id = self.next_round.fetch_add(1, Ordering::Relaxed);
-                    let verdict =
-                        ask_round(Arc::clone(sites), protocol, Arc::clone(&self.book), id)
-                            .boxed()
-                            .shared();
+                    let verdict = ask_round(ask, protocol, Arc::clone(&self.book), id)
+                        .boxed()
+                        .shared();
                     state.in_progress = Some(RoundInProgress {
                         started_at: now,
                         id,
@@ -356,15 +370,33 @@ impl OnlineCheck {
     }
 }
 
-/// Asks the sites in turn until one answers, and records the answer if the round is still
-/// the protocol's current one: a newer round may have replaced one that ran too long. A site
-/// that does not answer says why, if it can.
+/// Runs `ask`, and records its answer if the round is still the protocol's current one: a newer
+/// round may have replaced one that ran too long. `None` when an error in the probe's own code
+/// ended it: the checks that share it go on, and the next one asks again.
 async fn ask_round(
-    sites: Arc<ReferenceSites>,
+    ask: impl Future<Output = ReferenceSitesVerdict>,
     protocol: OnlineCheckProtocol,
     book: SharedBook,
     id: u64,
-) -> ReferenceSitesVerdict {
+) -> Option<ReferenceSitesVerdict> {
+    let verdict = faults::caught(ask).await.ok();
+    let online = verdict.as_ref().is_some_and(|verdict| verdict.is_online);
+    let mut book = book.lock();
+    let now = book.now();
+    let state = book.protocols.entry(protocol).or_default();
+    if state
+        .in_progress
+        .as_ref()
+        .is_some_and(|round| round.id == id)
+    {
+        state.in_progress = None;
+        state.last_online_at = online.then_some(now);
+    }
+    verdict
+}
+
+/// Asks the sites in turn until one answers. A site that does not answer says why, if it can.
+async fn ask_sites(sites: &ReferenceSites, protocol: OnlineCheckProtocol) -> ReferenceSitesVerdict {
     let asks: Vec<(String, BoxFuture<'_, Result<(), String>>)> = match protocol {
         OnlineCheckProtocol::Website => sites
             .websites
@@ -372,7 +404,7 @@ async fn ask_round(
             .map(|site| {
                 // The TS probe names a site by its domain.
                 let name = site.strip_prefix("https://").unwrap_or(site).to_string();
-                (name, ask_site(&sites, site).boxed())
+                (name, ask_site(sites, site).boxed())
             })
             .collect(),
         OnlineCheckProtocol::Ping => sites
@@ -417,18 +449,6 @@ async fn ask_round(
             &cause
         };
         verdict.error = Some(format!("{site}: {cause}"));
-    }
-    let online = verdict.is_online;
-    let mut book = book.lock();
-    let now = book.now();
-    let state = book.protocols.entry(protocol).or_default();
-    if state
-        .in_progress
-        .as_ref()
-        .is_some_and(|round| round.id == id)
-    {
-        state.in_progress = None;
-        state.last_online_at = online.then_some(now);
     }
     verdict
 }
@@ -734,6 +754,20 @@ mod tests {
         assert!(first && second);
         assert_eq!(visits.load(Ordering::SeqCst), 1);
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_round_that_an_error_in_the_probe_s_code_ended_says_nothing() {
+        // No sites to ask: none answers.
+        let check = OnlineCheck::asking(Vec::new());
+        let ended = check.share_round(OnlineCheckProtocol::Website, async {
+            tokio::task::yield_now().await;
+            std::panic::resume_unwind(Box::new("index out of bounds"))
+        });
+        // The failed check that shares the round is reported, and the next one asks again.
+        let (ended, is_reported) = tokio::join!(ended, check.can_probe_website_monitors());
+        assert_eq!((ended, is_reported), (None, true));
+        assert!(!check.can_probe_website_monitors().await);
     }
 
     #[tokio::test]
