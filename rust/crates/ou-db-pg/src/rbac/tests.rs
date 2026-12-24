@@ -2398,6 +2398,89 @@ fn merged_column_lists_allow_rule_actor_and_working_hours_columns(
     Ok(())
 }
 
+/// When a related record was made and last changed is read by who may read that record (#17317).
+/// Its ID is read by everybody who reads the relation.
+#[test]
+fn a_related_records_times_are_read_by_who_may_read_the_record(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let rbac = RbacEngine::new();
+    let held_by_everybody = [
+        "Public",
+        "User",
+        "CurrentUser",
+        "UnAuthorizedSsoUser",
+        "ProjectUser",
+        "ProjectApiKey",
+    ];
+    let mut relations = 0;
+    for table in ou_schema_ir::pg_tables() {
+        for relation in table.relations() {
+            let Some(target) = target_table_of(relation) else {
+                continue;
+            };
+            let of_target = target.read_permissions();
+            let of_relation =
+                effective_relation_permissions(table, relation, DatabaseRequestType::Read);
+            let of_the_relation_alone = of_relation
+                .iter()
+                .find(|reader| !of_target.contains(reader) && !held_by_everybody.contains(reader));
+            let (Some(relation_reader), Some(target_reader)) =
+                (of_the_relation_alone, of_target.first())
+            else {
+                continue;
+            };
+            if of_target
+                .iter()
+                .any(|reader| held_by_everybody.contains(reader))
+            {
+                continue;
+            }
+            relations += 1;
+            let name = relation.property_name;
+            let place = format!("{}.{name}", table.table_name);
+            let permissions = [relation_reader, target_reader].map(|p| UserPermission::allow(*p));
+            let relation_alone = user_with_perms(P1, permissions[..1].to_vec());
+            let both = user_with_perms(P1, permissions.to_vec());
+            let check = |props: &InteractionProps, column: &str| {
+                let held = RbacEngine::held_permissions_for(props, Some(P1));
+                let select = object(json!({ name: { column: true } }));
+                rbac.check_select_permission(table, &select, props, &held)
+                    .map(|_| ())
+            };
+            assert_eq!(check(&relation_alone, "_id"), Ok(()), "{place}");
+            let times = ["createdAt", "updatedAt", "deletedAt", "version"];
+            for time in times {
+                let refused = check(&relation_alone, time)
+                    .err()
+                    .ok_or_else(|| place.clone())?;
+                assert!(matches!(refused, DbError::NotAuthorized(_)), "{refused:?}");
+                let words = format!("You do not have permissions to read {time} of ");
+                assert!(
+                    refused.to_string().starts_with(&words),
+                    "{place}: {refused}"
+                );
+                assert_eq!(check(&both, time), Ok(()), "{place}.{time}");
+            }
+            let all: Map<String, Value> = times
+                .iter()
+                .chain(&["_id"])
+                .map(|column| (column.to_string(), json!(true)))
+                .collect();
+            let select = object(json!({ name: all }));
+            let kept = rbac.without_unreadable_columns(table, &select, &relation_alone);
+            assert_eq!(
+                Value::Object(kept),
+                json!({ name: { "_id": true } }),
+                "{place}"
+            );
+            let kept = rbac.without_unreadable_columns(table, &select, &both);
+            assert_eq!(kept, select, "{place}");
+        }
+    }
+    assert!(relations > 700, "{relations} relations");
+    Ok(())
+}
+
 #[test]
 fn relation_read_rules_honor_can_read_on_relation_query_and_column_readers(
 ) -> Result<(), Box<dyn std::error::Error>> {
