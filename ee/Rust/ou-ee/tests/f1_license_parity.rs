@@ -574,6 +574,7 @@ fn marketplace(
         verification,
         source: LicenseTokenSource::None,
         reason: Some("marketplace".to_string()),
+        message: None,
         company_name: None,
         user_limit: None,
         is_evaluation: false,
