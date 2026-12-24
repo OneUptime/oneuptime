@@ -17,6 +17,7 @@ use crate::live_notifications::{
     DispatchChannel, LaterRule, LiveNotificationDispatcher, LoadedPageRow,
     WAITING_FOR_LATER_RULES_MESSAGE,
 };
+use crate::paging_feed::text::read_merged_line;
 use crate::policy_runs::execute_pending::{
     record_lifecycle_state, PendingRecordKind, RecordLifecycleState,
 };
@@ -33,9 +34,10 @@ use ou_delivery_ledger::timing::{self, ScheduledSendMoment};
 use ou_notifications::email_store::STUCK_NOTIFICATION_STATUS_MESSAGE;
 use ou_notifications::rules::{
     evaluate_merged_page_standing, get_due_rule_execution, get_first_owed_rule_execution,
-    get_repeat_claim_key, get_rule_execution_due_after_minutes, is_rule_for_severity,
-    is_rule_fully_executed, OnCallMergedPageStanding, OnCallRuleClaimInFlight, OnCallRunDescriptor,
-    PolicyRunStatus, UserNotificationEventType, UserOnCallPageRecord, UserOnCallPageStatus,
+    get_on_call_page_cover_name, get_on_call_page_merge_taken_over_message, get_repeat_claim_key,
+    get_rule_execution_due_after_minutes, is_rule_for_severity, is_rule_fully_executed,
+    OnCallMergedPageStanding, OnCallRuleClaimInFlight, OnCallRunDescriptor, PolicyRunStatus,
+    UserNotificationEventType, UserOnCallPageRecord, UserOnCallPageStatus,
     ON_CALL_RULE_CLAIM_CACHE_NAMESPACE, ON_CALL_RULE_CLAIM_SETTLE_AFTER_SECS,
 };
 use ou_runtime::app_metrics::notification::SendSchedule;
@@ -195,17 +197,15 @@ fn parse_page_status(raw: &str) -> UserOnCallPageStatus {
     }
 }
 
-fn parse_policy_run_status(raw: &str) -> PolicyRunStatus {
-    match raw {
-        "Scheduled" => PolicyRunStatus::Scheduled,
-        "Started" => PolicyRunStatus::Started,
-        "Executing" => PolicyRunStatus::Executing,
-        "Acknowledged" => PolicyRunStatus::Acknowledged,
-        "Execution Completed" | "Execution Completed - No One Notified" => {
-            PolicyRunStatus::Completed
-        }
-        "Error" => PolicyRunStatus::Error,
-        _ => PolicyRunStatus::Executing,
+/// Whether a run is still paging, of the status it has: one that is gone, or waits for its
+/// hours, is not (`PAGING_RUN_STATUSES`).
+fn run_status_of(status: Option<&str>) -> PolicyRunStatus {
+    match status {
+        Some("Scheduled") => PolicyRunStatus::Scheduled,
+        Some("Started") => PolicyRunStatus::Started,
+        Some("Executing") => PolicyRunStatus::Executing,
+        Some("Error") => PolicyRunStatus::Error,
+        _ => PolicyRunStatus::Completed,
     }
 }
 
