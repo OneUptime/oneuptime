@@ -146,6 +146,32 @@ impl DataTypeNamer {
         }
     }
 
+    /// The ids of the type somebody calls `text` (`findIds`): a built-in type by its id or its
+    /// name, in any case; a project's own by its id, or every one of that name. None when no type
+    /// this names is called so.
+    pub fn find_ids(&self, text: &str) -> Vec<String> {
+        let text = ou_database_agent::js::js_trim(text);
+        let wanted = text.to_lowercase();
+        if let Some(info) = DATA_TYPE_CATALOG
+            .iter()
+            .find(|info| info.id == wanted || info.name.to_lowercase() == wanted)
+        {
+            return vec![info.id.to_string()];
+        }
+        if text.starts_with(CUSTOM_DATA_TYPE_ID_PREFIX) {
+            return vec![text.to_string()];
+        }
+        let mut own: Vec<String> = self
+            .custom
+            .iter()
+            .flatten()
+            .filter(|(_, name)| ou_database_agent::js::js_trim(name).to_lowercase() == wanted)
+            .map(|(id, _)| id.clone())
+            .collect();
+        own.sort();
+        own
+    }
+
     /// `namesOf`: the names of `data_type_ids`, each once, in their order.
     pub fn names_of(&self, data_type_ids: &[String]) -> Vec<String> {
         let mut names: Vec<String> = Vec::new();

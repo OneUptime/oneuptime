@@ -47,7 +47,7 @@ pub struct FixRequest {
 const LEFT_OUT_TO_FIT: [&str; 2] = ["terraform", "cli"];
 
 /// `getCheckRemediation`'s key: the store's kind first, then its provider, then `default`.
-fn remediation_key(check_id: &str, kind: &str) -> Option<&'static str> {
+pub(crate) fn remediation_key(check_id: &str, kind: &str) -> Option<&'static str> {
     let texts = CHECK_TEXTS.iter().find(|texts| texts.id == check_id)?;
     let has = |key: &str| {
         texts

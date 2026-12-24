@@ -49,6 +49,34 @@ pub struct SharedRead<'a> {
     pub arguments: &'a Map<String, Value>,
 }
 
+/// The answer of a read that was refused: what the model is told, and why.
+pub fn refused(text: String, why: String) -> ToolExecutionOutcome {
+    ToolExecutionOutcome {
+        success: false,
+        text,
+        row_count: None,
+        error_message: Some(why),
+        details: None,
+    }
+}
+
+/// The answer of a tool of a product that is switched off on this server, `message` saying which
+/// it is and who can switch it on (Node's `AIToolbox.executeTool`).
+pub fn product_is_off(message: String) -> ToolExecutionOutcome {
+    refused(
+        format!("Not done: {message} Do not retry it, and do not offer to set it up another way. Tell the user plainly that it was not done, and who can switch it on."),
+        message,
+    )
+}
+
+/// The answer of a tool whose reader may not have what it was asked for, `message` saying why.
+pub fn not_allowed(tool_name: &str, message: String) -> ToolExecutionOutcome {
+    refused(
+        format!("Refused: {tool_name} was not allowed for the current user. {message} Do not retry it. Tell the user plainly that it was not done, and why."),
+        message,
+    )
+}
+
 /// What answers the shared reads.
 #[async_trait]
 pub trait SharedToolReader: Send + Sync + std::fmt::Debug {

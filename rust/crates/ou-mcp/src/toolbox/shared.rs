@@ -6,9 +6,13 @@
 //! An MCP client's credential goes with every request for telemetry. Nobody has one here: the
 //! same routes are asked in this process for whoever reads ([`AnalyticsReads`]).
 
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use ou_ai::setup_actions::permission_refusal;
-use ou_ai::shared_tool_reads::{SharedRead, SharedToolReader, NOT_READ_HERE};
+use ou_ai::shared_tool_reads::{
+    not_allowed, product_is_off, refused, SharedRead, SharedToolReader, NOT_READ_HERE,
+};
 use ou_ai::{ReadDetails, ToolExecutionOutcome};
 use ou_analytics_api::in_process::AnalyticsReads;
 use ou_db_pg::rbac::RbacEngine;
@@ -30,6 +34,7 @@ pub struct SharedToolReads {
     products: Option<ServerProducts>,
     telemetry: Option<AnalyticsReads>,
     status_pages: Option<StatusPageAddresses>,
+    others: Option<Arc<dyn SharedToolReader>>,
 }
 
 impl SharedToolReads {
@@ -55,6 +60,14 @@ impl SharedToolReads {
     #[must_use]
     pub fn with_status_pages(mut self, addresses: StatusPageAddresses) -> Self {
         self.status_pages = Some(addresses);
+        self
+    }
+
+    /// Leaves the tools this crate does not have to `others`: what stands on another domain's own
+    /// words is read there. They read in the same project, as the same person, and only read.
+    #[must_use]
+    pub fn with_reads_of(mut self, others: Arc<dyn SharedToolReader>) -> Self {
+        self.others = Some(others);
         self
     }
 
@@ -164,25 +177,18 @@ fn found(tool: &Tool, title: &str, output: ToolOutput) -> ToolExecutionOutcome {
     }
 }
 
-/// A tool that was refused: what the model is told, and why.
-fn refused(text: String, why: String) -> ToolExecutionOutcome {
-    ToolExecutionOutcome {
-        success: false,
-        text,
-        row_count: None,
-        error_message: Some(why),
-        details: None,
-    }
-}
-
 #[async_trait]
 impl SharedToolReader for SharedToolReads {
     async fn read(&self, read: SharedRead<'_>) -> Result<ToolExecutionOutcome, String> {
         let name = read.tool_name;
-        let Some((tool, title, taken)) = asked(name, read.arguments) else {
-            return Err(NOT_READ_HERE.to_owned());
-        };
         let caller = caller_in(read.project_id, read.props);
+        let Some((tool, title, taken)) = asked(name, read.arguments) else {
+            let Some(others) = &self.others else {
+                return Err(NOT_READ_HERE.to_owned());
+            };
+            let props = &caller.props;
+            return others.read(SharedRead { props, ..read }).await;
+        };
         let telemetry = self.telemetry_for(&read, &caller);
         let toolbox = Toolbox {
             service: read.service,
@@ -207,17 +213,10 @@ impl SharedToolReader for SharedToolReads {
                 let (text, _) = permission_refusal(name, &held, &groups);
                 Ok(refused(text, format!("Permission denied for tool: {name}")))
             }
-            Err(NotRun::ProductOff(message)) => Ok(refused(
-                format!("Not done: {message} Do not retry it, and do not offer to set it up another way. Tell the user plainly that it was not done, and who can switch it on."),
-                message,
-            )),
-            Err(NotRun::Failed(error)) if error.refusal.is_some() => Ok(refused(
-                format!(
-                    "Refused: {name} was not allowed for the current user. {} Do not retry it. Tell the user plainly that it was not done, and why.",
-                    error.message
-                ),
-                error.message,
-            )),
+            Err(NotRun::ProductOff(message)) => Ok(product_is_off(message)),
+            Err(NotRun::Failed(error)) if error.refusal.is_some() => {
+                Ok(not_allowed(name, error.message))
+            }
             Err(NotRun::Failed(error)) => Err(error.message),
         }
     }
