@@ -19,7 +19,7 @@ pub(crate) fn notification_text(blocks: &[PostBlock]) -> Option<String> {
     blocks
         .iter()
         .filter_map(|block| match block {
-            PostBlock::Header(text) | PostBlock::Markdown(text) => Some(first_line(text)),
+            PostBlock::Header(text) | PostBlock::Markdown(text) => Some(notification_line(text)),
             PostBlock::Context(_)
             | PostBlock::Buttons(_)
             | PostBlock::LinkButton { .. }
@@ -28,7 +28,8 @@ pub(crate) fn notification_text(blocks: &[PostBlock]) -> Option<String> {
         .find(|line| !line.is_empty())
 }
 
-fn first_line(markdown: &str) -> String {
+/// [`notification_text`] of a message that is all Markdown; empty when it says nothing in words.
+pub fn notification_line(markdown: &str) -> String {
     let mut paragraphs =
         first_paragraphs(cut_to_length(markdown, MAX_MARKDOWN_READ), 2).into_iter();
     let mut line = paragraphs.next().unwrap_or_default();
