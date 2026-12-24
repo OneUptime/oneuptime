@@ -14,11 +14,17 @@
 mod codec;
 #[cfg(test)]
 mod coverage_tests;
+mod fibre_channel;
 mod inventory_and_walk;
+mod port_names;
 mod session;
+#[cfg(test)]
+mod switch_tests;
+mod table_rows;
 #[cfg(test)]
 mod tests;
 mod topology;
+mod transceivers;
 mod value_text;
 
 pub use codec::*;
@@ -196,7 +202,7 @@ pub fn parse_snmp_v3_priv_protocol(raw: &str) -> Result<SnmpV3PrivProtocol, Stri
 }
 
 /// Decoded ASN.1 BER value matching `SnmpDataType`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum SnmpValue {
     /// ASN.1 BOOLEAN.
     Boolean(bool),

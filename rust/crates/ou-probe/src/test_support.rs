@@ -1,8 +1,9 @@
 //! Shared helpers for `ou-probe` unit tests.
 
 use crate::monitors::snmp::{
-    compare_oid_str, decode_snmp_message, encode_snmp_v1_v2c_message, SnmpValue, SnmpVarbind,
-    PDU_GET_BULK_REQUEST, PDU_GET_NEXT_REQUEST, PDU_GET_REQUEST, PDU_GET_RESPONSE,
+    compare_oid_str, decode_snmp_message, encode_snmp_v1_v2c_message, oid_is_under, SnmpMessage,
+    SnmpValue, SnmpVarbind, PDU_GET_BULK_REQUEST, PDU_GET_NEXT_REQUEST, PDU_GET_REQUEST,
+    PDU_GET_RESPONSE,
 };
 use parking_lot::Mutex;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -51,64 +52,168 @@ pub(crate) async fn spawn_mock_snmp_walk_agent(
                 recv = sock.recv_from(&mut buf) => {
                     let Ok((len, peer)) = recv else { break };
                     let Ok(req) = decode_snmp_message(&buf[..len]) else { continue };
-                    let reply_vbs = match req.pdu_tag {
-                        PDU_GET_REQUEST => req
-                            .varbinds
-                            .iter()
-                            .map(|asked| {
-                                tree.iter()
-                                    .find(|vb| vb.oid == asked.oid)
-                                    .cloned()
-                                    .unwrap_or(SnmpVarbind {
-                                        oid: asked.oid.clone(),
-                                        value: SnmpValue::NoSuchObject,
-                                    })
-                            })
-                            .collect::<Vec<_>>(),
-                        PDU_GET_NEXT_REQUEST | PDU_GET_BULK_REQUEST => {
-                            let start_oid = req
-                                .varbinds
-                                .first()
-                                .map(|vb| vb.oid.as_str())
-                                .unwrap_or_default();
-                            let count = if req.pdu_tag == PDU_GET_BULK_REQUEST {
-                                usize::try_from(req.error_index.max(1)).unwrap_or(1)
-                            } else {
-                                1
-                            };
-                            let mut matched: Vec<SnmpVarbind> = tree
-                                .iter()
-                                .filter(|vb| compare_oid_str(&vb.oid, start_oid) == std::cmp::Ordering::Greater)
-                                .take(count)
-                                .cloned()
-                                .collect();
-                            if matched.is_empty() {
-                                matched.push(SnmpVarbind {
-                                    oid: start_oid.to_string(),
-                                    value: SnmpValue::EndOfMibView,
-                                });
-                            }
-                            matched
-                        }
-                        _ => Vec::new(),
-                    };
-                    let community = req.community.as_deref().unwrap_or("public");
-                    if let Ok(encoded) = encode_snmp_v1_v2c_message(
-                        req.version,
-                        community,
-                        PDU_GET_RESPONSE,
-                        req.request_id,
-                        0,
-                        0,
-                        &reply_vbs,
-                    ) {
-                        let _ = sock.send_to(&encoded, peer).await;
+                    if let Some(reply) = snmp_answer(&tree, &req) {
+                        let _ = sock.send_to(&reply, peer).await;
                     }
                 }
             }
         }
     });
     Ok((addr, handle, stop_tx))
+}
+
+/// What an agent that holds `tree` answers.
+fn snmp_answer(tree: &[SnmpVarbind], request: &SnmpMessage) -> Option<Vec<u8>> {
+    let varbinds = match request.pdu_tag {
+        PDU_GET_REQUEST => request
+            .varbinds
+            .iter()
+            .map(|asked| {
+                let held = tree.iter().find(|held| held.oid == asked.oid);
+                held.cloned().unwrap_or(SnmpVarbind {
+                    oid: asked.oid.clone(),
+                    value: SnmpValue::NoSuchObject,
+                })
+            })
+            .collect(),
+        PDU_GET_NEXT_REQUEST | PDU_GET_BULK_REQUEST => {
+            let from = request.varbinds.first()?.oid.as_str();
+            let count = if request.pdu_tag == PDU_GET_BULK_REQUEST {
+                usize::try_from(request.error_index.max(1)).ok()?
+            } else {
+                1
+            };
+            let is_next = |held: &&SnmpVarbind| compare_oid_str(&held.oid, from).is_gt();
+            let mut next: Vec<SnmpVarbind> =
+                tree.iter().filter(is_next).take(count).cloned().collect();
+            if next.is_empty() {
+                next.push(SnmpVarbind {
+                    oid: from.to_string(),
+                    value: SnmpValue::EndOfMibView,
+                });
+            }
+            next
+        }
+        _ => Vec::new(),
+    };
+    let community = request.community.as_deref().unwrap_or("public");
+    encode_snmp_v1_v2c_message(
+        request.version,
+        community,
+        PDU_GET_RESPONSE,
+        request.request_id,
+        0,
+        0,
+        &varbinds,
+    )
+    .ok()
+}
+
+/// An SNMP agent over v1 and v2c for tests of how a device is asked. It says what it was asked
+/// for, it can lose requests, and it can come to hold something else.
+pub(crate) struct SnmpAgent {
+    pub(crate) address: std::net::SocketAddr,
+    state: Arc<Mutex<SnmpAgentState>>,
+    serving: tokio::task::JoinHandle<()>,
+}
+
+#[derive(Default)]
+struct SnmpAgentState {
+    holds: Vec<SnmpVarbind>,
+    asked: Vec<String>,
+    lost: (String, usize),
+}
+
+impl SnmpAgent {
+    /// An agent that holds `tree`, sorted by OID.
+    pub(crate) async fn holding(tree: Vec<SnmpVarbind>) -> std::io::Result<Self> {
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
+        let address = socket.local_addr()?;
+        let state = Arc::new(Mutex::new(SnmpAgentState {
+            holds: tree,
+            ..SnmpAgentState::default()
+        }));
+        let of_agent = Arc::clone(&state);
+        let serving = tokio::spawn(async move {
+            let mut buffer = [0u8; 4096];
+            while let Ok((length, peer)) = socket.recv_from(&mut buffer).await {
+                let Ok(request) = decode_snmp_message(&buffer[..length]) else {
+                    continue;
+                };
+                let answer = of_agent.lock().answer(&request);
+                if let Some(answer) = answer {
+                    let _ = socket.send_to(&answer, peer).await;
+                }
+            }
+        });
+        Ok(Self {
+            address,
+            state,
+            serving,
+        })
+    }
+
+    pub(crate) fn hold(&self, tree: Vec<SnmpVarbind>) {
+        self.state.lock().holds = tree;
+    }
+
+    /// Loses this many of the next requests for something under `root`, and no others.
+    pub(crate) fn lose(&self, root: &str, requests: usize) {
+        self.state.lock().lost = (root.to_string(), requests);
+    }
+
+    /// What it was asked for since the last call, answered or not.
+    pub(crate) fn asked(&self) -> Vec<String> {
+        std::mem::take(&mut self.state.lock().asked)
+    }
+}
+
+impl Drop for SnmpAgent {
+    fn drop(&mut self) {
+        self.serving.abort();
+    }
+}
+
+impl SnmpAgentState {
+    fn answer(&mut self, request: &SnmpMessage) -> Option<Vec<u8>> {
+        let asked: Vec<String> = request.varbinds.iter().map(|it| it.oid.clone()).collect();
+        let (root, requests) = &mut self.lost;
+        let is_lost = *requests > 0 && asked.iter().any(|oid| oid_is_under(oid, root));
+        self.asked.extend(asked);
+        if is_lost {
+            *requests -= 1;
+            return None;
+        }
+        snmp_answer(&self.holds, request)
+    }
+}
+
+/// What a recorded agent holds: each object with its kind and its value, in the order of a walk.
+pub(crate) fn held(recorded: &serde_json::Value) -> Option<Vec<SnmpVarbind>> {
+    let mut tree = recorded
+        .as_array()?
+        .iter()
+        .map(|object| {
+            let number = object[2].as_i64();
+            let text = object[2].as_str();
+            let value = match object[1].as_str()? {
+                "Integer" => SnmpValue::Integer(number?),
+                "Gauge32" => SnmpValue::Gauge32(u32::try_from(number?).ok()?),
+                "Counter32" => SnmpValue::Counter32(u32::try_from(number?).ok()?),
+                "Counter64" => SnmpValue::Counter64(u64::try_from(number?).ok()?),
+                "TimeTicks" => SnmpValue::TimeTicks(u32::try_from(number?).ok()?),
+                "OID" => SnmpValue::ObjectIdentifier(text?.to_string()),
+                _ => SnmpValue::OctetString(match object[2]["hex"].as_str() {
+                    Some(bytes) => hex::decode(bytes).ok()?,
+                    None => text?.as_bytes().to_vec(),
+                }),
+            };
+            let oid = object[0].as_str()?.to_string();
+            Some(SnmpVarbind { oid, value })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    tree.sort_by(|a, b| compare_oid_str(&a.oid, &b.oid));
+    Some(tree)
 }
 
 /// Items recorded by a fake ingest endpoint.

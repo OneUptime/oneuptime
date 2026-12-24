@@ -1152,20 +1152,12 @@ mod tests {
             ("1.3.6.1.4.1.9.9.91.1.1.1.1.3.1001", SnmpValue::Integer(1)),
             ("1.3.6.1.4.1.9.9.91.1.1.1.1.4.1001", SnmpValue::Integer(-52)),
             ("1.3.6.1.4.1.9.9.91.1.1.1.1.5.1001", SnmpValue::Integer(1)),
-            // Brocade SW-MIB + FCMGMT-MIB
-            ("1.3.6.1.4.1.1588.2.1.1.1.6.2.1.3.16", SnmpValue::Integer(4)),
-            ("1.3.6.1.4.1.1588.2.1.1.1.6.2.1.4.16", SnmpValue::Integer(2)),
+            // CISCO-FC-FE-MIB
+            ("1.3.6.1.4.1.9.9.289.1.1.2.1.3.201", SnmpValue::Integer(4)),
+            ("1.3.6.1.4.1.9.9.289.1.1.2.1.7.201", SnmpValue::Integer(3)),
             (
-                "1.3.6.1.4.1.1588.2.1.1.1.6.2.1.37.16",
-                SnmpValue::OctetString(b"3/15".to_vec()),
-            ),
-            (
-                "1.3.6.1.4.1.1588.2.1.1.1.6.2.1.39.16",
-                SnmpValue::Integer(5),
-            ),
-            (
-                "1.3.6.1.3.94.4.5.1.40.1.16",
-                SnmpValue::OctetString(vec![0, 0, 0, 0, 0, 0, 0, 42]),
+                "1.3.6.1.4.1.9.9.289.1.2.1.1.6.201",
+                SnmpValue::Counter32(42),
             ),
         ];
 
@@ -1220,7 +1212,9 @@ mod tests {
                             }
                         } else {
                             let asked = req.varbinds.first().map(|v| v.oid.as_str()).unwrap_or("");
-                            if asked.starts_with("1.3.6.1.2.1.47.1.1.1.1") {
+                            // The revisions of the parts, which the read of the chassis and the
+                            // first read of its optics ask for.
+                            if asked.starts_with("1.3.6.1.2.1.47.1.1.1.1.8") {
                                 entity_walks_c.fetch_add(1, Ordering::SeqCst);
                             }
                             if let Some((next_oid, val)) = sorted_mib
@@ -1304,7 +1298,8 @@ mod tests {
             .fibre_channel
             .as_ref()
             .ok_or("expected fibre_channel metadata on interface 201")?;
-        assert_eq!(fc1.down_reason.as_deref(), Some("No light"));
+        assert_eq!(fc1.port_type.as_deref(), Some("E"));
+        assert_eq!(fc1.down_reason.as_deref(), Some("Hardware failure"));
         assert_eq!(
             fc1.counters.as_ref().and_then(|c| c.get("crcErrors")),
             Some(&42)
@@ -1333,7 +1328,7 @@ mod tests {
         assert_eq!(
             snmp2.transceivers.as_ref().map(Vec::len),
             Some(1),
-            "cached entity rows should still drive DOM transceiver collection"
+            "the optics are read again"
         );
         assert_eq!(
             entity_walks.load(Ordering::SeqCst),

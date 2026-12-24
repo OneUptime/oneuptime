@@ -2,67 +2,60 @@
 
 use super::*;
 
-/// Walks the 12 required `ifTable` columns and 5 optional `ifXTable` columns individually so
-/// large chassis switches do not lose counters/status under a shared subtree varbind cap.
+/// Reads the ports of a device, or says why there are none. Without the column that says whether
+/// each is up all ports would be down, so none of the columns may be missing.
 pub(super) async fn walk_if_mib_interfaces(
     session: &mut SnmpSession,
     timeout: Duration,
+    retries: u32,
 ) -> (Option<Vec<SnmpInterface>>, Option<String>) {
-    let mut if_vbs = Vec::new();
-    let mut if_table_ok_cols = 0usize;
-    let mut first_if_table_err: Option<String> = None;
-    let mut truncated_col: Option<&'static str> = None;
+    let ports = walk_columns_of_ports(session, &IF_TABLE_COLUMNS, timeout, retries).await;
+    let (mut varbinds, mut cut_column) = match ports {
+        Ok(ports) => ports,
+        Err(cause) => return (None, Some(cause)),
+    };
+    // Older devices do not have the names and the 64-bit counters. Some of them never answer when
+    // they are asked, so there is one more try and no more.
+    match walk_columns_of_ports(session, &IF_X_TABLE_COLUMNS, timeout, retries.min(1)).await {
+        Ok((mut more, cut)) => {
+            varbinds.append(&mut more);
+            cut_column = cut_column.or(cut);
+        }
+        Err(cause) => tracing::debug!(cause, "the names of a device's ports were not read"),
+    }
+    let failure = cut_column.map(|column| {
+        format!(
+            "IF-MIB column {column} reached the {IF_MIB_COLUMN_MAX_ROWS}-row per-column limit and was truncated"
+        )
+    });
+    (Some(parse_if_mib_interfaces(&varbinds)), failure)
+}
 
-    for col in IF_TABLE_COLUMNS {
-        match session
-            .walk_subtree_with_truncation(col, IF_MIB_COLUMN_MAX_ROWS, timeout, 25)
-            .await
-        {
-            Ok((mut vbs, truncated)) => {
-                if_table_ok_cols += 1;
-                if truncated && truncated_col.is_none() {
-                    truncated_col = Some(col);
-                }
-                if_vbs.append(&mut vbs);
+/// Walks all of these columns, and says which is the first that is longer than is read. A column
+/// whose answer was lost on the way is walked again, but no more than `retries` in all.
+async fn walk_columns_of_ports(
+    session: &mut SnmpSession,
+    columns: &[&'static str],
+    timeout: Duration,
+    mut retries: u32,
+) -> Result<(Vec<SnmpVarbind>, Option<&'static str>), String> {
+    let mut varbinds = Vec::new();
+    let mut cut_column = None;
+    for column in columns {
+        let (mut walked, is_cut) = loop {
+            let walk =
+                session.walk_subtree_with_truncation(column, IF_MIB_COLUMN_MAX_ROWS, timeout, 25);
+            match walk.await {
+                Err((_, true)) if retries > 0 => retries -= 1,
+                walked => break walked.map_err(|(cause, _)| cause)?,
             }
-            Err((cause, _)) => {
-                if first_if_table_err.is_none() {
-                    first_if_table_err = Some(cause);
-                }
-            }
+        };
+        varbinds.append(&mut walked);
+        if is_cut {
+            cut_column.get_or_insert(*column);
         }
     }
-
-    if if_table_ok_cols == 0 && if_vbs.is_empty() {
-        return (None, first_if_table_err);
-    }
-
-    // ifXTable is optional (older devices implement ifTable only).
-    for col in IF_X_TABLE_COLUMNS {
-        if let Ok((mut vbs, truncated)) = session
-            .walk_subtree_with_truncation(col, IF_MIB_COLUMN_MAX_ROWS, timeout, 25)
-            .await
-        {
-            if truncated && truncated_col.is_none() {
-                truncated_col = Some(col);
-            }
-            if_vbs.append(&mut vbs);
-        }
-    }
-
-    let walk_failure = truncated_col
-        .map(|col| {
-            format!(
-                "IF-MIB column {col} reached the {IF_MIB_COLUMN_MAX_ROWS}-row per-column limit and was truncated"
-            )
-        })
-        .or(first_if_table_err);
-
-    if if_vbs.is_empty() {
-        (Some(Vec::new()), walk_failure)
-    } else {
-        (Some(parse_if_mib_interfaces(&if_vbs)), walk_failure)
-    }
+    Ok((varbinds, cut_column))
 }
 
 // ---------------------------------------------------------------------------
@@ -504,132 +497,72 @@ pub fn parse_base_port_map(varbinds: &[SnmpVarbind]) -> BTreeMap<u32, u32> {
     map
 }
 
+/// What a device was asked for, unless it answered that it does not give it.
+fn if_given(
+    walked: Result<Vec<SnmpVarbind>, (String, bool)>,
+) -> Result<Option<Vec<SnmpVarbind>>, (String, bool)> {
+    match walked {
+        Err((cause, _)) if is_refusal(&cause) => Ok(None),
+        walked => walked.map(Some),
+    }
+}
+
 pub(super) async fn walk_lldp_neighbors(
     session: &mut SnmpSession,
     timeout: Duration,
-) -> Option<Vec<LldpNeighbor>> {
-    let mut rem_vbs = Vec::new();
-    let mut any_ok = false;
-    for col in LLDP_REM_COLUMNS {
-        if let Ok(mut vbs) = session
-            .walk_subtree(col, MAX_NEIGHBOR_WALK_ROWS, timeout, 25)
-            .await
-        {
-            any_ok = true;
-            rem_vbs.append(&mut vbs);
-        }
+) -> Result<Vec<LldpNeighbor>, (String, bool)> {
+    let neighbors = session.walk_columns(&LLDP_REM_COLUMNS, MAX_NEIGHBOR_WALK_ROWS, timeout);
+    let neighbors = neighbors.await?;
+    if neighbors.is_empty() {
+        return Ok(Vec::new());
     }
-    if !any_ok {
-        return None;
-    }
-    let man_vbs = if !rem_vbs.is_empty() {
-        session
-            .walk_subtree(LLDP_REM_MAN_ADDR_COL, MAX_NEIGHBOR_WALK_ROWS, timeout, 25)
-            .await
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    Some(parse_lldp_neighbors(&rem_vbs, &man_vbs))
+    let addresses = [LLDP_REM_MAN_ADDR_COL];
+    let addresses = session.walk_columns(&addresses, MAX_NEIGHBOR_WALK_ROWS, timeout);
+    let addresses = if_given(addresses.await)?.unwrap_or_default();
+    Ok(parse_lldp_neighbors(&neighbors, &addresses))
 }
 
 pub(super) async fn walk_cdp_neighbors(
     session: &mut SnmpSession,
     timeout: Duration,
-) -> Option<Vec<CdpNeighbor>> {
-    let mut cdp_vbs = Vec::new();
-    let mut any_ok = false;
-    for col in CDP_CACHE_COLUMNS {
-        if let Ok(mut vbs) = session
-            .walk_subtree(col, MAX_NEIGHBOR_WALK_ROWS, timeout, 25)
-            .await
-        {
-            any_ok = true;
-            cdp_vbs.append(&mut vbs);
-        }
-    }
-    if !any_ok {
-        return None;
-    }
-    Some(parse_cdp_neighbors(&cdp_vbs))
+) -> Result<Vec<CdpNeighbor>, (String, bool)> {
+    let neighbors = session.walk_columns(&CDP_CACHE_COLUMNS, MAX_NEIGHBOR_WALK_ROWS, timeout);
+    Ok(parse_cdp_neighbors(&neighbors.await?))
 }
 
 pub(super) async fn walk_arp_entries(
     session: &mut SnmpSession,
     timeout: Duration,
-) -> Option<Vec<ArpEntry>> {
-    let mut arp_vbs = Vec::new();
-    let mut any_ok = false;
-    for col in ARP_TABLE_COLUMNS {
-        if let Ok(mut vbs) = session
-            .walk_subtree(col, MAX_ARP_WALK_ROWS, timeout, 25)
-            .await
-        {
-            any_ok = true;
-            arp_vbs.append(&mut vbs);
-        }
-    }
-    if !any_ok {
-        return None;
-    }
-    Some(parse_arp_entries(&arp_vbs))
+) -> Result<Vec<ArpEntry>, (String, bool)> {
+    let addresses = session.walk_columns(&ARP_TABLE_COLUMNS, MAX_ARP_WALK_ROWS, timeout);
+    Ok(parse_arp_entries(&addresses.await?))
 }
 
+/// The devices behind the ports of a switch, from its table by VLAN or else from the older one.
 pub(super) async fn walk_fdb_entries(
     session: &mut SnmpSession,
     timeout: Duration,
-) -> Option<Vec<FdbEntry>> {
-    let mut q_vbs = Vec::new();
-    let mut q_ok = false;
-    for col in QBRIDGE_FDB_COLUMNS {
-        if let Ok(mut vbs) = session
-            .walk_subtree(col, MAX_FDB_WALK_ROWS, timeout, 25)
-            .await
-        {
-            q_ok = true;
-            q_vbs.append(&mut vbs);
-        }
-    }
-    let mut entries = parse_qbridge_fdb_entries(&q_vbs);
-
+) -> Result<Vec<FdbEntry>, (String, bool)> {
+    let by_vlan = session.walk_columns(&QBRIDGE_FDB_COLUMNS, MAX_FDB_WALK_ROWS, timeout);
+    let by_vlan = if_given(by_vlan.await)?;
+    let mut entries = parse_qbridge_fdb_entries(by_vlan.as_deref().unwrap_or_default());
     if entries.is_empty() {
-        let mut d_vbs = Vec::new();
-        let mut d_ok = false;
-        for col in BRIDGE_FDB_COLUMNS {
-            if let Ok(mut vbs) = session
-                .walk_subtree(col, MAX_FDB_WALK_ROWS, timeout, 25)
-                .await
-            {
-                d_ok = true;
-                d_vbs.append(&mut vbs);
-            }
-        }
-        if !d_ok && !q_ok {
-            return None;
-        }
-        entries = parse_dot1d_fdb_entries(&d_vbs);
+        let older = session.walk_columns(&BRIDGE_FDB_COLUMNS, MAX_FDB_WALK_ROWS, timeout);
+        entries = match older.await {
+            // The other table was read, and there is no device in it.
+            Err((cause, _)) if is_refusal(&cause) && by_vlan.is_some() => Vec::new(),
+            older => parse_dot1d_fdb_entries(&older?),
+        };
     }
-
     if !entries.is_empty() {
-        if let Ok(bp_vbs) = session
-            .walk_subtree(
-                DOT1D_BASE_PORT_IF_INDEX_COL,
-                MAX_BASE_PORT_WALK_ROWS,
-                timeout,
-                25,
-            )
-            .await
-        {
-            let map = parse_base_port_map(&bp_vbs);
-            for entry in &mut entries {
-                if let Some(&if_idx) = map.get(&entry.bridge_port) {
-                    entry.interface_index = Some(if_idx);
-                }
-            }
+        let ports = [DOT1D_BASE_PORT_IF_INDEX_COL];
+        let ports = session.walk_columns(&ports, MAX_BASE_PORT_WALK_ROWS, timeout);
+        let ports = parse_base_port_map(&if_given(ports.await)?.unwrap_or_default());
+        for entry in &mut entries {
+            entry.interface_index = ports.get(&entry.bridge_port).copied();
         }
     }
-
-    Some(entries)
+    Ok(entries)
 }
 
 // ---------------------------------------------------------------------------
@@ -652,8 +585,6 @@ pub struct CachedSnmpInventory {
     pub read_at: Instant,
     /// Parsed chassis `entityInfo` JSON.
     pub entity_info: Option<Value>,
-    /// Raw `entPhysicalTable` varbinds reused by transceiver correlation.
-    pub entity_varbinds: Vec<SnmpVarbind>,
 }
 
 #[derive(Debug, Default)]
@@ -721,7 +652,6 @@ impl SnmpInventoryCache {
         key: &str,
         sys: &SnmpSystemInfo,
         entity_info: Option<Value>,
-        entity_varbinds: Vec<SnmpVarbind>,
         now: Instant,
     ) {
         let Some(uptime) = sys.sys_up_time_seconds else {
@@ -745,7 +675,6 @@ impl SnmpInventoryCache {
                 sys_up_time_seconds: uptime,
                 read_at: now,
                 entity_info,
-                entity_varbinds,
             },
         );
     }

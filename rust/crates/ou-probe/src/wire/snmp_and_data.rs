@@ -239,7 +239,7 @@ pub struct SnmpTransceiverMeasurement {
 }
 
 /// Optical transceiver DOM snapshot for one switch port (`SnmpTransceiverResult`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SnmpTransceiverResult {
     /// IF-MIB `ifIndex` of the port holding this transceiver.
@@ -279,6 +279,9 @@ pub struct SnmpInterface {
     pub interface_index: u32,
     /// Interface name (`ifName` or `ifDescr`).
     pub name: String,
+    /// `ifDescr`. The probe tells the port of an optic by it, and the server is not sent it.
+    #[serde(skip)]
+    pub description: Option<String>,
     /// Interface alias (`ifAlias`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alias: Option<String>,
