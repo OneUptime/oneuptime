@@ -3,6 +3,7 @@
 mod client_sessions;
 
 use super::*;
+use axum::serve::Listener;
 use client_sessions::{ClientKey, ClientSession, ClientSessions};
 use socket2::SockRef;
 use std::future::{pending, Future};
@@ -1439,17 +1440,17 @@ impl MqttBroker {
         drop(session);
     }
 
-    /// Serves raw TCP MQTT connections on `listener` until `shutdown` fires.
+    /// Serves raw TCP MQTT connections on `listener` until `shutdown` fires. One that cannot be
+    /// accepted, as when the server has no file to spare, is waited out as over HTTP.
     pub async fn serve_tcp(
         self: Arc<Self>,
-        listener: TcpListener,
+        mut listener: TcpListener,
         mut shutdown: tokio::sync::oneshot::Receiver<()>,
     ) -> std::io::Result<()> {
         loop {
             tokio::select! {
                 _ = &mut shutdown => return Ok(()),
-                accepted = listener.accept() => {
-                    let (stream, _) = accepted?;
+                (stream, _) = Listener::accept(&mut listener) => {
                     // A client that asked for no keep-alive may be quiet as long as it likes. The
                     // system asks its side now and then, so one that is gone frees its place.
                     if let Err(error) = SockRef::from(&stream).set_keepalive(true) {
