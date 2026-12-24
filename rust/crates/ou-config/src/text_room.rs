@@ -86,6 +86,22 @@ impl TextRoom {
         self.take_counted(is_counted, &counted)
     }
 
+    /// Whether what the text `json` is in memory once it is read fits into a room of this size.
+    /// It takes nothing: what is read is gone again.
+    ///
+    /// # Errors
+    /// When it does not fit.
+    pub fn fits_value_of(&self, json: impl AsRef<[u8]>) -> Result<(), TextTooLong> {
+        let most = self.megabytes.saturating_mul(MEGABYTE);
+        let mut counted = Counted::up_to(most, Some(JsonMemory::default()));
+        io::Write::write_all(&mut counted, json.as_ref()).map_err(|_| self.too_long())
+    }
+
+    /// How much of it is taken.
+    pub fn taken(&self) -> usize {
+        self.megabytes.saturating_mul(MEGABYTE) - self.left()
+    }
+
     fn take_counted(&self, is_counted: bool, counted: &Counted) -> Result<(), TextTooLong> {
         if is_counted {
             self.take(counted.bytes)
@@ -226,6 +242,20 @@ pub fn json_memory(value: &Value) -> usize {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_text_that_is_only_looked_at_takes_nothing() {
+        let room = TextRoom::of_megabytes(1);
+        let taken = MEGABYTE - 2;
+        assert_eq!(room.take(taken), Ok(()));
+        assert_eq!(room.fits_value_of("[1, 2]"), Ok(()));
+        assert_eq!(room.check(), Ok(()));
+        // Each number of a list takes more in memory than in the text.
+        let long = format!("[{}1]", "1,".repeat(20_000));
+        assert!(room.fits_value_of(long).is_err());
+        assert!(room.check().is_err());
+        assert_eq!(room.taken(), taken);
+    }
 
     #[test]
     fn no_more_text_is_made_than_there_is_room_for() {

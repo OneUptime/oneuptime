@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use http::header::{ACCEPT, CONTENT_TYPE, USER_AGENT};
 use http::{HeaderMap, HeaderValue, Method};
+use ou_config::TextRoom;
 use ou_http_kit::{
     not_sent, BoundedResponse, CertificateCheck, NameMismatch, PinnedRequest, PinnedRequestError,
     RetryConfig, SsrfPolicy, TlsOptions, Unanswered,
@@ -31,6 +32,8 @@ pub(crate) const ANSWER_TOO_LARGE: &str = "ANSWER_TOO_LARGE";
 /// Kept back from a run's time, so that it can still record what came of a step and go on.
 pub(crate) const WORKFLOW_TIME_MARGIN: Duration = Duration::from_secs(2);
 
+/// How much memory an answer may take that is read for the server's own reason, in MB.
+const MAX_REASON_MB: usize = 1;
 /// How much of a server's own reason is quoted.
 const MAX_REASON_LENGTH: usize = 300;
 /// A part of a webhook's URL this long is its secret; a shorter one (`services`) is a word a
@@ -260,7 +263,8 @@ fn not_reached(system: &str, code: &str, time: Duration) -> String {
 /// Why `system` refused a message sent to `webhook_url`: its own reason, as Node reads one out
 /// of an answer (`HTTPErrorResponse.message`), or that it gave none.
 pub(crate) fn refused(system: &str, status: u16, body: &[u8], webhook_url: &Url) -> String {
-    let said = read_answer(body).map_or_else(|_| String::new(), |body| refusal_message(&body));
+    let read = read_answer(body, &TextRoom::of_megabytes(MAX_REASON_MB));
+    let said = read.map_or_else(|_| String::new(), |body| refusal_message(&body));
     // A web page is no reason: it comes from something in between, and says so at length.
     let reason = if said.trim_start().starts_with('<') {
         String::new()

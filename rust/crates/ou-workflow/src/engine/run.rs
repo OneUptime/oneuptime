@@ -24,6 +24,7 @@ use crate::redaction::{
     SensitiveValues,
 };
 use crate::run_as;
+use crate::run_memory::RunMemory;
 use crate::step_log::StepLog;
 use crate::step_trace::{
     kept_values, WorkflowStepTrace, WorkflowStepTraceEntry, WorkflowStepTraceWarning,
@@ -116,9 +117,23 @@ struct WorkflowRunState<'a> {
     log: RunLog,
     trace: WorkflowStepTrace,
     kept: TextRoom,
+    memory: RunMemory,
     log_record: WorkflowLogRecord,
     final_status: WorkflowStatus,
     suspended: bool,
+}
+
+/// A setting of a step as the step gets it.
+struct FilledSetting<'s> {
+    id: &'s str,
+    name: &'s str,
+    /// Its value, or why it has none.
+    filled: Result<JsValue, UnusableArgument>,
+    /// The references that came out as they went in, and what to look at for them.
+    unresolved: Vec<String>,
+    what_to_check: String,
+    /// The references that came through empty, each with what to add for it.
+    empty: Vec<(Option<String>, String)>,
 }
 
 impl WorkflowEngine {
@@ -459,6 +474,7 @@ impl<'a> WorkflowRunState<'a> {
             log,
             trace,
             kept: TextRoom::of_megabytes(engine.config.max_values_mb),
+            memory: RunMemory::of(engine.config.shared_memory),
             log_record,
             final_status: WorkflowStatus::Success,
             suspended: false,
@@ -481,6 +497,7 @@ impl<'a> WorkflowRunState<'a> {
         let principal = self.resolve_run_principal().await?;
         let by_id = self.known_steps()?;
         self.seed_initial_queue(&by_id)?;
+        self.hold_what_is_kept().await?;
         Ok(RunSteps {
             by_id,
             child_invoker: self.build_child_invoker(),
@@ -520,7 +537,7 @@ impl<'a> WorkflowRunState<'a> {
             self.executed_components = resume.executed_components.into_iter().collect();
             self.unhandled_step_failures = resume.unhandled_step_failures;
             for (node_id, returned) in resume.component_return_values {
-                self.take_outputs(node_id, returned, steps);
+                self.take_outputs(node_id, returned, steps)?;
             }
             return Ok(());
         }
@@ -547,7 +564,7 @@ impl<'a> WorkflowRunState<'a> {
         for (node_id, returned) in std::mem::take(&mut self.req.pinned_step_outputs) {
             if returned.as_object().is_some() {
                 pinned.push(node_id.clone());
-                self.take_outputs(node_id, returned, steps);
+                self.take_outputs(node_id, returned, steps)?;
             }
         }
         if !pinned.is_empty() {
@@ -566,11 +583,13 @@ impl<'a> WorkflowRunState<'a> {
         node_id: String,
         returned: JsValue,
         steps: &HashMap<String, RunStep<'_>>,
-    ) {
+    ) -> Result<(), WorkflowError> {
+        self.count_kept(&returned, 0)?;
         if let Some(step) = steps.get(&node_id) {
             self.carry_sensitive(step.desc, &returned);
         }
         self.storage.components.insert(node_id, returned);
+        Ok(())
     }
 
     fn build_child_invoker(&self) -> Arc<dyn ChildWorkflowInvoker> {
@@ -698,10 +717,11 @@ impl<'a> WorkflowRunState<'a> {
                 .insert(node_id.to_string(), returned);
             self.queue_steps_after(step, &outcome.execute_port);
         }
+        drop(returned);
         // A step that sleeps suspends the run only when something is left to run after it.
         match outcome.suspend_for_ms {
             Some(ms) if !self.pending_stack.is_empty() => self.suspend_run(ms).await,
-            _ => Ok(()),
+            _ => self.hold_what_is_kept().await,
         }
     }
 
@@ -714,7 +734,7 @@ impl<'a> WorkflowRunState<'a> {
         entry: &mut WorkflowStepTraceEntry,
     ) -> Result<(ComponentRunOutcome, JsValue), WorkflowError> {
         self.refresh_tokens(step, entry).await?;
-        let settings = JsValue::from(self.settings_of(step, entry)?);
+        let settings = JsValue::from(self.settings_of(step, entry).await?);
         let shown = self.shown(&settings, &step.hidden_settings());
         self.say("Component Args:");
         self.say_values(&shown);
@@ -729,10 +749,15 @@ impl<'a> WorkflowRunState<'a> {
         let ran = self
             .execute_or_simulate_step(step, run, settings, &mut step_log)
             .await;
+        self.leave_out_waits();
         for (at, line) in step_log.timed() {
             self.log.say(at, line, &self.hidden);
         }
-        let outcome = ran.and_then(|outcome| self.kept_outcome(outcome, &step_log))?;
+        let outcome = ran?;
+        self.count_kept(
+            &outcome.return_values,
+            step_log.iter().map(String::len).sum(),
+        )?;
 
         self.carry_sensitive(step.desc, &outcome.return_values);
         let returned = self.shown(
@@ -754,23 +779,36 @@ impl<'a> WorkflowRunState<'a> {
         )))
     }
 
-    /// What a step came to, once there is room for what it returned and logged.
-    fn kept_outcome(
-        &self,
-        outcome: ComponentRunOutcome,
-        step_logs: &[String],
-    ) -> Result<ComponentRunOutcome, WorkflowError> {
-        let logged = step_logs.iter().map(String::len).sum();
+    /// Counts what a step returned, and the bytes that it logged, to what the run keeps.
+    fn count_kept(&self, returned: &JsValue, logged: usize) -> Result<(), WorkflowError> {
         self.kept
             .take(logged)
-            .and_then(|()| self.kept.take_value(&outcome.return_values))
-            .map(|()| outcome)
+            .and_then(|()| self.kept.take_value(returned))
             .map_err(|_| {
                 let max_mb = self.engine.config.max_values_mb;
                 WorkflowError::BadData(format!(
                     "What the steps of this run returned and logged takes more than {max_mb} MB of memory. Let them return less, such as fewer records at a time."
                 ))
             })
+    }
+
+    /// Has the run hold what it keeps of its steps until now, and no more.
+    async fn hold_what_is_kept(&mut self) -> Result<(), WorkflowError> {
+        let held = self.memory.keep(self.kept.taken()).await;
+        self.leave_out_waits();
+        held
+    }
+
+    /// While it waits for memory, the time of the run stands still.
+    fn leave_out_waits(&mut self) {
+        let waited = self.memory.take_waited();
+        self.deadline += waited;
+        if waited >= Duration::from_secs(1) {
+            let seconds = waited.as_secs();
+            self.say(&format!(
+                "The run waited {seconds} seconds for memory that other runs held."
+            ));
+        }
     }
 
     /// Gets an OAuth 2.0 access token for each variable the step's settings name whose own will not
@@ -824,54 +862,35 @@ impl<'a> WorkflowRunState<'a> {
 
     /// What a step runs with (`getComponentArguments`): each of its component's settings that has
     /// a value, with its references filled in. What is noticed on the way goes on `entry`.
-    fn settings_of(
+    async fn settings_of(
         &mut self,
         step: &RunStep<'_>,
         entry: &mut WorkflowStepTraceEntry,
     ) -> Result<JsObject, WorkflowError> {
-        let RunStep {
-            node,
-            desc,
-            component,
-        } = step;
+        let RunStep { node, desc, .. } = step;
         let storage = self.storage.to_json_object();
-        let room = TextRoom::of_megabytes(self.engine.config.max_settings_mb);
+        let most_mb = self.engine.config.max_settings_mb;
+        let fill = |room: &TextRoom| self.fill_settings(step, &storage, room);
+        let all_filled = self.memory.make(most_mb, fill).await;
+        self.leave_out_waits();
+        drop(storage);
         let mut settings = JsObject::new();
-        let known = component.arguments.iter().map(|of| (&of.id, &of.name));
-        let others = step.unknown_settings().map(|id| (id, id));
-        for (id, name) in known.chain(others) {
-            let written = node.arguments.get(id);
-            let Some(written) = written.filter(|value| !value.is_null() && *value != "") else {
-                continue;
-            };
-            let is_json = desc.json_argument_ids.contains(id);
-            let fields = RecordFields::new(&self.workflow.graph, &self.storage.components);
-            let is_empty = |written: &str, path: &str| fields.is_empty(written, path);
-            let takes_empty = desc.takes_empty_values(id);
-            let mut empty = takes_empty.then(|| EmptyValueOptions::new(&is_empty));
-            let filled =
-                TemplateEngine::render_value(&storage, written, is_json, empty.as_mut(), &room);
-            let empty = each_once(empty.into_iter().flat_map(|of| of.recorded_empty_paths));
-            let empty: Vec<_> = empty
-                .into_iter()
-                .map(|path| (fields.what_to_add(&path), path))
-                .collect();
-
+        for setting in all_filled? {
+            let FilledSetting {
+                id,
+                name,
+                filled,
+                unresolved,
+                what_to_check,
+                empty,
+            } = setting;
             // `logUnresolvedReferences`: a reference that came out as it went in was left as
             // literal text, which the run says out loud, and which fails the step when the run
             // asked for that.
-            let unresolved = match &filled {
-                Ok(value) => unresolved_references(written, value),
-                Err(UnusableArgument::Unreadable(unreadable)) => {
-                    unresolved_references(written, &JsValue::from(unreadable.text.as_str()))
-                }
-                Err(UnusableArgument::TooLong(_)) => Vec::new(),
-            };
             if !unresolved.is_empty() {
                 let message = format!(
-                    "{} in \"{name}\" did not resolve to anything and was left as literal text. {}",
-                    unresolved.join(", "),
-                    fields.what_to_check(&unresolved)
+                    "{} in \"{name}\" did not resolve to anything and was left as literal text. {what_to_check}",
+                    unresolved.join(", ")
                 );
                 self.warn_about(id, &message, unresolved, entry);
                 if self.req.fail_on_unresolved_references {
@@ -896,7 +915,8 @@ impl<'a> WorkflowRunState<'a> {
             let value = filled.map_err(|unusable| {
                 WorkflowError::BadData(match unusable {
                     UnusableArgument::Unreadable(unreadable) => {
-                        let is_sensitive = desc.sensitive_argument_ids.contains(id);
+                        let mut sensitive = desc.sensitive_argument_ids.iter();
+                        let is_sensitive = sensitive.any(|hidden| hidden == id);
                         unreadable_argument_message(id, is_sensitive, &unreadable)
                     }
                     UnusableArgument::TooLong(too_long) => format!(
@@ -904,7 +924,7 @@ impl<'a> WorkflowRunState<'a> {
                     ),
                 })
             })?;
-            settings.insert(id.clone(), value);
+            settings.insert(id.to_string(), value);
         }
         // A trigger's values are handed to it as they came, over its own settings: they are never
         // read as templates.
@@ -916,6 +936,59 @@ impl<'a> WorkflowRunState<'a> {
             }
         }
         Ok(settings)
+    }
+
+    /// Each setting of a step that has a value, with its references filled in. All of them share
+    /// `room`.
+    fn fill_settings<'s>(
+        &self,
+        step: &'s RunStep<'_>,
+        storage: &JsObject,
+        room: &TextRoom,
+    ) -> Vec<FilledSetting<'s>> {
+        let known = step.component.arguments.iter();
+        let known = known.map(|of| (of.id.as_str(), of.name.as_str()));
+        let others = step.unknown_settings().map(|id| (id.as_str(), id.as_str()));
+        let mut settings = Vec::new();
+        for (id, name) in known.chain(others) {
+            let written = step.node.arguments.get(id);
+            let Some(written) = written.filter(|value| !value.is_null() && *value != "") else {
+                continue;
+            };
+            let is_json = step.desc.json_argument_ids.iter().any(|json| json == id);
+            let fields = RecordFields::new(&self.workflow.graph, &self.storage.components);
+            let is_empty = |written: &str, path: &str| fields.is_empty(written, path);
+            let takes_empty = step.desc.takes_empty_values(id);
+            let mut empty = takes_empty.then(|| EmptyValueOptions::new(&is_empty));
+            let filled =
+                TemplateEngine::render_value(storage, written, is_json, empty.as_mut(), room);
+            let empty = each_once(empty.into_iter().flat_map(|of| of.recorded_empty_paths));
+            let empty = empty
+                .into_iter()
+                .map(|path| (fields.what_to_add(&path), path))
+                .collect();
+            let unresolved = match &filled {
+                Ok(value) => unresolved_references(written, value),
+                Err(UnusableArgument::Unreadable(unreadable)) => {
+                    unresolved_references(written, &JsValue::from(unreadable.text.as_str()))
+                }
+                Err(UnusableArgument::TooLong(_)) => Vec::new(),
+            };
+            let what_to_check = if unresolved.is_empty() {
+                String::new()
+            } else {
+                fields.what_to_check(&unresolved)
+            };
+            settings.push(FilledSetting {
+                id,
+                name,
+                filled,
+                unresolved,
+                what_to_check,
+                empty,
+            });
+        }
+        settings
     }
 
     async fn execute_or_simulate_step(
@@ -973,6 +1046,7 @@ impl<'a> WorkflowRunState<'a> {
             integration_backend: Arc::clone(&self.engine.integration_backend),
             child_invoker: Arc::clone(&run.child_invoker),
             logs: step_logs,
+            memory: &self.memory,
         };
         let component_started = Instant::now();
         let ran = self

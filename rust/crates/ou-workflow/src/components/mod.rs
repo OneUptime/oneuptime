@@ -4,12 +4,14 @@
 
 use crate::principal::RunPrincipal;
 use crate::record_attachments::RecordAttachments;
+use crate::run_memory::RunMemory;
 use crate::step_log::StepLog;
 use crate::types::{IncidentSeveritySummary, WorkflowError};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_base_api::MarkdownFiles;
 use ou_config::js_json::{JsObject, JsValue};
+use ou_config::TextRoom;
 use ou_http_kit::SsrfPolicy;
 use ou_sandbox::{DnsLookup, HttpBridge, SandboxRunner, TokioDnsLookup};
 use ou_schema_ir::{pg_tables, PgTableDescriptor};
@@ -36,7 +38,7 @@ pub use in_memory_store::InMemoryBaseModelStore;
 /// Maximum response size for HTTP/API workflow components (`10 MiB`).
 pub const API_COMPONENT_MAX_RESPONSE_BYTES: usize = 10 * 1024 * 1024;
 /// How much text a step may make of its settings, in MB.
-pub(crate) const MAX_MADE_MB: usize = 256;
+const MAX_MADE_MB: usize = 256;
 /// Default `ForEach` item cap (`100`).
 pub const FOREACH_DEFAULT_MAX_ITEMS: usize = 100;
 /// Hard `ForEach` item cap (`1,000`).
@@ -597,6 +599,23 @@ pub struct ComponentRunContext<'a> {
     pub child_invoker: Arc<dyn ChildWorkflowInvoker>,
     /// Log sink collecting step log lines.
     pub logs: &'a mut StepLog,
+    /// What the run holds in memory.
+    pub memory: &'a RunMemory,
+}
+
+/// Runs a step that only makes values of its settings, in as much room as it needs.
+async fn run_in_room(
+    args: &JsObject,
+    ctx: &mut ComponentRunContext<'_>,
+    step: fn(&JsObject, &mut StepLog, &TextRoom) -> ComponentRunOutcome,
+) -> Result<ComponentRunOutcome, WorkflowError> {
+    let run = |room: &TextRoom| {
+        let mut logs = StepLog::default();
+        (step(args, &mut logs, room), logs)
+    };
+    let (outcome, logs) = ctx.memory.make(MAX_MADE_MB, run).await?;
+    ctx.logs.append(logs);
+    Ok(outcome)
 }
 
 /// Complete registry of static built-in components + dynamic `ou-schema-ir` BaseModel components.
@@ -697,7 +716,7 @@ impl ComponentRegistry {
             // --- 8 Control Flow & Orchestration ---
             "if-else" => crate::condition::run_if_else(&fields(), ctx.logs),
             "switch" => crate::condition::run_switch(&fields(), ctx.configured_arguments, ctx.logs),
-            "for-each" => Ok(crate::for_each::run_for_each(args, ctx.logs)),
+            "for-each" => run_in_room(args, ctx, crate::for_each::run_for_each).await,
             "sleep" => Ok(crate::sleep::run_sleep(&fields(), ctx.logs)),
             "request-approval" => Ok(crate::approval::run_request_approval(&fields(), ctx).await),
             "workflow-run" => Ok(crate::child_workflow::run_workflow_run(args, ctx).await),
@@ -719,7 +738,7 @@ impl ComponentRegistry {
             "json-to-text" => crate::json_steps::run_json_to_text(args),
             "text-to-json" => crate::json_steps::run_text_to_json(args, ctx.logs),
             "merge-json" => crate::json_steps::run_merge_json(args),
-            "transform-data" => Ok(crate::transform::run_transform_data(args, ctx.logs)),
+            "transform-data" => run_in_room(args, ctx, crate::transform::run_transform_data).await,
 
             // --- 11 Messaging / On-Call + 8 AI / Integration Components ---
             "send-email"

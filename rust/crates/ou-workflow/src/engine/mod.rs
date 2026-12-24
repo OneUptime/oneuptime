@@ -36,6 +36,7 @@ use crate::components::{
     BaseModelStore, ComponentRegistry, IntegrationBackend,
 };
 use crate::redaction::DEFAULT_MAX_WORKFLOW_LOG_CHARS;
+use crate::run_memory::OF_ALL_RUNS;
 use crate::template::{OAuth2TokenRefresher, MAX_SETTINGS_MB};
 use crate::types::{
     ExecuteWorkflowRequest, WorkflowError, WorkflowLogRecord, WorkflowStatus,
@@ -46,6 +47,7 @@ use ou_config::js_json::{self, JsObject, JsValue};
 use ou_db_pg::trial_features::{NothingHeldBack, TrialFeatureGate};
 use ou_http_kit::SsrfPolicy;
 use ou_runtime::app_metrics::automation;
+use ou_runtime::shared_memory::SharedMemory;
 use ou_sandbox::{DnsLookup, HttpBridge, SandboxRunner};
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -110,6 +112,8 @@ pub struct WorkflowEngineConfig {
     /// How much the settings of a step may come to once their placeholders are filled in, in MB
     /// (256).
     pub max_settings_mb: usize,
+    /// What all runs of this process hold in memory together.
+    pub shared_memory: &'static SharedMemory,
     /// SSRF egress policy for API components and JS sandbox.
     pub ssrf_policy: SsrfPolicy,
 }
@@ -188,6 +192,7 @@ impl WorkflowEngineConfig {
             max_resume_data_bytes,
             max_values_mb: 512,
             max_settings_mb: MAX_SETTINGS_MB,
+            shared_memory: &OF_ALL_RUNS,
             ssrf_policy,
         }
     }
