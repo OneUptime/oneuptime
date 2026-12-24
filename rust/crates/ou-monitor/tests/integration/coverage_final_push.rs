@@ -1,3 +1,4 @@
+use crate::expressions::evaluated;
 use crate::snmp_traps::process_snmp_trap;
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, TimeZone, Utc};
@@ -45,9 +46,7 @@ use ou_monitor::ingest_loss::{
     install as install_loss_ledger, installed as installed_loss_ledger, IngestLossLedger,
     STORAGE_REFUSED,
 };
-use ou_monitor::js_expression::{
-    build_expression_storage_map, evaluate_javascript_expression, extract_expression_references,
-};
+use ou_monitor::js_expression::{build_expression_storage_map, extract_expression_references};
 use ou_monitor::lock_renewal::DistributedLockRenewer;
 use ou_monitor::metric_formula::{evaluate_metric_formula, MetricPoint, NamedMetricSeries};
 use ou_monitor::metric_zero_fill::ZeroFill;
@@ -534,24 +533,24 @@ async fn async_js_expression_heartbeat_agreement_and_received_at_in_memory_tails
         extract_expression_references("{{responseStatusCode}} === 200 && {{responseBody.text}}");
     assert_eq!(refs.len(), 2);
 
-    let _ = evaluate_javascript_expression(
+    let _ = evaluated(
         "API",
         &check,
         "({{responseBody.text}}).includes('line1') && `t=${({ a: 1 }).a}` === 't=1' && /end/.test({{responseBody.text}})",
         true,
     )
     .await;
-    let _ = evaluate_javascript_expression(
+    let _ = evaluated(
         "API",
         &check,
         "{{responseBody.num}} > 0 && {{responseBody.arr}} && !{{responseBody.empty}}",
         false,
     )
     .await;
-    let _ = evaluate_javascript_expression("API", &check, "0", false).await;
-    let _ = evaluate_javascript_expression("API", &check, "null", false).await;
-    let _ = evaluate_javascript_expression("API", &check, "\"nonempty\"", false).await;
-    let _ = evaluate_javascript_expression("API", &check, "({ ok: 1 })", false).await;
+    let _ = evaluated("API", &check, "0", false).await;
+    let _ = evaluated("API", &check, "null", false).await;
+    let _ = evaluated("API", &check, "\"nonempty\"", false).await;
+    let _ = evaluated("API", &check, "({ ok: 1 })", false).await;
 
     // 3. MonitorHeartbeatState in-memory: mark_evaluated + can_skip_evaluation_batch + IncomingEmailCheck stamp
     let hb = MonitorHeartbeatState::in_memory();
@@ -954,7 +953,7 @@ async fn pure_and_async_tails_active_hours_grouping_coverage_snmp_history_secret
         "responseCode": 200,
         "responseBody": "{\"text\":\"a\\nb\\rc\\u0000\\u2028\\u2029\\\\'\\\"\",\"num\":7,\"arr\":[1],\"empty\":null}"
     });
-    let _ = evaluate_javascript_expression(
+    let _ = evaluated(
         "API",
         &esc_check,
         "\"v={{responseBody.text}}\".length > 0 && `t={{responseBody.text}} {{responseBody.num}} {{responseBody.empty}} {{responseBody.arr}}`.length > 0",

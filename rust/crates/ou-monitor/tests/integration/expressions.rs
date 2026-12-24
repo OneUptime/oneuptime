@@ -2,13 +2,29 @@
 //! came as a text of a number, `true`, `false` or `null` counts as that where it stands without
 //! quotes, as on Node (issue #17215).
 
-use ou_monitor::js_expression::evaluate_javascript_expression;
-use serde_json::{json, Value};
+use ou_monitor::js_expression::{evaluate_javascript_expression, NotEvaluated};
+#[cfg(target_os = "linux")]
+use serde_json::json;
+use serde_json::Value;
 use std::error::Error;
+#[cfg(target_os = "linux")]
 use std::sync::Arc;
+#[cfg(target_os = "linux")]
 use tokio::task::JoinSet;
+use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn Error + Send + Sync>>;
+
+/// What is said of an expression that is met, and nothing of one that is not.
+pub(crate) async fn evaluated(
+    monitor_type: &str,
+    check: &Value,
+    expression: &str,
+    include_values: bool,
+) -> Result<Option<String>, NotEvaluated> {
+    let project = Uuid::nil();
+    evaluate_javascript_expression(project, monitor_type, check, expression, include_values).await
+}
 
 /// What Node's `MonitorCriteriaEvaluator` says of these expressions on these checks: null where
 /// the filter is not met, else what its sentence says after "evaluated to true.".
@@ -83,8 +99,7 @@ async fn an_expression_is_met_where_node_meets_it() -> TestResult {
             let node = answer.as_str().map(|values| {
                 format!("JavaScript Expression - {expression} - evaluated to true.{values}")
             });
-            let rust =
-                evaluate_javascript_expression(monitor_type, &one["check"], expression, true).await;
+            let rust = evaluated(monitor_type, &one["check"], expression, true).await?;
             let is_the_same = match (&node, &rust) {
                 (Some(node), Some(rust)) => up_to_an_object(node) == up_to_an_object(rust),
                 (None, None) => true,
@@ -123,11 +138,11 @@ async fn the_values_of_a_body_are_let_go_before_the_script_runs() -> TestResult 
         let check = Arc::clone(&check);
         filters.spawn(async move {
             let expression = "{{responseBody.length}} === 150000 && (await sleep(500), true)";
-            evaluate_javascript_expression("API", &check, expression, true).await
+            evaluated("API", &check, expression, true).await
         });
     }
     while let Some(met) = filters.join_next().await {
-        let sentence = met?.unwrap_or_default();
+        let sentence = met??.unwrap_or_default();
         assert!(
             sentence.ends_with("responseBody.length = 150000."),
             "{sentence}"
