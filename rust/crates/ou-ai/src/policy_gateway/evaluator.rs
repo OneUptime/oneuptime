@@ -443,6 +443,12 @@ fn window_applies_to_request(
     })
 }
 
+/// The service `target` names, as an open incident's services are compared with it.
+pub(super) fn target_service(target: &PolicyTarget) -> Option<String> {
+    let named = target.service_id.as_deref().filter(|id| !id.is_empty())?;
+    Some(named.trim().to_lowercase())
+}
+
 /// `normalizeUserIds`: each id once, trimmed and lower-cased, and whether one came twice.
 fn normalize_user_ids(raw: Option<&[String]>) -> (Vec<String>, bool) {
     let mut unique: Vec<String> = Vec::new();
@@ -998,11 +1004,7 @@ fn apply_freezes(
     let incidents: &[PolicyActiveIncident] =
         context.active_incidents.as_deref().unwrap_or_default();
     if safety.enforce_active_incident_freeze != Some(false) && !incidents.is_empty() {
-        let target_service = target
-            .service_id
-            .as_deref()
-            .filter(|id| !id.is_empty())
-            .map(|id| id.trim().to_lowercase());
+        let target_service = target_service(target);
         let critical: Vec<&PolicyActiveIncident> = incidents
             .iter()
             .filter(|incident| incident.is_critical != Some(false))
