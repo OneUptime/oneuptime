@@ -25,6 +25,7 @@ mod network_traffic_usage;
 mod promql_check;
 mod promql_loki;
 mod promql_metrics;
+mod promql_points;
 mod read_scopes;
 mod refused_reads;
 mod resource_facets;

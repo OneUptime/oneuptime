@@ -1,13 +1,98 @@
-//! PromQL function evaluators supporting the complete Node `PromQLFunctions.ts` catalog
-//! (including trig/hyperbolic/deg/rad/pi, day_of_year/days_in_month, mad_over_time,
-//! present_over_time, holt_winters/double_exponential_smoothing, sort_by_label*,
-//! arbitrary scalar subexpressions in `vector(...)`, and subqueries as range arguments).
+//! The functions of PromQL (Node's `PromQLFunctions.ts` and `PromQLFunctionEvaluators.ts`).
+
+use chrono::DateTime;
 
 use super::super::*;
-use super::{
-    eval_range_windows, eval_scalar_arg, eval_string_arg, eval_vector_arg, EvalValue, Evaluation,
-    PromEvalError, RangeWindows,
-};
+use super::{at_each, EvalValue, Evaluation, PromEvalError};
+
+/// A function that is called, and the steps it is worked out at.
+#[derive(Clone, Copy)]
+pub(super) struct Call<'c> {
+    pub(super) name: &'c str,
+    pub(super) args: &'c [RichPromExpr],
+    pub(super) steps: &'c [i64],
+}
+
+impl<'c> Call<'c> {
+    fn refusal(self, why: &str) -> PromEvalError {
+        PromEvalError::BadData(format!("{}() {why}", self.name))
+    }
+
+    /// The argument at `place`, refused where there is none.
+    fn argument(self, place: usize) -> Result<&'c RichPromExpr, PromEvalError> {
+        let argument = self.args.get(place);
+        argument.ok_or_else(|| self.refusal(&format!("argument {} is missing", place + 1)))
+    }
+
+    /// The text its argument at `place` is.
+    pub(super) fn string(self, place: usize) -> Result<&'c str, PromEvalError> {
+        match self.argument(place)? {
+            RichPromExpr::String(text) => Ok(text),
+            _ => Err(self.refusal(&format!("argument {} must be a string", place + 1))),
+        }
+    }
+
+    /// The texts its arguments from `place` on are.
+    fn strings(self, place: usize) -> Result<Vec<&'c str>, PromEvalError> {
+        (place..self.args.len())
+            .map(|place| self.string(place))
+            .collect()
+    }
+}
+
+/// A function that makes a number of a number, by its name.
+fn math_function(name: &str) -> Option<fn(f64) -> f64> {
+    use std::f64::consts::PI;
+    Some(match name {
+        "abs" => f64::abs,
+        "acos" => f64::acos,
+        "acosh" => f64::acosh,
+        "asin" => f64::asin,
+        "asinh" => f64::asinh,
+        "atan" => f64::atan,
+        "atanh" => f64::atanh,
+        "ceil" => f64::ceil,
+        "cos" => f64::cos,
+        "cosh" => f64::cosh,
+        "deg" => |value| value * 180.0 / PI,
+        "exp" => f64::exp,
+        "floor" => f64::floor,
+        "ln" => f64::ln,
+        "log2" => f64::log2,
+        "log10" => f64::log10,
+        "rad" => |value| value * PI / 180.0,
+        "sgn" => |value| {
+            if value > 0.0 {
+                1.0
+            } else if value < 0.0 {
+                -1.0
+            } else {
+                value
+            }
+        },
+        "sin" => f64::sin,
+        "sinh" => f64::sinh,
+        "sqrt" => f64::sqrt,
+        "tan" => f64::tan,
+        "tanh" => f64::tanh,
+        _ => return None,
+    })
+}
+
+/// A function that takes a part of a time, by its name.
+fn part_of_time(name: &str) -> Option<fn(DateTime<Utc>) -> f64> {
+    Some(match name {
+        "year" => |time| time.year().into(),
+        "month" => |time| time.month().into(),
+        "day_of_month" => |time| time.day().into(),
+        "day_of_week" => |time| time.weekday().num_days_from_sunday().into(),
+        "day_of_year" => |time| time.ordinal().into(),
+        "days_in_month" => |time| days_in_utc_month(time.year(), time.month()),
+        "hour" => |time| time.hour().into(),
+        "minute" => |time| time.minute().into(),
+        _ => return None,
+    })
+}
 
 fn days_in_utc_month(year: i32, month: u32) -> f64 {
     let (next_year, next_month) = if month == 12 {
@@ -23,777 +108,465 @@ fn days_in_utc_month(year: i32, month: u32) -> f64 {
     }
 }
 
-fn scalar_at(points: &[SamplePoint], ts_ms: i64) -> f64 {
-    points
-        .iter()
-        .find(|p| p.ts_ms == ts_ms)
-        .or_else(|| points.first())
-        .map(|p| p.value)
-        .unwrap_or(f64::NAN)
+/// `series` with the value that `value_of` makes of each sample, and without the metric's name.
+pub(super) fn map_values(
+    series: Vec<EvalSeries>,
+    value_of: impl Fn(SamplePoint) -> f64,
+) -> EvalValue {
+    filter_map_values(series, |sample| Some(value_of(sample)))
 }
 
-pub(super) async fn eval_rich_call<'a>(
-    ctx: &Evaluation<'a>,
-    name: &str,
-    args: &'a [RichPromExpr],
-    eval_timestamps_ms: &Arc<[i64]>,
-) -> Result<EvalValue, PromEvalError> {
-    let lower = name.to_ascii_lowercase();
+/// [`map_values`], without the samples `value_of` makes nothing of.
+fn filter_map_values(
+    mut series: Vec<EvalSeries>,
+    value_of: impl Fn(SamplePoint) -> Option<f64>,
+) -> EvalValue {
+    for series in &mut series {
+        series.labels.remove(METRIC_NAME_LABEL);
+        series.samples.retain_mut(|sample| {
+            let value = value_of(*sample);
+            sample.value = value.unwrap_or(sample.value);
+            value.is_some()
+        });
+    }
+    series.retain(|series| !series.samples.is_empty());
+    EvalValue::Vector(series)
+}
 
-    if lower == "histogram_quantile" {
-        if args.len() != 2 {
+/// 1 at each of `steps` where none of `input` has a sample.
+fn absent(input: &[EvalSeries], labels: LabelMap, steps: &[i64]) -> EvalValue {
+    let mut is_absent = vec![true; steps.len()];
+    for series in input {
+        for_each_sample(series, steps, |step, _| is_absent[step] = false);
+    }
+    let samples: Vec<SamplePoint> = steps
+        .iter()
+        .zip(is_absent)
+        .filter(|(_, is_absent)| *is_absent)
+        .map(|(&ts_ms, _)| SamplePoint { ts_ms, value: 1.0 })
+        .collect();
+    if samples.is_empty() {
+        return EvalValue::Vector(Vec::new());
+    }
+    EvalValue::Vector(vec![EvalSeries { labels, samples }])
+}
+
+impl Evaluation<'_> {
+    pub(super) fn call(&mut self, call: Call<'_>) -> Result<EvalValue, PromEvalError> {
+        let name = call.name.to_ascii_lowercase();
+        if let Some(function) = RangeFunction::of(&name) {
+            return self.over_range(call, function);
+        }
+        if let Some(function) = math_function(&name) {
+            if call.args.len() != 1 {
+                return Err(call.refusal("requires exactly 1 instant-vector argument"));
+            }
+            let series = self.vector(call, 0)?;
+            return Ok(map_values(series, |sample| function(sample.value)));
+        }
+        if let Some(part) = part_of_time(&name) {
+            return self.part_of_time(call, part);
+        }
+        match name.as_str() {
+            "absent_over_time" => self.absent_over_time(call),
+            "quantile_over_time" => self.quantile_over_time(call),
+            "predict_linear" => self.predict_linear(call),
+            "holt_winters" | "double_exponential_smoothing" => self.holt_winters(call),
+            "histogram_quantile" => self.histogram_quantile(call),
+            "round" => self.round(call),
+            "clamp" => self.clamp(call),
+            "clamp_min" => self.clamp_at(call, larger),
+            "clamp_max" => self.clamp_at(call, smaller),
+            "absent" => self.absent(call),
+            "scalar" => self.scalar_of_vector(call),
+            "vector" => self.vector_of_scalar(call),
+            "timestamp" => self.timestamp(call),
+            "time" if call.args.is_empty() => {
+                Ok(at_each(call.steps, |ts_ms| ts_ms as f64 / 1000.0))
+            }
+            "pi" if call.args.is_empty() => Ok(at_each(call.steps, |_| std::f64::consts::PI)),
+            "time" | "pi" => Err(call.refusal("takes no arguments")),
+            "sort" => self.sort(call, false),
+            "sort_desc" => self.sort(call, true),
+            "sort_by_label" => self.sort_by_label(call, false),
+            "sort_by_label_desc" => self.sort_by_label(call, true),
+            "label_join" => self.label_join(call),
+            "label_replace" => self.label_replace(call),
+            _ => Err(PromEvalError::BadData(format!(
+                "Unsupported PromQL function: {}",
+                call.name
+            ))),
+        }
+    }
+
+    /// The number the argument at `place` is at each step.
+    pub(super) fn scalar(
+        &mut self,
+        call: Call<'_>,
+        place: usize,
+    ) -> Result<Vec<SamplePoint>, PromEvalError> {
+        match self.value(call.argument(place)?, call.steps)? {
+            EvalValue::Scalar(samples) => Ok(samples),
+            _ => Err(call.refusal(&format!("argument {} must be a scalar number", place + 1))),
+        }
+    }
+
+    /// The instant vector the argument at `place` is.
+    fn vector(&mut self, call: Call<'_>, place: usize) -> Result<Vec<EvalSeries>, PromEvalError> {
+        match self.value(call.argument(place)?, call.steps)? {
+            EvalValue::Vector(series) => Ok(series),
+            _ => Err(call.refusal(&format!("argument {} must be an instant vector", place + 1))),
+        }
+    }
+
+    /// What `answer` makes of the samples in the window of each step of the range vector at
+    /// `place`. It is told the step and the edges of its window too.
+    fn over_windows(
+        &mut self,
+        call: Call<'_>,
+        place: usize,
+        answer: impl Fn(&[SamplePoint], i64, (i64, i64)) -> Option<f64>,
+    ) -> Result<Vec<EvalSeries>, PromEvalError> {
+        let time = self.time;
+        let range = self.range_vector(call.argument(place)?, call.steps, call.name)?;
+        range.answers(call.steps, time, answer)
+    }
+
+    fn over_range(
+        &mut self,
+        call: Call<'_>,
+        function: RangeFunction,
+    ) -> Result<EvalValue, PromEvalError> {
+        if call.args.len() != 1 {
+            return Err(call.refusal("requires exactly 1 range-vector argument"));
+        }
+        let mut series =
+            self.over_windows(call, 0, |window, _, edges| function.answer(window, edges))?;
+        if function != RangeFunction::Last {
+            drop_names(&mut series);
+        }
+        Ok(EvalValue::Vector(series))
+    }
+
+    fn absent_over_time(&mut self, call: Call<'_>) -> Result<EvalValue, PromEvalError> {
+        if call.args.len() != 1 {
+            return Err(call.refusal("requires exactly 1 range-vector argument"));
+        }
+        let time = self.time;
+        let range = self.range_vector(call.argument(0)?, call.steps, call.name)?;
+        let present = range.answers(call.steps, time, |window, _, _| {
+            (!window.is_empty()).then_some(1.0)
+        })?;
+        Ok(absent(&present, range.absent_labels, call.steps))
+    }
+
+    fn quantile_over_time(&mut self, call: Call<'_>) -> Result<EvalValue, PromEvalError> {
+        if call.args.len() != 2 {
+            return Err(call.refusal("requires 2 arguments (phi, range)"));
+        }
+        let phi = self.scalar(call, 0)?;
+        let mut series = self.over_windows(call, 1, |window, step, _| {
+            let mut values: Vec<f64> = window.iter().map(|sample| sample.value).collect();
+            sample_quantile(scalar_at(&phi, step), &mut values)
+        })?;
+        drop_names(&mut series);
+        Ok(EvalValue::Vector(series))
+    }
+
+    fn predict_linear(&mut self, call: Call<'_>) -> Result<EvalValue, PromEvalError> {
+        if call.args.len() != 2 {
+            return Err(call.refusal("requires 2 arguments (range, t)"));
+        }
+        let seconds = self.scalar(call, 1)?;
+        let mut series = self.over_windows(call, 0, |window, step, (_, end_ms)| {
+            let (slope, intercept) = linear_regression(window, end_ms)?;
+            Some(slope * scalar_at(&seconds, step) + intercept)
+        })?;
+        drop_names(&mut series);
+        Ok(EvalValue::Vector(series))
+    }
+
+    fn holt_winters(&mut self, call: Call<'_>) -> Result<EvalValue, PromEvalError> {
+        if call.args.len() != 3 {
+            return Err(
+                call.refusal("requires 3 arguments (range, smoothing_factor, trend_factor)")
+            );
+        }
+        let smoothing = self.scalar(call, 1)?;
+        let trend = self.scalar(call, 2)?;
+        for (kind, factors) in [("smoothing", &smoothing), ("trend", &trend)] {
+            let is_factor = |sample: &&SamplePoint| sample.value > 0.0 && sample.value < 1.0;
+            if let Some(refused) = factors.iter().find(|sample| !is_factor(sample)) {
+                return Err(PromEvalError::Execution(format!(
+                    "the {kind} factor of {}() must be between 0 and 1, got {}",
+                    call.name, refused.value
+                )));
+            }
+        }
+        let mut series = self.over_windows(call, 0, |window, step, _| {
+            let (smoothing, trend) = (scalar_at(&smoothing, step), scalar_at(&trend, step));
+            compute_holt_winters(window, smoothing, trend)
+        })?;
+        drop_names(&mut series);
+        Ok(EvalValue::Vector(series))
+    }
+
+    fn histogram_quantile(&mut self, call: Call<'_>) -> Result<EvalValue, PromEvalError> {
+        if call.args.len() != 2 {
             return Err(PromEvalError::BadData(
                 "histogram_quantile requires 2 arguments (phi, vector)".to_string(),
             ));
         }
-        let phi_pts =
-            eval_scalar_arg(ctx, &args[0], eval_timestamps_ms, "histogram_quantile", 1).await?;
-        let input =
-            eval_vector_arg(ctx, &args[1], eval_timestamps_ms, "histogram_quantile", 2).await?;
-        let phi = phi_pts.first().map(|p| p.value).unwrap_or(f64::NAN);
-        return Ok(EvalValue::Vector(compute_histogram_quantile(phi, input)));
+        let phi = self.scalar(call, 0)?;
+        let buckets = self.vector(call, 1)?;
+        Ok(EvalValue::Vector(compute_histogram_quantile(&phi, buckets)))
     }
 
-    if let Some(res) = eval_range_call(ctx, name, &lower, args, eval_timestamps_ms).await? {
-        return Ok(res);
-    }
-
-    if let Some(res) = eval_math_call(ctx, name, &lower, args, eval_timestamps_ms).await? {
-        return Ok(res);
-    }
-
-    if let Some(res) =
-        eval_time_and_absent_call(ctx, name, &lower, args, eval_timestamps_ms).await?
-    {
-        return Ok(res);
-    }
-
-    if let Some(res) = eval_transform_call(ctx, name, &lower, args, eval_timestamps_ms).await? {
-        return Ok(res);
-    }
-
-    Err(PromEvalError::BadData(format!(
-        "Unsupported PromQL function: {name}"
-    )))
-}
-
-async fn eval_range_call<'a>(
-    ctx: &Evaluation<'a>,
-    name: &str,
-    lower: &str,
-    args: &'a [RichPromExpr],
-    eval_timestamps_ms: &Arc<[i64]>,
-) -> Result<Option<EvalValue>, PromEvalError> {
-    if matches!(
-        lower,
-        "rate"
-            | "irate"
-            | "increase"
-            | "delta"
-            | "idelta"
-            | "deriv"
-            | "changes"
-            | "resets"
-            | "avg_over_time"
-            | "sum_over_time"
-            | "min_over_time"
-            | "max_over_time"
-            | "count_over_time"
-            | "stddev_over_time"
-            | "stdvar_over_time"
-            | "last_over_time"
-            | "mad_over_time"
-            | "present_over_time"
-            | "absent_over_time"
-    ) {
-        if args.len() != 1 {
-            return Err(PromEvalError::BadData(format!(
-                "{name}() requires exactly 1 range-vector argument"
-            )));
+    fn round(&mut self, call: Call<'_>) -> Result<EvalValue, PromEvalError> {
+        if call.args.is_empty() || call.args.len() > 2 {
+            return Err(call.refusal("takes 1 or 2 arguments"));
         }
-        let RangeWindows {
-            series: raw,
-            absent_labels,
-            step_windows,
-        } = eval_range_windows(ctx, &args[0], eval_timestamps_ms, name).await?;
-
-        if lower == "absent_over_time" {
-            let mut pts = Vec::new();
-            for (idx, &ts) in eval_timestamps_ms.iter().enumerate() {
-                let (win_start, win_end) = step_windows[idx];
-                let any_sample = raw.iter().any(|s| {
-                    s.samples
-                        .iter()
-                        .any(|p| p.ts_ms > win_start && p.ts_ms <= win_end)
-                });
-                if !any_sample {
-                    pts.push(SamplePoint {
-                        ts_ms: ts,
-                        value: 1.0,
-                    });
-                }
-            }
-            if pts.is_empty() {
-                return Ok(Some(EvalValue::Vector(Vec::new())));
-            }
-            return Ok(Some(EvalValue::Vector(vec![EvalSeries {
-                labels: absent_labels,
-                samples: pts,
-            }])));
-        }
-
-        let keep_name = lower == "last_over_time";
-        let mut out = Vec::new();
-        for mut s in raw {
-            if !keep_name {
-                s.labels.remove("__name__");
-            }
-            let mut pts = Vec::new();
-            for (idx, &ts) in eval_timestamps_ms.iter().enumerate() {
-                let (win_start, win_end) = step_windows[idx];
-                let window: Vec<&SamplePoint> = s
-                    .samples
-                    .iter()
-                    .filter(|p| p.ts_ms > win_start && p.ts_ms <= win_end)
-                    .collect();
-                let edges = (win_start, win_end);
-                if let Some(val) = compute_range_fn(lower, &window, edges, s.is_delta) {
-                    pts.push(SamplePoint {
-                        ts_ms: ts,
-                        value: val,
-                    });
-                }
-            }
-            if !pts.is_empty() {
-                out.push(EvalSeries {
-                    labels: s.labels,
-                    samples: pts,
-                });
-            }
-        }
-        return Ok(Some(EvalValue::Vector(out)));
-    }
-
-    if lower == "quantile_over_time" {
-        if args.len() != 2 {
-            return Err(PromEvalError::BadData(
-                "quantile_over_time() requires 2 arguments (phi, range)".to_string(),
-            ));
-        }
-        let phi_pts = eval_scalar_arg(ctx, &args[0], eval_timestamps_ms, name, 1).await?;
-        let RangeWindows {
-            series: raw,
-            step_windows,
-            ..
-        } = eval_range_windows(ctx, &args[1], eval_timestamps_ms, name).await?;
-        let mut out = Vec::new();
-        for mut s in raw {
-            s.labels.remove("__name__");
-            let mut pts = Vec::new();
-            for (idx, &ts) in eval_timestamps_ms.iter().enumerate() {
-                let (win_start, win_end) = step_windows[idx];
-                let mut vals: Vec<f64> = s
-                    .samples
-                    .iter()
-                    .filter(|p| p.ts_ms > win_start && p.ts_ms <= win_end)
-                    .map(|p| p.value)
-                    .collect();
-                let phi = scalar_at(&phi_pts, ts);
-                if let Some(q) = sample_quantile(phi, &mut vals) {
-                    pts.push(SamplePoint {
-                        ts_ms: ts,
-                        value: q,
-                    });
-                }
-            }
-            if !pts.is_empty() {
-                out.push(EvalSeries {
-                    labels: s.labels,
-                    samples: pts,
-                });
-            }
-        }
-        return Ok(Some(EvalValue::Vector(out)));
-    }
-
-    if lower == "predict_linear" {
-        if args.len() != 2 {
-            return Err(PromEvalError::BadData(
-                "predict_linear() requires 2 arguments (range, t)".to_string(),
-            ));
-        }
-        let RangeWindows {
-            series: raw,
-            step_windows,
-            ..
-        } = eval_range_windows(ctx, &args[0], eval_timestamps_ms, name).await?;
-        let t_pts = eval_scalar_arg(ctx, &args[1], eval_timestamps_ms, name, 2).await?;
-        let mut out = Vec::new();
-        for mut s in raw {
-            s.labels.remove("__name__");
-            let mut pts = Vec::new();
-            for (idx, &ts) in eval_timestamps_ms.iter().enumerate() {
-                let (win_start, win_end) = step_windows[idx];
-                let window: Vec<&SamplePoint> = s
-                    .samples
-                    .iter()
-                    .filter(|p| p.ts_ms > win_start && p.ts_ms <= win_end)
-                    .collect();
-                if let Some((slope, intercept)) = linear_regression(&window, win_end) {
-                    let t_secs = scalar_at(&t_pts, ts);
-                    pts.push(SamplePoint {
-                        ts_ms: ts,
-                        value: slope * t_secs + intercept,
-                    });
-                }
-            }
-            if !pts.is_empty() {
-                out.push(EvalSeries {
-                    labels: s.labels,
-                    samples: pts,
-                });
-            }
-        }
-        return Ok(Some(EvalValue::Vector(out)));
-    }
-
-    if matches!(lower, "holt_winters" | "double_exponential_smoothing") {
-        if args.len() != 3 {
-            return Err(PromEvalError::BadData(format!(
-                "{name}() requires 3 arguments (range, smoothing_factor, trend_factor)"
-            )));
-        }
-        let RangeWindows {
-            series: raw,
-            step_windows,
-            ..
-        } = eval_range_windows(ctx, &args[0], eval_timestamps_ms, name).await?;
-        let sf_pts = eval_scalar_arg(ctx, &args[1], eval_timestamps_ms, name, 2).await?;
-        let tf_pts = eval_scalar_arg(ctx, &args[2], eval_timestamps_ms, name, 3).await?;
-
-        for &ts in eval_timestamps_ms.iter() {
-            let sf = scalar_at(&sf_pts, ts);
-            let tf = scalar_at(&tf_pts, ts);
-            if !(sf > 0.0 && sf < 1.0) {
-                return Err(PromEvalError::Execution(format!(
-                    "the smoothing factor of {name}() must be between 0 and 1, got {sf}"
-                )));
-            }
-            if !(tf > 0.0 && tf < 1.0) {
-                return Err(PromEvalError::Execution(format!(
-                    "the trend factor of {name}() must be between 0 and 1, got {tf}"
-                )));
-            }
-        }
-
-        let mut out = Vec::new();
-        for mut s in raw {
-            s.labels.remove("__name__");
-            let mut pts = Vec::new();
-            for (idx, &ts) in eval_timestamps_ms.iter().enumerate() {
-                let (win_start, win_end) = step_windows[idx];
-                let window: Vec<&SamplePoint> = s
-                    .samples
-                    .iter()
-                    .filter(|p| p.ts_ms > win_start && p.ts_ms <= win_end)
-                    .collect();
-                let sf = scalar_at(&sf_pts, ts);
-                let tf = scalar_at(&tf_pts, ts);
-                if let Some(val) = compute_holt_winters(&window, sf, tf) {
-                    pts.push(SamplePoint {
-                        ts_ms: ts,
-                        value: val,
-                    });
-                }
-            }
-            if !pts.is_empty() {
-                out.push(EvalSeries {
-                    labels: s.labels,
-                    samples: pts,
-                });
-            }
-        }
-        return Ok(Some(EvalValue::Vector(out)));
-    }
-
-    Ok(None)
-}
-
-async fn eval_math_call<'a>(
-    ctx: &Evaluation<'a>,
-    name: &str,
-    lower: &str,
-    args: &'a [RichPromExpr],
-    eval_timestamps_ms: &Arc<[i64]>,
-) -> Result<Option<EvalValue>, PromEvalError> {
-    if matches!(
-        lower,
-        "abs"
-            | "acos"
-            | "acosh"
-            | "asin"
-            | "asinh"
-            | "atan"
-            | "atanh"
-            | "ceil"
-            | "cos"
-            | "cosh"
-            | "deg"
-            | "exp"
-            | "floor"
-            | "ln"
-            | "log2"
-            | "log10"
-            | "rad"
-            | "sgn"
-            | "sin"
-            | "sinh"
-            | "sqrt"
-            | "tan"
-            | "tanh"
-    ) {
-        if args.len() != 1 {
-            return Err(PromEvalError::BadData(format!(
-                "{name}() requires exactly 1 instant-vector argument"
-            )));
-        }
-        let mut series = eval_vector_arg(ctx, &args[0], eval_timestamps_ms, name, 1).await?;
-        for s in &mut series {
-            s.labels.remove("__name__");
-            for p in &mut s.samples {
-                p.value = match lower {
-                    "abs" => p.value.abs(),
-                    "acos" => p.value.acos(),
-                    "acosh" => p.value.acosh(),
-                    "asin" => p.value.asin(),
-                    "asinh" => p.value.asinh(),
-                    "atan" => p.value.atan(),
-                    "atanh" => p.value.atanh(),
-                    "ceil" => p.value.ceil(),
-                    "cos" => p.value.cos(),
-                    "cosh" => p.value.cosh(),
-                    "deg" => p.value * 180.0 / std::f64::consts::PI,
-                    "exp" => p.value.exp(),
-                    "floor" => p.value.floor(),
-                    "ln" => p.value.ln(),
-                    "log2" => p.value.log2(),
-                    "log10" => p.value.log10(),
-                    "rad" => p.value * std::f64::consts::PI / 180.0,
-                    "sin" => p.value.sin(),
-                    "sinh" => p.value.sinh(),
-                    "sqrt" => p.value.sqrt(),
-                    "tan" => p.value.tan(),
-                    "tanh" => p.value.tanh(),
-                    _ => {
-                        if p.value.is_nan() {
-                            p.value
-                        } else if p.value > 0.0 {
-                            1.0
-                        } else if p.value < 0.0 {
-                            -1.0
-                        } else {
-                            p.value
-                        }
-                    }
-                };
-            }
-        }
-        return Ok(Some(EvalValue::Vector(series)));
-    }
-
-    if lower == "round" {
-        if args.is_empty() || args.len() > 2 {
-            return Err(PromEvalError::BadData(
-                "round() takes 1 or 2 arguments".to_string(),
-            ));
-        }
-        let to_nearest_pts = if args.len() == 2 {
-            let pts = eval_scalar_arg(ctx, &args[1], eval_timestamps_ms, name, 2).await?;
-            for p in &pts {
-                if p.value == 0.0 || !p.value.is_finite() {
-                    return Err(PromEvalError::BadData(
-                        "round() second argument must be a non-zero finite number".to_string(),
-                    ));
-                }
-            }
-            Some(pts)
+        let nearest = if call.args.len() == 2 {
+            Some(self.scalar(call, 1)?)
         } else {
             None
         };
-        let mut series = eval_vector_arg(ctx, &args[0], eval_timestamps_ms, name, 1).await?;
-        for s in &mut series {
-            s.labels.remove("__name__");
-            for p in &mut s.samples {
-                let to_nearest = to_nearest_pts
-                    .as_ref()
-                    .map(|pts| scalar_at(pts, p.ts_ms).abs())
-                    .unwrap_or(1.0);
-                let inv = 1.0 / to_nearest;
-                p.value = (p.value * inv + 0.5).floor() / inv;
-            }
+        let refused = |sample: &SamplePoint| sample.value == 0.0 || !sample.value.is_finite();
+        if nearest.iter().flatten().any(refused) {
+            return Err(call.refusal("second argument must be a non-zero finite number"));
         }
-        return Ok(Some(EvalValue::Vector(series)));
+        let series = self.vector(call, 0)?;
+        Ok(map_values(series, |sample| {
+            let nearest = nearest.as_ref();
+            let nearest = nearest.map_or(1.0, |nearest| scalar_at(nearest, sample.ts_ms).abs());
+            let inverse = 1.0 / nearest;
+            (sample.value * inverse + 0.5).floor() / inverse
+        }))
     }
 
-    if lower == "clamp" {
-        if args.len() != 3 {
-            return Err(PromEvalError::BadData(
-                "clamp() requires 3 arguments (vector, min, max)".to_string(),
-            ));
+    fn clamp(&mut self, call: Call<'_>) -> Result<EvalValue, PromEvalError> {
+        if call.args.len() != 3 {
+            return Err(call.refusal("requires 3 arguments (vector, min, max)"));
         }
-        let mut series = eval_vector_arg(ctx, &args[0], eval_timestamps_ms, name, 1).await?;
-        let min_pts = eval_scalar_arg(ctx, &args[1], eval_timestamps_ms, name, 2).await?;
-        let max_pts = eval_scalar_arg(ctx, &args[2], eval_timestamps_ms, name, 3).await?;
-        let mut out = Vec::new();
-        for mut s in series.drain(..) {
-            s.labels.remove("__name__");
-            let pts: Vec<SamplePoint> = s
-                .samples
-                .into_iter()
-                .filter_map(|p| {
-                    let min_b = scalar_at(&min_pts, p.ts_ms);
-                    let max_b = scalar_at(&max_pts, p.ts_ms);
-                    if max_b < min_b {
-                        return None;
-                    }
-                    Some(SamplePoint {
-                        ts_ms: p.ts_ms,
-                        value: p.value.clamp(min_b, max_b),
-                    })
-                })
-                .collect();
-            if !pts.is_empty() {
-                out.push(EvalSeries {
-                    labels: s.labels,
-                    samples: pts,
-                });
+        let series = self.vector(call, 0)?;
+        let least = self.scalar(call, 1)?;
+        let greatest = self.scalar(call, 2)?;
+        Ok(filter_map_values(series, |sample| {
+            let least = scalar_at(&least, sample.ts_ms);
+            let greatest = scalar_at(&greatest, sample.ts_ms);
+            if greatest < least {
+                return None;
             }
-        }
-        return Ok(Some(EvalValue::Vector(out)));
+            // Not `f64::clamp`: it panics for a bound that is no number.
+            Some(larger(least, smaller(greatest, sample.value)))
+        }))
     }
 
-    if matches!(lower, "clamp_min" | "clamp_max") {
-        if args.len() != 2 {
-            return Err(PromEvalError::BadData(format!(
-                "{name}() requires 2 arguments (vector, bound)"
-            )));
+    /// `clamp_min` and `clamp_max`: the value or the bound, whichever `pick` picks.
+    fn clamp_at(
+        &mut self,
+        call: Call<'_>,
+        pick: fn(f64, f64) -> f64,
+    ) -> Result<EvalValue, PromEvalError> {
+        if call.args.len() != 2 {
+            return Err(call.refusal("requires 2 arguments (vector, bound)"));
         }
-        let mut series = eval_vector_arg(ctx, &args[0], eval_timestamps_ms, name, 1).await?;
-        let bound_pts = eval_scalar_arg(ctx, &args[1], eval_timestamps_ms, name, 2).await?;
-        for s in &mut series {
-            s.labels.remove("__name__");
-            for p in &mut s.samples {
-                let bound = scalar_at(&bound_pts, p.ts_ms);
-                p.value = if lower == "clamp_min" {
-                    p.value.max(bound)
-                } else {
-                    p.value.min(bound)
-                };
-            }
-        }
-        return Ok(Some(EvalValue::Vector(series)));
+        let series = self.vector(call, 0)?;
+        let bound = self.scalar(call, 1)?;
+        Ok(map_values(series, |sample| {
+            pick(sample.value, scalar_at(&bound, sample.ts_ms))
+        }))
     }
 
-    Ok(None)
-}
-
-async fn eval_time_and_absent_call<'a>(
-    ctx: &Evaluation<'a>,
-    name: &str,
-    lower: &str,
-    args: &'a [RichPromExpr],
-    eval_timestamps_ms: &Arc<[i64]>,
-) -> Result<Option<EvalValue>, PromEvalError> {
-    if lower == "absent" {
-        if args.len() != 1 {
-            return Err(PromEvalError::BadData(
-                "absent() requires 1 instant-vector argument".to_string(),
-            ));
+    fn absent(&mut self, call: Call<'_>) -> Result<EvalValue, PromEvalError> {
+        if call.args.len() != 1 {
+            return Err(call.refusal("requires 1 instant-vector argument"));
         }
-        let input = eval_vector_arg(ctx, &args[0], eval_timestamps_ms, name, 1).await?;
-        let mut pts = Vec::new();
-        for &ts in eval_timestamps_ms.iter() {
-            let present = input
-                .iter()
-                .any(|s| s.samples.iter().any(|p| p.ts_ms == ts));
-            if !present {
-                pts.push(SamplePoint {
-                    ts_ms: ts,
-                    value: 1.0,
-                });
-            }
-        }
-        if pts.is_empty() {
-            return Ok(Some(EvalValue::Vector(Vec::new())));
-        }
-        let labels = match &args[0] {
-            RichPromExpr::VectorSelector(vs) => absent_labels_from_selector(&vs.selector),
-            _ => BTreeMap::new(),
+        let input = self.vector(call, 0)?;
+        let labels = match call.argument(0)? {
+            RichPromExpr::VectorSelector(picked) => absent_labels_from_selector(&picked.selector),
+            _ => LabelMap::new(),
         };
-        return Ok(Some(EvalValue::Vector(vec![EvalSeries {
-            labels,
-            samples: pts,
-        }])));
+        Ok(absent(&input, labels, call.steps))
     }
 
-    if lower == "time" {
-        if !args.is_empty() {
-            return Err(PromEvalError::BadData(
-                "time() takes no arguments".to_string(),
-            ));
+    /// The value of the only series there is at each step.
+    fn scalar_of_vector(&mut self, call: Call<'_>) -> Result<EvalValue, PromEvalError> {
+        if call.args.len() != 1 {
+            return Err(call.refusal("requires 1 instant-vector argument"));
         }
-        return Ok(Some(EvalValue::Scalar(
-            eval_timestamps_ms
-                .iter()
-                .map(|&ts| SamplePoint {
-                    ts_ms: ts,
-                    value: ts as f64 / 1000.0,
-                })
-                .collect(),
-        )));
+        let mut found = vec![(0_usize, f64::NAN); call.steps.len()];
+        for series in self.vector(call, 0)? {
+            for_each_sample(&series, call.steps, |step, value| {
+                found[step] = (found[step].0 + 1, value);
+            });
+        }
+        let samples = call.steps.iter().zip(found);
+        let samples = samples.map(|(&ts_ms, (series, value))| SamplePoint {
+            ts_ms,
+            value: if series == 1 { value } else { f64::NAN },
+        });
+        Ok(EvalValue::Scalar(samples.collect()))
     }
 
-    if lower == "pi" {
-        if !args.is_empty() {
-            return Err(PromEvalError::BadData(
-                "pi() takes no arguments".to_string(),
-            ));
+    fn vector_of_scalar(&mut self, call: Call<'_>) -> Result<EvalValue, PromEvalError> {
+        if call.args.len() != 1 {
+            return Err(call.refusal("requires 1 scalar argument"));
         }
-        return Ok(Some(EvalValue::Scalar(
-            eval_timestamps_ms
-                .iter()
-                .map(|&ts| SamplePoint {
-                    ts_ms: ts,
-                    value: std::f64::consts::PI,
-                })
-                .collect(),
-        )));
+        let EvalValue::Scalar(samples) = self.value(call.argument(0)?, call.steps)? else {
+            return Err(call.refusal("argument must be a scalar"));
+        };
+        Ok(EvalValue::Vector(vec![EvalSeries {
+            labels: LabelMap::new(),
+            samples,
+        }]))
     }
 
-    if lower == "timestamp" {
-        if args.len() != 1 {
-            return Err(PromEvalError::BadData(
-                "timestamp() requires 1 instant-vector argument".to_string(),
-            ));
+    fn timestamp(&mut self, call: Call<'_>) -> Result<EvalValue, PromEvalError> {
+        if call.args.len() != 1 {
+            return Err(call.refusal("requires 1 instant-vector argument"));
         }
-        let mut series = eval_vector_arg(ctx, &args[0], eval_timestamps_ms, name, 1).await?;
-        for s in &mut series {
-            s.labels.remove("__name__");
-            for p in &mut s.samples {
-                p.value = p.ts_ms as f64 / 1000.0;
-            }
-        }
-        return Ok(Some(EvalValue::Vector(series)));
+        let series = self.vector(call, 0)?;
+        Ok(map_values(series, |sample| sample.ts_ms as f64 / 1000.0))
     }
 
-    if matches!(
-        lower,
-        "year"
-            | "month"
-            | "day_of_month"
-            | "day_of_week"
-            | "day_of_year"
-            | "days_in_month"
-            | "hour"
-            | "minute"
-    ) {
-        if args.len() > 1 {
-            return Err(PromEvalError::BadData(format!(
-                "{name}() takes at most 1 argument"
-            )));
+    /// `part` of the time its argument is, or of each step.
+    fn part_of_time(
+        &mut self,
+        call: Call<'_>,
+        part: fn(DateTime<Utc>) -> f64,
+    ) -> Result<EvalValue, PromEvalError> {
+        if call.args.len() > 1 {
+            return Err(call.refusal("takes at most 1 argument"));
         }
-        let mut series = if args.is_empty() {
+        let times = if call.args.is_empty() {
+            let samples = call.steps.iter().map(|&ts_ms| SamplePoint {
+                ts_ms,
+                value: ts_ms as f64 / 1000.0,
+            });
             vec![EvalSeries {
-                labels: BTreeMap::new(),
-                samples: eval_timestamps_ms
-                    .iter()
-                    .map(|&ts| SamplePoint {
-                        ts_ms: ts,
-                        value: ts as f64 / 1000.0,
-                    })
-                    .collect(),
+                labels: LabelMap::new(),
+                samples: samples.collect(),
             }]
         } else {
-            eval_vector_arg(ctx, &args[0], eval_timestamps_ms, name, 1).await?
+            self.vector(call, 0)?
         };
-        for s in &mut series {
-            s.labels.remove("__name__");
-            for p in &mut s.samples {
-                if !p.value.is_finite() {
-                    p.value = f64::NAN;
-                    continue;
-                }
-                let Some(dt) = Utc.timestamp_opt(p.value.floor() as i64, 0).single() else {
-                    p.value = f64::NAN;
-                    continue;
-                };
-                p.value = match lower {
-                    "year" => dt.year() as f64,
-                    "month" => dt.month() as f64,
-                    "day_of_month" => dt.day() as f64,
-                    "day_of_week" => dt.weekday().num_days_from_sunday() as f64,
-                    "day_of_year" => dt.ordinal() as f64,
-                    "days_in_month" => days_in_utc_month(dt.year(), dt.month()),
-                    "hour" => dt.hour() as f64,
-                    _ => dt.minute() as f64,
-                };
+        Ok(map_values(times, |sample| {
+            if !sample.value.is_finite() {
+                return f64::NAN;
             }
-        }
-        return Ok(Some(EvalValue::Vector(series)));
+            let time = Utc.timestamp_opt(sample.value.floor() as i64, 0).single();
+            time.map_or(f64::NAN, part)
+        }))
     }
 
-    Ok(None)
-}
-
-async fn eval_transform_call<'a>(
-    ctx: &Evaluation<'a>,
-    name: &str,
-    lower: &str,
-    args: &'a [RichPromExpr],
-    eval_timestamps_ms: &Arc<[i64]>,
-) -> Result<Option<EvalValue>, PromEvalError> {
-    if matches!(lower, "sort" | "sort_desc") {
-        if args.len() != 1 {
-            return Err(PromEvalError::BadData(format!(
-                "{name}() requires 1 instant-vector argument"
-            )));
+    fn sort(&mut self, call: Call<'_>, is_descending: bool) -> Result<EvalValue, PromEvalError> {
+        if call.args.len() != 1 {
+            return Err(call.refusal("requires 1 instant-vector argument"));
         }
-        let mut series = eval_vector_arg(ctx, &args[0], eval_timestamps_ms, name, 1).await?;
-        let desc = lower == "sort_desc";
+        let mut series = self.vector(call, 0)?;
         series.sort_by(|a, b| {
             let last = |series: &EvalSeries| series.samples.last().map_or(f64::NAN, |p| p.value);
-            compare_values(last(a), last(b), desc)
+            compare_values(last(a), last(b), is_descending)
         });
-        return Ok(Some(EvalValue::Vector(series)));
+        Ok(EvalValue::Vector(series))
     }
 
-    if matches!(lower, "sort_by_label" | "sort_by_label_desc") {
-        if args.len() < 2 {
-            return Err(PromEvalError::BadData(format!(
-                "{name}() requires an instant vector and at least one label name"
-            )));
+    fn sort_by_label(
+        &mut self,
+        call: Call<'_>,
+        is_descending: bool,
+    ) -> Result<EvalValue, PromEvalError> {
+        if call.args.len() < 2 {
+            return Err(call.refusal("requires an instant vector and at least one label name"));
         }
-        let mut series = eval_vector_arg(ctx, &args[0], eval_timestamps_ms, name, 1).await?;
-        let mut label_names = Vec::with_capacity(args.len() - 1);
-        for (i, a) in args[1..].iter().enumerate() {
-            label_names.push(eval_string_arg(a, name, i + 2)?);
-        }
-        sort_series_by_labels(&mut series, &label_names, lower == "sort_by_label_desc");
-        return Ok(Some(EvalValue::Vector(series)));
+        let mut series = self.vector(call, 0)?;
+        sort_series_by_labels(&mut series, &call.strings(1)?, is_descending);
+        Ok(EvalValue::Vector(series))
     }
 
-    if lower == "label_join" {
-        if args.len() < 4 {
-            return Err(PromEvalError::BadData(
-                "label_join() requires at least 4 arguments (vector, dst, sep, src...)".to_string(),
-            ));
+    fn label_join(&mut self, call: Call<'_>) -> Result<EvalValue, PromEvalError> {
+        if call.args.len() < 4 {
+            return Err(call.refusal("requires at least 4 arguments (vector, dst, sep, src...)"));
         }
-        let dst = eval_string_arg(&args[1], name, 2)?;
-        let sep = eval_string_arg(&args[2], name, 3)?;
-        let mut src_labels = Vec::with_capacity(args.len() - 3);
-        for (i, a) in args[3..].iter().enumerate() {
-            src_labels.push(eval_string_arg(a, name, i + 4)?);
-        }
-        if dst.is_empty() {
+        let (label, separator) = (call.string(1)?, call.string(2)?);
+        let sources = call.strings(3)?;
+        if label.is_empty() {
             return Err(PromEvalError::Execution(
                 "label_join() needs a destination label name".to_string(),
             ));
         }
-        let mut series = eval_vector_arg(ctx, &args[0], eval_timestamps_ms, name, 1).await?;
-        for s in &mut series {
-            let parts: Vec<&str> = src_labels
+        let mut series = self.vector(call, 0)?;
+        for series in &mut series {
+            let values = sources
                 .iter()
-                .map(|k| s.labels.get(k).map(String::as_str).unwrap_or(""))
-                .collect();
-            let length = parts.iter().map(|part| part.len() + sep.len()).sum();
-            ctx.made_labels.take(length)?;
-            let joined = parts.join(&sep);
-            if joined.is_empty() {
-                s.labels.remove(&dst);
-            } else {
-                s.labels.insert(dst.clone(), joined);
-            }
+                .map(|source| series.labels.get(*source).map_or("", String::as_str));
+            let values: Vec<&str> = values.collect();
+            let length = values.iter().map(|value| value.len() + separator.len());
+            self.made_labels.take(length.sum())?;
+            write_label(&mut series.labels, label, values.join(separator));
         }
-        return Ok(Some(EvalValue::Vector(series)));
+        Ok(EvalValue::Vector(series))
     }
 
-    if lower == "label_replace" {
-        if args.len() != 5 {
-            return Err(PromEvalError::BadData(
-                "label_replace() requires 5 arguments (vector, dst, replacement, src, regex)"
-                    .to_string(),
-            ));
+    fn label_replace(&mut self, call: Call<'_>) -> Result<EvalValue, PromEvalError> {
+        if call.args.len() != 5 {
+            return Err(call.refusal("requires 5 arguments (vector, dst, replacement, src, regex)"));
         }
-        let dst = eval_string_arg(&args[1], name, 2)?;
-        let replacement = eval_string_arg(&args[2], name, 3)?;
-        let src = eval_string_arg(&args[3], name, 4)?;
-        let pattern = eval_string_arg(&args[4], name, 5)?;
-        if dst.is_empty() {
+        let (label, replacement) = (call.string(1)?, call.string(2)?);
+        let (source, pattern) = (call.string(3)?, call.string(4)?);
+        if label.is_empty() {
             return Err(PromEvalError::Execution(
                 "label_replace() needs a destination label name".to_string(),
             ));
         }
-        if compile_anchored_prom_regex(&pattern).is_none() {
+        let Some(regex) = compile_anchored_prom_regex(pattern) else {
             return Err(PromEvalError::Execution(format!(
                 "invalid regular expression {pattern:?} in label_replace()"
             )));
-        }
-        let mut series = eval_vector_arg(ctx, &args[0], eval_timestamps_ms, name, 1).await?;
-        for s in &mut series {
-            let src_val = s.labels.get(&src).map(String::as_str).unwrap_or("");
-            let replaced =
-                apply_simple_label_replace(src_val, &pattern, &replacement, &ctx.made_labels)?;
-            if let Some(new_val) = replaced {
-                if new_val.is_empty() {
-                    s.labels.remove(&dst);
-                } else {
-                    s.labels.insert(dst.clone(), new_val);
-                }
-            }
-        }
-        return Ok(Some(EvalValue::Vector(series)));
-    }
-
-    if lower == "vector" {
-        if args.len() != 1 {
-            return Err(PromEvalError::BadData(
-                "vector() requires 1 scalar argument".to_string(),
-            ));
-        }
-        let samples = match ctx.value_of(&args[0], eval_timestamps_ms).await? {
-            EvalValue::Scalar(pts) => pts,
-            _ => {
-                return Err(PromEvalError::BadData(
-                    "vector() argument must be a scalar".to_string(),
-                ));
-            }
         };
-        return Ok(Some(EvalValue::Vector(vec![EvalSeries {
-            labels: BTreeMap::new(),
-            samples,
-        }])));
-    }
-
-    if lower == "scalar" {
-        if args.len() != 1 {
-            return Err(PromEvalError::BadData(
-                "scalar() requires 1 instant-vector argument".to_string(),
-            ));
+        let mut series = self.vector(call, 0)?;
+        for series in &mut series {
+            let value = series.labels.get(source).map_or("", String::as_str);
+            let replaced =
+                apply_simple_label_replace(value, &regex, replacement, &self.made_labels)?;
+            if let Some(replaced) = replaced {
+                write_label(&mut series.labels, label, replaced);
+            }
         }
-        let input = eval_vector_arg(ctx, &args[0], eval_timestamps_ms, name, 1).await?;
-        let samples = eval_timestamps_ms
-            .iter()
-            .map(|&ts| {
-                let vals: Vec<f64> = input
-                    .iter()
-                    .filter_map(|s| s.samples.iter().find(|p| p.ts_ms == ts).map(|p| p.value))
-                    .collect();
-                let value = if vals.len() == 1 { vals[0] } else { f64::NAN };
-                SamplePoint { ts_ms: ts, value }
-            })
-            .collect();
-        return Ok(Some(EvalValue::Scalar(samples)));
+        Ok(EvalValue::Vector(series))
     }
+}
 
-    Ok(None)
+/// The larger of two numbers: no number, if one of them is none.
+fn larger(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else {
+        a.max(b)
+    }
+}
+
+/// The smaller of two numbers: no number, if one of them is none.
+fn smaller(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else {
+        a.min(b)
+    }
+}
+
+/// A label without a value is none.
+fn write_label(labels: &mut LabelMap, label: &str, value: String) {
+    if value.is_empty() {
+        labels.remove(label);
+    } else {
+        labels.insert(label.to_string(), value);
+    }
+}
+
+fn drop_names(series: &mut [EvalSeries]) {
+    for series in series {
+        series.labels.remove(METRIC_NAME_LABEL);
+    }
 }
