@@ -1004,15 +1004,17 @@ pub(super) async fn collection_ingest_for(
     body: Body,
 ) -> Result<Response, Response> {
     let queued = async {
-        let (probe, data) = state
+        let (probe, report) = state
             .authorize_collection_request(&headers, peer, body)
             .await?;
-        Ok(enqueue_or_503(
-            &state,
-            &format!("probe-{kind}-collection"),
-            json!({ "probeId": probe.id, "kind": kind, "collection": data }),
-        )
-        .await)
+        // `json!` would copy the report.
+        let job = Map::from_iter([
+            ("probeId".to_string(), Value::String(probe.id)),
+            ("kind".to_string(), kind.into()),
+            ("collection".to_string(), Value::Object(report)),
+        ]);
+        let queue = format!("probe-{kind}-collection");
+        Ok(enqueue_or_503(&state, &queue, Value::Object(job)).await)
     };
     in_its_share(&decode_budget::global(), queued).await.0
 }
