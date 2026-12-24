@@ -23,7 +23,8 @@ flowchart TB
 - **Ein Event Hub in jeder Region.** Eine Diagnoseeinstellung sendet nur an einen Event Hub in der eigenen Region ihrer Ressource, deshalb legt der Befehl in jeder Region, in der Ihre Ressourcen liegen, einen Event-Hubs-Namespace an, alle in einer Ressourcengruppe, und richtet die Diagnoseeinstellung jeder Ressource auf den Event Hub ihrer Region aus.
 - **OneUptime liest sie.** Azure Monitor sendet nur an einen Event Hub, ein Speicherkonto oder einen Log-Analytics-Arbeitsbereich, nie an eine Adresse von Ihnen: Ein Event Hub, den OneUptime liest, ist der Weg, bei dem Sie nichts betreiben müssen. OneUptime meldet sich als die eigene App der Verbindung an, die diese Event Hubs lesen darf und sonst nichts.
 - **Die Lesevorgänge überlassen gestreamte Metriken dem Stream.** Solange der Stream die Schlüsselmetriken eines Ressourcentyps in einer Region zustellt, schreiben die Lesevorgänge der Verbindung die, die er trägt, nicht mehr, sodass kein Datenpunkt doppelt gezählt wird, und schreiben [die, die er nicht tragen kann](#was-ankommt), weiter. Die Lesevorgänge finden weiter Ressourcen, ihren Zustand und ihre Änderungen, und übernehmen die Metriken nach 15 Minuten ohne Ereignis wieder.
-- **Nichts geht verloren, während OneUptime nicht lesen kann.** Ereignisse warten in den Event Hubs, bis OneUptime sie liest, so lange die Event Hubs sie aufbewahren, und OneUptime merkt sich, bis wohin es jede Partition gelesen hat, und macht dort weiter, wo es aufgehört hat.
+- **Ereignisse warten, während OneUptime nicht lesen kann.** OneUptime merkt sich, bis wohin es jede Partition gelesen hat, und macht dort weiter, wo es aufgehört hat. Die Event Hubs, die der Befehl anlegt, bewahren ihre Ereignisse 24 Stunden auf. Die Verbindung sagt, wenn sie im Rückstand ist, und die Projektinhaber bekommen eine E-Mail, bevor etwas verloren geht.
+- **Jede Region kommt an die Reihe.** OneUptime liest bis zu vier Regionen gleichzeitig und liest, solange es mehr gibt, weiter, ohne auf die nächste Minute zu warten. Ein Event Hub gibt je Durchsatzeinheit seines Namespace etwa 2 MB pro Sekunde aus, doppelt so viel, wie er annimmt.
 
 ## Bevor Sie beginnen
 
@@ -108,7 +109,7 @@ Die Ressourcengruppe heißt `oneuptime-stream-` und die ersten 8 Zeichen der ID 
 | --- | --- |
 | Eine Ressourcengruppe, `oneuptime-stream-<suffix>`, im ersten Abonnement | Enthält die Event Hubs, mit der ID der Verbindung als `oneuptime-connection` markiert |
 | Ein Event-Hubs-Namespace in jeder Region, `oneuptime-<suffix>-<region>`, im Tarif Standard mit 1 Durchsatzeinheit | Nimmt an, was die Diagnoseeinstellungen seiner Region senden |
-| Ein Event Hub in jedem, `oneuptime`, mit 2 Partitionen | Bewahrt die Ereignisse auf, bis OneUptime sie liest |
+| Ein Event Hub in jedem, `oneuptime`, mit 2 Partitionen | Bewahrt die Ereignisse 24 Stunden auf, damit OneUptime sie liest |
 | Die Rolle **Azure Event Hubs Data Receiver** für die App der Verbindung, nur auf der Ressourcengruppe | Lässt die App die Event Hubs lesen, und sonst nichts |
 | Eine Diagnoseeinstellung an jeder Ressource, `OneUptime-<suffix>` | Sendet die Metriken, die Protokolle oder beides der Ressource an den Event Hub ihrer Region |
 | Mit Protokollen eine Diagnoseeinstellung an jedem Blob-, Datei-, Warteschlangen- und Tabellendienst eines Speicherkontos, `OneUptime-<suffix>` | Sendet die Protokolle der Dienste an den Event Hub der Region des Kontos |
@@ -171,7 +172,7 @@ Legen Sie mit Terraform oder dem Portal an, was der Befehl anlegt, mit diesen Na
 | --- | --- |
 | Ressourcengruppe | `oneuptime-stream-<suffix>`, in dem Abonnement, in dem OneUptime die Event Hubs liest |
 | Event-Hubs-Namespace | `oneuptime-<suffix>-<region>`, einer in jeder Region einer zu streamenden Ressource |
-| Event Hub | `oneuptime`, in jedem Namespace |
+| Event Hub | `oneuptime`, in jedem Namespace, mit einer Aufbewahrungszeit von mindestens 24 Stunden: Azures eigener Standard ist 1 Stunde |
 | Diagnoseeinstellung | `OneUptime-<suffix>` an jeder Ressource, an den Event Hub ihrer Region, mit der Regel `RootManageSharedAccessKey` des Namespace |
 | Rolle | **Azure Event Hubs Data Receiver** für die App der Verbindung, auf der Ressourcengruppe |
 
@@ -185,6 +186,14 @@ Prüfen Sie, ob der Befehl fertig ist und gesagt hat, dass der Event Hub einer R
 
 :::details Die Verbindung sagt Stream schlägt fehl
 Der Dialog und der Tooltip der Zeile sagen, warum. Wenn die App die Event Hubs nicht lesen darf, führen Sie den Befehl erneut aus: Er gibt der App ihre Rolle erneut. Wenn OneUptime sie nicht erreichen konnte, prüfen Sie, ob die Namespaces Verbindungen aus dem Internet annehmen und ob ein selbst gehostetes OneUptime Port 9093 erreichen darf.
+:::
+
+:::details Die Verbindung sagt Stream im Rückstand oder Ereignisse verloren
+**Stream im Rückstand** heißt, dass Ereignisse einer Region seit 10 Minuten oder länger in ihrem Event Hub warten, und **Ereignisse verloren**, dass der Event Hub einige freigegeben hat, bevor OneUptime sie las. Der Tooltip der Zeile nennt die Regionen. Nach einer Zeit, in der es nicht lesen konnte, holt OneUptime von selbst auf. Bleibt eine Region im Rückstand, streamen Sie weniger Protokolle, etwa die eines viel genutzten Speicherkontos, oder geben Sie ihrem Namespace eine weitere Durchsatzeinheit, damit sie schneller gelesen werden kann. Für mehr Zeit lassen Sie den Event Hub seine Ereignisse länger aufbewahren, bis zu 7 Tage. Einer, den ein älterer Befehl angelegt hat, bewahrt sie nur eine Stunde auf.
+
+```bash
+az eventhubs eventhub update --resource-group oneuptime-stream-6f1c3a2e --namespace-name oneuptime-6f1c3a2e-eastus --name oneuptime --cleanup-policy Delete --retention-time 168
+```
 :::
 
 :::details Der Befehl hat Ressourcen ausgelassen

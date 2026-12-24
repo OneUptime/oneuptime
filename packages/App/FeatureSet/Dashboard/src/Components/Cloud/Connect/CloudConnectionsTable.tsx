@@ -4,6 +4,7 @@ import LinkedConnectionNotice, {
 import CloudConnection from "Common/Models/DatabaseModels/CloudConnection";
 import Route from "Common/Types/API/Route";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
+import { Red } from "Common/Types/BrandColors";
 import { CloudProvider } from "Common/Types/Cloud/CloudPlatform";
 import {
   CloudConnectionDefinition,
@@ -76,6 +77,7 @@ import { CLOUD_STREAM_COMMAND_MAX_HEIGHT } from "./CloudStreamParts";
 import { getGcpStreamStopCommand } from "./CloudStreamGcpSetup";
 import CloudStreamSetupDialog from "./CloudStreamSetupDialog";
 import {
+  AZURE_STREAM_LOST_LABEL,
   CloudStreamStatusWords,
   CloudStreamUpdateWords,
   STREAM_OLDER_STACKS_SENTENCE,
@@ -1094,6 +1096,24 @@ const CloudConnectionsTable: FunctionComponent<ComponentProps> = (
                           style={{ backgroundColor: stream.color.toString() }}
                         />
                         <span>{translator.translateText(stream.label)}</span>
+                      </div>
+                    ) : (
+                      <></>
+                    )}
+                    {stream?.lost ? (
+                      <div
+                        className="flex items-center gap-1.5 text-xs text-gray-500"
+                        data-testid="cloud-connection-stream-lost"
+                        title={drawCloudTemplate(translator, stream.lost)}
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="inline-block h-1.5 w-1.5 flex-shrink-0 rounded-full"
+                          style={{ backgroundColor: Red.toString() }}
+                        />
+                        <span>
+                          {translator.translateText(AZURE_STREAM_LOST_LABEL)}
+                        </span>
                       </div>
                     ) : (
                       <></>

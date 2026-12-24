@@ -23,7 +23,8 @@ flowchart TB
 - **每個區域一個事件中樞。** 診斷設定只能傳送到資源所在區域的事件中樞，因此指令會在你的資源所在的每個區域建立一個 Event Hubs 命名空間，全部放在同一個資源群組中，並把每個資源的診斷設定指向其所在區域的事件中樞。
 - **由 OneUptime 讀取。** Azure Monitor 只會傳送到事件中樞、儲存體帳戶或 Log Analytics 工作區，從不傳送到你的位址：由 OneUptime 讀取的事件中樞，是你無需執行任何東西的方式。OneUptime 以連線自己的應用程式身分登入，該應用程式只能讀取這些事件中樞。
 - **讀取會把串流的指標交給串流。** 當串流在某個區域傳送某種資源類型的關鍵指標時，連線的讀取會停止寫入串流所攜帶的那些指標，因此不會有資料點被計算兩次，並繼續寫入[串流無法攜帶的那些](#抵達的內容)。讀取會繼續找出資源、它們的狀態和變更，並在 15 分鐘沒有事件後重新接手這些指標。
-- **OneUptime 無法讀取時也不會遺失任何資料。** 事件會在事件中樞裡等待 OneUptime 讀取，只要事件中樞仍保留著它們；OneUptime 會記住每個分割區讀到哪裡，從停下的地方繼續。
+- **OneUptime 無法讀取時，事件會等待。** OneUptime 會記住每個分割區讀到哪裡，從停下的地方繼續。指令建立的事件中樞會將事件保留 24 小時。連線落後時會有提示，在遺失任何資料之前，專案擁有者會收到電子郵件。
+- **每個區域都會輪到。** OneUptime 一次最多讀取四個區域，只要還有事件，就會繼續讀取而不等待下一分鐘。事件中樞為其命名空間的每個輸送量單位每秒提供約 2 MB，是其接收量的兩倍。
 
 ## 開始之前
 
@@ -108,7 +109,7 @@ Key Vault 的 `AuditEvent`、儲存體帳戶的 `StorageRead`、`StorageWrite` �
 | --- | --- |
 | 第一個訂用帳戶中的資源群組 `oneuptime-stream-<suffix>` | 存放事件中樞，並以 `oneuptime-connection` 標籤標記連線的 ID |
 | 每個區域一個 Event Hubs 命名空間 `oneuptime-<suffix>-<region>`，標準層，1 個輸送量單位 | 接收其所在區域的診斷設定傳送的內容 |
-| 每個命名空間中的事件中樞 `oneuptime`，2 個分割區 | 保存事件，直到 OneUptime 讀取它們 |
+| 每個命名空間中的事件中樞 `oneuptime`，2 個分割區 | 將事件保留 24 小時，供 OneUptime 讀取 |
 | 授予連線應用程式的 **Azure Event Hubs Data Receiver** 角色，僅作用於該資源群組 | 讓應用程式讀取事件中樞，別無其他 |
 | 每個資源上的診斷設定 `OneUptime-<suffix>` | 把資源的指標、日誌或兩者傳送到其所在區域的事件中樞 |
 | 串流日誌時，儲存體帳戶的 Blob、檔案、佇列和資料表服務上各自的診斷設定 `OneUptime-<suffix>` | 把這些服務的日誌傳送到帳戶所在區域的事件中樞 |
@@ -171,7 +172,7 @@ oneuptime_stream_stop
 | --- | --- |
 | 資源群組 | `oneuptime-stream-<suffix>`，位於 OneUptime 讀取事件中樞的訂用帳戶中 |
 | Event Hubs 命名空間 | `oneuptime-<suffix>-<region>`，每個有待串流資源的區域一個 |
-| 事件中樞 | `oneuptime`，位於每個命名空間中 |
+| 事件中樞 | `oneuptime`，位於每個命名空間中，保留時間為 24 小時或更長：Azure 本身的預設值為 1 小時 |
 | 診斷設定 | 每個資源上的 `OneUptime-<suffix>`，傳送到其所在區域的事件中樞，使用命名空間的 `RootManageSharedAccessKey` 規則 |
 | 角色 | 授予連線應用程式的 **Azure Event Hubs Data Receiver**，作用於資源群組 |
 
@@ -185,6 +186,14 @@ oneuptime_stream_stop
 
 :::details 連線顯示串流失敗
 對話方塊和該列的工具提示會說明原因。如果應用程式無權讀取事件中樞，請再次執行指令：它會重新為應用程式授予角色。如果 OneUptime 無法連到它們，請檢查命名空間是否接受來自網際網路的連線，以及自行託管的 OneUptime 能否連到連接埠 9093。
+:::
+
+:::details 連線顯示串流落後或事件遺失
+**串流落後**表示某個區域的事件已在其事件中樞等待 10 分鐘或更久，**事件遺失**表示事件中樞在 OneUptime 讀取之前捨棄了一部分事件。該列的工具提示會列出這些區域。在一段無法讀取的時間之後，OneUptime 會自行趕上。如果某個區域一直落後，請減少串流的記錄，例如繁忙儲存體帳戶的記錄，或為其命名空間增加一個輸送量單位，以便更快地讀取。若需要更多時間，請讓事件中樞將事件保留更久，最長 7 天。由舊指令建立的事件中樞只保留一小時。
+
+```bash
+az eventhubs eventhub update --resource-group oneuptime-stream-6f1c3a2e --namespace-name oneuptime-6f1c3a2e-eastus --name oneuptime --cleanup-policy Delete --retention-time 168
+```
 :::
 
 :::details 指令略過了一些資源
