@@ -166,11 +166,13 @@ describe("bundle hygiene", (): void => {
      * since Retry-After is read as RFC 9110 writes it (2026-11-16, issue
      * #8928: 106276 gzip after, 105353 before), and held there through the
      * replay policy's page rules and readable event properties (2026-11-19,
-     * issues #7502, #7501, #8019: 106688 gzip after, 106391 before);
+     * issues #7502, #7501, #8019: 106688 gzip after, 106391 before), 107 KB
+     * since a selector the browser cannot read hides all it could mean
+     * (2026-12-25, issue #17862: 107655 gzip after, 107434 before);
      * esbuild.config.js carries the measurements and the itemised reasons.
      * Asserted here as well as there on purpose - see the loader note below.
      */
-    expect(recorderGzip).toBeLessThanOrEqual(105 * 1024);
+    expect(recorderGzip).toBeLessThanOrEqual(107 * 1024);
     expect(loaderGzip).toBeGreaterThan(0);
 
     /*

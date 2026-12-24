@@ -387,7 +387,7 @@ Maskerte verdier beholder ikke lengden. Et maskert felt er en plassholder med fa
 
 Under _Mask all text_ tas tekst i et element med klassen `oneuptime-unmask` opp slik den står: bruk den til sidens egne grensesnittord, som knapper, overskrifter og menyer. Et `oneuptime-mask`-element eller en av dine ekstra maskeringsselektorer inni maskerer teksten igjen, skjemafelt forblir maskert, og i de andre maskeringsmodusene gjør klassen ingenting. En side kan også be om mer maskering enn policyen gir, på init-globalen: `maskAllText: true` tar opp under _Mask all text_ uansett hva policyen sier, og `blockSelectors` legges til policyens blokkeringsselektorer. Ingen av dem kan få et opptak til å vise mer.
 
-Du kan også legge til **Ekstra maskeringsselektorer** og **Blokkeringsselektorer** på applikasjonens side **Avspillingspolicy** uten å endre markupen din. Med standardmodusen for maskering er de det viktigste verktøyet for å beskytte innhold som markupen din ikke erklærer som følsomt.
+Du kan også legge til **Ekstra maskeringsselektorer** og **Blokkeringsselektorer** på applikasjonens side **Avspillingspolicy** uten å endre markupen din. Med standardmodusen for maskering er de det viktigste verktøyet for å beskytte innhold som markupen din ikke erklærer som følsomt. En selektor som ikke er gyldig CSS, avvises når du lagrer den. Hvis nettleseren til en besøkende ikke kan lese en selektor, for eksempel en gammel nettleser med nyere CSS, skjuler den mer og ikke mindre: den maskerer all tekst for en maskeringsselektor, og tar ikke opp noen side for en blokkeringsselektor.
 
 ### Hold sider utenfor opptak
 

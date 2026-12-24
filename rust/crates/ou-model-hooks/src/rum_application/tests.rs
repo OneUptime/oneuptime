@@ -8,7 +8,7 @@ use serde_json::Map;
 const NOT_A_PAGE_START: &str = "A page pattern starts with / (or with * to match the end of any path), such as /checkout/error.";
 
 /// What a write of `value` in `column` stores, or the words it is refused with.
-fn saved(column: &str, value: Value) -> Result<Value, String> {
+pub(super) fn saved(column: &str, value: Value) -> Result<Value, String> {
     let mut data = Map::from_iter([(column.to_string(), value)]);
     match check_settings(&mut data) {
         Ok(()) => Ok(data.remove(column).unwrap_or_default()),
@@ -25,7 +25,7 @@ fn one_signal(signal: Value) -> Result<Value, String> {
     signals(json!({ "customSignals": [signal] }))
 }
 
-fn words<T: std::fmt::Debug>(result: Result<T, String>) -> String {
+pub(super) fn words<T: std::fmt::Debug>(result: Result<T, String>) -> String {
     result.map_or_else(|words| words, |stored| format!("stored {stored:?}"))
 }
 
@@ -51,9 +51,12 @@ fn a_page_list_is_stored_trimmed_and_each_path_once() {
             ),
             Ok(json!(["/admin*", "/account/*", "*/settings"]))
         );
-        for cleared in [json!(null), json!([])] {
+        // The settings page sends an emptied box as a blank text.
+        for cleared in [json!(null), json!([]), json!("")] {
             assert_eq!(saved(column, cleared), Ok(json!([])));
         }
+        let as_text = json!("[\"/admin*\", \"/account\"]");
+        assert_eq!(saved(column, as_text), Ok(json!(["/admin*", "/account"])));
         // Repeats are one path.
         let mut paths = numbered("/page-", 50);
         paths.extend(["/page-0".to_string(), " /page-1".to_string()]);
@@ -116,7 +119,9 @@ fn readable_event_properties_are_checked_and_stored_as_the_recorders_read_them()
         saved(column, json!([" step ", "step", "setup", "", "plan"])),
         Ok(json!(["step", "setup", "plan"]))
     );
-    assert_eq!(saved(column, json!(null)), Ok(json!([])));
+    for cleared in [json!(null), json!("")] {
+        assert_eq!(saved(column, cleared), Ok(json!([])));
+    }
     for no_list in [
         json!("step"),
         json!(3),
@@ -163,6 +168,7 @@ fn the_traits_product_analytics_keeps_are_stored_as_the_recorders_read_them() {
         (json!(numbered("trait", 25)), json!(numbered("trait", 20))),
         (json!([]), json!([])),
         (json!(null), json!([])),
+        (json!(""), json!([])),
     ] {
         assert_eq!(saved(column, sent), Ok(stored));
     }
@@ -276,7 +282,7 @@ fn signals_of_its_own_are_stored_trimmed_and_each_with_an_id() -> Result<(), Str
     for id in &ids[1..] {
         assert!(uuid::Uuid::parse_str(id).is_ok(), "{id}");
     }
-    assert_eq!(each_once(ids).len(), 5);
+    assert_eq!(ids.into_iter().collect::<HashSet<_>>().len(), 5);
     let without_ids: Vec<Value> = kept
         .iter()
         .map(|signal| {

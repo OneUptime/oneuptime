@@ -97,9 +97,9 @@ pub(super) fn put_right(stored: &Value, unclear: &mut Vec<String>) -> Option<Val
     let paths: Vec<String> = texts_of(stored)?
         .into_iter()
         .filter(|path| !path.is_empty())
-        .map(|path| path_put_right(path, unclear))
+        .map(|path| path_put_right(&path, unclear))
         .collect();
-    Some(json!(each_once(paths.iter().map(String::as_str).collect())))
+    Some(json!(each_once(paths)))
 }
 
 /// `path` as it was meant, or as it is where it matches pages or names none.
