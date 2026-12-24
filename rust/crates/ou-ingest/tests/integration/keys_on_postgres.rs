@@ -13,6 +13,7 @@ use axum::http::{Method, Request, StatusCode};
 use chrono::{DateTime, Duration as Span, TimeZone, Utc};
 use http_body_util::BodyExt;
 use ou_blob::{BlobBackendConfig, BlobStore};
+use ou_cache::generations::dispatch_bump_message;
 use ou_cache::{CacheBackend, CacheError, LocalCacheBackend, PubSubBackend, ValkeyCacheBackend};
 use ou_crypto::{encrypt, legacy_hash_bare};
 use ou_ingest::auth::{
@@ -41,6 +42,7 @@ use ou_telemetry::auth::{
     DISABLED_INGESTION_KEY_MESSAGE, EXPIRED_INGESTION_KEY_MESSAGE, INVALID_INGESTION_TOKEN_MESSAGE,
     MISSING_INGESTION_TOKEN_MESSAGE, UNEXPLAINED_SERVER_ERROR_MESSAGE,
 };
+use ou_telemetry::cloud_connection_service::CLOUD_STREAM_GENERATION_NAMESPACE;
 use ou_telemetry::ingestion_keys::{
     BillingDisabled, KeySecrets, PayAsYouGo, PgIngestionKeys, ProjectAdmission,
     PAY_AS_YOU_GO_PAYMENT_REQUIRED_MESSAGE, PROJECT_BLOCKED_MESSAGE,
@@ -1581,6 +1583,50 @@ async fn a_cloud_streams_service_takes_its_projects_rules() -> TestResult {
     Ok(())
 }
 
+/// Tells the ingest of this process that a connection or its stream keys changed, as the server
+/// does that changed them.
+fn connection_changed(connection_id: &str) {
+    let token = Uuid::new_v4().to_string();
+    let change = json!([CLOUD_STREAM_GENERATION_NAMESPACE, connection_id, token]);
+    assert!(dispatch_bump_message(&change.to_string()));
+}
+
+/// A stream key that another server stopped is refused here too, also where no word of it came:
+/// the servers share a cache, which each asks every second then (#18682).
+#[tokio::test]
+async fn a_stream_key_stopped_on_another_server_is_refused() -> TestResult {
+    let Some(db) = db().await? else {
+        return Ok(());
+    };
+    let current =
+        json!({"current": {"hash": NODE_STREAM_HASH, "createdAt": "2026-12-01T00:00:00.000Z"}});
+    add_connection(&db.pool, &db.project_id, STREAM_CONNECTION, "aws", &current).await?;
+    let clock = ManualClock::new();
+    let cache = Arc::new(LocalCacheBackend::new(100));
+    let store = store_on(
+        &db.pool,
+        &clock,
+        Setup {
+            cache: Some(cache.clone()),
+            ..Setup::default()
+        },
+    );
+    let key = stream_key();
+    assert!(store.find_cloud_stream("aws", &key).await?.is_some());
+
+    sqlx::query(r#"UPDATE "CloudConnection" SET "streamKeyHashes" = NULL WHERE _id = $1::uuid"#)
+        .bind(STREAM_CONNECTION)
+        .execute(&db.pool)
+        .await?;
+    let shared_key = format!("{CLOUD_STREAM_GENERATION_NAMESPACE}-{STREAM_CONNECTION}");
+    cache
+        .set(&shared_key, "stopped".into(), Duration::from_secs(60))
+        .await?;
+    clock.advance(Duration::from_millis(1_001));
+    assert!(store.find_cloud_stream("aws", &key).await?.is_none());
+    Ok(())
+}
+
 #[test]
 fn stream_keys_and_their_hashes_are_read_as_node_reads_them() {
     let secret = "ab".repeat(32);
@@ -1731,7 +1777,7 @@ async fn a_cloud_stream_is_found_by_a_live_key_of_its_connection_and_kept_as_nod
     let unknown = format!("oucs_{}_{}", key_of(11), "ab".repeat(32));
     assert!(store.find_cloud_stream("aws", &unknown).await?.is_none());
 
-    // Kept a minute: switched off and given a new key, it is as read until then.
+    // Kept a minute: a change of the row that nobody tells of is not seen until then.
     sqlx::query(
         r#"UPDATE "CloudConnection" SET "isEnabled" = false, "streamKeyHashes" = $2 WHERE _id = $1::uuid"#,
     )
@@ -1748,7 +1794,7 @@ async fn a_cloud_stream_is_found_by_a_live_key_of_its_connection_and_kept_as_nod
         .ok_or("the connection's new key")?;
     assert!(!replacing.enabled);
 
-    // A connection there is none of is remembered ten seconds; forgotten, read at once.
+    // A connection there is none of is remembered ten seconds; one that changed is read at once.
     let unknown_now = format!("oucs_{}_{}", key_of(11), "cd".repeat(32));
     assert!(store
         .find_cloud_stream("aws", &unknown_now)
@@ -1779,7 +1825,7 @@ async fn a_cloud_stream_is_found_by_a_live_key_of_its_connection_and_kept_as_nod
         .find_cloud_stream("aws", &unknown_now)
         .await?
         .is_some());
-    store.forget_cloud_stream(&key_of(11));
+    connection_changed(&key_of(11));
     assert!(store
         .find_cloud_stream("aws", &unknown_now)
         .await?
@@ -1802,6 +1848,8 @@ async fn a_cloud_stream_is_found_by_a_live_key_of_its_connection_and_kept_as_nod
         }),
     )
     .await?;
+    // Which connections hold a key at all is read again after ten seconds.
+    clock.advance(Duration::from_millis(10_001));
     assert!(store
         .find_cloud_stream("gcp", &replaced_key)
         .await?
@@ -1814,7 +1862,7 @@ async fn a_cloud_stream_is_found_by_a_live_key_of_its_connection_and_kept_as_nod
         }))
         .execute(&db.pool)
         .await?;
-    store.forget_cloud_stream(&replaced_key_connection);
+    connection_changed(&replaced_key_connection);
     assert!(store
         .find_cloud_stream("gcp", &replaced_key)
         .await?
@@ -1911,8 +1959,8 @@ async fn a_stream_is_answered_for_its_key_as_node_answers_it() -> TestResult {
     sqlx::query(r#"UPDATE "CloudConnection" SET "isEnabled" = false"#)
         .execute(&db.pool)
         .await?;
-    store.forget_cloud_stream(STREAM_CONNECTION);
-    store.forget_cloud_stream(&key_of(13));
+    connection_changed(STREAM_CONNECTION);
+    connection_changed(&key_of(13));
     let (status, body) = answer_of(app.clone(), firehose(Some(&key))?).await?;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(body["errorMessage"], STREAM_CONNECTION_OFF_MESSAGE);
