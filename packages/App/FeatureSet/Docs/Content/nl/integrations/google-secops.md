@@ -232,6 +232,7 @@ OneUptime kan wat het vindt ook naar Google SecOps sturen, zodat de SIEM waarin 
 | Beveiligingsgebeurtenis | UDM-gebeurtenistype |
 | --- | --- |
 | Een aanmelding | `USER_LOGIN` |
+| Een afmelding | `USER_LOGOUT` |
 | Een proces dat wordt gestart, geopend, geïnjecteerd of beëindigd | `PROCESS_LAUNCH`, `PROCESS_OPEN`, `PROCESS_INJECTION`, `PROCESS_TERMINATION` |
 | Een proces dat zijn rechten verhoogde | `PROCESS_PRIVILEGE_ESCALATION` |
 | Elke andere procesactiviteit | `PROCESS_UNCATEGORIZED` |

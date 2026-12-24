@@ -232,6 +232,7 @@ OneUptime kan også sende det, det finder, til Google SecOps, så det SIEM, dit 
 | Sikkerhedshændelse | UDM-hændelsestype |
 | --- | --- |
 | Et login | `USER_LOGIN` |
+| Et logout | `USER_LOGOUT` |
 | En proces, der startes, åbnes, injiceres i eller afsluttes | `PROCESS_LAUNCH`, `PROCESS_OPEN`, `PROCESS_INJECTION`, `PROCESS_TERMINATION` |
 | En proces, der hævede sine rettigheder | `PROCESS_PRIVILEGE_ESCALATION` |
 | Enhver anden procesaktivitet | `PROCESS_UNCATEGORIZED` |
