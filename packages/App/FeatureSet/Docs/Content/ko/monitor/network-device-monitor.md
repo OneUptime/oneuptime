@@ -780,7 +780,7 @@ Windows와 Samba 호스트에는 SNMP 에이전트가 없는 경우가 많아서
 
 실행하기 전에 알아 둘 두 가지가 있습니다.
 
-- 프로브에는 ICMP를 허용하는 런타임이 필요합니다. 훑기는 `fping`으로 핑을 보냅니다. 수천 개의 주소를 프로세스 하나로 처리하고, 각 주소에 `ping`과 같이 1초 간격으로 에코 두 개를 보냅니다. `fping`이 없거나 실패하면 대신 운영 체제의 `ping`을 주소마다 한 번씩 실행하므로 프로브의 CPU를 더 씁니다. 어느 경우든 프로브 컨테이너에 `NET_RAW` 권한이 필요합니다. OneUptime 자체 배포에는 이 권한이 있습니다. `docker-compose.base.yml`과 Helm 차트의 `probeContainerSecurityContext`가 `NET_RAW`를 추가하고, 프로브 이미지가 `fping`과 `iputils-ping`을 설치합니다. 여기서 실패한다면 대개 강화된 Kubernetes `securityContext`가 `NET_RAW`를 제거했거나, 사용자 지정 프로브 이미지에 `fping`과 `ping`이 모두 빠진 것입니다. 그러면 ICMP 스캔은 더 시도할 것이 없으므로 빈 범위를 보고하는 대신 그렇다고 알리는 메시지와 함께 실패합니다. 도중에 핑이 작동을 멈추면 스캔은 이미 확인한 호스트를 유지하고 범위를 다 확인하지 못했다고 알려 줍니다.
+- 프로브에는 ICMP를 허용하는 런타임이 필요합니다. 훑기는 `fping`으로 핑을 보냅니다. 수천 개의 주소를 프로세스 하나로 처리하고, 각 주소에 `ping`과 같이 1초 간격으로 에코 두 개를 보냅니다. `fping`이 없거나 실패하면 대신 운영 체제의 `ping`을 주소마다 한 번씩 실행하므로 프로브의 CPU를 더 씁니다. `fping`에는 `NET_RAW` 권한이 필요하고, `ping`에는 이 권한이나 프로브의 사용자를 포함하는 `net.ipv4.ping_group_range`가 필요합니다. OneUptime 자체 배포에는 이 권한이 있습니다. `docker-compose.base.yml`과 Helm 차트의 `probeContainerSecurityContext`가 `NET_RAW`를 추가하고, 프로브 이미지가 `fping`과 `iputils-ping`을 설치합니다. 여기서 실패한다면 대개 강화된 Kubernetes `securityContext`가 `NET_RAW`를 제거했거나, 사용자 지정 프로브 이미지에 `fping`과 `ping`이 모두 빠진 것입니다. 그러면 ICMP 스캔은 더 시도할 것이 없으므로 빈 범위를 보고하는 대신 그렇다고 알리는 메시지와 함께 실패합니다. 도중에 핑이 작동을 멈추면 스캔은 이미 확인한 호스트를 유지하고 범위를 다 확인하지 못했다고 알려 줍니다.
 - 찾은 모든 것은 자격 증명 없는, 프로브가 폴링하는 디바이스로 가져와지며, 첫 폴링부터 스캔의 프로브가 핑을 보냅니다. 자격 증명이 생기면 언제든 디바이스에, 또는 디바이스나 사이트의 프로필로 추가하세요. 그러면 프로브가 디바이스 워크도 시작합니다.
 
 ICMP 스캔은 ICMP 에코에 응답하는 호스트만 찾습니다. 핑을 차단하는 호스트(기본 설정의 Windows 호스트, 그리고 흔히 관리 VLAN)는 SNMP에 응답하더라도 보이지 않습니다. SNMP 스캔은 이 경우를 다룹니다. 핑 단계에서 SNMP 응답자를 하나도 찾지 못하면, 되돌아가서 응답하지 않은 주소에도 SNMP로 묻습니다. 그러니 범위에 관리형 디바이스가 있을 것으로 예상하는데 ICMP 스캔이 빈 결과로 돌아오면, 그 **스캔 방법**을 **SNMP**로 바꾸세요.
@@ -988,7 +988,7 @@ docker run ... -p 162:162/udp oneuptime/probe
 
 Docker 밖에서는 1024 미만의 포트에 상승된 권한이 필요합니다. 그 권한으로 프로브를 실행하거나, `PROBE_SNMP_TRAP_RECEIVER_PORT`를 1024보다 큰 포트로 설정하고 디바이스의 트랩을 그 포트로 보내세요. 바인드 실패는 로그에 남으며 폴링에는 영향을 주지 않습니다. 프로브 페이지에는 열 수 없는 포트가 표시되며, 프로브는 30초마다 다시 시도합니다.
 
-자체 호스팅 OneUptime이 Docker Compose로 실행하는 프로브인 `probe-1`은 서버 자체의 네트워크를 사용하며 포트 162에 대한 권한이 없습니다. `config.env`에 `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT=1162`를 설정하고 `npm start`를 실행한 다음, 디바이스의 트랩을 포트 1162로 보내세요. `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED=false`로 설정하면 트랩 수신기가 꺼집니다.
+자체 호스팅 OneUptime이 Docker Compose로 실행하는 프로브인 `probe-1`은 서버 자체의 네트워크를 사용하며 서버의 포트 162에서 트랩을 받습니다. 서버의 다른 프로그램이 이 포트를 쓰고 있으면 `config.env`에 `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT=1162`를 설정하고 `npm start`를 실행한 다음, 디바이스의 트랩을 포트 1162로 보내세요. `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED=false`로 설정하면 트랩 수신기가 꺼집니다.
 
 그런 다음 디바이스의 트랩 대상을 프로브로 지정합니다. 예를 들어 Cisco IOS에서는 다음과 같습니다.
 

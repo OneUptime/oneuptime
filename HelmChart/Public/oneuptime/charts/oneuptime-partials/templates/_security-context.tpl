@@ -17,12 +17,11 @@ the init containers, the hook Jobs, the CronJobs and the `helm test` pod.
   openshift      The same without a user, group or fsGroup: OpenShift's
                  restricted-v2 SCC assigns them from the namespace's range.
 
-The probe then runs as a user other than root, without the capabilities its
-supervisor adds (probeContainerSecurityContext is not used): its synthetic
-workers share its user, and ping uses unprivileged ICMP sockets, which the
-pod's net.ipv4.ping_group_range sysctl (a safe one, which every level allows)
-opens to it. Where ICMP still fails, the Admin Dashboard's ProbeIcmpUnavailable
-finding says so.
+The probe then has none of the capabilities probeContainerSecurityContext adds:
+it pings over unprivileged ICMP sockets, which the sysctls of its pod open to
+it (oneuptime.securityContext.probeSysctls), and it cannot capture packets.
+Where ICMP still fails, the Admin Dashboard's ProbeIcmpUnavailable finding says
+so.
 
 Each pod spec takes its securityContext from one include of
 oneuptime.securityContext.pod, and each container from one of
@@ -44,7 +43,8 @@ oneuptime.securityContext.container:
            line of its own, and nothing is rendered when there is no context.
 
 Without a preset each renders what the chart rendered before: Own, or the
-chart-wide context, or nothing. With one, the preset's fields come first and
+chart-wide context, or nothing; the probe's pod has its sysctls all the same,
+unless its context names sysctls. With one, the preset's fields come first and
 what is set is laid over them key by key, so a value of yours always wins (a
 false or a 0 too, and a map such as seccompProfile whole), except that
 capabilities' add and drop are each kept apart.
@@ -66,7 +66,7 @@ The user and group each image's processes run as, from the image itself:
               their Node.js images ran as, 1000, the test and test-server
               images (USER node), and the E2E image, which starts as root and
               has the same node user.
-  probe       the Rust Probe (rust/Dockerfile.probe), as 65532, with ping's sysctl.
+  probe       the Rust Probe (rust/Dockerfile.probe), as 65532.
   kubectl     the image the chart's kubectl Jobs run (_kubectl.tpl): the
               Rust Runner's, as 1000.
   nginx       OneUptime's ingress image: nginx, 101.
@@ -157,23 +157,48 @@ is merged one level down, so Over's add keeps Base's drop.
 {{- end -}}
 {{- end -}}
 
+{{- /*
+What the probe's pod opens to a user other than root, as Docker does for a
+container of its own: pings, and ports below 1024, such as UDP 162 for SNMP
+traps. The capabilities for both reach the probe through its image, but not on
+a container runtime that gives such a user none. Both sysctls are safe ones,
+which every Pod Security level allows, since Kubernetes 1.18 and 1.22. A node
+can be two versions older than its cluster, and would refuse the pod.
+*/}}
+{{- define "oneuptime.securityContext.probeSysctls" -}}
+{{- $version := .Capabilities.KubeVersion.Version -}}
+{{- if or (include "oneuptime.platformPreset" .) (semverCompare ">=1.20-0" $version) }}
+- name: net.ipv4.ping_group_range
+  value: "0 2147483647"
+{{- end }}
+{{- if semverCompare ">=1.24-0" $version }}
+- name: net.ipv4.ip_unprivileged_port_start
+  value: "0"
+{{- end }}
+{{- end -}}
+
 {{- define "oneuptime.securityContext.pod" -}}
 {{- $context := .Own -}}
 {{- if and (not $context) (ne (toString .Inherit) "false") -}}
 {{- $context = .Values.podSecurityContext -}}
 {{- end -}}
+{{- $base := dict -}}
 {{- $preset := include "oneuptime.platformPreset" . -}}
 {{- if $preset -}}
-{{- $base := dict "runAsNonRoot" true "seccompProfile" (dict "type" "RuntimeDefault") -}}
+{{- $base = dict "runAsNonRoot" true "seccompProfile" (dict "type" "RuntimeDefault") -}}
 {{- $user := get (include "oneuptime.securityContext.users" . | fromYaml) (toString .User) | default dict -}}
 {{- range $key, $value := $user -}}
 {{- if or (ne $preset "openshift") (not (has $key (list "runAsUser" "runAsGroup" "fsGroup"))) -}}
 {{- $_ := set $base $key $value -}}
 {{- end -}}
 {{- end -}}
-{{- if eq (toString .User) "probe" -}}
-{{- $_ := set $base "sysctls" (list (dict "name" "net.ipv4.ping_group_range" "value" "0 2147483647")) -}}
 {{- end -}}
+{{- if eq (toString .User) "probe" -}}
+{{- with include "oneuptime.securityContext.probeSysctls" . | fromYamlArray -}}
+{{- $_ := set $base "sysctls" . -}}
+{{- end -}}
+{{- end -}}
+{{- if $base -}}
 {{- $context = include "oneuptime.securityContext.merge" (dict "Base" $base "Over" $context) | fromYaml -}}
 {{- end -}}
 {{- include "oneuptime.securityContext.block" (dict "Context" $context "Indent" .Indent) -}}

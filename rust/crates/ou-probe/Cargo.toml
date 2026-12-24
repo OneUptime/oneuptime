@@ -42,7 +42,7 @@ quick-xml.workspace = true
 rand.workspace = true
 reqwest.workspace = true
 russh.workspace = true
-rustix = { workspace = true, features = ["net"] }
+rustix = { workspace = true, features = ["net", "thread"] }
 rustls.workspace = true
 rustls-pki-types.workspace = true
 serde.workspace = true

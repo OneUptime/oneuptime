@@ -1372,14 +1372,18 @@ services:
     # As browser-runner's. The probe itself needs none.
     shm_size: ${GLOBAL_PROBE_1_SHM_SIZE:-512m}
     # The Rust probe runs as nonroot 65532:65532 (synthetic browsers run in
-    # browser-runner). Drop all capabilities except NET_RAW for
-    # ping/traceroute/packet-capture monitors.
+    # browser-runner). It keeps two capabilities: NET_RAW for its pings,
+    # traceroutes and packet captures, and NET_BIND_SERVICE for receivers on
+    # ports below 1024, as SNMP traps come to port 162.
     cap_drop:
       - ALL
     cap_add:
       - NET_RAW
+      - NET_BIND_SERVICE
+    # Not no-new-privileges: with it, Docker before 26 gives a user other than
+    # root neither capability, and the probe cannot ping. No program in the
+    # image can take the rights of another user.
     security_opt:
-      - no-new-privileges:true
       # Playwright's official Docker profile
       # (https://github.com/microsoft/playwright/blob/main/utils/docker/seccomp_profile.json)
       # with one change: chroot is allowed next to clone/setns/unshare.
@@ -1556,12 +1560,13 @@ services:
     # --disable-dev-shm-usage, so Chromium keeps its shared memory in the
     # per-execution run directory under /tmp, and Firefox uses memfd.
     shm_size: ${GLOBAL_PROBE_2_SHM_SIZE:-512m}
+    # As probe-1's.
     cap_drop:
       - ALL
     cap_add:
       - NET_RAW
+      - NET_BIND_SERVICE
     security_opt:
-      - no-new-privileges:true
       - seccomp=./packages/BrowserRunner/seccomp_profile.json
     environment:
       # stop_grace_period less 5 seconds, in milliseconds (#12921).

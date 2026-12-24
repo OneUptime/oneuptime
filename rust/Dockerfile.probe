@@ -1,8 +1,8 @@
 # syntax=docker/dockerfile:1.7
 # Multi-arch image for the Rust OneUptime Probe (`oneuptime --role probe`).
 # Runs as numeric nonroot 65532:65532 for Kubernetes Pod Security `restricted`
-# (`runAsNonRoot: true`), with iputils-ping (`cap_net_raw+p`), dnsutils (`dig`),
-# traceroute, tcpdump, and ca-certificates.
+# (`runAsNonRoot: true`), with iputils-ping, dnsutils (`dig`), traceroute,
+# tcpdump, and ca-certificates.
 ARG RUST_IMAGE=mirror.gcr.io/library/rust:1.100-bookworm
 ARG DEBIAN_IMAGE=mirror.gcr.io/library/debian:bookworm-slim
 
@@ -20,7 +20,7 @@ WORKDIR /src/rust
 # With Kerberos, for SQL Server monitors set to Windows Integrated Authentication. It needs
 # libkrb5-dev and libclang-dev here, and libgssapi-krb5-2 in the runtime image below.
 RUN RUSTFLAGS="--cfg ou_mssql_integrated_auth" \
-    cargo build --release --bin oneuptime --bin oneuptime-healthcheck --bin oneuptime-open-port
+    cargo build --release --bin oneuptime --bin oneuptime-healthcheck --bin oneuptime-network-rights
 
 # Data Security's local names-and-addresses NER model (ou-data-classifier::ner_model):
 # fetched from the revision name_address_model.json pins and checked against each
@@ -43,14 +43,14 @@ LABEL org.opencontainers.image.licenses="Apache-2.0"
 
 COPY ./packages/Common/SslCertificates /usr/local/share/ca-certificates
 
-# iputils-ping carries cap_net_raw+p (permitted, not effective) so ping works
-# both with unprivileged ICMP sockets and raw sockets without failing under
-# Kubernetes Pod Security `restricted` where effective file capabilities are rejected.
 # tcpdump runs the packet captures started from the dashboard (the probe's
 # packet_capture module): installed in every image, run only by a probe whose
 # operator set PROBE_PACKET_CAPTURE_ENABLED=true, and writing the capture to the
-# probe's memory, never to disk. It is given no setuid bit or file capability
-# of its own.
+# probe's memory, never to disk.
+# ping has a right of its own (cap_net_raw) for whoever runs it with docker exec.
+# No program keeps the rights of another user or group (su, mount and the
+# like): Docker Compose runs the probe without no-new-privileges, as Docker
+# before 26 gives a user other than root no capability with it.
 RUN apt-get update -qq \
     && apt-get upgrade -y -qq \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
@@ -65,6 +65,7 @@ RUN apt-get update -qq \
         traceroute \
     && update-ca-certificates \
     && setcap cap_net_raw+p /usr/bin/ping \
+    && find / -xdev -type f -perm /6000 -exec chmod a-s {} + \
     && groupadd --gid 65532 --system nonroot \
     && useradd --uid 65532 --gid 65532 --system --no-create-home --shell /usr/sbin/nologin nonroot \
     && rm -rf /var/lib/apt/lists/*
@@ -72,12 +73,13 @@ RUN apt-get update -qq \
 WORKDIR /app
 COPY --from=builder /src/rust/target/release/oneuptime /usr/local/bin/oneuptime
 COPY --from=builder /src/rust/target/release/oneuptime-healthcheck /usr/local/bin/oneuptime-healthcheck
-# Opens the ports below 1024 the probe listens on (SNMP traps come to UDP 162), as Linux keeps
-# those from user 65532 on the host's network. It alone has that privilege, not the probe itself:
-# Kerberos ignores KRB5CCNAME in a program with one. Where a container may not have the privilege
-# (--cap-drop ALL), it does not run, and the probe says on its page that the port is closed.
-COPY --from=builder /src/rust/target/release/oneuptime-open-port /usr/local/bin/oneuptime-open-port
-RUN setcap cap_net_bind_service=ep /usr/local/bin/oneuptime-open-port
+# Starts the probe with the rights to ping (cap_net_raw) and to open ports below 1024, such as UDP
+# 162 for SNMP traps (cap_net_bind_service), which Linux keeps from user 65532. The probe and the
+# tools it runs inherit them; the program's source says why they have none of their own. +p, not
+# +ep, so that it also starts in a container that may not have them (--cap-drop ALL, Kubernetes Pod
+# Security `restricted`): the probe's page then says what it cannot do.
+COPY --from=builder /src/rust/target/release/oneuptime-network-rights /usr/local/bin/oneuptime-network-rights
+RUN setcap cap_net_raw,cap_net_bind_service+p /usr/local/bin/oneuptime-network-rights
 COPY --from=model /usr/src/DataSecurityModel /usr/src/DataSecurityModel
 
 ARG GIT_SHA=unknown
@@ -92,5 +94,5 @@ EXPOSE 3874
 USER 65532:65532
 HEALTHCHECK --interval=15s --timeout=5s --start-period=45s --retries=5 \
     CMD ["/usr/local/bin/oneuptime-healthcheck"]
-ENTRYPOINT ["/usr/local/bin/oneuptime"]
+ENTRYPOINT ["/usr/local/bin/oneuptime-network-rights", "/usr/local/bin/oneuptime"]
 CMD ["--role", "probe"]

@@ -780,7 +780,7 @@ Windows 和 Samba 主機通常沒有 SNMP 代理程式，因此沒有這個功�
 
 執行之前需要了解兩點：
 
-- 探測器需要允許 ICMP 的執行環境。掃描用 `fping` 傳送 ping，一個程序處理數千個位址，並像 `ping` 一樣給每個位址傳送間隔一秒的兩個回應要求。當 `fping` 不存在或失敗時，掃描改為對每個位址執行一次作業系統的 `ping`，這會占用探測器更多的 CPU。無論哪種方式，探測器容器都需要 `NET_RAW` 能力。OneUptime 自己的部署具備這項能力：`docker-compose.base.yml` 和 Helm 圖表的 `probeContainerSecurityContext` 加入了 `NET_RAW`，探測器映像檔安裝了 `fping` 和 `iputils-ping`。這裡失敗通常表示強化過的 Kubernetes `securityContext` 移除了 `NET_RAW`，或自訂探測器映像檔同時漏掉了 `fping` 和 `ping`。這時 ICMP 掃描沒有其他可以嘗試的方式，因此會失敗並顯示說明這一點的訊息，而不是回報一個空範圍。如果 Ping 在中途停止運作，掃描會保留已經確認的主機，並說明該範圍沒有完整檢查。
+- 探測器需要允許 ICMP 的執行環境。掃描用 `fping` 傳送 ping，一個程序處理數千個位址，並像 `ping` 一樣給每個位址傳送間隔一秒的兩個回應要求。當 `fping` 不存在或失敗時，掃描改為對每個位址執行一次作業系統的 `ping`，這會占用探測器更多的 CPU。`fping` 需要 `NET_RAW` 能力；`ping` 需要該能力，或包含探測器使用者的 `net.ipv4.ping_group_range`。OneUptime 自己的部署具備這項能力：`docker-compose.base.yml` 和 Helm 圖表的 `probeContainerSecurityContext` 加入了 `NET_RAW`，探測器映像檔安裝了 `fping` 和 `iputils-ping`。這裡失敗通常表示強化過的 Kubernetes `securityContext` 移除了 `NET_RAW`，或自訂探測器映像檔同時漏掉了 `fping` 和 `ping`。這時 ICMP 掃描沒有其他可以嘗試的方式，因此會失敗並顯示說明這一點的訊息，而不是回報一個空範圍。如果 Ping 在中途停止運作，掃描會保留已經確認的主機，並說明該範圍沒有完整檢查。
 - 它找到的所有內容都會匯入為不帶憑證、由探測器輪詢的裝置，從首次輪詢起由掃描的探測器 Ping。只要你有了憑證，就可以在裝置上、或作為裝置或其站點上的設定檔新增，探測器也會開始遍歷該裝置。
 
 ICMP 掃描只能找到回應 ICMP 回應要求的主機。丟棄 Ping 的主機（預設設定下的 Windows 主機，以及常見的管理 VLAN）即使回應 SNMP，對它來說也是看不見的。SNMP 掃描涵蓋這種情況：當其 Ping 階段完全沒有找到 SNMP 回應者時，它會回頭透過 SNMP 詢問那些沒有回應的位址。所以如果你預期某個範圍中有受管理的裝置，而 ICMP 掃描傳回空結果，請將其**掃描方式**改為 **SNMP**。
@@ -988,7 +988,7 @@ docker run ... -p 162:162/udp oneuptime/probe
 
 在 Docker 之外，低於 1024 的連接埠需要提升的權限：以該權限執行探測器，或把 `PROBE_SNMP_TRAP_RECEIVER_PORT` 設為高於 1024 的連接埠，並把裝置的 Trap 傳送到那裡。繫結失敗會被記錄到日誌中，且絕不會影響輪詢。探測器頁面會指出它無法開啟的連接埠，探測器每 30 秒重試一次。
 
-`probe-1` 是自行託管的 OneUptime 以 Docker Compose 執行的探測器，它使用伺服器本身的網路，沒有使用連接埠 162 的權限。請在 `config.env` 中設定 `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT=1162`，執行 `npm start`，並把裝置的 Trap 傳送到連接埠 1162。`GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED=false` 會關閉它的 Trap 接收器。
+`probe-1` 是自行託管的 OneUptime 以 Docker Compose 執行的探測器，它使用伺服器本身的網路，並在伺服器的連接埠 162 接收 Trap。如果伺服器上的其他程式佔用了這個連接埠，請在 `config.env` 中設定 `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT=1162`，執行 `npm start`，並把裝置的 Trap 傳送到連接埠 1162。`GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_ENABLED=false` 會關閉它的 Trap 接收器。
 
 接著把裝置的 Trap 目的地指向探測器；例如在 Cisco IOS 上：
 
