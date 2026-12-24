@@ -33,6 +33,7 @@ use ou_runtime::answer_memory;
 use ou_runtime::app_metrics::database::{self as db_metrics, DbPoolRole, DbSystem};
 use ou_runtime::app_metrics::telemetry_ingest;
 use ou_runtime::job_places::WaitsOutside;
+use ou_runtime::own_telemetry::{calls_are_traced, CallSpan, DatabaseCall, DatabaseServer};
 use parking_lot::Mutex;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -1108,6 +1109,52 @@ impl ClickHouseClient {
         })
     }
 
+    /// Counts `sql`, a request of an `operation` that was asked at `asked_at` and ended as `result`
+    /// says, and says it in the trace that is open here.
+    fn measured<T>(
+        &self,
+        operation: &str,
+        sql: &str,
+        asked_at: Instant,
+        result: &Result<T, ClickHouseError>,
+    ) {
+        let took = asked_at.elapsed();
+        record_ch_op(operation, took, result);
+        if !calls_are_traced() {
+            return;
+        }
+        let url = reqwest::Url::parse(&self.config.url).ok();
+        let server = DatabaseServer {
+            address: url
+                .as_ref()
+                .and_then(|url| url.host_str())
+                .unwrap_or_default()
+                .to_string(),
+            port: url
+                .and_then(|url| url.port_or_known_default())
+                .unwrap_or_default(),
+            namespace: self.config.database.clone(),
+        };
+        let mut span = CallSpan::of_database(
+            &DatabaseCall {
+                system: DbSystem::ClickHouse,
+                server: &server,
+                pool: None,
+                operation,
+                statement: Some(sql),
+            },
+            took,
+        );
+        let Err(error) = result else {
+            return span.answered();
+        };
+        let message = error.to_string();
+        if let Some((code, _)) = clickhouse_error_code_and_type(&message) {
+            span.say("db.response.status_code", code.to_string().as_str());
+        }
+        span.failed(&describe_clickhouse_error(error), &message);
+    }
+
     pub(super) async fn ping_at(&self, url: &str) -> Result<(), ClickHouseError> {
         let started = Instant::now();
         let result = async {
@@ -1127,7 +1174,7 @@ impl ClickHouseClient {
             }
         }
         .await;
-        record_ch_op("PING", started.elapsed(), &result);
+        self.measured("PING", "PING", started, &result);
         result
     }
 
@@ -1208,7 +1255,7 @@ impl ClickHouseClient {
             }
         }
         .await;
-        record_ch_op(op, started.elapsed(), &result);
+        self.measured(op, sql, started, &result);
         result
     }
 
@@ -1398,7 +1445,7 @@ impl ClickHouseClient {
             })
         }
         .await;
-        record_ch_op(op, started.elapsed(), &result);
+        self.measured(op, &statement.sql, started, &result);
         result.map_err(|error| self.read_bounds(statement, settings).told(error))
     }
 
@@ -1492,7 +1539,7 @@ impl ClickHouseClient {
             whole_answer(response).outside().await
         }
         .await;
-        record_ch_op(op, started.elapsed(), &result);
+        self.measured(op, &statement.sql, started, &result);
         result.map_err(|error| self.read_bounds(statement, settings).told(error))
     }
 
@@ -1542,7 +1589,7 @@ impl ClickHouseClient {
             whole_answer(response).outside().await
         }
         .await;
-        record_ch_op(op, started.elapsed(), &text_res);
+        self.measured(op, clean, started, &text_res);
         let text = text_res.map_err(|error| {
             let limits = [("max_execution_time", max_execution_time_secs)];
             let limits = [&limits, self.config.read_ceilings.as_slice()].concat();
@@ -1593,7 +1640,7 @@ impl ClickHouseClient {
             }
         }
         .await;
-        record_ch_op(op, started.elapsed(), &result);
+        self.measured(op, sql, started, &result);
         result
     }
 
@@ -1644,7 +1691,7 @@ impl ClickHouseClient {
         let extra_settings = insert_settings.http_query_pairs_for(table);
         let mut query_pairs: Vec<(String, String)> = Vec::with_capacity(2 + extra_settings.len());
         query_pairs.push(("database".to_string(), self.config.database.clone()));
-        query_pairs.push(("query".to_string(), query));
+        query_pairs.push(("query".to_string(), query.clone()));
         query_pairs.extend(extra_settings);
 
         let started = Instant::now();
@@ -1684,7 +1731,7 @@ impl ClickHouseClient {
             }
         }
         .await;
-        record_ch_op("INSERT", started.elapsed(), &insert_res);
+        self.measured("INSERT", &query, started, &insert_res);
         insert_res
     }
 }
