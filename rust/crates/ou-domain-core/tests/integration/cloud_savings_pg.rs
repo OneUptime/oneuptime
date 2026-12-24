@@ -14,10 +14,14 @@ use axum::Router;
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use ou_cache::LocalCacheBackend;
-use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{
+    find_table, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
+};
 use ou_domain_core::cloud_savings::aws::{external_id_for_project, AwsKeys};
 use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_domain_core::cloud_savings::runner::Engine;
+use ou_domain_core::cloud_savings::scheduler::load_schedule;
+use ou_model_hooks::{register_model_hooks, ModelHookDeps};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
 use ou_notifications::email_settings::{
@@ -973,6 +977,7 @@ impl World {
         Ok(())
     }
 
+    /// A schedule that has not run yet, or whose last run, on Wednesday at 19:00, kept this.
     async fn schedule(
         &self,
         enabled: bool,
@@ -982,13 +987,18 @@ impl World {
         sqlx::query(
             r#"INSERT INTO "CloudOffHoursSchedule" ("_id", "createdAt", "updatedAt", "version",
                    "projectId", "name", "isEnabled", "tagKey", "tagValue", "timezone",
-                   "workingDays", "startTime", "stopTime", "lastRunSummary")
+                   "workingDays", "startTime", "stopTime", "lastRunAt", "lastRunSummary")
                VALUES ($1, NOW(), NOW(), 1, $2, 'Office hours', $3, 'Schedule', 'office-hours',
-                       'UTC', '[1,2,3,4,5]'::jsonb, '08:00', '19:00', $4)"#,
+                       'UTC', '[1,2,3,4,5]'::jsonb, '08:00', '19:00', $4, $5)"#,
         )
         .bind(id)
         .bind(self.project_id)
         .bind(enabled)
+        .bind(
+            last_run_summary
+                .as_ref()
+                .map(|_| at("2026-12-16T19:00:00Z")),
+        )
         .bind(last_run_summary)
         .execute(&self.pool)
         .await?;
@@ -1699,8 +1709,198 @@ async fn others_that_are_switched_off_keep_no_machine_stopped() -> TestResult {
     Ok(())
 }
 
-/// A stop that cannot be started again stays stopped, says why, and its owners are emailed:
-/// once a day, however often the schedule tries.
+const DEV_BOX: &str = "i-0fffffffffffffff1";
+const LAB_BOX: &str = "i-0fffffffffffffff2";
+
+impl World {
+    /// An instance tagged `Schedule` = `tag`, that is not production and is `state`.
+    async fn instance(&self, id: &str, tag: &str, state: &str) -> TestResult {
+        self.resource(
+            "dev-box",
+            "aws",
+            "AWS::EC2::Instance",
+            AWS_ACCOUNT,
+            "us-east-1",
+            id,
+            json!({"Schedule": tag, "env": "dev"}),
+        )
+        .await?;
+        self.turn(id, state);
+        Ok(())
+    }
+
+    /// Somebody starts or stops an instance by hand.
+    fn turn(&self, id: &str, state: &str) {
+        let mut instances = self.fake.ec2.lock();
+        instances.insert(id.to_string(), state.to_string());
+    }
+
+    fn state_of(&self, id: &str) -> Option<String> {
+        self.fake.ec2.lock().get(id).cloned()
+    }
+
+    /// The instances EC2 was asked to stop, in order.
+    fn stops_asked(&self) -> Vec<String> {
+        let asked = self.fake.aws_asked("StopInstances").into_iter();
+        asked
+            .filter_map(|mut fields| fields.remove("InstanceId.1"))
+            .collect()
+    }
+
+    /// Changes a schedule through its hooks, as every way of changing one does.
+    async fn change_schedule(&self, id: Uuid, change: Value) -> TestResult {
+        let mut hooks = PgHookRegistry::new();
+        register_model_hooks(&mut hooks, &ModelHookDeps::default())?;
+        let service = PgService::new(
+            Arc::new(SqlxPgExecutor::new(self.pool.clone(), None)),
+            PgServiceConfig {
+                hooks,
+                ..PgServiceConfig::default()
+            },
+        );
+        let schedules = find_table("CloudOffHoursSchedule").ok_or("the schedules")?;
+        let change = change.as_object().cloned().unwrap_or_default();
+        service
+            .update_one_by_id(schedules, id, change, None, &InteractionProps::root())
+            .await?;
+        Ok(())
+    }
+
+    async fn run_schedules(&self, time: &str) -> TestResult {
+        self.engine.run_all_schedules(at(time), None).await?;
+        Ok(())
+    }
+
+    async fn last_run_at(&self, schedule: Uuid) -> Result<Option<DateTime<Utc>>, AnyError> {
+        Ok(sqlx::query_scalar(
+            r#"SELECT "lastRunAt" FROM "CloudOffHoursSchedule" WHERE "_id" = $1"#,
+        )
+        .bind(schedule)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+}
+
+/// A schedule that is switched on again outside its working hours does what a new one does: its
+/// next run stops what its tag picks, and its row shows that run. So does one whose tag is
+/// changed there (#20601).
+#[tokio::test]
+async fn a_schedule_switched_on_again_in_the_evening_stops_what_it_picks() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (w, _connection, _account) = aws_world(pool).await?;
+    w.instance(DEV_BOX, "office-hours", "running").await?;
+    w.instance(LAB_BOX, "lab", "running").await?;
+    let schedule = w.schedule(true, None).await?;
+    w.run_schedules("2026-12-15T20:00:00Z").await?;
+    assert_eq!(w.stops_asked(), [DEV_BOX]);
+
+    // Switched off that night, it starts the instance in the morning and stops it no more.
+    w.change_schedule(schedule, json!({"isEnabled": false}))
+        .await?;
+    w.run_schedules("2026-12-16T08:00:00Z").await?;
+    w.run_schedules("2026-12-16T20:00:00Z").await?;
+    assert_eq!(w.state_of(DEV_BOX).as_deref(), Some("running"));
+
+    // Friday evening.
+    w.change_schedule(schedule, json!({"isEnabled": true}))
+        .await?;
+    assert_eq!(w.last_run_at(schedule).await?, None);
+    w.run_schedules("2026-12-18T20:00:00Z").await?;
+    assert_eq!(w.stops_asked(), [DEV_BOX, DEV_BOX]);
+    let summary = w.summary_of(schedule).await?;
+    assert_eq!(summary["runningNow"], json!(false));
+    assert_eq!(summary["matched"], json!(1));
+    assert_eq!(summary["stopped"], json!(1));
+    assert_eq!(summary["nextChangeAt"], json!("2026-12-21T08:00:00.000Z"));
+    assert_eq!(
+        w.last_run_at(schedule).await?,
+        Some(at("2026-12-18T20:00:00Z"))
+    );
+
+    // With another tag from Saturday on, it stops what that picks, and starts all on Monday.
+    w.change_schedule(schedule, json!({"tagValue": "lab"}))
+        .await?;
+    w.run_schedules("2026-12-19T10:00:00Z").await?;
+    assert_eq!(w.stops_asked(), [DEV_BOX, DEV_BOX, LAB_BOX]);
+    w.run_schedules("2026-12-21T08:00:00Z").await?;
+    for id in [DEV_BOX, LAB_BOX] {
+        assert_eq!(w.state_of(id).as_deref(), Some("running"), "{id}");
+    }
+    Ok(())
+}
+
+/// While a schedule is on, what somebody starts by hand outside working hours runs. Switched off
+/// for a few minutes, it stops what it picks as a new one does, but nothing a second time
+/// (#20601).
+#[tokio::test]
+async fn a_schedule_switched_off_for_a_few_minutes_stops_nothing_twice() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (w, _connection, _account) = aws_world(pool).await?;
+    w.instance(DEV_BOX, "office-hours", "running").await?;
+    w.instance(LAB_BOX, "office-hours", "stopped").await?;
+    let schedule = w.schedule(true, None).await?;
+    w.run_schedules("2026-12-18T19:00:00Z").await?;
+    assert_eq!(w.stops_asked(), [DEV_BOX]);
+
+    // On Saturday somebody starts both.
+    w.turn(DEV_BOX, "running");
+    w.turn(LAB_BOX, "running");
+    w.run_schedules("2026-12-19T10:00:00Z").await?;
+    assert_eq!(w.stops_asked(), [DEV_BOX]);
+
+    w.change_schedule(schedule, json!({"isEnabled": false}))
+        .await?;
+    w.change_schedule(schedule, json!({"isEnabled": true}))
+        .await?;
+    w.run_schedules("2026-12-19T10:05:00Z").await?;
+    w.run_schedules("2026-12-19T10:10:00Z").await?;
+    assert_eq!(w.stops_asked(), [DEV_BOX, LAB_BOX]);
+    assert_eq!(w.state_of(DEV_BOX).as_deref(), Some("running"));
+    assert_eq!(w.starts_asked(), 0);
+    assert_eq!(w.summary_of(schedule).await?["matched"], json!(2));
+    Ok(())
+}
+
+/// Working hours that began and ended with no run between them, as when the server was down for
+/// a day, have ended all the same (#20601).
+#[tokio::test]
+async fn working_hours_that_no_run_saw_end_too() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (w, _connection, _account) = aws_world(pool).await?;
+    w.instance(DEV_BOX, "office-hours", "running").await?;
+    w.schedule(true, Some(json!({"runningNow": false}))).await?;
+    w.run_schedules("2026-12-17T07:55:00Z").await?;
+    assert!(w.stops_asked().is_empty());
+    w.run_schedules("2026-12-17T19:05:00Z").await?;
+    assert_eq!(w.stops_asked(), [DEV_BOX]);
+    Ok(())
+}
+
+/// A run that read its schedule before it was switched on again is not the first run since
+/// (#20601).
+#[tokio::test]
+async fn a_schedule_switched_on_while_it_is_run_is_run_again() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (w, _connection, _account) = aws_world(pool).await?;
+    w.instance(DEV_BOX, "office-hours", "running").await?;
+    let schedule = w.schedule(true, Some(json!({"runningNow": false}))).await?;
+    let read_before = load_schedule(&w.pool, schedule, w.project_id)
+        .await?
+        .ok_or("the schedule")?;
+    w.change_schedule(schedule, json!({"isEnabled": false}))
+        .await?;
+    w.change_schedule(schedule, json!({"isEnabled": true}))
+        .await?;
+    w.engine
+        .run_schedule(&read_before, at("2026-12-16T19:05:00Z"), None)
+        .await?;
+    assert!(w.stops_asked().is_empty());
+    assert_eq!(w.last_run_at(schedule).await?, None);
+    w.run_schedules("2026-12-16T19:10:00Z").await?;
+    assert_eq!(w.stops_asked(), [DEV_BOX]);
+    Ok(())
+}
+
 /// The stops of the months before hide none of this month's (#17561).
 #[tokio::test]
 async fn a_schedule_counts_its_hours_of_this_month_after_thousands_of_stops() -> TestResult {
@@ -1739,6 +1939,8 @@ async fn a_schedule_counts_its_hours_of_this_month_after_thousands_of_stops() ->
     Ok(())
 }
 
+/// A stop that cannot be started again stays stopped, says why, and its owners are emailed:
+/// once a day, however often the schedule tries.
 #[tokio::test]
 async fn a_stop_that_cannot_be_started_again_is_told_to_its_owners() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
