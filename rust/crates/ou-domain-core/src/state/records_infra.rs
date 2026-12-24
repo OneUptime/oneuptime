@@ -594,7 +594,7 @@ pub struct HostRecord {
     pub cloud_resource_id: Option<String>,
 }
 
-/// Host log session lines.
+/// A log session of a device: what its file says of it, and where its lines are found.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostLogSessionRecord {
@@ -607,6 +607,18 @@ pub struct HostLogSessionRecord {
     /// Host identifier (`Host.hostIdentifier`) used to query ClickHouse `LogItemV3`.
     #[serde(default)]
     pub host_identifier: Option<String>,
+    /// The device's name (`Host.name`).
+    #[serde(default)]
+    pub host_name: Option<String>,
+    /// Who asked for the session: their name, else their email address.
+    #[serde(default)]
+    pub requested_by: Option<String>,
+    /// What they wrote to the person at the device.
+    #[serde(default)]
+    pub note: Option<String>,
+    /// The quietest level the session collects (`info`, `debug`, `verbose`).
+    #[serde(default)]
+    pub minimum_level: Option<String>,
     /// When log collection started (`startedAt`, epoch ms).
     #[serde(default)]
     pub started_at_ms: Option<i64>,
@@ -616,8 +628,6 @@ pub struct HostLogSessionRecord {
     /// Session creation timestamp (`createdAt`, epoch ms).
     #[serde(default)]
     pub created_at_ms: Option<i64>,
-    /// In-memory log lines fallback for unit tests without ClickHouse.
-    pub lines: Vec<String>,
 }
 
 /// OpenStack project notice record.

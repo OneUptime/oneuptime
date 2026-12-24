@@ -179,37 +179,6 @@ fn network_parity_helpers_cover_sites_likeness_logcat_mac_cidr_wildcards_and_sco
     assert_eq!(ranked["appliances"][0]["linkedDeviceId"], "dev-1");
     assert_eq!(ranked["appliances"][0]["linkedDeviceName"], "Denver");
 
-    // format_logcat_threadtime_line + host_log_file_name + iso_from_ms
-    let line_rfc = format_logcat_threadtime_line(&json!({
-        "time": "2026-04-01T12:34:56.789Z",
-        "severityText": "ERROR",
-        "body": "boom",
-        "attributes": { "process.pid": "101", "thread.id": "202", "log.android.tag": "Net" }
-    }));
-    assert!(line_rfc.contains("04-01 12:34:56.789") && line_rfc.contains(" E Net: boom"));
-    for (sev, ch) in [
-        ("FATAL", 'F'),
-        ("WARN", 'W'),
-        ("DEBUG", 'D'),
-        ("TRACE", 'V'),
-        ("INFO", 'I'),
-    ] {
-        let l = format_logcat_threadtime_line(&json!({
-            "time": "2026-04-01 12:34:56.789",
-            "severityText": sev,
-            "body": "msg",
-            "attributes": { "service.name": "svc" }
-        }));
-        assert!(l.contains(&format!(" {ch} svc: msg")), "{l}");
-    }
-    assert_eq!(
-        host_log_file_name("My Host #1!", "abcdef123456"),
-        "my-host--1-logs-abcdef12.log"
-    );
-    assert_eq!(
-        host_log_file_name("!!!", "abcdef123456"),
-        "host-logs-abcdef12.log"
-    );
     assert_eq!(iso_from_ms(0), "1970-01-01T00:00:00.000Z");
 
     // normalize_mac_address

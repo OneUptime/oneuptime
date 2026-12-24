@@ -483,15 +483,24 @@ impl NetworkInventoryStore for PgCoreStore {
             .await
             .map_err(failed)?;
         row.map(|row| -> Result<HostLogSessionRecord, sqlx::Error> {
+            let person: [Option<String>; 2] =
+                [row.try_get("personName")?, row.try_get("personEmail")?];
+            let person = person.iter().flatten().map(|text| text.trim());
             Ok(HostLogSessionRecord {
                 id: row.try_get::<Uuid, _>("_id")?.to_string(),
                 project_id: row.try_get::<Uuid, _>("projectId")?.to_string(),
                 host_id: row.try_get::<Uuid, _>("hostId")?.to_string(),
                 host_identifier: row.try_get("hostIdentifier")?,
+                host_name: row.try_get("hostName")?,
+                requested_by: person
+                    .into_iter()
+                    .find(|text| !text.is_empty())
+                    .map(str::to_string),
+                note: row.try_get("note")?,
+                minimum_level: row.try_get("minimumLevel")?,
                 started_at_ms: ms_of(&row, "startedAt")?,
                 ended_at_ms: ms_of(&row, "overAt")?,
                 created_at_ms: ms_of(&row, "createdAt")?,
-                lines: Vec::new(),
             })
         })
         .transpose()
