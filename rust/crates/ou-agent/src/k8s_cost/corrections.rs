@@ -5,8 +5,7 @@
 use super::engines::Engine;
 use super::readings::check_hour;
 use super::{
-    collapse_by_identity, correction_fingerprint, map_allocation_to_row, CostShipper,
-    KubernetesCostAllocationIngestRow, KubernetesCostEngineInfo, HOUR_MS,
+    collapse_by_identity, correction_fingerprint, CostShipper, KubernetesCostEngineInfo, HOUR_MS,
 };
 use crate::health::CostCorrectionsHealth;
 use chrono::DateTime;
@@ -191,12 +190,8 @@ impl Corrections {
             self.was_read(hour.start, None, now);
             return Ok(());
         }
-        let rows: Vec<KubernetesCostAllocationIngestRow> = rows
-            .iter()
-            .map(|row| map_allocation_to_row(row, start, end))
-            .collect();
         // OneUptime corrects the costs of a container by one row.
-        let rows = collapse_by_identity(&rows);
+        let rows = collapse_by_identity(&engine.rows(&rows, start, end));
         let costs = Some(correction_fingerprint(&rows));
         if costs != hour.costs {
             let count = rows.len();

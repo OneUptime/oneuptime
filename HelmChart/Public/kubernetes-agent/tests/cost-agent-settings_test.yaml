@@ -1,0 +1,91 @@
+# Go templates take false and 0 for empty, so `| default` put the usual value in
+# the place of each of them (#18309): cost.agent.includeIdle: false still sent
+# the cost of idle nodes. What the values say reaches the cost agent, and what
+# cannot be is refused.
+suite: the settings of the cost agent reach it as they are written
+release:
+  name: oneuptime-agent
+  namespace: oneuptime
+templates:
+  - templates/deployment-cost-agent.yaml
+set:
+  clusterName: prod-us
+  oneuptime.url: https://oneuptime.example.com
+  oneuptime.apiKey: key-123
+  cost.enabled: true
+tests:
+  - it: leaves idle costs out with includeIdle false
+    set:
+      cost.agent.includeIdle: false
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: INCLUDE_IDLE
+            value: "false"
+
+  - it: reads no window from before the start with lookbackWindows 0
+    set:
+      cost.agent.lookbackWindows: 0
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LOOKBACK_WINDOWS
+            value: "0"
+
+  - it: does not wait after a window closes with engineSettleSeconds 0
+    set:
+      cost.agent.engineSettleSeconds: 0
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ENGINE_SETTLE_SECONDS
+            value: "0"
+
+  - it: has the chart's own values when nothing else is set
+    asserts: &usual
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: INCLUDE_IDLE
+            value: "true"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LOOKBACK_WINDOWS
+            value: "2"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ENGINE_SETTLE_SECONDS
+            value: "120"
+
+  # `helm upgrade --reuse-values` keeps the values of a chart without them.
+  - it: has the same when the values do not name them
+    set:
+      cost.agent.includeIdle: null
+      cost.agent.lookbackWindows: null
+      cost.agent.engineSettleSeconds: null
+    asserts: *usual
+
+  - it: refuses a window without a length
+    set:
+      cost.agent.windowSeconds: 0
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            kubernetes-agent:
+            - at '/cost/agent/windowSeconds': minimum: got 0, want 1
+
+  - it: refuses to poll without a pause
+    set:
+      cost.agent.pollIntervalSeconds: 0
+    asserts:
+      - failedTemplate:
+          errorMessage: |
+            values don't meet the specifications of the schema(s) in the following chart(s):
+            kubernetes-agent:
+            - at '/cost/agent/pollIntervalSeconds': minimum: got 0, want 1

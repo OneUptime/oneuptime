@@ -201,6 +201,13 @@ impl K8sCostCollector {
             .unwrap_or(Duration::from_secs(cfg.poll_interval_seconds));
         let mut tick = tokio::time::interval(interval);
         let started_at_ms = Utc::now().timestamp_millis();
+        let window_ms = cfg.window_seconds * 1000;
+        // Where the reading begins. When no engine answers at first, the hours since the start are
+        // read once one does.
+        let begins_at_ms = floor_to_window_ms(
+            started_at_ms - cfg.engine_settle_seconds * 1000,
+            cfg.window_seconds,
+        ) - cfg.lookback_windows * window_ms;
         let mut last_shipped_end_ms: Option<i64> = None;
         let mut windows_completed = 0u64;
         let mut windows_with_costs = 0u64;
@@ -223,7 +230,6 @@ impl K8sCostCollector {
                         now_ms - cfg.engine_settle_seconds * 1000,
                         cfg.window_seconds,
                     );
-                    let window_ms = cfg.window_seconds * 1000;
 
                     let engine = match engines.engine_to_read().await {
                         Ok(engine) => engine,
@@ -259,10 +265,7 @@ impl K8sCostCollector {
                     price_metrics::tell(&in_use, Some(engine.priced()));
                     peaks.look_when_due(engine, &ctx.health).await;
 
-                    let mut next_end_ms = match last_shipped_end_ms {
-                        Some(prev) => prev + window_ms,
-                        None => latest_closed_end_ms - (cfg.lookback_windows - 1) * window_ms,
-                    };
+                    let mut next_end_ms = last_shipped_end_ms.unwrap_or(begins_at_ms) + window_ms;
                     while next_end_ms <= latest_closed_end_ms {
                         let start_ms = next_end_ms - window_ms;
                         let Some(ws) = Utc.timestamp_millis_opt(start_ms).single() else {
@@ -278,10 +281,7 @@ impl K8sCostCollector {
                                 if !engine.has_collected(&allocs, we).await {
                                     break;
                                 }
-                                let mut rows: Vec<KubernetesCostAllocationIngestRow> = allocs
-                                    .iter()
-                                    .map(|a| map_allocation_to_row(a, ws, we))
-                                    .collect();
+                                let mut rows = engine.rows(&allocs, ws, we);
                                 peaks.add_to(&mut rows, ws, we).await;
                                 // Its answer may have told which engine it is, and whose prices it has.
                                 tell_health(engine, &ctx.health);
