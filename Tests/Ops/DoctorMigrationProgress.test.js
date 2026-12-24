@@ -94,6 +94,19 @@ describe("migrationInProgressOf", () => {
     });
   });
 
+  test("the name of a repair is read whole, with its colon", () => {
+    expect(
+      migrationInProgressOf([
+        "Applying data migration Repair:KubernetesCostsCountedOnce (2 of 5).",
+      ]),
+    ).toEqual({
+      kind: "data",
+      name: "Repair:KubernetesCostsCountedOnce",
+      place: " (2 of 5)",
+      waitsForLock: false,
+    });
+  });
+
   test("a failure said after it means it is over", () => {
     for (const failure of [
       "Database Migration Failed:AddDefaultThings",

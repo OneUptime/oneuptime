@@ -43,7 +43,7 @@ use axum::{
 use parking_lot::{Mutex, RwLock};
 use printing::Printer;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 pub use start::{choose_tls_cryptography, start_program};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -157,6 +157,10 @@ pub type HealthCheckFn = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
 /// What a server that is ready goes on without: a sentence for each, for anybody to read.
 pub type GoesOnWithoutFn = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
 
+/// What `/status/ready` answers of a server that is not ready, while it has more to say than the
+/// reason its check gives: the whole answer.
+pub type NotReadyAnswerFn = Arc<dyn Fn() -> Option<Value> + Send + Sync>;
+
 /// Process metadata, startup gate, health checks, and Prometheus counters.
 #[derive(Clone)]
 pub struct RuntimeState {
@@ -169,6 +173,7 @@ pub struct RuntimeState {
     live_check: HealthCheckFn,
     ready_check: HealthCheckFn,
     goes_on_without: GoesOnWithoutFn,
+    not_ready_answer: NotReadyAnswerFn,
 }
 
 impl std::fmt::Debug for RuntimeState {
@@ -200,6 +205,7 @@ impl RuntimeState {
             live_check: Arc::new(|| Ok(())),
             ready_check: Arc::new(|| Ok(())),
             goes_on_without: Arc::new(Vec::new),
+            not_ready_answer: Arc::new(|| None),
         }
     }
 
@@ -218,6 +224,12 @@ impl RuntimeState {
     /// Has `/status/ready` say what the server goes on without.
     pub fn with_goes_on_without(mut self, goes_on_without: GoesOnWithoutFn) -> Self {
         self.goes_on_without = goes_on_without;
+        self
+    }
+
+    /// Has `/status/ready` answer this while the server is not ready.
+    pub fn with_not_ready_answer(mut self, answer: NotReadyAnswerFn) -> Self {
+        self.not_ready_answer = answer;
         self
     }
 
@@ -387,16 +399,15 @@ fn ready_answer(state: &RuntimeState) -> Response {
         ),
         GateState::Open => match (state.ready_check)() {
             Ok(()) => ready_with((state.goes_on_without)()),
-            Err(reason) => retry_after_503(
-                (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    Json(json!({
+            Err(reason) => {
+                let answer = (state.not_ready_answer)().unwrap_or_else(|| {
+                    json!({
                         "error": reason,
                         "waitingFor": "dependencies",
-                    })),
-                )
-                    .into_response(),
-            ),
+                    })
+                });
+                retry_after_503((StatusCode::SERVICE_UNAVAILABLE, Json(answer)).into_response())
+            }
         },
     }
 }
@@ -1035,7 +1046,6 @@ mod tests {
     use axum::body::Body;
     use axum::routing::post;
     use http_body_util::BodyExt;
-    use serde_json::Value;
     use std::sync::atomic::AtomicBool;
     use std::time::Duration;
     use tower::ServiceExt;
@@ -1630,6 +1640,36 @@ mod tests {
         assert_eq!(ready.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert!(read_body(ready).await.contains("postgres unreachable"));
 
+        Ok(())
+    }
+
+    /// What a server that starts is busy with takes the place of the reason, and no longer (#18170).
+    #[tokio::test]
+    async fn a_server_that_is_not_ready_may_say_more_than_why(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let migrates = json!({
+            "error": "Applying a migration.",
+            "waitingFor": null,
+            "phase": "migrating",
+        });
+        for says in [Some(migrates), None] {
+            let answer = says.clone();
+            let state = RuntimeState::new("api", "OneUptime", "18.8.0", "sha")
+                .with_ready_check(Arc::new(|| Err("it starts".to_string())))
+                .with_not_ready_answer(Arc::new(move || answer.clone()));
+            state.gate().open();
+            let request = Request::builder()
+                .uri("/status/ready")
+                .body(Body::empty())?;
+            let answer = build_runtime_router(state, Router::new())
+                .oneshot(request)
+                .await?;
+            assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert!(answer.headers().contains_key("retry-after"));
+            let said: Value = serde_json::from_str(&read_body(answer).await)?;
+            let reason = json!({"error": "it starts", "waitingFor": "dependencies"});
+            assert_eq!(said, says.unwrap_or(reason));
+        }
         Ok(())
     }
 

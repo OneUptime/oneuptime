@@ -337,6 +337,7 @@ pub async fn compose(inputs: ServerInputs<'_>) -> Result<AppServer, AppError> {
     let runtime = inputs
         .runtime
         .with_ready_check(health.ready_check(&boot))
+        .with_not_ready_answer(health::not_ready_answer(&boot))
         .with_goes_on_without(health.goes_on_without());
 
     // The app's routes wait for the boot, as Node's StartupGate holds them;

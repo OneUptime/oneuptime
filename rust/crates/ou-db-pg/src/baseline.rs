@@ -23,15 +23,14 @@
 //! release would have made.
 
 use crate::bridge_18x::{all_bridge_migrations, apply_one_bridge, BridgeMigration};
-use crate::migration_progress::{
-    MigrationProgress, MIGRATION_HEARTBEAT_INTERVAL, SCHEMA_MIGRATION,
-};
-use crate::schema_migrations::{LockRetries, StatementLockPolicy};
+use crate::migration_lock_wait::LockWaits;
+use crate::migration_progress::{MigrationProgress, SCHEMA_MIGRATION};
+use crate::schema_migrations::{LockRetries, MigrationOptions};
 use crate::sql_script::split_statements;
 use crate::PgError;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sqlx::{Connection, Executor, PgConnection, Row};
+use sqlx::{Connection, Executor, PgConnection, PgPool, Row};
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
@@ -768,12 +767,16 @@ pub fn decide_with_bridge(
 /// `public.migrations` so the database reaches the frozen baseline before
 /// [`decide`] runs.
 ///
-/// Returns the names of the bridge migrations that ran, in order.
+/// They run on `conn`; `pool` is where its session is looked at meanwhile, for
+/// what each says while it runs. Returns the names of the bridge migrations
+/// that ran, in order.
 pub async fn apply_bridge_migrations(
     conn: &mut PgConnection,
+    pool: &PgPool,
     baseline: &Baseline,
-    policy: StatementLockPolicy,
+    options: MigrationOptions,
 ) -> Result<Vec<String>, PgError> {
+    let policy = options.statement_lock;
     let state = inspect_database(conn).await?;
     let pending = pending_bridge_migrations(&state, baseline);
     if pending.is_empty() {
@@ -783,18 +786,20 @@ pub async fn apply_bridge_migrations(
     let total = pending.len();
     for (index, bridge) in pending.into_iter().enumerate() {
         // Said as the Node release said each TypeORM migration it applied.
+        let waits = LockWaits::of_session(conn, pool, policy.lock_timeout).await;
         let progress = MigrationProgress::start(
             SCHEMA_MIGRATION,
             &bridge.name,
             index + 1,
             total,
-            MIGRATION_HEARTBEAT_INTERVAL,
+            &waits,
+            options.heartbeat,
         );
         let mut retries = LockRetries::new(policy);
         loop {
             match apply_one_bridge(conn, bridge, policy.lock_timeout).await {
                 Ok(()) => break,
-                Err(failed) => retries.after_failure(&bridge.name, failed).await?,
+                Err(failed) => retries.after_failure(&bridge.name, failed, &waits).await?,
             }
         }
         progress.finished();
