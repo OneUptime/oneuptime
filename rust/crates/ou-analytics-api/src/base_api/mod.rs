@@ -39,18 +39,18 @@ pub(super) use axum::routing::{get, post, put};
 pub(super) use axum::{Json, Router};
 pub(super) use chrono::{Duration as ChronoDuration, NaiveDateTime, SecondsFormat, Utc};
 pub(super) use ou_db_ch::{
-    count_in_answer, format_clickhouse_datetime, is_distribution_point_type,
-    is_mutable_metric_name, parse_datetime_value, to_array_text, AggregateRequest,
-    AggregationInterval, AggregationType, ChParamType, ClickHouseError, CompiledQuery,
-    CountRequest, FindRequest, LogProjectionRouter, MetricRollupRouter, MetricRoutingHints,
-    QuerySettings, SortOrder, SpanProjectionRouter, Statement, StatementGenerator, TopKConfig,
+    count_in_answer, format_clickhouse_datetime, is_mutable_metric_name, parse_datetime_value,
+    wire_value_to_string, AggregateRequest, AggregationInterval, AggregationType, ClickHouseError,
+    CompiledQuery, CountRequest, FindRequest, LogProjectionRouter, MetricRollupRouter,
+    MetricRoutingHints, QuerySettings, SortOrder, SpanProjectionRouter, StatementGenerator,
+    TopKConfig, DISTRIBUTION_POINT_TYPES,
 };
 pub(super) use ou_db_pg::InteractionProps;
 pub(super) use ou_schema_ir::{ch_tables, find_ch_table, ChTableDescriptor};
 pub(super) use ou_wire::{copy_safe_json_value, ListData, DEFAULT_LIMIT, LIMIT_PER_PROJECT};
 pub(super) use serde::Deserialize;
 pub(super) use serde_json::{json, Map, Value};
-pub(super) use std::collections::{BTreeMap, BTreeSet, HashMap};
+pub(super) use std::collections::{BTreeMap, BTreeSet};
 pub(super) use std::sync::Arc;
 pub(super) use std::time::Duration;
 pub(super) use uuid::Uuid;

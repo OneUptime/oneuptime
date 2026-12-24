@@ -155,176 +155,97 @@ pub(crate) async fn find_as_caller(
         .await?)
 }
 
-/// Maximum metric names inspected for point-type lookup on an `Includes` query.
-pub(super) const MAX_POINT_TYPE_LOOKUP_NAMES: usize = 200;
-pub(super) const POINT_TYPE_HIT_TTL: Duration = Duration::from_secs(300);
-pub(super) const POINT_TYPE_MISS_TTL: Duration = Duration::from_secs(30);
-pub(super) const POINT_TYPE_NONE_SENTINEL: &str = "__none__";
+/// How long it is remembered that a metric has points which are distributions.
+const DISTRIBUTIONS_REMEMBERED: Duration = Duration::from_secs(300);
 
-pub(super) fn extract_metric_names_for_point_type(query: &Map<String, Value>) -> Vec<String> {
-    let Some(raw) = query.get("name") else {
-        return Vec::new();
-    };
-    if let Some(s) = raw.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-        return vec![s.to_string()];
-    }
-    if let Some(obj) = raw.as_object() {
-        if obj.get("_type").and_then(Value::as_str) == Some("Includes") {
-            if let Some(arr) = obj.get("value").and_then(Value::as_array) {
-                let mut seen = BTreeSet::new();
-                let mut names = Vec::new();
-                for item in arr {
-                    if let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                        if seen.insert(s.to_string()) {
-                            names.push(s.to_string());
-                            if names.len() >= MAX_POINT_TYPE_LOOKUP_NAMES {
-                                break;
-                            }
-                        }
-                    }
-                }
-                return names;
-            }
-        }
-    }
-    Vec::new()
-}
-
-pub(super) fn extract_project_id_from_query(query: &Map<String, Value>) -> Option<String> {
-    let raw = query.get("projectId")?;
-    raw.as_str()
-        .or_else(|| {
-            raw.as_object()
-                .and_then(|o| o.get("value"))
-                .and_then(Value::as_str)
-        })
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-}
-
-/// Resolves `MetricRoutingHints::point_type` for `MetricItemV3` aggregate queries so
-/// `Histogram`, `ExponentialHistogram`, and `Summary` metrics bypass 1m scalar MVs and
-/// use distribution-aware aggregation (`sum(value)/sum(count)` for Avg, `sum(count)` for
-/// Count, `min(min)` for Min, `max(max)` for Max) instead of raw `sum(value)` (#14437).
+/// What the router has to know of a metric chart's rows before it picks a table.
 pub(super) async fn resolve_metric_routing_hints(
     state: &AnalyticsApiState,
+    table: &'static ChTableDescriptor,
     req: &AggregateRequest,
 ) -> MetricRoutingHints {
-    if req
+    let names_mutable_metric = req
         .query
         .get("name")
         .and_then(Value::as_str)
-        .is_some_and(is_mutable_metric_name)
-    {
-        return MetricRoutingHints {
-            is_mutable_metric: true,
-            ..MetricRoutingHints::default()
-        };
-    }
-    if req.aggregate_column_name != "value" || req.aggregation_type.percentile_level().is_some() {
-        return MetricRoutingHints::default();
-    }
-    let Some(project_id) = extract_project_id_from_query(&req.query) else {
-        return MetricRoutingHints::default();
-    };
-    let names = extract_metric_names_for_point_type(&req.query);
-    if names.is_empty() {
-        return MetricRoutingHints::default();
-    }
-
-    let cache = state.cache.backend();
-    let mut resolved: HashMap<String, Option<String>> = HashMap::with_capacity(names.len());
-    let mut missing: Vec<String> = Vec::new();
-
-    for name in &names {
-        let key = format!("metric-point-type:{project_id}:{name}");
-        match cache.get(&key).await {
-            Ok(Some(cached)) => {
-                let pt =
-                    (cached != POINT_TYPE_NONE_SENTINEL && !cached.is_empty()).then_some(cached);
-                resolved.insert(name.clone(), pt);
-            }
-            _ => missing.push(name.clone()),
-        }
-    }
-
-    if !missing.is_empty() {
-        let mut stmt = Statement::from_sql("SELECT name, any(metricPointType) AS pt FROM ");
-        stmt.push_identifier(state.client.database());
-        stmt.push_sql(".MetricItemV3 WHERE projectId = ");
-        stmt.push_param(ChParamType::String, project_id.clone());
-        if missing.len() == 1 {
-            stmt.push_sql(" AND name = ");
-            stmt.push_param(ChParamType::String, missing[0].clone());
-        } else {
-            stmt.push_sql(" AND name IN ");
-            stmt.push_param(ChParamType::ArrayString, to_array_text(&missing));
-        }
-        stmt.push_sql(" AND retentionDate >= now() GROUP BY name");
-
-        match state
-            .client
-            .query_statement_json_values(&stmt, &QuerySettings::suggestion())
-            .await
-        {
-            Ok(rows) => {
-                let mut found: HashMap<String, String> = HashMap::new();
-                for row in rows {
-                    if let Some(obj) = row.as_object() {
-                        let mname = obj.get("name").and_then(Value::as_str).unwrap_or("");
-                        let pt = obj.get("pt").and_then(Value::as_str).unwrap_or("");
-                        if !mname.is_empty() && !pt.is_empty() {
-                            found.insert(mname.to_string(), pt.to_string());
-                        }
-                    }
-                }
-                for name in missing {
-                    let key = format!("metric-point-type:{project_id}:{name}");
-                    if let Some(pt) = found.remove(&name) {
-                        let _ = cache.set(&key, pt.clone(), POINT_TYPE_HIT_TTL).await;
-                        resolved.insert(name, Some(pt));
-                    } else {
-                        let _ = cache
-                            .set(
-                                &key,
-                                POINT_TYPE_NONE_SENTINEL.to_string(),
-                                POINT_TYPE_MISS_TTL,
-                            )
-                            .await;
-                        resolved.insert(name, None);
-                    }
-                }
-            }
-            Err(err) => {
-                tracing::warn!(
-                    error = %err,
-                    project_id = %project_id,
-                    "metricPointType lookup failed; falling back to default routing"
-                );
-            }
-        }
-    }
-
-    // If any queried metric is a distribution type, route through distribution-aware aggregation.
-    let mut chosen: Option<String> = None;
-    for name in &names {
-        if let Some(Some(pt)) = resolved.get(name) {
-            if is_distribution_point_type(Some(pt.as_str())) {
-                return MetricRoutingHints {
-                    point_type: Some(pt.clone()),
-                    ..MetricRoutingHints::default()
-                };
-            }
-            if chosen.is_none() {
-                chosen = Some(pt.clone());
-            }
-        }
-    }
-
+        .is_some_and(is_mutable_metric_name);
+    // Only `value` stands for a whole distribution, and a percentile reads each row by its
+    // own type.
+    let holds_distributions = !names_mutable_metric
+        && req.aggregate_column_name == "value"
+        && req.aggregation_type.percentile_level().is_none()
+        && reads_distributions(state, table, req).await;
     MetricRoutingHints {
-        point_type: chosen,
+        holds_distributions,
+        is_mutable_metric: names_mutable_metric,
         ..MetricRoutingHints::default()
+    }
+}
+
+/// Whether the metrics a chart names have a point in its time range that holds many
+/// observations, so that its `value` is their sum (#14437). The read stops at the first such
+/// point. When it fails the chart weighs every row by its own type: that is slower than a
+/// rollup, and right for plain numbers as well.
+async fn reads_distributions(
+    state: &AnalyticsApiState,
+    table: &'static ChTableDescriptor,
+    req: &AggregateRequest,
+) -> bool {
+    let Some(name) = req.query.get("name") else {
+        return false;
+    };
+    let project = req.query.get("projectId");
+    let project_id = project
+        .and_then(|id| wire_value_to_string(id).ok())
+        .unwrap_or_default();
+    let key = SnappedWindowCache::build_key(
+        "metric-distributions",
+        &project_id,
+        &json!([project, name]),
+        SnappedWindowBucket::for_window(None, None),
+    );
+    if matches!(state.cache.backend().get(&key).await, Ok(Some(_))) {
+        return true;
+    }
+
+    let mut points: Map<String, Value> = ["projectId", "name", "time"]
+        .into_iter()
+        .filter_map(|column| Some((column.to_string(), req.query.get(column)?.clone())))
+        .collect();
+    points.insert(
+        "metricPointType".to_string(),
+        json!({ "_type": "Includes", "value": DISTRIBUTION_POINT_TYPES }),
+    );
+    let found = match StatementGenerator::new(table, state.client.database())
+        .to_exists_statement(&points)
+    {
+        Ok(lookup) => {
+            state
+                .client
+                .query_statement_json_values(&lookup.statement, &lookup.settings)
+                .await
+        }
+        Err(refusal) => Err(refusal),
+    };
+    match found {
+        Ok(rows) if rows.is_empty() => false,
+        Ok(_) => {
+            // Kept only to save a read: without it the next chart asks again.
+            let _ = state
+                .cache
+                .backend()
+                .set(&key, "1".to_string(), DISTRIBUTIONS_REMEMBERED)
+                .await;
+            true
+        }
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                project_id = %project_id,
+                "could not look up the type of a chart's metrics, so it reads every row by its own type"
+            );
+            true
+        }
     }
 }
 

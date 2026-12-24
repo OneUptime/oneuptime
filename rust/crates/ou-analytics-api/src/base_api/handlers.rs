@@ -328,7 +328,7 @@ pub(super) async fn handle_aggregate(
     }
 
     let metric_hints = if table.table_name == "MetricItemV3" {
-        resolve_metric_routing_hints(&state, &req).await
+        resolve_metric_routing_hints(&state, table, &req).await
     } else {
         MetricRoutingHints::default()
     };
