@@ -23,7 +23,7 @@ use ou_domain_incidents::state::{
     EpisodeRecord, FileRecord, IncidentRecord, IncidentVideoCallRecord, IncidentsStore,
     MonitorSummary, NoteKind, NoteRecord, NumberKind, NumberSequenceConfig,
     PostmortemActionItemRecord, PrivacyScope, ProjectRecord, StateDefinition,
-    StateTimelineRecordKind, StatusPageSummary, WhoWasToldEntry,
+    StateTimelineRecordKind, StatusPageSummary,
 };
 use ou_domain_incidents::state_timeline::{
     can_access_related_record, NumberPrefixUtil, StateMoveState, StateMoveUtil,
@@ -861,20 +861,6 @@ async fn postmortem_crdt_compaction_and_wave3_http_routes() -> TestResult {
             name: "Checkout API".to_string(),
             subtitle: Some("https://api.example.com".to_string()),
             ..AffectedResourceEntry::default()
-        })
-        .await?;
-    inc_store
-        .add_who_was_told(WhoWasToldEntry {
-            id: "wwt-1".to_string(),
-            project_id: PROJ_ID.to_string(),
-            record_kind: "incident".to_string(),
-            record_id: INC_1.to_string(),
-            recipient_label: "Alice".to_string(),
-            channel: "Push".to_string(),
-            status: "Sent".to_string(),
-            sent_at: t0,
-            restricted: false,
-            ..WhoWasToldEntry::default()
         })
         .await?;
     inc_store

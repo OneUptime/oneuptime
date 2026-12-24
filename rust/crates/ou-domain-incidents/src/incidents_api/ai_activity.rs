@@ -18,6 +18,10 @@ pub(super) const AI_AGENT_TASK_PULL_REQUEST_READ: TableAccess = TableAccess::fro
     ir_table_permissions::AI_AGENT_TASK_PULL_REQUEST,
     DatabaseRequestType::Read,
 );
+pub(super) const ONCALL_EXECUTION_LOG_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::ON_CALL_DUTY_POLICY_EXECUTION_LOG,
+    DatabaseRequestType::Read,
+);
 pub(super) const LLM_LOG_READ: TableAccess =
     TableAccess::from_ir(ir_table_permissions::LLM_LOG, DatabaseRequestType::Read);
 pub(super) const AI_INSIGHT_READ: TableAccess =

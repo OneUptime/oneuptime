@@ -2,21 +2,31 @@
 //! (`WhoWasToldService`): each row with their permissions, their labels and the project's plan.
 //! What they may not read is counted, and never named.
 
+use super::log_status::LogKind;
 use super::{find_table, DbError, DomainError, InteractionProps, PgService};
 use crate::hooks::moment_of;
 use crate::paging_feed::channels::{sort_channels, OnCallPageChannel};
-use crate::paging_feed::text::{STEP_ACKNOWLEDGED, STEP_ERROR, STEP_SKIPPED};
 use chrono::SecondsFormat;
 use ou_db_pg::PgRow;
 use ou_schema_ir::PgTableDescriptor;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
+use url::Url;
 
 /// The most rows of one kind that one answer lists: the latest.
 const ROWS_PER_KIND: u16 = 500;
 /// The most steps of the runs it lists.
 const STEPS: u16 = 2 * ROWS_PER_KIND;
+
+/// The logs of what went to status page subscribers, with the statuses of what did not arrive.
+const SUBSCRIBER_LOGS: [(LogKind, &[&str]); 2] = [
+    (LogKind::Email, &["Error", "Bounced"]),
+    (
+        LogKind::Sms,
+        &["Error", "Failed", "Undelivered", "Low Balance"],
+    ),
+];
 
 /// Reads a project's rows as the person who asks for them.
 pub(super) struct Reader<'a> {
@@ -28,7 +38,7 @@ pub(super) struct Reader<'a> {
 /// What the reader may read of one kind of row.
 #[derive(Debug)]
 pub(super) struct Readable<T> {
-    /// The latest of those they may read, the latest first.
+    /// The latest of those they may read, in order of time.
     pub(super) rows: Vec<T>,
     /// How many there are that they may not read.
     pub(super) hidden: u64,
@@ -43,89 +53,93 @@ pub(super) struct Run {
     pub(super) id: String,
     /// None for a direct page, which runs no policy.
     #[serde(skip_serializing_if = "Option::is_none")]
-    policy_id: Option<String>,
-    policy_name: String,
-    is_direct_page: bool,
-    status: String,
-    status_message: String,
+    pub(super) policy_id: Option<String>,
+    pub(super) policy_name: String,
+    pub(super) is_direct_page: bool,
+    pub(super) status: String,
+    pub(super) status_message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    user_notification_event_type: Option<String>,
+    pub(super) user_notification_event_type: Option<String>,
     pub(super) started_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    acknowledged_at: Option<String>,
+    pub(super) acknowledged_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    acknowledged_by_name: Option<String>,
+    pub(super) acknowledged_by_name: Option<String>,
 }
 
 /// One step of a run: a person whom a level paged, or a target of it that reached nobody.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct Step {
-    id: String,
+    pub(super) id: String,
     pub(super) run_id: String,
     /// The person, by id.
     pub(super) user_id: Option<String>,
     pub(super) user_name: Option<String>,
-    status: String,
-    status_message: String,
+    pub(super) status: String,
+    pub(super) status_message: String,
     pub(super) created_at: String,
-    is_acknowledged: bool,
+    pub(super) is_acknowledged: bool,
     pub(super) acknowledged_at: Option<String>,
     /// The channels its page went out by.
-    channels: Vec<&'static str>,
-    why: Why,
-    covering_for_name: Option<String>,
+    pub(super) channels: Vec<&'static str>,
+    pub(super) why: Why,
+    pub(super) covering_for_name: Option<String>,
 }
 
 /// The level of a step, and why it was about this person or target.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Why {
+pub(super) struct Why {
     #[serde(skip_serializing_if = "Option::is_none")]
-    level_order: Option<i64>,
+    pub(super) level_order: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    level_name: Option<String>,
+    pub(super) level_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    team_name: Option<String>,
+    pub(super) team_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    schedule_name: Option<String>,
+    pub(super) schedule_name: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
-    is_next_in_rotation: bool,
+    pub(super) is_next_in_rotation: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    user_notification_event_type: Option<String>,
+    pub(super) user_notification_event_type: Option<String>,
 }
 
-/// A step that paged a person, as the answer lists it with them.
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct Page {
-    id: String,
-    run_id: String,
-    policy_name: String,
-    is_direct_page: bool,
-    status: &'static str,
-    status_message: String,
-    channels: Vec<&'static str>,
-    paged_at: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    acknowledged_at: Option<String>,
-    #[serde(flatten)]
-    why: Why,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    covering_for_name: Option<String>,
+/// One notification about the record, as its log has it.
+#[derive(Debug, Clone)]
+pub(super) struct Log {
+    pub(super) id: String,
+    pub(super) kind: LogKind,
+    /// In the log's own words.
+    pub(super) status: String,
+    pub(super) status_message: Option<String>,
+    pub(super) error_code: Option<String>,
+    pub(super) created_at: String,
+    /// The person it went to, by id.
+    pub(super) user_id: Option<String>,
+    pub(super) user_name: Option<String>,
+    /// Whether an on-call page sent it.
+    pub(super) is_on_call_page: bool,
+    /// Where it went: an address, a number, a device, or a webhook's host.
+    pub(super) address: Option<String>,
+    pub(super) workspace_type: Option<String>,
+    pub(super) channel_id: Option<String>,
+    pub(super) channel_name: Option<String>,
 }
 
-/// A target of a level that reached nobody.
-#[derive(Debug, Serialize)]
+/// An incident's status page subscribers: counted, never listed.
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct Target {
-    id: String,
-    run_id: String,
-    policy_name: String,
-    is_direct_page: bool,
-    status_message: String,
-    pub(super) at: String,
-    #[serde(flatten)]
-    why: Why,
+pub(super) struct Subscribers {
+    /// Whether they were told of the incident when it was created, and why not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status_message: Option<String>,
+    /// The emails and SMS to them about the incident, its public notes and its states.
+    sent_count: u64,
+    failed_count: u64,
+    /// Whether the reader may read the logs that are counted.
+    are_counts_readable: bool,
 }
 
 impl<T> Default for Readable<T> {
@@ -134,6 +148,16 @@ impl<T> Default for Readable<T> {
             rows: Vec::new(),
             hidden: 0,
             is_truncated: false,
+        }
+    }
+}
+
+impl<T> Readable<T> {
+    fn map<U>(self, row_of: impl Fn(&T) -> U) -> Readable<U> {
+        Readable {
+            rows: self.rows.iter().map(row_of).collect(),
+            hidden: self.hidden,
+            is_truncated: self.is_truncated,
         }
     }
 }
@@ -169,11 +193,11 @@ impl<'a> Reader<'a> {
             "onCallDutyPolicyId": true, "onCallDutyPolicy": { "_id": true, "name": true },
         });
         let query = self.query_of(about, json!(record_id));
-        self.read("OnCallDutyPolicyExecutionLog", &query, select, run_of)
-            .await
+        let runs = self.read("OnCallDutyPolicyExecutionLog", &query, select);
+        Ok(runs.await?.map(run_of))
     }
 
-    /// The steps of `runs`, which they may read, the latest first.
+    /// The steps of `runs`, which they may read, in order of time.
     pub(super) async fn steps(&self, runs: &[Run]) -> Result<Vec<Step>, DomainError> {
         if runs.is_empty() {
             return Ok(Vec::new());
@@ -192,10 +216,7 @@ impl<'a> Reader<'a> {
             "notificationChannels": true,
         });
         let ids: Vec<&str> = runs.iter().map(|run| run.id.as_str()).collect();
-        let query = self.query_of(
-            "onCallDutyPolicyExecutionLogId",
-            json!({ "_type": "Includes", "value": ids }),
-        );
+        let query = self.query_of("onCallDutyPolicyExecutionLogId", one_of(&ids));
         let table = table("OnCallDutyPolicyExecutionLogTimeline")?;
         match self.find(table, &query, &object(select), STEPS).await {
             Ok(steps) => Ok(steps.iter().map(step_of).collect()),
@@ -203,6 +224,72 @@ impl<'a> Reader<'a> {
             Err(DbError::NotAuthorized(_) | DbError::PaymentRequired(_)) => Ok(Vec::new()),
             Err(error) => Err(error.into()),
         }
+    }
+
+    /// The notifications whose `about` names the record, of all eight logs. Those to status page
+    /// subscribers are counted apart ([`Self::subscribers`]).
+    pub(super) async fn logs(
+        &self,
+        about: &str,
+        record_id: &str,
+    ) -> Result<Readable<Log>, DomainError> {
+        let mut logs = Readable::default();
+        for kind in LogKind::ALL {
+            let mut query = self.query_of(about, json!(record_id));
+            query.insert("statusPageId".to_string(), json!({ "_type": "IsNull" }));
+            if kind == LogKind::Workspace {
+                // No channel that was made, person who was invited or button that was pressed.
+                query.insert("actionType".to_string(), json!("SendMessage"));
+            }
+            let read = self.read(table_of(kind), &query, select_of(kind)).await?;
+            let read = read.map(|row| log_of(kind, row));
+            logs.rows.extend(read.rows);
+            logs.hidden += read.hidden;
+            logs.is_truncated |= read.is_truncated;
+        }
+        Ok(logs)
+    }
+
+    /// What became of telling the status page subscribers of the incident.
+    pub(super) async fn subscribers(&self, incident_id: &str) -> Result<Subscribers, DomainError> {
+        let (told, why) = (
+            "subscriberNotificationStatusOnIncidentCreated",
+            "subscriberNotificationStatusMessage",
+        );
+        let select = object(json!({ "_id": true, told: true, why: true }));
+        let query = self.query_of("_id", json!(incident_id));
+        let incident = self.find(table("Incident")?, &query, &select, 1).await?;
+        let incident = incident.first();
+        let counted = match self.count_subscriber_sends(incident_id).await {
+            Ok(counted) => Some(counted),
+            Err(DomainError::NotAuthorized(_) | DomainError::PaymentRequired(_)) => None,
+            Err(error) => return Err(error),
+        };
+        let (sent_count, failed_count) = counted.unwrap_or_default();
+        Ok(Subscribers {
+            status: incident.and_then(|incident| text(incident, told)),
+            status_message: incident.and_then(|incident| text(incident, why)),
+            sent_count,
+            failed_count,
+            are_counts_readable: counted.is_some(),
+        })
+    }
+
+    /// How many messages about the incident went out to status page subscribers, and how many
+    /// did not arrive.
+    async fn count_subscriber_sends(&self, incident_id: &str) -> Result<(u64, u64), DomainError> {
+        let (mut sent, mut failed) = (0, 0);
+        for (kind, failures) in SUBSCRIBER_LOGS {
+            let table = table(table_of(kind))?;
+            let mut query = self.query_of("incidentId", json!(incident_id));
+            query.insert("statusPageId".to_string(), json!({ "_type": "NotNull" }));
+            let every = self.count(table, &query, &self.caller).await?;
+            query.insert("status".to_string(), one_of(failures));
+            let not_arrived = self.count(table, &query, &self.caller).await?;
+            sent += every.saturating_sub(not_arrived);
+            failed += not_arrived;
+        }
+        Ok((sent, failed))
     }
 
     /// The rows of the project whose `column` is `value`.
@@ -213,16 +300,15 @@ impl<'a> Reader<'a> {
         ])
     }
 
-    /// The rows of `table_name` that `query` names and they may read, each as `row_of` makes it
-    /// of its `select`, and how many others there are. Rows that the project's plan does not
-    /// include are neither shown nor counted.
-    async fn read<T>(
+    /// The rows of `table_name` that `query` names and they may read, with `select` of each, and
+    /// how many others there are. Rows that the project's plan does not include are neither
+    /// shown nor counted.
+    async fn read(
         &self,
         table_name: &str,
         query: &Map<String, Value>,
         select: Value,
-        row_of: fn(&PgRow) -> T,
-    ) -> Result<Readable<T>, DomainError> {
+    ) -> Result<Readable<PgRow>, DomainError> {
         let table = table(table_name)?;
         // Counted first: a row written in the meantime is not one they may not read.
         let every = self.count(table, query, &InteractionProps::root()).await?;
@@ -238,13 +324,13 @@ impl<'a> Reader<'a> {
             Err(error) => return Err(error.into()),
         };
         Ok(Readable {
-            rows: rows.iter().map(row_of).collect(),
             hidden: every.saturating_sub(readable),
             is_truncated: rows.len() >= usize::from(ROWS_PER_KIND),
+            rows,
         })
     }
 
-    /// The latest `limit` rows that they may read of those `query` names.
+    /// The latest `limit` rows that they may read of those `query` names, in order of time.
     async fn find(
         &self,
         table: &'static PgTableDescriptor,
@@ -266,7 +352,9 @@ impl<'a> Reader<'a> {
                 false,
             )
             .await?;
-        Ok(found.rows)
+        let mut rows = found.rows;
+        rows.reverse();
+        Ok(rows)
     }
 
     /// How many of the rows that `query` names whoever has `props` may read.
@@ -282,60 +370,6 @@ impl<'a> Reader<'a> {
             .await?;
         Ok(counted.count)
     }
-}
-
-impl Step {
-    /// The person's page, of `run`.
-    pub(super) fn page(&self, run: Option<&Run>) -> Page {
-        Page {
-            id: self.id.clone(),
-            run_id: self.run_id.clone(),
-            policy_name: policy_name_of(run),
-            is_direct_page: run.is_some_and(|run| run.is_direct_page),
-            status: self.outcome(),
-            status_message: self.status_message.clone(),
-            channels: self.channels.clone(),
-            paged_at: self.created_at.clone(),
-            acknowledged_at: self.acknowledged_at.clone(),
-            why: self.why.clone(),
-            covering_for_name: self.covering_for_name.clone(),
-        }
-    }
-
-    /// The target it reached nobody of, of `run`.
-    pub(super) fn target(&self, run: Option<&Run>) -> Target {
-        Target {
-            id: self.id.clone(),
-            run_id: self.run_id.clone(),
-            policy_name: policy_name_of(run),
-            is_direct_page: run.is_some_and(|run| run.is_direct_page),
-            status_message: self.status_message.clone(),
-            at: self.created_at.clone(),
-            why: self.why.clone(),
-        }
-    }
-
-    /// Whether its page is on its way, with nothing out by it yet.
-    pub(super) fn is_under_way(&self) -> bool {
-        matches!(self.status.as_str(), "Started" | "Executing") && self.channels.is_empty()
-    }
-
-    /// What became of it (`getWhoWasToldStepStatus`).
-    fn outcome(&self) -> &'static str {
-        if self.is_acknowledged {
-            return "Acknowledged";
-        }
-        match self.status.as_str() {
-            STEP_ACKNOWLEDGED => "Acknowledged",
-            STEP_SKIPPED => "Skipped",
-            STEP_ERROR => "Failed",
-            _ => "Paged",
-        }
-    }
-}
-
-fn policy_name_of(run: Option<&Run>) -> String {
-    run.map(|run| run.policy_name.clone()).unwrap_or_default()
 }
 
 fn run_of(row: &PgRow) -> Run {
@@ -402,8 +436,103 @@ fn step_of(row: &PgRow) -> Step {
     }
 }
 
+/// The table that keeps the log.
+fn table_of(kind: LogKind) -> &'static str {
+    match kind {
+        LogKind::Email => "EmailLog",
+        LogKind::Sms => "SmsLog",
+        LogKind::Call => "CallLog",
+        LogKind::Push => "PushNotificationLog",
+        LogKind::WhatsApp => "WhatsAppLog",
+        LogKind::Telegram => "TelegramLog",
+        LogKind::Webhook => "WebhookLog",
+        LogKind::Workspace => "WorkspaceNotificationLog",
+    }
+}
+
+/// The columns that say where it went, and which only this log has.
+fn own_columns_of(kind: LogKind) -> &'static [&'static str] {
+    match kind {
+        LogKind::Email => &["toEmail", "userOnCallLogTimelineId"],
+        LogKind::Sms => &["toNumber", "userOnCallLogTimelineId", "errorCode"],
+        LogKind::Call | LogKind::WhatsApp => &["toNumber", "userOnCallLogTimelineId"],
+        LogKind::Push => &["deviceName"],
+        LogKind::Telegram => &["toChatId"],
+        LogKind::Webhook => &["webhookUrl"],
+        LogKind::Workspace => &["workspaceType", "channelId", "channelName"],
+    }
+}
+
+fn select_of(kind: LogKind) -> Value {
+    let mut select = object(json!({
+        "_id": true, "status": true, "statusMessage": true, "createdAt": true,
+        "userId": true, "user": { "name": true, "email": true },
+        "onCallDutyPolicyId": true, "onCallDutyPolicyEscalationRuleId": true,
+        "onCallDutyPolicyScheduleId": true,
+    }));
+    let own = own_columns_of(kind).iter();
+    select.extend(own.map(|column| ((*column).to_string(), json!(true))));
+    Value::Object(select)
+}
+
+fn log_of(kind: LogKind, row: &PgRow) -> Log {
+    let address = match kind {
+        LogKind::Email => text(row, "toEmail"),
+        LogKind::Sms | LogKind::Call | LogKind::WhatsApp => text(row, "toNumber"),
+        LogKind::Push => text(row, "deviceName"),
+        LogKind::Telegram => text(row, "toChatId"),
+        LogKind::Webhook => text(row, "webhookUrl").map(|url| host_of(&url)),
+        LogKind::Workspace => None,
+    };
+    let of_a_page = [
+        "onCallDutyPolicyId",
+        "onCallDutyPolicyEscalationRuleId",
+        "onCallDutyPolicyScheduleId",
+        "userOnCallLogTimelineId",
+    ];
+    Log {
+        id: text(row, "_id").unwrap_or_default(),
+        kind,
+        status: text(row, "status").unwrap_or_default(),
+        status_message: text(row, "statusMessage"),
+        error_code: text(row, "errorCode"),
+        created_at: moment(row, "createdAt").unwrap_or_default(),
+        user_id: text(row, "userId"),
+        user_name: person(row, "user"),
+        is_on_call_page: of_a_page.iter().any(|column| text(row, column).is_some()),
+        address,
+        workspace_type: text(row, "workspaceType"),
+        channel_id: text(row, "channelId"),
+        channel_name: text(row, "channelName"),
+    }
+}
+
+/// The host of a webhook's address, and no more of it: its path and its query can hold a key.
+pub(super) fn host_of(address: &str) -> String {
+    let address = address.trim();
+    let url = Url::parse(address).ok();
+    let host = url.as_ref().and_then(|url| {
+        let host = url.host_str()?;
+        Some(match url.port() {
+            Some(port) => format!("{host}:{port}"),
+            None => host.to_string(),
+        })
+    });
+    host.unwrap_or_else(|| {
+        let rest = address
+            .split_once("://")
+            .map_or(address, |(_scheme, rest)| rest);
+        let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        host.to_string()
+    })
+}
+
 fn table(name: &str) -> Result<&'static PgTableDescriptor, DomainError> {
     find_table(name).ok_or_else(|| DomainError::Internal(format!("{name} is not in the schema")))
+}
+
+fn one_of(values: &[&str]) -> Value {
+    json!({ "_type": "Includes", "value": values })
 }
 
 fn object(value: Value) -> Map<String, Value> {
@@ -416,11 +545,11 @@ fn object(value: Value) -> Map<String, Value> {
 /// A row's text in `column`, or a typed value's, when it has some.
 fn text(row: &Map<String, Value>, column: &str) -> Option<String> {
     let value = row.get(column)?;
-    value
+    let text = value
         .as_str()
-        .or_else(|| value.get("value").and_then(Value::as_str))
-        .filter(|text| !text.is_empty())
-        .map(str::to_string)
+        .or_else(|| value.get("value").and_then(Value::as_str))?
+        .trim();
+    (!text.is_empty()).then(|| text.to_string())
 }
 
 fn flag(row: &PgRow, column: &str) -> bool {
@@ -436,10 +565,5 @@ fn moment(row: &PgRow, column: &str) -> Option<String> {
 /// The person a row names, by their name or else their email address.
 fn person(row: &PgRow, relation: &str) -> Option<String> {
     let person = row.get(relation).and_then(Value::as_object)?;
-    let said = |column| {
-        let text = text(person, column)?;
-        let text = text.trim();
-        (!text.is_empty()).then(|| text.to_string())
-    };
-    said("name").or_else(|| said("email"))
+    text(person, "name").or_else(|| text(person, "email"))
 }

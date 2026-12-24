@@ -6,9 +6,9 @@
 //!   `refresh_reminder_schedule`, `refresh_open_records_for_reminder_rule`).
 //! - `hooks/lifecycle/{mod.rs, model_hooks.rs}`, `hooks/postmortem_hooks.rs`,
 //!   `hooks/oncall/{schedules_and_holidays.rs, mod.rs}`, `hooks/feeds.rs`.
-//! - `pg/incidents/who_told_ai.rs` (all 8 `WhoWasToldEntry` channels, `AffectedResourceEntry`,
-//!   `MonitorSummary`, `StatusPageSummary`), `subscriber_audience.rs` (all exclusion reasons +
-//!   active subscriber counts + draft/incident validation).
+//! - `pg/incidents/who_told_ai.rs` (`AffectedResourceEntry`, `MonitorSummary`,
+//!   `StatusPageSummary`), `subscriber_audience.rs` (all exclusion reasons + active subscriber
+//!   counts + draft/incident validation).
 //! - `live_ai.rs` (`LiveAiDraftProvider` with mock `ProjectLlm` across all 5 `DraftKind`s,
 //!   single-part & multi-part `summarize_call_transcript`, `start_code_task` validation + happy
 //!   path), `call_transcripts/removal.rs` (`calls_with_transcripts`, `remove_by_person`,
@@ -54,7 +54,7 @@ use ou_domain_incidents::state::{
     AffectedResourceEntry, AiDraftProvider, DraftKind, DraftRequest, EpisodeKind,
     IncidentsDomainState, IncidentsSharedParts, IncidentsStore, ManualClock, MonitorSummary,
     RecordingNotificationDispatcher, ReferenceAiDraftProvider, ReferenceTranscriptProvider,
-    StatusPageSummary, WhoWasToldEntry,
+    StatusPageSummary,
 };
 use ou_domain_incidents::subscriber_audience::{
     build_subscriber_audience, parse_subscriber_audience_request,
@@ -1200,52 +1200,8 @@ async fn wave5_pg_store_who_told_affected_resources_and_subscriber_audience_pg()
     .execute(&pool)
     .await?;
 
-    // 1. PgIncidentsStore: add_who_was_told & list_who_was_told across ALL 8 channels + error arm
+    // 1. PgIncidentsStore
     let pg_store = PgIncidentsStore::new(pool.clone());
-    for (ch, label) in [
-        ("Email", "alice@example.com"),
-        ("SMS", "+15551234567"),
-        ("Call", "+15551234567"),
-        ("Push", "iPhone 16"),
-        ("WhatsApp", "+15551234567"),
-        ("Telegram", "99887766"),
-        ("Webhook", "https://hooks.example.com/inc"),
-        ("Slack", "#incidents"),
-    ] {
-        pg_store
-            .add_who_was_told(WhoWasToldEntry {
-                id: Uuid::new_v4().to_string(),
-                project_id: env.project_id.to_string(),
-                record_kind: "incident".to_string(),
-                record_id: inc_id.to_string(),
-                channel: ch.to_string(),
-                recipient_label: label.to_string(),
-                status: "Sent".to_string(),
-                sent_at: now,
-                restricted: false,
-                ..WhoWasToldEntry::default()
-            })
-            .await?;
-    }
-    let told = pg_store
-        .list_who_was_told(&env.project_id.to_string(), "incident", &inc_id.to_string())
-        .await?;
-    assert_eq!(told.len(), 8);
-    assert!(pg_store
-        .add_who_was_told(WhoWasToldEntry {
-            id: Uuid::new_v4().to_string(),
-            project_id: env.project_id.to_string(),
-            record_kind: "episode".to_string(),
-            record_id: inc_id.to_string(),
-            channel: "Email".to_string(),
-            recipient_label: "a@b.c".to_string(),
-            status: "Sent".to_string(),
-            sent_at: now,
-            ..WhoWasToldEntry::default()
-        })
-        .await
-        .is_err());
-
     // Affected resources + monitor/status-page upserts
     pg_store
         .upsert_affected_resource(AffectedResourceEntry {

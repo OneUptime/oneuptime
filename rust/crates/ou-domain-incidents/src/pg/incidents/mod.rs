@@ -16,7 +16,7 @@ pub(super) use crate::state::{
     FeedItemRecord, FileRecord, IncidentRecord, IncidentVideoCallRecord, IncidentsStore,
     MonitorSummary, NoteKind, NoteRecord, NumberKind, PostmortemActionItemRecord, PrivacyScope,
     ProjectRecord, RootCauseSuggestionStatus, StateDefinition, StateTimelineRecordKind,
-    StateTimelineRow, StatusPageSummary, WhoWasToldEntry,
+    StateTimelineRow, StatusPageSummary,
 };
 pub(super) use crate::state::{AlertRecord, NumberSequenceConfig};
 pub(super) use async_trait::async_trait;
@@ -26,7 +26,6 @@ pub(super) use serde::Deserialize;
 pub(super) use serde_json::{json, Value};
 pub(super) use sqlx::{PgPool, Postgres, Transaction};
 pub(super) use std::collections::HashMap;
-pub(super) use url::Url;
 pub(super) use uuid::Uuid;
 
 /// The color Node gives a feed item it has no other color for (`Gray500`).
@@ -594,20 +593,6 @@ impl IncidentsStore for PgIncidentsStore {
 
     async fn upsert_status_page(&self, page: StatusPageSummary) -> Result<(), DomainError> {
         self.upsert_status_page_impl(page).await
-    }
-
-    async fn list_who_was_told(
-        &self,
-        project_id: &str,
-        record_kind: &str,
-        record_id: &str,
-    ) -> Result<Vec<WhoWasToldEntry>, DomainError> {
-        self.list_who_was_told_impl(project_id, record_kind, record_id)
-            .await
-    }
-
-    async fn add_who_was_told(&self, entry: WhoWasToldEntry) -> Result<(), DomainError> {
-        self.add_who_was_told_impl(entry).await
     }
 
     async fn list_ai_activity_logs(
