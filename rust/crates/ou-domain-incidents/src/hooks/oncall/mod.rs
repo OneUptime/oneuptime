@@ -15,17 +15,21 @@ use crate::paging_feed::effects::refresh_run_message;
 use crate::paging_feed::run_text::is_run_status_feed_news;
 use crate::paging_feed::runs::tell_run;
 use crate::paging_feed::{PagingFeedDeps, RunFeedNews};
-use crate::pg::PgOnCallStore;
+use crate::pg::{rotation_of, PgOnCallStore};
 use crate::policy_runs::run_message::{RunMessageConfig, RunMessageRefresher};
 use crate::policy_runs::schedule_roster::{
     refresh_schedule_roster_and_bump_shift_config, ScheduleChangeTellerRelay,
 };
 use crate::policy_runs::undelivered_level::UndeliveredLevelsRelay;
-use crate::schedule_math::{move_moment_to_timezone, move_restriction_times_json_to_timezone};
+use crate::schedule_math::{
+    move_moment_to_timezone, move_restriction_times_json_to_timezone, parse_timezone, step_rotation,
+};
 use async_trait::async_trait;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use chrono::{DateTime, Datelike, Duration as ChronoDuration, NaiveDate, SecondsFormat, Utc};
+use chrono::{
+    DateTime, Datelike, Duration as ChronoDuration, DurationRound, NaiveDate, SecondsFormat, Utc,
+};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_db_pg::relation_id::{read as read_id, read_consistent, stamp};
@@ -41,6 +45,7 @@ use ou_i18n::{to_supported_language, ServerTranslator};
 use ou_model_hooks::js;
 use ou_model_hooks::record_entries::RecordFeeds;
 use ou_model_hooks::record_follow_up;
+use ou_model_hooks::resource_defaults::read_rotation_of_new_layer;
 use ou_model_hooks::resource_rules::{apply_rules_to_new_resource, ruled_resource};
 use ou_model_hooks::DashboardUrl;
 use ou_notifications::email_service::{MailService, ProviderMailTransports};

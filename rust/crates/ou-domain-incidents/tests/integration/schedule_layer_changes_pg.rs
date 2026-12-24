@@ -8,23 +8,26 @@
 //! - one saved on the Dashboard's Layers page is told at once, and the jobs then find nothing
 //!   left to tell (#14815);
 //! - a holiday calendar deleted from under a layer puts the layer back on call, told by the next
-//!   run (#16828).
+//!   run (#16828);
+//! - the roster either stores is who the pages go to, however the rows were written: one
+//!   request at a time, or with the people picked for a new schedule (#16945).
 
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
-use chrono::{DateTime, Duration as ChronoDuration, DurationRound, Utc};
+use chrono::{DateTime, Datelike, Days, Duration as ChronoDuration, DurationRound, Utc};
 use http_body_util::BodyExt;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
 use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
-use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
-    DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, PlanType,
-    SqlxPgExecutor, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
+    find_table, CreateBy, DbError, DeleteBy, InteractionProps, PgHookRegistry, PgService,
+    PgServiceConfig, PlanType, SqlxPgExecutor, UserGlobalAccessPermission, UserPermission,
+    UserTenantAccessPermission,
 };
 use ou_domain_incidents::build_router;
+use ou_domain_incidents::escalation::schedule_layer_inputs;
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
 use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
 use ou_domain_incidents::policy_runs::chat_people::PolicyChannels;
@@ -35,9 +38,14 @@ use ou_domain_incidents::policy_runs::schedule_roster::ScheduleChangeTeller;
 use ou_domain_incidents::policy_runs::shift_reminders::{
     run_shift_reminder_sweep, ShiftReminderDeps, EVENT_BEFORE_SHIFT_STARTS, EVENT_SHIFT_REASSIGNED,
 };
+use ou_domain_incidents::schedule_math::{parse_timezone, LayerInput, ScheduleResolution};
 use ou_domain_incidents::state::{
     IncidentsDomainState, IncidentsSharedParts, ManualClock, OnCallStore, ReferenceAiDraftProvider,
     ReferenceTranscriptProvider, UndeliveredNotificationDispatcher,
+};
+use ou_model_hooks::{
+    register_model_hooks as register_base_model_hooks, ModelHookDeps, ScheduleRosterRefresher,
+    ScheduleRosterRefresherRelay,
 };
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
@@ -720,5 +728,588 @@ async fn saving_a_schedules_layers_tells_the_hand_off_it_makes_at_once() -> Test
     );
     assert!(mailbox.take().is_empty());
     let _ = seeded.cy;
+    Ok(())
+}
+
+/// The service requests write through, with the hooks the server has. A change of layers is
+/// told at once through `teller` where it is filled, as the server fills it.
+fn hooked_service(pool: &PgPool, teller: ScheduleRosterRefresherRelay) -> TestResult<PgService> {
+    let mut hooks = PgHookRegistry::new();
+    let base = ModelHookDeps::new()
+        .with_postgres(pool.clone())
+        .with_schedule_roster_refresher(teller);
+    register_base_model_hooks(&mut hooks, &base)?;
+    let incidents = IncidentsHookDeps::default().with_postgres(pool.clone());
+    register_model_hooks(&mut hooks, &incidents)?;
+    Ok(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    ))
+}
+
+/// Tells a change of layers at once, as the server's own does.
+#[derive(Debug)]
+struct TellerAtOnce {
+    teller: ScheduleChangeTeller,
+    store: PgOnCallStore,
+}
+
+#[async_trait]
+impl ScheduleRosterRefresher for TellerAtOnce {
+    async fn refresh_schedule(&self, project: Uuid, schedule: Uuid, users: &[Uuid]) {
+        let (store, link) = (&self.store, "https://app.example.com");
+        self.teller
+            .tell(store, link, project, schedule, users, Utc::now())
+            .await;
+    }
+}
+
+/// What tells a change of layers at once, sending through `deps`.
+fn teller_at_once(pool: &PgPool, deps: &ExecutorDeps) -> ScheduleRosterRefresherRelay {
+    let teller = ScheduleChangeTeller::new(
+        pool.clone(),
+        UserNotificationService::new(ChannelDispatcher::from_executor_deps(deps)),
+        Semaphore::in_process(),
+        PolicyChannels::from_executor_deps(deps),
+    );
+    let relay = ScheduleRosterRefresherRelay::new();
+    let store = PgOnCallStore::new(pool.clone(), SECRET, None);
+    relay.fill(Arc::new(TellerAtOnce { teller, store }));
+    relay
+}
+
+/// `props` with everything the project's owner may do in it.
+fn as_owner_of(project: Uuid, mut props: InteractionProps) -> InteractionProps {
+    let project = project.to_string();
+    props.current_plan = Some(PlanType::Enterprise);
+    if props.user_id.is_some() {
+        props.user_global_access_permission = Some(UserGlobalAccessPermission {
+            project_ids: vec![project.clone()],
+            global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+        });
+    }
+    props.user_tenant_access_permission.insert(
+        project,
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    props
+}
+
+/// An API key of the project, as Terraform and the CLI use one.
+fn api_key(project: Uuid) -> InteractionProps {
+    let key = Uuid::new_v4().to_string();
+    as_owner_of(
+        project,
+        InteractionProps::for_api_key(project.to_string(), key, Some("Terraform")),
+    )
+}
+
+/// Somebody signed in to the Dashboard.
+fn signed_in(project: Uuid, user: Uuid) -> InteractionProps {
+    let project_id = project.to_string();
+    as_owner_of(
+        project,
+        InteractionProps::for_user(user.to_string(), Some(&project_id)),
+    )
+}
+
+fn fields(row: Value) -> Map<String, Value> {
+    match row {
+        Value::Object(fields) => fields,
+        _ => Map::new(),
+    }
+}
+
+/// Makes a row by one request of `props`, with `asked` beside it in the request.
+async fn request(
+    service: &PgService,
+    name: &str,
+    row: Value,
+    asked: Value,
+    props: &InteractionProps,
+) -> Result<Uuid, DbError> {
+    let table = find_table(name).ok_or_else(|| DbError::NotFound(name.to_string()))?;
+    let mut create = CreateBy::new(fields(row), props.clone());
+    create.misc_data_props = fields(asked);
+    let created = service.create_with(table, create).await?.record;
+    created
+        .get("_id")
+        .and_then(Value::as_str)
+        .and_then(|id| Uuid::parse_str(id).ok())
+        .ok_or_else(|| DbError::Database(format!("a new {name} has no id")))
+}
+
+fn every(unit: &str, count: i64) -> Value {
+    json!({"_type": "Recurring", "value": {"intervalType": unit,
+        "intervalCount": {"_type": "PositiveNumber", "value": count}}})
+}
+
+/// Somebody's shift: who, since when, and until when.
+type Shift = (Option<Uuid>, Option<DateTime<Utc>>, Option<DateTime<Utc>>);
+
+/// The shift on call in a schedule, or the one after it, as the schedule says.
+async fn shift_said(pool: &PgPool, schedule: Uuid, columns: &'static str) -> TestResult<Shift> {
+    let read = format!(r#"SELECT {columns} FROM "OnCallDutyPolicySchedule" WHERE "_id" = $1"#);
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(read))
+        .bind(schedule)
+        .fetch_one(pool)
+        .await?)
+}
+
+/// Who a schedule says is on call, and who is next.
+async fn roster(pool: &PgPool, schedule: Uuid) -> TestResult<(Shift, Shift)> {
+    let current = r#""currentUserIdOnRoster", "rosterStartAt", "rosterHandoffAt""#;
+    let next = r#""nextUserIdOnRoster", "rosterNextStartAt", "rosterNextHandoffAt""#;
+    Ok((
+        shift_said(pool, schedule, current).await?,
+        shift_said(pool, schedule, next).await?,
+    ))
+}
+
+/// The layers of a schedule as its pages read them.
+async fn layers_paged(pool: &PgPool, schedule: Uuid) -> TestResult<Vec<LayerInput>> {
+    let store = PgOnCallStore::new(pool.clone(), SECRET, None);
+    let schedule = store.get_schedule(&schedule.to_string()).await?;
+    Ok(schedule_layer_inputs(&store, &schedule.ok_or("the schedule")?).await?)
+}
+
+/// The quiet period of every change that waits is over.
+async fn grow_quiet(pool: &PgPool) -> TestResult {
+    exec(
+        pool,
+        r#"UPDATE "OnCallDutyPolicySchedule" SET "rosterRefreshDueAt" = NOW() - INTERVAL '1 second'
+           WHERE "rosterRefreshDueAt" IS NOT NULL"#,
+        &[],
+    )
+    .await
+}
+
+const TELL_CHANGES: &str = "OnCallDutySchedule:TellLayerChanges";
+
+/// #16945: a layer whose first hand-off is on another day than its start, made one request at
+/// a time through the API. Nobody hears of it until the requests are over; then it is told
+/// once, and the roster names who the pages go to.
+#[tokio::test]
+async fn a_layer_made_one_request_at_a_time_shows_and_tells_who_is_on_call_once() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mailbox = Arc::new(Mailbox::default());
+    let deps = deps(&pool, &mailbox);
+    let seeded = seed(&pool, &deps).await?;
+    mailbox.take();
+    let service = hooked_service(&pool, ScheduleRosterRefresherRelay::new())?;
+    let key = api_key(seeded.project);
+    let make = |name: &'static str, row: Value| request(&service, name, row, json!({}), &key);
+
+    let schedule = make(
+        "OnCallDutyPolicySchedule",
+        json!({"projectId": seeded.project, "name": "Weekly", "timezone": "UTC"}),
+    )
+    .await?;
+    exec(
+        &pool,
+        r#"INSERT INTO "OnCallDutyPolicyEscalationRuleSchedule" ("_id", "projectId",
+               "onCallDutyPolicyId", "onCallDutyPolicyEscalationRuleId", "onCallDutyPolicyScheduleId",
+               "pageNextInRotation", "version", "createdAt", "updatedAt")
+           SELECT $1, "projectId", "onCallDutyPolicyId", "_id", $2, FALSE, 1, NOW(), NOW()
+           FROM "OnCallDutyPolicyEscalationRule""#,
+        &[Uuid::new_v4(), schedule],
+    )
+    .await?;
+
+    // Three weeks ago it started on a Monday, and first handed off that Thursday, at a time of
+    // day no hand-off is near now: a turn that starts within the hour is a reminder too.
+    let now = Utc::now();
+    let monday = (now - ChronoDuration::days(21 + i64::from(now.weekday().num_days_from_monday())))
+        .duration_trunc(ChronoDuration::days(1))?;
+    let time_of_day = (now + ChronoDuration::hours(12)).duration_trunc(ChronoDuration::hours(1))?
+        - (now + ChronoDuration::hours(12)).duration_trunc(ChronoDuration::days(1))?;
+    let first_hand_off = monday + ChronoDuration::days(3) + time_of_day;
+    let layer = make(
+        "OnCallDutyPolicyScheduleLayer",
+        json!({
+            "projectId": seeded.project,
+            "onCallDutyPolicyScheduleId": schedule,
+            "name": "Weekly",
+            "startsAt": monday.to_rfc3339(),
+            "handOffTime": first_hand_off.to_rfc3339(),
+            "rotation": every("Week", 1),
+        }),
+    )
+    .await?;
+    let people = [seeded.ana, seeded.bob, seeded.cy];
+    for user in people {
+        make(
+            "OnCallDutyPolicyScheduleLayerUser",
+            json!({
+                "projectId": seeded.project,
+                "onCallDutyPolicyScheduleId": schedule,
+                "onCallDutyPolicyScheduleLayerId": layer,
+                "userId": user,
+            }),
+        )
+        .await?;
+    }
+    assert!(waiting(&pool, schedule).await?);
+    assert_eq!(run_job(&deps, TELL_CHANGES).await?, 0);
+    assert!(mailbox.take().is_empty());
+
+    grow_quiet(&pool).await?;
+    assert_eq!(run_job(&deps, TELL_CHANGES).await?, 1);
+    // Each person has a week from Thursday on; the first had the days before it too.
+    let week = ChronoDuration::weeks(1);
+    let weeks = (now - first_hand_off).num_weeks();
+    let since = first_hand_off + week * i32::try_from(weeks)?;
+    let whose = |turn: i64| -> TestResult<Uuid> { Ok(people[usize::try_from(turn % 3)?]) };
+    let stored = roster(&pool, schedule).await?;
+    assert_eq!(
+        stored,
+        (
+            (Some(whose(weeks + 1)?), Some(since), Some(since + week)),
+            (
+                Some(whose(weeks + 2)?),
+                Some(since + week),
+                Some(since + week * 2)
+            )
+        )
+    );
+    let snapshot = ScheduleResolution::roster_snapshot(
+        &layers_paged(&pool, schedule).await?,
+        &[],
+        None,
+        false,
+        now,
+    );
+    let said = |shift: Shift| (shift.0.map(|user| user.to_string()), shift.1, shift.2);
+    assert_eq!(
+        (said(stored.0), said(stored.1)),
+        (
+            (
+                snapshot.current_user_id,
+                snapshot.roster_start_at,
+                snapshot.roster_handoff_at
+            ),
+            (
+                snapshot.next_user_id,
+                snapshot.roster_next_start_at,
+                snapshot.roster_next_handoff_at
+            )
+        )
+    );
+    let address = |user: Uuid| {
+        let known = [(seeded.ana, "ana"), (seeded.bob, "bob"), (seeded.cy, "cy")];
+        let name = known.into_iter().find(|(id, _)| *id == user);
+        name.map(|(_, name)| format!("{name}@acme.test"))
+            .unwrap_or_default()
+    };
+    let mut told = vec![
+        (
+            address(whose(weeks + 1)?),
+            "You are now on-call for Payments".to_string(),
+        ),
+        (
+            address(whose(weeks + 2)?),
+            "You are next on-call for Payments".to_string(),
+        ),
+    ];
+    told.sort();
+    assert_eq!(mailbox.take(), told);
+
+    // A change that puts nobody else on call is worked out too, and tells nobody.
+    let table = find_table("OnCallDutyPolicyScheduleLayer").ok_or("the table")?;
+    let earlier = (monday - ChronoDuration::days(1)).to_rfc3339();
+    service
+        .update_one_by(
+            table,
+            fields(json!({"_id": layer})),
+            fields(json!({"name": "Main", "startsAt": earlier})),
+            &key,
+        )
+        .await?;
+    grow_quiet(&pool).await?;
+    assert_eq!(run_job(&deps, TELL_CHANGES).await?, 1);
+    assert_eq!(roster(&pool, schedule).await?, stored);
+    assert!(mailbox.take().is_empty());
+    Ok(())
+}
+
+/// The next number below `below` of a sequence that is the same every run.
+fn next(seed: &mut u64, below: i64) -> i64 {
+    *seed = seed
+        .wrapping_mul(6_364_136_223_846_793_005)
+        .wrapping_add(1_442_695_040_888_963_407);
+    i64::try_from(*seed >> 33).unwrap_or_default() % below
+}
+
+/// When a layer of the random schedules is on call: around the clock, for hours of the day, or
+/// from one day of the week to another, on the schedule's clock.
+fn some_hours(seed: &mut u64) -> Value {
+    // 2026-01-05 is a Monday.
+    let at = |day: i64, hour: i64| {
+        json!({"_type": "DateTime",
+            "value": format!("2026-01-{:02}T{hour:02}:00:00.000Z", 5 + day)})
+    };
+    let (kind, daily, windows) = match next(seed, 4) {
+        0 | 1 => ("None", Value::Null, Vec::new()),
+        2 => {
+            let window =
+                json!({"startTime": at(0, next(seed, 12)), "endTime": at(0, 12 + next(seed, 12))});
+            ("Daily", window, Vec::new())
+        }
+        _ => {
+            let days = [
+                "Monday",
+                "Tuesday",
+                "Wednesday",
+                "Thursday",
+                "Friday",
+                "Saturday",
+                "Sunday",
+            ];
+            let (from, to) = (next(seed, 3), 3 + next(seed, 4));
+            let day = |day: i64| usize::try_from(day).ok().and_then(|day| days.get(day));
+            let window = json!({"startDay": day(from), "startTime": at(from, 9),
+                "endDay": day(to), "endTime": at(to, 17)});
+            ("Weekly", Value::Null, vec![window])
+        }
+    };
+    json!({"_type": "RestrictionTimes", "value": {"restrictionType": kind,
+        "dayRestrictionTimes": daily, "weeklyRestrictionTimes": windows}})
+}
+
+/// #16945: schedules of all kinds, made through the API one request at a time: who each says
+/// is on call is who its pages go to.
+#[tokio::test]
+async fn the_roster_of_any_schedule_made_through_the_api_is_who_its_pages_go_to() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mailbox = Arc::new(Mailbox::default());
+    let deps = deps(&pool, &mailbox);
+    let seeded = seed(&pool, &deps).await?;
+    let service = hooked_service(&pool, ScheduleRosterRefresherRelay::new())?;
+    let key = api_key(seeded.project);
+    let make = |name: &'static str, row: Value| request(&service, name, row, json!({}), &key);
+    let people = [seeded.ana, seeded.bob, seeded.cy, seeded.owner];
+    let mut seed = 16_945;
+    let mut schedules = Vec::new();
+    for number in 0..24 {
+        let schedule = make(
+            "OnCallDutyPolicySchedule",
+            json!({"projectId": seeded.project, "name": format!("S{number:02}"),
+                "timezone": "UTC"}),
+        )
+        .await?;
+        for _ in 0..=next(&mut seed, 2) {
+            let start = Utc::now()
+                - ChronoDuration::days(next(&mut seed, 40))
+                - ChronoDuration::minutes(next(&mut seed, 24 * 60));
+            let hand_off = start + ChronoDuration::hours(1 + next(&mut seed, 9 * 24));
+            let rotation = match next(&mut seed, 4) {
+                0 => every("Hour", 1 + next(&mut seed, 36)),
+                1 => every("Day", 1 + next(&mut seed, 5)),
+                2 => every("Week", 1 + next(&mut seed, 2)),
+                _ => every("Month", 1),
+            };
+            let layer = make(
+                "OnCallDutyPolicyScheduleLayer",
+                json!({
+                    "projectId": seeded.project,
+                    "onCallDutyPolicyScheduleId": schedule,
+                    "name": "Layer",
+                    "startsAt": start.to_rfc3339(),
+                    "handOffTime": hand_off.to_rfc3339(),
+                    "rotation": rotation,
+                    "restrictionTimes": some_hours(&mut seed),
+                }),
+            )
+            .await?;
+            let first = usize::try_from(next(&mut seed, 4))?;
+            for turn in 0..=usize::try_from(next(&mut seed, 4))? {
+                make(
+                    "OnCallDutyPolicyScheduleLayerUser",
+                    json!({
+                        "projectId": seeded.project,
+                        "onCallDutyPolicyScheduleId": schedule,
+                        "onCallDutyPolicyScheduleLayerId": layer,
+                        "userId": people[(first + turn) % 4],
+                    }),
+                )
+                .await?;
+            }
+        }
+        schedules.push(schedule);
+    }
+    grow_quiet(&pool).await?;
+    let before = Utc::now();
+    assert_eq!(run_job(&deps, TELL_CHANGES).await?, 24);
+    let after = Utc::now();
+
+    let mut on_call = 0;
+    for schedule in schedules {
+        let layers = layers_paged(&pool, schedule).await?;
+        let paged = |at: DateTime<Utc>| {
+            ScheduleResolution::current_on_call_user(&layers, &[], None, at)
+                .and_then(|user| Uuid::parse_str(&user).ok())
+        };
+        let (current, next) = roster(&pool, schedule).await?;
+        on_call += usize::from(current.0.is_some());
+        // A turn may end while the job runs.
+        assert!(
+            [paged(before), paged(after)].contains(&current.0),
+            "{current:?} of {layers:#?}"
+        );
+        if let (Some(user), Some(starts), _) = next {
+            assert_eq!(paged(starts), Some(user), "{next:?} of {layers:#?}");
+        }
+    }
+    assert!(on_call >= 8, "{on_call} of 24 have somebody on call");
+    Ok(())
+}
+
+/// A change made in the Dashboard is told as it is saved: nobody waits a minute to see, or
+/// hear, that they are on call.
+#[tokio::test]
+async fn a_person_added_in_the_dashboard_is_on_call_and_told_at_once() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mailbox = Arc::new(Mailbox::default());
+    let deps = deps(&pool, &mailbox);
+    let seeded = seed(&pool, &deps).await?;
+    mailbox.take();
+    let service = hooked_service(&pool, teller_at_once(&pool, &deps))?;
+    let owner = signed_in(seeded.project, seeded.owner);
+    // Cy takes the first turn of a layer above everybody else's.
+    let below = r#"UPDATE "OnCallDutyPolicyScheduleLayer" SET "order" = 2 WHERE "_id" = $1"#;
+    exec(&pool, below, &[seeded.layer]).await?;
+    let hour_ago = Utc::now() - ChronoDuration::hours(1);
+    let layer = request(
+        &service,
+        "OnCallDutyPolicyScheduleLayer",
+        json!({
+            "projectId": seeded.project,
+            "onCallDutyPolicyScheduleId": seeded.schedule,
+            "name": "Release week",
+            "order": 1,
+            "startsAt": hour_ago.to_rfc3339(),
+            "handOffTime": (hour_ago + ChronoDuration::days(7)).to_rfc3339(),
+        }),
+        json!({}),
+        &owner,
+    )
+    .await?;
+    assert!(mailbox.take().is_empty());
+    request(
+        &service,
+        "OnCallDutyPolicyScheduleLayerUser",
+        json!({
+            "projectId": seeded.project,
+            "onCallDutyPolicyScheduleId": seeded.schedule,
+            "onCallDutyPolicyScheduleLayerId": layer,
+            "userId": seeded.cy,
+        }),
+        json!({}),
+        &owner,
+    )
+    .await?;
+    let (current, _) = roster(&pool, seeded.schedule).await?;
+    assert_eq!(current.0, Some(seeded.cy));
+    assert!(!waiting(&pool, seeded.schedule).await?);
+    let told = mailbox.take();
+    for (to, subject) in [
+        ("cy@acme.test", "You are now on-call for Payments"),
+        ("ana@acme.test", "You are no longer on-call for Payments"),
+    ] {
+        let sent = told
+            .iter()
+            .filter(|mail| (mail.0.as_str(), mail.1.as_str()) == (to, subject));
+        assert_eq!(sent.count(), 1, "{told:?}");
+    }
+    assert_eq!(run_job(&deps, TELL_CHANGES).await?, 0);
+    Ok(())
+}
+
+/// "Who takes turns?" of a new schedule: its first layer starts now with the people in the
+/// order they were picked, and hands off one rotation later on the schedule's clock. People who
+/// are not in the project, and a turn longer than any may be, are refused before anything is
+/// saved.
+#[tokio::test]
+async fn a_schedule_made_with_people_has_them_on_call_from_the_start() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mailbox = Arc::new(Mailbox::default());
+    let deps = deps(&pool, &mailbox);
+    let seeded = seed(&pool, &deps).await?;
+    let service = hooked_service(&pool, teller_at_once(&pool, &deps))?;
+    let owner = signed_in(seeded.project, seeded.owner);
+    let new_schedule = |name: &str| json!({"projectId": seeded.project, "name": name, "timezone": "America/New_York"});
+    let make = |name: &'static str, asked: Value, props: InteractionProps| {
+        let row = new_schedule(name);
+        let service = &service;
+        async move { request(service, "OnCallDutyPolicySchedule", row, asked, &props).await }
+    };
+
+    for (asked, refusal) in [
+        (
+            json!({"firstLayerUsers": [seeded.ana, Uuid::new_v4()]}),
+            "Some of the people picked to take turns are not members of this project.",
+        ),
+        (
+            json!({"firstLayerUsers": [seeded.ana], "firstLayerRotation": every("Year", 11)}),
+            "rotation.value.intervalCount is 11. With intervalType Year, set it to 10 or less: a turn lasts 10 years at most.",
+        ),
+    ] {
+        let refused = make("Refused", asked, owner.clone()).await;
+        assert!(
+            matches!(&refused, Err(DbError::BadData(sentence)) if sentence == refusal),
+            "{refused:?}"
+        );
+    }
+    let saved: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "OnCallDutyPolicySchedule" WHERE "name" = 'Refused'"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(saved, 0);
+
+    let asked = json!({"firstLayerUsers": [seeded.bob, seeded.ana],
+        "firstLayerRotation": every("Day", 2)});
+    let before = Utc::now().duration_trunc(ChronoDuration::minutes(1))?;
+    let schedule = make("In the Dashboard", asked.clone(), owner).await?;
+    let (current, next) = roster(&pool, schedule).await?;
+    let starts = current.1.ok_or("nobody is on call")?;
+    assert!(before <= starts && starts <= Utc::now(), "{starts}");
+    assert_eq!(starts, starts.duration_trunc(ChronoDuration::minutes(1))?);
+    let new_york = parse_timezone(Some("America/New_York"));
+    let two_days_on = |at: DateTime<Utc>| {
+        at.with_timezone(&new_york)
+            .checked_add_days(Days::new(2))
+            .map(|at| at.with_timezone(&Utc))
+    };
+    assert_eq!(
+        (current.0, current.2, next.0),
+        (Some(seeded.bob), two_days_on(starts), Some(seeded.ana))
+    );
+    let layer: (String, i32, DateTime<Utc>, DateTime<Utc>) = sqlx::query_as(
+        r#"SELECT "name", "order", "startsAt", "handOffTime"
+           FROM "OnCallDutyPolicyScheduleLayer" WHERE "onCallDutyPolicyScheduleId" = $1"#,
+    )
+    .bind(schedule)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        (layer.0.as_str(), layer.1, layer.2, Some(layer.3)),
+        ("Layer 1", 1, starts, two_days_on(starts))
+    );
+
+    // Asked for through the API, the same people, told once it is quiet.
+    let schedule = make("Through the API", asked, api_key(seeded.project)).await?;
+    assert!(waiting(&pool, schedule).await?);
+    assert_eq!(roster(&pool, schedule).await?.0 .0, None);
+    grow_quiet(&pool).await?;
+    run_job(&deps, TELL_CHANGES).await?;
+    let (current, next) = roster(&pool, schedule).await?;
+    assert_eq!((current.0, next.0), (Some(seeded.bob), Some(seeded.ana)));
     Ok(())
 }
