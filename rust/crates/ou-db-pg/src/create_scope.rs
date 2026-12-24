@@ -313,7 +313,7 @@ impl PgService {
 
     /// Node's `CreateScopePermission.getOwnedCreateRefusal`: whether a create is one its creator
     /// will own, or why not - on a model whose records have owners of their own, a person creates
-    /// one they will own; on one that takes its owners from a parent, the parent it names is one
+    /// one they will own; on one that takes its owners from a parent, each parent it names is one
     /// the caller or one of `team_ids` owns, or one of `owned_parent_ids`. `None` on any other
     /// model, which the Owned scope narrows nothing of.
     async fn owned_create_refusal(
@@ -335,13 +335,13 @@ impl PgService {
         let Some(model) = owned_through(table.table_name) else {
             return Ok(None);
         };
-        let parent_id = row.get(model.key).and_then(resolve_reference_id);
+        let named = model.named_by(row);
         let team_ids: Vec<Uuid> = team_ids
             .iter()
             .filter_map(|id| Uuid::parse_str(id).ok())
             .collect();
         let is_owned = self
-            .is_owned_parent(model, parent_id, props, (&team_ids, owned_parent_ids))
+            .are_owned_parents(model, &named, props, (&team_ids, owned_parent_ids))
             .await?;
         Ok((!is_owned).then_some(OwnedCreateRefusal::NotOwned))
     }

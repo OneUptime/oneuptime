@@ -4,6 +4,7 @@ import User from "./User";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
+import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
@@ -25,6 +26,7 @@ import Permission from "../../Types/Permission";
  */
 @EnableDocumentation()
 @CanAccessIfCanReadOn("service", { isParentReadOptional: true })
+@OwnedThrough("serviceId", Service)
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/telemetry-source-map"))
 @TableAccessControl({
