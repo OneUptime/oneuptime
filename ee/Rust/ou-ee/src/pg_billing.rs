@@ -5,7 +5,6 @@
 //! `TelemetryUsageBilling`.
 
 use crate::billing::{BillingSettings, SubscriptionPlans, SubscriptionStatus};
-use crate::marketplace::CloudMarketplaceKind;
 use ou_base_api::session_token::is_valid_email;
 use ou_config::EnvSource;
 use parking_lot::Mutex as ParkingMutex;
@@ -123,20 +122,6 @@ const ZERO_DECIMAL_CURRENCIES: &[&str] = &[
 
 const THREE_DECIMAL_CURRENCIES: &[&str] = &["bhd", "jod", "kwd", "omr", "tnd"];
 
-/// Formats Node's `MarketplaceChargeService.getInactivePurchaseMessage`.
-pub fn inactive_marketplace_purchase_message(marketplace: Option<&str>) -> String {
-    let name = match marketplace.map(str::trim) {
-        Some("aws") => "AWS Marketplace",
-        Some("azure") => "Microsoft Azure Marketplace",
-        Some("gcp" | "google-cloud") => "Google Cloud Marketplace",
-        Some("vercel") => "Vercel Marketplace",
-        _ => "its cloud marketplace",
-    };
-    format!(
-        "This project is billed through {name}, and its subscription there is not active. Resolve it on {name}, then try again."
-    )
-}
-
 /// Parses a comma/semicolon/whitespace-separated list of email addresses, deduplicating lowercase valid addresses.
 pub fn parse_email_list(raw: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -191,16 +176,6 @@ pub fn parse_subscription_status(raw: &str) -> SubscriptionStatus {
         "incomplete_expired" => SubscriptionStatus::IncompleteExpired,
         "paused" => SubscriptionStatus::Paused,
         _ => SubscriptionStatus::Canceled,
-    }
-}
-
-fn parse_marketplace_kind(raw: &str) -> Option<CloudMarketplaceKind> {
-    match raw.trim() {
-        "aws" => Some(CloudMarketplaceKind::Aws),
-        "azure" => Some(CloudMarketplaceKind::Azure),
-        "gcp" | "google-cloud" => Some(CloudMarketplaceKind::GoogleCloud),
-        "vercel" => Some(CloudMarketplaceKind::Vercel),
-        _ => None,
     }
 }
 
