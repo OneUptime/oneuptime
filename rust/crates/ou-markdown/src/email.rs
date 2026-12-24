@@ -451,7 +451,7 @@ fn write_img_tag(out: &mut String, src: &str, alt: &str, title: &str, width: Opt
 /// - Escapes all raw HTML.
 /// - Gives tables, lists and code the inline styles of Node's email renderer.
 /// - Fits the rendered field HTML (abstracting inline images to `cid:`) within
-///   `MAX_EMAIL_FIELD_HTML_BYTES` (256 KiB).
+///   `MAX_EMAIL_FIELD_HTML_BYTES` (256 KiB). The part that is shown keeps its images.
 pub fn render_email_markdown(markdown: &str) -> String {
     if markdown.is_empty() {
         return String::new();
@@ -476,26 +476,24 @@ pub fn render_email_markdown(markdown: &str) -> String {
         html.push_str(EMAIL_TRUNCATED_TEXT_NOTE_HTML);
     }
 
-    if EmailSize::get_field_size_in_bytes(&html) > MAX_EMAIL_FIELD_HTML_BYTES {
-        let stripped = EmailInlineImages::attach(
-            &html,
-            Some(EmailInlineImageLimits {
-                max_total_bytes: Some(0),
-                max_count: Some(0),
-            }),
-        );
-        return cut_field(&stripped.html);
+    // Measured and cut with each picture as the attachment it goes out as: its data takes no room
+    // from the text, and no cut falls into it.
+    let attached = EmailInlineImages::attach(&html, None);
+    if attached.html.len() <= MAX_EMAIL_FIELD_HTML_BYTES {
+        return html;
     }
-
-    html
+    let images = &attached.inline_images;
+    EmailInlineImages::replace_image_sources(&cut_field(&attached.html), |source| {
+        let content_id = source.strip_prefix("cid:")?;
+        let image = images.iter().find(|image| image.content_id == content_id)?;
+        Some(format!("data:{};base64,{}", image.mime_type, image.base64))
+    })
 }
 
-/// A field's HTML cut to [`MAX_EMAIL_FIELD_HTML_BYTES`], with the end tags of what the cut left
-/// open: a table left open takes the rest of the email into its last cell.
+/// The start of a field's HTML that is longer than [`MAX_EMAIL_FIELD_HTML_BYTES`], with the end
+/// tags of what the cut left open: a table left open takes the rest of the email into its last
+/// cell.
 fn cut_field(html: &str) -> String {
-    if html.len() <= MAX_EMAIL_FIELD_HTML_BYTES {
-        return html.to_owned();
-    }
     let most = MAX_EMAIL_FIELD_HTML_BYTES - EMAIL_TRUNCATED_TEXT_NOTE_HTML.len();
     let mut room_for_end_tags = 1024;
     loop {
