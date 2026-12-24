@@ -2355,7 +2355,7 @@ async fn live_pg_ch_evaluator_incoming_jobs_email_sweep_traps_syslog_and_probe_s
         })],
         now,
     )
-    .await;
+    .await?;
     assert_eq!(syslog_rows.len(), 1);
 
     let flow_rows = build_network_flow_v1_rows(
@@ -2372,7 +2372,7 @@ async fn live_pg_ch_evaluator_incoming_jobs_email_sweep_traps_syslog_and_probe_s
         now,
         true,
     )
-    .await;
+    .await?;
     assert_eq!(flow_rows.len(), 4);
     assert_eq!(insert_network_flows_clickhouse(&ch.client, &[]).await?, 0);
 

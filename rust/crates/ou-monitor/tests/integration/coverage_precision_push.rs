@@ -1164,7 +1164,7 @@ async fn live_pg_ch_network_walk_traps_telemetry_and_probe_store_extras() -> Tes
         })],
         now,
     )
-    .await;
+    .await?;
     assert!(!relay_logs.is_empty());
     let v6_flows = build_network_flow_v1_rows(
         &pool,
@@ -1181,7 +1181,7 @@ async fn live_pg_ch_network_walk_traps_telemetry_and_probe_store_extras() -> Tes
         now,
         false,
     )
-    .await;
+    .await?;
     assert_eq!(v6_flows.len(), 1);
 
     // --- 6. TelemetryMonitorEvaluator: LLM minimal SpanItemV3 fallback + deferred ReceivingCoverage ---
@@ -1722,7 +1722,7 @@ async fn live_pg_ch_network_walk_traps_telemetry_and_probe_store_extras() -> Tes
         now,
         false,
     )
-    .await;
+    .await?;
 
     Ok(())
 }
