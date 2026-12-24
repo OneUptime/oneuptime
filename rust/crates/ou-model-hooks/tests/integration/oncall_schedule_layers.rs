@@ -238,6 +238,58 @@ async fn a_new_layer_that_says_nothing_hands_off_weekly_around_the_clock() -> Te
     Ok(())
 }
 
+/// A turn lasts ten years at most. A layer that holds a longer one from before can still be
+/// changed, and sends its rotation with every change.
+#[tokio::test]
+async fn a_turn_longer_than_ten_years_is_refused_and_a_layer_that_has_one_stays_editable(
+) -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let owner = world.as_owner();
+    let schedule = schedule(&world, None).await?;
+    let too_long = |count: i64| {
+        format!("rotation.value.intervalCount is {count}. With intervalType Hour, set it to 87600 or less: a turn lasts 10 years at most.")
+    };
+    for count in [87_601, 2_147_483_647, i64::MAX] {
+        let layer = new_layer(schedule, json!({"rotation": rotation("Hour", count)}));
+        let made = world.create(LAYER, layer, &owner).await;
+        assert_eq!(refusal(made), too_long(count));
+    }
+
+    let ten_years = json!({"rotation": rotation("Hour", 87_600)});
+    let layer = new_layer(schedule, ten_years);
+    let from_now_on = world.create(LAYER, layer, &owner).await?;
+    let from_before = stored_layer(&world, schedule, around_the_clock()).await?;
+    let longer = sqlx::types::Json(rotation("Hour", 100_000));
+    sqlx::query(r#"UPDATE "OnCallDutyPolicyScheduleLayer" SET "rotation" = $2 WHERE "_id" = $1"#)
+        .bind(from_before)
+        .bind(longer)
+        .execute(&world.pool)
+        .await?;
+
+    let save = async |layers: &[Uuid], count: i64| {
+        let data = json!({"name": "Renamed", "rotation": rotation("Hour", count)});
+        world.update(LAYER, layers, data, &owner).await
+    };
+    assert_eq!(save(&[from_before], 100_000).await?, 1);
+    for (layers, count) in [
+        (&[from_before][..], 100_001),
+        (&[from_now_on], 100_000),
+        (&[from_before, from_now_on], 100_000),
+    ] {
+        assert_eq!(refusal(save(layers, count).await), too_long(count));
+    }
+    let layers = [from_before, from_now_on];
+    assert_eq!(
+        world.stored(LAYER, "rotation", &layers).await?,
+        [rotation("Hour", 100_000), rotation("Hour", 87_600)]
+    );
+    assert_eq!(
+        world.stored(LAYER, "name", &layers).await?,
+        ["Renamed", "Weekdays"]
+    );
+    Ok(())
+}
+
 /// One value is written to every layer, and each is on call by its own schedule's clock.
 #[tokio::test]
 async fn an_update_of_several_layers_is_read_on_each_schedules_clock() -> TestResult {

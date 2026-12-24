@@ -867,39 +867,35 @@ pub fn align_to_rotation_grid(
     tz: Tz,
     current_start: DateTime<Utc>,
 ) -> (DateTime<Utc>, DateTime<Utc>, i64) {
-    // Fast jump estimate for Hour/Day/Week to avoid millions of iterations on distant dates.
-    let mut k: i64 = match interval.unit {
+    let count = i64::from(interval.count.max(1));
+    let elapsed = current_start - hand_off_time;
+    // Fast jump estimate for Hour/Day/Week to avoid millions of iterations on distant dates;
+    // none where a date cannot hold it.
+    let jump = match interval.unit {
         RotationUnit::Hour => {
-            let secs = i64::from(interval.count.max(1)) * 3600;
-            (current_start - hand_off_time)
-                .num_seconds()
-                .div_euclid(secs)
+            let k = elapsed.num_seconds().div_euclid(count * 3600);
+            Duration::try_hours(k * count)
+                .and_then(|step| hand_off_time.checked_add_signed(step))
+                .map(|at| (at, k))
         }
-        RotationUnit::Day => {
-            let days = i64::from(interval.count.max(1));
-            (current_start - hand_off_time).num_days().div_euclid(days)
+        RotationUnit::Day | RotationUnit::Week => {
+            let days = if interval.unit == RotationUnit::Week {
+                count * 7
+            } else {
+                count
+            };
+            let k = elapsed.num_days().div_euclid(days);
+            local_time_in(tz, hand_off_time)
+                .zip(Duration::try_days(k * days))
+                .and_then(|(local, step)| {
+                    let date = local.date().checked_add_signed(step)?;
+                    try_resolve_local_in_tz(tz, NaiveDateTime::new(date, local.time()))
+                })
+                .map(|at| (at, k))
         }
-        RotationUnit::Week => {
-            let days = i64::from(interval.count.max(1)) * 7;
-            (current_start - hand_off_time).num_days().div_euclid(days)
-        }
-        RotationUnit::Month | RotationUnit::Year => 0,
+        RotationUnit::Month | RotationUnit::Year => None,
     };
-
-    let mut period_start = match interval.unit {
-        RotationUnit::Hour => hand_off_time + Duration::hours(k * i64::from(interval.count.max(1))),
-        RotationUnit::Day => {
-            let local = hand_off_time.with_timezone(&tz).naive_local();
-            let date = local.date() + Duration::days(k * i64::from(interval.count.max(1)));
-            resolve_local_in_tz(tz, NaiveDateTime::new(date, local.time()))
-        }
-        RotationUnit::Week => {
-            let local = hand_off_time.with_timezone(&tz).naive_local();
-            let date = local.date() + Duration::days(k * i64::from(interval.count.max(1)) * 7);
-            resolve_local_in_tz(tz, NaiveDateTime::new(date, local.time()))
-        }
-        RotationUnit::Month | RotationUnit::Year => hand_off_time,
-    };
+    let (mut period_start, mut k) = jump.unwrap_or((hand_off_time, 0));
 
     // Walk backward if estimate overshot.
     while period_start > current_start {
@@ -910,7 +906,8 @@ pub fn align_to_rotation_grid(
     // Walk forward so `period_start <= current_start < period_end`.
     loop {
         let period_end = step_rotation(period_start, interval, tz, 1);
-        if period_end > current_start {
+        // A turn that ends at the last moment a date can hold is the last there is.
+        if period_end > current_start || period_end == period_start {
             return (period_start, period_end, k);
         }
         period_start = period_end;
