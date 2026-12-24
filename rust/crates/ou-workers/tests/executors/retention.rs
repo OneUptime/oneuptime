@@ -443,6 +443,34 @@ async fn rows_older_than_their_table_keeps_them_go_by_nodes_windows() -> TestRes
     Ok(())
 }
 
+/// What limited a deleted resource is kept as long as its telemetry can be (#18735), on every
+/// server.
+#[tokio::test]
+async fn what_limited_a_deleted_resource_goes_once_its_telemetry_is_gone() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = create_project(&pool).await?;
+    let [long_ago, lately] = [1, 2].map(Uuid::from_u128);
+    for (resource, days) in [(long_ago, 3_700), (lately, 3_600)] {
+        sqlx::query(
+            r#"INSERT INTO "ou_deleted_resources" ("resource_id", "project_id", "kind", "was_owned", "deleted_at")
+               VALUES ($1, $2, 'Service', true, now() - make_interval(days => $3))"#,
+        )
+        .bind(resource)
+        .bind(project)
+        .bind(days)
+        .execute(&pool)
+        .await?;
+    }
+    let (self_hosted, _cache) = deps(&pool, Vec::new());
+    let self_hosted = self_hosted.with_billing_enabled(false);
+    run_job(&self_hosted, OLDER_ROWS_JOB, JobDeadline::none()).await?;
+    let left: Vec<Uuid> = sqlx::query_scalar(r#"SELECT "resource_id" FROM "ou_deleted_resources""#)
+        .fetch_all(&pool)
+        .await?;
+    assert_eq!(left, [lately]);
+    Ok(())
+}
+
 /// Node's windows: where billing is off, only the windows every installation keeps and the
 /// server's own lengths apply; the monitors' status history length shortens OneUptime Cloud's
 /// three years of a monitor's feed, while the other kinds never shorten a table's own window.
