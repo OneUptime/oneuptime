@@ -32,6 +32,7 @@ tokio.workspace = true
 chrono.workspace = true
 http-body-util.workspace = true
 ou-base-api = { workspace = true, features = ["testkit"] }
+ou-db-ch.workspace = true
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 sqlx.workspace = true
