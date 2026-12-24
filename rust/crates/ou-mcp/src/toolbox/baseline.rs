@@ -124,10 +124,7 @@ pub(super) async fn baseline_anomaly(
 
     // A baseline is of the whole project, or of one service, host or monitor of it, whoever
     // asks: a caller who may not read every one of them has to name one they may.
-    let analytics = read.analytics()?;
-    let (project_id, scope) = analytics
-        .read_scope_of(read.credential()?, "MetricItemV3")
-        .await?;
+    let (project_id, scope) = read.telemetry_scope("MetricItemV3").await?;
     if !scope.is_project_wide() && !entity.is_some_and(|entity| scope.is_readable(entity)) {
         return Err(ToolError::bad_data("Your telemetry access is scoped to specific services, so a project-wide baseline is not available. Pass entityId set to the OneUptime ID of a service you can read (discover them via lookup_context)."));
     }
@@ -137,6 +134,7 @@ pub(super) async fn baseline_anomaly(
         metric,
         entity_id: entity,
     };
+    let analytics = read.analytics()?;
     let hour = hour_of_week(at);
     let target = CitationTarget::page("Metrics");
     let label = match entity {

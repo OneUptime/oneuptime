@@ -54,16 +54,6 @@ pub(super) fn format_db_error(action: &str, err: DbError) -> String {
     }
 }
 
-/// Parses an optional UUID tool argument, failing closed when a non-empty value is malformed.
-pub(super) fn opt_arg_uuid(args: &Value, key: &str) -> Result<Option<Uuid>, String> {
-    let Some(raw) = arg_str(args, key) else {
-        return Ok(None);
-    };
-    Uuid::parse_str(raw)
-        .map(Some)
-        .map_err(|_| format!("{key} must be a valid UUID."))
-}
-
 impl PgClickHouseToolExecutor {
     pub(super) async fn tool_list_command_targets(&self) -> Result<ToolExecutionOutcome, String> {
         if let Some(reach) = &self.command_reach {

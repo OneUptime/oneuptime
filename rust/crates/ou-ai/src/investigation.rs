@@ -25,7 +25,6 @@ use crate::command_reach::CommandReach;
 use crate::external_mcp::toolkit::{
     ExternalMcpAccess, McpPurpose, McpRunToolkit, McpServerAllowance,
 };
-use crate::external_mcp::toolkit::{CALL_MCP_TOOL, LIST_MCP_TOOLS};
 use crate::governance::{
     AIAgentRunLimits, AIRunLane, AI_ALERT_INVESTIGATION_FEATURE, AI_INCIDENT_INVESTIGATION_FEATURE,
     AI_INSIGHT_TRIAGE_FEATURE, AI_SECURITY_CASE_TRIAGE_FEATURE,
@@ -492,8 +491,8 @@ struct Briefing {
     additional_instructions: Option<String>,
     offered_tools: Vec<String>,
     extra_tools: Vec<InvestigationRecordedToolDefinition>,
-    /// Its command tools, in words of the infrastructure they reach.
-    command_tools: Vec<LLMToolDefinition>,
+    /// Its command tools, in words of the infrastructure they reach, and those of its MCP servers.
+    own_definitions: Vec<LLMToolDefinition>,
     reach: CommandReach,
     /// Why its incident is checked again, of a second investigation.
     again: Option<WhyAgain>,
@@ -586,13 +585,16 @@ async fn brief(
     }
     let mut offered_tools = offered_tools(services.clickhouse.is_some());
     offered_tools.extend(reach.tools().into_iter().map(str::to_string));
-    if mcp.is_some() {
-        offered_tools.extend([LIST_MCP_TOOLS.to_string(), CALL_MCP_TOOL.to_string()]);
+    // What the toolbox tells of these knows neither what the run may name nor its servers.
+    let mut own_definitions = reach.definitions();
+    if let Some(mcp) = mcp {
+        let server_tools = mcp.tools();
+        offered_tools.extend(server_tools.iter().map(|tool| tool.name.clone()));
+        own_definitions.extend(server_tools);
     }
     offer_reader(&mut offered_tools);
     let standard_names: HashSet<&str> = all_tools().map(|tool| tool.name).collect();
     let offered_set: HashSet<&str> = offered_tools.iter().map(String::as_str).collect();
-    let command_tools = reach.definitions();
     let extra_tools: Vec<InvestigationRecordedToolDefinition> =
         build_full_toolbox_definitions(false, true)
             .into_iter()
@@ -601,7 +603,7 @@ async fn brief(
                     && !standard_names.contains(def.name.as_str())
             })
             .map(|def| {
-                let own = command_tools.iter().find(|own| own.name == def.name);
+                let own = own_definitions.iter().find(|own| own.name == def.name);
                 own.cloned().unwrap_or(def)
             })
             .map(|def| InvestigationRecordedToolDefinition {
@@ -631,7 +633,7 @@ async fn brief(
         additional_instructions,
         offered_tools,
         extra_tools,
-        command_tools,
+        own_definitions,
         reach,
         again,
         code_owners,
@@ -824,7 +826,7 @@ pub async fn run_agentic_investigation(
     step.max_tokens = 4_096;
     step.enable_observability_toolbox = true;
     step.allowed_toolbox_tool_names = Some(briefing.offered_tools);
-    step.toolbox_definitions = briefing.command_tools;
+    step.toolbox_definitions = briefing.own_definitions;
     step.inject_observability_instructions = false;
     step.redact_tool_outputs = true;
     step.redact_output_secrets = true;

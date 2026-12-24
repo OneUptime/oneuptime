@@ -2,6 +2,7 @@
 //! ([`SharedToolReads`]): for Ask AI as the person who asks, for an investigation as OneUptime,
 //! and either way in one project, and no more than the readers of what it writes may open.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -22,7 +23,10 @@ use sqlx::PgPool;
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
-use crate::harness::{insert_row, iso, TestResult, PROJECT_A, STOREFRONT_LABEL, USER};
+use crate::harness::{
+    insert_row, iso, record, TestResult, BILLING, CHECKOUT, PAYMENTS, PROJECT_A, PROJECT_B,
+    STOREFRONT_LABEL, USER,
+};
 use crate::responses::{id, open, seed_records, with};
 
 pub(crate) type AnyResult<T> = Result<T, Box<dyn std::error::Error>>;
@@ -385,6 +389,139 @@ async fn a_run_is_told_of_no_private_record_but_the_one_it_is_about() -> TestRes
             let not_found = format!("{noun} {} was not found in this project.", id(title));
             assert_eq!(told != not_found, is_told, "{told}");
         }
+    }
+    Ok(())
+}
+
+/// What each reader is told of the other records of two projects: of each kind one that a label
+/// sets apart, and one that everybody in the project reads.
+#[tokio::test]
+async fn a_list_names_what_whoever_reads_may_open_in_one_project() -> TestResult {
+    let server = ou_testkit::or_skip!(Server::new().await?);
+    let named = [
+        (PROJECT_A, "checkout"),
+        (PROJECT_A, "payments"),
+        (PROJECT_B, "billing"),
+    ];
+    // The services stand there already, `checkout` with the label.
+    let mut ids = HashMap::from([
+        (("Service", "checkout"), CHECKOUT.to_owned()),
+        (("Service", "payments"), PAYMENTS.to_owned()),
+        (("Service", "billing"), BILLING.to_owned()),
+    ]);
+    for (table, key, identifier) in [
+        ("RumApplication", "rumApplicationId", Some("appIdentifier")),
+        ("Host", "hostId", Some("hostIdentifier")),
+        ("OnCallDutyPolicy", "onCallDutyPolicyId", None),
+        (
+            "OnCallDutyPolicySchedule",
+            "onCallDutyPolicyScheduleId",
+            None,
+        ),
+        ("Runbook", "runbookId", None),
+    ] {
+        for (project, name) in named {
+            let mut row = record(project, json!({ "name": name }));
+            if let Some(identifier) = identifier {
+                row[identifier] = json!(name);
+            }
+            let id = row["_id"].as_str().unwrap_or_default().to_owned();
+            insert_row(&server.pool, table, row).await?;
+            if name == "checkout" {
+                server
+                    .run(format!(
+                        r#"INSERT INTO "{table}Label" ("{key}", "labelId") VALUES ('{id}', '{STOREFRONT_LABEL}')"#
+                    ))
+                    .await?;
+            }
+            ids.insert((table, name), id);
+        }
+    }
+    for (project, name) in [(PROJECT_A, "cart.size"), (PROJECT_B, "invoices")] {
+        let metric = record(project, json!({ "name": name }));
+        insert_row(&server.pool, "MetricType", metric).await?;
+    }
+
+    // Some of the readers of what this run writes read only what carries a label.
+    let for_all_readers = ReadAudience {
+        labelled_permissions: vec!["ProjectMember".to_owned()],
+        ..ReadAudience::of_project(Uuid::parse_str(PROJECT_A)?)
+    };
+    let everything = InteractionProps {
+        is_multi_tenant_request: true,
+        ..InteractionProps::root()
+    };
+    let labelled = UserPermission::allow("ProjectMember").with_labels([STOREFRONT_LABEL]);
+    let both = &["checkout", "payments"][..];
+    for (who, props, wanted) in [
+        ("a member", member(), both),
+        ("OneUptime", InteractionProps::root(), both),
+        ("OneUptime, of every project", everything, both),
+        (
+            "a server admin",
+            InteractionProps::master_admin(Some(USER)),
+            both,
+        ),
+        ("a labelled member", person(vec![labelled]), &["checkout"]),
+        (
+            "a run for all readers",
+            for_all_readers.read_props(),
+            &["payments"],
+        ),
+    ] {
+        for (tool, arguments) in [
+            ("lookup_context", json!({ "type": "services" })),
+            ("query_rum_applications", json!({})),
+            (
+                "query_telemetry_resources",
+                json!({ "resourceType": "Host" }),
+            ),
+            ("query_on_call_policies", json!({})),
+            ("get_on_call_status", json!({})),
+            ("query_runbooks", json!({})),
+        ] {
+            let told = server.told(&props, tool, arguments).await?;
+            for (_, name) in named {
+                assert_eq!(told.contains(name), wanted.contains(&name), "{who}: {told}");
+            }
+        }
+        // And one by its id, whoever's it is.
+        for (tool, key, table) in [
+            (
+                "query_rum_applications",
+                "rumApplicationId",
+                "RumApplication",
+            ),
+            ("query_telemetry_resources", "resourceId", "Host"),
+            (
+                "query_on_call_policies",
+                "onCallPolicyId",
+                "OnCallDutyPolicy",
+            ),
+            ("get_on_call_status", "onCallPolicyId", "OnCallDutyPolicy"),
+            (
+                "get_on_call_status",
+                "scheduleId",
+                "OnCallDutyPolicySchedule",
+            ),
+            ("query_runbooks", "runbookId", "Runbook"),
+        ] {
+            for (_, name) in named {
+                let mut arguments = json!({ key: ids[&(table, name)] });
+                if table == "Host" {
+                    arguments["resourceType"] = json!(table);
+                }
+                let told = server.told(&props, tool, arguments).await?;
+                assert_eq!(told.contains(name), wanted.contains(&name), "{who}: {told}");
+            }
+        }
+        let metrics = json!({ "type": "metricNames" });
+        let told = server.told(&props, "lookup_context", metrics).await?;
+        assert!(!told.contains("invoices"), "{who}: {told}");
+        assert!(
+            wanted.len() == 1 || told.contains("cart.size"),
+            "{who}: {told}"
+        );
     }
     Ok(())
 }

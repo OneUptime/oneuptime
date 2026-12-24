@@ -66,26 +66,6 @@ const DATA_SECURITY_READERS: &[&str] = &[
     "ReadDataStore",
 ];
 
-/// The kinds of resource `query_telemetry_resources` lists, each the table it is read from.
-const RESOURCE_KINDS: &[(&str, &str)] = &[
-    ("Host", "Host"),
-    ("KubernetesCluster", "KubernetesCluster"),
-    ("DockerHost", "DockerHost"),
-    ("PodmanHost", "PodmanHost"),
-    ("DockerSwarmCluster", "DockerSwarmCluster"),
-    ("ProxmoxCluster", "ProxmoxCluster"),
-    ("VMwareVCenter", "VMwareVCenter"),
-    ("CephCluster", "CephCluster"),
-    ("OpenStackCloud", "OpenStackCloud"),
-    ("XcpNgPool", "XcpNgPool"),
-    ("DatabaseServer", "DatabaseServer"),
-    ("CloudResource", "CloudResource"),
-    ("NetworkDevice", "NetworkDevice"),
-    ("StorageArray", "StorageArray"),
-    ("ServerlessFunction", "ServerlessFunction"),
-    ("IoTFleet", "IoTFleet"),
-];
-
 /// The tables `query_telemetry_resources` reads (`RESOURCE_DESCRIPTORS`).
 const RESOURCE_TABLES: &[&str] = &[
     "Host",
@@ -134,12 +114,6 @@ enum Reads {
 enum Records {
     /// The list under the key: each a record of the table, named by its `id`.
     List(&'static str, &'static str),
-    /// The list under `key`: each a record named by its `id`, of the table its `kind` names.
-    Kinds {
-        key: &'static str,
-        kind: &'static str,
-        tables: &'static [(&'static str, &'static str)],
-    },
     /// The list under `key`: each about the record of `table` its `field` names.
     About {
         key: &'static str,
@@ -224,11 +198,8 @@ static HOLDINGS: &[Holding] = &[
         tools: &["lookup_context"],
         reads: &[Reads::AnyOf(PROJECT_READERS)],
         telemetry: &["LogItemV3", "MetricItemV3", "SpanItemV3", "ExceptionItemV3"],
-        held_by_the_routes: false,
-        records: &[
-            Records::List("services", "Service"),
-            Records::List("monitors", "Monitor"),
-        ],
+        held_by_the_routes: true,
+        records: &[],
     },
     // The MCP server's reads ask for each record as the viewer reads it, so nothing of their
     // answers is left to hold back here.
@@ -250,7 +221,7 @@ static HOLDINGS: &[Holding] = &[
     rows_of(
         &["query_rum_applications"],
         &[Reads::Table("RumApplication")],
-        &[Records::List("rows", "RumApplication")],
+        &[],
     ),
     shared_telemetry(
         &["query_rum_web_vitals"],
@@ -260,11 +231,7 @@ static HOLDINGS: &[Holding] = &[
     rows_of(
         &["query_telemetry_resources"],
         &[Reads::AnyTable(RESOURCE_TABLES)],
-        &[Records::Kinds {
-            key: "resources",
-            kind: "resourceType",
-            tables: RESOURCE_KINDS,
-        }],
+        &[],
     ),
     shared_telemetry(
         &["query_resource_telemetry"],
@@ -302,7 +269,7 @@ static HOLDINGS: &[Holding] = &[
     rows_of(
         &["query_on_call_policies"],
         &[Reads::Table("OnCallDutyPolicy")],
-        &[Records::List("rows", "OnCallDutyPolicy")],
+        &[],
     ),
     rows_of(
         &["get_on_call_status"],
@@ -328,11 +295,7 @@ static HOLDINGS: &[Holding] = &[
         &[Reads::Table("ServiceLevelObjective")],
         &[],
     ),
-    rows_of(
-        &["query_runbooks"],
-        &[Reads::Table("Runbook")],
-        &[Records::List("rows", "Runbook")],
-    ),
+    rows_of(&["query_runbooks"], &[Reads::Table("Runbook")], &[]),
     // Reads as the viewer themselves and answers in words ([`crate::workflow_reads`]).
     rows_of(&["query_workflows"], &[Reads::Table("Workflow")], &[]),
     rows_of(&["query_probes"], &[Reads::Table("Probe")], &[]),
@@ -422,22 +385,12 @@ static HOLDINGS: &[Holding] = &[
         &["LogItemV3"],
     ),
     shared_telemetry(
-        &["query_metrics"],
-        &[Reads::Table("MetricItemV3")],
-        &["MetricItemV3"],
-    ),
-    telemetry(
-        &["baseline_anomaly"],
+        &["query_metrics", "baseline_anomaly"],
         &[Reads::Table("MetricItemV3")],
         &["MetricItemV3"],
     ),
     shared_telemetry(
-        &["query_traces", "get_trace"],
-        &[Reads::Table("SpanItemV3")],
-        &["SpanItemV3"],
-    ),
-    telemetry(
-        &["query_feature_flag_impact"],
+        &["query_traces", "get_trace", "query_feature_flag_impact"],
         &[Reads::Table("SpanItemV3")],
         &["SpanItemV3"],
     ),
@@ -843,33 +796,9 @@ async fn execute_held_for_viewer(
         scoped_viewer.tenant_id = Some(project.to_string());
         executor = executor.with_viewer_resource_access(Arc::clone(rt.service), scoped_viewer);
     }
-    let needs_telemetry_scopes = !holding.telemetry.is_empty()
-        && !holding.held_by_the_routes
-        && !(tool_name == "lookup_context"
-            && args.get("type").and_then(Value::as_str) != Some("attributeKeys"));
+    let needs_telemetry_scopes = !holding.telemetry.is_empty() && !holding.held_by_the_routes;
     if needs_telemetry_scopes && !sees_everything(viewer) {
-        let mut scopes = telemetry_scopes(rt.scopes_reader, viewer, holding.telemetry).await?;
-        // Feature flag impact optionally enriches cohorts with RUM sessions when the viewer may
-        // read `RumSessionV1` too (fail-closed: absent means RUM is left out, matching Node's
-        // `QueryFeatureFlagImpactTool`).
-        if let Some(audience) = viewer.audience() {
-            scopes.insert(
-                "RumSessionV1".to_string(),
-                TelemetryScope::of_audience(audience, "RumSessionV1"),
-            );
-        } else if tool_name == "query_feature_flag_impact" {
-            let held =
-                RbacEngine::held_permissions_for(viewer, viewer.normalized_tenant_id().as_deref());
-            if Reads::Table("RumSessionV1").admits(&held, args) {
-                if let Some(reader) = rt.scopes_reader {
-                    if let Ok(rum_scope) = reader.read_scope(viewer, "RumSessionV1").await {
-                        scopes.insert("RumSessionV1".to_string(), rum_scope);
-                    }
-                } else if reads_whole_table(&held, "RumSessionV1") {
-                    scopes.insert("RumSessionV1".to_string(), TelemetryScope::project_wide());
-                }
-            }
-        }
+        let scopes = telemetry_scopes(rt.scopes_reader, viewer, holding.telemetry).await?;
         executor = executor.with_telemetry_scopes(scopes);
     }
     // The company AI tools' chats, for whoever may read them; left out for anyone else.
@@ -1039,55 +968,29 @@ fn id_of(item: &Value, field: &str) -> Option<Uuid> {
         .and_then(|id| Uuid::parse_str(id.trim()).ok())
 }
 
-/// What an item of an answer's list is, to hold it to the viewer.
-enum Hold {
-    /// A record of this table.
-    Record(&'static str),
-    /// Of no table it is read from: not shown.
-    Unknown,
-}
-
-/// The items under `key` of `answer` the viewer may read: the records (named by `field`) the
-/// model service reads for them; how many were left out.
+/// The items under `key` of `answer` the viewer may read: the records of `table` (named by
+/// `field`) the model service reads for them; how many were left out.
 async fn keep_readable(
     service: &PgService,
     viewer: &InteractionProps,
     answer: &mut Map<String, Value>,
     key: &str,
     field: &str,
-    hold: impl Fn(&Value) -> Hold,
+    table: &'static str,
 ) -> Result<usize, String> {
-    let Some(Value::Array(items)) = answer.get(key) else {
+    let Some(Value::Array(items)) = answer.get_mut(key) else {
         return Ok(0);
     };
-    let mut by_table: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
-    for item in items {
-        if let (Hold::Record(table), Some(id)) = (hold(item), id_of(item, field)) {
-            by_table.entry(table).or_default().push(id.to_string());
-        }
-    }
-    let mut kept: HashSet<(&'static str, Uuid)> = HashSet::new();
-    for (table, ids) in by_table {
-        kept.extend(
-            readable(service, viewer, table, &ids)
-                .await?
-                .into_iter()
-                .map(|id| (table, id)),
-        );
-    }
-    let items = items.clone();
+    let named = items.iter().filter_map(|item| id_of(item, field));
+    let ids: Vec<String> = named.map(|id| id.to_string()).collect();
+    let kept = match ids.is_empty() {
+        true => HashSet::new(),
+        false => readable(service, viewer, table, &ids).await?,
+    };
     let before = items.len();
-    let held: Vec<Value> = items
-        .into_iter()
-        .filter(|item| match (hold(item), id_of(item, field)) {
-            (Hold::Record(table), Some(id)) => kept.contains(&(table, id)),
-            // A record not named, or of no table it is read from, is not shown.
-            _ => false,
-        })
-        .collect();
-    let left_out = before - held.len();
-    answer.insert(key.to_string(), Value::Array(held));
-    Ok(left_out)
+    // A record not named is not shown.
+    items.retain(|item| id_of(item, field).is_some_and(|id| kept.contains(&id)));
+    Ok(before - items.len())
 }
 
 /// `outcome`, the tool's answer, with only the records of `records` the viewer may read.
@@ -1105,26 +1008,10 @@ async fn hold_records(
     for held in records {
         match *held {
             Records::List(key, table) => {
-                left_out += keep_readable(service, viewer, &mut answer, key, "id", |_| {
-                    Hold::Record(table)
-                })
-                .await?;
-            }
-            Records::Kinds { key, kind, tables } => {
-                left_out += keep_readable(service, viewer, &mut answer, key, "id", |item| {
-                    let kind = item.get(kind).and_then(Value::as_str).unwrap_or_default();
-                    tables
-                        .iter()
-                        .find(|(name, _)| *name == kind)
-                        .map_or(Hold::Unknown, |&(_, table)| Hold::Record(table))
-                })
-                .await?;
+                left_out += keep_readable(service, viewer, &mut answer, key, "id", table).await?;
             }
             Records::About { key, field, table } => {
-                left_out += keep_readable(service, viewer, &mut answer, key, field, |_| {
-                    Hold::Record(table)
-                })
-                .await?;
+                left_out += keep_readable(service, viewer, &mut answer, key, field, table).await?;
             }
             Records::AboutWithNested {
                 key,
@@ -1132,10 +1019,7 @@ async fn hold_records(
                 table,
                 nested,
             } => {
-                left_out += keep_readable(service, viewer, &mut answer, key, field, |_| {
-                    Hold::Record(table)
-                })
-                .await?;
+                left_out += keep_readable(service, viewer, &mut answer, key, field, table).await?;
                 if let Some(Value::Array(items)) = answer.get_mut(key) {
                     for item in items.iter_mut() {
                         if let Some(obj) = item.as_object_mut() {
@@ -1148,7 +1032,7 @@ async fn hold_records(
                                     obj,
                                     nested_key,
                                     nested_field,
-                                    |_| Hold::Record(nested_table),
+                                    nested_table,
                                 )
                                 .await?;
                                 if let Some(count) =
@@ -1173,9 +1057,7 @@ async fn hold_records(
                 table,
             } => {
                 if let Some(Value::Object(sub)) = answer.get_mut(object) {
-                    let removed =
-                        keep_readable(service, viewer, sub, key, field, |_| Hold::Record(table))
-                            .await?;
+                    let removed = keep_readable(service, viewer, sub, key, field, table).await?;
                     if removed > 0 {
                         if let Some(ck) = count_key {
                             if let Some(count) = sub.get(ck).and_then(Value::as_u64) {
@@ -1284,7 +1166,6 @@ mod tests {
                     Records::AboutWithNested { table, nested, .. } => std::iter::once(table)
                         .chain(nested.iter().map(|(_, _, _, t)| *t))
                         .collect(),
-                    Records::Kinds { tables, .. } => tables.iter().map(|(_, t)| *t).collect(),
                 };
                 for table in tables {
                     assert!(find_table(table).is_some(), "{table}");

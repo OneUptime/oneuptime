@@ -1026,31 +1026,36 @@ struct RollBackChangeTool {
 #[async_trait]
 impl RunTool for RollBackChangeTool {
     fn definition(&self) -> LLMToolDefinition {
-        LLMToolDefinition {
-            name: "roll_back_change".to_string(),
-            description: format!("Roll back a Kubernetes rollout OneUptime recorded, by its changeId from the Recent changes section. OneUptime builds the exact kubectl rollout undo from the Deployment, namespace and cluster the change names - you do not write it - and refuses when the change names no Deployment on a cluster this round may change, or when the Deployment changed again after it (an undo would then undo the later change). {} Use it when the evidence says that change caused the signal.", match self.toolkit.config.mode {
-                ToolkitMode::FullAuto => "It then runs like a change you execute with execute_remediation_command: the same policy, mode, breaker and limit on commands apply.",
-                ToolkitMode::Suggest => "It is recorded as the FIRST step of the plan for one-click human approval; propose_remediation_commands adds the rest of your plan after it (do not repeat the rollback there).",
-            }),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "changeId": {
-                        "type": "string",
-                        "description": "The change's id (changeId in the Recent changes section)."
-                    },
-                    "reason": {
-                        "type": "string",
-                        "description": "Why rolling this change back fixes the signal, in one or two sentences — shown to humans after OneUptime's own description of the change."
-                    }
-                },
-                "required": ["changeId", "reason"]
-            }),
-        }
+        roll_back_change_definition(match self.toolkit.config.mode {
+            ToolkitMode::FullAuto => " It then runs like a change you execute with execute_remediation_command: the same policy, mode, breaker and limit on commands apply.",
+            ToolkitMode::Suggest => " It is recorded as the FIRST step of the plan for one-click human approval; propose_remediation_commands adds the rest of your plan after it (do not repeat the rollback there).",
+        })
     }
 
     async fn execute(&self, arguments: &Map<String, Value>) -> RunToolOutcome {
         self.toolkit.roll_back_change(arguments).await
+    }
+}
+
+/// `roll_back_change` as a model is told of it; `then` says what becomes of the command.
+pub(crate) fn roll_back_change_definition(then: &str) -> LLMToolDefinition {
+    LLMToolDefinition {
+        name: "roll_back_change".to_string(),
+        description: format!("Roll back a Kubernetes rollout OneUptime recorded, by its changeId from the Recent changes section. OneUptime builds the exact kubectl rollout undo from the Deployment, namespace and cluster the change names - you do not write it - and refuses when the change names no Deployment on a cluster this round may change, or when the Deployment changed again after it (an undo would then undo the later change).{then} Use it when the evidence says that change caused the signal."),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "changeId": {
+                    "type": "string",
+                    "description": "The change's id (changeId in the Recent changes section)."
+                },
+                "reason": {
+                    "type": "string",
+                    "description": "Why rolling this change back fixes the signal, in one or two sentences — shown to humans after OneUptime's own description of the change."
+                }
+            },
+            "required": ["changeId", "reason"]
+        }),
     }
 }
 
