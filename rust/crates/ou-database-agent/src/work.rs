@@ -493,6 +493,12 @@ pub struct DatabaseAgentTable {
     /// Whether `seconds_since_change` came from its freshness column.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub is_change_time_from_data: Option<bool>,
+    /// Whether its columns were left for a later collection: those last read stand.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub columns_not_read: Option<bool>,
+    /// The name a Dataverse table has in its Web API.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entity_set_name: Option<String>,
 }
 
 /// One view selecting from a table.
