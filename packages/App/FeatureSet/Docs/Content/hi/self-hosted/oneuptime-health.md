@@ -834,23 +834,25 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=200
 
 ### प्रोब सिंथेटिक ब्राउज़र
 
-प्रोब सिंथेटिक ब्राउज़र जाँचें भरोसेमंद ढंग से नहीं चला सकता: Chromium मौजूद नहीं है, या `/dev/shm` उसके लिए बहुत छोटा है।
+प्रोब सिंथेटिक ब्राउज़र जाँचें नहीं चला सकता, क्योंकि कोई `browser-runner` उसे जवाब नहीं देता। ब्राउज़र प्रोब के साथ वाले दूसरे कंटेनर में चलते हैं। निष्कर्ष बताता है कि प्रोब को क्या मिला, और जिस सिंथेटिक मॉनिटर की जाँच कोई और प्रोब नहीं करता, उसकी जाँच जवाब मिलने तक नहीं होती।
 
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs -- probe-1
-sh Scripts/Install/WithConfig.sh docker compose exec probe-1 df -h /dev/shm
+npm run ps
+npm run logs -- browser-runner
 ```
 
-OneUptime की प्रोब इमेज में Chromium होता है। प्रोब को कम से कम 512 MiB साझा मेमोरी दें: `config.env` में `GLOBAL_PROBE_1_SHM_SIZE` (या `GLOBAL_PROBE_2_SHM_SIZE`), खाली होने पर `512m`। फिर `npm start` चलाएँ।
+`npm start`, `probe-1` के साथ `browser-runner` शुरू करता है: जब सूची में वह न हो, तो इसे चलाएँ। जब उसका लॉग कहे कि पोर्ट 4100 इस्तेमाल में है, तो `config.env` में `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT` को किसी खाली पोर्ट पर सेट करें, फिर `npm start` चलाएँ। जो प्रोब आप खुद चलाते हैं, या `probe-2`, उसे अपना अलग चाहिए: [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors) देखें।
 @tab Kubernetes
 ```bash
-kubectl exec deploy/my-oneuptime-probe-one -- df -h /dev/shm
+kubectl logs deploy/my-oneuptime-probe-one -c browser-runner --tail=200
 ```
 
-चार्ट `probes.<name>.syntheticMonitorSharedMemorySizeLimit` आकार का मेमोरी-आधारित `/dev/shm` माउंट करता है, खाली होने पर `512Mi`: अगर जाँचों के लिए साझा मेमोरी कम पड़े तो इसे बढ़ाएँ, फिर `helm upgrade` चलाएँ। OneUptime की दी गई प्रोब इमेज का उपयोग करें, जिसमें Chromium होता है।
+चार्ट हर प्रोब के pod में `browser-runner` चलाता है। जब pod में यह कंटेनर न हो, तो आपकी Helm values में `probes.<name>.browserRunner.enabled` `false` है: इसे `true` पर सेट करें, फिर `helm upgrade` चलाएँ। जो प्रोब आप खुद चलाते हैं, उसे अपना अलग चाहिए: [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors) देखें।
 :::
+
+A probe older than 18.8 runs the browsers itself. Update it, or give it Chromium and at least 512 MiB of `/dev/shm`.
 
 ### प्रोब रेप्लिका स्वास्थ्य
 
@@ -881,7 +883,7 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=200
 
 ये अपनी Helm values में सेट करें, फिर `helm upgrade` चलाएँ:
 
-- सिंथेटिक जाँचें इंतज़ार में: `probes.<name>.syntheticMonitorMaxConcurrency` बढ़ाएँ, और उसके अनुसार `probes.<name>.resources.limits.memory`, हर एक के लिए लगभग 1.5 GiB। प्रोब एक साथ उतनी जाँचें चलाता है जितनी उसकी मेमोरी सीमा में आती हैं, 4 तक: जब तक सीमा उसे कम पर रोकती है, सीमा बढ़ाएँ।
+- सिंथेटिक जाँचें इंतज़ार में: `probes.<name>.syntheticMonitorMaxConcurrency` बढ़ाएँ, और उसके अनुसार `probes.<name>.browserRunner.resources.limits.memory`, हर एक के लिए लगभग 1.5 GiB। प्रोब एक साथ उतनी जाँचें चलाता है जितनी उसकी मेमोरी सीमा में आती हैं, 4 तक: जब तक सीमा उसे कम पर रोकती है, सीमा बढ़ाएँ।
 - डिवाइस पोल इंतज़ार में: `probes.<name>.networkDevicePollConcurrency` बढ़ाएँ।
 - CPU की कमी: `probes.<name>.resources.requests.cpu` बढ़ाएँ, और अगर उसकी CPU सीमा है तो उसके साथ उसे भी।
 :::

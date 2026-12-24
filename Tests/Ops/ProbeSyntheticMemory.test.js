@@ -213,7 +213,14 @@ describe("Docker Compose", () => {
     const base = readCompose("docker-compose.base.yml");
     const quickstart = readCompose("compose.quickstart.yml");
 
+    // The runner reads both to run and to hold the checks, and probe-1 to
+    // hand it no more than that.
     for (const [service, environment] of [
+      ["browser-runner", base.services["browser-runner"].environment],
+      [
+        "quickstart browser-runner",
+        quickstart.services["browser-runner"].environment,
+      ],
       ["probe-1", base.services["probe-1"].environment],
       ["quickstart probe-1", quickstart.services["probe-1"].environment],
     ]) {
@@ -251,7 +258,7 @@ describe("Docker Compose", () => {
     );
 
     expect(services["probe-1"].environment.PROBE_BROWSER_RUNNER_URL).toBe(
-      "http://127.0.0.1:4100",
+      "http://127.0.0.1:${GLOBAL_PROBE_1_BROWSER_RUNNER_PORT:-4100}",
     );
     expect(services["probe-2"].environment).not.toHaveProperty(
       "PROBE_BROWSER_RUNNER_URL",
@@ -276,18 +283,22 @@ describe("Docker Compose", () => {
     }
   });
 
-  test("the low-RAM overlay gives probe-1 room for one check of 1.5 GiB, and leaves both settings to the probe whatever config.env says", () => {
-    const probe = readCompose("docker-compose.low-ram.yml").services["probe-1"];
+  test("the low-RAM overlay gives probe-1's browser-runner room for one check, and leaves both settings to it whatever config.env says", () => {
+    const { services } = readCompose("docker-compose.low-ram.yml");
+    const probe = services["probe-1"];
+    const runner = services["browser-runner"];
 
-    expect(probe.mem_limit).toBe("1536m");
-    expect(probe.environment.PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY).toBe("");
-    expect(
-      probe.environment.PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES,
-    ).toBe("");
+    expect(runner.mem_limit).toBe("1536m");
+    for (const { environment } of [probe, runner]) {
+      expect(environment.PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY).toBe("");
+      expect(
+        environment.PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES,
+      ).toBe("");
+    }
     expect(
       misfitOf({
-        where: "docker-compose.low-ram.yml probe-1",
-        limitBytes: bytesOf(probe.mem_limit),
+        where: "docker-compose.low-ram.yml browser-runner",
+        limitBytes: bytesOf(runner.mem_limit),
         concurrency: null,
         perCheckBytes: null,
       }),
@@ -295,7 +306,7 @@ describe("Docker Compose", () => {
   });
 
   (hasDockerCompose() ? test : test.skip)(
-    "rendered with a config.env from before #12132, which sets 4 checks of 1.5 GiB, the low-RAM probe-1 still leaves them to the probe",
+    "rendered with a config.env from before #12132, which sets 4 checks of 1.5 GiB, the low-RAM overlay still leaves them to browser-runner",
     () => {
       const rendered = renderCompose(
         ["docker-compose.yml", "docker-compose.low-ram.yml"],
@@ -306,23 +317,29 @@ describe("Docker Compose", () => {
         },
       );
       const probe = rendered.services["probe-1"];
+      const runner = rendered.services["browser-runner"];
 
-      expect(String(probe.mem_limit)).toBe(String(1536 * MIB));
-      expect(probe.environment.PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY).toBe(
-        "",
-      );
-      expect(
-        probe.environment.PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES,
-      ).toBe("");
+      expect(String(runner.mem_limit)).toBe(String(1536 * MIB));
+      for (const { environment } of [probe, runner]) {
+        expect(environment.PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY).toBe("");
+        expect(
+          environment.PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES,
+        ).toBe("");
+      }
 
-      // Without the overlay, what config.env sets is kept.
+      // Without the overlay, what config.env sets is kept, and reaches the
+      // runner: its own default is 4, whatever the probe is given (#16934).
       const base = renderCompose(["docker-compose.yml"], {
-        GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY: "4",
-      }).services["probe-1"];
+        GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY: "6",
+      }).services;
 
-      expect(base.environment.PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY).toBe(
-        "4",
-      );
+      for (const service of ["probe-1", "browser-runner"]) {
+        expect({
+          service,
+          concurrency:
+            base[service].environment.PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY,
+        }).toEqual({ service, concurrency: "6" });
+      }
     },
   );
 

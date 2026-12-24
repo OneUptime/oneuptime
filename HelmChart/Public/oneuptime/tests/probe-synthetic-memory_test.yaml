@@ -41,6 +41,12 @@ tests:
           content:
             name: PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY
             value: "2"
+      # The browser runner runs 4 at most until it is given the number too.
+      - contains:
+          path: spec.template.spec.containers[1].env
+          content:
+            name: PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY
+            value: "2"
       - contains:
           path: spec.template.spec.containers[1].env
           content:

@@ -1235,7 +1235,7 @@ jobs:
     runs-on: ubuntu-latest
     # The SaaS stack: docker-compose.yml with the billing overlay, which adds
     # home and leaves the runner out.
-    needs: [read-version, app-docker-image-build, home-docker-image-build, nginx-docker-image-build, probe-docker-image-build, e2e-docker-image-build]
+    needs: [read-version, app-docker-image-build, home-docker-image-build, nginx-docker-image-build, probe-docker-image-build, browser-runner-docker-image-build, e2e-docker-image-build]
     # Above the suite's own 90-minute globalTimeout, so a hang still reports.
     timeout-minutes: 120
     strategy:
@@ -1464,7 +1464,7 @@ jobs:
     runs-on: ubuntu-latest
     # The self-hosted stack: docker-compose.yml alone, which runs the runner
     # and no home - so this job does not wait for home's ~30-minute build.
-    needs: [read-version, app-docker-image-build, nginx-docker-image-build, probe-docker-image-build, runner-docker-image-build, e2e-docker-image-build]
+    needs: [read-version, app-docker-image-build, nginx-docker-image-build, probe-docker-image-build, browser-runner-docker-image-build, runner-docker-image-build, e2e-docker-image-build]
     # Above the suite's own 90-minute globalTimeout, so a hang still reports.
     timeout-minutes: 120
     strategy:
@@ -1650,7 +1650,7 @@ jobs:
     # The self-hosted stack, as test-e2e-test-self-hosted boots it (no home).
     # Not sharded: both phases must run against one stack, and together they
     # take about five minutes.
-    needs: [read-version, app-docker-image-build, nginx-docker-image-build, probe-docker-image-build, runner-docker-image-build, e2e-docker-image-build]
+    needs: [read-version, app-docker-image-build, nginx-docker-image-build, probe-docker-image-build, browser-runner-docker-image-build, runner-docker-image-build, e2e-docker-image-build]
     timeout-minutes: 90
     env:
       CI_PIPELINE_ID: ${{github.run_number}}

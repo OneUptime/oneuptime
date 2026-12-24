@@ -185,13 +185,13 @@ const ProbesSettings: SettingGroupDefinition = {
         comment: [
           "How many synthetic checks this probe runs at once, and the most memory, in",
           "bytes, each check's browser may hold before the probe stops it. A browser",
-          "usually takes 600 to 900 MiB. Empty: 4 and 1610612736 (1.5 GiB) - or, in a",
-          "container with a memory limit, what fits it: the probe keeps 384 MiB for",
-          "itself, a check may take the rest up to 1.5 GiB, and as many run at once as",
-          "fit that way, up to 4. docker-compose.low-ram.yml gives probe-1 1536m, so",
-          "one at a time of up to 1152 MiB, whatever these say. On a server under",
-          "16 GB npm start gives it GLOBAL_PROBE_1_MEMORY_LIMIT only while both are",
-          "empty.",
+          "usually takes 600 to 900 MiB. Empty: 4 and 1610612736 (1.5 GiB) - or, where",
+          "browser-runner, the container they run in, has a memory limit, what fits",
+          "it: it keeps 384 MiB for itself, a check may take the rest up to 1.5 GiB,",
+          "and as many run at once as fit that way, up to 4. docker-compose.low-ram.yml",
+          "gives browser-runner 1536m, so one at a time of up to 1152 MiB, whatever",
+          "these say. On a server under 16 GB npm start gives it",
+          "GLOBAL_PROBE_1_MEMORY_LIMIT only while both are empty.",
         ],
       },
     },
@@ -221,10 +221,10 @@ const ProbesSettings: SettingGroupDefinition = {
       template: {
         value: "512m",
         comment: [
-          "Size of /dev/shm for this probe's container (Docker's default is 64MB). The",
-          "synthetic runtime's browsers do not use it: Playwright starts Chromium with",
-          "--disable-dev-shm-usage, so Chromium keeps its shared memory in the",
-          "per-execution run directory under /tmp, and Firefox uses memfd.",
+          "Size of /dev/shm for this probe's container and browser-runner's (Docker's",
+          "default is 64MB). The synthetic runtime's browsers do not use it: Playwright",
+          "starts Chromium with --disable-dev-shm-usage, so Chromium keeps its shared",
+          "memory in the per-execution run directory under /tmp, and Firefox uses memfd.",
         ],
       },
     },
@@ -243,6 +243,19 @@ const ProbesSettings: SettingGroupDefinition = {
       readBy: [SettingReader.Probe],
       template: {
         value: "3874",
+      },
+    },
+    {
+      name: "GLOBAL_PROBE_1_BROWSER_RUNNER_PORT",
+      type: SettingType.String,
+      readBy: [SettingReader.Probe],
+      template: {
+        value: "4100",
+        comment: [
+          "The port browser-runner, which runs the browsers of this probe's synthetic",
+          "monitors, listens on for the probe. It listens on 127.0.0.1 only. Change it",
+          "when another program on this server has that port.",
+        ],
       },
     },
     {

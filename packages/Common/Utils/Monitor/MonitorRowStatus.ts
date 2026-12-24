@@ -23,7 +23,8 @@ import MonitoringOff, { MonitoredFlags } from "./MonitoringOff";
  *     Archived page.
  *   - Disabled: someone turned its monitoring off, so the status it holds is
  *     only what its last check saw (Utils/Monitor/MonitoringOff).
- *   - No Probe Enabled, Probes Disconnected: no probe checks it.
+ *   - No Probe Enabled, Probes Disconnected, No Probe Can Check: no probe
+ *     checks it.
  *   - Nothing has checked it yet (Utils/Monitor/MonitorFirstCheck, issue
  *     #8899), and it is still in the operational status it was created in:
  *       - Paused, while an incident declared by hand or a maintenance event
@@ -44,6 +45,8 @@ export enum MonitorRowStatusKind {
   MonitoringOff = "MonitoringOff",
   NoProbeEnabled = "NoProbeEnabled",
   ProbesDisconnected = "ProbesDisconnected",
+  // Its probes have no browser to run it in (Monitor.noProbeCanCheckReason).
+  NoProbeCanCheck = "NoProbeCanCheck",
   // Never measured, and its checks held by an incident or maintenance.
   PausedBeforeFirstCheck = "PausedBeforeFirstCheck",
   // Never measured, and its first result is overdue.
@@ -67,6 +70,7 @@ export const MONITOR_ROW_STATUS_WORDS: Record<
   [MonitorRowStatusKind.ProbesDisconnected]: translationKey(
     "Probes Disconnected",
   ),
+  [MonitorRowStatusKind.NoProbeCanCheck]: translationKey("No Probe Can Check"),
   [MonitorRowStatusKind.PausedBeforeFirstCheck]: translationKey("Paused"),
   [MonitorRowStatusKind.NoResultsYet]: translationKey("No results yet"),
   [MonitorRowStatusKind.WaitingForData]: translationKey("Waiting for data"),
@@ -90,6 +94,7 @@ export const MONITOR_ROW_STATUS_COLORS: Record<
   [MonitorRowStatusKind.MonitoringOff]: Gray500,
   [MonitorRowStatusKind.NoProbeEnabled]: Red500,
   [MonitorRowStatusKind.ProbesDisconnected]: Red500,
+  [MonitorRowStatusKind.NoProbeCanCheck]: Red500,
   [MonitorRowStatusKind.PausedBeforeFirstCheck]: Gray500,
   [MonitorRowStatusKind.NoResultsYet]: Amber600,
   [MonitorRowStatusKind.WaitingForData]: Gray500,
@@ -106,6 +111,11 @@ export interface MonitorRowStatusFields
     | undefined;
   isNoProbeEnabledOnThisMonitor?: boolean | null | undefined;
   isAllProbesDisconnectedFromThisMonitor?: boolean | null | undefined;
+  /*
+   * Only the Monitors list reads it: a dashboard, which can be public, never
+   * reads what a probe says of itself.
+   */
+  noProbeCanCheckReason?: string | null | undefined;
   currentMonitorStatus?:
     | (StartingStatusFlags & {
         name?: string | null | undefined;
@@ -233,6 +243,10 @@ export default class MonitorRowStatusUtil {
 
     if (monitor.isAllProbesDisconnectedFromThisMonitor === true) {
       return ownWords(MonitorRowStatusKind.ProbesDisconnected);
+    }
+
+    if (monitor.noProbeCanCheckReason) {
+      return ownWords(MonitorRowStatusKind.NoProbeCanCheck);
     }
 
     if (MonitorFirstCheck.isStatusUnmeasured(monitor)) {

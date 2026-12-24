@@ -150,6 +150,107 @@ tests:
             mountPath: /etc/oneuptime/trusted-ca
             readOnly: true
 
+  # The browsers of the Node.js probe went through the probe's proxy, so a
+  # cluster with no other way out keeps its synthetic monitors (#16934).
+  - it: gives the browser-runner sidecar the probe's own proxy
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      probes.one.proxy.httpProxyUrl: http://probe-proxy.corp.example:8080
+      probes.one.proxy.httpsProxyUrl: http://probe-proxy.corp.example:8443
+      probes.one.proxy.noProxy: .corp.example
+      outboundProxy.httpsProxy: http://proxy.corp.example:3128
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[1].env
+          content:
+            name: HTTP_PROXY_URL
+            value: http://probe-proxy.corp.example:8080
+      - contains:
+          path: spec.template.spec.containers[1].env
+          content:
+            name: HTTPS_PROXY_URL
+            value: http://probe-proxy.corp.example:8443
+      - contains:
+          path: spec.template.spec.containers[1].env
+          content:
+            name: NO_PROXY
+            value: .corp.example
+      - notContains:
+          path: spec.template.spec.containers[1].env
+          content:
+            name: HTTPS_PROXY
+          any: true
+
+  - it: gives the browser-runner sidecar the chart's outbound proxy when the probe has none of its own
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      outboundProxy.httpsProxy: http://proxy.corp.example:3128
+      outboundProxy.httpProxy: http://proxy.corp.example:3128
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[1].env
+          content:
+            name: HTTPS_PROXY
+            value: http://proxy.corp.example:3128
+      - contains:
+          path: spec.template.spec.containers[1].env
+          content:
+            name: HTTP_PROXY
+            value: http://proxy.corp.example:3128
+
+  - it: gives the browser-runner sidecar a proxy that extraEnv takes from a Secret, and nothing else of extraEnv
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      probes.one.extraEnv:
+        - name: HTTPS_PROXY_URL
+          valueFrom:
+            secretKeyRef:
+              name: probe-proxy
+              key: url
+        - name: PROBE_CUSTOM_LABEL
+          value: "eu-1"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[1].env
+          content:
+            name: HTTPS_PROXY_URL
+            valueFrom:
+              secretKeyRef:
+                name: probe-proxy
+                key: url
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_CUSTOM_LABEL
+            value: "eu-1"
+      - notContains:
+          path: spec.template.spec.containers[1].env
+          content:
+            name: PROBE_CUSTOM_LABEL
+          any: true
+
+  - it: gives the browser-runner sidecar no proxy when none is set
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[1].env
+          content:
+            name: HTTPS_PROXY_URL
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[1].env
+          content:
+            name: HTTPS_PROXY
+          any: true
+
   - it: leaves runAsUser unset on browser-runner under platform.preset=openshift
     documentSelector:
       path: kind

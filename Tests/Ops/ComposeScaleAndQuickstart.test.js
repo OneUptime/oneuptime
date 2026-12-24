@@ -602,7 +602,13 @@ describe("5 & 6. Scale profiles and standalone quickstart structure", () => {
       expect(quickstart.services[ds].stop_grace_period).toBe("60s");
       expect(quickstart.services[ds].healthcheck).toBeDefined();
     }
-    for (const svc of ["app", "ingress", "probe-1", "global-runner"]) {
+    for (const svc of [
+      "app",
+      "ingress",
+      "probe-1",
+      "browser-runner",
+      "global-runner",
+    ]) {
       expect(quickstart.services[svc].stop_grace_period).toBe(
         svc === "app" ? "60s" : "30s",
       );
@@ -746,6 +752,7 @@ describeWithCompose(
         const rendered = JSON.parse(result.stdout);
         expect(Object.keys(rendered.services).sort()).toEqual([
           "app",
+          "browser-runner",
           "clickhouse",
           "global-runner",
           "ingress",

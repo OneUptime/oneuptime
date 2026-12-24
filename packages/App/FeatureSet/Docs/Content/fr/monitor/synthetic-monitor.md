@@ -284,9 +284,11 @@ Le script s'exécute dans un worker de navigateur, pas dans Node.js, et ne peut 
 
 Dépasser la limite de mémoire ou de stockage arrête cette exécution et supprime son profil temporaire. Les paramètres de sonde s'appliquent aux sondes auto-hébergées ; le chart Helm définit les mêmes valeurs par sonde (par exemple `syntheticMonitorScriptTimeoutInMs`).
 
-Sur une sonde avec une limite de mémoire, comme celle d'un conteneur, la sonde ajuste à cette limite la mémoire d'une exécution et les exécutions simultanées, chacune quand son paramètre est vide : elle garde 384 Mio pour elle-même, une exécution peut prendre le reste jusqu'à 1,5 Gio, et autant d'exécutions tournent en même temps qu'il en tient, jusqu'à 4. Une sonde limitée à 2 Gio fait une exécution à la fois, et une sonde à 7 Gio en fait quatre. Au démarrage, la sonde journalise ce qu'elle a choisi, et avertit quand une exécution reçoit moins de 1 Gio, car un navigateur prend généralement de 600 à 900 Mio, ou quand les valeurs que vous avez définies demandent plus de mémoire que la limite n'en laisse.
+Les navigateurs tournent dans un conteneur à côté de la sonde, `browser-runner`. Quand ce conteneur a une limite de mémoire, il ajuste à cette limite la mémoire d'une exécution et les exécutions simultanées, chacune quand son paramètre est vide : il garde 384 Mio pour lui-même, une exécution peut prendre le reste jusqu'à 1,5 Gio, et autant d'exécutions tournent en même temps qu'il en tient, jusqu'à 4. Limité à 2 Gio, il fait une exécution à la fois, et à 7 Gio quatre. Au démarrage, il journalise ce qu'il a choisi, et avertit quand une exécution reçoit moins de 1 Gio, car un navigateur prend généralement de 600 à 900 Mio, ou quand les valeurs que vous avez définies demandent plus de mémoire que la limite n'en laisse.
 
-Les navigateurs sont livrés dans l'image Docker de la sonde : une sonde auto-hébergée reçoit donc des navigateurs plus récents quand vous mettez son image à jour.
+Les navigateurs sont livrés dans l'image Docker `oneuptime/browser-runner` : une sonde auto-hébergée reçoit donc des navigateurs plus récents quand vous mettez cette image à jour.
+
+Docker Compose, the Helm chart and the probe's install script start a browser runner beside the probe. A probe you run another way needs one of its own: see [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors). On a probe you run yourself, set the limits above on both containers.
 
 ## Dépannage
 
@@ -302,8 +304,8 @@ Les écouteurs d'événements ne peuvent pas franchir la frontière d'isolation.
 **Afficher plus de détails** dans le résumé du moniteur montre « Page lorsque le script a expiré », la page où se trouvait le script quand son temps s'est écoulé. Pour que l'exécution échoue sur l'étape lente elle-même, avec une erreur explicite, attendez des éléments précis avec `page.waitForSelector(...)` et un `timeout` plus court que la limite du script lui-même.
 :::
 
-:::details Une sonde auto-hébergée indique que l'exécutable du navigateur est introuvable
-La sonde s'exécute hors de son image Docker, sans Chromium ni Firefox installés. Exécutez l'image de la sonde, ou installez les navigateurs sur cette machine.
+:::details Aucune sonde ne peut vérifier ce moniteur
+Aucune de ses sondes n'a de `browser-runner` qui réponde, ses vérifications ne s'exécutent donc pas. La page de la sonde dit pourquoi, sous **Auto-vérifications**. Avec Docker Compose, `npm start` démarre celui de `probe-1`. Une sonde que vous exécutez vous-même a besoin du sien : voir [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors).
 :::
 
 ## Prochaines étapes

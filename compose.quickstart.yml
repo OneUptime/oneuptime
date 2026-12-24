@@ -60,12 +60,12 @@
 #     reuse the persisted secrets automatically.
 #   - ClickHouse drop-in configs are embedded directly via Compose `configs:`
 #     `content:`, so no host config files need to be downloaded or mounted.
-#   - The probe runs customers' synthetic browser checks hardened as in the
-#     full install: every capability it does not need dropped, no new
-#     privileges, and the seccomp profile in compose.quickstart.seccomp.json,
-#     which lets Chromium keep its sandbox. Docker reads that profile from
-#     the folder this file is in: a start without it stops before any
-#     container is replaced.
+#   - `browser-runner` runs customers' synthetic browser checks for the probe,
+#     both hardened as in the full install: every capability they do not need
+#     dropped, no new privileges, and the seccomp profile in
+#     compose.quickstart.seccomp.json, which lets Chromium keep its sandbox.
+#     Docker reads that profile from the folder this file is in: a start
+#     without it stops before any container is replaced.
 #   - No datastore port is published on the host; only the ingress publishes
 #     ports 80 and 443 (configurable via ONEUPTIME_HTTP_PORT / STATUS_PAGE_HTTPS_PORT).
 
@@ -77,10 +77,10 @@ x-logging: &default-logging
 
 # >>> Written by Scripts/Install/GenerateQuickstart.js: do not change by hand.
 #
-# The settings of app, ingress, probe-1 and global-runner, as the full
-# install gives them (docker-compose.base.yml), each with the default it
-# gets from config.example.env, so a setting the guides name works in .env
-# here too. Change those files, then run
+# The settings of app, ingress, probe-1, browser-runner and global-runner,
+# as the full install gives them (docker-compose.base.yml), each with the
+# default it gets from config.example.env, so a setting the guides name
+# works in .env here too. Change those files, then run
 # `node ./Scripts/Install/GenerateQuickstart.js`.
 
 x-common-env: &common-env
@@ -741,7 +741,7 @@ x-probe-1-env: &probe-1-env
   PORT: "${GLOBAL_PROBE_1_PORT:-3874}"
   PROBE_ALLOW_PRIVATE_NETWORK_MONITORS: "${PROBE_ALLOW_PRIVATE_NETWORK_MONITORS:-false}"
   PROBE_BROWSER_RUNNER_KEY_FILE: "/run/oneuptime-browser-runner/key"
-  PROBE_BROWSER_RUNNER_URL: "http://127.0.0.1:4100"
+  PROBE_BROWSER_RUNNER_URL: "http://127.0.0.1:${GLOBAL_PROBE_1_BROWSER_RUNNER_PORT:-4100}"
   PROBE_CONFIG_ENV_PREFIX: "GLOBAL_PROBE_1"
   PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS: "${GLOBAL_PROBE_1_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS:-60000}"
   PROBE_DESCRIPTION: "${GLOBAL_PROBE_1_DESCRIPTION:-Global probe to monitor oneuptime resources}"
@@ -765,6 +765,19 @@ x-probe-1-env: &probe-1-env
   PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS: "${GLOBAL_PROBE_1_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS:-60000}"
   PROBE_SYSLOG_RECEIVER_ENABLED: "${GLOBAL_PROBE_1_SYSLOG_RECEIVER_ENABLED:-}"
   PROBE_SYSLOG_RECEIVER_PORT: "${GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT:-}"
+
+x-browser-runner-env: &browser-runner-env
+  BIND_HOST: "127.0.0.1"
+  HTTPS_PROXY_URL: "${GLOBAL_PROBE_1_HTTPS_PROXY_URL:-${GLOBAL_PROBE_1_PROXY_URL:-}}"
+  HTTP_PROXY_URL: "${GLOBAL_PROBE_1_HTTP_PROXY_URL:-${GLOBAL_PROBE_1_PROXY_URL:-}}"
+  NODE_EXTRA_CA_CERTS: "${TRUSTED_CA_CERTIFICATES_FILE:+/etc/oneuptime/trusted-ca-certificates.pem}"
+  NO_PROXY: "${GLOBAL_PROBE_1_NO_PROXY:-}"
+  PORT: "${GLOBAL_PROBE_1_BROWSER_RUNNER_PORT:-4100}"
+  PROBE_BROWSER_RUNNER_KEY_FILE: "/run/oneuptime-browser-runner/key"
+  PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED: "true"
+  PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY: "${GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY:-}"
+  PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES: "${GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_DISK_BYTES:-268435456}"
+  PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES: "${GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES:-}"
 
 x-global-runner-env: &global-runner-env
   DISABLE_TELEMETRY: "${DISABLE_TELEMETRY_FOR_RUNNER:-true}"
@@ -791,9 +804,9 @@ x-global-runner-env: &global-runner-env
 
 # >>> Mounts, written by Scripts/Install/GenerateQuickstart.js: do not change by hand.
 #
-# What the full install mounts from the server in app, ingress, probe-1
-# and global-runner (docker-compose.base.yml), from the folder this file
-# is in. Each service lists the ones it takes.
+# What the full install mounts from the server in app, ingress, probe-1,
+# browser-runner and global-runner (docker-compose.base.yml), from the
+# folder this file is in. Each service lists the ones it takes.
 
 # The file TRUSTED_CA_CERTIFICATES_FILE in .env names, read-only, where
 # NODE_EXTRA_CA_CERTS points (#12974): your own certificate authorities,
@@ -1213,8 +1226,8 @@ services:
     image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/probe:${APP_TAG:-release}
     restart: always
     stop_grace_period: 30s
-    # All the memory the probe may take, its synthetic checks' browsers too,
-    # which it fits to this limit. 0, when empty: no limit.
+    # The most memory the probe may take, and browser-runner below, which fits
+    # its checks' browsers to it. 0, when empty: no limit.
     mem_limit: ${GLOBAL_PROBE_1_MEMORY_LIMIT:-0}
     shm_size: ${GLOBAL_PROBE_1_SHM_SIZE:-512m}
     # As the full install's probe (docker-compose.base.yml): nonroot 65532:65532
@@ -1243,6 +1256,8 @@ services:
       # the ingress, by its name. The full install's probe uses the server's
       # network, and localhost.
       ONEUPTIME_URL: ${GLOBAL_PROBE_1_ONEUPTIME_URL:-http://ingress:7849}
+      # browser-runner by its name, too.
+      PROBE_BROWSER_RUNNER_URL: http://browser-runner:${GLOBAL_PROBE_1_BROWSER_RUNNER_PORT:-4100}
       # Rust probe reads secrets directly from *_FILE paths.
       REGISTER_PROBE_KEY_FILE: /run/oneuptime-agent-secrets/REGISTER_PROBE_KEY
       PROBE_KEY_FILE: /run/oneuptime-agent-secrets/GLOBAL_PROBE_1_KEY
@@ -1258,16 +1273,18 @@ services:
       start_period: 45s
     logging: *default-logging
 
-  # Optional isolated Chromium/Firefox browser runner for probe-1 synthetic
-  # monitors, off unless COMPOSE_PROFILES=browser-synthetics. Shares probe-1's
-  # network namespace so 127.0.0.1:4100 stays loopback-only.
+  # The browser runner: where probe-1's synthetic monitors run their scripts
+  # in Chromium and Firefox, as in the full install (docker-compose.base.yml).
+  # On this file's own network, where the probe reaches it by its name: in
+  # the probe's network namespace, a restart of the probe cut it off for good.
+  # No port of it is published, and it takes a check only with the key it
+  # writes at each start to the volume the two share.
   browser-runner:
     image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/browser-runner:${APP_TAG:-release}
-    profiles:
-      - browser-synthetics
     restart: always
     stop_grace_period: 30s
-    network_mode: "service:probe-1"
+    networks:
+      - oneuptime
     user: "65532:65532"
     mem_limit: ${GLOBAL_PROBE_1_MEMORY_LIMIT:-0}
     shm_size: ${GLOBAL_PROBE_1_SHM_SIZE:-512m}
@@ -1279,21 +1296,14 @@ services:
     depends_on:
       init-secrets:
         condition: service_completed_successfully
-      probe-1:
-        condition: service_started
     environment:
-      BIND_HOST: 127.0.0.1
-      PORT: "4100"
-      PROBE_BROWSER_RUNNER_KEY_FILE: /run/oneuptime-browser-runner/key
-      PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES: "${GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES:-}"
-      PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES: "${GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_DISK_BYTES:-268435456}"
-      PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED: "true"
-      NODE_EXTRA_CA_CERTS: "${TRUSTED_CA_CERTIFICATES_FILE:+/etc/oneuptime/trusted-ca-certificates.pem}"
+      <<: *browser-runner-env
+      BIND_HOST: 0.0.0.0
     volumes:
       - browser-runner-key:/run/oneuptime-browser-runner
       - *trusted-ca-certificates-file
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4100/healthz').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:' + (process.env.PORT || 4100) + '/healthz').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
       interval: 15s
       timeout: 5s
       retries: 5

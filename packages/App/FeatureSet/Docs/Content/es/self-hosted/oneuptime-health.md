@@ -834,23 +834,25 @@ El chart da `NET_RAW` a sus sondas. Un nivel de admisión de Pod Security o una 
 
 ### Navegador sintético de la sonda
 
-La sonda no puede ejecutar de forma fiable las comprobaciones sintéticas de navegador: falta Chromium o `/dev/shm` es demasiado pequeño para él.
+La sonda no puede ejecutar comprobaciones sintéticas de navegador, porque ningún `browser-runner` le responde. Los navegadores se ejecutan en un segundo contenedor junto a la sonda. El hallazgo dice qué encontró la sonda, y un monitor sintético que ninguna otra sonda comprueba no se comprueba hasta que responda.
 
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs -- probe-1
-sh Scripts/Install/WithConfig.sh docker compose exec probe-1 df -h /dev/shm
+npm run ps
+npm run logs -- browser-runner
 ```
 
-La imagen de sonda de OneUptime incluye Chromium. Da a la sonda al menos 512 MiB de memoria compartida: `GLOBAL_PROBE_1_SHM_SIZE` (o `GLOBAL_PROBE_2_SHM_SIZE`) en `config.env`, `512m` si está vacío. Luego ejecuta `npm start`.
+`npm start` inicia `browser-runner` junto a `probe-1`: ejecútalo cuando la lista no tenga ninguno. Cuando el registro diga que el puerto 4100 está en uso, pon en `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT`, en `config.env`, un puerto libre y luego ejecuta `npm start`. Una sonda que ejecutes tú, o `probe-2`, necesita uno propio: consulta [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors).
 @tab Kubernetes
 ```bash
-kubectl exec deploy/my-oneuptime-probe-one -- df -h /dev/shm
+kubectl logs deploy/my-oneuptime-probe-one -c browser-runner --tail=200
 ```
 
-El chart monta un `/dev/shm` en memoria del tamaño de `probes.<name>.syntheticMonitorSharedMemorySizeLimit`, `512Mi` si está vacío: auméntalo si las comprobaciones se quedan sin memoria compartida y luego ejecuta `helm upgrade`. Usa la imagen de sonda que distribuye OneUptime, que incluye Chromium.
+El chart ejecuta `browser-runner` en el pod de cada sonda. Cuando el pod no tiene ese contenedor, `probes.<name>.browserRunner.enabled` es `false` en tus valores de Helm: ponlo en `true` y luego ejecuta `helm upgrade`. Una sonda que ejecutes tú necesita uno propio: consulta [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors).
 :::
+
+A probe older than 18.8 runs the browsers itself. Update it, or give it Chromium and at least 512 MiB of `/dev/shm`.
 
 ### Estado de réplicas de la sonda
 
@@ -881,7 +883,7 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=200
 
 Define estos ajustes en tus valores de Helm y luego ejecuta `helm upgrade`:
 
-- Comprobaciones sintéticas en espera: aumenta `probes.<name>.syntheticMonitorMaxConcurrency`, y `probes.<name>.resources.limits.memory` en proporción, unos 1,5 GiB por cada una. La sonda ejecuta a la vez tantas como quepan en su límite de memoria, hasta 4: mientras el límite la restrinja a menos, auméntalo.
+- Comprobaciones sintéticas en espera: aumenta `probes.<name>.syntheticMonitorMaxConcurrency`, y `probes.<name>.browserRunner.resources.limits.memory` en proporción, unos 1,5 GiB por cada una. La sonda ejecuta a la vez tantas como quepan en su límite de memoria, hasta 4: mientras el límite la restrinja a menos, auméntalo.
 - Sondeos de dispositivos en espera: aumenta `probes.<name>.networkDevicePollConcurrency`.
 - Falta de CPU: aumenta `probes.<name>.resources.requests.cpu`, y con él su límite de CPU si tiene uno.
 :::

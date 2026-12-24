@@ -282,6 +282,7 @@ fn says_when_the_next_monitor_comes_due() {
         monitors: vec![json!({}), json!({})],
         monitor_probe_ids: vec![],
         synthetic_claimed: 1,
+        checked_again: vec![],
         withheld_reports: vec![],
         handed_out: vec![],
     };

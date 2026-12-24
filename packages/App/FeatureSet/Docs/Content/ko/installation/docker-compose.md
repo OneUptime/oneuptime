@@ -21,7 +21,7 @@ flowchart TB
     subgraph Server["서버"]
         Ingress["ingress"]
         App["app"]
-        Probe["probe-1"]
+        Probe["probe-1,<br/>browser-runner"]
         Runner["global-runner"]
         subgraph Data["데이터 저장소"]
             direction LR
@@ -49,6 +49,7 @@ flowchart TB
 | `ingress` | `oneuptime/nginx` | 포트 80과 443으로 들어오는 모든 트래픽을 받아 앱으로 라우팅합니다. OneUptime이 인증서를 관리할 때 HTTPS를 제공합니다. |
 | `app` | `oneuptime/app` | 대시보드, API, 상태 페이지, 텔레메트리 수집, 백그라운드 워커. |
 | `probe-1` | `oneuptime/probe` | 모니터의 검사를 실행하는 글로벌 프로브. 호스트의 네트워크를 사용합니다. |
+| `browser-runner` | `oneuptime/browser-runner` | The browsers `probe-1` runs synthetic monitors in, Chromium and Firefox. Nothing but `probe-1` reaches it. A probe you run yourself needs one of its own: see [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors). |
 | `global-runner` | `oneuptime/runner` | 모든 프로젝트의 런북 JavaScript 단계와 OneUptime AI의 코드 수정을 실행하는, 함께 제공되는 글로벌 Runner. |
 | `postgres` | `postgres:17` | 구성과 상태: 모니터, 인시던트, 사용자. `postgres` 볼륨에 저장됩니다. |
 | `clickhouse` | `clickhouse/clickhouse-server:26.7.38.18` | 텔레메트리: 로그, 메트릭, 트레이스, 예외. `clickhouse` 볼륨에 저장됩니다. |
@@ -91,6 +92,7 @@ Docker는 OneUptime의 데이터베이스를 데이터 루트인 `/var/lib/docke
 | 4317 | `ingress` | `ONEUPTIME_OTLP_GRPC_PORT` | OpenTelemetry 익스포터와 자체 프록시에서 오는, TLS 없는 gRPC를 통한 OTLP. 닫으려면 설정을 비워 두세요. [gRPC로 OTLP 보내기](#grpc로-otlp-보내기)를 참고하세요. |
 | 5400 | `postgres` | `DATABASE_PUBLISHED_PORT` | `npm run backup`과 `restore.sh`가 서버 자체에서 PostgreSQL에 접근하게 합니다. `127.0.0.1`에만 게시됩니다. |
 | 3874 | `probe-1` | `GLOBAL_PROBE_1_PORT` | 프로브 자체의 서버. 서버 바깥에서는 필요하지 않습니다. |
+| 4100 | `browser-runner` | `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT` | Where `probe-1` hands it synthetic checks, on `127.0.0.1` only. When another program holds the port, `npm start` says so: set this to a free one. |
 | 5140(UDP 및 TCP) | `probe-1` | `GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT` | 네트워크 디바이스에서 오는 syslog. [네트워크 이벤트](/docs/monitor/network-events)를 참고하세요. |
 | 2055, 4739, 6343(UDP) | `probe-1` | `GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT`, `GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT`, `GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT` | 네트워크 디바이스에서 오는 NetFlow, IPFIX, sFlow. [네트워크 트래픽](/docs/monitor/network-traffic)을 참고하세요. |
 | 162(UDP) | `probe-1` | `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT` | SNMP 트랩. 프로브에는 1024 미만 포트에 대한 권한이 없으므로 대부분의 서버에서 이 포트를 열 수 없습니다. `1162`처럼 1024보다 큰 포트를 설정하고 디바이스의 트랩을 그곳으로 보내세요. [네트워크 장치 모니터](/docs/monitor/network-device-monitor)를 참고하세요. |
@@ -148,7 +150,7 @@ curl -fsSLO https://oneuptime.com/compose.quickstart.yml -O https://oneuptime.co
 docker compose -f compose.quickstart.yml up -d
 ```
 
-첫 실행 시 `init-secrets`가 무작위 256비트 시크릿을 영구 Docker 볼륨에 생성해 재시작 시 자동으로 재사용되며, ClickHouse 설정도 Compose 파일 안에 직접 포함되어 있습니다. 프로브는 합성 모니터의 브라우저를 전체 설치와 같이 잠근 상태로 실행하며, 그 seccomp 프로필은 `compose.quickstart.seccomp.json`에 있습니다. 이 파일을 같은 폴더에 두세요. 없으면 시작은 아무것도 바꾸기 전에 멈춥니다.
+첫 실행 시 `init-secrets`가 무작위 256비트 시크릿을 영구 Docker 볼륨에 생성해 재시작 시 자동으로 재사용되며, ClickHouse 설정도 Compose 파일 안에 직접 포함되어 있습니다. `browser-runner` 서비스는 합성 모니터의 브라우저를 전체 설치와 같이 잠근 상태로 실행하며, 그 seccomp 프로필은 `compose.quickstart.seccomp.json`에 있습니다. 이 파일을 같은 폴더에 두세요. 없으면 시작은 아무것도 바꾸기 전에 멈춥니다.
 
 사용자 지정 `HOST`, HTTPS, 포트, 이메일 또는 직접 만든 시크릿을 사용하려면 `compose.quickstart.yml` 옆에 표준 `.env` 파일을 두고 `docker compose -f compose.quickstart.yml up -d`를 다시 실행하세요. [`config.example.env`](https://github.com/OneUptime/oneuptime/blob/release/config.example.env)에 있는 앱, 인그레스, 프로브, 러너의 설정은 모두 그곳에서 작동하며, 기본값도 전체 설치와 같습니다. `$`나 `#`가 들어간 값은 `GLOBAL_EMAIL_SMTP_PASSWORD='p@ss$word #1'`처럼 작은따옴표로 감싸세요. 감싸지 않으면 Compose는 `$`를 변수의 시작으로, `#`를 주석의 시작으로 읽습니다.
 
@@ -1295,7 +1297,7 @@ MQTT_INGEST_ENABLED=false
 | `GLOBAL_RUNNER_REPLICAS=0` | `global-runner` 서비스가 시작되지 않습니다. 이 서비스는 런북과 OneUptime AI의 코드 수정만 사용합니다. |
 | `MQTT_INGEST_ENABLED=false` | IoT 기기가 데이터를 보내는 MQTT 리스너가 꺼집니다. |
 
-여섯 개의 서비스는 계속 실행됩니다: `ingress`, `app`, `probe-1`, `postgres`, `clickhouse`, `valkey`. ClickHouse는 남습니다. 모니터가 결과와 로그를 여기에 보관하기 때문입니다. Kubernetes에서는 Helm values에 `products.onThisServer: monitoring-and-status-pages`, `telemetry.disableIngestion: true`, `globalRunner.enabled: false`를 설정합니다.
+여섯 개의 서비스는 계속 실행됩니다: `ingress`, `app`, `probe-1`, `browser-runner`, `postgres`, `clickhouse`. ClickHouse는 남습니다. 모니터가 결과와 로그를 여기에 보관하기 때문입니다. Kubernetes에서는 Helm values에 `products.onThisServer: monitoring-and-status-pages`, `telemetry.disableIngestion: true`, `globalRunner.enabled: false`를 설정합니다.
 
 **필요한 것.** 릴리스 18.3.0을 Docker Compose로 실행하고, 4코어 서버처럼 각 서비스를 같은 CPU 코어 4개로 제한해 측정했습니다. 메모리는 `docker stats`가 보고하는 값으로, 30초 간격으로 다섯 번 잰 값의 평균입니다.
 
@@ -1325,9 +1327,9 @@ Docker의 메모리가 16 GB 미만인 서버에서는 `npm start`가 ClickHouse
 | --- | --- | --- | --- |
 | `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse(바이트) | 1/3 | 1024 MB |
 | `VALKEY_MAX_MEMORY` | Valkey | 1/16 | 256 MB |
-| `GLOBAL_PROBE_1_MEMORY_LIMIT` | `probe-1` 전체: 프로브 자체와 합성 실행의 브라우저 | — | 2048 MB |
+| `GLOBAL_PROBE_1_MEMORY_LIMIT` | `probe-1`과 `browser-runner` 각각: 프로브 자체와 합성 실행의 브라우저 | — | 2048 MB |
 
-`GLOBAL_PROBE_1_MEMORY_LIMIT`는 설정되는 모든 서버에서 2048 MB입니다. 프로브와 1.5 GiB까지의 합성 실행 한 번이 들어갈 크기이므로, `probe-1`은 합성 실행을 한 번에 하나씩 하며 시작할 때 로그에 그렇게 남깁니다. 실행 한 번의 브라우저는 보통 600에서 900 MiB이고 실행하는 동안에만 메모리를 쓰므로, 이 제한은 5분의 4에 포함되지 않습니다. `config.env`에 `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY` 또는 `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES`가 설정되어 있는 동안 `npm start`는 `probe-1`에 제한을 주지 않으며, 시작할 때마다 그렇게 알립니다. 릴리스 18.3.0 이하의 `config.env`는 이 값을 `4`와 `1610612736`으로 설정하는데, 각각 최대 1.5 GiB인 실행 네 개를 동시에 하는 것이라 2048 MB에 들어가지 않습니다. 제한이 설정되게 하려면 둘 다 비우세요.
+`GLOBAL_PROBE_1_MEMORY_LIMIT`는 설정되는 모든 서버에서 2048 MB입니다. `browser-runner`에 1.5 GiB까지의 합성 실행 한 번이 들어갈 크기이므로, `probe-1`은 합성 실행을 한 번에 하나씩 하며, `browser-runner`는 시작할 때 로그에 그렇게 남깁니다. 실행 한 번의 브라우저는 보통 600에서 900 MiB이고 실행하는 동안에만 메모리를 쓰므로, 이 제한은 5분의 4에 포함되지 않습니다. `config.env`에 `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY` 또는 `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES`가 설정되어 있는 동안 `npm start`는 `probe-1`에 제한을 주지 않으며, 시작할 때마다 그렇게 알립니다. 릴리스 18.3.0 이하의 `config.env`는 이 값을 `4`와 `1610612736`으로 설정하는데, 각각 최대 1.5 GiB인 실행 네 개를 동시에 하는 것이라 2048 MB에 들어가지 않습니다. 제한이 설정되게 하려면 둘 다 비우세요.
 
 `npm start`는 비어 있거나 없는 설정을 채우고, 직접 설정한 값은 유지합니다. 비운 설정은 다음 시작 때 다시 크기가 정해집니다. 16 GB 이상이면 아무것도 설정하지 않으며, 각 서비스가 자체 기본값을 유지합니다. 저사양 RAM 오버레이에서도 아무것도 설정하지 않습니다. 이 오버레이가 모든 컨테이너를 직접 제한하기 때문입니다. 이 설정이 생기기 전의 설치에는 `config.env`에 `VALKEY_MAX_MEMORY=2gb`가 있으며 `npm start`는 이를 유지합니다. 제한의 합이 메모리에 비해 너무 많다고 알리면 그 설정을 비우세요.
 
@@ -1340,7 +1342,7 @@ ClickHouse는 제한을 넘게 될 쿼리를 거부하고, 가득 찬 Valkey는 
 | 설정 | 제한 대상 | 메모리 중 비율 | 최소 |
 | --- | --- | --- | --- |
 | `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse(바이트) | 85% 중 나머지 | 1024 MB |
-| `GLOBAL_PROBE_1_MEMORY_LIMIT` | `probe-1` 전체: 프로브 자체와 합성 실행의 브라우저 | 1/8 | 2048 MB |
+| `GLOBAL_PROBE_1_MEMORY_LIMIT` | `probe-1`과 `browser-runner` 각각: 프로브 자체와 합성 실행의 브라우저 | 1/8 | 2048 MB |
 
 16 GB 서버에서 모든 계층을 복제본 두 개로 실행하면 제한의 합은 메모리의 85%가 됩니다. `probe-1`은 16 GB 서버에서 합성 실행을 한 번에 하나, 32 GB에서 두 개, 64 GB에서 네 개 실행합니다. `WORKER_REPLICAS`, `CRITICAL_WORKER_REPLICAS` 또는 `TELEMETRY_WRITER_REPLICAS`로 복제본을 더 실행해 제한의 합이 메모리의 10분의 9를 넘으면, `npm start`가 낮춰야 할 설정을 알려 줍니다. 16 GB 이상인 서버에서 오버레이를 빼면 `npm start`가 자신이 기록한 제한을 비웁니다.
 

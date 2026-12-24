@@ -194,6 +194,7 @@ pub(super) async fn probe_alive(
 ) -> Result<Response, Response> {
     let (probe, data) = state.authorize_json_request(&headers, peer, &body).await?;
     let now = Utc::now();
+    no_browser::follow_up_check_in(&state, &probe, &data, now);
     // Fire-and-forget: never block /alive on Postgres or Valkey persistence (#14027).
     state
         .heartbeat_stores
@@ -574,6 +575,8 @@ pub(super) async fn monitor_list(
             );
         }
     }
+
+    no_browser::follow_up_claim(&state, &claim.checked_again).await;
 
     if !claim.monitors.is_empty() {
         // How late each monitor was handed out, past the time its interval made it due.

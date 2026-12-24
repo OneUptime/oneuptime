@@ -21,7 +21,7 @@ flowchart TB
     subgraph Server["سرور شما"]
         Ingress["ingress"]
         App["app"]
-        Probe["probe-1"]
+        Probe["probe-1,<br/>browser-runner"]
         Runner["global-runner"]
         subgraph Data["مخازن داده"]
             direction LR
@@ -49,6 +49,7 @@ flowchart TB
 | `ingress` | `oneuptime/nginx` | همهٔ ترافیک را روی پورت‌های ۸۰ و ۴۴۳ می‌گیرد و به برنامه می‌فرستد. وقتی OneUptime گواهی را مدیریت می‌کند، HTTPS ارائه می‌دهد. |
 | `app` | `oneuptime/app` | داشبورد، API، صفحه‌های وضعیت، دریافت تله‌متری و کارگرهای پس‌زمینه. |
 | `probe-1` | `oneuptime/probe` | یک پراب سراسری که بررسی‌های مانیتورهای شما را اجرا می‌کند. از شبکهٔ میزبان استفاده می‌کند. |
+| `browser-runner` | `oneuptime/browser-runner` | The browsers `probe-1` runs synthetic monitors in, Chromium and Firefox. Nothing but `probe-1` reaches it. A probe you run yourself needs one of its own: see [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors). |
 | `global-runner` | `oneuptime/runner` | Runner سراسری همراه، که گام‌های JavaScript رانبوک‌ها و اصلاح‌های کد OneUptime AI را برای همه پروژه‌ها اجرا می‌کند. |
 | `postgres` | `postgres:17` | پیکربندی و وضعیت: مانیتورها، رخدادها، کاربران. در ولوم `postgres` ذخیره می‌شود. |
 | `clickhouse` | `clickhouse/clickhouse-server:26.7.38.18` | تله‌متری: لاگ‌ها، متریک‌ها، تریس‌ها و استثناها. در ولوم `clickhouse` ذخیره می‌شود. |
@@ -91,6 +92,7 @@ Docker پایگاه‌های دادهٔ OneUptime را زیر ریشهٔ داد�
 | ۴۳۱۷ | `ingress` | `ONEUPTIME_OTLP_GRPC_PORT` | OTLP روی gRPC بدون TLS، از صادرکننده‌های OpenTelemetry و از پراکسی خودتان. برای بستن آن، این تنظیم را خالی بگذارید. [فرستادن OTLP روی gRPC](#فرستادن-otlp-روی-grpc) را ببینید. |
 | ۵۴۰۰ | `postgres` | `DATABASE_PUBLISHED_PORT` | به `npm run backup` و `restore.sh` اجازه می‌دهد از خود سرور به PostgreSQL برسند. این پورت فقط روی `127.0.0.1` منتشر شده است. |
 | ۳۸۷۴ | `probe-1` | `GLOBAL_PROBE_1_PORT` | سرور خود پراب. هیچ چیز بیرون از سرور به آن نیاز ندارد. |
+| 4100 | `browser-runner` | `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT` | Where `probe-1` hands it synthetic checks, on `127.0.0.1` only. When another program holds the port, `npm start` says so: set this to a free one. |
 | ۵۱۴۰، UDP و TCP | `probe-1` | `GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT` | syslog از دستگاه‌های شبکهٔ شما. [رویدادهای شبکه](/docs/monitor/network-events) را ببینید. |
 | ۲۰۵۵، ۴۷۳۹ و ۶۳۴۳، UDP | `probe-1` | `GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT`، `GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT`، `GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT` | NetFlow، IPFIX و sFlow از دستگاه‌های شبکهٔ شما. [ترافیک شبکه](/docs/monitor/network-traffic) را ببینید. |
 | ۱۶۲، UDP | `probe-1` | `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT` | SNMP trapها. پراب دسترسی لازم برای پورتی زیر ۱۰۲۴ را ندارد، پس روی بیشتر سرورها نمی‌تواند این پورت را باز کند: پورتی بالای ۱۰۲۴، مانند `1162`، تنظیم کنید و trapهای دستگاه‌هایتان را به آنجا بفرستید. [مانیتور دستگاه شبکه](/docs/monitor/network-device-monitor) را ببینید. |
@@ -148,7 +150,7 @@ curl -fsSLO https://oneuptime.com/compose.quickstart.yml -O https://oneuptime.co
 docker compose -f compose.quickstart.yml up -d
 ```
 
-در نخستین اجرا، `init-secrets` رازهای تصادفی ۲۵۶ بیتی را در ولوم‌های ماندگار Docker می‌سازد تا در راه‌اندازی‌های بعدی خودکار دوباره به کار بروند و پیکربندی ClickHouse مستقیماً در فایل Compose تعبیه شده است. پراب مرورگرهای مانیتورهای مصنوعی شما را مانند نصب کامل، محدودشده اجرا می‌کند و پروفایل seccomp آن در `compose.quickstart.seccomp.json` است: آن را در همان پوشه نگه دارید، وگرنه اجرا پیش از آنکه چیزی را تغییر دهد متوقف می‌شود.
+در نخستین اجرا، `init-secrets` رازهای تصادفی ۲۵۶ بیتی را در ولوم‌های ماندگار Docker می‌سازد تا در راه‌اندازی‌های بعدی خودکار دوباره به کار بروند و پیکربندی ClickHouse مستقیماً در فایل Compose تعبیه شده است. سرویس `browser-runner` مرورگرهای مانیتورهای مصنوعی شما را مانند نصب کامل، محدودشده اجرا می‌کند و پروفایل seccomp آن در `compose.quickstart.seccomp.json` است: آن را در همان پوشه نگه دارید، وگرنه اجرا پیش از آنکه چیزی را تغییر دهد متوقف می‌شود.
 
 برای تنظیم `HOST` دلخواه، HTTPS، پورت‌ها، ایمیل یا رازهای خودتان، یک فایل استاندارد `.env` کنار `compose.quickstart.yml` بگذارید و دوباره `docker compose -f compose.quickstart.yml up -d` را اجرا کنید. هر تنظیمی که [`config.example.env`](https://github.com/OneUptime/oneuptime/blob/release/config.example.env) برای برنامه، ingress، پراب و Runner دارد آنجا کار می‌کند، با همان پیش‌فرضی که در نصب کامل دارد. مقداری را که `$` یا `#` دارد در علامت نقل‌قول تکی بگذارید، مانند `GLOBAL_EMAIL_SMTP_PASSWORD='p@ss$word #1'`: بدون آن‌ها، Compose علامت `$` را آغاز یک متغیر و `#` را آغاز یک توضیح می‌خواند.
 
@@ -1295,7 +1297,7 @@ MQTT_INGEST_ENABLED=false
 | `GLOBAL_RUNNER_REPLICAS=0` | سرویس `global-runner` اجرا نمی‌شود. فقط رانبوک‌ها و اصلاح‌های کد OneUptime AI از آن استفاده می‌کنند. |
 | `MQTT_INGEST_ENABLED=false` | شنونده‌های MQTT که دستگاه‌های IoT به آن‌ها داده می‌فرستند خاموش می‌شوند. |
 
-شش سرویس همچنان اجرا می‌شوند: `ingress`، `app`، `probe-1`، `postgres`، `clickhouse` و `valkey`. ClickHouse می‌ماند، چون مانیتورها نتیجه‌ها و لاگ‌هایشان را در آن نگه می‌دارند. روی Kubernetes، `products.onThisServer: monitoring-and-status-pages`، `telemetry.disableIngestion: true` و `globalRunner.enabled: false` را در values Helm خود تنظیم کنید.
+شش سرویس همچنان اجرا می‌شوند: `ingress`، `app`، `probe-1`، `browser-runner`، `postgres` و `clickhouse`. ClickHouse می‌ماند، چون مانیتورها نتیجه‌ها و لاگ‌هایشان را در آن نگه می‌دارند. روی Kubernetes، `products.onThisServer: monitoring-and-status-pages`، `telemetry.disableIngestion: true` و `globalRunner.enabled: false` را در values Helm خود تنظیم کنید.
 
 **چه چیزی لازم دارد.** روی نسخهٔ 18.3.0 با Docker Compose اندازه‌گیری شد، هر سرویس محدود به همان ۴ هستهٔ CPU، مانند سروری با ۴ هسته. حافظه همان است که `docker stats` گزارش می‌کند، میانگین پنج خوانش با فاصلهٔ ۳۰ ثانیه:
 
@@ -1325,9 +1327,9 @@ MQTT_INGEST_ENABLED=false
 | --- | --- | --- | --- |
 | `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse، بر حسب بایت | ۱/۳ | ۱۰۲۴ MB |
 | `VALKEY_MAX_MEMORY` | Valkey | ۱/۱۶ | ۲۵۶ MB |
-| `GLOBAL_PROBE_1_MEMORY_LIMIT` | کل `probe-1`: خود پراب و مرورگرهای اجراهای مصنوعی‌اش | — | ۲۰۴۸ MB |
+| `GLOBAL_PROBE_1_MEMORY_LIMIT` | `probe-1` و `browser-runner`، هر کدام جداگانه: خود پراب و مرورگرهای اجراهای مصنوعی‌اش | — | ۲۰۴۸ MB |
 
-`GLOBAL_PROBE_1_MEMORY_LIMIT` روی هر سروری که تنظیم شود ۲۰۴۸ MB است: جا برای پراب و یک اجرای مصنوعی تا ۱٫۵ GiB، پس `probe-1` اجراهای مصنوعی‌اش را یکی‌یکی انجام می‌دهد، و لاگ آن هنگام راه‌اندازی همین را می‌گوید. این محدودیت جزو آن چهار پنجم نیست، چون مرورگر هر اجرا، معمولاً ۶۰۰ تا ۹۰۰ MiB، فقط تا وقتی اجرا ادامه دارد حافظه می‌گیرد. تا وقتی `config.env` مقدار `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY` یا `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` را تعیین کند، `npm start` هیچ محدودیتی به `probe-1` نمی‌دهد و در هر راه‌اندازی همین را می‌گوید: یک `config.env` از نسخهٔ 18.3.0 یا قدیمی‌تر آن‌ها را `4` و `1610612736` می‌گذارد، یعنی چهار اجرای همزمان هر کدام تا ۱٫۵ GiB، که در ۲۰۴۸ MB جا نمی‌شود. هر دو را خالی کنید تا محدودیت تنظیم شود.
+`GLOBAL_PROBE_1_MEMORY_LIMIT` روی هر سروری که تنظیم شود ۲۰۴۸ MB است: جا در `browser-runner` برای یک اجرای مصنوعی تا ۱٫۵ GiB، پس `probe-1` اجراهای مصنوعی‌اش را یکی‌یکی انجام می‌دهد، و لاگ `browser-runner` هنگام راه‌اندازی همین را می‌گوید. این محدودیت جزو آن چهار پنجم نیست، چون مرورگر هر اجرا، معمولاً ۶۰۰ تا ۹۰۰ MiB، فقط تا وقتی اجرا ادامه دارد حافظه می‌گیرد. تا وقتی `config.env` مقدار `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY` یا `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` را تعیین کند، `npm start` هیچ محدودیتی به `probe-1` نمی‌دهد و در هر راه‌اندازی همین را می‌گوید: یک `config.env` از نسخهٔ 18.3.0 یا قدیمی‌تر آن‌ها را `4` و `1610612736` می‌گذارد، یعنی چهار اجرای همزمان هر کدام تا ۱٫۵ GiB، که در ۲۰۴۸ MB جا نمی‌شود. هر دو را خالی کنید تا محدودیت تنظیم شود.
 
 `npm start` تنظیمی را که خالی است یا وجود ندارد پر می‌کند، و مقداری را که خودتان گذاشته‌اید نگه می‌دارد: تنظیمی که خالی‌اش کنید در اجرای بعدی دوباره اندازه‌گذاری می‌شود. با ۱۶ GB یا بیشتر هیچ‌کدام را تنظیم نمی‌کند، و هر سرویس پیش‌فرض خودش را نگه می‌دارد. با هم‌پوشان کم‌حافظه هم هیچ‌کدام را تنظیم نمی‌کند، چون آن هم‌پوشان خودش هر کانتینر را محدود می‌کند. نصبی که از پیش از این تنظیمات مانده، `VALKEY_MAX_MEMORY=2gb` را در `config.env` دارد، که `npm start` نگهش می‌دارد: وقتی می‌گوید محدودیت‌ها روی هم سهم زیادی از حافظه می‌شوند، آن تنظیم را خالی کنید.
 
@@ -1340,7 +1342,7 @@ ClickHouse پرس‌وجویی را که آن را از محدودیتش فرا�
 | تنظیم | چه چیزی را محدود می‌کند | سهم از حافظه | دست‌کم |
 | --- | --- | --- | --- |
 | `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse، بر حسب بایت | باقی‌ماندهٔ ۸۵٪ | ۱۰۲۴ MB |
-| `GLOBAL_PROBE_1_MEMORY_LIMIT` | کل `probe-1`: خود پراب و مرورگرهای اجراهای مصنوعی‌اش | ۱/۸ | ۲۰۴۸ MB |
+| `GLOBAL_PROBE_1_MEMORY_LIMIT` | `probe-1` و `browser-runner`، هر کدام جداگانه: خود پراب و مرورگرهای اجراهای مصنوعی‌اش | ۱/۸ | ۲۰۴۸ MB |
 
 روی سروری با ۱۶ GB که هر لایه با دو رونوشت خود اجرا می‌شود، محدودیت‌ها روی هم ۸۵٪ حافظه می‌شوند. `probe-1` روی سرور ۱۶ GB هر بار یک اجرای مصنوعی انجام می‌دهد، روی ۳۲ GB دو تا هم‌زمان، و روی ۶۴ GB چهار تا. وقتی `WORKER_REPLICAS`، `CRITICAL_WORKER_REPLICAS` یا `TELEMETRY_WRITER_REPLICAS` رونوشت‌های بیشتری اجرا کند و محدودیت‌ها را از نه‌دهم حافظه فراتر ببرد، `npm start` تنظیمی را که باید پایین بیاورید نام می‌برد. اگر روی سروری با ۱۶ GB یا بیشتر هم‌پوشان را بردارید، `npm start` محدودیت‌هایی را که نوشته بود خالی می‌کند.
 

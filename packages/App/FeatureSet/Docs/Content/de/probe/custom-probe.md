@@ -156,7 +156,9 @@ Jede Einrichtung startet die Sonde aus dem Image des Releases, das dieses OneUpt
 
 Ohne Host-Netzwerk, wie im Kubernetes-Deployment oben oder mit Docker in einem Bridge-Netzwerk, verlassen die Prüfungen der Sonde den Rechner über die eigene Adresse des Hosts, die die Sonde aus ihrem Container heraus nicht sehen kann. `PROBE_HOST_IP_ADDRESSES` teilt ihr diese Adresse mit, damit [Sicherheitsereignisse](/docs/telemetry/security-events) die Abfragen, Erkennungsscans und Monitorprüfungen der Sonde als ihre eigene Arbeit erkennt. Das Kubernetes-Deployment setzt sie aus `status.hostIPs`, das beide Adressen eines Dual-Stack-Knotens enthält; unter Kubernetes vor 1.29 verwenden Sie `status.hostIP`. In einem Docker-Bridge-Netzwerk geben Sie die Adresse des Hosts selbst an, etwa `-e PROBE_HOST_IP_ADDRESSES=192.168.1.20`.
 
-Das Kubernetes-Deployment setzt außerdem `enableServiceLinks: false`. Sonst gibt Kubernetes der Sonde eine Variable für jeden Service in ihrem Namespace, und einer namens `redis`, `database` oder `clickhouse` gibt ihr einen Wert wie `REDIS_PORT=tcp://10.96.12.7:6379` unter dem Namen einer OneUptime-Einstellung: Die Sonde ignoriert ihn und schreibt das in ihr Log. Mit ihrem Speicherlimit von 2Gi führt die Sonde eine synthetische Prüfung nach der anderen aus: [Synthetische Überwachung](/docs/monitor/synthetic-monitor) sagt, was mehr gleichzeitige Prüfungen brauchen. Kubernetes startet die Sonde neu, wenn `/status/live` nicht mehr antwortet, und zählt sie als bereit, sobald `/status/ready` sagt, dass sie mit OneUptime verbunden ist.
+Das Kubernetes-Deployment setzt außerdem `enableServiceLinks: false`. Sonst gibt Kubernetes der Sonde eine Variable für jeden Service in ihrem Namespace, und einer namens `redis`, `database` oder `clickhouse` gibt ihr einen Wert wie `REDIS_PORT=tcp://10.96.12.7:6379` unter dem Namen einer OneUptime-Einstellung: Die Sonde ignoriert ihn und schreibt das in ihr Log. Kubernetes startet die Sonde neu, wenn `/status/live` nicht mehr antwortet, und zählt sie als bereit, sobald `/status/ready` sagt, dass sie mit OneUptime verbunden ist.
+
+This runs every kind of monitor but synthetic ones. For those the probe needs a browser runner beside it, which the install script starts too: see [Run synthetic monitors](#run-synthetic-monitors).
 
 ### Prüfen, ob sie sich verbindet
 
@@ -176,11 +178,149 @@ Monitore, die Sonden nicht prüfen (Manuell, Eingehende Anfrage, Eingehende E-Ma
 > [!TIP]
 > Eine Sonde, die private Adressen wie `http://10.0.0.5/health` prüfen soll, braucht `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true`. Sonden lehnen private Adressen ab, bis Sie sie erlauben: siehe [Zugriff auf private Netzwerke](/docs/self-hosted/private-network-access). Wenn Sie keine passive Syslog- oder Flow-Erfassung auf Host-Ports benötigen, setzen Sie `PROBE_SYSLOG_RECEIVER_ENABLED=false` und `PROBE_NETFLOW_RECEIVER_ENABLED=false` (oder nutzen Sie das `/install/probe`-Skript Ihres Servers, das sie standardmäßig deaktiviert).
 
+## Run synthetic monitors
+
+The probe has no browsers of its own. [Synthetic monitors](/docs/monitor/synthetic-monitor) run in a second container beside it, the browser runner (`oneuptime/browser-runner`), which holds Chromium and Firefox. Without one, the probe checks every other kind of monitor, but a synthetic monitor that no other probe checks is not checked at all: its page says so, and its owners are told once. The install script starts a browser runner beside the probe. Set the probe up the other ways like this:
+
+:::tabs
+@tab Docker
+Start the browser runner:
+
+```bash
+docker run --name oneuptime-browser-runner --network host --restart unless-stopped \
+  --user 65532:65532 \
+  -v oneuptime-browser-runner-key:/run/oneuptime-browser-runner \
+  -d oneuptime/browser-runner:{{PROBE_IMAGE_TAG}}
+```
+
+Then remove the probe with `docker rm -f oneuptime-probe`, and run it again with three more lines:
+
+```bash
+docker run --name oneuptime-probe --network host --restart unless-stopped \
+  -v oneuptime-browser-runner-key:/run/oneuptime-browser-runner:ro \
+  -e PROBE_BROWSER_RUNNER_URL=http://127.0.0.1:4100 \
+  -e PROBE_BROWSER_RUNNER_KEY_FILE=/run/oneuptime-browser-runner/key \
+  -e PROBE_KEY=<probe-key> \
+  -e PROBE_ID=<probe-id> \
+  -e ONEUPTIME_URL=https://oneuptime.com \
+  -e PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false \
+  -d oneuptime/probe:{{PROBE_IMAGE_TAG}}
+```
+@tab Docker Compose
+```yaml title="docker-compose.yml"
+services:
+  oneuptime-probe:
+    image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
+    container_name: oneuptime-probe
+    environment:
+      - PROBE_KEY=<probe-key>
+      - PROBE_ID=<probe-id>
+      - ONEUPTIME_URL=https://oneuptime.com
+      - PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=false
+      - PROBE_BROWSER_RUNNER_URL=http://127.0.0.1:4100
+      - PROBE_BROWSER_RUNNER_KEY_FILE=/run/oneuptime-browser-runner/key
+    volumes:
+      - browser-runner-key:/run/oneuptime-browser-runner:ro
+    network_mode: host
+    restart: unless-stopped
+
+  browser-runner:
+    image: oneuptime/browser-runner:{{PROBE_IMAGE_TAG}}
+    user: "65532:65532"
+    volumes:
+      - browser-runner-key:/run/oneuptime-browser-runner
+    network_mode: host
+    restart: unless-stopped
+
+volumes:
+  browser-runner-key:
+```
+
+Then start both with `docker compose up -d`.
+@tab Kubernetes
+Add the browser runner to the probe's pod in `oneuptime-probe.yaml`, and these lines to the probe's own container:
+
+```yaml title="oneuptime-probe.yaml"
+spec:
+  template:
+    spec:
+      containers:
+        - name: oneuptime-probe
+          env:
+            - name: PROBE_BROWSER_RUNNER_URL
+              value: "http://127.0.0.1:4100"
+            - name: PROBE_BROWSER_RUNNER_KEY_FILE
+              value: "/run/oneuptime-browser-runner/key"
+          volumeMounts:
+            - name: browser-runner-key
+              mountPath: /run/oneuptime-browser-runner
+              readOnly: true
+        - name: browser-runner
+          image: oneuptime/browser-runner:{{PROBE_IMAGE_TAG}}
+          securityContext:
+            runAsUser: 65532
+            runAsGroup: 65532
+          resources:
+            requests:
+              memory: 256Mi
+            limits:
+              memory: 2Gi
+          volumeMounts:
+            - name: browser-runner-key
+              mountPath: /run/oneuptime-browser-runner
+      volumes:
+        - name: browser-runner-key
+          emptyDir:
+            medium: Memory
+```
+
+Wenden Sie sie dann mit `kubectl apply -f oneuptime-probe.yaml` an. Mit seinem Speicherlimit von 2Gi führt `browser-runner` eine synthetische Prüfung nach der anderen aus: [Synthetische Überwachung](/docs/monitor/synthetic-monitor#grenzen) sagt, was mehr Prüfungen gleichzeitig brauchen.
+@tab install.sh
+Das Installationsskript startet beide. Für eine Sonde, die vor OneUptime 18.8 installiert wurde, führen Sie `install.sh` mit derselben ID und demselben Schlüssel erneut aus: Es fügt den `browser-runner` hinzu und behält die Einstellungen in der `.env` der Sonde.
+:::
+
+The browser runner listens on `127.0.0.1` only, and takes a check only with the key it writes to the shared folder each time it starts, so nothing but the probe uses it. It runs as the probe's user, `65532`, so that the probe can read the key.
+
+Belegt ein anderes Programm Port 4100, wie auf einem Server, auf dem OneUptime selbst läuft, setzen Sie `PORT` am `browser-runner` auf einen freien Port und denselben Port in `PROBE_BROWSER_RUNNER_URL`. Das Installationsskript nimmt `PROBE_BROWSER_RUNNER_PORT`. Geht die Sonde [über einen Proxy](#über-einen-proxy-verbinden), geben Sie dem `browser-runner` dieselben `HTTP_PROXY_URL`, `HTTPS_PROXY_URL` und `NO_PROXY`: Auch seine Browser gehen über den Proxy.
+
+:::details A second global probe on Docker Compose
+Docker Compose starts one browser runner, for `probe-1`. If you run `probe-2` of `docker-compose.base.yml` too, give it one of its own in `docker-compose.override.yml`, then run `npm start`:
+
+```yaml title="docker-compose.override.yml"
+services:
+  probe-2:
+    image: oneuptime/probe:${APP_TAG}
+    extends:
+      file: ./docker-compose.base.yml
+      service: probe-2
+    environment:
+      PROBE_BROWSER_RUNNER_URL: http://127.0.0.1:4101
+      PROBE_BROWSER_RUNNER_KEY_FILE: /run/oneuptime-browser-runner/key
+    volumes:
+      - browser-runner-2-key:/run/oneuptime-browser-runner
+
+  browser-runner-2:
+    image: oneuptime/browser-runner:${APP_TAG}
+    extends:
+      file: ./docker-compose.base.yml
+      service: browser-runner
+    environment:
+      PORT: 4101
+    volumes:
+      - browser-runner-2-key:/run/oneuptime-browser-runner
+
+volumes:
+  browser-runner-2-key:
+```
+:::
+
 ## Eine Sonde aktualisieren
 
 Eine Sonde betreibt das Release des Images, aus dem sie gestartet wurde. Um sie zu aktualisieren, starten Sie sie mit derselben Sonden-ID und demselben Schlüssel erneut aus dem Image des Releases, das OneUptime betreibt, `oneuptime/probe:{{PROBE_IMAGE_TAG}}`. Das Image `oneuptime/probe:release` ist immer das neueste Release, das neuer sein kann als ein selbst gehostetes OneUptime.
 
 Eine Sonde eines Servers, der dem stabilen Kanal folgt, kann stattdessen `oneuptime/probe:stable` betreiben, das neueste stabile Release: siehe [Release-Kanäle](/docs/installation/upgrading#release-kanäle).
+
+The [browser runner](#run-synthetic-monitors) beside a probe comes from the same release: update `oneuptime/browser-runner` with the probe, in the same way. `update.sh` updates both.
 
 :::tabs
 @tab Docker
@@ -422,7 +562,10 @@ Die Sonde liest ihre Einstellungen beim Start aus ihrer Umgebung: Ändern Sie ei
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | Wiederholungen nach dem ersten Versuch einer fehlgeschlagenen Monitorprüfung, wenn ein Schritt keine eigene Anzahl setzt, also bis zu 4 Versuche. `0` schaltet Wiederholungen aus. |
 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | Frist für die Prüfung eines Monitors, nach der die Prüfung aufgegeben und im nächsten Zyklus wiederholt wird. Der Standard wächst, wenn das Zeitlimit für synthetische Skripte erhöht wird, damit ein Skript nie abgeschnitten wird. |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Zeitlimit für Skripte synthetischer Monitore, in Millisekunden. |
-| `PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED` | `false` | Auf `true` setzen, damit Chromium in synthetischen Monitoren in seiner eigenen Sandbox läuft. Schalten Sie es nur ein, wenn der Container der Sonde mit einem seccomp-Profil läuft, das die Sandbox erlaubt, etwa dem von Playwright: ohne ein solches kann Chromium nicht starten. Solange es aus ist, schreibt die Sonde beim Start eine Warnung ins Log. |
+| `PROBE_BROWSER_RUNNER_URL` | none | Where the probe's browser runner answers, such as `http://127.0.0.1:4100`. Without it, the probe runs no synthetic monitors. See [Run synthetic monitors](#run-synthetic-monitors). |
+| `PROBE_BROWSER_RUNNER_KEY_FILE` | none | The file the browser runner writes its key to. The probe sends the key with each check. |
+| `PROBE_BROWSER_RUNNER_KEY` | none | The key itself, for a probe and a browser runner that share no folder: set the same one on both. |
+| `PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED` | `false` | Eine Einstellung von `browser-runner`: dort auf `true` setzen, damit Chromium in synthetischen Monitoren in seiner eigenen Sandbox läuft. Schalten Sie es nur ein, wenn dessen Container mit einem seccomp-Profil läuft, das die Sandbox erlaubt, etwa dem von Playwright: ohne ein solches kann Chromium nicht starten. Solange es aus ist, schreibt `browser-runner` beim Start eine Warnung ins Log. |
 | `PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE` | `16` | Maximale Anzahl synthetischer Monitor-Ausführungen, die auf dieser Sonde auf einen freien Browser-Platz warten, bevor sie keine weiteren mehr abruft, mindestens 1. Standardmäßig das Vierfache der synthetischen Parallelität der Sonde (mindestens 4). |
 | `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Zeitlimit für Skripte von Custom-Code-Monitoren, in Millisekunden. |
 | `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` | `false` | Auf `true` setzen, damit Website-, API-, External-Status-Page- und Custom-Code-Monitore auf dieser Sonde private Adressen erreichen dürfen. Siehe [Zugriff auf private Netzwerke](/docs/self-hosted/private-network-access). |

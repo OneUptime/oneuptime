@@ -284,9 +284,11 @@ Das Skript läuft in einem Browser-Worker, nicht in Node.js, und kann keine eige
 
 Wird die Speicher- oder Datenträgergrenze überschritten, wird diese Ausführung beendet und ihr temporäres Profil entfernt. Die Sondeneinstellungen gelten für selbst gehostete Sonden; das Helm-Chart setzt dieselben Werte pro Sonde (zum Beispiel `syntheticMonitorScriptTimeoutInMs`).
 
-Bei einer Sonde mit Speichergrenze, etwa der eines Containers, passt die Sonde den Speicher für einen Lauf und die gleichzeitigen Läufe an diese Grenze an, jeweils wenn die Einstellung dafür leer ist: Sie behält 384 MiB für sich, ein Lauf darf den Rest bis zu 1,5 GiB nutzen, und es laufen so viele gleichzeitig, wie hineinpassen, höchstens 4. Eine Sonde mit einer Grenze von 2 GiB führt einen Lauf nach dem anderen aus, eine mit 7 GiB vier gleichzeitig. Beim Start protokolliert die Sonde, was sie gewählt hat, und warnt, wenn ein Lauf weniger als 1 GiB bekommt, da ein Browser meist 600 bis 900 MiB braucht, oder wenn die von Ihnen gesetzten Werte mehr Speicher brauchen, als die Grenze übrig lässt.
+Die Browser laufen in einem Container neben der Sonde, `browser-runner`. Hat er eine Speichergrenze, passt er den Speicher für einen Lauf und die gleichzeitigen Läufe an diese Grenze an, jeweils wenn die Einstellung dafür leer ist: Er behält 384 MiB für sich, ein Lauf darf den Rest bis zu 1,5 GiB nutzen, und es laufen so viele gleichzeitig, wie hineinpassen, höchstens 4. Mit einer Grenze von 2 GiB führt er einen Lauf nach dem anderen aus, mit 7 GiB vier gleichzeitig. Beim Start protokolliert er, was er gewählt hat, und warnt, wenn ein Lauf weniger als 1 GiB bekommt, da ein Browser meist 600 bis 900 MiB braucht, oder wenn die von Ihnen gesetzten Werte mehr Speicher brauchen, als die Grenze übrig lässt.
 
-Die Browser sind im Docker-Image der Sonde enthalten, eine selbst gehostete Sonde bekommt neuere Browser also, wenn Sie ihr Image aktualisieren.
+Die Browser sind im Docker-Image `oneuptime/browser-runner` enthalten, eine selbst gehostete Sonde bekommt neuere Browser also, wenn Sie dieses Image aktualisieren.
+
+Docker Compose, the Helm chart and the probe's install script start a browser runner beside the probe. A probe you run another way needs one of its own: see [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors). On a probe you run yourself, set the limits above on both containers.
 
 ## Fehlerbehebung
 
@@ -302,8 +304,8 @@ Event-Listener können die Isolationsgrenze nicht überqueren. Verwenden Sie `pa
 **Weitere Details anzeigen** in der Zusammenfassung des Monitors zeigt „Seite, als das Skript das Zeitlimit überschritt“: die Seite, auf der das Skript war, als seine Zeit ablief. Damit der Lauf mit einem klaren Fehler an dem Schritt fehlschlägt, der langsam ist, warten Sie mit `page.waitForSelector(...)` auf bestimmte Elemente, mit einem `timeout`, das kürzer ist als die Grenze des Skripts selbst.
 :::
 
-:::details Eine selbst gehostete Sonde meldet, die ausführbare Browserdatei sei nicht gefunden worden
-Die Sonde läuft außerhalb ihres Docker-Images, ohne installiertes Chromium oder Firefox. Führen Sie das Image der Sonde aus oder installieren Sie die Browser auf dieser Maschine.
+:::details Keine Sonde kann diesen Monitor prüfen
+Keine seiner Sonden hat einen `browser-runner`, der antwortet, daher laufen seine Prüfungen nicht. Die Seite der Sonde sagt unter **Selbstprüfungen**, warum. Mit Docker Compose startet `npm start` den von `probe-1`. Eine Sonde, die Sie selbst betreiben, braucht einen eigenen: siehe [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors).
 :::
 
 ## Nächste Schritte

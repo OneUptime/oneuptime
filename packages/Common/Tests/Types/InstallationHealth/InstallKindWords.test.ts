@@ -145,6 +145,35 @@ const ENVIRONMENT_SETTING: RegExp = /^[A-Z][A-Z0-9_]*(=.*)?$/;
 
 const ENGLISH: Translator = createTranslator(undefined, "en");
 
+// A probe whose browser runner does not answer (#16934).
+const WITHOUT_A_BROWSER: ProbeFleetDiagnosticsSummary = {
+  probes: [
+    {
+      probeId: "33333333-3333-4333-8333-333333333333",
+      probeName: "Probe-1",
+      replicas: [
+        parseProbeReplicaDiagnostics({
+          instanceId: "a",
+          hostname: "a",
+          reportedAt: "2026-12-03T12:00:00.000Z",
+          playwrightReady: false,
+          playwrightError: "The browser runner did not answer.",
+        })!,
+      ],
+      evaluation: {
+        replicaCount: 1,
+        healthyReplicaCount: 0,
+        unhealthyReplicaCount: 1,
+        issues: [],
+        issueCountsByKind: { [ProbeReplicaIssueKind.PlaywrightNotReady]: 1 },
+      },
+    },
+  ],
+  totalReplicaCount: 1,
+  unhealthyReplicaCount: 1,
+  issueCountsByKind: { [ProbeReplicaIssueKind.PlaywrightNotReady]: 1 },
+};
+
 function facts(
   overrides: Partial<InstallationHealthFacts> = {},
 ): InstallationHealthFacts {
@@ -223,6 +252,7 @@ function facts(
       isOnCallCallsInUse: true,
       readAt: EARLIER,
     },
+    probeFleetDiagnostics: WITHOUT_A_BROWSER,
     ...overrides,
   };
 }
@@ -504,6 +534,8 @@ describe("OneUptime Health's fixes", () => {
         InstallationHealthFindingId.PostgresDisk,
         // #12773: VALKEY_APPEND_ONLY=yes, or the chart's Valkey persistence.
         InstallationHealthFindingId.ValkeyRestarted,
+        // #16934: the browser-runner service, or the probe pod's sidecar.
+        InstallationHealthFindingId.ProbePlaywrightUnavailable,
       ].sort(),
     );
   });
@@ -844,6 +876,7 @@ const QUICKSTART_WORDED: Array<InstallationHealthFindingId> = [
   InstallationHealthFindingId.TwilioCallbacksRefused,
   InstallationHealthFindingId.TwilioCallbacksNotReaching,
   InstallationHealthFindingId.ValkeyRestarted,
+  InstallationHealthFindingId.ProbePlaywrightUnavailable,
   // Words for the quickstart alone: every other install reads those for both.
   InstallationHealthFindingId.UpgradeStuck,
   InstallationHealthFindingId.StartupMigrationFailed,
@@ -1340,6 +1373,7 @@ describe("OneUptime Health on the standalone quickstart (#13059)", () => {
         InstallationHealthFindingId.DatabaseTlsUnverified,
         InstallationHealthFindingId.TwilioCallbacksRefused,
         InstallationHealthFindingId.TwilioCallbacksNotReaching,
+        InstallationHealthFindingId.ProbePlaywrightUnavailable,
         InstallationHealthFindingId.StartupMigrationFailed,
         InstallationHealthFindingId.DatabaseNewerThanApp,
         InstallationHealthFindingId.ClickhouseDisk,

@@ -1132,6 +1132,63 @@ describe("MonitorOverviewPresentationUtil hero", () => {
     });
   });
 
+  it("a synthetic monitor whose probes have no browser says that nothing checks it, and why", () => {
+    const reason: string = "The browser runner did not answer.";
+    const flags: MonitorOverviewPresentationInput["probeFlags"] = {
+      isNoProbeEnabled: false,
+      isAllProbesDisconnected: false,
+      noProbeCanCheckReason: reason,
+    };
+    const unchecked: MonitorOverviewPresentation = build(
+      running(MonitorType.SyntheticMonitor, { probeFlags: flags }),
+    );
+
+    expect(unchecked.tone).toBe("danger");
+    expect(unchecked.badge).toEqual({
+      text: "No Probe Can Check",
+      tone: "danger",
+    });
+    expect(unchecked.headline.text).toBe("No probe can check this monitor");
+    expect(unchecked.explanation).toContain(
+      "The status shown is the last one recorded.",
+    );
+    expect(unchecked.explanation).toContain(reason);
+    expect(unchecked.callToAction).toEqual({
+      text: "Check probes",
+      linkKey: "probes",
+    });
+
+    // A probe that is off, or gone, is what to look at first.
+    for (const [probeFlags, badge] of [
+      [{ ...flags, isNoProbeEnabled: true }, "No Probe Enabled"],
+      [{ ...flags, isAllProbesDisconnected: true }, "Probes Disconnected"],
+    ] as Array<[MonitorOverviewPresentationInput["probeFlags"], string]>) {
+      expect(
+        build(running(MonitorType.SyntheticMonitor, { probeFlags })).badge.text,
+      ).toBe(badge);
+    }
+
+    // Paused as well: the badge beside "Paused" still says it.
+    const paused: MonitorOverviewPresentation = build(
+      running(MonitorType.SyntheticMonitor, {
+        probeFlags: flags,
+        pause: {
+          isDisabled: true,
+          byManualIncident: false,
+          byScheduledMaintenance: false,
+        },
+      }),
+    );
+
+    expect(
+      paused.secondaryBadges.map(
+        (badge: MonitorOverviewPresentation["badge"]) => {
+          return badge.text;
+        },
+      ),
+    ).toContain("No Probe Can Check");
+  });
+
   it('unknown probes never produce "No probes are attached"', () => {
     for (const flags of [
       { isNoProbeEnabled: true, isAllProbesDisconnected: false },

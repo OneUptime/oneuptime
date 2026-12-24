@@ -834,23 +834,25 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=200
 
 ### プローブ シンセティックブラウザ
 
-プローブが合成モニターのブラウザーチェックを確実に実行できません: Chromium がないか、`/dev/shm` が小さすぎます。
+`browser-runner` が応答しないため、プローブは合成モニターのブラウザーチェックを実行できません。ブラウザーはプローブの隣の 2 つ目のコンテナーで動きます。検出結果にはプローブが見つけた理由が示されます。ほかにチェックするプローブがない合成モニターは、応答があるまでチェックされません。
 
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs -- probe-1
-sh Scripts/Install/WithConfig.sh docker compose exec probe-1 df -h /dev/shm
+npm run ps
+npm run logs -- browser-runner
 ```
 
-OneUptime のプローブのイメージには Chromium が入っています。プローブに少なくとも 512 MiB の共有メモリを与えます: `config.env` の `GLOBAL_PROBE_1_SHM_SIZE` (または `GLOBAL_PROBE_2_SHM_SIZE`) で、空なら `512m` です。その後 `npm start` を実行します。
+`npm start` は `probe-1` の隣に `browser-runner` を起動します。一覧にない場合は実行してください。ログにポート 4100 が使用中と出ている場合は、`config.env` の `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT` を空いているポートに設定してから `npm start` を実行します。自分で動かしているプローブや `probe-2` には、それ専用のものが必要です。[Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors) を参照してください。
 @tab Kubernetes
 ```bash
-kubectl exec deploy/my-oneuptime-probe-one -- df -h /dev/shm
+kubectl logs deploy/my-oneuptime-probe-one -c browser-runner --tail=200
 ```
 
-チャートは、メモリを使う `/dev/shm` を `probes.<name>.syntheticMonitorSharedMemorySizeLimit` (空なら `512Mi`) のサイズでマウントします: チェックで共有メモリが足りなくなる場合はそれを引き上げてから、`helm upgrade` を実行します。Chromium が入っている、OneUptime が提供するプローブのイメージを使ってください。
+チャートは各プローブの Pod で `browser-runner` を動かします。Pod にこのコンテナーがない場合、Helm の values で `probes.<name>.browserRunner.enabled` が `false` になっています。`true` に設定してから `helm upgrade` を実行します。自分で動かしているプローブには、それ専用のものが必要です。[Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors) を参照してください。
 :::
+
+A probe older than 18.8 runs the browsers itself. Update it, or give it Chromium and at least 512 MiB of `/dev/shm`.
 
 ### プローブレプリカのヘルス
 
@@ -881,7 +883,7 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=200
 
 Helm の values でこれらを設定してから、`helm upgrade` を実行します:
 
-- 合成チェックが待機中: `probes.<name>.syntheticMonitorMaxConcurrency` を引き上げ、それに合わせて `probes.<name>.resources.limits.memory` を一つあたり約 1.5 GiB 分引き上げます。プローブはメモリの上限に収まる数だけ、最大 4 まで同時に実行します: 上限がそれより少なく抑えている間は、上限を引き上げてください。
+- 合成チェックが待機中: `probes.<name>.syntheticMonitorMaxConcurrency` を引き上げ、それに合わせて `probes.<name>.browserRunner.resources.limits.memory` を一つあたり約 1.5 GiB 分引き上げます。プローブはメモリの上限に収まる数だけ、最大 4 まで同時に実行します: 上限がそれより少なく抑えている間は、上限を引き上げてください。
 - デバイスのポーリングが待機中: `probes.<name>.networkDevicePollConcurrency` を引き上げます。
 - CPU 不足: `probes.<name>.resources.requests.cpu` を引き上げ、CPU の上限がある場合はそれも一緒に引き上げます。
 :::

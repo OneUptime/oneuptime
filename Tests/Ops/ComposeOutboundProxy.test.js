@@ -126,6 +126,16 @@ describe("docker-compose.base.yml", () => {
       "GLOBAL_PROBE_1_HTTPS_PROXY_URL",
     );
   });
+
+  test("probe-1's proxy reaches its synthetic monitors' browsers, which run in browser-runner (#16934)", () => {
+    const { services } = readCompose("docker-compose.base.yml");
+
+    for (const name of ["HTTP_PROXY_URL", "HTTPS_PROXY_URL", "NO_PROXY"]) {
+      expect(services["browser-runner"].environment[name]).toBe(
+        services["probe-1"].environment[name],
+      );
+    }
+  });
 });
 
 describe("config.example.env", () => {

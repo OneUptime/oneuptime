@@ -2490,8 +2490,19 @@ export const INSTALLATION_HEALTH_WORDS: Readonly<
       "Probe {{probe}} cannot reliably run synthetic browser checks: {{reason}}",
     ),
     fix: translationKey(
-      "Verify Chromium is installed under PLAYWRIGHT_BROWSERS_PATH and ensure /dev/shm is at least 512 MiB.",
+      "Synthetic checks run in the oneuptime/browser-runner container beside the probe: start it, set PROBE_BROWSER_RUNNER_URL on the probe to its address, and read its log if it does not answer. A probe older than 18.8 runs the browsers itself and needs at least 512 MiB of /dev/shm.",
     ),
+    fixOn: {
+      [ServerInstallKind.DockerCompose]: translationKey(
+        "Synthetic checks run in the browser-runner container, which npm start starts beside probe-1. Run npm start, and read its log with npm run logs -- browser-runner. A probe you run yourself needs a browser-runner container of its own, at the address in its PROBE_BROWSER_RUNNER_URL.",
+      ),
+      [ServerInstallKind.Kubernetes]: translationKey(
+        "Synthetic checks run in the browser-runner container of the probe's pod. Keep browserRunner.enabled true under the probe in the Helm values, and read its log with kubectl logs <pod> -c browser-runner. A probe you run yourself needs a browser-runner container of its own, at the address in its PROBE_BROWSER_RUNNER_URL.",
+      ),
+      [ServerInstallKind.DockerComposeQuickstart]: translationKey(
+        "Synthetic checks run in the browser-runner container, which compose.quickstart.yml starts beside the probe. If your copy of the file has none, download compose.quickstart.yml and compose.quickstart.seccomp.json again, then run docker compose -f compose.quickstart.yml up -d. Read its log with docker compose -f compose.quickstart.yml logs browser-runner.",
+      ),
+    },
   },
   [InstallationHealthFindingId.ProbeReplicaDegraded]: {
     title: translationKey("Probe replica health"),
@@ -6478,7 +6489,7 @@ export default class InstallationHealthUtil {
           affected.devShmFreeBytes < 128 * 1024 * 1024
             ? `/dev/shm has only ${InstallationHealthUtil.formatBytes(affected.devShmFreeBytes)} free.`
             : "Playwright Chromium browser runtime is not ready.");
-        const words: { title: string; words: string; fix: string } =
+        const words: { title: string; words: string } =
           INSTALLATION_HEALTH_WORDS[
             InstallationHealthFindingId.ProbePlaywrightUnavailable
           ];
@@ -6489,7 +6500,10 @@ export default class InstallationHealthUtil {
             level: InstallationHealthLevel.Warn,
             title: words.title,
             words: words.words,
-            fix: words.fix,
+            fix: InstallationHealthUtil.getFix(
+              InstallationHealthFindingId.ProbePlaywrightUnavailable,
+              facts.installKind,
+            ),
             values: {
               probe: probeName,
               reason: reason,
