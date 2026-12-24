@@ -248,6 +248,7 @@ impl PrivateUserInvitations for IdentityPrivateUserInvitations {
                 status_page_delivery,
                 sso_projects: Vec::new(),
                 has_more_sso_projects: false,
+                language: None,
             })
             .await;
     }
