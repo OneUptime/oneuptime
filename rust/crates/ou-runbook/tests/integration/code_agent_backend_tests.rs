@@ -8,12 +8,15 @@ use axum::{
     routing::post,
     Json, Router,
 };
+use futures::future::try_join_all;
 use ou_runbook::{
     is_same_server_redirect, CodeAgentError, CodeAgentServer, CodeFixBackendClient, LlmCallOptions,
-    ModelCallFailure,
+    ModelCallFailure, OpenPullRequestRequest, RecordPullRequestRequest,
 };
 use serde_json::json;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use url::Url;
@@ -311,6 +314,81 @@ async fn an_answer_cut_off_on_its_way_fails_the_call() -> TestResult {
         error.starts_with("backend API error: reading response from /api/ai-agent/alive: "),
         "{error}"
     );
+    Ok(())
+}
+
+/// What a finished code fix is lost without.
+const LAST_REQUESTS: [&str; 3] = ["open", "record", "report"];
+
+/// Sends `request` to a OneUptime that answers it with `first`, and takes it the next time:
+/// whether it arrived, and how often it was sent.
+async fn sent_to_a_server_answering(
+    first: String,
+    request: &str,
+) -> Result<(bool, usize), Box<dyn std::error::Error>> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = format!("http://{}", listener.local_addr()?);
+    let sent = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&sent);
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            if read_request(&mut socket).await.is_err() {
+                continue;
+            }
+            let answer = if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                first.clone()
+            } else {
+                answered_with("200 OK")
+            };
+            let _ = socket.write_all(answer.as_bytes()).await;
+            let _ = socket.shutdown().await;
+        }
+    });
+    let client = CodeFixBackendClient::new(&address, "agent-1", "key-1")?;
+    let has_arrived = match request {
+        "open" => client
+            .open_pull_request(&OpenPullRequestRequest::default())
+            .await
+            .is_ok(),
+        "record" => client
+            .record_pull_request(&RecordPullRequestRequest::default())
+            .await
+            .is_ok(),
+        _ => client
+            .update_task_status_report("task-1", "Completed", None, &[], &[], None)
+            .await
+            .is_ok(),
+    };
+    Ok((has_arrived, sent.load(Ordering::SeqCst)))
+}
+
+fn answered_with(status: &str) -> String {
+    format!("HTTP/1.1 {status}\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{{}}")
+}
+
+#[tokio::test]
+async fn what_ends_a_code_fix_is_sent_again_until_oneuptime_answers() -> TestResult {
+    let lost_on_its_way = "HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\n{\"success\"".to_string();
+    let no_answers = [
+        String::new(),
+        lost_on_its_way,
+        answered_with("408 Request Timeout"),
+        answered_with("429 Too Many Requests"),
+        answered_with("500 Internal Server Error"),
+        answered_with("502 Bad Gateway"),
+        answered_with("503 Service Unavailable"),
+    ];
+    let refusals = ["400 Bad Request", "403 Forbidden", "404 Not Found"].map(answered_with);
+    for (answers, expected) in [(&no_answers[..], (true, 2)), (&refusals[..], (false, 1))] {
+        let every_request = answers.iter().flat_map(|answer| {
+            LAST_REQUESTS.map(|request| sent_to_a_server_answering(answer.clone(), request))
+        });
+        let outcomes = try_join_all(every_request).await?;
+        assert_eq!(
+            outcomes,
+            vec![expected; answers.len() * LAST_REQUESTS.len()]
+        );
+    }
     Ok(())
 }
 
