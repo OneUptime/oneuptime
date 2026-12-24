@@ -32,6 +32,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
+mod many_ports;
 mod not_read;
 
 type TestError = Box<dyn Error + Send + Sync>;

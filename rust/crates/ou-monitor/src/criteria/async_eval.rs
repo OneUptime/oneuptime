@@ -242,23 +242,34 @@ pub(super) async fn judge_criteria_async(
     input: &AsyncCriteriaEvalInput<'_>,
 ) -> Result<JudgedCriteria, NotJudged> {
     let criteria = input.criteria;
-    let filters: Vec<&Map<String, Value>> = criteria
-        .get("filters")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_object)
-        .collect();
-    let filter_condition = match text_of(criteria, "filterCondition") {
+    let filters = criteria.get("filters").and_then(Value::as_array);
+    let filters = filters.into_iter().flatten().filter_map(Value::as_object);
+    let mut judged = Vec::new();
+    for filter in filters {
+        judged.push((filter, judge_filter_async(ctx, input, filter).await?));
+    }
+    Ok(sum_up(
+        criteria,
+        text_of(criteria, "filterCondition"),
+        judged,
+    ))
+}
+
+/// What a list of filters of a criteria comes to, by the judgement of each of them.
+pub(super) fn sum_up(
+    criteria: &Map<String, Value>,
+    condition: &str,
+    filters: Vec<(&Map<String, Value>, CheckJudgement)>,
+) -> JudgedCriteria {
+    let filter_condition = match condition {
         "Any" => "Any".to_string(),
         _ => "All".to_string(),
     };
-
-    let mut filter_results = Vec::with_capacity(filters.len());
+    let filter_count = filters.len();
+    let mut filter_results = Vec::with_capacity(filter_count);
     let mut met_findings: Vec<String> = Vec::new();
     let mut unread_count = 0;
-    for filter in &filters {
-        let judgement = judge_filter_async(ctx, input, filter).await?;
+    for (filter, judgement) in filters {
         unread_count += usize::from(judgement.is_unread);
         if judgement.is_met {
             met_findings.push(judgement.message.clone());
@@ -277,7 +288,7 @@ pub(super) async fn judge_criteria_async(
             .first()
             .map(|finding| FeedMarkdown::template(&["", ""], &[MarkdownArg::Text(finding)]))
             .map(MarkdownText::into_string)
-    } else if filters.is_empty() || met_findings.len() < filters.len() {
+    } else if filter_count == 0 || met_findings.len() < filter_count {
         None
     } else {
         let items: Vec<MarkdownText> = met_findings
@@ -295,7 +306,7 @@ pub(super) async fn judge_criteria_async(
     // With "Any", one more filter that is met is enough; with "All", every other one has to be.
     let is_undecided = summary_text.is_none()
         && unread_count > 0
-        && (filter_condition == "Any" || met_findings.len() + unread_count == filters.len());
+        && (filter_condition == "Any" || met_findings.len() + unread_count == filter_count);
     let result = MonitorEvaluationCriteriaResult {
         criteria_id: stored_id(criteria.get("id")),
         criteria_name: criteria
@@ -307,12 +318,12 @@ pub(super) async fn judge_criteria_async(
         message: summary_text.clone().unwrap_or_default(),
         filters: filter_results,
     };
-    Ok(JudgedCriteria {
+    JudgedCriteria {
         finding: summary_text,
         result,
         is_undecided,
         has_recovered: false,
-    })
+    }
 }
 
 /// Full asynchronous step evaluator supporting all monitor types, ClickHouse
