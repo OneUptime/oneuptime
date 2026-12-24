@@ -670,6 +670,10 @@ fn flatten_attributes_and_nested(
             insert_flattened_any_value(&mut map, &mut nested, key, &kv.value, 0);
         }
     }
+    for kv in record_attrs {
+        insert_flattened_any_value(&mut map, &mut nested, kv.key.clone(), &kv.value, 0);
+    }
+    // Last, so that no attribute of a record stands for its scope.
     if let Some(sc) = scope {
         if !sc.name.is_empty() {
             map.insert("scope.name".to_string(), sc.name.clone());
@@ -681,9 +685,6 @@ fn flatten_attributes_and_nested(
             let key = format!("scope.{}", kv.key);
             insert_flattened_any_value(&mut map, &mut nested, key, &kv.value, 0);
         }
-    }
-    for kv in record_attrs {
-        insert_flattened_any_value(&mut map, &mut nested, kv.key.clone(), &kv.value, 0);
     }
     (map, nested)
 }
