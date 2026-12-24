@@ -3,7 +3,7 @@
 //!
 //! Mirrors `ExceptionGrouping.ts`, `ExceptionSanitizer.ts`,
 //! `KeyedExceptionFingerprint.ts`, and `Telemetry/Utils/Exception.ts`:
-//! - Uses linear-time `regex-automata` for all sanitization passes.
+//! - Node's own patterns, matched as JavaScript matches them, in time linear in the text.
 //! - Frame normalization: last 3 path segments, `>=6`-char hex build content
 //!   hashes stripped, `4+`-digit runs collapsed to `<n>`, recursion dedup, max
 //!   50 frames.
@@ -37,22 +37,26 @@ pub(super) use crate::pipelines::{
 };
 pub(super) use crate::sent_values;
 pub(super) use crate::stack_trace_parser::{
-    clamp_str, detect_mobile_app_fault, looks_like_stack_trace, parse_log_error_header,
+    detect_mobile_app_fault, is_in_app_to_node, looks_like_stack_trace, parse_log_error_header,
     parse_stack_trace_all_languages, serialize_parsed_frames, to_readable_metrickit_stack_trace,
     MobileAppFaultKind, LOG_EVENT_NAME_ATTRIBUTE, MAX_EXTRACTED_MESSAGE_LEN,
     MAX_LOG_BODY_PARSE_LEN, MAX_STORED_STACK_TRACE_LEN, METRICKIT_HANG_DURATION_ATTRIBUTE,
 };
 pub(super) use crate::swift_demangle::{js_trim, to_apple_symbol_display_name};
 pub(super) use chrono::{DateTime, Utc};
-pub(super) use regex_automata::meta::Regex;
+use ou_config::js::is_whitespace;
 pub(super) use std::borrow::Cow;
 pub(super) use std::collections::{BTreeMap, HashMap};
-pub(super) use std::sync::{Arc, OnceLock};
+pub(super) use std::sync::Arc;
 pub(super) use uuid::Uuid;
 
 mod extract;
+mod sanitizer;
 
 pub use extract::*;
+pub use sanitizer::{
+    fold_separated_numbers_v3, fold_separated_numbers_v4, normalize_exception_text,
+};
 
 /// Log attribute set to `"true"` when no explicit severity keyword was parsed
 /// from the log body and the severity came only from a stream fallback.
@@ -154,7 +158,8 @@ pub struct OccurrenceFingerprints {
     pub fingerprint_v1: String,
     /// Ordered candidate lookup list covering up to all 8 candidates `[v1, kv1, v2, kv2, v3, kv3, v4, kv4]`.
     pub candidates: Vec<String>,
-    /// Mapping of unkeyed candidate -> keyed replacement when scrubbing hid preimage.
+    /// Where an exception found under a candidate moves to, for the candidates it does not stay
+    /// under ([`compute_occurrence_fingerprints`]).
     pub rekeys: HashMap<String, String>,
     /// Individual computed hashes for diagnostics and testing.
     pub hashes: AllVersionFingerprints,
@@ -182,264 +187,7 @@ pub struct AllVersionFingerprints {
 }
 
 // ============================================================================
-// 1. Linear-Time Sanitizer & Folding (v1/v2, v3, v4)
-// ============================================================================
-
-struct SanitizerRegexes {
-    uuid: Option<Regex>,
-    object_id: Option<Regex>,
-    stripe_id: Option<Regex>,
-    service_id: Option<Regex>,
-    jwt: Option<Regex>,
-    base64: Option<Regex>,
-    ipv4: Option<Regex>,
-    ipv6_full: Option<Regex>,
-    ipv6_local: Option<Regex>,
-    email: Option<Regex>,
-    url_hex_id: Option<Regex>,
-    iso_ts: Option<Regex>,
-    unix_ts: Option<Regex>,
-    date_ymd: Option<Regex>,
-    date_mdy: Option<Regex>,
-    time_hms: Option<Regex>,
-    mem_addr: Option<Regex>,
-    session_id: Option<Regex>,
-    request_id: Option<Regex>,
-    correlation_id: Option<Regex>,
-    transaction_id: Option<Regex>,
-    hex_id: Option<Regex>,
-    single_quoted_id: Option<Regex>,
-    double_quoted_id: Option<Regex>,
-    port_num: Option<Regex>,
-    line_col: Option<Regex>,
-    pid: Option<Regex>,
-    tid: Option<Regex>,
-    numeric_id: Option<Regex>,
-    large_num: Option<Regex>,
-    // v3
-    grouped_card: Option<Regex>,
-    ssn: Option<Regex>,
-    phone_v3: Option<Regex>,
-    // v4
-    amex_card: Option<Regex>,
-    card_19: Option<Regex>,
-    intl_phone: Option<Regex>,
-}
-
-fn compile_re(pattern: &str) -> Option<Regex> {
-    Regex::new(pattern).ok()
-}
-
-fn sanitizer_regexes() -> &'static SanitizerRegexes {
-    static RE: OnceLock<SanitizerRegexes> = OnceLock::new();
-    RE.get_or_init(|| SanitizerRegexes {
-        uuid: compile_re(r"(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"),
-        object_id: compile_re(r"(?i)\b[0-9a-f]{24}\b"),
-        stripe_id: compile_re(r"\b(?:sub|cus|pi|ch|pm|card|price|prod|inv|txn|evt|req|acct|payout|ba|btok|src|tok|seti|si|cs|link|file|dp|icr|ii|il|is|isci|mbur|or|po|qt|rcpt|re|refund|sku|tax|txi|tr|us|wh)_[A-Za-z0-9]{10,32}\b"),
-        service_id: compile_re(r"\b[a-z]{2,10}_[A-Za-z0-9]{8,}\b"),
-        jwt: compile_re(r"\beyJ[A-Za-z0-9_-]*\.eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\b"),
-        base64: compile_re(r"\b[A-Za-z0-9+/]{40,}={0,2}\b"),
-        ipv4: compile_re(r"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b"),
-        ipv6_full: compile_re(r"\b(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}\b"),
-        ipv6_local: compile_re(r"::1\b"),
-        email: compile_re(r"\b[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,63}\b"),
-        url_hex_id: compile_re(r"(?i)/[0-9a-f]{8,}"),
-        iso_ts: compile_re(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?"),
-        unix_ts: compile_re(r"\b1[0-9]{9,12}\b"),
-        date_ymd: compile_re(r"\b\d{4}[-/]\d{2}[-/]\d{2}\b"),
-        date_mdy: compile_re(r"\b\d{2}[-/]\d{2}[-/]\d{4}\b"),
-        time_hms: compile_re(r"\b\d{2}:\d{2}(?::\d{2})?\b"),
-        mem_addr: compile_re(r"\b0x[0-9a-fA-F]+\b"),
-        session_id: compile_re(r#"(?i)\bsession[_-]?id[=:\s]*['"]?[A-Za-z0-9_-]+['"]?"#),
-        request_id: compile_re(r#"(?i)\brequest[_-]?id[=:\s]*['"]?[A-Za-z0-9_-]+['"]?"#),
-        correlation_id: compile_re(r#"(?i)\bcorrelation[_-]?id[=:\s]*['"]?[A-Za-z0-9_-]+['"]?"#),
-        transaction_id: compile_re(r#"(?i)\btransaction[_-]?id[=:\s]*['"]?[A-Za-z0-9_-]+['"]?"#),
-        hex_id: compile_re(r"(?i)\b[0-9a-f]{8,}\b"),
-        single_quoted_id: compile_re(r"'[A-Za-z0-9_-]{16,}'"),
-        double_quoted_id: compile_re(r#""[A-Za-z0-9_-]{16,}""#),
-        port_num: compile_re(r":\d{4,5}"),
-        line_col: compile_re(r"(?m):\d+:\d+\)?$"),
-        pid: compile_re(r"(?i)\bPID[:\s]*\d+\b"),
-        tid: compile_re(r"(?i)\bTID[:\s]*\d+\b"),
-        numeric_id: compile_re(r#"(?i)\bid[=:\s]*['"]?\d+['"]?"#),
-        large_num: compile_re(r"\b\d{7,}\b"),
-        grouped_card: compile_re(r"\b(?:\d{4}[-\s]?){3}\d{4}\b"),
-        ssn: compile_re(r"\b\d{3}-\d{2}-\d{4}\b"),
-        phone_v3: compile_re(r"(?:\+?1[-.\s]?)?(?:\(\d{3}\)[-.\s]?|\d{3}[-.\s]?)\d{3}[-.\s]?\d{4}"),
-        amex_card: compile_re(r"\b\d{4}[-\s]?\d{6}[-\s]?\d{5}\b"),
-        card_19: compile_re(r"<CARD>[-\s]\d{3}\b"),
-        intl_phone: compile_re(
-            r"(?:\(\+[1-9]\d{0,2}\)|\+[1-9]\d{0,2})(?:[ \u{00A0}-]?\(\d{1,4}\)\d{0,6}|[ \u{00A0}-](?:\d{1,6}|<PHONE>|<NUMBER>|<HEX_ID>))+",
-        ),
-    })
-}
-
-/// Replaces every match of `re` with `replacement`. A pattern that did not
-/// compile (`None`) matches nothing.
-fn replace_all(re: &Option<Regex>, input: &str, replacement: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut last = 0usize;
-    for m in re.iter().flat_map(|re| re.find_iter(input)) {
-        out.push_str(&input[last..m.start()]);
-        out.push_str(replacement);
-        last = m.end();
-    }
-    if last == 0 {
-        return input.to_string();
-    }
-    out.push_str(&input[last..]);
-    out
-}
-
-/// Replaces each match of `re` that `f` gives a replacement for. A pattern
-/// that did not compile (`None`) matches nothing.
-fn replace_all_with(
-    re: &Option<Regex>,
-    input: &str,
-    f: &dyn Fn(&str, usize, usize) -> Option<String>,
-) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut last = 0usize;
-    let mut changed = false;
-    for m in re.iter().flat_map(|re| re.find_iter(input)) {
-        if let Some(rep) = f(input, m.start(), m.end()) {
-            out.push_str(&input[last..m.start()]);
-            out.push_str(&rep);
-            last = m.end();
-            changed = true;
-        }
-    }
-    if !changed {
-        return input.to_string();
-    }
-    out.push_str(&input[last..]);
-    out
-}
-
-/// Normalizes dynamic values (UUIDs, IDs, JWTs, IPs, emails, timestamps, etc.)
-/// into canonical placeholders in linear time (`ExceptionSanitizer.ts`).
-pub fn normalize_exception_text(text: &str) -> String {
-    if text.is_empty() {
-        return String::new();
-    }
-    let re = sanitizer_regexes();
-    let mut s = replace_all(&re.uuid, text, "<UUID>");
-    s = replace_all(&re.object_id, &s, "<OBJECT_ID>");
-    s = replace_all(&re.stripe_id, &s, "<STRIPE_ID>");
-    s = replace_all(&re.service_id, &s, "<SERVICE_ID>");
-    s = replace_all(&re.jwt, &s, "<JWT>");
-    s = replace_all(&re.base64, &s, "<BASE64>");
-    s = replace_all(&re.ipv4, &s, "<IP>");
-    s = replace_all(&re.ipv6_full, &s, "<IPV6>");
-    s = replace_all(&re.ipv6_local, &s, "<IPV6>");
-    s = replace_all(&re.email, &s, "<EMAIL>");
-    s = replace_all_with(&re.url_hex_id, &s, &|src, _start, end| {
-        let next = src.as_bytes().get(end).copied();
-        if matches!(
-            next,
-            None | Some(b'/' | b'?' | b'#' | b' ' | b'\t' | b'\n' | b'\r' | b'\'' | b'"')
-        ) {
-            Some("/<ID>".to_string())
-        } else {
-            None
-        }
-    });
-    s = replace_all(&re.iso_ts, &s, "<TIMESTAMP>");
-    s = replace_all(&re.unix_ts, &s, "<TIMESTAMP>");
-    s = replace_all(&re.date_ymd, &s, "<DATE>");
-    s = replace_all(&re.date_mdy, &s, "<DATE>");
-    s = replace_all(&re.time_hms, &s, "<TIME>");
-    s = replace_all(&re.mem_addr, &s, "<MEMORY_ADDR>");
-    s = replace_all(&re.session_id, &s, "session_id=<SESSION>");
-    s = replace_all(&re.request_id, &s, "request_id=<REQUEST>");
-    s = replace_all(&re.correlation_id, &s, "correlation_id=<CORRELATION>");
-    s = replace_all(&re.transaction_id, &s, "transaction_id=<TRANSACTION>");
-    s = replace_all(&re.hex_id, &s, "<HEX_ID>");
-    s = replace_all(&re.single_quoted_id, &s, "'<ID>'");
-    s = replace_all(&re.double_quoted_id, &s, "\"<ID>\"");
-    s = replace_all_with(&re.port_num, &s, &|src, _start, end| {
-        let next = src.as_bytes().get(end).copied();
-        if matches!(next, None | Some(b'/' | b' ' | b'\t' | b'\n' | b'\r')) {
-            Some(":<PORT>".to_string())
-        } else {
-            None
-        }
-    });
-    s = replace_all(&re.line_col, &s, ":<LINE>:<COL>)");
-    s = replace_all(&re.pid, &s, "PID:<PID>");
-    s = replace_all(&re.tid, &s, "TID:<TID>");
-    s = replace_all(&re.numeric_id, &s, "id=<ID>");
-    s = replace_all(&re.large_num, &s, "<NUMBER>");
-    s
-}
-
-fn is_word_or_plus_or_lparen(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'+' | b'(')
-}
-
-/// Grouping v3 folds: grouped credit cards (`<CARD>`), US SSNs (`<SSN>`),
-/// and North American phone numbers (`<PHONE>`).
-pub fn fold_separated_numbers_v3(normalized: &str) -> String {
-    if normalized.is_empty() {
-        return String::new();
-    }
-    let re = sanitizer_regexes();
-    let s = replace_all(&re.grouped_card, normalized, "<CARD>");
-    let s = replace_all(&re.ssn, &s, "<SSN>");
-    replace_all_with(&re.phone_v3, &s, &|src, start, end| {
-        if start > 0 && is_word_or_plus_or_lparen(src.as_bytes()[start - 1]) {
-            return None;
-        }
-        if let Some(&after) = src.as_bytes().get(end) {
-            if after.is_ascii_alphanumeric() || after == b'_' {
-                return None;
-            }
-        }
-        Some("<PHONE>".to_string())
-    })
-}
-
-fn count_intl_phone_digits(candidate: &str) -> usize {
-    let mut digits = candidate.bytes().filter(u8::is_ascii_digit).count();
-    digits += candidate.matches("<PHONE>").count() * 10;
-    digits += candidate.matches("<NUMBER>").count() * 7;
-    digits += candidate.matches("<HEX_ID>").count() * 8;
-    digits
-}
-
-/// Grouping v4 folds on top of v3: 15-digit Amex cards (`<CARD>`), 19-digit
-/// cards (`<CARD>`), and E.164 international phone numbers (`<PHONE>`).
-pub fn fold_separated_numbers_v4(v3_text: &str) -> String {
-    if v3_text.is_empty() {
-        return String::new();
-    }
-    let re = sanitizer_regexes();
-    let s = replace_all(&re.amex_card, v3_text, "<CARD>");
-    let s = replace_all(&re.card_19, &s, "<CARD>");
-    replace_all_with(&re.intl_phone, &s, &|src, start, end| {
-        if start > 0 {
-            let prev = src.as_bytes()[start - 1];
-            if prev.is_ascii_alphanumeric() || prev == b'_' || prev == b'+' {
-                return None;
-            }
-        }
-        if let Some(&after) = src.as_bytes().get(end) {
-            if after.is_ascii_alphanumeric() || after == b'_' || after == b'<' {
-                return None;
-            }
-        }
-        let cand = &src[start..end];
-        let digits = count_intl_phone_digits(cand);
-        if (8..=15).contains(&digits) {
-            Some("<PHONE>".to_string())
-        } else {
-            None
-        }
-    })
-}
-
-// ============================================================================
-// 2. Stack Trace Parser & Frame Normalization
+// 1. Stack Trace Parser & Frame Normalization
 // ============================================================================
 
 /// Collapses runs of 4 or more ASCII digits into `<n>`.
@@ -478,7 +226,7 @@ fn is_content_hash(piece: &str) -> bool {
 /// collapses `4+`-digit runs to `<n>`, and keeps at most the last 3 segments.
 pub fn normalize_frame_module(file_name: &str) -> String {
     let bounded = truncate_utf16(file_name, MAX_FRAME_TEXT_LEN);
-    let mut path = bounded.trim();
+    let mut path = js_trim(&bounded);
     for sep in ['?', '#'] {
         if let Some(idx) = path.find(sep) {
             path = &path[..idx];
@@ -494,7 +242,7 @@ pub fn normalize_frame_module(file_name: &str) -> String {
 
     let mut segments: Vec<String> = Vec::new();
     for raw in path.split(['/', '\\']) {
-        let seg = raw.trim();
+        let seg = js_trim(raw);
         if seg.is_empty() || seg == "." || seg == ".." {
             continue;
         }
@@ -515,11 +263,12 @@ pub fn normalize_frame_module(file_name: &str) -> String {
 /// Normalizes a stack frame's function name.
 pub fn normalize_frame_function(function_name: &str) -> String {
     let bounded = truncate_utf16(function_name, MAX_FRAME_TEXT_LEN);
-    let mut name = bounded.trim();
+    let mut name = js_trim(&bounded);
     while let Some(rest) = name.strip_prefix("async ") {
-        name = rest.trim();
+        name = js_trim(rest);
     }
-    let collapsed: String = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let words = name.split(is_whitespace).filter(|word| !word.is_empty());
+    let collapsed = words.collect::<Vec<_>>().join(" ");
     if collapsed.is_empty()
         || matches!(
             collapsed.as_str(),
@@ -564,7 +313,7 @@ pub fn parse_stack_trace(stack_trace: &str) -> Vec<StackFrame> {
     parse_stack_trace_all_languages(&bounded)
 }
 
-fn build_frame_parts(frames: &[StackFrame]) -> Vec<String> {
+fn build_frame_parts<'a>(frames: impl Iterator<Item = &'a StackFrame>) -> Vec<String> {
     let mut parts = Vec::new();
     for f in frames {
         let module = normalize_frame_module(&f.file_name);
@@ -585,8 +334,79 @@ fn build_frame_parts(frames: &[StackFrame]) -> Vec<String> {
     parts
 }
 
+/// What frames are grouped by: the application's own when there are any, every one otherwise.
+/// `None` when no frame says anything.
+fn frames_basis_and_parts(
+    frames: &[StackFrame],
+    is_the_application_s: impl Fn(&StackFrame) -> bool,
+) -> Option<(ExceptionGroupingBasis, Vec<String>)> {
+    let in_app = build_frame_parts(frames.iter().filter(|frame| is_the_application_s(frame)));
+    if !in_app.is_empty() {
+        return Some((ExceptionGroupingBasis::InAppFrames, in_app));
+    }
+    let all = build_frame_parts(frames.iter());
+    (!all.is_empty()).then_some((ExceptionGroupingBasis::AllFrames, all))
+}
+
+/// What a JVM calls the classes it makes while a program runs, up to the number or, after a `$`,
+/// the random text at the end of each name.
+const CLASSES_MADE_WHILE_RUNNING: [&str; 6] = [
+    "GeneratedMethodAccessor",
+    "GeneratedConstructorAccessor",
+    "GeneratedSerializationConstructorAccessor",
+    "$Proxy",
+    "$HibernateProxy$",
+    "$ByteBuddy$",
+];
+
+/// The method of such a class with `<n>` for what its name ends in; `None` for any other method.
+fn without_run_number(method: &str) -> Option<String> {
+    CLASSES_MADE_WHILE_RUNNING.iter().find_map(|made| {
+        let from = method.find(made)? + made.len();
+        let to = method[from..]
+            .find('.')
+            .map_or(method.len(), |dot| from + dot);
+        let is_number = method[from..to].bytes().all(|byte| byte.is_ascii_digit());
+        (from < to && (is_number || made.ends_with('$')))
+            .then(|| format!("{}<n>{}", &method[..from], &method[to..]))
+    })
+}
+
+/// What the frames start with that the JVM itself puts into a call by reflection or through a
+/// proxy: which they are depends on how often the program made such calls before.
+const FRAMES_OF_JVM_CALLS: [&str; 3] = ["jdk.internal.reflect.", "sun.reflect.", "jdk.proxy"];
+
+/// The frames of a Java program as they are on every run of it and on every replica; `None` when
+/// they are so already, as in any other trace.
+///
+/// The frames of the JVM's own calls are left out where the trace has others. The number of a
+/// class it made while the program runs (`GeneratedMethodAccessor112`, `$Proxy45`) says how many
+/// were made before, so it is taken out.
+fn frames_of_every_run(frames: &[StackFrame]) -> Option<Vec<StackFrame>> {
+    let is_the_jvm_s = |frame: &StackFrame| {
+        let mut starts = FRAMES_OF_JVM_CALLS.iter();
+        starts.any(|start| frame.function_name.starts_with(start))
+    };
+    let mut differ = false;
+    let mut every_run = Vec::with_capacity(frames.len());
+    let only_the_jvm_s = frames.iter().all(is_the_jvm_s);
+    for frame in frames {
+        if is_the_jvm_s(frame) && !only_the_jvm_s {
+            differ = true;
+            continue;
+        }
+        let mut frame = frame.clone();
+        if let Some(method) = without_run_number(&frame.function_name) {
+            differ = true;
+            frame.function_name = method;
+        }
+        every_run.push(frame);
+    }
+    differ.then_some(every_run)
+}
+
 // ============================================================================
-// 3. Grouping Keys (v1..v4) & HMAC-Keyed Fingerprints
+// 2. Grouping Keys (v1..v4) & HMAC-Keyed Fingerprints
 // ============================================================================
 
 /// An iOS crash or hang, by its crashed thread (Node's `getAppleGroupingParts`, #9922): each
@@ -638,87 +458,50 @@ pub fn apple_grouping_parts(
     (!all.is_empty()).then_some((ExceptionGroupingBasis::AllFrames, all))
 }
 
-/// Builds grouping v2 key (Apple crash report frames or parsed frames -> in-app -> all -> normalized message).
-pub fn grouping_key_v2(content: &ExceptionContent) -> ExceptionGroupingKey {
-    let exception_type = content.exception_type.trim().to_string();
-    if !content.stack_trace.is_empty() {
-        let bounded = truncate_utf16(&content.stack_trace, MAX_GROUPING_STACK_TRACE_LEN);
-        if let Some((basis, parts)) =
-            parse_apple_crash_report(&bounded).and_then(|report| apple_grouping_parts(&report))
-        {
-            return ExceptionGroupingKey {
-                version: 2,
-                basis,
-                exception_type,
-                parts,
-            };
-        }
-    }
-
-    let frames = if content.stack_trace.is_empty() {
-        Vec::new()
-    } else {
-        parse_stack_trace(&content.stack_trace)
+/// What an exception is grouped by: its grouping keys of versions 2, 3 and 4. It is found under
+/// each of them, and a new one is made under the last.
+///
+/// They are Node's (`getExceptionGroupingKey`, `...V3`, `...V4`), but for one: of a Java trace whose
+/// frames differ from run to run ([`frames_of_every_run`]) the last is the same on every run. It is
+/// what Node grouped the same trace by where it had no such frames, so it names version 2, as
+/// every key made of frames does.
+pub fn grouping_keys(content: &ExceptionContent) -> [ExceptionGroupingKey; 3] {
+    let exception_type = js_trim(&content.exception_type);
+    let key = |version, basis, parts| ExceptionGroupingKey {
+        version,
+        basis,
+        exception_type: exception_type.to_string(),
+        parts,
     };
-
-    let in_app_frames: Vec<StackFrame> = frames.iter().filter(|f| f.in_app).cloned().collect();
-    let in_app_parts = build_frame_parts(&in_app_frames);
-    if !in_app_parts.is_empty() {
-        return ExceptionGroupingKey {
-            version: 2,
-            basis: ExceptionGroupingBasis::InAppFrames,
-            exception_type,
-            parts: in_app_parts,
-        };
+    let trace = truncate_utf16(&content.stack_trace, MAX_GROUPING_STACK_TRACE_LEN);
+    let report = parse_apple_crash_report(&trace);
+    if let Some((basis, parts)) = report.and_then(|report| apple_grouping_parts(&report)) {
+        let v2 = key(2, basis, parts);
+        return [v2.clone(), v2.clone(), v2];
     }
 
-    let all_parts = build_frame_parts(&frames);
-    if !all_parts.is_empty() {
-        return ExceptionGroupingKey {
-            version: 2,
-            basis: ExceptionGroupingBasis::AllFrames,
-            exception_type,
-            parts: all_parts,
-        };
+    let frames = parse_stack_trace_all_languages(&trace);
+    if let Some(of_one_run) = frames_basis_and_parts(&frames, is_in_app_to_node) {
+        let of_every_run = frames_of_every_run(&frames)
+            .and_then(|frames| frames_basis_and_parts(&frames, |frame| frame.in_app))
+            .filter(|of_every_run| *of_every_run != of_one_run);
+        let v2 = key(2, of_one_run.0, of_one_run.1);
+        let v4 = of_every_run.map(|(basis, parts)| key(2, basis, parts));
+        return [v2.clone(), v2.clone(), v4.unwrap_or(v2)];
     }
 
-    let msg = normalize_exception_text(&truncate_utf16(&content.message, MAX_GROUPING_MESSAGE_LEN))
-        .trim()
-        .to_string();
-    ExceptionGroupingKey {
-        version: 2,
-        basis: ExceptionGroupingBasis::Message,
-        exception_type,
-        parts: vec![msg],
-    }
+    let message = truncate_utf16(&content.message, MAX_GROUPING_MESSAGE_LEN);
+    let v2 = js_trim(&normalize_exception_text(&message)).to_string();
+    let v3 = fold_separated_numbers_v3(&v2);
+    let v4 = fold_separated_numbers_v4(&v3);
+    let key = |version, message| key(version, ExceptionGroupingBasis::Message, vec![message]);
+    [key(2, v2), key(3, v3), key(4, v4)]
 }
 
-/// Derives grouping v3 key from v2 key (folds cards/SSN/phone on Message basis).
-pub fn grouping_key_v3(v2: &ExceptionGroupingKey) -> ExceptionGroupingKey {
-    if v2.basis != ExceptionGroupingBasis::Message {
-        return v2.clone();
-    }
-    let folded = fold_separated_numbers_v3(v2.parts.first().map(String::as_str).unwrap_or(""));
-    ExceptionGroupingKey {
-        version: 3,
-        basis: v2.basis,
-        exception_type: v2.exception_type.clone(),
-        parts: vec![folded],
-    }
-}
-
-/// Derives grouping v4 key from v3 key (folds Amex, 19-digit cards, international phone).
-pub fn grouping_key_v4(v3: &ExceptionGroupingKey) -> ExceptionGroupingKey {
-    if v3.basis != ExceptionGroupingBasis::Message {
-        return v3.clone();
-    }
-    let folded = fold_separated_numbers_v4(v3.parts.first().map(String::as_str).unwrap_or(""));
-    ExceptionGroupingKey {
-        version: 4,
-        basis: v3.basis,
-        exception_type: v3.exception_type.clone(),
-        parts: vec![folded],
-    }
+/// The first of [`grouping_keys`].
+pub fn grouping_key_v2(content: &ExceptionContent) -> ExceptionGroupingKey {
+    let [v2, _, _] = grouping_keys(content);
+    v2
 }
 
 /// Formats grouping preimage text for v2/v3/v4.
@@ -876,10 +659,25 @@ pub fn is_changed_only_where_folded(arrived: &str, stored: &str) -> bool {
     true
 }
 
+/// The texts that the fingerprints of an exception hash, of versions 1 to 4.
+fn grouping_texts(
+    project_id: &str,
+    primary_entity_id: &str,
+    content: &ExceptionContent,
+    keys: &[ExceptionGroupingKey; 3],
+) -> [String; 4] {
+    let [v2, v3, v4] = keys
+        .each_ref()
+        .map(|key| grouping_text(project_id, primary_entity_id, key));
+    let v1 = grouping_text_v1(project_id, primary_entity_id, content);
+    [v1, v2, v3, v4]
+}
+
 /// Computes all 8 candidate fingerprints (`[v1, kv1, v2, kv2, v3, kv3, v4, kv4]`),
 /// selects the safe primary fingerprint (keyed whenever scrubbing hid preimage),
-/// and constructs the `rekeys` map (`unkeyed -> keyed`) for migrating existing
-/// groups onto private keyed fingerprints.
+/// and constructs the `rekeys` map: an exception found under a fingerprint that hashes what a
+/// rule hid moves to the private one of the same text, and one found by the frames of a single
+/// run of a Java program to the fingerprint of every run, so that its next run finds it too.
 pub fn compute_occurrence_fingerprints(
     project_id: &str,
     primary_entity_id: &str,
@@ -887,81 +685,64 @@ pub fn compute_occurrence_fingerprints(
     stored: Option<&ExceptionContent>,
     encryption_secret: &str,
 ) -> OccurrenceFingerprints {
-    let stored_ref = stored.unwrap_or(arrived);
+    let keys = grouping_keys(arrived);
+    let texts = grouping_texts(project_id, primary_entity_id, arrived, &keys);
+    let stored = stored.filter(|stored| *stored != arrived).map(|stored| {
+        let keys = grouping_keys(stored);
+        grouping_texts(project_id, primary_entity_id, stored, &keys)
+    });
+    let hides: [bool; 4] = std::array::from_fn(|version| {
+        stored
+            .as_ref()
+            .is_some_and(|stored| !is_changed_only_where_folded(&texts[version], &stored[version]))
+    });
 
-    let t1_arr = grouping_text_v1(project_id, primary_entity_id, arrived);
-    let t1_sto = grouping_text_v1(project_id, primary_entity_id, stored_ref);
-    let k2_arr = grouping_key_v2(arrived);
-    let k2_sto = grouping_key_v2(stored_ref);
-    let k3_arr = grouping_key_v3(&k2_arr);
-    let k3_sto = grouping_key_v3(&k2_sto);
-    let k4_arr = grouping_key_v4(&k3_arr);
-    let k4_sto = grouping_key_v4(&k3_sto);
-
-    let t2_arr = grouping_text(project_id, primary_entity_id, &k2_arr);
-    let t2_sto = grouping_text(project_id, primary_entity_id, &k2_sto);
-    let t3_arr = grouping_text(project_id, primary_entity_id, &k3_arr);
-    let t3_sto = grouping_text(project_id, primary_entity_id, &k3_sto);
-    let t4_arr = grouping_text(project_id, primary_entity_id, &k4_arr);
-    let t4_sto = grouping_text(project_id, primary_entity_id, &k4_sto);
-
-    let v1 = sha256_hex(&t1_arr);
-    let kv1 = keyed_fingerprint_v1(encryption_secret, project_id, &t1_arr);
-    let v2 = sha256_hex(&t2_arr);
-    let kv2 = keyed_fingerprint_of_text(encryption_secret, project_id, &t2_arr);
-    let v3 = sha256_hex(&t3_arr);
-    let kv3 = keyed_fingerprint_of_text(encryption_secret, project_id, &t3_arr);
-    let v4 = sha256_hex(&t4_arr);
-    let kv4 = keyed_fingerprint_of_text(encryption_secret, project_id, &t4_arr);
-
-    let v1_hides = !is_changed_only_where_folded(&t1_arr, &t1_sto);
-    let v2_hides = !is_changed_only_where_folded(&t2_arr, &t2_sto);
-    let v3_hides = !is_changed_only_where_folded(&t3_arr, &t3_sto);
-    let v4_hides = !is_changed_only_where_folded(&t4_arr, &t4_sto);
-
-    let mut rekeys = HashMap::new();
-    if v1_hides {
-        rekeys.insert(v1.clone(), kv1.clone());
-    }
-    if v2_hides {
-        rekeys.insert(v2.clone(), kv2.clone());
-    }
-    if v3_hides {
-        rekeys.insert(v3.clone(), kv3.clone());
-    }
-    if v4_hides {
-        rekeys.insert(v4.clone(), kv4.clone());
-    }
+    let [t1, t2, t3, t4] = &texts;
+    let keyed = |text| keyed_fingerprint_of_text(encryption_secret, project_id, text);
+    let hashes = AllVersionFingerprints {
+        v1: sha256_hex(t1),
+        kv1: keyed_fingerprint_v1(encryption_secret, project_id, t1),
+        v2: sha256_hex(t2),
+        kv2: keyed(t2),
+        v3: sha256_hex(t3),
+        kv3: keyed(t3),
+        v4: sha256_hex(t4),
+        kv4: keyed(t4),
+    };
+    let pairs = [
+        (&hashes.v1, &hashes.kv1),
+        (&hashes.v2, &hashes.kv2),
+        (&hashes.v3, &hashes.kv3),
+        (&hashes.v4, &hashes.kv4),
+    ];
 
     let mut candidates = Vec::with_capacity(8);
-    for c in [&v1, &kv1, &v2, &kv2, &v3, &kv3, &v4, &kv4] {
-        if !candidates.contains(c) {
-            candidates.push(c.clone());
+    let mut rekeys = HashMap::new();
+    for ((unkeyed, keyed), hides) in pairs.into_iter().zip(hides) {
+        for candidate in [unkeyed, keyed] {
+            if !candidates.contains(candidate) {
+                candidates.push(candidate.clone());
+            }
+        }
+        if hides {
+            rekeys.insert(unkeyed.clone(), keyed.clone());
         }
     }
-
-    let primary_fingerprint = if v4_hides { kv4.clone() } else { v4.clone() };
-    let fingerprint_v1 = if v1_hides {
-        primary_fingerprint.clone()
-    } else {
-        v1.clone()
-    };
+    let primary = if hides[3] { &hashes.kv4 } else { &hashes.v4 };
+    let [k2, _, k4] = &keys;
+    if k4.basis != ExceptionGroupingBasis::Message && k4 != k2 {
+        for of_one_run in [&hashes.v1, &hashes.kv1, &hashes.v2, &hashes.kv2] {
+            rekeys.insert(of_one_run.clone(), primary.clone());
+        }
+    }
+    let fingerprint_v1 = if hides[0] { primary } else { &hashes.v1 };
 
     OccurrenceFingerprints {
-        primary_fingerprint,
-        fingerprint_v1,
+        primary_fingerprint: primary.clone(),
+        fingerprint_v1: fingerprint_v1.clone(),
         candidates,
         rekeys,
-        hashes: AllVersionFingerprints {
-            v1,
-            kv1,
-            v2,
-            kv2,
-            v3,
-            kv3,
-            v4,
-            kv4,
-        },
+        hashes,
     }
 }
 
