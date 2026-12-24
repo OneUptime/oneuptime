@@ -25,11 +25,11 @@ use crate::openstack::checks::{
 };
 use crate::openstack::client::{
     get_openstack_rolling_turns, get_openstack_slow_service_every_minutes, gets_to_vouch_for_rows,
-    is_openstack_summary_mode, start_openstack_rolling_cycle, stop_openstack_rolling_cycle,
-    OpenStackClock, OpenStackGetOptions, OpenStackListOptions, OpenStackPaging,
-    OpenStackRollingSend, OpenStackRollingState, OpenStackSendGate, OpenStackServiceClient,
-    OpenStackServiceClientOptions, OpenStackServiceRun, SystemOpenStackClock,
-    OPENSTACK_REQUEST_TIMEOUT_IN_MS, OPENSTACK_ROLLING_BYTES_PER_DATAPOINT,
+    is_openstack_summary_mode, openstack_rolling_turn_was_not_sent, start_openstack_rolling_cycle,
+    stop_openstack_rolling_cycle, OpenStackClock, OpenStackGetOptions, OpenStackListOptions,
+    OpenStackPaging, OpenStackRollingSend, OpenStackRollingState, OpenStackSendGate,
+    OpenStackServiceClient, OpenStackServiceClientOptions, OpenStackServiceRun,
+    SystemOpenStackClock, OPENSTACK_REQUEST_TIMEOUT_IN_MS, OPENSTACK_ROLLING_BYTES_PER_DATAPOINT,
 };
 use crate::openstack::collectors::{
     choose_compute_microversion, collect_bare_metal, collect_compute, collect_container_infra,
@@ -57,8 +57,8 @@ use crate::openstack::keystone::{
     MAX_REFUSED_CREDENTIAL_BACKOFF_IN_MS, REFUSED_CREDENTIAL_BACKOFF_BASE_IN_MS,
 };
 use crate::openstack::otlp::{
-    build_openstack_otlp_metrics, to_availability_only, OpenStackOtlpBuildResult,
-    OpenStackServiceInventory, OpenStackServiceReading,
+    build_openstack_otlp_metrics, OpenStackOtlpBuildResult, OpenStackServiceInventory,
+    OpenStackServiceReading,
 };
 use crate::openstack::transport::{
     classify_openstack_error, resolve_openstack_url, ClassifiedOpenStackError,
@@ -71,7 +71,7 @@ use crate::openstack::types::{
     OpenStackCollectionSummary, OpenStackConnectionTestJob, OpenStackConnectionTestReport,
     OpenStackConnectionTestSummary, OpenStackCredential, OpenStackLifecycleCheckJob,
     OpenStackLifecycleRun, OpenStackServiceOutcome, OpenStackServiceSummary, OpenStackServiceType,
-    MAX_SUMMARY_WARNINGS, OPENSTACK_COLLECTION_MAX_PAYLOAD_BYTES, OPENSTACK_CONNECT_TIMEOUT,
+    MAX_SUMMARY_WARNINGS, OPENSTACK_COLLECTION_MAX_TOTAL_PAYLOAD_BYTES, OPENSTACK_CONNECT_TIMEOUT,
     OPENSTACK_MAX_RESPONSE_BYTES, SERVICES_IN_ORDER,
 };
 use crate::trusted_ca::TrustedCas;
@@ -137,6 +137,8 @@ pub struct OpenStackCollectorDeps {
     pub clock: Arc<dyn OpenStackClock>,
     pub memory: Arc<OpenStackCollectorMemory>,
     pub scope_version: String,
+    /// The most metrics of one collection, where not
+    /// [`OPENSTACK_COLLECTION_MAX_TOTAL_PAYLOAD_BYTES`].
     pub max_payload_bytes: Option<usize>,
     pub collection_timeout_in_ms: Option<i64>,
     pub test_timeout_in_ms: Option<i64>,
@@ -365,6 +367,20 @@ fn count_rolling_datapoints(inventories: &[OpenStackInventoryByService]) -> usiz
             .map_or(0, Vec::len);
     }
     count
+}
+
+/// Lets through what says whether each API answers, and nothing else.
+struct AvailabilityOnlyGate;
+
+impl OpenStackSendGate for AvailabilityOnlyGate {
+    fn should_send(
+        &mut self,
+        metric_name: &str,
+        _labels: &[(&str, &str)],
+        _value: Option<f64>,
+    ) -> bool {
+        metric_name.ends_with("_up")
+    }
 }
 
 struct NoPerPartSeriesGate;
@@ -910,7 +926,7 @@ mod tests {
     use crate::openstack::types::{
         build_openstack_check_name, build_openstack_check_run_id, get_openstack_check_key,
         OpenStackCollectionOptions, OpenStackLifecycleCheckOptions, OpenStackPresentedCertificate,
-        OSPROFILER_TRACE_HMAC_HEADER, OSPROFILER_TRACE_INFO_HEADER,
+        OpenStackResourceMetrics, OSPROFILER_TRACE_HMAC_HEADER, OSPROFILER_TRACE_INFO_HEADER,
     };
     use crate::test_support::self_signed_localhost_leaf;
     use crate::vmware::tls::describe_der_certificate;
@@ -1085,22 +1101,12 @@ mod tests {
         ])
     }
 
-    fn metric_names_in(resource_metrics: &[Value]) -> HashSet<String> {
-        let mut names = HashSet::new();
-        for rm in resource_metrics {
-            if let Some(sms) = rm.get("scopeMetrics").and_then(Value::as_array) {
-                for sm in sms {
-                    if let Some(ms) = sm.get("metrics").and_then(Value::as_array) {
-                        for m in ms {
-                            if let Some(n) = m.get("name").and_then(Value::as_str) {
-                                names.insert(n.to_string());
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        names
+    fn metric_names_in(resource_metrics: &[OpenStackResourceMetrics]) -> HashSet<String> {
+        resource_metrics
+            .iter()
+            .flat_map(|entry| &entry.scope_metrics[0].metrics)
+            .map(|metric| metric.name.clone())
+            .collect()
     }
 
     #[tokio::test]

@@ -1,5 +1,5 @@
 //! Wire types, constants, auth-URL normalization, check naming, OSProfiler trace signing,
-//! capacity/rating helpers, and multipart report splitting for OpenStack probe collection
+//! capacity/rating helpers, and the uploads of a report for OpenStack probe collection
 //! and outside checks (`OpenStackProbeCollection.ts`, `OpenStackCheck.ts`,
 //! `OpenStackAuthUrl.ts`, `OpenStackReportParts.ts`, `OpenStackCheckName.ts`,
 //! `OpenStackTraceSigning.ts`, `OpenStackCapacity.ts`, `OpenStackCloudKitty.ts`,
@@ -22,8 +22,10 @@ use std::time::Duration;
 use url::Url;
 
 mod helpers;
+mod report_parts;
 
 pub use helpers::*;
+pub use report_parts::*;
 
 type HmacSha1 = Hmac<Sha1>;
 
@@ -36,8 +38,13 @@ pub const OPENSTACK_PROBE_API_CHECK_CONCURRENCY: usize = 16;
 /// Maximum concurrent lifecycle checks per probe (`OPENSTACK_PROBE_LIFECYCLE_CHECK_CONCURRENCY`).
 pub const OPENSTACK_PROBE_LIFECYCLE_CHECK_CONCURRENCY: usize = 4;
 
-/// Maximum JSON upload payload per collection report part (`48 MiB`).
+/// The most metrics of one upload, as JSON (`OPENSTACK_COLLECTION_MAX_PAYLOAD_BYTES`).
 pub const OPENSTACK_COLLECTION_MAX_PAYLOAD_BYTES: usize = 48 * 1024 * 1024;
+/// How many uploads the largest collection fills (`OPENSTACK_COLLECTION_MAX_UPLOADS`).
+pub const OPENSTACK_COLLECTION_MAX_UPLOADS: usize = 10;
+/// The most metrics of one collection, as JSON (`OPENSTACK_COLLECTION_MAX_TOTAL_PAYLOAD_BYTES`).
+pub const OPENSTACK_COLLECTION_MAX_TOTAL_PAYLOAD_BYTES: usize =
+    OPENSTACK_COLLECTION_MAX_UPLOADS * OPENSTACK_COLLECTION_MAX_PAYLOAD_BYTES;
 /// Soft ceiling for a rolling single-part upload (`OPENSTACK_ROLLING_TARGET_BYTES_PER_COLLECTION`).
 pub const OPENSTACK_ROLLING_TARGET_BYTES_PER_COLLECTION: usize = 24 * 1024 * 1024;
 /// Maximum number of collections in a rolling refresh cycle (`OPENSTACK_MAX_ROLLING_TURNS`).
@@ -954,7 +961,7 @@ pub struct OpenStackCollectionReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<OpenStackCollectionSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub resource_metrics: Option<Vec<Value>>,
+    pub resource_metrics: Option<Vec<OpenStackResourceMetrics>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resource_logs: Option<Vec<Value>>,
     pub duration_in_ms: u64,
@@ -1149,7 +1156,6 @@ pub struct OpenStackCheckReport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn auth_url_normalizes_and_refuses_http_and_loopback() {
@@ -1215,77 +1221,6 @@ mod tests {
             read_openstack_trace_id("4e3e0ec6-2938-40b1-8504-09eb1d4b0dee").as_deref(),
             Some("4e3e0ec6293840b1850409eb1d4b0dee")
         );
-    }
-
-    #[test]
-    fn report_splitter_splits_large_metrics_and_keeps_summary_on_part_zero_only() {
-        let dp = |i: usize| -> Value {
-            json!({
-                "attributes": [{"key": "id", "value": {"stringValue": format!("srv-{i:04}")}}],
-                "timeUnixNano": "1730723637000000000",
-                "asDouble": 0.0
-            })
-        };
-        let resource = json!({
-            "resource": {"attributes": []},
-            "scopeMetrics": [{
-                "scope": {"name": "oneuptime-probe-openstack", "version": "1.0.0"},
-                "metrics": [{
-                    "name": "openstack_nova_server_status",
-                    "description": "server_status",
-                    "gauge": {"dataPoints": (0..40).map(dp).collect::<Vec<_>>()}
-                }]
-            }]
-        });
-        let report = OpenStackCollectionReport {
-            open_stack_cloud_id: "cloud-1".to_string(),
-            settings_version: 3,
-            collected_at: "2026-01-01T00:00:00.000Z".to_string(),
-            status: "Succeeded".to_string(),
-            error_code: None,
-            error_message: None,
-            presented_certificate: None,
-            summary: Some(OpenStackCollectionSummary {
-                credential_kind: "applicationCredential".to_string(),
-                project_name: Some("ops".to_string()),
-                role_names: vec!["reader".to_string()],
-                compute_microversions: BTreeMap::new(),
-                instance_read_modes: BTreeMap::new(),
-                region_names: vec!["RegionOne".to_string()],
-                services: Vec::new(),
-                hypervisor_count: 1,
-                instance_count: 40,
-                network_count: 0,
-                volume_count: 0,
-                project_count: 1,
-                resource_count: 1,
-                datapoint_count: 40,
-                request_count: 5,
-                is_summary_mode: None,
-                refresh_cycle_in_minutes: None,
-                first_cycle_ends_at: None,
-                warnings: Vec::new(),
-            }),
-            resource_metrics: Some(vec![resource]),
-            resource_logs: Some(vec![json!({"resource": {"attributes": []}})]),
-            duration_in_ms: 120,
-        };
-        let parts = split_openstack_collection_report(report, 2048);
-        assert!(
-            parts.len() >= 2,
-            "expected split into >=2 parts, got {}",
-            parts.len()
-        );
-        assert!(parts[0].summary.is_some());
-        assert!(parts[0].resource_logs.is_some());
-        for later in &parts[1..] {
-            assert!(later.summary.is_none());
-            assert!(later.resource_logs.is_none());
-            assert!(later
-                .resource_metrics
-                .as_ref()
-                .is_some_and(|m| !m.is_empty()));
-        }
     }
 
     #[test]
