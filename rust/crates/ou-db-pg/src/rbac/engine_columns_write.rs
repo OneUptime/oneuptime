@@ -1075,8 +1075,13 @@ impl RbacEngine {
                 continue;
             }
             if let Some(col) = find_column(table, key) {
-                if !props.is_master_admin && is_server_owned_on_create(col) {
-                    check_server_set_value(table, col, &held)?;
+                // A server admin sets a column of OneUptime's, but not who did something.
+                let is_left_out = is_server_owned_on_create(col)
+                    && (!props.is_master_admin || is_decided_by_server(col.name));
+                if is_left_out {
+                    if !props.is_master_admin {
+                        check_server_set_value(table, col, &held)?;
+                    }
                     if !fields_left_out.contains(key) {
                         fields_left_out.push(key.clone());
                     }
