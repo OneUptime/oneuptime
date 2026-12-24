@@ -21,6 +21,7 @@ use crate::support::{composition, on_a_stack_of_its_own, post_json, Services, Te
 
 mod poll_times;
 mod probe_work;
+mod site_defaults;
 mod sites;
 mod templates;
 
@@ -335,6 +336,14 @@ impl Network {
         let path = "/probe-ingest/probe/network-device/response/ingest-batch";
         self.post(path, json!({ "responses": reports })).await?;
         Ok(())
+    }
+
+    /// The devices that are due, as the probe is handed them when it asks.
+    async fn handed_out(&self) -> TestResult<Vec<Value>> {
+        let can = json!({ "probeCapabilities": ["networkDevicePing", "snmpTables"] });
+        let path = "/probe-ingest/probe/network-device/list";
+        let mut answer = self.post(path, can).await?;
+        Ok(serde_json::from_value(answer["devices"].take())?)
     }
 
     /// Runs a job as its schedule does.
