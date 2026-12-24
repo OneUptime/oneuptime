@@ -618,6 +618,7 @@ stateDiagram-v2
 
 - **Segnala** significa che il provider ha inviato una metrica sulla risorsa nell'ultima ora; dopo un'ora senza, mostra **Non segnala**. Alcune risorse sono silenziose per natura, come un Key Vault che nessuno ha chiamato o un bucket le cui metriche di archiviazione CloudWatch pubblica una volta al giorno, e tornano con il loro punto dati successivo.
 - Una risorsa che non invia **alcuna metrica per 7 giorni** viene archiviata automaticamente: un'istanza sostituita da un gruppo Auto Scaling, un volume eliminato, un bucket che non esiste più. Mantiene etichette, proprietari e cronologia in **Cloud → Avanzato → Archiviato**, e viene ripristinata da sola appena segnala di nuovo. Una risorsa che archivi tu resta archiviata; una che ripristini mentre è silenziosa resta nell'elenco finché non segnala.
+- What can't be read is not taken for gone. The 7 days count while the resource's [connected account](/docs/telemetry/cloud-accounts) is read, or while your collector sends metrics of other resources in the same account; until then the resource stays in the list as **Not reporting**.
 - Eliminare una risorsa che il provider continua a segnalare non funziona: viene scoperta di nuovo dalle sue metriche successive. Archiviala invece.
 - La scoperta smette di creare risorse quando un progetto ne ha **5.000** attive (non archiviate), e registra un avviso; le risorse archiviate non contano.
 

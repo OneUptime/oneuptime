@@ -186,12 +186,16 @@ fn utf16_order(a: &str, b: &str) -> std::cmp::Ordering {
 }
 
 /// An account an inventory reached, with the name its cloud gives it (`CloudInventoryAccount`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InventoryAccount {
     /// Its id in its cloud.
     pub account_id: String,
     /// An AWS account alias, an Azure subscription's or a project's name.
     pub name: Option<String>,
+    /// Whether its own listing went to its end, whatever came of the other accounts'.
+    pub complete: bool,
+    /// The types the cloud gave no answer for: refused, or failed.
+    pub types_not_listed: Vec<String>,
 }
 
 /// What one listing read to its last page (`CloudCompleteListing`).
@@ -606,11 +610,12 @@ mod tests {
             accounts: vec![
                 InventoryAccount {
                     account_id: "Sub-1".to_string(),
-                    name: None,
+                    ..InventoryAccount::default()
                 },
                 InventoryAccount {
                     account_id: "sub-2".to_string(),
                     name: Some("Two".to_string()),
+                    ..InventoryAccount::default()
                 },
             ],
             completely_listed: vec![CompleteListing {

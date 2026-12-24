@@ -110,6 +110,8 @@ pub struct DiscoveredResource {
 pub struct CloudReadResult {
     /// The accounts it read.
     pub accounts: Vec<String>,
+    /// Those of them that answered: the read can tell nothing of the others.
+    pub accounts_read: Vec<String>,
     /// The resources it found, each once.
     pub resources: Vec<DiscoveredResource>,
     /// The accounts it listed in full: what they no longer have is gone. None for AWS, whose
@@ -1402,6 +1404,7 @@ pub async fn read_account(ask: AwsReadAsk<'_>) -> Result<CloudReadResult, CloudE
         warnings.push(BUDGET_SPENT_WARNING.to_string());
     }
     Ok(CloudReadResult {
+        accounts_read: if spent { Vec::new() } else { accounts.clone() },
         accounts,
         resources,
         completely_listed_accounts: Vec::new(),
@@ -1526,6 +1529,7 @@ async fn read_organization(ask: AwsReadAsk<'_>) -> Result<CloudReadResult, Cloud
                 let mut next = read.next_state;
                 next.insert("metricsReadAt".to_string(), json!(iso(now)));
                 result.accounts.extend(read.accounts);
+                result.accounts_read.extend(read.accounts_read);
                 result.resources.extend(read.resources);
                 result.payloads.extend(read.payloads);
                 result.points_written += read.points_written;

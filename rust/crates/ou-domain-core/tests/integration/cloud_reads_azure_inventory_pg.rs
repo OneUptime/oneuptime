@@ -30,6 +30,7 @@ use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_domain_core::infra_jobs::connection_reads::{read_single_cloud_connection, CloudReading};
 use ou_model_hooks::resource_rules::testing::{link, ruled, seed};
 use ou_model_hooks::{register_model_hooks, ModelHookDeps};
+use ou_telemetry::discovery::cloud_account_reads::account_reads_of;
 use ou_testkit::or_skip;
 use ou_workers::{ExecutorDeps, TelemetryImporter};
 use parking_lot::Mutex;
@@ -808,6 +809,12 @@ async fn nothing_of_a_subscription_the_app_may_no_longer_read_is_archived() -> T
     );
     let asked = w.fake.graph.lock().last().cloned().unwrap_or_default();
     assert_eq!(asked["subscriptions"], json!([SUBSCRIPTION]));
+    // What the clean-up may tell of it ended with the last read that had it (#18849).
+    let told = account_reads_of(pulled.state.as_object().ok_or("no read state")?);
+    let listed_at = |subscription: &str| told.get(subscription).and_then(|told| told.listed_at);
+    assert_eq!(listed_at(SUBSCRIPTION), Some(now + Duration::minutes(31)));
+    assert_eq!(listed_at(SECOND), Some(now));
+    assert!(told.values().all(|told| told.left_at.is_none()), "{told:?}");
 
     // The connection says which one it is and which role to give, also in the reads that do
     // not list.

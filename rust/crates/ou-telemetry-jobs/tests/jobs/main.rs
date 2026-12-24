@@ -2,6 +2,7 @@
 //! jobs. Each pins what the Node code does, over Node's tables.
 
 mod archive_decisions;
+mod cloud_resource_archive;
 mod common;
 mod container_databases;
 mod database_cleanup;
