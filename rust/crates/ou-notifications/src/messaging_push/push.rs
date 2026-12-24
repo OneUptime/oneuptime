@@ -8,7 +8,8 @@ use ou_runtime::job_places::WaitsOutside;
 // ============================================================================
 
 /// Validates that `raw_url` is strictly a Discord webhook URL on `discord.com`
-/// or `discordapp.com` (`https://.../api/webhooks/...`, no credentials/port).
+/// or `discordapp.com` (`https://.../api/webhooks/...`, also with the version of
+/// the API, as `/api/v10/webhooks/...`; no credentials/port).
 pub fn is_valid_discord_webhook_url(raw_url: &str) -> bool {
     let Ok(parsed) = Url::parse(raw_url.trim()) else {
         return false;
@@ -31,7 +32,16 @@ pub fn is_valid_discord_webhook_url(raw_url: &str) -> bool {
             | "ptb.discordapp.com"
             | "canary.discordapp.com"
     );
-    host_ok && parsed.path().starts_with("/api/webhooks/")
+    let path = parsed.path().strip_prefix("/api/").unwrap_or_default();
+    let is_version = |part: &str| {
+        let number = part.strip_prefix('v').unwrap_or_default();
+        !number.is_empty() && number.bytes().all(|digit| digit.is_ascii_digit())
+    };
+    let path = match path.split_once('/') {
+        Some((version, path)) if is_version(version) => path,
+        _ => path,
+    };
+    host_ok && path.starts_with("webhooks/")
 }
 
 /// Sends a Discord incoming webhook message fitted to `MAX_DISCORD_MESSAGE_LENGTH` (`2,000`).
