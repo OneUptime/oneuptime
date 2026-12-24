@@ -32,6 +32,7 @@ Une équipe est propriétaire d'un planning lorsqu'elle figure sur la page **Pro
 | Une barre | Une permanence : qui est d'astreinte, et de quand à quand. Une personne a la même couleur dans tous les plannings. |
 | Une barre estompée | Une permanence passée. |
 | Une barre marquée **⇄** | Un remplacement : quelqu'un assure une permanence à la place d'un autre. La fine piste en dessous nomme la personne remplacée, barrée. |
+| Une barre fine portant le nom d'une politique | Plusieurs politiques d'astreinte utilisent ce planning, et celle-ci a son propre remplacement : elle alerte cette personne, tandis que les autres alertent la personne d'astreinte sur la ligne. |
 | Un bloc orangé hachuré | Un trou de couverture : personne n'est d'astreinte. Une alerte qui escalade vers ce planning n'alerte alors personne. Un planning qui ne couvre que les heures actives de ses couches n'a de trous que pendant ces heures. |
 | La ligne rouge | Maintenant. |
 | La ligne sous le nom d'un planning | Qui est d'astreinte en ce moment, ou **Personne d'astreinte maintenant**. Un planning en dehors de ses [heures d'astreinte](/docs/on-call/schedules#heures-dastreinte) indique **Hors astreinte**. |
@@ -61,7 +62,7 @@ Sous la grille, **D'astreinte cette semaine** (**D'astreinte ce mois-ci** dans l
 | S'applique à | Règle |
 | --- | --- |
 | Autorisations | Les mêmes autorisations et restrictions par étiquette que **Plannings d'astreinte**, plus l'autorisation de lire les couches des plannings. |
-| Remplacements | La personne dont un remplacement couvre la permanence n'est visible que de ceux qui peuvent lire les remplacements d'utilisateurs. Les autres voient quand même qui est alerté. |
+| Remplacements | La personne dont un remplacement couvre la permanence n'est visible que de ceux qui peuvent lire les remplacements d'utilisateurs. La barre fine d'une politique demande aussi la permission de lire cette politique. Les autres voient quand même qui est d'astreinte. |
 | Nombre de plannings | Jusqu'à 250 plannings à la fois, triés par nom. La page **Plannings d'astreinte** d'une équipe la limite aux plannings de cette équipe. |
 | Offre | Sur OneUptime Cloud, la chronologie nécessite l'offre **Growth**, comme les plannings d'astreinte. |
 

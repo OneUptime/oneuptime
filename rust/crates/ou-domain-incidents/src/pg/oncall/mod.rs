@@ -42,10 +42,10 @@ pub(super) use crate::state::{
     HolidayCalendarRecord, OnCallPolicyRecord, OnCallRuleKind, OnCallRuleRecord,
     OnCallRuleWhenToPage, OnCallScheduleRecord, OnCallStore, OnCallTimeLogRecord,
     PagingLadderKeepCard, PagingLadderSaveResult, PagingLadderSaveStep, PagingLadderStep,
-    PersonInWords, ProjectReadinessSettings, ReadinessCoverageCellRecord, ReadinessMethodRecord,
-    StoredScheduleLayer, StoredScheduleLayerUser, StoredUserOverride, TeamRecord,
-    TestPagePreviewRuleMethod, TestPageUserPagingRules, UserProfileSummary, UserReadinessProfile,
-    SCHEDULE_LAYERS_CONFLICT_MESSAGE,
+    PagingPolicy, PersonInWords, ProjectReadinessSettings, ReadinessCoverageCellRecord,
+    ReadinessMethodRecord, StoredScheduleLayer, StoredScheduleLayerUser, StoredUserOverride,
+    TeamRecord, TestPagePreviewRuleMethod, TestPageUserPagingRules, UserProfileSummary,
+    UserReadinessProfile, SCHEDULE_LAYERS_CONFLICT_MESSAGE,
 };
 pub(super) use async_trait::async_trait;
 pub(super) use chrono::{DateTime, Datelike, Duration, NaiveDate, Offset, TimeZone, Timelike, Utc};
@@ -674,6 +674,14 @@ impl OnCallStore for PgOnCallStore {
     ) -> Result<HashSet<String>, DomainError> {
         self.find_project_member_ids_impl(project_id, user_ids)
             .await
+    }
+
+    async fn policies_paging_schedules(
+        &self,
+        _project_id: &str,
+        schedule_ids: &[String],
+    ) -> Result<HashMap<String, Vec<PagingPolicy>>, DomainError> {
+        self.policies_paging_schedules_impl(schedule_ids).await
     }
 
     async fn list_overrides(

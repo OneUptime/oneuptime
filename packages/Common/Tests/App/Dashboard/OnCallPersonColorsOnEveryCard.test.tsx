@@ -577,6 +577,7 @@ function renderTimelineLegend(): Array<TimelinePerson> {
       highlightedUserId={null}
       onToggleHighlight={noop}
       showOverrideKey={false}
+      showPolicyKey={false}
       showGapKey={false}
     />,
   );
