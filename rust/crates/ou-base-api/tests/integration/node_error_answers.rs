@@ -26,6 +26,7 @@ use ou_db_pg::{
     DbError, InMemoryPgExecutor, PgDriverErrorInfo, PgServiceConfig, TakenBy,
     UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
+use ou_schema_ir::find_pg_table;
 use ou_wire::WireErrorResponse;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -482,6 +483,40 @@ async fn what_the_database_said_is_kept_from_the_answer() -> Result<(), Box<dyn 
         .ok_or("no database failure")?;
     assert_eq!(answered.0.as_u16(), node["route"]["status"]);
     assert_eq!(answered.1, node["route"]["body"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_text_too_long_is_refused_with_the_name_of_its_field() -> Result<(), Box<dyn Error>> {
+    let (auth, member) = identities()?;
+    let exec = Arc::new(InMemoryPgExecutor::new());
+    let app = router(&exec, Arc::new(auth));
+    let headers = [("authorization", member.as_str()), ("tenantid", PROJECT)];
+    for (kind, field, longest) in [
+        ("Label", "name", 100),
+        ("Monitor", "name", 100),
+        ("Team", "name", 100),
+        ("ApiKey", "name", 100),
+        ("Incident", "title", 500),
+    ] {
+        let path = find_pg_table(kind)
+            .and_then(|table| table.crud_api_path)
+            .ok_or(kind)?;
+        let record = json!({ "_id": RECORD, "projectId": PROJECT, field: "as it was" });
+        exec.seed_row(kind, record.as_object().cloned().unwrap_or_default());
+        let body = json!({ "data": { field: "a".repeat(longest + 1) } });
+        let refused = (
+            StatusCode::BAD_REQUEST,
+            json!({ "error": format!("{field} length cannot be more than {longest} characters") }),
+        );
+        for (method, uri) in [
+            (Method::POST, format!("/api{path}")),
+            (Method::PUT, format!("/api{path}/{RECORD}")),
+        ] {
+            let answered = answer(&app, method.clone(), &uri, &headers, Some(body.clone())).await?;
+            assert_eq!(answered, refused, "{method} {uri}");
+        }
+    }
     Ok(())
 }
 
