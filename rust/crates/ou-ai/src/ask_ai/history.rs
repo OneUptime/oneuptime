@@ -49,6 +49,16 @@ pub struct StoredMessage {
     pub tool_actions: Vec<Value>,
     /// Who the message is of, in a thread several people ask in.
     pub author: Option<String>,
+    /// What became of the test page that was sent from an answer, read for this turn
+    /// (`test_page_notes`): the rows do not keep it.
+    pub test_page_note: Option<String>,
+}
+
+impl StoredMessage {
+    /// Whether it is an answer the model is shown: not one still being written, or that failed.
+    pub(super) fn is_answer_shown(&self) -> bool {
+        self.role != "User" && matches!(self.status.as_str(), "Completed" | "Cancelled")
+    }
 }
 
 /// What a conversation is called until it is named: the start of its first question.
@@ -249,10 +259,11 @@ pub fn replay(message: &StoredMessage) -> Option<ReplayedMessage> {
             content: content.to_string(),
         });
     }
-    if message.status != "Completed" && message.status != "Cancelled" {
+    if !message.is_answer_shown() {
         return None;
     }
     let digest = evidence_digest(&message.citations);
+    let test_page = message.test_page_note.clone().unwrap_or_default();
     let assistant = |parts: Vec<String>| ReplayedMessage {
         is_user: false,
         content: parts
@@ -266,11 +277,12 @@ pub fn replay(message: &StoredMessage) -> Option<ReplayedMessage> {
         return Some(assistant(vec![
             "[The user stopped this answer before it finished.]".to_string(),
             digest,
+            test_page,
         ]));
     }
     let prose = without_citation_markers(&ModelReasoning::remove_from(content));
     if !prose.trim().is_empty() {
-        return Some(assistant(vec![prose, digest]));
+        return Some(assistant(vec![prose, digest, test_page]));
     }
     let shown = shown_summary(&message.widgets, &message.tool_actions);
     let parts = vec![
@@ -280,6 +292,7 @@ pub fn replay(message: &StoredMessage) -> Option<ReplayedMessage> {
             format!("[Showed the user: {shown}]")
         },
         digest,
+        test_page,
     ];
     if parts.iter().all(String::is_empty) {
         return None;

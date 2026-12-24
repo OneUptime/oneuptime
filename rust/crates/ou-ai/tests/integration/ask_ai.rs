@@ -29,14 +29,17 @@ use ou_ai::ask_ai::{CHAT_TITLE_FEATURE, OBSERVABILITY_CHAT_FEATURE, STOPPED_BY_U
 use ou_ai::external_mcp::check::ExternalMcpSettings;
 use ou_ai::external_mcp::store::PgExternalMcpServerStore;
 use ou_ai::external_mcp::toolkit::{CALL_MCP_TOOL, LIST_MCP_TOOLS};
+use ou_ai::incidents_tool_reads::{
+    install_incidents_tool_reader, IncidentsToolRead, IncidentsToolReader,
+};
 use ou_ai::service::{AiLogRequest, AiLogResponse, ProjectLlm};
 use ou_ai::store::{AiPipelineStore, LlmLogRecord, LlmLogStatus, PgAiPipelinesStore};
 use ou_ai::*;
 use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{
-    DbError, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
-    UserTenantAccessPermission,
+    DbError, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
+    UserPermission, UserTenantAccessPermission,
 };
 use ou_http_kit::ssrf::AllowlistEntry;
 use ou_testkit::tool_schemas::lists_without_items;
@@ -3043,15 +3046,62 @@ async fn a_failed_model_call_ends_the_answer_saying_why() -> TestResult {
     Ok(())
 }
 
+/// Reads one test page, of `run`, for `asker` alone: one that Ana answered on her phone.
+#[derive(Debug)]
+struct AnsweredTestPage {
+    run: Uuid,
+    asker: Uuid,
+}
+
+#[async_trait]
+impl IncidentsToolReader for AnsweredTestPage {
+    async fn setup_health(
+        &self,
+        _project_id: Uuid,
+        _props: &InteractionProps,
+        _include_dismissed: bool,
+    ) -> Result<IncidentsToolRead, String> {
+        Err("Nobody asks for Setup Health here.".to_string())
+    }
+
+    async fn who_is_told(
+        &self,
+        _project_id: Uuid,
+        _props: &InteractionProps,
+        _monitor: &str,
+    ) -> Result<IncidentsToolRead, String> {
+        Err("Nobody asks who is told here.".to_string())
+    }
+
+    async fn test_page_result(
+        &self,
+        _project_id: Uuid,
+        props: &InteractionProps,
+        execution_log_id: Uuid,
+    ) -> Result<Map<String, Value>, String> {
+        if execution_log_id != self.run || props.user_id != Some(self.asker.to_string()) {
+            return Err("Test page not found.".to_string());
+        }
+        let result = json!({
+            "kind": "Self", "recordKind": "Incident", "severityName": "Critical",
+            "status": "Acknowledged", "acknowledgedByName": "Ana", "acknowledgedChannel": "SMS",
+            "steps": [{
+                "userName": "Ana", "status": "Acknowledged",
+                "deliveries": [{ "channel": "SMS", "status": "Acknowledged" }],
+            }],
+        });
+        Ok(result.as_object().cloned().unwrap_or_default())
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_test_page_sent_from_an_answer_is_recorded_on_it() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let f = fixture(
-        pool,
-        ScriptedProjectLlm::new(vec![Reply::Answer("Try a test page.")]),
-        None,
-    )
-    .await?;
+    let script = vec![
+        Reply::Answer("Try a test page."),
+        Reply::Answer("Yes: Ana acknowledged it by SMS."),
+    ];
+    let f = fixture(pool, ScriptedProjectLlm::new(script), None).await?;
     let asked = f.ask(the_question("Will I get paged?")).await?;
     assert_eq!(f.finished(asked.run).await?, "Completed");
     let message = asked.assistant_message.to_string();
@@ -3146,6 +3196,34 @@ async fn a_test_page_sent_from_an_answer_is_recorded_on_it() -> TestResult {
         widgets[0]["data"]["testPage"]["sent"],
         reply["testPage"].clone()
     );
+
+    // The next answer is written from what became of it (#18768).
+    install_incidents_tool_reader(Arc::new(AnsweredTestPage {
+        run: log,
+        asker: f.asker,
+    }));
+    let next = f
+        .ask(json!({
+            "content": "Did the test page reach Ana?",
+            "conversationId": asked.conversation.to_string(),
+        }))
+        .await?;
+    assert_eq!(f.finished(next.run).await?, "Completed");
+    let chat = f.llm.calls_of(OBSERVABILITY_CHAT_FEATURE);
+    let messages = chat.last().map(|call| call.messages.as_slice());
+    let earlier = messages
+        .unwrap_or_default()
+        .iter()
+        .find(|message| message.role == MessageRole::Assistant)
+        .ok_or("the model does not read the earlier answer")?;
+    for said in [
+        "Try a test page.\n\n[A test page was sent from this answer. What became of it, read now:\n",
+        format!("sentAt={sent_at}").as_str(),
+        "acknowledgedBy=Ana | acknowledgedFrom=SMS",
+        "- person=Ana | status=Acknowledged | messages=SMS Acknowledged]",
+    ] {
+        assert!(earlier.content.contains(said), "{said}: {earlier:?}");
+    }
     Ok(())
 }
 
