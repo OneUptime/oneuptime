@@ -215,7 +215,6 @@ impl Kind {
         }
     }
 
-    /// The project's severities of this kind of record.
     /// The kind of episode its records are put in.
     pub(crate) const fn episode(self) -> Self {
         match self {
@@ -233,6 +232,7 @@ impl Kind {
         }
     }
 
+    /// The project's severities of this kind of record.
     pub(crate) const fn severity(self, severity: Severity) -> Uuid {
         let base = if self.is_of_alerts() {
             0x4444_4444_4444_4444_8444_4444_4444_4410
