@@ -1375,7 +1375,7 @@ async fn an_alert_s_episode_and_the_incident_it_declares_page_as_their_creates_w
     let episodes = add_policy(&pool, project, "Episodes").await?;
     let declared = add_policy(&pool, project, "Declared").await?;
     let incident_episodes = add_policy(&pool, project, "Incident episodes").await?;
-    let slow_episodes = add_policy(&pool, project, "Slow episodes").await?;
+    let monitor_episodes = add_policy(&pool, project, "Monitor episodes").await?;
 
     // Two alert grouping rules: the older is second by priority, so the newer groups first - it
     // groups alerts of Website monitors, its condition naming the type in another case, as the
@@ -1413,7 +1413,7 @@ async fn an_alert_s_episode_and_the_incident_it_declares_page_as_their_creates_w
             ),
             (
                 "episodeTitleTemplate",
-                "'{{monitorName}}: {{alertTitle}}{{alertSeverity}}'",
+                "'{{monitorName}}: {{alertTitle}} ({{alertSeverity}})'",
             ),
         ],
     )
@@ -1433,7 +1433,7 @@ async fn an_alert_s_episode_and_the_incident_it_declares_page_as_their_creates_w
     )
     .await?;
     // Its episode's label rule adds prod, and an episode on-call rule pages prod episodes
-    // titled after the monitor and the alert - the alert's severity is no name in memory.
+    // titled after the monitor, the alert and its severity.
     let labelling = add_record_rule(&pool, "AlertEpisodeLabelRule", project, "Prod", &[]).await?;
     link(
         &pool,
@@ -1460,7 +1460,7 @@ async fn an_alert_s_episode_and_the_incident_it_declares_page_as_their_creates_w
                 "'{}'::jsonb",
                 json!({ "schemaVersion": 1, "filterCondition": "All", "filters": [
                     { "field": "episodeLabels", "operator": "HasAnyOf", "value": [prod.to_string()] },
-                    { "field": "episodeTitlePattern", "operator": "Equals", "value": "Checkout: Slow" }
+                    { "field": "episodeTitlePattern", "operator": "Equals", "value": "Checkout: Slow (minor)" }
                 ] })
             ),
         )],
@@ -1506,8 +1506,8 @@ async fn an_alert_s_episode_and_the_incident_it_declares_page_as_their_creates_w
         (minor_slow, declared),
     )
     .await?;
-    // The declared incident's episode: named after the incident, as it holds its monitor by
-    // id only.
+    // The declared incident's episode: named after the monitor, which the incident has from its
+    // alert.
     let incident_grouping = add_record_rule(
         &pool,
         "IncidentGroupingRule",
@@ -1523,19 +1523,19 @@ async fn an_alert_s_episode_and_the_incident_it_declares_page_as_their_creates_w
         (incident_grouping, incident_episodes),
     )
     .await?;
-    let slow_titled = add_record_rule(
+    let monitor_titled = add_record_rule(
         &pool,
         "IncidentEpisodeOnCallRule",
         project,
-        "Slow titled",
-        &[("episodeTitlePattern", "'^Slow$'")],
+        "Monitor titled",
+        &[("episodeTitlePattern", "'^Checkout$'")],
     )
     .await?;
     link(
         &pool,
         "IncidentEpisodeOnCallRuleOnCallDutyPolicy",
         ("incidentEpisodeOnCallRuleId", "onCallDutyPolicyId"),
-        (slow_titled, slow_episodes),
+        (monitor_titled, monitor_episodes),
     )
     .await?;
 
@@ -1592,7 +1592,7 @@ async fn an_alert_s_episode_and_the_incident_it_declares_page_as_their_creates_w
     assert_eq!(incident_grouping_rule.id, incident_grouping.to_string());
     assert_eq!(
         policy_names(incident.episode_policies()),
-        vec!["Incident episodes", "Slow episodes"]
+        vec!["Incident episodes", "Monitor episodes"]
     );
     // Every policy they page has no levels, each said once.
     let mut paged: Vec<String> = resolved.chains[0]
@@ -1607,7 +1607,7 @@ async fn an_alert_s_episode_and_the_incident_it_declares_page_as_their_creates_w
         episodes,
         declared,
         incident_episodes,
-        slow_episodes,
+        monitor_episodes,
     ]
     .iter()
     .map(Uuid::to_string)
