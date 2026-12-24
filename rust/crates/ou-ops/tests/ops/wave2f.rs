@@ -2216,6 +2216,63 @@ FLUENT_LOGS_CONCURRENCY=4
     Ok(())
 }
 
+/// Behind such a pooler the new release cannot start, and the one that runs can (#17259).
+#[tokio::test]
+async fn an_update_leaves_what_runs_when_the_pooler_keeps_no_prepared_statements() -> TestResult {
+    let refusal = Finished {
+        stderr: "could not use PostgreSQL at pooler.example.com:6432: The connection pooler in front of PostgreSQL does not keep prepared statements.".to_string(),
+        ..Finished::exited(1, "")
+    };
+    let away = Finished {
+        stderr: "could not use PostgreSQL at pooler.example.com:6432: connection refused"
+            .to_string(),
+        ..Finished::exited(1, "")
+    };
+    for (host, answer, updated) in [
+        ("pooler.example.com", &refusal, false),
+        ("pooler.example.com", &away, true),
+        ("postgres", &refusal, true),
+    ] {
+        let folder = tempfile::tempdir()?;
+        let bundle = tempfile::tempdir()?;
+        let config = folder.path().join("config.env");
+        fs::write(
+            &config,
+            format!("APP_TAG=18.6.0\nDATABASE_HOST={host}\nDATABASE_PORT=6432\n"),
+        )?;
+        fs::set_permissions(&config, fs::Permissions::from_mode(0o600))?;
+        fs::write(
+            folder.path().join("config.example.env"),
+            "APP_TAG=release\n",
+        )?;
+        fs::write(bundle.path().join("version.txt"), "18.7.0\n")?;
+        fs::write(bundle.path().join("oneuptime-images.tar"), b"tar")?;
+        let runner = World::with(&[
+            ("ps --quiet app", ok("abcdef012345\n")),
+            ("app migrate --check-connection", answer.clone()),
+            ("git rev-parse", Finished::exited(1, "")),
+        ]);
+        let mut term = Terminal::default();
+        let code = run_update(
+            &UpdateArgs {
+                folder: folder.path().to_path_buf(),
+                bundle: Some(bundle.path().to_path_buf()),
+                ..UpdateArgs::default()
+            },
+            &make_ctx(&runner, &[]),
+            &mut term.console(),
+        )
+        .await;
+        assert_eq!(code == 0, updated, "{host}: {}", term.said());
+        assert_eq!(runner.ran("compose up --remove-orphans") == 1, updated);
+        assert_eq!(
+            term.said().contains("Set max_prepared_statements to 200"),
+            !updated
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn update_parity_running_version_breaking_changes_changed_defaults_and_pre_upgrade_backup(
 ) -> TestResult {
@@ -2369,6 +2426,31 @@ VALKEY_HOST=valkey
         .said
         .iter()
         .any(|(ok, msg)| !ok && msg.contains("Compose HA or scale profile")));
+
+    // The older name of a setting, in a config.env from before 13.0.0, moves as the newer one does
+    // (#17210), with the scale overlay and no profile too, which starts no Valkey (#14660); where
+    // a tier on another server shares this one's Valkey, it is said, and left.
+    let overlay = "COMPOSE_FILE=docker-compose.yml:docker-compose.scale.yml\n";
+    for old in ["VALKEY_HOST=valkey", "REDIS_HOST=redis"] {
+        let name = old.split('=').next().unwrap_or_default();
+        let update = |contents: &str| {
+            apply_changed_defaults(contents, Some(&template), Some("18.9.0"), None)
+        };
+        let moved = update(&format!("{overlay}{old}\n"));
+        assert_eq!(Settings::parse(&moved.contents).get(name), Some(""));
+        let text = format!("Changed {name} in config.env from ");
+        assert!(
+            matches!(moved.said.as_slice(), [(true, said)] if said.starts_with(&text)),
+            "{moved:?}"
+        );
+        let shared = format!("ONEUPTIME_TIERS_ON_OTHER_HOSTS=worker\n{old}\n");
+        let left = update(&shared);
+        assert_eq!(left.contents, shared);
+        assert!(
+            matches!(left.said.as_slice(), [(false, said)] if said.contains("a tier on another server that shares it")),
+            "{left:?}"
+        );
+    }
 
     // --keep-old-defaults keeps all old defaults untouched
     let kept = apply_changed_defaults(old_cfg, Some(&template), Some("18.8.0"), Some("true"));

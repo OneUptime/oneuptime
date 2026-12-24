@@ -698,7 +698,10 @@ describe("a config.env made from an older copy keeps working", () => {
       const shipped = readSettings(TEMPLATE);
       const result = readSettings(merged);
 
-      for (const entry of CHANGED_DEFAULTS) {
+      // 14.0.108 had no setting under its older name (NpmUpdate.test.js).
+      for (const entry of CHANGED_DEFAULTS.filter((changed) => {
+        return !changed.renamedTo;
+      })) {
         const ships = shipped.get(entry.key) === entry.newDefault;
         const said = lines.some((line) => {
           return line.indexOf(entry.key) !== -1;

@@ -15,9 +15,9 @@ use ou_app::datastores::valkey_endpoint_label;
 use ou_app::{BootProgress, BootStep};
 use ou_cache::{ValkeyCacheBackend, ValkeyTls};
 use ou_config::{AppConfig, AppRole, DatastoreConfig, EnvSource};
+use ou_db_pg::pooler::ask_as_the_server_does;
 use ou_runtime::StartupGate;
 use sqlx::postgres::PgConnectOptions;
-use sqlx::{Connection, PgConnection};
 use tokio::sync::watch;
 
 use crate::migrate::{clickhouse_client, postgres_options};
@@ -150,13 +150,13 @@ where
     })
 }
 
-async fn ask_postgres(options: PgConnectOptions, limit: Duration) -> Result<(), DatastoreFailure> {
-    let ask = async {
-        let mut connection = PgConnection::connect_with(&options).await?;
-        sqlx::query("SELECT 1").execute(&mut connection).await?;
-        connection.close().await
-    };
-    match tokio::time::timeout(limit, ask).await {
+/// Asks PostgreSQL as the server will: a pooler that keeps no prepared statements fails here,
+/// with what to set.
+pub(crate) async fn ask_postgres(
+    options: PgConnectOptions,
+    limit: Duration,
+) -> Result<(), DatastoreFailure> {
+    match tokio::time::timeout(limit, ask_as_the_server_does(&options)).await {
         Ok(answer) => answer.map_err(|err| DatastoreFailure::of_postgres(&err)),
         Err(_) => Err(no_answer(Datastore::Postgres)),
     }

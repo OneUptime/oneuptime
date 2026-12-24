@@ -2,8 +2,8 @@
 //! installer (`packages/Home/Scripts/Install.sh`) and the first steps of
 //! `npm start` (`Preflight.js`, `MemoryBudget.js`, `LowRamProfile.js`,
 //! `PostgresDataVersion.js`, `GenerateDatabasePassword.js`,
-//! `ReplacePlaceholderSecrets.js`, `PointCnameRecordsAtHost.js`) write it, so
-//! that what one wrote, the other reads:
+//! `ReplacePlaceholderSecrets.js`, `PointCnameRecordsAtHost.js`,
+//! `MissingValkey.js`) write it, so that what one wrote, the other reads:
 //!
 //! - created from `config.example.env`, readable by its owner alone, with the
 //!   HOST, HTTPS, overlay, product profile, first admin, SMTP email, and
@@ -19,6 +19,7 @@
 //!   PostgreSQL has no database yet;
 //! - every other placeholder secret, bundled datastores' passwords, a browser
 //!   push key pair, and custom domains' CNAME target populated;
+//! - a bundled Valkey the settings name and nothing starts emptied out of them;
 //! - `.env` linked to `config.env` for `docker compose`.
 
 use std::collections::HashMap;
@@ -47,8 +48,10 @@ use crate::settings::{
 };
 use crate::{CONFIG_FILE, CONFIG_TEMPLATE};
 
+mod missing_valkey;
 mod preflight;
 
+use missing_valkey::missing_valkey;
 use preflight::{cname_records, database_secrets, placeholder_secrets, preflight, Config};
 pub use preflight::{
     database_data_volume, docker_unavailable, gigabytes, image_parts, is_shipped_value,
@@ -890,6 +893,7 @@ pub fn run_with_hooks(
     }
     placeholder_secrets(context, &mut config, console);
     cname_records(&mut config, console);
+    missing_valkey(context, &folder, &mut config, console);
     let linked = link_compose_env(&folder, console);
     let settings = config.settings();
     if linked {

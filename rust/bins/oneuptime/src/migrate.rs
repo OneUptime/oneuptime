@@ -72,6 +72,8 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::datastores::ask_postgres;
+
 /// Where the upgrade guide is.
 pub(crate) const UPGRADING_DOCS_URL: &str = "https://oneuptime.com/docs/installation/upgrading";
 
@@ -228,6 +230,7 @@ async fn run_migrate_with(
                 )
             }
         })?;
+    check_postgres(&config.postgres).await?;
     let recorder = RunRecorder::begin_job(&version);
     let run = Run {
         pool: &pool,
@@ -254,6 +257,26 @@ async fn run_migrate_with(
     }
     pool.close().await;
     report.map(|report| report.to_string())
+}
+
+/// `oneuptime migrate --check-connection`: whether this release can use the PostgreSQL the
+/// settings lead to, asked by an update while the release before it still runs.
+pub(crate) async fn check_connection(env: &EnvSource) -> Result<String, String> {
+    check_postgres(&DatastoreConfig::from_env(env).postgres).await?;
+    Ok(json!({ "postgres": "ok" }).to_string())
+}
+
+/// Whether the PostgreSQL in `settings` takes what this server asks of it.
+async fn check_postgres(settings: &PostgresSettings) -> Result<(), String> {
+    let limit = Duration::from_millis(settings.connect_timeout_ms.max(1));
+    ask_postgres(postgres_options(settings), limit)
+        .await
+        .map_err(|failure| {
+            format!(
+                "could not use PostgreSQL at {}:{} (DATABASE_HOST, DATABASE_PORT): {}",
+                settings.host, settings.port, failure.error
+            )
+        })
 }
 
 /// The connection options of the PostgreSQL in `settings`, with the TLS the

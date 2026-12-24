@@ -11,7 +11,7 @@ Run a complete, free OneUptime instance on one Linux server with Docker Compose.
 
 ## How it works
 
-Docker Compose runs every part of OneUptime as a container on your server. All traffic enters through the `ingress` container, which routes it to the `app`. The app keeps its data in PostgreSQL, ClickHouse and Valkey. A bundled probe runs your monitors' checks and reports back through the ingress.
+Docker Compose runs every part of OneUptime as a container on your server. All traffic enters through the `ingress` container, which routes it to the `app`. The app keeps its data in PostgreSQL and ClickHouse. A bundled probe runs your monitors' checks and reports back through the ingress.
 
 ```mermaid title="The Docker Compose deployment"
 flowchart TB
@@ -27,7 +27,6 @@ flowchart TB
             direction LR
             PG[("postgres")]
             CH[("clickhouse")]
-            VK[("valkey")]
         end
     end
     Users -->|HTTPS| Proxy
@@ -36,7 +35,6 @@ flowchart TB
     Ingress --> App
     App --> PG
     App --> CH
-    App --> VK
     Probe -->|results| Ingress
     Runner -->|jobs| App
     Probe -->|checks| Targets
@@ -53,12 +51,12 @@ flowchart TB
 | `global-runner` | `oneuptime/runner` | The bundled global Runner, which runs runbooks' JavaScript steps and OneUptime AI's code fixes for every project. |
 | `postgres` | `postgres:17` | Configuration and state: monitors, incidents, users. Stored in the `postgres` volume. |
 | `clickhouse` | `clickhouse/clickhouse-server:26.7.38.18` | Telemetry: logs, metrics, traces and exceptions. Stored in the `clickhouse` volume. |
-| `valkey` | `valkey/valkey:9.1-alpine` | Cache and queues. It keeps nothing on disk unless you set `VALKEY_APPEND_ONLY=yes`, which keeps queued jobs and accepted telemetry in the `valkey` volume across a restart. |
+| `valkey` | `valkey/valkey:9.1-alpine` | A cache that several OneUptime servers share. One `app` keeps its cache in its own process, so this service does not start by itself: the `ha` profile in `COMPOSE_PROFILES` starts it, and so does any profile of the scale overlay. |
 
 A new install runs `postgres:17`: `npm start` sets `POSTGRES_VERSION=17` in `config.env` before PostgreSQL first starts. An install whose `config.env` has no `POSTGRES_VERSION` runs `postgres:15` until `npm run upgrade-postgres` moves it to PostgreSQL 17 and the `postgres-17` volume, as [Move PostgreSQL to a newer major version](#move-postgresql-to-a-newer-major-version) describes. The standalone quickstart runs `postgres:15`.
 
 > [!NOTE]
-> The `valkey` service runs [Valkey](https://valkey.io), the BSD-licensed fork of Redis 7.2, configured through the `VALKEY_*` settings in `config.env`. Any Redis-protocol server works — point `VALKEY_HOST` at a managed Redis if you prefer. These settings were named `REDIS_*` until 13.0.0; the old names are still read, the container still answers to the hostname `redis`, and `npm run update` will not rewrite them, so an older `config.env` needs no edits.
+> To run the `valkey` service, add `ha` to `COMPOSE_PROFILES` and set `VALKEY_HOST=valkey` in `config.env`. It runs [Valkey](https://valkey.io), the BSD-licensed fork of Redis 7.2, configured through the `VALKEY_*` settings. Any Redis-protocol server works: point `VALKEY_HOST` at a managed Redis if you prefer. These settings were named `REDIS_*` until 13.0.0; the old names are still read, and the container still answers to the hostname `redis`. An older `config.env` needs no edits: when its `VALKEY_HOST` or `REDIS_HOST` names the `valkey` service and nothing starts it, `npm start` empties that setting and says so.
 
 For production at scale, or when you need high availability, use the [Helm chart](https://artifacthub.io/packages/helm/oneuptime/oneuptime) on Kubernetes instead: Docker Compose runs one copy of every service on one server. See [Move OneUptime](/docs/installation/move) to carry an installation over, with its data and its keys.
 

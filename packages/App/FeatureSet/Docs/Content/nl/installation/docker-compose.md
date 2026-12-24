@@ -11,7 +11,7 @@ Draai een volledige, gratis OneUptime-instantie op één Linux-server met Docker
 
 ## Hoe het werkt
 
-Docker Compose draait elk onderdeel van OneUptime als container op uw server. Al het verkeer komt binnen via de container `ingress`, die het naar de `app` doorstuurt. De app bewaart zijn gegevens in PostgreSQL, ClickHouse en Valkey. Een meegeleverde sonde voert de controles van uw monitors uit en meldt de resultaten terug via de ingress.
+Docker Compose draait elk onderdeel van OneUptime als container op uw server. Al het verkeer komt binnen via de container `ingress`, die het naar de `app` doorstuurt. De app bewaart zijn gegevens in PostgreSQL en ClickHouse. Een meegeleverde sonde voert de controles van uw monitors uit en meldt de resultaten terug via de ingress.
 
 ```mermaid title="De Docker Compose-installatie"
 flowchart TB
@@ -27,7 +27,6 @@ flowchart TB
             direction LR
             PG[("postgres")]
             CH[("clickhouse")]
-            VK[("valkey")]
         end
     end
     Users -->|HTTPS| Proxy
@@ -36,7 +35,6 @@ flowchart TB
     Ingress --> App
     App --> PG
     App --> CH
-    App --> VK
     Probe -->|resultaten| Ingress
     Runner -->|taken| App
     Probe -->|controles| Targets
@@ -53,12 +51,12 @@ flowchart TB
 | `global-runner` | `oneuptime/runner` | De meegeleverde globale Runner, die de JavaScript-stappen van runbooks en de codecorrecties van OneUptime AI voor elk project uitvoert. |
 | `postgres` | `postgres:17` | Configuratie en status: monitors, incidenten, gebruikers. Opgeslagen in het volume `postgres`. |
 | `clickhouse` | `clickhouse/clickhouse-server:26.7.38.18` | Telemetrie: logs, metrics, traces en exceptions. Opgeslagen in het volume `clickhouse`. |
-| `valkey` | `valkey/valkey:9.1-alpine` | Cache en wachtrijen. Hij bewaart niets op schijf, tenzij u `VALKEY_APPEND_ONLY=yes` instelt: dan bewaart hij wachtende jobs en ontvangen telemetrie bij een herstart in het volume `valkey`. |
+| `valkey` | `valkey/valkey:9.1-alpine` | Een cache die meerdere OneUptime-servers delen. Eén `app` bewaart zijn cache in zijn eigen proces, dus deze service start niet vanzelf: het profiel `ha` in `COMPOSE_PROFILES` start hem, en elk profiel van de schaal-overlay ook. |
 
 Een nieuwe installatie draait `postgres:17`: `npm start` zet `POSTGRES_VERSION=17` in `config.env` voordat PostgreSQL voor het eerst start. Een installatie waarvan `config.env` geen `POSTGRES_VERSION` bevat, draait `postgres:15` totdat `npm run upgrade-postgres` haar naar PostgreSQL 17 en het volume `postgres-17` verplaatst, zoals [PostgreSQL naar een nieuwere hoofdversie verplaatsen](#postgresql-naar-een-nieuwere-hoofdversie-verplaatsen) beschrijft. De zelfstandige snelstart draait `postgres:15`.
 
 > [!NOTE]
-> De service `valkey` draait [Valkey](https://valkey.io), de BSD-gelicentieerde fork van Redis 7.2, geconfigureerd via de instellingen `VALKEY_*` in `config.env`. Elke server die het Redis-protocol spreekt, werkt — wijs `VALKEY_HOST` naar een beheerde Redis als u dat liever hebt. Tot 13.0.0 heetten deze instellingen `REDIS_*`; de oude namen worden nog steeds gelezen, de container luistert nog steeds naar de hostnaam `redis`, en `npm run update` herschrijft ze niet, dus een oudere `config.env` hoeft niet te worden aangepast.
+> Om de service `valkey` te draaien, voegt u `ha` toe aan `COMPOSE_PROFILES` en stelt u `VALKEY_HOST=valkey` in `config.env` in. Hij draait [Valkey](https://valkey.io), de BSD-gelicentieerde fork van Redis 7.2, geconfigureerd via de instellingen `VALKEY_*`. Elke server die het Redis-protocol spreekt, werkt: wijs `VALKEY_HOST` naar een beheerde Redis als u dat liever hebt. Tot 13.0.0 heetten deze instellingen `REDIS_*`; de oude namen worden nog steeds gelezen, en de container luistert nog steeds naar de hostnaam `redis`. Een oudere `config.env` hoeft niet te worden aangepast: wanneer `VALKEY_HOST` of `REDIS_HOST` daarin naar de service `valkey` wijst en niets die start, maakt `npm start` die instelling leeg en meldt dat.
 
 Gebruik voor productie op grote schaal, of als u hoge beschikbaarheid nodig hebt, in plaats daarvan de [Helm-chart](https://artifacthub.io/packages/helm/oneuptime/oneuptime) op Kubernetes: Docker Compose draait van elke service één exemplaar op één server. Zie [OneUptime verhuizen](/docs/installation/move) om een installatie met haar gegevens en sleutels over te zetten.
 

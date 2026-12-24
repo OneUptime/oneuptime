@@ -11,7 +11,7 @@ Esegui un'istanza OneUptime completa e gratuita su un unico server Linux con Doc
 
 ## Come funziona
 
-Docker Compose esegue ogni parte di OneUptime come container sul tuo server. Tutto il traffico entra dal container `ingress`, che lo instrada verso l'`app`. L'app conserva i suoi dati in PostgreSQL, ClickHouse e Valkey. Una sonda inclusa esegue i controlli dei tuoi monitor e riporta i risultati tramite l'ingress.
+Docker Compose esegue ogni parte di OneUptime come container sul tuo server. Tutto il traffico entra dal container `ingress`, che lo instrada verso l'`app`. L'app conserva i suoi dati in PostgreSQL e ClickHouse. Una sonda inclusa esegue i controlli dei tuoi monitor e riporta i risultati tramite l'ingress.
 
 ```mermaid title="Il deployment con Docker Compose"
 flowchart TB
@@ -27,7 +27,6 @@ flowchart TB
             direction LR
             PG[("postgres")]
             CH[("clickhouse")]
-            VK[("valkey")]
         end
     end
     Users -->|HTTPS| Proxy
@@ -36,7 +35,6 @@ flowchart TB
     Ingress --> App
     App --> PG
     App --> CH
-    App --> VK
     Probe -->|risultati| Ingress
     Runner -->|job| App
     Probe -->|controlli| Targets
@@ -53,12 +51,12 @@ flowchart TB
 | `global-runner` | `oneuptime/runner` | Il Runner globale incluso, che esegue i passaggi JavaScript dei runbook e le correzioni del codice di OneUptime AI per ogni progetto. |
 | `postgres` | `postgres:17` | Configurazione e stato: monitor, incidenti, utenti. Conservati nel volume `postgres`. |
 | `clickhouse` | `clickhouse/clickhouse-server:26.7.38.18` | Telemetria: log, metriche, trace ed eccezioni. Conservata nel volume `clickhouse`. |
-| `valkey` | `valkey/valkey:9.1-alpine` | Cache e code. Non conserva nulla su disco, a meno che tu non imposti `VALKEY_APPEND_ONLY=yes`, che mantiene i job in coda e la telemetria già accettata nel volume `valkey` anche dopo un riavvio. |
+| `valkey` | `valkey/valkey:9.1-alpine` | Una cache condivisa da più server OneUptime. Una sola `app` tiene la cache nel proprio processo, quindi questo servizio non si avvia da solo: lo avvia il profilo `ha` in `COMPOSE_PROFILES`, e così qualsiasi profilo dell'overlay di scala. |
 
 Una nuova installazione esegue `postgres:17`: `npm start` imposta `POSTGRES_VERSION=17` in `config.env` prima del primo avvio di PostgreSQL. Un'installazione il cui `config.env` non ha `POSTGRES_VERSION` esegue `postgres:15` finché `npm run upgrade-postgres` non la sposta a PostgreSQL 17 e al volume `postgres-17`, come descrive [Sposta PostgreSQL a una versione principale più recente](#sposta-postgresql-a-una-versione-principale-più-recente). L'avvio rapido autonomo esegue `postgres:15`.
 
 > [!NOTE]
-> Il servizio `valkey` esegue [Valkey](https://valkey.io), il fork con licenza BSD di Redis 7.2, configurato tramite le impostazioni `VALKEY_*` in `config.env`. Va bene qualsiasi server che parli il protocollo Redis: punta `VALKEY_HOST` a un Redis gestito se preferisci. Fino alla 13.0.0 queste impostazioni si chiamavano `REDIS_*`; i vecchi nomi vengono ancora letti, il container risponde ancora al nome host `redis` e `npm run update` non li riscrive, quindi un `config.env` più vecchio non richiede modifiche.
+> Per eseguire il servizio `valkey`, aggiungi `ha` a `COMPOSE_PROFILES` e imposta `VALKEY_HOST=valkey` in `config.env`. Esegue [Valkey](https://valkey.io), il fork con licenza BSD di Redis 7.2, configurato tramite le impostazioni `VALKEY_*`. Va bene qualsiasi server che parli il protocollo Redis: punta `VALKEY_HOST` a un Redis gestito se preferisci. Fino alla 13.0.0 queste impostazioni si chiamavano `REDIS_*`; i vecchi nomi vengono ancora letti e il container risponde ancora al nome host `redis`. Un `config.env` più vecchio non richiede modifiche: quando il suo `VALKEY_HOST` o `REDIS_HOST` indica il servizio `valkey` e nulla lo avvia, `npm start` svuota quell'impostazione e lo dice.
 
 Per la produzione su larga scala, o quando ti serve l'alta disponibilità, usa invece il [chart Helm](https://artifacthub.io/packages/helm/oneuptime/oneuptime) su Kubernetes: Docker Compose esegue una sola copia di ogni servizio su un unico server. Vedi [Trasferire OneUptime](/docs/installation/move) per trasferire un'installazione, con i suoi dati e le sue chiavi.
 

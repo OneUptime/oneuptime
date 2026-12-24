@@ -67,6 +67,11 @@ const BACKUP_PASSWORD_WHY =
 const BACKUP_DIRECTORY_WHY =
   "./Backups is the Backups folder beside config.env, which /Backups also means unless a folder /Backups exists at the server's root";
 
+const VALKEY_HOST_WHY =
+  "empty runs single-node in-process cache and pub/sub without a Valkey container; set COMPOSE_PROFILES=ha and VALKEY_HOST=valkey for multi-replica HA";
+const VALKEY_HOST_TELL_WHY =
+  "config.env runs a Compose HA or scale profile that starts Valkey, or names a tier on another server that shares it";
+
 // The scale tiers that run OneUptime's server beside the app, sharing its Valkey.
 const TIERS_SHARING_VALKEY = ["worker", "critical-worker", "telemetry-writer"];
 
@@ -116,6 +121,9 @@ const reachesPostgresOverTls = (settings) => {
  * Each default a release changed on purpose:
  *
  *   key            the setting
+ *   renamedTo      the name config.example.env ships it under now, for a
+ *                  setting's older name, which npm run update keeps
+ *                  (MergeEnvTemplate.js)
  *   oldShipped     every value an older config.example.env shipped for it,
  *                  as config.env reads it
  *   newDefault     what config.example.env ships now
@@ -272,12 +280,23 @@ const CHANGED_DEFAULTS = [
     key: "VALKEY_HOST",
     oldShipped: ["valkey"],
     newDefault: "",
-    lastShippedIn: "18.8.0",
-    why: "empty runs single-node in-process cache and pub/sub without a Valkey container; set COMPOSE_PROFILES=ha and VALKEY_HOST=valkey for multi-replica HA",
+    lastShippedIn: "18.7.6",
+    why: VALKEY_HOST_WHY,
     migrate: "auto",
     tellWhen: usesValkeyComposeProfile,
-    tellWhy:
-      "config.env runs a Compose HA or scale profile that starts Valkey, or names a tier on another server that shares it",
+    tellWhy: VALKEY_HOST_TELL_WHY,
+  },
+  // #17210: a config.env from before 13.0.0 has it under this name for good.
+  {
+    key: "REDIS_HOST",
+    renamedTo: "VALKEY_HOST",
+    oldShipped: ["redis"],
+    newDefault: "",
+    lastShippedIn: "12.0.34",
+    why: VALKEY_HOST_WHY,
+    migrate: "auto",
+    tellWhen: usesValkeyComposeProfile,
+    tellWhy: VALKEY_HOST_TELL_WHY,
   },
 ];
 
@@ -316,7 +335,8 @@ const isKept = (kept, key) => {
  */
 const appliesWith = (entry, templateSettings) => {
   return (
-    !templateSettings || templateSettings.get(entry.key) === entry.newDefault
+    !templateSettings ||
+    templateSettings.get(entry.renamedTo || entry.key) === entry.newDefault
   );
 };
 
@@ -725,7 +745,9 @@ const withoutFindingsSaid = (answer, findings) => {
 module.exports = {
   KEEP_SETTING,
   CHANGED_DEFAULTS,
+  usesValkeyComposeProfile,
   keptOf,
+  isKept,
   readTemplateSettings,
   oldDefaultsIn,
   applyChangedDefaults,

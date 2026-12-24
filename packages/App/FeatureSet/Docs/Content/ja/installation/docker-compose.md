@@ -11,7 +11,7 @@ Docker Compose を使って、完全で無料の OneUptime インスタンスを
 
 ## 仕組み
 
-Docker Compose は OneUptime の各部分をサーバー上のコンテナーとして実行します。すべてのトラフィックは `ingress` コンテナーから入り、`app` にルーティングされます。アプリはデータを PostgreSQL、ClickHouse、Valkey に保存します。同梱のプローブがモニターのチェックを実行し、結果を ingress 経由で報告します。
+Docker Compose は OneUptime の各部分をサーバー上のコンテナーとして実行します。すべてのトラフィックは `ingress` コンテナーから入り、`app` にルーティングされます。アプリはデータを PostgreSQL と ClickHouse に保存します。同梱のプローブがモニターのチェックを実行し、結果を ingress 経由で報告します。
 
 ```mermaid title="Docker Compose によるデプロイ"
 flowchart TB
@@ -27,7 +27,6 @@ flowchart TB
             direction LR
             PG[("postgres")]
             CH[("clickhouse")]
-            VK[("valkey")]
         end
     end
     Users -->|HTTPS| Proxy
@@ -36,7 +35,6 @@ flowchart TB
     Ingress --> App
     App --> PG
     App --> CH
-    App --> VK
     Probe -->|結果| Ingress
     Runner -->|ジョブ| App
     Probe -->|チェック| Targets
@@ -53,12 +51,12 @@ flowchart TB
 | `global-runner` | `oneuptime/runner` | すべてのプロジェクトの Runbook の JavaScript のステップと OneUptime AI のコード修正を実行する、同梱のグローバル Runner。 |
 | `postgres` | `postgres:17` | 設定と状態: モニター、インシデント、ユーザー。`postgres` ボリュームに保存されます。 |
 | `clickhouse` | `clickhouse/clickhouse-server:26.7.38.18` | テレメトリ: ログ、メトリクス、トレース、例外。`clickhouse` ボリュームに保存されます。 |
-| `valkey` | `valkey/valkey:9.1-alpine` | キャッシュとキュー。`VALKEY_APPEND_ONLY=yes` を設定しない限り、ディスクには何も保存しません。設定すると、キュー内のジョブと受け付けたテレメトリを `valkey` ボリュームに保存し、再起動後も保持します。 |
+| `valkey` | `valkey/valkey:9.1-alpine` | 複数の OneUptime サーバーが共有するキャッシュです。`app` が一つだけならキャッシュを自分のプロセス内に持つため、このサービスは自動では起動しません。`COMPOSE_PROFILES` の `ha` プロファイル、またはスケールオーバーレイのいずれかのプロファイルで起動します。 |
 
 新規インストールは `postgres:17` を実行します: `npm start` は、PostgreSQL が初めて起動する前に `config.env` に `POSTGRES_VERSION=17` を設定します。`config.env` に `POSTGRES_VERSION` がないインストールは、[PostgreSQL を新しいメジャーバージョンに移す](#postgresql-を新しいメジャーバージョンに移す) のとおり `npm run upgrade-postgres` が PostgreSQL 17 と `postgres-17` ボリュームに移すまで、`postgres:15` を実行します。スタンドアロン・クイックスタートは `postgres:15` を実行します。
 
 > [!NOTE]
-> `valkey` サービスは、Redis 7.2 の BSD ライセンスのフォークである [Valkey](https://valkey.io) を実行し、`config.env` の `VALKEY_*` 設定で構成します。Redis プロトコルを話すサーバーならどれでも動作します。必要ならマネージド Redis に `VALKEY_HOST` を向けてください。これらの設定は 13.0.0 までは `REDIS_*` という名前でした。古い名前も引き続き読み込まれ、コンテナーは引き続きホスト名 `redis` にも応答し、`npm run update` はそれらを書き換えないため、古い `config.env` を編集する必要はありません。
+> `valkey` サービスを実行するには、`config.env` で `COMPOSE_PROFILES` に `ha` を加え、`VALKEY_HOST=valkey` を設定します。このサービスは、Redis 7.2 の BSD ライセンスのフォークである [Valkey](https://valkey.io) を実行し、`VALKEY_*` 設定で構成します。Redis プロトコルを話すサーバーならどれでも動作します。必要ならマネージド Redis に `VALKEY_HOST` を向けてください。これらの設定は 13.0.0 までは `REDIS_*` という名前でした。古い名前も引き続き読み込まれ、コンテナーは引き続きホスト名 `redis` にも応答します。古い `config.env` を編集する必要はありません。その `VALKEY_HOST` または `REDIS_HOST` が `valkey` サービスを指していて、それを起動するものがないとき、`npm start` はその設定を空にし、そのことを表示します。
 
 大規模な本番環境や高可用性が必要な場合は、代わりに Kubernetes で [Helm チャート](https://artifacthub.io/packages/helm/oneuptime/oneuptime) を使ってください: Docker Compose は一台のサーバーで各サービスを一つずつ実行します。データとキーごとインストールを移すには、[OneUptime の移行](/docs/installation/move) を参照してください。
 

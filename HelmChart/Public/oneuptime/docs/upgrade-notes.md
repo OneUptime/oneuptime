@@ -89,6 +89,16 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   sets a setting nothing reads. The settings reference lists each one
   ([settings OneUptime no longer reads](https://oneuptime.com/docs/self-hosted/settings-reference#settings-oneuptime-no-longer-reads)).
   Delete them from your values when you like.
+- **Unreleased (after 18.7.0)** — **A connection pooler of your own has to keep
+  prepared statements.** With `externalPostgres.host` at a PgBouncer in
+  transaction mode, or at a provider's pooled endpoint, OneUptime starts only
+  when it keeps them: PgBouncer does from 1.21 on with
+  `max_prepared_statements` above 0, which is 200 by default from 1.24 on, and
+  0 before. Node.js ran behind one that keeps none. Set it before you upgrade,
+  or point `externalPostgres.host` at PostgreSQL itself. Until then the new
+  pods are not ready, their log names what to set, and the old ones serve. The
+  chart's own PgBouncer keeps them. See
+  [Connection pooling with PgBouncer](../../../Docs/Postgres.md#connection-pooling-with-pgbouncer-optional).
 - **Unreleased (after 18.7.0)** — **The telemetry writer tier takes telemetry
   again.** Where it runs (`medium`, `large` and `petabyte`, or
   `telemetryWriter.enabled: true`), the app, ingest and worker pods post the

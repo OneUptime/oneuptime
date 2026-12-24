@@ -35,6 +35,7 @@ pub mod owned_scope;
 mod parent_write;
 pub mod pending_invitee_profiles;
 pub mod permission_refresh;
+pub mod pooler;
 pub mod private_user_invitations;
 pub mod project_people;
 pub mod project_reference_json;

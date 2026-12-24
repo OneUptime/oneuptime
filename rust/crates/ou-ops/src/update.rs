@@ -32,7 +32,7 @@ const UPGRADING_DOCS_URL: &str = "https://oneuptime.com/docs/installation/upgrad
 const ENTERPRISE_TAG_PREFIX: &str = "enterprise-";
 
 /// Settings renamed in `config.example.env`: `(new_name, old_name)`.
-const RENAMED_FROM: [(&str, &str); 9] = [
+pub(crate) const RENAMED_FROM: [(&str, &str); 9] = [
     ("VALKEY_HOST", "REDIS_HOST"),
     ("VALKEY_PORT", "REDIS_PORT"),
     ("VALKEY_DB", "REDIS_DB"),
@@ -841,6 +841,10 @@ fn pull_and_restart_stack(
         }
     }
 
+    if !connection_pooler_is_usable(reloaded, runner, console) {
+        return false;
+    }
+
     console.say(&format!("  {OK} Starting updated OneUptime services..."));
     let started = runner.run(
         &compose(
@@ -858,6 +862,42 @@ fn pull_and_restart_stack(
         return false;
     }
     true
+}
+
+/// Whether the release just pulled can use the PostgreSQL that is not Compose's own, asked by a
+/// one-off container while the release before it still runs (`CheckConnectionPooler.js`, #17259).
+/// Only a pooler that keeps no prepared statements stops the update: the server waits for the rest.
+fn connection_pooler_is_usable(
+    install: &Install,
+    runner: &dyn Runner,
+    console: &mut Console<'_>,
+) -> bool {
+    let host = install.env.or("DATABASE_HOST", "postgres");
+    if ["postgres", "pgbouncer"].contains(&host.trim().to_lowercase().as_str()) {
+        return true;
+    }
+    let ask = |args: &[&str]| runner.run(&compose(&install.folder, &install.env, &words(args)));
+    if ask(&["ps", "--quiet", "app"]).stdout.trim().is_empty() {
+        return true;
+    }
+    let asked = ask(&[
+        "run",
+        "--rm",
+        "--no-deps",
+        "-T",
+        "app",
+        "migrate",
+        "--check-connection",
+    ]);
+    let loses = |said: &str| said.contains("does not keep prepared statements");
+    if !loses(&asked.stdout) && !loses(&asked.stderr) {
+        return true;
+    }
+    console.say(&format!(
+        "  {STOP} The connection pooler at {host}:{} (DATABASE_HOST in {CONFIG_FILE}) does not keep prepared statements, so this release cannot start behind it. Set max_prepared_statements to 200 in PgBouncer (1.21 or later), or point DATABASE_HOST and DATABASE_PORT at PostgreSQL itself, then run oneuptime update again. The release that runs was left running.",
+        install.env.or("DATABASE_PORT", "5432")
+    ));
+    false
 }
 
 /// Runs `oneuptime update`; returns exit code (`0` ok, `1` stopped/failed).

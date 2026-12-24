@@ -11,7 +11,7 @@ Kjør en komplett, gratis OneUptime-instans på én Linux-server med Docker Comp
 
 ## Slik fungerer det
 
-Docker Compose kjører hver del av OneUptime som en container på serveren din. All trafikk kommer inn gjennom containeren `ingress`, som sender den videre til `app`. Appen lagrer dataene sine i PostgreSQL, ClickHouse og Valkey. En medfølgende sonde kjører monitorenes sjekker og rapporterer tilbake gjennom ingressen.
+Docker Compose kjører hver del av OneUptime som en container på serveren din. All trafikk kommer inn gjennom containeren `ingress`, som sender den videre til `app`. Appen lagrer dataene sine i PostgreSQL og ClickHouse. En medfølgende sonde kjører monitorenes sjekker og rapporterer tilbake gjennom ingressen.
 
 ```mermaid title="Installasjonen med Docker Compose"
 flowchart TB
@@ -27,7 +27,6 @@ flowchart TB
             direction LR
             PG[("postgres")]
             CH[("clickhouse")]
-            VK[("valkey")]
         end
     end
     Users -->|HTTPS| Proxy
@@ -36,7 +35,6 @@ flowchart TB
     Ingress --> App
     App --> PG
     App --> CH
-    App --> VK
     Probe -->|resultater| Ingress
     Runner -->|jobber| App
     Probe -->|sjekker| Targets
@@ -53,12 +51,12 @@ flowchart TB
 | `global-runner` | `oneuptime/runner` | Den medfølgende globale Runneren, som kjører JavaScript-trinnene i runbooks og koderettingene til OneUptime AI for alle prosjekter. |
 | `postgres` | `postgres:17` | Konfigurasjon og tilstand: monitorer, hendelser, brukere. Lagret i volumet `postgres`. |
 | `clickhouse` | `clickhouse/clickhouse-server:26.7.38.18` | Telemetri: logger, målinger, traces og unntak. Lagret i volumet `clickhouse`. |
-| `valkey` | `valkey/valkey:9.1-alpine` | Hurtigbuffer og køer. Den lagrer ingenting på disk med mindre du setter `VALKEY_APPEND_ONLY=yes`, som tar vare på ventende jobber og mottatt telemetri i volumet `valkey` gjennom en omstart. |
+| `valkey` | `valkey/valkey:9.1-alpine` | En hurtigbuffer som flere OneUptime-servere deler. Én `app` har hurtigbufferen i sin egen prosess, så denne tjenesten starter ikke av seg selv: profilen `ha` i `COMPOSE_PROFILES` starter den, og det gjør også enhver profil i skalerings-overlegget. |
 
 En ny installasjon kjører `postgres:17`: `npm start` setter `POSTGRES_VERSION=17` i `config.env` før PostgreSQL starter første gang. En installasjon der `config.env` ikke har `POSTGRES_VERSION`, kjører `postgres:15` til `npm run upgrade-postgres` flytter den til PostgreSQL 17 og volumet `postgres-17`, slik [Flytt PostgreSQL til en nyere hovedversjon](#flytt-postgresql-til-en-nyere-hovedversjon) beskriver. Den frittstående hurtigstarten kjører `postgres:15`.
 
 > [!NOTE]
-> Tjenesten `valkey` kjører [Valkey](https://valkey.io), den BSD-lisensierte forken av Redis 7.2, konfigurert gjennom innstillingene `VALKEY_*` i `config.env`. Enhver server som snakker Redis-protokollen fungerer — pek `VALKEY_HOST` mot en administrert Redis hvis du foretrekker det. Fram til 13.0.0 het disse innstillingene `REDIS_*`; de gamle navnene leses fortsatt, containeren svarer fortsatt på vertsnavnet `redis`, og `npm run update` skriver dem ikke om, så en eldre `config.env` trenger ingen endringer.
+> For å kjøre tjenesten `valkey` legger du til `ha` i `COMPOSE_PROFILES` og setter `VALKEY_HOST=valkey` i `config.env`. Den kjører [Valkey](https://valkey.io), den BSD-lisensierte forken av Redis 7.2, konfigurert gjennom innstillingene `VALKEY_*`. Enhver server som snakker Redis-protokollen fungerer: pek `VALKEY_HOST` mot en administrert Redis hvis du foretrekker det. Fram til 13.0.0 het disse innstillingene `REDIS_*`; de gamle navnene leses fortsatt, og containeren svarer fortsatt på vertsnavnet `redis`. En eldre `config.env` trenger ingen endringer: når `VALKEY_HOST` eller `REDIS_HOST` i den peker på tjenesten `valkey` og ingenting starter den, tømmer `npm start` innstillingen og sier fra.
 
 For produksjon i stor skala, eller når du trenger høy tilgjengelighet, bruk i stedet [Helm-chartet](https://artifacthub.io/packages/helm/oneuptime/oneuptime) på Kubernetes: Docker Compose kjører én kopi av hver tjeneste på én server. Se [Flytt OneUptime](/docs/installation/move) for å flytte en installasjon over, med dataene og nøklene.
 

@@ -20,6 +20,7 @@ use std::time::Duration;
 
 use ou_cache::CacheError;
 use ou_db_ch::ClickHouseError;
+use ou_db_pg::pooler::{is_prepared_statement_lost, KEEPS_NO_PREPARED_STATEMENTS};
 
 use crate::text::scrub_message;
 
@@ -67,6 +68,8 @@ pub enum DatastoreFailureKind {
     DatabaseMissing,
     /// It has as many clients as it allows.
     TooManyConnections,
+    /// A connection pooler in front of it keeps no prepared statements.
+    NoPreparedStatements,
     /// It is starting up or recovering.
     Starting,
     /// It cannot write to its disk.
@@ -88,7 +91,8 @@ impl DatastoreFailureKind {
             Self::TooManyConnections => "too-many-connections",
             Self::Starting => "starting",
             Self::DiskFull => "disk-full",
-            Self::Unknown => "unknown",
+            // Health says its error, which names what to set.
+            Self::NoPreparedStatements | Self::Unknown => "unknown",
         }
     }
 
@@ -101,6 +105,9 @@ impl DatastoreFailureKind {
             Self::Authentication => "authentication failed",
             Self::DatabaseMissing => "database does not exist",
             Self::TooManyConnections => "too many connections",
+            Self::NoPreparedStatements => {
+                "the connection pooler in front of it does not keep prepared statements"
+            }
             Self::Starting => "still starting",
             Self::DiskFull => "disk full",
             Self::Unknown => "unexpected error",
@@ -140,7 +147,11 @@ impl DatastoreFailure {
             sqlx::Error::Tls(_) => Some(Found::of(DatastoreFailureKind::Tls, None)),
             _ => None,
         };
-        Self::sorted(Datastore::Postgres, found, &chain)
+        let mut failure = Self::sorted(Datastore::Postgres, found, &chain);
+        if failure.kind == DatastoreFailureKind::NoPreparedStatements {
+            failure.error = KEEPS_NO_PREPARED_STATEMENTS.to_string();
+        }
+        failure
     }
 
     /// Why ClickHouse did not answer.
@@ -238,15 +249,23 @@ impl DatastoreFailure {
 pub struct HintOptions {
     /// Valkey is reached through its Sentinels (`VALKEY_SENTINELS`).
     pub is_sentinel: bool,
+    /// Valkey is reached by the name Compose gives its own, which it starts
+    /// only with the `ha` profile or a scale tier's (#17210).
+    pub is_bundled: bool,
 }
 
 impl HintOptions {
     /// The hint options of the Valkey at `url`: through Sentinels where its
-    /// scheme says so (`ou_cache::CacheMode`).
+    /// scheme says so (`ou_cache::CacheMode`), or Compose's own by its name.
     pub fn of_valkey_url(url: &str) -> Self {
+        let is_sentinel =
+            url.starts_with("redis-sentinel://") || url.starts_with("rediss-sentinel://");
+        let host = url::Url::parse(url)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_ascii_lowercase));
         Self {
-            is_sentinel: url.starts_with("redis-sentinel://")
-                || url.starts_with("rediss-sentinel://"),
+            is_sentinel,
+            is_bundled: !is_sentinel && matches!(host.as_deref(), Some("valkey" | "redis")),
         }
     }
 }
@@ -290,17 +309,20 @@ pub const fn setting_to_check(
 ) -> &'static str {
     use DatastoreFailureKind as Kind;
     match (datastore, kind) {
-        (_, Kind::Starting | Kind::Unknown) => "",
+        (_, Kind::Starting | Kind::Unknown)
+        | (Datastore::Valkey | Datastore::ClickHouse, Kind::NoPreparedStatements) => "",
         (Datastore::Postgres, Kind::Refused | Kind::Unreachable) => "Check that PostgreSQL is running, and DATABASE_HOST and DATABASE_PORT in config.env (Helm: externalPostgres.host and externalPostgres.port).",
         (Datastore::Postgres, Kind::HostNotFound) => "Check DATABASE_HOST in config.env (Helm: externalPostgres.host).",
         (Datastore::Postgres, Kind::Tls) => "Check DATABASE_SSL_ENABLED, DATABASE_SSL_CA, DATABASE_SSL_CERT, DATABASE_SSL_KEY and DATABASE_SSL_REJECT_UNAUTHORIZED in config.env (Helm: externalPostgres.ssl).",
         (Datastore::Postgres, Kind::Authentication) => "Check DATABASE_USERNAME and DATABASE_PASSWORD in config.env (Helm: postgresql.auth.postgresPassword, or externalPostgres.username and externalPostgres.password or its existingSecret).",
         (Datastore::Postgres, Kind::DatabaseMissing) => "Check DATABASE_NAME in config.env (Helm: externalPostgres.database), or create the database.",
         (Datastore::Postgres, Kind::TooManyConnections) => "Check PostgreSQL's max_connections against DATABASE_MAX_OPEN_CONNECTIONS: raise the first, or lower the second.",
+        (Datastore::Postgres, Kind::NoPreparedStatements) => "Check max_prepared_statements in PgBouncer, and set it to 200 (PgBouncer 1.21 or later), or connect to PostgreSQL directly with DATABASE_HOST and DATABASE_PORT in config.env (Helm: externalPostgres.host and externalPostgres.port).",
         (Datastore::Postgres, Kind::DiskFull) => "Check the free space on PostgreSQL's disk, and grow its volume if it is full (Helm: postgresql.primary.persistence.size).",
         (Datastore::Valkey, Kind::Refused | Kind::Unreachable) if options.is_sentinel => "Check that Valkey and its Sentinels are running, and VALKEY_SENTINELS and VALKEY_SENTINEL_NAME in config.env (Helm: externalValkey.sentinel).",
         (Datastore::Valkey, Kind::HostNotFound) if options.is_sentinel => "Check VALKEY_SENTINELS in config.env (Helm: externalValkey.sentinel.nodes).",
         (Datastore::Valkey, Kind::Refused | Kind::Unreachable) => "Check that Valkey is running, and VALKEY_HOST and VALKEY_PORT in config.env (Helm: externalValkey.host and externalValkey.port).",
+        (Datastore::Valkey, Kind::HostNotFound) if options.is_bundled => "Check VALKEY_HOST in config.env, or REDIS_HOST, its older name: empty it to run OneUptime without Valkey, or add ha to COMPOSE_PROFILES to start the Valkey Compose comes with (Helm: externalValkey.host).",
         (Datastore::Valkey, Kind::HostNotFound) => "Check VALKEY_HOST in config.env (Helm: externalValkey.host).",
         (Datastore::Valkey, Kind::Tls) => "Check VALKEY_TLS_ENABLED, VALKEY_TLS_CA, VALKEY_TLS_CERT and VALKEY_TLS_KEY in config.env (Helm: externalValkey.tls).",
         (Datastore::Valkey, Kind::Authentication) => "Check VALKEY_PASSWORD in config.env (Helm: valkey.auth.password, or externalValkey.password or its existingSecret).",
@@ -388,6 +410,7 @@ fn of_sqlstate(code: &str, chain: &[String]) -> Option<Found> {
         "28P01" | "28000" => Found::of(Kind::Authentication, Some(code)),
         "3D000" => Found::of(Kind::DatabaseMissing, Some(code)),
         "53300" => Found::of(Kind::TooManyConnections, Some(code)),
+        _ if is_prepared_statement_lost(code) => Found::of(Kind::NoPreparedStatements, Some(code)),
         "53100" => Found::of(Kind::DiskFull, Some(code)),
         "57P03" => Found::of(Kind::Starting, Some(code)),
         "57P01" | "57P02" => {
@@ -790,6 +813,16 @@ mod tests {
             of("08006", "something else"),
             Some((Kind::Unreachable, "connection failed"))
         );
+        // What a pooler that keeps no prepared statements answers (#17259).
+        for (code, message) in [
+            ("42P05", "prepared statement \"sqlx_s_1\" already exists"),
+            ("26000", "prepared statement \"sqlx_s_1\" does not exist"),
+        ] {
+            assert_eq!(
+                of(code, message).map(|(kind, _)| kind),
+                Some(Kind::NoPreparedStatements)
+            );
+        }
         // A statement that fails is no datastore that is away.
         assert_eq!(of("42P01", "relation \"Probe\" does not exist"), None);
     }
@@ -837,6 +870,26 @@ mod tests {
             ),
             "Waiting for PostgreSQL at postgres:5432: still starting. Trying again in 5 s."
         );
+        let pooler = DatastoreFailure {
+            kind: DatastoreFailureKind::NoPreparedStatements,
+            reason: DatastoreFailureKind::NoPreparedStatements
+                .reason()
+                .to_string(),
+            code: Some("42P05".to_string()),
+            error: KEEPS_NO_PREPARED_STATEMENTS.to_string(),
+        };
+        assert_eq!(
+            waiting_line(
+                Datastore::Postgres,
+                "pooler.example.com:6432",
+                &pooler,
+                Duration::from_secs(5),
+                HintOptions::default()
+            ),
+            "Waiting for PostgreSQL at pooler.example.com:6432: the connection pooler in front of it does not keep prepared statements (42P05). Check max_prepared_statements in PgBouncer, and set it to 200 (PgBouncer 1.21 or later), or connect to PostgreSQL directly with DATABASE_HOST and DATABASE_PORT in config.env (Helm: externalPostgres.host and externalPostgres.port). Trying again in 5 s."
+        );
+        // A server that waits until its pooler is set right, and says so each round.
+        assert!(pooler.is_worth_waiting_for() && !pooler.is_transient_at_startup());
         // Valkey through its Sentinels names theirs, as Node's getHint did.
         let refused = DatastoreFailure::of_message(Datastore::Valkey, "Connection refused");
         let sentinels = HintOptions::of_valkey_url(
@@ -844,6 +897,37 @@ mod tests {
         );
         assert!(sentinels.is_sentinel);
         assert!(!HintOptions::of_valkey_url("redis://valkey:6379/0").is_sentinel);
+
+        // A name nothing starts any more (#17210): both ways out.
+        let gone = DatastoreFailure::of_message(
+            Datastore::Valkey,
+            "IO Error: failed to lookup address information: Temporary failure in name resolution",
+        );
+        for (url, says) in [
+            ("redis://valkey:6379/0", "Check VALKEY_HOST in config.env, or REDIS_HOST, its older name: empty it to run OneUptime without Valkey, or add ha to COMPOSE_PROFILES to start the Valkey Compose comes with (Helm: externalValkey.host)."),
+            ("redis://:secret@REDIS:6379/0", "Check VALKEY_HOST in config.env, or REDIS_HOST, its older name: empty it to run OneUptime without Valkey, or add ha to COMPOSE_PROFILES to start the Valkey Compose comes with (Helm: externalValkey.host)."),
+            ("rediss://valkey.example.com:6379/0", "Check VALKEY_HOST in config.env (Helm: externalValkey.host)."),
+        ] {
+            assert_eq!(
+                with_hint(Datastore::Valkey, &gone, HintOptions::of_valkey_url(url)),
+                format!(" {says}")
+            );
+        }
+        let line = waiting_line(
+            Datastore::Valkey,
+            "valkey:6379",
+            &gone,
+            Duration::from_secs(10),
+            HintOptions::of_valkey_url("redis://valkey:6379/0"),
+        );
+        let read = ou_ops::doctor::services::datastore_wait_of(&[line]);
+        assert_eq!(
+            read.map(|wait| (wait.cause, ou_ops::doctor::services::compose_check_of(&wait.check))),
+            Some((
+                "host name lookup failed (EAI_AGAIN)".to_string(),
+                "Check VALKEY_HOST in config.env, or REDIS_HOST, its older name: empty it to run OneUptime without Valkey, or add ha to COMPOSE_PROFILES to start the Valkey Compose comes with.".to_string()
+            ))
+        );
         assert_eq!(
             waiting_line(
                 Datastore::Valkey,
@@ -975,14 +1059,15 @@ mod tests {
             Datastore::ClickHouse,
         ] {
             for kind in all_kinds {
-                let s1 = setting_to_check(ds, kind, HintOptions { is_sentinel: false });
-                let s2 = setting_to_check(ds, kind, HintOptions { is_sentinel: true });
-                if matches!(kind, Kind::Starting | Kind::Unknown) {
-                    assert!(s1.is_empty());
-                    assert!(s2.is_empty());
-                } else {
-                    assert!(!s1.is_empty());
-                    assert!(!s2.is_empty());
+                for (is_sentinel, is_bundled) in [(false, false), (true, false), (false, true)] {
+                    let options = HintOptions {
+                        is_sentinel,
+                        is_bundled,
+                    };
+                    assert_eq!(
+                        setting_to_check(ds, kind, options).is_empty(),
+                        matches!(kind, Kind::Starting | Kind::Unknown)
+                    );
                 }
             }
         }
