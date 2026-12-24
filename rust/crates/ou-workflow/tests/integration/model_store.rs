@@ -502,7 +502,7 @@ async fn a_run_keeps_to_what_its_workflow_runs_as() -> TestResult {
         run_as: WorkflowRunAs::CustomRole {
             role_id: Uuid::new_v4().to_string(),
             role_name: Some("Responders".to_string()),
-            permissions: BTreeSet::new(),
+            permissions: Vec::new(),
         },
         ..run.clone()
     };
@@ -731,7 +731,7 @@ fn a_run_is_refused_the_writes_node_refuses_workflows() {
         run_as: WorkflowRunAs::CustomRole {
             role_id: String::new(),
             role_name: None,
-            permissions: BTreeSet::new(),
+            permissions: Vec::new(),
         },
         ..RunPrincipal::default()
     };

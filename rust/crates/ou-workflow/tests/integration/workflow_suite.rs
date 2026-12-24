@@ -6,8 +6,10 @@ use async_trait::async_trait;
 use axum::{routing::get, Json, Router};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_config::js_json::JsValue;
+use ou_db_pg::UserPermission;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_sandbox::{DnsLookup, SandboxError};
+use ou_workflow::run_as::assert_may_start;
 use ou_workflow::{
     cap_workflow_logs_text, evaluate_condition, extract_referenced_variables,
     get_secret_values_for_redaction, get_secret_workflow_variable_values, pascal_case_to_dashes,
@@ -19,14 +21,13 @@ use ou_workflow::{
     PgWorkflowQueue, RecordingIntegrationBackend, ResumeState, SensitiveValues, StorageMap,
     TemplateEngine, TimeoutJobsSweeper, VariableScopeRef, WorkflowDefinition, WorkflowEdge,
     WorkflowEngine, WorkflowError, WorkflowGraph, WorkflowLogRecord, WorkflowNode, WorkflowRunAs,
-    WorkflowRunAsAuthority, WorkflowStatus, WorkflowStepTrace, WorkflowStore, WorkflowVariable,
-    WorkflowVariableReference, WorkflowVariableType, DEFAULT_MAX_WORKFLOW_LOG_CHARS,
-    FOREACH_HARD_MAX_ITEMS, MAX_EACH_BLOCKS_PER_EXPANSION, MAX_SLEEP_IN_MS,
-    MAX_WORKFLOW_CALL_DEPTH, WORKFLOW_LOG_REDACTED_VALUE, WORKFLOW_MAX_RESUME_DATA_BYTES,
-    WORKFLOW_QUEUE_NAME,
+    WorkflowStatus, WorkflowStepTrace, WorkflowStore, WorkflowVariable, WorkflowVariableReference,
+    WorkflowVariableType, DEFAULT_MAX_WORKFLOW_LOG_CHARS, FOREACH_HARD_MAX_ITEMS,
+    MAX_EACH_BLOCKS_PER_EXPANSION, MAX_SLEEP_IN_MS, MAX_WORKFLOW_CALL_DEPTH,
+    WORKFLOW_LOG_REDACTED_VALUE, WORKFLOW_MAX_RESUME_DATA_BYTES, WORKFLOW_QUEUE_NAME,
 };
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -862,18 +863,18 @@ async fn subworkflow_depth_10_run_as_authority_withhold_global_and_timeout_sweep
     let low_role = WorkflowRunAs::CustomRole {
         role_id: "r-low".to_string(),
         role_name: Some("Viewer".to_string()),
-        permissions: BTreeSet::from(["ReadIncident".to_string()]),
+        permissions: vec![UserPermission::allow("ReadIncident")],
     };
     let high_role = WorkflowRunAs::CustomRole {
         role_id: "r-high".to_string(),
         role_name: Some("BillingAdmin".to_string()),
-        permissions: BTreeSet::from(["ManageBilling".to_string()]),
+        permissions: vec![UserPermission::allow("ManageBilling")],
     };
     // As Node's assertMayStart: a Default child is started by anyone, a
     // Default parent starts no raised child, a raised parent only a child
     // its own permissions include.
     let may_start = |caller: &WorkflowRunAs, target: &WorkflowRunAs| {
-        WorkflowRunAsAuthority::assert_may_start(caller, target, None).is_ok()
+        assert_may_start("proj-1", caller, target, None).is_ok()
     };
     let matrix = [
         may_start(&WorkflowRunAs::ProjectOwner, &high_role),
