@@ -29,6 +29,8 @@ mod tests;
 mod topology;
 mod transceivers;
 mod value_text;
+#[cfg(test)]
+mod walk_tests;
 
 pub use codec::*;
 pub(crate) use hardware_identity::read_scanned_hardware;
