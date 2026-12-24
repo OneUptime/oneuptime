@@ -435,8 +435,6 @@ pub(super) fn host_of(row: &PgRow) -> Result<HostRecord, sqlx::Error> {
         project_id: row.try_get::<Uuid, _>("projectId")?.to_string(),
         hostname: text(row, "hostIdentifier")?,
         cloud_resource_id: None,
-        needs_attention: false,
-        attention_reason: None,
     })
 }
 
@@ -747,71 +745,13 @@ pub(super) async fn load_vms_of_identity(
         .map_err(failed)
 }
 
-pub(super) fn collect_host_attention_reasons(row: &PgRow) -> Result<Vec<String>, sqlx::Error> {
-    let mut reasons = Vec::new();
-    let status: Option<String> = row.try_get("otelCollectorStatus")?;
-    if status.as_deref() == Some("disconnected") {
-        reasons.push("Collector disconnected".to_string());
-    }
-    let last_seen: Option<DateTime<Utc>> = row.try_get("lastSeenAt")?;
-    if last_seen.is_none() {
-        reasons.push("Never seen".to_string());
-    }
-    if row
-        .try_get::<Option<f64>, _>("latestDiskPercent")?
-        .is_some_and(|v| v > 85.0)
-    {
-        reasons.push("High disk usage".to_string());
-    }
-    if row
-        .try_get::<Option<f64>, _>("latestInodesPercent")?
-        .is_some_and(|v| v > 85.0)
-    {
-        reasons.push("High inode usage".to_string());
-    }
-    if row
-        .try_get::<Option<f64>, _>("latestMemoryPercent")?
-        .is_some_and(|v| v > 90.0)
-    {
-        reasons.push("High memory usage".to_string());
-    }
-    if row
-        .try_get::<Option<f64>, _>("latestSwapPercent")?
-        .is_some_and(|v| v > 80.0)
-    {
-        reasons.push("High swap usage".to_string());
-    }
-    let load15: Option<f64> = row.try_get("latestLoadAverage15m")?;
-    let cores: Option<i32> = row.try_get("cpuCores")?;
-    if let (Some(l), Some(c)) = (load15, cores) {
-        if c > 0 && l > f64::from(c) * 2.0 {
-            reasons.push("High load average".to_string());
-        }
-    }
-    if row
-        .try_get::<Option<i32>, _>("failedSystemdUnitCount")?
-        .is_some_and(|n| n > 0)
-    {
-        reasons.push("Failed systemd units".to_string());
-    }
-    let cfg_status: Option<String> = row.try_get("collectorConfigStatus")?;
-    if cfg_status.as_deref() == Some("failed") {
-        reasons.push("Collector config failed".to_string());
-    }
-    if row.try_get::<Option<bool>, _>("isCollectorHealthy")? == Some(false) {
-        reasons.push("Collector unhealthy".to_string());
-    }
-    Ok(reasons)
-}
-
 #[cfg(test)]
 mod coverage_push_tests {
     use super::*;
 
     #[tokio::test]
-    async fn pg_store_network_queries_probe_metrics_and_host_attention_coverage_push(
+    async fn a_host_and_the_vms_of_each_cloud_are_found_by_what_links_them(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        // Real PG: collect_host_attention_reasons hitting all 10 conditions + host/vm link loaders
         let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(());
         };
@@ -831,13 +771,9 @@ mod coverage_push_tests {
         sqlx::query(
             r#"INSERT INTO "Host" (
                    "_id", "projectId", "name", "slug", "hostIdentifier", "hostId",
-                   "otelCollectorStatus", "lastSeenAt", "latestDiskPercent", "latestInodesPercent",
-                   "latestMemoryPercent", "latestSwapPercent", "latestLoadAverage15m", "cpuCores",
-                   "failedSystemdUnitCount", "collectorConfigStatus", "isCollectorHealthy",
                    "createdAt", "updatedAt", "version"
                ) VALUES (
                    $1, $2, 'sick-host', $3, 'sick-id', 'i-sick',
-                   'disconnected', NULL, 91.0, 92.0, 95.0, 88.0, 10.0, 2, 3, 'failed', FALSE,
                    NOW(), NOW(), 1
                )"#,
         )
@@ -846,20 +782,6 @@ mod coverage_push_tests {
         .bind(format!("sh-{}", host_id.simple()))
         .execute(&pool)
         .await?;
-
-        let row = sqlx::query(
-            r#"SELECT "otelCollectorStatus", "lastSeenAt",
-                      "latestDiskPercent"::float8, "latestInodesPercent"::float8,
-                      "latestMemoryPercent"::float8, "latestSwapPercent"::float8,
-                      "latestLoadAverage15m"::float8, "cpuCores",
-                      "failedSystemdUnitCount", "collectorConfigStatus", "isCollectorHealthy"
-               FROM "Host" WHERE "_id" = $1"#,
-        )
-        .bind(host_id)
-        .fetch_one(&pool)
-        .await?;
-        let reasons = collect_host_attention_reasons(&row)?;
-        assert_eq!(reasons.len(), 10);
 
         assert!(load_host_link_candidate(&pool, pid, host_id)
             .await?

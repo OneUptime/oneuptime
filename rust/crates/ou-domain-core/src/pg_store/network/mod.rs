@@ -19,9 +19,8 @@
 //! Kept in no column, so read as nothing and not written: a device's
 //! latency (Node reads its probe's metrics); how often an
 //! import was retried in place (Node retries one as a new import naming
-//! it); the cloud machine a host is and whether it needs attention (Node
-//! works both out as each page asks, from what the host and the cloud's
-//! inventory report); a log session's lines (sent to the browser as they
+//! it); the cloud machine a host is (worked out as each page asks, from what
+//! the host and the cloud's inventory report); a log session's lines (sent to the browser as they
 //! come); the hint of a stream key or an agent key; and how often an agent
 //! was reset. Node's to set, so only read: a cloud connection's provider, and a
 //! notice's cloud and project. Which serial numbers
@@ -311,72 +310,6 @@ impl NetworkInventoryStore for PgCoreStore {
             .get(&vm.id)
             .and_then(|host_id| hosts.iter().find(|host| &host.id == host_id))
             .map(linked_host_json))
-    }
-
-    async fn list_hosts_needing_attention(
-        &self,
-        project_id: &str,
-    ) -> Result<(Vec<Value>, bool), DomainError> {
-        let Some(pid) = id_of(project_id) else {
-            return Ok((Vec::new(), false));
-        };
-        let rows = sqlx::query(
-            r#"SELECT "_id", COALESCE("name", "hostIdentifier", '')::text AS "name",
-                      COALESCE("hostIdentifier", '')::text AS "hostIdentifier",
-                      "otelCollectorStatus", "lastSeenAt",
-                      "latestDiskPercent"::float8 AS "latestDiskPercent",
-                      "latestInodesPercent"::float8 AS "latestInodesPercent",
-                      "latestMemoryPercent"::float8 AS "latestMemoryPercent",
-                      "latestSwapPercent"::float8 AS "latestSwapPercent",
-                      "latestLoadAverage15m"::float8 AS "latestLoadAverage15m",
-                      "cpuCores", "failedSystemdUnitCount",
-                      "collectorConfigStatus", "isCollectorHealthy"
-               FROM "Host"
-               WHERE "projectId" = $1
-                 AND "deletedAt" IS NULL
-                 AND COALESCE("isArchived", false) = false
-                 AND (
-                   "otelCollectorStatus" = 'disconnected'
-                   OR "lastSeenAt" IS NULL
-                   OR "latestDiskPercent" > 85
-                   OR "latestInodesPercent" > 85
-                   OR "latestMemoryPercent" > 90
-                   OR "latestSwapPercent" > 80
-                   OR ("latestLoadAverage15m" IS NOT NULL AND "cpuCores" IS NOT NULL AND "cpuCores" > 0 AND "latestLoadAverage15m" > ("cpuCores" * 2))
-                   OR COALESCE("failedSystemdUnitCount", 0) > 0
-                   OR "collectorConfigStatus" = 'failed'
-                   OR "isCollectorHealthy" = false
-                 )
-               ORDER BY "createdAt" DESC, "_id" ASC
-               LIMIT 201"#,
-        )
-        .bind(pid)
-        .fetch_all(self.pool())
-        .await
-        .map_err(failed)?;
-
-        let is_truncated = rows.len() > 200;
-        let hosts: Vec<Value> = rows
-            .iter()
-            .take(200)
-            .map(|row| -> Result<Value, sqlx::Error> {
-                let id = row.try_get::<Uuid, _>("_id")?.to_string();
-                let name = text(row, "name")?;
-                let host_identifier = text(row, "hostIdentifier")?;
-                let reasons = collect_host_attention_reasons(row)?;
-                Ok(json!({
-                    "_id": id,
-                    "id": id,
-                    "name": name,
-                    "hostname": host_identifier,
-                    "hostIdentifier": host_identifier,
-                    "reasons": reasons,
-                    "reason": reasons.first().cloned(),
-                }))
-            })
-            .collect::<Result<_, _>>()
-            .map_err(failed)?;
-        Ok((hosts, is_truncated))
     }
 
     async fn get_discovery_import(
