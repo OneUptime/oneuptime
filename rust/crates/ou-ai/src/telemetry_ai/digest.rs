@@ -10,8 +10,8 @@
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use ou_telemetry::parse_stack_trace_all_languages;
 use ou_telemetry::pipelines::trim_js;
+use ou_telemetry::{innermost_part, parse_stack_trace_innermost_first};
 use serde_json::{json, Value};
 
 use super::text::{
@@ -205,10 +205,10 @@ fn iso_time(at: Option<DateTime<Utc>>) -> String {
     )
 }
 
-/// The first frame of the application's own code, else the first frame (`topFrame`).
+/// The innermost frame of the application's own code, else the innermost of all (`topFrame`).
 fn top_frame(stack_trace: &str) -> String {
-    let frames =
-        parse_stack_trace_all_languages(utf16_prefix(stack_trace, MAX_PROMPT_STACK_TRACE_LENGTH));
+    let read = innermost_part(stack_trace, MAX_PROMPT_STACK_TRACE_LENGTH);
+    let frames = parse_stack_trace_innermost_first(read);
     let Some(frame) = frames.iter().find(|frame| frame.in_app).or(frames.first()) else {
         return String::new();
     };
@@ -513,6 +513,20 @@ mod tests {
             "{prompt}"
         );
         assert!(!prompt.contains("\"a\""), "{prompt}");
+    }
+
+    #[test]
+    fn a_python_errors_frame_is_the_one_that_threw() {
+        let mut thrown = exception("a", DigestKind::New, "declined");
+        thrown.stack_trace = format!(
+            "Traceback (most recent call last):\n  File \"/app/main.py\", line 7, in <module>\n{}  File \"/app/pay.py\", line 42, in charge\n  File \"/usr/lib/python3.12/json/decoder.py\", line 338, in decode\nDeclined: no",
+            "  File \"/app/middleware.py\", line 5, in call\n".repeat(200)
+        );
+        let prompt = build_exception_digest_prompt(&[thrown]);
+        assert!(
+            prompt.contains("Top frame: charge (/app/pay.py:42)"),
+            "{prompt}"
+        );
     }
 
     #[test]
