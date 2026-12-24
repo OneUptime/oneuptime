@@ -242,6 +242,22 @@ impl WorkflowJobExecutor {
         }
     }
 
+    /// Whether the run that a schedule queued ahead comes so late that another stands for it
+    /// ([`WorkflowScheduler::is_passed_over`]).
+    async fn is_passed_over(
+        &self,
+        req: &ExecuteWorkflowRequest,
+        payload: &Value,
+    ) -> Result<bool, HandlerError> {
+        let Some(due_at) = due_at(payload) else {
+            return Ok(false);
+        };
+        let store = self.engine.store.as_ref();
+        WorkflowScheduler::is_passed_over(store, &req.workflow_id, due_at, Utc::now())
+            .await
+            .map_err(|err| HandlerError::Failed(err.to_string()))
+    }
+
     async fn execute_payload(&self, ctx: &WorkerJobContext) -> Result<String, HandlerError> {
         if ctx.deadline.has_passed() {
             return Err(HandlerError::Timeout(
@@ -251,6 +267,12 @@ impl WorkflowJobExecutor {
         let mut req = Self::parse_job_payload(&ctx.payload)?;
         // A schedule's run is let in when it starts: nothing was written for it before.
         if req.workflow_log_id.is_none() {
+            if self.is_passed_over(&req, &ctx.payload).await? {
+                return Ok(format!(
+                    "workflow {} did not run: a later time of its schedule has come",
+                    req.workflow_id
+                ));
+            }
             if let Some(why) = self.keep_out(&mut req).await? {
                 tracing::info!(workflow_id = %req.workflow_id, "A scheduled run did not start: {why}");
                 return Ok(format!("workflow {} did not run: {why}", req.workflow_id));
@@ -364,7 +386,8 @@ impl WorkerJobHandler for WorkflowScheduleTickHandler {
             ));
         }
         let (store, queue) = (self.engine.store.as_ref(), self.engine.queue.as_ref());
-        let now = Utc::now();
+        // The clock of the server that queued the tick may be ahead of this one's.
+        let now = Utc::now().max(due_at(&ctx.payload).unwrap_or_default());
         let report = match late_since(&ctx.payload, now) {
             Some(due_at) => WorkflowScheduler::tick_late(store, queue, due_at, now).await,
             None => WorkflowScheduler::tick(store, queue, now).await,
@@ -381,20 +404,20 @@ impl WorkerJobHandler for WorkflowScheduleTickHandler {
                 "Workflow:RunScheduledWorkflows tick completed"
             );
         }
-        if let Err(err) =
-            WorkflowScheduler::tell_unread_schedules_once(self.engine.store.as_ref()).await
-        {
-            tracing::warn!(%err, "Could not tell the workflows whose schedule cannot be read; the next minute tries again");
-        }
         Ok(())
     }
+}
+
+/// When the job of `payload` was due.
+fn due_at(payload: &Value) -> Option<DateTime<Utc>> {
+    let due_at = payload.get("dueAt").and_then(Value::as_str)?;
+    Some(DateTime::parse_from_rfc3339(due_at).ok()?.to_utc())
 }
 
 /// When the tick of `payload` was due, if that was another minute than `now`, or the scheduler
 /// queued it late.
 fn late_since(payload: &Value, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
-    let due_at = payload.get("dueAt").and_then(Value::as_str)?;
-    let due_at = DateTime::parse_from_rfc3339(due_at).ok()?.to_utc();
+    let due_at = due_at(payload)?;
     let is_late = payload.get("isLate").and_then(Value::as_bool) == Some(true);
     (is_late || truncate_to_minute(due_at) < truncate_to_minute(now)).then_some(due_at)
 }

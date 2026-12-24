@@ -55,6 +55,8 @@ Tidene er i UTC, så regn om fra din egen tidssone når du velger timen. De fem 
 
 Ingenting planlegges mens arbeidsflyten er slått av. En tidsplan med **Variabel** leser en arbeidsflytvariabel eller en global variabel, som `{{local.variables.schedule}}`. En ny verdi som lagres i variabelen, endrer tidsplanen med en gang, uten at arbeidsflyten lagres. Blir den ikke til et gyldig cron-uttrykk, beholder arbeidsflyten tidsplanen den hadde, og en rad **Ikke planlagt** i listen over kjøringer sier hvorfor. En slettet variabel lar tidsplanen være som den er.
 
+A scheduled time that comes while OneUptime is down, or while its queue is full, isn't lost: the workflow runs once as soon as it can, however many of its times passed. A workflow that was off at that time, or had another schedule, doesn't run for it.
+
 For å teste arbeidsflyten uten å vente på tidsplanen klikker du på **Kjør arbeidsflyt** i **Bygger**: det starter en kjøring med en gang.
 
 ## Webhook
