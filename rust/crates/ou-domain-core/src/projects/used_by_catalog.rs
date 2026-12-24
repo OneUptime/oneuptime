@@ -12,6 +12,8 @@ pub(super) enum MemberQuery {
         owner_col: &'static str,
         ref_col: &'static str,
     },
+    /// A rule that names a monitor: in its conditions (`criteria`), or in its list `monitors`.
+    MonitorRule,
     /// Union across multiple M2M join tables (e.g. SLO burn-rate rules alert + incident policies).
     AnyM2mJoin(&'static [(&'static str, &'static str, &'static str)]),
     /// `*OwnerTeam` model table with `("projectId", "deletedAt", "teamId", owner_col)`.
@@ -95,6 +97,10 @@ impl MemberSpec {
             off_when: Some(("isEnabled", false)),
             ..Self::simple(row_kind, row_table, query)
         }
+    }
+
+    const fn monitor_rule(row_kind: &'static str, row_table: &'static str) -> Self {
+        Self::rule(row_kind, row_table, MemberQuery::MonitorRule)
     }
 
     const fn template(row_kind: &'static str, row_table: &'static str, query: MemberQuery) -> Self {
@@ -211,161 +217,25 @@ const SLO_TIER_POLICY_JOINS: &[(&str, &str, &str)] = &[
 ];
 
 static MONITOR_RULE_MEMBERS: &[MemberSpec] = &[
-    MemberSpec::rule(
-        "IncidentOnCallRule",
-        "IncidentOnCallRule",
-        MemberQuery::M2mJoin {
-            join_table: "IncidentOnCallRuleMonitor",
-            owner_col: "incidentOnCallRuleId",
-            ref_col: "monitorId",
-        },
-    ),
-    MemberSpec::rule(
-        "AlertOnCallRule",
-        "AlertOnCallRule",
-        MemberQuery::M2mJoin {
-            join_table: "AlertOnCallRuleMonitor",
-            owner_col: "alertOnCallRuleId",
-            ref_col: "monitorId",
-        },
-    ),
-    MemberSpec::rule(
-        "IncidentGroupingRule",
-        "IncidentGroupingRule",
-        MemberQuery::M2mJoin {
-            join_table: "IncidentGroupingRuleMonitor",
-            owner_col: "incidentGroupingRuleId",
-            ref_col: "monitorId",
-        },
-    ),
-    MemberSpec::rule(
-        "AlertGroupingRule",
-        "AlertGroupingRule",
-        MemberQuery::M2mJoin {
-            join_table: "AlertGroupingRuleMonitor",
-            owner_col: "alertGroupingRuleId",
-            ref_col: "monitorId",
-        },
-    ),
-    MemberSpec::rule(
-        "IncidentOwnerRule",
-        "IncidentOwnerRule",
-        MemberQuery::M2mJoin {
-            join_table: "IncidentOwnerRuleMonitor",
-            owner_col: "incidentOwnerRuleId",
-            ref_col: "monitorId",
-        },
-    ),
-    MemberSpec::rule(
-        "AlertOwnerRule",
-        "AlertOwnerRule",
-        MemberQuery::M2mJoin {
-            join_table: "AlertOwnerRuleMonitor",
-            owner_col: "alertOwnerRuleId",
-            ref_col: "monitorId",
-        },
-    ),
-    MemberSpec::rule(
-        "IncidentLabelRule",
-        "IncidentLabelRule",
-        MemberQuery::M2mJoin {
-            join_table: "IncidentLabelRuleMonitor",
-            owner_col: "incidentLabelRuleId",
-            ref_col: "monitorId",
-        },
-    ),
-    MemberSpec::rule(
-        "AlertLabelRule",
-        "AlertLabelRule",
-        MemberQuery::M2mJoin {
-            join_table: "AlertLabelRuleMonitor",
-            owner_col: "alertLabelRuleId",
-            ref_col: "monitorId",
-        },
-    ),
-    MemberSpec::rule(
-        "IncidentPrivacyRule",
-        "IncidentPrivacyRule",
-        MemberQuery::M2mJoin {
-            join_table: "IncidentPrivacyRuleMonitor",
-            owner_col: "incidentPrivacyRuleId",
-            ref_col: "monitorId",
-        },
-    ),
-    MemberSpec::rule(
-        "AlertPrivacyRule",
-        "AlertPrivacyRule",
-        MemberQuery::M2mJoin {
-            join_table: "AlertPrivacyRuleMonitor",
-            owner_col: "alertPrivacyRuleId",
-            ref_col: "monitorId",
-        },
-    ),
-    MemberSpec::rule(
-        "IncidentSlaRule",
-        "IncidentSlaRule",
-        MemberQuery::M2mJoin {
-            join_table: "IncidentSlaRuleMonitor",
-            owner_col: "incidentSlaRuleId",
-            ref_col: "monitorId",
-        },
-    ),
-    MemberSpec::rule(
-        "AlertIncidentRule",
-        "AlertIncidentRule",
-        MemberQuery::M2mJoin {
-            join_table: "AlertIncidentRuleMonitor",
-            owner_col: "alertIncidentRuleId",
-            ref_col: "monitorId",
-        },
-    ),
-    MemberSpec::rule(
-        "IncidentAiRule",
-        "AutoRemediationRule",
-        MemberQuery::M2mJoin {
-            join_table: "AutoRemediationRuleMonitor",
-            owner_col: "autoRemediationRuleId",
-            ref_col: "monitorId",
-        },
-    )
-    .with_row_kind_by("triggerEntityType", AUTO_REMEDIATION_KINDS),
-    MemberSpec::rule(
-        "IncidentRunbookRule",
-        "RunbookRule",
-        MemberQuery::M2mJoin {
-            join_table: "RunbookRuleMonitor",
-            owner_col: "runbookRuleId",
-            ref_col: "monitorId",
-        },
-    )
-    .with_row_kind_by("triggerEntityType", RUNBOOK_RULE_KINDS),
-    MemberSpec::rule(
-        "PostmortemRule",
-        "AIPostmortemRule",
-        MemberQuery::M2mJoin {
-            join_table: "AIPostmortemRuleMonitor",
-            owner_col: "aiPostmortemRuleId",
-            ref_col: "monitorId",
-        },
-    ),
-    MemberSpec::rule(
-        "MaintenanceOwnerRule",
-        "ScheduledMaintenanceOwnerRule",
-        MemberQuery::M2mJoin {
-            join_table: "ScheduledMaintenanceOwnerRuleMonitor",
-            owner_col: "scheduledMaintenanceOwnerRuleId",
-            ref_col: "monitorId",
-        },
-    ),
-    MemberSpec::rule(
-        "MaintenanceLabelRule",
-        "ScheduledMaintenanceLabelRule",
-        MemberQuery::M2mJoin {
-            join_table: "ScheduledMaintenanceLabelRuleMonitor",
-            owner_col: "scheduledMaintenanceLabelRuleId",
-            ref_col: "monitorId",
-        },
-    ),
+    MemberSpec::monitor_rule("IncidentOnCallRule", "IncidentOnCallRule"),
+    MemberSpec::monitor_rule("AlertOnCallRule", "AlertOnCallRule"),
+    MemberSpec::monitor_rule("IncidentGroupingRule", "IncidentGroupingRule"),
+    MemberSpec::monitor_rule("AlertGroupingRule", "AlertGroupingRule"),
+    MemberSpec::monitor_rule("IncidentOwnerRule", "IncidentOwnerRule"),
+    MemberSpec::monitor_rule("AlertOwnerRule", "AlertOwnerRule"),
+    MemberSpec::monitor_rule("IncidentLabelRule", "IncidentLabelRule"),
+    MemberSpec::monitor_rule("AlertLabelRule", "AlertLabelRule"),
+    MemberSpec::monitor_rule("IncidentPrivacyRule", "IncidentPrivacyRule"),
+    MemberSpec::monitor_rule("AlertPrivacyRule", "AlertPrivacyRule"),
+    MemberSpec::monitor_rule("IncidentSlaRule", "IncidentSlaRule"),
+    MemberSpec::monitor_rule("AlertIncidentRule", "AlertIncidentRule"),
+    MemberSpec::monitor_rule("IncidentAiRule", "AutoRemediationRule")
+        .with_row_kind_by("triggerEntityType", AUTO_REMEDIATION_KINDS),
+    MemberSpec::monitor_rule("IncidentRunbookRule", "RunbookRule")
+        .with_row_kind_by("triggerEntityType", RUNBOOK_RULE_KINDS),
+    MemberSpec::monitor_rule("PostmortemRule", "AIPostmortemRule"),
+    MemberSpec::monitor_rule("MaintenanceOwnerRule", "ScheduledMaintenanceOwnerRule"),
+    MemberSpec::monitor_rule("MaintenanceLabelRule", "ScheduledMaintenanceLabelRule"),
 ];
 
 static MONITOR_TEMPLATE_MEMBERS: &[MemberSpec] = &[
