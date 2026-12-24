@@ -1,3 +1,4 @@
+mod corrections;
 mod coverage;
 mod engines;
 mod hours;
@@ -784,16 +785,7 @@ fn issue_14471_cost_discovery_window_hold_corrections_and_503_health() -> TestRe
         Some("/metrics")
     );
 
-    // 5. CorrectionTracker schedules 36h / 47h / 96h re-reads and counts changed windows.
-    let mut tracker = CorrectionTracker::default();
     let w_end = utc("2026-06-01T12:00:00Z")?.timestamp_millis();
-    let w_start = w_end - HOUR_MS;
-    tracker.record_shipped(w_start, w_end, "fp-initial".to_string());
-    assert!(tracker.due_windows(w_end + 10 * HOUR_MS, 12).is_empty());
-    assert_eq!(tracker.due_windows(w_end + 36 * HOUR_MS, 12).len(), 1);
-    assert!(tracker.record_checked(w_end, "fp-reconciled".to_string()));
-    assert_eq!(tracker.health_summary().windows_corrected, 1);
-    assert_eq!(tracker.health_summary().windows_to_read_again, 1);
 
     // 6. Real 503 health assessment triggers on repeated poll failures or stale windows.
     let (ok, reasons) = assess_cost_health(CostHealthInput {
