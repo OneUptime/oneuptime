@@ -659,9 +659,36 @@ impl PlatformStore for ScriptedStore {
         self.inner.get_follow_up(record_type, record_id).await
     }
 
-    async fn upsert_follow_up(&self, record: FormFollowUpRecord) -> StoreResult<()> {
-        self.gate("upsert_follow_up")?;
-        self.inner.upsert_follow_up(record).await
+    async fn create_follow_up(&self, record: FormFollowUpRecord) -> StoreResult<()> {
+        self.gate("create_follow_up")?;
+        self.inner.create_follow_up(record).await
+    }
+
+    async fn add_follow_up_follower(
+        &self,
+        detail: &FormFollowUpDetail,
+        follower: &FormFollowerRecord,
+    ) -> StoreResult<()> {
+        self.gate("add_follow_up_follower")?;
+        self.inner.add_follow_up_follower(detail, follower).await
+    }
+
+    async fn remove_follow_up_follower(
+        &self,
+        detail: &FormFollowUpDetail,
+        follower: &FormFollowerRecord,
+    ) -> StoreResult<()> {
+        self.gate("remove_follow_up_follower")?;
+        self.inner.remove_follow_up_follower(detail, follower).await
+    }
+
+    async fn add_follow_up_message(
+        &self,
+        detail: &FormFollowUpDetail,
+        message: &Value,
+    ) -> StoreResult<()> {
+        self.gate("add_follow_up_message")?;
+        self.inner.add_follow_up_message(detail, message).await
     }
 
     async fn set_follow_up_follower_token(
