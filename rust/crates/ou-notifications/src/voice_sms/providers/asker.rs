@@ -15,7 +15,7 @@ use url::{Position, Url};
 use crate::messaging_push::WEBHOOK_MAX_RESPONSE_BYTES;
 use crate::voice_sms::provider_address::allowed_target;
 use crate::voice_sms::provider_tries::{Tries, FIRST_WAIT};
-use crate::voice_sms::{request_error, TelephonyError};
+use crate::voice_sms::{request_error, target_error, TelephonyError};
 
 /// How many requests one account has open at most (Node `DEFAULT_MAX_IN_FLIGHT`): a large
 /// incident pages many people at once, and a provider refuses what comes too fast.
@@ -177,7 +177,8 @@ impl Asker {
         let (url, addresses) = allowed_target(&self.ssrf_policy, "Webhook URL", url.as_str())
             .await
             .map_err(|refusal| {
-                TelephonyError::Validation(format!("{provider}: request failed ({refusal})."))
+                let words = format!("{provider}: request failed ({refusal}).");
+                target_error(&refusal, words)
             })?;
         let builder = match ca_pem {
             Some(pem) => trusting_only(Client::builder(), pem.as_bytes()),

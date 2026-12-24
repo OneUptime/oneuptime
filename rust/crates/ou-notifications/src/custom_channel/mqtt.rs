@@ -34,6 +34,7 @@ use super::{
     CustomChannelFailure, MqttChannelConfig, CUSTOM_CHANNEL_EVENT_HEADER,
     CUSTOM_CHANNEL_SIGNATURE_HEADER, DEFAULT_MQTT_CLIENT_ID_PREFIX,
 };
+use crate::another_try::AnotherTry;
 
 /// How long one connection may take, from the first address it tries to the broker's last answer.
 const ATTEMPT_TIME: Duration = Duration::from_secs(10);
@@ -145,13 +146,21 @@ pub(super) async fn publish(
     payload: &Value,
     retry_delays: [Duration; 2],
 ) -> CustomChannelDeliveryOutcome {
-    let not_published = |attempts: u32, refusal: Refusal| CustomChannelDeliveryOutcome {
-        delivered: false,
-        attempts,
-        status_code: None,
-        failure: Some(refusal.failure),
-        status_message: refusal.why,
-        mqtt_topic: None,
+    let not_published = |attempts: u32, refusal: Refusal| {
+        // A broker names what it refuses for good. A certificate may be renewed, and a host
+        // may be found again.
+        let is_final =
+            refusal.next == Next::GiveUp && refusal.failure == CustomChannelFailure::BrokerRefused;
+        let outcome = CustomChannelDeliveryOutcome::not_delivered(refusal.failure, refusal.why);
+        CustomChannelDeliveryOutcome {
+            attempts,
+            another_try: if is_final {
+                AnotherTry::Never
+            } else {
+                outcome.another_try
+            },
+            ..outcome
+        }
     };
     let page = match Publication::new(channel, secret, event, payload) {
         Ok(page) => page,
@@ -186,6 +195,7 @@ pub(super) async fn publish(
                 failure: None,
                 status_message: format!("Delivered over MQTT (QoS {}).", page.qos),
                 mqtt_topic: Some(page.topic),
+                another_try: AnotherTry::Never,
             };
         };
         match waits.next().filter(|_| refusal.next != Next::GiveUp) {

@@ -15,6 +15,7 @@ use axum::{Json, Router};
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::{CacheBackend, CacheError, LocalCacheBackend, ValkeyCacheBackend};
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_notifications::another_try::AnotherTry;
 use ou_notifications::push_receipts::{
     read_due_expo_push_receipts, ExpoPushReceiptQueue, ExpoReceiptSweepSummary,
     PendingExpoPushReceipt,
@@ -124,6 +125,7 @@ impl Relay {
             via_relay: true,
             server_failure: None,
             error_code: None,
+            another_try: AnotherTry::Never,
         };
         let client = build_expo_push_client(None, Some(&self.url));
         let receipt = PendingExpoPushReceipt::of(&sent, &client, &phone(push), sent_at);

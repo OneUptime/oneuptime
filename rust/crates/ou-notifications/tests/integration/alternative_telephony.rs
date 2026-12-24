@@ -164,7 +164,7 @@ async fn unreachable_provider_is_a_transport_error() -> TestResult {
         .ok_or("unreachable")?;
     assert!(matches!(
         &error,
-        TelephonyError::Transport(message)
+        TelephonyError::NotReached(message)
             if message == "Telnyx: request failed (it could not be connected to)."
     ));
     Ok(())
@@ -341,7 +341,7 @@ async fn undelivered_dispatch_is_a_provider_error_in_nodes_words() -> TestResult
 }
 
 #[tokio::test]
-async fn unreachable_dispatch_is_a_bad_gateway() -> TestResult {
+async fn a_gateway_that_is_not_reached_gave_no_answer() -> TestResult {
     let error = dispatcher()
         .dispatch(&gateway_config(&refused_url().await?), "+1555", "hi", false)
         .await
@@ -349,8 +349,7 @@ async fn unreachable_dispatch_is_a_bad_gateway() -> TestResult {
         .ok_or("unreachable")?;
     assert!(matches!(
         &error,
-        TelephonyError::Provider { status_code: 502, message, .. }
-            if message.contains("could not be reached")
+        TelephonyError::Transport(message) if message.contains("could not be reached")
     ));
     Ok(())
 }
