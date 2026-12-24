@@ -22,6 +22,7 @@ mod detection_rules_pg_ch;
 mod drop_filter_impact;
 mod external_calendar_read_now;
 mod file_response;
+mod form_templates_pg;
 mod hooked_platform;
 mod ical_shortlink_import_ops;
 mod import_query_conversion;

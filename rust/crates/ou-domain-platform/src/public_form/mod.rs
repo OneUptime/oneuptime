@@ -7,6 +7,7 @@
 mod builder;
 mod file_content;
 mod files;
+mod saved_templates;
 mod submission;
 mod targets;
 #[cfg(test)]
@@ -18,6 +19,7 @@ pub(crate) use files::{
     delete_stored_form_files, store_form_files, store_submission_files, FormFileToStore,
     StoredFormFile,
 };
+pub use saved_templates::register_form_template_hooks;
 pub use submission::*;
 pub(crate) use targets::{pg_create_target_internal_note, TargetInternalNoteInput};
 pub use validation::*;
