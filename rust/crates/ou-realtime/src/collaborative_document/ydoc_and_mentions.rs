@@ -1,3 +1,4 @@
+use super::update_reader::{check_nesting, read_update, Place};
 use super::*;
 
 // ============================================================================
@@ -148,11 +149,14 @@ pub(super) fn read_y_text<T: ReadTxn>(text: &XmlTextRef, txn: &T) -> Vec<Documen
 
 pub(super) fn read_y_element<T: ReadTxn>(element: &XmlElementRef, txn: &T) -> DocumentNode {
     let mut sorted_attrs: BTreeMap<String, Value> = BTreeMap::new();
-    for (key, value) in element.attributes(txn) {
+    // By their names: the list of the attributes themselves calls itself for each one that has no
+    // value, however many there are.
+    let attributes = MapRef::from(BranchPtr::from(AsRef::<Branch>::as_ref(element)));
+    for key in attributes.keys(txn) {
         if key == "ychange" {
             continue;
         }
-        if let Out::Any(any) = value {
+        if let Some(Out::Any(any)) = element.get_attribute(txn, key) {
             if let Some(json_val) = yrs_any_to_json(&any) {
                 sorted_attrs.insert(key.to_string(), json_val);
             }
@@ -208,10 +212,12 @@ pub fn ydoc_to_markdown(doc: &Doc) -> String {
     document_to_markdown(&ydoc_to_document(doc))
 }
 
-/// Creates a Yjs `Doc` initialized from a v1 state update (`createYDocFromState`).
+/// Creates a Yjs `Doc` initialized from a v1 state update (`createYDocFromState`), refusing one
+/// that nests further than can be read.
 pub fn create_ydoc_from_state(state: &[u8]) -> Result<Doc, PostmortemDocumentRefusal> {
     let doc = Doc::new();
     if !state.is_empty() {
+        check_nesting(state).map_err(|_| PostmortemDocumentRefusal::Failed)?;
         let update = Update::decode_v1(state).map_err(|_| PostmortemDocumentRefusal::Failed)?;
         doc.transact_mut()
             .apply_update(update)
@@ -698,13 +704,6 @@ pub fn get_mentioned_ids_from_state(
     Ok(get_mentioned_ids(&ydoc_to_document(&doc)))
 }
 
-pub(super) struct DecodedUpdateItem {
-    pub(super) id: ID,
-    pub(super) parent_id: Option<ID>,
-    pub(super) parent_sub: Option<Arc<str>>,
-    pub(super) content: ItemContent,
-}
-
 /// Extracts the lowercased UUIDs of people newly mentioned by a single Yjs v1 `update` alone,
 /// without needing the document (`getMentionedIdsInsertedBy`, #13703 / #14116).
 ///
@@ -716,7 +715,8 @@ pub(super) struct DecodedUpdateItem {
 ///   if it is a valid UUID.
 /// - Returns each unique lowercased UUID once in order; returns empty for malformed bytes.
 pub fn get_mentioned_ids_inserted_by(update: &[u8]) -> Vec<String> {
-    let Ok((items, delete_set)) = decode_update_v1_items(update) else {
+    let mut items = Vec::new();
+    let Ok(delete_set) = read_update(update, |item| items.push(item)) else {
         return Vec::new();
     };
 
@@ -739,10 +739,10 @@ pub fn get_mentioned_ids_inserted_by(update: &[u8]) -> Vec<String> {
     let mut seen: HashSet<String> = HashSet::new();
 
     for item in &items {
-        if item.parent_sub.as_deref() != Some("id") {
+        if item.attribute.as_deref() != Some("id") {
             continue;
         }
-        let Some(parent_id) = item.parent_id else {
+        let Place::In(parent_id) = item.place else {
             continue;
         };
         if !mention_elements.contains(&parent_id) || delete_set.contains(&item.id) {
@@ -765,79 +765,6 @@ pub fn get_mentioned_ids_inserted_by(update: &[u8]) -> Vec<String> {
     }
 
     ids
-}
-
-pub(super) fn decode_update_v1_items(
-    data: &[u8],
-) -> Result<(Vec<DecodedUpdateItem>, IdSet), yrs::encoding::read::Error> {
-    let mut decoder = DecoderV1::from(data);
-    let clients_len: u32 = decoder.read_var()?;
-    let mut items = Vec::new();
-
-    for _ in 0..clients_len {
-        let blocks_len: u32 = decoder.read_var()?;
-        let client = decoder.read_client()?;
-        let mut clock: u32 = decoder.read_var()?;
-
-        for _ in 0..blocks_len {
-            let id = ID::new(client, clock);
-            let info = decoder.read_info()?;
-            match info {
-                BLOCK_SKIP_REF_NUMBER => {
-                    let len: u32 = decoder.read_var()?;
-                    if len == 0 {
-                        return Err(yrs::encoding::read::Error::UnexpectedValue);
-                    }
-                    clock = clock.saturating_add(len);
-                }
-                BLOCK_GC_REF_NUMBER => {
-                    let len: u32 = decoder.read_len()?;
-                    if len == 0 {
-                        return Err(yrs::encoding::read::Error::UnexpectedValue);
-                    }
-                    clock = clock.saturating_add(len);
-                }
-                info => {
-                    let cant_copy_parent_info = info & (HAS_ORIGIN | HAS_RIGHT_ORIGIN) == 0;
-                    if info & HAS_ORIGIN != 0 {
-                        let _ = decoder.read_left_id()?;
-                    }
-                    if info & HAS_RIGHT_ORIGIN != 0 {
-                        let _ = decoder.read_right_id()?;
-                    }
-                    let parent_id = if cant_copy_parent_info {
-                        if decoder.read_parent_info()? {
-                            let _ = decoder.read_string()?;
-                            None
-                        } else {
-                            Some(decoder.read_left_id()?)
-                        }
-                    } else {
-                        None
-                    };
-                    let parent_sub = if cant_copy_parent_info && (info & HAS_PARENT_SUB != 0) {
-                        Some(Arc::from(decoder.read_string()?))
-                    } else {
-                        None
-                    };
-                    let content = ItemContent::decode(&mut decoder, info)?;
-                    let len = content.len_utf16();
-                    if len > 0 {
-                        clock = clock.saturating_add(len);
-                        items.push(DecodedUpdateItem {
-                            id,
-                            parent_id,
-                            parent_sub,
-                            content,
-                        });
-                    }
-                }
-            }
-        }
-    }
-
-    let delete_set = IdSet::decode(&mut decoder)?;
-    Ok((items, delete_set))
 }
 
 /// Builds the JSONB payload mapping `{ mentionedUserId: editorUserId }` for an edit's newly

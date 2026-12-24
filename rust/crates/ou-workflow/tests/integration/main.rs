@@ -6,6 +6,7 @@ mod coverage_steps_and_integrations;
 mod debug_redaction;
 mod live_stores_and_executor;
 mod model_store;
+mod nested_templates;
 mod oauth2_token;
 mod record_events;
 mod resume_state;

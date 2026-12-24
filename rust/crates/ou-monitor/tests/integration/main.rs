@@ -26,6 +26,7 @@ mod metric_formulas;
 mod metric_groups;
 mod metric_trends_and_percentiles;
 mod metric_window_coverage;
+mod nested_templates;
 mod openstack_machines;
 mod openstack_parents;
 mod probe_scheduling_views;
