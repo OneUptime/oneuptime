@@ -1038,64 +1038,11 @@ pub(super) fn populate_network_device_storage_map(
         .filter(|a| !a.is_empty())
     {
         let mut table_entries: Vec<(String, Json)> = Vec::new();
-        for tbl in tables {
-            let Some(key) = tbl
-                .get("key")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-            else {
-                continue;
-            };
-            let rows_raw = tbl
-                .get("rows")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            let mut rows_json = Vec::with_capacity(rows_raw.len());
-            let mut unhealthy_json = Vec::new();
-            for row in &rows_raw {
-                let mut row_fields = Vec::new();
-                copy_if_present(
-                    &mut row_fields,
-                    "name",
-                    row.get("name").or_else(|| row.get("key")),
-                );
-                copy_if_present(&mut row_fields, "key", row.get("key"));
-                copy_if_present(&mut row_fields, "status", row.get("status"));
-                if let Some(cols) = row.get("columns").and_then(Value::as_object) {
-                    for (ck, cv) in cols {
-                        row_fields.push((ck.clone(), Json::from(cv)));
-                    }
-                }
-                let row_obj = object(row_fields);
-                let is_unhealthy = row
-                    .get("isHealthy")
-                    .and_then(Value::as_bool)
-                    .map(|h| !h)
-                    .or_else(|| {
-                        row.get("status").and_then(Value::as_str).map(|st| {
-                            matches!(
-                                st.to_ascii_lowercase().as_str(),
-                                "down" | "critical" | "error" | "failed" | "unhealthy"
-                            )
-                        })
-                    })
-                    .unwrap_or(false);
-                if is_unhealthy {
-                    unhealthy_json.push(row_obj.clone());
-                }
-                rows_json.push(row_obj);
+        for table in tables {
+            let key = table.get("key").and_then(Value::as_str);
+            if let Some(key) = key.filter(|key| !key.is_empty()) {
+                table_entries.push((key.to_string(), snmp_table_variables(table)));
             }
-            let tbl_obj = object(vec![
-                ("rowCount".to_string(), Json::Number(rows_json.len() as f64)),
-                ("rows".to_string(), Json::Array(rows_json)),
-                (
-                    "unhealthyRowCount".to_string(),
-                    Json::Number(unhealthy_json.len() as f64),
-                ),
-                ("unhealthyRows".to_string(), Json::Array(unhealthy_json)),
-            ]);
-            table_entries.push((key.to_string(), tbl_obj));
         }
         if !table_entries.is_empty() {
             entries.push(("tables".to_string(), object(table_entries)));
@@ -1375,4 +1322,85 @@ pub(super) fn populate_probe_status_storage_map(entries: &mut Vec<(String, Json)
         Json::String(behind_names.join(", ")),
     ));
     entries.push(("probes".to_string(), Json::Array(probes_json)));
+}
+
+/// The rows of an SNMP table a template can name. It writes a sentence, and no report.
+const MAX_ROWS_OF_A_TABLE: usize = 50;
+
+/// An SNMP table as templates read it: `{{tables.vpn.unhealthyRows.0.name}}`
+/// (`SnmpTableTemplateUtil`).
+fn snmp_table_variables(table: &Value) -> Json {
+    let list = |field: &str| {
+        table
+            .get(field)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+    };
+    let row_variables = |row: &Value| {
+        let values = list("columns").map(|column| {
+            let cell = column.get("oid").and_then(Value::as_str);
+            let cell = cell.and_then(|oid| row.get("cells")?.get(oid)?.get("display"));
+            let shown = cell.map_or_else(|| Json::String(String::new()), Json::from);
+            (column_variable(column), shown)
+        });
+        let mut variables = Vec::new();
+        copy_entry_if_present(&mut variables, "name", row.get("label"));
+        copy_entry_if_present(&mut variables, "index", row.get("index"));
+        variables.push(("values".to_string(), object(values.collect())));
+        object(variables)
+    };
+    let is_unhealthy = |row: &Value| {
+        let cells = row.get("cells").and_then(Value::as_object);
+        let mut cells = cells.into_iter().flat_map(Map::values);
+        cells.any(|cell| cell.get("isHealthy") == Some(&Value::Bool(false)))
+    };
+    let (mut rows, mut unhealthy_rows) = (Vec::new(), Vec::new());
+    let (mut row_count, mut unhealthy_row_count) = (0.0, 0.0);
+    for row in list("rows") {
+        let shown = row_variables(row);
+        if is_unhealthy(row) {
+            unhealthy_row_count += 1.0;
+            if unhealthy_rows.len() < MAX_ROWS_OF_A_TABLE {
+                unhealthy_rows.push(shown.clone());
+            }
+        }
+        row_count += 1.0;
+        if rows.len() < MAX_ROWS_OF_A_TABLE {
+            rows.push(shown);
+        }
+    }
+    let mut variables = Vec::new();
+    copy_entry_if_present(&mut variables, "name", table.get("name"));
+    variables.extend([
+        ("rowCount".to_string(), Json::Number(row_count)),
+        ("rows".to_string(), Json::Array(rows)),
+        (
+            "unhealthyRowCount".to_string(),
+            Json::Number(unhealthy_row_count),
+        ),
+        ("unhealthyRows".to_string(), Json::Array(unhealthy_rows)),
+    ]);
+    copy_entry_if_present(&mut variables, "failureCause", table.get("failureCause"));
+    object(variables)
+}
+
+/// The name of a column in the path of a variable, which ends at a blank or a dot: "TX Power (dBm)"
+/// is `tx_power_dbm`.
+fn column_variable(column: &Value) -> String {
+    let text = |field: &str| {
+        column
+            .get(field)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+    };
+    let words = text("name").to_lowercase();
+    let words: Vec<&str> = words
+        .split(|c: char| !c.is_ascii_lowercase() && !c.is_ascii_digit())
+        .filter(|word| !word.is_empty())
+        .collect();
+    if words.is_empty() {
+        return text("oid").replace('.', "_");
+    }
+    words.join("_")
 }

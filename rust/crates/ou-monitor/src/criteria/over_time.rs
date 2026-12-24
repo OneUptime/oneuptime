@@ -167,6 +167,16 @@ struct OverTimeJudge<'a> {
 
 impl OverTimeJudge<'_> {
     async fn judge(&self) -> Result<CheckJudgement, NotJudged> {
+        // Only this walk says what a table has: a row that is gone leaves nothing to look back on
+        // (`SnmpMonitorCriteria.ts:586-615`).
+        if matches!(
+            self.check_on,
+            extra_check_on::SNMP_TABLE_VALUE
+                | extra_check_on::SNMP_TABLE_ROW_COUNT
+                | extra_check_on::SNMP_TABLE_ROW_UNHEALTHY
+        ) {
+            return Ok(self.judge_alone(self.filter).await?.into());
+        }
         let has_window = self.window.minutes > 0.0;
         match self.window.kind.filter(|_| has_window) {
             Some(OverTimeType::PreviousCheck) => {

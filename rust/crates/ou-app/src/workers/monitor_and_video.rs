@@ -284,7 +284,6 @@ impl WorkerJobHandler for ProbeNetworkDevicePollConsumer {
                         probe_id,
                         item.clone(),
                         received_at,
-                        None,
                     )
                     .await
                     .map_err(|e| HandlerError::Failed(e.to_string()))?;
@@ -300,7 +299,6 @@ impl WorkerJobHandler for ProbeNetworkDevicePollConsumer {
             probe_id,
             report.clone(),
             received_at,
-            None,
         )
         .await
         .map_err(|e| HandlerError::Failed(e.to_string()))?;

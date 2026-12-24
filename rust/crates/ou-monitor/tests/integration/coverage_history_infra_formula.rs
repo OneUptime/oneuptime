@@ -206,7 +206,7 @@ async fn history_series_names_step_scopes_criteria_in_effect_and_clickhouse() ->
             json!({"checkOn": "SNMP Interface Errors (per second)"}),
             true,
         ),
-        (json!({"checkOn": "SNMP Table Value"}), true),
+        (json!({"checkOn": "SNMP Table Value"}), false),
         (json!({"checkOn": "Unknown Check"}), false),
     ] {
         let m = metric_name_for_filter(&as_obj(filter_json.clone()));

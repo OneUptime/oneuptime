@@ -13,6 +13,7 @@ use ou_testkit::TestClickHouseDatabase;
 use ou_workers::catalog::find_job_spec;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
+use std::collections::BTreeMap;
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -21,6 +22,8 @@ use crate::support::{composition, on_a_stack_of_its_own, post_json, Services, Te
 /// `polls`: what the probe of release 18.8.0 reports of a device, recorded from its own code.
 const NODE_PROBE: &str =
     include_str!("../../../ou-monitor/tests/fixtures/node_probe_device_polls.json");
+/// `effective`: the SNMP tables of every vendor's template, among others.
+const NODE_TABLES: &str = include_str!("../../../ou-monitor/tests/fixtures/node_snmp_tables.json");
 
 /// What a device and its site show: the device's status, whether it is reachable, the site's
 /// status, and the title of the site's open alert.
@@ -191,16 +194,15 @@ impl Network {
         self.create("NetworkDevice", device).await
     }
 
-    /// A monitor with one step of its `kind` and one criterion, which does `then` once `filter`
-    /// is met.
-    async fn monitor(
+    /// The steps of a monitor that has one, `step`, with one criterion of this name, which does
+    /// `then` once `filter` is met.
+    async fn steps(
         &self,
-        kind: &str,
         name: &str,
         step: Value,
         filter: Value,
         then: Value,
-    ) -> TestResult<Uuid> {
+    ) -> TestResult<Value> {
         let status = self.first("MonitorStatus", r#""isOperationalState""#);
         let criteria = json!({
             "id": Uuid::new_v4(),
@@ -224,38 +226,69 @@ impl Network {
             step,
             json!({ "id": Uuid::new_v4(), "monitorCriteria": criteria }),
         );
-        let steps = json!({
+        Ok(json!({
             "_type": "MonitorSteps",
             "value": {
                 "defaultMonitorStatusId": status.await?,
                 "monitorStepsInstanceArray": [{ "_type": "MonitorStep", "value": step }],
             },
+        }))
+    }
+
+    /// The steps of a monitor of `device`, or of a template for such monitors, that open an
+    /// incident of their name once `filter` is met.
+    async fn device_steps(
+        &self,
+        device: Option<Uuid>,
+        name: &str,
+        filter: Value,
+    ) -> TestResult<Value> {
+        let severity = self.first("IncidentSeverity", "TRUE").await?;
+        let mut step = json!({ "networkDeviceMonitor": { "oids": [] } });
+        if let Some(device) = device {
+            step["networkDeviceMonitor"]["networkDeviceId"] = json!(device);
+        }
+        let incident = json!({
+            "id": Uuid::new_v4(), "title": name, "description": name,
+            "incidentSeverityId": severity, "autoResolveIncident": true, "onCallPolicyIds": [],
         });
+        let then = json!({ "createIncidents": true, "incidents": [incident] });
+        self.steps(name, step, filter, then).await
+    }
+
+    /// A monitor with one step of its `kind` and one criterion, which does `then` once `filter`
+    /// is met.
+    async fn monitor(
+        &self,
+        kind: &str,
+        name: &str,
+        step: Value,
+        filter: Value,
+        then: Value,
+    ) -> TestResult<Uuid> {
+        let steps = self.steps(name, step, filter, then).await?;
         let monitor = json!({ "name": name, "monitorType": kind, "monitorSteps": steps });
         self.create("Monitor", monitor).await
     }
 
     /// A monitor of `device` that opens an incident of its own name once `filter` is met.
     async fn incident_monitor(&self, device: Uuid, name: &str, filter: Value) -> TestResult<Uuid> {
-        let severity = self.first("IncidentSeverity", "TRUE").await?;
-        let step = json!({ "networkDeviceMonitor": { "networkDeviceId": device, "oids": [] } });
-        let incident = json!({
-            "id": Uuid::new_v4(), "title": name, "description": name,
-            "incidentSeverityId": severity, "autoResolveIncident": true, "onCallPolicyIds": [],
-        });
-        let then = json!({ "createIncidents": true, "incidents": [incident] });
-        self.monitor("Network Device", name, step, filter, then)
-            .await
+        let steps = self.device_steps(Some(device), name, filter).await?;
+        let kind = "Network Device";
+        let monitor = json!({ "name": name, "monitorType": kind, "monitorSteps": steps });
+        self.create("Monitor", monitor).await
     }
 
-    /// The probe posts `body`, and the background jobs have done what follows from it.
-    async fn post(&self, path: &str, mut body: Value) -> TestResult {
+    /// The probe posts `body`, and the background jobs have done what follows from it. Returns
+    /// what the server answered.
+    async fn post(&self, path: &str, mut body: Value) -> TestResult<Value> {
         for name in ["probeId", "probeKey"] {
             body[name] = self.probe[name].clone();
         }
         let answer = post_json(&self.routes, path, &body, &[]).await?;
         assert_eq!(answer.status, 200, "{path}: {}", answer.body);
-        self.settled().await
+        self.settled().await?;
+        Ok(serde_json::from_str(&answer.body)?)
     }
 
     /// The probe reports the same poll of each of `devices`.
@@ -266,7 +299,8 @@ impl Network {
             .map(|device| with(report.clone(), json!({ "networkDeviceId": device })))
             .collect();
         let path = "/probe-ingest/probe/network-device/response/ingest-batch";
-        self.post(path, json!({ "responses": reports })).await
+        self.post(path, json!({ "responses": reports })).await?;
+        Ok(())
     }
 
     /// Runs a job as its schedule does.
@@ -336,11 +370,12 @@ impl Network {
         Ok(names)
     }
 
-    /// The titles of the incidents that `monitor` opened.
+    /// The titles of the incidents that `monitor` opened, one after the other.
     async fn incidents_of(&self, monitor: Uuid) -> TestResult<Vec<String>> {
         let titles = sqlx::query_scalar(
             r#"SELECT i."title" FROM "Incident" i
-               JOIN "IncidentMonitor" im ON im."incidentId" = i."_id" AND im."monitorId" = $1"#,
+               JOIN "IncidentMonitor" im ON im."incidentId" = i."_id" AND im."monitorId" = $1
+               ORDER BY i."createdAt""#,
         )
         .bind(monitor)
         .fetch_all(self.pool())
@@ -380,6 +415,122 @@ fn a_ping_that_a_probe_posts_is_judged_by_how_long_it_took() -> TestResult {
             }
             assert_eq!(network.incidents_of(slow).await?, ["Slow"]);
             assert_eq!(network.incidents_of(slower).await?, Vec::<String>::new());
+        }
+        Ok(())
+    })
+}
+
+/// What a device that holds `tree` (the values of each column by their index) sends for a table
+/// that its probe is handed.
+fn walked(tree: &Value, table: &Value) -> Value {
+    let columns = |oids: &str| -> Vec<(String, Map<String, Value>)> {
+        let oids = table[oids].as_array().into_iter().flatten();
+        oids.filter_map(Value::as_str)
+            .map(|oid| (oid, tree[oid].as_object()))
+            .map(|(oid, values)| (oid.to_string(), values.cloned().unwrap_or_default()))
+            .collect()
+    };
+    let mut rows: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
+    for (oid, values) in columns("columnOids") {
+        for (index, value) in values {
+            rows.entry(index).or_default().insert(oid.clone(), value);
+        }
+    }
+    // Asked for by the indexes that were found.
+    for (oid, names) in columns("labelOids") {
+        for (index, row) in &mut rows {
+            if let Some(name) = names.get(index) {
+                row.insert(oid.clone(), name.clone());
+            }
+        }
+    }
+    let rows: Vec<Value> = rows
+        .iter()
+        .map(|(index, values)| json!({ "index": index, "values": values }))
+        .collect();
+    json!({ "key": table["key"], "rows": rows })
+}
+
+/// Issue #16967: a probe is asked for the names of the rows of a table too, so an alert on one
+/// tunnel or one power supply fires, and says which it is.
+#[test]
+fn a_tunnel_and_a_power_supply_are_watched_by_their_names() -> TestResult {
+    on_a_stack_of_its_own(|| async {
+        let Some(network) = Network::open().await? else {
+            return Ok(());
+        };
+        let recorded: Value = serde_json::from_str(NODE_TABLES)?;
+        let templates = recorded["effective"].as_array().ok_or("templates")?;
+        let cisco = templates
+            .iter()
+            .find(|template| template["name"] == "the tables of cisco-mds")
+            .ok_or("no template of Cisco's MDS switches")?;
+        let cisco = json!({ "name": "Cisco MDS", "tables": cisco["template"] });
+        let template = network.create("NetworkDeviceOidTemplate", cisco).await?;
+        let status = "1.3.6.1.4.1.99999.1.1.3";
+        let tunnels = json!({
+            "key": "vpn", "name": "VPN Tunnels",
+            "rowLabelColumnOids": ["1.3.6.1.4.1.99999.1.1.2"],
+            "columns": [{ "oid": status, "name": "Status", "healthyValues": ["up"] }],
+        });
+        let read = json!({
+            "snmpVersion": "V2c", "snmpCommunityString": "public",
+            "oidTemplateId": template, "snmpTables": [tunnels],
+        });
+        let device = network.device("10.50.0.1", read).await?;
+
+        let of_row = |table: &str, row: &str| json!({ "tableKey": table, "tableColumnOid": status, "tableRow": row });
+        let is_not_up = |tunnel: &str| {
+            json!({ "checkOn": "SNMP Table Value", "filterType": "Not Equal To", "value": "up",
+                    "snmpMonitorOptions": of_row("vpn", tunnel) })
+        };
+        let is_unhealthy = |supply: &str| {
+            json!({ "checkOn": "SNMP Table Row Is Unhealthy", "filterType": "True",
+                    "snmpMonitorOptions": of_row("power_supplies", supply) })
+        };
+        let down = "Tunnel {{tables.vpn.unhealthyRows.0.name}} is \
+                    {{tables.vpn.unhealthyRows.0.values.status}}";
+        for (title, filter) in [
+            (down, is_not_up("Berlin")),
+            ("Paris", is_not_up("Paris")),
+            ("Supply 1", is_unhealthy("PowerSupply-1")),
+            ("Supply 2", is_unhealthy("PowerSupply-2")),
+        ] {
+            network.incident_monitor(device, title, filter).await?;
+        }
+
+        let can_walk = json!({ "probeCapabilities": ["networkDevicePing", "snmpTables"] });
+        let path = "/probe-ingest/probe/network-device/list";
+        let handed_out = network.post(path, can_walk.clone()).await?;
+        let tables = &handed_out["devices"][0]["snmpMonitor"]["tables"];
+        let tables = tables.as_array().ok_or("no tables were handed out")?;
+        let tree = json!({
+            "1.3.6.1.4.1.99999.1.1.2": { "1": "Berlin", "2": "Paris" },
+            status: { "1": "down", "2": "up" },
+            "1.3.6.1.4.1.9.9.117.1.1.2.1.2": { "470": 2, "471": 8 },
+            "1.3.6.1.2.1.47.1.1.1.1.7": {
+                "1": "Chassis", "470": "PowerSupply-1", "471": "PowerSupply-2",
+            },
+        });
+        let walked: Vec<Value> = tables.iter().map(|table| walked(&tree, table)).collect();
+        let mut report = network.polls["SNMP and ping answer"].clone();
+        report["networkDeviceId"] = json!(device);
+        report["snmpResponse"]["tableResults"] = json!(walked);
+        let path = "/probe-ingest/probe/network-device/response/ingest-batch";
+        let report = with(can_walk, json!({ "responses": [report] }));
+        network.post(path, report).await?;
+
+        let opened: Vec<(String, String)> =
+            sqlx::query_as(r#"SELECT "title", "rootCause" FROM "Incident" ORDER BY "title""#)
+                .fetch_all(network.pool())
+                .await?;
+        let titles: Vec<&str> = opened.iter().map(|(title, _)| title.as_str()).collect();
+        assert_eq!(titles, ["Supply 2", "Tunnel Berlin is down"], "{walked:?}");
+        for ((_, cause), row) in opened
+            .iter()
+            .zip(["PowerSupply-2 (", "Berlin (Status: down)"])
+        {
+            assert!(cause.contains(row), "{cause}");
         }
         Ok(())
     })

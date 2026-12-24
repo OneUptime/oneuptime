@@ -57,8 +57,8 @@ use ou_monitor::snmp_rates::{
     attach_interface_rates, attach_oid_rates, build_rate_baseline_walk_log,
 };
 use ou_monitor::snmp_tables::{
-    materialize_table_snapshots, merge_table_snapshots, resolve_effective_tables, to_walk_requests,
-    MAX_STORED_TABLE_CELLS,
+    materialize_table_snapshots, merge_table_snapshots, resolve_effective_tables, tables_to_walk,
+    to_walk_requests, MAX_STORED_TABLE_CELLS,
 };
 use ou_monitor::snmp_transceivers::{classify_transceiver_health, merge_transceiver_snapshot};
 use ou_monitor::snmp_trap_routing::{
@@ -167,45 +167,37 @@ async fn snmp_rates_tables_transceivers_step_gate_secrets_and_extras() -> TestRe
     attach_oid_rates(&mut noop_snmp, Some(&baseline), prev_at);
 
     // --- snmp_tables ---
-    let defs = vec![
+    let own_tables = [
         json!({
             "key": "psu",
             "name": "Power Supplies",
             "maxRows": 64,
+            "rowLabelColumnOids": ["1.2.3.1"],
             "columns": [
-                { "oid": ".1.2.3.1", "isRowLabel": true },
-                { "oid": "1.2.3.2", "valueLabels": { "1": "ok", "2": "failed" }, "healthyValues": ["ok"] },
-                { "oid": "1.2.3.3", "scale": 0.1, "offset": -5.0 }
+                { "oid": ".1.2.3.2", "name": "State", "valueLabels": { "1": "ok", "2": "failed" }, "healthyValues": ["1"] },
+                { "oid": "1.2.3.3", "name": "Volts", "scale": 0.1, "offset": -5.0 }
             ]
         }),
         json!({
             "key": "fans",
-            "columns": [{ "oid": "1.2.4.1" }]
+            "name": "Fans",
+            "columns": [{ "oid": "1.2.4.1", "name": "Speed" }]
         }),
-        json!({ "key": "empty_cols", "columns": [] }),
+        json!({ "key": "empty_cols", "name": "Nothing", "columns": [] }),
     ];
+    let defs = tables_to_walk(&[], &own_tables).tables;
     let walk_reqs = to_walk_requests(&defs);
     assert_eq!(walk_reqs.len(), 2);
     assert_eq!(walk_reqs[0]["maxRows"], json!(64));
 
-    let raw_resp = json!({
-        "tableResults": [
-            {
-                "key": "psu",
-                "entries": [
-                    { "oid": "1.2.3.1.1", "value": "PSU-A" },
-                    { "oid": "1.2.3.2.1", "value": 1 },
-                    { "oid": "1.2.3.3.1", "value": 550 }
-                ]
-            },
-            {
-                "key": "fans",
-                "failureCause": "timeout",
-                "rows": []
-            }
-        ]
-    });
-    let snaps = materialize_table_snapshots(&defs, &raw_resp);
+    let results = [
+        json!({
+            "key": "psu",
+            "rows": [{ "index": "1", "values": { "1.2.3.1": "PSU-A", "1.2.3.2": 1, "1.2.3.3": 550 } }]
+        }),
+        json!({ "key": "fans", "failureCause": "timeout", "rows": [] }),
+    ];
+    let snaps = materialize_table_snapshots(&defs, &results, now);
     assert_eq!(snaps.len(), 2);
     assert_eq!(snaps[0]["rows"][0]["label"], json!("PSU-A"));
     assert_eq!(
@@ -214,21 +206,22 @@ async fn snmp_rates_tables_transceivers_step_gate_secrets_and_extras() -> TestRe
     );
     assert_eq!(
         snaps[0]["rows"][0]["cells"]["1.2.3.3"]["numeric"],
-        json!(50.0)
+        json!(50)
     );
 
-    let prev_snap = json!([{
+    let prev_snap = json!({
         "key": "fans",
         "rows": [{ "index": "1", "label": "Fan-1", "cells": { "1.2.4.1": { "raw": "3000" } } }]
-    }]);
-    let merged = merge_table_snapshots(&snaps, Some(&prev_snap));
+    });
+    let merged = merge_table_snapshots(&defs, &snaps, &[prev_snap]);
     // Failed table "fans" preserved its previous row!
     assert_eq!(merged[1]["rows"].as_array().map(Vec::len), Some(1));
     // Test MAX_STORED_TABLE_CELLS truncation guard
     let big_rows: Vec<Value> = (0..(MAX_STORED_TABLE_CELLS / 2 + 5))
         .map(|i| json!({ "index": i.to_string(), "cells": { "a": 1, "b": 2, "c": 3 } }))
         .collect();
-    let capped = merge_table_snapshots(&[json!({ "key": "big", "rows": big_rows })], None);
+    let big = json!({ "key": "psu", "columns": [{}, {}, {}], "rows": big_rows });
+    let capped = merge_table_snapshots(&defs, &[big], &[]);
     assert!(capped[0]["rows"].as_array().map(Vec::len).unwrap_or(0) < big_rows.len());
 
     // --- snmp_transceivers ---
@@ -357,27 +350,26 @@ async fn snmp_rates_tables_transceivers_step_gate_secrets_and_extras() -> TestRe
     assert_eq!(merged_tx[2]["health"], json!("portDisabled"));
 
     // A4-T7-03: materialize_table_snapshots reads SnmpTableResultRow.values (wire format from ou-probe).
-    let probe_table_resp = json!({
-        "tableResults": [{
-            "key": "psu",
-            "rows": [{
-                "index": "1",
-                "values": {
-                    "1.3.6.1.4.1.9.9.13.1.5.1.2": "PSU-Alpha",
-                    "1.3.6.1.4.1.9.9.13.1.5.1.3": 3
-                }
-            }]
+    let probe_table_results = [json!({
+        "key": "psu",
+        "rows": [{
+            "index": "1",
+            "values": {
+                "1.3.6.1.4.1.9.9.13.1.5.1.2": "PSU-Alpha",
+                "1.3.6.1.4.1.9.9.13.1.5.1.3": 3
+            }
         }]
-    });
-    let probe_table_defs = vec![json!({
+    })];
+    let probe_table = json!({
         "key": "psu",
         "name": "Power Supplies",
+        "rowLabelColumnOids": ["1.3.6.1.4.1.9.9.13.1.5.1.2"],
         "columns": [
-            { "oid": "1.3.6.1.4.1.9.9.13.1.5.1.2", "name": "Name", "isRowLabel": true },
             { "oid": "1.3.6.1.4.1.9.9.13.1.5.1.3", "name": "State", "healthyValues": ["1"] }
         ]
-    })];
-    let probe_snaps = materialize_table_snapshots(&probe_table_defs, &probe_table_resp);
+    });
+    let probe_table_defs = tables_to_walk(&[], &[probe_table]).tables;
+    let probe_snaps = materialize_table_snapshots(&probe_table_defs, &probe_table_results, now);
     assert_eq!(probe_snaps.len(), 1);
     assert_eq!(probe_snaps[0]["rows"][0]["label"], json!("PSU-Alpha"));
     assert_eq!(
@@ -1002,16 +994,16 @@ async fn snmp_walk_traps_stale_hydration_secrets_and_flows_live_pg_ch() -> TestR
     let tpl_id = Uuid::new_v4();
     sqlx::query(r#"INSERT INTO "NetworkDeviceOidTemplate" ("_id", "version", "projectId", "name", "slug", "tables", "createdAt", "updatedAt") VALUES ($1, 1, $2, 'Tpl', $3, $4, NOW(), NOW())"#)
         .bind(tpl_id).bind(project_id).bind(format!("tpl-{}", tpl_id.simple()))
-        .bind(json!([{ "key": "psu", "columns": [{ "oid": "1.2.3.1", "isRowLabel": true }] }]))
+        .bind(json!([{ "key": "psu", "name": "PSU", "columns": [{ "oid": "1.2.3.1", "name": "State" }] }]))
         .execute(&pool).await?;
 
     let eff_tables = resolve_effective_tables(
         &pool,
         project_id,
         Some(tpl_id),
-        Some(&json!([{ "key": "psu", "columns": [{ "oid": "1.2.3.9" }] }])),
+        &[json!({ "key": "psu", "name": "PSU", "columns": [{ "oid": "1.2.3.9", "name": "State" }] })],
     )
-    .await;
+    .await?;
     assert_eq!(eff_tables.len(), 1);
 
     let dev_id = Uuid::new_v4();
@@ -1213,7 +1205,6 @@ async fn snmp_walk_traps_stale_hydration_secrets_and_flows_live_pg_ch() -> TestR
         probe_id,
         walk_report.clone(),
         now,
-        None,
     )
     .await?;
     assert!(walk_res.inventory_updated);
@@ -1234,7 +1225,6 @@ async fn snmp_walk_traps_stale_hydration_secrets_and_flows_live_pg_ch() -> TestR
         probe_id,
         walk_report.clone(),
         now - ChronoDuration::minutes(5),
-        None,
     )
     .await?;
     assert!(ooo_res.skipped_out_of_order);
