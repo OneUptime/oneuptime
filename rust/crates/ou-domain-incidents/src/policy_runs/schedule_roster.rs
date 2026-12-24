@@ -19,6 +19,7 @@ use crate::state::{DomainError, OnCallStore};
 use chrono::{DateTime, Utc};
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_db_pg::announce_update;
+use ou_model_hooks::schedules_due::{leave_due, BY_ID, OF_PEOPLE};
 use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
 use ou_notifications::workspace_user_groups::{
     groups_following_schedules, request_sync_for_schedules, SyncCache, WorkspaceUserGroupSync,
@@ -591,8 +592,9 @@ impl ScheduleChangeTeller {
         self.notifications.dispatcher()
     }
 
-    /// Works out again who is on call in each of `schedule_ids`, and tells whoever comes or goes
-    /// ([`refresh_one_schedule_roster`]). Never fails: what goes wrong is logged.
+    /// Works out again who is on call in each of `schedule_ids`, and tells whoever comes or goes.
+    /// Never fails: what goes wrong is logged, and done by the next run of
+    /// [`run_refresh_handoff_time`].
     pub(crate) async fn refresh_rosters(
         &self,
         oncall_store: &dyn OnCallStore,
@@ -610,9 +612,7 @@ impl ScheduleChangeTeller {
             user_groups: self.user_groups.as_ref(),
         };
         for schedule_id in schedule_ids {
-            if let Err(err) = refresh_one_schedule_roster(&handoff, *schedule_id, now).await {
-                tracing::error!(%schedule_id, error = %err, "Error refreshing the roster of an on-call schedule after a change that bears on it (best-effort)");
-            }
+            refresh_changed_schedule(&handoff, *schedule_id, now).await;
         }
     }
 
@@ -620,7 +620,8 @@ impl ScheduleChangeTeller {
     /// `refreshRostersForOverrideUser` and `propagateShiftChangeForOverrides`): the roster of
     /// every schedule somebody overridden is in is worked out again and its people told, then
     /// those schedules' shift version moves on and the reminders look again at their people and
-    /// at everyone the overrides name. Never fails: what goes wrong is logged.
+    /// at everyone the overrides name. Never fails: what goes wrong is logged, and a roster is
+    /// worked out by the next run of [`run_refresh_handoff_time`].
     pub async fn tell_overrides(
         &self,
         oncall_store: &dyn OnCallStore,
@@ -641,8 +642,16 @@ impl ScheduleChangeTeller {
         {
             Ok(schedules) => schedules,
             Err(err) => {
-                tracing::error!(%project_id, error = %err, "Could not read the schedules a user override changes (best-effort)");
-                return;
+                tracing::error!(%project_id, error = %err, "Could not read the schedules a user override changes; the next run of the job that hands schedules over works them out");
+                leave_due(
+                    &self.pool,
+                    Some(project_id),
+                    OF_PEOPLE,
+                    &people.overridden,
+                    now,
+                )
+                .await;
+                Vec::new()
             }
         };
         self.refresh_rosters(oncall_store, public_base_url, &schedules, now)
@@ -691,9 +700,18 @@ impl ScheduleChangeTellerRelay {
     }
 }
 
-/// One change of a schedule's layers, told: its roster worked out and its people told
-/// (best-effort: the feeds and reminders hear of the change even when that fails), then its
-/// shift version and reminders (`ScheduleLayerChanges.tell`, before its hold is let go).
+/// Works out who is on call in a schedule that was changed, and tells the people of it. When that
+/// fails, the next run of [`run_refresh_handoff_time`] does it, and goes on until it is done.
+async fn refresh_changed_schedule(deps: &HandoffDeps<'_>, schedule_id: Uuid, now: DateTime<Utc>) {
+    if let Err(err) = refresh_one_schedule_roster(deps, schedule_id, now).await {
+        tracing::error!(%schedule_id, error = %err, "Could not work out who is on call in a changed on-call schedule and tell them; the next run of the job that hands schedules over does it");
+        leave_due(deps.pool, None, BY_ID, &[schedule_id], now).await;
+    }
+}
+
+/// One change of a schedule's layers, told: its roster worked out and its people told (the feeds
+/// and reminders hear of the change even when that fails), then its shift version and reminders
+/// (`ScheduleLayerChanges.tell`, before its hold is let go).
 pub async fn tell_layer_change(
     deps: &HandoffDeps<'_>,
     project_id: Option<Uuid>,
@@ -701,13 +719,7 @@ pub async fn tell_layer_change(
     user_ids: &[Uuid],
     now: DateTime<Utc>,
 ) {
-    if let Err(err) = refresh_one_schedule_roster(deps, schedule_id, now).await {
-        tracing::error!(
-            schedule_id = %schedule_id,
-            error = %err,
-            "Error refreshing the roster of an on-call schedule after a change to its layers (best-effort)"
-        );
-    }
+    refresh_changed_schedule(deps, schedule_id, now).await;
     let reminders = ShiftReminderDeps {
         pool: deps.pool,
         oncall_store: deps.oncall_store,
@@ -729,7 +741,9 @@ const LAYER_CHANGES_PER_RUN: i64 = 100;
 /// (`rosterRefreshDueAt`), oldest first, has its change told once ([`tell_layer_change`]):
 /// its roster worked out and its people told as a hand-off tells them, its shift version
 /// moved on, and its reminders' catch-ups and reassigned notices sent. Its change is then let
-/// go - unless its layers were written again meanwhile, which waits for its own quiet period.
+/// go - unless its layers were written again meanwhile, which waits for its own quiet period. A
+/// roster that could not be worked out is left to [`run_refresh_handoff_time`], and holds up no
+/// other schedule.
 pub async fn run_tell_layer_changes(
     deps: &HandoffDeps<'_>,
     now: DateTime<Utc>,
