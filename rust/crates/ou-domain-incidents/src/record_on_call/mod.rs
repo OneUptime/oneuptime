@@ -55,7 +55,7 @@ use crate::state::{
 use chrono::{DateTime, Utc};
 use ou_ai::ai_rules::RuleEntity;
 use ou_ai::{ai_hold_time, FirstResponder};
-use ou_db_pg::PgService;
+use ou_db_pg::{PgService, StepsLeft};
 use ou_runtime::app_metrics::notification::{count_policy_start_failure, TriggerType};
 use serde_json::Value;
 use sqlx::{PgPool, Row};
@@ -953,6 +953,9 @@ pub struct RecordStateChange {
 /// Whether the record is acknowledged now and not resolved: whoever changed it then answers
 /// their own pages about it that somebody else's acknowledgement does not end
 /// (`RunStarterRelay::answer_pages`).
+///
+/// What fails keeps nothing else from being done, and is the answer. It can all be done once more
+/// for the same change, whose time is `now`.
 pub async fn on_record_state_changed(
     pool: &PgPool,
     feed: Option<PagingFeedDeps<'_>>,
@@ -977,21 +980,56 @@ pub async fn on_record_state_changed(
     }
     let is_resolved = is_resolved_among(&states, &state_str);
     let is_acknowledged = is_acknowledged_among(&states, &state_str);
-    if is_resolved {
-        stop_clocks_of_record(pool, project_id, spec.pending_kind, record_id).await?;
-    } else if !is_acknowledged {
-        stop_clocks_of_record(pool, project_id, spec.pending_kind, record_id).await?;
-        return Ok(false);
-    } else if !previous_state_id
-        .is_some_and(|previous| is_acknowledged_among(&states, &previous.to_string()))
-    {
+    let was_acknowledged = previous_state_id
+        .is_some_and(|previous| is_acknowledged_among(&states, &previous.to_string()));
+    let clocks = if is_resolved || !is_acknowledged {
+        stop_clocks_of_record(pool, project_id, spec.pending_kind, record_id).await
+    } else if was_acknowledged {
         // Moving on from an acknowledged state is no new acknowledgement: the clocks run on.
-        start_clocks_of_record(pool, project_id, spec.pending_kind, record_id, now).await?;
+        Ok(())
+    } else {
+        start_clocks_of_record(pool, project_id, spec.pending_kind, record_id, now).await
+    };
+    if !is_resolved && !is_acknowledged {
+        return clocks.map(|()| false);
     }
-    let ended = end_runs(pool, spec, &change, is_resolved).await?;
-    tell_runs_ended(feed, &ended).await;
-    end_pages(pool, spec, &change, is_resolved, now).await?;
+    let runs = end_runs(pool, spec, &change, is_resolved).await;
+    if let Ok(ended) = &runs {
+        tell_runs_ended(feed, ended).await;
+    }
+    let pages = end_pages(pool, spec, &change, is_resolved, now).await;
+    clocks.and(runs.map(drop)).and(pages)?;
     Ok(!is_resolved)
+}
+
+/// What `change` still calls for once its record moved on to yet another state, for whoever goes on
+/// with it then: as long as nobody took the acknowledgement back that it was, the clocks count from
+/// it, `at`.
+///
+/// Whether that is so: whoever acknowledged the record then answers their own pages about it, as
+/// after [`on_record_state_changed`].
+pub(crate) async fn on_earlier_state_change(
+    pool: &PgPool,
+    change: RecordStateChange,
+    at: DateTime<Utc>,
+) -> Result<bool, DomainError> {
+    let Some(spec) = RecordOnCallSpec::for_kind(change.kind) else {
+        return Ok(false);
+    };
+    let (kind, project_id, record_id) = (spec.pending_kind, change.project_id, change.record_id);
+    let states = load_state_definitions(pool, kind.state_table(), project_id).await?;
+    let is_acknowledged = |id: Uuid| is_acknowledged_among(&states, &id.to_string());
+    let is_acknowledgement = is_acknowledged(change.state_id)
+        && !is_resolved_among(&states, &change.state_id.to_string())
+        && !change.previous_state_id.is_some_and(is_acknowledged);
+    if !is_acknowledgement
+        || read_record_lifecycle_state(pool, project_id, kind, record_id).await?
+            != RecordLifecycleState::Acknowledged
+    {
+        return Ok(false);
+    }
+    start_clocks_of_record(pool, project_id, kind, record_id, at).await?;
+    Ok(true)
 }
 
 /// A record, and a member who acknowledged it, or pressed Acknowledge on it.
@@ -1005,13 +1043,15 @@ pub(crate) struct AcknowledgedBy {
 
 /// Whoever acknowledged a record answers with it their own pages about it that somebody else's
 /// acknowledgement does not end, as with the page's own Acknowledge
-/// (`OnCallPersonPageAnswer.onRecordStateChanged`). How many runs they answered. One that cannot
-/// be answered is logged: the record is acknowledged all the same, and they can still answer
-/// their page.
+/// (`OnCallPersonPageAnswer.onRecordStateChanged`), of those written up to `up_to`, when given. How
+/// many runs they answered. One that cannot be answered is logged and `left`: the record is
+/// acknowledged all the same, and they can still answer their page.
 pub(crate) async fn answer_own_pages(
     pool: &PgPool,
     engine: &EscalationEngine,
     acknowledged: AcknowledgedBy,
+    up_to: Option<DateTime<Utc>>,
+    left: &StepsLeft,
 ) -> usize {
     let AcknowledgedBy {
         kind,
@@ -1019,9 +1059,10 @@ pub(crate) async fn answer_own_pages(
         record_id,
         user_id,
     } = acknowledged;
-    let runs = match unanswered_runs_of(pool, acknowledged).await {
+    let runs = match unanswered_runs_of(pool, acknowledged, up_to).await {
         Ok(runs) => runs,
         Err(error) => {
+            left.leave_unless_refused(&error);
             tracing::error!(%record_id, %error, "Could not read the pages about a record of whoever acknowledged it");
             return 0;
         }
@@ -1038,6 +1079,7 @@ pub(crate) async fn answer_own_pages(
         {
             Ok(_) => answered += 1,
             Err(error) => {
+                left.leave_unless_refused(&error);
                 tracing::error!(%run_id, %error, "Could not answer a page of whoever acknowledged its record");
             }
         }
@@ -1054,6 +1096,7 @@ pub(crate) async fn answer_own_pages(
         {
             Ok(_) => answered += observed.len(),
             Err(error) => {
+                left.leave_unless_refused(&error);
                 tracing::error!(%record_id, %error, "Could not note that an observer saw the record they acknowledged");
             }
         }
@@ -1083,7 +1126,7 @@ pub(crate) async fn answer_late_acknowledgement(
     if standing != RecordLifecycleState::Acknowledged {
         return Ok(0);
     }
-    Ok(answer_own_pages(pool, engine, pressed).await)
+    Ok(answer_own_pages(pool, engine, pressed, None, &StepsLeft::default()).await)
 }
 
 /// The runs that go on until they are answered, nobody answered yet, and still page whoever
@@ -1093,6 +1136,7 @@ pub(crate) async fn answer_late_acknowledgement(
 async fn unanswered_runs_of(
     pool: &PgPool,
     acknowledged: AcknowledgedBy,
+    up_to: Option<DateTime<Utc>>,
 ) -> Result<Vec<(Uuid, bool)>, DomainError> {
     let Some(spec) = RecordOnCallSpec::for_kind(acknowledged.kind) else {
         return Ok(Vec::new());
@@ -1107,6 +1151,7 @@ async fn unanswered_runs_of(
              AND page."userId" = $3
              AND page."status" IN ('Scheduled', 'Started', 'Executing')
              AND page."deletedAt" IS NULL
+             AND ($4::timestamptz IS NULL OR page."createdAt" <= $4)
              AND run."acknowledgedAt" IS NULL
              AND COALESCE(run."pageAgainNumber", 0) = 0
              AND COALESCE(run."userNotificationEventType", '') <> 'Test Page'
@@ -1116,6 +1161,7 @@ async fn unanswered_runs_of(
     .bind(acknowledged.project_id)
     .bind(acknowledged.record_id)
     .bind(acknowledged.user_id)
+    .bind(up_to)
     .fetch_all(pool)
     .await
     .map_err(pg_err("record_on_call"))

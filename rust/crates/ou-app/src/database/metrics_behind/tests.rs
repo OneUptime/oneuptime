@@ -422,6 +422,8 @@ async fn the_metrics_of_an_incident_follow_its_changes_and_go_with_it() -> TestR
     assert_eq!(setup.points(incident, INCIDENT_TTR).await?, 0);
 
     setup.resolve(incident).await?;
+    // They are told once all that the change sets off is done, behind its answer.
+    on_their_way::finish().await;
     let told = setup.follow_ups.events.lock().clone();
     let (project, resolved) = (setup.project.to_string(), setup.resolved.to_string());
     let expected = (project, "Incident".into(), incident.to_string(), resolved);

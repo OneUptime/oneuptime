@@ -31,8 +31,8 @@ pub const RECORD_CREATED_FOLLOW_UP_JOB: &str = "RecordCreatedFollowUp";
 /// How long a record's create may hold its job back.
 const HELD_FOR_AT_MOST_SECONDS: u32 = 45;
 
-/// How often a create whose steps still run says so, and how often it may: steps that take
-/// longer than ten minutes are stuck, and the job goes on with them.
+/// How often a create, or a change, whose steps still run says so, and how often it may: steps that
+/// take longer than ten minutes are stuck, and the job goes on with them.
 const KEPT_EVERY: Duration = Duration::from_secs(15);
 const KEPT_AT_MOST_TIMES: u32 = 40;
 
@@ -98,7 +98,7 @@ pub fn job_of_create(
     })
 }
 
-/// A new record's job, held back for as long as this is kept.
+/// A record's job, held back for as long as this is kept.
 #[derive(Debug)]
 #[must_use = "the job is held back only while this is kept"]
 pub struct KeptFollowUp(Option<JoinHandle<()>>);
@@ -114,10 +114,20 @@ impl Drop for KeptFollowUp {
 /// Holds a new record's job back while its create's steps run: every [`KEPT_EVERY`] the job's
 /// time is put off again. Ends with the server, and then the job runs.
 pub fn keep(pool: Option<&PgPool>, record: &WorkspaceRecord) -> KeptFollowUp {
-    let (Some(pool), Some(key)) = (pool.cloned(), record_created_follow_up_key(record)) else {
+    let (Some(pool), Some(key)) = (pool, record_created_follow_up_key(record)) else {
         return KeptFollowUp(None);
     };
-    let record_id = record.id.clone();
+    let held_for = Duration::from_secs(u64::from(HELD_FOR_AT_MOST_SECONDS));
+    hold_back(pool, RECORD_FOLLOW_UP_QUEUE, key, held_for)
+}
+
+/// [`keep`], for a `job` that goes on with something else than a new record.
+pub fn keep_job(pool: &PgPool, job: &JobWithRecord) -> KeptFollowUp {
+    hold_back(pool, job.queue, job.idempotency_key.clone(), job.held_for)
+}
+
+fn hold_back(pool: &PgPool, queue: &'static str, key: String, held_for: Duration) -> KeptFollowUp {
+    let pool = pool.clone();
     KeptFollowUp(Some(ou_runtime::requests::spawn(async move {
         for _ in 0..KEPT_AT_MOST_TIMES {
             tokio::time::sleep(KEPT_EVERY).await;
@@ -126,18 +136,18 @@ pub fn keep(pool: Option<&PgPool>, record: &WorkspaceRecord) -> KeptFollowUp {
                    SET "available_at" = NOW() + make_interval(secs => $3), "updated_at" = NOW()
                    WHERE "queue" = $1 AND "idempotency_key" = $2 AND "status" = 'queued'"#,
             )
-            .bind(RECORD_FOLLOW_UP_QUEUE)
+            .bind(queue)
             .bind(&key)
-            .bind(f64::from(HELD_FOR_AT_MOST_SECONDS))
+            .bind(held_for.as_secs_f64())
             .execute(&pool)
             .await;
             if let Err(error) = put_off {
-                tracing::debug!(%record_id, %error, "a new record's follow-up job could not be held back");
+                tracing::debug!(job = %key, %error, "a record's follow-up job could not be held back");
             }
         }
         tracing::warn!(
-            %record_id,
-            "The first steps of a new record take longer than ten minutes: its follow-up job goes on with them."
+            job = %key,
+            "The steps that follow a new or changed record take longer than ten minutes: its follow-up job goes on with them."
         );
     })))
 }

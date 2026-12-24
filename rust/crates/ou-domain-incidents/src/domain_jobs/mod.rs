@@ -347,7 +347,8 @@ async fn move_sla_on(
 
 /// Scans open `IncidentSla` rows for at-risk / response breach / resolution breach,
 /// auto-closing any SLA whose incident is already in a resolved-or-later state (by order),
-/// and having the incident's owners told on breach, with per-SLA error isolation.
+/// noting the answer of one whose incident is acknowledged, and having the incident's owners told
+/// on breach, with per-SLA error isolation.
 pub async fn check_sla_breaches(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -415,7 +416,12 @@ pub async fn check_sla_breaches(
                     .await
                     .map_err(|e| e.to_string())?;
                 if let Some(sid) = cur_state_id {
-                    if is_resolved_among(&states, &sid.to_string()) {
+                    // An SLA that says otherwise than its incident is behind it, and has missed
+                    // nothing yet.
+                    let state = sid.to_string();
+                    if is_resolved_among(&states, &state)
+                        || (responded_at.is_none() && is_acknowledged_among(&states, &state))
+                    {
                         on_incident_state_changed_sla(
                             &deps.pool,
                             project_id,

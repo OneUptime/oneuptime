@@ -1,6 +1,6 @@
 //! The follow-up queue of records (`QueueName::RecordCreatedFollowUp`, Node's
 //! `RecordCreatedFollowUpRun`): what a new record, or a change of one, still needs once its write
-//! has answered. Four jobs:
+//! has answered. Five jobs:
 //!
 //! - `RecordCreatedFollowUp`, for a new record: whatever its create had left to do when its server
 //!   stopped, or a step of it failed; its on-call policies' pages; then its Slack, Microsoft Teams,
@@ -8,9 +8,13 @@
 //!   first and what was said of it meanwhile after it.
 //! - `RecordStateChangeFollowUp`: a state change whose writer could not wait for a workspace, such
 //!   as a monitor's evaluation, written in its record's feed and posted in its channels.
+//! - `RecordStateChangeSteps`: whatever a state change of a record sets off - the end of its pages,
+//!   the records that follow it, its SLA, its reminders - when the server that wrote the change
+//!   stopped, or a step of it failed.
 //! - `EpisodeMembersAddedPost`: the records added to an episode at once, in one entry.
-//! - `RecordChangedPaging`: the on-call pages that a change of a record starts, where the server
-//!   that wrote the change did not get to all of them.
+//! - `RecordChangedPaging`: the on-call pages that a change of a record starts, and an incident's
+//!   SLA and a record's reminders by what it is now, where the server that wrote the change did not
+//!   get to all of them.
 
 use crate::bullmq_cutover::kept_creates::create_kept_by_node;
 use crate::cron::{HandlerError, WorkerJobContext, WorkerJobHandler};
@@ -33,6 +37,7 @@ use ou_model_hooks::record_follow_up::{
 };
 use ou_model_hooks::state_changes::{RecordStates, StateChangePost};
 use ou_model_hooks::DashboardUrl;
+use ou_schema_ir::PgTableDescriptor;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sqlx::AssertSqlSafe;
@@ -45,9 +50,11 @@ pub const RECORD_CREATED_FOLLOW_UP_JOB: &str =
     ou_model_hooks::record_follow_up::RECORD_CREATED_FOLLOW_UP_JOB;
 /// Job name for deferred state-change feed/workspace posting.
 pub const RECORD_STATE_CHANGE_FOLLOW_UP_JOB: &str = "RecordStateChangeFollowUp";
+/// Job name for what a state change of a record sets off.
+pub const RECORD_STATE_CHANGE_STEPS_JOB: &str = "RecordStateChangeSteps";
 /// Job name for consolidated episode member-added feed posting.
 pub const EPISODE_MEMBERS_ADDED_POST_JOB: &str = "EpisodeMembersAddedPost";
-/// Job name for the on-call pages that a change of a record starts.
+/// Job name for the on-call pages that a change of a record starts, its SLA and its reminders.
 pub const RECORD_CHANGED_PAGING_JOB: &str = "RecordChangedPaging";
 
 const STATE_CHANGE_LINE_PREFIX: &str = "record-state-change-follow-up:line:";
@@ -62,9 +69,12 @@ pub enum FollowUpHandlerKind {
     RecordCreated,
     /// Deferred state-change feed posting (`RecordStateChangeFollowUp`).
     RecordStateChange,
+    /// What a state change of a record sets off (`RecordStateChangeSteps`).
+    RecordStateChangeSteps,
     /// Consolidated episode member-added feed posting (`EpisodeMembersAddedPost`).
     EpisodeMembersAdded,
-    /// The on-call pages that a change of a record starts (`RecordChangedPaging`).
+    /// The on-call pages that a change of a record starts, its SLA and its reminders
+    /// (`RecordChangedPaging`).
     RecordChanged,
 }
 
@@ -113,6 +123,10 @@ impl RecordCreatedFollowUpConsumer {
                     .await
             }
             FollowUpHandlerKind::RecordStateChange => self.post_state_changes(data).await,
+            FollowUpHandlerKind::RecordStateChangeSteps => {
+                self.go_on_with_state_change(data, ctx.is_last_attempt())
+                    .await
+            }
             FollowUpHandlerKind::EpisodeMembersAdded => self.post_members_added(data).await,
             FollowUpHandlerKind::RecordChanged => match &self.deps.on_call_policy_starter {
                 Some(starter) => starter.page_for_change(data).await.map_err(failed),
@@ -242,6 +256,24 @@ fn creator_of(row: &PgRow, project_id: &str) -> InteractionProps {
     }
 }
 
+/// The create a job keeps, and what it had handed on.
+fn create_by_of(kept: CreateToGoOnWith) -> (CreateBy, Value) {
+    let mut create_by = CreateBy::new(PgRow::new(), kept.props);
+    create_by.misc_data_props = kept.misc_data_props;
+    (create_by, kept.handed_on)
+}
+
+/// `create_by` as a job goes on with it, for the last time if `is_last_try`: the request that made
+/// it is over.
+fn after_its_request(mut create_by: CreateBy, is_last_try: bool) -> CreateBy {
+    create_by.props.request_id = None;
+    if is_last_try {
+        let misc = &mut create_by.misc_data_props;
+        misc.insert(IS_LAST_TRY.to_string(), json!(true));
+    }
+    create_by
+}
+
 /// What a record's channels are named from.
 fn name_source(record: WorkspaceEventType, row: &PgRow) -> WorkspaceChannelNameSource {
     match number_column(record) {
@@ -348,28 +380,54 @@ impl RecordCreatedFollowUpConsumer {
                 })
                 .ok()
         });
-        let (mut create_by, handed_on) = match kept {
-            Some(kept) => {
-                let mut create_by = CreateBy::new(PgRow::new(), kept.props);
-                create_by.misc_data_props = kept.misc_data_props;
-                (create_by, kept.handed_on)
-            }
+        let (create_by, handed_on) = match kept {
+            Some(kept) => create_by_of(kept),
             None => create_kept_by_node(
                 data.get("context").unwrap_or(&Value::Null),
                 creator_of(row, &record.project_id),
             ),
         };
-        // The request that created the record is over.
-        create_by.props.request_id = None;
-        if is_last_try {
-            let misc = &mut create_by.misc_data_props;
-            misc.insert(IS_LAST_TRY.to_string(), json!(true));
-        }
         tracing::warn!(
             record_type = table.table_name,
             record_id = %record.id,
             "the create of a record ended before its steps were done: they are done now"
         );
+        let create_by = after_its_request(create_by, is_last_try);
+        self.go_on(table, id, create_by, handed_on).await
+    }
+
+    /// Does what a state change of a record sets off, and was not done when its server wrote it, by
+    /// the line it added to the record's timeline. A line that is gone sets off nothing.
+    async fn go_on_with_state_change(
+        &self,
+        data: &Value,
+        is_last_try: bool,
+    ) -> Result<(), HandlerError> {
+        let timeline = data.get("timeline").and_then(Value::as_str);
+        let (Some(timeline), Some(line_id)) =
+            (timeline.and_then(find_table), parse_uuid(data, &["lineId"]))
+        else {
+            return Err(failed("the job of a state change does not say of which"));
+        };
+        let kept = data.get(CREATE_TO_GO_ON_WITH).unwrap_or(&Value::Null);
+        let kept = CreateToGoOnWith::deserialize(kept).map_err(failed)?;
+        let (create_by, handed_on) = create_by_of(kept);
+        tracing::warn!(
+            timeline = timeline.table_name,
+            %line_id,
+            "a state change ended before all it sets off was done: the rest is done now"
+        );
+        let create_by = after_its_request(create_by, is_last_try);
+        self.go_on(timeline, line_id, create_by, handed_on).await
+    }
+
+    async fn go_on(
+        &self,
+        table: &'static PgTableDescriptor,
+        id: Uuid,
+        create_by: CreateBy,
+        handed_on: Value,
+    ) -> Result<(), HandlerError> {
         self.deps
             .service
             .go_on_with_create(table, id, create_by, handed_on)

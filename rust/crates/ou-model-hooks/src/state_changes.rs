@@ -477,7 +477,8 @@ impl RecordFeeds {
             })
     }
 
-    async fn try_state_change_post(
+    /// [`Self::state_change_post`] for a caller that tries again when they cannot be read.
+    pub async fn try_state_change_post(
         &self,
         service: &PgService,
         change: &StateChange<'_>,
