@@ -326,33 +326,33 @@ pub(super) fn eval_aggregation(
         };
         let is_top = op == PromAggOp::Topk;
         // Group series by `grouping` labels (or all together if None), pick top/bottom k at each ts.
-        let mut by_group_ts: BTreeMap<(String, i64), Vec<(LabelMap, f64)>> = BTreeMap::new();
-        for s in input {
+        // A point goes by the place of its series: its labels are long and its points are many.
+        let mut by_group: BTreeMap<String, BTreeMap<i64, Vec<(usize, f64)>>> = BTreeMap::new();
+        for (place, s) in input.iter().enumerate() {
             let gk = labels_signature(&project_group_labels(&s.labels, grouping));
-            for pt in s.samples {
-                by_group_ts
-                    .entry((gk.clone(), pt.ts_ms))
-                    .or_default()
-                    .push((s.labels.clone(), pt.value));
+            let by_ts = by_group.entry(gk).or_default();
+            for pt in &s.samples {
+                by_ts.entry(pt.ts_ms).or_default().push((place, pt.value));
             }
         }
         let mut out_series: Vec<EvalSeries> = Vec::new();
         let mut out_index: HashMap<String, usize> = HashMap::new();
-        for ((_, ts_ms), mut items) in by_group_ts {
+        let mut out_places: Vec<Option<usize>> = vec![None; input.len()];
+        for (ts_ms, mut items) in by_group.into_values().flatten() {
             items.sort_by(|a, b| compare_values(a.1, b.1, is_top));
-            for (labels, value) in items.into_iter().take(k) {
-                let sig = labels_signature(&labels);
-                let idx = if let Some(&existing) = out_index.get(&sig) {
-                    existing
-                } else {
-                    let next = out_series.len();
-                    out_index.insert(sig, next);
-                    out_series.push(EvalSeries {
-                        labels,
-                        samples: Vec::new(),
-                    });
-                    next
-                };
+            for (place, value) in items.into_iter().take(k) {
+                let idx = *out_places[place].get_or_insert_with(|| {
+                    let labels = &input[place].labels;
+                    *out_index
+                        .entry(labels_signature(labels))
+                        .or_insert_with(|| {
+                            out_series.push(EvalSeries {
+                                labels: labels.clone(),
+                                samples: Vec::new(),
+                            });
+                            out_series.len() - 1
+                        })
+                });
                 out_series[idx].samples.push(SamplePoint { ts_ms, value });
             }
         }
@@ -364,31 +364,26 @@ pub(super) fn eval_aggregation(
             Some(PromExpr::String(s)) if !s.is_empty() => s.clone(),
             _ => "value".to_string(),
         };
-        let mut counts: BTreeMap<(String, i64), (LabelMap, f64)> = BTreeMap::new();
+        let mut counts: BTreeMap<String, (LabelMap, BTreeMap<i64, f64>)> = BTreeMap::new();
         for s in input {
             let base = project_group_labels(&s.labels, grouping);
             for pt in s.samples {
                 let mut labels = base.clone();
                 labels.insert(label_name.clone(), format_prom_value(pt.value));
-                let sig = labels_signature(&labels);
-                let entry = counts
-                    .entry((sig, pt.ts_ms))
-                    .or_insert_with(|| (labels, 0.0));
-                entry.1 += 1.0;
+                let (_, by_ts) = counts
+                    .entry(labels_signature(&labels))
+                    .or_insert_with(|| (labels, BTreeMap::new()));
+                *by_ts.entry(pt.ts_ms).or_default() += 1.0;
             }
         }
-        let mut out_map: BTreeMap<String, EvalSeries> = BTreeMap::new();
-        for ((sig, ts_ms), (labels, cnt)) in counts {
-            out_map
-                .entry(sig)
-                .or_insert_with(|| EvalSeries {
-                    labels,
-                    samples: Vec::new(),
-                })
-                .samples
-                .push(SamplePoint { ts_ms, value: cnt });
-        }
-        return out_map.into_values().collect();
+        let counts = counts.into_values().map(|(labels, by_ts)| EvalSeries {
+            labels,
+            samples: by_ts
+                .into_iter()
+                .map(|(ts_ms, value)| SamplePoint { ts_ms, value })
+                .collect(),
+        });
+        return counts.collect();
     }
 
     let mut groups: AggGroupMap = BTreeMap::new();
@@ -530,16 +525,17 @@ fn eval_binary_set_op(
             entry.insert(p.ts_ms, p.value);
         }
     }
-    let mut lhs_sigs_by_ts: BTreeMap<(String, i64), bool> = BTreeMap::new();
+    let mut lhs_by_sig: BTreeMap<String, BTreeSet<i64>> = BTreeMap::new();
     let mut out = Vec::new();
     for s in left {
         let sig = match_signature(&s.labels, matching);
         let rhs_pts = rhs_by_sig.get(&sig);
+        let lhs_pts = lhs_by_sig.entry(sig).or_default();
         let pts: Vec<SamplePoint> = s
             .samples
             .into_iter()
             .filter(|p| {
-                lhs_sigs_by_ts.insert((sig.clone(), p.ts_ms), true);
+                lhs_pts.insert(p.ts_ms);
                 let in_rhs = rhs_pts.is_some_and(|m| m.contains_key(&p.ts_ms));
                 match op {
                     BinaryOp::And => in_rhs,
@@ -558,11 +554,11 @@ fn eval_binary_set_op(
     }
     if op == BinaryOp::Or {
         for s in right {
-            let sig = match_signature(&s.labels, matching);
+            let lhs_pts = lhs_by_sig.get(&match_signature(&s.labels, matching));
             let pts: Vec<SamplePoint> = s
                 .samples
                 .into_iter()
-                .filter(|p| !lhs_sigs_by_ts.contains_key(&(sig.clone(), p.ts_ms)))
+                .filter(|p| !lhs_pts.is_some_and(|pts| pts.contains(&p.ts_ms)))
                 .collect();
             if !pts.is_empty() {
                 out.push(EvalSeries {
@@ -1032,19 +1028,26 @@ pub(super) fn sort_series_by_labels(
 /// Checks for duplicate output label sets at any timestamp, returning a Prometheus
 /// execution error (`422`) when two series collide (`assertUniqueLabelSets`).
 pub(super) fn assert_unique_series_labels(series: &[EvalSeries]) -> Result<(), PromEvalError> {
-    let mut seen: BTreeMap<i64, BTreeSet<String>> = BTreeMap::new();
-    for s in series {
-        let sig = labels_signature(&s.labels);
-        for p in &s.samples {
-            if !seen.entry(p.ts_ms).or_default().insert(sig.clone()) {
-                return Err(PromEvalError::Execution(format!(
-                    "two series in the result have the same labels ({})",
-                    format_labels_brief(&s.labels)
-                )));
-            }
-        }
+    if let Some(twice) = first_twice_at_one_time(series, |s| labels_signature(&s.labels)) {
+        return Err(PromEvalError::Execution(format!(
+            "two series in the result have the same labels ({})",
+            format_labels_brief(&twice.labels)
+        )));
     }
     Ok(())
+}
+
+/// The first of `series` with a point at a time at which one before it, of the same `signature`,
+/// has one too.
+fn first_twice_at_one_time(
+    series: &[EvalSeries],
+    signature: impl Fn(&EvalSeries) -> String,
+) -> Option<&EvalSeries> {
+    let mut seen: BTreeMap<String, BTreeSet<i64>> = BTreeMap::new();
+    series.iter().find(|s| {
+        let times = seen.entry(signature(s)).or_default();
+        !s.samples.iter().all(|p| times.insert(p.ts_ms))
+    })
 }
 
 fn format_labels_brief(labels: &LabelMap) -> String {
@@ -1106,16 +1109,10 @@ fn check_no_duplicate_match_group(
     matching: Option<&VectorMatching>,
     side: &str,
 ) -> Result<(), PromEvalError> {
-    let mut seen: BTreeMap<i64, BTreeSet<String>> = BTreeMap::new();
-    for s in series {
-        let sig = match_signature(&s.labels, matching);
-        for p in &s.samples {
-            if !seen.entry(p.ts_ms).or_default().insert(sig.clone()) {
-                return Err(PromEvalError::Execution(format!(
-                    "found duplicate series for the match group on the {side}-hand side; many-to-many matching not allowed without group_left/group_right"
-                )));
-            }
-        }
+    if first_twice_at_one_time(series, |s| match_signature(&s.labels, matching)).is_some() {
+        return Err(PromEvalError::Execution(format!(
+            "found duplicate series for the match group on the {side}-hand side; many-to-many matching not allowed without group_left/group_right"
+        )));
     }
     Ok(())
 }
@@ -1201,6 +1198,46 @@ mod tests {
             assert!((slope - 10.0).abs() < 1e-6);
             assert!((intercept - 20.0).abs() < 1e-6);
         }
+    }
+
+    /// A thousand series of a thousand points, with a path of a thousand letters each: 1 GB, if
+    /// each point had the labels of its series for itself.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_labels_of_a_series_are_kept_once_for_all_of_its_points(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let name = "x".repeat(1_000);
+        let thousand = || -> Vec<EvalSeries> {
+            let points = |n: u32| (0..1_000).map(|ts_ms| pt(ts_ms, f64::from(n))).collect();
+            let of_path = |n: u32| series(&[("path", &format!("/{n}/{name}"))], points(n));
+            (0..1_000).map(of_path).collect()
+        };
+        let by_path = Grouping::By(vec!["path".to_string()]);
+
+        let before = ou_testkit::most_memory_kb()?;
+        for (op, found) in [
+            (BinaryOp::Add, 1_000),
+            (BinaryOp::And, 1_000),
+            (BinaryOp::Or, 1_000),
+            (BinaryOp::Unless, 0),
+        ] {
+            let both =
+                eval_binary_op_checked(op, false, None, thousand(), false, thousand(), false)?;
+            assert_eq!(both.len(), found, "{op:?}");
+        }
+        for (op, param, found) in [
+            (PromAggOp::Topk, PromExpr::Number(5.0), 5),
+            (PromAggOp::Bottomk, PromExpr::Number(5.0), 5),
+            (PromAggOp::CountValues, PromExpr::String("n".into()), 1_000),
+        ] {
+            let grouping = (op == PromAggOp::CountValues).then_some(&by_path);
+            let picked = eval_aggregation(op, grouping, Some(&param), thousand());
+            assert_eq!(picked.len(), found, "{op:?}");
+            assert!(picked.iter().all(|s| s.samples.len() == 1_000), "{op:?}");
+        }
+        let taken = ou_testkit::most_memory_kb()? - before;
+        assert!(taken < 300_000, "{taken} kB");
+        Ok(())
     }
 
     #[test]

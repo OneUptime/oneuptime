@@ -1,6 +1,7 @@
 //! TableViewHooks and MonitorStatusTimelineHooks.
 
 use super::*;
+use ou_model_hooks::network_device_status::follow_monitor_status;
 
 /// `TableView`'s hooks (Node's `TableViewService`).
 #[derive(Debug, Clone, Copy, Default)]
@@ -514,6 +515,7 @@ impl ModelHooks for MonitorStatusTimelineHooks {
             .and_then(|r| row_uuid_str(r, "monitorStatusId"))
         {
             if let Some(monitor_table) = find_table("Monitor") {
+                let monitor_id = Uuid::parse_str(&carry.monitor_id).ok();
                 let mut mq = Map::new();
                 mq.insert("_id".to_string(), Value::String(carry.monitor_id));
                 let mut mdata = Map::new();
@@ -524,6 +526,9 @@ impl ModelHooks for MonitorStatusTimelineHooks {
                 let mut upd = UpdateBy::new(mq, mdata, InteractionProps::root_no_hooks());
                 upd.limit = 1;
                 ctx.service.update_by(monitor_table, upd).await?;
+                if let (Some(pool), Some(monitor)) = (ctx.service.primary_pool(), monitor_id) {
+                    follow_monitor_status(pool, &[monitor]).await;
+                }
             }
         }
         Ok(())

@@ -4,6 +4,7 @@
 //! - `snmp_trap_routing.rs`, `network_device_walk.rs`, `network_device_stale.rs`,
 //!   `network_device_hydration.rs`, `probe_flow_syslog.rs`
 
+use crate::snmp_traps::process_snmp_trap;
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_base_api::InMemoryAuthResolver;
 use ou_cache::{CacheBackend, LocalCacheBackend};
@@ -63,8 +64,8 @@ use ou_monitor::snmp_transceivers::{classify_transceiver_health, merge_transceiv
 use ou_monitor::snmp_trap_routing::{
     build_snmp_trap_log_row, canonicalize_ip_or_host, enrich_trap_interface_name,
     filter_by_context_name, find_unmatched_trap_home, lookup_device_tiers_by_probe_and_source,
-    lookup_device_tiers_by_project_and_source, parse_other_addresses, process_snmp_trap,
-    select_trap_devices, strip_trap_signers, DeviceTiers, TrapCandidateDevice,
+    lookup_device_tiers_by_project_and_source, parse_other_addresses, select_trap_devices,
+    strip_trap_signers, DeviceTiers, TrapCandidateDevice,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
@@ -1174,7 +1175,7 @@ async fn snmp_walk_traps_stale_hydration_secrets_and_flows_live_pg_ch() -> TestR
     let walk_report = json!({
         "networkDeviceId": dev_id.to_string(),
         "pollMode": "snmp",
-        "pingResponse": { "isReachable": true, "avgRoundTripTimeInMs": 4.2, "packetLossPercent": 0.0 },
+        "pingResponse": { "isOnline": true, "avgRttMs": 4.2, "packetLossPercent": 0.0 },
         "snmpResponse": {
             "isOnline": true,
             "responseTimeInMs": 15.0,
@@ -1263,7 +1264,7 @@ async fn snmp_walk_traps_stale_hydration_secrets_and_flows_live_pg_ch() -> TestR
     assert_eq!(rmon_trap["interfaceName"], json!("Gi0/1"));
 
     assert_eq!(
-        find_unmatched_trap_home(&pool, probe_id, &json!({})).await,
+        find_unmatched_trap_home(&pool, probe_id, &json!({})).await?,
         Some(project_id)
     );
     assert_eq!(
@@ -1272,7 +1273,7 @@ async fn snmp_walk_traps_stale_hydration_secrets_and_flows_live_pg_ch() -> TestR
             global_probe_id,
             &json!({ "signedBy": { "projectIds": [project_id.to_string()] } }),
         )
-        .await,
+        .await?,
         None
     );
 

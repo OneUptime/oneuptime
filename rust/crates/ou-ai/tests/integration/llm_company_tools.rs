@@ -353,7 +353,7 @@ impl ChatSpanImporter for RefusingImporter {
 }
 
 /// The server's trace ingest over the test's PostgreSQL, its WAL in `dir`.
-fn trace_ingest(
+pub(super) fn trace_ingest(
     pool: &PgPool,
     dir: &std::path::Path,
 ) -> Result<Arc<ou_telemetry::OtlpIngestService>, Box<dyn std::error::Error>> {

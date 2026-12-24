@@ -9,7 +9,7 @@
 //! - Owner rule engine (`IncidentOwnerRule`, `AlertOwnerRule`, `IncidentEpisodeOwnerRule`,
 //!   `AlertEpisodeOwnerRule`, `ScheduledMaintenanceOwnerRule`) with resource owner inheritance.
 //! - Runbook rule engine (`RunbookRule`) creating `RunbookExecution` rows and enqueuing
-//!   `Runbook:Execute` onto PostgreSQL `"ou_jobs"` (`QueueName::Runbook`).
+//!   `Runbook:Execute` onto PostgreSQL `"ou_jobs"` (the `Runbook` queue).
 //! - Incident SLA lifecycle (`start_sla_for_incident`, `on_incident_state_changed_sla`,
 //!   `recalculate_sla_for_incident`).
 //! - Alert-to-incident rule engine (`evaluate_alert_incident_rules`) with wait scheduling,
@@ -21,11 +21,13 @@
 mod alert_incident;
 mod label_privacy;
 mod owner_runbook;
+mod patterns;
 mod sla_reminders;
 
 pub use alert_incident::*;
 pub use label_privacy::*;
 pub use owner_runbook::*;
+pub(crate) use patterns::{columns_match, texts_meet};
 pub use sla_reminders::*;
 
 use crate::grouping::EpisodeGroupingKey;
@@ -38,18 +40,10 @@ use crate::state::{
 };
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::{CreateBy, InteractionProps, PgService};
-use ou_runtime::app_metrics::worker::{count_enqueue, Enqueued};
-use ou_workers::queues::QueueName;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
-
-/// Legacy never-match regex sentinel written by Node's `RuleCriteria.ts`.
-pub(super) const LEGACY_NEVER_MATCH_PATTERN: &str = "(?!)";
-
-/// Job name dispatched on `QueueName::Runbook` matching `ou_runbook::engine::RUNBOOK_EXECUTION_JOB_NAME`.
-pub(super) const RUNBOOK_EXECUTION_JOB_NAME: &str = "Runbook:Execute";
 
 /// Default grouping window when an alert-to-incident rule leaves `groupingTimeWindowMinutes` unset.
 pub(super) const DEFAULT_ALERT_INCIDENT_GROUPING_WINDOW_MINUTES: i64 = 60;
@@ -223,30 +217,28 @@ impl RuleLocks {
 // Shared Criteria & Legacy Matcher
 // ============================================================================
 
-/// Evaluates a rule's structured `criteria` JSONB (when present) or legacy filter columns
-/// against `subject`.
-pub async fn matches_rule(
-    pool: &PgPool,
-    filter: &LegacyRuleFilter,
-    subject: &RuleSubject,
-) -> Result<bool, DomainError> {
-    if let Some(criteria) = filter.criteria.as_ref().filter(|v| !v.is_null()) {
-        return evaluate_criteria_json(pool, criteria, subject).await;
-    }
-    matches_legacy_filter(pool, filter, subject).await
+/// Whether a rule matches the record: by its conditions when it has any, else by its columns. One
+/// that may match, as one of its patterns was stopped, does not ([`ask_rule`]).
+pub fn matches_rule(filter: &LegacyRuleFilter, subject: &RuleSubject) -> bool {
+    ask_rule(filter, subject) == Some(true)
 }
 
-pub(super) async fn matches_legacy_filter(
-    pool: &PgPool,
-    filter: &LegacyRuleFilter,
-    subject: &RuleSubject,
-) -> Result<bool, DomainError> {
+/// [`matches_rule`], `None` for a rule that may match: one of its patterns was stopped before it
+/// gave an answer ([`patterns`]).
+fn ask_rule(filter: &LegacyRuleFilter, subject: &RuleSubject) -> Option<bool> {
+    if let Some(criteria) = filter.criteria.as_ref().filter(|v| !v.is_null()) {
+        return evaluate_criteria_json(criteria, subject);
+    }
+    matches_legacy_filter(filter, subject)
+}
+
+fn matches_legacy_filter(filter: &LegacyRuleFilter, subject: &RuleSubject) -> Option<bool> {
     if !filter.severity_ids.is_empty() {
         let Some(sev) = subject.severity_id else {
-            return Ok(false);
+            return Some(false);
         };
         if !filter.severity_ids.contains(&sev) {
-            return Ok(false);
+            return Some(false);
         }
     }
 
@@ -256,7 +248,7 @@ pub(super) async fn matches_legacy_filter(
             .iter()
             .any(|l| filter.label_ids.contains(l))
     {
-        return Ok(false);
+        return Some(false);
     }
 
     if !filter.creator_team_ids.is_empty()
@@ -265,7 +257,7 @@ pub(super) async fn matches_legacy_filter(
             .iter()
             .any(|t| filter.creator_team_ids.contains(t))
     {
-        return Ok(false);
+        return Some(false);
     }
 
     if !filter.owning_team_ids.is_empty()
@@ -274,7 +266,7 @@ pub(super) async fn matches_legacy_filter(
             .iter()
             .any(|t| filter.owning_team_ids.contains(t))
     {
-        return Ok(false);
+        return Some(false);
     }
 
     if !filter.monitor_ids.is_empty()
@@ -283,7 +275,7 @@ pub(super) async fn matches_legacy_filter(
             .iter()
             .any(|m| filter.monitor_ids.contains(&m.id))
     {
-        return Ok(false);
+        return Some(false);
     }
 
     let wanted_monitor_type = wanted_monitor_type(filter.monitor_type.as_deref());
@@ -293,63 +285,41 @@ pub(super) async fn matches_legacy_filter(
         || filter.monitor_description_pattern.is_some()
         || wanted_monitor_type.is_some();
 
-    if has_monitor_criteria {
-        if subject.monitors.is_empty() {
-            return Ok(false);
+    let monitor_meets = |monitor: &MonitorRuleInfo| {
+        if !filter.monitor_ids.is_empty() && !filter.monitor_ids.contains(&monitor.id) {
+            return Some(false);
         }
-        let mut any_monitor_matched = false;
-        for monitor in &subject.monitors {
-            if !filter.monitor_ids.is_empty() && !filter.monitor_ids.contains(&monitor.id) {
-                continue;
+        if let Some(mtype) = wanted_monitor_type {
+            if !is_of_monitor_type(&monitor.monitor_type, mtype) {
+                return Some(false);
             }
-            if let Some(mtype) = wanted_monitor_type {
-                if !is_of_monitor_type(&monitor.monitor_type, mtype) {
-                    continue;
-                }
-            }
-            if !filter.monitor_label_ids.is_empty()
-                && !monitor
-                    .label_ids
-                    .iter()
-                    .any(|l| filter.monitor_label_ids.contains(l))
-            {
-                continue;
-            }
-            if let Some(pat) = filter.monitor_name_pattern.as_deref() {
-                if monitor.name.is_empty() || !matches_pattern(pool, &monitor.name, pat).await? {
-                    continue;
-                }
-            }
-            if let Some(pat) = filter.monitor_description_pattern.as_deref() {
-                if monitor.description.is_empty()
-                    || !matches_pattern(pool, &monitor.description, pat).await?
-                {
-                    continue;
-                }
-            }
-            any_monitor_matched = true;
-            break;
         }
-        if !any_monitor_matched {
-            return Ok(false);
-        }
-    }
-
-    if let Some(pat) = filter.title_pattern.as_deref() {
-        if subject.title.is_empty() || !matches_pattern(pool, &subject.title, pat).await? {
-            return Ok(false);
-        }
-    }
-
-    if let Some(pat) = filter.description_pattern.as_deref() {
-        if subject.description.is_empty()
-            || !matches_pattern(pool, &subject.description, pat).await?
+        if !filter.monitor_label_ids.is_empty()
+            && !monitor
+                .label_ids
+                .iter()
+                .any(|l| filter.monitor_label_ids.contains(l))
         {
-            return Ok(false);
+            return Some(false);
         }
-    }
-
-    Ok(true)
+        columns_match([
+            (&monitor.name, filter.monitor_name_pattern.as_deref()),
+            (
+                &monitor.description,
+                filter.monitor_description_pattern.as_deref(),
+            ),
+        ])
+    };
+    let a_monitor_meets = if has_monitor_criteria {
+        patterns::any(subject.monitors.iter().map(monitor_meets))
+    } else {
+        Some(true)
+    };
+    let its_texts_match = columns_match([
+        (&subject.title, filter.title_pattern.as_deref()),
+        (&subject.description, filter.description_pattern.as_deref()),
+    ]);
+    patterns::all([a_monitor_meets, its_texts_match])
 }
 
 /// The monitor type an alert grouping rule's `monitorType` column names, trimmed: `None` when it
@@ -365,87 +335,44 @@ pub(crate) fn is_of_monitor_type(monitor_type: &str, wanted: &str) -> bool {
     monitor_type.eq_ignore_ascii_case(wanted)
 }
 
-/// Whether the record's monitors' types meet a `monitorType` condition: each type as a text, in
-/// any case, a pattern by PostgreSQL - one of them for "is", "contains" or "matches", none of
-/// them for "is not", "does not contain" or "does not match". "Monitor type is Website" holds of
-/// a Website monitor; Node's grouping engine compared the pattern the condition stands for with
-/// the type as written, so it never did (#15374). Setup Health's chains ask a condition on the
-/// monitor's type with it too (`who_is_told::record_rules`).
-pub(crate) async fn monitor_types_meet(
-    pool: &PgPool,
-    operator: &str,
-    monitor_types: &[&str],
-    value: &Value,
-) -> Result<bool, DomainError> {
-    match_collection_text_operator(pool, operator, monitor_types, value).await
+fn evaluate_criteria_json(criteria: &Value, subject: &RuleSubject) -> Option<bool> {
+    let filters = criteria.get("filters").and_then(Value::as_array);
+    let Some(filters) = filters else {
+        return Some(false);
+    };
+    let answers = filters
+        .iter()
+        .map(|filter| evaluate_single_filter(filter, subject));
+    match criteria.get("filterCondition").and_then(Value::as_str) {
+        Some("All") => patterns::all(answers),
+        Some("Any") if !filters.is_empty() => patterns::any(answers),
+        Some("Any") => Some(true),
+        _ => Some(false),
+    }
 }
 
-pub(super) async fn evaluate_criteria_json(
-    pool: &PgPool,
-    criteria: &Value,
-    subject: &RuleSubject,
-) -> Result<bool, DomainError> {
-    let Some(obj) = criteria.as_object() else {
-        return Ok(false);
-    };
-    let Some(condition) = obj.get("filterCondition").and_then(Value::as_str) else {
-        return Ok(false);
-    };
-    let is_all = match condition {
-        "All" => true,
-        "Any" => false,
-        _ => return Ok(false),
-    };
-    let Some(filters) = obj.get("filters").and_then(Value::as_array) else {
-        return Ok(false);
-    };
-    if filters.is_empty() {
-        return Ok(true);
-    }
-    for filter in filters {
-        let matched = evaluate_single_filter(pool, filter, subject).await?;
-        if is_all && !matched {
-            return Ok(false);
-        }
-        if !is_all && matched {
-            return Ok(true);
-        }
-    }
-    Ok(is_all)
-}
-
-pub(super) async fn evaluate_single_filter(
-    pool: &PgPool,
-    filter: &Value,
-    subject: &RuleSubject,
-) -> Result<bool, DomainError> {
-    let Some(obj) = filter.as_object() else {
-        return Ok(false);
-    };
-    let Some(field) = obj.get("field").and_then(Value::as_str) else {
-        return Ok(false);
-    };
-    let Some(operator) = obj.get("operator").and_then(Value::as_str) else {
-        return Ok(false);
-    };
-    let Some(value) = obj.get("value") else {
-        return Ok(false);
+fn evaluate_single_filter(filter: &Value, subject: &RuleSubject) -> Option<bool> {
+    let part = |name: &str| filter.get(name).and_then(Value::as_str);
+    let (Some(field), Some(operator), Some(value)) =
+        (part("field"), part("operator"), filter.get("value"))
+    else {
+        return Some(false);
     };
 
     match field {
         "monitors" => {
             let actual: HashSet<Uuid> = subject.monitors.iter().map(|m| m.id).collect();
-            Ok(match_relation_operator(operator, &actual, value))
+            Some(match_relation_operator(operator, &actual, value))
         }
         "incidentSeverities" | "alertSeverities" => {
             let mut actual = HashSet::new();
             if let Some(sev) = subject.severity_id {
                 actual.insert(sev);
             }
-            Ok(match_relation_operator(operator, &actual, value))
+            Some(match_relation_operator(operator, &actual, value))
         }
         "incidentLabels" | "alertLabels" | "episodeLabels" | "eventLabels" | "labels" => {
-            Ok(match_relation_operator(operator, &subject.label_ids, value))
+            Some(match_relation_operator(operator, &subject.label_ids, value))
         }
         "monitorLabels" => {
             let actual: HashSet<Uuid> = subject
@@ -453,39 +380,41 @@ pub(super) async fn evaluate_single_filter(
                 .iter()
                 .flat_map(|m| m.label_ids.iter().copied())
                 .collect();
-            Ok(match_relation_operator(operator, &actual, value))
+            Some(match_relation_operator(operator, &actual, value))
         }
-        "creatorTeams" => Ok(match_relation_operator(
+        "creatorTeams" => Some(match_relation_operator(
             operator,
             &subject.creator_team_ids,
             value,
         )),
-        "owningTeams" => Ok(match_relation_operator(
+        "owningTeams" => Some(match_relation_operator(
             operator,
             &subject.owning_team_ids,
             value,
         )),
+        // The type as a text: Node compared the pattern a condition stands for with the type as
+        // written, so "Monitor type is Website" never held (#15374).
         "monitorType" => {
             let types: Vec<&str> = subject
                 .monitors
                 .iter()
                 .map(|m| m.monitor_type.as_str())
                 .collect();
-            monitor_types_meet(pool, operator, &types, value).await
+            texts_meet(operator, &types, value)
         }
         "incidentTitlePattern"
         | "alertTitlePattern"
         | "episodeTitlePattern"
         | "titlePattern"
-        | "title" => match_text_operator(pool, operator, &subject.title, value).await,
+        | "title" => texts_meet(operator, &[&subject.title], value),
         "incidentDescriptionPattern"
         | "alertDescriptionPattern"
         | "episodeDescriptionPattern"
         | "descriptionPattern"
-        | "description" => match_text_operator(pool, operator, &subject.description, value).await,
+        | "description" => texts_meet(operator, &[&subject.description], value),
         "monitorNamePattern" => {
             let names: Vec<&str> = subject.monitors.iter().map(|m| m.name.as_str()).collect();
-            match_collection_text_operator(pool, operator, &names, value).await
+            texts_meet(operator, &names, value)
         }
         "monitorDescriptionPattern" => {
             let descs: Vec<&str> = subject
@@ -493,17 +422,13 @@ pub(super) async fn evaluate_single_filter(
                 .iter()
                 .map(|m| m.description.as_str())
                 .collect();
-            match_collection_text_operator(pool, operator, &descs, value).await
+            texts_meet(operator, &descs, value)
         }
-        _ => Ok(false),
+        _ => Some(false),
     }
 }
 
-pub(super) fn match_relation_operator(
-    operator: &str,
-    actual: &HashSet<Uuid>,
-    value: &Value,
-) -> bool {
+fn match_relation_operator(operator: &str, actual: &HashSet<Uuid>, value: &Value) -> bool {
     let Some(arr) = value.as_array() else {
         return false;
     };
@@ -520,89 +445,6 @@ pub(super) fn match_relation_operator(
         "HasAllOf" => expected.iter().all(|id| actual.contains(id)),
         "HasNoneOf" => expected.iter().all(|id| !actual.contains(id)),
         _ => false,
-    }
-}
-
-pub(super) async fn match_collection_text_operator(
-    pool: &PgPool,
-    operator: &str,
-    candidates: &[&str],
-    value: &Value,
-) -> Result<bool, DomainError> {
-    let is_negated = matches!(
-        operator,
-        "NotEquals" | "DoesNotContain" | "DoesNotMatchPattern"
-    );
-    let positive_op = match operator {
-        "NotEquals" => "Equals",
-        "DoesNotContain" => "Contains",
-        "DoesNotMatchPattern" => "MatchesPattern",
-        other => other,
-    };
-    let mut any_positive = false;
-    for text in candidates {
-        if match_text_operator(pool, positive_op, text, value).await? {
-            any_positive = true;
-            break;
-        }
-    }
-    Ok(if is_negated {
-        !any_positive
-    } else {
-        any_positive
-    })
-}
-
-pub(super) async fn match_text_operator(
-    pool: &PgPool,
-    operator: &str,
-    actual: &str,
-    value: &Value,
-) -> Result<bool, DomainError> {
-    let Some(expected) = value.as_str() else {
-        return Ok(false);
-    };
-    let actual_lower = actual.to_lowercase();
-    let expected_lower = expected.to_lowercase();
-    let matched = match operator {
-        "Equals" => actual_lower == expected_lower,
-        "NotEquals" => actual_lower != expected_lower,
-        "Contains" => actual_lower.contains(&expected_lower),
-        "DoesNotContain" => !actual_lower.contains(&expected_lower),
-        "StartsWith" => actual_lower.starts_with(&expected_lower),
-        "EndsWith" => actual_lower.ends_with(&expected_lower),
-        "MatchesPattern" => matches_pattern(pool, actual, expected).await?,
-        "DoesNotMatchPattern" => !matches_pattern(pool, actual, expected).await?,
-        _ => false,
-    };
-    Ok(matched)
-}
-
-/// Evaluates a case-insensitive POSIX regex in PostgreSQL, failing closed on invalid syntax.
-pub async fn matches_pattern(
-    pool: &PgPool,
-    text: &str,
-    pattern: &str,
-) -> Result<bool, DomainError> {
-    let trimmed = pattern.trim();
-    if trimmed.is_empty() || trimmed == LEGACY_NEVER_MATCH_PATTERN {
-        return Ok(false);
-    }
-    match sqlx::query_scalar::<_, bool>("SELECT ($1::text ~* $2::text)")
-        .bind(text)
-        .bind(trimmed)
-        .fetch_one(pool)
-        .await
-    {
-        Ok(matched) => Ok(matched),
-        Err(err) => {
-            tracing::warn!(
-                pattern = trimmed,
-                error = %err,
-                "Invalid rule regex pattern; treating as non-match"
-            );
-            Ok(false)
-        }
     }
 }
 

@@ -300,6 +300,17 @@ pub fn js_text_or_empty(value: Option<&serde_json::Value>) -> String {
     }
 }
 
+/// `Boolean(value)` of a stored JSON value: false for a missing one, null, false, 0 and "".
+pub fn js_truthy(value: Option<&serde_json::Value>) -> bool {
+    match value {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(flag)) => *flag,
+        Some(Value::Number(number)) => number.as_f64().is_some_and(|number| number != 0.0),
+        Some(Value::String(text)) => !text.is_empty(),
+        Some(Value::Array(_) | Value::Object(_)) => true,
+    }
+}
+
 /// `String(value)` of a stored JSON value; `undefined` for a missing one.
 pub fn js_value_string(value: Option<&serde_json::Value>) -> String {
     value.map_or_else(

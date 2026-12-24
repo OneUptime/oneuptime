@@ -52,7 +52,9 @@ use crate::monitors::snmp::{poll_snmp_monitor, SnmpPollConfig};
 use crate::monitors::sql::js_truthy;
 use crate::monitors::sql::query::{execute_sql_query, SqlQueryConfig};
 use crate::monitors::ssl::{check_certificate_with_resolver, SslCheckRequest};
-use crate::monitors::status_page::{check_external_status_page, ExternalStatusPageConfig};
+use crate::monitors::status_page::{
+    check_external_status_page, ExternalStatusPageConfig, PageScope,
+};
 use crate::monitors::step_limits::{
     can_retry, resolve_retry_count, resolve_timeout, DEFAULT_REQUEST_TIMEOUT_MS,
     LOOKUP_REQUEST_TIMEOUT_MS, RETRY_PAUSE, SHORT_REQUEST_TIMEOUT_MS,
@@ -78,6 +80,7 @@ use chrono::Utc;
 use http::Method;
 use ou_http_kit::SsrfPolicy;
 use ou_runtime::app_metrics::probe as metrics;
+use ou_runtime::faults::{self, Panicked};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
@@ -98,6 +101,10 @@ const RESOLV_CONF_PATH: &str = "/etc/resolv.conf";
 /// The retries of a Domain, DNSSEC or External Status Page step whose own setting is not a
 /// usable count (`DEFAULT_RETRIES_WHEN_UNSET` of each).
 const DEFAULT_LOOKUP_RETRIES: u32 = 2;
+
+/// What is said of a check that an error in the probe's own code ended.
+const CHECK_NOT_RUN: &str = "The probe could not run this check because of an error in \
+    OneUptime's own code. The error is in the probe's log: please report it.";
 
 /// Unified monitor step executor dispatching every OneUptime monitor type.
 #[derive(Debug, Clone)]
@@ -758,18 +765,18 @@ impl MonitorExecutor {
             probe_egress::start_step(|| CheckTarget::of(&monitor_id, monitor_type, step_val));
             let step_id = extract_id(step_val.get("id")).unwrap_or_else(|| "step-0".to_string());
             let started = Instant::now();
-            let resp = Box::pin(self.execute_step_with_meta(
-                StepMeta {
-                    monitor_type,
-                    project_id: &project_id,
-                    monitor_id: &monitor_id,
-                    step_id: &step_id,
-                    probe_id,
-                    default_monitor_status_id: default_monitor_status_id.as_deref(),
-                },
-                step_val,
-            ))
-            .await;
+            let meta = StepMeta {
+                monitor_type,
+                project_id: &project_id,
+                monitor_id: &monitor_id,
+                step_id: &step_id,
+                probe_id,
+                default_monitor_status_id: default_monitor_status_id.as_deref(),
+            };
+            // An error in the code of one check ends that check, and no other.
+            let resp = faults::caught(self.execute_step_with_meta(meta, step_val))
+                .await
+                .unwrap_or_else(|panicked| Some(not_run(meta, &panicked)));
             record_check(type_attribute, resp.as_ref(), started.elapsed());
             results.extend(resp);
         }
@@ -853,6 +860,7 @@ impl MonitorExecutor {
 }
 
 /// Metadata identifying the monitor step being executed.
+#[derive(Clone, Copy)]
 struct StepMeta<'a> {
     monitor_type: &'a str,
     project_id: &'a str,
@@ -1540,12 +1548,38 @@ fn parse_host_port(dest: &str, default_port: u16) -> (String, u16) {
     (dest.to_string(), default_port)
 }
 
+/// The result of a step whose check `panicked`, an error in the probe's own code, ended. What it
+/// says is said of the probe, not of the monitor. A server from before `is_not_run` reads a
+/// failed check with its cause in it, as the TS probe reported one (`getStepThrewResult`).
+fn not_run(step: StepMeta<'_>, panicked: &Panicked) -> ProbeMonitorResponse {
+    tracing::error!(
+        "Monitor {} ({}) step {} was not checked: {}",
+        step.monitor_id,
+        step.monitor_type,
+        step.step_id,
+        panicked.with_place()
+    );
+    ProbeMonitorResponse {
+        is_online: Some(false),
+        is_not_run: Some(true),
+        failure_cause: CHECK_NOT_RUN.to_string(),
+        ..ProbeMonitorResponse::new(
+            step.project_id,
+            step.monitor_id,
+            step.step_id,
+            step.probe_id,
+        )
+    }
+}
+
 /// Records a step's check as the TS probe's `MonitorUtil.probeMonitorStep` does: `skipped`
-/// when it reports nothing, else `timeout`, `offline` or `online` (a step that says neither
-/// online nor offline, such as a synthetic one's, is `online`).
+/// when it reports nothing, `error` when the probe could not run it, else `timeout`, `offline`
+/// or `online` (a step that says neither online nor offline, such as a synthetic one's, is
+/// `online`).
 fn record_check(monitor_type: &str, response: Option<&ProbeMonitorResponse>, took: Duration) {
     let outcome = match response {
         None => "skipped",
+        Some(response) if response.is_not_run == Some(true) => "error",
         Some(response) if response.is_timeout == Some(true) => "timeout",
         Some(response) if response.is_online == Some(false) => "offline",
         Some(_) => "online",
@@ -1570,6 +1604,7 @@ mod tests {
     use crate::wire::PingFallbackCause;
     use async_trait::async_trait;
     use axum::body::Bytes;
+    use axum::extract::RawQuery;
     use axum::http::{HeaderMap, Method as AxumMethod};
     use axum::routing::{any, get, post};
     use axum::{Json, Router};
@@ -1980,7 +2015,7 @@ mod tests {
             ("API", "/health", Some(health)),
             ("API", "/spaced", Some("{\"b\":1,\"a\":[\"\u{fffd}\"]}")),
             ("API", "/text", Some("one \"line\"\nand two")),
-            ("API", "/empty", Some("{}")),
+            ("API", "/empty", Some(r#"{"data":""}"#)),
             ("Website", "/spaced", Some(spaced)),
             ("Website", "/empty", None),
         ] {
@@ -1994,6 +2029,31 @@ mod tests {
             let body = res.response_body.as_ref().and_then(Value::as_str);
             assert_eq!(body, reported, "{kind} {path}");
         }
+        Ok(())
+    }
+
+    /// What an API answers with is reported as a text whatever it is: a server of before the
+    /// migration can judge nothing else, and "Not Contains" is met by an answer of nothing (#17128).
+    #[tokio::test]
+    async fn an_api_s_answer_is_reported_as_a_text_whatever_it_is() -> TestResult {
+        let echo = |RawQuery(answer): RawQuery| async move { answer.unwrap_or_default() };
+        let address = serve(Router::new().route("/", get(echo))).await?;
+        let exec = executor()?;
+        for (answer, reported) in [
+            ("", r#"{"data":""}"#),
+            ("0", "0"),
+            ("42", "42"),
+            ("true", "true"),
+            ("null", "null"),
+            ("healthy", "healthy"),
+        ] {
+            let step = json!({ "monitorDestination": format!("http://{address}/?{answer}") });
+            let res = run_step(&exec, "API", step).await?;
+            assert_eq!(res.response_body, Some(json!(reported)), "{answer}");
+        }
+        // Without an answer there is none to report.
+        let refused = json!({ "monitorDestination": "http://127.0.0.1:1/" });
+        assert_eq!(run_step(&exec, "API", refused).await?.response_body, None);
         Ok(())
     }
 
@@ -3343,6 +3403,48 @@ mod tests {
             .ok_or("missing status page response")?;
         assert_eq!(page.component_names, Some(vec!["API".to_string()]));
         assert_eq!(page.component_group_name.as_deref(), Some("Core"));
+        Ok(())
+    }
+
+    /// A monitor saved before it could watch several components has one filter: every component
+    /// whose name contains it (#17127).
+    #[tokio::test]
+    async fn an_old_monitor_watches_the_components_whose_names_contain_its_filter() -> TestResult {
+        let app = Router::new().route(
+            "/summary.json",
+            get(|| async {
+                Json(json!({
+                    "components": [
+                        { "id": "1", "name": "Git Operations", "status": "major_outage" },
+                        { "id": "2", "name": "Copilot", "status": "operational" }
+                    ],
+                    "incidents": [{ "name": "Copilot is slow", "components": [{ "id": "2" }] }]
+                }))
+            }),
+        );
+        let addr = serve(app).await?;
+        let res = run_step(
+            &executor()?,
+            "External Status Page",
+            json!({ "externalStatusPageMonitor": {
+                "statusPageUrl": format!("http://{addr}/summary.json"),
+                "provider": "Auto",
+                "componentName": "Operations",
+                "timeout": 10000,
+                "retries": 3
+            } }),
+        )
+        .await?;
+        let page = res
+            .external_status_page_response
+            .ok_or("missing status page response")?;
+        assert_eq!(page.component_names, Some(vec!["*Operations*".to_string()]));
+        assert_eq!(page.component_name.as_deref(), Some("Operations"));
+        assert_eq!(page.component_statuses.len(), 1);
+        assert_eq!(page.component_statuses[0].name, "Git Operations");
+        assert_eq!(page.overall_status, "major_outage");
+        assert_eq!(page.active_incident_count, 0);
+        assert_eq!(page.incidents_outside_scope_count, Some(1));
         Ok(())
     }
 

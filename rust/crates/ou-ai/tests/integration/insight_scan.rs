@@ -1,17 +1,21 @@
 //! AI Insights' scan on Postgres and ClickHouse: what it files, routes, refreshes and leaves
 //! alone (#14466 finding 6).
 
+use super::llm_company_tools::trace_ingest;
 use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Utc};
 use ou_ai::adaptive_autonomy::detectors::{DetectorTuning, Tuned, TuningAction};
 use ou_ai::adaptive_autonomy::kept::Kept;
+use ou_ai::agentic::ObservabilityToolExecutor;
 use ou_ai::code_task::telemetry::{LogLine, LogSearch, TelemetryReads, TraceSpan};
 use ou_ai::insight_scan::InsightScanner;
+use ou_ai::llm_connections::chat_import::{ChatSpanImporter, OtlpChatImporter};
+use ou_ai::toolbox::{HttpClickHouseQueryClient, PgClickHouseToolExecutor, ToolCallerContext};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{DbError, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
@@ -2555,6 +2559,37 @@ async fn ai_insights_files_a_trace_latency_regression_with_its_slowest_trace() -
     Ok(())
 }
 
+/// Checkout's requests around a deploy: before it every one succeeded, after it one in five failed.
+fn requests_around(deployed: DateTime<Utc>, project_id: Uuid, checkout: Uuid) -> Vec<Value> {
+    let mut spans = Vec::new();
+    for index in 0..600_i64 {
+        for (offset, before) in [(0, true), (1_000_000, false)] {
+            let start = if before {
+                deployed - Duration::minutes(29) + Duration::seconds(index * 2)
+            } else {
+                deployed + Duration::minutes(1) + Duration::seconds(index * 2)
+            };
+            let trace_id = format!("{:032x}", offset + index);
+            spans.push(span_row(SpanSeed {
+                project_id,
+                service_id: checkout,
+                trace_id: &trace_id,
+                span_id: format!("span-{offset}-{index}"),
+                parent_span_id: None,
+                name: "POST /checkout",
+                kind: "SPAN_KIND_SERVER",
+                start,
+                duration_ms: 50,
+                status_code: if !before && index % 5 == 0 { 2 } else { 1 },
+                status_message: "",
+                events: json!([]),
+                attributes: json!({}),
+            }));
+        }
+    }
+    spans
+}
+
 /// AI Insights' deploy regression reads the changes recorded an hour ago, and its service's
 /// spans in the 30 minutes on either side of each, and files a service whose requests began to
 /// fail right after a deploy, naming the deploy (#14466 finding 6): each change checked once,
@@ -2592,33 +2627,7 @@ async fn ai_insights_files_a_service_that_got_worse_right_after_a_deploy() -> Te
         .insert_json_each_row_bytes("ChangeEventV1", ndjson(&changes).as_bytes())
         .await?;
 
-    // Before it every request of checkout's succeeded; after it one in five failed.
-    let mut spans = Vec::new();
-    for index in 0..600_i64 {
-        for (offset, before) in [(0, true), (1_000_000, false)] {
-            let start = if before {
-                deployed - Duration::minutes(29) + Duration::seconds(index * 2)
-            } else {
-                deployed + Duration::minutes(1) + Duration::seconds(index * 2)
-            };
-            let trace_id = format!("{:032x}", offset + index);
-            spans.push(span_row(SpanSeed {
-                project_id,
-                service_id: checkout,
-                trace_id: &trace_id,
-                span_id: format!("span-{offset}-{index}"),
-                parent_span_id: None,
-                name: "POST /checkout",
-                kind: "SPAN_KIND_SERVER",
-                start,
-                duration_ms: 50,
-                status_code: if !before && index % 5 == 0 { 2 } else { 1 },
-                status_message: "",
-                events: json!([]),
-                attributes: json!({}),
-            }));
-        }
-    }
+    let spans = requests_around(deployed, project_id, checkout);
     clickhouse
         .insert_json_each_row_bytes("SpanItemV3", ndjson(&spans).as_bytes())
         .await?;
@@ -2678,6 +2687,101 @@ async fn ai_insights_files_a_service_that_got_worse_right_after_a_deploy() -> Te
     // Each change is checked once: the next scan reads it no more.
     let again = scanner.scan_all_projects(&never_out_of_time).await;
     assert_eq!(again.created + again.refreshed, 0, "{again:?}");
+    Ok(())
+}
+
+/// A deploy nobody told OneUptime of (#16980): checkout's spans began to name another
+/// `service.version`. An investigation's `recent_changes` lists it, and an hour later AI
+/// Insights files checkout, whose requests fail since.
+#[tokio::test]
+async fn a_deploy_that_only_telemetry_showed_is_found() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (ch_db, clickhouse) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let project_id = seed_project(&pool, true, false).await?;
+    let dir = tempfile::tempdir()?;
+    let ingest = trace_ingest(&pool, dir.path()).map_err(|error| error.to_string())?;
+    let ingest = OtlpChatImporter::draining(ingest, clickhouse.clone());
+    for version in ["v2.4.0", "v2.4.1"] {
+        let now = Utc::now().timestamp_nanos_opt().unwrap_or_default();
+        let says = |key: &str, text: &str| json!({ "key": key, "value": { "stringValue": text } });
+        let sent = json!({ "resourceSpans": [{
+            "resource": {
+                "attributes": [says("service.name", "checkout"), says("service.version", version)],
+            },
+            "scopeSpans": [{ "spans": [{
+                "traceId": Uuid::new_v4().simple().to_string(),
+                "spanId": "00f067aa0ba902b7",
+                "name": "POST /checkout",
+                "kind": 2,
+                "startTimeUnixNano": now.to_string(),
+                "endTimeUnixNano": now.to_string(),
+            }] }],
+        }] });
+        ingest
+            .import_spans(project_id, Uuid::new_v4(), &sent)
+            .await?;
+    }
+
+    let server = ch_db.server();
+    let queries = HttpClickHouseQueryClient::new(
+        server.base_url.clone(),
+        server.username.clone(),
+        server.password.clone(),
+        ch_db.database(),
+    )?
+    .with_native_client(clickhouse.clone());
+    let tools = PgClickHouseToolExecutor::new(
+        pool.clone(),
+        Some(Arc::new(queries)),
+        ToolCallerContext {
+            project_id,
+            user_id: None,
+            ai_run_id: None,
+            allow_mutations: false,
+            shared_report_of: None,
+        },
+    );
+    let read = tools
+        .execute_observability_tool(&project_id.to_string(), "recent_changes", &Map::new())
+        .await
+        .map_err(|error| error.to_string())?;
+    let read: Value = serde_json::from_str(&read.text)?;
+    assert_eq!(
+        read["changeEvents"][0]["title"], "Deployed checkout v2.4.1",
+        "{read}"
+    );
+
+    // The same change an hour later, and what checkout's requests did meanwhile.
+    let recorded: Vec<Value> = clickhouse
+        .query_json_rows("SELECT * FROM ChangeEventV1")
+        .await?;
+    let [mut change] = <[Value; 1]>::try_from(recorded).map_err(|all| format!("{all:?}"))?;
+    let deployed = Utc::now() - Duration::minutes(60);
+    change["time"] = json!(ch_time(deployed));
+    clickhouse
+        .insert_json_each_row_bytes("ChangeEventV1", ndjson(&[change.clone()]).as_bytes())
+        .await?;
+    let checkout = change["primaryEntityId"].as_str().ok_or("no service")?;
+    let spans = requests_around(deployed, project_id, checkout.parse()?);
+    clickhouse
+        .insert_json_each_row_bytes("SpanItemV3", ndjson(&spans).as_bytes())
+        .await?;
+    let scanner = InsightScanner::new(
+        pool.clone(),
+        Some(clickhouse.clone()),
+        products(&pool, ""),
+        None,
+    );
+    let summary = scanner.scan_all_projects(&never_out_of_time).await;
+    assert_eq!(summary.created, 1, "{summary:?}");
+    let filed = insights(&pool, project_id).await?;
+    let filed = filed.first().ok_or("nothing filed")?;
+    assert_eq!(
+        filed.try_get::<String, _>("title")?,
+        "checkout got worse right after deploying v2.4.1"
+    );
+    let evidence: Value = filed.try_get("evidence")?;
+    assert_eq!(evidence["deployRegression"]["previousVersion"], "v2.4.0");
     Ok(())
 }
 

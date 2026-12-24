@@ -22,6 +22,7 @@ pub mod archivable_values;
 pub mod backup_setting;
 pub mod budgets;
 pub mod cache_generations;
+mod call_sms_providers;
 pub mod card_facts;
 pub mod cloud_account;
 pub mod cloud_cost_report;
@@ -48,6 +49,7 @@ pub mod global_config;
 pub mod incident_episode_feed;
 pub mod incident_feed;
 pub mod incoming_calls;
+mod infrastructure_binding;
 pub mod js;
 pub mod label_and_owner_rules;
 pub mod label_deletes;
@@ -59,6 +61,7 @@ pub mod monitor_owner_feeds;
 pub mod monitor_probe;
 pub mod monitor_rules;
 pub mod monitor_steps_identity;
+pub mod network_device_status;
 pub mod note_entries;
 pub mod notification_logs;
 pub mod off_hours;
@@ -87,11 +90,13 @@ pub mod rum_pages;
 pub mod rum_saved_views;
 pub mod rum_session_pin;
 pub mod runbook;
+pub mod runbook_access;
 pub mod runbook_execution;
 pub mod runbook_rule;
 pub mod runbook_variable;
 pub mod runner;
 pub mod runner_job;
+pub mod saved_monitor_steps;
 pub mod saved_views;
 pub mod scim_team_locks;
 pub mod security_playbook;
@@ -120,6 +125,7 @@ pub mod user_web_authn;
 pub mod vercel_marketplace_installation;
 pub mod views;
 pub mod wave4_defaults_and_checks;
+mod webhook_addresses;
 mod weekly_windows;
 pub mod workflow;
 pub mod workspace_project_auth_token;
@@ -136,6 +142,7 @@ pub use private_user_invitations::{
 };
 use std::sync::Arc;
 pub use subscriber_messages::{StatusPageSubscriberMessages, StatusPageSubscriberMessagesRelay};
+pub use webhook_addresses::WebhookAddresses;
 
 fn cloud_account_and_platform_hooks(
     deps: &ModelHookDeps,
@@ -208,7 +215,8 @@ fn cloud_account_and_platform_hooks(
                     deps.cache.clone(),
                     deps.access_changes.clone(),
                 )
-                .with_change_log(deps.postgres.clone(), deps.app_version.clone()),
+                .with_change_log(deps.postgres.clone(), deps.app_version.clone())
+                .with_webhook_addresses(deps.webhook_addresses.clone()),
             ),
         ),
         (
@@ -474,7 +482,8 @@ fn telemetry_and_resource_default_hooks(
                     deps.billing_enabled,
                     deps.postgres.clone(),
                 )
-                .with_messages(deps.status_page_subscriber_messages.clone()),
+                .with_messages(deps.status_page_subscriber_messages.clone())
+                .with_webhook_addresses(deps.webhook_addresses.clone()),
             ),
         ),
         (

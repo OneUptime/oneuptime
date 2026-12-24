@@ -53,6 +53,7 @@ use ou_domain_incidents::hooks::{
     ON_DUTY_POLICIES_CACHE_NAMESPACE,
 };
 use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
+use ou_domain_incidents::on_their_way;
 use ou_domain_incidents::state::NotificationDispatcher;
 use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
 use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
@@ -2694,6 +2695,7 @@ async fn a4_t5_11_custom_channel_http_and_mqtt_v1_payload_no_webhook_log_pg() ->
             "Primary DB Outage",
         )
         .await?;
+    on_their_way::finish().await;
 
     server.abort();
 

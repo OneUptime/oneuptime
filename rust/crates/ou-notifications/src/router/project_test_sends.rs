@@ -11,8 +11,8 @@
 //! kept in the project's log as one, and is never said to be sent when it was not.
 
 use super::alt_callbacks::{
-    alt_provider_status_callback_url, parse_telephony_provider_kind,
-    project_call_sms_config_to_alternative_config, provider_kind_db_name,
+    project_call_sms_config_to_alternative_config, provider_kind_db_name, provider_kind_of,
+    provider_label,
 };
 use super::answers::{self, error_response, exception_answer};
 use super::auth::{
@@ -25,7 +25,8 @@ use crate::delivery_reports::with_provider_config;
 use crate::email_settings::{js_text, js_truthy};
 use crate::twilio_numbers::{twilio_refusal, TwilioUse};
 use crate::voice_sms::{
-    telephony_failure_reason, TelephonyError, TelephonyProviderKind, TwilioClient, TwimlStep,
+    telephony_failure_reason, OutgoingMessage, TelephonyError, TelephonyProviderKind, TwilioClient,
+    TwimlStep,
 };
 use axum::body::Bytes;
 use axum::extract::State;
@@ -36,7 +37,7 @@ use ou_db_pg::DbError;
 use ou_delivery_ledger::{DeliveryChannel, DeliveryConfig, DeliveryDispatch, DeliveryProvider};
 use ou_setup::node_values::phone;
 use ou_wire::ExceptionCode;
-use serde_json::{json, Value};
+use serde_json::json;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -54,28 +55,6 @@ const NOT_THE_PROJECTS: &str = "You are not authorized to access this project's 
 /// What a server without its PostgreSQL database answers.
 const NO_POSTGRES: &str =
     "This server is not connected to a PostgreSQL database, so it has no configuration to test.";
-
-/// What a provider is called, and whether it sends SMS and makes calls
-/// (`CALL_AND_SMS_PROVIDER_CATALOG`).
-const fn capabilities(kind: TelephonyProviderKind) -> (&'static str, bool, bool) {
-    match kind {
-        TelephonyProviderKind::Twilio => ("Twilio", true, true),
-        TelephonyProviderKind::Gateway => ("Custom Webhook Gateway", true, true),
-        TelephonyProviderKind::HttpTemplate => {
-            ("HTTP Template (SMSEagle / Teltonika / Custom)", true, true)
-        }
-        TelephonyProviderKind::AwsEndUserMessaging => ("AWS End User Messaging", true, true),
-        TelephonyProviderKind::AmazonSns => ("Amazon SNS", true, false),
-        TelephonyProviderKind::Telnyx => ("Telnyx", true, true),
-        TelephonyProviderKind::Vonage => ("Vonage", true, true),
-        TelephonyProviderKind::Plivo => ("Plivo", true, true),
-        TelephonyProviderKind::AzureAcs => ("Azure Communication Services", true, true),
-        TelephonyProviderKind::Sinch => ("Sinch", true, true),
-        TelephonyProviderKind::Smpp => ("SMPP", true, false),
-        TelephonyProviderKind::Snpp => ("SNPP (Pager)", true, false),
-        TelephonyProviderKind::SipVoiceGateway => ("SIP Voice Gateway", false, true),
-    }
-}
 
 /// `POST /sms/test`.
 pub(crate) async fn handle_sms_test(
@@ -190,13 +169,7 @@ async fn test_send(
         to: phone(&to).map_err(|refusal| refused(&refusal))?,
         calls,
     };
-    let provider = test
-        .config
-        .record
-        .provider_type
-        .as_deref()
-        .and_then(parse_telephony_provider_kind)
-        .unwrap_or(TelephonyProviderKind::Twilio);
+    let provider = provider_kind_of(&test.config.record);
     if provider == TelephonyProviderKind::Twilio {
         test.through_twilio().await
     } else {
@@ -409,10 +382,9 @@ impl TestSend<'_> {
 
     async fn through(&self, provider: TelephonyProviderKind) -> Result<Response, Response> {
         let record = &self.config.record;
-        let (label, sends_sms, makes_calls) = capabilities(provider);
-        let is_capable = if self.calls { makes_calls } else { sends_sms };
-        let mut config = project_call_sms_config_to_alternative_config(record, self.calls)
-            .filter(|_| is_capable)
+        let label = provider_label(provider);
+        let config = project_call_sms_config_to_alternative_config(record)
+            .filter(|_| provider.can(self.calls))
             .ok_or_else(|| {
                 let cannot = if self.calls {
                     "place voice calls"
@@ -422,36 +394,20 @@ impl TestSend<'_> {
                 self.lacks(&format!("This {label} configuration cannot {cannot}."))
             })?;
         self.check_channel_is_on().await?;
-        let from = record
-            .provider_config
-            .as_ref()
-            .and_then(|config| config.get("fromNumber"))
-            .and_then(Value::as_str);
+        let from = config.sender_for_log(&self.to, self.calls);
+        let from = from.as_deref();
         let log = self.log(from, provider_kind_db_name(provider)).await?;
-        config.status_callback_url = config.status_callback_url.or_else(|| {
-            alt_provider_status_callback_url(
-                &self.state.twilio_public_base_url,
-                provider,
-                &log.id,
-                &log.callback_token,
-                self.calls,
-            )
-            .map(|url| with_provider_config(&url, true))
+        let spoken = [TwimlStep::Say {
+            message: TEST_CALL.to_string(),
+        }];
+        let config = config.for_message(OutgoingMessage {
+            is_call: self.calls,
+            public_url: self.state.twilio_public_base_url.trim(),
+            log: Some((log.id.clone(), &log.callback_token)),
+            steps: &spoken,
+            language: "en",
+            ..OutgoingMessage::default()
         });
-        if self.calls && provider == TelephonyProviderKind::Plivo && config.answer_url.is_none() {
-            let public_base = self
-                .state
-                .twilio_public_base_url
-                .trim()
-                .trim_end_matches('/');
-            if !public_base.is_empty() {
-                config.answer_url = Some(format!(
-                    "{public_base}/notification/call/plivo-answer/{}/{}",
-                    log.id, log.callback_token
-                ));
-            }
-        }
-        config.call_id = self.calls.then(|| log.id.clone());
         let text = if self.calls { TEST_CALL } else { TEST_SMS };
         let dispatch = self.dispatch(provider.delivery_provider());
         let sent = self

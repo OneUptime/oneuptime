@@ -244,10 +244,25 @@ impl ModelHooks for RecordHooks {
         Ok(())
     }
 
+    /// The record's follow-up job goes with it, in one write, and goes on with the create should
+    /// this server stop.
+    async fn on_create_permitted(
+        &self,
+        _ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+    ) -> Result<(), DbError> {
+        let carried = on_create.carry_forward.get::<CarriedIncidentAlerts>();
+        let handed_on = carried.map_or(Value::Null, |alerts| json!(alerts));
+        let kind = self.record.workspace("", "").event_type;
+        queue_follow_up_with_record(on_create, kind, handed_on);
+        Ok(())
+    }
+
     /// Node's `onCreateSuccess`, in its chain's order: the record's first state, what a monitor
     /// handed over with it, linked alerts (propagating failures), the owners its create named,
-    /// its created feed item + deferred follow-up job, its owners' "Created" notification let go,
-    /// its on-call rules and policies' real pages, and episode grouping.
+    /// its created feed item, its owners' "Created" notification let go, its on-call rules and
+    /// policies' real pages, and episode grouping. In a create that goes on after its server
+    /// stopped, each step does what is left of it.
     async fn on_create_success(
         &self,
         ctx: HookContext<'_>,
@@ -255,17 +270,25 @@ impl ModelHooks for RecordHooks {
         mut created: PgRow,
     ) -> Result<PgRow, DbError> {
         let names = self.record.names();
+        let carried_alerts = on_create.take_handed_on::<CarriedIncidentAlerts>();
+        let is_resumed = on_create.resumed.is_some();
         let create_by = &on_create.create_by;
         let record_id = id_of(&created, "_id");
         let project_id = id_of(&created, "projectId");
+        let new_alert = Uuid::parse_str(&record_id)
+            .ok()
+            .filter(|_| self.record == Record::Alert)
+            .map(NewAlert::start);
         // A record that notifies people, for whoever runs OneUptime (`recordTrigger`).
-        count_record_trigger(
-            self.postgres.as_ref(),
-            self.record,
-            &created,
-            &create_by.data,
-        )
-        .await;
+        if !is_resumed {
+            count_record_trigger(
+                self.postgres.as_ref(),
+                self.record,
+                &created,
+                &create_by.data,
+            )
+            .await;
+        }
         // The project's privacy rules first, before anything is posted or sent about the record,
         // so all that follows sees it private (`IncidentPrivacyRuleEngineService`,
         // `AlertPrivacyRuleEngineService`).
@@ -287,8 +310,15 @@ impl ModelHooks for RecordHooks {
         .await;
         let record = self.record.workspace(&project_id, &record_id);
         // What the create says about the record waits for its Created message in its channels.
-        record_follow_up::hold(self.postgres.as_ref(), &record).await;
-        let first_state = first_state(ctx, self.record, &created, &create_by.props).await;
+        let kept = record_follow_up::keep(self.postgres.as_ref(), &record);
+        let first_state = first_state(
+            ctx,
+            self.record,
+            &created,
+            &create_by.props,
+            is_resumed.then_some(&self.feeds),
+        )
+        .await;
         or_logged(
             first_state,
             (),
@@ -319,22 +349,10 @@ impl ModelHooks for RecordHooks {
             .await;
             add_member_roles(ctx, &record_id, &project_id, create_by).await;
         }
-        let carried_alerts = if self.record == Record::Incident {
-            on_create.carry_forward.take::<CarriedIncidentAlerts>()
-        } else {
-            None
-        };
         if let Some(alerts) = carried_alerts {
-            apply_carried_incident_alerts(
-                ctx,
-                &self.feeds,
-                &record_id,
-                &project_id,
-                &created,
-                &create_by.props,
-                &alerts,
-            )
-            .await?;
+            let caller = &create_by.props;
+            apply_carried_incident_alerts(ctx, &self.feeds, &created, caller, &alerts, is_resumed)
+                .await;
         }
         // Told of it as owners added only when OneUptime's own write asks (`notifyOwners`).
         let misc = &create_by.misc_data_props;
@@ -364,7 +382,8 @@ impl ModelHooks for RecordHooks {
 
         let starting_stage = match parsed_uuids {
             Some((pool, proj_uuid, _)) => {
-                resolve_created_starting_stage(pool, names, proj_uuid, &created).await
+                let state_id = id_of(&created, names.state_keys[0]);
+                resolve_created_starting_stage(pool, names, proj_uuid, &state_id).await
             }
             None => StartingStage::Open,
         };
@@ -380,13 +399,16 @@ impl ModelHooks for RecordHooks {
                 &created,
                 &create_by.props,
                 starting_stage,
+                is_resumed,
             )
-            .await;
+            .await?;
         }
 
-        self.feeds
-            .write_created(ctx.service, &record, &create_by.props)
-            .await;
+        if !is_resumed || !self.feeds.has_created_entry(ctx.service, &record).await? {
+            self.feeds
+                .write_created(ctx.service, &record, &create_by.props)
+                .await;
+        }
 
         let effective_secret = if self.encryption_secret.is_empty() {
             ctx.service.encryption_secret()
@@ -394,6 +416,9 @@ impl ModelHooks for RecordHooks {
             self.encryption_secret.as_str()
         };
 
+        if let Some(alert) = &new_alert {
+            alert.rules_read_owners();
+        }
         let is_quiet = if let Some((pool, proj_uuid, rec_uuid)) = parsed_uuids {
             self.dispatch_post_create_paging_grouping_and_ai(
                 ctx,
@@ -403,16 +428,37 @@ impl ModelHooks for RecordHooks {
                 &project_id,
                 proj_uuid,
                 rec_uuid,
+                creator_to_own(&create_by.props),
                 &created,
                 starting_stage,
+                is_resumed,
             )
-            .await
+            .await?
         } else {
             release_created_notification(self.postgres.as_ref(), names, &created).await;
             false
         };
-        record_follow_up::let_go(self.postgres.as_ref(), &record, is_quiet).await;
+        if let (true, Some((pool, proj_uuid, rec_uuid))) =
+            (new_alert.is_some_and(NewAlert::finish), parsed_uuids)
+        {
+            let feed = run_feed(pool, ctx, &self.feeds, self.cache.as_deref());
+            let runs = alert_owners_changed(feed, proj_uuid, rec_uuid).await;
+            self.run_starter.start_in_background(runs);
+        }
+        on_create.carry_forward = CarryForward::new(StepsDone { kept, is_quiet });
         Ok(created)
+    }
+
+    async fn after_create_owners(
+        &self,
+        _ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+        created: &PgRow,
+    ) {
+        let record = self
+            .record
+            .workspace(&id_of(created, "projectId"), &id_of(created, "_id"));
+        record_follow_up::let_go_when_done(self.postgres.as_ref(), &record, on_create).await;
     }
 
     async fn on_before_delete(
@@ -890,7 +936,7 @@ impl RecordHooks {
             .await;
 
             if affects_on_call_or_owner_rules {
-                if let Err(err) = reevaluate_waiting_runs_on_record_change_with_feed(
+                match reevaluate_waiting_runs_on_record_change_with_feed(
                     pool,
                     Some(run_feed(pool, ctx, &self.feeds, self.cache.as_deref())),
                     kind,
@@ -899,15 +945,16 @@ impl RecordHooks {
                 )
                 .await
                 {
-                    tracing::error!(
+                    Ok(started) => self.run_starter.start_in_background(started),
+                    Err(err) => tracing::error!(
                         record_id = %rec_id,
                         project_id = %proj_uuid,
                         error = %err,
                         "Failed to re-evaluate waiting on-call runs on record update"
-                    );
+                    ),
                 }
                 if changes.severity_changed || changes.labels_changed {
-                    if let Err(err) = release_ai_holds_on_record_change(
+                    match release_ai_holds_on_record_change(
                         pool,
                         Some(run_feed(pool, ctx, &self.feeds, self.cache.as_deref())),
                         kind,
@@ -917,15 +964,16 @@ impl RecordHooks {
                     )
                     .await
                     {
-                        tracing::error!(
+                        Ok(released) => self.run_starter.start_in_background(released),
+                        Err(err) => tracing::error!(
                             record_id = %rec_id,
                             project_id = %proj_uuid,
                             error = %err,
                             "Failed releasing AI first-responder holds on record update"
-                        );
+                        ),
                     }
                     if self.record == Record::Incident {
-                        if let Err(err) = apply_incident_on_call_rules_on_change(
+                        match apply_incident_on_call_rules_on_change(
                             pool,
                             Some(run_feed(pool, ctx, &self.feeds, self.cache.as_deref())),
                             proj_uuid,
@@ -934,12 +982,13 @@ impl RecordHooks {
                         )
                         .await
                         {
-                            tracing::error!(
+                            Ok(scheduled) => self.run_starter.start_in_background(scheduled),
+                            Err(err) => tracing::error!(
                                 record_id = %rec_id,
                                 project_id = %proj_uuid,
                                 error = %err,
                                 "Failed evaluating IncidentOnCallRule on incident update"
-                            );
+                            ),
                         }
                     }
                 }
@@ -1027,7 +1076,8 @@ impl RecordHooks {
         created: &PgRow,
         props: &InteractionProps,
         stage: StartingStage,
-    ) {
+        is_resumed: bool,
+    ) -> Result<(), DbError> {
         let rule_kind = match self.record {
             Record::Incident => RuleRecordKind::Incident,
             Record::Alert => RuleRecordKind::Alert,
@@ -1048,7 +1098,6 @@ impl RecordHooks {
         );
         let now = Utc::now();
         if self.record == Record::Incident && stage != StartingStage::Resolved {
-            let starts_at = created.get("declaredAt").and_then(moment_of).unwrap_or(now);
             let declared_at = created.get("declaredAt").and_then(moment_of);
             let applied = apply_monitors_on_incident_create(
                 ctx.service,
@@ -1063,12 +1112,28 @@ impl RecordHooks {
                 (),
                 "Applying monitor pause/status failed in IncidentService.onCreateSuccess",
             );
+        }
+        // An incident that moved on before its create did has its SLA all the same: it says when
+        // the incident was answered and resolved.
+        let declared_in = match self.record {
+            Record::Incident if is_resumed => {
+                let state_id = first_state_of(ctx, names, &id_of(created, "_id")).await?;
+                match state_id {
+                    Some(id) => resolve_created_starting_stage(pool, names, proj_uuid, &id).await,
+                    None => stage,
+                }
+            }
+            _ => stage,
+        };
+        if self.record == Record::Incident && declared_in != StartingStage::Resolved {
             or_logged(
                 start_sla_for_incident(pool, ctx.service, proj_uuid, rec_uuid).await,
                 None,
                 "Starting SLA failed in IncidentService.onCreateSuccess",
             );
-            if let Ok(state_uuid) = Uuid::parse_str(&id_of(created, names.state_keys[0])) {
+            let state_id = Uuid::parse_str(&id_of(created, names.state_keys[0]));
+            if let (Ok(state_uuid), false) = (state_id, is_resumed) {
+                let starts_at = created.get("declaredAt").and_then(moment_of).unwrap_or(now);
                 or_logged(
                     on_incident_state_changed_sla(pool, proj_uuid, rec_uuid, state_uuid, starts_at)
                         .await,
@@ -1085,6 +1150,7 @@ impl RecordHooks {
                 names.service
             ),
         );
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1097,12 +1163,15 @@ impl RecordHooks {
         project_id: &str,
         proj_uuid: Uuid,
         rec_uuid: Uuid,
+        creator: Option<Uuid>,
         created: &PgRow,
         stage: StartingStage,
-    ) -> bool {
+        is_resumed: bool,
+    ) -> Result<bool, DbError> {
         let is_ongoing = stage != StartingStage::Resolved;
         let grouping_options = PgGroupingOptions {
             may_open_episode: stage == StartingStage::Open,
+            is_resumed,
         };
         let mut is_quiet = false;
         match self.record {
@@ -1127,6 +1196,8 @@ impl RecordHooks {
                         &scheduled.execution_log_ids,
                     )
                     .await;
+                    self.run_starter
+                        .start_in_background(scheduled.immediate_execution_log_ids.clone());
                 }
                 or_logged(
                     scheduled.map(|_| ()),
@@ -1220,8 +1291,8 @@ impl RecordHooks {
                             ctx.service,
                             &self.feeds,
                             pool,
-                            proj_uuid,
-                            rec_uuid,
+                            (proj_uuid, rec_uuid),
+                            creator,
                         )
                         .await,
                         (),
@@ -1229,11 +1300,12 @@ impl RecordHooks {
                     );
                 } else {
                     release_created_notification(self.postgres.as_ref(), names, created).await;
-                    let scheduled = schedule_on_call_policies_for_record(
+                    let scheduled = schedule_on_call_policies_for_new_record(
                         pool,
                         TriggeredRecordKind::Alert,
                         proj_uuid,
                         rec_uuid,
+                        creator,
                     )
                     .await;
                     if let Ok(scheduled) = &scheduled {
@@ -1248,6 +1320,8 @@ impl RecordHooks {
                             &scheduled.execution_log_ids,
                         )
                         .await;
+                        self.run_starter
+                            .start_in_background(scheduled.immediate_execution_log_ids.clone());
                     }
                     or_logged(
                         scheduled.map(|_| ()),
@@ -1291,7 +1365,7 @@ impl RecordHooks {
                 rec_uuid,
             )
             .await;
-            let is_investigation_queued = or_logged(
+            let mut is_investigation_queued = or_logged(
                 investigation.map(|outcome| outcome.is_queued()),
                 false,
                 &format!(
@@ -1299,42 +1373,83 @@ impl RecordHooks {
                     names.service
                 ),
             );
+            let mut is_decided = false;
+            if is_resumed {
+                // What was queued and decided before its server stopped stands.
+                let store = PgAiPipelinesStore::new(pool.clone());
+                let kind = entity.name().to_ascii_lowercase();
+                let id = rec_uuid.to_string();
+                is_investigation_queued |= store.has_active_investigation(&kind, &id).await?;
+                is_decided = store
+                    .find_latest_remediation_decision_for_subject(&kind, &id)
+                    .await?
+                    .is_some();
+            }
 
             // The rules that fix it wait for its investigation, when one was queued.
-            or_logged(
-                ou_ai::apply_rules_to_new_record(
-                    pool,
-                    proj_uuid,
-                    entity,
-                    rec_uuid,
-                    is_investigation_queued,
-                )
-                .await,
-                (),
-                &format!(
-                    "Auto-remediation rule evaluation failed in {}.onCreateSuccess",
-                    names.service
-                ),
-            );
+            if !is_decided {
+                or_logged(
+                    ou_ai::apply_rules_to_new_record(
+                        pool,
+                        proj_uuid,
+                        entity,
+                        rec_uuid,
+                        is_investigation_queued,
+                    )
+                    .await,
+                    (),
+                    &format!(
+                        "Auto-remediation rule evaluation failed in {}.onCreateSuccess",
+                        names.service
+                    ),
+                );
+            }
         }
-        is_quiet
+        Ok(is_quiet)
     }
 }
 
-/// Resolves the [`StartingStage`] of a newly created `Incident` or `Alert` from its committed
-/// state column against its project's ordered state definitions (`A4-T2-06`).
+/// The person a create makes an owner of the record once it returns, if any.
+fn creator_to_own(props: &InteractionProps) -> Option<Uuid> {
+    let creator = props
+        .user_id
+        .as_deref()
+        .filter(|_| is_creator_made_owner(props))?;
+    Uuid::parse_str(creator.trim()).ok()
+}
+
+/// The state a record was created in, as its timeline has it; none while that has no rows.
+async fn first_state_of(
+    ctx: HookContext<'_>,
+    names: &Names,
+    record_id: &str,
+) -> Result<Option<String>, DbError> {
+    let [state_column, _] = names.timeline_state_keys;
+    let first = find_rows(
+        ctx,
+        names.timeline_table,
+        object([(names.record_column, json!(record_id))]),
+        columns(&[state_column]),
+        Some(("createdAt", "ASC")),
+        1,
+    )
+    .await?;
+    Ok(first.first().map(|row| id_of(row, state_column)))
+}
+
+/// Resolves the [`StartingStage`] of a newly created `Incident` or `Alert` from the state it was
+/// written in (`state_id`) against its project's ordered state definitions (`A4-T2-06`).
 async fn resolve_created_starting_stage(
     pool: &PgPool,
     names: &Names,
     proj_uuid: Uuid,
-    created: &PgRow,
+    state_id: &str,
 ) -> StartingStage {
-    let state_id = id_of(created, names.state_keys[0]);
     if state_id.is_empty() {
         return StartingStage::Open;
     }
     match load_state_definitions(pool, names.state_table, proj_uuid).await {
-        Ok(states) => starting_stage(&states, &state_id).unwrap_or(StartingStage::Open),
+        Ok(states) => starting_stage(&states, state_id).unwrap_or(StartingStage::Open),
         Err(err) => {
             tracing::error!(
                 project_id = %proj_uuid,

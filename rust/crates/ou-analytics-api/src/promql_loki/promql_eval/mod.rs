@@ -3,6 +3,7 @@
 //! typed `EvalValue::{Scalar, Vector, Matrix}`, and Prometheus 422 execution errors.
 
 mod functions;
+mod levels;
 mod selector;
 
 pub(in crate::promql_loki) use selector::{
@@ -12,6 +13,8 @@ pub use selector::{EvalSeries, SamplePoint};
 
 use super::metric_sql::{MetricSource, ReadWindow, Reading};
 use super::*;
+use futures::future::BoxFuture;
+use levels::Levels;
 
 /// Default Prometheus staleness lookback delta (5 minutes).
 pub(in crate::promql_loki) const DEFAULT_PROMQL_LOOKBACK_MS: i64 = 5 * 60_000;
@@ -24,7 +27,7 @@ pub(in crate::promql_loki) const DEFAULT_SUBQUERY_STEP_MS: i64 = 60_000;
 /// - `Timeout` -> HTTP 504 (`errorType: "timeout"`)
 /// - `Internal` -> HTTP 500 unexplained server failure
 #[derive(Debug, thiserror::Error)]
-pub(in crate::promql_loki) enum PromEvalError {
+pub enum PromEvalError {
     #[error("{0}")]
     BadData(String),
     #[error("{0}")]
@@ -77,12 +80,23 @@ impl<'a> EvalContext<'a> {
         query_start_ms: i64,
         query_end_ms: i64,
     ) -> Self {
+        let source = MetricSource {
+            store: state.into(),
+            project_id,
+            service_filter,
+            origins: None,
+        };
+        Self::over(source, query_start_ms, query_end_ms)
+    }
+
+    /// The evaluation of a query over the metric points of `source`.
+    pub(in crate::promql_loki) fn over(
+        source: MetricSource<'a>,
+        query_start_ms: i64,
+        query_end_ms: i64,
+    ) -> Self {
         Self {
-            source: PromDataSource::ClickHouse(MetricSource {
-                state,
-                project_id,
-                service_filter,
-            }),
+            source: PromDataSource::ClickHouse(source),
             query_start_ms,
             query_end_ms,
             lookback_ms: DEFAULT_PROMQL_LOOKBACK_MS,
@@ -137,6 +151,33 @@ impl<'a> EvalContext<'a> {
     }
 }
 
+/// One evaluation of an expression, and those of the expressions in it.
+#[derive(Clone)]
+pub(super) struct Evaluation<'a> {
+    ctx: &'a EvalContext<'a>,
+    levels: Levels<'a, Result<EvalValue, PromEvalError>>,
+}
+
+impl<'a> std::ops::Deref for Evaluation<'a> {
+    type Target = EvalContext<'a>;
+
+    fn deref(&self) -> &Self::Target {
+        self.ctx
+    }
+}
+
+impl<'a> Evaluation<'a> {
+    /// The value of an expression in the one being evaluated.
+    async fn value_of(
+        &self,
+        expr: &'a RichPromExpr,
+        eval_timestamps_ms: &Arc<[i64]>,
+    ) -> Result<EvalValue, PromEvalError> {
+        let nested = evaluate(self.clone(), expr, Arc::clone(eval_timestamps_ms));
+        self.levels.answer_of(nested).await
+    }
+}
+
 pub(super) struct RangeWindows {
     pub(super) series: Vec<RawSeries>,
     pub(super) range_ms: i64,
@@ -147,9 +188,9 @@ pub(super) struct RangeWindows {
 /// Evaluates either a `MatrixSelector` (`metric[5m]`) or a `Subquery` (`expr[30m:1m]`)
 /// into per-step `(win_start, win_end]` windows over `RawSeries` so every range function
 /// automatically supports both selectors and subqueries.
-pub(super) async fn eval_range_windows(
-    ctx: &EvalContext<'_>,
-    expr: &RichPromExpr,
+pub(super) async fn eval_range_windows<'a>(
+    ctx: &Evaluation<'a>,
+    expr: &'a RichPromExpr,
     eval_timestamps_ms: &[i64],
     fn_name: &str,
 ) -> Result<RangeWindows, PromEvalError> {
@@ -158,8 +199,9 @@ pub(super) async fn eval_range_windows(
             let step_windows: Vec<(i64, i64)> = eval_timestamps_ms
                 .iter()
                 .map(|&ts| {
-                    let ref_ms = ctx.resolve_at(selector.at, ts) - selector.selector.offset_ms;
-                    (ref_ms - *range_ms, ref_ms)
+                    let at_ms = ctx.resolve_at(selector.at, ts);
+                    let ref_ms = at_ms.saturating_sub(selector.selector.offset_ms);
+                    (ref_ms.saturating_sub(*range_ms), ref_ms)
                 })
                 .collect();
             let min_start = step_windows
@@ -193,13 +235,13 @@ pub(super) async fn eval_range_windows(
             let step_windows: Vec<(i64, i64)> = eval_timestamps_ms
                 .iter()
                 .map(|&ts| {
-                    let ref_ms = ctx.resolve_at(*at, ts) - *offset_ms;
-                    (ref_ms - *range_ms, ref_ms)
+                    let ref_ms = ctx.resolve_at(*at, ts).saturating_sub(*offset_ms);
+                    (ref_ms.saturating_sub(*range_ms), ref_ms)
                 })
                 .collect();
             let mut grid: BTreeSet<i64> = BTreeSet::new();
             for &(win_start, win_end) in &step_windows {
-                let mut cur = (win_start.div_euclid(eff_step)) * eff_step;
+                let mut cur = win_start.div_euclid(eff_step).saturating_mul(eff_step);
                 if cur <= win_start {
                     cur = cur.saturating_add(eff_step);
                 }
@@ -217,8 +259,8 @@ pub(super) async fn eval_range_windows(
                     cur = next;
                 }
             }
-            let grid_vec: Vec<i64> = grid.into_iter().collect();
-            if grid_vec.is_empty() {
+            let grid: Arc<[i64]> = grid.into_iter().collect();
+            if grid.is_empty() {
                 return Ok(RangeWindows {
                     series: Vec::new(),
                     range_ms: *range_ms,
@@ -226,7 +268,7 @@ pub(super) async fn eval_range_windows(
                     step_windows,
                 });
             }
-            let inner_val = eval_rich_prom_expr(ctx, inner, &grid_vec).await?;
+            let inner_val = ctx.value_of(inner, &grid).await?;
             let EvalValue::Vector(vec_series) = inner_val else {
                 return Err(PromEvalError::BadData(
                     "a subquery needs an instant vector expression inside it".to_string(),
@@ -254,14 +296,14 @@ pub(super) async fn eval_range_windows(
     }
 }
 
-pub(super) async fn eval_scalar_arg(
-    ctx: &EvalContext<'_>,
-    expr: &RichPromExpr,
-    eval_timestamps_ms: &[i64],
+pub(super) async fn eval_scalar_arg<'a>(
+    ctx: &Evaluation<'a>,
+    expr: &'a RichPromExpr,
+    eval_timestamps_ms: &Arc<[i64]>,
     fn_name: &str,
     arg_pos: usize,
 ) -> Result<Vec<SamplePoint>, PromEvalError> {
-    match eval_rich_prom_expr(ctx, expr, eval_timestamps_ms).await? {
+    match ctx.value_of(expr, eval_timestamps_ms).await? {
         EvalValue::Scalar(pts) => Ok(pts),
         _ => Err(PromEvalError::BadData(format!(
             "{fn_name}() argument {arg_pos} must be a scalar number"
@@ -269,14 +311,14 @@ pub(super) async fn eval_scalar_arg(
     }
 }
 
-pub(super) async fn eval_vector_arg(
-    ctx: &EvalContext<'_>,
-    expr: &RichPromExpr,
-    eval_timestamps_ms: &[i64],
+pub(super) async fn eval_vector_arg<'a>(
+    ctx: &Evaluation<'a>,
+    expr: &'a RichPromExpr,
+    eval_timestamps_ms: &Arc<[i64]>,
     fn_name: &str,
     arg_pos: usize,
 ) -> Result<Vec<EvalSeries>, PromEvalError> {
-    match eval_rich_prom_expr(ctx, expr, eval_timestamps_ms).await? {
+    match ctx.value_of(expr, eval_timestamps_ms).await? {
         EvalValue::Vector(v) => Ok(v),
         _ => Err(PromEvalError::BadData(format!(
             "{fn_name}() argument {arg_pos} must be an instant vector"
@@ -299,14 +341,27 @@ pub(super) fn eval_string_arg(
 
 /// Evaluates a `RichPromExpr` at `eval_timestamps_ms` returning its typed `EvalValue`
 /// (`Scalar`, `Vector`, `Matrix`, or `String`).
-pub(in crate::promql_loki) fn eval_rich_prom_expr<'a>(
-    ctx: &'a EvalContext<'a>,
+pub(in crate::promql_loki) async fn eval_rich_prom_expr(
+    ctx: &EvalContext<'_>,
+    expr: &RichPromExpr,
+    eval_timestamps_ms: &[i64],
+) -> Result<EvalValue, PromEvalError> {
+    let levels = Levels::new();
+    let evaluation = Evaluation {
+        ctx,
+        levels: levels.clone(),
+    };
+    let outermost = evaluate(evaluation, expr, eval_timestamps_ms.into());
+    levels.run(outermost).await
+}
+
+fn evaluate<'a>(
+    ctx: Evaluation<'a>,
     expr: &'a RichPromExpr,
-    eval_timestamps_ms: &'a [i64],
-) -> std::pin::Pin<
-    Box<dyn std::future::Future<Output = Result<EvalValue, PromEvalError>> + Send + 'a>,
-> {
+    eval_timestamps_ms: Arc<[i64]>,
+) -> BoxFuture<'a, Result<EvalValue, PromEvalError>> {
     Box::pin(async move {
+        let (ctx, eval_timestamps_ms) = (&ctx, &eval_timestamps_ms);
         match expr {
             RichPromExpr::Number(n) => Ok(EvalValue::Scalar(
                 eval_timestamps_ms
@@ -321,7 +376,10 @@ pub(in crate::promql_loki) fn eval_rich_prom_expr<'a>(
             RichPromExpr::VectorSelector(vs) => {
                 let ref_times: Vec<i64> = eval_timestamps_ms
                     .iter()
-                    .map(|&ts| ctx.resolve_at(vs.at, ts) - vs.selector.offset_ms)
+                    .map(|&ts| {
+                        let at_ms = ctx.resolve_at(vs.at, ts);
+                        at_ms.saturating_sub(vs.selector.offset_ms)
+                    })
                     .collect();
                 let min_ref = ref_times
                     .iter()
@@ -330,17 +388,22 @@ pub(in crate::promql_loki) fn eval_rich_prom_expr<'a>(
                     .unwrap_or(ctx.query_start_ms);
                 let max_ref = ref_times.iter().copied().max().unwrap_or(ctx.query_end_ms);
                 let raw = ctx
-                    .load_raw_series(&vs.selector, min_ref - ctx.lookback_ms, max_ref)
+                    .load_raw_series(
+                        &vs.selector,
+                        min_ref.saturating_sub(ctx.lookback_ms),
+                        max_ref,
+                    )
                     .await?;
                 let mut result = Vec::new();
                 for s in raw {
                     let mut pts = Vec::new();
                     for (&ts, &ref_ms) in eval_timestamps_ms.iter().zip(ref_times.iter()) {
+                        let oldest_ms = ref_ms.saturating_sub(ctx.lookback_ms);
                         let Some(p) = s
                             .samples
                             .iter()
                             .rev()
-                            .find(|p| p.ts_ms <= ref_ms && p.ts_ms > ref_ms - ctx.lookback_ms)
+                            .find(|p| p.ts_ms <= ref_ms && p.ts_ms > oldest_ms)
                         else {
                             continue;
                         };
@@ -398,28 +461,26 @@ pub(in crate::promql_loki) fn eval_rich_prom_expr<'a>(
                     .collect();
                 Ok(EvalValue::Matrix(out))
             }
-            RichPromExpr::UnaryNeg(inner) => {
-                match eval_rich_prom_expr(ctx, inner, eval_timestamps_ms).await? {
-                    EvalValue::Scalar(mut pts) => {
-                        for p in &mut pts {
+            RichPromExpr::UnaryNeg(inner) => match ctx.value_of(inner, eval_timestamps_ms).await? {
+                EvalValue::Scalar(mut pts) => {
+                    for p in &mut pts {
+                        p.value = -p.value;
+                    }
+                    Ok(EvalValue::Scalar(pts))
+                }
+                EvalValue::Vector(mut series) => {
+                    for s in &mut series {
+                        s.labels.remove("__name__");
+                        for p in &mut s.samples {
                             p.value = -p.value;
                         }
-                        Ok(EvalValue::Scalar(pts))
                     }
-                    EvalValue::Vector(mut series) => {
-                        for s in &mut series {
-                            s.labels.remove("__name__");
-                            for p in &mut s.samples {
-                                p.value = -p.value;
-                            }
-                        }
-                        Ok(EvalValue::Vector(series))
-                    }
-                    _ => Err(PromEvalError::BadData(
-                        "unary '-' works on a number or an instant vector".to_string(),
-                    )),
+                    Ok(EvalValue::Vector(series))
                 }
-            }
+                _ => Err(PromEvalError::BadData(
+                    "unary '-' works on a number or an instant vector".to_string(),
+                )),
+            },
             RichPromExpr::Binary {
                 op,
                 return_bool,
@@ -427,8 +488,8 @@ pub(in crate::promql_loki) fn eval_rich_prom_expr<'a>(
                 lhs,
                 rhs,
             } => {
-                let lhs_val = eval_rich_prom_expr(ctx, lhs, eval_timestamps_ms).await?;
-                let rhs_val = eval_rich_prom_expr(ctx, rhs, eval_timestamps_ms).await?;
+                let lhs_val = ctx.value_of(lhs, eval_timestamps_ms).await?;
+                let rhs_val = ctx.value_of(rhs, eval_timestamps_ms).await?;
                 let (left_series, lhs_is_scalar) = match lhs_val {
                     EvalValue::Scalar(pts) => (
                         vec![EvalSeries {
@@ -494,9 +555,7 @@ pub(in crate::promql_loki) fn eval_rich_prom_expr<'a>(
                 param,
                 expr,
             } => {
-                let EvalValue::Vector(input) =
-                    eval_rich_prom_expr(ctx, expr, eval_timestamps_ms).await?
-                else {
+                let EvalValue::Vector(input) = ctx.value_of(expr, eval_timestamps_ms).await? else {
                     return Err(PromEvalError::BadData(format!(
                         "{op:?}(...) requires an instant vector expression"
                     )));
@@ -705,6 +764,45 @@ mod tests {
             let res =
                 eval_rich_prom_expr(&ctx, &parse_promql_rich(q)?, &[base_ms + 120_000]).await?;
             assert!(matches!(res, EvalValue::Vector(_)), "{q}");
+        }
+        Ok(())
+    }
+
+    /// A range and an offset may reach further than a time can say.
+    #[tokio::test]
+    async fn a_range_longer_than_all_times_reads_what_there_is(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let at_ms: i64 = 1_700_000_040_000;
+        let series = RawSeries {
+            labels: LabelMap::new(),
+            samples: vec![SamplePoint {
+                ts_ms: at_ms,
+                value: 3.0,
+            }],
+            stale_timestamps_ms: Vec::new(),
+            is_delta: false,
+        };
+        let map = BTreeMap::from([("m".to_string(), vec![series])]);
+        let ctx = EvalContext::in_memory(&map, at_ms, at_ms, DEFAULT_PROMQL_LOOKBACK_MS);
+        for (query, found) in [
+            ("count_over_time(m[300000y])", 1),
+            ("count_over_time(m[9223372036854775807w])", 1),
+            (
+                "count_over_time(m[9223372036854775807w] offset 9223372036854775807w)",
+                0,
+            ),
+            (
+                "count_over_time(m[9223372036854775807w:1000000y] offset 9223372036854775807w)",
+                0,
+            ),
+            ("m offset 9223372036854775807w", 0),
+            ("m offset -9223372036854775807w", 0),
+        ] {
+            let answer = eval_rich_prom_expr(&ctx, &parse_promql_rich(query)?, &[at_ms]).await?;
+            let EvalValue::Vector(series) = answer else {
+                return Err(format!("{query}: expected a vector").into());
+            };
+            assert_eq!(series.len(), found, "{query}");
         }
         Ok(())
     }

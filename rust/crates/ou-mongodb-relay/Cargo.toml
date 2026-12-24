@@ -1,0 +1,27 @@
+[package]
+name = "ou-mongodb-relay"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# A MongoDB server that answers as a test says (`ou_mongodb_relay::testing`), for the crates that
+# read a customer's.
+testing = []
+
+[dependencies]
+mongodb.workspace = true
+ou-http-kit.workspace = true
+parking_lot.workspace = true
+rustls.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+
+[dev-dependencies]
+ou-http-kit = { workspace = true, features = ["testing"] }
+ou-mongodb-relay = { workspace = true, features = ["testing"] }
+ou-testkit.workspace = true

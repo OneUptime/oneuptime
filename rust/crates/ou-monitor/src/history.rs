@@ -7,6 +7,7 @@
 //! - [`counted_checks`]: how many checks of a window matched.
 //! - [`previous_check`]: a check beside the one before it.
 //! - [`match_history`]: windows of a filter that has no series, but keeps whether it matched.
+//! - [`this_check`]: the series with what the check being judged measured in them.
 //!
 //! Matches Node's `Types/Monitor/MonitorStepSeries.ts`, `Types/Monitor/MonitorMetricType.ts`,
 //! `Server/Utils/Monitor/CriteriaInEffect.ts`, `Server/Utils/Monitor/CriteriaRecovery.ts` and
@@ -42,6 +43,7 @@ mod counted_checks;
 mod match_history;
 mod over_time;
 mod previous_check;
+mod this_check;
 mod window_options;
 
 pub use crate::anomaly::hour_baseline::HourBaseline;
@@ -51,6 +53,7 @@ pub(crate) use counted_checks::judge_counted_checks;
 pub(crate) use match_history::judge_match_history;
 pub(crate) use over_time::{judge_window, OverTimeOutcome};
 pub(crate) use previous_check::PreviousCheckComparison;
+pub(crate) use this_check::WithThisCheck;
 pub(crate) use window_options::{
     describe_minutes, is_judged_check_by_check, without_window, FilterWindow, NoDataPolicy,
     OverTimeType,
@@ -686,8 +689,9 @@ impl MonitorSeriesReader for ClickHouseMonitorSeriesReader {
             ndjson.push_str(&row.to_string());
             ndjson.push('\n');
         }
+        // Behind the check, as what it measured.
         self.client
-            .insert_json_each_row_bytes(MONITOR_METRIC_TABLE, ndjson.as_bytes())
+            .insert_behind(MONITOR_METRIC_TABLE, ndjson.into_bytes())
             .await
             .map_err(|e| e.to_string())
     }

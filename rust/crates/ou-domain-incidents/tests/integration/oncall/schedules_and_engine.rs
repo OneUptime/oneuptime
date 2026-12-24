@@ -1144,6 +1144,13 @@ impl OnCallStore for RacedStore {
             .give_back_escalation_advance(execution_log_id, claimed_at, previous_last_executed_at)
             .await
     }
+    async fn write_run_progress(
+        &self,
+        log: &ExecutionLogRecord,
+        from: &RunPlace,
+    ) -> Result<bool, DomainError> {
+        self.inner.write_run_progress(log, from).await
+    }
     async fn add_execution_log_timeline(
         &self,
         row: ExecutionLogTimelineRecord,

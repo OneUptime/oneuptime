@@ -426,6 +426,7 @@ async fn http_step_executor_parses_dashboard_headers_json() -> TestResult {
             ..SsrfPolicy::default()
         },
         fixed_ips: None,
+        ..DefaultWorkerStepExecutor::default()
     };
     let result = executor.execute_http_step(&step).await;
     assert!(result.success, "expected HTTP step success: {result:?}");
@@ -507,7 +508,7 @@ async fn gzip_ingest_body_inflation_across_runner_and_ai_agent_routes() -> TestR
         capabilities: RunnerCapabilitySet::default(),
         version: None,
         host_info: json!({}),
-        takes_code_fixes: false,
+        takes_code_fixes: None,
         connection_status: RunnerConnectionStatus::Connected,
         last_alive: Some(Utc::now()),
         diagnostic_log_lines: Vec::new(),
@@ -1147,7 +1148,8 @@ async fn pg_dashboard_format_steps_and_step_executions_never_wiped_on_cancel() -
         "cancel must never overwrite stepExecutions with []"
     );
 
-    // Corrupt step JSON in DB must return Err, NEVER silently decode as [].
+    // A step of no type this server knows is never dropped: its run says that it cannot carry it
+    // out, and runs the others (#17046).
     let bad_rb_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "Runbook" (
@@ -1161,10 +1163,13 @@ async fn pg_dashboard_format_steps_and_step_executions_never_wiped_on_cancel() -
     .bind(json!([{"id": "broken-no-type"}]))
     .execute(&pool)
     .await?;
-    assert!(
-        store.get_runbook(bad_rb_id).await.is_err(),
-        "corrupt Runbook.steps must return Err instead of silently dropping steps to []"
-    );
+    let odd = store
+        .get_runbook(bad_rb_id)
+        .await?
+        .ok_or("the runbook is gone")?;
+    assert_eq!(odd.steps.len(), 1);
+    assert_eq!(odd.steps[0].id, "broken-no-type");
+    assert_eq!(odd.steps[0].step_type.known(), None);
 
     Ok(())
 }
@@ -1341,7 +1346,7 @@ async fn pg_rotated_webhook_secret_and_agent_keys_return_500_on_db_error() -> Te
         },
         version: None,
         host_info: json!({}),
-        takes_code_fixes: false,
+        takes_code_fixes: None,
         connection_status: RunnerConnectionStatus::Disconnected,
         last_alive: None,
         diagnostic_log_lines: Vec::new(),

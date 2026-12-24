@@ -11,6 +11,7 @@ pub mod metrics;
 pub mod proxy;
 pub mod request_host;
 pub mod ssrf;
+mod step_failure;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod tls;
@@ -33,13 +34,14 @@ pub use cluster_key::{
 };
 pub use guarded::{GuardedClient, NoAnswer};
 pub use metrics::MeasuredRequestExt;
-pub use proxy::{format_proxy_tunnel_refusal, ProxyConfig};
+pub use proxy::ProxyConfig;
 pub use request_host::{normalize_request_host, request_host};
 pub use ssrf::{
     classify_ip, classify_ip_with_k8s_host, classify_ipv4, classify_ipv6, is_forbidden_hostname,
     is_private_hostname, pinned_client, pinned_client_direct, AddressTier, AllowlistEntry,
     SsrfError, SsrfPolicy, WEBHOOK_PRIVATE_NETWORK_HINT,
 };
+pub use step_failure::{StepCaVariable, StepCertificateCheck, StepFailure, StepRequest};
 pub use tls::{
     node_tls_config, node_tls_config_reading, node_tls_config_trusting, node_tls_config_with,
     node_tls_config_with_options, trusting_only, trusting_process_roots, CertificateCheck,
@@ -368,7 +370,7 @@ mod tests {
     }
 
     #[test]
-    fn proxy_routing_no_proxy_and_refusal_formatting() -> Result<(), Box<dyn std::error::Error>> {
+    fn proxy_routing_and_no_proxy() -> Result<(), Box<dyn std::error::Error>> {
         let mut env = BTreeMap::new();
         env.insert("http_proxy".to_string(), "http://proxy:8080".to_string());
         env.insert(
@@ -426,11 +428,6 @@ mod tests {
             ProxyConfig::from_map(&bad_scheme_env).proxy_for(&Url::parse("https://example.com/")?),
             None
         );
-
-        let msg_407 = format_proxy_tunnel_refusal("api.github.com:443", 407);
-        assert!(msg_407.contains("407") && msg_407.contains("HTTPS_PROXY"));
-        let msg_403 = format_proxy_tunnel_refusal("api.github.com:443", 403);
-        assert!(msg_403.contains("403") && msg_403.contains("api.github.com:443"));
         Ok(())
     }
 

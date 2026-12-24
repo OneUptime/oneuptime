@@ -1,5 +1,10 @@
 use super::*;
 
+/// A step's id as its jobs keep it: their column takes 100 characters.
+fn stored_step_id(step_id: &str) -> String {
+    step_id.chars().take(100).collect()
+}
+
 impl PgRunbookStore {
     // ========================================================================
     // Runner (`"Runner"` + `"KubernetesCluster"`)
@@ -15,7 +20,7 @@ impl PgRunbookStore {
             r#"
             SELECT r."_id", r."projectId", r."key", r."isGlobalRunner",
                    r."canRunRunbooks", r."canRunCodeFixes", r."canRunAiCommands",
-                   r."agentVersion", r."hostInfo", r."takesCodeFixes",
+                   r."agentVersion", r."name", r."hostInfo", r."takesCodeFixes",
                    r."connectionStatus", r."lastAlive",
                    kc."clusterIdentifier" AS "boundClusterIdentifier"
             FROM "Runner" r
@@ -197,7 +202,7 @@ impl PgRunbookStore {
             r#"
             SELECT r."_id", r."projectId", r."key", r."isGlobalRunner",
                    r."canRunRunbooks", r."canRunCodeFixes", r."canRunAiCommands",
-                   r."agentVersion", r."hostInfo", r."takesCodeFixes",
+                   r."agentVersion", r."name", r."hostInfo", r."takesCodeFixes",
                    r."connectionStatus", r."lastAlive",
                    kc."clusterIdentifier" AS "boundClusterIdentifier"
             FROM "Runner" r
@@ -234,13 +239,14 @@ impl PgRunbookStore {
             .and_then(Value::as_str)
             .map(ToOwned::to_owned);
         let cluster_identifier = bound_cluster.clone().or(host_cluster);
+        let name: String = row.try_get("name")?;
         let is_kubernetes_agent = bound_cluster.is_some()
             || host_info
                 .get("isKubernetesAgentMode")
                 .and_then(Value::as_bool)
-                .unwrap_or(false);
+                .unwrap_or(false)
+            || is_kubernetes_agent_runner_row(Some(&name), Some(&host_info));
         let conn_status_raw: Option<String> = row.try_get("connectionStatus")?;
-        let takes_code_fixes: Option<bool> = row.try_get("takesCodeFixes")?;
         let diagnostic_log_lines = host_info
             .get("diagnosticLogLines")
             .and_then(Value::as_array)
@@ -270,7 +276,7 @@ impl PgRunbookStore {
             },
             version: row.try_get("agentVersion")?,
             host_info,
-            takes_code_fixes: takes_code_fixes.unwrap_or(false),
+            takes_code_fixes: row.try_get("takesCodeFixes")?,
             connection_status: connection_status_from_str(conn_status_raw.as_deref()),
             last_alive: row.try_get("lastAlive")?,
             diagnostic_log_lines,
@@ -390,14 +396,27 @@ impl PgRunbookStore {
         Ok(())
     }
 
-    /// Updates a `Runner`'s live heartbeat fields in PostgreSQL.
+    /// Whether AI works in a code repository of the project `project_id` on its Runner
+    /// `runner_id`.
+    pub(crate) async fn does_runner_work_in_a_repository(
+        &self,
+        project_id: Uuid,
+        runner_id: Uuid,
+    ) -> Result<bool, PgRunbookStoreError> {
+        Ok(does_runner_work_in_a_repository(&self.pool, project_id, runner_id).await?)
+    }
+
+    /// Updates a `Runner`'s live heartbeat fields in PostgreSQL. `markedOfflineAt` is not one of
+    /// them: only the job `Runner:UpdateLiveStatus` writes it, which reads from it that a Runner
+    /// is back and that its owners were told it was away. `takes_code_fixes` is kept as the
+    /// Runner said it, `None` where it said nothing.
     pub async fn record_runner_heartbeat(
         &self,
         runner_id: Uuid,
         now: DateTime<Utc>,
         version: Option<&str>,
         host_info: Option<&Value>,
-        takes_code_fixes: bool,
+        takes_code_fixes: Option<bool>,
     ) -> Result<(), PgRunbookStoreError> {
         let short_ver: Option<String> = version.map(|v| v.chars().take(30).collect());
         sqlx::query(
@@ -408,7 +427,6 @@ impl PgRunbookStore {
                 "agentVersion" = COALESCE($3, "agentVersion"),
                 "hostInfo" = COALESCE($4, "hostInfo"),
                 "takesCodeFixes" = $5,
-                "markedOfflineAt" = NULL,
                 "updatedAt" = NOW()
             WHERE "_id" = $1 AND "deletedAt" IS NULL
             "#,
@@ -423,23 +441,21 @@ impl PgRunbookStore {
         Ok(())
     }
 
-    /// Marks a `Runner` disconnected in PostgreSQL.
+    /// Marks a `Runner` that signed off as disconnected (`RunnerService.markDisconnected`): that
+    /// alone, so that `Runner:UpdateLiveStatus` tells its owners when it stays away.
     pub async fn mark_runner_disconnected(
         &self,
         runner_id: Uuid,
-        now: DateTime<Utc>,
     ) -> Result<(), PgRunbookStoreError> {
         sqlx::query(
             r#"
             UPDATE "Runner"
             SET "connectionStatus" = 'disconnected',
-                "markedOfflineAt" = $2,
                 "updatedAt" = NOW()
             WHERE "_id" = $1 AND "deletedAt" IS NULL
             "#,
         )
         .bind(runner_id)
-        .bind(now)
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -538,39 +554,29 @@ impl PgRunbookStore {
         Ok(Some((job, assigned)))
     }
 
-    /// Loads all non-deleted `RunnerJob`s belonging to `execution_id`.
-    pub async fn list_jobs_for_execution(
+    /// The newest job a step of a run sent, if it sent one.
+    pub async fn latest_step_job(
         &self,
         execution_id: Uuid,
-    ) -> Result<Vec<(RunnerJob, Option<Uuid>)>, PgRunbookStoreError> {
-        let rows = sqlx::query(
+        step_id: &str,
+    ) -> Result<Option<RunnerJob>, PgRunbookStoreError> {
+        let job_id: Option<Uuid> = sqlx::query_scalar(
             r#"
-            SELECT j."_id", j."createdAt", j."projectId", j."runbookExecutionId",
-                   j."stepId", j."assignedAgentId", j."status", j."script",
-                   j."timeoutInMs", j."output", j."exitCode", j."errorMessage",
-                   j."claimedAt", j."leaseExpiresAt", j."stepType", j."targetAgentId",
-                   j."payload", j."origin", j."targetKubernetesAiAgentId",
-                   j."targetResourceAiAgentId", j."runsOnGlobalRunner",
-                   kc."clusterIdentifier" AS "clusterIdentifier",
-                   ra."resourceIdentifier" AS "resourceIdentifier"
-            FROM "RunnerJob" j
-            LEFT JOIN "KubernetesCluster" kc ON kc."_id" = j."kubernetesClusterId"
-            LEFT JOIN "ResourceAiAgent" ra ON ra."_id" = j."targetResourceAiAgentId"
-            WHERE j."runbookExecutionId" = $1 AND j."deletedAt" IS NULL
-            ORDER BY j."createdAt" ASC
+            SELECT "_id"
+            FROM "RunnerJob"
+            WHERE "runbookExecutionId" = $1 AND "stepId" = $2 AND "deletedAt" IS NULL
+            ORDER BY "createdAt" DESC, "_id" DESC
+            LIMIT 1
             "#,
         )
         .bind(execution_id)
-        .fetch_all(&self.pool)
+        .bind(stored_step_id(step_id))
+        .fetch_optional(&self.pool)
         .await?;
-
-        let mut out = Vec::with_capacity(rows.len());
-        for row in &rows {
-            let assigned: Option<Uuid> = row.try_get("assignedAgentId")?;
-            let job = self.hydrate_job_from_row(row).await?;
-            out.push((job, assigned));
-        }
-        Ok(out)
+        let Some(job_id) = job_id else {
+            return Ok(None);
+        };
+        Ok(self.get_job(job_id).await?.map(|(job, _holder)| job))
     }
 
     pub(super) async fn hydrate_job_from_row(
@@ -622,26 +628,20 @@ impl PgRunbookStore {
                 .map(ToOwned::to_owned);
         }
 
-        // Hydrate inputs, trigger, secret_variable_names, external_mcp_server_id from parent execution if present.
+        // Hydrate inputs, trigger, secret_variable_names from parent execution if present.
         let mut inputs = Value::Object(Map::new());
         let mut trigger = None;
         let mut secret_variable_names = Vec::new();
-        let mut external_mcp_server_id = None;
         if let Some(exec_id) = runbook_execution_id {
-            if let Ok(Some(exec)) = self.get_execution(exec_id).await {
+            if let Some(exec) = self.get_execution(exec_id).await? {
                 inputs = Value::Object(exec.inputs);
-                trigger = Some(exec.trigger_type.as_str().to_string());
-                if let Some(step_state) = exec.step_executions.iter().find(|s| s.step.id == step_id)
-                {
-                    secret_variable_names = step_state.step.secret_variable_names.clone();
-                    external_mcp_server_id = step_state.step.external_mcp_server_id;
-                    if cluster_identifier.is_none() {
-                        cluster_identifier = step_state.step.cluster_identifier.clone();
-                    }
-                    if resource_identifier.is_none() {
-                        resource_identifier = step_state.step.resource_identifier.clone();
-                    }
-                }
+                trigger = exec.trigger_type.map(String::from);
+                secret_variable_names = exec
+                    .step_executions
+                    .into_iter()
+                    .find(|state| stored_step_id(&state.step.id) == step_id)
+                    .map(|state| state.step.secret_variable_names)
+                    .unwrap_or_default();
             }
         }
 
@@ -661,7 +661,6 @@ impl PgRunbookStore {
             script: row.try_get("script")?,
             payload,
             secret_variable_names,
-            external_mcp_server_id,
             inputs,
             trigger,
             timeout_in_ms: u64::try_from(timeout_i32.max(1)).unwrap_or(30_000),
@@ -703,7 +702,6 @@ impl PgRunbookStore {
         } else {
             None
         };
-        let step_id_short: String = job.step_id.chars().take(100).collect();
 
         let res = sqlx::query(
             r#"
@@ -728,7 +726,7 @@ impl PgRunbookStore {
         .bind(job.created_at)
         .bind(job.project_id)
         .bind(job.runbook_execution_id)
-        .bind(&step_id_short)
+        .bind(stored_step_id(&job.step_id))
         .bind(assigned_agent_id)
         .bind(job_status_to_str(job.status))
         .bind(&job.script)
@@ -740,7 +738,7 @@ impl PgRunbookStore {
         .bind(job.claimed_at)
         .bind(job.lease_expires_at)
         .bind(completed_at)
-        .bind(step_type_to_str(job.step_type))
+        .bind(job.step_type.name())
         .bind(job.runner_id)
         .bind(&job.payload)
         .bind(job_origin_to_str(job.origin))
@@ -790,34 +788,6 @@ impl PgRunbookStore {
         Ok(res.rows_affected() > 0)
     }
 
-    /// Transitions a non-terminal `RunnerJob` to `Cancelled` in PostgreSQL (`A4-T6-03`).
-    pub async fn cancel_job_if_active(
-        &self,
-        job_id: Uuid,
-        error_message: Option<&str>,
-        now: DateTime<Utc>,
-    ) -> Result<bool, PgRunbookStoreError> {
-        let res = sqlx::query(
-            r#"
-            UPDATE "RunnerJob"
-            SET "status" = 'Cancelled',
-                "errorMessage" = COALESCE($2, "errorMessage"),
-                "completedAt" = $3,
-                "updatedAt" = $3,
-                "version" = "version" + 1
-            WHERE "_id" = $1
-              AND "status" IN ('Pending', 'Claimed', 'Running')
-              AND "deletedAt" IS NULL
-            "#,
-        )
-        .bind(job_id)
-        .bind(error_message)
-        .bind(now)
-        .execute(&self.pool)
-        .await?;
-        Ok(res.rows_affected() > 0)
-    }
-
     /// Inserts or updates a `RunnerJob` in PostgreSQL, never regressing a `Claimed`/`Running`
     /// job back to `Pending` or wiping an active lease (`A4-T6-03`).
     pub async fn upsert_job(
@@ -848,7 +818,6 @@ impl PgRunbookStore {
         } else {
             None
         };
-        let step_id_short: String = job.step_id.chars().take(100).collect();
 
         sqlx::query(
             r#"
@@ -886,7 +855,7 @@ impl PgRunbookStore {
         .bind(job.created_at)
         .bind(job.project_id)
         .bind(job.runbook_execution_id)
-        .bind(&step_id_short)
+        .bind(stored_step_id(&job.step_id))
         .bind(assigned_agent_id)
         .bind(job_status_to_str(job.status))
         .bind(&job.script)
@@ -898,7 +867,7 @@ impl PgRunbookStore {
         .bind(job.claimed_at)
         .bind(job.lease_expires_at)
         .bind(completed_at)
-        .bind(step_type_to_str(job.step_type))
+        .bind(job.step_type.name())
         .bind(job.runner_id)
         .bind(&job.payload)
         .bind(job_origin_to_str(job.origin))
@@ -933,7 +902,7 @@ impl PgRunbookStore {
         let step_types: Vec<&str> = allowed_step_types
             .iter()
             .copied()
-            .map(step_type_to_str)
+            .map(RunbookStepType::name)
             .collect();
         let lease_expires_at = now + ChronoDuration::milliseconds(JOB_LEASE_MS as i64);
 
@@ -1211,7 +1180,7 @@ impl PgRunbookStore {
               AND "assignedAgentId" = $2
               AND "status" IN ('Claimed', 'Running')
               AND "deletedAt" IS NULL
-            RETURNING "runbookExecutionId"
+            RETURNING "runbookExecutionId", "origin"
             "#,
         )
         .bind(job_id)
@@ -1224,10 +1193,16 @@ impl PgRunbookStore {
         .fetch_optional(&self.pool)
         .await?;
 
-        match row {
-            Some(r) => Ok(Some(r.try_get("runbookExecutionId")?)),
-            None => Ok(None),
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let origin: String = row.try_get("origin")?;
+        if origin == job_origin_to_str(RunnerJobOrigin::AiRemediation) {
+            if let Some(changes) = &self.own_changes {
+                changes.ai_command_ended(job_id);
+            }
         }
+        Ok(Some(row.try_get("runbookExecutionId")?))
     }
 
     /// Cancels all non-terminal `RunnerJob`s belonging to `execution_id`.

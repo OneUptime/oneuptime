@@ -14,6 +14,8 @@
 //! - `probe_store/tests_and_scheduling.rs` (`claim_monitor_tests_for_request` + `ProbePendingWorkHints` + monitor secrets)
 //! - `telemetry_monitor/{mod,metric_queries}.rs` (`pool()`, `Debug`, deferred receiving coverage, LLM model filter)
 
+use crate::promql_monitors::answer_of;
+use crate::snmp_traps::process_snmp_trap;
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, TimeZone, Utc};
 use ou_base_api::InMemoryAuthResolver;
@@ -49,9 +51,7 @@ use ou_monitor::infra_scoping::resolve_infra_scope;
 use ou_monitor::js_expression::{
     build_expression_storage_map, describe_met_expression, evaluate_javascript_expression,
 };
-use ou_monitor::metric_formula::{
-    evaluate_metric_formula, evaluate_promql_query, MetricPoint, NamedMetricSeries,
-};
+use ou_monitor::metric_formula::{evaluate_metric_formula, MetricPoint, NamedMetricSeries};
 use ou_monitor::metric_zero_fill::ZeroFill;
 use ou_monitor::monitor_keys::{KeySecrets, MonitorKeyColumn, PauseReason, PresentedKey};
 use ou_monitor::monitor_log::{ClickHouseMonitorLogWriter, ProbeLastLogWriteFence};
@@ -62,7 +62,6 @@ use ou_monitor::probe_secrets::monitor_access;
 use ou_monitor::probe_store::PgProbeStore;
 use ou_monitor::receiving_coverage::ReceivingCoverage;
 use ou_monitor::records::{AutoResolveTemplates, MonitorRecords, RecordKind, Resolving};
-use ou_monitor::snmp_trap_routing::process_snmp_trap;
 use ou_monitor::telemetry_monitor::TelemetryMonitorEvaluator;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -299,7 +298,11 @@ async fn js_expression_formula_per_series_and_valkey_incoming_stores() -> TestRe
     }));
     let no_body_grp = obj(json!({
         "id": "c-nb",
-        "incidentGrouping": { "groupByJSONPath": "svc", "recoveryPath": "ok", "recoveryValue": "true" }
+        "incidentGrouping": {
+            "groupByJSONPath": "requestBody.svc",
+            "resolvedWhenJSONPath": "requestBody.ok",
+            "resolvedWhenValue": "true"
+        }
     }));
     assert!(matches!(
         decide_for_matched_criteria(&json!({}), &no_body_grp, false),
@@ -911,6 +914,7 @@ async fn evaluator_email_records_owners_walk_update_traps_scoping_and_monitor_te
         criteria_id: Some("crit-em"),
         root_cause: "recovered",
         series_resolved_explicitly: false,
+        status_is_decided: false,
     };
     let recoveries = IncomingRequestRecoveries {
         fingerprints: vec!["email:none".to_string()],
@@ -1204,25 +1208,10 @@ async fn evaluator_email_records_owners_walk_update_traps_scoping_and_monitor_te
         .insert_json_each_row_bytes(METRIC_TABLE, ndjson.as_bytes())
         .await?;
 
-    let pql = evaluate_promql_query(
-        &ch.client,
-        project_id,
-        r#"+{__name__!~"other.*", msg="a\nb\tc\\d"}"#,
-        now - ChronoDuration::minutes(10),
-        now,
-        &[],
-    )
-    .await?;
-    assert!(!pql.series.is_empty());
-    let _ = evaluate_promql_query(
-        &ch.client,
-        project_id,
-        r#"+{__name__!~"other.*"}"#,
-        now - ChronoDuration::minutes(10),
-        now,
-        &["svc-1".to_string()],
-    )
-    .await?;
+    let named = r#"+{__name__!~"other.*", msg="a\nb\tc\\d"}"#;
+    let window = (now - ChronoDuration::minutes(10), now);
+    let series = answer_of((&pool, &ch.client), project_id, named, window).await?;
+    assert_eq!(series.len(), 1);
 
     let tel_eval = TelemetryMonitorEvaluator::new(pool.clone(), ch.client.clone(), evaluator);
     let _ = format!("{tel_eval:?}");

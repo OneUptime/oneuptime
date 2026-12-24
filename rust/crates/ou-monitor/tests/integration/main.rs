@@ -1,8 +1,14 @@
 //! Consolidated integration tests for `ou-monitor` (#15509).
 
+#[path = "../../../ou-ingest/tests/logged/mod.rs"]
+mod logged;
+
 mod anomalies;
+mod answered_bodies;
 mod attribute_filters;
 mod check_windows;
+mod checks_at_once;
+mod checks_not_run;
 mod claimed_monitor;
 mod complete_monitoring;
 mod coverage_criteria_and_telemetry;
@@ -17,28 +23,41 @@ mod criteria_filter_values;
 mod edge;
 mod evaluator;
 mod exceptions;
+mod expressions;
+mod grouped_requests;
 mod incoming_jobs;
 mod incoming_request;
 mod incoming_request_coalescing_and_sweep;
 mod ingest_jobs;
 mod ingest_loss_ledger;
+mod inventory_item_after_a_refresh;
 mod metric_formulas;
 mod metric_groups;
 mod metric_trends_and_percentiles;
 mod metric_window_coverage;
+mod nested_queries;
+mod nested_templates;
+mod network_device_polls;
 mod openstack_machines;
 mod openstack_parents;
 mod probe_scheduling_views;
 mod probe_store;
 mod probe_syslog_device_vendor;
 mod probe_syslog_line_read_again;
+mod promql_monitors;
 mod receiving_heartbeat;
 mod record_text;
 mod records;
+mod renamed_resources;
 mod security_events;
 mod series_records;
 mod silent_devices;
 mod silent_series;
+mod silent_servers;
+mod snmp_trap_order;
+mod snmp_traps;
+mod split_probes;
+mod text_comparisons;
 mod unread_windows;
 mod watched_resource;
 mod wave3_monitor_metrics_and_server;

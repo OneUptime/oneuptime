@@ -15,6 +15,7 @@ use ou_db_pg::{
     PgService, PgServiceConfig, PlanType, RecordingAuditEmitter, SqlxPgExecutor,
     UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
+use ou_domain_incidents::on_their_way;
 use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
 use ou_domain_incidents::policy_runs::user_on_call_pending::{
     execute_pending_user_on_call_logs, UserOnCallPendingDeps,
@@ -409,6 +410,7 @@ impl PageSender {
             dispatcher: &self.dispatcher,
         };
         execute_pending_user_on_call_logs(deps, now, &|| false).await?;
+        on_their_way::finish().await;
         Ok(())
     }
 }

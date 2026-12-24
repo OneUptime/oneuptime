@@ -23,14 +23,10 @@ fn step(step_type: RunbookStepType, timeout_in_ms: u64) -> RunbookStep {
     RunbookStep {
         id: "s1".to_string(),
         name: "Step one".to_string(),
-        step_type,
+        step_type: step_type.into(),
         script: "echo hi".to_string(),
         payload: json!({}),
         runner_id: Some(Uuid::new_v4()),
-        resource_ai_agent_id: None,
-        cluster_identifier: None,
-        resource_identifier: None,
-        external_mcp_server_id: None,
         secret_variable_names: Vec::new(),
         claim_timeout_ms: None,
         timeout_in_ms,
@@ -153,6 +149,7 @@ async fn an_http_step_with_no_usable_timeout_waits_thirty_seconds() -> TestResul
             ..SsrfPolicy::default()
         },
         fixed_ips: Some(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]),
+        ..DefaultWorkerStepExecutor::default()
     });
     let engine = RunbookExecutionEngine::new(Arc::new(InMemoryRunbookQueue::new()), worker);
     let mut http = step(RunbookStepType::HttpRequest, 0);

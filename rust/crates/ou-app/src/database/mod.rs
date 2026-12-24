@@ -61,6 +61,7 @@ use ou_db_pg::{
     ReadReplicaRouter, RealtimeEventEmitter, RehashOnUse, SqlxPgExecutor, WorkflowTriggerEmitter,
     WorkspaceMessagingRelay,
 };
+use ou_domain_core::billing_projects::BalanceRechargesRelay;
 use ou_domain_core::hooks::{
     CoreHookDeps, ProjectBillingConfig, PublicNoteApproverReconcilerRelay,
 };
@@ -72,6 +73,7 @@ use ou_domain_incidents::call_transcripts::{CallTranscripts, CallTranscriptsRela
 use ou_domain_incidents::hooks::{
     FormFollowUpStateChangeRelay, PostmortemExternalNoteChangeCallback,
 };
+use ou_domain_incidents::policy_runs::run_starter::{RunStarter, RunStarterRelay};
 use ou_domain_incidents::policy_runs::schedule_roster::{
     ScheduleChangeTeller, ScheduleChangeTellerRelay,
 };
@@ -85,11 +87,13 @@ use ou_domain_platform::data_security::linked_fixes::{
     DataSecurityLinkedFixStarterRelay, DataSecurityLinkedFixes,
 };
 use ou_domain_platform::security_case_pull_request_follower::ShippedLinkDeploysRelay;
+use ou_frontend_host::uploaded_certificates::register_uploaded_certificate_hooks;
 use ou_model_hooks::resource_rules::{install_new_resource_rules, NewResourceRules};
 use ou_model_hooks::{
     DashboardUrl, ModelHookDeps, PrivateUserInvitationsRelay, ScheduleRosterRefresherRelay,
-    StatusPageSubscriberMessagesRelay,
+    StatusPageSubscriberMessagesRelay, WebhookAddresses,
 };
+use ou_notifications::custom_channel::ssrf_policy_from_webhook_env;
 use ou_notifications::operator_slack::OperatorSlackWebhooks;
 use ou_notifications::playbook_approval::ApprovalSigningKey;
 use ou_notifications::workspace_messaging::LiveWorkspaceMessaging;
@@ -464,6 +468,8 @@ pub(super) struct HookRelays {
     pub(super) public_note_approvers: PublicNoteApproverReconcilerRelay,
     /// What moves a run on from a level whose every page was reported undelivered.
     pub(super) undelivered_levels: UndeliveredLevelsRelay,
+    /// What pages the first level of the on-call runs a record's hooks write.
+    pub(super) run_starter: RunStarterRelay,
     /// The work on incidents' call transcripts, which takes back what was posted of a deleted
     /// call's transcript.
     pub(super) call_transcripts: CallTranscriptsRelay,
@@ -506,8 +512,11 @@ fn build_hook_relays(env: &EnvSource, datastores: &Datastores, bus: &RealtimeBus
         MessageLimitConfig::from_env(env),
         ClientIpResolver::from_env(env),
     ));
-    let metrics_behind =
-        MetricsBehind::new(datastores.postgres.clone(), datastores.clickhouse.clone());
+    let metrics_behind = MetricsBehind::new(
+        datastores.postgres.clone(),
+        datastores.clickhouse.clone(),
+        datastores.cache.clone(),
+    );
     HookRelays {
         ip_whitelist: env.get_non_empty("IP_WHITELIST").unwrap_or_default(),
         oneuptime_hosts: (
@@ -602,6 +611,8 @@ pub(super) fn register_model_hooks_inner(
     relays: &HookRelays,
 ) -> Result<(), HookRegistryError> {
     ou_model_hooks::register_model_hooks(registry, deps)?;
+    // After these: a certificate is checked against the full name they give a new domain.
+    register_uploaded_certificate_hooks(registry)?;
     let mut incidents = ou_domain_incidents::hooks::IncidentsHookDeps::new(deps.billing_enabled)
         .with_encryption_secret(encryption_secret)
         .with_workspace_messaging(deps.workspace_messaging.clone())
@@ -610,6 +621,7 @@ pub(super) fn register_model_hooks_inner(
         .with_project_llm(relays.project_llm.clone())
         .with_schedule_change_teller(relays.schedule_change_teller.clone())
         .with_undelivered_levels(relays.undelivered_levels.clone())
+        .with_run_starter(relays.run_starter.clone())
         .with_call_transcripts(relays.call_transcripts.clone())
         .with_form_follow_up_state_changes(relays.form_follow_up_state_changes.clone());
     if let Some(metrics) = &relays.metrics_behind {
@@ -857,6 +869,11 @@ pub fn model_hook_deps(env: &EnvSource, datastores: &Datastores) -> ModelHookDep
     }
     // The source map upload routes say what is wrong with these settings.
     let source_map_limits = ou_config::SourceMapLimits::from_env(env, &mut Vec::new());
+    // Where the webhooks a project's team writes may be, as when a message is sent to one.
+    let webhook_policy = ssrf_policy_from_webhook_env(
+        env.get("ALLOW_PRIVATE_NETWORK_WEBHOOKS"),
+        env.get("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST"),
+    );
     ModelHookDeps::new()
         .with_billing_enabled(crate::billing_enabled(env))
         .with_postgres(datastores.postgres.clone())
@@ -865,6 +882,7 @@ pub fn model_hook_deps(env: &EnvSource, datastores: &Datastores) -> ModelHookDep
         .with_source_map_limits(source_map_limits)
         .with_free_plan_limits(free_plan)
         .with_app_version(env.app_version())
+        .with_webhook_addresses(WebhookAddresses::new(webhook_policy))
         .with_server_products(ou_db_pg::server_products::ServerProductsSource::from_env(
             env,
             &mut Vec::new(),
@@ -903,6 +921,21 @@ pub fn workflow_hook_deps(env: &EnvSource, postgres: &PgPool) -> WorkflowHookDep
     )
 }
 
+/// When the projects' telemetry configuration last changed: every write of it that goes through
+/// `hooks` is announced to every server's ingest.
+fn announced_telemetry_config(
+    datastores: &Datastores,
+    hooks: &mut PgHookRegistry,
+) -> Result<Arc<TelemetryConfigVersions>, HookRegistryError> {
+    let versions = Arc::new(TelemetryConfigVersions::new(
+        Some(datastores.cache_backend()),
+        Some(datastores.pubsub_backend()),
+        Arc::new(SystemClock) as Arc<dyn CacheClock>,
+    ));
+    telemetry_config::announce_writes(hooks, &versions)?;
+    Ok(versions)
+}
+
 /// The app's database layer: the config every `PgService` is built from,
 /// and the service the app's stores share.
 #[derive(Debug, Clone)]
@@ -917,6 +950,9 @@ pub struct AppDatabase {
     pub(super) licensing: LicensingRelay,
     pub(super) enterprise_features: Arc<dyn ou_db_pg::enterprise_features::EnterpriseFeatures>,
     pub(super) billing_provider: BillingProviderRelay,
+    /// What recharges a project's balances for whoever asked: filled once OneUptime AI, which
+    /// recharges the AI credits, is built, where the server bills its projects.
+    pub(super) balance_recharges: BalanceRechargesRelay,
     pub(super) workspace_messaging: WorkspaceMessagingRelay,
     /// What counts and sends a new private user's invitation: filled once the identity routes,
     /// whose mail and counts it uses, are built.
@@ -1003,12 +1039,14 @@ impl AppDatabase {
         );
         let subscription_plans = subscription_plans_from_env(env, env_names);
         let billing_provider: Arc<dyn BillingProvider> = Arc::new(billing_relay.clone());
+        let balance_recharges = BalanceRechargesRelay::default();
         let saas_analytics = Arc::new(SaasAnalytics::from_env(env, module.is_some()));
         let project_billing = ProjectBillingConfig {
             billing_enabled,
             billing_settings: billing_settings.clone(),
             subscription_plans: subscription_plans.clone(),
             billing_provider: Some(Arc::clone(&billing_provider)),
+            balance_recharges: balance_recharges.clone(),
             cache: Some(datastores.cache_backend()),
             pool: Some(datastores.postgres.clone()),
             saas_analytics: Arc::clone(&saas_analytics),
@@ -1066,13 +1104,7 @@ impl AppDatabase {
             crate::trial_features::register_trial_feature_hooks(&mut hooks, &trial_gate)?;
         }
         enterprise::register_model_hooks(module, &mut hooks)?;
-        // Every write of what ingest reads of a project is announced to every server's ingest.
-        let telemetry_config = Arc::new(TelemetryConfigVersions::new(
-            Some(datastores.cache_backend()),
-            Some(datastores.pubsub_backend()),
-            Arc::new(SystemClock) as Arc<dyn CacheClock>,
-        ));
-        telemetry_config::announce_writes(&mut hooks, &telemetry_config)?;
+        let telemetry_config = announced_telemetry_config(datastores, &mut hooks)?;
         let realtime_model_emitter = Arc::new(RealtimeModelEventEmitter::new(&bus));
         let realtime_emitter: Arc<dyn RealtimeEventEmitter> =
             Arc::clone(&realtime_model_emitter) as Arc<dyn RealtimeEventEmitter>;
@@ -1255,6 +1287,7 @@ impl AppDatabase {
             licensing,
             enterprise_features,
             billing_provider: billing_relay,
+            balance_recharges,
             workspace_messaging,
             private_user_invitations,
             status_page_subscriber_messages,
@@ -1409,6 +1442,12 @@ impl AppDatabase {
         self.billing_provider.inner.read().clone()
     }
 
+    /// Where the project's hooks and the core routes find what recharges a balance for whoever
+    /// asked, for [`crate::balance_recharges`] to fill.
+    pub(crate) fn balance_recharges(&self) -> BalanceRechargesRelay {
+        self.balance_recharges.clone()
+    }
+
     /// Hands the project's AI service to the model hooks: a new incident's or alert's
     /// automatic investigation asks it whether today's AI budget still lets one be queued.
     pub fn set_project_llm(&self, llm: Arc<dyn ProjectLlm>) {
@@ -1447,8 +1486,9 @@ impl AppDatabase {
     }
 
     /// What tells a record's feed about an on-call run from crates outside `ou-domain-incidents`
-    /// (`ou-notifications`, `ou-monitor`, `ou-ai`, and worker follow-ups): filled by the
-    /// incidents domain or worker bootstrap with the shared [`ou_domain_incidents::paging_feed::PagingFeed`].
+    /// (`ou-notifications`, `ou-monitor`, `ou-ai`, and worker follow-ups), and starts a run they
+    /// wrote or let go of: filled with the incidents domain's
+    /// [`RunTeller`](ou_domain_incidents::policy_runs::run_starter::RunTeller).
     pub fn on_call_run_feed(&self) -> OnCallRunFeedRelay {
         self.relays.on_call_run_feed.clone()
     }
@@ -1457,6 +1497,12 @@ impl AppDatabase {
     /// undelivered to the model hooks, which ask it as a page's notification fails.
     pub fn set_undelivered_levels(&self, levels: Arc<UndeliveredLevels>) {
         self.relays.undelivered_levels.fill(levels);
+    }
+
+    /// Hands what pages an on-call run's first level to the model hooks, which start through it
+    /// the runs a record's changes write.
+    pub fn set_run_starter(&self, starter: Arc<RunStarter>) {
+        self.relays.run_starter.fill(starter);
     }
 
     /// Hands the work on incidents' call transcripts to the model hooks: an incident's call that
@@ -1523,6 +1569,7 @@ impl AppDatabase {
                 "tells_on_call_runs",
                 self.relays.on_call_run_feed.get().is_some(),
             ),
+            ("starts_on_call_runs", self.relays.run_starter.is_filled()),
             (
                 "answers_keypads",
                 self.relays.keypad_answers.get().is_some(),

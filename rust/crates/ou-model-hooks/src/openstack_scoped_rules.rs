@@ -18,7 +18,7 @@
 //! Never in the way of the record: if any of this fails, it opens without them.
 
 use crate::alert_feed::ALERT_FEED;
-use crate::feed::{columns, create_feed_item, FeedItem, FeedTable, INDIGO_500};
+use crate::feed::{columns, create_feed_item_once, FeedItem, FeedTable, INDIGO_500};
 use crate::incident_feed::INCIDENT_FEED;
 use crate::js;
 use crate::resource_rules::{
@@ -474,7 +474,7 @@ async fn try_finish(
         let Some(said) = said else {
             continue;
         };
-        create_feed_item(
+        create_feed_item_once(
             service,
             record.feed(),
             FeedItem {

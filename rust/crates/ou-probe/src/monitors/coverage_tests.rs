@@ -246,8 +246,7 @@ async fn monitors_d5_covers_status_page_provider_dispatch_refusals_and_fallbacks
     let mk_cfg = |path: &str, provider: ExternalStatusPageProviderType| ExternalStatusPageConfig {
         url: format!("http://127.0.0.1:{port}{path}"),
         provider,
-        component_group_name: None,
-        component_names: Vec::new(),
+        scope: PageScope::default(),
         timeout: Duration::from_secs(2),
         ssrf_policy: ssrf.clone(),
         trusted_cas: TrustedCas::default(),

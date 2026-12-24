@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::Utc;
+use ou_billing::payment_not_completed_message;
 use ou_cache::{
     AtomicCacheBackend, CacheBackend, DistributedLock, LockLease, RenewableLockGuard,
     RenewableLockOptions,
@@ -54,11 +55,6 @@ pub const BILLING_NOT_ENABLED_MESSAGE: &str = "Billing is not enabled";
 
 /// A card recharge of a project without a payment method.
 pub const NO_PAYMENT_METHODS_MESSAGE: &str = "No payment methods found for the project. Please add a payment method in Project Settings to continue.";
-
-/// What is said when the payment provider refused and gave no words of its own
-/// (`PAYMENT_PROVIDER_REFUSED_MESSAGE`).
-pub const PAYMENT_PROVIDER_REFUSED_MESSAGE: &str =
-    "The payment provider did not accept this payment.";
 
 /// The invoice item a card recharge is billed as.
 pub const AI_BALANCE_RECHARGE_ITEM: &str = "AI Balance Recharge";
@@ -165,20 +161,7 @@ impl ChargeError {
     /// the provider's refusal in its words, with where to put the payment method right.
     fn for_who_asked(self) -> DbError {
         match self {
-            Self::Refused(words) => {
-                let words = words.trim();
-                let words = if words.is_empty() {
-                    PAYMENT_PROVIDER_REFUSED_MESSAGE
-                } else {
-                    words
-                };
-                let sentence = if words.ends_with(['.', '!', '?']) {
-                    words.to_string()
-                } else {
-                    format!("{words}.")
-                };
-                DbError::BadData(format!("Your payment could not be completed: {sentence} Please update your payment method in Project Settings > Billing and Invoices > Billing and try again."))
-            }
+            Self::Refused(words) => DbError::BadData(payment_not_completed_message(&words)),
             Self::Failed(error) => error,
         }
     }

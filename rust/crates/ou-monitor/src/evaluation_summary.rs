@@ -188,6 +188,27 @@ impl MonitorEvaluationSummary {
         )
     }
 
+    /// The summary of a check that OneUptime failed to evaluate, however often it tried.
+    pub(crate) fn given_up(evaluated_at: DateTime<Utc>) -> Self {
+        Self::not_evaluated(
+            evaluated_at,
+            "Not evaluated: OneUptime failed to evaluate this check",
+            "Something went wrong on the OneUptime server each time it tried to evaluate this check, so it was given up and opened or resolved nothing. The next check is evaluated as usual. The server's own log says what went wrong.",
+        )
+    }
+
+    /// The summary of a check that its probe could not run, which is `why`: it says nothing of
+    /// the monitor.
+    pub(crate) fn not_run(evaluated_at: DateTime<Utc>, why: &str) -> Self {
+        Self::not_evaluated(
+            evaluated_at,
+            "Not evaluated: the probe could not run this check",
+            &format!(
+                "{why} This check opened and resolved nothing, and the monitor keeps its status."
+            ),
+        )
+    }
+
     /// Creates a `not-evaluated` summary matching Node's `MonitorNotEvaluated.getEvent`
     /// (`getNotEvaluatedWords`) for a paused monitor (`PauseReason`).
     pub fn not_evaluated_for_pause(evaluated_at: DateTime<Utc>, reason: PauseReason) -> Self {

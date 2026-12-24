@@ -818,6 +818,7 @@ async fn opens_and_resolves_records_as_node_does() -> TestResult {
                 criteria_id: met,
                 root_cause,
                 series_resolved_explicitly: false,
+                status_is_decided: false,
             };
             let resolution = records.resolve_open(kind, resolving).await;
             match resolution {
@@ -930,7 +931,7 @@ async fn opens_and_resolves_records_as_node_does() -> TestResult {
 }
 
 /// A check of the fixture's monitor `monitor_id`, as the fixture's probe made it.
-fn check_of(
+pub(super) fn check_of(
     node: &Node,
     monitor_id: Uuid,
     online: bool,
@@ -1628,6 +1629,7 @@ async fn a_resolve_another_evaluation_won_is_left_as_node_leaves_it() -> TestRes
         criteria_id: Some(online.as_str()),
         root_cause: "Back",
         series_resolved_explicitly: false,
+        status_is_decided: false,
     };
     let resolve = |kind: RecordKind| records.resolve_open(kind, resolving);
 

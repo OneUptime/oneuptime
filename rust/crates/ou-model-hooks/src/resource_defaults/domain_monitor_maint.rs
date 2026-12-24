@@ -2,14 +2,20 @@
 
 use super::monitor_lifecycle_helpers::{
     apply_update_provenance_and_tie_source, delete_status_page_resources_of_monitors,
-    extract_monitor_step_ids, find_bound_network_device_ids, is_telemetry_monitor, lifts_a_pause,
-    make_due_now_for_monitors, prune_stale_last_monitoring_log_entries,
-    refresh_bound_network_devices_after_monitor_delete, reschedule_telemetry_monitor,
-    stamp_create_provenance_and_tie_source, update_next_ping_at_for_monitor,
-    validate_and_normalize_monitoring_interval, validate_incoming_email_custom_local_part_create,
-    validate_incoming_email_custom_local_part_update,
+    extract_monitor_step_ids, find_bound_network_device_ids, is_telemetry_monitor, is_written,
+    lifts_a_pause, make_due_now_for_monitors, prune_stale_last_monitoring_log_entries,
+    reschedule_telemetry_monitor, stamp_create_provenance_and_tie_source,
+    update_next_ping_at_for_monitor, validate_and_normalize_monitoring_interval,
+    validate_incoming_email_custom_local_part_create,
+    validate_incoming_email_custom_local_part_update, MONITOR_TEMPLATE_RELATION_KEYS,
 };
 use super::*;
+use crate::network_device_status::{restamp_monitor_backed_devices, MonitorBacked};
+use crate::saved_monitor_steps::{
+    complete_steps, hold_active_hours_of_monitor, only_one, project_of, stored_steps_of_one,
+    written_steps, WrittenFor,
+};
+use ou_db_pg::PgService;
 
 // ============================================================================
 // DomainHooks
@@ -400,6 +406,46 @@ impl MonitorHooks {
     }
 }
 
+/// The template a write links a monitor to; none when it links it to none, or says nothing.
+fn written_template(data: &PgRow) -> Result<Option<String>, DbError> {
+    relation_id::read_consistent(data, MONITOR_TEMPLATE_RELATION_KEYS, "Monitor Template")
+}
+
+/// Completes the steps an update gives the monitors it matches (`MonitorService.onBeforeUpdate`).
+async fn complete_written_steps(
+    ctx: HookContext<'_>,
+    update_by: &mut UpdateBy,
+    matched: &[PgRow],
+) -> Result<(), DbError> {
+    let written_type = extract_str(update_by.data.get("monitorType"));
+    let writes_template = is_written(&update_by.data, MONITOR_TEMPLATE_RELATION_KEYS);
+    let written_template = written_template(&update_by.data)?;
+    let Some(steps) = written_steps(&mut update_by.data) else {
+        return Ok(());
+    };
+    let project_id = only_one(matched.iter().filter_map(project_of));
+    let monitor_type = only_one(matched.iter().filter_map(|monitor| {
+        let stored = || extract_str(monitor.get("monitorType"));
+        written_type.clone().or_else(stored)
+    }));
+    let written_for = WrittenFor {
+        project_id: project_id.as_deref(),
+        monitor_type: monitor_type.as_deref(),
+        stored: stored_steps_of_one(matched),
+    };
+    complete_steps(ctx.service, steps, written_for).await?;
+    for monitor in matched {
+        let template_id = if writes_template {
+            written_template.clone()
+        } else {
+            monitor.get("monitorTemplateId").and_then(relation_id::read)
+        };
+        let stored = monitor.get("monitorSteps");
+        hold_active_hours_of_monitor(ctx.service, steps, stored, template_id.as_deref()).await?;
+    }
+    Ok(())
+}
+
 /// The monitors an update writes the name, the description or the labels of, as they were
 /// before it: what their "Monitor Updated" entries compare them with.
 #[derive(Debug, Clone)]
@@ -412,8 +458,8 @@ pub(super) struct EditedMonitors {
 pub const MONITOR_DELETED_IN_ITS_CHANNELS: &str =
     "🗑️ This monitor is deleted. The channel is being archived.";
 
-pub(super) async fn find_default_operational_status_id(
-    ctx: HookContext<'_>,
+pub(crate) async fn find_default_operational_status_id(
+    service: &PgService,
     project_id: &str,
 ) -> Result<Option<String>, DbError> {
     let Some(status_table) = find_table("MonitorStatus") else {
@@ -430,8 +476,7 @@ pub(super) async fn find_default_operational_status_id(
     let mut sort = Map::new();
     sort.insert("priority".to_string(), Value::String("ASC".to_string()));
     sort.insert("createdAt".to_string(), Value::String("ASC".to_string()));
-    let found = ctx
-        .service
+    let found = service
         .find_by(
             status_table,
             query,
@@ -735,7 +780,7 @@ impl ModelHooks for MonitorHooks {
             );
         }
 
-        let operational_status_id = find_default_operational_status_id(ctx, &project_id)
+        let operational_status_id = find_default_operational_status_id(ctx.service, &project_id)
             .await?
             .ok_or_else(|| {
                 DbError::BadData(
@@ -754,10 +799,15 @@ impl ModelHooks for MonitorHooks {
         // Terraform's `MonitorStepsSchemaAttribute`, which documents that the
         // server adds no steps of its own) may create a non-Manual monitor
         // first and add its steps/criteria later via update or the Dashboard.
-        if let Some(steps) = create_by.data.get_mut("monitorSteps") {
-            if !steps.is_null() {
-                assign_monitor_steps_ids(steps, None, Some(&operational_status_id));
-            }
+        let template_id = written_template(&create_by.data)?;
+        if let Some(steps) = written_steps(&mut create_by.data) {
+            let written_for = WrittenFor {
+                project_id: Some(&project_id),
+                monitor_type: Some(&monitor_type),
+                stored: None,
+            };
+            complete_steps(ctx.service, steps, written_for).await?;
+            hold_active_hours_of_monitor(ctx.service, steps, None, template_id.as_deref()).await?;
         }
 
         // Manual monitors are measured immediately upon creation (`MonitorFirstMeasured`).
@@ -869,36 +919,16 @@ impl ModelHooks for MonitorHooks {
         select.insert("_id".to_string(), Value::Bool(true));
         select.insert("projectId".to_string(), Value::Bool(true));
         if writes_steps {
-            select.insert("monitorSteps".to_string(), Value::Bool(true));
+            for column in ["monitorSteps", "monitorType", "monitorTemplateId"] {
+                select.insert(column.to_string(), Value::Bool(true));
+            }
         }
         let matched = ctx
             .service
             .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
             .await?;
         if writes_steps {
-            let stored_steps = if matched.len() == 1 {
-                matched[0].get("monitorSteps").cloned()
-            } else {
-                None
-            };
-            let project_ids: HashSet<String> = matched
-                .iter()
-                .filter_map(|row| row.get("projectId").and_then(ou_db_pg::relation_id::read))
-                .collect();
-            let single_project_id = if project_ids.len() == 1 {
-                project_ids.into_iter().next()
-            } else if project_ids.is_empty() {
-                update_by.props.normalized_tenant_id()
-            } else {
-                None
-            };
-            let fallback_status = match single_project_id.as_deref() {
-                Some(pid) => find_default_operational_status_id(ctx, pid).await?,
-                None => None,
-            };
-            if let Some(steps) = update_by.data.get_mut("monitorSteps") {
-                assign_monitor_steps_ids(steps, stored_steps.as_ref(), fallback_status.as_deref());
-            }
+            complete_written_steps(ctx, &mut update_by, &matched).await?;
         }
         if tells {
             return Ok(OnUpdate::with_carry_forward(
@@ -963,13 +993,11 @@ impl ModelHooks for MonitorHooks {
         }
 
         // Capture bound NetworkDevice IDs BEFORE delete clears NetworkDevice.monitorId via ON DELETE SET NULL.
-        let network_device_ids_to_refresh = find_bound_network_device_ids(ctx, &monitor_ids).await;
+        let devices = find_bound_network_device_ids(ctx, &monitor_ids).await;
 
         Ok(OnDelete::with_carry_forward(
             delete_by,
-            CarryForward::new(DeletedMonitorsCarry {
-                network_device_ids_to_refresh,
-            }),
+            CarryForward::new(DeletedMonitorsCarry { devices }),
         ))
     }
 
@@ -979,14 +1007,22 @@ impl ModelHooks for MonitorHooks {
         on_delete: &mut OnDelete,
         _deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        if let Some(carry) = on_delete.carry_forward.take::<DeletedMonitorsCarry>() {
-            if !carry.network_device_ids_to_refresh.is_empty() {
-                refresh_bound_network_devices_after_monitor_delete(
-                    ctx,
-                    self.postgres.as_ref(),
-                    &carry.network_device_ids_to_refresh,
-                )
-                .await;
+        let Some(carry) = on_delete.carry_forward.take::<DeletedMonitorsCarry>() else {
+            return Ok(());
+        };
+        let pool = self
+            .postgres
+            .as_ref()
+            .or_else(|| ctx.service.primary_pool());
+        // A device whose monitor is gone has no status until it is given another.
+        if let (Some(pool), false) = (pool, carry.devices.is_empty()) {
+            let restamped =
+                restamp_monitor_backed_devices(pool, MonitorBacked::Devices(&carry.devices)).await;
+            if let Err(error) = restamped {
+                tracing::error!(
+                    error = %error,
+                    "The network devices of deleted monitors keep the status those had"
+                );
             }
         }
         Ok(())
@@ -1108,7 +1144,8 @@ impl ModelHooks for MonitorHooks {
 
 #[derive(Debug, Clone)]
 struct DeletedMonitorsCarry {
-    network_device_ids_to_refresh: Vec<String>,
+    /// The network devices that were bound to them.
+    devices: Vec<Uuid>,
 }
 
 // ============================================================================
@@ -1276,9 +1313,23 @@ impl ModelHooks for ScheduledMaintenanceHooks {
         else {
             return Ok(created);
         };
+        if on_create.resumed.is_some() {
+            let of_event =
+                Map::from_iter([("scheduledMaintenanceId".to_string(), json!(sm_id.clone()))]);
+            let states = ctx
+                .service
+                .count_by(timeline_table, of_event, Some(1), &root_props(), false)
+                .await?;
+            if states.count > 0 {
+                return Ok(created);
+            }
+        }
 
-        let notify =
-            !js::is_falsy(created.get("shouldStatusPageSubscribersBeNotifiedOnEventCreated"));
+        // The switch as the created event holds it: its column's default when the create did not
+        // write it, as Node reads the row the database returns.
+        let notify = created
+            .get("shouldStatusPageSubscribersBeNotifiedOnEventCreated")
+            .is_none_or(|switch| !js::is_falsy(Some(switch)));
         let status = if notify { "Success" } else { "Pending" };
 
         let mut timeline_data = PgRow::new();

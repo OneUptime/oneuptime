@@ -1348,12 +1348,11 @@ impl PgRunbookStore {
                 }
             }
 
-            let server_id = job.external_mcp_server_id.or_else(|| {
-                job.payload
-                    .get("serverId")
-                    .and_then(Value::as_str)
-                    .and_then(|s| Uuid::parse_str(s.trim()).ok())
-            });
+            let server_id = job
+                .payload
+                .get("serverId")
+                .and_then(Value::as_str)
+                .and_then(|s| Uuid::parse_str(s.trim()).ok());
             let Some(server_id) = server_id else {
                 return Ok(secrets);
             };

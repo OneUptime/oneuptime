@@ -1,7 +1,8 @@
-//! Auto Recharge of a project's SMS and call balance before a message the balance cannot pay
-//! for (#15626), as Node's `NotificationService.rechargeIfBalanceIsLow` ran it: against a real
-//! PostgreSQL, with the payment provider faked, and each SMS sent through the Notification
-//! service's internal send route to a fake Twilio on 127.0.0.1.
+//! Recharging a project's SMS and call balance: by Auto Recharge before a message the balance
+//! cannot pay for (#15626), by hand, and as Auto Recharge is saved (#17139), as Node's
+//! `NotificationService` did it: against a real PostgreSQL, with the payment provider faked, and
+//! each SMS sent through the Notification service's internal send route to a fake Twilio on
+//! 127.0.0.1.
 //!
 //! - An empty balance with Auto Recharge on is charged once, what Auto Recharge adds, invoiced
 //!   "SMS or Call Balance Recharge", and the SMS goes out, paid from the balance it added.
@@ -10,6 +11,8 @@
 //! - Two messages at once charge the card once.
 //! - A project without a payment method is not charged; one a cloud marketplace bills is
 //!   recharged through the marketplace.
+//! - A recharge by hand is told to the owners, and a message that finds the balance low meanwhile
+//!   charges nothing. One that fails is told to whoever asked, and to nobody else.
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -29,7 +32,7 @@ use ou_billing::{
 use ou_cache::{
     AtomicCacheBackend, CacheBackend, CacheError, DistributedLock, LocalCacheBackend, LockLease,
 };
-use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{DbError, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
 use ou_notifications::email_settings::{
@@ -43,7 +46,8 @@ use ou_notifications::project_messaging::{
 use ou_notifications::router::NotificationRouterState;
 use ou_notifications::slack::SlackClient;
 use ou_notifications::sms_or_call_auto_recharge::{
-    SmsOrCallAutoRecharge, SMS_OR_CALL_BALANCE_RECHARGE_ITEM,
+    AutoRechargeChange, SmsOrCallAutoRecharge, NO_PAYMENT_METHODS_MESSAGE,
+    SMS_OR_CALL_BALANCE_RECHARGE_ITEM,
 };
 use ou_notifications::voice_sms::TwilioClient;
 use ou_testkit::TestPgDatabase;
@@ -63,6 +67,8 @@ const DECLINED: &str = "Your card was declined.";
 
 /// What an SMS costs on these tests' billed server.
 const SMS_COST_CENTS: i32 = 5;
+/// What a call of up to a minute costs.
+const CALL_COST_CENTS: i32 = 7;
 
 /// What the fake payment provider was asked to charge.
 #[derive(Debug, Clone, PartialEq)]
@@ -364,14 +370,14 @@ impl World {
         let project_id = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "Project" (
-                   "_id", "name", "slug", "enableSmsNotifications",
+                   "_id", "name", "slug", "enableSmsNotifications", "enableCallNotifications",
                    "smsOrCallCurrentBalanceInUSDCents", "enableAutoRechargeSmsOrCallBalance",
                    "autoRechargeSmsOrCallByBalanceInUSD",
                    "autoRechargeSmsOrCallWhenCurrentBalanceFallsInUSD",
                    "paymentProviderCustomerId", "billingMarketplace", "sendInvoicesByEmail",
                    "financeAccountingEmail", "createdOwnerName", "createdOwnerEmail",
                    "lowCallAndSMSBalanceNotificationSentToOwners", "version"
-               ) VALUES ($1, 'Acme', $2, TRUE, $3, TRUE, 25, 10, $4, $5, TRUE,
+               ) VALUES ($1, 'Acme', $2, TRUE, TRUE, $3, TRUE, 25, 10, $4, $5, TRUE,
                          'Finance@Acme.test; ap@acme.test', 'Jane Doe', 'jane@acme.test',
                          TRUE, 1)"#,
         )
@@ -433,6 +439,7 @@ impl World {
             true,
             MessagingCostConfig {
                 sms_default_cents: SMS_COST_CENTS,
+                call_default_cents_per_min: CALL_COST_CENTS,
                 ..MessagingCostConfig::default()
             },
         );
@@ -474,7 +481,19 @@ impl World {
         Ok(())
     }
 
-    /// The SMS that reached Twilio.
+    /// Places a call of the project through the internal send route.
+    async fn call(&self) -> Result<(), BoxError> {
+        let call = json!({
+            "to": TO,
+            "steps": [{ "type": "say", "message": "Checkout API is down" }],
+            "projectId": self.project_id,
+        });
+        let reply = post_json(&self.app, "/call/make-call", &call).await?;
+        assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.json());
+        Ok(())
+    }
+
+    /// The SMS and calls that reached Twilio.
     fn sent(&self) -> usize {
         self.twilio.requests().len()
     }
@@ -527,6 +546,33 @@ impl World {
             .filter(|email| email.to == OWNER)
             .map(|email| (email.subject, email.html))
             .collect()
+    }
+
+    /// The emails the owners were sent, once `expected` of them sent in the background arrived.
+    async fn owner_emails_sent(&self, expected: usize) -> Vec<(String, String)> {
+        for _ in 0..100 {
+            if self.owner_emails().len() >= expected {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        self.owner_emails()
+    }
+
+    /// Recharges the balance by hand.
+    async fn recharge(&self, amount_in_usd: f64) -> Result<i32, DbError> {
+        self.auto_recharge
+            .inner
+            .recharge_balance(self.project_id, amount_in_usd)
+            .await
+    }
+
+    /// Recharges the balance as somebody saves Auto Recharge as `change`.
+    async fn save(&self, change: AutoRechargeChange) -> Result<i32, DbError> {
+        self.auto_recharge
+            .inner
+            .recharge_as_saved(self.project_id, &change)
+            .await
     }
 
     /// The operator's Slack messages, once the refill notice posted in the background arrived.
@@ -775,27 +821,35 @@ async fn a_project_without_a_payment_method_is_not_charged_and_its_owners_are_to
 }
 
 /// A project a cloud marketplace bills has the recharge billed through the marketplace, as Auto
-/// Recharge's, and no card is charged; the SMS goes out on the balance it added.
+/// Recharge's, and no card is charged; the SMS, or the call, goes out on the balance it added.
 #[tokio::test]
 async fn a_project_a_cloud_marketplace_bills_is_recharged_through_it() -> TestResult {
-    let Some(world) = World::start(0, Billed::ThroughAwsMarketplace).await? else {
-        return Ok(());
-    };
+    for is_call in [false, true] {
+        let Some(world) = World::start(0, Billed::ThroughAwsMarketplace).await? else {
+            return Ok(());
+        };
 
-    world.sms().await?;
+        let cost_cents = if is_call {
+            world.call().await?;
+            CALL_COST_CENTS
+        } else {
+            world.sms().await?;
+            SMS_COST_CENTS
+        };
 
-    assert_eq!(
-        world.payments.marketplace.lock().clone(),
-        vec![MarketplaceTopUp {
-            project_id: world.project_id.to_string(),
-            balance_type: MarketplaceBalanceType::SmsOrCall,
-            amount_in_usd: 25.0,
-            is_automatic: true,
-        }]
-    );
-    assert_eq!(world.payments.tries(), 0, "no card is charged");
-    assert_eq!(world.sent(), 1);
-    assert_eq!(world.balance().await?, 2500 - SMS_COST_CENTS);
+        assert_eq!(
+            world.payments.marketplace.lock().clone(),
+            vec![MarketplaceTopUp {
+                project_id: world.project_id.to_string(),
+                balance_type: MarketplaceBalanceType::SmsOrCall,
+                amount_in_usd: 25.0,
+                is_automatic: true,
+            }]
+        );
+        assert_eq!(world.payments.tries(), 0, "no card is charged");
+        assert_eq!(world.sent(), 1);
+        assert_eq!(world.balance().await?, 2500 - cost_cents);
+    }
     Ok(())
 }
 
@@ -837,6 +891,196 @@ async fn without_auto_recharge_registered_an_empty_balance_holds_the_sms_back() 
     assert_eq!(world.sent(), 0);
     assert_eq!(world.payments.tries(), 0);
     assert_eq!(world.sms_statuses().await?, vec!["Low Balance".to_string()]);
+    Ok(())
+}
+
+/// A recharge by hand charges the card the amount asked for, whatever the balance is, and emails
+/// the owners what was added and what the balance is now: for most projects that email is the only
+/// sign that the card was charged. One a cloud marketplace bills says so.
+#[tokio::test]
+async fn a_recharge_by_hand_charges_the_card_and_is_told_to_the_owners() -> TestResult {
+    for billed in [Billed::OnItsCard, Billed::ThroughAwsMarketplace] {
+        let Some(world) = World::start(1250, billed).await? else {
+            return Ok(());
+        };
+        sqlx::query(r#"UPDATE "Project" SET "name" = 'Acme & Sons' WHERE "_id" = $1"#)
+            .bind(world.project_id)
+            .execute(&world.pool)
+            .await?;
+
+        assert_eq!(world.recharge(20.5).await?, 3300, "{billed:?}");
+
+        assert_eq!(world.balance().await?, 3300);
+        let (cards, marketplace, billed_through) = match billed {
+            Billed::OnItsCard => (vec![20.5], vec![], ""),
+            Billed::ThroughAwsMarketplace => (
+                vec![],
+                vec![(20.5, false)],
+                " It is billed through AWS Marketplace.",
+            ),
+        };
+        let charged: Vec<f64> = world
+            .payments
+            .charged()
+            .iter()
+            .map(|charge| charge.amount_in_usd)
+            .collect();
+        assert_eq!(charged, cards, "{billed:?}");
+        let topped_up: Vec<(f64, bool)> = world
+            .payments
+            .marketplace
+            .lock()
+            .iter()
+            .map(|top_up| (top_up.amount_in_usd, top_up.is_automatic))
+            .collect();
+        assert_eq!(topped_up, marketplace, "{billed:?}");
+        let emails = world.owner_emails_sent(1).await;
+        assert_eq!(emails.len(), 1, "{emails:?}");
+        assert_eq!(
+            emails[0].0,
+            "SMS and Call Recharge Successful for project - Acme & Sons"
+        );
+        let told = format!("We have successfully recharged your SMS and Call balance for project - Acme &amp; Sons by 20.5\u{00A0}USD. Your current balance is 33\u{00A0}USD.{billed_through}");
+        assert!(emails[0].1.contains(&told), "{told}: {}", emails[0].1);
+        assert_eq!(
+            emails[0].1.contains("It is billed through"),
+            billed == Billed::ThroughAwsMarketplace
+        );
+        let slack = world.operator_slack_texts(1).await?;
+        assert!(slack[0].contains("*Recharge Type:* Manual"), "{}", slack[0]);
+    }
+    Ok(())
+}
+
+/// A message that finds the balance used up while somebody recharges it by hand waits for that
+/// recharge, and goes out on what it added: the card is charged once, not by Auto Recharge too.
+#[tokio::test]
+async fn a_message_during_a_recharge_by_hand_charges_nothing() -> TestResult {
+    let Some(world) = World::start(0, Billed::OnItsCard).await? else {
+        return Ok(());
+    };
+    *world.payments.charge_takes.lock() = Duration::from_millis(500);
+
+    let message = async {
+        while world.payments.tries() == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        world.sms().await
+    };
+    let (recharged, sent) = tokio::join!(world.recharge(40.0), message);
+    sent?;
+
+    assert_eq!(recharged?, 4000);
+    assert_eq!(world.auto_recharge.asked.load(Ordering::SeqCst), 1);
+    assert_eq!(world.payments.tries(), 1, "charged once");
+    assert_eq!(world.sent(), 1);
+    assert_eq!(world.balance().await?, 4000 - SMS_COST_CENTS);
+    Ok(())
+}
+
+/// Whoever recharges by hand, or saves Auto Recharge while the balance is low, reads there why the
+/// payment failed and where to change the card. Nothing is added, nobody else is told, and Auto
+/// Recharge does not wait an hour for it: the next message tries the card itself.
+#[tokio::test]
+async fn whoever_asked_reads_why_the_recharge_failed_and_nobody_else_is_told() -> TestResult {
+    let Some(world) = World::start(0, Billed::OnItsCard).await? else {
+        return Ok(());
+    };
+    let as_it_is = AutoRechargeChange::default();
+    let refused = |words: &str| Err(DbError::BadData(words.to_string()));
+
+    *world.payments.declines.lock() = Some(DECLINED.to_string());
+    let declined = "Your payment could not be completed: Your card was declined. Please update your payment method in Project Settings > Billing and Invoices > Billing and try again.";
+    assert_eq!(world.recharge(20.0).await, refused(declined));
+    assert_eq!(world.save(as_it_is).await, refused(declined));
+    assert_eq!(world.payments.tries(), 2);
+
+    *world.payments.has_payment_method.lock() = false;
+    assert_eq!(
+        world.recharge(20.0).await,
+        refused(NO_PAYMENT_METHODS_MESSAGE)
+    );
+    assert_eq!(
+        world.save(as_it_is).await,
+        refused(NO_PAYMENT_METHODS_MESSAGE)
+    );
+    assert_eq!(world.payments.tries(), 2);
+    let nobody = &world.auto_recharge.inner;
+    assert_eq!(
+        nobody.recharge_balance(Uuid::new_v4(), 20.0).await,
+        refused("Project not found")
+    );
+
+    assert_eq!(world.balance().await?, 0);
+    assert_eq!(world.failure_remembered().await?, None);
+    assert!(world.owner_emails().is_empty());
+    assert!(!world.owner_notice_flags().await?.1);
+
+    *world.payments.declines.lock() = None;
+    *world.payments.has_payment_method.lock() = true;
+    world.sms().await?;
+    assert_eq!(world.sent(), 1);
+    assert_eq!(world.balance().await?, 2500 - SMS_COST_CENTS);
+    Ok(())
+}
+
+/// Saving Auto Recharge recharges a balance below what is saved, at once and by what is saved,
+/// also when a charge failed within the hour. Two saves at once charge once, a balance at it is
+/// left alone, and the owners are not emailed about what one of them just saved.
+#[tokio::test]
+async fn saving_auto_recharge_recharges_a_low_balance_once_and_at_once() -> TestResult {
+    let Some(world) = World::start(1500, Billed::OnItsCard).await? else {
+        return Ok(());
+    };
+    // It recharges at 10 USD as it is, so nothing is due before the save.
+    assert_eq!(world.save(AutoRechargeChange::default()).await?, 1500);
+    world
+        .cache
+        .set(
+            &SmsOrCallAutoRecharge::failure_key(world.project_id),
+            "2026-12-24T10:00:00.000Z".to_string(),
+            Duration::from_secs(3600),
+        )
+        .await?;
+    *world.payments.charge_takes.lock() = Duration::from_millis(300);
+
+    let change = AutoRechargeChange {
+        recharge_by_in_usd: Some(50),
+        when_balance_falls_to_in_usd: Some(20),
+    };
+    let (first, second) = tokio::join!(world.save(change), world.save(change));
+
+    assert_eq!((first?, second?), (6500, 6500));
+    let charged: Vec<f64> = world
+        .payments
+        .charged()
+        .iter()
+        .map(|charge| charge.amount_in_usd)
+        .collect();
+    assert_eq!(charged, vec![50.0], "charged once, by what is saved");
+    assert_eq!(world.balance().await?, 6500);
+    assert_eq!(world.failure_remembered().await?, None, "the card works");
+
+    // A cloud marketplace bills it as asked for, too.
+    sqlx::query(r#"UPDATE "Project" SET "billingMarketplace" = 'Azure' WHERE "_id" = $1"#)
+        .bind(world.project_id)
+        .execute(&world.pool)
+        .await?;
+    let change = AutoRechargeChange {
+        recharge_by_in_usd: None,
+        when_balance_falls_to_in_usd: Some(66),
+    };
+    assert_eq!(world.save(change).await?, 9000);
+    let topped_up = world.payments.marketplace.lock().clone();
+    assert_eq!(topped_up.len(), 1);
+    assert!(!topped_up[0].is_automatic);
+    assert_eq!(world.payments.tries(), 1);
+    world.operator_slack_texts(2).await?;
+    assert!(
+        world.owner_emails().is_empty(),
+        "{:?}",
+        world.owner_emails()
+    );
     Ok(())
 }
 
@@ -933,11 +1177,22 @@ async fn auto_recharge_degraded_lock_cache_missing_project_and_error_paths() -> 
     assert_eq!(ar.recharge_if_balance_is_low(world.project_id).await?, 0);
     assert_eq!(world.payments.tries(), 0);
 
+    //    Nor does somebody who saves Auto Recharge: two saves could each charge the card.
+    let saved = AutoRechargeChange::default();
+    assert_eq!(ar.recharge_as_saved(world.project_id, &saved).await?, 0);
+    assert_eq!(world.payments.tries(), 0);
+
     // 4. Lock acquire succeeds + release fails + cache get/set/delete fail + Slack webhook fails:
     //    recharge still succeeds and credits the project!
     faulty.lock_mode.store(2, Ordering::SeqCst);
     let new_bal = ar.recharge_if_balance_is_low(world.project_id).await?;
     assert_eq!(new_bal, 2500);
+
+    //    Somebody who recharges by hand is charged without the lock: they asked for it once, and
+    //    read whether it worked.
+    faulty.lock_mode.store(1, Ordering::SeqCst);
+    assert_eq!(ar.recharge_balance(world.project_id, 20.0).await?, 4500);
+    faulty.lock_mode.store(2, Ordering::SeqCst);
 
     // 5. Lower balance again, set declined card + cache/notices failures -> remembers failure & handles owner mail without mail service
     sqlx::query(r#"UPDATE "Project" SET "smsOrCallCurrentBalanceInUSDCents" = 0 WHERE "_id" = $1"#)

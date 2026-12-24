@@ -36,6 +36,7 @@ use chrono::Utc;
 use chrono::{DateTime, NaiveDate, NaiveDateTime};
 #[cfg(test)]
 use delivery::paged_record;
+use delivery::NotificationToSend;
 use ou_cache::CacheBackend;
 use ou_config::escape::escape_html;
 use ou_config::EnvSource;
@@ -65,6 +66,7 @@ use ou_runtime::app_metrics::notification::TriggerType;
 use ou_workers::user_notifications::{ChannelDispatcher, NotificationAbout, SendResultObserver};
 use rand::Rng;
 use serde_json::{json, Map};
+use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -172,8 +174,16 @@ impl fmt::Debug for LiveNotificationDispatcher {
 struct PlannedPageDeliveries<'a> {
     opted_out: bool,
     has_delayed_or_repeating_rules: bool,
-    claimed_keys: Vec<String>,
-    planned: Vec<(Option<Uuid>, Option<String>, &'a DispatchTargetMethod)>,
+    due: Vec<DueRule<'a>>,
+}
+
+/// A rule of the person that is due as their page starts, or their fallback, and the methods it
+/// reaches that no rule before it does.
+struct DueRule<'a> {
+    claim: String,
+    rule_id: Option<Uuid>,
+    push_level: Option<String>,
+    methods: Vec<&'a DispatchTargetMethod>,
 }
 
 impl LiveNotificationDispatcher {
@@ -543,27 +553,11 @@ impl LiveNotificationDispatcher {
         exec_uuid: Uuid,
         user_uuid: Uuid,
     ) -> Result<Option<(LoadedPageRow, Option<String>)>, DomainError> {
-        type PageRowTuple = (
-            Uuid,
-            Uuid,
-            Uuid,
-            Uuid,
-            Option<Uuid>,
-            Uuid,
-            Option<Uuid>,
-            String,
-            Option<Uuid>,
-            Option<Uuid>,
-            Option<Uuid>,
-            Option<Uuid>,
-            Option<String>,
-            Option<Uuid>,
-            Option<String>,
-        );
-        let row: Option<PageRowTuple> = sqlx::query_as(
+        let row = sqlx::query(
             r#"SELECT u."_id", u."projectId", u."userId", u."onCallDutyPolicyExecutionLogId",
                       u."onCallDutyPolicyId", u."onCallDutyPolicyExecutionLogTimelineId",
-                      u."onCallDutyPolicyEscalationRuleId", u."userNotificationEventType",
+                      u."onCallDutyPolicyEscalationRuleId", u."userBelongsToTeamId",
+                      u."onCallDutyScheduleId", u."userNotificationEventType",
                       u."triggeredByIncidentId", u."triggeredByAlertId",
                       u."triggeredByIncidentEpisodeId", u."triggeredByAlertEpisodeId",
                       e."testPageRecordKind", e."testPageSeverityId", u."status"
@@ -583,28 +577,9 @@ impl LiveNotificationDispatcher {
         .fetch_optional(&self.pool)
         .await
         .map_err(pg_err("live_notifications"))?;
-
-        Ok(row.map(|r| {
-            let is_test_page = r.7.eq_ignore_ascii_case("Test Page") || r.12.is_some();
-            let page = LoadedPageRow {
-                user_on_call_log_id: r.0,
-                project_id: r.1,
-                user_id: r.2,
-                execution_log_id: r.3,
-                policy_id: r.4,
-                execution_log_timeline_id: r.5,
-                escalation_rule_id: r.6,
-                event_type: r.7,
-                incident_id: r.8,
-                alert_id: r.9,
-                incident_episode_id: r.10,
-                alert_episode_id: r.11,
-                is_test_page,
-                test_page_record_kind: r.12,
-                test_page_severity_id: r.13,
-            };
-            (page, r.14)
-        }))
+        row.map(|row| Ok((page_row_of(&row)?, row.try_get("status")?)))
+            .transpose()
+            .map_err(pg_err("live_notifications"))
     }
 
     async fn plan_page_rule_deliveries<'a>(
@@ -648,8 +623,7 @@ impl LiveNotificationDispatcher {
 
         let mut matched_any_live_rule = false;
         let mut has_delayed_or_repeating_rules = false;
-        let mut claimed_keys: Vec<String> = Vec::new();
-        let mut planned: Vec<(Option<Uuid>, Option<String>, &DispatchTargetMethod)> = Vec::new();
+        let mut due: Vec<DueRule<'a>> = Vec::new();
         let mut seen: HashSet<(DispatchChannel, Uuid)> = HashSet::new();
 
         for rule in &rules {
@@ -668,8 +642,7 @@ impl LiveNotificationDispatcher {
                 return Ok(PlannedPageDeliveries {
                     opted_out: true,
                     has_delayed_or_repeating_rules: false,
-                    claimed_keys: Vec::new(),
-                    planned: Vec::new(),
+                    due: Vec::new(),
                 });
             }
             let candidates = [
@@ -737,12 +710,15 @@ impl LiveNotificationDispatcher {
                 has_delayed_or_repeating_rules = true;
                 continue;
             }
-            for method in live_methods {
-                if seen.insert((method.channel, method.method_id)) {
-                    planned.push((Some(rule_id), push_level.clone(), method));
-                }
-            }
-            claimed_keys.push(rule_id.to_string());
+            due.push(DueRule {
+                claim: rule_id.to_string(),
+                rule_id: Some(rule_id),
+                push_level,
+                methods: live_methods
+                    .into_iter()
+                    .filter(|method| seen.insert((method.channel, method.method_id)))
+                    .collect(),
+            });
         }
 
         // Zero-rule fallback via Node's `choose_fallback_methods` (#14110).
@@ -758,49 +734,20 @@ impl LiveNotificationDispatcher {
                 )
                 .await?;
             if !fallback_targets.is_empty() {
-                claimed_keys.push(FALLBACK_CLAIM_KEY.to_string());
-            }
-            for method in fallback_targets {
-                if seen.insert((method.channel, method.method_id)) {
-                    planned.push((None, None, method));
-                }
+                due.push(DueRule {
+                    claim: FALLBACK_CLAIM_KEY.to_string(),
+                    rule_id: None,
+                    push_level: None,
+                    methods: fallback_targets,
+                });
             }
         }
 
         Ok(PlannedPageDeliveries {
             opted_out: false,
             has_delayed_or_repeating_rules,
-            claimed_keys,
-            planned,
+            due,
         })
-    }
-
-    async fn record_executed_rule_claims(
-        &self,
-        user_on_call_log_id: Uuid,
-        claimed_keys: &[String],
-    ) -> Result<(), DomainError> {
-        let now_str = Utc::now().to_rfc3339();
-        for key in claimed_keys {
-            sqlx::query(
-                r#"UPDATE "UserOnCallLog"
-                   SET "executedNotificationRules" = jsonb_set(
-                         COALESCE("executedNotificationRules", '{}'::jsonb),
-                         ARRAY[$2::text],
-                         to_jsonb($3::text),
-                         TRUE
-                       ),
-                       "updatedAt" = NOW()
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(user_on_call_log_id)
-            .bind(key)
-            .bind(&now_str)
-            .execute(&self.pool)
-            .await
-            .map_err(pg_err("live_notifications"))?;
-        }
-        Ok(())
     }
 }
 
@@ -885,11 +832,7 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
             return Ok(DispatchPageOutcome::Failed);
         }
 
-        // Record executed rule claims + transition UserOnCallLog.status (`Executing` vs `Completed`).
-        self.record_executed_rule_claims(page.user_on_call_log_id, &plan.claimed_keys)
-            .await?;
-
-        if plan.planned.is_empty() {
+        if plan.due.is_empty() {
             if plan.has_delayed_or_repeating_rules {
                 sqlx::query(
                     r#"UPDATE "UserOnCallLog"
@@ -910,62 +853,51 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
             return Ok(DispatchPageOutcome::Failed);
         }
 
-        // 4. Load rich record details once, insert UserOnCallLogTimeline ('Sending'),
-        // deliver via ChannelDispatcher / WebPush / UnifiedPush, and CAS-settle.
-        // Matching Node (`UserOnCallLogService.onCreateSuccess` + `UserNotificationRuleService`):
-        // once a responder has eligible rule(s) or fallback channel(s) and each notification
-        // timeline row is created and handed to the channel transport, `UserOnCallLog` transitions
-        // to `Executing`/`Completed` and `OnCallDutyPolicyExecutionLogTimeline` transitions to
-        // `"Notification Sent"` even if the downstream channel transport (e.g., unconfigured SMTP)
-        // records an error on `UserOnCallLogTimeline` and `EmailLog`.
-        let content = self.load_page_content(&page, message).await;
-        let channel_dispatcher = self.build_channel_dispatcher().await;
-        for (rule_id, push_level, target) in plan.planned {
-            let _ = self
-                .deliver_one_timeline_with_content(
-                    &channel_dispatcher,
-                    &page,
-                    delivery::TimelineDeliveryParams {
-                        content: &content,
-                        rule_id,
-                        target,
-                        push_level_override: push_level.as_deref(),
-                        message,
-                        repeat_number: 0,
-                        is_level_delivery: true,
-                    },
-                )
-                .await?;
+        // 4. Each due rule is claimed with its notifications, and they are sent behind the
+        // pager. Matching Node (`UserOnCallLogService.onCreateSuccess` +
+        // `UserNotificationRuleService`): once a responder's notifications are handed over,
+        // `UserOnCallLog` transitions to `Executing`/`Completed` and
+        // `OnCallDutyPolicyExecutionLogTimeline` to `"Notification Sent"`, whatever their
+        // transports answer: `UserOnCallLogTimeline` and `EmailLog` say so.
+        let to_send = self.page_to_send(&page, message, true).await;
+        let mut has_rules_left = plan.has_delayed_or_repeating_rules;
+        let mut notifications = Vec::new();
+        for rule in plan.due {
+            let of_rule: Vec<NotificationToSend> = rule
+                .methods
+                .into_iter()
+                .map(|method| {
+                    NotificationToSend::new(rule.rule_id, method, rule.push_level.as_deref(), 0)
+                })
+                .collect();
+            match self
+                .write_notifications(&page, Some(&rule.claim), &of_rule)
+                .await
+            {
+                Ok(true) => notifications.extend(of_rule),
+                Ok(false) => {}
+                Err(err) if notifications.is_empty() => return Err(err),
+                // The others go out now, and this one with the job that runs the rules left.
+                Err(err) => {
+                    tracing::error!(
+                        user_on_call_log_id = %page.user_on_call_log_id,
+                        error = %err,
+                        "Could not run a notification rule of a page; the job that runs every minute does"
+                    );
+                    has_rules_left = true;
+                }
+            }
         }
+        self.send_behind(to_send, notifications).await;
 
-        let next_log_status = if plan.has_delayed_or_repeating_rules {
-            UserOnCallPageStatus::Executing.as_str()
-        } else {
-            UserOnCallPageStatus::Completed.as_str()
-        };
-        let next_log_msg = if plan.has_delayed_or_repeating_rules {
-            "Immediate notification rules executed; delayed rules pending."
-        } else {
-            "All notification rules executed."
-        };
-        sqlx::query(
-            r#"UPDATE "UserOnCallLog"
-               SET "status" = $2,
-                   "statusMessage" = $3,
-                   "updatedAt" = NOW()
-               WHERE "_id" = $1
-                 AND "status" IN ('Scheduled', 'Started')
-                 AND "deletedAt" IS NULL"#,
-        )
-        .bind(page.user_on_call_log_id)
-        .bind(next_log_status)
-        .bind(next_log_msg)
-        .execute(&self.pool)
-        .await
-        .map_err(pg_err("live_notifications"))?;
-
-        self.mark_step_sent(page.execution_log_timeline_id).await?;
-
+        // The page went out: a note of it that cannot be written does not send it again.
+        if let Err(err) = self.note_page_sent(&page, has_rules_left).await {
+            tracing::error!(
+                user_on_call_log_id = %page.user_on_call_log_id,
+                error = %err,
+                "Could not note that a page went out"
+            );
+        }
         Ok(DispatchPageOutcome::Sent)
     }
 
@@ -1433,6 +1365,7 @@ impl DispatchChannel {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct DispatchTargetMethod {
     pub(crate) channel: DispatchChannel,
     pub(crate) method_id: Uuid,
@@ -1461,6 +1394,7 @@ impl DispatchTargetMethod {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct LoadedPageRow {
     pub(crate) user_on_call_log_id: Uuid,
     pub(crate) project_id: Uuid,
@@ -1469,6 +1403,10 @@ pub(crate) struct LoadedPageRow {
     pub(crate) policy_id: Option<Uuid>,
     pub(crate) execution_log_timeline_id: Uuid,
     pub(crate) escalation_rule_id: Option<Uuid>,
+    /// The team the person is paged as a member of.
+    pub(crate) team_id: Option<Uuid>,
+    /// The schedule that names them: they are on call in it, or next.
+    pub(crate) schedule_id: Option<Uuid>,
     pub(crate) event_type: String,
     pub(crate) incident_id: Option<Uuid>,
     pub(crate) alert_id: Option<Uuid>,
@@ -1477,6 +1415,32 @@ pub(crate) struct LoadedPageRow {
     pub(crate) is_test_page: bool,
     pub(crate) test_page_record_kind: Option<String>,
     pub(crate) test_page_severity_id: Option<Uuid>,
+}
+
+/// A person's page, read with its run's test columns.
+fn page_row_of(row: &PgRow) -> Result<LoadedPageRow, sqlx::Error> {
+    let event_type: String = row.try_get("userNotificationEventType")?;
+    let test_page_record_kind: Option<String> = row.try_get("testPageRecordKind")?;
+    Ok(LoadedPageRow {
+        user_on_call_log_id: row.try_get("_id")?,
+        project_id: row.try_get("projectId")?,
+        user_id: row.try_get("userId")?,
+        execution_log_id: row.try_get("onCallDutyPolicyExecutionLogId")?,
+        policy_id: row.try_get("onCallDutyPolicyId")?,
+        execution_log_timeline_id: row.try_get("onCallDutyPolicyExecutionLogTimelineId")?,
+        escalation_rule_id: row.try_get("onCallDutyPolicyEscalationRuleId")?,
+        team_id: row.try_get("userBelongsToTeamId")?,
+        schedule_id: row.try_get("onCallDutyScheduleId")?,
+        incident_id: row.try_get("triggeredByIncidentId")?,
+        alert_id: row.try_get("triggeredByAlertId")?,
+        incident_episode_id: row.try_get("triggeredByIncidentEpisodeId")?,
+        alert_episode_id: row.try_get("triggeredByAlertEpisodeId")?,
+        is_test_page: event_type.eq_ignore_ascii_case("Test Page")
+            || test_page_record_kind.is_some(),
+        test_page_record_kind,
+        test_page_severity_id: row.try_get("testPageSeverityId")?,
+        event_type,
+    })
 }
 
 impl LoadedPageRow {
@@ -1595,6 +1559,8 @@ mod tests {
             policy_id: None,
             execution_log_timeline_id: Uuid::nil(),
             escalation_rule_id: None,
+            team_id: None,
+            schedule_id: None,
             event_type: "Incident Created".to_string(),
             incident_id,
             alert_id,

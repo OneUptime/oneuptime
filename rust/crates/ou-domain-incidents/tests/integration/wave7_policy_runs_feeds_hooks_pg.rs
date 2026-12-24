@@ -34,6 +34,7 @@ use ou_db_pg::{
 use ou_domain_incidents::escalation::TriggeredRecordKind;
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
 use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
+use ou_domain_incidents::on_their_way;
 use ou_domain_incidents::paging_feed::effects::PagingFeedDeps;
 use ou_domain_incidents::paging_feed::runs::{
     recover_pending_initial_feed_entry, recover_started_feed_entry_for_escalation,
@@ -731,6 +732,7 @@ async fn wave7_user_on_call_pending_failures_backoff_fallback_and_in_flight_clai
         dispatcher: &failing_dispatcher,
     };
     let rep = execute_pending_user_on_call_logs(deps, now, &|| false).await?;
+    on_their_way::finish().await;
     assert!(rep.failed >= 2, "rep={rep:?}");
     assert!(rep.completed >= 1, "rep={rep:?}");
 
@@ -905,6 +907,7 @@ async fn wave7_execute_pending_failures_backoff_max_tries_and_ai_hold_clear_pg()
     assert!(format!("{deps:?}").contains("ExecutePendingDeps"));
 
     let summary = execute_pending_runs(deps, now, &|| false).await?;
+    on_their_way::finish().await;
     assert!(summary.failed >= 2, "summary={summary:?}");
     assert!(summary.ended >= 1, "summary={summary:?}");
 
@@ -938,6 +941,7 @@ async fn wave7_execute_pending_failures_backoff_max_tries_and_ai_hold_clear_pg()
             run_message_config: &rmc,
         };
         let _ = execute_pending_runs(d2, now + ChronoDuration::minutes(mins), &|| false).await?;
+        on_their_way::finish().await;
     }
 
     let exec_deps = ExecutorDeps::new(
@@ -1692,6 +1696,7 @@ async fn wave7_page_again_failure_record_on_call_backfill_and_digest_pg() -> Tes
         run_message_config: &rmc,
     };
     let _ = page_again_after_ack_timeout(pa_deps, now, &|| false).await?;
+    on_their_way::finish().await;
 
     // record_on_call::reevaluate_waiting_runs_on_record_change across all 4 record kinds!
     for (kind, id) in [

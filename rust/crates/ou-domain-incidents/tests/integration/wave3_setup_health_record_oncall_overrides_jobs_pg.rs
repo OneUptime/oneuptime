@@ -40,7 +40,7 @@ use ou_domain_incidents::paging_feed::PagingFeedDeps;
 use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
 use ou_domain_incidents::record_on_call::{
     on_record_state_changed, reevaluate_waiting_runs_on_record_change_with_feed,
-    schedule_on_call_policies_for_record_at,
+    schedule_on_call_policies_for_record_at, RecordStateChange,
 };
 use ou_domain_incidents::register_executors;
 use ou_domain_incidents::setup_health::SetupHealthSettings;
@@ -1241,9 +1241,11 @@ async fn record_on_call_rules_criteria_legacy_observers_holds_state_change_and_r
     )
     .await?;
     assert_eq!(
-        released, 1,
+        released.len(),
+        1,
         "only the non-on-call-hours Waiting run should be released"
     );
+    assert!(!released.contains(&waiting_hours_log));
 
     let (rel_status, rel_ai_hold, early_reason): (String, Option<String>, Option<String>) =
         sqlx::query_as(
@@ -1266,11 +1268,13 @@ async fn record_on_call_rules_criteria_legacy_observers_holds_state_change_and_r
     on_record_state_changed(
         &pool,
         Some(feed_deps),
-        TriggeredRecordKind::Incident,
-        project,
-        inc_id,
-        "IncidentState",
-        inc_ack,
+        RecordStateChange {
+            kind: TriggeredRecordKind::Incident,
+            project_id: project,
+            record_id: inc_id,
+            state_id: inc_ack,
+            previous_state_id: Some(inc_open),
+        },
         now,
     )
     .await?;
@@ -1286,11 +1290,13 @@ async fn record_on_call_rules_criteria_legacy_observers_holds_state_change_and_r
     on_record_state_changed(
         &pool,
         Some(feed_deps),
-        TriggeredRecordKind::Incident,
-        project,
-        inc_id,
-        "IncidentState",
-        inc_open,
+        RecordStateChange {
+            kind: TriggeredRecordKind::Incident,
+            project_id: project,
+            record_id: inc_id,
+            state_id: inc_open,
+            previous_state_id: Some(inc_ack),
+        },
         now + Duration::minutes(1),
     )
     .await?;
@@ -1306,11 +1312,13 @@ async fn record_on_call_rules_criteria_legacy_observers_holds_state_change_and_r
     on_record_state_changed(
         &pool,
         Some(feed_deps),
-        TriggeredRecordKind::Incident,
-        project,
-        inc_id,
-        "IncidentState",
-        inc_res,
+        RecordStateChange {
+            kind: TriggeredRecordKind::Incident,
+            project_id: project,
+            record_id: inc_id,
+            state_id: inc_res,
+            previous_state_id: Some(inc_open),
+        },
         now + Duration::minutes(2),
     )
     .await?;

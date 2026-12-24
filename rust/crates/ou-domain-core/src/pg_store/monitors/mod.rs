@@ -435,8 +435,8 @@ impl MonitorStore for PgCoreStore {
         monitor_id: &str,
     ) -> Result<Option<MonitorStatusTimelineRow>, DomainError> {
         let row = sqlx::query(timeline_of_monitor!(
-            r#"COALESCE(t."startsAt", t."createdAt") DESC, t."createdAt" DESC, t."_id" DESC
-               LIMIT 1"#
+            r#"(t."endsAt" IS NULL) DESC, COALESCE(t."startsAt", t."createdAt") DESC,
+               t."createdAt" DESC, t."_id" DESC LIMIT 1"#
         ))
         .bind(id_of(monitor_id))
         .fetch_optional(&self.pool)
@@ -456,8 +456,9 @@ impl MonitorStore for PgCoreStore {
         let monitor = required_id(&row.monitor_id)?;
         let mut tx = self.pool.begin().await.map_err(failed)?;
         sqlx::query(
-            r#"UPDATE "MonitorStatusTimeline" SET "endsAt" = $2, "version" = "version" + 1,
-               "updatedAt" = now() WHERE "_id" = $1 AND "monitorId" = $3"#,
+            r#"UPDATE "MonitorStatusTimeline" SET "endsAt" = GREATEST("startsAt", $2),
+               "version" = "version" + 1, "updatedAt" = now()
+               WHERE "_id" = $1 AND "monitorId" = $3"#,
         )
         .bind(ends.and_then(id_of))
         .bind(at(row.starts_at_ms))

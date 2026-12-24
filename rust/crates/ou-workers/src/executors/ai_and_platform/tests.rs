@@ -2,6 +2,7 @@ use super::*;
 use crate::catalog::find_job_spec;
 use crate::execution::{DeadlineReason, JobDeadline};
 use crate::test_helpers::seed_row;
+use chrono::SecondsFormat;
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use std::sync::Arc;
@@ -506,7 +507,7 @@ async fn live_runbooks_workflows_presented_keys_and_domain_crate_refusals() -> T
                 "runbookNameSnapshot": "DueRB",
                 "status": "Scheduled",
                 "requeueCount": 0,
-                "createdAt": now - ChronoDuration::minutes(20)
+                "updatedAt": now - ChronoDuration::minutes(20)
             }),
         )
         .await?,
@@ -521,7 +522,7 @@ async fn live_runbooks_workflows_presented_keys_and_domain_crate_refusals() -> T
                 "runbookNameSnapshot": "DueRB",
                 "status": "Scheduled",
                 "requeueCount": 5,
-                "createdAt": now - ChronoDuration::hours(2)
+                "updatedAt": now - ChronoDuration::hours(2)
             }),
         )
         .await?,
@@ -939,7 +940,7 @@ async fn presented_keys_rotation_db_errors_and_runbook_stuck_lease_recovery() ->
                 "runbookNameSnapshot": "CatchUpRB",
                 "status": "Scheduled",
                 "requeueCount": 0,
-                "createdAt": now - ChronoDuration::hours(30)
+                "updatedAt": now - ChronoDuration::hours(30)
             }),
         )
         .await?,
@@ -1308,5 +1309,262 @@ async fn presented_keys_rotation_db_errors_and_runbook_stuck_lease_recovery() ->
     }
     .await?;
 
+    Ok(())
+}
+
+/// What the sweep for lost runs did with a run: its status, how often it was queued again, why it
+/// failed, and how many jobs it has in the queue.
+async fn swept_run(
+    pool: &sqlx::PgPool,
+    run: Uuid,
+) -> Result<(String, i32, Option<String>, i64), sqlx::Error> {
+    sqlx::query_as(
+        r#"SELECT e."status", e."requeueCount", e."failureReason",
+                  (SELECT count(*) FROM "ou_jobs" j
+                   WHERE j."queue" = 'Runbook' AND j."status" = 'queued'
+                     AND j."payload"->>'runbookExecutionId' = e."_id"::text)
+           FROM "RunbookExecution" e WHERE e."_id" = $1"#,
+    )
+    .bind(run)
+    .fetch_one(pool)
+    .await
+}
+
+/// A run is lost when it is Scheduled and nothing in the queue will ever take it up. How long it
+/// waits counts from its last write: a person had it go on then, or it was started then.
+#[tokio::test]
+async fn a_run_whose_job_was_lost_is_queued_again_or_fails_and_says_why() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let deps = test_deps(&pool);
+    let queue = PgJobQueue::new(pool.clone());
+    queue.ensure_schema().await?;
+    let project = insert_project(&pool, "LostRuns", true, true)
+        .await?
+        .to_string();
+    let runbook = json!({ "name": "Restart the API", "isEnabled": true, "steps": [] });
+    let runbook = seed_row(&pool, &project, "Runbook", runbook).await?;
+    let now = Utc::now();
+    let seeded = |requeued: i32, created_hours_ago: i64, written_minutes_ago: i64| {
+        let run = json!({
+            "runbookId": runbook,
+            "runbookNameSnapshot": "Restart the API",
+            "status": "Scheduled",
+            "requeueCount": requeued,
+            "createdAt": now - ChronoDuration::hours(created_hours_ago),
+            "updatedAt": now - ChronoDuration::minutes(written_minutes_ago),
+        });
+        let (pool, project) = (&pool, &project);
+        async move {
+            let id = seed_row(pool, project, "RunbookExecution", run).await?;
+            Ok::<Uuid, Box<dyn std::error::Error>>(Uuid::parse_str(&id)?)
+        }
+    };
+    let lost = seeded(0, 1, 6).await?;
+    // Started thirty hours ago, and approved by a person a minute ago.
+    let just_resumed = seeded(3, 30, 1).await?;
+    let lost_again = seeded(3, 2, 6).await?;
+    let lost_long_ago = seeded(0, 25, 24 * 60 + 1).await?;
+    // Their jobs are in the queue, waiting or at work, however long.
+    let still_queued = seeded(0, 30, 30 * 60).await?;
+    let at_work = seeded(0, 30, 30 * 60).await?;
+    queue
+        .enqueue(&ou_jobs::runbook_execution_job(
+            at_work,
+            now,
+            Duration::ZERO,
+        ))
+        .await?;
+    let taken = queue
+        .claim_next("Runbook", "worker", Duration::from_secs(120))
+        .await?
+        .ok_or("no job to take")?;
+    queue
+        .enqueue(&ou_jobs::runbook_execution_job(
+            still_queued,
+            now,
+            Duration::ZERO,
+        ))
+        .await?;
+
+    let handled = requeue_lost_scheduled_runbooks(&deps, &JobDeadline::none()).await?;
+    assert_eq!(handled, 3);
+    let scheduled = |requeued: i32, jobs: i64| ("Scheduled".to_string(), requeued, None, jobs);
+    assert_eq!(swept_run(&pool, lost).await?, scheduled(1, 1));
+    assert_eq!(swept_run(&pool, just_resumed).await?, scheduled(3, 0));
+    assert_eq!(swept_run(&pool, still_queued).await?, scheduled(0, 1));
+    assert_eq!(swept_run(&pool, at_work).await?, scheduled(0, 0));
+    assert_eq!(
+        swept_run(&pool, lost_again).await?,
+        (
+            "Failed".to_string(),
+            3,
+            Some("Queued, but no worker took this run: its job in OneUptime's queue was lost 4 times, and OneUptime stopped queuing it again. Run the runbook again.".to_string()),
+            0
+        )
+    );
+    assert_eq!(
+        swept_run(&pool, lost_long_ago).await?,
+        (
+            "Failed".to_string(),
+            0,
+            Some("Queued, but no worker took this run within 24 hours: its job in OneUptime's queue was lost. Run the runbook again.".to_string()),
+            0
+        )
+    );
+    // Queuing it again is no write of the run: its wait goes on from where it began.
+    let (waits_since, requeued_at): (DateTime<Utc>, Option<DateTime<Utc>>) = sqlx::query_as(
+        r#"SELECT "updatedAt", "lastRequeuedAt" FROM "RunbookExecution" WHERE "_id" = $1"#,
+    )
+    .bind(lost)
+    .fetch_one(&pool)
+    .await?;
+    assert!(now - waits_since > ChronoDuration::minutes(5));
+    assert!(requeued_at.is_some_and(|at| at >= now - ChronoDuration::seconds(1)));
+
+    // It has its job again, and the next pass leaves it alone. A job that ended without taking its
+    // run on is as lost as one that is gone.
+    assert!(queue.ack(taken.id, "worker").await?);
+    let handled = requeue_lost_scheduled_runbooks(&deps, &JobDeadline::none()).await?;
+    assert_eq!(handled, 1);
+    assert_eq!(swept_run(&pool, lost).await?, scheduled(1, 1));
+    let (status, _, reason, _) = swept_run(&pool, at_work).await?;
+    assert_eq!(status, "Failed");
+    assert!(reason.is_some_and(|reason| reason.contains("within 24 hours")));
+    Ok(())
+}
+
+/// A runbook's next run is worked out as its save worked out the first one (`RunbookSchedule.ts`):
+/// by the names of days and months, and on the clock of its zone, whatever that does that day.
+#[test]
+fn a_runbooks_next_run_is_read_from_its_schedule_as_its_save_reads_it() -> TestResult {
+    let new_york = Some("America/New_York");
+    for (cron, zone, after, next) in [
+        (
+            "0 9 * * MON-FRI",
+            None,
+            "2026-12-25T09:00:00Z",
+            "2026-12-28T09:00:00Z",
+        ),
+        (
+            "0 9 1 jan,JUL *",
+            None,
+            "2026-12-25T09:00:00Z",
+            "2027-01-01T09:00:00Z",
+        ),
+        (
+            "0 0 29 2 *",
+            None,
+            "2026-03-01T00:00:00Z",
+            "2028-02-29T00:00:00Z",
+        ),
+        // A day of the month or a weekday that either field names. Only a bare `*` names none.
+        (
+            "0 9 15 * 1",
+            None,
+            "2026-12-25T09:00:00Z",
+            "2026-12-28T09:00:00Z",
+        ),
+        (
+            "0 9 */1 * 1",
+            None,
+            "2026-12-25T09:00:00Z",
+            "2026-12-26T09:00:00Z",
+        ),
+        // The clocks skip 02:30 that night: it runs as late as the jump makes it.
+        (
+            "30 2 8 3 *",
+            new_york,
+            "2026-03-08T06:00:00Z",
+            "2026-03-08T07:30:00Z",
+        ),
+        // They pass 01:30 twice that night: it runs the first time, and every hour's run both.
+        (
+            "30 1 1 11 *",
+            new_york,
+            "2026-11-01T05:00:00Z",
+            "2026-11-01T05:30:00Z",
+        ),
+        (
+            "30 1 1 11 *",
+            new_york,
+            "2026-11-01T06:00:00Z",
+            "2027-11-01T05:30:00Z",
+        ),
+        (
+            "30 * * * *",
+            new_york,
+            "2026-11-01T06:00:00Z",
+            "2026-11-01T06:30:00Z",
+        ),
+    ] {
+        let (after, next): (DateTime<Utc>, DateTime<Utc>) = (after.parse()?, next.parse()?);
+        assert_eq!(
+            compute_next_runbook_run(Some(cron), zone, after),
+            Some(next),
+            "{cron} after {after}"
+        );
+    }
+    Ok(())
+}
+
+/// What a schedule's run says of its start is what Node's said (#16982): the time it was due, as
+/// JavaScript writes one, that it is made up for, and that it waited for the run before it.
+#[tokio::test]
+async fn a_scheduled_run_says_which_time_it_is_for() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let project = insert_project(&pool, "Schedules", false, false).await?;
+    let deps = test_deps(&pool);
+    let runbook = json!({
+        "name": "Back up", "isEnabled": true, "isScheduleEnabled": true,
+        "scheduleCron": "0 * * * *", "scheduleOverlapPolicy": "RunAfter",
+        "steps": [{ "id": "check", "title": "Check", "type": "Manual" }],
+    });
+    let runbook: Uuid = seed_row(&pool, &project.to_string(), "Runbook", runbook)
+        .await?
+        .parse()?;
+    let start_at = async |due: DateTime<Utc>| -> Result<u64, Box<dyn std::error::Error>> {
+        sqlx::query(r#"UPDATE "Runbook" SET "scheduleNextRunAt" = $2 WHERE "_id" = $1"#)
+            .bind(runbook)
+            .bind(due)
+            .execute(&pool)
+            .await?;
+        Ok(start_scheduled_runbooks(&deps, &JobDeadline::none()).await?)
+    };
+    // The run that was started, which is over from then on.
+    let end_run = async || -> Result<Value, Box<dyn std::error::Error>> {
+        Ok(sqlx::query_scalar(
+            r#"UPDATE "RunbookExecution" SET "status" = 'Completed'
+               WHERE "status" = 'Scheduled' RETURNING "triggerDetails""#,
+        )
+        .fetch_one(&pool)
+        .await?)
+    };
+    let written = |time: DateTime<Utc>| time.to_rfc3339_opts(SecondsFormat::Millis, true);
+
+    let on_time = Utc::now() - ChronoDuration::seconds(30);
+    assert_eq!(start_at(on_time).await?, 1);
+    // The next is due while that one is at work, and starts once it is over.
+    let next = Utc::now() - ChronoDuration::seconds(10);
+    assert_eq!(start_at(next).await?, 0);
+    assert_eq!(
+        end_run().await?,
+        json!({ "scheduledFor": written(on_time) })
+    );
+    assert_eq!(
+        start_scheduled_runbooks(&deps, &JobDeadline::none()).await?,
+        1
+    );
+    assert_eq!(
+        end_run().await?,
+        json!({ "scheduledFor": written(next), "waitedForPreviousRun": true })
+    );
+    // One that was due while no server was there.
+    let missed = Utc::now() - ChronoDuration::minutes(30);
+    assert_eq!(start_at(missed).await?, 1);
+    assert_eq!(
+        end_run().await?,
+        json!({ "scheduledFor": written(missed), "isCatchUp": true })
+    );
     Ok(())
 }

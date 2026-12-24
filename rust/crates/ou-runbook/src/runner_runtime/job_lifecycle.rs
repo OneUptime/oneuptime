@@ -211,7 +211,7 @@ pub(super) async fn run_claimed_job_detailed(
     job: ClaimedRunnerJob,
     job_heartbeat_interval: Duration,
 ) -> (bool, Option<String>, Result<bool, RunnerRuntimeError>) {
-    let subtype = step_type_name(job.step_type);
+    let subtype = job.step_type.name();
     let started = Instant::now();
     let _active_guard = start_runner_job(RunnerJobKind::Runbook);
     let lease = Arc::new(Mutex::new(JobLease::starting_now()));
@@ -239,7 +239,7 @@ pub(super) async fn run_claimed_job_detailed(
     };
     record_runner_job(
         RunnerJobKind::Runbook,
-        &subtype,
+        subtype,
         outcome,
         started.elapsed().as_secs_f64() * 1000.0,
     );

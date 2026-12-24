@@ -12,6 +12,7 @@
 
 use crate::metric_catalog::{index_metric_name_service_name_map, MetricTypeEntry};
 use chrono::{DateTime, Utc};
+use ou_cache::ValkeyCacheBackend;
 use ou_db_ch::mutable_metric::{replace_entity_mutable_metrics, MutableMetricPoint};
 use ou_db_ch::{ClickHouseClient, ClickHouseError};
 use ou_db_pg::PgService;
@@ -514,11 +515,13 @@ pub struct Recomputed {
 
 /// Works out every measurement of the project for the records `ids` of it, keeps the values and
 /// replaces their metrics (`recomputeFor<Record>`). Metrics that cannot be written cost the
-/// charts, not the values: that is logged, and in what is returned.
+/// charts, not the values: that is logged, and in what is returned. `valkey` is the server's
+/// cache, in which the metrics' names are claimed once for every process.
 pub async fn recompute(
     service: &PgService,
     pool: &PgPool,
     clickhouse: Option<&ClickHouseClient>,
+    valkey: Option<&ValkeyCacheBackend>,
     record: MeasuredRecord,
     project: Uuid,
     ids: &[Uuid],
@@ -586,7 +589,7 @@ pub async fn recompute(
                 })
                 .map(|(_, definition)| definition.metric_type())
                 .collect();
-            index_metric_name_service_name_map(pool, service, None, &project_id, &recorded).await;
+            index_metric_name_service_name_map(pool, service, valkey, &project_id, &recorded).await;
         }
     }
     Ok(recomputed)

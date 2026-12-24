@@ -24,6 +24,13 @@ pub const INVOICE_NOT_GENERATED: &str = "Invoice not generated.";
 /// Refusal when a prepaid top-up invoice still had a discount applied after
 /// clearing customer discounts and marking the line item non-discountable (#11862).
 pub const UNEXPECTED_INVOICE_DISCOUNT: &str = "A discount was unexpectedly applied to this prepaid balance invoice. The balance was not credited.";
+/// What is said of a payment the provider refused without words of its own
+/// (`PAYMENT_PROVIDER_REFUSED_MESSAGE`).
+pub const PAYMENT_PROVIDER_REFUSED_MESSAGE: &str =
+    "The payment provider did not accept this payment.";
+/// What is said of a card whose holder has to confirm the payment.
+const AUTHENTICATION_REQUIRED_MESSAGE: &str =
+    "Your card requires additional authentication to complete this payment.";
 
 /// Why a billing call failed.
 #[derive(Error, Clone, PartialEq, Eq)]
@@ -51,6 +58,16 @@ pub enum BillingError {
     /// is written again under another key.
     #[error("{0}")]
     UsageWriteOutcomeUnknown(String),
+    /// The provider refused a usage record: it counted nothing under the
+    /// record's key, now or before. Node throws the provider's own error, which
+    /// does not tell a refused record from what kept it from being written.
+    #[error("stripe api error (status {status}): {message}")]
+    UsageWriteRefused {
+        /// HTTP status code (0 when Stripe never answered).
+        status: u16,
+        /// What Stripe said went wrong.
+        message: String,
+    },
     /// Node's `SubscriptionStatusCursorMissingError`: the subscription a page
     /// of subscriptions was to start after is gone from the provider.
     #[error("Stripe has no subscription {starting_after} to carry the pass on after.")]
@@ -105,9 +122,43 @@ impl BillingError {
             | Self::InvalidInput(_)
             | Self::InvalidWebhookSignature(_)
             | Self::RequiresAction { .. }
+            | Self::UsageWriteRefused { .. }
             | Self::StripeApi { .. } => (500, None),
         }
     }
+
+    /// What the person who asked for a payment is told of it (Node's
+    /// `toPaymentRefusalForWhoAsked`): the provider's refusal in its words,
+    /// with where to change the card, and any other error as it is.
+    pub fn for_who_asked(self) -> Self {
+        match self {
+            Self::StripeApi { message, .. } => {
+                Self::BadData(payment_not_completed_message(&message))
+            }
+            Self::RequiresAction { .. } => Self::BadData(payment_not_completed_message(
+                AUTHENTICATION_REQUIRED_MESSAGE,
+            )),
+            other => other,
+        }
+    }
+}
+
+/// A payment the provider refused in `provider_message`, said to the person
+/// who asked for it: its words, then where the payment method is changed
+/// (Node's `getPaymentNotCompletedMessage`).
+pub fn payment_not_completed_message(provider_message: &str) -> String {
+    let words = provider_message.trim();
+    let words = if words.is_empty() {
+        PAYMENT_PROVIDER_REFUSED_MESSAGE
+    } else {
+        words
+    };
+    let stop = if words.ends_with(['.', '!', '?']) {
+        ""
+    } else {
+        "."
+    };
+    format!("Your payment could not be completed: {words}{stop} Please update your payment method in Project Settings > Billing and Invoices > Billing and try again.")
 }
 
 /// Printing an error never shows a PaymentIntent's client secret: errors are
@@ -127,6 +178,11 @@ impl fmt::Debug for BillingError {
             Self::UsageWriteOutcomeUnknown(message) => f
                 .debug_tuple("UsageWriteOutcomeUnknown")
                 .field(message)
+                .finish(),
+            Self::UsageWriteRefused { status, message } => f
+                .debug_struct("UsageWriteRefused")
+                .field("status", status)
+                .field("message", message)
                 .finish(),
             Self::SubscriptionStatusCursorMissing { starting_after } => f
                 .debug_struct("SubscriptionStatusCursorMissing")
@@ -202,6 +258,13 @@ mod tests {
                 (500, None),
             ),
             (
+                BillingError::UsageWriteRefused {
+                    status: 400,
+                    message: said("Quantity too large"),
+                },
+                (500, None),
+            ),
+            (
                 BillingError::StripeApi {
                     status: 402,
                     message: said("Your card was declined."),
@@ -211,6 +274,42 @@ mod tests {
         ];
         for (error, answer) in answers {
             assert_eq!(error.node_answer(), answer, "{error:?}");
+        }
+    }
+
+    #[test]
+    fn who_asked_for_a_payment_reads_why_and_where_to_change_the_card() {
+        let told = |why: &str| {
+            BillingError::BadData(format!(
+                "Your payment could not be completed: {why} Please update your payment method in Project Settings > Billing and Invoices > Billing and try again."
+            ))
+        };
+        let refused = |message: &str| BillingError::StripeApi {
+            status: 402,
+            message: message.to_string(),
+        };
+        for (words, why) in [
+            ("Your card was declined.", "Your card was declined."),
+            (" Your card has expired ", "Your card has expired."),
+            ("Declined!", "Declined!"),
+            ("", PAYMENT_PROVIDER_REFUSED_MESSAGE),
+        ] {
+            assert_eq!(refused(words).for_who_asked(), told(why));
+        }
+        assert_eq!(
+            BillingError::RequiresAction {
+                payment_intent_client_secret: None
+            }
+            .for_who_asked(),
+            told(AUTHENTICATION_REQUIRED_MESSAGE)
+        );
+        // What is not the provider's refusal is said as it is.
+        for error in [
+            BillingError::NotEnabled,
+            BillingError::BadData("The purchase is not active.".to_string()),
+            BillingError::ServiceUnavailable("Try again.".to_string()),
+        ] {
+            assert_eq!(error.clone().for_who_asked(), error);
         }
     }
 
@@ -270,6 +369,14 @@ mod tests {
                 BillingError::UsageWriteOutcomeUnknown("Look it up.".into()),
                 "Look it up.",
                 "UsageWriteOutcomeUnknown(\"Look it up.\")".to_string(),
+            ),
+            (
+                BillingError::UsageWriteRefused {
+                    status: 400,
+                    message: "Quantity too large".into(),
+                },
+                "stripe api error (status 400): Quantity too large",
+                "UsageWriteRefused { status: 400, message: \"Quantity too large\" }".to_string(),
             ),
             (
                 BillingError::SubscriptionStatusCursorMissing {

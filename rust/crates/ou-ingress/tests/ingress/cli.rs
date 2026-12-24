@@ -10,7 +10,7 @@ use ou_db_pg::testing::{outcome_over_tls, postgres_over_tls, NO_USER_IS_LET_IN};
 use ou_http_kit::testing::run_again;
 use ou_ingress::cli::{postgres_options, run_until};
 use ou_ingress::Env;
-use ou_testkit::or_skip;
+use ou_testkit::{or_skip, TestPgRole};
 use ou_tls::testing::{Certificate, Speaks, Wanted};
 use serde_json::json;
 use sqlx::postgres::PgSslMode;
@@ -216,6 +216,44 @@ async fn from_the_database_it_is_ready_once_each_job_has_copied_and_a_stop_ends_
         ],
     );
     let (stop, running) = start(&["--from-database"], env);
+    assert_eq!(
+        wait_for_status(status_port, "/status/ready", 200).await?,
+        Some((200, json!({"status": "ok"})))
+    );
+    let _ = stop.send(());
+    assert_eq!(ended(running).await?, 0);
+    Ok(())
+}
+
+/// PostgreSQL's password was rotated, and its file does not hold the new one yet (#17484).
+#[tokio::test]
+async fn from_the_database_it_logs_in_with_the_password_its_file_comes_to_hold() -> TestResult {
+    let role = or_skip!(TestPgRole::create("the-second-password").await?);
+    let (database, _pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let url = url::Url::parse(database.url())?;
+    let (directory, pid_file) = pid_file()?;
+    let password_file = directory.path().join("password");
+    std::fs::write(&password_file, "the-first-password")?;
+    let status_port = free_port()?;
+    let env = with(
+        database_env(
+            url.host_str().ok_or("no host")?,
+            url.port().ok_or("no port")?,
+            status_port,
+            &pid_file,
+        ),
+        &[
+            ("DATABASE_USERNAME", role.name()),
+            (
+                "DATABASE_PASSWORD_FILE",
+                &password_file.display().to_string(),
+            ),
+            ("DATABASE_NAME", url.path().trim_start_matches('/')),
+        ],
+    );
+    let (stop, running) = start(&["--from-database"], env);
+    wait_for_status(status_port, "/status/ready", 503).await?;
+    std::fs::write(&password_file, "the-second-password")?;
     assert_eq!(
         wait_for_status(status_port, "/status/ready", 200).await?,
         Some((200, json!({"status": "ok"})))

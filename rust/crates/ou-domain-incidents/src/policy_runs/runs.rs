@@ -5,8 +5,7 @@
 
 use crate::pg::pg_err;
 use crate::policy_runs::in_flight::{
-    keep_level_in_flight, level_in_flight, LevelInFlight, PageAgainClaim, PageAgainInFlight,
-    PageStart, PAGE_STARTED,
+    keep_level_in_flight, level_in_flight, LevelInFlight, PageAgainClaim,
 };
 use crate::policy_runs::stuck::StuckIn;
 use crate::state::DomainError;
@@ -320,11 +319,6 @@ async fn claim_that_wrote(
     Ok(None)
 }
 
-/// A page's start due at `due_at`, never after `now` (`OnCallPageTiming.getDueMoment`).
-fn due_moment(due_at: DateTime<Utc>, now: DateTime<Utc>) -> DateTime<Utc> {
-    due_at.min(now)
-}
-
 /// Keeps the start of a page again whose run was written, and whose process stopped before it
 /// kept its start (`keepPageAgainStartIfMissing`, issue #8549): only for a run still starting -
 /// no rule recorded, Scheduled or Started - with no level in flight kept already. Whether it was
@@ -365,21 +359,8 @@ pub async fn keep_page_again_start_if_missing(
         return Ok(false);
     }
     let level = LevelInFlight {
-        rule_id: claim.start_at_rule_id.clone().unwrap_or_default(),
-        started_at: now,
-        heartbeat_at: now,
         stopped: true,
-        first_user_ids: claim.acknowledged_by_user_id.iter().cloned().collect(),
-        scheduled_send: None,
-        page_start: Some(PageStart {
-            started_at: due_moment(claim.due_at, now),
-            start: PAGE_STARTED.to_string(),
-        }),
-        page_again: Some(PageAgainInFlight {
-            start_at_rule_id: claim.start_at_rule_id.clone(),
-            acknowledged_by_user_id: claim.acknowledged_by_user_id.clone(),
-            minutes: claim.minutes,
-        }),
+        ..claim.start_in_flight(now)
     };
     keep_level_in_flight(cache, &id, &level).await;
     // Kept only once Valkey has it: else the page-again tick tries again at its next.

@@ -19,8 +19,9 @@
 //!   reads (spaces around a URL with a scheme, a space in its path,
 //!   backslashes, `mailto:` and the like): those fail the workflow in Node
 //!   and are sent here.
-//! - A request that could not be sent is described in `ou-http-kit`'s words,
-//!   not Node's.
+//! - What a failed request says names the server it was sent to, not the
+//!   whole URL as Node's does: a URL can hold a secret, in a spelling that
+//!   nobody looks for in a log.
 //! - A body for `multipart/form-data` is sent as JSON; Node's axios writes
 //!   a multipart form.
 //! - OneUptime's own types in an answer (`{"_type": "DateTime", ...}` and
@@ -42,7 +43,8 @@ use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use ou_http_kit::tls::is_certificate_pem;
 use ou_http_kit::{
-    BoundedResponse, CertificateCheck, HttpClientError, PinnedRequest, RetryConfig, TlsOptions,
+    BoundedResponse, PinnedRequest, RetryConfig, StepCertificateCheck, StepFailure, StepRequest,
+    TlsOptions,
 };
 use ou_runtime::job_places::WaitsOutside;
 use serde_json::{json, Map, Value};
@@ -81,7 +83,6 @@ const NO_HOST: &str = "Webhook URL must include a host.";
 const NOT_A_TUPLE: &str = "Each query pair must be an iterable [name, value] tuple";
 const NOT_SENDABLE: &str =
     "Data after transformation must be a string, an ArrayBuffer, a Buffer, or a Stream";
-const TOO_LARGE: &str = "The answer was larger than 10\u{a0}MB, so it was not read.";
 
 /// Headers of which Node's HTTP client keeps the first value it gets and
 /// drops the rest (`matchKnownFields`).
@@ -481,7 +482,7 @@ fn encode_body(
         Value::String(text) if is_json => Ok(stringify_safely(text)),
         Value::String(text) => Ok(text.clone()),
         _ if is_json => Ok(js::json_stringify(body)),
-        _ => Err(format!("Request failed to {url}. {NOT_SENDABLE}")),
+        _ => Err(request_failed(url, NOT_SENDABLE)),
     }
 }
 
@@ -767,32 +768,42 @@ async fn send_once(
     };
     let mut tls_options = TlsOptions::default();
     let certificate_check = if request.allow_self_signed_certificates {
-        CertificateCheck::Skipped
+        StepCertificateCheck::Skipped
+    } else if let Some(ca) = &request.ca_certificate {
+        tls_options.ca_pems = Some(vec![ca.clone()]);
+        StepCertificateCheck::ByItsCa(None)
     } else {
-        if let Some(ca) = &request.ca_certificate {
-            tls_options.ca_pems = Some(vec![ca.clone()]);
-        }
-        CertificateCheck::Required
+        StepCertificateCheck::AsEveryRequest
     };
-    PinnedRequest {
+    let asked_at = tokio::time::Instant::now();
+    let sent = PinnedRequest {
         method: request.method.clone(),
         url: request.url.as_str(),
         resolved_ips: request.addresses.clone(),
         headers,
         body,
-        certificate_check,
+        certificate_check: certificate_check.into(),
         tls_options,
     }
     .send(ctx.ssrf_policy, &config)
-    .await
-    .map_err(|err| describe_failure(HttpClientError::from(err)))
+    .await;
+    sent.map_err(|error| {
+        let step = StepRequest {
+            url: &request.url,
+            time_limit: config.request_timeout,
+            certificate_check,
+        };
+        match step.failure(&error, asked_at.elapsed()) {
+            StepFailure::Told(words) => words,
+            StepFailure::Reason(words) => request_failed(&request.url, &words),
+        }
+    })
 }
 
-fn describe_failure(error: HttpClientError) -> String {
-    match error {
-        HttpClientError::ResponseTooLarge { .. } => TOO_LARGE.to_string(),
-        other => other.to_string(),
-    }
+/// What a request to `url` that got no answer says (`API.getErrorResponse`).
+fn request_failed(url: &Url, why: &str) -> String {
+    let server = url.origin().ascii_serialization();
+    format!("Request failed to {server}. {why}")
 }
 
 /// The step's return values and port: `getReturnValues` of an answer, or the
@@ -2016,7 +2027,7 @@ mod tests {
     async fn a_request_that_cannot_be_sent_takes_the_error_port() -> TestResult {
         let base = serve().await?;
         let echo = format!("{base}/echo");
-        let not_sendable = format!("Request failed to {echo}. {NOT_SENDABLE}");
+        let not_sendable = format!("Request failed to {base}. {NOT_SENDABLE}");
         let bad_name = "Header name must be a valid HTTP token [\"bad header\"]";
         let cases = [
             (
@@ -2064,17 +2075,18 @@ mod tests {
         assert_eq!(actual, expected);
 
         // An answer larger than the step reads is not read.
+        let too_large = "The answer was larger than 10\u{a0}MB, so it was not read.";
         let mut harness = StepHarness::new();
         let args = json!({ "url": format!("{base}/big"), "retry-count": 1, "retry-delay-ms": 2 });
         let (port, values) = seen(run(&mut harness, "api-get", args).await?);
         assert_eq!(
             (port.as_str(), values),
-            ("error", json!({ "error": TOO_LARGE }))
+            ("error", json!({ "error": too_large }))
         );
         assert_eq!(
             harness.logs,
             vec![format!(
-                "HTTP GET request failed ({TOO_LARGE}). Retrying (1/1) in 2ms."
+                "HTTP GET request failed ({too_large}). Retrying (1/1) in 2ms."
             )]
         );
 
@@ -2087,9 +2099,44 @@ mod tests {
         let (port, values) = seen(run(&mut harness, "api-get", args).await?);
         let error = values["error"].as_str().unwrap_or_default();
         assert_eq!(port, "error");
-        assert!(error.starts_with("HTTP request failed: "), "{error}");
+        assert_eq!(
+            error,
+            format!("Request failed to http://{TEST_HOST}:{closed}. connect ECONNREFUSED 127.0.0.1:{closed}")
+        );
         let line = harness.logs.first().map(String::as_str).unwrap_or_default();
         assert!(line.starts_with("HTTP GET request failed, skipping retry 1/1 because remaining workflow execution time ("), "{line}");
+        Ok(())
+    }
+
+    /// The run's log and the steps after it read why a call failed: never its URL, which can hold
+    /// a secret.
+    #[tokio::test]
+    async fn a_call_that_gets_no_answer_says_why_without_its_url() -> TestResult {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{TEST_HOST}:{}", listener.local_addr()?.port());
+        // It hangs up on the first call, and leaves the next waiting.
+        tokio::spawn(async move {
+            if let Ok((mut socket, _)) = listener.accept().await {
+                let _ = socket.read(&mut [0; 4096]).await;
+            }
+            let _waiting = listener.accept().await;
+            std::future::pending::<()>().await;
+        });
+        for (remaining_ms, why) in [(10_000, "socket hang up"), (300, "timeout of ")] {
+            let mut harness = StepHarness::new();
+            harness.remaining_ms = remaining_ms;
+            let url = format!("{base}/hooks/it's-a-token?key=it's-a-token");
+            let args = json!({ "url": url, "retry-count": 1, "retry-delay-ms": 60_000 });
+            let (port, values) = seen(run(&mut harness, "api-get", args).await?);
+            assert_eq!(port, "error");
+            let error = values["error"].as_str().unwrap_or_default();
+            assert!(
+                error.starts_with(&format!("Request failed to {base}. {why}")),
+                "{error}"
+            );
+            let told = format!("{values} {:?}", harness.logs);
+            assert!(!told.contains("a-token"), "{told}");
+        }
         Ok(())
     }
 
@@ -2168,8 +2215,7 @@ mod tests {
         let mut harness = StepHarness::new();
         let (port, values) = seen(run(&mut harness, "api-get", json!({ "url": url })).await?);
         assert_eq!(port, "error");
-        let err = values["error"].as_str().unwrap_or_default();
-        assert!(err.starts_with("HTTP request failed:"), "{err}");
+        assert_eq!(values["error"], json!("The server's certificate is self-signed, or signed by a CA OneUptime does not trust, so the request was not sent. Under the step's More fields, paste that CA's certificate in CA certificate, or turn on Allow self-signed certificates."));
 
         // 2. Supplying the server's custom CA PEM succeeds.
         let mut harness = StepHarness::new();
@@ -2187,7 +2233,7 @@ mod tests {
 
         // 3. Supplying an unrelated CA PEM fails TLS verification.
         let mut harness = StepHarness::new();
-        let (port, _) = seen(
+        let (port, values) = seen(
             run(
                 &mut harness,
                 "api-post",
@@ -2196,6 +2242,7 @@ mod tests {
             .await?,
         );
         assert_eq!(port, "error");
+        assert_eq!(values["error"], json!("The server's certificate is not signed by the step's CA certificate, so the request was not sent. Under the step's More fields, paste the certificate of the CA that signed it, or the server's own certificate when it is self-signed."));
 
         // 4. Strict boolean `allow-self-signed-certificates: true` bypasses verification.
         let mut harness = StepHarness::new();

@@ -13,14 +13,16 @@
 //! - one that matches empty text, on any of the texts scrubbed values sit among.
 //!
 //! The pattern is read as Node's `Parser.ts` reads it - ECMAScript's grammar without the `u`
-//! flag, Annex B included - and its steps counted as Node's `Program.ts` emits them for a
-//! pattern compiled without captures, as a scrub rule's is. Whether it is a regular expression,
-//! and what it matches, is asked of the sandbox's JavaScript `RegExp`.
+//! flag, Annex B included - and its steps counted as Node's `Program.ts` emits them: for a
+//! pattern compiled without captures, as a scrub rule's is, or with them, as a Grok pattern's
+//! ([`linear_regexp_with_groups`]). Whether it is a regular expression, and what it matches, is
+//! asked of the sandbox's JavaScript `RegExp`.
 
 use crate::js::trim as js_trim;
 use ou_sandbox::error::SandboxError;
 pub use ou_sandbox::js::regexp::JsRegExp;
 use std::collections::HashSet;
+use std::sync::Arc;
 
 /// The longest pattern compiled, in UTF-16 code units (`MAX_PATTERN_LENGTH`).
 pub const MAX_PATTERN_LENGTH: usize = 20_000;
@@ -61,6 +63,8 @@ pub enum PatternProblemReason {
     BackReference,
     /// More steps, length, nesting or look-arounds than a pattern may have.
     TooLarge,
+    /// A group inside a look-ahead or a look-behind of a pattern whose groups are read.
+    CaptureInsideLookaround,
 }
 
 /// What stops a pattern from being saved (`ScrubRuleCustomRegexCheck`).
@@ -82,6 +86,7 @@ pub fn describe_pattern_problem_reason(reason: PatternProblemReason) -> &'static
     match reason {
         PatternProblemReason::BackReference => "refers back to what an earlier group matched (\\1 or \\k<name>). Patterns are run in time that grows only in line with the text they read, which a back-reference cannot do. Write the pattern without it.",
         PatternProblemReason::TooLarge => "is too large to run. Shorten it, or repeat its parts fewer times.",
+        PatternProblemReason::CaptureInsideLookaround => "captures a group inside a look-ahead or look-behind. Use a non-capturing group (?:...) there.",
     }
 }
 
@@ -117,16 +122,32 @@ pub enum LinearRefusal {
 
 /// `getLinearRegExp(pattern, flags)`: the pattern compiled to match as JavaScript does, once
 /// the linear matcher would take it - or why it would not.
-pub fn linear_regexp(
+pub fn linear_regexp(pattern: &str, flags: &str) -> Result<Arc<JsRegExp>, LinearRefusal> {
+    compile_within(pattern, flags, false, DEFAULT_MAX_STEPS)
+}
+
+/// `new LinearRegExp(pattern, "", { captures: true, maxSteps })`: a pattern whose groups are read
+/// (`JsRegExp::first_match`). Each group and each repetition of one takes steps too, and a group
+/// inside a look-ahead or a look-behind is refused.
+pub fn linear_regexp_with_groups(
+    pattern: &str,
+    max_steps: u64,
+) -> Result<Arc<JsRegExp>, LinearRefusal> {
+    compile_within(pattern, "", true, max_steps)
+}
+
+fn compile_within(
     pattern: &str,
     flags: &str,
-) -> Result<std::sync::Arc<JsRegExp>, LinearRefusal> {
+    reads_groups: bool,
+    max_steps: u64,
+) -> Result<Arc<JsRegExp>, LinearRefusal> {
     let source: Vec<u16> = pattern.encode_utf16().collect();
     if source.len() > MAX_PATTERN_LENGTH {
         return Err(LinearRefusal::Problem(PatternProblemReason::TooLarge));
     }
     let compiled = JsRegExp::compile(&for_sandbox(pattern, &source), flags);
-    match compile(&source) {
+    match compile(&source, reads_groups, max_steps) {
         Err(Refusal::Syntax(message)) => return Err(LinearRefusal::Syntax(message.to_string())),
         Err(Refusal::Problem(PatternProblemReason::TooLarge)) => {
             return Err(LinearRefusal::Problem(PatternProblemReason::TooLarge));
@@ -216,10 +237,11 @@ enum Node {
     Lookaround {
         index: usize,
         behind: bool,
+        negated: bool,
         source: Vec<u16>,
         body: Box<Node>,
     },
-    /// A group, capturing or not; without captures, its body.
+    /// A capturing group. One that captures nothing is its body.
     Group(Box<Node>),
     Sequence(Vec<Node>),
     Alternation(Vec<Node>),
@@ -541,6 +563,8 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_lookaround(&mut self, behind: bool, start: usize) -> Result<Node, Refusal> {
+        // The look-around's body starts after its `=` or `!`.
+        let negated = self.source.get(start.saturating_sub(1)) == Some(&0x21);
         let body = self.parse_disjunction()?;
         let source = self.source[start..self.position].to_vec();
         self.expect_close()?;
@@ -549,6 +573,7 @@ impl<'a> Parser<'a> {
         Ok(Node::Lookaround {
             index,
             behind,
+            negated,
             source,
             body: Box::new(body),
         })
@@ -778,9 +803,21 @@ fn is_nullable(node: &Node) -> bool {
     }
 }
 
-/// Node's `Compiler`, counting the steps it emits for a pattern compiled without captures.
+/// Whether a part holds a capturing group (`hasCapture`).
+fn has_group(node: &Node) -> bool {
+    match node {
+        Node::Empty | Node::Atom | Node::Assertion => false,
+        Node::Group(_) => true,
+        Node::Lookaround { body, .. } | Node::Repeat { body, .. } => has_group(body),
+        Node::Sequence(nodes) | Node::Alternation(nodes) => nodes.iter().any(has_group),
+    }
+}
+
+/// Node's `Compiler`, counting the steps it emits.
 #[derive(Default)]
 struct Compiler {
+    /// Whether what the pattern's groups captured is read: then the main program saves it.
+    reads_groups: bool,
     /// The look-arounds compiled, each once, by part.
     compiled: HashSet<usize>,
     /// The look-arounds that compile to distinct steps, by kind and source.
@@ -793,19 +830,29 @@ impl Compiler {
     /// The steps `node` emits into the program being built; `checks_progress` for the main
     /// program, `scopes` the empty-matching repeats it sits in there.
     fn emit(&mut self, node: &Node, checks_progress: bool, scopes: usize) -> Result<u64, Refusal> {
+        let saves = checks_progress && self.reads_groups;
         Ok(match node {
             Node::Empty => 0,
             Node::Atom | Node::Assertion => 1,
             Node::Lookaround {
                 index,
                 behind,
+                negated,
                 source,
                 body,
             } => {
+                if self.reads_groups && !negated && has_group(body) {
+                    return Err(Refusal::Problem(
+                        PatternProblemReason::CaptureInsideLookaround,
+                    ));
+                }
                 self.compile_lookaround(*index, *behind, source, body)?;
                 1
             }
-            Node::Group(body) => self.emit(body, checks_progress, scopes)?,
+            // Where the group starts and where it ends.
+            Node::Group(body) => self
+                .emit(body, checks_progress, scopes)?
+                .saturating_add(if saves { 2 } else { 0 }),
             Node::Sequence(items) => {
                 let mut steps = 0u64;
                 for item in items {
@@ -823,35 +870,32 @@ impl Compiler {
                 steps.saturating_add(joins.saturating_mul(2))
             }
             Node::Repeat { min, max, body } => {
+                let optional = max.map_or(1, |max| max.saturating_sub(*min));
+                if *min == 0 && optional == 0 {
+                    return Ok(0);
+                }
                 // A repetition past the minimum that may match nothing remembers where it
                 // started and checks it moved on: two steps more, in a scope of its own.
-                let register = checks_progress && is_nullable(body);
-                let required = if *min > 0 {
-                    let copy = self.emit(body, checks_progress, scopes)?;
-                    // A body with no steps, such as (?:): its copies are no-ops.
-                    copy.saturating_mul(*min)
-                } else {
-                    0
-                };
-                let optional = match max {
-                    None => Some(1),
-                    Some(max) => Some(max.saturating_sub(*min)).filter(|copies| *copies > 0),
-                };
-                let Some(copies) = optional else {
+                let register = optional > 0 && checks_progress && is_nullable(body);
+                if register && scopes >= MAX_EMPTY_REPEAT_NESTING {
+                    return Err(Refusal::Problem(PatternProblemReason::TooLarge));
+                }
+                // Each repetition forgets what the groups in it captured.
+                let forgets = u64::from(saves && has_group(body));
+                // Every copy has the same steps, so they are counted once. Counted again for
+                // each kind of copy, groups in groups take twice as long with every level.
+                let copy = self
+                    .emit(body, checks_progress, scopes + usize::from(register))?
+                    .saturating_add(forgets);
+                // A body with no steps, such as (?:): its copies are no-ops.
+                let required = copy.saturating_mul(*min);
+                if optional == 0 {
                     return Ok(required);
-                };
-                let checked = if register {
-                    if scopes >= MAX_EMPTY_REPEAT_NESTING {
-                        return Err(Refusal::Problem(PatternProblemReason::TooLarge));
-                    }
-                    self.emit(body, checks_progress, scopes + 1)?
-                        .saturating_add(2)
-                } else {
-                    self.emit(body, checks_progress, scopes)?
-                };
+                }
+                let checked = copy.saturating_add(if register { 2 } else { 0 });
                 // Each optional copy is a split and the body; one with no limit, a split, the
                 // body and a jump back.
-                let repeated = copies.saturating_mul(checked.saturating_add(1));
+                let repeated = optional.saturating_mul(checked.saturating_add(1));
                 let jump = u64::from(max.is_none());
                 required.saturating_add(repeated).saturating_add(jump)
             }
@@ -886,16 +930,19 @@ impl Compiler {
 
 /// `compilePattern`, as far as what it refuses: the pattern read, and its main program - two
 /// saves, the pattern, a match, and the look-arounds it reads - and its copy read backwards -
-/// the pattern and a match - each held to [`DEFAULT_MAX_STEPS`].
-fn compile(source: &[u16]) -> Result<(), Refusal> {
+/// the pattern and a match - each held to `max_steps`.
+fn compile(source: &[u16], reads_groups: bool, max_steps: u64) -> Result<(), Refusal> {
     let root = Parser::new(source).parse()?;
-    let mut compiler = Compiler::default();
+    let mut compiler = Compiler {
+        reads_groups,
+        ..Compiler::default()
+    };
     let main = compiler
         .emit(&root, true, 0)?
         .saturating_add(3)
         .saturating_add(compiler.lookaround_steps);
     let reversed = compiler.emit(&root, false, 0)?.saturating_add(1);
-    if main > DEFAULT_MAX_STEPS || reversed > DEFAULT_MAX_STEPS {
+    if main > max_steps || reversed > max_steps {
         return Err(Refusal::Problem(PatternProblemReason::TooLarge));
     }
     Ok(())
@@ -927,6 +974,18 @@ mod tests {
         ] {
             assert_eq!(check(pattern), None, "{pattern}");
         }
+    }
+
+    #[test]
+    fn a_pattern_of_groups_in_groups_is_read_on_a_servers_stack() -> std::io::Result<()> {
+        for (open, close) in [("(", ")"), ("(?:b|", ")"), ("(?=", ")"), ("(?:", ")+")] {
+            for levels in [120, 256, 6_000] {
+                let pattern = format!("{}a{}", open.repeat(levels), close.repeat(levels));
+                let read = ou_testkit::on_a_server_thread(move || check(&pattern))?;
+                assert_ne!(read, Some(PatternCheck::Missing), "{open}: {levels}");
+            }
+        }
+        Ok(())
     }
 
     #[test]
@@ -983,6 +1042,61 @@ mod tests {
         }
     }
 
+    /// `levels` groups in one another, each repeated.
+    fn repeated(levels: usize, open: &str, close: &str) -> String {
+        format!("{}a{}", open.repeat(levels), close.repeat(levels))
+    }
+
+    #[test]
+    fn repeats_in_repeats_are_counted_at_once() {
+        for (open, close) in [
+            ("(?:", ")+"),
+            ("(", "){1,}"),
+            ("(?:b|", ")+"),
+            ("(?:", "?)+"),
+            ("(?:", "){2,3}"),
+        ] {
+            for levels in [40, MAX_GROUP_NESTING] {
+                let pattern = repeated(levels, open, close);
+                let (said, heard) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let read = linear_regexp_with_groups(&pattern, DEFAULT_MAX_STEPS);
+                    said.send((check(&pattern), read.err()))
+                });
+                let too_large = PatternProblemReason::TooLarge;
+                assert_eq!(
+                    heard.recv_timeout(std::time::Duration::from_secs(60)),
+                    Ok((
+                        Some(PatternCheck::CannotRun(too_large)),
+                        Some(LinearRefusal::Problem(too_large))
+                    )),
+                    "{levels} levels of {open}{close}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn repeats_in_repeats_take_the_steps_node_counts() {
+        // Each level is the body twice, a split and a jump: eleven levels are 6,142 steps, twelve
+        // are 12,286.
+        assert_eq!(check(&repeated(11, "(?:", ")+")), None);
+        assert_eq!(
+            check(&repeated(12, "(?:", ")+")),
+            Some(PatternCheck::CannotRun(PatternProblemReason::TooLarge))
+        );
+        // Where the groups are read, each copy takes three more: ten levels are 9,211.
+        for (max_steps, fits) in [(9_211, true), (9_210, false)] {
+            let read = linear_regexp_with_groups(&repeated(10, "(", ")+"), max_steps);
+            assert_eq!(read.is_ok(), fits, "{max_steps} steps");
+        }
+        // Those that can match nothing are two steps more, and nest eight deep.
+        for (levels, fits) in [(8, true), (9, false)] {
+            let read = linear_regexp(&repeated(levels, "(?:", "?)+"), "");
+            assert_eq!(read.is_ok(), fits, "{levels} levels");
+        }
+    }
+
     #[test]
     fn a_pattern_too_large_to_run_is_refused() {
         let nested = format!("{}a{}", "(".repeat(257), ")".repeat(257));
@@ -1033,6 +1147,38 @@ mod tests {
             "Nothing to repeat"
         );
         assert_eq!(reason("Something else"), "Something else");
+    }
+
+    #[test]
+    fn a_pattern_whose_groups_are_read_takes_steps_for_them() {
+        let refusal =
+            |pattern: &str, max_steps: u64| linear_regexp_with_groups(pattern, max_steps).err();
+        // Two steps for the whole match and one for its end, and for each group two.
+        assert_eq!(refusal("a", 4), None);
+        assert_eq!(
+            refusal("(a)", 5),
+            Some(LinearRefusal::Problem(PatternProblemReason::TooLarge))
+        );
+        assert_eq!(refusal("(a)", 6), None);
+        // Each repetition forgets it: a step more.
+        assert_eq!(
+            refusal("(a){3}", 14),
+            Some(LinearRefusal::Problem(PatternProblemReason::TooLarge))
+        );
+        assert_eq!(refusal("(a){3}", 15), None);
+        for pattern in ["(?=(a))a", "(?<=(?:x(y)))a", "(?:b|(?=c(d)?))"] {
+            assert_eq!(
+                refusal(pattern, 100),
+                Some(LinearRefusal::Problem(
+                    PatternProblemReason::CaptureInsideLookaround
+                )),
+                "{pattern}"
+            );
+            // Where nobody reads the groups there is no harm in it.
+            assert!(linear_regexp(pattern, "").is_ok(), "{pattern}");
+        }
+        // Nothing is ever captured where nothing may match.
+        assert_eq!(refusal("a(?!(b))", 100), None);
     }
 
     #[test]

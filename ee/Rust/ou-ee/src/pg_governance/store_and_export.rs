@@ -1,6 +1,7 @@
 //! PostgreSQL/ClickHouse governance store and audit log export runner.
 
 use super::branding_help::ShownBranding;
+use super::leaving_entries::leaving;
 use super::routes::parse_ch_datetime;
 use super::settings_cache::SettingsCache;
 use super::*;
@@ -277,10 +278,10 @@ pub fn audit_export_destination(destination_type: &str) -> (String, usize, usize
         )
 }
 
-/// The batch from what was read (Node's `toBatch`): every valid entry, in order, in the
-/// export's schema version, up to the destination's byte limit - always at least one, so an
-/// entry larger than the limit on its own still goes, alone. Each is its id, when it was
-/// recorded, and the record sent.
+/// The batch from what was read (Node's `toBatch`): every valid entry, in order, without what an
+/// older server may have written into it in clear, in the export's schema version, up to the
+/// destination's byte limit - always at least one, so an entry larger than the limit on its own
+/// still goes, alone. Each is its id, when it was recorded, and the record sent.
 pub fn audit_export_batch(
     rows: &[Value],
     schema_version: u8,
@@ -297,7 +298,7 @@ pub fn audit_export_batch(
         ))
     });
     for (id, created_at, row) in valid {
-        let record = format_export_record(row, schema_version);
+        let record = format_export_record(&leaving(row), schema_version);
         let size = record.to_string().len() + 1;
         if !records.is_empty() && bytes + size > max_bytes {
             break;

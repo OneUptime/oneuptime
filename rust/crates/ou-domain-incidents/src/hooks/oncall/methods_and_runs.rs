@@ -68,7 +68,8 @@ pub(super) struct NotificationMethodHooks {
     pub(super) billing_enabled: bool,
     /// Holds the server's own channels, which send the codes.
     pub(super) teller: ScheduleChangeTellerRelay,
-    /// Where the words of a call that holds a code are kept for the provider that says them.
+    /// What the servers of the installation share, where another of them finds what a call that
+    /// rings is to say.
     pub(super) cache: Option<Arc<dyn CacheBackend>>,
 }
 
@@ -1047,6 +1048,8 @@ pub(super) struct RunHooks {
     pub(super) workspace_messaging: Arc<dyn WorkspaceMessaging>,
     /// Shared cache for remembering failed initial run feed entries (`OnCallRunStartedFeedPending`).
     pub(super) cache: Option<Arc<dyn CacheBackend>>,
+    /// What pages the run's first level.
+    pub(super) run_starter: RunStarterRelay,
 }
 
 impl RunHooks {
@@ -1061,6 +1064,28 @@ impl RunHooks {
             workspace_messaging: Some(self.workspace_messaging.as_ref()),
             cache: self.cache.as_deref(),
         })
+    }
+
+    /// The kind of the record the run `data` is about, when that is resolved. None when it is
+    /// not, or when that cannot be read: a policy that could not be checked starts, rather than
+    /// being lost (`readResolvedRecordKind`).
+    async fn resolved_record_kind(&self, data: &PgRow) -> Option<PendingRecordKind> {
+        let id = |column: &str| {
+            let id = data.get(column).and_then(read_id)?;
+            Uuid::parse_str(id.trim()).ok()
+        };
+        let (pool, project_id) = (self.postgres.as_ref()?, id("projectId")?);
+        let (kind, record_id) = PendingRecordKind::ALL
+            .into_iter()
+            .find_map(|kind| Some((kind, id(kind.run_column())?)))?;
+        match read_record_lifecycle_state(pool, project_id, kind, record_id).await {
+            Ok(RecordLifecycleState::Resolved) => Some(kind),
+            Ok(_) => None,
+            Err(error) => {
+                error!(%project_id, %record_id, %error, "Could not read whether the record of a policy started by hand is resolved; starting it.");
+                None
+            }
+        }
     }
 }
 
@@ -1167,9 +1192,31 @@ impl ModelHooks for RunHooks {
         ))
     }
 
+    /// Somebody who starts a policy for a resolved record is told so, and nothing starts: nobody
+    /// is needed any more. By now every check on them has passed, so nobody who may not start a
+    /// run learns where the record stands. The runs of OneUptime itself, of a workflow and of an
+    /// API key are left alone (`onCreatePermitted`).
+    async fn on_create_permitted(
+        &self,
+        _ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+    ) -> Result<(), DbError> {
+        let CreateBy { data, props, .. } = &on_create.create_by;
+        if props.is_root || props.user_id.is_none() || props.workflow_id.is_some() {
+            return Ok(());
+        }
+        match self.resolved_record_kind(data).await {
+            Some(kind) => refuse(format!(
+                "This {} is resolved, so no on-call policy was started.",
+                kind.noun()
+            )),
+            None => Ok(()),
+        }
+    }
+
     /// A policy's run says in its record's feed that it started paging, or that it waits to
     /// (`onCreateSuccess`); an archived policy's run, a direct page and a test page say
-    /// nothing as they are created.
+    /// nothing as they are created. One that does not wait pages its first level at once.
     async fn on_create_success(
         &self,
         ctx: HookContext<'_>,
@@ -1182,6 +1229,7 @@ impl ModelHooks for RunHooks {
             .and_then(|id| Uuid::parse_str(&id).ok());
         if let (Some(feed), Some(run_id)) = (self.feed(ctx), run_id) {
             tell_run(feed, run_id, RunFeedNews::Created).await;
+            self.run_starter.start_in_background(vec![run_id]);
         }
         Ok(created)
     }

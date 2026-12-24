@@ -83,7 +83,7 @@ use ou_monitor::telemetry_monitor::{
     CheckServerOnlineStatusExecutor, IncomingEmailIngestJob, ProbeStatusMonitorEvaluator,
     ServerMonitorIngestJob, TelemetryMonitorEvaluator, TelemetryMonitorSweepExecutor,
 };
-use ou_runbook::{PgRunbookServerState, PgRunbookStore, RunbookJobExecutor, ServerSecurityConfig};
+use ou_runbook::{PgRunbookServerState, RunbookJobExecutor, ServerSecurityConfig};
 use ou_runtime::StartupGate;
 use ou_security::{CacheRateLimitStore, RateLimitStore};
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
@@ -105,6 +105,7 @@ use serde_json::json;
 use sqlx::PgPool;
 use tokio::task::JoinHandle;
 
+use crate::accepted_batches::AcceptedBatchRoutes;
 use crate::datastores::Datastores;
 use crate::enterprise::EnterpriseBranding;
 use crate::features::{Composition, SharedWiring, WiringParts};
@@ -112,6 +113,7 @@ use crate::{auth, core_domain, health};
 
 mod ai_executors;
 mod monitor_and_video;
+mod monitor_test_results;
 
 use ai_executors::{
     fix_production_verifier, pull_request_sync, AiRunQueueExecutor, GitHubRunOutcomesExecutor,
@@ -296,10 +298,6 @@ async fn build_monitor_stack(inputs: MonitorStackInputs<'_>) -> MonitorStack {
         pool.clone(),
         evaluator.clone(),
     ));
-    let server_monitor_executor = Arc::new(CheckServerOnlineStatusExecutor::new(
-        pool.clone(),
-        evaluator.clone(),
-    ));
     let incoming_email_online_executor = Arc::new(IncomingEmailOnlineStatusExecutor::new(
         pool.clone(),
         evaluator.clone(),
@@ -315,6 +313,16 @@ async fn build_monitor_stack(inputs: MonitorStackInputs<'_>) -> MonitorStack {
     let ir_stores = composition.incoming_request_stores().await;
     let monitor_ingest_sink: Arc<dyn MonitorIngestQueueSink> =
         Arc::new(PgMonitorIngestQueueSink::new(pool.clone()));
+    let server_monitor_executor = Arc::new(
+        CheckServerOnlineStatusExecutor::new(
+            pool.clone(),
+            evaluator.clone(),
+            Arc::clone(&cache),
+            Arc::clone(&lock),
+        )
+        .with_sweep_queue(Arc::clone(&monitor_ingest_sink))
+        .with_inline_only(sweep_inline_only),
+    );
     let probe_check_job: Arc<dyn IngestJob> = Arc::new(ProbeCheckJob::new(evaluator.clone()));
     let incoming_request_job_concrete = IncomingRequestJob::new(
         evaluator.clone(),
@@ -714,12 +722,8 @@ pub(crate) async fn start_with(
     let workflow_executor = Arc::new(WorkflowJobExecutor::new(workflow_engine));
 
     let runbook_limits: Arc<dyn RateLimitStore> = Arc::new(CacheRateLimitStore::new(app_cache));
-    let runbook_store = Arc::new(PgRunbookStore::new(pool.clone()).with_encryption_secrets(
-        crate::keys::encryption_secret(&composition.env),
-        composition.env.previous_encryption_secret(),
-    ));
     let pg_runbook = PgRunbookServerState::with_store(
-        runbook_store,
+        crate::features::runbook_store(&composition.env, &composition.datastores),
         crate::features::runbook_step_executor(parts, Arc::clone(&shared.ai.ai_service)),
         ServerSecurityConfig::default(),
         Some(parts.resolver()),
@@ -881,10 +885,6 @@ pub(crate) async fn start_with(
         })
         .map_err(not_started)?;
 
-    if let Some(valkey) = &composition.datastores.cache {
-        let _ = ou_workers::bullmq_cutover::warn_on_legacy_bullmq_backlog(valkey).await;
-    }
-
     let clickhouse = health::check_clickhouse(&composition.datastores.clickhouse)
         .await
         .is_ok();
@@ -905,6 +905,11 @@ pub(crate) async fn start_with(
         settings,
         shutting_down(composition.gate.clone()),
     );
+    tokio::spawn(ou_workers::bullmq_cutover::finish_node_work(
+        deps,
+        queue,
+        shutting_down(composition.gate.clone()),
+    ));
     Ok(BackgroundJobs { runtime, driver })
 }
 
@@ -1054,6 +1059,12 @@ fn executor_deps_watching(
     ));
     if let Some(valkey) = &composition.datastores.cache {
         deps = deps.with_valkey(Arc::clone(valkey));
+        let ingest = AcceptedBatchRoutes::new(
+            deps.clone(),
+            composition.datastores.clickhouse.clone(),
+            valkey,
+        );
+        deps = deps.with_accepted_batches(Arc::new(ingest));
     }
     // One engine for the on-call user groups, which keeps the Microsoft Teams
     // tokens it reads between the job's runs.

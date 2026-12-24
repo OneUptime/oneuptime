@@ -331,10 +331,10 @@ pub fn get_suppressed_fingerprints_for_maintained_resources(
 ) -> HashSet<String> {
     let mut suppressed = HashSet::new();
     for m in matches {
-        if m.fingerprint.is_empty() || m.labels.is_empty() {
+        if m.fingerprint.is_empty() || m.identity().is_empty() {
             continue;
         }
-        let refs = series_refs(&m.labels, monitor_type_str);
+        let refs = series_refs(m.identity(), monitor_type_str);
         let under_maintenance = intersects(refs.ids(ResourceKind::Host), &maintained.hosts.ids)
             || intersects(refs.names(ResourceKind::Host), &maintained.hosts.names)
             || intersects(
@@ -1300,6 +1300,7 @@ mod tests {
             criteria: Arc::default(),
             fingerprint: fp.to_string(),
             labels: labels.as_object().cloned().unwrap_or_default(),
+            attributes: None,
             context: None,
         }
     }

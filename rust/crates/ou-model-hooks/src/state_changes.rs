@@ -10,15 +10,18 @@ use crate::incident_feed::FeedApiKeyActor;
 use crate::record_entries::{RecordEntry, RecordFeeds};
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord, WorkspaceUpdateKind};
-use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, PgService};
+use ou_db_pg::{find_table, CreateBy, DbError, InteractionProps, PgRow, PgService};
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_wire::LIMIT_MAX;
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
+use uuid::Uuid;
 
 /// Where a kind of record's states are, and the entry a change of them is.
 struct Kind {
     table: &'static str,
+    /// Its timeline, and there the columns of the record and of its state.
+    timeline: [&'static str; 3],
     entry_type: &'static str,
     /// The state records start in, the one they are under way from, the one they are over from and
     /// the one they are complete from.
@@ -33,26 +36,54 @@ const CREATED_TO_RESOLVED: [&str; 4] = [
 ];
 
 fn kind_of(record: WorkspaceEventType) -> Option<Kind> {
-    let kind = |table, entry_type, flags| {
+    let kind = |table, timeline, entry_type, flags| {
         Some(Kind {
             table,
+            timeline,
             entry_type,
             flags,
         })
     };
     match record {
-        WorkspaceEventType::Incident => {
-            kind("IncidentState", "IncidentStateChanged", CREATED_TO_RESOLVED)
-        }
-        WorkspaceEventType::IncidentEpisode => {
-            kind("IncidentState", "EpisodeStateChanged", CREATED_TO_RESOLVED)
-        }
-        WorkspaceEventType::Alert => kind("AlertState", "AlertStateChanged", CREATED_TO_RESOLVED),
-        WorkspaceEventType::AlertEpisode => {
-            kind("AlertState", "EpisodeStateChanged", CREATED_TO_RESOLVED)
-        }
+        WorkspaceEventType::Incident => kind(
+            "IncidentState",
+            ["IncidentStateTimeline", "incidentId", "incidentStateId"],
+            "IncidentStateChanged",
+            CREATED_TO_RESOLVED,
+        ),
+        WorkspaceEventType::IncidentEpisode => kind(
+            "IncidentState",
+            [
+                "IncidentEpisodeStateTimeline",
+                "incidentEpisodeId",
+                "incidentStateId",
+            ],
+            "EpisodeStateChanged",
+            CREATED_TO_RESOLVED,
+        ),
+        WorkspaceEventType::Alert => kind(
+            "AlertState",
+            ["AlertStateTimeline", "alertId", "alertStateId"],
+            "AlertStateChanged",
+            CREATED_TO_RESOLVED,
+        ),
+        WorkspaceEventType::AlertEpisode => kind(
+            "AlertState",
+            [
+                "AlertEpisodeStateTimeline",
+                "alertEpisodeId",
+                "alertStateId",
+            ],
+            "EpisodeStateChanged",
+            CREATED_TO_RESOLVED,
+        ),
         WorkspaceEventType::ScheduledMaintenance => kind(
             "ScheduledMaintenanceState",
+            [
+                "ScheduledMaintenanceStateTimeline",
+                "scheduledMaintenanceId",
+                "scheduledMaintenanceStateId",
+            ],
             "ScheduledMaintenanceStateChanged",
             [
                 "isScheduledState",
@@ -310,6 +341,71 @@ impl RecordFeeds {
             self.post_state_change(service, &change.record, post).await;
         }
         self.show_state(&change).await;
+    }
+
+    /// Does what follows the first state of a record whose create goes on after its server
+    /// stopped, as `by`, unless the record's feed tells of that state already, which is the last
+    /// of it.
+    ///
+    /// # Errors
+    ///
+    /// When what is written so far cannot be read, or the rest cannot be written.
+    pub async fn go_on_with_first_state(
+        &self,
+        service: &PgService,
+        record: &WorkspaceRecord,
+        by: InteractionProps,
+    ) -> Result<(), DbError> {
+        let Some(kind) = kind_of(record.event_type) else {
+            return Ok(());
+        };
+        let [timeline, record_column, state_column] = kind.timeline;
+        let Some(timeline) = find_table(timeline) else {
+            return Ok(());
+        };
+        let states = service
+            .find_by(
+                timeline,
+                Map::from_iter([(record_column.to_string(), json!(record.id))]),
+                Some(&columns(&["_id", state_column])),
+                Some(&Map::from_iter([("createdAt".to_string(), json!("ASC"))])),
+                0,
+                1,
+                &InteractionProps::root(),
+                false,
+            )
+            .await?;
+        let first = states.rows.first();
+        let first = first.and_then(|row| Some((text_of(row, "_id")?, text_of(row, state_column)?)));
+        let Some((id, state_id)) = first else {
+            return Ok(());
+        };
+        let change = StateChange {
+            record: record.clone(),
+            state_id,
+            state_before_id: None,
+            has_state_after: false,
+            is_current: true,
+            root_cause: None,
+            user_id: None,
+            props: &by,
+            members_moved: 0,
+        };
+        let Some(post) = self.try_state_change_post(service, &change).await? else {
+            return Ok(());
+        };
+        let is_told = self.has_entry(service, record, kind.entry_type, |said| {
+            said == post.markdown
+        });
+        if is_told.await? {
+            return Ok(());
+        }
+        let id = Uuid::parse_str(id).map_err(|error| DbError::Database(error.to_string()))?;
+        let create_by = CreateBy::new(PgRow::new(), by);
+        service
+            .go_on_with_create(timeline, id, create_by, Value::Null)
+            .await?;
+        Ok(())
     }
 
     /// Draws a record's Created card and its channels' topic again, in the background, once it is

@@ -60,7 +60,7 @@ use user_notification_rule::UserNotificationRuleHooks;
 #[cfg(test)]
 use validations_and_guards::{validate_totp_secret_value, BlockedEmailDomains};
 use validations_and_guards::{
-    CodeRepositoryHooks, MonitorSecretTotpHooks, MonitorStepLimitHooks, MonitorTestLimitHooks,
+    CodeRepositoryHooks, MonitorSecretTotpHooks, MonitorStepLimitHooks, MonitorTestHooks,
     ReminderIntervalValidationHooks, TeamBuiltInProtectionHooks, TeamOwnerBuiltInGuardHooks,
     UserEmailChangeHooks, UserNotificationSettingHooks,
 };
@@ -282,8 +282,9 @@ pub fn register_wave4_hooks(
     }
     registry.register_additional(
         "MonitorTest",
-        Arc::new(MonitorTestLimitHooks {
+        Arc::new(MonitorTestHooks {
             postgres: deps.postgres.clone(),
+            cache: deps.cache.clone(),
         }),
     )?;
     registry.register_additional("MonitorSecret", Arc::new(MonitorSecretTotpHooks))?;

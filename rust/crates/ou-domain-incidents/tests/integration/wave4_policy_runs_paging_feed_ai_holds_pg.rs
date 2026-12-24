@@ -28,6 +28,7 @@ use ou_db_pg::workspace_messaging::NotPortedWorkspaceMessaging;
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
 use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
+use ou_domain_incidents::on_their_way;
 use ou_domain_incidents::paging_feed::effects::PagingFeedDeps;
 use ou_domain_incidents::paging_feed::runs::{
     matches_initial_feed_markdown, news_of_status_change, recover_pending_initial_feed_entry,
@@ -627,7 +628,7 @@ async fn wave4_ai_holds_review_release_and_classify_pg() -> TestResult {
         now,
     )
     .await?;
-    assert_eq!(released, 1);
+    assert_eq!(released, [run_ids[6]]);
     let (rel_status, rel_outcome): (String, Option<String>) = sqlx::query_as(
         r#"SELECT "status", "aiHoldOutcome" FROM "OnCallDutyPolicyExecutionLog" WHERE "_id" = $1"#,
     )
@@ -702,6 +703,7 @@ async fn wave4_ai_holds_review_release_and_classify_pg() -> TestResult {
         &|| false,
     )
     .await?;
+    on_their_way::finish().await;
     assert!(exec_res.processed() >= 5, "exec_res={exec_res:?}");
 
     let outcomes: Vec<(Uuid, Option<String>)> = sqlx::query_as(
@@ -923,7 +925,7 @@ async fn wave4_execute_pending_in_flight_deleted_policy_and_page_again_pg() -> T
         },
     )
     .await;
-    // Stopped PageAgainInFlight -> start_handed_over_page_again
+    // Stopped PageAgainInFlight -> start_page_again
     keep_level_in_flight(
         &cache,
         &run_pa_handover.to_string(),
@@ -997,6 +999,7 @@ async fn wave4_execute_pending_in_flight_deleted_policy_and_page_again_pg() -> T
         &|| false,
     )
     .await?;
+    on_their_way::finish().await;
     assert!(ok_res.processed() >= 4, "ok_res={ok_res:?}");
 
     let del_wait_msg: String = sqlx::query_scalar(
@@ -1049,6 +1052,7 @@ async fn wave4_execute_pending_in_flight_deleted_policy_and_page_again_pg() -> T
         &|| false,
     )
     .await?;
+    on_their_way::finish().await;
     assert!(
         fail_res1.failed >= 1 || fail_res1.advanced >= 1 || fail_res1.ended >= 1,
         "fail_res1={fail_res1:?}"
@@ -1131,6 +1135,7 @@ async fn wave4_execute_pending_in_flight_deleted_policy_and_page_again_pg() -> T
         &|| false,
     )
     .await?;
+    on_their_way::finish().await;
     assert!(pa_report.paged_again >= 1, "pa_report={pa_report:?}");
     assert!(pa_report.stopped >= 2, "pa_report={pa_report:?}");
     Ok(())
@@ -1375,6 +1380,7 @@ async fn wave4_user_on_call_pending_merges_claims_and_stuck_check_pg() -> TestRe
         &|| false,
     )
     .await?;
+    on_their_way::finish().await;
     assert!(report.merged_settled >= 2, "report={report:?}");
     assert_eq!(report.claims_recovered, 1);
 

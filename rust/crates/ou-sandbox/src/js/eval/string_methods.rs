@@ -1,6 +1,6 @@
 //! HTTP/Axios bridge, `Buffer`/bytes methods, iteration helpers, and `String.prototype` methods.
 
-use super::event_loop::{PendingRequest, RequestAnswer};
+use super::event_loop::{Answering, PendingRequest, RequestAnswer};
 use super::*;
 
 impl Evaluator {
@@ -189,8 +189,10 @@ impl Evaluator {
         // The request goes on while the script does: many can be on their way
         // at once, and a timer can come before any of them.
         let answer = Arc::new(Mutex::new(None));
-        let place = Arc::clone(&answer);
-        let answered = Arc::clone(&self.answered);
+        let answering = Answering {
+            place: Arc::clone(&answer),
+            answered: Arc::clone(&self.answered),
+        };
         let bridge = Arc::clone(&self.host.http_bridge);
         let sent = tokio::spawn(async move {
             let _in_flight = in_flight_guard;
@@ -200,11 +202,10 @@ impl Evaluator {
                     .unwrap_or(Err(SandboxError::HttpError(timeout_message))),
                 None => bridge.execute(req).await,
             };
-            *place.lock() = Some(RequestAnswer {
+            *answering.place.lock() = Some(RequestAnswer {
                 at: Instant::now(),
                 result,
             });
-            answered.notify_one();
         });
         let promise = JsPromise::pending();
         self.requests.lock().push(PendingRequest {

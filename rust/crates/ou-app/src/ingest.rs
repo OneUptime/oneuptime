@@ -1574,6 +1574,7 @@ pub fn monitor_ingest_router(context: &Context<'_>) -> Router {
 mod tests {
     use super::*;
     use ou_cache::LocalCacheBackend;
+    #[cfg(target_os = "linux")]
     use ou_db_ch::DEFAULT_WAL_MAX_TOTAL_BYTES;
     use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
     use ou_ingest::replay_valkey::is_session_erased;
@@ -1581,6 +1582,7 @@ mod tests {
     use ou_telemetry_jobs::rum::tombstone::{
         erased_sessions_key, write_erasure_tombstones_with_cache,
     };
+    #[cfg(target_os = "linux")]
     use ou_testkit::CapturedLog;
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};

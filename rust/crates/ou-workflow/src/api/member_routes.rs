@@ -10,6 +10,7 @@ use super::step_samples::{
     STEP_SAMPLES_PAGE_SIZE,
 };
 use super::*;
+use crate::scheduler::tell_if_not_scheduled;
 
 // ============================================================================
 // POST /api/workflow-variable/{id}/refresh-oauth-token [member]
@@ -111,9 +112,9 @@ pub(super) async fn handle_update_workflow(
     answer(update_workflow(&state, &workflow_id, raw_query.as_deref(), &headers, peer).await)
 }
 
-/// `WorkflowAPI.updateWorkflow`: the workflow's schedule is reconciled first, then the
-/// answer says what was found: no workflow, no trigger, a trigger that is no component,
-/// or `Updated`.
+/// `WorkflowAPI.updateWorkflow`: the workflow's schedule is reconciled first - its logs say so
+/// when it cannot be read - then the answer says what was found: no workflow, no trigger, a
+/// trigger that is no component, or `Updated`.
 pub(super) async fn update_workflow(
     state: &WorkflowState,
     workflow_id: &str,
@@ -147,6 +148,10 @@ pub(super) async fn update_workflow(
         .schedule_reconciler
         .lock()
         .insert(wf.id.clone(), active_cron);
+    // The save is made by now, so what fails here is not the save's to answer with.
+    if let Err(err) = tell_if_not_scheduled(state.store.as_ref(), &wf).await {
+        tracing::error!(workflow_id = %wf.id, %err, "Could not check a workflow's schedule");
+    }
 
     let Some(trigger_id) = wf.trigger_id.as_deref().filter(|id| !id.is_empty()) else {
         return Ok(update_status("Trigger not found in workflow"));
@@ -217,7 +222,7 @@ pub async fn start_run_by_hand(
         .filter(|member| !member.project_id.is_empty())
         .ok_or_else(|| WorkflowError::NotAuthorized(NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.into()))?;
     // `assertHoldsAnyOf(WORKFLOW_RUN_PERMISSIONS)`, before anything is read.
-    if !(member.can_run_workflows || member.can_edit_workflows) {
+    if !member.can_run_workflows {
         return Err(WorkflowError::NotAuthorized(
             WORKFLOW_RUN_REFUSED_MESSAGE.into(),
         ));
@@ -530,7 +535,10 @@ pub(super) async fn step_samples(
     validate_uuid(workflow_id)?;
     let wanted = parse_component_ids(request.body.get("componentIds"))?;
     let member = assert_project_member(&request, raw_query, headers)?;
-    if !member.can_read_logs {
+    // The same permission the runs list needs.
+    if let Some(props) = request.props.as_ref() {
+        assert_may_read_runs(props).map_err(db_error_to_workflow_response)?;
+    } else if !member.can_read_logs {
         return Err(json_err(
             StatusCode::UNPROCESSABLE_ENTITY,
             STEP_SAMPLES_READ_REFUSED_MESSAGE,

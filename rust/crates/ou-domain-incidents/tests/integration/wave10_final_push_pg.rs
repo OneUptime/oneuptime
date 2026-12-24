@@ -51,6 +51,7 @@ use ou_domain_incidents::escalation::TriggeredRecordKind;
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
 use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
 use ou_domain_incidents::monitor_pause::release_monitors_on_incident_resolve;
+use ou_domain_incidents::on_their_way;
 use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
 use ou_domain_incidents::policy_runs::execute_pending::{execute_pending_runs, ExecutePendingDeps};
 use ou_domain_incidents::policy_runs::run_message::RunMessageConfig;
@@ -1385,6 +1386,7 @@ async fn wave10_policy_runs_shift_reminders_and_record_on_call_pg() -> TestResul
         dispatcher: &live_disp,
     };
     let pending_rep = execute_pending_user_on_call_logs(pending_deps, now, &|| false).await?;
+    on_their_way::finish().await;
     assert!(pending_rep.completed >= 2, "pending_rep={pending_rep:?}");
 
     let obs_msg: Option<String> =
@@ -1436,6 +1438,7 @@ async fn wave10_policy_runs_shift_reminders_and_record_on_call_pg() -> TestResul
         run_message_config: &rmc,
     };
     let exec_rep = execute_pending_runs(exec_deps, now, &|| false).await?;
+    on_their_way::finish().await;
     assert!(
         exec_rep.ended >= 2 || exec_rep.failed >= 1,
         "exec_rep={exec_rep:?}"
@@ -1752,7 +1755,7 @@ async fn wave10_monitor_edits_hooks_records_episodes_and_overrides_pg() -> TestR
     .await?;
 
     // Resolving inc_id while sm_id is STILL ongoing on monitor1 hits monitor_pause.rs L736-739 & L772-780!
-    release_monitors_on_incident_resolve(&svc, &pool, s.project_id, inc_id, now).await?;
+    release_monitors_on_incident_resolve(&svc, &pool, s.project_id, inc_id, now, None).await?;
 
     // Trying to change changeMonitorStatusToId on an ongoing maintenance is refused!
     let status_edit_err = svc

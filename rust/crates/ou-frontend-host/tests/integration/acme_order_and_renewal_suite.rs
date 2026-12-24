@@ -1425,22 +1425,25 @@ fn uploaded_custom_domain_certificate_validation_checks_key_domain_chain_and_val
         .map(|e| e.message),
         Some(UPLOADED_KEY_DOES_NOT_MATCH_MESSAGE)
     );
-    // Reversed chain (other cert first, leaf second)
-    let reversed_chain = format!(
-        "{}\n{}",
-        other_pair.certificate_pem, valid_pair.certificate_pem
-    );
-    assert_eq!(
-        validate_uploaded_custom_domain_certificate(
-            "status.example.com",
-            Some(&reversed_chain),
-            Some(&valid_pair.private_key_pem),
-            now
-        )
-        .err()
-        .map(|e| e.message),
-        Some(UPLOADED_KEY_DOES_NOT_MATCH_MESSAGE)
-    );
+    // Reversed chain (other cert first, leaf second): the first is the one judged, by its name
+    // and then by its key.
+    for (first, refusal) in [
+        (&other_pair, UPLOADED_CERTIFICATE_WRONG_NAME_MESSAGE),
+        (&wildcard_pair, UPLOADED_KEY_DOES_NOT_MATCH_MESSAGE),
+    ] {
+        let reversed_chain = format!("{}\n{}", first.certificate_pem, valid_pair.certificate_pem);
+        assert_eq!(
+            validate_uploaded_custom_domain_certificate(
+                "status.example.com",
+                Some(&reversed_chain),
+                Some(&valid_pair.private_key_pem),
+                now
+            )
+            .err()
+            .map(|e| e.message),
+            Some(refusal)
+        );
+    }
     // Expired
     assert_eq!(
         validate_uploaded_custom_domain_certificate(

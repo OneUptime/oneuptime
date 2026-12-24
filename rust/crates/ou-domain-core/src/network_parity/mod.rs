@@ -10,6 +10,7 @@ pub(super) use crate::network_manufacturer::{
     refresh_manufacturer, ManufacturerInputs, MANUFACTURER_INPUTS,
 };
 pub(super) use crate::network_site_assignment::assign_site;
+pub(super) use crate::network_site_rollup::is_monitor_backed;
 pub(super) use crate::state::NetworkDeviceRecord;
 pub(super) use crate::DomainError;
 pub(super) use async_trait::async_trait;
@@ -23,9 +24,12 @@ pub(super) use ou_db_pg::{
     CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, ModelHooks,
     OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, PgService, UpdateBy,
 };
+pub(super) use ou_model_hooks::network_device_status::{
+    request_site_rollups, restamp_monitor_backed_devices, roll_up_sites, MonitorBacked,
+};
 pub(super) use serde_json::{json, Map, Value};
 pub(super) use sqlx::{PgPool, Row as _};
-pub(super) use std::collections::{HashMap, HashSet, VecDeque};
+pub(super) use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 pub(super) use std::net::IpAddr;
 pub(super) use std::sync::Arc;
 pub(super) use uuid::Uuid;
@@ -35,7 +39,10 @@ mod hooks;
 #[cfg(test)]
 mod tests;
 
-pub use discovery_scan_hooks::{NetworkDiscoveryScanHooks, NetworkDiscoveryScanWakeProbeHooks};
+pub use discovery_scan_hooks::{
+    parse_snmp_auth_protocol, parse_snmp_priv_protocol, parse_snmp_security_level,
+    NetworkDiscoveryScanHooks, NetworkDiscoveryScanWakeProbeHooks,
+};
 pub use hooks::*;
 
 /// Maximum depth of a `NetworkSite` hierarchy (`1 + 13 * 37 = 482 <= 500` chars).
@@ -1079,81 +1086,12 @@ pub async fn backfill_missing_site_materialized_paths(pool: &PgPool) -> Result<u
     Ok(updated)
 }
 
-/// Propagates a monitor status change onto bound `NetworkDevice` rows and rolls up
-/// every affected `NetworkSite` and its ancestors (`#14429`, `#14433`).
-pub async fn on_monitor_status_changed_for_network(
-    pool: &PgPool,
-    project_id: Uuid,
-    monitor_id: Uuid,
-    monitor_status_id: Uuid,
-) {
-    let site_ids: Vec<Option<Uuid>> = sqlx::query_scalar(
-        r#"UPDATE "NetworkDevice" nd
-           SET "currentMonitorStatusId" = $2,
-               "updatedAt" = NOW()
-           WHERE nd."projectId" = $1
-             AND nd."deletedAt" IS NULL
-             AND nd."currentMonitorStatusId" IS DISTINCT FROM $2
-             AND (
-                 nd."_id" IN (
-                     SELECT "networkDeviceId" FROM "Monitor"
-                     WHERE "_id" = $3 AND "networkDeviceId" IS NOT NULL AND "deletedAt" IS NULL
-                     UNION
-                     SELECT "autoProvisionedNetworkDeviceId" FROM "Monitor"
-                     WHERE "_id" = $3 AND "autoProvisionedNetworkDeviceId" IS NOT NULL AND "deletedAt" IS NULL
-                     UNION
-                     SELECT "networkDeviceId" FROM "MonitorNetworkDevice"
-                     WHERE "monitorId" = $3 AND "deletedAt" IS NULL
-                 )
-             )
-           RETURNING nd."siteId""#,
-    )
-    .bind(project_id)
-    .bind(monitor_status_id)
-    .bind(monitor_id)
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
-
-    let mut distinct_sites: HashSet<Uuid> = site_ids.into_iter().flatten().collect();
-    // Also check devices already holding monitor_status_id in case device was updated earlier.
-    if distinct_sites.is_empty() {
-        let extra: Vec<Option<Uuid>> = sqlx::query_scalar(
-            r#"SELECT DISTINCT nd."siteId"
-               FROM "NetworkDevice" nd
-               WHERE nd."projectId" = $1
-                 AND nd."deletedAt" IS NULL
-                 AND nd."siteId" IS NOT NULL
-                 AND nd."_id" IN (
-                     SELECT "networkDeviceId" FROM "Monitor"
-                     WHERE "_id" = $2 AND "networkDeviceId" IS NOT NULL AND "deletedAt" IS NULL
-                     UNION
-                     SELECT "autoProvisionedNetworkDeviceId" FROM "Monitor"
-                     WHERE "_id" = $2 AND "autoProvisionedNetworkDeviceId" IS NOT NULL AND "deletedAt" IS NULL
-                     UNION
-                     SELECT "networkDeviceId" FROM "MonitorNetworkDevice"
-                     WHERE "monitorId" = $2 AND "deletedAt" IS NULL
-                 )"#,
-        )
-        .bind(project_id)
-        .bind(monitor_id)
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default();
-        distinct_sites.extend(extra.into_iter().flatten());
-    }
-
-    let sites: Vec<Uuid> = distinct_sites.into_iter().collect();
-    request_network_site_rollups(pool, project_id, &sites).await;
-}
-
 /// Has `site_ids` of `project_id`, and every site above them, rolled up by the project's
 /// rollup job (Node's `requestRollupsForSitesAndAncestors`, `crate::network_site_rollup`): they
 /// are made due now, and `NetworkSite:RecomputeDueRollups` is queued. Never fails: the
 /// stale-rollup sweep is the backstop.
 pub async fn request_network_site_rollups(pool: &PgPool, project_id: Uuid, site_ids: &[Uuid]) {
-    crate::network_site_rollup::request_rollups_for_sites_and_ancestors(pool, project_id, site_ids)
-        .await;
+    request_site_rollups(pool, project_id, site_ids).await;
 }
 
 /// [`request_network_site_rollups`] of one site.

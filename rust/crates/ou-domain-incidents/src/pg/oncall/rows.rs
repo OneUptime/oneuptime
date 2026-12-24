@@ -32,7 +32,8 @@ pub(super) fn rotation_json(rotation: RotationInterval) -> Value {
     })
 }
 
-pub(super) fn rotation_of(value: Option<&Value>) -> RotationInterval {
+/// The rotation the engine turns a layer by, read as Node keeps it.
+pub(crate) fn rotation_of(value: Option<&Value>) -> RotationInterval {
     let value = value.and_then(|v| v.get("value"));
     let unit = match value
         .and_then(|v| v.get("intervalType"))
@@ -44,12 +45,12 @@ pub(super) fn rotation_of(value: Option<&Value>) -> RotationInterval {
         Some("Year") => RotationUnit::Year,
         _ => RotationUnit::Day,
     };
+    // A count too large to hold is a turn that never ends, not one of a single hour.
     let count = value
         .and_then(|v| v.get("intervalCount"))
         .and_then(|c| c.get("value").or(Some(c)))
         .and_then(Value::as_u64)
-        .and_then(|n| u32::try_from(n).ok())
-        .unwrap_or(1);
+        .map_or(1, |n| u32::try_from(n).unwrap_or(u32::MAX));
     RotationInterval::new(unit, count)
 }
 
@@ -604,5 +605,28 @@ impl UserLogRow {
             created_at: self.created_at,
             updated_at: self.updated_at,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Rows from before a rotation had a longest turn may hold any count.
+    #[test]
+    fn a_rotation_of_a_count_too_large_to_hold_is_read_as_a_turn_that_never_ends() {
+        for (stored, count) in [
+            (1, 1),
+            (u64::from(u32::MAX), u32::MAX),
+            (u64::from(u32::MAX) + 1, u32::MAX),
+            (i64::MAX.unsigned_abs(), u32::MAX),
+        ] {
+            let rotation = json!({"_type": "Recurring", "value": {"intervalType": "Hour",
+                "intervalCount": {"_type": "PositiveNumber", "value": stored}}});
+            assert_eq!(
+                rotation_of(Some(&rotation)),
+                RotationInterval::new(RotationUnit::Hour, count)
+            );
+        }
     }
 }

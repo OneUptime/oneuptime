@@ -36,6 +36,7 @@ use cache::{CrlDownload, KeptCrl, RevocationCaches};
 use certificate::{CertificateInfo, Issuer};
 use chrono::{DateTime, Utc};
 use http_client::{seconds, CrlAnswer};
+use ou_runtime::faults;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -287,7 +288,7 @@ fn download_crl(
             Ok(CrlAnswer::NotModified) => CrlDownload::NotModified,
             Ok(CrlAnswer::Body(body, validators)) => {
                 // A CRL can be megabytes: reading and checking it does not hold up the probe.
-                let read = tokio::task::spawn_blocking(move || {
+                let read = faults::blocking(move || {
                     crl::verify(&crl::to_der(&body), &certificate, &issuer)
                 })
                 .await

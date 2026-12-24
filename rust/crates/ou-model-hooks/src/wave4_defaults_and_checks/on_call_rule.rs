@@ -277,8 +277,8 @@ impl OnCallRuleHooks {
     }
 }
 
-/// Starts every run of these policies that waits for OneUptime AI: the worker that pages the
-/// runs whose time has come (`OnCallDutyPolicyExecutionLog:ExecutePendingExecutions`) pages it.
+/// Ends the wait of every run of these policies that OneUptime AI holds, and answers them: told
+/// that they started, the relay to the incidents domain pages them.
 async fn start_held_runs(
     pool: &PgPool,
     project_id: Uuid,

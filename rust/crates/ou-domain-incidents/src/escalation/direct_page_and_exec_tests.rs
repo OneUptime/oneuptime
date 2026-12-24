@@ -1,7 +1,7 @@
 use super::direct_page::{
-    away_line, direct_page_paging_message, has_direct_page_waited_for_acknowledgement,
-    DirectPageAbout, DirectPageNotPagedReason, DirectPageRequest, DirectPageTargets,
-    DirectPageWorkflow, DIRECT_PAGE_ACKNOWLEDGE_WAIT_MINUTES, MAX_DIRECT_PAGE_TARGETS,
+    direct_page_paging_message, has_direct_page_waited_for_acknowledgement, DirectPageAbout,
+    DirectPageNotPagedReason, DirectPageRequest, DirectPageTargets, DirectPageWorkflow,
+    DIRECT_PAGE_ACKNOWLEDGE_WAIT_MINUTES, MAX_DIRECT_PAGE_TARGETS,
 };
 use super::*;
 use crate::policy_runs::in_flight::{LevelInFlight, PageAgainInFlight};
@@ -53,7 +53,6 @@ async fn direct_page_covers_validation_teams_schedules_overrides_merges_and_unde
     };
     assert_eq!(direct_page_paging_message(1), "1 person was paged.");
     assert_eq!(direct_page_paging_message(3), "3 people were paged.");
-    assert!(away_line(now).contains("2026-06-15 12:00 UTC"));
     assert!(!has_direct_page_waited_for_acknowledgement(
         now,
         now + Duration::minutes(DIRECT_PAGE_ACKNOWLEDGE_WAIT_MINUTES - 1)
@@ -491,17 +490,18 @@ async fn execution_engine_covers_working_hours_holds_schedule_wake_resume_and_pa
 
         // 4. resume_level with LocalCacheBackend & first_user_ids + missing rule fallback
         let cache = LocalCacheBackend::new(100);
+        let page_again = PageAgainInFlight {
+            start_at_rule_id: Some(rule2_id.clone()),
+            acknowledged_by_user_id: Some(ack_user.clone()),
+            minutes: 15.0,
+        };
         let level = LevelInFlight {
             rule_id: rule1_id.clone(),
             started_at: clock.now() - Duration::seconds(5),
             heartbeat_at: clock.now(),
             stopped: false,
             first_user_ids: vec![ack_user.clone()],
-            page_again: Some(PageAgainInFlight {
-                start_at_rule_id: Some(rule2_id.clone()),
-                acknowledged_by_user_id: Some(ack_user.clone()),
-                minutes: 15.0,
-            }),
+            page_again: Some(page_again.clone()),
             page_start: None,
             scheduled_send: None,
         };
@@ -521,7 +521,7 @@ async fn execution_engine_covers_working_hours_holds_schedule_wake_resume_and_pa
             .await;
         assert!(missing_res.is_ok_and(|o| o.claimed));
 
-        // 5. start_handed_over_page_again pages acknowledger if not already paged
+        // 5. start_page_again pages whoever acknowledged first
         let mut pa_log = log.clone();
         pa_log.id = Uuid::new_v4().to_string();
         pa_log.status = OnCallDutyPolicyStatus::Executing;
@@ -529,9 +529,9 @@ async fn execution_engine_covers_working_hours_holds_schedule_wake_resume_and_pa
         pa_log.last_executed_escalation_rule_order = 0;
         let _ = store.upsert_execution_log(pa_log.clone()).await;
         let handed = engine
-            .start_handed_over_page_again(&pa_log.id, &level, Some(&cache as &dyn CacheBackend))
+            .start_page_again(&pa_log.id, &page_again, Some(&cache as &dyn CacheBackend))
             .await;
-        assert!(handed.is_ok());
+        assert!(handed.is_ok_and(|outcome| outcome.paged_user_ids.first() == Some(&ack_user)));
 
         // 6. advance_execution_with_cache
         let adv = engine

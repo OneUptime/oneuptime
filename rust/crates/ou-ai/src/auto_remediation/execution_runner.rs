@@ -420,7 +420,6 @@ async fn prepare_cluster_round(
         resources: Vec::new(),
         held_resources: Vec::new(),
         breaker_tripped_resources: Vec::new(),
-        require_two_approvals_for_riskier_fixes: gates.require_two_approvals_for_riskier_fixes,
         is_cluster_round: true,
     });
 
@@ -612,7 +611,6 @@ async fn prepare_resource_round(
         resources: vec![resource_target],
         held_resources: Vec::new(),
         breaker_tripped_resources: Vec::new(),
-        require_two_approvals_for_riskier_fixes: gates.require_two_approvals_for_riskier_fixes,
         is_cluster_round: false,
     });
 
@@ -914,7 +912,6 @@ async fn prepare_rule_round(
         resources: Vec::new(),
         held_resources: Vec::new(),
         breaker_tripped_resources: Vec::new(),
-        require_two_approvals_for_riskier_fixes: gates.require_two_approvals_for_riskier_fixes,
         is_cluster_round: false,
     });
 

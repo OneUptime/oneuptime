@@ -74,6 +74,8 @@ impl OtlpIngestService {
                 self.record_cloud_app_change(project_id, &change, now).await;
             }
         }
+        self.record_changes_seen(project_id, attributes, &resolved, cfg, now)
+            .await;
 
         // Fenced EntityRegistry reconciliation (`#14440` Finding 3): registers promoted
         // OTel entities in `"InventoryItem"` (`source = 'discovered'`) and co-occurrence
@@ -138,6 +140,84 @@ impl OtlpIngestService {
         ))
     }
 
+    /// Records the deploys and rollouts a resource's telemetry tells of: the service's, when
+    /// it is filed under one (`TelemetryChangeDetector.observeResource`). Never fails: a
+    /// failure is logged.
+    async fn record_changes_seen(
+        &self,
+        project_id: &str,
+        attributes: &[KeyValue],
+        resolved: &ResolvedPrimaryEntity,
+        cfg: &ProjectPipelineConfig,
+        now: DateTime<Utc>,
+    ) {
+        let is_service = resolved.entity.entity_type == SERVICE_ENTITY_TYPE;
+        let service = is_service.then(|| {
+            let name = resolved.entity_name.as_deref().unwrap_or_default();
+            (resolved.entity.id.as_str(), name)
+        });
+        let sighting = Sighting {
+            project_id,
+            attributes,
+            service,
+            kubernetes_cluster_id: resolved
+                .infra_ids
+                .get(&NonServiceResourceKind::KubernetesCluster)
+                .map(String::as_str),
+            at: now,
+        };
+        let changes = self
+            .service_resolver
+            .change_detector
+            .changes(&sighting)
+            .await;
+        if changes.is_empty() {
+            return;
+        }
+        let entity = is_service.then(|| ChangeEventEntityRef {
+            primary_entity_id: resolved.entity.id.clone(),
+            primary_entity_type: SERVICE_ENTITY_TYPE.to_string(),
+        });
+        let retention_days = if is_service {
+            resolve_telemetry_retention_days(
+                TelemetryPillar::Metrics,
+                None,
+                resolved.telemetry_retention_config.as_ref(),
+                resolved.retain_telemetry_data_for_days,
+                cfg.project_retention_config.as_ref(),
+                (cfg.retention_days > 0).then_some(cfg.retention_days),
+                cfg.max_retention_days,
+            )
+        } else {
+            DEFAULT_CHANGE_EVENT_RETENTION_IN_DAYS
+        };
+        for change in &changes {
+            let stored = self
+                .store_change_event(project_id, change, entity.as_ref(), retention_days, now)
+                .await;
+            if let Err(err) = stored {
+                tracing::warn!("Could not record \"{}\": {err}", change.title);
+            }
+        }
+    }
+
+    async fn store_change_event(
+        &self,
+        project_id: &str,
+        change: &ParsedChangeEventEntry,
+        entity: Option<&ChangeEventEntityRef>,
+        retention_days: i64,
+        now: DateTime<Utc>,
+    ) -> Result<(), IngestProcessError> {
+        let row = build_change_event_db_row(change, project_id, entity, retention_days, None, now);
+        let mut batches = Vec::new();
+        push_ndjson_batch(&mut batches, TABLE_CHANGE_EVENT_V1, &[row])?;
+        self.wal_writer
+            .commit_request_batches_for_project(project_id, batches)
+            .await?;
+        Ok(())
+    }
+
     /// Tells of an app's deploy or rollback: a change of the project, and a line in its
     /// environment's feed (`CloudAppChangeRecorder.record`). Never fails: a failure is logged.
     pub(super) async fn record_cloud_app_change(
@@ -146,23 +226,15 @@ impl OtlpIngestService {
         change: &CloudAppChange,
         now: DateTime<Utc>,
     ) {
-        let row = build_change_event_db_row(
-            &change.entry(),
-            project_id,
-            None,
-            DEFAULT_CHANGE_EVENT_RETENTION_IN_DAYS,
-            None,
-            now,
-        );
-        let mut batches = Vec::new();
-        let stored = match push_ndjson_batch(&mut batches, TABLE_CHANGE_EVENT_V1, &[row]) {
-            Ok(()) => self
-                .wal_writer
-                .commit_request_batches_for_project(project_id, batches)
-                .await
-                .map_err(IngestProcessError::from),
-            Err(err) => Err(IngestProcessError::from(err)),
-        };
+        let stored = self
+            .store_change_event(
+                project_id,
+                &change.entry(),
+                None,
+                DEFAULT_CHANGE_EVENT_RETENTION_IN_DAYS,
+                now,
+            )
+            .await;
         if let Err(err) = stored {
             tracing::warn!(
                 "Could not record that app {} went to revision {}: {err}",
@@ -280,6 +352,7 @@ impl OtlpIngestService {
         let mut exc_pairs: Vec<(crate::otlp_codec::ExceptionItemV3, OccurrenceFingerprints)> =
             Vec::new();
         let mut exc_stored_only: Vec<Vec<String>> = Vec::new();
+        let mut unpacked = Unpacked::rows(self.wal_writer.max_in_memory_bytes());
 
         for rl in &req.resource_logs {
             let batch = Batch::of(TelemetryPillar::Logs)
@@ -298,7 +371,10 @@ impl OtlpIngestService {
                 .cloned();
 
             for sl in &rl.scope_logs {
+                let shared = shared_bytes(rl.resource.as_ref(), sl.scope.as_ref());
                 for rec in &sl.log_records {
+                    let size = log_bytes(shared, rec);
+                    unpacked.with(size)?;
                     let mut row =
                         log_record_to_row(rec, rl.resource.as_ref(), sl.scope.as_ref(), &ctx);
 
@@ -435,11 +511,13 @@ impl OtlpIngestService {
                                 }
                             }
                             meter.record_row(metered, None, &exc);
+                            unpacked.add(size)?;
                             exc_pairs.push((exc, fps));
                             exc_stored_only.push(stored_only);
                         }
                     }
                     meter.record_row(metered, None, &row);
+                    unpacked.add(size)?;
                     log_rows.push(row);
                 }
             }
@@ -566,6 +644,7 @@ impl OtlpIngestService {
         let mut db_keys = DatabaseCallEntityKeys::new(project_id);
         let mut msg_keys = MessagingEntityKeys::new(project_id);
         let mut os_keys = OpenStackTraceEntityKeys::new(project_id);
+        let mut unpacked = Unpacked::rows(self.wal_writer.max_in_memory_bytes());
         let mut span_rows = Vec::new();
         let mut exc_pairs: Vec<(crate::otlp_codec::ExceptionItemV3, OccurrenceFingerprints)> =
             Vec::new();
@@ -588,7 +667,10 @@ impl OtlpIngestService {
             };
 
             for ss in &rs.scope_spans {
+                let shared = shared_bytes(rs.resource.as_ref(), ss.scope.as_ref());
                 for sp in &ss.spans {
+                    let size = span_bytes(shared, sp);
+                    unpacked.with(size)?;
                     let mut row = span_to_row(sp, rs.resource.as_ref(), ss.scope.as_ref(), &ctx);
 
                     // OpenStack OSProfiler/oslo.messaging & eBPF OBI/Beyla span repair
@@ -656,6 +738,7 @@ impl OtlpIngestService {
                     }
                     exc_pairs.extend(extracted);
                     meter.record_row(metered, None, &row);
+                    unpacked.add(size)?;
                     span_rows.push(row);
                 }
             }
@@ -882,6 +965,7 @@ impl OtlpIngestService {
         let mut db_keys = DatabaseCallEntityKeys::new(project_id);
         let mut msg_keys = MessagingEntityKeys::new(project_id);
         let mut monitored_resources = MonitoredResources::default();
+        let mut unpacked = Unpacked::rows(self.wal_writer.max_in_memory_bytes());
         let mut metric_rows = Vec::new();
         let mut catalog_map: HashMap<String, MetricTypeEntry> = HashMap::new();
         let mut metric_inventory = MetricInventoryBatch::new();
@@ -1008,6 +1092,7 @@ impl OtlpIngestService {
                 resolved.entity.entity_type != RUM_APPLICATION_ENTITY_TYPE;
 
             for sm in &rm.scope_metrics {
+                let shared = shared_bytes(rm.resource.as_ref(), sm.scope.as_ref());
                 for m in &sm.metrics {
                     // Reject sender-forged metrics using reserved OneUptime prefixes
                     // (usage, ingestion budget, Kubernetes cost, session replay, VMware, etc.).
@@ -1052,7 +1137,10 @@ impl OtlpIngestService {
                     let number_points = m.data.number_points();
                     let iot_fleet_id =
                         iot_fleet_id.filter(|_| inventory::iot::is_snapshot_metric(&metric_name));
+                    let size = metric_bytes(shared, m);
+                    unpacked.with(size)?;
                     let rows = metric_to_rows(m, rm.resource.as_ref(), sm.scope.as_ref(), &ctx);
+                    let row_size = size / rows.len().max(1);
                     for (index, mut raw_row) in rows.into_iter().enumerate() {
                         // One row is made of each point, in their order.
                         let point = number_points.get(index);
@@ -1103,6 +1191,7 @@ impl OtlpIngestService {
                         }
 
                         meter.record_row(metered, Some(&row.name), &row);
+                        unpacked.add(row_size)?;
                         metric_rows.push(row);
                     }
                 }
@@ -1273,6 +1362,8 @@ impl OtlpIngestService {
         let sidecars = ScrubSidecars::default();
         let mut pending_batches: Vec<(String, Vec<u8>, usize)> = Vec::new();
 
+        let tables = ProfileTables::of(&req.dictionary);
+        let mut unpacked = Unpacked::rows(self.wal_writer.max_in_memory_bytes());
         let mut profile_rows = Vec::new();
         let mut sample_rows = Vec::new();
         let mut stack_rows = Vec::new();
@@ -1295,7 +1386,9 @@ impl OtlpIngestService {
             };
 
             for sp in &rp.scope_profiles {
+                let shared = shared_bytes(rp.resource.as_ref(), sp.scope.as_ref());
                 for prof in &sp.profiles {
+                    unpacked.add(tables.profile_bytes(shared, prof))?;
                     let (p_row, s_rows, st_rows) = profile_to_rows(
                         prof,
                         &req.dictionary,

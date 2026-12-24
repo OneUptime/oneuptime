@@ -109,9 +109,6 @@ pub const RESOURCE_AI_AGENT_RECLAIM_AFTER_DAYS: i64 = 7;
 /// `DatabaseCommonInteractionPropsUtil.AUTHENTICATION_REQUIRED_MESSAGE`).
 pub(super) const AUTHENTICATION_REQUIRED_MESSAGE: &str =
     "Authentication required. Please sign in to access this resource.";
-/// What a refused start says (Node's `RUNBOOK_RUN_REFUSED_MESSAGE`).
-pub(super) const RUNBOOK_RUN_REFUSED_MESSAGE: &str =
-    "You do not have permission to start runbook executions in this project.";
 /// What a refused complete, skip or cancel says (`RUNBOOK_ADVANCE_REFUSED_MESSAGE`).
 pub(super) const RUNBOOK_ADVANCE_REFUSED_MESSAGE: &str =
     "You do not have permission to change runbook executions in this project.";
@@ -190,8 +187,9 @@ pub struct RegisteredRunner {
     pub version: Option<String>,
     /// Last reported host metadata.
     pub host_info: Value,
-    /// Whether the Runner reports accepting code fixes locally.
-    pub takes_code_fixes: bool,
+    /// Whether the Runner takes AI code fixes, as it said on its last heartbeat; `None` for one
+    /// that did not say, as releases before 14.0.103 do not.
+    pub takes_code_fixes: Option<bool>,
     /// Current connection status.
     pub connection_status: RunnerConnectionStatus,
     /// Last heartbeat timestamp.
@@ -935,6 +933,27 @@ impl RunbookServerState {
             .filter(|raise| raise.service == "runner" && raise.is_active(now))
     }
 
+    /// Whether a project's `runner` is told to ask for AI code fixes: while a code repository
+    /// works on it (`RunnerIngressAPI.isPickedByACodeRepository`), and never the one the
+    /// Kubernetes agent chart installed. Without a database, as `runner` says.
+    pub(super) async fn works_in_a_code_repository(
+        &self,
+        runner: &RegisteredRunner,
+    ) -> Result<bool, PgRunbookStoreError> {
+        if runner.is_kubernetes_agent {
+            return Ok(false);
+        }
+        match (&self.pg_store, runner.project_id) {
+            (Some(store), Some(project_id)) => {
+                store
+                    .does_runner_work_in_a_repository(project_id, runner.id)
+                    .await
+            }
+            (Some(_), None) => Ok(false),
+            (None, _) => Ok(runner.capabilities.can_run_code_fix_tasks),
+        }
+    }
+
     /// Returns agents observed calling the legacy `/runbook-agent-ingest` alias.
     pub fn legacy_agents_seen(&self) -> HashSet<String> {
         self.legacy_agents_seen.read().clone()
@@ -1092,44 +1111,17 @@ impl RunbookServerState {
         Ok(self.engine.get_runbook(id))
     }
 
-    /// Reads an execution (and its runner jobs) from PostgreSQL (if configured) and hydrates the engine.
+    /// The run as it stands.
     pub(super) async fn load_execution(
         &self,
         id: Uuid,
     ) -> Result<Option<RunbookExecution>, PgRunbookStoreError> {
-        if let Some(ref store) = self.pg_store {
-            match store.get_execution(id).await {
-                Ok(Some(exec)) => {
-                    self.engine.upsert_execution(exec.clone());
-                    match store.list_jobs_for_execution(id).await {
-                        Ok(jobs) => {
-                            for (job, claimer) in jobs {
-                                self.engine.upsert_job(job, claimer);
-                            }
-                        }
-                        Err(err) => {
-                            tracing::error!(
-                                execution_id = %id,
-                                error = %err,
-                                "failed to load RunnerJobs for RunbookExecution from PostgreSQL"
-                            );
-                            return Err(err);
-                        }
-                    }
-                    return Ok(Some(exec));
-                }
-                Ok(None) => {}
-                Err(err) => {
-                    tracing::error!(
-                        execution_id = %id,
-                        error = %err,
-                        "failed to load RunbookExecution from PostgreSQL"
-                    );
-                    return Err(err);
-                }
-            }
-        }
-        Ok(self.engine.get_execution(id))
+        let Some(store) = &self.pg_store else {
+            return Ok(self.engine.get_execution(id));
+        };
+        store.get_execution(id).await.inspect_err(|error| {
+            tracing::error!(execution_id = %id, %error, "a runbook's run could not be read");
+        })
     }
 
     /// Reads a Runner from PostgreSQL (if configured), falling back to memory only while

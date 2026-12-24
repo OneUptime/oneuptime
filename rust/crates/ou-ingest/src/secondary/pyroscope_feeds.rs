@@ -6,6 +6,7 @@ use host_collector::opamp::{
     report_full_state_response, DesiredConfig, HostCollectorAgentState, INSTANCE_UID_MESSAGE,
     NO_HOST_NAME_MESSAGE,
 };
+use ou_telemetry::unpacked::{texts_bytes, Unpacked, UnpackedTooLarge};
 
 // ============================================================================
 // 5. Pyroscope (`POST /pyroscope/ingest` & `/pyroscope/push.v1.PusherService/Push`)
@@ -260,7 +261,7 @@ pub(super) async fn pyroscope_push_ingest(
         } else {
             parse_pyroscope_push_proto(&decoded)
         }
-        .map_err(|msg| json_refusal(StatusCode::BAD_REQUEST, msg))?;
+        .map_err(map_pyroscope_decode_error)?;
 
         let mut out = Vec::with_capacity(series_profiles.len());
         for (svc_name, extra_labels, raw_profile) in series_profiles {
@@ -328,10 +329,26 @@ pub(super) fn pyroscope_push_ok(is_json: bool) -> Response {
 
 pub(super) type PyroscopePushItem = (String, Vec<(String, String)>, Vec<u8>);
 
-pub(super) fn parse_pyroscope_push_json(bytes: &[u8]) -> Result<Vec<PyroscopePushItem>, String> {
-    let val: Value =
-        js_json::from_slice(bytes).map_err(|_| "invalid Connect JSON push".to_string())?;
+/// Counts the copy of its series' labels that each of `profiles` gets.
+fn count_series_labels(
+    service: &str,
+    labels: &[(String, String)],
+    profiles: usize,
+    unpacked: &mut Unpacked,
+) -> Result<(), UnpackedTooLarge> {
+    let texts = labels
+        .iter()
+        .flat_map(|(name, value)| [name.as_str(), value.as_str()]);
+    unpacked.records(profiles, texts_bytes(texts.chain([service])))
+}
+
+pub(super) fn parse_pyroscope_push_json(
+    bytes: &[u8],
+) -> Result<Vec<PyroscopePushItem>, PyroscopeDecodeError> {
+    let val: Value = js_json::from_slice(bytes)
+        .map_err(|_| PyroscopeDecodeError::Invalid("invalid Connect JSON push".to_string()))?;
     let mut out = Vec::new();
+    let mut unpacked = Unpacked::default();
     if let Some(series) = val.get("series").and_then(Value::as_array) {
         for s in series {
             let mut svc = "unknown-service".to_string();
@@ -352,6 +369,8 @@ pub(super) fn parse_pyroscope_push_json(bytes: &[u8]) -> Result<Vec<PyroscopePus
                 }
             }
             if let Some(samples) = s.get("samples").and_then(Value::as_array) {
+                count_series_labels(&svc, &extra, samples.len(), &mut unpacked)
+                    .map_err(WireCodecError::from)?;
                 for samp in samples {
                     if let Some(b64) = samp.get("rawProfile").and_then(Value::as_str) {
                         if let Ok(raw) = BASE64_STD.decode(b64) {
@@ -368,8 +387,10 @@ pub(super) fn parse_pyroscope_push_json(bytes: &[u8]) -> Result<Vec<PyroscopePus
 /// Decodes Connect/Protobuf `push.v1.PushRequest` (`series` = field 1;
 /// `RawProfileSeries`: `labels` = 1, `samples` = 2; `LabelPair`: `name` = 1, `value` = 2;
 /// `RawSample`: `raw_profile` = 1).
-pub(super) fn parse_pyroscope_push_proto(bytes: &[u8]) -> Result<Vec<PyroscopePushItem>, String> {
-    parse_pyroscope_push_proto_wire(bytes).map_err(|e| e.to_string())
+pub(super) fn parse_pyroscope_push_proto(
+    bytes: &[u8],
+) -> Result<Vec<PyroscopePushItem>, PyroscopeDecodeError> {
+    Ok(parse_pyroscope_push_proto_wire(bytes)?)
 }
 
 pub(super) fn parse_pyroscope_push_proto_wire(
@@ -377,6 +398,7 @@ pub(super) fn parse_pyroscope_push_proto_wire(
 ) -> Result<Vec<PyroscopePushItem>, WireCodecError> {
     let mut reader = ProtoReader::new(bytes);
     let mut out = Vec::new();
+    let mut unpacked = Unpacked::default();
     while reader.has_remaining() {
         let (field, wt) = reader.read_tag()?;
         if field == 1 && wt == 2 {
@@ -419,6 +441,7 @@ pub(super) fn parse_pyroscope_push_proto_wire(
                     _ => series.skip_field(swt)?,
                 }
             }
+            count_series_labels(&svc, &extra, raws.len(), &mut unpacked)?;
             for raw in raws {
                 out.push((svc.clone(), extra.clone(), raw));
             }
@@ -576,7 +599,7 @@ pub(super) async fn change_event_service(
     Ok((
         ChangeEventEntityRef {
             primary_entity_id: resolution.service_id,
-            primary_entity_type: "Service".to_string(),
+            primary_entity_type: SERVICE_ENTITY_TYPE.to_string(),
         },
         retention_days,
     ))
@@ -1479,7 +1502,7 @@ mod tests {
         let (entity, days) = change_event_service(&state, &policy.project_id, "api")
             .await
             .map_err(|_| "change_event_service failed")?;
-        assert_eq!(entity.primary_entity_type, "Service");
+        assert_eq!(entity.primary_entity_type, "OpenTelemetry");
         assert!(days > 0);
 
         let metric_row =

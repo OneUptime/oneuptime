@@ -22,12 +22,14 @@
 //! Anything that cannot be read leaves the run to wait out its level. Looking again is safe to
 //! repeat: the move is claimed, so it is made once.
 
-use crate::escalation::{EscalationEngine, NotDeliveredLevel, PAGING_LEVEL_MESSAGE_START};
+use crate::escalation::{
+    EscalationEngine, LevelWait, NotDeliveredLevel, PAGING_LEVEL_MESSAGE_START,
+};
 use crate::policy_runs::execute_pending::{
     read_record_lifecycle_state, read_run, PendingRunRow, RecordLifecycleState,
 };
 use crate::policy_runs::in_flight::{level_in_flight, move_on_in_flight};
-use crate::policy_runs::run_message::{refresh_on_call_policy_run_message_now, RunMessageConfig};
+use crate::policy_runs::run_message::{refresh_in_background, RunMessageConfig};
 use crate::state::{DomainError, NotificationDispatcher, OnCallStore, SystemClock};
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::CacheBackend;
@@ -353,9 +355,7 @@ impl UndeliveredLevels {
             return Ok(false);
         }
         tracing::info!(%run_id, rule_id = %level.rule_id, "No page of an on-call level was delivered; its run moved on at once");
-        let _ =
-            refresh_on_call_policy_run_message_now(&self.pool, level.run_id, &self.run_messages)
-                .await;
+        refresh_in_background(&self.pool, &self.run_messages, level.run_id);
         Ok(true)
     }
 }
@@ -385,8 +385,8 @@ fn level_wait(
     }
     let started_at = run.last_rule_executed_at?;
     let since = started_at - LEVEL_START_SLACK;
-    let wait_ends_at = started_at + Duration::minutes(run.execute_next_in_minutes.max(0));
-    (level.paged_at >= since && now < wait_ends_at).then_some((since, wait_ends_at))
+    let wait = LevelWait::new(started_at, run.execute_next_in_minutes);
+    (level.paged_at >= since && !wait.is_over_at(now)).then_some((since, wait.ends_at()))
 }
 
 /// Where the app puts its [`UndeliveredLevels`] once it is built: the hooks that ask it are

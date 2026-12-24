@@ -60,6 +60,8 @@ pub(crate) struct StripeFailure {
     pub(crate) message: String,
     /// The answer's `Retry-After`.
     pub(crate) retry_after: Option<String>,
+    /// Whether the request had been sent before, and Stripe had given that try no clear answer.
+    pub(crate) was_retried: bool,
 }
 
 impl StripeFailure {
@@ -73,6 +75,7 @@ impl StripeFailure {
             param: None,
             message,
             retry_after: None,
+            was_retried: false,
         }
     }
 
@@ -99,10 +102,24 @@ impl StripeFailure {
         self.is_resource_missing() && matches!(self.param.as_deref(), None | Some("starting_after"))
     }
 
+    /// Whether Stripe answered before it looked at the request's idempotency key: who asks, and
+    /// how often, comes first. Such an answer says nothing of what was sent under the key before.
+    pub(crate) fn is_before_the_key(&self) -> bool {
+        matches!(self.status, Some(401 | 403 | 429))
+    }
+
     /// Whether Stripe may or may not have done a write it failed (Node's
     /// `StripeBillingProvider.isUsageWriteOutcomeUnknown`): a 409, a 5xx, an
-    /// error with a success status, or no answer.
+    /// error with a success status, or no answer. Neither does it say what
+    /// became of a write whose key it knows from another request, or, before
+    /// it looked at the key, of an earlier try.
     pub(crate) fn is_usage_write_outcome_unknown(&self) -> bool {
+        if self.is_before_the_key() {
+            return self.was_retried;
+        }
+        if self.error_type == "StripeIdempotencyError" {
+            return true;
+        }
         match self.status {
             Some(status) => status == 409 || !(400..500).contains(&status),
             None => matches!(self.error_type, "StripeConnectionError" | "StripeAPIError"),
@@ -236,7 +253,10 @@ impl StripeApi<'_> {
                 continue;
             }
             return match outcome {
-                Ok(answer) => read_answer(answer).await,
+                Ok(answer) => read_answer(answer).await.map_err(|mut failure| {
+                    failure.was_retried = retries > 0;
+                    failure
+                }),
                 Err(error) => Err(Box::new(connection_failure(&error, retries))),
             };
         }
@@ -382,6 +402,7 @@ fn read_refusal(status: u16, retry_after: Option<String>, body: &Value) -> Optio
         param,
         message: message.unwrap_or_default(),
         retry_after,
+        was_retried: false,
     })
 }
 
@@ -493,6 +514,7 @@ mod tests {
             param: None,
             message: String::new(),
             retry_after: None,
+            was_retried: false,
         }
     }
 
@@ -565,6 +587,7 @@ mod tests {
                 param: Some("id".into()),
                 message: "No such customer".into(),
                 retry_after: Some("2".into()),
+                was_retried: false,
             })
         );
 
@@ -601,6 +624,11 @@ mod tests {
                 true,
             ),
             (failure("StripeCardError", Some(402), None), false, false),
+            (
+                failure("StripeIdempotencyError", Some(400), None),
+                false,
+                true,
+            ),
             (failure("StripeUnknownError", Some(200), None), false, true),
             (failure("StripeConnectionError", None, None), true, true),
             (failure("StripeAPIError", None, None), true, true),
@@ -613,6 +641,14 @@ mod tests {
                 outcome_unknown,
                 "{failure:?}"
             );
+        }
+        // Who asks, and how often, is looked at before the key: such an answer does not say what
+        // became of an earlier try.
+        for status in [401, 403, 429] {
+            let mut turned_away = failure("StripeRateLimitError", Some(status), None);
+            assert!(!turned_away.is_usage_write_outcome_unknown(), "{status}");
+            turned_away.was_retried = true;
+            assert!(turned_away.is_usage_write_outcome_unknown(), "{status}");
         }
 
         let mut missing = failure(

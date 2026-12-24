@@ -213,7 +213,7 @@ async fn pg_runbook_server_state_full_lifecycle_with_auth_valkey_and_worker_runt
             },
             version: None,
             host_info: json!({}),
-            takes_code_fixes: false,
+            takes_code_fixes: None,
             connection_status: RunnerConnectionStatus::Disconnected,
             last_alive: None,
             diagnostic_log_lines: Vec::new(),
@@ -260,14 +260,10 @@ async fn pg_runbook_server_state_full_lifecycle_with_auth_valkey_and_worker_runt
             steps: vec![RunbookStep {
                 id: "step-bash".to_string(),
                 name: "Run restart script".to_string(),
-                step_type: RunbookStepType::Bash,
+                step_type: RunbookStepType::Bash.into(),
                 script: "echo token={{variables.DB_TOKEN}}".to_string(),
                 payload: json!({}),
                 runner_id: Some(runner_id),
-                resource_ai_agent_id: None,
-                cluster_identifier: None,
-                resource_identifier: None,
-                external_mcp_server_id: None,
                 secret_variable_names: vec!["DB_TOKEN".to_string()],
                 claim_timeout_ms: Some(60_000),
                 timeout_in_ms: 30_000,
@@ -325,8 +321,10 @@ async fn pg_runbook_server_state_full_lifecycle_with_auth_valkey_and_worker_runt
     let queue_backend: Arc<dyn WorkerQueueBackend> = Arc::new(PgQueueBackend::new(pool.clone()));
     let probe_runner = Arc::new(InMemoryOwnerProbeRunner::new());
     let owner_dispatcher = Arc::new(OwnerNotificationDispatcher::with_default_jobs(probe_runner));
+    let mut config = WorkerConfig::from_env(&EnvSource::new());
+    config.worker_id = "w1".to_string();
     let worker_runtime = WorkerRuntime::new(
-        WorkerConfig::from_env(&EnvSource::new()),
+        config,
         Arc::clone(&queue_backend),
         Arc::new(ou_workers::execution::InMemoryCronLeaseStore::default()),
         Arc::new(ou_cache::LocalCacheBackend::new(100)),
@@ -368,8 +366,8 @@ async fn pg_runbook_server_state_full_lifecycle_with_auth_valkey_and_worker_runt
             .fetch_one(&pool)
             .await?;
     assert_eq!(raw_exec_status, "Running");
-    let pg_runner_jobs = store.list_jobs_for_execution(exec_id).await?;
-    assert_eq!(pg_runner_jobs.len(), 1);
+    let sent = store.latest_step_job(exec_id, "step-bash").await?;
+    assert_eq!(sent.map(|job| job.status), Some(RunnerJobStatus::Pending));
 
     // 4. Runner heartbeat, atomic PG FOR UPDATE SKIP LOCKED claim (resolving RunbookSecret), job heartbeat, and result submission.
     let (status, _) = send_json(
@@ -2141,7 +2139,7 @@ async fn pg_a_deleted_runner_is_turned_away_by_a_server_that_read_it_before() ->
             },
             version: None,
             host_info: json!({}),
-            takes_code_fixes: false,
+            takes_code_fixes: None,
             connection_status: RunnerConnectionStatus::Disconnected,
             last_alive: None,
             diagnostic_log_lines: Vec::new(),
@@ -2236,14 +2234,10 @@ async fn pg_a_deleted_runbook_is_started_by_no_server_that_read_it_before() -> T
             steps: vec![RunbookStep {
                 id: "look".to_string(),
                 name: "Look at it".to_string(),
-                step_type: RunbookStepType::Manual,
+                step_type: RunbookStepType::Manual.into(),
                 script: String::new(),
                 payload: json!({}),
                 runner_id: None,
-                resource_ai_agent_id: None,
-                cluster_identifier: None,
-                resource_identifier: None,
-                external_mcp_server_id: None,
                 secret_variable_names: Vec::new(),
                 claim_timeout_ms: None,
                 timeout_in_ms: 30_000,

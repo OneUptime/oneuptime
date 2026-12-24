@@ -15,6 +15,7 @@
 use crate::criteria::stored_id;
 use crate::evaluator::{EvaluationError, PgMonitorEvaluator};
 use crate::monitor_metrics::{names, serialize_metric_points_ndjson, MonitorMetricPoint};
+use crate::network_device_ping::{failure_cause_of_poll, ping_for_monitors};
 use crate::snmp_rates::{
     attach_interface_rates, attach_oid_rates, build_rate_baseline_walk_log, FIBRE_CHANNEL_COUNTERS,
 };
@@ -26,9 +27,11 @@ use crate::snmp_trap_routing::find_monitors_for_network_device;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::monitor_metric_retention::MonitorMetricRetention;
+use ou_domain_core::infra_jobs::inventory_items::copy_refreshed_device;
 use ou_domain_core::network_endpoints::{read_walk, write_walk, Walk};
 use ou_domain_core::network_mac_learning::{learn_from_bindings, Reader};
 use ou_domain_core::network_manufacturer::refresh_manufacturer;
+use ou_domain_core::network_parity::request_network_site_rollup;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -156,7 +159,8 @@ pub async fn process_network_device_poll(
 
     let Some(dev_row) = sqlx::query(
         r#"SELECT "projectId", "name", "hostname", "siteId", "lastWalkLog",
-                  "lastPollReceivedAt", "monitoringMethod", "snmpTables",
+                  "lastPollReceivedAt", "lastPolledAt", "refreshRequestedAt",
+                  "monitoringMethod", "snmpTables",
                   "oidTemplateId", "snmpTableSnapshot", "transceiverSnapshot",
                   "lldpNeighbors", "cdpNeighbors"
            FROM "NetworkDevice"
@@ -178,6 +182,8 @@ pub async fn process_network_device_poll(
     let site_id: Option<Uuid> = dev_row.try_get("siteId")?;
     let prev_walk_log: Option<Value> = dev_row.try_get("lastWalkLog")?;
     let last_poll_received: Option<DateTime<Utc>> = dev_row.try_get("lastPollReceivedAt")?;
+    let last_polled: Option<DateTime<Utc>> = dev_row.try_get("lastPolledAt")?;
+    let refresh_asked: Option<DateTime<Utc>> = dev_row.try_get("refreshRequestedAt")?;
     let monitoring_method: Option<String> = dev_row.try_get("monitoringMethod")?;
     let device_snmp_tables: Option<Value> = dev_row.try_get("snmpTables")?;
     let oid_template_id: Option<Uuid> = dev_row.try_get("oidTemplateId")?;
@@ -196,6 +202,10 @@ pub async fn process_network_device_poll(
         .and_then(Value::as_str)
         .unwrap_or("snmp")
         .to_ascii_lowercase();
+
+    if let Some(ping) = report.get_mut("pingResponse").filter(|v| v.is_object()) {
+        *ping = ping_for_monitors(ping);
+    }
 
     // 1. Server-side rates, table materialization, and transceiver merge on snmpResponse.
     let mut merged_table_snapshot: Option<Value> = None;
@@ -248,12 +258,7 @@ pub async fn process_network_device_poll(
     // 2. Reachability & top-level `isOnline` / `responseTimeInMs` / `isTimeout`.
     let ping = report.get("pingResponse").filter(|v| v.is_object());
     let snmp = report.get("snmpResponse").filter(|v| v.is_object());
-    let ping_online = ping.and_then(|p| {
-        p.get("isReachable")
-            .and_then(Value::as_bool)
-            .or_else(|| p.get("isOnline").and_then(Value::as_bool))
-            .or_else(|| finite_f64(p.get("packetLossPercent")).map(|l| l < 100.0))
-    });
+    let ping_online = ping.and_then(|p| p.get("isReachable").and_then(Value::as_bool));
     let snmp_online = snmp.and_then(|s| s.get("isOnline").and_then(Value::as_bool));
     let is_online = report
         .get("isOnline")
@@ -341,6 +346,9 @@ pub async fn process_network_device_poll(
                 new_walk_log: new_walk_log.as_ref(),
                 merged_table_snapshot: merged_table_snapshot.as_ref(),
                 merged_transceiver_snapshot: merged_transceiver_snapshot.as_ref(),
+                answers_a_refresh: refresh_asked.is_some_and(|asked_at| {
+                    last_polled.is_none_or(|polled_at| polled_at < asked_at)
+                }),
             },
             &mut result,
         )
@@ -446,6 +454,8 @@ struct NetworkDeviceInventorySyncInput<'a> {
     new_walk_log: Option<&'a Value>,
     merged_table_snapshot: Option<&'a Value>,
     merged_transceiver_snapshot: Option<&'a Value>,
+    /// The first poll since somebody asked to read the device again (`isFirstPollSinceRefresh`).
+    answers_a_refresh: bool,
 }
 
 async fn sync_network_device_inventory(
@@ -470,6 +480,7 @@ async fn sync_network_device_inventory(
         new_walk_log,
         merged_table_snapshot,
         merged_transceiver_snapshot,
+        answers_a_refresh,
     } = *input;
     let (interfaces_total, interfaces_up, interfaces_down) = iface_counts;
     let sys_info = snmp
@@ -554,8 +565,12 @@ async fn sync_network_device_inventory(
     let last_snmp_seen_at: Option<DateTime<Utc>> =
         (is_snmp_reachable == Some(true)).then_some(received_at);
 
-    let cas = sqlx::query(
-        r#"UPDATE "NetworkDevice"
+    // Its site, and whether this is another verdict than the one before, or its first.
+    let written: Option<(Option<Uuid>, bool)> = sqlx::query_as(
+        r#"WITH "before" AS (
+             SELECT "_id", "isReachable" FROM "NetworkDevice" WHERE "_id" = $1
+           ), "written" AS (
+           UPDATE "NetworkDevice"
            SET "lastPolledAt" = $3,
                "lastPollReceivedAt" = $3,
                "isReachable" = $4,
@@ -586,7 +601,11 @@ async fn sync_network_device_inventory(
            WHERE "_id" = $1
              AND "probeId" = $2
              AND "deletedAt" IS NULL
-             AND ("lastPollReceivedAt" IS NULL OR "lastPollReceivedAt" <= $3)"#,
+             AND ("lastPollReceivedAt" IS NULL OR "lastPollReceivedAt" <= $3)
+             AND lower(btrim(COALESCE("monitoringMethod", ''))) <> 'monitor'
+           RETURNING "_id", "siteId", "isReachable")
+           SELECT w."siteId", w."isReachable" IS DISTINCT FROM b."isReachable"
+           FROM "written" w JOIN "before" b ON b."_id" = w."_id""#,
     )
     .bind(device_id)
     .bind(probe_id)
@@ -616,17 +635,24 @@ async fn sync_network_device_inventory(
     .bind(new_walk_log)
     .bind(merged_table_snapshot)
     .bind(merged_transceiver_snapshot)
-    .execute(pool)
+    .fetch_optional(pool)
     .await?;
 
-    if cas.rows_affected() > 0 {
+    if let Some((at_site, is_another_verdict)) = written {
         result.inventory_updated = true;
+        if let (Some(at_site), true) = (at_site, is_another_verdict) {
+            request_network_site_rollup(pool, project_id, at_site).await;
+        }
         if last_snmp_seen_at.is_some() {
             if let Err(err) = refresh_manufacturer(pool, &[device_id]).await {
                 tracing::error!(
                     "The maker of network device {device_id} was not worked out again after its poll: {err}"
                 );
             }
+        }
+
+        if answers_a_refresh {
+            copy_refreshed_device(pool, device_id).await;
         }
 
         // 5. What is plugged into the device, and the MACs its ARP table teaches.
@@ -720,9 +746,8 @@ async fn fan_out_network_device_monitors(
             if let Some(s) = report.get("snmpResponse") {
                 obj.insert("snmpResponse".to_string(), s.clone());
             }
-            if let Some(fc) = report.get("failureCause") {
-                obj.insert("failureCause".to_string(), fc.clone());
-            }
+            let cause = failure_cause_of_poll(report, is_online);
+            obj.insert("failureCause".to_string(), json!(cause));
         }
         match evaluator
             .evaluate_network_device(&eval_payload, received_at)
@@ -731,12 +756,9 @@ async fn fan_out_network_device_monitors(
             Ok(_) => result.monitors_evaluated += 1,
             Err(EvaluationError::Refused(_) | EvaluationError::NotJudged(_)) => {}
             Err(err) => {
-                tracing::warn!(
-                    monitor_id = %monitor_id,
-                    device_id = %device_id,
-                    error = %err,
-                    "network device poll monitor evaluation failed"
-                );
+                evaluator
+                    .give_up_check(Some(monitor_id), &err.to_string())
+                    .await;
             }
         }
     }

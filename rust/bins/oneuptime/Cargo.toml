@@ -30,6 +30,7 @@ ou-db-pg.workspace = true
 ou-home.workspace = true
 ou-jobs.workspace = true
 ou-ops.workspace = true
+ou-oracle-reader.workspace = true
 ou-probe.workspace = true
 ou-runtime.workspace = true
 ou-setup.workspace = true

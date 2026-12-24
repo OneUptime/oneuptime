@@ -13,6 +13,7 @@
 use super::analytics_sink::{MeasuredRecordRef, MetricsError, RecordMetrics};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_cache::ValkeyCacheBackend;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::PgService;
 use ou_domain_incidents::hooks::{
@@ -144,10 +145,15 @@ impl std::fmt::Debug for MetricsBehind {
 }
 
 impl MetricsBehind {
-    /// Works the metrics out from the records in `pool` and writes them to `clickhouse`.
-    pub fn new(pool: PgPool, clickhouse: ClickHouseClient) -> Self {
+    /// Works the metrics out from the records in `pool` and writes them to `clickhouse`. Their
+    /// names are claimed in `valkey`, the server's cache.
+    pub fn new(
+        pool: PgPool,
+        clickhouse: ClickHouseClient,
+        valkey: Option<Arc<ValkeyCacheBackend>>,
+    ) -> Self {
         Self(Arc::new(Shared {
-            metrics: RecordMetrics::new(pool, clickhouse),
+            metrics: RecordMetrics::new(pool, clickhouse, valkey),
             service: OnceLock::new(),
             queue: Mutex::default(),
             ended: Notify::new(),

@@ -1,6 +1,7 @@
 //! TLS certificate verification, encrypted PEM client identity, and JSON5 body parsing.
 
 use super::*;
+use ou_runtime::faults;
 
 #[derive(Debug, Clone)]
 pub(super) enum TlsVerifyFailure {
@@ -162,7 +163,7 @@ pub(super) async fn load_client_identity_async(
         return Ok(None);
     };
     let pass_owned = passphrase.map(str::to_owned);
-    tokio::task::spawn_blocking(move || {
+    faults::blocking(move || {
         load_client_identity(
             Some(cert_str.as_str()),
             Some(key_str.as_str()),

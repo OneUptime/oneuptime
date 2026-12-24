@@ -21,7 +21,7 @@ use ou_model_hooks::record_entries::{RecordEntry, RecordFeeds};
 use ou_model_hooks::DashboardUrl;
 use ou_telemetry::exception::sha256_hex;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::sync::{Arc, OnceLock};
 use uuid::Uuid;
@@ -302,13 +302,9 @@ pub async fn start_runbook_execution_in_pg(
         incident_id,
         alert_id,
         trigger_type,
-        trigger_details: json!({
-            "incidentId": incident_id.map(|u| u.to_string()),
-            "alertId": alert_id.map(|u| u.to_string()),
-            "triggeredByUserId": triggered_by_user_id.map(|u| u.to_string()),
-        }),
+        trigger_details: Map::new(),
         triggered_by_user_id,
-        inputs: serde_json::Map::new(),
+        inputs: Map::new(),
     };
     match start_runbook(pool, None, start, Utc::now()).await {
         Ok(Ok(started)) => Ok(started.execution_id),
@@ -318,28 +314,33 @@ pub async fn start_runbook_execution_in_pg(
 }
 
 /// Puts a job on the server's durable queue, where its workers take it from. A job whose
-/// `idempotency_key` is still queued or running is not added again. A database whose workers
-/// have not started yet gets the queue's tables first.
+/// `idempotency_key` is still queued or running is not added again.
 pub async fn enqueue_ou_job(
     pool: &PgPool,
     queue: &str,
     idempotency_key: &str,
     payload: Value,
 ) -> Result<(), String> {
-    let jobs = PgJobQueue::new(pool.clone());
     let mut job = EnqueueJob::new(queue, payload);
     job.idempotency_key = Some(idempotency_key.to_string());
     job.max_attempts = 1;
-    if jobs.enqueue(&job).await.is_ok() {
+    enqueue_job(pool, &job).await
+}
+
+/// Puts `job` on the server's durable queue. A database whose workers have not started yet gets
+/// the queue's tables first.
+pub(crate) async fn enqueue_job(pool: &PgPool, job: &EnqueueJob) -> Result<(), String> {
+    let jobs = PgJobQueue::new(pool.clone());
+    if jobs.enqueue(job).await.is_ok() {
         return Ok(());
     }
     jobs.ensure_schema()
         .await
         .map_err(|error| format!("could not prepare the job queue: {error}"))?;
-    jobs.enqueue(&job)
+    jobs.enqueue(job)
         .await
         .map(|_| ())
-        .map_err(|error| format!("could not add a job to the {queue} queue: {error}"))
+        .map_err(|error| format!("could not add a job to the {} queue: {error}", job.queue))
 }
 
 /// Result of approving and dispatching an `AutoRemediationSuggestion` in PostgreSQL.
@@ -476,11 +477,17 @@ pub async fn approve_and_execute_suggestion_pg(
         }
     }
     match suggestion_type.as_str() {
-        "Runbook" if runbook_id.is_none() => {
-            return Err((
-                http::StatusCode::BAD_REQUEST,
-                "This suggestion has no runbook to start.".to_string(),
-            ));
+        "Runbook" => {
+            let Some(runbook) = runbook_id else {
+                return Err((
+                    http::StatusCode::BAD_REQUEST,
+                    "This suggestion has no runbook to start.".to_string(),
+                ));
+            };
+            approver
+                .assert_may_run(project_id, runbook)
+                .await
+                .map_err(refused)?;
         }
         "McpToolCalls" => {
             if let Some(refusal) = refusal_of_mcp_changes(pool, project_id, mcp_plan.as_ref())

@@ -15,17 +15,25 @@ use crate::paging_feed::effects::refresh_run_message;
 use crate::paging_feed::run_text::is_run_status_feed_news;
 use crate::paging_feed::runs::tell_run;
 use crate::paging_feed::{PagingFeedDeps, RunFeedNews};
-use crate::pg::PgOnCallStore;
+use crate::pg::{rotation_of, PgOnCallStore};
+use crate::policy_runs::execute_pending::{
+    read_record_lifecycle_state, PendingRecordKind, RecordLifecycleState,
+};
 use crate::policy_runs::run_message::{RunMessageConfig, RunMessageRefresher};
+use crate::policy_runs::run_starter::RunStarterRelay;
 use crate::policy_runs::schedule_roster::{
     refresh_schedule_roster_and_bump_shift_config, ScheduleChangeTellerRelay,
 };
 use crate::policy_runs::undelivered_level::UndeliveredLevelsRelay;
-use crate::schedule_math::{move_moment_to_timezone, move_restriction_times_json_to_timezone};
+use crate::schedule_math::{
+    move_moment_to_timezone, move_restriction_times_json_to_timezone, parse_timezone, step_rotation,
+};
 use async_trait::async_trait;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use chrono::{DateTime, Datelike, Duration as ChronoDuration, NaiveDate, SecondsFormat, Utc};
+use chrono::{
+    DateTime, Datelike, Duration as ChronoDuration, DurationRound, NaiveDate, SecondsFormat, Utc,
+};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_db_pg::relation_id::{read as read_id, read_consistent, stamp};
@@ -41,6 +49,7 @@ use ou_i18n::{to_supported_language, ServerTranslator};
 use ou_model_hooks::js;
 use ou_model_hooks::record_entries::RecordFeeds;
 use ou_model_hooks::record_follow_up;
+use ou_model_hooks::resource_defaults::read_rotation_of_new_layer;
 use ou_model_hooks::resource_rules::{apply_rules_to_new_resource, ruled_resource};
 use ou_model_hooks::DashboardUrl;
 use ou_notifications::email_service::{MailService, ProviderMailTransports};
@@ -228,6 +237,7 @@ pub(super) fn register(
             }),
             workspace_messaging: Arc::new(deps.workspace_messaging.clone()),
             cache: deps.cache.clone(),
+            run_starter: deps.run_starter.clone(),
         }),
     )?;
     registry.register(
@@ -449,9 +459,6 @@ fn read_misc_id_list(
 }
 
 impl PolicyHooks {
-    /// What a new policy's create does once the policy is written, but for its follow-up job: its
-    /// Level 1 escalation rule with the responders picked, its "On-Call Policy Created" entry,
-    /// and the rules that page it for every new incident and alert when asked.
     /// Its project's enabled label rules, then its owner rules, applied to the policy just
     /// created (`OnCallDutyPolicyService.applyLabelAndOwnerRules`). Never fails the create: what
     /// goes wrong is logged.
@@ -488,83 +495,23 @@ impl PolicyHooks {
         }
     }
 
-    async fn after_create(
-        &self,
+    /// Adds the rules that page a new policy for every new incident and alert, when its create
+    /// asked for them (`addEveryNewEventRules`). What goes wrong is logged.
+    async fn add_every_new_event_rules(
         ctx: HookContext<'_>,
-        on_create: &mut OnCreate,
-        created: PgRow,
+        on_create: &OnCreate,
+        created: &PgRow,
         (policy_id, project_id): (&str, &str),
-        record: &WorkspaceRecord,
-    ) -> Result<PgRow, DbError> {
-        let (policy_id, project_id) = (policy_id.to_string(), project_id.to_string());
-        // Create default Level 1 escalation rule with picked responders from miscDataProps
-        // (`#14414` Finding 1).
-        let picked_users = read_misc_id_list(&on_create.create_by.misc_data_props, "users", "user")
-            .unwrap_or_default();
-        let picked_teams = read_misc_id_list(&on_create.create_by.misc_data_props, "teams", "team")
-            .unwrap_or_default();
-        let picked_schedules = read_misc_id_list(
-            &on_create.create_by.misc_data_props,
-            "onCallSchedules",
-            "on-call schedule",
-        )
-        .unwrap_or_default();
-        if !picked_users.is_empty() || !picked_teams.is_empty() || !picked_schedules.is_empty() {
-            if let Ok(esc_table) = table("OnCallDutyPolicyEscalationRule") {
-                let mut rule_data = Map::new();
-                rule_data.insert("projectId".to_string(), Value::String(project_id.clone()));
-                rule_data.insert(
-                    "onCallDutyPolicyId".to_string(),
-                    Value::String(policy_id.clone()),
-                );
-                rule_data.insert("name".to_string(), json!("Level 1"));
-                rule_data.insert("order".to_string(), json!(1));
-                rule_data.insert("escalateAfterInMinutes".to_string(), json!(30));
-                if let Some(uid) = on_create.create_by.props.user_id.as_deref() {
-                    rule_data.insert("createdByUserId".to_string(), json!(uid));
-                }
-                let mut rule_create = CreateBy::new(rule_data, InteractionProps::root());
-                if !picked_users.is_empty() {
-                    rule_create
-                        .misc_data_props
-                        .insert("users".to_string(), json!(picked_users));
-                }
-                if !picked_teams.is_empty() {
-                    rule_create
-                        .misc_data_props
-                        .insert("teams".to_string(), json!(picked_teams));
-                }
-                if !picked_schedules.is_empty() {
-                    rule_create
-                        .misc_data_props
-                        .insert("onCallSchedules".to_string(), json!(picked_schedules));
-                }
-                if let Err(err) = ctx.service.create_with(esc_table, rule_create).await {
-                    warn!(
-                        policy_id = %policy_id,
-                        project_id = %project_id,
-                        error = %err,
-                        "failed to create Level 1 escalation rule for new policy"
-                    );
-                }
-            }
-        }
-
-        // Its "On-Call Policy Created" entry, in Node's words: its name, description and labels
-        // (`OnCallDutyPolicyService.onCreateSuccess`). Its channels hear it from the follow-up job.
-        self.feeds
-            .write_created(ctx.service, record, &on_create.create_by.props)
-            .await;
-
+    ) {
         let Some(carried) = on_create
             .carry_forward
             .get::<OnCallDutyPolicyCreateCarryForward>()
             .copied()
         else {
-            return Ok(created);
+            return;
         };
         if !carried.page_for_every_new_incident_and_alert {
-            return Ok(created);
+            return;
         }
 
         let policy_name = created
@@ -625,14 +572,11 @@ impl PolicyHooks {
             let rule_name = build_catch_all_rule_name(translator, name_tpl, policy_name);
             let rule_desc = translator.translate_text(desc_key);
             let mut data = Map::new();
-            data.insert("projectId".to_string(), Value::String(project_id.clone()));
+            data.insert("projectId".to_string(), json!(project_id));
             data.insert("name".to_string(), Value::String(rule_name));
             data.insert("description".to_string(), Value::String(rule_desc));
             data.insert("isEnabled".to_string(), Value::Bool(true));
-            data.insert(
-                "onCallDutyPolicies".to_string(),
-                json!([policy_id.as_str()]),
-            );
+            data.insert("onCallDutyPolicies".to_string(), json!([policy_id]));
             if let Some(uid) = on_create.create_by.props.user_id.as_deref() {
                 data.insert(
                     "createdByUserId".to_string(),
@@ -653,8 +597,6 @@ impl PolicyHooks {
                 );
             }
         }
-
-        Ok(created)
     }
 }
 
@@ -671,38 +613,8 @@ impl ModelHooks for PolicyHooks {
             parse_page_for_every_new_incident_and_alert(&create_by.misc_data_props)?;
         let requested_language = parse_every_new_event_rules_language(&create_by.misc_data_props);
 
-        // Validate picked first-level responders (`#14414` Finding 1).
-        let picked_users = read_misc_id_list(&create_by.misc_data_props, "users", "user")?;
-        let picked_teams = read_misc_id_list(&create_by.misc_data_props, "teams", "team")?;
-        let picked_schedules = read_misc_id_list(
-            &create_by.misc_data_props,
-            "onCallSchedules",
-            "on-call schedule",
-        )?;
-        let has_first_responders =
-            !picked_users.is_empty() || !picked_teams.is_empty() || !picked_schedules.is_empty();
-
-        if has_first_responders && !create_by.props.is_root && !create_by.props.is_master_admin {
-            if let Some(project_id) =
-                project_of(&create_by.data, create_by.props.tenant_id.as_deref())
-            {
-                let mut placeholder = Map::new();
-                placeholder.insert("projectId".to_string(), Value::String(project_id));
-                placeholder.insert(
-                    "onCallDutyPolicyId".to_string(),
-                    Value::String(RULE_RBAC_PLACEHOLDER_ID.to_string()),
-                );
-                placeholder.insert("name".to_string(), Value::String("Level 1".to_string()));
-                placeholder.insert("order".to_string(), json!(1));
-                placeholder.insert("escalateAfterInMinutes".to_string(), json!(30));
-                let esc_table = table("OnCallDutyPolicyEscalationRule")?;
-                ctx.service.rbac().check_create_permission(
-                    esc_table,
-                    &placeholder,
-                    &create_by.props,
-                    Vec::new(),
-                )?;
-            }
+        if let Some(responders) = FirstResponders::read(&create_by.misc_data_props)? {
+            responders.check(ctx, &create_by).await?;
         }
 
         if page_for_every {
@@ -777,24 +689,20 @@ impl ModelHooks for PolicyHooks {
         // they add wait for it (`applyLabelAndOwnerRules`, run before `announceCreatedPolicy`).
         self.apply_label_and_owner_rules(ctx, &project_id, &policy_id)
             .await;
-        let created = self
-            .after_create(ctx, on_create, created, (&policy_id, &project_id), &record)
+        // Its "On-Call Policy Created" entry, in Node's words: its name, description and labels
+        // (`OnCallDutyPolicyService.onCreateSuccess`). Its channels hear it from the follow-up job.
+        self.feeds
+            .write_created(ctx.service, &record, &on_create.create_by.props)
             .await;
-        if created.is_err() && !on_create.create_by.caller_holds_follow_up {
-            record_follow_up::let_go(self.postgres.as_ref(), &record, false).await;
-        }
-        created
+        Ok(created)
     }
 
     async fn after_create_owners(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         on_create: &mut OnCreate,
         created: &PgRow,
     ) {
-        if on_create.create_by.caller_holds_follow_up {
-            return;
-        }
         let Some(policy_id) = created.get("_id").and_then(read_id) else {
             return;
         };
@@ -802,6 +710,17 @@ impl ModelHooks for PolicyHooks {
         else {
             return;
         };
+        // Its first level, then what runs it: its creator owns it by now, and may see and add to
+        // no other policies than their own.
+        let ids = (policy_id.as_str(), project_id.as_str());
+        let create_by = &on_create.create_by;
+        if let Ok(Some(responders)) = FirstResponders::read(&create_by.misc_data_props) {
+            responders.add_first_level(ctx, ids, &create_by.props).await;
+        }
+        Self::add_every_new_event_rules(ctx, on_create, created, ids).await;
+        if on_create.create_by.caller_holds_follow_up {
+            return;
+        }
         let record = WorkspaceRecord::new(
             &project_id,
             WorkspaceEventType::OnCallDutyPolicy,
@@ -1518,9 +1437,11 @@ impl ModelHooks for EscalationRuleHooks {
     }
 }
 
+mod first_responders;
 mod methods_and_runs;
 mod schedules_and_holidays;
 
+use first_responders::{are_in_project, FirstResponders};
 use methods_and_runs::*;
 pub use methods_and_runs::{
     OnCallRunCreateCarryForward, ON_CALL_POLICY_ARCHIVED_NOT_EXECUTED_MESSAGE,
@@ -1742,8 +1663,8 @@ mod tests {
             postgres: None,
             feeds: RecordFeeds::default(),
         }
-        .on_create_success(ctx, &mut on_create, created)
-        .await?;
+        .after_create_owners(ctx, &mut on_create, &created)
+        .await;
 
         let inc_rules = executor.all_rows("IncidentOnCallRule");
         let alert_rules = executor.all_rows("AlertOnCallRule");

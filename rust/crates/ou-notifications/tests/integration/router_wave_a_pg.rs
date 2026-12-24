@@ -53,11 +53,14 @@ use ou_notifications::router::stores::{
 };
 use ou_notifications::router::{AuthResolverSessions, NotificationRouterState};
 use ou_notifications::telephony_config::{ServerGatewayConfig, ServerTelephonyConfig};
-use ou_notifications::voice_sms::AlternativeTelephonyDispatcher;
+use ou_notifications::voice_sms::{
+    AlternativeProviderConfig, AlternativeTelephonyDispatcher, TelephonyProviderKind,
+};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use tokio::net::TcpListener;
+use url::Url;
 use uuid::Uuid;
 
 use crate::router_support::{
@@ -278,7 +281,9 @@ async fn project_test_sends_covers_all_alternative_providers_and_error_paths() -
         twilio_public_base_url: PUBLIC_BASE.to_owned(),
         twilio_api_base_url_override: Some(mock_url.clone()),
         alternative_dispatcher: Arc::new(
-            AlternativeTelephonyDispatcher::new().with_ssrf_policy(localhost_ssrf_policy()),
+            AlternativeTelephonyDispatcher::new()
+                .with_ssrf_policy(localhost_ssrf_policy())
+                .asking_instead(Url::parse(&mock_url)?),
         ),
         data_store: Some(Arc::new(PgNotificationDataStore::new(
             pool.clone(),
@@ -397,7 +402,8 @@ async fn project_test_sends_covers_all_alternative_providers_and_error_paths() -
     assert_eq!(r_tw_call_fail.status, StatusCode::BAD_REQUEST);
     fail_mock.store(false, Ordering::SeqCst);
 
-    // Every alternative provider kind: covers all arms of `capabilities(kind)` and `through(provider)`!
+    // Every other provider, with what the dashboard saves for it: whether it takes the test SMS,
+    // and the test call.
     let alt_cases: Vec<(&str, Value, Value, bool, bool)> = vec![
         (
             "Gateway",
@@ -410,8 +416,6 @@ async fn project_test_sends_covers_all_alternative_providers_and_error_paths() -
             "HttpTemplate",
             json!({
                 "url": format!("{mock_url}/tpl"),
-                "urlTemplate": format!("{mock_url}/tpl"),
-                "smsUrl": format!("{mock_url}/tpl/sms"),
                 "callUrl": format!("{mock_url}/tpl/call"),
                 "fromNumber": "+15550000003"
             }),
@@ -423,48 +427,47 @@ async fn project_test_sends_covers_all_alternative_providers_and_error_paths() -
             "AwsEndUserMessaging",
             json!({
                 "region": "us-east-1",
-                "fromNumber": "+15550000004",
-                "endpointUrl": format!("{mock_url}/aws-eum")
+                "originationIdentity": "+15550000004",
+                "accessKeyId": "AKIA123"
             }),
-            json!({ "accessKeyId": "AKIA123", "secretAccessKey": "sec123" }),
-            false, // real AWS URL would fail; test capability & config refusal cleanly
-            false,
+            json!({ "secretAccessKey": "sec123" }),
+            true,
+            true,
         ),
         (
             "AmazonSns",
-            json!({ "region": "us-east-1", "fromNumber": "+15550000005" }),
-            json!({ "accessKeyId": "AKIA123", "secretAccessKey": "sec123" }),
-            false,
-            false, // SNS cannot place voice calls -> covers incapable call branch
+            json!({ "region": "us-east-1", "accessKeyId": "AKIA123" }),
+            json!({ "secretAccessKey": "sec123" }),
+            true,
+            false, // It has no calls.
         ),
         (
             "Telnyx",
-            json!({
-                "fromNumber": "+15550000006",
-                "connectionId": "conn-1",
-                "apiBaseUrl": mock_url
-            }),
+            json!({ "fromNumber": "+15550000006", "texmlApplicationId": "app-1" }),
             json!({ "apiKey": "KEY_TELNYX" }),
-            false,
-            false,
+            true,
+            true,
         ),
         (
             "Vonage",
-            json!({ "fromNumber": "+15550000007", "apiBaseUrl": mock_url }),
-            json!({ "apiKey": "VKEY", "apiSecret": "VSEC" }),
-            false,
-            false,
+            json!({ "fromNumber": "+15550000007", "apiKey": "VKEY" }),
+            json!({ "apiSecret": "VSEC" }),
+            true,
+            false, // Calls need its application, which is not set up.
         ),
         (
             "Plivo",
-            json!({ "fromNumber": "+15550000008", "apiBaseUrl": mock_url }),
-            json!({ "authId": "MA123", "authToken": "PTOK" }),
-            false,
-            false,
+            json!({ "fromNumber": "+15550000008", "authId": "MA123" }),
+            json!({ "authToken": "PTOK" }),
+            true,
+            true,
         ),
         (
             "AzureAcs",
-            json!({ "fromNumber": "+15550000009", "endpoint": mock_url }),
+            json!({
+                "fromNumber": "+15550000009",
+                "endpoint": "https://acme.communication.azure.com"
+            }),
             json!({ "accessKey": STANDARD.encode(b"0123456789abcdef0123456789abcdef") }),
             true,
             true,
@@ -474,31 +477,36 @@ async fn project_test_sends_covers_all_alternative_providers_and_error_paths() -
             json!({
                 "fromNumber": "+15550000010",
                 "servicePlanId": "sp-1",
-                "apiBaseUrl": mock_url
+                "applicationKey": "app-k"
             }),
-            json!({ "apiToken": "sinch-tok", "appKey": "app-k", "appSecret": STANDARD.encode(b"app-sec") }),
-            false,
-            false,
+            json!({ "apiToken": "sinch-tok", "applicationSecret": STANDARD.encode(b"app-sec") }),
+            true,
+            true,
         ),
         (
             "Smpp",
-            json!({ "host": "127.0.0.1", "port": 2775, "fromNumber": "+15550000011" }),
-            json!({ "systemId": "sys", "password": "pw" }),
+            json!({
+                "host": "127.0.0.1",
+                "port": 2775,
+                "systemId": "sys",
+                "fromNumber": "+15550000011"
+            }),
+            json!({ "password": "pw" }),
+            false, // Nobody listens there.
             false,
-            false, // SMPP cannot place voice calls
         ),
         (
             "Snpp",
             json!({ "host": "127.0.0.1", "port": 444, "fromNumber": "+15550000012" }),
             json!({}),
             false,
-            false, // SNPP cannot place voice calls
+            false,
         ),
         (
             "SipVoiceGateway",
             json!({ "gatewayUrl": format!("{mock_url}/sip"), "fromNumber": "+15550000013" }),
             json!({ "sharedSecret": "sip-secret" }),
-            false, // SipVoiceGateway cannot send SMS!
+            false, // It makes calls only.
             true,
         ),
     ];
@@ -689,6 +697,15 @@ impl NotificationDataStore for GatewayOnlyStore {
                 url: self.gateway_url.clone(),
                 secret: self.gateway_secret.clone(),
             });
+            // As the settings are loaded: the gateway is each channel's provider.
+            let gateway = AlternativeProviderConfig {
+                kind: TelephonyProviderKind::Gateway,
+                base_url: self.gateway_url.clone(),
+                api_key: self.gateway_secret.clone(),
+                ..AlternativeProviderConfig::default()
+            };
+            cfg.sms_alt_provider = Some(gateway.clone());
+            cfg.call_alt_provider = Some(gateway);
         }
         if let Some((sid, tok, from)) = &self.twilio {
             cfg.twilio = Some(ou_notifications::telephony_config::ServerTwilioConfig {
@@ -780,6 +797,9 @@ async fn user_routes_gateway_server_tests_push_smtp_and_aws_identity() -> TestRe
         request_sessions: Some(
             Arc::clone(&sessions) as Arc<dyn ou_notifications::router::RequestSessions>
         ),
+        alternative_dispatcher: Arc::new(
+            AlternativeTelephonyDispatcher::new().with_ssrf_policy(localhost_ssrf_policy()),
+        ),
         data_store: Some(Arc::new(GatewayOnlyStore {
             gateway_url: gw_url.clone(),
             gateway_secret: "sec-123".to_owned(),
@@ -805,7 +825,8 @@ async fn user_routes_gateway_server_tests_push_smtp_and_aws_identity() -> TestRe
     .await?;
     assert_eq!(r_sms_ok.status, StatusCode::OK);
     assert_eq!(r_sms_ok.json()?["result"], "accepted");
-    assert!(r_sms_ok.text().contains("Call and SMS Gateway"));
+    // A gateway goes by its host name.
+    assert_eq!(r_sms_ok.json()?["sentThrough"], "127.0.0.1");
 
     let r_call_ok = post_json_with_headers(
         &app,
@@ -2420,7 +2441,9 @@ async fn a4_t3_15_and_16_server_gateway_atomic_cas_timeline_and_plivo_test_answe
         ),
         twilio_public_base_url: "https://oneuptime.test".to_owned(),
         alternative_dispatcher: Arc::new(
-            AlternativeTelephonyDispatcher::new().with_ssrf_policy(localhost_ssrf_policy()),
+            AlternativeTelephonyDispatcher::new()
+                .with_ssrf_policy(localhost_ssrf_policy())
+                .asking_instead(Url::parse(&mock_url)?),
         ),
         data_store: Some(Arc::clone(&store) as Arc<dyn NotificationDataStore>),
         project_sends: Some(Arc::new(ProjectSendChecks::new(
@@ -2546,7 +2569,7 @@ async fn a4_t3_15_and_16_server_gateway_atomic_cas_timeline_and_plivo_test_answe
     .bind(plivo_cfg_id)
     .bind(project_id)
     .bind(format!("plivo-test-{}", plivo_cfg_id.simple()))
-    .bind(json!({ "authId": "MA123456", "fromNumber": "+15550000088", "baseUrl": mock_url }))
+    .bind(json!({ "authId": "MA123456", "fromNumber": "+15550000088" }))
     .bind(json!({ "authToken": "PTOK123" }).to_string())
     .execute(&pool)
     .await?;

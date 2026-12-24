@@ -3,7 +3,8 @@
 
 use super::*;
 use crate::tls::{
-    certificate_covers_host, normalize_hostname, parse_pem_blocks, parse_x509_der, TlsError,
+    certificate_covers_host, normalize_hostname, parse_pem_blocks, parse_x509_der, ParsedX509Info,
+    TlsError,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -88,87 +89,55 @@ impl fmt::Debug for ValidatedUploadedCertificate {
 }
 
 /// Validates a customer-uploaded custom domain certificate and private key against `domain` at
-/// timestamp `now` (`UploadedCertificate.ts`). Never logs or quotes private key material.
+/// timestamp `now` (`UploadedCertificate.assertServable`): the certificate first, then its key.
+/// Never logs or quotes private key material.
 pub fn validate_uploaded_custom_domain_certificate(
     domain: &str,
     cert_pem: Option<&str>,
     key_pem: Option<&str>,
     now: DateTime<Utc>,
 ) -> Result<ValidatedUploadedCertificate, UploadedCertificateError> {
+    let refused = |message| Err(UploadedCertificateError { message });
     let cert_trimmed = cert_pem.map(str::trim).unwrap_or("");
     let key_trimmed = key_pem.map(str::trim).unwrap_or("");
     if cert_trimmed.is_empty() || key_trimmed.is_empty() {
-        return Err(UploadedCertificateError {
-            message: UPLOADED_CERTIFICATE_MISSING_MESSAGE,
-        });
+        return refused(UPLOADED_CERTIFICATE_MISSING_MESSAGE);
     }
 
-    // 1. Parse PEM certificate blocks and verify leaf X.509 structure.
-    let mut cert_ders: Vec<CertificateDer<'static>> = Vec::new();
-    let mut leaf_info = None;
-    for (label, decoded) in parse_pem_blocks(cert_trimmed) {
-        if label != "CERTIFICATE" {
-            continue;
-        }
-        let der = decoded.map_err(|_| UploadedCertificateError {
-            message: UPLOADED_CERTIFICATE_UNREADABLE_MESSAGE,
-        })?;
-        let parsed = parse_x509_der(&der).map_err(|_| UploadedCertificateError {
-            message: UPLOADED_CERTIFICATE_UNREADABLE_MESSAGE,
-        })?;
-        if leaf_info.is_none() {
-            leaf_info = Some(parsed);
-        }
-        cert_ders.push(CertificateDer::from(der));
-    }
-    let Some(leaf) = leaf_info else {
-        return Err(UploadedCertificateError {
-            message: UPLOADED_CERTIFICATE_UNREADABLE_MESSAGE,
-        });
+    // 1. Read the chain, whose first certificate is the domain's own.
+    let Some((leaf, chain)) = read_uploaded_chain(cert_trimmed) else {
+        return refused(UPLOADED_CERTIFICATE_UNREADABLE_MESSAGE);
     };
 
-    // 2. Validate private key PEM (reject passphrase-encrypted keys explicitly).
+    // 2. Verify validity window at `now`.
+    if leaf.not_after <= now {
+        return refused(UPLOADED_CERTIFICATE_EXPIRED_MESSAGE);
+    }
+    if leaf.not_before > now {
+        return refused(UPLOADED_CERTIFICATE_NOT_YET_VALID_MESSAGE);
+    }
+
+    // 3. Verify leaf SANs / CN cover `domain` (wildcards supported).
+    let hostname = normalize_hostname(domain);
+    let hostname = hostname.trim_end_matches('.');
+    if !hostname.is_empty() && !certificate_covers_host(&leaf, hostname) {
+        return refused(UPLOADED_CERTIFICATE_WRONG_NAME_MESSAGE);
+    }
+
+    // 4. Validate private key PEM (reject passphrase-encrypted keys explicitly).
     if key_trimmed.contains("-----BEGIN ENCRYPTED PRIVATE KEY-----")
         || key_trimmed.contains("Proc-Type: 4,ENCRYPTED")
     {
-        return Err(UploadedCertificateError {
-            message: UPLOADED_KEY_HAS_PASSPHRASE_MESSAGE,
-        });
+        return refused(UPLOADED_KEY_HAS_PASSPHRASE_MESSAGE);
     }
     let key_der = parse_uploaded_key_der(key_trimmed)?;
-    let signing_key =
-        rustls::crypto::aws_lc_rs::sign::any_supported_type(&key_der).map_err(|_| {
-            UploadedCertificateError {
-                message: UPLOADED_KEY_UNREADABLE_MESSAGE,
-            }
-        })?;
+    let Ok(signing_key) = rustls::crypto::aws_lc_rs::sign::any_supported_type(&key_der) else {
+        return refused(UPLOADED_KEY_UNREADABLE_MESSAGE);
+    };
 
-    // 3. Verify private key matches the leaf (first) certificate in the chain.
-    let candidate = CertifiedKey::new(cert_ders, signing_key);
-    if candidate.keys_match().is_err() {
-        return Err(UploadedCertificateError {
-            message: UPLOADED_KEY_DOES_NOT_MATCH_MESSAGE,
-        });
-    }
-
-    // 4. Verify validity window at `now`.
-    if leaf.not_after <= now {
-        return Err(UploadedCertificateError {
-            message: UPLOADED_CERTIFICATE_EXPIRED_MESSAGE,
-        });
-    }
-    if leaf.not_before > now {
-        return Err(UploadedCertificateError {
-            message: UPLOADED_CERTIFICATE_NOT_YET_VALID_MESSAGE,
-        });
-    }
-
-    // 5. Verify leaf SANs / CN cover `domain` (wildcards supported).
-    let normalized_domain = normalize_hostname(domain);
-    if !normalized_domain.is_empty() && !certificate_covers_host(&leaf, &normalized_domain) {
-        return Err(UploadedCertificateError {
-            message: UPLOADED_CERTIFICATE_WRONG_NAME_MESSAGE,
-        });
+    // 5. Verify private key matches the leaf (first) certificate in the chain.
+    if CertifiedKey::new(chain, signing_key).keys_match().is_err() {
+        return refused(UPLOADED_KEY_DOES_NOT_MATCH_MESSAGE);
     }
 
     Ok(ValidatedUploadedCertificate {
@@ -177,6 +146,30 @@ pub fn validate_uploaded_custom_domain_certificate(
         issued_at: leaf.not_before,
         expires_at: leaf.not_after,
     })
+}
+
+/// When an uploaded certificate ends (`UploadedCertificate.expiryOf`): the first of its chain, the
+/// domain's own; `None` for one that cannot be read.
+pub fn uploaded_certificate_expiry(cert_pem: &str) -> Option<DateTime<Utc>> {
+    read_uploaded_chain(cert_pem).map(|(leaf, _)| leaf.not_after)
+}
+
+/// The certificates of an uploaded chain with what the first of them says; `None` where that one
+/// cannot be read, or the PEM of another.
+fn read_uploaded_chain(cert_pem: &str) -> Option<(ParsedX509Info, Vec<CertificateDer<'static>>)> {
+    let mut leaf = None;
+    let mut chain = Vec::new();
+    for (label, decoded) in parse_pem_blocks(cert_pem) {
+        if label != "CERTIFICATE" {
+            continue;
+        }
+        let der = decoded.ok()?;
+        if leaf.is_none() {
+            leaf = Some(parse_x509_der(&der).ok()?);
+        }
+        chain.push(CertificateDer::from(der));
+    }
+    Some((leaf?, chain))
 }
 
 fn parse_uploaded_key_der(

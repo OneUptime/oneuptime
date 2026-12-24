@@ -48,6 +48,10 @@ pub enum SandboxError {
     /// Invalid sandbox configuration or parameter.
     #[error("{0}")]
     InvalidConfiguration(String),
+    /// The engine ended without an answer: an error of its own, whatever the
+    /// script did.
+    #[error("The script stopped without a result")]
+    EngineStopped,
     /// A generator was told to `return`: ends its body, through its `finally`
     /// blocks. No run fails with it.
     #[error("The generator returned")]

@@ -51,6 +51,14 @@ pub(crate) async fn renew_lease(
     Ok(renewed.rows_affected() == 1)
 }
 
+/// The time by the database's clock, the one queued jobs fall due by.
+pub(crate) async fn now(pool: &PgPool) -> Result<DateTime<Utc>, WorkerError> {
+    sqlx::query_scalar("SELECT NOW()")
+        .fetch_one(pool)
+        .await
+        .map_err(queue_error)
+}
+
 /// When queue `$1`'s first queued job falls due. It reads `ou-jobs`'
 /// `idx_ou_jobs_ready`: the queue's queued jobs alone.
 const NEXT_DUE_AT_SQL: &str = r#"SELECT MIN("available_at") AS "due"
@@ -69,30 +77,35 @@ pub(crate) async fn next_due_at(
     row.try_get("due").map_err(queue_error)
 }
 
-/// Queues the run due at `due_at` unless one is queued or running for that
-/// time (the active-key index), or that time has passed by the database's
-/// clock: a run of it then has been taken, or is no longer to be queued.
+/// Queues the run of key `$4` due at `$5` unless one is queued or running for
+/// that time (the active-key index). Where that time has passed already, as
+/// it can while the run is on its way here, a run of it may be over too: only
+/// then every job the table keeps is looked through for one.
+const ENQUEUE_DUE_RUN_SQL: &str = r#"INSERT INTO "ou_jobs" ("queue", "payload", "priority", "max_attempts", "idempotency_key", "available_at")
+   SELECT $1, $2, 0, $3, $4, $5::timestamptz
+   WHERE CASE WHEN $5::timestamptz > NOW() THEN TRUE
+              ELSE NOT EXISTS (SELECT 1 FROM "ou_jobs" WHERE "queue" = $1 AND "idempotency_key" = $4)
+         END
+   ON CONFLICT DO NOTHING"#;
+
+/// Queues the run due at `due_at` once, however many servers ask and however
+/// late: `false` means that there is, or was, a run of that time.
 pub(crate) async fn enqueue_due_run(
     pool: &PgPool,
     queue: QueueName,
     job_name: &str,
     due_at: DateTime<Utc>,
 ) -> Result<bool, WorkerError> {
-    let queued = sqlx::query(
-        r#"INSERT INTO "ou_jobs" ("queue", "payload", "priority", "max_attempts", "idempotency_key", "available_at")
-           SELECT $1, $2, 0, $3, $4, $5::timestamptz
-           WHERE $5::timestamptz > NOW()
-           ON CONFLICT DO NOTHING"#,
-    )
-    .bind(queue.as_str())
-    .bind(due_run_payload(job_name, due_at))
-    .bind(queue.policy().retry.max_attempts.max(1))
-    .bind(due_run_key(job_name, due_at))
-    .bind(due_at)
-    .execute(pool)
-    .await
-    .map_err(queue_error)?
-    .rows_affected()
+    let queued = sqlx::query(ENQUEUE_DUE_RUN_SQL)
+        .bind(queue.as_str())
+        .bind(due_run_payload(job_name, due_at))
+        .bind(queue.policy().retry.max_attempts.max(1))
+        .bind(due_run_key(job_name, due_at))
+        .bind(due_at)
+        .execute(pool)
+        .await
+        .map_err(queue_error)?
+        .rows_affected()
         == 1;
     if queued {
         sqlx::query("SELECT pg_notify($1, $2)")
@@ -470,11 +483,15 @@ pub(crate) async fn trim_finished(
 pub(crate) async fn job_wakeups(queue: &PgJobQueue) -> Result<mpsc::Receiver<String>, WorkerError> {
     let listener = queue.listen().await.map_err(queue_error)?;
     let (heard, wakeups) = mpsc::channel(WAKEUPS_KEPT);
-    tokio::spawn(hand_on_notifications(listener, heard));
+    tokio::spawn(hand_on_notifications(queue.clone(), listener, heard));
     Ok(wakeups)
 }
 
-async fn hand_on_notifications(mut listener: PgListener, heard: mpsc::Sender<String>) {
+async fn hand_on_notifications(
+    queue: PgJobQueue,
+    mut listener: PgListener,
+    heard: mpsc::Sender<String>,
+) {
     loop {
         let notification = tokio::select! {
             () = heard.closed() => return,
@@ -482,7 +499,13 @@ async fn hand_on_notifications(mut listener: PgListener, heard: mpsc::Sender<Str
         };
         match notification {
             Ok(notification) => drop(heard.try_send(notification.payload().to_string())),
-            Err(err) => listen_again_later(&err).await,
+            Err(err) => {
+                listen_again_later(&err).await;
+                // It logs in with the password it was made with, which may be an old one by now.
+                if let Ok(anew) = queue.listen().await {
+                    listener = anew;
+                }
+            }
         }
     }
 }
@@ -497,7 +520,45 @@ mod tests {
     use super::*;
     use crate::queue_backends::{PgQueueBackend, WorkerQueueBackend};
     use ou_jobs::EnqueueJob;
+    use ou_testkit::{TestPgDatabase, TestPgRole};
     use serde_json::json;
+    use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+
+    /// The listener has a connection of its own. Once PostgreSQL's password is rotated, it opens
+    /// the next with the one the queue's pool has by then (#17484).
+    #[tokio::test]
+    async fn queued_jobs_are_heard_of_again_after_the_password_was_rotated(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let role = ou_testkit::or_skip!(TestPgRole::create("the-first-password").await?);
+        let db = ou_testkit::or_skip!(TestPgDatabase::create_empty().await?);
+        let options: PgConnectOptions = db.url().parse()?;
+        let options = options
+            .username(role.name())
+            .options([("idle_session_timeout", "300000")]);
+        let pool = PgPoolOptions::new()
+            .connect_with(options.clone().password("the-first-password"))
+            .await?;
+        let queue = PgJobQueue::new(pool.clone());
+        queue.ensure_schema().await?;
+        let mut wakeups = job_wakeups(&queue).await?;
+
+        role.rotate("the-second-password").await?;
+        pool.set_connect_options(options.password("the-second-password"));
+        let heard = async {
+            loop {
+                // The first may be queued before anybody listens again.
+                let job = EnqueueJob::new("Worker", json!({}));
+                let queued = queue.enqueue(&job).await;
+                let next = tokio::time::timeout(Duration::from_millis(500), wakeups.recv());
+                if let (Ok(_), Ok(Some(heard))) = (queued, next.await) {
+                    return heard;
+                }
+            }
+        };
+        let heard = tokio::time::timeout(Duration::from_secs(30), heard).await?;
+        assert_eq!(heard, "Worker");
+        Ok(())
+    }
 
     /// The stalled-job check reads its queue's running jobs from
     /// `idx_ou_jobs_running`, and the next due time its queue's queued jobs

@@ -136,8 +136,19 @@ pub struct PerSeriesMatch {
     pub criteria: Arc<Map<String, Value>>,
     pub fingerprint: String,
     pub labels: Map<String, Value>,
+    /// What the telemetry the series was read from calls what its labels say, when that is known
+    /// to be something else: PromQL's `resource_host_name` is `resource.host.name` there.
+    pub attributes: Option<Map<String, Value>>,
     pub context: Option<Map<String, Value>>,
     pub root_cause: String,
+}
+
+impl PerSeriesMatch {
+    /// What says which host, service or other resource the series is about
+    /// (`SeriesResourceLabels.identityOf`).
+    pub(crate) fn identity(&self) -> &Map<String, Value> {
+        self.attributes.as_ref().unwrap_or(&self.labels)
+    }
 }
 
 /// What a step's criteria made of a check (`processMonitorStep`): the first
@@ -267,14 +278,35 @@ fn number_at(response: &Value, pointer: &str) -> Option<f64> {
     response.pointer(pointer).and_then(Value::as_f64)
 }
 
-/// The response body as Node compares it: objects as JSON, nothing when empty.
-fn body_text(response: &Value) -> Option<String> {
-    match response.get("responseBody")? {
-        Value::String(text) => Some(text.clone()),
-        body @ (Value::Object(_) | Value::Array(_)) => Some(body.to_string()),
-        _ => None,
+/// The body a check was answered with, as text: its JSON where it is an object or a list. An API
+/// that answers with nothing has the empty text, so that "Not Contains" is met by it. There is no
+/// body where the check got no answer, or where a stored copy of it leaves the body out.
+fn body_text(monitor_type: &str, response: &Value) -> Option<String> {
+    let body = response.get("responseBody");
+    let text = body.map(js_string).unwrap_or_default();
+    let is_empty_answer = || {
+        monitor_type == monitor_type::API
+            && number_at(response, "/responseCode").is_some_and(|code| code != 0.0)
+            && !truthy(response.get("isResponseContentOmitted"))
+    };
+    (!text.is_empty() || is_empty_answer()).then_some(text)
+}
+
+/// Whether the body has `wanted` in it. The Node.js probe reported the text an API answers with as
+/// `{"data": "the text"}`, so a filter may have the text's quotation marks and line breaks the way
+/// that JSON writes them.
+fn body_contains(monitor_type: &str, body: &str, wanted: &str) -> bool {
+    if body.contains(wanted) {
+        return true;
     }
-    .filter(|text| !text.is_empty())
+    if monitor_type != monitor_type::API || !wanted.contains(['"', '\\']) {
+        return false;
+    }
+    let is_text = !matches!(
+        serde_json::from_str(body),
+        Ok(Value::Object(_) | Value::Array(_))
+    );
+    is_text && json!({ "data": body }).to_string().contains(wanted)
 }
 
 /// A response's header names or values, lowercased as Node reads them.
@@ -346,6 +378,7 @@ pub(crate) fn judged_on_the_check(filter: &Map<String, Value>) -> Result<(), Not
 /// One filter on a request monitor's check (`APIRequestCriteria`): the
 /// finding when met, `None` when not.
 pub fn judge_request_filter(
+    monitor_type: &str,
     response: &Value,
     filter: &Map<String, Value>,
 ) -> Result<Option<String>, NotJudged> {
@@ -395,10 +428,10 @@ pub fn judge_request_filter(
             convert_to_number(threshold),
             filter_type,
         ),
-        check_on::RESPONSE_BODY => body_text(response).and_then(|body| {
+        check_on::RESPONSE_BODY => body_text(monitor_type, response).and_then(|body| {
             let wanted = threshold.filter(|value| truthy(Some(value)))?;
-            let has = body.contains(&js_string(wanted));
             let text = js_string(wanted);
+            let has = body_contains(monitor_type, &body, &text);
             match filter_type {
                 filter_type::CONTAINS if has => Some(format!("Response body contains {text}.")),
                 filter_type::NOT_CONTAINS if !has => {
@@ -796,7 +829,7 @@ pub(crate) fn judge_filter_with_in_effect(
     criteria_already_in_effect: bool,
 ) -> Result<Option<String>, NotJudged> {
     if REQUEST_MONITOR_TYPES.contains(&monitor.monitor_type) {
-        return judge_request_filter(response, filter);
+        return judge_request_filter(monitor.monitor_type, response, filter);
     }
     if monitor.monitor_type == SSL_CERTIFICATE {
         return judge_certificate_filter(response, filter, monitor.now);
@@ -944,10 +977,20 @@ fn section(heading: &str, details: &[MarkdownText]) -> Option<MarkdownText> {
     ))
 }
 
+/// The sections that say something, one below the other.
+fn joined<const N: usize>(sections: [Option<MarkdownText>; N]) -> Option<MarkdownText> {
+    let sections: Vec<MarkdownText> = sections.into_iter().flatten().collect();
+    if sections.is_empty() {
+        return None;
+    }
+    let args: Vec<MarkdownArg<'_>> = sections.iter().map(MarkdownArg::Markdown).collect();
+    Some(FeedMarkdown::join(&args, "\n"))
+}
+
 /// What the root cause says of the request and the response
-/// (`buildRootCauseContext`). Preserves byte-for-byte parity for HTTP/Ping/IP/Port/SSL
+/// (`buildRootCauseContext`). Preserves byte-for-byte parity for HTTP/Ping/IP/Port/SSL/NTP
 /// request monitors and adds rich per-type evidence (metric name, unit, series,
-/// probe, device, database, DNS, NTP, status page, server, probe status) for all
+/// probe, device, database, DNS, status page, server, probe status) for all
 /// other monitor types (`#14433` Finding 3).
 pub fn request_context(
     monitor: JudgedMonitor<'_>,
@@ -964,6 +1007,7 @@ pub fn request_context(
             | "SSL Certificate"
             | "Synthetic Monitor"
             | "Custom JavaScript Code"
+            | monitor_type::NTP
     ) {
         if let Some(rich) = rich_non_request_context(monitor, step, response) {
             return Some(rich);
@@ -1002,6 +1046,10 @@ pub fn request_context(
         .get("totalAttempts")
         .filter(|value| !value.is_null());
     snapshot.extend(attempts.map(|value| detail("- Attempts: ", &js_string(value))));
+    let time_server = response
+        .get("ntpResponse")
+        .filter(|ntp| ntp.get("isOnline") == Some(&Value::Bool(true)));
+    snapshot.extend(time_server.into_iter().flat_map(time_server::facts));
 
     let mut failure = Vec::new();
     let failed = response
@@ -1019,23 +1067,65 @@ pub fn request_context(
         failure.extend(value.map(|value| detail(label, &js_string(value))));
     }
 
-    let sections: Vec<MarkdownText> = [
+    joined([
         section("**Request Details**\n", &request),
         section("\n\n**Response Snapshot**\n", &snapshot),
         section("\n\n**Request Failed Details**\n", &failure),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    if sections.is_empty() {
-        return None;
+    ])
+}
+
+/// What the check of a network device measured: its walk's time, its ping
+/// (`getNetworkDevicePingResponseDetails`) and whether the walk timed out.
+fn network_device_snapshot(response: &Value) -> Vec<MarkdownText> {
+    let mut lines = Vec::new();
+    if let Some(time) = number_at(response, "/responseTimeInMs") {
+        let walked = response.get("snmpResponse").is_some_and(Value::is_object);
+        let label = if walked {
+            "- SNMP Response Time: "
+        } else {
+            "- Response Time: "
+        };
+        lines.push(detail(label, &format_milliseconds(time)));
     }
-    let args: Vec<MarkdownArg<'_>> = sections.iter().map(MarkdownArg::Markdown).collect();
-    Some(FeedMarkdown::join(&args, "\n"))
+    if let Some(ping) = response.get("pingResponse").filter(|ping| ping.is_object()) {
+        let loss = number_at(ping, "/packetLossPercent");
+        let reachable = ping
+            .get("isReachable")
+            .and_then(Value::as_bool)
+            .unwrap_or(loss.is_some_and(|loss| loss < 100.0));
+        let verdict = if reachable {
+            "Reachable"
+        } else {
+            "Unreachable"
+        };
+        lines.push(detail("- ICMP Reachability: ", verdict));
+        if let Some(time) = number_at(ping, "/avgRoundTripTimeInMs") {
+            lines.push(detail("- ICMP Response Time: ", &format_milliseconds(time)));
+        }
+        if let Some(loss) = loss {
+            let loss = js_number((loss * 100.0).round() / 100.0);
+            lines.push(detail("- Packet Loss: ", &format!("{loss}%")));
+        }
+        // The poll's own cause stands on a line of its own.
+        let ping_error = text_at(ping, "failureCause")
+            .filter(|cause| Some(*cause) != text_at(response, "failureCause"));
+        lines.extend(ping_error.map(|cause| detail("- Ping Error: ", cause)));
+    }
+    if let Some(timed_out) = response.get("isTimeout").and_then(Value::as_bool) {
+        let timed_out = if timed_out { "Yes" } else { "No" };
+        lines.push(detail("- Timed Out: ", timed_out));
+    }
+    lines
+}
+
+/// The text of `key`, trimmed, unless it says nothing.
+fn text_at<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    let text = value.get(key).and_then(Value::as_str)?.trim();
+    (!text.is_empty()).then_some(text)
 }
 
 /// Rich per-type root-cause context for Metrics/Infra, Network Device, Server,
-/// Database, SQL Query, DNS/DNSSEC/Domain/NTP, External Status Page, Probe Status,
+/// Database, SQL Query, DNS/DNSSEC/Domain, External Status Page, Probe Status,
 /// Incoming Request/Email, and Logs/Traces/Exceptions (`#14433` Finding 3).
 fn rich_non_request_context(
     monitor: JudgedMonitor<'_>,
@@ -1169,7 +1259,13 @@ fn rich_non_request_context(
             {
                 details.push(detail("- Trap Interface: ", trap_iface));
             }
-            section("**Network Device Context**\n", &details)
+            joined([
+                section("**Network Device Context**\n", &details),
+                section(
+                    "\n\n**Response Snapshot**\n",
+                    &network_device_snapshot(response),
+                ),
+            ])
         }
         monitor_type::SERVER => {
             if let Some(host) = response
@@ -1235,27 +1331,17 @@ fn rich_non_request_context(
             }
             section("**Database Context**\n", &details)
         }
-        monitor_type::DNS | monitor_type::DNSSEC | monitor_type::DOMAIN | monitor_type::NTP => {
+        monitor_type::DNS | monitor_type::DNSSEC | monitor_type::DOMAIN => {
             let sub = response
                 .get("dnsResponse")
                 .or_else(|| response.get("dnssecResponse"))
-                .or_else(|| response.get("domainResponse"))
-                .or_else(|| response.get("ntpResponse"));
+                .or_else(|| response.get("domainResponse"));
             if let Some(dom) = sub
-                .and_then(|o| o.get("domainName").or_else(|| o.get("serverAddress")))
+                .and_then(|o| o.get("domainName"))
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
             {
                 details.push(detail("- Target: ", dom));
-            }
-            if let Some(offset) = sub
-                .and_then(|o| o.get("clockOffsetInMs"))
-                .and_then(Value::as_f64)
-            {
-                details.push(detail("- Clock Offset: ", &format!("{offset:.2} ms")));
-            }
-            if let Some(stratum) = sub.and_then(|o| o.get("stratum")).and_then(Value::as_u64) {
-                details.push(detail("- Stratum: ", &stratum.to_string()));
             }
             if let Some(days) = sub
                 .and_then(|o| o.get("daysUntilSignatureExpiry"))
@@ -1479,6 +1565,7 @@ pub async fn judge_incoming_request_filter_with_coverage(
 mod async_eval;
 mod over_time;
 mod per_series;
+mod time_server;
 
 pub(crate) use async_eval::judge_step_async_read_only;
 use async_eval::*;
@@ -1626,7 +1713,7 @@ mod wave4_criteria_tests {
             "a JavaScript expression filter requires async sandbox evaluation".to_string(),
         );
         assert_eq!(
-            judge_request_filter(&json!({}), filter),
+            judge_request_filter(monitor_type::API, &json!({}), filter),
             Err(expected.clone())
         );
         assert_eq!(

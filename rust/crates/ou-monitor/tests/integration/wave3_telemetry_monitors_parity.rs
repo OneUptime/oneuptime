@@ -14,6 +14,7 @@
 //!   AI / LLM (`lastXSecondsOfCalls` 900s, `model`, `issues`, `slowAnswerSeconds`)
 //! - Keyset-paginated sweep enqueueing > 100 due telemetry monitors in a single sweep!
 
+use crate::promql_monitors::answer_of;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Timelike, Utc};
 use ou_base_api::InMemoryAuthResolver;
@@ -33,7 +34,6 @@ use ou_monitor::criteria_types::monitor_type;
 use ou_monitor::evaluator::{CoreStatusWriter, PgMonitorEvaluator};
 use ou_monitor::history::CriteriaInEffect;
 use ou_monitor::infra_scoping::parse_rolling_time_seconds;
-use ou_monitor::metric_formula::evaluate_promql_query;
 use ou_monitor::probe_flow_syslog::{
     format_ch_datetime, format_ch_datetime64, format_ch_retention_date,
 };
@@ -1807,6 +1807,9 @@ async fn promql_regex_matchers_are_full_string_anchored_on_live_clickhouse() -> 
     let Some(ch) = TestClickHouse::open().await? else {
         return Ok(());
     };
+    let Some((_pg, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
     let project_id = Uuid::new_v4();
     let now = Utc::now();
     let t = now - ChronoDuration::seconds(30);
@@ -1858,38 +1861,21 @@ async fn promql_regex_matchers_are_full_string_anchored_on_live_clickhouse() -> 
     )
     .await?;
 
-    let start = now - ChronoDuration::seconds(120);
-    let end = now;
+    let window = (now - ChronoDuration::seconds(120), now);
+    let (pool, client) = (&pool, &ch.client);
+    let answer = |query| answer_of((pool, client), project_id, query, window);
 
     // 1. `env=~"prod"` matches ONLY "prod" (not "preprod" or "non-prod").
-    let prod_only = evaluate_promql_query(
-        &ch.client,
-        project_id,
-        r#"http_requests_total{env=~"prod"}"#,
-        start,
-        end,
-        &[],
-    )
-    .await?;
+    let prod_only = answer(r#"http_requests_total{env=~"prod"}"#).await?;
     let prod_envs: Vec<String> = prod_only
-        .series
         .iter()
         .filter_map(|s| s.labels.get("env").cloned())
         .collect();
     assert_eq!(prod_envs, vec!["prod".to_string()]);
 
     // 2. `env!~"prod"` returns "preprod", "non-prod", and missing-env (excludes "prod").
-    let not_prod = evaluate_promql_query(
-        &ch.client,
-        project_id,
-        r#"http_requests_total{env!~"prod"}"#,
-        start,
-        end,
-        &[],
-    )
-    .await?;
+    let not_prod = answer(r#"http_requests_total{env!~"prod"}"#).await?;
     let mut not_prod_envs: Vec<String> = not_prod
-        .series
         .iter()
         .map(|s| s.labels.get("env").cloned().unwrap_or_default())
         .collect();
@@ -1904,17 +1890,8 @@ async fn promql_regex_matchers_are_full_string_anchored_on_live_clickhouse() -> 
     );
 
     // 3. `status!~"2.."` does NOT falsely exclude "4200" (4 digits) while excluding "200"/"204".
-    let not_2xx = evaluate_promql_query(
-        &ch.client,
-        project_id,
-        r#"http_requests_total{status!~"2.."}"#,
-        start,
-        end,
-        &[],
-    )
-    .await?;
+    let not_2xx = answer(r#"http_requests_total{status!~"2.."}"#).await?;
     let mut statuses: Vec<String> = not_2xx
-        .series
         .iter()
         .filter_map(|s| s.labels.get("status").cloned())
         .collect();
@@ -1926,32 +1903,19 @@ async fn promql_regex_matchers_are_full_string_anchored_on_live_clickhouse() -> 
         r#"http_requests_total{env=~""}"#,
         r#"http_requests_total{env!~".+"}"#,
     ] {
-        let res = evaluate_promql_query(&ch.client, project_id, query, start, end, &[]).await?;
-        assert_eq!(res.series.len(), 1, "{query}");
-        assert_eq!(
-            res.series[0].labels.get("status").map(String::as_str),
-            Some("204")
-        );
+        let res = answer(query).await?;
+        assert_eq!(res.len(), 1, "{query}");
+        assert_eq!(res[0].labels.get("status").map(String::as_str), Some("204"));
     }
 
     // 5. `__name__=~"http_requests_total"` does NOT match `http_requests_total_extra`.
-    let name_match = evaluate_promql_query(
-        &ch.client,
-        project_id,
-        r#"{__name__=~"http_requests_total", env=~"prod"}"#,
-        start,
-        end,
-        &[],
-    )
-    .await?;
-    assert_eq!(name_match.series.len(), 1);
+    let name_match = answer(r#"{__name__=~"http_requests_total", env=~"prod"}"#).await?;
+    assert_eq!(name_match.len(), 1);
     assert!(
         name_match
-            .series
             .iter()
-            .all(|s| s.points.iter().all(|p| (p.value - 10.0).abs() < 1e-9)),
-        "must not include value=99 from http_requests_total_extra: {:?}",
-        name_match.series
+            .all(|s| s.samples.iter().all(|p| (p.value - 10.0).abs() < 1e-9)),
+        "must not include value=99 from http_requests_total_extra: {name_match:?}"
     );
 
     Ok(())

@@ -296,6 +296,11 @@ pub(super) fn datadog_error(status: StatusCode, message: &str) -> Response {
     (status, Json(json!({ "errors": [message] }))).into_response()
 }
 
+/// The answer to a payload that comes to too much: the Agent drops it.
+fn datadog_too_large(err: UnpackedTooLarge) -> Response {
+    datadog_error(StatusCode::PAYLOAD_TOO_LARGE, &err.to_string())
+}
+
 /// The entries of a Datadog log body, as Node's `DatadogIntake.parseLogBody`
 /// reads one: a JSON array of logs, or one log; else newline-delimited JSON,
 /// a log or an array of them a line, where a line that is neither is passed
@@ -352,11 +357,12 @@ pub(super) fn datadog_series_to_otlp(
 ) -> Result<OtlpMetricsRequest, Response> {
     let now = Utc::now();
     if is_proto && version == DatadogSeriesVersion::V2 {
-        return decode_datadog_series_proto(body, now).map_err(|_| {
-            datadog_error(
+        return decode_datadog_series_proto(body, now).map_err(|err| match err {
+            WireCodecError::UnpackedTooLarge(err) => datadog_too_large(err),
+            _ => datadog_error(
                 StatusCode::BAD_REQUEST,
                 "The body is not a valid Datadog MetricPayload protobuf.",
-            )
+            ),
         });
     }
 
@@ -371,6 +377,7 @@ pub(super) fn datadog_series_to_otlp(
         _ => return Err(datadog_not_a_series_payload()),
     };
     let mut metrics = Vec::new();
+    let mut unpacked = Unpacked::default();
     for entry in entries.iter().filter_map(Value::as_object) {
         let metric = datadog_text(entry.get("metric"));
         if metric.is_empty() {
@@ -386,6 +393,9 @@ pub(super) fn datadog_series_to_otlp(
             (!host.is_empty()).then_some(host.as_str()),
         );
         let points = entry.get("points").and_then(Value::as_array);
+        unpacked
+            .records(points.map_or(0, Vec::len), attributes_bytes(&attrs))
+            .map_err(datadog_too_large)?;
         let mut dps = Vec::new();
         for point in points.into_iter().flatten() {
             let (timestamp, value) = match (version, point) {
@@ -628,7 +638,10 @@ pub(super) async fn datadog_sketches(
             }
         }
     } else {
-        decode_datadog_sketches_proto(&decoded, now).unwrap_or_default()
+        match decode_datadog_sketches_proto(&decoded, now) {
+            Err(WireCodecError::UnpackedTooLarge(err)) => return Err(datadog_too_large(err)),
+            sketches => sketches.unwrap_or_default(),
+        }
     };
 
     if !req.resource_metrics.is_empty() {
@@ -871,7 +884,8 @@ pub(super) async fn handle_datadog_traces(
     let is_agent = route == DatadogTracesRoute::Agent;
     let is_v05 = header_str(&headers, "x-datadog-trace-version").is_some_and(|v| v.contains("0.5"));
     let otlp_traces =
-        decode_datadog_traces_payload(content_type, &decoded, is_agent, is_v05, Utc::now());
+        decode_datadog_traces_payload(content_type, &decoded, is_agent, is_v05, Utc::now())
+            .map_err(datadog_too_large)?;
 
     if !otlp_traces.resource_spans.is_empty() {
         ingest_otlp_traces(

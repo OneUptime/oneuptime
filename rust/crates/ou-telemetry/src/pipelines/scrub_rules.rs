@@ -1,6 +1,9 @@
 //! Scrubbing rule definitions, compilation, regex/HMAC/masking, and JSON traversal.
 
 use super::*;
+use crate::scrub_pattern_of_data_type::detectors_of_scrub_pattern;
+use ou_data_classifier::detector::DataTypeDetector;
+use ou_data_classifier::text_readings::find_detector_ranges;
 use ou_model_hooks::linear_pattern::{describe_pattern_problem_reason, LinearRefusal};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -345,6 +348,9 @@ pub struct CompiledScrubRule {
     /// A Custom Regex rule's own pattern. `None` for one that cannot be run: the rule then hides
     /// every value it reads whole, rather than letting through what it was saved to hide.
     pub own_pattern: Option<OwnScrubPattern>,
+    /// What finds a value in a number sent as one, for a pattern "Scrub it" made for a data type:
+    /// the type's own detectors ([`detectors_of_scrub_pattern`]).
+    pub(super) number_detectors: Vec<&'static DataTypeDetector>,
     /// A Phone Number or SSN rule read as it was before #11030: its own pattern's matches alone,
     /// without what Data Security finds ([`with_own_phone_and_ssn_patterns`]).
     pub own_pattern_only: bool,
@@ -456,6 +462,7 @@ pub fn compile_scrub_rules(mut rules: Vec<ScrubRule>) -> Vec<CompiledScrubRule> 
             _ => ScrubRuleKeyMatcher::new(&rule.attribute_keys),
         };
 
+        let mut number_detectors = Vec::new();
         let (regex, own_pattern) = match rule.pattern_type {
             // One that names no attribute hides nothing.
             ScrubPatternType::NamedKeys if keys.is_empty() => continue,
@@ -477,6 +484,7 @@ pub fn compile_scrub_rules(mut rules: Vec<ScrubRule>) -> Vec<CompiledScrubRule> 
                 if pattern.is_empty() {
                     continue;
                 }
+                number_detectors = detectors_of_scrub_pattern(pattern);
                 (None, OwnScrubPattern::of_rule(pattern, &rule.id))
             }
         };
@@ -486,6 +494,7 @@ pub fn compile_scrub_rules(mut rules: Vec<ScrubRule>) -> Vec<CompiledScrubRule> 
             regex,
             keys,
             own_pattern,
+            number_detectors,
             own_pattern_only: false,
         });
     }
@@ -1027,6 +1036,36 @@ pub fn does_scrub_rule_find_under_key(
     hide_in_value(text, key.as_slice(), HeldValue::Text, compiled, &mut hide).is_some()
 }
 
+/// Where a Custom Regex rule finds what it hides in a number sent as one, held under `keys`: a
+/// value of the type "Scrub it" made its pattern for, checked as the type checks it (#11565), and
+/// under an attribute the rule names, its pattern's matches (`readsNumbersOfNamed`). A pattern
+/// alone fits most numbers of its length, a timestamp among them, and those stay.
+fn custom_number_ranges(
+    digits: &str,
+    keys: &[&str],
+    compiled: &CompiledScrubRule,
+) -> Vec<(usize, usize)> {
+    if !compiled.number_detectors.is_empty() {
+        let units = JsString::from(digits);
+        let readings = TextReadings::new(units.as_js());
+        let found = compiled
+            .number_detectors
+            .iter()
+            .flat_map(|detector| {
+                find_detector_ranges(std::slice::from_ref(detector), &readings, &HashSet::new())
+            })
+            .collect::<Vec<_>>();
+        if !found.is_empty() {
+            return utf16_ranges_to_bytes(digits, &merge_ranges(found));
+        }
+    }
+    if keys.iter().any(|key| compiled.keys.matches(key)) {
+        scrub_ranges(digits, compiled)
+    } else {
+        Vec::new()
+    }
+}
+
 /// What a value a rule reads is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum HeldValue {
@@ -1060,9 +1099,8 @@ pub(super) enum HeldValue {
 ///   key only where the type's detectors find a value in its digits alone, a card number's
 ///   (`readsNumberAlone`, #11565): a timestamp, a count or an id stays the number it is.
 ///
-/// A Custom Regex rule reads a list or a map so too, and a number whole, which it is handed only
-/// under an attribute it names (`readsNumbersOfNamed`). Any other rule reads the texts of a list or
-/// a map one by one, and no number.
+/// A Custom Regex rule reads a list or a map so too, and a number as [`custom_number_ranges`] says.
+/// Any other rule reads the texts of a list or a map one by one, and no number.
 fn hide_in_value(
     input: &str,
     keys: &[&str],
@@ -1084,6 +1122,7 @@ fn hide_in_value(
     let find = |text: &str| match (finder, held) {
         (Some(finder), HeldValue::Text | HeldValue::Number) if hinted => finder.find(text, true),
         (Some(finder), HeldValue::Number) => finder.find_by_detectors(text, false),
+        (None, HeldValue::Number) => custom_number_ranges(text, keys, compiled),
         _ => scrub_ranges(text, compiled),
     };
     let mut rule = PatternRule::new(&find, hide, is_custom);

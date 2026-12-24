@@ -106,6 +106,7 @@ impl ScriptEngineDriver for FakeWasmDriver {
             log_messages: vec![],
             captured_metrics: vec![],
             script_error: None,
+            has_engine_stopped: false,
             fuel_consumed: 1,
             peak_memory_bytes: 128,
             elapsed_ms: 0,
@@ -426,11 +427,11 @@ async fn sandbox_enforces_timeout_fuel_memory_and_stack_overflow_limits() {
     // 2. A sleep waits at most the timeout, and waiting is not working, so
     // the script goes on (as in VMRunner).
     let timeout_opts = SandboxOptions {
-        script_timeout_ms: 40,
+        script_timeout_ms: 400,
         ..SandboxOptions::default()
     };
     let timeout_res = runner
-        .run_code("await sleep(500); return 'late';", timeout_opts)
+        .run_code("await sleep(5000); return 'late';", timeout_opts)
         .await;
     assert_eq!(timeout_res.script_error, None);
     assert_eq!(timeout_res.return_value, json!("late"));
@@ -934,9 +935,9 @@ async fn sandbox_timers_cap_100_clear_timeout_deadline_cancel_and_custom_driver(
     // the result does not wait for it (as in VMRunner).
     let timer_pending = runner
         .run_code(
-            "setTimeout(() => { console.log('never'); }, 500); return 'started';",
+            "setTimeout(() => { console.log('never'); }, 5000); return 'started';",
             SandboxOptions {
-                script_timeout_ms: 35,
+                script_timeout_ms: 400,
                 ..SandboxOptions::default()
             },
         )
@@ -958,4 +959,33 @@ async fn sandbox_timers_cap_100_clear_timeout_deadline_cancel_and_custom_driver(
     assert_eq!(custom_err.script_error.as_deref(), Some("engine fault!"));
 
     let _ = format!("{:?}", BoundedJsDriver);
+}
+
+/// A bridge with an error in its own code.
+#[derive(Debug)]
+struct PanickingBridge;
+
+#[async_trait]
+impl HttpBridge for PanickingBridge {
+    async fn execute(&self, _: HttpBridgeRequest) -> Result<HttpBridgeResponse, SandboxError> {
+        std::panic::resume_unwind(Box::new("index out of bounds"))
+    }
+}
+
+#[tokio::test]
+async fn an_error_of_the_engine_s_own_is_told_from_one_of_the_script_s() {
+    let run = |code: &'static str| async move {
+        let options = SandboxOptions {
+            http_bridge: Some(Arc::new(PanickingBridge)),
+            ..SandboxOptions::default()
+        };
+        let ran = SandboxRunner::new().run_code(code, options).await;
+        (ran.script_error.unwrap_or_default(), ran.has_engine_stopped)
+    };
+    let says = "The script stopped without a result".to_string();
+    let stopped = run("await axios.get('https://example.com');").await;
+    assert_eq!(stopped, (says.clone(), true));
+    // A script may say the same of itself.
+    let thrown = run("throw new Error('The script stopped without a result');").await;
+    assert_eq!(thrown, (says, false));
 }

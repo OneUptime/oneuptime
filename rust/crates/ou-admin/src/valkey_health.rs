@@ -322,7 +322,7 @@ pub fn valkey_pressure(
     }
     let used = info.used_memory.unwrap_or(0);
     let max = info.max_memory.unwrap_or(0);
-    let percent = (max > 0).then(|| used as f64 / max as f64 * 100.0);
+    let percent = (max > 0).then_some(used as f64 / max as f64 * 100.0);
     if let Some(percent) = percent {
         let is_refusing = telemetry_refused_from > 0 && percent >= telemetry_refused_from as f64;
         if is_refusing || percent >= MEMORY_FIX_PERCENT {

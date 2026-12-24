@@ -165,7 +165,7 @@ Your `config.env` began as a copy of `config.example.env`, so it holds the defau
 | `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY`, `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` | `4` and `1610612736`, up to 18.4.0 | empty | `probe-1` fits its synthetic checks to its memory limit, which `npm start` gives it on a server with less than 16 GB while both are empty. | Says so, and leaves them |
 | `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY` | `4`, up to 18.4.0 | empty | `probe-2` fits its synthetic checks to a memory limit you give it, and without one runs as before. | Sets the new default |
 | `DATABASE_SSL_REJECT_UNAUTHORIZED` | `false`, up to 18.4.0 | `true` | Over TLS, OneUptime accepts only a certificate signed for `DATABASE_HOST` by the CA in `DATABASE_SSL_CA`, or by a public CA. | Sets the new default, unless `config.env` turns on TLS to PostgreSQL: then says so, and leaves it |
-| `VALKEY_HOST`, or its older name `REDIS_HOST` | `valkey`, up to 18.7.6, or `redis`, up to 12.0.34 | empty | Empty runs single-node in-process cache and pub/sub without a Valkey container; set `COMPOSE_PROFILES=ha` and `VALKEY_HOST=valkey` for multi-replica HA. | Sets the new default, unless `config.env` runs a Compose HA or scale profile that starts Valkey, or names a tier on another server that shares it (`ONEUPTIME_TIERS_ON_OTHER_HOSTS`): then says so, and leaves it |
+| `VALKEY_HOST`, or its older name `REDIS_HOST` | `valkey`, up to 18.7.6, or `redis`, up to 12.0.34 | empty | Empty runs single-node in-process cache and pub/sub without a Valkey container; set `COMPOSE_PROFILES=ha` and `VALKEY_HOST=valkey` for multi-replica HA. | Sets the new default, unless `config.env` runs a Compose HA or scale profile that starts Valkey, or names a tier on another server that shares it (`ONEUPTIME_TIERS_ON_OTHER_HOSTS`): then says so, and leaves it. While a release before 18.8.0 runs, says so and leaves it for that update, as its queued jobs are in that Valkey |
 
 The standalone quickstart has no `npm run update`: [its update](/docs/installation/docker-compose#update-the-quickstart) downloads its file again, which brings each new default for every setting its `.env` leaves out, and says nothing first. So once a quickstart whose `.env` points it at a PostgreSQL of yours over TLS runs a release after 18.4.0, OneUptime checks the database's certificate, and does not connect when it does not pass. Before you update it, put the CA that signed the certificate in `DATABASE_SSL_CA` in `.env`, unless a public CA did, or set `DATABASE_SSL_REJECT_UNAUTHORIZED=false` there to connect without checking it, as before.
 
@@ -520,20 +520,24 @@ write runbooks, code repositories, Runners or the project's secrets, or a
 master admin turned off ClickHouse's disk notification.
 
 :::details Read the other changes in 18
-- **When upgrading from a Node release to the Rust worker runtime, cut the
-  worker tier over in one step and drain BullMQ first.** Legacy Node workers
-  scheduled repeatable jobs and queued background work in BullMQ (Valkey),
-  while Rust workers schedule and execute jobs in PostgreSQL (`ou_jobs` and
-  `ou_cron_leases`). Running Node workers and Rust workers at the same time
-  executes due scheduled jobs twice (including emails, pages, and
-  notifications), and jobs left queued in BullMQ when Node workers stop are
-  not picked up by Rust workers. On Docker Compose, let the existing Node
-  workers finish draining active BullMQ jobs before stopping them, then start
-  the new Rust image. On Kubernetes with Helm, let the existing Node workers
-  finish draining BullMQ in Valkey before scaling them to `0` or rolling out
-  the Rust worker image with `deployment.worker.strategy.type: Recreate`.
-  Rust workers also inspect Valkey at startup and log a warning if
-  leftover BullMQ jobs remain.
+- **When you update from a release that ran on Node.js (up to 18.7), let it
+  finish its queued jobs first, and never run its workers beside the new
+  ones.** Those releases kept their background jobs in Valkey (BullMQ);
+  OneUptime now keeps them in PostgreSQL. On Docker Compose, `npm run update`
+  and `npm run upgrade` wait up to two minutes for the old release to empty its
+  queues, say what is left, and at a terminal ask before they go on. The new
+  release finishes by itself what was still to be done for the incidents,
+  alerts, episodes and maintenance events of the day before, such as paging. It
+  also goes on with the telemetry and workflow runs still queued in the Valkey
+  that `VALKEY_HOST` names; jobs left in any other queue are not run. For the
+  standalone quickstart, set `VALKEY_HOST=valkey` in its `.env` before you
+  update; an hour later, take it out again and run
+  `docker compose -f compose.quickstart.yml up -d`. On Kubernetes,
+  [the chart's upgrade notes](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/upgrade-notes.md#upgrade-notes)
+  have the command that shows whether the queues are empty. Once they are, run
+  `helm upgrade` with `deployment.updateStrategy.type: Recreate` for that
+  upgrade only: workers of both releases side by side do each scheduled job
+  twice, and send emails, pages and notifications twice.
 - **From 18.8.0, the app keeps the telemetry it accepts on disk until
   ClickHouse has stored it.** Docker Compose gives it a volume for that. In a
   container whose file system is read-only, as with
@@ -541,6 +545,16 @@ master admin turned off ClickHouse's disk notification.
   volume at `/tmp`, or at the directory that `TELEMETRY_WAL_DIR` names.
   Without one, the app keeps up to 24 MiB of it in memory, says so in its log,
   and loses what ClickHouse has not stored when the container stops.
+- **If you ran an `enterprise-test` image of December 2026 with an audit log
+  export on, change the keys and tokens in your workflows.** From 14 December
+  2026 on, that image wrote the steps of a workflow into the audit log as they
+  were typed, with their headers, bodies, addresses and scripts, and what the
+  steps of a runbook printed. The export sent all of it on. No release did so.
+  The audit log now says which steps changed and never what was typed into
+  one, and the entries that image wrote are sent without it too. Replace every
+  key, token and password that was typed into a step, keep the new ones in
+  secret [workflow variables](/docs/workflows/variables), and delete what your
+  destination holds from that time.
 - **From the release after 18.7.0, the Kubernetes agent runs its log tailer,
   cost agent and AI agent from the `oneuptime/agent` image.** The
   `kubernetes-log-tailer`, `kubernetes-cost-agent` and `kubernetes-ai-agent`

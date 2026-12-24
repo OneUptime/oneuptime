@@ -299,6 +299,22 @@ pub(super) struct Placeholder<'a> {
     pub(super) inner: &'a str,
 }
 
+/// Where the next `}}` from `from` on is, or else where its line ends. It reads no further than
+/// that, so a line of many placeholders is read once and not once for each.
+fn closing_on_line(text: &str, from: usize) -> Result<usize, usize> {
+    let mut before = ' ';
+    for (offset, character) in text[from..].char_indices() {
+        if is_line_terminator(character) {
+            return Err(from + offset);
+        }
+        if character == '}' && before == '}' {
+            return Ok(from + offset - 1);
+        }
+        before = character;
+    }
+    Err(text.len())
+}
+
 /// `findTemplatePlaceholders`: each `{{...}}` closed on its own line, in
 /// order; a `{{` with no `}}` after it on its line is text to its end.
 pub(super) fn placeholders(text: &str) -> Vec<Placeholder<'_>> {
@@ -307,21 +323,18 @@ pub(super) fn placeholders(text: &str) -> Vec<Placeholder<'_>> {
     while let Some(offset) = text[from..].find("{{") {
         let start = from + offset;
         let after = start + 2;
-        let line_end = text[after..]
-            .find(is_line_terminator)
-            .map_or(text.len(), |offset| after + offset);
-        match text[after..line_end].find("}}") {
-            Some(close) => {
-                let end = after + close + 2;
+        match closing_on_line(text, after) {
+            Ok(close) => {
+                let end = close + 2;
                 found.push(Placeholder {
                     start,
                     end,
                     text: &text[start..end],
-                    inner: &text[after..after + close],
+                    inner: &text[after..close],
                 });
                 from = end;
             }
-            None => from = line_end,
+            Err(line_end) => from = line_end,
         }
     }
     found
@@ -353,9 +366,22 @@ pub(super) fn dotted_key(current: &Json, paths: &[&str], start: usize) -> Option
     found
 }
 
+/// What `path` names in the values of a check; `None` where it names nothing.
+pub fn deep_find(map: &Json, path: &str) -> Option<Json> {
+    value_at(map, path).or_else(|| text_an_api_answered(map, path))
+}
+
+/// The Node.js probe reported the text an API answers with as `{"data": "the text"}`, so
+/// `{{responseBody.data}}` in what people wrote then goes on naming it.
+fn text_an_api_answered(map: &Json, path: &str) -> Option<Json> {
+    let body = (path == "responseBody.data").then(|| map.own("responseBody"));
+    body.flatten()
+        .filter(|body| matches!(body, Json::String(_)))
+}
+
 /// `VMUtil.deepFind`: what `path` names in `map` (`a.b`, `list[0]`,
 /// `list[last]`, a key holding dots); `None` where Node finds `undefined`.
-pub fn deep_find(map: &Json, path: &str) -> Option<Json> {
+fn value_at(map: &Json, path: &str) -> Option<Json> {
     let paths: Vec<&str> = path.split('.').collect();
     let mut current = map.clone();
     let mut i = 0;
@@ -461,11 +487,7 @@ pub(super) fn find_each_opening(text: &str, from: usize) -> Option<Placeholder<'
     while let Some(offset) = text[cursor..].find("{{#each") {
         let start = cursor + offset;
         let after_kw = start + 7; // "{{#each"
-        let rest_on_line_end = text[after_kw..]
-            .find(is_line_terminator)
-            .map_or(text.len(), |o| after_kw + o);
-        let line_slice = &text[after_kw..rest_on_line_end];
-        let ws_len: usize = line_slice
+        let ws_len: usize = text[after_kw..]
             .chars()
             .take_while(|&c| is_js_whitespace(c) && !is_line_terminator(c))
             .map(char::len_utf8)
@@ -475,19 +497,17 @@ pub(super) fn find_each_opening(text: &str, from: usize) -> Option<Placeholder<'
             continue;
         }
         let path_start = after_kw + ws_len;
-        match text[path_start..rest_on_line_end].find("}}") {
-            Some(close) => {
-                let end = path_start + close + 2;
+        match closing_on_line(text, path_start) {
+            Ok(close) => {
+                let end = close + 2;
                 return Some(Placeholder {
                     start,
                     end,
                     text: &text[start..end],
-                    inner: &text[path_start..path_start + close],
+                    inner: &text[path_start..close],
                 });
             }
-            None => {
-                cursor = rest_on_line_end;
-            }
+            Err(line_end) => cursor = line_end,
         }
     }
     None
@@ -538,19 +558,44 @@ pub(super) fn replace_loop_variables(scope: &EachLoopScope, body: &str) -> Strin
         .join(&written)
 }
 
+/// Where the body of the block starting at `body_start` ends and where the block does, counting
+/// the blocks opened inside it.
+fn find_each_closing(template: &str, body_start: usize) -> Option<(usize, usize)> {
+    const NESTED_OPENING: &str = "{{#each ";
+    const CLOSING: &str = "{{/each}}";
+    let mut depth = 1;
+    let mut search = body_start;
+    let mut close = search + template[search..].find(CLOSING)?;
+    loop {
+        if let Some(open) = template[search..close].find(NESTED_OPENING) {
+            depth += 1;
+            search += open + NESTED_OPENING.len();
+            continue;
+        }
+        depth -= 1;
+        if depth == 0 {
+            return Some((close, close + CLOSING.len()));
+        }
+        search = close + CLOSING.len();
+        close = search + template[search..].find(CLOSING)?;
+    }
+}
+
 /// Walks `template` once, front to back, expanding `{{#each path}}...{{/each}}` blocks
-/// (`VMUtil.renderEachLoops`).
+/// (`VMUtil.renderEachLoops`). `loops_around` loops hold the template: each is a step of the
+/// stack, so within as many as one budget expands, those further in stay as they are written.
 pub(super) fn render_each_loops(
     template: &str,
     scope: &EachLoopScope,
     budget: &mut usize,
+    loops_around: usize,
     render_text_chunk: &dyn Fn(&str) -> String,
 ) -> String {
     let mut output = String::new();
     let mut pending_text = String::new();
     let mut position = 0;
 
-    while *budget > 0 {
+    while *budget > 0 && loops_around < MAX_EACH_BLOCKS_PER_EXPANSION {
         let Some(open_match) = find_each_opening(template, position) else {
             break;
         };
@@ -562,46 +607,17 @@ pub(super) fn render_each_loops(
 
         pending_text.push_str(&template[position..block_start]);
 
-        let mut depth = 1usize;
-        let mut search_pos = body_start;
-        let mut body_end: Option<usize> = None;
-        let mut match_end: Option<usize> = None;
-
-        while depth > 0 && search_pos < template.len() {
-            let next_open = template[search_pos..]
-                .find("{{#each ")
-                .map(|o| search_pos + o);
-            let next_close = template[search_pos..]
-                .find("{{/each}}")
-                .map(|o| search_pos + o);
-
-            let Some(close_pos) = next_close else {
-                break;
-            };
-            if let Some(open_pos) = next_open.filter(|&o| o < close_pos) {
-                depth += 1;
-                search_pos = open_pos + 8;
-            } else {
-                depth -= 1;
-                if depth == 0 {
-                    body_end = Some(close_pos);
-                    match_end = Some(close_pos + "{{/each}}".len());
-                }
-                search_pos = close_pos + "{{/each}}".len();
-            }
-        }
-
-        let (Some(b_end), Some(m_end)) = (body_end, match_end) else {
+        let Some((body_end, block_end)) = find_each_closing(template, body_start) else {
             position = body_start;
             continue;
         };
-        position = m_end;
+        position = block_end;
 
         let Some(Json::Array(items)) = deep_find(&scope.each_path_scope, array_path) else {
             continue;
         };
 
-        let loop_body = &template[body_start..b_end];
+        let loop_body = &template[body_start..body_end];
         let mut expanded = String::new();
 
         for (index, element) in items.iter().enumerate() {
@@ -630,12 +646,17 @@ pub(super) fn render_each_loops(
                     &iteration_body,
                     &iteration_scope,
                     &mut nested_budget,
+                    loops_around + 1,
                     &|chunk| replace_loop_variables(&iteration_scope, chunk),
                 )
             } else {
-                render_each_loops(&iteration_body, &iteration_scope, budget, &|chunk| {
-                    replace_loop_variables(&iteration_scope, chunk)
-                })
+                render_each_loops(
+                    &iteration_body,
+                    &iteration_scope,
+                    budget,
+                    loops_around + 1,
+                    &|chunk| replace_loop_variables(&iteration_scope, chunk),
+                )
             };
             expanded.push_str(&part);
         }
@@ -669,7 +690,7 @@ pub(super) fn replace_in_place(template: &str, map: &Json) -> Replaced {
         this_element: None,
     };
     let mut budget = MAX_EACH_BLOCKS_PER_EXPANSION;
-    let rendered = render_each_loops(template, &scope, &mut budget, &|chunk| {
+    let rendered = render_each_loops(template, &scope, &mut budget, 0, &|chunk| {
         replace_placeholders_in_text(chunk, false, &|path| deep_find(map, path))
     });
     Replaced::Text(rendered)

@@ -3,22 +3,14 @@
 //! open and recently changed records are saved as notes
 //! ([`MicrosoftTeamsReactionNotes::sync_all_projects`]).
 
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
-use ou_cache::{AtomicCacheBackend, LocalCacheBackend};
 use ou_notifications::microsoft_teams_reaction_notes::MicrosoftTeamsReactionNotes;
 
 use crate::cron::HandlerError;
 use crate::execution::JobDeadline;
 use crate::executors::support::{failed, ExecutorDeps};
 use crate::executors::workspace_summaries::workspace_bot_posts_of;
-
-/// How many reactions a process remembers as handled where no shared cache is set.
-const LOCAL_CLAIMS: u64 = 100_000;
-
-/// Where reactions are claimed when no cache is shared: in this process, the only one.
-static PROCESS_CLAIMS: LazyLock<Arc<LocalCacheBackend>> =
-    LazyLock::new(|| Arc::new(LocalCacheBackend::new(LOCAL_CLAIMS)));
 
 /// The job's round, until the run's deadline. Returns how many notes were saved.
 pub async fn sync_reaction_notes(
@@ -28,10 +20,6 @@ pub async fn sync_reaction_notes(
     if deadline.has_passed() {
         return Ok(0);
     }
-    let claims = deps.claims.clone().unwrap_or_else(|| {
-        let claims: Arc<dyn AtomicCacheBackend> = PROCESS_CLAIMS.clone();
-        claims
-    });
     let posts = match &deps.workspace_bot_posts {
         Some(posts) => posts.clone(),
         None => workspace_bot_posts_of(deps),
@@ -45,7 +33,7 @@ pub async fn sync_reaction_notes(
     MicrosoftTeamsReactionNotes::new(
         deps.pool.clone(),
         Arc::clone(&deps.service),
-        claims,
+        deps.effective_claims(),
         posts,
         format!("{}/dashboard", deps.public_base_url()),
         product_name,

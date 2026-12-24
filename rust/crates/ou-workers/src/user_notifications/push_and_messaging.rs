@@ -22,6 +22,7 @@ use ou_notifications::sending_health::{
     record_server_sending_outcome, ServerSendingChannel, ServerSendingOutcome,
 };
 use ou_notifications::webhook_address::{mask_webhook_address, mask_webhook_address_in};
+use ou_runtime::job_places::WaitsOutside;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::time::Duration;
@@ -193,6 +194,7 @@ impl ChannelDispatcher {
             self.enforce_web_push_allowlist,
             &self.webhook_ssrf_policy,
         )
+        .outside()
         .await;
 
         delivery.set_provider(push_provider(&dispatch));
@@ -398,6 +400,7 @@ impl ChannelDispatcher {
                 var_order,
                 vars,
             )
+            .outside()
             .await
         {
             Ok(msg_id) => {
@@ -947,6 +950,7 @@ impl ChannelDispatcher {
         match self
             .telegram_client
             .send_message(&bot_token, chat_id, message_text, parse_mode)
+            .outside()
             .await
         {
             Ok(msg_id) => {
@@ -1172,6 +1176,7 @@ impl ChannelDispatcher {
                 payload,
                 [Duration::from_millis(50), Duration::from_millis(100)],
             )
+            .outside()
             .await
             .map_err(|e| e.to_string()),
             Err(err) => Err(err),

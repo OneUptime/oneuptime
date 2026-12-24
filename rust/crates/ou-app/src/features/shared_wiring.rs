@@ -22,10 +22,12 @@ use ou_ai::code_webhooks::ProductNameSource;
 use ou_ai::ProjectLlm;
 use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_base_api::{AuthResolver, PgAuthResolver};
+use ou_billing::BillingProvider;
 use ou_config::{AppConfig, EnvSource};
 use ou_domain_incidents::ai_tool_reads::IncidentsAiToolReader;
 use ou_domain_incidents::call_keypad::DomainKeypadAnswers;
 use ou_domain_incidents::on_call_duty::DomainOnCallDuty;
+use ou_domain_incidents::policy_runs::run_starter::RunTeller;
 use ou_domain_platform::state::PlatformDomainState;
 use ou_domain_platform::status_page_subscribers::NewSubscriberMessages;
 use ou_model_hooks::record_entries::RecordFeeds;
@@ -123,6 +125,14 @@ impl<'a> WiringParts<'a> {
             auth: Some(self.auth),
             identity: None,
         }
+    }
+
+    /// The payment provider the projects are charged through, where the server has one.
+    pub(crate) fn billing_provider(&self) -> Option<Arc<dyn BillingProvider>> {
+        self.edition
+            .module()
+            .and_then(|module| module.billing_provider(&self.enterprise()))
+            .or_else(|| self.database.billing_provider())
     }
 
     /// Where the dashboard is, for links.
@@ -232,6 +242,9 @@ impl SharedWiring {
         // A new incident's or alert's automatic investigation asks the project's AI service
         // whether today's AI budget still lets one be queued (`InvestigationQueue.enqueue`).
         database.set_project_llm(Arc::clone(&self.ai.ai_service) as Arc<dyn ProjectLlm>);
+        // A balance somebody recharges by hand, or by saving Auto Recharge, is recharged by what
+        // the messages and OneUptime AI ask when it is low.
+        crate::balance_recharges::install(parts, &self.ai.billing);
         // Who a saved schedule or user override puts on call is told at once.
         database.set_schedule_change_teller(Arc::clone(&self.incidents.schedule_change_teller));
         // So is who a change of one layer, or somebody who leaves the project, puts on call.
@@ -245,10 +258,13 @@ impl SharedWiring {
                 &self.incidents.schedule_change_teller,
             ))));
         // Every page's start, wait and end is told on its record's feed, whoever wrote it: a key
-        // pressed on a phone, a monitor's take-over, OneUptime AI.
-        database
-            .on_call_run_feed()
-            .fill(Arc::new(self.incidents.paging_feed.clone()));
+        // pressed on a phone, a monitor's take-over, OneUptime AI. A run that is due pages its
+        // first level at once, on whichever server it was written.
+        database.on_call_run_feed().fill(Arc::new(RunTeller::new(
+            self.incidents.paging_feed.clone(),
+            Arc::clone(&self.incidents.run_starter),
+        )));
+        database.set_run_starter(Arc::clone(&self.incidents.run_starter));
         // A provider's report of a page it could not deliver may leave an on-call level nobody
         // can be reached at: its run moves on at once.
         database.set_undelivered_levels(Arc::clone(&self.incidents.undelivered_levels));

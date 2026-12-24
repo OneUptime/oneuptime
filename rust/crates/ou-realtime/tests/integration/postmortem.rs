@@ -17,11 +17,16 @@ use sqlx::PgPool;
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
+use yrs::block::{
+    BLOCK_ITEM_STRING_REF_NUMBER, BLOCK_ITEM_TYPE_REF_NUMBER, HAS_ORIGIN, HAS_RIGHT_ORIGIN,
+};
+use yrs::encoding::write::Write as _;
+use yrs::types::{TYPE_REFS_XML_ELEMENT, TYPE_REFS_XML_TEXT};
 use yrs::updates::decoder::Decode as _;
 use yrs::updates::encoder::Encode as _;
 use yrs::{
-    Doc, GetString as _, ReadTxn as _, StateVector, Text as _, Transact as _, Update,
-    XmlFragment as _, XmlOut, XmlTextPrelim,
+    merge_updates_v1, Doc, GetString as _, ReadTxn as _, StateVector, Text as _, Transact as _,
+    Update, XmlElementPrelim, XmlFragment as _, XmlOut, XmlTextPrelim,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -90,6 +95,8 @@ scenarios!(
     settle_due_documents_sweeps_pending_and_idle_documents,
     a_page_is_handed_what_it_lacks,
     the_rows_node_writes_are_read_and_written_alike,
+    elements_nested_further_with_every_edit_are_refused_in_the_end,
+    a_paragraph_in_a_text_is_dropped_and_the_note_is_still_written,
     a_document_that_cannot_be_read_is_a_failure,
 );
 
@@ -523,6 +530,29 @@ impl Page {
             _ => {
                 block.insert(&mut txn, 0, XmlTextPrelim::new(text));
             }
+        }
+        drop(txn);
+        Ok(self.doc.transact().encode_state_as_update_v1(&before))
+    }
+
+    /// Puts `levels` quotes in each other into the innermost element of the document's last
+    /// block: the edit.
+    fn nest_quotes(&self, levels: usize) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        let before = self.doc.transact().state_vector();
+        let fragment = self
+            .doc
+            .get_or_insert_xml_fragment(COLLABORATIVE_DOCUMENT_FIELD);
+        let mut txn = self.doc.transact_mut();
+        let last = fragment.len(&txn).checked_sub(1).ok_or("no block")?;
+        let Some(XmlOut::Element(mut innermost)) = fragment.get(&txn, last) else {
+            return Err("the last block is no element".into());
+        };
+        while let Some(XmlOut::Element(inner)) = innermost.get(&txn, 0) {
+            innermost = inner;
+        }
+        for _ in 0..levels {
+            let quote = XmlElementPrelim::empty(node_type::BLOCKQUOTE);
+            innermost = innermost.insert(&mut txn, 0, quote);
         }
         drop(txn);
         Ok(self.doc.transact().encode_state_as_update_v1(&before))
@@ -1470,6 +1500,124 @@ fn a_document_s_limits_are_node_s() {
             fold_bytes: 2 * 1024 * 1024,
         }
     );
+}
+
+/// A page says how many entries its state vector has before it sends them. Room for this many
+/// takes more than 250 MB.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_page_that_claims_far_more_than_it_sends_gets_all_of_the_document_and_costs_no_memory(
+) -> TestResult {
+    let two_hundred_million_and_none = [0x80, 0x84, 0xaf, 0x5f];
+    let store = InMemoryPostmortemDocumentStore::default();
+    let (project, incident) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
+    let whole = store.open_document(&project, &incident, &[]).await;
+    let before = ou_testkit::most_memory_kb()?;
+    let handed = store
+        .open_document(&project, &incident, &two_hundred_million_and_none)
+        .await;
+    assert!(whole.is_ok());
+    assert_eq!(handed, whole);
+    let taken = ou_testkit::most_memory_kb()? - before;
+    assert!(taken < 100_000, "{taken} kB");
+    Ok(())
+}
+
+/// Each edit puts a few quotes into the innermost one there is, until a document would nest
+/// further than it can be read: that one is refused, and others are kept as before.
+async fn elements_nested_further_with_every_edit_are_refused_in_the_end(
+    world: &World,
+) -> TestResult {
+    let documents = world.documents(PostmortemDocumentLimits::default());
+    let incident = documents.incident("").await?;
+    let page = documents.page(&incident).await?;
+    // The paragraph they are in, and nineteen times ten quotes.
+    for _ in 0..19 {
+        let edit = page.nest_quotes(10)?;
+        assert_eq!(documents.edit(&incident, &edit, None).await, Ok(true));
+    }
+    let edit = page.nest_quotes(10)?;
+    assert_eq!(
+        documents.edit(&incident, &edit, None).await,
+        Err(PostmortemDocumentRefusal::InvalidRequest)
+    );
+
+    let page = documents.page(&incident).await?;
+    let edit = page.apply_markdown("The disk was full.");
+    assert_eq!(documents.edit(&incident, &edit, None).await, Ok(true));
+    let written = documents
+        .store
+        .write_back(&incident)
+        .await
+        .map_err(|r| format!("{r:?}"))?;
+    assert_eq!(written.markdown.as_deref(), Some("The disk was full."));
+    Ok(())
+}
+
+/// Only an element holds others. Yjs drops a paragraph that says it is in a text, and what says it
+/// is beside that one, and pages go on without them: so does the store.
+async fn a_paragraph_in_a_text_is_dropped_and_the_note_is_still_written(
+    world: &World,
+) -> TestResult {
+    let documents = world.documents(PostmortemDocumentLimits::default());
+    let incident = documents.incident("").await?;
+    let page = documents.page(&incident).await?;
+    let edit = page.write("The disk was full.")?;
+    assert_eq!(documents.edit(&incident, &edit, None).await, Ok(true));
+
+    // The items of page 90, written by hand: a paragraph in the first letter of `page`, which is
+    // the item after its text, and beside it and the first block one that holds a text.
+    let own = page.doc.client_id();
+    let known = page.doc.transact().state_vector();
+    let mut others = known.iter().filter(|(client, _)| **client != own);
+    let (first_block, _) = others.next().ok_or("nobody made the first block")?;
+    let mut paragraph = vec![TYPE_REFS_XML_ELEMENT];
+    paragraph.write_string(node_type::PARAGRAPH);
+    let mut words = Vec::new();
+    words.write_string("No page shows this.");
+    let mut by_hand = vec![1, 4, 90, 0];
+    for (kind, named, content) in [
+        (BLOCK_ITEM_TYPE_REF_NUMBER, vec![(own.get(), 1)], &paragraph),
+        (
+            BLOCK_ITEM_TYPE_REF_NUMBER | HAS_ORIGIN | HAS_RIGHT_ORIGIN,
+            vec![(90, 0), (first_block.get(), 0)],
+            &paragraph,
+        ),
+        (
+            BLOCK_ITEM_TYPE_REF_NUMBER,
+            vec![(90, 1)],
+            &vec![TYPE_REFS_XML_TEXT],
+        ),
+        (BLOCK_ITEM_STRING_REF_NUMBER, vec![(90, 2)], &words),
+    ] {
+        by_hand.push(kind);
+        if named.len() == 1 {
+            // In it, not at the top.
+            by_hand.push(0);
+        }
+        for (client, clock) in named {
+            by_hand.write_var(client);
+            by_hand.write_var(clock);
+        }
+        by_hand.extend(content);
+    }
+    by_hand.push(0);
+    let edit = merge_updates_v1([by_hand, page.write(" It has room again.")?])?;
+    assert_eq!(documents.edit(&incident, &edit, None).await, Ok(true));
+
+    let mut note = "The disk was full. It has room again.".to_owned();
+    for later in [" Nothing was lost.", " An alarm was added."] {
+        let written = documents.store.write_back(&incident).await;
+        let written = written.map_err(|refusal| format!("{refusal:?}"))?;
+        assert_eq!(written.markdown.as_ref(), Some(&note));
+        assert_eq!(documents.page(&incident).await?.markdown(), note);
+
+        let edit = page.write(later)?;
+        assert_eq!(documents.edit(&incident, &edit, None).await, Ok(true));
+        note.push_str(later);
+    }
+    assert_eq!(documents.page(&incident).await?.markdown(), note);
+    Ok(())
 }
 
 /// The last scenario over Node's tables: it leaves the database out of reach.

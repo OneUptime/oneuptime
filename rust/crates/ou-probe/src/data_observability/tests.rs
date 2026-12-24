@@ -27,6 +27,7 @@ use parking_lot::Mutex;
 use rustls::crypto::aws_lc_rs as rustls_aws_lc_rs;
 use rustls::ServerConfig;
 use rustls_pki_types::CertificateDer;
+use sqlx::ConnectOptions as _;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc,
@@ -1902,6 +1903,53 @@ async fn dataverse_collector_discovers_tenant_reads_odata_entities_counts_freshn
     assert_eq!(acct.estimated_rows, Some(42));
     assert!(acct.seconds_since_change.is_some());
     assert_eq!(acct.columns.as_ref().map(Vec::len), Some(2));
+    Ok(())
+}
+
+/// The driver keeps each type a server describes inside the one made of it, and lets go of them a
+/// step of the stack for each. This many would end the probe.
+#[tokio::test]
+async fn a_database_that_describes_types_without_end_is_an_error_of_its_store() -> TestResult {
+    let port = ou_postgres_relay::testing::serve(100_000, None).await?;
+    for engine in ["postgresql", "redshift"] {
+        let server = format!("{engine}://reader:secret@127.0.0.1:{port}/shop?sslmode=disable");
+        let report = collect_store(
+            &json!({
+                "dataStoreId": STORE_ID,
+                "engine": engine,
+                "probeConnectionVariable": "SHOP"
+            }),
+            &|k| (k == "SHOP").then(|| server.clone()),
+            &TrustedCas::default(),
+        )
+        .await
+        .ok_or("expected a report")?;
+        assert!(report.error.is_some(), "{engine}");
+        assert!(report.snapshot.is_none(), "{engine}");
+    }
+    Ok(())
+}
+
+/// The driver would read it by calling itself for every level, and end the probe.
+#[tokio::test]
+async fn a_mongodb_server_that_nests_its_answers_without_end_is_an_error_of_its_store() -> TestResult
+{
+    let hello = ::mongodb::bson::doc! { "isWritablePrimary": true, "maxWireVersion": 21, "ok": 1 };
+    let answer = ou_mongodb_relay::testing::nested_answer(&hello, 100_000)?;
+    let port = ou_mongodb_relay::testing::serve(answer, None).await?;
+    let report = collect_store(
+        &json!({
+            "dataStoreId": STORE_ID,
+            "engine": "mongodb",
+            "probeConnectionVariable": "MONGO"
+        }),
+        &|k| (k == "MONGO").then(|| format!("mongodb://127.0.0.1:{port}/app")),
+        &TrustedCas::default(),
+    )
+    .await
+    .ok_or("expected mongo report")?;
+    let error = report.error.unwrap_or_default();
+    assert!(error.contains("deeper than 200 levels"), "{error}");
     Ok(())
 }
 

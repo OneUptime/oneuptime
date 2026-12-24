@@ -1,6 +1,7 @@
 //! Policy execution logs, user on-call logs, timelines, fire drills, and acknowledgements.
 
 use super::*;
+use crate::policy_runs::acknowledgement_clocks::start_clock_of_answered_run;
 
 impl PgOnCallStore {
     /// The monitor's last fire drill: Node keeps a drill on the runs it started
@@ -250,7 +251,8 @@ impl PgOnCallStore {
     }
 
     /// Atomically transitions a due `Waiting` execution log to `Executing`, returning `true` iff
-    /// this caller won the compare-and-set.
+    /// this caller won the compare-and-set. The run keeps when it began to page
+    /// (`claimWaitingRun`).
     pub(super) async fn claim_waiting_execution_impl(
         &self,
         execution_log_id: &str,
@@ -263,7 +265,7 @@ impl PgOnCallStore {
         let done = sqlx::query(
             r#"UPDATE "OnCallDutyPolicyExecutionLog"
                   SET "status" = 'Executing',
-                      "pagingStartsAt" = NULL,
+                      "pagingStartsAt" = $3,
                       "statusMessage" = $2,
                       "updatedAt" = now(),
                       "version" = "version" + 1
@@ -338,6 +340,53 @@ impl PgOnCallStore {
         Ok(done.rows_affected() > 0)
     }
 
+    /// One statement writes how far the run came, unless it ended or moved on meanwhile. The
+    /// record's feed hears of how it ended, as from [`Self::upsert_execution_log_impl`].
+    pub(super) async fn write_run_progress_impl(
+        &self,
+        log: &ExecutionLogRecord,
+        from: &RunPlace,
+    ) -> Result<bool, DomainError> {
+        let Some(id) = uuid_of(&log.id) else {
+            return Ok(false);
+        };
+        let status = status_text(log.status)?;
+        let status_before = status_text(from.status)?;
+        let done = sqlx::query(
+            r#"UPDATE "OnCallDutyPolicyExecutionLog" SET "status" = $2, "statusMessage" = $3,
+                   "lastExecutedEscalationRuleOrder" = $4, "lastExecutedEscalationRuleId" = $5,
+                   "lastEscalationRuleExecutedAt" = $6, "executeNextEscalationRuleInMinutes" = $7,
+                   "onCallPolicyExecutionRepeatCount" = $8, "pagingStartsAt" = $9,
+                   "updatedAt" = now(), "version" = "version" + 1
+               WHERE "_id" = $1 AND "status" = $12 AND "deletedAt" IS NULL
+               AND "lastExecutedEscalationRuleId" IS NOT DISTINCT FROM $10
+               AND "lastEscalationRuleExecutedAt" IS NOT DISTINCT FROM $11"#,
+        )
+        .bind(id)
+        .bind(&status)
+        .bind(fit(&log.status_message, 500))
+        .bind(log.last_executed_escalation_rule_order)
+        .bind(optional_id(
+            log.last_executed_escalation_rule_id.as_deref(),
+        )?)
+        .bind(log.last_escalation_rule_executed_at)
+        .bind(i32::try_from(log.execute_next_escalation_rule_in_minutes).unwrap_or(i32::MAX))
+        .bind(i32::try_from(log.executed_policy_repeats.saturating_add(1)).unwrap_or(i32::MAX))
+        .bind(log.wait_until)
+        .bind(optional_id(from.rule_id.as_deref())?)
+        .bind(from.since)
+        .bind(&status_before)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        let is_written = done.rows_affected() > 0;
+        if let (true, Some(feed)) = (is_written, &self.paging_feed) {
+            feed.run_status_written(id, Some(&status_before), Some(&status))
+                .await;
+        }
+        Ok(is_written)
+    }
+
     /// Adds a line to the run's timeline, naming the run's record and event, as each of
     /// Node's lines does, and the team, schedule and override that sent the page to its
     /// person, when one did - each only while it is there. A skipped level is a line whose
@@ -354,7 +403,8 @@ impl PgOnCallStore {
                    "alertSentToUserId", "status", "statusMessage", "userNotificationEventType",
                    "triggeredByIncidentId", "triggeredByAlertId", "triggeredByIncidentEpisodeId",
                    "triggeredByAlertEpisodeId", "userBelongsToTeamId", "onCallDutyScheduleId",
-                   "overridedByUserId", "version", "createdByActorType", "createdAt", "updatedAt")
+                   "overridedByUserId", "isNextInRotation", "version", "createdByActorType",
+                   "createdAt", "updatedAt")
                SELECT $1, $2, $3, e."_id", (SELECT r."_id" FROM "OnCallDutyPolicyEscalationRule" r WHERE r."_id" = $5),
                    $6, (SELECT r."name" FROM "OnCallDutyPolicyEscalationRule" r WHERE r."_id" = $5),
                    $7, $8, $9, e."userNotificationEventType", e."triggeredByIncidentId",
@@ -362,7 +412,7 @@ impl PgOnCallStore {
                    (SELECT tm."_id" FROM "Team" tm WHERE tm."_id" = $11),
                    (SELECT s."_id" FROM "OnCallDutyPolicySchedule" s WHERE s."_id" = $12),
                    (SELECT u."_id" FROM "User" u WHERE u."_id" = $13),
-                   1, '{SYSTEM_ACTOR}', $10, $10
+                   $14, 1, '{SYSTEM_ACTOR}', $10, $10
                FROM "OnCallDutyPolicyExecutionLog" e WHERE e."_id" = $4"#
         )))
         .bind(id_to_write(&row.id)?)
@@ -378,6 +428,7 @@ impl PgOnCallStore {
         .bind(optional_id(row.team_id.as_deref())?)
         .bind(optional_id(row.schedule_id.as_deref())?)
         .bind(optional_id(row.overrided_by_user_id.as_deref())?)
+        .bind(row.is_next_in_rotation)
         .execute(&self.pool)
         .await
         .map_err(failed)?;
@@ -429,6 +480,7 @@ impl PgOnCallStore {
                        'escalationRuleId', t."onCallDutyPolicyEscalationRuleId",
                        'escalationRuleOrder', t."escalationRuleOrder", 'alertedUserId', t."alertSentToUserId",
                        'teamId', t."userBelongsToTeamId", 'scheduleId', t."onCallDutyScheduleId",
+                       'isNextInRotation', t."isNextInRotation",
                        'overridedByUserId', t."overridedByUserId",
                        'status', t."status", 'statusMessage', t."statusMessage",
                        'isSkipped', t."status" = 'Skipped', 'createdAt', t."createdAt")
@@ -449,7 +501,7 @@ impl PgOnCallStore {
             return Ok(None);
         };
         Ok(self
-            .user_logs(r#"u."_id" = $1"#, id)
+            .user_logs(r#"u."_id" = $1"#, &[id])
             .await?
             .into_iter()
             .next())
@@ -462,12 +514,42 @@ impl PgOnCallStore {
         let Some(id) = uuid_of(project_id) else {
             return Ok(Vec::new());
         };
-        self.user_logs(r#"u."projectId" = $1"#, id).await
+        self.user_logs(r#"u."projectId" = $1"#, &[id]).await
+    }
+
+    /// The person's pages in the run, and - a test page has no record - about its record.
+    pub(super) async fn list_pages_of_person_impl(
+        &self,
+        run: &ExecutionLogRecord,
+        user_id: &str,
+    ) -> Result<Vec<UserOnCallLogRecord>, DomainError> {
+        let (Some(user), Some(run_id)) = (uuid_of(user_id), uuid_of(&run.id)) else {
+            return Ok(Vec::new());
+        };
+        let record = triggered_by_column(run.record_kind)
+            .filter(|_| !run.is_test_page)
+            .zip(uuid_of(&run.record_id));
+        match record {
+            Some((column, record_id)) => {
+                let filter = format!(
+                    r#"u."userId" = $1 AND (u."onCallDutyPolicyExecutionLogId" = $2 OR u."{column}" = $3)"#
+                );
+                self.user_logs(&filter, &[user, run_id, record_id]).await
+            }
+            None => {
+                self.user_logs(
+                    r#"u."userId" = $1 AND u."onCallDutyPolicyExecutionLogId" = $2"#,
+                    &[user, run_id],
+                )
+                .await
+            }
+        }
     }
 
     /// Writes a person's page. Node names, on each page, the line of the run that paged the
-    /// person (`onCallDutyPolicyExecutionLogTimelineId`): the run's latest line about them,
-    /// whose team, schedule and override the page names too, as Node writes both alike.
+    /// person (`onCallDutyPolicyExecutionLogTimelineId`): the run's latest line about them that
+    /// is not about a page they did not get, whose team, schedule and override the page names
+    /// too, as Node writes both alike.
     pub(super) async fn upsert_user_on_call_log_impl(
         &self,
         log: UserOnCallLogRecord,
@@ -495,8 +577,9 @@ impl PgOnCallStore {
                    FROM "OnCallDutyPolicyExecutionLogTimeline" l
                    WHERE l."onCallDutyPolicyExecutionLogId" = e."_id"
                    AND (l."alertSentToUserId" = $3 OR l."alertSentToUserId" IS NULL)
-                   ORDER BY (l."alertSentToUserId" = $3) DESC NULLS LAST, l."createdAt" DESC,
-                       l.xmin::text::bigint DESC, l."_id" DESC
+                   ORDER BY (l."alertSentToUserId" = $3) DESC NULLS LAST,
+                       (l."status" = 'Skipped'), l."createdAt" DESC, l.xmin::text::bigint DESC,
+                       l."_id" DESC
                    LIMIT 1) t ON true
                WHERE e."_id" = $4
                ON CONFLICT ("_id") DO UPDATE SET "status" = EXCLUDED."status",
@@ -566,14 +649,15 @@ impl PgOnCallStore {
                    "onCallDutyPolicyId", "onCallDutyPolicyExecutionLogId",
                    "onCallDutyPolicyExecutionLogTimelineId", "onCallDutyPolicyEscalationRuleId",
                    "userNotificationEventType", "triggeredByIncidentId", "triggeredByAlertId",
-                   "triggeredByIncidentEpisodeId", "triggeredByAlertEpisodeId", "status",
-                   "statusMessage", "isAcknowledged", "acknowledgedAt", "version",
-                   "createdByActorType", "createdAt", "updatedAt")
+                   "triggeredByIncidentEpisodeId", "triggeredByAlertEpisodeId",
+                   "userBelongsToTeamId", "status", "statusMessage", "isAcknowledged",
+                   "acknowledgedAt", "version", "createdByActorType", "createdAt", "updatedAt")
                SELECT $1, $2, $3, u."_id", u."onCallDutyPolicyId", $9,
                    u."onCallDutyPolicyExecutionLogTimelineId", u."onCallDutyPolicyEscalationRuleId",
                    u."userNotificationEventType", u."triggeredByIncidentId", u."triggeredByAlertId",
-                   u."triggeredByIncidentEpisodeId", u."triggeredByAlertEpisodeId", $5, $6,
-                   $7::timestamptz IS NOT NULL, $7, 1, '{SYSTEM_ACTOR}', $8, $8
+                   u."triggeredByIncidentEpisodeId", u."triggeredByAlertEpisodeId",
+                   u."userBelongsToTeamId", $5, $6, $7::timestamptz IS NOT NULL, $7, 1,
+                   '{SYSTEM_ACTOR}', $8, $8
                FROM "UserOnCallLog" u WHERE u."_id" = $4
                ON CONFLICT ("_id") DO UPDATE SET "status" = EXCLUDED."status",
                    "statusMessage" = EXCLUDED."statusMessage",
@@ -1056,33 +1140,7 @@ impl PgOnCallStore {
         let Some(exec_uuid) = uuid_of(execution_log_id) else {
             return Ok(());
         };
-        sqlx::query(
-            r#"UPDATE "OnCallDutyPolicyExecutionLog" AS log
-               SET "acknowledgementTimeoutStartedAt" = $2,
-                   "version" = log."version" + 1,
-                   "updatedAt" = now()
-               FROM "OnCallDutyPolicy" AS pol
-               WHERE log."_id" = $1
-                 AND log."onCallDutyPolicyId" = pol."_id"
-                 AND log."deletedAt" IS NULL
-                 AND pol."deletedAt" IS NULL
-                 AND COALESCE(pol."isArchived", FALSE) = FALSE
-                 AND COALESCE(log."isObserverPage", FALSE) = FALSE
-                 AND pol."acknowledgementTimeoutInMinutes" IS NOT NULL
-                 AND pol."acknowledgementTimeoutInMinutes" > 0
-                 AND (
-                     log."triggeredByIncidentId" IS NOT NULL
-                     OR log."triggeredByAlertId" IS NOT NULL
-                     OR log."triggeredByIncidentEpisodeId" IS NOT NULL
-                     OR log."triggeredByAlertEpisodeId" IS NOT NULL
-                 )"#,
-        )
-        .bind(exec_uuid)
-        .bind(acknowledged_at)
-        .execute(&self.pool)
-        .await
-        .map_err(failed)?;
-        Ok(())
+        start_clock_of_answered_run(&self.pool, exec_uuid, acknowledged_at).await
     }
 
     pub(super) async fn record_first_paged_at_impl(

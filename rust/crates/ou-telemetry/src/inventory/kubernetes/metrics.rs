@@ -154,7 +154,7 @@ fn cpu_cores_to_percent(
     let cores = NODE_ALLOCATABLE_CPU
         .lock()
         .lookup(cluster_id, node_name, now_ms);
-    (cores > 0.0).then(|| raw / cores * 100.0)
+    (cores > 0.0).then_some(raw / cores * 100.0)
 }
 
 /// `memoryBytesToPercent`.
@@ -167,7 +167,7 @@ fn memory_bytes_to_percent(
     let bytes = NODE_ALLOCATABLE_MEMORY
         .lock()
         .lookup(cluster_id, node_name, now_ms);
-    (bytes > 0.0).then(|| raw / bytes * 100.0)
+    (bytes > 0.0).then_some(raw / bytes * 100.0)
 }
 
 /// A whole number of a reading, as JavaScript's `Math.trunc` keeps it, held as a

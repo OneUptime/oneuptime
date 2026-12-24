@@ -23,9 +23,12 @@
 //! catalogue this server does not have.
 
 mod run;
+mod run_job;
 mod store;
 mod sweeper;
 
+pub(crate) use run_job::RunJob;
+pub(crate) use store::admit_workflow_run;
 pub use store::{
     enqueue_workflow_run, EnqueuedWorkflowRun, PgWorkflowQueue, QueuedWorkflowJob, RunByHand,
     WorkflowQueue, WorkflowStore, HUNTRESS_ERROR_RECORD_INTERVAL_MS, WORKFLOW_QUEUE_NAME,
@@ -75,6 +78,8 @@ pub const NO_STEPS_TO_RUN_MESSAGE: &str = "This workflow has no components to ex
 /// Written into the log of a waiting run whose resume state is gone (Node's
 /// refusal to resume it).
 pub const RESUME_STATE_NOT_FOUND_MESSAGE: &str = "Cannot resume workflow run: execution state not found. The run may have already completed or been cleaned up.";
+/// Written into the log of a waiting run whose resume state cannot be read.
+pub const RESUME_STATE_NOT_READ_MESSAGE: &str = "Cannot resume workflow run: what its steps found before the wait could not be read, so the steps after the wait did not run.";
 /// Written into the log of a run that was waiting when its workflow was turned off.
 pub const WORKFLOW_DISABLED_WHILE_WAITING_MESSAGE: &str =
     "Workflow was disabled while it was waiting. Cancelling the run.";
@@ -308,6 +313,15 @@ impl WorkflowEngine {
         &self,
         req: ExecuteWorkflowRequest,
     ) -> BoxFuture<'_, Result<WorkflowLogRecord, WorkflowError>> {
+        self.execute_job(req, RunJob::default())
+    }
+
+    /// [`Self::execute`], as the queue's `job` for the run asks for it.
+    pub(crate) fn execute_job(
+        &self,
+        req: ExecuteWorkflowRequest,
+        job: RunJob,
+    ) -> BoxFuture<'_, Result<WorkflowLogRecord, WorkflowError>> {
         Box::pin(async move {
             let mode = if req.is_dry_run {
                 "dry_run"
@@ -318,7 +332,7 @@ impl WorkflowEngine {
             };
             let started = Instant::now();
             let mut cancelled = false;
-            let ran = self.run_request(req, &mut cancelled).await;
+            let ran = self.run_request(req, job, &mut cancelled).await;
             count_workflow_run(&ran, cancelled, mode, started);
             ran
         })
@@ -390,6 +404,7 @@ impl WorkflowEngine {
                     record.workflow_log_id,
                     now.timestamp_millis()
                 )),
+                is_resume: true,
             })
             .await
     }

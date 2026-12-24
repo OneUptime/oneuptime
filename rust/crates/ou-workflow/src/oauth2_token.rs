@@ -30,13 +30,16 @@ use http::header::{HeaderName, HeaderValue};
 use http::{HeaderMap, Method};
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, PgService, UpdateBy};
-use ou_http_kit::{send_pinned_request, HttpClientError, RetryConfig, SsrfPolicy};
+use ou_http_kit::{
+    CertificateCheck, PinnedRequest, PinnedRequestError, RetryConfig, SsrfPolicy, TlsOptions,
+};
 use ou_notifications::email_words::{replace_html_markup_as, HtmlMarkupReading};
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde_json::{Map, Value};
 use url::Url;
 use uuid::Uuid;
 
+use crate::chat_webhook::{failure_code, ANSWER_TOO_LARGE};
 use crate::template::{OAuth2TokenRefresher, OAuth2TokenUpdate, RefreshNowRefusal};
 use crate::types::{WorkflowError, WorkflowVariable};
 
@@ -812,28 +815,22 @@ impl OAuth2TokenTransport for PinnedTokenTransport {
             max_response_bytes: OAUTH2_TOKEN_RESPONSE_MAX_BYTES,
         };
         let seconds = request.timeout.as_secs_f64().round();
-        let sent = tokio::time::timeout(
-            request.timeout,
-            send_pinned_request(
-                &self.policy,
-                &retry,
-                Method::POST,
-                &request.url,
-                addresses,
-                headers,
-                Some(Bytes::from(request.form())),
-            ),
-        )
-        .await
-        .map_err(|_| format!("it did not answer within {seconds} seconds."))?;
-        let answered = sent.map_err(|error| match error {
-            HttpClientError::ResponseTooLarge { .. } => {
-                "its response was larger than a token response can be.".to_string()
-            }
-            HttpClientError::Transport(reason) if reason.to_lowercase().contains("timed out") => {
-                format!("it did not answer within {seconds} seconds.")
-            }
-            other => other.to_string(),
+        let not_in_time = || format!("it did not answer within {seconds} seconds.");
+        let sent = PinnedRequest {
+            method: Method::POST,
+            url: &request.url,
+            resolved_ips: addresses,
+            headers,
+            body: Some(Bytes::from(request.form())),
+            certificate_check: CertificateCheck::Required,
+            tls_options: TlsOptions::default(),
+        };
+        let asked_at = tokio::time::Instant::now();
+        let sent = tokio::time::timeout(request.timeout, sent.send(&self.policy, &retry));
+        let sent = sent.await.map_err(|_| not_in_time())?;
+        let answered = sent.map_err(|error| match asked_at.elapsed() < request.timeout {
+            true => describe_failure(&error),
+            false => not_in_time(),
         })?;
         Ok(OAuth2TokenHttpResponse {
             status: answered.status.as_u16(),
@@ -849,6 +846,21 @@ impl OAuth2TokenTransport for PinnedTokenTransport {
                 })
                 .collect(),
         })
+    }
+}
+
+/// Why the token endpoint gave no answer (`describeTransportError`).
+fn describe_failure(error: &PinnedRequestError) -> String {
+    match failure_code(error) {
+        ANSWER_TOO_LARGE => "its response was larger than a token response can be.".to_string(),
+        "ECONNREFUSED" => "Connection Refused.".to_string(),
+        "ECONNRESET" => "Connection Reset.".to_string(),
+        "CERT_HAS_EXPIRED" => "SSL Certificate Expired.".to_string(),
+        "DEPTH_ZERO_SELF_SIGNED_CERT" | "SELF_SIGNED_CERT_IN_CHAIN" => {
+            "Self Signed Certificate.".to_string()
+        }
+        "" => "the request to it failed.".to_string(),
+        code => format!("the request to it failed ({code})."),
     }
 }
 

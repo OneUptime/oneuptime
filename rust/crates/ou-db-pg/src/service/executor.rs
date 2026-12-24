@@ -1,6 +1,7 @@
 //! `PgExecutor` trait, execution request types, and production `SqlxPgExecutor`.
 
 use super::*;
+use crate::job_with_record::JobWithRecord;
 use crate::metadata::{find_column, find_relation, join_table_columns};
 use crate::metrics::{record_pg_query_result, PgPoolWaiters};
 use crate::props::{DbError, InteractionProps};
@@ -135,6 +136,8 @@ pub struct InsertExecRequest {
     pub row: PgRow,
     /// Optional M2M join rows to insert in the same transaction.
     pub m2m_writes: Vec<M2mWrite>,
+    /// The job that goes with the row, queued in the same transaction.
+    pub job: Option<JobWithRecord>,
 }
 
 /// Metadata attached to `Update` execution.
@@ -818,6 +821,11 @@ impl PgExecutor for SqlxPgExecutor {
                     linked.map_err(join_table_refusal(&m2m.join_table))?;
                 }
             }
+        }
+        if let Some(job) = req.job.clone() {
+            tx.run(move |conn| Box::pin(async move { job.queue_on(conn).await }))
+                .await
+                .map_err(database_error)?;
         }
         tx.commit().await.map_err(database_error)?;
         Ok(req.row.clone())

@@ -57,7 +57,7 @@ fn judge(baseline: &HourBaseline, sigmas: f64, current: Option<f64>) -> Judged {
     Judged {
         verdict: verdict.to_owned(),
         // A baseline with no spread has none to count by: it held one value.
-        z_score: (baseline.stddev > 0.0).then(|| (current - baseline.mean) / baseline.stddev),
+        z_score: (baseline.stddev > 0.0).then_some((current - baseline.mean) / baseline.stddev),
     }
 }
 

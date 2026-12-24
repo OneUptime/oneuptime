@@ -177,15 +177,35 @@ pub fn describe_acknowledgement_timeout(minutes: i64) -> String {
     }
 }
 
+/// Which page again of how many (`getOnCallPageAgainPlace`): `"1 of 5"`.
+fn page_again_place(page_again_number: i64) -> String {
+    format!("{page_again_number} of {ON_CALL_ACKNOWLEDGEMENT_TIMEOUT_MAX_PAGES_AGAIN}")
+}
+
 /// Which page again of how many, saying so when it is the last (`getOnCallPageAgainPlaceWithLast`):
 /// `"1 of 5"`, `"5 of 5, the last time"`.
 pub fn page_again_place_with_last(page_again_number: i64) -> String {
-    let max = ON_CALL_ACKNOWLEDGEMENT_TIMEOUT_MAX_PAGES_AGAIN;
-    if page_again_number >= max {
-        format!("{page_again_number} of {max}, the last time")
+    let place = page_again_place(page_again_number);
+    if page_again_number >= ON_CALL_ACKNOWLEDGEMENT_TIMEOUT_MAX_PAGES_AGAIN {
+        format!("{place}, the last time")
     } else {
-        format!("{page_again_number} of {max}")
+        place
     }
+}
+
+/// How the status message of a page again starts
+/// (`ON_CALL_PAGE_AGAIN_STATUS_MESSAGE_START`).
+pub(crate) const PAGE_AGAIN_MESSAGE_START: &str = "Paging again (";
+
+/// What a page again says while it pages (`getOnCallPageAgainStatusMessage`):
+/// `"Paging again (1 of 5): still not resolved 30 minutes after it was acknowledged."` The
+/// Dashboard reads it back, to say it in the reader's language.
+pub(crate) fn page_again_status_message(page_again_number: i64, minutes: i64) -> String {
+    let place = page_again_place(page_again_number);
+    let after = describe_acknowledgement_timeout(minutes);
+    format!(
+        "{PAGE_AGAIN_MESSAGE_START}{place}): still not resolved {after} after it was acknowledged."
+    )
 }
 
 /// Input to [`run_paged_again_markdown`] (`OnCallFeedText.getRunPagedAgainMarkdown`).

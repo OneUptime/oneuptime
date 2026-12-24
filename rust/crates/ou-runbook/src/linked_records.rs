@@ -8,41 +8,23 @@
 //!   or skipped, the run cancelled - only with the permissions of the teams that own the record,
 //!   of the people named as its owners, and of Project Owners and Admins. A run of a record
 //!   somebody does not see is answered to them as missing.
-//! - The runbook itself is run by whoever's grant to run it reaches it (Node's
-//!   `RunbookRunAccess`): a run role's grant through the runbooks it shows - its labels, its
-//!   owned scope and any block on a label the runbook carries - and a granular run permission on
-//!   every runbook of the project.
+//! - The runbook itself is run by whoever's grant to run it reaches it
+//!   ([`ou_model_hooks::runbook_access`]).
 
 use ou_db_pg::record_privacy::{private_record_write_reason, PrivateRecordKind, ALERT, INCIDENT};
 use ou_db_pg::{
     find_table, DatabaseRequestType, DbError, InteractionProps, PgService, PgServiceConfig,
-    SqlxPgExecutor, UserGlobalAccessPermission, UserTenantAccessPermission,
+    SqlxPgExecutor,
 };
 use ou_model_hooks::cloud_cost_report::holds_any_of;
+use ou_model_hooks::runbook::RUNBOOK_RUN_PERMISSIONS;
+use ou_model_hooks::runbook_access::{
+    check_may_run_for, reaches_runbook, RUNBOOK_RUN_GRANULAR_PERMISSIONS,
+};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
-use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
-
-/// The roles whose grant runs the runbooks it reaches, and no others
-/// (`RUNBOOK_RUN_ROLE_PERMISSIONS`).
-const RUNBOOK_RUN_ROLE_PERMISSIONS: [&str; 5] = [
-    "ProjectOwner",
-    "ProjectAdmin",
-    "ProjectMember",
-    "RunbookAdmin",
-    "RunbookMember",
-];
-
-/// The grants that start a run of every runbook of the project, being about runs, which carry
-/// no labels (`RUNBOOK_RUN_GRANULAR_PERMISSIONS`).
-pub(crate) const RUNBOOK_RUN_GRANULAR_PERMISSIONS: [&str; 1] = ["CreateRunbookExecution"];
-
-/// The grants that move along a run of every runbook of the project
-/// (`RUNBOOK_ADVANCE_GRANULAR_PERMISSIONS`).
-pub(crate) const RUNBOOK_ADVANCE_GRANULAR_PERMISSIONS: [&str; 2] =
-    ["CreateRunbookExecution", "EditRunbookExecution"];
 
 /// What somebody is told of a run whose record they do not see.
 const RUN_NOT_FOUND_MESSAGE: &str =
@@ -89,43 +71,6 @@ fn no_runs() -> DbError {
     DbError::Database(format!("No table is named {RUNS}."))
 }
 
-/// `props` holding only their rows of `permissions` in `project_id` - and every block row - and
-/// none of their global permissions (`PropsHoldingOnly.build`): for asking which records one
-/// grant reaches.
-fn props_holding_only(
-    props: &InteractionProps,
-    project_id: &str,
-    permissions: &[&str],
-) -> InteractionProps {
-    let access = props.tenant_access(project_id);
-    let rows = access
-        .map(|access| {
-            access
-                .permissions
-                .iter()
-                .filter(|row| {
-                    row.is_block_permission || permissions.contains(&row.permission.as_str())
-                })
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default();
-    let mut held = props.clone();
-    held.tenant_id = Some(project_id.to_string());
-    held.user_global_access_permission = Some(UserGlobalAccessPermission {
-        project_ids: vec![project_id.to_string()],
-        global_permissions: Vec::new(),
-    });
-    held.user_tenant_access_permission = HashMap::from([(
-        project_id.to_string(),
-        UserTenantAccessPermission {
-            permissions: rows,
-            is_sso_sign_in_awaited: access.is_some_and(|access| access.is_sso_sign_in_awaited),
-        },
-    )]);
-    held
-}
-
 impl LinkedRecords {
     pub(crate) fn new(pool: PgPool) -> Self {
         let executor = Arc::new(SqlxPgExecutor::new(pool, None));
@@ -145,27 +90,13 @@ impl LinkedRecords {
             .check_named_records_of(runs, &linked.as_run(project), props)
             .await?;
         for (kind, id) in linked.private() {
-            let create = DatabaseRequestType::Create;
-            if !self
-                .0
-                .private_record_reached(runs, create, id, kind, props)
-                .await?
-            {
-                return Err(DbError::NotAuthorized(format!(
-                    "You do not have permission to run a runbook for this {}. {}",
-                    kind.noun,
-                    private_record_write_reason(kind.noun)
-                )));
-            }
+            check_may_run_for(&self.0, kind, id, props).await?;
         }
         Ok(())
     }
 
-    /// Whether a grant of `props` that lets them run runbooks reaches the runbook `runbook` of
-    /// `project` (`RunbookRunAccess.reaches`): a run role's grant through the runbooks a read
-    /// with that role's rows alone finds - its labels, its owned scope and its blocks decide, and
-    /// a grant that only shows runbooks widens nothing - or one of the `granular` grants, which
-    /// reach every runbook of the project. A master admin is not asked.
+    /// Whether a grant of `props` that lets them run runbooks, or one of the `granular` ones,
+    /// reaches the runbook `runbook` of `project` (`RunbookRunAccess.reaches`).
     pub(crate) async fn reaches_runbook(
         &self,
         project: Uuid,
@@ -173,26 +104,7 @@ impl LinkedRecords {
         props: &InteractionProps,
         granular: &[&str],
     ) -> Result<bool, DbError> {
-        if props.is_master_admin || props.is_root {
-            return Ok(true);
-        }
-        let project_id = project.to_string();
-        if holds_any_of(props, &project_id, &RUNBOOK_RUN_ROLE_PERMISSIONS) {
-            let held = props_holding_only(props, &project_id, &RUNBOOK_RUN_ROLE_PERMISSIONS);
-            let runbooks = find_table("Runbook")
-                .ok_or_else(|| DbError::Database("No table is named Runbook.".to_string()))?;
-            let select = Map::from_iter([("_id".to_string(), Value::Bool(true))]);
-            match self
-                .0
-                .find_one_by_id(runbooks, runbook, Some(&select), &held)
-                .await
-            {
-                Ok(Some(_)) => return Ok(true),
-                Ok(None) | Err(DbError::NotAuthorized(_)) => {}
-                Err(error) => return Err(error),
-            }
-        }
-        Ok(holds_any_of(props, &project_id, granular))
+        reaches_runbook(&self.0, project, runbook, props, granular).await
     }
 
     /// Whether `props` may read or reset the webhook secret key of `runbook` in `project`
@@ -250,6 +162,11 @@ impl LinkedRecords {
                 return Ok(false);
             }
             Err(error) => return Err(error),
+        }
+        // Who may start no run in the project may not see what starts one
+        // (`assertMayRunTriggersIn`).
+        if !holds_any_of(props, &project.to_string(), RUNBOOK_RUN_PERMISSIONS) {
+            return Ok(false);
         }
         self.reaches_runbook(
             project,

@@ -64,6 +64,7 @@ pub(super) use ou_db_pg::{
     UpdateBy,
 };
 pub(super) use ou_jobs::{EnqueueJob, PgJobQueue};
+use ou_model_hooks::network_device_status::follow_monitor_status;
 pub(super) use ou_workers::executors::monitor_status_follow_up;
 pub(super) use ou_workers::queues::QueueName;
 pub(super) use serde::{Deserialize, Serialize};
@@ -574,6 +575,9 @@ pub struct TimelineDeleteResult {
     pub kept_current_row_ids: Vec<String>,
 }
 
+/// How far the clocks of two servers may be apart, in milliseconds.
+const CLOCKS_APART_MS: i64 = 60_000;
+
 /// Domain engine enforcing all `MonitorStatusTimelineService` invariants.
 #[derive(Debug, Clone, Copy)]
 pub struct MonitorStatusTimelineEngine;
@@ -591,7 +595,7 @@ impl MonitorStatusTimelineEngine {
     /// - Rejects duplicate consecutive status with exact message
     ///   `"Monitor Status cannot be same as previous status."` (unless `is_monitoring_off` flips)
     /// - Strips Synthetic monitor screenshots from `stateChangeLog`
-    /// - Chains predecessor `endsAt` to the new row's `startsAt`
+    /// - Chains predecessor `endsAt` to the new row's `startsAt`, which is after its own
     /// - Moves the monitor's `currentMonitorStatusId` to the new status. Its
     ///   own switch (`disableActiveMonitoring`) is not this event's to turn:
     ///   the event records what the switch said.
@@ -623,27 +627,34 @@ impl MonitorStatusTimelineEngine {
             .store
             .latest_monitor_timeline_row(&input.monitor_id)
             .await?;
-        let status_changed = latest.as_ref().is_none_or(|last| {
+        // An event that has ended says nothing of the status the monitor has now.
+        let current = latest.as_ref().filter(|last| last.ends_at_ms.is_none());
+        let status_changed = current.is_none_or(|last| {
             !last
                 .monitor_status_id
                 .eq_ignore_ascii_case(&input.monitor_status_id)
         });
-        if let Some(last) = &latest {
-            let same_status = last
-                .monitor_status_id
-                .eq_ignore_ascii_case(&input.monitor_status_id);
-            let same_monitoring_off = last.is_monitoring_off == input.is_monitoring_off;
-            if same_status && same_monitoring_off {
-                return Err(DomainError::BadData(
-                    MONITOR_STATUS_SAME_AS_PREVIOUS_ERROR_MESSAGE.to_string(),
-                ));
-            }
+        let same_monitoring_off =
+            current.is_some_and(|last| last.is_monitoring_off == input.is_monitoring_off);
+        if !status_changed && same_monitoring_off {
+            return Err(DomainError::BadData(
+                MONITOR_STATUS_SAME_AS_PREVIOUS_ERROR_MESSAGE.to_string(),
+            ));
         }
 
         let cleaned_log = input
             .state_change_log
             .as_ref()
             .map(Self::strip_synthetic_screenshots);
+
+        // A check can have started before the latest event was written. An event dated to a later
+        // day, though, does not hold the ones after it back.
+        let starts_at_ms = match &latest {
+            Some(last) if last.starts_at_ms <= state.now_ms().saturating_add(CLOCKS_APART_MS) => {
+                input.starts_at_ms.max(last.starts_at_ms.saturating_add(1))
+            }
+            _ => input.starts_at_ms,
+        };
 
         let row = MonitorStatusTimelineRow {
             id: Uuid::new_v4().to_string(),
@@ -652,7 +663,7 @@ impl MonitorStatusTimelineEngine {
             monitor_status_id: input.monitor_status_id.to_ascii_lowercase(),
             is_operational: input.is_operational,
             is_monitoring_off: input.is_monitoring_off,
-            starts_at_ms: input.starts_at_ms,
+            starts_at_ms,
             ends_at_ms: None,
             state_change_log: cleaned_log,
             root_cause: input.root_cause,
@@ -883,7 +894,6 @@ impl MonitorStatusTimelineEngine {
 pub(super) struct StatusChangeIds {
     pub(super) project_id: Uuid,
     pub(super) monitor_id: Uuid,
-    pub(super) status_id: Uuid,
     pub(super) timeline_id: Uuid,
 }
 
@@ -892,7 +902,6 @@ impl StatusChangeIds {
         Some(Self {
             project_id: Uuid::parse_str(&row.project_id).ok()?,
             monitor_id: Uuid::parse_str(&row.monitor_id).ok()?,
-            status_id: Uuid::parse_str(&row.monitor_status_id).ok()?,
             timeline_id: Uuid::parse_str(&row.id).ok()?,
         })
     }
@@ -961,13 +970,7 @@ pub(super) async fn run_monitor_status_change_side_effects(
         return;
     };
     if status_changed {
-        crate::network_parity::on_monitor_status_changed_for_network(
-            pool,
-            ids.project_id,
-            ids.monitor_id,
-            ids.status_id,
-        )
-        .await;
+        follow_monitor_status(pool, &[ids.monitor_id]).await;
         if follow_up == StatusChangeFollowUp::NotQueued {
             file_status_change_feed_item_here(
                 state,
@@ -1196,6 +1199,7 @@ pub(super) async fn trigger_workflows_for_monitor_status_change(
                     "workflowId": workflow_id.to_string(),
                     "callChain": [],
                     "runOnlyComponentId": Value::Null,
+                    "isResume": false,
                 },
             }),
         );

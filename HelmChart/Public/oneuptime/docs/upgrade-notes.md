@@ -126,6 +126,32 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   read again, then delete both when you like. A new install on `medium`
   requests 0.25 CPUs and 1 GiB less, on `large` 1 CPU and 16 GiB, and on
   `petabyte` 2 CPUs and 32 GiB.
+- **Unreleased (after 18.7.0)** — **When you upgrade from 18.7 or older, let its
+  workers empty their queues first, and never run them beside the new ones.**
+  Those releases ran on Node.js and kept their jobs in Valkey (BullMQ);
+  OneUptime now keeps them in PostgreSQL. This shows whether the queues are
+  empty:
+
+  ```bash
+  kubectl exec my-oneuptime-valkey-0 -c valkey -- valkey-cli EVAL 'local left = {} for _, meta in ipairs(redis.call("KEYS", "bull:*:meta")) do local q = meta:sub(1, -5) local jobs = redis.call("LLEN", q.."wait") + redis.call("LLEN", q.."active") + redis.call("LLEN", q.."paused") + redis.call("ZCARD", q.."prioritized") + redis.call("ZCARD", q.."delayed") - redis.call("ZCARD", q.."repeat") if jobs > 0 then left[#left + 1] = q:sub(6, -2).." "..jobs end end return left' 0
+  ```
+
+  It lists each queue that still holds jobs, with how many, and nothing once all
+  are empty. With `scale: medium` or more, `highAvailability` or
+  `valkey.queue.enabled`, ask `my-oneuptime-valkey-queue-0` instead; with a
+  Valkey of your own, run `valkey-cli` against it. As soon as it lists nothing,
+  run `helm upgrade`, with `deployment.updateStrategy.type: Recreate` for this
+  upgrade only: each Deployment then stops its old pods before it starts new
+  ones. A rolling update runs workers of both releases side by side for a while,
+  which do each scheduled job twice, and send emails, pages and notifications
+  twice.
+
+  The new release finishes by itself what was still to be done for the
+  incidents, alerts, episodes and maintenance events of the day before, such as
+  paging. It also goes on with the telemetry and workflow runs still queued in
+  `<release>-valkey`, or in the Valkey `externalValkey.host` names. Jobs left in
+  any other queue, or in a queue Valkey (`<release>-valkey-queue`, or your own
+  in `externalValkey.queue`), are not run.
 - **Unreleased (after 18.7.0)** — **The `nodeMaxHeapMb` values are gone.**
   OneUptime's services run no Node.js any more, so the chart sets
   `NODE_MAX_HEAP_MB` on no pod, the 16 GiB pods of `petabyte` included, and
@@ -133,18 +159,6 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   `nginx`, each probe's and `globalRunner`'s `nodeMaxHeapMb` do nothing: the
   chart's notes name one while it is set. A pod's memory limit
   (`resources.limits.memory`) is what caps the memory it uses.
-- **Unreleased (after 18.7.0)** — **Cut the worker tier over from Node to Rust
-  in one step and drain BullMQ first.** Legacy Node workers scheduled repeatable
-  jobs and queued background work in BullMQ (Valkey), while Rust workers
-  schedule and execute jobs in PostgreSQL (`ou_jobs` and `ou_cron_leases`).
-  Running Node workers and Rust workers at the same time executes due scheduled
-  jobs twice (including emails, pages, and notifications), and jobs left queued
-  in BullMQ when Node workers stop are not picked up by Rust workers. Before
-  starting the Rust worker release, stop or scale down the legacy Node worker
-  replicas (for Helm, set `deployment.worker.strategy.type: Recreate` or scale
-  the worker Deployment to `0` while draining), wait for BullMQ queues in Valkey
-  to drain, and then roll out the Rust workers. Rust workers also inspect Valkey
-  at startup and log a warning if leftover BullMQ jobs remain.
 - **Unreleased (after 18.3.0)** — **A new install checks PostgreSQL's
   certificate when you give a CA, too.** With `externalPostgres.ssl.verify`
   empty and a CA, client certificate or key given, `helm install` now checks

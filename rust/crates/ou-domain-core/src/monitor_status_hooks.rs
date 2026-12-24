@@ -21,14 +21,14 @@
 //! [`MonitorStatusUpdateHooks`] are the same for a `Monitor` update: one that writes the
 //! monitor's status makes a status event of it, and one that turns monitoring off or back on
 //! marks it on the timeline, so uptime, status pages and SLOs leave out the time it is off
-//! (`recordMonitoringSwitch`).
+//! (`recordMonitoringSwitch`). The network devices that such a monitor backs then have no
+//! status, and those of one turned back on, or out of the archive, have the monitor's again.
 
 use crate::monitors_probes::{
     monitor_status_lock_key, MonitorStatusTimelineEngine, MONITOR_STATUS_LOCK_TTL,
     MONITOR_STATUS_LOCK_WAIT, MONITOR_STATUS_SAME_AS_PREVIOUS_ERROR_MESSAGE,
     MONITOR_STATUS_TIMELINE_LOCK_ERROR_MESSAGE,
 };
-use crate::network_parity::on_monitor_status_changed_for_network;
 use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_cache::{DistributedLock, RenewableLockGuard, RenewableLockOptions};
@@ -40,6 +40,9 @@ use ou_db_pg::{
 };
 use ou_jobs::PgJobQueue;
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
+use ou_model_hooks::network_device_status::{
+    follow_monitor_status, restamp_monitor_backed_devices, MonitorBacked,
+};
 use ou_model_hooks::{feed, DashboardUrl};
 use ou_schema_ir::PgTableDescriptor;
 use ou_workers::executors::monitor_status_follow_up;
@@ -501,13 +504,7 @@ impl ModelHooks for MonitorStatusChangeHooks {
         give_back(carried.lock).await;
         moved?;
         if let (Some(change), Some(pool), true) = (change, ctx.service.primary_pool(), is_current) {
-            on_monitor_status_changed_for_network(
-                pool,
-                change.project_id,
-                change.monitor_id,
-                change.status_id,
-            )
-            .await;
+            follow_monitor_status(pool, &[change.monitor_id]).await;
         }
         Ok(created)
     }
@@ -587,7 +584,6 @@ struct StatusChange {
     id: Uuid,
     project_id: Uuid,
     monitor_id: Uuid,
-    status_id: Uuid,
 }
 
 impl StatusChange {
@@ -596,7 +592,6 @@ impl StatusChange {
             id: id_in(created, "_id")?,
             project_id: id_in(created, "projectId")?,
             monitor_id: id_in(created, "monitorId")?,
-            status_id: id_in(created, "monitorStatusId")?,
         })
     }
 }
@@ -692,9 +687,11 @@ impl ModelHooks for MonitorStatusUpdateHooks {
             }
         }
         let switched_by = update.props.user_id.clone();
-        let Some(switched) = on_update.carry_forward.take::<Switched>() else {
-            return Ok(());
-        };
+        let is_archive_write = is_set(update.data.get("isArchived"));
+        let switched = on_update
+            .carry_forward
+            .take::<Switched>()
+            .unwrap_or_default();
         for monitor in updated_ids {
             if !switched.monitors.contains(monitor) {
                 continue;
@@ -713,6 +710,22 @@ impl ModelHooks for MonitorStatusUpdateHooks {
                     monitor_id = %monitor,
                     error = %error,
                     "Marking a monitor's monitoring turned off or on on its status timeline failed"
+                );
+            }
+        }
+        // An archive write says nothing of what the monitor was before: a device that has its
+        // status already is not written again.
+        let checked_or_not: Vec<Uuid> = updated_ids
+            .iter()
+            .copied()
+            .filter(|monitor| is_archive_write || switched.monitors.contains(monitor))
+            .collect();
+        if let (false, Some(pool)) = (checked_or_not.is_empty(), ctx.service.primary_pool()) {
+            let backed = MonitorBacked::BoundTo(&checked_or_not);
+            if let Err(error) = restamp_monitor_backed_devices(pool, backed).await {
+                tracing::error!(
+                    error = %error,
+                    "The network devices backed by monitors that were turned off or on, or archived or not, keep the status they had"
                 );
             }
         }
@@ -1067,7 +1080,6 @@ mod coverage_push_tests {
                 id: Uuid::new_v4(),
                 project_id: pid,
                 monitor_id: mon_id,
-                status_id: ms_down,
             },
         )
         .await;

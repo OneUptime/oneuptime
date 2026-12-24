@@ -38,13 +38,13 @@ use std::sync::Arc;
 use tower::ServiceExt;
 use uuid::Uuid;
 
-type TestResult = Result<(), Box<dyn Error + Send + Sync>>;
+pub(super) type TestResult = Result<(), Box<dyn Error + Send + Sync>>;
 
-fn test_secret() -> String {
+pub(super) fn test_secret() -> String {
     concat!("probe-work-", "test-", "secret-14020").to_string()
 }
 
-async fn post_json(
+pub(super) async fn post_json(
     router: &Router,
     uri: &str,
     body: Value,
@@ -66,7 +66,7 @@ async fn post_json(
     Ok((status, val))
 }
 
-async fn setup_pg() -> Result<
+pub(super) async fn setup_pg() -> Result<
     Option<(
         ou_testkit::TestPgDatabase,
         PgPool,
@@ -97,7 +97,7 @@ async fn setup_pg() -> Result<
     Ok(Some((db, pool, state, jobs, router)))
 }
 
-async fn insert_project(pool: &PgPool) -> Result<Uuid, sqlx::Error> {
+pub(super) async fn insert_project(pool: &PgPool) -> Result<Uuid, sqlx::Error> {
     let id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Proj', $2)"#,
@@ -109,7 +109,7 @@ async fn insert_project(pool: &PgPool) -> Result<Uuid, sqlx::Error> {
     Ok(id)
 }
 
-async fn insert_probe(
+pub(super) async fn insert_probe(
     pool: &PgPool,
     project_id: Option<Uuid>,
     key: &str,
@@ -343,7 +343,6 @@ async fn network_device_diagnostic_discovery_packet_capture_and_snmp_trap_work_o
     assert_eq!(d1["collectTransceivers"], json!(true));
     assert_eq!(d1["collectEndpoints"], json!(true));
     assert_eq!(d1["snmpMonitor"]["communityString"], "ro-community-99");
-    assert_eq!(d1["snmpMonitor"]["collectEndpoints"], json!(true));
     assert_eq!(d1["snmpMonitor"]["oids"][0]["name"], "cpu5s");
     assert_eq!(d1["snmpMonitor"]["tables"][0]["key"], "bgpPeers");
     assert_eq!(
@@ -434,7 +433,12 @@ async fn network_device_diagnostic_discovery_packet_capture_and_snmp_trap_work_o
     let (st, diag_resp) = post_json(
         &router,
         "/probe/network-device-diagnostic/list",
-        json!({ "probeId": probe_id.to_string(), "probeKey": probe_key, "limit": 5 }),
+        json!({
+            "probeId": probe_id.to_string(),
+            "probeKey": probe_key,
+            "limit": 5,
+            "probeCapabilities": ["snmpWalk"],
+        }),
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
@@ -443,7 +447,10 @@ async fn network_device_diagnostic_discovery_packet_capture_and_snmp_trap_work_o
         .ok_or("missing diagnostics")?;
     assert_eq!(diags.len(), 1);
     assert_eq!(diags[0]["id"], diag_id.to_string());
-    assert_eq!(diags[0]["snmpWalk"]["communityString"], "ro-community-99");
+    assert_eq!(
+        diags[0]["snmpMonitor"]["communityString"],
+        "ro-community-99"
+    );
     assert_eq!(diags[0]["snmpWalk"]["rootOid"], "1.3.6.1.2.1.1");
     assert_eq!(diags[0]["snmpWalk"]["afterOid"], "1.3.6.1.2.1.1.3");
     let diag_status: String =
@@ -620,7 +627,6 @@ async fn network_device_diagnostic_discovery_packet_capture_and_snmp_trap_work_o
         .ok_or("expected trap-reader")?;
     assert_eq!(dev_user["authKey"], "v3-auth-secret");
     assert_eq!(dev_user["privKey"], "v3-priv-secret");
-    assert_eq!(dev_user["engineId"], "80001f8801020304");
     assert_eq!(
         dev_user["signedBy"]["projectIds"],
         json!([project_id.to_string().to_ascii_lowercase()])

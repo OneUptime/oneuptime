@@ -59,8 +59,8 @@ pub fn config(worker: &str, pairs: &[(&str, &str)]) -> WorkerConfig {
 }
 
 /// A runtime on `pool`, as a server builds it.
-pub fn runtime_on(pool: &PgPool, config: WorkerConfig) -> Arc<WorkerRuntime> {
-    Arc::new(WorkerRuntime::new(
+pub fn runtime(pool: &PgPool, config: WorkerConfig) -> WorkerRuntime {
+    WorkerRuntime::new(
         config,
         Arc::new(PgQueueBackend::new(pool.clone())),
         Arc::new(PgCronLeaseStore::new(pool.clone())),
@@ -70,7 +70,12 @@ pub fn runtime_on(pool: &PgPool, config: WorkerConfig) -> Arc<WorkerRuntime> {
         Arc::new(OwnerNotificationDispatcher::with_default_jobs(Arc::new(
             InMemoryOwnerProbeRunner::new(),
         ))),
-    ))
+    )
+}
+
+/// [`runtime`], as its driver takes it.
+pub fn runtime_on(pool: &PgPool, config: WorkerConfig) -> Arc<WorkerRuntime> {
+    Arc::new(runtime(pool, config))
 }
 
 /// A runtime on memory alone, its owner probe `runner`.

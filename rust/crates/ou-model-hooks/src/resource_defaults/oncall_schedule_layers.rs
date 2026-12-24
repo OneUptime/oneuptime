@@ -29,8 +29,16 @@ pub const ON_DUTY_POLICIES_CACHE_NAMESPACE: &str = "on-duty-policies-generation"
 /// (`ScheduleLayerChanges.QUIET_PERIOD_IN_SECONDS`).
 const QUIET_PERIOD_SECONDS: f64 = 30.0;
 
-/// How often a rotation hands off, and how a refusal spells it.
-const ROTATION_INTERVALS: [&str; 5] = ["Hour", "Day", "Week", "Month", "Year"];
+/// How often a rotation hands off, with the most of each a turn may last, and how a refusal
+/// spells them. The longest turn is ten years: a longer one is a slip of the keyboard, and its
+/// hand-off can be further away than a date can say.
+const ROTATION_INTERVALS: [(&str, i64); 5] = [
+    ("Hour", 87_600),
+    ("Day", 3_650),
+    ("Week", 520),
+    ("Month", 120),
+    ("Year", 10),
+];
 const SPELLED_INTERVALS: &str = "Hour, Day, Week, Month or Year";
 
 /// The schedule each of these layers is in, and no person.
@@ -90,10 +98,36 @@ fn rotation_json(interval: &str, count: i64) -> Value {
     })
 }
 
-/// The rotation a write gives a layer, as it is stored, or why it is refused
+/// The rotation a write gives a layer.
+#[derive(Debug, PartialEq, Eq)]
+struct WrittenRotation {
+    interval: &'static str,
+    count: i64,
+    /// The most of these intervals a turn may last.
+    longest: i64,
+}
+
+impl WrittenRotation {
+    fn to_json(&self) -> Value {
+        rotation_json(self.interval, self.count)
+    }
+
+    /// Refused when its turn is longer than any may be.
+    fn check_length(&self) -> Result<(), DbError> {
+        if self.count <= self.longest {
+            return Ok(());
+        }
+        Err(DbError::BadData(format!(
+            "rotation.value.intervalCount is {}. With intervalType {}, set it to {} or less: a turn lasts 10 years at most.",
+            self.count, self.interval, self.longest
+        )))
+    }
+}
+
+/// The rotation a write gives a layer, however long, or why it is refused
 /// (`Recurring.fromWrittenJSON`): an interval such as "Weekly", or a count under another key,
 /// says nothing a hand-off can be worked out from.
-fn read_written_rotation(written: &Value) -> Result<Value, DbError> {
+fn read_written_rotation(written: &Value) -> Result<WrittenRotation, DbError> {
     let refused = |sentence: String| Err(DbError::BadData(sentence));
     let is_rotation = written.get("_type").and_then(Value::as_str) == Some("Recurring");
     let Some(value) = written
@@ -116,9 +150,9 @@ fn read_written_rotation(written: &Value) -> Result<Value, DbError> {
             "rotation.value.intervalType is missing.{unread} Set intervalType to {SPELLED_INTERVALS}."
         ));
     };
-    let Some(interval) = ROTATION_INTERVALS
+    let Some((interval, longest)) = ROTATION_INTERVALS
         .into_iter()
-        .find(|known| interval.as_str() == Some(known))
+        .find(|(known, _)| interval.as_str() == Some(known))
     else {
         return refused(format!(
             "rotation.value.intervalType is \"{}\", which is not an interval. Set it to {SPELLED_INTERVALS}.",
@@ -139,7 +173,18 @@ fn read_written_rotation(written: &Value) -> Result<Value, DbError> {
             ))
         }
     };
-    Ok(rotation_json(interval, count))
+    Ok(WrittenRotation {
+        interval,
+        count,
+        longest,
+    })
+}
+
+/// The rotation a new layer is given, as it is stored, or why it is refused.
+pub fn read_rotation_of_new_layer(written: &Value) -> Result<Value, DbError> {
+    let rotation = read_written_rotation(written)?;
+    rotation.check_length()?;
+    Ok(rotation.to_json())
 }
 
 /// A whole number of at least 1, by itself or as `{"_type": "PositiveNumber", "value": 1}`
@@ -553,6 +598,23 @@ async fn current_restriction_type(
     Ok(first.filter(|first| types.all(|other| other == *first)))
 }
 
+/// Whether every layer an update writes has this rotation already, and the update held to them:
+/// the Layers page sends a layer's rotation with every change of its other settings.
+async fn is_rotation_of_layers(
+    ctx: HookContext<'_>,
+    update_by: &mut UpdateBy,
+    rotation: &WrittenRotation,
+) -> Result<bool, DbError> {
+    let layers = ctx
+        .service
+        .find_rows_and_hold_update_to_them(ctx.table, update_by, &columns(&["rotation"]))
+        .await?;
+    Ok(layers.iter().all(|layer| {
+        let stored = layer.get("rotation").map(read_written_rotation);
+        matches!(stored, Some(Ok(stored)) if stored == *rotation)
+    }))
+}
+
 /// The restriction an update gives its layers. A Weekly one is judged for each layer in its own
 /// schedule's zone, against the windows it holds now, and the update held to those layers
 /// (`holdWindowsToTheirDaysOnUpdate`).
@@ -626,7 +688,7 @@ impl ModelHooks for OnCallDutyPolicyScheduleLayerHooks {
             written.filter(|_| !js::is_falsy(written))
         };
         let rotation = match written("rotation") {
-            Some(written) => read_written_rotation(written)?,
+            Some(written) => read_rotation_of_new_layer(written)?,
             None => rotation_json("Week", 1),
         };
         let mut restriction = match written("restrictionTimes") {
@@ -680,7 +742,14 @@ impl ModelHooks for OnCallDutyPolicyScheduleLayerHooks {
         };
         if let Some(rotation) = written(&update_by, "rotation") {
             let rotation = read_written_rotation(&rotation)?;
-            update_by.data.insert("rotation".to_string(), rotation);
+            if let Err(refusal) = rotation.check_length() {
+                if !is_rotation_of_layers(ctx, &mut update_by, &rotation).await? {
+                    return Err(refusal);
+                }
+            }
+            update_by
+                .data
+                .insert("rotation".to_string(), rotation.to_json());
         }
         if let Some(restriction) = written(&update_by, "restrictionTimes") {
             let restriction = read_updated_restriction(ctx, &mut update_by, &restriction).await?;
@@ -899,11 +968,35 @@ impl ModelHooks for OnCallDutyPolicyScheduleLayerUserHooks {
 mod tests {
     use super::*;
 
-    fn read(value: Value) -> Result<Value, String> {
-        read_written_rotation(&value).map_err(|err| match err {
+    fn sentence(err: DbError) -> String {
+        match err {
             DbError::BadData(sentence) => sentence,
             other => format!("{other:?}"),
-        })
+        }
+    }
+
+    fn read(value: Value) -> Result<Value, String> {
+        read_written_rotation(&value)
+            .map(|rotation| rotation.to_json())
+            .map_err(sentence)
+    }
+
+    /// A turn of ten years is the longest, in every interval.
+    #[test]
+    fn a_rotation_has_a_longest_turn() -> Result<(), DbError> {
+        for (interval, longest) in ROTATION_INTERVALS {
+            let of = |count: i64| read_written_rotation(&rotation_json(interval, count));
+            assert!(of(longest)?.check_length().is_ok());
+            for count in [longest + 1, i64::from(i32::MAX), i64::MAX] {
+                assert_eq!(
+                    of(count)?.check_length().map_err(sentence),
+                    Err(format!(
+                        "rotation.value.intervalCount is {count}. With intervalType {interval}, set it to {longest} or less: a turn lasts 10 years at most."
+                    ))
+                );
+            }
+        }
+        Ok(())
     }
 
     /// What Node's own `Recurring.fromWrittenJSON` answered for these values.

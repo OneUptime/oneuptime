@@ -16,7 +16,7 @@
 //!   emails, `TeamMember:SyncSubscriptionSeats`, and `TeamMember`/`Monitor` job-enqueueing hooks).
 //! - `#13892` & `#14194`: `StripeApi` `get_payment_intent` / `should_send_invoices_by_email` /
 //!   `pay_invoice_with_options`, `EnterpriseBillingProvider` (prepaid invoice email + cloud
-//!   marketplace `"AI"` & `"SMS/Call"` recharge recording), and `PgNotificationRechargeService`.
+//!   marketplace `"AI"` & `"SmsOrCall"` recharge recording), and `PgNotificationRechargeService`.
 
 #[path = "support/fake_valkey.rs"]
 mod fake_valkey;
@@ -35,10 +35,14 @@ use base64::Engine as _;
 use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
 use identity::{tenant, Header, Identities};
+use ou_ai::billing::{AiBilling, RechargeGuard};
+use ou_ai::store::pg::PgAiStore;
+use ou_app::ai_billing::BillingProviderAiCreditCharger;
+use ou_app::balance_recharges::ServerBalanceRecharges;
 use ou_auth::crypto_tokens::{JsonWebToken, ResellerClaims, TokenSigningKey};
 use ou_billing::{
-    BillingError, BillingProvider, BillingService, BillingSettings, InvoiceCharge,
-    InvoiceEmailOptions, LiveUsageAuthorization, MarketplaceBalanceRecharge,
+    payment_not_completed_message, BillingError, BillingProvider, BillingService, BillingSettings,
+    InvoiceCharge, InvoiceEmailOptions, LiveUsageAuthorization, MarketplaceBalanceRecharge,
     MarketplaceBalanceType, MeteredPaymentCheck, MeteredPlanPrice, MeteredUsageWriteOptions,
     NewCustomer, ProductType, SubscribeToMeteredPlan, SubscribeToPlan, SubscriptionItemSpec,
     SubscriptionPlan, SubscriptionPlans, SubscriptionStatus, Trial,
@@ -53,11 +57,11 @@ use ou_db_pg::{
     PermissionScope, PgHookRegistry, PgService, PgServiceConfig, PlanType, SqlxPgExecutor,
     UpdateBy, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
 };
-use ou_domain_core::hooks::ProjectHooks;
+use ou_domain_core::billing_projects::BalanceRechargesRelay;
+use ou_domain_core::hooks::{ProjectBillingConfig, ProjectHooks};
 use ou_ee::billing::{
     amount_in_major_units, billing_settings_from_env, build_pg_billing_router,
-    derive_marketing_event, format_payment_not_completed_message,
-    inactive_marketplace_purchase_message, is_subscription_status_active, parse_email_list,
+    derive_marketing_event, is_subscription_status_active, parse_email_list,
     parse_subscription_status, send_invoice_email, sign_stripe_webhook_payload, status_to_store,
     subscription_plans_from_env, BillingMailer, BillingMarketingEvent, EnterpriseBillingProvider,
     LoggingMarketingEventSink, MarketingEventSink, NotificationBillingMailer,
@@ -79,6 +83,7 @@ use ou_ee::session_length::{PgSessionLengthStore, SessionLengthProvider};
 use ou_ee::workers::enterprise_job_catalog;
 use ou_ee::workers::{EnterpriseJobContext, EnterpriseJobExecutor};
 use ou_jobs::PgJobQueue;
+use ou_notifications::sms_or_call_auto_recharge::SmsOrCallAutoRecharge;
 use ou_workers::catalog::{DomainJobExecutor, JobDomain, JobKind, JobSpec};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
@@ -90,7 +95,7 @@ use sqlx::PgPool;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
-use stripe::{list, refusal, reply, MockStripe};
+use stripe::{list, refusal, reply, Call, MockStripe};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -311,25 +316,17 @@ fn props_with_permission(project_id: Uuid, permission: &str) -> InteractionProps
 async fn stripe_provider_payment_intent_invoice_email_and_pay_failover() -> TestResult {
     // Pure unit checks for helper functions first.
     assert_eq!(
-        format_payment_not_completed_message("Your card was declined"),
+        payment_not_completed_message("Your card was declined"),
         "Your payment could not be completed: Your card was declined. Please update your payment method in Project Settings > Billing and Invoices > Billing and try again."
     );
     assert_eq!(
-        format_payment_not_completed_message("Declined!"),
+        payment_not_completed_message("Declined!"),
         "Your payment could not be completed: Declined! Please update your payment method in Project Settings > Billing and Invoices > Billing and try again."
     );
     assert_eq!(
-        format_payment_not_completed_message("   "),
+        payment_not_completed_message("   "),
         "Your payment could not be completed: The payment provider did not accept this payment. Please update your payment method in Project Settings > Billing and Invoices > Billing and try again."
     );
-    assert!(inactive_marketplace_purchase_message(Some("aws")).contains("AWS Marketplace"));
-    assert!(inactive_marketplace_purchase_message(Some("azure"))
-        .contains("Microsoft Azure Marketplace"));
-    assert!(inactive_marketplace_purchase_message(Some("gcp")).contains("Google Cloud Marketplace"));
-    assert!(inactive_marketplace_purchase_message(Some("google-cloud"))
-        .contains("Google Cloud Marketplace"));
-    assert!(inactive_marketplace_purchase_message(Some("vercel")).contains("Vercel Marketplace"));
-    assert!(inactive_marketplace_purchase_message(None).contains("its cloud marketplace"));
 
     assert_eq!(
         parse_email_list("Finance@Example.com, bad-email; finance@example.com  ops@test.io"),
@@ -784,23 +781,10 @@ async fn enterprise_billing_provider_and_notification_recharge_end_to_end() -> T
             list(json!([]), false),
             list(json!([]), false),
             list(json!([]), false),
-            // notification recharge Stripe happy path: has_payment_methods -> true
-            list(
-                json!([{ "id": "pm_1", "card": { "brand": "visa", "last4": "4242" } }]),
-                false,
-            ),
-            // notification recharge Stripe card declined: has_payment_methods -> true
-            list(
-                json!([{ "id": "pm_1", "card": { "brand": "visa", "last4": "4242" } }]),
-                false,
-            ),
-            // notification recharge no payment methods: 4 empty types
-            list(json!([]), false),
-            list(json!([]), false),
-            list(json!([]), false),
-            list(json!([]), false),
         ],
     );
+    // What the recharges read after that.
+    mock.customer_holds("cus_ent", &["pm_1"]);
     mock.on(
         "GET /payment_intents/pi_e",
         vec![reply(200, json!({ "id": "pi_e", "status": "succeeded" }))],
@@ -1088,7 +1072,7 @@ async fn enterprise_billing_provider_and_notification_recharge_end_to_end() -> T
         None,
         Some("active"),
         None,
-        Some("aws"),
+        Some("AWS"),
     )
     .await?;
     let mp_pid_str = mp_project.to_string();
@@ -1132,7 +1116,7 @@ async fn enterprise_billing_provider_and_notification_recharge_end_to_end() -> T
     sqlx::query(
         r#"INSERT INTO "MarketplaceSubscription"
            (_id, version, "projectId", marketplace, "externalCustomerId", "externalSubscriptionId", status)
-           VALUES ($1, 1, $2, 'aws', 'aws_c1', 'aws_s1', 'canceled')"#,
+           VALUES ($1, 1, $2, 'AWS', 'aws_c1', 'aws_s1', 'Cancelled')"#,
     )
     .bind(sub_row_id)
     .bind(mp_project)
@@ -1151,7 +1135,7 @@ async fn enterprise_billing_provider_and_notification_recharge_end_to_end() -> T
     ));
 
     // Unknown marketplace string while active.
-    sqlx::query(r#"UPDATE "MarketplaceSubscription" SET status = 'active', marketplace = 'unknown' WHERE _id = $1"#)
+    sqlx::query(r#"UPDATE "MarketplaceSubscription" SET status = 'Active', marketplace = 'unknown' WHERE _id = $1"#)
         .bind(sub_row_id)
         .execute(&pool)
         .await?;
@@ -1164,11 +1148,11 @@ async fn enterprise_billing_provider_and_notification_recharge_end_to_end() -> T
                 is_automatic: false,
             })
             .await,
-        Err(BillingError::BadData(_))
+        Err(BillingError::BadData(msg)) if msg.contains("its cloud marketplace")
     ));
 
     // Active AWS purchase records AI charge!
-    sqlx::query(r#"UPDATE "MarketplaceSubscription" SET marketplace = 'aws' WHERE _id = $1"#)
+    sqlx::query(r#"UPDATE "MarketplaceSubscription" SET marketplace = 'AWS' WHERE _id = $1"#)
         .bind(sub_row_id)
         .execute(&pool)
         .await?;
@@ -1324,7 +1308,7 @@ async fn enterprise_billing_provider_and_notification_recharge_end_to_end() -> T
         Err(BillingError::BadData(msg)) if msg == "Payment Provider customer not found"
     ));
 
-    // Marketplace SMS/Call recharge credits balance atomically and creates MarketplaceCharge("SMS/Call")!
+    // Marketplace SMS/Call recharge credits balance atomically and creates MarketplaceCharge("SmsOrCall")!
     let mp_bal = recharge_svc
         .recharge_balance(
             NotificationRechargeRequest {
@@ -1339,7 +1323,7 @@ async fn enterprise_billing_provider_and_notification_recharge_end_to_end() -> T
         .await?;
     assert_eq!(mp_bal, 3000);
     let sms_mp_count: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "MarketplaceCharge" WHERE "projectId" = $1 AND "balanceType" = 'SMS/Call'"#,
+        r#"SELECT COUNT(*) FROM "MarketplaceCharge" WHERE "projectId" = $1 AND "balanceType" = 'SmsOrCall'"#,
     )
     .bind(mp_project)
     .fetch_one(&pool)
@@ -1387,6 +1371,7 @@ async fn enterprise_billing_provider_and_notification_recharge_end_to_end() -> T
     ));
 
     // No payment method on customer refuses with NO_PAYMENT_METHODS_MESSAGE!
+    mock.customer_holds("cus_ent", &[]);
     assert!(matches!(
         recharge_svc
             .recharge_balance(
@@ -5733,13 +5718,16 @@ async fn credit_balance_settled_prepaid_recharges_and_auto_recharge_save_succeed
             )],
         );
     }
-    mock.on(
-        "GET /payment_methods",
-        vec![list(
-            json!([{ "id": "pm_webplus", "card": { "brand": "visa", "last4": "4242" } }]),
-            false,
-        )],
-    );
+    mock.customer_holds("cus_credit_bal", &["pm_webplus"]);
+    for id in ["in_auto_sms", "in_auto_ai"] {
+        mock.on(
+            &format!("GET /invoices/{id}"),
+            vec![reply(
+                200,
+                json!({ "id": id, "amount_due": 0, "currency": "usd", "customer": "cus_credit_bal" }),
+            )],
+        );
+    }
     mock.on(
         "GET /invoices/in_manual_sms",
         vec![reply(
@@ -5786,14 +5774,39 @@ async fn credit_balance_settled_prepaid_recharges_and_auto_recharge_save_succeed
 
     // 1. Turning Auto Recharge back on (Edit Auto Recharge -> Save Changes) triggers immediate
     //    low-balance recharges settled by customer credit balance and persists the settings.
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let charged_through = Arc::clone(&enterprise) as Arc<dyn BillingProvider>;
+    let locks = Arc::new(LocalCacheBackend::new(64));
+    let ai = AiBilling::new(
+        Arc::new(PgAiStore::new(pool.clone(), Arc::clone(&service))),
+        RechargeGuard::new(Arc::clone(&cache), Arc::clone(&locks) as _),
+        true,
+        Some(Arc::new(BillingProviderAiCreditCharger::new(Arc::clone(
+            &charged_through,
+        )))),
+    );
+    let sms_or_call = SmsOrCallAutoRecharge::new(
+        pool.clone(),
+        service,
+        charged_through,
+        Arc::clone(&cache),
+        Arc::clone(&locks) as _,
+        locks,
+    );
+    let balance_recharges = BalanceRechargesRelay::default();
+    let recharges = ServerBalanceRecharges::new(Arc::new(sms_or_call), ai);
+    assert!(balance_recharges.fill(Some(Arc::new(recharges))));
     let mut registry = PgHookRegistry::new();
     registry.register(
         "Project",
-        Arc::new(ProjectHooks::with_billing(
-            true,
-            Some(Arc::clone(&enterprise) as Arc<dyn BillingProvider>),
-            Some(Arc::clone(&cache)),
-        )),
+        Arc::new(ProjectHooks::with_billing_config(ProjectBillingConfig {
+            billing_enabled: true,
+            balance_recharges,
+            ..ProjectBillingConfig::default()
+        })),
     )?;
     let pg_svc = PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
@@ -5851,8 +5864,14 @@ async fn credit_balance_settled_prepaid_recharges_and_auto_recharge_save_succeed
     assert!(ai_enabled);
     assert_eq!(sms_bal, 2500);
     assert_eq!(ai_bal, 3200);
+    let written: Vec<String> = mock
+        .take_calls()
+        .iter()
+        .map(Call::route)
+        .filter(|route| route.starts_with("POST "))
+        .collect();
     assert_eq!(
-        mock.routes(),
+        written,
         vec![
             "POST /invoices",
             "POST /invoiceitems",
@@ -5862,7 +5881,16 @@ async fn credit_balance_settled_prepaid_recharges_and_auto_recharge_save_succeed
             "POST /invoices/in_auto_ai/finalize",
         ]
     );
-    mock.take_calls();
+    let invoices_of_the_save: Vec<(String, String)> = mailer
+        .take()
+        .into_iter()
+        .map(|email| (email.template, email.recipient))
+        .collect();
+    let to_finance = (
+        "Invoice.hbs".to_string(),
+        "finance@webplus.test".to_string(),
+    );
+    assert_eq!(invoices_of_the_save, vec![to_finance.clone(), to_finance]);
 
     // 2. Manual SMS/Call and AI recharges through PgNotificationRechargeService also succeed,
     //    credit PostgreSQL balances, deliver finance + owner emails, and never call /pay or /void.

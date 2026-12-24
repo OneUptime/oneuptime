@@ -109,7 +109,7 @@ impl MetricSource<'_> {
         statement: &Statement,
         settings: &QuerySettings,
     ) -> Result<Vec<Value>, PromEvalError> {
-        let client = &self.state.client;
+        let client = self.store.client;
         Ok(client
             .query_statement_json_values(statement, settings)
             .await?)
@@ -124,7 +124,7 @@ impl MetricSource<'_> {
         reading: Reading<'_>,
     ) -> Result<Selected, PromEvalError> {
         let test = SelectorTest::of(selector).map_err(PromEvalError::BadData)?;
-        let stored = stored_metrics(self.state, self.project_id).await?;
+        let stored = stored_metrics(self.store, self.project_id).await?;
         let Some(name) = test.written_name() else {
             let held = held_metrics(self, window, &stored).await;
             let unlisted = unlisted_metrics(&found_in_time(held, !stored.is_empty())?);
@@ -196,8 +196,17 @@ impl MetricSource<'_> {
             ));
         }
         let mut gatherer = SeriesGatherer::new(test, requests);
+        let mut recorded: Option<&Value> = None;
         for row in points.iter().chain(&latest) {
-            gatherer.add(row, window.end_ms);
+            let is_of_a_series = gatherer.add(row, window.end_ms);
+            // The points of a series follow one another, and all have its attributes.
+            let attributes = row.get("attributes").filter(|_| is_of_a_series);
+            if let (Some(origins), Some(attributes)) = (self.origins, attributes) {
+                if recorded != Some(attributes) {
+                    origins.record(attributes);
+                    recorded = Some(attributes);
+                }
+            }
         }
         Ok(Selected {
             series: gatherer.finish(),

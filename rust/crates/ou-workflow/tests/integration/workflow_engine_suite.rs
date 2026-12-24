@@ -9,6 +9,9 @@ use ou_runtime::app_metrics::automation::{
     WORKFLOW_COMPONENT_COUNT, WORKFLOW_COMPONENT_DURATION, WORKFLOW_RUN_COUNT,
     WORKFLOW_RUN_DURATION,
 };
+use ou_workers::cron::{WorkerJobContext, WorkerJobHandler as _};
+use ou_workers::execution::JobDeadline;
+use ou_workers::queues::QueueName;
 use ou_workflow::engine::{
     DRY_RUN_STARTED_LINE, MAX_TRIGGER_VALUES_LENGTH, NO_STEPS_TO_RUN_MESSAGE,
     RESUME_STATE_NOT_FOUND_MESSAGE, WORKFLOW_ARCHIVED_BEFORE_RUN_MESSAGE,
@@ -25,7 +28,8 @@ use ou_workflow::{
     WorkflowStepTraceWarning, WorkflowStore, WorkflowVariable,
 };
 use ou_workflow::{
-    PgWorkflowQueue, QueuedWorkflowJob, TimeoutJobsSweeper, WorkflowQueue, WORKFLOW_QUEUE_NAME,
+    PgWorkflowQueue, QueuedWorkflowJob, TimeoutJobsSweeper, WorkflowJobExecutor, WorkflowQueue,
+    WorkflowScheduler, WORKFLOW_QUEUE_NAME, WORKFLOW_RUN_JOB_NAME,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -36,7 +40,7 @@ use tokio::sync::Barrier;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-fn node(id: &str, component_id: &str, args: Value) -> WorkflowNode {
+pub(crate) fn node(id: &str, component_id: &str, args: Value) -> WorkflowNode {
     WorkflowNode {
         id: id.to_string(),
         component_id: component_id.to_string(),
@@ -46,7 +50,7 @@ fn node(id: &str, component_id: &str, args: Value) -> WorkflowNode {
     }
 }
 
-fn edge(from: &str, port: &str, to: &str) -> WorkflowEdge {
+pub(crate) fn edge(from: &str, port: &str, to: &str) -> WorkflowEdge {
     WorkflowEdge {
         source_node_id: from.to_string(),
         source_port_id: port.to_string(),
@@ -54,7 +58,11 @@ fn edge(from: &str, port: &str, to: &str) -> WorkflowEdge {
     }
 }
 
-fn workflow(id: &str, nodes: Vec<WorkflowNode>, edges: Vec<WorkflowEdge>) -> WorkflowDefinition {
+pub(crate) fn workflow(
+    id: &str,
+    nodes: Vec<WorkflowNode>,
+    edges: Vec<WorkflowEdge>,
+) -> WorkflowDefinition {
     WorkflowDefinition {
         id: id.to_string(),
         project_id: "project".to_string(),
@@ -71,7 +79,7 @@ fn workflow(id: &str, nodes: Vec<WorkflowNode>, edges: Vec<WorkflowEdge>) -> Wor
     }
 }
 
-fn request(workflow_id: &str) -> ExecuteWorkflowRequest {
+pub(crate) fn request(workflow_id: &str) -> ExecuteWorkflowRequest {
     ExecuteWorkflowRequest {
         workflow_id: workflow_id.to_string(),
         workflow_log_id: None,
@@ -89,7 +97,7 @@ fn request(workflow_id: &str) -> ExecuteWorkflowRequest {
     }
 }
 
-fn log_record(id: &str, workflow_id: &str, status: WorkflowStatus) -> WorkflowLogRecord {
+pub(crate) fn log_record(id: &str, workflow_id: &str, status: WorkflowStatus) -> WorkflowLogRecord {
     let now = Utc::now();
     WorkflowLogRecord {
         id: id.to_string(),
@@ -152,14 +160,16 @@ impl IntegrationBackend for SlowBackend {
 
 /// The in-memory store, made to take its time reading variables (so a run's
 /// time can run out before its first step), to report a stuck run that is
-/// gone by the time the sweeper comes to end it, or to hand a run to several
-/// jobs at once: each of the next reads waits at a barrier of `read_together`.
+/// gone by the time the sweeper comes to end it, to hand a run to several
+/// jobs at once: each of the next reads waits at a barrier of `read_together`,
+/// or to refuse runs as a project's plan does.
 #[derive(Debug, Default)]
 struct TestStore {
     inner: InMemoryWorkflowStore,
     variables_delay: Duration,
     gone_stuck_run: Option<String>,
     read_together: Mutex<Vec<Arc<Barrier>>>,
+    plan_refusal: Mutex<Option<String>>,
 }
 
 #[async_trait]
@@ -195,6 +205,21 @@ impl WorkflowStore for TestStore {
     ) -> Result<Vec<WorkflowVariable>, WorkflowError> {
         tokio::time::sleep(self.variables_delay).await;
         self.inner.list_variables(project_id, workflow_id).await
+    }
+    async fn list_scheduled_workflows(&self) -> Result<Vec<WorkflowDefinition>, WorkflowError> {
+        self.inner.list_scheduled_workflows().await
+    }
+    async fn is_project_blocked(&self, project_id: &str) -> Result<bool, WorkflowError> {
+        self.inner.is_project_blocked(project_id).await
+    }
+    async fn is_done_once(&self, name: &str) -> Result<bool, WorkflowError> {
+        self.inner.is_done_once(name).await
+    }
+    async fn check_plan_refusal(&self, _project_id: &str) -> Result<Option<String>, WorkflowError> {
+        Ok(self.plan_refusal.lock().clone())
+    }
+    async fn record_done_once(&self, name: &str) -> Result<(), WorkflowError> {
+        self.inner.record_done_once(name).await
     }
     async fn save_log(&self, log: WorkflowLogRecord) -> Result<(), WorkflowError> {
         self.inner.save_log(log).await
@@ -734,6 +759,7 @@ async fn workflow_jobs_go_onto_the_postgres_queue_once_and_never_retry() -> Test
         request: run,
         delay_ms: 0,
         idempotency_key: Some("run-1".to_string()),
+        is_resume: false,
     };
 
     // Without the queue's table the job cannot be written, and says so.
@@ -759,7 +785,9 @@ async fn workflow_jobs_go_onto_the_postgres_queue_once_and_never_retry() -> Test
     assert_eq!(claimed.max_attempts, 1);
     assert_eq!(claimed.payload["jobName"], "Workflow:Run");
     assert_eq!(claimed.payload["isScheduledRun"], false);
-    assert_eq!(claimed.payload["data"], serde_json::to_value(&job.request)?);
+    let mut data = serde_json::to_value(&job.request)?;
+    data["isResume"] = json!(false);
+    assert_eq!(claimed.payload["data"], data);
     let next = jobs
         .claim_next(WORKFLOW_QUEUE_NAME, "worker", lease)
         .await?;
@@ -1462,12 +1490,13 @@ async fn a_run_resumes_from_what_its_state_holds() -> TestResult {
         let ran: Vec<String> = steps(&log).into_iter().map(str::to_string).collect();
         resumed.push((log.workflow_status, ran));
     }
-    // Neither starts the run again from its trigger.
+    // Neither starts the run again from its trigger, and one whose steps cannot be told is no
+    // success.
     assert_eq!(
         resumed,
         [
             (WorkflowStatus::Success, vec!["l".to_string()]),
-            (WorkflowStatus::Success, Vec::new()),
+            (WorkflowStatus::Error, Vec::new()),
         ]
     );
     Ok(())
@@ -2501,5 +2530,82 @@ async fn step_error_and_save_suspend_redact_sensitive_args_carried_values_and_pr
         "finalize_and_save must re-redact prior step_trace entries: {final_trace_json}"
     );
     assert!(final_trace_json.contains("[REDACTED]"));
+    Ok(())
+}
+
+/// A run due later in its minute has no row before it starts. It gets one then, if it may start:
+/// one whose workflow is off, archived or gone by then, or whose project is blocked, is passed
+/// over, and one the project's plan refuses says so in the workflow's logs. None is a failed job.
+#[tokio::test]
+async fn a_run_due_later_in_its_minute_is_let_in_when_it_starts() -> TestResult {
+    let store = Arc::new(TestStore::default());
+    let mut scheduled = workflow(
+        "wf",
+        vec![
+            node("t", "schedule", json!({})),
+            node("l", "log", json!({ "value": "ran" })),
+        ],
+        vec![edge("t", "execute", "l")],
+    );
+    scheduled.graph.nodes[0].is_trigger = true;
+    scheduled.trigger_id = Some("schedule".to_string());
+    scheduled
+        .trigger_arguments
+        .insert("schedule".to_string(), json!("59 59 23 31 12 *"));
+    store.inner.upsert_workflow(scheduled.clone());
+
+    let queue = Arc::new(InMemoryWorkflowQueue::default());
+    let new_years_eve = "2026-12-31T23:59:00Z".parse()?;
+    let report = WorkflowScheduler::tick(store.as_ref(), queue.as_ref(), new_years_eve).await?;
+    assert_eq!((report.due, report.enqueued), (1, 1));
+    let job = queue.pop_front().ok_or("the run at 23:59:59")?;
+    assert_eq!(job.delay_ms, 59_000);
+    let payload = PgWorkflowQueue::build_enqueue_job(&job).payload;
+    let logs = || store.inner.list_logs_for_workflow("wf", 10);
+    assert_eq!(logs().await?.len(), 0);
+
+    let engine = WorkflowEngine::in_memory(Arc::clone(&store) as _, Arc::clone(&queue) as _);
+    let executor = WorkflowJobExecutor::new(Arc::new(engine));
+    let begin = || {
+        let deadline = JobDeadline::with_timeout(Duration::from_secs(60));
+        executor.run(WorkerJobContext::new(
+            WORKFLOW_RUN_JOB_NAME,
+            QueueName::Workflow,
+            payload.clone(),
+            deadline,
+        ))
+    };
+    begin().await?;
+    let ran = logs().await?;
+    assert_eq!(ran.len(), 1);
+    assert_eq!(ran[0].workflow_status, WorkflowStatus::Success);
+    assert!(ran[0].logs.contains("ran"), "{}", ran[0].logs);
+
+    let mut off = scheduled.clone();
+    off.is_enabled = false;
+    let mut archived = scheduled.clone();
+    archived.is_archived = true;
+    for changed in [off, archived] {
+        store.inner.upsert_workflow(changed);
+        begin().await?;
+    }
+    store.inner.upsert_workflow(scheduled);
+    store.inner.set_project_blocked("project", true);
+    begin().await?;
+    store.inner.set_project_blocked("project", false);
+    assert_eq!(logs().await?.len(), 1);
+
+    *store.plan_refusal.lock() = Some("No runs are left this month.".to_string());
+    begin().await?;
+    let refused = logs().await?;
+    let refused = refused
+        .iter()
+        .find(|log| log.id != ran[0].id)
+        .ok_or("the refused run")?;
+    assert_eq!(
+        refused.workflow_status,
+        WorkflowStatus::WorkflowCountExceeded
+    );
+    assert!(refused.logs.ends_with("No runs are left this month."));
     Ok(())
 }

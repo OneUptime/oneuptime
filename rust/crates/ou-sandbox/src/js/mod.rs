@@ -137,9 +137,7 @@ fn interpreter_unavailable(err: std::io::Error) -> SandboxError {
 
 /// The script's thread ended without an answer (it can only have panicked).
 fn interpreter_lost(_: oneshot::error::RecvError) -> Result<Option<Value>, SandboxError> {
-    Err(SandboxError::RuntimeError(
-        "The script stopped without a result".to_string(),
-    ))
+    Err(SandboxError::EngineStopped)
 }
 
 #[cfg(test)]
@@ -175,11 +173,10 @@ mod tests {
         let (done, outcome) = oneshot::channel::<Result<Option<Value>, SandboxError>>();
         drop(done);
         let lost = outcome.blocking_recv().unwrap_or_else(interpreter_lost);
+        assert_eq!(lost, Err(SandboxError::EngineStopped));
         assert_eq!(
-            lost,
-            Err(SandboxError::RuntimeError(
-                "The script stopped without a result".to_string()
-            ))
+            SandboxError::EngineStopped.to_string(),
+            "The script stopped without a result"
         );
     }
 }

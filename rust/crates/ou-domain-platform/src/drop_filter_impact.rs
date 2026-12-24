@@ -1308,6 +1308,24 @@ mod tests {
     }
 
     #[test]
+    fn the_longest_and_deepest_filter_is_written_on_a_servers_stack() -> std::io::Result<()> {
+        let filter = format!(
+            "{}{}{}",
+            "NOT (".repeat(64),
+            vec!["body = 'a'"; 1_000].join(" AND "),
+            ")".repeat(64)
+        );
+        let written = ou_testkit::on_a_server_thread(move || {
+            let filter = compile_filter(&filter, false);
+            find_ch_table("LogItemV3").map(|logs| filter_condition(logs, &filter).sql)
+        })?;
+        let written = written.unwrap_or_default();
+        assert_eq!(written.matches(" AND ").count(), 999, "{written}");
+        assert_eq!(written.matches("(NOT ").count(), 64, "{written}");
+        Ok(())
+    }
+
+    #[test]
     fn every_reader_kind_is_answered() {
         let answer = readers(false);
         for kind in READER_KINDS {

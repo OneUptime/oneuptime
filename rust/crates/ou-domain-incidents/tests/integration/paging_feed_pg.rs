@@ -44,6 +44,7 @@ use ou_domain_incidents::escalation::{
 };
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
 use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
+use ou_domain_incidents::on_their_way;
 use ou_domain_incidents::paging_feed::PagingFeed;
 use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
 use ou_domain_incidents::policy_runs::execute_pending::{
@@ -95,6 +96,7 @@ use sqlx::PgPool;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
+use tokio::sync::RwLock;
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -125,6 +127,7 @@ fn person(name: &str, user: &str) -> String {
 struct RecordingMailTransport {
     sent: Arc<Mutex<Vec<EmailMessage>>>,
     fail_with: Arc<Mutex<Option<String>>>,
+    answers: Arc<RwLock<()>>,
 }
 
 #[async_trait]
@@ -134,6 +137,7 @@ impl MailTransport for RecordingMailTransport {
     }
 
     async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
+        let _answers = self.answers.read().await;
         if let Some(err) = self.fail_with.lock().clone() {
             return Err(EmailError::Transport(err));
         }
@@ -147,6 +151,8 @@ impl MailTransport for RecordingMailTransport {
 struct MockMailTransports {
     sent: Arc<Mutex<Vec<EmailMessage>>>,
     fail_with: Arc<Mutex<Option<String>>>,
+    /// Held for writing, it answers nobody.
+    answers: Arc<RwLock<()>>,
 }
 
 impl MockMailTransports {
@@ -154,6 +160,7 @@ impl MockMailTransports {
         RecordingMailTransport {
             sent: Arc::clone(&self.sent),
             fail_with: Arc::clone(&self.fail_with),
+            answers: Arc::clone(&self.answers),
         }
     }
 }
@@ -419,7 +426,15 @@ impl World {
         .map(drop)
     }
 
+    /// Starts the policy for the incident, and waits for its emails to go out.
     async fn start(&self) -> Result<String, Box<dyn std::error::Error>> {
+        let run = self.page().await?;
+        on_their_way::finish().await;
+        Ok(run)
+    }
+
+    /// Starts the policy for the incident: its emails are on their way.
+    async fn page(&self) -> Result<String, Box<dyn std::error::Error>> {
         let (run, _) = self
             .engine
             .start_execution(StartExecutionRequest {
@@ -448,6 +463,7 @@ impl World {
             .header("content-type", "application/json")
             .body(Body::from(serde_json::to_vec(&body)?))?;
         let response = self.app.clone().oneshot(request).await?;
+        on_their_way::finish().await;
         let status = response.status();
         let bytes = response.into_body().collect().await?.to_bytes();
         let value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
@@ -616,15 +632,26 @@ async fn a_page_tells_the_incident_whom_it_is_paging_by_what_and_who_answered() 
 async fn an_email_that_could_not_go_out_and_an_escalation_are_told_once_each() -> TestResult {
     let w = ou_testkit::or_skip!(world().await?);
     *w.transports.fail_with.lock() = Some("SMTP 550 mailbox unavailable".to_string());
-    let run = w.start().await?;
+    let mail_service = Arc::clone(&w.transports.answers).write_owned().await;
+    let run = w.page().await?;
+    drop(mail_service);
+    on_their_way::finish().await;
     *w.transports.fail_with.lock() = None;
 
-    // The email failed as it was sent: the entry says so, never why, and the line names no
-    // channel the page went out by.
+    // The mail service refused the email once it was on its way: the entry says that it could
+    // not go out, never why, and the line then names no channel the page went out by.
     let feed = w.feed().await?;
     assert_eq!(
         feed,
         vec![
+            (
+                format!(
+                    "On-call policy **{}** is paging **{}** via email at **Level 1 of 2**.",
+                    policy_link(),
+                    person("Ada Lovelace", ADA)
+                ),
+                GREEN.to_string()
+            ),
             (
                 format!(
                     "On-call policy **{}** could not page **{}** via email at **Level 1 of 2**.",
@@ -632,14 +659,6 @@ async fn an_email_that_could_not_go_out_and_an_escalation_are_told_once_each() -
                     person("Ada Lovelace", ADA)
                 ),
                 RED.to_string()
-            ),
-            (
-                format!(
-                    "On-call policy **{}** is paging **{}** at **Level 1 of 2**.",
-                    policy_link(),
-                    person("Ada Lovelace", ADA)
-                ),
-                GREEN.to_string()
             ),
         ]
     );
@@ -1089,6 +1108,7 @@ impl World {
             ))
             .body(Body::empty())?;
         let response = self.app.clone().oneshot(request).await?;
+        on_their_way::finish().await;
         let status = response.status();
         let bytes = response.into_body().collect().await?.to_bytes();
         Ok((
@@ -1419,7 +1439,8 @@ impl World {
         &self,
         targets: DirectPageTargets,
     ) -> Result<DirectPageRun, DomainError> {
-        self.engine
+        let run = self
+            .engine
             .start_direct_page(DirectPageRequest {
                 project_id: PROJ.to_string(),
                 about: DirectPageAbout::Incident {
@@ -1433,7 +1454,9 @@ impl World {
                 }),
                 is_observer_page: false,
             })
-            .await
+            .await;
+        on_their_way::finish().await;
+        run
     }
 
     async fn run_row(&self, run_id: &str) -> Result<RunRow, sqlx::Error> {
@@ -1726,6 +1749,7 @@ async fn a_page_that_could_not_be_written_is_reported_and_its_run_says_why() -> 
             is_observer_page: false,
         })
         .await;
+    on_their_way::finish().await;
     assert!(missing.is_err(), "{missing:?}");
     assert_eq!(w.count("OnCallDutyPolicyExecutionLog").await?, 1);
     Ok(())
@@ -1796,7 +1820,7 @@ impl World {
     /// between writers and the worker just as they do over Valkey in production.
     async fn tick_runs(&self, now: DateTime<Utc>) -> Result<PendingRunsExecuted, DomainError> {
         let run_messages = RunMessageConfig::default();
-        execute_pending_runs(
+        let done = execute_pending_runs(
             ExecutePendingDeps {
                 pool: &self.pool,
                 cache: self.cache.as_ref(),
@@ -1807,7 +1831,9 @@ impl World {
             now,
             &|| false,
         )
-        .await
+        .await;
+        on_their_way::finish().await;
+        done
     }
 
     /// The alert's on-call feed entries, oldest first: what each says, and its colour.
@@ -1848,7 +1874,7 @@ impl World {
     /// person's rules have due by then go out.
     async fn tick_pages(&self, now: DateTime<Utc>) -> Result<UserOnCallPendingReport, DomainError> {
         let cache = LocalCacheBackend::new(100);
-        execute_pending_user_on_call_logs(
+        let done = execute_pending_user_on_call_logs(
             UserOnCallPendingDeps {
                 pool: &self.pool,
                 service: &self.service,
@@ -1858,7 +1884,9 @@ impl World {
             now,
             &|| false,
         )
-        .await
+        .await;
+        on_their_way::finish().await;
+        done
     }
 
     /// When the run's paging started, as it recorded it.
@@ -2664,6 +2692,7 @@ async fn page_again_writes_nodes_paged_again_entry_including_last() -> TestResul
         &|| false,
     )
     .await?;
+    on_their_way::finish().await;
     assert_eq!(report.paged_again, 1, "{report:?}");
 
     let expected_first = (
@@ -2730,6 +2759,7 @@ async fn page_again_writes_nodes_paged_again_entry_including_last() -> TestResul
         &|| false,
     )
     .await?;
+    on_their_way::finish().await;
     assert_eq!(report_5.paged_again, 1, "{report_5:?}");
 
     let expected_last = (

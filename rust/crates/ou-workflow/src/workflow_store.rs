@@ -27,6 +27,7 @@ use chrono::{DateTime, Utc};
 use ou_base_api::{AuthResolver, ProjectPlan, SubscriptionPlan};
 use ou_db_pg::{find_table, DbError, FindBy, InteractionProps, PgRow, PgService, PlanType};
 use ou_schema_ir::PgTableDescriptor;
+use ou_workers::executors::data_migration_markers::{read_markers, record_marker};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -694,31 +695,21 @@ impl WorkflowStore for PgWorkflowStore {
             return Ok(None);
         };
         // The second of two that ask at once waits for the row, and then finds it taken.
-        let taken: Option<Option<sqlx::types::Json<Value>>> = sqlx::query_scalar(
-            "WITH waiting AS ( \
-                 SELECT \"_id\", \"resumeData\" FROM \"WorkflowLog\" \
-                 WHERE \"_id\" = $1 AND \"workflowStatus\" = $2 FOR UPDATE \
-             ) \
-             UPDATE \"WorkflowLog\" AS run SET \"workflowStatus\" = $3, \"resumeData\" = NULL, \
-             \"resumeAt\" = NULL, \"updatedAt\" = $4 \
-             FROM waiting WHERE run.\"_id\" = waiting.\"_id\" \
-             RETURNING waiting.\"resumeData\"",
+        let taken = sqlx::query(
+            "UPDATE \"WorkflowLog\" SET \"workflowStatus\" = $3, \"resumeAt\" = NULL, \
+             \"updatedAt\" = $4 WHERE \"_id\" = $1 AND \"workflowStatus\" = $2",
         )
         .bind(id)
         .bind(status_text(WorkflowStatus::Waiting))
         .bind(status_text(WorkflowStatus::Running))
         .bind(now)
-        .fetch_optional(&self.pool)
+        .execute(&self.pool)
         .await
         .map_err(stored)?;
-        let Some(resume_data) = taken else {
+        if taken.rows_affected() == 0 {
             return Ok(None);
-        };
-        let resume_data = resume_data
-            .map(|data| data.0)
-            .filter(|data| !data.is_null());
-        let run = self.get_log(log_id).await?;
-        Ok(run.map(|run| WorkflowLogRecord { resume_data, ..run }))
+        }
+        self.get_log(log_id).await
     }
 
     async fn list_logs_for_workflow(
@@ -902,6 +893,16 @@ impl WorkflowStore for PgWorkflowStore {
         .await
         .map_err(stored)?;
         Ok(blocked.flatten() == Some(true))
+    }
+
+    async fn is_done_once(&self, name: &str) -> Result<bool, WorkflowError> {
+        let recorded = read_markers(&self.pool, &[name.to_string()]).await;
+        Ok(recorded.map_err(stored)?.contains_key(name))
+    }
+
+    async fn record_done_once(&self, name: &str) -> Result<(), WorkflowError> {
+        let recorded = record_marker(&self.pool, name, Utc::now()).await;
+        recorded.map_err(stored)
     }
 
     async fn list_scheduled_workflows(&self) -> Result<Vec<WorkflowDefinition>, WorkflowError> {
@@ -1489,7 +1490,7 @@ pub fn workflow_graph(graph: &Value) -> WorkflowGraph {
             .iter()
             .filter(|edge| edge.get("source") == node.get("id"))
         {
-            let target = edge.get("target").and_then(&step_of);
+            let target = edge.get("target").and_then(step_of);
             let port = edge.get("sourceHandle").and_then(Value::as_str);
             if let (Some(target), Some(port)) = (target, port) {
                 workflow.edges.push(WorkflowEdge {

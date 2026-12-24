@@ -11,7 +11,7 @@ use ou_database_agent::statements::SqlReadOnlyDialect;
 use ou_http_kit::client::{send_pinned_request_direct, RetryConfig};
 use serde_json::{Map, Value};
 use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlRow, MySqlSslMode};
-use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgRow};
+use sqlx::postgres::{PgConnectOptions, PgConnection, PgRow};
 use sqlx::{Column as _, ConnectOptions as _, Connection as _, Executor as _, Row, TypeInfo as _};
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -625,11 +625,10 @@ impl LiveDataSourceExecutor {
 
     // -- External PostgreSQL ------------------------------------------------
 
-    pub(super) async fn build_postgres_pool(
+    pub(super) async fn connect_postgres(
         &self,
         source: &DataSourceRecord,
-        timeout: Duration,
-    ) -> Result<sqlx::PgPool, String> {
+    ) -> Result<PgConnection, String> {
         let (host, port) = database_host_port(source, 5432)?;
         let ips = resolve_and_validate_host(&host, port, &self.ssrf_policy).await?;
         if ips.is_empty() {
@@ -664,29 +663,33 @@ impl LiveDataSourceExecutor {
                 opts = opts.password(pass);
             }
         }
+        let timeout = self.connect_timeout;
         first_answering(&ips, |ip| {
-            PgPoolOptions::new()
-                .max_connections(1)
-                .acquire_timeout(timeout)
-                .connect_with(opts.clone().hostaddr(ip))
+            let opts = opts.clone().hostaddr(ip);
+            async move {
+                tokio::time::timeout(timeout, ou_postgres_relay::connect(&opts))
+                    .await
+                    .map_err(|_| sqlx::Error::PoolTimedOut)?
+            }
         })
         .await
         .map_err(|err| {
-            format!(
-                "Could not connect to PostgreSQL data source: {}",
-                sanitize_sql_error(&err.to_string(), source)
-            )
+            if matches!(err, sqlx::Error::PoolTimedOut) {
+                "Connection to PostgreSQL timed out.".to_string()
+            } else {
+                format!(
+                    "Could not connect to PostgreSQL data source: {}",
+                    sanitize_sql_error(&err.to_string(), source)
+                )
+            }
         })
     }
 
     pub(super) async fn test_postgres(&self, source: &DataSourceRecord) -> Result<(), String> {
-        let pool = self
-            .build_postgres_pool(source, self.connect_timeout)
-            .await?;
-        let res =
-            tokio::time::timeout(self.connect_timeout, sqlx::query("SELECT 1").execute(&pool))
-                .await;
-        pool.close().await;
+        let mut conn = self.connect_postgres(source).await?;
+        let select = sqlx::query("SELECT 1").execute(&mut conn);
+        let res = tokio::time::timeout(self.connect_timeout, select).await;
+        let _ = tokio::time::timeout(SQL_TEARDOWN_TIMEOUT, conn.close()).await;
         match res {
             Ok(Ok(_)) => Ok(()),
             Ok(Err(err)) => Err(format!(
@@ -712,9 +715,7 @@ impl LiveDataSourceExecutor {
             self.max_time_series_rows
         };
 
-        let pool = self
-            .build_postgres_pool(source, self.connect_timeout)
-            .await?;
+        let mut conn = self.connect_postgres(source).await?;
         let can_wrap = matches!(head.as_str(), "SELECT" | "WITH");
         let rows = if can_wrap {
             let wrapped = format!(
@@ -725,10 +726,10 @@ impl LiveDataSourceExecutor {
                 self.query_timeout,
                 sqlx::query(sqlx::AssertSqlSafe(wrapped.as_str()))
                     .persistent(false)
-                    .fetch_all(&pool),
+                    .fetch_all(&mut conn),
             )
             .await;
-            pool.close().await;
+            let _ = tokio::time::timeout(SQL_TEARDOWN_TIMEOUT, conn.close()).await;
 
             let pg_rows = match res {
                 Ok(Ok(rows)) => rows,
@@ -754,15 +755,15 @@ impl LiveDataSourceExecutor {
             out
         } else {
             // `SHOW` and `EXPLAIN` cannot be wrapped in `FROM (...)`; run them directly
-            // on the read-only pool and decode each `PgRow` column into JSON.
+            // on the read-only connection and decode each `PgRow` column into JSON.
             let res = tokio::time::timeout(
                 self.query_timeout,
                 sqlx::query(sqlx::AssertSqlSafe(sql_clean))
                     .persistent(false)
-                    .fetch_all(&pool),
+                    .fetch_all(&mut conn),
             )
             .await;
-            pool.close().await;
+            let _ = tokio::time::timeout(SQL_TEARDOWN_TIMEOUT, conn.close()).await;
 
             let pg_rows = match res {
                 Ok(Ok(rows)) => rows,

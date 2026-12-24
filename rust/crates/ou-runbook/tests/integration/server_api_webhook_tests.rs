@@ -27,14 +27,10 @@ fn manual_step() -> RunbookStep {
     RunbookStep {
         id: "s1".to_string(),
         name: "Look at it".to_string(),
-        step_type: RunbookStepType::Manual,
+        step_type: RunbookStepType::Manual.into(),
         script: String::new(),
         payload: json!({}),
         runner_id: None,
-        resource_ai_agent_id: None,
-        cluster_identifier: None,
-        resource_identifier: None,
-        external_mcp_server_id: None,
         secret_variable_names: Vec::new(),
         claim_timeout_ms: None,
         timeout_in_ms: 30_000,
@@ -139,11 +135,11 @@ impl Webhook {
         Ok((status, headers, body))
     }
 
-    /// Where the run `body` started says it was called from.
-    fn caller_of(&self, body: &Value) -> Result<Option<String>, Box<dyn std::error::Error>> {
+    /// What the run `body` started says of its call: null where no address is known.
+    fn caller_of(&self, body: &Value) -> Result<Value, Box<dyn std::error::Error>> {
         let id = Uuid::parse_str(body["runbookExecutionId"].as_str().ok_or("no run")?)?;
         let execution = self.engine.get_execution(id).ok_or("run not stored")?;
-        Ok(execution.trigger_details)
+        Ok(json!(execution.trigger_details))
     }
 }
 
@@ -164,8 +160,8 @@ async fn the_caller_is_the_address_the_proxy_appended() -> TestResult {
     let (status, _, body) = webhook.call(&["6.6.6.6, 203.0.113.9"], None).await?;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
-        webhook.caller_of(&body)?.as_deref(),
-        Some("webhook:203.0.113.9")
+        webhook.caller_of(&body)?,
+        json!({ "callerIp": "203.0.113.9" })
     );
 
     // A new left entry is the same caller, held to the same budget.
@@ -187,8 +183,8 @@ async fn each_trusted_proxy_moves_the_caller_one_entry_left() -> TestResult {
         .await?;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
-        webhook.caller_of(&body)?.as_deref(),
-        Some("webhook:2001:db8::7")
+        webhook.caller_of(&body)?,
+        json!({ "callerIp": "2001:db8::7" })
     );
 
     // Fewer entries than proxies: the request did not come through them, so
@@ -198,8 +194,8 @@ async fn each_trusted_proxy_moves_the_caller_one_entry_left() -> TestResult {
         .await?;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
-        webhook.caller_of(&body)?.as_deref(),
-        Some("webhook:192.0.2.5")
+        webhook.caller_of(&body)?,
+        json!({ "callerIp": "192.0.2.5" })
     );
     Ok(())
 }
@@ -212,7 +208,7 @@ async fn a_caller_that_cannot_be_placed_shares_one_budget() -> TestResult {
     // rather than reading further left, and counts the call as "unknown".
     let (status, _, body) = webhook.call(&["203.0.113.9, unknown"], None).await?;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(webhook.caller_of(&body)?, None);
+    assert_eq!(webhook.caller_of(&body)?, Value::Null);
     let (status, _, _) = webhook.call(&["\"_hidden\""], None).await?;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
     // No header and no peer is that caller too.
@@ -229,8 +225,8 @@ async fn with_no_trusted_proxy_the_header_is_not_read() -> TestResult {
         .await?;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
-        webhook.caller_of(&body)?.as_deref(),
-        Some("webhook:198.51.100.20")
+        webhook.caller_of(&body)?,
+        json!({ "callerIp": "198.51.100.20" })
     );
     let (status, _, _) = webhook
         .call(&["203.0.113.10"], Some("198.51.100.20:4001"))
@@ -253,19 +249,21 @@ async fn every_spelling_of_an_address_is_read_as_node_reads_it() -> TestResult {
     let webhook = Webhook::new(roomy());
     let too_long = format!("1.1.1.1, {}", "1".repeat(65));
     for (forwarded_for, caller) in [
-        ("1.1.1.1, [2001:db8::8]", Some("webhook:2001:db8::8")),
-        ("1.1.1.1, 203.0.113.7:51234", Some("webhook:203.0.113.7")),
+        (
+            "1.1.1.1, [2001:db8::8]",
+            json!({ "callerIp": "2001:db8::8" }),
+        ),
+        (
+            "1.1.1.1, 203.0.113.7:51234",
+            json!({ "callerIp": "203.0.113.7" }),
+        ),
         // An empty entry, and one longer than any address, are no address.
-        ("203.0.113.9,", None),
-        (too_long.as_str(), None),
+        ("203.0.113.9,", Value::Null),
+        (too_long.as_str(), Value::Null),
     ] {
         let (status, _, body) = webhook.call(&[forwarded_for], None).await?;
         assert_eq!(status, StatusCode::OK, "{forwarded_for}");
-        assert_eq!(
-            webhook.caller_of(&body)?.as_deref(),
-            caller,
-            "{forwarded_for}"
-        );
+        assert_eq!(webhook.caller_of(&body)?, caller, "{forwarded_for}");
     }
     Ok(())
 }
@@ -388,7 +386,7 @@ async fn while_the_shared_counter_is_away_a_call_starts_nothing() -> TestResult 
     );
     let (status, _, body) = counted.call(&["203.0.113.9"], None).await?;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(counted.caller_of(&body)?.is_some());
+    assert!(counted.caller_of(&body)?.is_object());
     let (status, headers, body) = counted.call(&["203.0.113.9"], None).await?;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(

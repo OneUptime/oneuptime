@@ -3,6 +3,11 @@
 //! - Dot paths, dotted-key fallback, `[0]` and `[last]` array indexing
 //! - Nested `{{#each path}}...{{/each}}` with hard **100-block** cap + `{{@index}}`/`{{this}}`
 //! - Context-aware `JSONValueSlots` distinguishing inside-JSON-string vs bare JSON value slots
+//! - An ID, a date or another value of a record with its type (`{"_type": "DateTime", "value": ...}`)
+//!   is written into text as its `value`, so that `{{...model.createdAt}}` gives what
+//!   `{{...model.createdAt.value}}` gives. Node writes the object's JSON there, which no text was
+//!   ever meant to hold. Where JSON expects a value it is the object, as on Node, which a script
+//!   reads as `args.createdAt.value`
 //! - `EmptyValueOptions` for null / out-of-bounds traversals
 //! - NEVER rescans substituted output (second-order template injection prevention)
 //! - Just-In-Time OAuth 2.0 variable refresh before step execution
@@ -11,9 +16,10 @@ use crate::js;
 use crate::types::{WorkflowError, WorkflowVariable, WorkflowVariableType};
 use async_trait::async_trait;
 use chrono::{DateTime, Datelike, Utc};
-use ou_db_pg::{DbError, InteractionProps};
+use ou_db_pg::{unwrap_typed_wire_scalar, DbError, InteractionProps};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Debug};
 use std::time::{Duration, Instant};
@@ -147,7 +153,9 @@ impl TemplateEngine {
     ///
     /// - Text that is a single placeholder (white space around it aside)
     ///   that names a value is that value: a number, true or false or null
-    ///   as it is, an object or a list as indented JSON text.
+    ///   as it is, an object or a list as indented JSON text, and in an
+    ///   argument that is not JSON a date or an ID with its type as what it
+    ///   holds.
     /// - Other text is rendered as text, or as a JSON document with
     ///   `is_json`, where each value is written for where it stands in it.
     /// - An object or a list is rendered as the JSON document
@@ -237,12 +245,16 @@ impl TemplateEngine {
                     empty_values.as_deref_mut(),
                 )
             });
-        match whole {
-            Some(found) if found.value().is_array() || found.value().is_object() => {
-                Value::String(json_stringify_pretty(found.value()))
-            }
-            Some(found) => found.into_owned(),
-            None => Value::String(render_template(storage, template, is_json, empty_values)),
+        let Some(found) = whole else {
+            return Value::String(render_template(storage, template, is_json, empty_values));
+        };
+        let value = match is_json {
+            true => Cow::Borrowed(found.value()),
+            false => without_type(found.value()),
+        };
+        match value.as_ref() {
+            Value::Array(_) | Value::Object(_) => Value::String(json_stringify_pretty(&value)),
+            _ => value.into_owned(),
         }
     }
 
@@ -296,7 +308,7 @@ fn render_template(
     };
     let mut budget = MAX_EACH_BLOCKS_PER_EXPANSION;
     render
-        .render_each_loops(template, &scope, &mut budget, true)
+        .render_each_loops(template, &scope, &mut budget, 0)
         .fill(empty_as_blank)
 }
 
@@ -340,19 +352,22 @@ impl Render<'_> {
     /// its path names, and the text around the blocks is filled in; nothing
     /// written is read again. At most `budget` blocks are expanded; a loop
     /// over objects or lists gives each element a budget of its own, one
-    /// over plain values shares this one.
+    /// over plain values shares this one. `loops_around` loops hold the
+    /// template: each is a step of the stack, so within as many as one
+    /// budget expands, those further in stay as they are written.
     fn render_each_loops<'a>(
         &mut self,
         template: &str,
         scope: &EachLoopScope<'a>,
         budget: &mut usize,
-        is_root: bool,
+        loops_around: usize,
     ) -> Rendered<'a> {
+        let is_root = loops_around == 0;
         let mut output = Rendered::default();
         let mut pending_text = String::new();
         let mut position = 0;
 
-        while *budget > 0 {
+        while *budget > 0 && loops_around < MAX_EACH_BLOCKS_PER_EXPANSION {
             let Some(open) = find_each_opening(template, position) else {
                 break;
             };
@@ -398,7 +413,12 @@ impl Render<'_> {
                             this_element: scope.this_element,
                         };
                         let mut element_budget = MAX_EACH_BLOCKS_PER_EXPANSION;
-                        self.render_each_loops(&body, &element_scope, &mut element_budget, false)
+                        self.render_each_loops(
+                            &body,
+                            &element_scope,
+                            &mut element_budget,
+                            loops_around + 1,
+                        )
                     }
                     // A plain value is what `{{this}}` stands for, unless a
                     // loop over plain values around this one set it already.
@@ -407,7 +427,7 @@ impl Render<'_> {
                             this_element: scope.this_element.or(Some(element)),
                             ..scope.clone()
                         };
-                        self.render_each_loops(&body, &plain_scope, budget, false)
+                        self.render_each_loops(&body, &plain_scope, budget, loops_around + 1)
                     }
                 };
                 expanded.append(rendered);
@@ -512,23 +532,20 @@ fn find_each_closing(template: &str, body_start: usize) -> Option<(usize, usize)
     const CLOSING: &str = "{{/each}}";
     let mut depth = 1;
     let mut search = body_start;
-    while search < template.len() {
-        let close = search + template[search..].find(CLOSING)?;
-        match template[search..].find(NESTED_OPENING) {
-            Some(open) if search + open < close => {
-                depth += 1;
-                search += open + NESTED_OPENING.len();
-            }
-            _ => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some((close, close + CLOSING.len()));
-                }
-                search = close + CLOSING.len();
-            }
+    let mut close = search + template[search..].find(CLOSING)?;
+    loop {
+        if let Some(open) = template[search..close].find(NESTED_OPENING) {
+            depth += 1;
+            search += open + NESTED_OPENING.len();
+            continue;
         }
+        depth -= 1;
+        if depth == 0 {
+            return Some((close, close + CLOSING.len()));
+        }
+        search = close + CLOSING.len();
+        close = search + template[search..].find(CLOSING)?;
     }
-    None
 }
 
 // ============================================================================
@@ -655,11 +672,25 @@ pub fn serialize_value_for_json_string(value: &str) -> String {
     out
 }
 
+/// What an ID, a date or another value of a record holds that is handed on with its type
+/// (`{"_type": "DateTime", "value": ...}`); any other value is itself.
+fn without_type(value: &Value) -> Cow<'_, Value> {
+    let is_typed = |fields: &Map<String, Value>| {
+        fields.len() == 2 && fields.contains_key("_type") && fields.contains_key("value")
+    };
+    match value.as_object().filter(|fields| is_typed(fields)) {
+        Some(_) => unwrap_typed_wire_scalar(value).map_or(Cow::Borrowed(value), Cow::Owned),
+        None => Cow::Borrowed(value),
+    }
+}
+
 /// `writeValueAsText`, and `writeValueAsTextOrNothing` with
 /// `empty_as_blank`: a value as plain text, as JavaScript writes it into a
-/// template (`${value}`), an object or a list as indented JSON, and null as
-/// nothing with `empty_as_blank`.
+/// template (`${value}`), a value with its type as what it holds, another
+/// object or a list as indented JSON, and null as nothing with
+/// `empty_as_blank`.
 fn write_value_as_text(value: &Value, empty_as_blank: bool) -> String {
+    let value = &*without_type(value);
     match value {
         Value::Null if empty_as_blank => String::new(),
         Value::Array(_) | Value::Object(_) => json_stringify_pretty(value),
@@ -1782,6 +1813,55 @@ mod tests {
                 format!("{{\"n\": 5, \"s\": \"5\", \"o\": {pretty}}}"),
             ]
         );
+    }
+
+    #[test]
+    fn a_value_with_its_type_is_written_as_what_it_holds() {
+        let data = json!({
+            "at": { "_type": "DateTime", "value": "2026-12-23T13:52:44.018Z" },
+            "port": { "_type": "Port", "value": 587 },
+            "list": [{ "at": { "_type": "DateTime", "value": "2026-12-23T13:52:44.018Z" } }],
+            // Not what a record holds: a tool's own object, and one of more than a value.
+            "document": { "_type": "_doc", "value": "7" },
+            "steps": { "_type": "MonitorSteps", "value": { "defaultMonitorStatusId": "s" } },
+        });
+        let data = data.as_object().cloned().unwrap_or_default();
+        for (template, is_json, rendered) in [
+            // A setting that is text: with .value and without.
+            ("{{at.value}}", false, json!("2026-12-23T13:52:44.018Z")),
+            ("{{at}}", false, json!("2026-12-23T13:52:44.018Z")),
+            (" {{port}} ", false, json!(587)),
+            ("At {{at}}.", false, json!("At 2026-12-23T13:52:44.018Z.")),
+            (
+                "{{#each list}}{{at}} {{at.value}}{{/each}}",
+                false,
+                json!("2026-12-23T13:52:44.018Z 2026-12-23T13:52:44.018Z"),
+            ),
+            // A JSON document: its value inside a string, the object where a value is expected.
+            (
+                r#"{"at": "{{at}}", "v": "{{at.value}}"}"#,
+                true,
+                json!({ "at": "2026-12-23T13:52:44.018Z", "v": "2026-12-23T13:52:44.018Z" }),
+            ),
+            (r#"{"at": {{at}}}"#, true, json!({ "at": data["at"] })),
+            ("{{at}}", true, data["at"].clone()),
+            (
+                "{{document}}",
+                false,
+                json!("{\n  \"_type\": \"_doc\",\n  \"value\": \"7\"\n}"),
+            ),
+            (
+                "{{steps}}",
+                false,
+                json!("{\n  \"_type\": \"MonitorSteps\",\n  \"value\": {\n    \"defaultMonitorStatusId\": \"s\"\n  }\n}"),
+            ),
+        ] {
+            assert_eq!(
+                TemplateEngine::render_value(&data, &json!(template), is_json, None).ok(),
+                Some(rendered),
+                "{template} (JSON: {is_json})"
+            );
+        }
     }
 
     #[test]

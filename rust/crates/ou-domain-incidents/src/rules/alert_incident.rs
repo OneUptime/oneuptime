@@ -1,11 +1,22 @@
 //! Alert-to-incident rule engine (`AlertIncidentRuleEngineService`).
 
 use super::*;
+use crate::grouping::{grouping_keys_of, read_resources, resources_key_part, sorted_ids};
+use crate::state::EpisodeKind;
+use crate::who_is_told::context::read_severities;
+use crate::who_is_told::declarations::declared_incident_severity;
+use ou_db_pg::workspace_messaging::RECORD_FOLLOW_UP_QUEUE;
+use ou_db_pg::{find_relation, find_table};
+use ou_model_hooks::service_references::affected_resource_lists;
 use sqlx::postgres::PgRow;
 
 // ============================================================================
 // 5. Alert-to-Incident Rule Engine (`AlertIncidentRuleEngineService`)
 // ============================================================================
+
+/// How long after a check of an alert that failed it is checked again
+/// (`ALERT_INCIDENT_RULE_CHECK_LEASE_IN_MINUTES`).
+const MINUTES_TO_THE_NEXT_TRY: i64 = 5;
 
 /// Outcome of evaluating `AlertIncidentRule` rows for an alert.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,12 +45,36 @@ struct AlertRuleSnapshot {
 ///   schedules `Alert.nextIncidentRuleCheckAt` and returns [`AlertIncidentRuleResult::Waiting`].
 /// - Otherwise either groups into an existing open incident (when `groupAlertsIntoExistingIncident`)
 ///   or declares a new `Incident` through `service` (full hooks, number, timeline, owners, link).
+/// - A check that fails, whatever the reason, is run again [`MINUTES_TO_THE_NEXT_TRY`] minutes later
+///   by the job that declares when a rule's wait is up.
 pub async fn evaluate_alert_incident_rules(
     pool: &PgPool,
     service: &PgService,
     encryption_secret: &str,
     project_id: Uuid,
     alert_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<AlertIncidentRuleResult, DomainError> {
+    let alert = (project_id, alert_id);
+    let result = run_alert_incident_rules(pool, service, encryption_secret, alert, now).await;
+    if result.is_err() {
+        let next_try = now.max(Utc::now()) + Duration::minutes(MINUTES_TO_THE_NEXT_TRY);
+        if let Err(error) = schedule_incident_rule_check(pool, alert_id, next_try).await {
+            tracing::error!(
+                %alert_id,
+                %error,
+                "The incident rules of an alert failed and could not be scheduled to run again"
+            );
+        }
+    }
+    result
+}
+
+async fn run_alert_incident_rules(
+    pool: &PgPool,
+    service: &PgService,
+    encryption_secret: &str,
+    (project_id, alert_id): (Uuid, Uuid),
     now: DateTime<Utc>,
 ) -> Result<AlertIncidentRuleResult, DomainError> {
     // 1. Skip if already linked to any incident.
@@ -79,88 +114,33 @@ pub async fn evaluate_alert_incident_rules(
     if declare_after_mins > 0 {
         let declare_at = alert.created_at + Duration::minutes(i64::from(declare_after_mins));
         if now < declare_at {
-            sqlx::query(
-                r#"UPDATE "Alert"
-                   SET "nextIncidentRuleCheckAt" = $2,
-                       "updatedAt" = NOW()
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(alert_id)
-            .bind(declare_at)
-            .execute(pool)
-            .await
-            .map_err(|e| pg_failed("AlertIncidentRule.schedule_wait", e))?;
+            schedule_incident_rule_check(pool, alert_id, declare_at).await?;
             return Ok(AlertIncidentRuleResult::Waiting(declare_at));
         }
     }
 
-    let group_into_existing: bool = rule
+    let puts_alerts_together: bool = rule
         .try_get("groupAlertsIntoExistingIncident")
         .unwrap_or(false);
-    let effective_secret = if encryption_secret.is_empty() {
-        service.encryption_secret()
+    let group = if puts_alerts_together {
+        let secret = if encryption_secret.is_empty() {
+            service.encryption_secret()
+        } else {
+            encryption_secret
+        };
+        Some(AlertGroup::read(pool, (rule_id, &rule), &alert, &subject, secret).await)
     } else {
-        encryption_secret
+        None
     };
 
-    // Build alert-incident grouping key if grouping is enabled on this rule.
-    let (store_key, match_keys, lock_key) = if group_into_existing {
-        build_alert_incident_grouping_keys(
-            &rule,
-            rule_id,
-            project_id,
-            &alert,
-            &subject,
-            effective_secret,
-        )
-    } else {
-        (None, Vec::new(), None)
-    };
-
-    // Serialize concurrent alerts matching the same grouping key (and concurrent evaluations of
-    // this alert) across replicas, holding the lock across the PgService incident/link write.
-    let group = lock_key.map(|key| LockName::new("AlertIncidentRuleGrouping", key));
+    // Serialize concurrent alerts of the same group (and concurrent evaluations of this alert)
+    // across replicas, holding the lock across the PgService incident/link write.
+    let group_lock = group
+        .as_ref()
+        .map(|group| LockName::new("AlertIncidentRuleGrouping", group.lock_key.as_str()));
     let alert_lock = LockName::new("AlertIncidentRuleAlert", alert_id.to_string());
-    let locks = RuleLocks::take(group.into_iter().chain([alert_lock])).await;
-
-    // Re-check link status under lock.
-    if is_alert_linked_to_incident(
-        pool,
-        project_id,
-        alert_id,
-        "AlertIncidentRule.recheck_linked",
-    )
-    .await?
-    {
-        clear_next_incident_rule_check(pool, alert_id).await?;
-        locks.release().await;
-        return Ok(AlertIncidentRuleResult::AlreadyLinked);
-    }
-
-    // Try linking to an existing open incident created by this rule when grouping is enabled.
-    if group_into_existing && !match_keys.is_empty() {
-        if let Some(existing_inc_id) = try_link_alert_to_existing_incident(
-            pool,
-            service,
-            &ExistingIncidentLookup {
-                project_id,
-                alert_id,
-                rule: &rule,
-                rule_id,
-                match_keys: &match_keys,
-                now,
-            },
-        )
-        .await?
-        {
-            locks.release().await;
-            return Ok(AlertIncidentRuleResult::LinkedToExistingIncident(
-                existing_inc_id,
-            ));
-        }
-    }
-
-    let result = declare_incident_from_alert_rule(
+    let locks = RuleLocks::take(group_lock.into_iter().chain([alert_lock])).await;
+    let result = join_or_declare(
         pool,
         service,
         &DeclareIncidentContext {
@@ -169,14 +149,45 @@ pub async fn evaluate_alert_incident_rules(
             rule: &rule,
             rule_id,
             alert: &alert,
-            subject: &subject,
-            store_key,
+            group,
             now,
         },
     )
     .await;
     locks.release().await;
     result
+}
+
+/// Under its locks: adds the alert to the open incident of its group, or else declares one from it,
+/// unless it was put into one meanwhile.
+async fn join_or_declare(
+    pool: &PgPool,
+    service: &PgService,
+    ctx: &DeclareIncidentContext<'_>,
+) -> Result<AlertIncidentRuleResult, DomainError> {
+    // First whether a link is still to come, which is there once it no longer is.
+    if is_incident_to_be_linked(pool, ctx.alert_id).await?
+        || is_alert_linked_to_incident(
+            pool,
+            ctx.project_id,
+            ctx.alert_id,
+            "AlertIncidentRule.recheck_linked",
+        )
+        .await?
+    {
+        clear_next_incident_rule_check(pool, ctx.alert_id).await?;
+        return Ok(AlertIncidentRuleResult::AlreadyLinked);
+    }
+    if let Some(group) = &ctx.group {
+        if let Some(incident_id) =
+            try_link_alert_to_existing_incident(pool, service, ctx, &group.keys).await?
+        {
+            return Ok(AlertIncidentRuleResult::LinkedToExistingIncident(
+                incident_id,
+            ));
+        }
+    }
+    declare_incident_from_alert_rule(pool, service, ctx).await
 }
 
 async fn is_alert_linked_to_incident(
@@ -196,6 +207,32 @@ async fn is_alert_linked_to_incident(
     .fetch_one(pool)
     .await
     .map_err(|e| pg_failed(label, e))
+}
+
+/// Whether an incident is declared from the alert whose create has not linked it yet: the server
+/// that declared it stopped there, and the incident's follow-up job goes on with it.
+async fn is_incident_to_be_linked(pool: &PgPool, alert_id: Uuid) -> Result<bool, DomainError> {
+    let failed = |e| pg_failed("AlertIncidentRule.incident_to_be_linked", e);
+    // A database without the jobs' table, which only a unit test has, has no job.
+    let has_jobs: bool = sqlx::query_scalar(r#"SELECT to_regclass('ou_jobs') IS NOT NULL"#)
+        .fetch_one(pool)
+        .await
+        .map_err(failed)?;
+    if !has_jobs {
+        return Ok(false);
+    }
+    sqlx::query_scalar(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM "ou_jobs"
+               WHERE "queue" = $1 AND "status" IN ('queued', 'running')
+                 AND "payload" #> '{data,create,handedOn,alertIdsToLink}' @> to_jsonb($2::text)
+           )"#,
+    )
+    .bind(RECORD_FOLLOW_UP_QUEUE)
+    .bind(alert_id.to_string())
+    .fetch_one(pool)
+    .await
+    .map_err(failed)
 }
 
 /// Returns `Ok(None)` when the alert does not exist, `Ok(Some(None))` when already resolved,
@@ -362,7 +399,7 @@ async fn find_matching_alert_incident_rule(
                 .filter(|s| !s.trim().is_empty()),
             ..LegacyRuleFilter::default()
         };
-        if matches_rule(pool, &filter, &subject).await? {
+        if matches_rule(&filter, &subject) {
             return Ok(Some((subject, row)));
         }
     }
@@ -371,100 +408,112 @@ async fn find_matching_alert_incident_rule(
     Ok(None)
 }
 
-fn build_alert_incident_grouping_keys(
+/// The alerts that go into one incident together, for a rule that puts them there.
+struct AlertGroup {
+    /// The key a new incident of the group is stored with.
+    stored_key: String,
+    /// The keys an open one may be stored with.
+    keys: Vec<String>,
+    /// What the group's lock is called.
+    lock_key: String,
+}
+
+impl AlertGroup {
+    async fn read(
+        pool: &PgPool,
+        (rule_id, rule): (Uuid, &PgRow),
+        alert: &AlertRuleSnapshot,
+        subject: &RuleSubject,
+        secret: &str,
+    ) -> Self {
+        let project_id = subject.project_id;
+        let resource = if is_on(rule, "groupByAffectedResource") {
+            let resources = read_resources(pool, EpisodeKind::Alert, subject).await;
+            let groups_by_monitor = is_on(rule, "groupByMonitor");
+            Some(resources_key_part(
+                &resources,
+                alert.monitor_id,
+                groups_by_monitor,
+            ))
+        } else {
+            None
+        };
+        // An earlier version of this server grouped by the first resource of five kinds that an
+        // alert is linked to itself. All those without one were a group too, which they are not.
+        let former_resource = first_affected_resource_part(subject);
+        let has_former_key = resource.is_none() || former_resource.is_some();
+        let former = has_former_key.then(|| {
+            let former_resource = former_resource.filter(|_| resource.is_some());
+            let all = format!("rule:{rule_id}");
+            grouping_key(rule, alert, subject, former_resource, &all)
+        });
+        let key = grouping_key(rule, alert, subject, resource, "default");
+        let (stored_key, keys) = grouping_keys_of(
+            &key,
+            former.as_slice(),
+            secret,
+            project_id,
+            &alert.title,
+            alert.is_private,
+        );
+        Self {
+            stored_key,
+            keys,
+            lock_key: format!("{project_id}-{rule_id}-{key}"),
+        }
+    }
+}
+
+/// Whether the switch `column` of a rule is on.
+fn is_on(rule: &PgRow, column: &str) -> bool {
+    rule.try_get(column).unwrap_or(false)
+}
+
+/// The key of the group an alert is in (`buildGroupingKey`). `resource` stands for what the alert
+/// is on, for a rule that groups by it, and `all` for every alert of a rule that groups by nothing.
+fn grouping_key(
     rule: &PgRow,
-    rule_id: Uuid,
-    project_id: Uuid,
     alert: &AlertRuleSnapshot,
     subject: &RuleSubject,
-    effective_secret: &str,
-) -> (Option<String>, Vec<String>, Option<String>) {
+    resource: Option<String>,
+    all: &str,
+) -> String {
     let mut parts: Vec<String> = Vec::new();
-    if rule.try_get::<bool, _>("groupByMonitor").unwrap_or(false) {
-        if let Some(mid) = alert.monitor_id {
-            parts.push(format!("monitor:{}", mid.to_string().to_lowercase()));
-        }
+    if let Some(monitor) = alert.monitor_id.filter(|_| is_on(rule, "groupByMonitor")) {
+        parts.push(format!("monitor:{monitor}"));
     }
-    if rule
-        .try_get::<bool, _>("groupByAffectedResource")
-        .unwrap_or(false)
+    parts.extend(resource);
+    if let Some(severity) = alert
+        .alert_severity_id
+        .filter(|_| is_on(rule, "groupBySeverity"))
     {
-        if let Some(res_part) = first_affected_resource_part(subject) {
-            parts.push(res_part);
-        }
+        parts.push(format!("severity:{severity}"));
     }
-    if rule.try_get::<bool, _>("groupBySeverity").unwrap_or(false) {
-        if let Some(sev) = alert.alert_severity_id {
-            parts.push(format!("severity:{}", sev.to_string().to_lowercase()));
-        }
-    }
-    if rule
-        .try_get::<bool, _>("groupByAlertTitle")
-        .unwrap_or(false)
-    {
+    if is_on(rule, "groupByAlertTitle") && !alert.title.is_empty() {
         parts.push(EpisodeGroupingKey::get_title_part(&alert.title));
     }
-    if rule
-        .try_get::<bool, _>("groupByAlertLabels")
-        .unwrap_or(false)
-    {
-        let mut l: Vec<String> = subject
-            .label_ids
-            .iter()
-            .map(|u| u.to_string().to_lowercase())
-            .collect();
-        l.sort();
-        if !l.is_empty() {
-            parts.push(format!("alertLabels:{}", l.join(",")));
-        }
+    if is_on(rule, "groupByAlertLabels") {
+        parts.push(format!("alertLabels:{}", sorted_ids(&subject.label_ids)));
     }
-    if rule
-        .try_get::<bool, _>("groupByMonitorLabels")
-        .unwrap_or(false)
-    {
-        let mut ml: Vec<String> = subject
-            .monitors
-            .iter()
-            .flat_map(|m| m.label_ids.iter().map(|u| u.to_string().to_lowercase()))
-            .collect();
-        ml.sort();
-        ml.dedup();
-        if !ml.is_empty() {
-            parts.push(format!("monitorLabels:{}", ml.join(",")));
-        }
+    if is_on(rule, "groupByMonitorLabels") && alert.monitor_id.is_some() {
+        let labels = subject.monitors.iter().flat_map(|m| m.label_ids.iter());
+        parts.push(format!("monitorLabels:{}", sorted_ids(labels)));
     }
-    let raw_key = if parts.is_empty() {
-        format!("rule:{}", rule_id.to_string().to_lowercase())
+    if parts.is_empty() {
+        all.to_string()
     } else {
         parts.join("|")
-    };
-    let (sk, mks) = EpisodeGroupingKey::keys_for_record(
-        &raw_key,
-        effective_secret,
-        &project_id.to_string().to_lowercase(),
-        &alert.title,
-        alert.is_private,
-    );
-    (
-        Some(sk),
-        mks,
-        Some(format!("{project_id}-{rule_id}-{raw_key}")),
-    )
+    }
 }
 
-struct ExistingIncidentLookup<'a> {
-    project_id: Uuid,
-    alert_id: Uuid,
-    rule: &'a PgRow,
-    rule_id: Uuid,
-    match_keys: &'a [String],
-    now: DateTime<Utc>,
-}
-
+/// Adds the alert to the open incident of its group whose last alert is the latest, a private alert
+/// to a private one and any other to one that is not (`findMatchingOpenIncident`). `keys` are those
+/// the incident may be stored with.
 async fn try_link_alert_to_existing_incident(
     pool: &PgPool,
     service: &PgService,
-    ctx: &ExistingIncidentLookup<'_>,
+    ctx: &DeclareIncidentContext<'_>,
+    keys: &[String],
 ) -> Result<Option<Uuid>, DomainError> {
     let enable_window: bool = ctx.rule.try_get("enableGroupingTimeWindow").unwrap_or(true);
     let window_mins: i64 = i64::from(
@@ -494,6 +543,7 @@ async fn try_link_alert_to_existing_incident(
              AND "alertIncidentRuleId" = $2
              AND "alertIncidentGroupingKey" = ANY($3)
              AND "currentIncidentStateId" = ANY($4)
+             AND COALESCE("isPrivate", FALSE) = $6
              AND "deletedAt" IS NULL
              AND ($5::timestamptz IS NULL OR COALESCE("lastAlertLinkedAt", "createdAt") >= $5)
            ORDER BY COALESCE("lastAlertLinkedAt", "createdAt") DESC
@@ -501,9 +551,10 @@ async fn try_link_alert_to_existing_incident(
     )
     .bind(ctx.project_id)
     .bind(ctx.rule_id)
-    .bind(ctx.match_keys)
+    .bind(keys)
     .bind(&unresolved_inc_state_ids)
     .bind(cutoff)
+    .bind(ctx.alert.is_private)
     .fetch_optional(pool)
     .await
     .map_err(|e| pg_failed("AlertIncidentRule.find_existing_incident", e))?;
@@ -512,7 +563,7 @@ async fn try_link_alert_to_existing_incident(
         return Ok(None);
     };
 
-    if let Some(link_table) = ou_db_pg::metadata::find_table("IncidentAlert") {
+    if let Some(link_table) = find_table("IncidentAlert") {
         let mut link = Map::new();
         link.insert("projectId".to_string(), json!(ctx.project_id.to_string()));
         link.insert("incidentId".to_string(), json!(existing_inc_id.to_string()));
@@ -542,8 +593,8 @@ struct DeclareIncidentContext<'a> {
     rule: &'a PgRow,
     rule_id: Uuid,
     alert: &'a AlertRuleSnapshot,
-    subject: &'a RuleSubject,
-    store_key: Option<String>,
+    /// The alerts it is put together with, for a rule that does.
+    group: Option<AlertGroup>,
     now: DateTime<Utc>,
 }
 
@@ -555,44 +606,40 @@ async fn declare_incident_from_alert_rule(
     let rule_name: String = ctx.rule.try_get("name").unwrap_or_default();
     let show_on_status: bool = ctx.rule.try_get("showIncidentOnStatusPage").unwrap_or(true);
 
-    // Resolve target incident severity: rule's severity -> matched order -> first project severity.
-    let rule_sev: Option<Uuid> = ctx.rule.try_get("incidentSeverityId").ok().flatten();
-    let target_sev = match rule_sev {
-        Some(s) => Some(s),
-        None => {
-            resolve_fallback_incident_severity(pool, ctx.project_id, ctx.alert.alert_severity_id)
-                .await?
-        }
-    };
-    let Some(inc_severity_id) = target_sev else {
-        clear_next_incident_rule_check(pool, ctx.alert_id).await?;
-        return Ok(AlertIncidentRuleResult::NoRuleMatched);
-    };
-
-    // Collect non-archived alert labels to copy onto the declared incident.
-    let label_ids_vec: Vec<Uuid> = ctx.subject.label_ids.iter().copied().collect();
-    let active_labels: Vec<Uuid> = if label_ids_vec.is_empty() {
-        Vec::new()
-    } else {
-        sqlx::query_scalar(
-            r#"SELECT "_id"
-               FROM "Label"
-               WHERE "projectId" = $1
-                 AND "_id" = ANY($2)
-                 AND "deletedAt" IS NULL
-                 AND COALESCE("isArchived", FALSE) = FALSE"#,
-        )
-        .bind(ctx.project_id)
-        .bind(&label_ids_vec)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| pg_failed("AlertIncidentRule.labels", e))?
-    };
-
-    let Some(inc_table) = ou_db_pg::metadata::find_table("Incident") else {
-        return Err(DomainError::Internal(
-            "Incident table not found in metadata.".to_string(),
+    let Some(inc_severity_id) = severity_of_declared(pool, ctx).await? else {
+        return Err(DomainError::BadData(
+            "The project has no incident severity to declare an incident with.".to_string(),
         ));
+    };
+    let (Some(alert_table), Some(inc_table)) = (find_table("Alert"), find_table("Incident")) else {
+        return Err(DomainError::Internal(
+            "Alert or Incident table not found in metadata.".to_string(),
+        ));
+    };
+
+    // What the incident takes over from the alert: its labels, and every list of resources and
+    // objectives that both have (`getAlertIncidentRuleResourceColumns`).
+    let lists = affected_resource_lists()
+        .chain(["serviceLevelObjectives"])
+        .filter(|list| {
+            find_relation(alert_table, list).is_some() && find_relation(inc_table, list).is_some()
+        });
+    let mut select: Map<String, Value> = lists
+        .map(|list| (list.to_string(), json!({ "_id": true })))
+        .collect();
+    let labels = json!({ "_id": true, "isArchived": true });
+    select.insert("labels".to_string(), labels);
+    select.insert("_id".to_string(), json!(true));
+    let Some(taken_over) = service
+        .find_one_by_id(
+            alert_table,
+            ctx.alert_id,
+            Some(&select),
+            &InteractionProps::root(),
+        )
+        .await?
+    else {
+        return Ok(AlertIncidentRuleResult::NoRuleMatched);
     };
 
     let mut data = Map::new();
@@ -620,8 +667,11 @@ async fn declare_incident_from_alert_rule(
         "alertIncidentRuleId".to_string(),
         json!(ctx.rule_id.to_string()),
     );
-    if let Some(ref sk) = ctx.store_key {
-        data.insert("alertIncidentGroupingKey".to_string(), json!(sk));
+    if let Some(group) = &ctx.group {
+        data.insert(
+            "alertIncidentGroupingKey".to_string(),
+            json!(group.stored_key),
+        );
     }
     data.insert("lastAlertLinkedAt".to_string(), json!(ctx.now.to_rfc3339()));
     data.insert(
@@ -633,33 +683,17 @@ async fn declare_incident_from_alert_rule(
     if let Some(mid) = ctx.alert.monitor_id {
         data.insert("monitors".to_string(), json!([{"_id": mid.to_string()}]));
     }
-    if !active_labels.is_empty() {
-        data.insert(
-            "labels".to_string(),
-            Value::Array(
-                active_labels
-                    .iter()
-                    .map(|id| json!({"_id": id.to_string()}))
-                    .collect(),
-            ),
-        );
-    }
-    for (col, ids) in [
-        ("hosts", &ctx.subject.host_ids),
-        ("kubernetesClusters", &ctx.subject.k8s_cluster_ids),
-        ("dockerHosts", &ctx.subject.docker_host_ids),
-        ("podmanHosts", &ctx.subject.podman_host_ids),
-        ("services", &ctx.subject.service_ids),
-    ] {
-        if !ids.is_empty() {
-            data.insert(
-                col.to_string(),
-                Value::Array(
-                    ids.iter()
-                        .map(|id| json!({"_id": id.to_string()}))
-                        .collect(),
-                ),
-            );
+    for (list, records) in taken_over {
+        let is_archived = |record: &Value| record.get("isArchived") == Some(&json!(true));
+        let records: Vec<Value> = records
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|record| !is_archived(record))
+            .filter_map(|record| Some(json!({ "_id": record.get("_id")? })))
+            .collect();
+        if !records.is_empty() {
+            data.insert(list, Value::Array(records));
         }
     }
 
@@ -692,6 +726,7 @@ async fn declare_incident_from_alert_rule(
     Ok(AlertIncidentRuleResult::DeclaredIncident(created_id))
 }
 
+/// The part an earlier version of this server put in a key for the resources of an alert.
 fn first_affected_resource_part(subject: &RuleSubject) -> Option<String> {
     if let Some(id) = subject.host_ids.first() {
         return Some(format!("host:{}", id.to_string().to_lowercase()));
@@ -711,49 +746,42 @@ fn first_affected_resource_part(subject: &RuleSubject) -> Option<String> {
     None
 }
 
-async fn resolve_fallback_incident_severity(
+/// The severity of the incident declared from the alert (`getIncidentSeverityId`). None for a
+/// project that has none to give it.
+async fn severity_of_declared(
     pool: &PgPool,
-    project_id: Uuid,
-    alert_severity_id: Option<Uuid>,
+    ctx: &DeclareIncidentContext<'_>,
 ) -> Result<Option<Uuid>, DomainError> {
-    let inc_sevs: Vec<(Uuid, String, i32)> = sqlx::query_as(
-        r#"SELECT "_id", "name", COALESCE("order", 1)
-           FROM "IncidentSeverity"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL
-           ORDER BY "order" ASC, "createdAt" ASC"#,
-    )
-    .bind(project_id)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| pg_failed("IncidentSeverity.fallback", e))?;
+    let named: Option<Uuid> = ctx.rule.try_get("incidentSeverityId").ok().flatten();
+    let named = named.map(|id| id.to_string());
+    let of_alert = ctx.alert.alert_severity_id.map(|id| id.to_string());
+    let severity = declared_incident_severity(
+        named.as_deref(),
+        &of_alert.unwrap_or_default(),
+        &read_severities(pool, "IncidentSeverity", ctx.project_id).await?,
+        &read_severities(pool, "AlertSeverity", ctx.project_id).await?,
+    );
+    Ok(severity.and_then(|id| Uuid::parse_str(&id).ok()))
+}
 
-    if inc_sevs.is_empty() {
-        return Ok(None);
-    }
-    if let Some(asev_id) = alert_severity_id {
-        let asev: Option<(String, i32)> = sqlx::query_as(
-            r#"SELECT "name", COALESCE("order", 1)
-               FROM "AlertSeverity"
-               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        )
-        .bind(asev_id)
-        .bind(project_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(|e| pg_failed("AlertSeverity.lookup", e))?;
-        if let Some((aname, aorder)) = asev {
-            if let Some((id, _, _)) = inc_sevs
-                .iter()
-                .find(|(_, name, _)| name.eq_ignore_ascii_case(&aname))
-            {
-                return Ok(Some(*id));
-            }
-            if let Some((id, _, _)) = inc_sevs.iter().find(|(_, _, ord)| *ord == aorder) {
-                return Ok(Some(*id));
-            }
-        }
-    }
-    Ok(inc_sevs.first().map(|(id, _, _)| *id))
+/// Has the alert checked at `at` (`scheduleCheck`): the job that declares when a rule's wait is up
+/// finds it by this.
+async fn schedule_incident_rule_check(
+    pool: &PgPool,
+    alert_id: Uuid,
+    at: DateTime<Utc>,
+) -> Result<(), DomainError> {
+    sqlx::query(
+        r#"UPDATE "Alert"
+           SET "nextIncidentRuleCheckAt" = $2, "updatedAt" = NOW()
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(alert_id)
+    .bind(at)
+    .execute(pool)
+    .await
+    .map_err(|e| pg_failed("Alert.schedule_incident_rule_check", e))?;
+    Ok(())
 }
 
 async fn clear_next_incident_rule_check(pool: &PgPool, alert_id: Uuid) -> Result<(), DomainError> {

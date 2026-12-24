@@ -6,12 +6,17 @@
 //! operator chose since wins. Fixes turned off there, or an agent that was replaced, stop the
 //! command. An undo runs with nobody watching, so it also has to be one OneUptime AI may make
 //! there without asking; one that is not is left for a person. What cannot be read is a no.
+//!
+//! What may run on a Runner without asking is what the rule's command allowlist names. So the undo
+//! of a command that ran there without asking has to be named by it too; the undo of one a person
+//! approved was approved with it.
 
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use super::command_plan::{CommandStepType, PlanCommand};
+use super::command_policy::{evaluate_bash_command, BashPolicyVerdict};
 use super::suggestion::Suggestion;
 
 /// What a command is run for.
@@ -82,14 +87,7 @@ impl Access {
         Ok(Some(Self {
             name: row.try_get("name")?,
             mode: row.try_get("aiRemediationMode")?,
-            allowlist: allowlist
-                .as_ref()
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect(),
+            allowlist: entries(allowlist.as_ref()),
             is_ai_on: row.try_get("isAiOn")?,
             agent: agent.map(|id| (id, is_connected == Some(true))),
         }))
@@ -115,6 +113,49 @@ impl Access {
     }
 }
 
+/// The entries of an allowlist as it is stored.
+fn entries(allowlist: Option<&Value>) -> Vec<String> {
+    allowlist
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect()
+}
+
+/// Why `text` may not undo a command `fix` ran on a Runner without asking: the allowlist of its
+/// rule, as it is now, does not name it. None when it does.
+async fn refusal_of_rule(pool: &PgPool, fix: &Suggestion, text: &str) -> Option<String> {
+    let allowlist: Result<Option<Option<Value>>, sqlx::Error> = sqlx::query_scalar(
+        r#"SELECT "commandAllowlist" FROM "AutoRemediationRule"
+            WHERE "_id" = $1 AND "projectId" = $2"#,
+    )
+    .bind(fix.auto_remediation_rule_id)
+    .bind(fix.project_id)
+    .fetch_optional(pool)
+    .await;
+    let allowlist = match allowlist {
+        Ok(allowlist) => entries(allowlist.flatten().as_ref()),
+        Err(error) => {
+            tracing::error!(
+                suggestion_id = %fix.id,
+                %error,
+                "whether a rule still allows an undo could not be read"
+            );
+            return Some("could not confirm that the rule still allows this change".to_string());
+        }
+    };
+    let judged = evaluate_bash_command(text, &allowlist);
+    if judged.verdict == BashPolicyVerdict::AutoApproved {
+        return None;
+    }
+    Some(format!(
+        "the rule no longer allows this change unattended: {}",
+        without_closing_full_stop(&judged.reason)
+    ))
+}
+
 /// Why `text` - `command` itself, or its undo - may not run for `fix` where it goes, as that is
 /// set up now; none when it may. Each ends without a full stop, for a sentence to end it.
 pub async fn refusal(
@@ -132,8 +173,14 @@ pub async fn refusal(
             };
             (kind.noun().to_string(), kind.agent_display_name())
         }
-        // A Runner has no page that says what OneUptime AI may do through it.
-        CommandStepType::Bash | CommandStepType::Ssh => return None,
+        // A Runner has no page that says what OneUptime AI may do through it: a person approved
+        // the command and its undo, or the rule's allowlist has to name both.
+        CommandStepType::Bash | CommandStepType::Ssh => {
+            if purpose == Purpose::Undo && command.was_auto_executed {
+                return refusal_of_rule(pool, fix, text).await;
+            }
+            return None;
+        }
     };
     let (id, name) = if command.step_type == CommandStepType::Kubectl {
         (
@@ -195,14 +242,12 @@ pub async fn refusal(
     let bypasses_approval = access.mode == "BypassApproval";
     let reason = if command.step_type == CommandStepType::Kubectl {
         ou_kubectl_policy::refusal_unattended(text, &access.allowlist, bypasses_approval)?
-    } else if bypasses_approval {
-        return None;
     } else if let Some(kind) = command.resource_type {
         let verdict = ou_resource_policy::evaluate_for_auto_execution(
             kind.to_policy_type(),
             text,
             &access.allowlist,
-            false,
+            bypasses_approval,
         );
         match verdict.verdict {
             ou_resource_policy::AutoExecutionVerdict::AutoApproved => return None,

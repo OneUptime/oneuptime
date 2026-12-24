@@ -16,6 +16,7 @@ use ou_config::EnvSource;
 use ou_crypto::encrypt;
 use ou_db_pg::{UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
 use ou_jobs::PgJobQueue;
+use ou_runbook::engine::EngineError;
 use ou_runbook::pg_store::AiAgentTable;
 use ou_runbook::runner_runtime::RunnerOtlpExporter;
 use ou_runbook::server_api::DatabaseAgentDataObservability;
@@ -288,7 +289,7 @@ async fn pg_store_covers_agents_keys_mcp_variables_secrets_linked_records_and_wo
             },
             version: Some("18.8.0".to_string()),
             host_info: json!({ "os": "linux" }),
-            takes_code_fixes: false,
+            takes_code_fixes: None,
             connection_status: RunnerConnectionStatus::Connected,
             last_alive: Some(now),
             diagnostic_log_lines: vec!["line-1".to_string()],
@@ -300,7 +301,7 @@ async fn pg_store_covers_agents_keys_mcp_variables_secrets_linked_records_and_wo
             now,
             Some("18.8.1"),
             Some(&json!({ "ok": true })),
-            false,
+            None,
         )
         .await?;
     let loaded_runner = store
@@ -324,14 +325,10 @@ async fn pg_store_covers_agents_keys_mcp_variables_secrets_linked_records_and_wo
             steps: vec![RunbookStep {
                 id: "s1".to_string(),
                 name: "Manual".to_string(),
-                step_type: RunbookStepType::Manual,
+                step_type: RunbookStepType::Manual.into(),
                 script: String::new(),
                 payload: json!({}),
                 runner_id: None,
-                resource_ai_agent_id: None,
-                cluster_identifier: None,
-                resource_identifier: None,
-                external_mcp_server_id: None,
                 secret_variable_names: Vec::new(),
                 claim_timeout_ms: None,
                 timeout_in_ms: 5_000,
@@ -569,7 +566,6 @@ async fn pg_store_covers_agents_keys_mcp_variables_secrets_linked_records_and_wo
         script: "SELECT 1".to_string(),
         payload: json!({ "command": "SELECT 1" }),
         secret_variable_names: Vec::new(),
-        external_mcp_server_id: None,
         inputs: Value::Null,
         trigger: None,
         timeout_in_ms: 15_000,
@@ -640,7 +636,7 @@ async fn pg_store_covers_agents_keys_mcp_variables_secrets_linked_records_and_wo
     );
 
     // 8. mark_runner_disconnected
-    store.mark_runner_disconnected(runner_id, now).await?;
+    store.mark_runner_disconnected(runner_id).await?;
 
     // 9. RunbookJobExecutor::with_pg_store — active execution AND cross-replica already-cancelled execution!
     let (engine, _q) = RunbookExecutionEngine::in_memory();
@@ -699,12 +695,10 @@ async fn pg_store_covers_agents_keys_mcp_variables_secrets_linked_records_and_wo
     cancelled_in_pg.status = RunbookExecutionStatus::Cancelled;
     store.upsert_execution(&cancelled_in_pg).await?;
     let (engine2, _q2) = RunbookExecutionEngine::in_memory();
-    let engine2 = Arc::new(engine2);
-    engine2.upsert_execution(exec2.clone());
-    let executor2 = RunbookJobExecutor::with_pg_store(engine2.clone(), store.clone());
-    let _ = executor2.execute_by_id(exec2.id).await?;
+    let executor2 = RunbookJobExecutor::with_pg_store(Arc::new(engine2), store.clone());
+    executor2.execute_by_id(exec2.id).await?;
     assert_eq!(
-        engine2.get_execution(exec2.id).map(|e| e.status),
+        store.get_execution_status(exec2.id).await?,
         Some(RunbookExecutionStatus::Cancelled)
     );
 
@@ -894,7 +888,6 @@ async fn pg_backed_server_api_covers_ai_agents_data_obs_legacy_k8s_and_operators
         script: "get pods".to_string(),
         payload: json!({ "args": ["get", "pods"] }),
         secret_variable_names: Vec::new(),
-        external_mcp_server_id: None,
         inputs: Value::Null,
         trigger: None,
         timeout_in_ms: 15_000,
@@ -1098,7 +1091,6 @@ async fn pg_backed_server_api_covers_ai_agents_data_obs_legacy_k8s_and_operators
         script: "SELECT 1".to_string(),
         payload: json!({ "password": "nope" }),
         secret_variable_names: Vec::new(),
-        external_mcp_server_id: None,
         inputs: Value::Null,
         trigger: None,
         timeout_in_ms: 10_000,
@@ -1258,14 +1250,10 @@ async fn pg_backed_server_api_covers_ai_agents_data_obs_legacy_k8s_and_operators
             steps: vec![RunbookStep {
                 id: "m1".to_string(),
                 name: "Manual".to_string(),
-                step_type: RunbookStepType::Manual,
+                step_type: RunbookStepType::Manual.into(),
                 script: String::new(),
                 payload: json!({}),
                 runner_id: None,
-                resource_ai_agent_id: None,
-                cluster_identifier: None,
-                resource_identifier: None,
-                external_mcp_server_id: None,
                 secret_variable_names: Vec::new(),
                 claim_timeout_ms: None,
                 timeout_in_ms: 5_000,
@@ -1400,7 +1388,7 @@ async fn pg_backed_server_api_covers_ai_agents_data_obs_legacy_k8s_and_operators
             },
             version: Some("18.8.0".to_string()),
             host_info: json!({}),
-            takes_code_fixes: false,
+            takes_code_fixes: None,
             connection_status: RunnerConnectionStatus::Connected,
             last_alive: Some(Utc::now()),
             diagnostic_log_lines: Vec::new(),
@@ -1428,7 +1416,7 @@ async fn pg_backed_server_api_covers_ai_agents_data_obs_legacy_k8s_and_operators
     .execute(&pool)
     .await?;
 
-    let mk_mcp_job = |step_id: &str, server_id: Option<Uuid>, payload: Value| RunnerJob {
+    let mk_mcp_job = |step_id: &str, payload: Value| RunnerJob {
         job_id: Uuid::new_v4(),
         project_id,
         runbook_execution_id: None,
@@ -1444,7 +1432,6 @@ async fn pg_backed_server_api_covers_ai_agents_data_obs_legacy_k8s_and_operators
         script: String::new(),
         payload,
         secret_variable_names: Vec::new(),
-        external_mcp_server_id: server_id,
         inputs: Value::Null,
         trigger: None,
         timeout_in_ms: 10_000,
@@ -1458,24 +1445,17 @@ async fn pg_backed_server_api_covers_ai_agents_data_obs_legacy_k8s_and_operators
     // Seed invalid-server, missing-server, disabled-server, and stdio MCP jobs
     let base_ts = Utc::now();
     for (idx, mut job) in [
-        mk_mcp_job(
-            "mcp-invalid",
-            None,
-            json!({ "transportMode": "PrivateHttp" }),
-        ),
+        mk_mcp_job("mcp-invalid", json!({ "transportMode": "PrivateHttp" })),
         mk_mcp_job(
             "mcp-missing",
-            Some(Uuid::new_v4()),
-            json!({ "transportMode": "PrivateHttp" }),
+            json!({ "serverId": Uuid::new_v4().to_string(), "transportMode": "PrivateHttp" }),
         ),
         mk_mcp_job(
             "mcp-disabled",
-            Some(disabled_mcp_id),
             json!({ "serverId": disabled_mcp_id.to_string(), "transportMode": "PrivateHttp" }),
         ),
         mk_mcp_job(
             "mcp-stdio",
-            Some(enabled_mcp_id),
             json!({ "serverId": enabled_mcp_id.to_string(), "transportMode": "Stdio" }),
         ),
     ]
@@ -1534,7 +1514,7 @@ async fn pg_backed_server_api_covers_ai_agents_data_obs_legacy_k8s_and_operators
             capabilities: RunnerCapabilitySet::default(),
             version: None,
             host_info: json!({}),
-            takes_code_fixes: false,
+            takes_code_fixes: None,
             connection_status: RunnerConnectionStatus::Connected,
             last_alive: Some(Utc::now()),
             diagnostic_log_lines: Vec::new(),
@@ -1595,7 +1575,6 @@ async fn pg_backed_server_api_covers_ai_agents_data_obs_legacy_k8s_and_operators
         script: "delete pod x".to_string(),
         payload: json!({ "args": ["delete", "pod", "x"] }),
         secret_variable_names: Vec::new(),
-        external_mcp_server_id: None,
         inputs: Value::Null,
         trigger: None,
         timeout_in_ms: 10_000,
@@ -1633,7 +1612,6 @@ async fn pg_backed_server_api_covers_ai_agents_data_obs_legacy_k8s_and_operators
         script: "VACUUM".to_string(),
         payload: json!({ "command": "VACUUM" }),
         secret_variable_names: Vec::new(),
-        external_mcp_server_id: None,
         inputs: Value::Null,
         trigger: None,
         timeout_in_ms: 10_000,
@@ -1694,14 +1672,10 @@ async fn pg_backed_server_api_covers_ai_agents_data_obs_legacy_k8s_and_operators
                 RunbookStep {
                     id: "b-cont".to_string(),
                     name: "Cont".to_string(),
-                    step_type: RunbookStepType::Bash,
+                    step_type: RunbookStepType::Bash.into(),
                     script: "echo 1".to_string(),
                     payload: json!({}),
                     runner_id: None,
-                    resource_ai_agent_id: None,
-                    cluster_identifier: None,
-                    resource_identifier: None,
-                    external_mcp_server_id: None,
                     secret_variable_names: Vec::new(),
                     claim_timeout_ms: None,
                     timeout_in_ms: 5_000,
@@ -1713,14 +1687,10 @@ async fn pg_backed_server_api_covers_ai_agents_data_obs_legacy_k8s_and_operators
                 RunbookStep {
                     id: "b-stop".to_string(),
                     name: "Stop".to_string(),
-                    step_type: RunbookStepType::Bash,
+                    step_type: RunbookStepType::Bash.into(),
                     script: "echo 2".to_string(),
                     payload: json!({}),
                     runner_id: None,
-                    resource_ai_agent_id: None,
-                    cluster_identifier: None,
-                    resource_identifier: None,
-                    external_mcp_server_id: None,
                     secret_variable_names: Vec::new(),
                     claim_timeout_ms: None,
                     timeout_in_ms: 5_000,
@@ -1777,14 +1747,10 @@ async fn pg_backed_server_api_covers_ai_agents_data_obs_legacy_k8s_and_operators
         steps: vec![RunbookStep {
             id: "b-wake".to_string(),
             name: "Wake".to_string(),
-            step_type: RunbookStepType::Bash,
+            step_type: RunbookStepType::Bash.into(),
             script: "echo wake".to_string(),
             payload: json!({}),
             runner_id: Some(proj_runner_id),
-            resource_ai_agent_id: None,
-            cluster_identifier: None,
-            resource_identifier: None,
-            external_mcp_server_id: None,
             secret_variable_names: Vec::new(),
             claim_timeout_ms: None,
             timeout_in_ms: 5_000,
@@ -1821,15 +1787,9 @@ async fn pg_backed_server_api_covers_ai_agents_data_obs_legacy_k8s_and_operators
         .run_execution(wake_exec.id, Utc::now())
         .await?;
     assert_eq!(waiting_exec.status, RunbookExecutionStatus::WaitingOnRunner);
-    store.upsert_execution(&waiting_exec).await?;
     let wake_job_id = waiting_exec.step_executions[0]
         .runner_job_id
         .ok_or("expected runner job id")?;
-    let wake_job = pg_state
-        .engine()
-        .get_job(wake_job_id)
-        .ok_or("expected wake job in engine")?;
-    store.upsert_job(&wake_job, None, dl).await?;
 
     let (st_wclaim, wclaim) = send_json(
         &router,
@@ -1941,14 +1901,10 @@ async fn pg_backed_server_api_covers_ai_agents_data_obs_legacy_k8s_and_operators
                 RunbookStep {
                     id: "m1".to_string(),
                     name: "Manual 1".to_string(),
-                    step_type: RunbookStepType::Manual,
+                    step_type: RunbookStepType::Manual.into(),
                     script: String::new(),
                     payload: json!({}),
                     runner_id: None,
-                    resource_ai_agent_id: None,
-                    cluster_identifier: None,
-                    resource_identifier: None,
-                    external_mcp_server_id: None,
                     secret_variable_names: Vec::new(),
                     claim_timeout_ms: None,
                     timeout_in_ms: 5_000,
@@ -1960,14 +1916,10 @@ async fn pg_backed_server_api_covers_ai_agents_data_obs_legacy_k8s_and_operators
                 RunbookStep {
                     id: "m2".to_string(),
                     name: "Manual 2".to_string(),
-                    step_type: RunbookStepType::Manual,
+                    step_type: RunbookStepType::Manual.into(),
                     script: String::new(),
                     payload: json!({}),
                     runner_id: None,
-                    resource_ai_agent_id: None,
-                    cluster_identifier: None,
-                    resource_identifier: None,
-                    external_mcp_server_id: None,
                     secret_variable_names: Vec::new(),
                     claim_timeout_ms: None,
                     timeout_in_ms: 5_000,
@@ -3058,7 +3010,7 @@ async fn pg_outage_fails_closed_across_ingress_operator_and_engine_paths() -> Te
         },
         version: Some("18.8.0".to_string()),
         host_info: json!({}),
-        takes_code_fixes: false,
+        takes_code_fixes: None,
         connection_status: RunnerConnectionStatus::Connected,
         last_alive: Some(Utc::now()),
         diagnostic_log_lines: Vec::new(),
@@ -3076,14 +3028,10 @@ async fn pg_outage_fails_closed_across_ingress_operator_and_engine_paths() -> Te
             RunbookStep {
                 id: "b1".to_string(),
                 name: "Bash".to_string(),
-                step_type: RunbookStepType::Bash,
+                step_type: RunbookStepType::Bash.into(),
                 script: "echo hi".to_string(),
                 payload: json!({}),
                 runner_id: None,
-                resource_ai_agent_id: None,
-                cluster_identifier: None,
-                resource_identifier: None,
-                external_mcp_server_id: None,
                 secret_variable_names: Vec::new(),
                 claim_timeout_ms: None,
                 timeout_in_ms: 5_000,
@@ -3095,14 +3043,10 @@ async fn pg_outage_fails_closed_across_ingress_operator_and_engine_paths() -> Te
             RunbookStep {
                 id: "b2".to_string(),
                 name: "BashStop".to_string(),
-                step_type: RunbookStepType::Bash,
+                step_type: RunbookStepType::Bash.into(),
                 script: "echo stop".to_string(),
                 payload: json!({}),
                 runner_id: None,
-                resource_ai_agent_id: None,
-                cluster_identifier: None,
-                resource_identifier: None,
-                external_mcp_server_id: None,
                 secret_variable_names: Vec::new(),
                 claim_timeout_ms: None,
                 timeout_in_ms: 5_000,
@@ -3271,7 +3215,8 @@ async fn pg_outage_fails_closed_across_ingress_operator_and_engine_paths() -> Te
         json!({ "agentId": runner_id, "agentKey": runner_key }),
     )
     .await?;
-    assert_eq!(st, StatusCode::OK);
+    // Whether a code repository works on the Runner cannot be read: it is not told that none does.
+    assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR);
     let (st, _) = send_json(
         &router,
         Method::POST,
@@ -3332,9 +3277,9 @@ async fn pg_outage_fails_closed_across_ingress_operator_and_engine_paths() -> Te
         );
     }
 
-    // 5. Engine `run_execution` under PG outage handles `resolve_step_runner` error cleanly (marks Failed, no panic)
-    let failed_outage = pg_state.engine().run_execution(exec.id, Utc::now()).await?;
-    assert_eq!(failed_outage.status, RunbookExecutionStatus::Failed);
+    // 5. A pass over a run that cannot be read does nothing, and says why.
+    let outage = pg_state.engine().run_execution(exec.id, Utc::now()).await;
+    assert!(matches!(outage, Err(EngineError::Storage(_))), "{outage:?}");
 
     Ok(())
 }

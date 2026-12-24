@@ -5,7 +5,7 @@
 //! the monitor is judged on (`IncomingMonitorRequest`), stored as Postgres
 //! takes JSON (`toStorableJson`).
 
-use crate::evidence_redaction::to_stored_latest_request;
+use crate::evidence_redaction::to_stored_check;
 use crate::record_text::REQUEST_BODY_TEXT;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_config::js_json::{self, JsObject, JsValue};
@@ -298,7 +298,14 @@ pub fn readers_copy(stored: &Value) -> Value {
 /// - `false`: omits `requestHeaders` and `requestBody` and sets
 ///   `isResponseContentOmitted: true`.
 pub fn readers_copy_for(stored: &Value, keep_response_content: bool) -> Value {
-    to_stored_latest_request(stored, keep_response_content)
+    let redacted = to_stored_check(
+        stored,
+        Some(INCOMING_REQUEST),
+        None,
+        keep_response_content,
+        false,
+    );
+    to_storable_json(&redacted)
 }
 
 /// A JSON value as Postgres keeps it (`toStorableJson`).

@@ -319,7 +319,7 @@ pub(crate) async fn raise_episode_severity_via_service(
 /// Updates an incident's `incidentEpisodeId` or alert's `alertEpisodeId` through
 /// `PgService::update_by` so `On Update Incident` / `On Update Alert` workflows watching that
 /// column fire (matching Node's `IncidentService.updateOneById` / `AlertService.updateOneById`).
-async fn update_record_episode_pointer_via_service(
+pub(crate) async fn update_record_episode_pointer_via_service(
     service: &PgService,
     is_incident: bool,
     project_id: &str,

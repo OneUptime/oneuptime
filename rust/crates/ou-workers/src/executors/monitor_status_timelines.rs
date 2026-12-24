@@ -23,6 +23,7 @@ use crate::catalog::JobExecutionResult;
 use crate::cron::{HandlerError, WorkerJobContext};
 use crate::executors::support::{root, table, ExecutorDeps};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_model_hooks::network_device_status::follow_monitor_status;
 use serde_json::{json, Map};
 use sqlx::PgPool;
 use std::collections::BTreeSet;
@@ -200,7 +201,8 @@ pub async fn repair_stale_open_rows(
 /// Sets a monitor's current status from its one open status row
 /// (`MonitorService.refreshMonitorCurrentStatus`): nothing when it has none, or several,
 /// since then there is no telling which is current. Written through the record service, so
-/// what an update of a monitor sets off runs as in Node.
+/// what an update of a monitor sets off runs as in Node; the network devices it watches take
+/// the status too.
 pub async fn refresh_monitor_current_status(
     deps: &ExecutorDeps,
     monitor_id: Uuid,
@@ -240,8 +242,9 @@ pub async fn refresh_monitor_current_status(
     deps.service
         .update_one_by_id(monitors, monitor_id, data, None, &root())
         .await
-        .map(|_| ())
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    follow_monitor_status(&deps.pool, &[monitor_id]).await;
+    Ok(())
 }
 
 /// Gives every monitor with no status timeline left its current status back as one open

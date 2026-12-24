@@ -41,6 +41,7 @@ ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks" }
 ou-runtime.workspace = true
 ou-sandbox.workspace = true
 ou-security.workspace = true
+ou-telemetry.workspace = true
 ou-workers = { version = "18.8.0", path = "../ou-workers" }
 parking_lot.workspace = true
 rand.workspace = true
@@ -65,11 +66,14 @@ futures.workspace = true
 ou-code-host = { workspace = true, features = ["testing"] }
 http-body-util.workspace = true
 ou-base-api = { workspace = true, features = ["testkit"] }
+ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 # Certificates for the TLS test are made when it runs: no key is committed.
 rcgen.workspace = true
 rustls.workspace = true
 tempfile.workspace = true
+# Its own clock, for a run that takes an hour.
+tokio = { workspace = true, features = ["test-util"] }
 tokio-rustls.workspace = true
 tower.workspace = true

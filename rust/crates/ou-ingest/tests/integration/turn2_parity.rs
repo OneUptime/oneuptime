@@ -724,10 +724,10 @@ async fn issue_14126_pubsub_key_before_token_jwks_outage_snake_case_and_rpm_thro
     assert_eq!(deliveries.len(), 1);
     assert_eq!(deliveries[0].0, "conn-gcp-1");
     assert_eq!(deliveries[0].1[0].account_id, "my-gcp-proj");
-    assert_eq!(deliveries[0].1[0].region, "us-central1-a");
+    assert_eq!(deliveries[0].1[0].region, "us-central1");
     assert_eq!(
         deliveries[0].1[0].log_groups,
-        vec!["cloudaudit.googleapis.com%2Factivity".to_string()]
+        vec!["cloudaudit.googleapis.com/activity".to_string()]
     );
 
     // 5. Per-connection RPM rate limit -> 429 + Retry-After + records Throttled refusal

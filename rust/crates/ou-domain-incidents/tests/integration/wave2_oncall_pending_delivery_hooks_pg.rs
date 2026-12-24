@@ -34,6 +34,7 @@ use ou_domain_incidents::hooks::{
     ON_CALL_POLICY_REQUIRED_MESSAGE, ON_CALL_TEST_PAGE_STARTED_ELSEWHERE_MESSAGE,
 };
 use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
+use ou_domain_incidents::on_their_way;
 use ou_domain_incidents::pg::PgOnCallStore;
 use ou_domain_incidents::policy_runs::execute_pending::{
     execute_pending_runs, ExecutePendingDeps, POLICY_ARCHIVED_NOT_STARTED_MESSAGE,
@@ -981,6 +982,7 @@ async fn user_on_call_pending_all_lifecycle_merge_claim_fallback_and_stuck_paths
     };
     assert!(format!("{deps:?}").contains("UserOnCallPendingDeps"));
     let report = execute_pending_user_on_call_logs(deps, now, &|| false).await?;
+    on_their_way::finish().await;
     assert!(report.processed() >= 6, "report={report:?}");
     assert!(report.completed >= 5, "report={report:?}");
     assert!(report.merged_settled >= 2, "report={report:?}");
@@ -1064,6 +1066,7 @@ async fn user_on_call_pending_all_lifecycle_merge_claim_fallback_and_stuck_paths
         &|| false,
     )
     .await?;
+    on_their_way::finish().await;
     assert!(rep_fb.failed >= 1);
     let no_fb_st: String =
         sqlx::query_scalar(r#"SELECT status FROM "UserOnCallLog" WHERE "_id" = $1"#)
@@ -1428,6 +1431,7 @@ async fn live_notifications_all_channels_and_record_kinds_delivery_pg() -> TestR
                 "Checkout Outage",
             )
             .await?;
+        on_their_way::finish().await;
         assert!(sent, "expected delivery for {ev_type} (observer={is_obs})");
     }
 
@@ -2058,6 +2062,7 @@ async fn execute_pending_runs_all_lifecycle_waiting_archived_test_and_direct_pat
     };
     assert!(format!("{deps:?}").contains("ExecutePendingDeps"));
     let summary = execute_pending_runs(deps, now, &|| false).await?;
+    on_their_way::finish().await;
     assert!(summary.ended >= 5, "summary={summary:?}");
     assert!(summary.processed() >= 5);
 

@@ -62,6 +62,7 @@ use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
 use ou_domain_incidents::live_ai::CallSummaryV1;
 use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
 use ou_domain_incidents::monitor_pause::release_monitors_on_incident_resolve;
+use ou_domain_incidents::on_their_way;
 use ou_domain_incidents::owner_reminders::send_unresolved_reminders;
 use ou_domain_incidents::paging_feed::effects::PagingFeed;
 use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
@@ -1768,6 +1769,7 @@ async fn wave14_user_on_call_pending_live_notif_twilio_transcripts_and_record_on
         &|| false,
     )
     .await?;
+    on_their_way::finish().await;
     assert!(rep.merged_settled >= 2, "rep={rep:?}");
 
     // Also run dispatch_page_outcome with smsPhoneNumbers populated on GlobalConfig -> hits live_notifications.rs:345-350!
@@ -1790,6 +1792,7 @@ async fn wave14_user_on_call_pending_live_notif_twilio_transcripts_and_record_on
             "Trigger GlobalConfig twilio read",
         )
         .await;
+    on_their_way::finish().await;
 
     // 2. record_on_call.rs:380-425 & 539-555 (`After OneUptime AI` hold -> aiHoldOutcome = 'Holding'!)
     sqlx::query(
@@ -1964,7 +1967,8 @@ async fn wave14_domain_jobs_rule_run_owner_reminders_monitor_pause_and_page_agai
         hold_incs.push(iid);
     }
     let live_svc = build_hooked_service(&pool, pool.clone())?;
-    release_monitors_on_incident_resolve(&live_svc, &pool, s.project_id, hold_incs[0], now).await?;
+    release_monitors_on_incident_resolve(&live_svc, &pool, s.project_id, hold_incs[0], now, None)
+        .await?;
 
     // 2. owner_reminders.rs:418-439 (raced CAS retry via RaceReminderHook on IncidentFeed!)
     let rem_inc = hold_incs[1];
@@ -2237,6 +2241,7 @@ async fn wave14_domain_jobs_rule_run_owner_reminders_monitor_pause_and_page_agai
         &|| false,
     )
     .await?;
+    on_their_way::finish().await;
 
     Ok(())
 }
@@ -2576,6 +2581,7 @@ async fn wave15_targeted_remaining_clusters_pg() -> TestResult {
             "Wave 15 Test Page",
         )
         .await?;
+    on_their_way::finish().await;
     assert!(tp_outcome.is_reached(), "tp_outcome={tp_outcome:?}");
 
     // 5. call_transcripts/removal.rs:414-424 (`logged_message`!) + call_transcripts/mod.rs:86-91 (`Debug`) + feed.rs:136-142!
@@ -2742,6 +2748,7 @@ async fn wave15_targeted_remaining_clusters_pg() -> TestResult {
         &|| false,
     )
     .await?;
+    on_their_way::finish().await;
     assert!(rep_gone.completed >= 3, "rep_gone={rep_gone:?}");
 
     Ok(())
@@ -2857,6 +2864,7 @@ async fn wave16_pg_triggers_oncall_pending_page_again_and_record_on_call_pg() ->
             "Generic Unbound Record Page",
         )
         .await?;
+    on_their_way::finish().await;
     assert!(generic_out.is_reached(), "generic_out={generic_out:?}");
     sqlx::query(r#"DROP TRIGGER IF EXISTS trg_w16_fail_push_log ON "PushNotificationLog""#)
         .execute(&pool)
@@ -3021,6 +3029,7 @@ async fn wave16_pg_triggers_oncall_pending_page_again_and_record_on_call_pg() ->
         &|| false,
     )
     .await?;
+    on_their_way::finish().await;
     assert!(rep_uocl_err.failed >= 4, "rep_uocl_err={rep_uocl_err:?}");
 
     // Also hit disableOnCallNotificationFallback=TRUE + failing UserOnCallLog UPDATE!
@@ -3041,6 +3050,7 @@ async fn wave16_pg_triggers_oncall_pending_page_again_and_record_on_call_pg() ->
         &|| false,
     )
     .await?;
+    on_their_way::finish().await;
     assert!(rep_nofb_err.failed >= 1);
     sqlx::query(
         r#"UPDATE "Project" SET "disableOnCallNotificationFallback" = FALSE WHERE "_id" = $1"#,
@@ -3090,6 +3100,7 @@ async fn wave16_pg_triggers_oncall_pending_page_again_and_record_on_call_pg() ->
         &|| false,
     )
     .await?;
+    on_their_way::finish().await;
     assert!(rep_tl_err.failed >= 3, "rep_tl_err={rep_tl_err:?}");
     sqlx::query(r#"DROP TRIGGER IF EXISTS trg_w16_fail_exec_tl_update ON "OnCallDutyPolicyExecutionLogTimeline""#)
         .execute(&pool)
@@ -3318,6 +3329,7 @@ async fn wave16_pg_triggers_oncall_pending_page_again_and_record_on_call_pg() ->
         &|| false,
     )
     .await?;
+    on_their_way::finish().await;
     assert!(pa_rep1.failed >= 1, "pa_rep1={pa_rep1:?}");
     sqlx::query(r#"DROP TRIGGER IF EXISTS trg_w16_fail_pa_ins ON "OnCallDutyPolicyExecutionLog""#)
         .execute(&pool)
@@ -3369,6 +3381,7 @@ async fn wave16_pg_triggers_oncall_pending_page_again_and_record_on_call_pg() ->
         &|| false,
     )
     .await?;
+    on_their_way::finish().await;
     assert!(pa_rep2.failed >= 2, "pa_rep2={pa_rep2:?}");
     sqlx::query(
         r#"DROP TRIGGER IF EXISTS trg_w16_fail_clock_stop ON "OnCallDutyPolicyExecutionLog""#,
@@ -3951,6 +3964,7 @@ async fn wave16_pg_triggers_lifecycle_ai_holds_backfill_handoff_reminders_and_tr
     };
     assert!(format!("{ep_deps:?}").contains("ExecutePendingDeps"));
     let ep_rep = execute_pending_runs(ep_deps, now, &|| false).await?;
+    on_their_way::finish().await;
     assert!(ep_rep.failed >= 2, "ep_rep={ep_rep:?}");
     sqlx::query(r#"DROP TRIGGER IF EXISTS trg_w16_fail_ep_upd ON "OnCallDutyPolicyExecutionLog""#)
         .execute(&pool)

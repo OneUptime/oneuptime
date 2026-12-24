@@ -14,9 +14,9 @@ pub use crate::probe_scheduling::{
 };
 use crate::probe_syslog_budgets::HeldBatch;
 use crate::probe_work::{
-    is_canonical_uuid, parse_uuid_list, PgProbeWorkStore, DEFAULT_NETWORK_DEVICE_POLL_FETCH_LIMIT,
-    GLOBAL_PROBE_PACKET_CAPTURE_MESSAGE, MAX_EXCLUDED_SCAN_IDS,
-    MAX_NETWORK_DEVICE_DIAGNOSTIC_CLAIM, MAX_RUNNING_PACKET_CAPTURE_IDS,
+    is_canonical_uuid, parse_uuid_list, DevicePollCapabilities, DiagnosticCapabilities,
+    PgProbeWorkStore, DEFAULT_NETWORK_DEVICE_POLL_FETCH_LIMIT, GLOBAL_PROBE_PACKET_CAPTURE_MESSAGE,
+    MAX_EXCLUDED_SCAN_IDS, MAX_NETWORK_DEVICE_DIAGNOSTIC_CLAIM, MAX_RUNNING_PACKET_CAPTURE_IDS,
     PACKET_CAPTURE_PROBE_CONCURRENCY,
 };
 use crate::secondary::LARGE_BODY_LIMIT;
@@ -60,6 +60,7 @@ use ou_monitor::probe_store::{
     claim_limit, monitors_due_header, read_synthetic_limit, reported_version_of,
     GlobalProbeRegistration, PgProbeStore, ProbeHeartbeat, ProbeStoreError, StoredProbe,
 };
+use ou_monitor::snmp_trap_queue;
 use ou_monitor::telemetry_monitor::extra_ingest_jobs;
 use ou_network_events::mark_network_event;
 use ou_runtime::app_metrics::telemetry_ingest::{self, IngestRoute};

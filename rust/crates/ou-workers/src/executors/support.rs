@@ -8,12 +8,15 @@
 //! write Node makes straight to the table (`getRepository().update`, a query
 //! of its own) is made straight to the table here too.
 
+use crate::consumers::accepted_batches::AcceptedBatchIngest;
 use crate::cron::HandlerError;
 use async_trait::async_trait;
 use ou_admin::health_findings::{InstallationHealthReport, PgInstallationHealthFindings};
 use ou_admin::health_history::HealthCheck;
 use ou_blob::{BlobBackendConfig, BlobError, BlobStore};
-use ou_cache::{AtomicCacheBackend, CacheBackend, PubSubBackend, ValkeyCacheBackend};
+use ou_cache::{
+    AtomicCacheBackend, CacheBackend, LocalCacheBackend, PubSubBackend, ValkeyCacheBackend,
+};
 use ou_config::{should_block_private_addresses, EnvSource};
 use ou_crypto::read_stored_value;
 use ou_db_ch::ClickHouseClient;
@@ -31,12 +34,20 @@ use ou_notifications::smtp_egress::EgressPolicy;
 use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
 use ou_notifications::workspace_user_groups::WorkspaceUserGroupSync;
 use ou_schema_ir::PgTableDescriptor;
+use ou_telemetry::OwnChanges;
 use sqlx::PgPool;
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 use uuid::Uuid;
+
+/// How much a process remembers as claimed where no shared cache is set.
+const LOCAL_CLAIMS: u64 = 100_000;
+
+/// Where things are claimed when no cache is shared: in this process, the only one.
+static PROCESS_CLAIMS: LazyLock<Arc<LocalCacheBackend>> =
+    LazyLock::new(|| Arc::new(LocalCacheBackend::new(LOCAL_CLAIMS)));
 
 /// Hook called by `RecordCreatedFollowUp` to evaluate on-call rules and start
 /// real `OnCallDutyPolicyExecutionLog` runs for a newly created `Incident`,
@@ -197,6 +208,9 @@ pub struct ExecutorDeps {
     /// Where telemetry a job reads itself is ingested: the server's own metrics ingest, which
     /// the server sets. None where it set none: such a job reads nothing it cannot hand on.
     pub telemetry_importer: Option<Arc<dyn TelemetryImporter>>,
+    /// What stores the batches a Node.js server had accepted and not yet stored, which the server
+    /// sets where it has the Valkey they wait in.
+    pub accepted_batches: Option<Arc<dyn AcceptedBatchIngest>>,
     /// Optional explicit [`BlobStore`] (e.g. injected in tests or server bootstrap). When
     /// `None`, [`Self::effective_blob_store`] resolves from `BLOB_STORE_BACKEND` /
     /// `BLOB_STORE_LOCAL_DIR` in [`Self::env`] if explicitly configured.
@@ -233,6 +247,7 @@ impl fmt::Debug for ExecutorDeps {
             .field("enterprise_features", &self.enterprise_features)
             .field("has_claims", &self.claims.is_some())
             .field("telemetry_importer", &self.telemetry_importer)
+            .field("accepted_batches", &self.accepted_batches)
             .field("has_blob_store", &self.blob_store.is_some())
             .finish_non_exhaustive()
     }
@@ -264,6 +279,7 @@ impl ExecutorDeps {
             claims: None,
             trial_gate: Arc::new(NothingHeldBack),
             telemetry_importer: None,
+            accepted_batches: None,
             blob_store: None,
         }
     }
@@ -298,6 +314,13 @@ impl ExecutorDeps {
     #[must_use]
     pub fn with_telemetry_importer(mut self, importer: Arc<dyn TelemetryImporter>) -> Self {
         self.telemetry_importer = Some(importer);
+        self
+    }
+
+    /// The same stores, handing `ingest` what a Node.js server had accepted and not yet stored.
+    #[must_use]
+    pub fn with_accepted_batches(mut self, ingest: Arc<dyn AcceptedBatchIngest>) -> Self {
+        self.accepted_batches = Some(ingest);
         self
     }
 
@@ -432,6 +455,21 @@ impl ExecutorDeps {
     pub fn with_claims(mut self, claims: Arc<dyn AtomicCacheBackend>) -> Self {
         self.claims = Some(claims);
         self
+    }
+
+    /// Where what only one server may do is claimed.
+    pub(crate) fn effective_claims(&self) -> Arc<dyn AtomicCacheBackend> {
+        match &self.claims {
+            Some(claims) => Arc::clone(claims),
+            None => PROCESS_CLAIMS.clone(),
+        }
+    }
+
+    /// Records what OneUptime itself changed; `None` without a ClickHouse to write it to.
+    pub(crate) fn own_changes(&self) -> Option<OwnChanges> {
+        let clickhouse = self.clickhouse.clone()?;
+        let claims = self.effective_claims();
+        Some(OwnChanges::new(self.pool.clone(), clickhouse, claims))
     }
 
     /// Returns the attached [`MailService`] or constructs one on demand from

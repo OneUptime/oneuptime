@@ -25,11 +25,14 @@ ou-config.workspace = true
 ou-crypto.workspace = true
 ou-db-pg.workspace = true
 ou-http-kit.workspace = true
+ou-jobs.workspace = true
 ou-kubectl-policy.workspace = true
 # Each resource's command policy, which its AI command allowlist's entries are held to
 # (resource_ai_access::allowlist).
 ou-resource-policy.workspace = true
 ou-markdown.workspace = true
+# What a probe's last check hides from the people who may read it (monitor_probe).
+ou-monitor-text.workspace = true
 ou-runtime.workspace = true
 ou-sandbox.workspace = true
 ou-schema-ir.workspace = true

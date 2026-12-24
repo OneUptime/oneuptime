@@ -1,11 +1,15 @@
 //! `POST /telemetry/llm/setup-check` (`LlmSetupCheckReader.ts` & `LlmSetupCheckApi.ts`).
 
-use super::llm_usage::{all_llm_usage_metric_names, normalize_llm_provider};
+use super::llm_usage::all_llm_usage_metric_names;
 use super::*;
 use crate::audit_log_access::interaction_props_for_caller;
 use crate::llm_conversations::read_call_content;
 use ou_db_pg::{DatabaseRequestType, RbacEngine};
 use ou_schema_ir::find_pg_table;
+use ou_telemetry::llm_calls::{
+    llm_provider_host_suffixes, llm_provider_hosts, llm_provider_name, llm_provider_of_address,
+    BEDROCK_HOST_PREFIX, BEDROCK_HOST_SUFFIX,
+};
 use sqlx::Row;
 
 const LLM_SETUP_CHECK_RECENT_DAYS: i64 = 7;
@@ -55,39 +59,6 @@ const LLM_INFERENCE_DETAILS_CONTENT_KEYS: &[&str] = &[
     "gen_ai.system_instructions",
 ];
 
-const LLM_PROVIDER_EXACT_HOSTS: &[(&str, &str)] = &[
-    ("api.openai.com", "openai"),
-    ("api.anthropic.com", "anthropic"),
-    ("generativelanguage.googleapis.com", "gcp.gemini"),
-    ("aiplatform.googleapis.com", "gcp.vertex_ai"),
-    ("api.mistral.ai", "mistral_ai"),
-    ("api.cohere.com", "cohere"),
-    ("api.cohere.ai", "cohere"),
-    ("api.groq.com", "groq"),
-    ("api.deepseek.com", "deepseek"),
-    ("api.x.ai", "x_ai"),
-    ("api.perplexity.ai", "perplexity"),
-    ("openrouter.ai", "openrouter"),
-];
-
-const AZURE_OPENAI_HOST_SUFFIXES: &[&str] = &[
-    ".openai.azure.com",
-    ".openai.azure.us",
-    ".openai.azure.cn",
-    ".cognitiveservices.azure.com",
-    ".cognitiveservices.azure.us",
-    ".cognitiveservices.azure.cn",
-    ".services.ai.azure.com",
-    ".services.ai.azure.us",
-];
-
-const AZURE_AI_INFERENCE_HOST_SUFFIXES: &[&str] =
-    &[".models.ai.azure.com", ".inference.ai.azure.com"];
-
-const VERTEX_AI_REGIONAL_HOST_SUFFIX: &str = "-aiplatform.googleapis.com";
-const BEDROCK_RUNTIME_HOST_PREFIX: &str = "bedrock-runtime";
-const AMAZON_HOST_SUFFIX: &str = ".amazonaws.com";
-
 fn metric_source_of(name: &str) -> &'static str {
     let lower = name.trim().to_ascii_lowercase();
     for &(prefix, source) in LLM_METRIC_SOURCE_PREFIXES {
@@ -96,34 +67,6 @@ fn metric_source_of(name: &str) -> &'static str {
         }
     }
     "genai"
-}
-
-fn llm_provider_of_host(host: &str) -> &'static str {
-    let h = host.trim().to_ascii_lowercase();
-    if h.is_empty() {
-        return "";
-    }
-    if AZURE_OPENAI_HOST_SUFFIXES.iter().any(|s| h.ends_with(s)) {
-        return "azure.ai.openai";
-    }
-    if AZURE_AI_INFERENCE_HOST_SUFFIXES
-        .iter()
-        .any(|s| h.ends_with(s))
-    {
-        return "azure.ai.inference";
-    }
-    for &(exact, provider) in LLM_PROVIDER_EXACT_HOSTS {
-        if h == exact {
-            return provider;
-        }
-    }
-    if h.ends_with(VERTEX_AI_REGIONAL_HOST_SUFFIX) {
-        return "gcp.vertex_ai";
-    }
-    if h.starts_with(BEDROCK_RUNTIME_HOST_PREFIX) && h.ends_with(AMAZON_HOST_SUFFIX) {
-        return "aws.bedrock";
-    }
-    ""
 }
 
 fn ms_to_iso(ms: i64) -> Option<String> {
@@ -336,10 +279,7 @@ fn build_uninstrumented_statement(
     now: DateTime<Utc>,
 ) -> Statement {
     let from = now - ChronoDuration::hours(LLM_SETUP_CHECK_UNINSTRUMENTED_HOURS);
-    let exact_hosts: Vec<String> = LLM_PROVIDER_EXACT_HOSTS
-        .iter()
-        .map(|(h, _)| (*h).to_string())
-        .collect();
+    let exact_hosts: Vec<String> = llm_provider_hosts().map(str::to_string).collect();
     let mut stmt = Statement::from_sql(
         "SELECT serviceId, host, count() AS calls FROM (\
          SELECT toString(primaryEntityId) AS serviceId, \
@@ -361,19 +301,15 @@ fn build_uninstrumented_statement(
     span_filter.append_to_statement(&mut stmt, "primaryEntityId");
     stmt.push_sql(") WHERE host IN ");
     stmt.push_text_array_param(&exact_hosts, ParamOptions::plain());
-    for suffix in AZURE_OPENAI_HOST_SUFFIXES
-        .iter()
-        .chain(AZURE_AI_INFERENCE_HOST_SUFFIXES.iter())
-        .chain(std::iter::once(&VERTEX_AI_REGIONAL_HOST_SUFFIX))
-    {
+    for suffix in llm_provider_host_suffixes() {
         stmt.push_sql(" OR endsWith(host, ");
         stmt.push_text_param(suffix, ParamOptions::plain());
         stmt.push_sql(")");
     }
     stmt.push_sql(" OR (startsWith(host, ");
-    stmt.push_text_param(BEDROCK_RUNTIME_HOST_PREFIX, ParamOptions::plain());
+    stmt.push_text_param(BEDROCK_HOST_PREFIX, ParamOptions::plain());
     stmt.push_sql(") AND endsWith(host, ");
-    stmt.push_text_param(AMAZON_HOST_SUFFIX, ParamOptions::plain());
+    stmt.push_text_param(BEDROCK_HOST_SUFFIX, ParamOptions::plain());
     stmt.push_sql(&format!(
         ")) GROUP BY serviceId, host ORDER BY calls DESC LIMIT {LLM_SETUP_CHECK_MAX_LIST}"
     ));
@@ -660,7 +596,7 @@ async fn build_apps_diagnostics_json(ctx: &AppsDiagnosticsCtx<'_>, rows: &[AppCa
             entry.1 = entry.1.max(row.newest_at_ms);
         }
         if row.calls_recently > 0 {
-            let norm_prov = normalize_llm_provider(&row.provider);
+            let norm_prov = llm_provider_name(&row.provider);
             *prov_map.entry(norm_prov).or_insert(0) += row.calls_recently;
         }
     }
@@ -705,9 +641,9 @@ async fn build_apps_diagnostics_json(ctx: &AppsDiagnosticsCtx<'_>, rows: &[AppCa
             .filter_map(Value::as_object)
             .filter_map(|o| {
                 let host = o.get("host").and_then(Value::as_str).unwrap_or("");
-                let provider = llm_provider_of_host(host);
+                let provider = llm_provider_of_address(host)?;
                 let calls = json_to_u64(o.get("calls"));
-                if provider.is_empty() || calls == 0 {
+                if calls == 0 {
                     return None;
                 }
                 Some(json!({
@@ -1050,21 +986,6 @@ mod tests {
         assert_eq!(metric_source_of("gemini_cli.tokens"), "gemini-cli");
         assert_eq!(metric_source_of("cursor.cost.usage"), "cursor");
         assert_eq!(metric_source_of("gen_ai.client.token.usage"), "genai");
-
-        assert_eq!(llm_provider_of_host("api.openai.com"), "openai");
-        assert_eq!(
-            llm_provider_of_host("myres.openai.azure.com"),
-            "azure.ai.openai"
-        );
-        assert_eq!(
-            llm_provider_of_host("us-central1-aiplatform.googleapis.com"),
-            "gcp.vertex_ai"
-        );
-        assert_eq!(
-            llm_provider_of_host("bedrock-runtime.us-east-1.amazonaws.com"),
-            "aws.bedrock"
-        );
-        assert_eq!(llm_provider_of_host("example.com"), "");
 
         let scrubbed =
             scrub_connection_error("401 failed with Bearer secret_abc123 and sk-live999");

@@ -1019,6 +1019,60 @@ async fn the_heartbeat_sweep_judges_each_monitor_on_its_last_request_as_node_doe
     Ok(())
 }
 
+/// Issue #17026: a heartbeat that does not come takes the network device down that its monitor
+/// speaks for, and has the device's site rolled up.
+#[tokio::test]
+async fn a_missed_heartbeat_takes_its_network_device_down() -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let (_store, state) = domain(&pool);
+    let project = seed_project(&pool, true).await?;
+    sqlx::query(r#"UPDATE "MonitorStatus" SET "isOfflineState" = NOT "isOperationalState""#)
+        .execute(&pool)
+        .await?;
+    let now = Utc::now();
+    let monitor = seed_monitor(&pool, project, &node_steps("heartbeat")?, UP).await?;
+    set_received(&pool, monitor, Some(now - ChronoDuration::seconds(150))).await?;
+    let site: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "NetworkSite" ("projectId", "name", "slug", "nextRollupDueAt", "version")
+           VALUES ($1, 'Berlin', 'berlin', now() + interval '12 hours', 1) RETURNING "_id""#,
+    )
+    .bind(project)
+    .fetch_one(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "NetworkDevice" ("projectId", "siteId", "name", "slug", "hostname",
+             "monitoringMethod", "monitorId", "currentMonitorStatusId", "isReachable", "version")
+           VALUES ($1, $2, 'Gateway', 'gateway', '10.0.0.1', 'Monitor', $3, $4, TRUE, 1)"#,
+    )
+    .bind(project)
+    .bind(site)
+    .bind(monitor)
+    .bind(id(UP))
+    .execute(&pool)
+    .await?;
+
+    let sweep = CheckHeartbeat::new(
+        pool.clone(),
+        core_evaluator(&pool, &state),
+        Arc::new(LocalCacheBackend::new(100)),
+        Arc::new(LocalCacheBackend::new(100)),
+    );
+    sweep
+        .sweep(&sweep_context(JobDeadline::none()), now)
+        .await?;
+
+    let shown: (Option<Uuid>, Option<bool>, bool) = sqlx::query_as(
+        r#"SELECT d."currentMonitorStatusId", d."isReachable", s."nextRollupDueAt" <= now()
+           FROM "NetworkDevice" d JOIN "NetworkSite" s ON s."_id" = d."siteId""#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(shown, (Some(id(DOWN)), Some(false), true));
+    Ok(())
+}
+
 /// Criteria that ask when a request came in another spelling (#16968), as the API and scripts
 /// have stored them, are judged as the ones the Dashboard stores.
 #[tokio::test]

@@ -13,9 +13,7 @@
 use crate::backup_engine::said;
 use crate::postgres_tools::get_postgres_major;
 use serde_json::{json, Map, Value};
-use sqlx::postgres::PgConnectOptions;
 use sqlx::{AssertSqlSafe, Connection, PgConnection, PgPool, Row};
-use std::sync::Arc;
 use std::time::Duration;
 
 /// How long the switch waits for the connections it ended to go.
@@ -85,7 +83,7 @@ fn quote_identifier(name: &str) -> String {
 /// The databases of the server OneUptime's pool is connected to.
 #[derive(Debug, Clone)]
 pub struct PostgresDatabases {
-    options: Arc<PgConnectOptions>,
+    pool: PgPool,
     live: String,
     /// The databases the switch and the new databases are made from: the first that opens.
     maintenance: [&'static str; 2],
@@ -97,7 +95,7 @@ impl PostgresDatabases {
         let options = pool.connect_options();
         let live = options.get_database().unwrap_or("postgres").to_string();
         Self {
-            options,
+            pool: pool.clone(),
             live,
             maintenance: MAINTENANCE_DATABASES,
         }
@@ -115,8 +113,10 @@ impl PostgresDatabases {
         &self.live
     }
 
+    /// As the pool connects now: its password may change while a backup or a restore runs.
     async fn connect(&self, database: &str) -> Result<PgConnection, sqlx::Error> {
-        PgConnection::connect_with(&self.options.as_ref().clone().database(database)).await
+        let options = self.pool.connect_options().as_ref().clone();
+        PgConnection::connect_with(&options.database(database)).await
     }
 
     /// The maintenance database: neither the live database nor a restored one, which may have

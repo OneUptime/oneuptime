@@ -12,6 +12,7 @@
 //!   Node's per-run refresh coalescing (concurrent refreshes for the same run collapse into one
 //!   follow-up pass).
 
+use crate::on_their_way;
 use crate::pg::pg_err;
 use crate::state::DomainError;
 use async_trait::async_trait;
@@ -25,12 +26,14 @@ use ou_db_pg::workspace_messaging::{
 };
 use ou_notifications::slack::{build_slack_blocks, SlackBlockInput, SlackClient};
 use ou_notifications::teams::{build_adaptive_card_v15, MicrosoftTeamsServiceUrl};
+use ou_runtime::job_places::WaitsOutside;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::Arc;
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{Arc, LazyLock};
 use std::time::Duration as StdDuration;
 use uuid::Uuid;
 
@@ -572,6 +575,7 @@ pub async fn refresh_on_call_policy_run_message_now(
                         &plain_text,
                         &built.blocks,
                     )
+                    .outside()
                     .await
                     .map(|_| ())
                     .map_err(|err| err.to_string())
@@ -613,6 +617,7 @@ pub async fn refresh_on_call_policy_run_message_now(
                     .bearer_auth(&auth_token)
                     .json(&activity)
                     .send()
+                    .outside()
                     .await
                 {
                     Ok(resp) if resp.status().is_success() => Ok(()),
@@ -705,11 +710,10 @@ pub struct OnCallWorkspaceMessaging {
     fallback: Arc<dyn WorkspaceMessaging>,
 }
 
-#[derive(Debug, Default)]
-struct CoalesceState {
-    in_flight: HashSet<String>,
-    rerun: HashSet<String>,
-}
+/// The runs whose message is being drawn again now, each with how it is to be drawn once more
+/// after that, when it was asked for meanwhile.
+static BEING_DRAWN: LazyLock<Mutex<HashMap<Uuid, Option<RunMessageRefresher>>>> =
+    LazyLock::new(Mutex::default);
 
 /// Draws the live Slack and Microsoft Teams message of an on-call run again in the background
 /// (`OnCallPolicyRunMessage.refresh`): it returns at once and never waits on a workspace, and
@@ -718,7 +722,6 @@ struct CoalesceState {
 pub struct RunMessageRefresher {
     pool: PgPool,
     config: RunMessageConfig,
-    state: Arc<Mutex<CoalesceState>>,
 }
 
 impl std::fmt::Debug for RunMessageRefresher {
@@ -732,11 +735,7 @@ impl std::fmt::Debug for RunMessageRefresher {
 impl RunMessageRefresher {
     /// A refresher reading `pool` and editing the messages as `config` says.
     pub fn new(pool: PgPool, config: RunMessageConfig) -> Self {
-        Self {
-            pool,
-            config,
-            state: Arc::new(Mutex::new(CoalesceState::default())),
-        }
+        Self { pool, config }
     }
 
     /// Draws the message of the run `execution_log_id` again, awaited.
@@ -750,45 +749,44 @@ impl RunMessageRefresher {
     /// Asks for the message of the run `execution_log_id` to be drawn again, in the
     /// background. Outside a Tokio runtime nothing is drawn.
     pub fn refresh(&self, execution_log_id: Uuid) {
-        let key = execution_log_id.to_string();
-        {
-            let mut guard = self.state.lock();
-            if guard.in_flight.contains(&key) {
-                guard.rerun.insert(key);
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        match BEING_DRAWN.lock().entry(execution_log_id) {
+            Entry::Occupied(mut once_more) => {
+                once_more.insert(Some(self.clone()));
                 return;
             }
-            guard.in_flight.insert(key.clone());
+            Entry::Vacant(first) => {
+                first.insert(None);
+            }
         }
-
-        let pool = self.pool.clone();
-        let config = self.config.clone();
-        let state = Arc::clone(&self.state);
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(async move {
-                loop {
-                    if let Err(err) =
-                        refresh_on_call_policy_run_message_now(&pool, execution_log_id, &config)
-                            .await
-                    {
-                        tracing::warn!(
-                            execution_log_id = %execution_log_id,
-                            error = %err,
-                            "Background OnCallPolicyRunMessage.refresh failed"
-                        );
-                    }
-                    let mut guard = state.lock();
-                    if guard.rerun.remove(&key) {
-                        continue;
-                    }
-                    guard.in_flight.remove(&key);
-                    break;
+        let first = self.clone();
+        on_their_way::draw(async move {
+            let mut next = Some(first);
+            while let Some(refresher) = next {
+                if let Err(err) = refresher.refresh_now(execution_log_id).await {
+                    tracing::warn!(
+                        execution_log_id = %execution_log_id,
+                        error = %err,
+                        "Background OnCallPolicyRunMessage.refresh failed"
+                    );
                 }
-            });
-        } else {
-            let mut guard = self.state.lock();
-            guard.in_flight.remove(&key);
-        }
+                let mut being_drawn = BEING_DRAWN.lock();
+                next = being_drawn
+                    .get_mut(&execution_log_id)
+                    .and_then(Option::take);
+                if next.is_none() {
+                    being_drawn.remove(&execution_log_id);
+                }
+            }
+        });
     }
+}
+
+/// Draws the message of a run again behind the job that moved it on.
+pub(super) fn refresh_in_background(pool: &PgPool, config: &RunMessageConfig, run_id: Uuid) {
+    RunMessageRefresher::new(pool.clone(), config.clone()).refresh(run_id);
 }
 
 impl std::fmt::Debug for OnCallWorkspaceMessaging {

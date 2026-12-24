@@ -17,6 +17,7 @@
 //! 6. `IncomingRequestIncidentGrouping` full lifecycle: per-key incident creation,
 //!    deduplication, partial recovery, and final recovery back to default status.
 
+use crate::silent_servers::look_for_silent_servers;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use fred::prelude::KeysInterface;
@@ -60,7 +61,7 @@ use ou_workers::catalog::{find_job_spec, DomainJobExecutor};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::{
     CronRunReport, InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder,
-    NoopBootMigrationHooks,
+    JobDeadline, NoopBootMigrationHooks,
 };
 use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OwnerNotificationDispatcher};
 use ou_workers::{JobProcessOutcome, PgQueueBackend, WorkerConfig, WorkerRuntime};
@@ -152,8 +153,8 @@ impl ModelHooks for RecordStateHooks {
 
 pub(super) struct SeededProject {
     pub(super) project_id: Uuid,
-    online_status_id: Uuid,
-    offline_status_id: Uuid,
+    pub(super) online_status_id: Uuid,
+    pub(super) offline_status_id: Uuid,
     incident_severity_id: Uuid,
     alert_severity_id: Uuid,
     incident_created_state_id: Uuid,
@@ -386,7 +387,7 @@ pub(super) async fn worker_of(
     Ok(runtime)
 }
 
-async fn seed_probe_row(
+pub(super) async fn seed_probe_row(
     pool: &PgPool,
     project_id: Uuid,
     name: &str,
@@ -420,7 +421,7 @@ async fn seed_probe_row(
     Ok(probe_id)
 }
 
-async fn attach_probe(
+pub(super) async fn attach_probe(
     pool: &PgPool,
     project_id: Uuid,
     monitor_id: Uuid,
@@ -497,6 +498,24 @@ pub(super) fn single_criteria_steps(
     })
 }
 
+/// What Node wrote for a project whose ids are of one digit each, for this project.
+pub(super) fn ids_of_project(
+    seeded: &SeededProject,
+    of_node: &Value,
+) -> Result<Value, serde_json::Error> {
+    let mut written = of_node.to_string();
+    for (digit, id) in [
+        ("1", seeded.online_status_id),
+        ("2", seeded.offline_status_id),
+        ("3", seeded.incident_severity_id),
+        ("4", seeded.alert_severity_id),
+    ] {
+        let of_digits = "xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx".replace('x', digit);
+        written = written.replace(&of_digits, &id.to_string());
+    }
+    serde_json::from_str(&written)
+}
+
 /// The steps of a monitor that one of Node's templates makes: its `config` under `config_key`,
 /// and its `criteria`, both written for a project whose ids are of one digit each.
 pub(super) fn steps_of_template(
@@ -504,17 +523,7 @@ pub(super) fn steps_of_template(
     config_key: &str,
     template: &Value,
 ) -> Result<Value, serde_json::Error> {
-    let mut criteria = template["criteria"].to_string();
-    for (digit, id) in [
-        ("1", seeded.online_status_id),
-        ("2", seeded.offline_status_id),
-        ("3", seeded.incident_severity_id),
-        ("4", seeded.alert_severity_id),
-    ] {
-        let of_template = "xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx".replace('x', digit);
-        criteria = criteria.replace(&of_template, &id.to_string());
-    }
-    let criteria: Value = serde_json::from_str(&criteria)?;
+    let criteria = ids_of_project(seeded, &template["criteria"])?;
     let mut step = json!({
         "id": "step",
         "monitorCriteria": {
@@ -2029,9 +2038,9 @@ async fn incoming_request_incident_grouping_lifecycle() -> TestResult {
                                         "autoResolveIncident": true
                                     }],
                                     "incidentGrouping": {
-                                        "groupByJSONPath": "$.requestBody.alerts[*].name",
-                                        "recoveryPath": "$.requestBody.alerts[*].status",
-                                        "recoveryValue": "resolved"
+                                        "groupByJSONPath": "requestBody.alerts[*].name",
+                                        "resolvedWhenJSONPath": "requestBody.alerts[*].status",
+                                        "resolvedWhenValue": "resolved"
                                     }
                                 }
                             }]
@@ -2312,7 +2321,7 @@ async fn set_next_check(
     Ok(())
 }
 
-async fn current_status(
+pub(super) async fn current_status(
     store: &Arc<InMemoryCoreStore>,
     monitor_id: Uuid,
 ) -> Result<String, Box<dyn Error + Send + Sync>> {
@@ -2708,10 +2717,11 @@ async fn every_job_that_judges_a_monitor_reads_criteria_written_another_way() ->
     // Servers and mailboxes that went silent.
     let is_offline = json!([{ "checkOn": "isOnline", "filterType": "false" }]);
     let server = stored(monitor_type::SERVER, is_offline, None).await?;
-    let swept = CheckServerOnlineStatusExecutor::new(pool.clone(), evaluator.clone())
-        .check_due_monitors(now, 10)
-        .await?;
-    assert_eq!(swept, 1);
+    let cache = Arc::new(LocalCacheBackend::new(100));
+    let silent_servers =
+        CheckServerOnlineStatusExecutor::new(pool.clone(), evaluator.clone(), cache.clone(), cache);
+    let swept = look_for_silent_servers(&silent_servers, JobDeadline::none()).await?;
+    assert_eq!(swept.records_processed, 1, "{}", swept.summary);
     let no_email = json!([{ "checkOn": "EmailReceived", "filterType": "not_recieved_in_minutes", "value": 5 }]);
     let mailbox = stored(monitor_type::INCOMING_EMAIL, no_email, None).await?;
     let spec = find_job_spec("IncomingEmailMonitor:CheckOnlineStatus", false)

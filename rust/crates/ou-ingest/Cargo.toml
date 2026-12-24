@@ -24,6 +24,7 @@ ou-config.workspace = true
 ou-crypto.workspace = true
 ou-db-ch.workspace = true
 ou-db-pg.workspace = true
+ou-domain-core = { version = "18.8.0", path = "../ou-domain-core" }
 ou-dsym.workspace = true
 ou-http-kit.workspace = true
 ou-jobs.workspace = true
@@ -57,6 +58,8 @@ bytes.workspace = true
 ou-model-hooks = { version = "18.8.0", path = "../ou-model-hooks", features = ["testing"] }
 ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
+# Its checks are judged from the request on.
+ou-probe.workspace = true
 ou-testkit.workspace = true
 # The worker runtime's metrics router is served beside the ingest's.
 ou-workers = { version = "18.8.0", path = "../ou-workers" }

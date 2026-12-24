@@ -33,6 +33,7 @@
 //!   incident descriptions, `MonitorEvaluationSummary` persisted on `MonitorLogV4`,
 //!   and `statusChangeLog` redacted via `to_stored_check`.
 
+use crate::silent_servers::look_for_silent_servers;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
 use ou_base_api::InMemoryAuthResolver;
@@ -71,6 +72,7 @@ use ou_monitor::telemetry_monitor::{
     ServerMonitorIngestJob, TelemetryMonitorEvaluator, TelemetryMonitorSweepExecutor,
     TELEMETRY_EVALUATION_QUEUE,
 };
+use ou_workers::execution::JobDeadline;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::error::Error;
@@ -692,6 +694,7 @@ async fn issue_14055_probe_secrets_network_hydration_step_gate_and_extended_cron
     let parent_site_id = Uuid::new_v4();
     let child_site_id = Uuid::new_v4();
     let cred_profile_id = Uuid::new_v4();
+    let parents_profile_id = Uuid::new_v4();
     let device_id = Uuid::new_v4();
 
     sqlx::query(
@@ -708,6 +711,16 @@ async fn issue_14055_probe_secrets_network_hydration_step_gate_and_extended_cron
     .bind("priv-secret-plain")
     .execute(&pool)
     .await?;
+    sqlx::query(
+        r#"INSERT INTO "NetworkSnmpCredentialProfile" (
+               "_id", "version", "projectId", "name", "snmpVersion", "snmpPort", "snmpCommunityString"
+           )
+           VALUES ($1, 1, $2, 'HQ SNMPv2c', 'V2c', 2161, 'hq-community')"#,
+    )
+    .bind(parents_profile_id)
+    .bind(seeded.project_id)
+    .execute(&pool)
+    .await?;
 
     sqlx::query(
         r#"INSERT INTO "NetworkSite" ("_id", "version", "projectId", "name", "slug", "healthRollupPolicy", "nextRollupDueAt", "offlineThresholdPercent", "snmpCredentialProfileId")
@@ -716,18 +729,19 @@ async fn issue_14055_probe_secrets_network_hydration_step_gate_and_extended_cron
     .bind(parent_site_id)
     .bind(seeded.project_id)
     .bind(format!("hq-{parent_site_id}"))
-    .bind(cred_profile_id)
+    .bind(parents_profile_id)
     .execute(&pool)
     .await?;
 
     sqlx::query(
-        r#"INSERT INTO "NetworkSite" ("_id", "version", "projectId", "name", "slug", "healthRollupPolicy", "nextRollupDueAt", "offlineThresholdPercent", "parentSiteId")
-           VALUES ($1, 1, $2, 'Floor-2', $3, 'AnyOffline', NOW(), 50, $4)"#,
+        r#"INSERT INTO "NetworkSite" ("_id", "version", "projectId", "name", "slug", "healthRollupPolicy", "nextRollupDueAt", "offlineThresholdPercent", "parentSiteId", "snmpCredentialProfileId")
+           VALUES ($1, 1, $2, 'Floor-2', $3, 'AnyOffline', NOW(), 50, $4, $5)"#,
     )
     .bind(child_site_id)
     .bind(seeded.project_id)
     .bind(format!("fl2-{child_site_id}"))
     .bind(parent_site_id)
+    .bind(cred_profile_id)
     .execute(&pool)
     .await?;
 
@@ -811,10 +825,10 @@ async fn issue_14055_probe_secrets_network_hydration_step_gate_and_extended_cron
         .ok_or("network device monitor should be claimed")?;
     let snmp_cfg = hydrated_net
         .pointer("/monitorSteps/value/monitorStepsInstanceArray/0/value/snmpMonitor")
-        .ok_or("snmpMonitor must be hydrated from parent site profile")?;
+        .ok_or("snmpMonitor must be hydrated from the profile of the device's own site")?;
     assert_eq!(snmp_cfg["hostname"], "10.10.0.1");
     assert_eq!(snmp_cfg["port"], 1161);
-    assert_eq!(snmp_cfg["snmpVersion"], "V3");
+    assert_eq!(snmp_cfg["snmpVersion"], "3");
     assert_eq!(snmp_cfg["snmpV3Auth"]["username"], "netops");
     assert_eq!(snmp_cfg["snmpV3Auth"]["authKey"], "auth-secret-plain");
     assert_eq!(snmp_cfg["snmpV3Auth"]["privKey"], "priv-secret-plain");
@@ -1391,12 +1405,15 @@ async fn issue_14050_telemetry_exceptions_formulas_promql_queued_sweep_and_monit
 }
 
 // ============================================================================
-// #14053 — Multi-Probe Body/Header Agreement with keepResponseContent = false
+// #14053 — Multi-Probe Body/Header Agreement, with and without keepResponseContent
 // ============================================================================
 
+/// Probes agree on what the site answered, which is kept as it came: readers of the last check
+/// see an address or a credential in it masked (#17162), the criteria do not.
 #[tokio::test]
-async fn issue_14053_multi_probe_body_header_agreement_with_keep_response_content_false(
+async fn issue_14053_multi_probe_body_header_agreement_whether_responses_are_kept_or_not(
 ) -> TestResult {
+    const BODY: &str = "scheduled maintenance: mail ops@example.com";
     let Some((_db, pool)) = fresh_pool().await? else {
         return Ok(());
     };
@@ -1443,7 +1460,7 @@ async fn issue_14053_multi_probe_body_header_agreement_with_keep_response_conten
                                     "changeMonitorStatus": true,
                                     "monitorStatusId": seeded.offline_status_id.to_string(),
                                     "filters": [
-                                        {"checkOn": "Response Body", "filterType": "Contains", "value": "maintenance"},
+                                        {"checkOn": "Response Body", "filterType": "Contains", "value": "mail ops@example.com"},
                                         {"checkOn": "Response Header Value", "filterType": "Contains", "value": "degraded"}
                                     ]
                                 }
@@ -1455,20 +1472,21 @@ async fn issue_14053_multi_probe_body_header_agreement_with_keep_response_conten
         }
     });
 
-    let monitor_id = insert_monitor(
-        &pool,
-        &store_mem,
-        &seeded,
-        "Redacted Multi-Probe API",
-        "API",
-        steps,
-        false,
-        Some(2),
-    )
-    .await?;
+    for keep_response_content in [false, true] {
+        let monitor_id = insert_monitor(
+            &pool,
+            &store_mem,
+            &seeded,
+            "Redacted Multi-Probe API",
+            "API",
+            steps.clone(),
+            keep_response_content,
+            Some(2),
+        )
+        .await?;
 
-    for pid in [probe_1, probe_2] {
-        sqlx::query(
+        for pid in [probe_1, probe_2] {
+            sqlx::query(
             r#"INSERT INTO "MonitorProbe" ("_id", "version", "projectId", "monitorId", "probeId", "isEnabled")
                VALUES ($1, 1, $2, $3, $4, true)"#,
         )
@@ -1478,63 +1496,78 @@ async fn issue_14053_multi_probe_body_header_agreement_with_keep_response_conten
         .bind(pid)
         .execute(&pool)
         .await?;
-    }
+        }
 
-    let now = Utc::now();
-    let r1 = evaluator
-        .evaluate_probe_response(
-            &json!({
-                "monitorId": monitor_id.to_string(),
-                "probeId": probe_1.to_string(),
-                "monitorStepId": "step-body-1",
-                "isOnline": true,
-                "responseCode": 200,
-                "responseBody": "scheduled maintenance in progress",
-                "responseHeaders": {"x-status": "degraded"},
-                "monitoredAt": now.to_rfc3339()
-            }),
-            now,
-        )
-        .await?;
-    assert!(
-        r1.status_changed_to.is_none(),
-        "only 1 of 2 probes reported so agreement must wait"
-    );
+        let now = Utc::now();
+        let r1 = evaluator
+            .evaluate_probe_response(
+                &json!({
+                    "monitorId": monitor_id.to_string(),
+                    "probeId": probe_1.to_string(),
+                    "monitorStepId": "step-body-1",
+                    "isOnline": true,
+                    "responseCode": 200,
+                    "responseBody": BODY,
+                    "responseHeaders": {"x-status": "degraded"},
+                    "monitoredAt": now.to_rfc3339()
+                }),
+                now,
+            )
+            .await?;
+        assert!(
+            r1.status_changed_to.is_none(),
+            "only 1 of 2 probes reported so agreement must wait"
+        );
 
-    let saved_log: Value = sqlx::query_scalar(
+        let saved_log: Value = sqlx::query_scalar(
         r#"SELECT "lastMonitoringLog" FROM "MonitorProbe" WHERE "monitorId" = $1 AND "probeId" = $2"#,
     )
     .bind(monitor_id)
     .bind(probe_1)
     .fetch_one(&pool)
     .await?;
-    assert!(saved_log.pointer("/step-body-1/responseBody").is_none());
-    assert!(saved_log.pointer("/step-body-1/responseHeaders").is_none());
+        assert_eq!(
+            saved_log.pointer("/step-body-1/responseBody"),
+            keep_response_content.then_some(&json!(BODY))
+        );
+        assert_eq!(
+            saved_log.pointer("/step-body-1/responseHeaders"),
+            keep_response_content.then_some(&json!({"x-status": "degraded"}))
+        );
 
-    let r2 = evaluator
-        .evaluate_probe_response(
-            &json!({
-                "monitorId": monitor_id.to_string(),
-                "probeId": probe_2.to_string(),
-                "monitorStepId": "step-body-1",
-                "isOnline": true,
-                "responseCode": 200,
-                "responseBody": "scheduled maintenance in progress",
-                "responseHeaders": {"x-status": "degraded"},
-                "monitoredAt": (now + ChronoDuration::seconds(5)).to_rfc3339()
-            }),
-            now + ChronoDuration::seconds(5),
-        )
-        .await?;
-    assert_eq!(
+        // Where responses are kept, the second probe reports to another server, which knows
+        // the first one's answer only from what is stored.
+        let another_server = build_evaluator(&pool, Arc::clone(&store_mem))?.0;
+        let evaluator = if keep_response_content {
+            &another_server
+        } else {
+            &evaluator
+        };
+        let r2 = evaluator
+            .evaluate_probe_response(
+                &json!({
+                    "monitorId": monitor_id.to_string(),
+                    "probeId": probe_2.to_string(),
+                    "monitorStepId": "step-body-1",
+                    "isOnline": true,
+                    "responseCode": 200,
+                    "responseBody": BODY,
+                    "responseHeaders": {"x-status": "degraded"},
+                    "monitoredAt": (now + ChronoDuration::seconds(5)).to_rfc3339()
+                }),
+                now + ChronoDuration::seconds(5),
+            )
+            .await?;
+        assert_eq!(
         r2.criteria_met_id.as_deref(),
         Some("crit-maint-body"),
-        "multi-probe body/header agreement must succeed with keepResponseContent=false"
+        "multi-probe body/header agreement must succeed with keepResponseContent={keep_response_content}"
     );
-    assert_eq!(
-        r2.status_changed_to.as_deref(),
-        Some(seeded.offline_status_id.to_string().as_str())
-    );
+        assert_eq!(
+            r2.status_changed_to.as_deref(),
+            Some(seeded.offline_status_id.to_string().as_str())
+        );
+    }
 
     Ok(())
 }
@@ -2232,9 +2265,17 @@ async fn issues_14141_and_14143_server_monitor_ingest_sweep_each_templates_and_b
     assert!(arrivals.contains_key(&server_fenced_id));
     assert!(!arrivals.contains_key(&server_stale_id));
 
-    let online_sweep = CheckServerOnlineStatusExecutor::new(pool.clone(), evaluator.clone());
-    let swept = online_sweep.check_due_monitors(now, 100).await?;
-    assert_eq!(swept, 1, "only truly silent server should be evaluated");
+    let online_sweep = CheckServerOnlineStatusExecutor::new(
+        pool.clone(),
+        evaluator.clone(),
+        Arc::new(LocalCacheBackend::new(1024)),
+        Arc::new(LocalCacheBackend::new(1024)),
+    );
+    let swept = look_for_silent_servers(&online_sweep, JobDeadline::none()).await?;
+    assert_eq!(
+        swept.records_processed, 1,
+        "only truly silent server should be evaluated"
+    );
 
     let stale_rec = store_mem
         .get_monitor(&server_stale_id.to_string())

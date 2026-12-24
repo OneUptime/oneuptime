@@ -424,6 +424,19 @@ of the three, and while OneUptime runs, a one-off container of the new app
 image asks, and the step stops `npm start` when that is the answer; any other
 answer is passed over.
 
+### `WaitForNodeQueues.test.js`
+
+`Scripts/Install/WaitForNodeQueues.js`, a step of `npm start` before anything is
+stopped. The releases written in Node.js keep their jobs in Valkey, and a job
+still queued when an update stopped them was lost (#16933). While such a
+release runs, the step asks it for its queues, in its own container
+(`Scripts/Install/NodeQueuesInAppContainer.js`), waits up to two minutes for
+them to empty, names those that are not and what becomes of their jobs, and at a
+terminal asks before it leaves any behind. A schedule's next run and a workflow
+that sleeps are not waited for, and with this release or none in the container
+nothing is said. Docker is faked; the script for the container runs for real,
+with a fake of that release's modules.
+
 ### `StopTurnedOffServices.test.js`
 
 `Scripts/Install/StopTurnedOffServices.js`, a step of `npm start` before

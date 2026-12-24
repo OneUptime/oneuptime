@@ -94,6 +94,18 @@ impl ScriptedModel {
             .collect()
     }
 
+    /// What its first call was told of `argument` of the tool `name`.
+    pub(crate) fn told_of(&self, name: &str, argument: &str) -> String {
+        let asked = self.asked.lock();
+        asked
+            .first()
+            .and_then(|first| first.tools.as_ref())
+            .and_then(|tools| tools.iter().find(|tool| tool.name == name))
+            .and_then(|tool| tool.input_schema["properties"][argument]["description"].as_str())
+            .unwrap_or_default()
+            .to_string()
+    }
+
     /// How many times the model was asked.
     pub(crate) fn times_asked(&self) -> usize {
         self.asked.lock().len()

@@ -6,9 +6,11 @@
 //! one, two and three questions as each instrumentation sends it.
 
 use chrono::Utc;
-use ou_telemetry::llm_calls::{read_call_content, LlmCallContent, LlmCallKind, LlmMessage};
+use ou_telemetry::llm_calls::{
+    read_call_content, LlmCallContent, LlmCallKind, LlmMessage, LlmToolRun,
+};
 use ou_telemetry::otlp_codec::{
-    span_to_row, AnyValue, KeyValue, OtlpSpan, OtlpSpanEvent, RowMaterializeContext,
+    span_to_row, AnyValue, KeyValue, OtlpResource, OtlpSpan, OtlpSpanEvent, RowMaterializeContext,
     ScalarEntityKeys, SpanItemV3,
 };
 use ou_telemetry::pipelines::{
@@ -16,6 +18,7 @@ use ou_telemetry::pipelines::{
     ScrubPatternType, ScrubRule, ScrubSidecars, SpanStatusMapping, TracePipeline,
     TracePipelineProcessor, TracePipelineService, TraceScrubRuleService,
 };
+use ou_testkit::on_a_server_thread;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
@@ -23,6 +26,9 @@ use std::collections::BTreeMap;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const NODE: &str = include_str!("../fixtures/node_llm_calls.json");
+/// The names under which Node's server, and the dashboard still, read an AI call.
+const CONVENTIONS: &str =
+    include_str!("../../../../../packages/Common/Types/Telemetry/LlmConventions.ts");
 
 #[derive(Deserialize)]
 struct NodeResults {
@@ -74,6 +80,15 @@ fn key_values(map: &Map<String, Value>) -> Vec<KeyValue> {
 
 /// The row ingest makes of a call sent with these attributes and events, before scrub rules.
 fn row_of(attributes: &Map<String, Value>, events: &[Value], status: i32) -> SpanItemV3 {
+    row_with_resource(attributes, &Map::new(), events, status)
+}
+
+fn row_with_resource(
+    attributes: &Map<String, Value>,
+    resource: &Map<String, Value>,
+    events: &[Value],
+    status: i32,
+) -> SpanItemV3 {
     let span = OtlpSpan {
         trace_id: "0af7651916cd43dd8448eb211c80319c".to_string(),
         span_id: "b7ad6b7169203331".to_string(),
@@ -107,7 +122,11 @@ fn row_of(attributes: &Map<String, Value>, events: &[Value], status: i32) -> Spa
         retention_days: 15,
         now: Utc::now(),
     };
-    let mut row = span_to_row(&span, None, None, &ctx);
+    let resource = OtlpResource {
+        attributes: key_values(resource),
+        dropped_attributes_count: 0,
+    };
+    let mut row = span_to_row(&span, Some(&resource), None, &ctx);
     LlmModelPriceService::enrich_span(&mut row, &[]);
     row
 }
@@ -249,6 +268,63 @@ fn the_conversation_page_reads_a_call_as_node_does() -> TestResult {
     Ok(())
 }
 
+/// A name is taken apart at its dots into a map for each of its parts. It is read on a thread with
+/// a server's stack, which parts without end would overflow: that ends the process.
+#[test]
+fn a_call_whose_answer_has_a_name_of_a_hundred_thousand_parts_is_stored() -> TestResult {
+    let parts = ".a".repeat(100_000);
+    let call = json!({
+        "gen_ai.operation.name": "chat",
+        "gen_ai.request.model": "gpt-4o",
+        "gen_ai.response.finish_reasons": ["length"],
+    });
+    let name = format!("gen_ai.output.messages{parts}");
+    let answer = json!([{ "role": "assistant", "content": "Your order", name: 1 }]);
+    let mut in_an_attribute = call.as_object().cloned().unwrap_or_default();
+    in_an_attribute.insert("gen_ai.output.messages".into(), json!(answer.to_string()));
+    let name = format!("message.message{parts}");
+    let choice = json!({
+        "name": "gen_ai.choice",
+        "attributes": { "message.content": "Your order", name: 1 },
+    });
+    let in_an_event = call.as_object().cloned().unwrap_or_default();
+    for (attributes, events) in [(in_an_attribute, vec![]), (in_an_event, vec![choice])] {
+        let issues = on_a_server_thread(move || {
+            let row = row_of(&attributes, &events, 1);
+            stored(&row, 1).0
+        })?;
+        assert_eq!(issues, vec!["cut_off"]);
+    }
+    Ok(())
+}
+
+/// A finish reason that is a text of a list that holds such a text, and so on: JSON reads each of
+/// them anew, so its own limit does not end them.
+#[test]
+fn a_call_whose_finish_reason_is_texts_in_texts_without_end_is_stored() -> TestResult {
+    let endless = (0..200).fold("content_filter".to_owned(), |inside, _| {
+        let written = inside.replace('\\', r"\u005c").replace('"', r"\u0022");
+        format!("{}\"{written}\"{}", "[".repeat(126), "]".repeat(126))
+    });
+    assert!(endless.len() < 300_000, "{} characters", endless.len());
+    let call = json!({
+        "gen_ai.operation.name": "chat",
+        "gen_ai.request.model": "gpt-4o",
+        "gen_ai.output.messages": r#"[{"role":"assistant","content":"Your order"}]"#,
+    });
+    for (key, value) in [
+        ("gen_ai.response.finish_reasons", json!([endless])),
+        ("gen_ai.response.finish_reason", json!(endless)),
+    ] {
+        let mut attributes = call.as_object().cloned().unwrap_or_default();
+        attributes.insert(key.into(), value);
+        attributes.insert("ai.response.finishReason".into(), json!(r#"[["length"]]"#));
+        let issues = on_a_server_thread(move || stored(&row_of(&attributes, &[], 1), 1).0)?;
+        assert_eq!(issues, vec!["cut_off"], "{key}");
+    }
+    Ok(())
+}
+
 #[test]
 fn what_a_call_did_is_decided_by_its_operation_first() -> TestResult {
     let node: NodeResults = serde_json::from_str(NODE)?;
@@ -265,6 +341,147 @@ fn what_a_call_did_is_decided_by_its_operation_first() -> TestResult {
     assert!(node.kinds.len() > 200);
     assert!(differences.is_empty(), "{}", differences.join("\n"));
     Ok(())
+}
+
+/// The attribute names in one of Node's lists, each alone on its line there.
+fn names_in(list: &str) -> Vec<String> {
+    let names: Vec<String> = CONVENTIONS
+        .split_once(&format!("export const {list}: Array<string> = ["))
+        .and_then(|(_, list)| list.split_once("];"))
+        .map_or("", |(list, _)| list)
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix('"')?.strip_suffix("\","))
+        .map(str::to_string)
+        .collect();
+    assert!(!names.is_empty(), "{list}");
+    names
+}
+
+#[test]
+fn whose_call_it_was_is_read_under_every_name_node_reads_and_the_first_decides() {
+    type Column = fn(SpanItemV3) -> Option<String>;
+    let columns: [(&str, Column); 3] = [
+        ("LlmUserIdBaseAttributeKeys", |row| row.llm_user_id),
+        ("LlmUserEmailBaseAttributeKeys", |row| row.llm_user_email),
+        ("LlmTeamBaseAttributeKeys", |row| row.llm_team),
+    ];
+    let model = || Map::from_iter([("gen_ai.request.model".to_string(), json!("gpt-4o"))]);
+    let named = |by: &str, names: &[String]| -> Map<String, Value> {
+        names
+            .iter()
+            .map(|name| (name.clone(), json!(format!("{name} of the {by}"))))
+            .collect()
+    };
+    for (list, column) in columns {
+        let names = names_in(list);
+        for (first, name) in names.iter().enumerate() {
+            let later = &names[first..];
+            let mut call = model();
+            call.extend(named("call", later));
+            let row = row_with_resource(&call, &named("resource", &names), &[], 1);
+            assert_eq!(column(row), Some(format!("{name} of the call")));
+            let row = row_with_resource(&model(), &named("resource", later), &[], 1);
+            assert_eq!(column(row), Some(format!("{name} of the resource")));
+        }
+    }
+
+    // The customer of an app that calls a model is nobody who spends.
+    let customer = names_in("LlmEndUserBaseAttributeKeys");
+    let mut call = model();
+    call.extend(named("call", &customer));
+    let row = row_with_resource(&call, &named("resource", &customer), &[], 1);
+    let nobody = (None, None, None);
+    assert_eq!((row.llm_user_id, row.llm_user_email, row.llm_team), nobody);
+}
+
+#[test]
+fn a_team_is_told_by_its_alias_where_no_other_name_of_it_is_sent() {
+    let team = |more: Value| {
+        let mut call = json!({
+            "gen_ai.request.model": "gpt-4o",
+            "litellm.metadata.user_api_key_team_alias": "Platform",
+        });
+        if let (Some(call), Some(more)) = (call.as_object_mut(), more.as_object()) {
+            call.extend(more.clone());
+        }
+        row_of_json(&call).llm_team
+    };
+    assert_eq!(team(json!({})).as_deref(), Some("Platform"));
+    let id = json!({ "litellm.metadata.user_api_key_team_id": "team-1" });
+    assert_eq!(team(id).as_deref(), Some("team-1"));
+}
+
+#[test]
+fn a_tool_run_is_read_under_every_name_node_reads() {
+    for name in names_in("LlmToolNameAttributeKeys") {
+        let row = row_of_json(&json!({ (name.as_str()): "weather" }));
+        assert_eq!(
+            (row.is_llm_span, row.llm_call_kind.as_str()),
+            (true, "tool"),
+            "{name}"
+        );
+        assert_eq!(row.llm_tool_name.as_deref(), Some("weather"), "{name}");
+    }
+    type Part = fn(LlmToolRun) -> String;
+    let parts: [(&str, Part); 3] = [
+        ("LlmToolCallIdAttributeKeys", |run| run.id),
+        ("LlmToolCallArgumentsAttributeKeys", |run| run.arguments),
+        ("LlmToolCallResultAttributeKeys", |run| run.result),
+    ];
+    for (list, part) in parts {
+        for name in names_in(list) {
+            let run = json!({ "ai.toolCall.name": "weather", (name.as_str()): "sent" });
+            let read = read_call_content(Some(&run), &[]).tool.map(part);
+            assert_eq!(read.as_deref(), Some("sent"), "{name}");
+        }
+    }
+}
+
+/// A library that calls Azure through OpenAI's own says "openai", and only the address it called
+/// tells them apart (#17435).
+#[test]
+fn a_call_is_filed_under_the_provider_it_went_to() {
+    for (reported, address, provider) in [
+        ("openai", "x.openai.azure.com", "azure.ai.openai"),
+        ("openai", "x.cognitiveservices.azure.com", "azure.ai.openai"),
+        ("OpenAI", "x.openai.azure.us:443", "azure.ai.openai"),
+        (
+            "openai",
+            "https://X.OpenAI.Azure.cn/openai/v1",
+            "azure.ai.openai",
+        ),
+        ("openai", "x.models.ai.azure.com", "azure.ai.inference"),
+        ("openai", "x.inference.ai.azure.com", "azure.ai.inference"),
+        ("anthropic", "x.services.ai.azure.com", "anthropic"),
+        (
+            "az.ai.inference",
+            "x.services.ai.azure.com",
+            "azure.ai.inference",
+        ),
+        ("openai", "openai.azure.com.example.org", "openai"),
+        ("openai", "api.openai.com", "openai"),
+        ("HuggingFace", "", "HuggingFace"),
+        ("Replicate", "", "Replicate"),
+        (" MyGateway ", "", "MyGateway"),
+        ("gemini", "", "gcp.gemini"),
+        ("mistral", "", "mistral_ai"),
+        ("xai", "", "x_ai"),
+        ("azure", "", "azure.ai.openai"),
+    ] {
+        for (system_key, address_key) in [
+            ("gen_ai.system", "server.address"),
+            ("gen_ai.provider.name", "gen_ai.openai.api_base"),
+        ] {
+            let row = row_of_json(&json!({
+                system_key: reported, address_key: address, "gen_ai.request.model": "a-model",
+            }));
+            assert_eq!(
+                row.llm_system.as_deref(),
+                Some(provider),
+                "{reported} at {address}"
+            );
+        }
+    }
 }
 
 /// A pipeline that gives every span of the attribute `outcome` the status its value names.

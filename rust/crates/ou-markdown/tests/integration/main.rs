@@ -26,6 +26,7 @@ mod markdown_data_urls_parity;
 mod markdown_image_size;
 mod markdown_video;
 mod message_fit;
+mod nested_images;
 mod over_long_text;
 mod over_long_text_link_texts;
 mod slack_fit;

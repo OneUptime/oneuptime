@@ -37,7 +37,7 @@ pub(super) use axum::http::{header, StatusCode};
 pub(super) use axum::response::{IntoResponse, Response};
 pub(super) use axum::routing::{get, post, put};
 pub(super) use axum::{Json, Router};
-pub(super) use chrono::{Duration as ChronoDuration, SecondsFormat, Utc};
+pub(super) use chrono::{Duration as ChronoDuration, NaiveDateTime, SecondsFormat, Utc};
 pub(super) use ou_db_ch::{
     count_in_answer, format_clickhouse_datetime, is_distribution_point_type,
     is_mutable_metric_name, parse_datetime_value, to_array_text, AggregateRequest,

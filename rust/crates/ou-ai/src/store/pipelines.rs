@@ -1583,8 +1583,9 @@ pub trait AiPipelineStore: Send + Sync + fmt::Debug {
     /// Loads a non-deleted `"AIAgent"` credential record by ID for constant-time key verification.
     async fn get_ai_agent(&self, ai_agent_id: &str) -> Result<Option<AiAgentRecord>, DbError>;
 
-    /// Loads a code-fix-eligible `"Runner"` credential record by ID (excluding Kubernetes-agent
-    /// runners and Runners whose `canRunCodeFixes` / `takesCodeFixes` is turned off).
+    /// Loads the credential record of a `"Runner"` that may do code fixes by its ID: a global one
+    /// a master admin did not turn them off for (`canRunCodeFixes`), or a project's own that a
+    /// code repository works on; never the Kubernetes agent's.
     async fn get_runner_for_code_fix(
         &self,
         runner_id: &str,

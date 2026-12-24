@@ -1,0 +1,160 @@
+//! The clock of a policy that pages again (`acknowledgementTimeoutInMinutes`): since when the
+//! record it paged about is acknowledged, and by whom (`OnCallAcknowledgementTimeout`).
+
+use crate::pg::pg_err;
+use crate::policy_runs::execute_pending::{
+    read_record_lifecycle_state, PendingRecordKind, RecordLifecycleState,
+};
+use crate::policy_runs::page_again::ON_CALL_ACKNOWLEDGEMENT_TIMEOUT_MAX_PAGES_AGAIN;
+use crate::rules::load_state_definitions;
+use crate::state::{is_acknowledged_among, DomainError};
+use chrono::{DateTime, Utc};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+/// Starts the clock of every policy that paged about a record acknowledged at `at`
+/// (`startClocksOfRecord`), on the policy's latest run about it.
+pub(crate) async fn start_clocks_of_record(
+    pool: &PgPool,
+    project_id: Uuid,
+    kind: PendingRecordKind,
+    record_id: Uuid,
+    at: DateTime<Utc>,
+) -> Result<(), DomainError> {
+    start_clocks(pool, project_id, (kind, record_id), None, at).await
+}
+
+/// Starts a policy's clock again as somebody answers their page of its run at `at`
+/// (`onPageAcknowledged`): when the run is the policy's latest about the record, and the record
+/// is acknowledged and not resolved.
+pub(crate) async fn start_clock_of_answered_run(
+    pool: &PgPool,
+    run_id: Uuid,
+    at: DateTime<Utc>,
+) -> Result<(), DomainError> {
+    let run: Option<AnsweredRunRow> = sqlx::query_as(
+        r#"SELECT "projectId", "triggeredByIncidentId", "triggeredByAlertId",
+                  "triggeredByIncidentEpisodeId", "triggeredByAlertEpisodeId"
+           FROM "OnCallDutyPolicyExecutionLog"
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(run_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(pg_err("acknowledgement_clocks"))?;
+    let Some((project_id, incident, alert, incident_episode, alert_episode)) = run else {
+        return Ok(());
+    };
+    let record = [
+        (PendingRecordKind::Incident, incident),
+        (PendingRecordKind::Alert, alert),
+        (PendingRecordKind::IncidentEpisode, incident_episode),
+        (PendingRecordKind::AlertEpisode, alert_episode),
+    ]
+    .into_iter()
+    .find_map(|(kind, id)| Some((kind, id?)));
+    let Some((kind, record_id)) = record else {
+        return Ok(());
+    };
+    match read_record_lifecycle_state(pool, project_id, kind, record_id).await? {
+        RecordLifecycleState::Acknowledged => {
+            start_clocks(pool, project_id, (kind, record_id), Some(run_id), at).await
+        }
+        _ => Ok(()),
+    }
+}
+
+/// A run's project, and the record it pages about: an incident, an alert, or an episode of
+/// either.
+type AnsweredRunRow = (Uuid, Option<Uuid>, Option<Uuid>, Option<Uuid>, Option<Uuid>);
+
+/// Starts the clock of each policy on its latest run about the record - only when that is
+/// `only_on_run_id`, when given - and stops the clocks of its other runs, so that each policy
+/// pages again once. A policy that paged again as often as it may has none, and an observer's
+/// page never has.
+async fn start_clocks(
+    pool: &PgPool,
+    project_id: Uuid,
+    (kind, record_id): (PendingRecordKind, Uuid),
+    only_on_run_id: Option<Uuid>,
+    at: DateTime<Utc>,
+) -> Result<(), DomainError> {
+    let column = kind.run_column();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"UPDATE "OnCallDutyPolicyExecutionLog" AS run
+           SET "acknowledgementTimeoutStartedAt" = CASE WHEN run."_id" = policy.latest THEN $3 END,
+               "version" = run."version" + 1,
+               "updatedAt" = now()
+           FROM (
+               SELECT log."onCallDutyPolicyId" AS id,
+                      (ARRAY_AGG(log."_id" ORDER BY log."createdAt" DESC, log."_id" DESC))[1] AS latest
+               FROM "OnCallDutyPolicyExecutionLog" log
+               JOIN "OnCallDutyPolicy" pol ON pol."_id" = log."onCallDutyPolicyId"
+               WHERE log."projectId" = $1 AND log."{column}" = $2 AND log."deletedAt" IS NULL
+                 AND COALESCE(log."isObserverPage", FALSE) = FALSE
+                 AND pol."deletedAt" IS NULL AND COALESCE(pol."isArchived", FALSE) = FALSE
+                 AND pol."acknowledgementTimeoutInMinutes" > 0
+               GROUP BY log."onCallDutyPolicyId"
+               HAVING COALESCE(MAX(log."pageAgainNumber"), 0) < $4
+           ) AS policy
+           WHERE run."onCallDutyPolicyId" = policy.id
+             AND ($5::uuid IS NULL OR policy.latest = $5)
+             AND run."projectId" = $1 AND run."{column}" = $2 AND run."deletedAt" IS NULL
+             AND COALESCE(run."isObserverPage", FALSE) = FALSE
+             AND (run."_id" = policy.latest OR run."acknowledgementTimeoutStartedAt" IS NOT NULL)"#
+    )))
+    .bind(project_id)
+    .bind(record_id)
+    .bind(at)
+    .bind(ON_CALL_ACKNOWLEDGEMENT_TIMEOUT_MAX_PAGES_AGAIN)
+    .bind(only_on_run_id)
+    .execute(pool)
+    .await
+    .map_err(pg_err("acknowledgement_clocks"))?;
+    Ok(())
+}
+
+/// Who acknowledged a record last, by its state timeline (`readAcknowledger`): who moved it to
+/// a state that counts as acknowledged from one that does not. Moving on from there, to a state
+/// the project made itself, is no new acknowledgement. `None` when nobody did by name: an API
+/// key, a workflow.
+pub(crate) async fn read_acknowledger(
+    pool: &PgPool,
+    project_id: Uuid,
+    kind: PendingRecordKind,
+    record_id: Uuid,
+) -> Result<Option<Uuid>, DomainError> {
+    let (timeline, record_column, state_column) = match kind {
+        PendingRecordKind::Incident => ("IncidentStateTimeline", "incidentId", "incidentStateId"),
+        PendingRecordKind::Alert => ("AlertStateTimeline", "alertId", "alertStateId"),
+        PendingRecordKind::IncidentEpisode => (
+            "IncidentEpisodeStateTimeline",
+            "incidentEpisodeId",
+            "incidentStateId",
+        ),
+        PendingRecordKind::AlertEpisode => (
+            "AlertEpisodeStateTimeline",
+            "alertEpisodeId",
+            "alertStateId",
+        ),
+    };
+    let states = load_state_definitions(pool, kind.state_table(), project_id).await?;
+    let latest_first: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "{state_column}", "createdByUserId" FROM "{timeline}"
+               WHERE "{record_column}" = $1 AND "startsAt" IS NOT NULL AND "deletedAt" IS NULL
+               ORDER BY "startsAt" DESC, "createdAt" DESC"#
+    )))
+    .bind(record_id)
+    .fetch_all(pool)
+    .await
+    .map_err(pg_err("acknowledgement_clocks"))?;
+    let is_acknowledged = |(state_id, _): &&(Uuid, Option<Uuid>)| {
+        is_acknowledged_among(&states, &state_id.to_string())
+    };
+    Ok(latest_first
+        .iter()
+        .skip_while(|row| !is_acknowledged(row))
+        .take_while(is_acknowledged)
+        .last()
+        .and_then(|(_, by_user_id)| *by_user_id))
+}

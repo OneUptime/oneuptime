@@ -98,403 +98,24 @@ pub struct LogPipeline {
     pub processors: Vec<LogPipelineProcessor>,
 }
 
-/// Optional type coercion declared on a Grok capture (`%{PATTERN:field:type}`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GrokFieldType {
-    /// Keep captured text as-is.
-    String,
-    /// Normalize integer text (parsed as `i64`).
-    Int,
-    /// Normalize float text (parsed as `f64`).
-    Float,
-    /// Normalize boolean text (`true`/`false`).
-    Boolean,
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct GrokCaptureSpec {
-    pub(super) synthetic_group: String,
-    pub(super) field_name: String,
-    pub(super) field_type: GrokFieldType,
-}
-
-/// Pre-compiled Grok pattern using linear-time `regex-automata`, supporting all
-/// 64 Node `GrokPatterns`, recursive macro expansion, typed captures (`:int`, `:float`,
-/// `:boolean`, `:string`), duplicate field names, and special field characters (`-`, `.`, `@`).
-#[derive(Debug)]
-pub struct CompiledGrok {
-    pub(super) regex: Regex,
-    pub(super) captures: Vec<GrokCaptureSpec>,
-    pub(super) group_names: Vec<String>,
-}
-
-impl CompiledGrok {
-    /// Extracted field names declared by this pattern.
-    pub fn group_names(&self) -> &[String] {
-        &self.group_names
-    }
-
-    /// Executes this compiled Grok pattern against `input` and returns extracted
-    /// `(field_name, value)` pairs.
-    pub fn extract(&self, input: &str) -> Option<Vec<(String, String)>> {
-        let mut caps = self.regex.create_captures();
-        self.regex.captures(input, &mut caps);
-        if !caps.is_match() {
-            return None;
-        }
-        let mut out: Vec<(String, String)> = Vec::new();
-        for spec in &self.captures {
-            let Some(span) = caps.get_group_by_name(&spec.synthetic_group) else {
-                continue;
-            };
-            let raw = &input[span.start..span.end];
-            let coerced = match spec.field_type {
-                GrokFieldType::String => raw.to_string(),
-                GrokFieldType::Int => raw
-                    .trim()
-                    .parse::<i64>()
-                    .map(|n| n.to_string())
-                    .unwrap_or_else(|_| raw.to_string()),
-                GrokFieldType::Float => raw
-                    .trim()
-                    .parse::<f64>()
-                    .ok()
-                    .filter(|n| n.is_finite())
-                    .map(|n| n.to_string())
-                    .unwrap_or_else(|| raw.to_string()),
-                GrokFieldType::Boolean => match raw.trim().to_ascii_lowercase().as_str() {
-                    "true" | "1" | "yes" => "true".to_string(),
-                    "false" | "0" | "no" => "false".to_string(),
-                    _ => raw.to_string(),
-                },
-            };
-            if let Some(existing) = out.iter_mut().find(|(k, _)| k == &spec.field_name) {
-                existing.1 = coerced;
-            } else {
-                out.push((spec.field_name.clone(), coerced));
-            }
-        }
-        Some(out)
-    }
-}
-
-pub(super) const MAX_GROK_EXPANSION_DEPTH: usize = 16;
-pub(super) const MAX_CACHED_GROK_PATTERNS: usize = 2048;
 pub(super) const MAX_CACHED_FILTER_EXPRESSIONS: usize = 2048;
 
-pub(super) fn expand_grok_recursive(
-    pattern: &str,
-    depth: usize,
-    captures: &mut Vec<GrokCaptureSpec>,
-    group_names: &mut Vec<String>,
-) -> Result<String, String> {
-    if depth > MAX_GROK_EXPANSION_DEPTH {
-        return Err("Grok pattern exceeds maximum macro nesting depth.".to_string());
-    }
-    let mut expanded = String::with_capacity(pattern.len().saturating_mul(2));
-    let bytes = pattern.as_bytes();
-    let mut i = 0usize;
+pub(super) type CompiledFilterCache = Mutex<HashMap<String, Arc<CompiledFilter>>>;
 
-    while i < bytes.len() {
-        if bytes[i] == b'%' && bytes.get(i + 1) == Some(&b'{') {
-            let Some(rel_end) = pattern[i + 2..].find('}') else {
-                return Err("Unterminated Grok macro `%{...` (missing `}`).".to_string());
-            };
-            let token = &pattern[i + 2..i + 2 + rel_end];
-            let mut parts = token.split(':');
-            let macro_name = parts.next().unwrap_or("").trim();
-            let field_name = parts.next().map(str::trim).filter(|s| !s.is_empty());
-            let type_name = parts.next().map(str::trim).filter(|s| !s.is_empty());
-            if parts.next().is_some() {
-                return Err(format!(
-                    "Invalid Grok token `%{{{token}}}`: too many `:` segments."
-                ));
-            }
-
-            if let Some(fname) = field_name {
-                if fname.chars().any(char::is_whitespace) {
-                    return Err(format!(
-                        "Invalid Grok capture name `{fname}`: field names cannot contain whitespace."
-                    ));
-                }
-            }
-
-            let field_type = match type_name {
-                None | Some("string") => GrokFieldType::String,
-                Some("int") => GrokFieldType::Int,
-                Some("float") => GrokFieldType::Float,
-                Some("boolean") | Some("bool") => GrokFieldType::Boolean,
-                Some(other) => {
-                    return Err(format!(
-                        "Unsupported Grok type coercion `{other}` in `%{{{token}}}` (expected string, int, float, or boolean)."
-                    ));
-                }
-            };
-
-            let raw_sub = grok_macro_pattern(macro_name)
-                .ok_or_else(|| format!("Unknown Grok pattern `%{macro_name}`."))?;
-            let expanded_sub = expand_grok_recursive(raw_sub, depth + 1, captures, group_names)?;
-
-            if let Some(name) = field_name {
-                let synthetic = format!("__g{}", captures.len());
-                expanded.push_str(&format!("(?P<{synthetic}>{expanded_sub})"));
-                captures.push(GrokCaptureSpec {
-                    synthetic_group: synthetic,
-                    field_name: name.to_string(),
-                    field_type,
-                });
-                if !group_names.iter().any(|g| g == name) {
-                    group_names.push(name.to_string());
-                }
-            } else {
-                expanded.push_str(&format!("(?:{expanded_sub})"));
-            }
-            i = i + 2 + rel_end + 1;
-            continue;
-        }
-        let ch_start = i;
-        i += 1;
-        while i < bytes.len() && !pattern.is_char_boundary(i) {
-            i += 1;
-        }
-        expanded.push_str(&pattern[ch_start..i]);
-    }
-    Ok(expanded)
-}
-
-/// Expands and compiles a Grok pattern into a linear-time `regex-automata` pattern,
-/// returning a descriptive error when any macro is unknown or the resulting regex is invalid.
-pub fn compile_grok_pattern_checked(pattern: &str) -> Result<CompiledGrok, String> {
-    let trimmed = pattern.trim();
-    if trimmed.is_empty() {
-        return Err("Grok pattern cannot be empty.".to_string());
-    }
-    let mut captures = Vec::new();
-    let mut group_names = Vec::new();
-    let expanded = expand_grok_recursive(trimmed, 0, &mut captures, &mut group_names)?;
-    let regex =
-        Regex::new(&expanded).map_err(|e| format!("Invalid Grok regular expression: {e}"))?;
-    Ok(CompiledGrok {
-        regex,
-        captures,
-        group_names,
-    })
-}
-
-/// Expands standard Grok macros (`%{TYPE:name}` / `%{TYPE:name:type}`) into a
-/// linear-time `regex-automata` pattern.
-pub fn compile_grok_pattern(pattern: &str) -> Option<CompiledGrok> {
-    compile_grok_pattern_checked(pattern).ok()
-}
-
-pub(super) fn compiled_grok_cached(pattern: &str) -> Option<Arc<CompiledGrok>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, Option<Arc<CompiledGrok>>>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(hit) = cache.lock().get(pattern) {
-        return hit.clone();
-    }
-    let compiled = compile_grok_pattern(pattern).map(Arc::new);
-    let mut guard = cache.lock();
-    if guard.len() >= MAX_CACHED_GROK_PATTERNS {
-        guard.clear();
-    }
-    guard.insert(pattern.to_string(), compiled.clone());
-    compiled
-}
-
-pub(super) type CompiledFilterCache = Mutex<HashMap<(bool, String), Arc<CompiledFilter>>>;
-
-pub(super) fn compiled_filter_cached(
-    query: &str,
-    empty_query_matches: bool,
-) -> Arc<CompiledFilter> {
+/// A pipeline's or a category's conditions; one without any takes every record.
+pub(super) fn compiled_filter_cached(query: &str) -> Arc<CompiledFilter> {
     static CACHE: OnceLock<CompiledFilterCache> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let key = (empty_query_matches, query.to_string());
-    if let Some(hit) = cache.lock().get(&key) {
+    if let Some(hit) = cache.lock().get(query) {
         return Arc::clone(hit);
     }
-    let compiled = Arc::new(compile_filter(query, empty_query_matches));
+    let compiled = Arc::new(compile_filter(query, true));
     let mut guard = cache.lock();
     if guard.len() >= MAX_CACHED_FILTER_EXPRESSIONS {
         guard.clear();
     }
-    guard.insert(key, Arc::clone(&compiled));
+    guard.insert(query.to_string(), Arc::clone(&compiled));
     compiled
-}
-
-/// Returns all supported built-in Grok pattern names, sorted alphabetically.
-pub fn grok_pattern_names() -> Vec<&'static str> {
-    let mut names = vec![
-        "BASE10NUM",
-        "BASE16NUM",
-        "CISCOMAC",
-        "COMBINEDAPACHELOG",
-        "COMMONAPACHELOG",
-        "COMMONMAC",
-        "DATA",
-        "DATE",
-        "DATESTAMP",
-        "DATE_EU",
-        "DATE_US",
-        "DAY",
-        "EMAILADDRESS",
-        "EMAILLOCALPART",
-        "GREEDYDATA",
-        "HOSTNAME",
-        "HOSTPORT",
-        "HOUR",
-        "HTTPDATE",
-        "HTTPMETHOD",
-        "INT",
-        "IP",
-        "IPORHOST",
-        "IPV4",
-        "IPV6",
-        "ISO8601_TIMEZONE",
-        "JAVACLASS",
-        "LOGLEVEL",
-        "MAC",
-        "MINUTE",
-        "MONTH",
-        "MONTHDAY",
-        "MONTHNUM",
-        "MONTHNUM2",
-        "NONNEGINT",
-        "NOTSPACE",
-        "NUMBER",
-        "PATH",
-        "POSINT",
-        "PROG",
-        "QS",
-        "QUOTEDSTRING",
-        "SECOND",
-        "SPACE",
-        "SYSLOGBASE",
-        "SYSLOGFACILITY",
-        "SYSLOGPROG",
-        "SYSLOGTIMESTAMP",
-        "TIME",
-        "TIMESTAMP_ISO8601",
-        "TZ",
-        "UNIXPATH",
-        "URI",
-        "URIHOST",
-        "URIPARAM",
-        "URIPATH",
-        "URIPATHPARAM",
-        "URIPROTO",
-        "USER",
-        "USERNAME",
-        "UUID",
-        "WINDOWSMAC",
-        "WINPATH",
-        "WORD",
-        "YEAR",
-    ];
-    names.sort_unstable();
-    names
-}
-
-/// Full 64-pattern Node `GrokPatterns.ts` catalog plus `HTTPMETHOD`.
-pub(super) fn grok_macro_pattern(name: &str) -> Option<&'static str> {
-    match name {
-        // Primitives
-        "USERNAME" => Some(r"[a-zA-Z0-9._-]+"),
-        "USER" => Some(r"%{USERNAME}"),
-        "INT" => Some(r"(?:[+-]?(?:[0-9]+))"),
-        "BASE10NUM" => Some(r"(?:[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+))"),
-        "NUMBER" => Some(r"(?:%{BASE10NUM})"),
-        "BASE16NUM" => Some(r"(?:0[xX])?(?:[0-9A-Fa-f]+)"),
-        "POSINT" => Some(r"\b(?:[1-9][0-9]*)\b"),
-        "NONNEGINT" => Some(r"\b(?:[0-9]+)\b"),
-        "WORD" => Some(r"(?-u:\b\w+\b)"),
-        "NOTSPACE" => Some(r"\S+"),
-        "SPACE" => Some(r"\s*"),
-        "DATA" => Some(r".*?"),
-        "GREEDYDATA" => Some(r".*"),
-        "QUOTEDSTRING" => Some(r#"(?:"(?:\\.|[^\\"])*"|'(?:\\.|[^\\'])*')"#),
-        "QS" => Some(r"%{QUOTEDSTRING}"),
-        "UUID" => Some(r"[A-Fa-f0-9]{8}-(?:[A-Fa-f0-9]{4}-){3}[A-Fa-f0-9]{12}"),
-
-        // Network
-        "IPV4" => Some(
-            r"\b(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\b",
-        ),
-        "IPV6" => Some(
-            r"(?:::(?:[Ff]{4}(?::0{1,4})?:)?%{IPV4}|(?:[0-9A-Fa-f]{1,4}:){1,4}:%{IPV4}|(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}|[0-9A-Fa-f]{1,4}:(?::[0-9A-Fa-f]{1,4}){1,6}|(?:[0-9A-Fa-f]{1,4}:){1,2}(?::[0-9A-Fa-f]{1,4}){1,5}|(?:[0-9A-Fa-f]{1,4}:){1,3}(?::[0-9A-Fa-f]{1,4}){1,4}|(?:[0-9A-Fa-f]{1,4}:){1,4}(?::[0-9A-Fa-f]{1,4}){1,3}|(?:[0-9A-Fa-f]{1,4}:){1,5}(?::[0-9A-Fa-f]{1,4}){1,2}|(?:[0-9A-Fa-f]{1,4}:){1,6}:[0-9A-Fa-f]{1,4}|(?:[0-9A-Fa-f]{1,4}:){1,7}:|:(?:(?::[0-9A-Fa-f]{1,4}){1,7}|:))",
-        ),
-        "IP" => Some(r"(?:%{IPV6}|%{IPV4})"),
-        "HOSTNAME" => {
-            Some(r"\b(?:[0-9A-Za-z][0-9A-Za-z-]{0,62})(?:\.(?:[0-9A-Za-z][0-9A-Za-z-]{0,62}))*\.?")
-        }
-        "IPORHOST" => Some(r"(?:%{IP}|%{HOSTNAME})"),
-        "HOSTPORT" => Some(r"%{IPORHOST}:%{POSINT}"),
-        "COMMONMAC" => Some(r"(?:(?:[A-Fa-f0-9]{2}:){5}[A-Fa-f0-9]{2})"),
-        "CISCOMAC" => Some(r"(?:(?:[A-Fa-f0-9]{4}\.){2}[A-Fa-f0-9]{4})"),
-        "WINDOWSMAC" => Some(r"(?:(?:[A-Fa-f0-9]{2}-){5}[A-Fa-f0-9]{2})"),
-        "MAC" => Some(r"(?:%{CISCOMAC}|%{WINDOWSMAC}|%{COMMONMAC})"),
-        "EMAILLOCALPART" => Some(
-            r"[a-zA-Z0-9!#$%&'*+\-/=?^_{|}~]{1,64}(?:\.[a-zA-Z0-9!#$%&'*+\-/=?^_{|}~]{1,62}){0,63}",
-        ),
-        "EMAILADDRESS" => Some(r"%{EMAILLOCALPART}@%{HOSTNAME}"),
-
-        // Paths and URIs
-        "UNIXPATH" => Some(r"(?:/[\w_%!$@:.,+~-]*)+"),
-        "WINPATH" => Some(r"(?:[A-Za-z]+:|\\)(?:\\[^\\?*]*)+"),
-        "PATH" => Some(r"(?:%{UNIXPATH}|%{WINPATH})"),
-        "URIPROTO" => Some(r"[A-Za-z][A-Za-z0-9+.-]+"),
-        "URIHOST" => Some(r"%{IPORHOST}(?::%{POSINT})?"),
-        "URIPATH" => Some(r"(?:/[A-Za-z0-9$.+!*'(){},~:;=@#%&_-]*)+"),
-        "URIPARAM" => Some(r"\?[A-Za-z0-9$.+!*'|(){},~@#%&/=:;_?<>\[\]-]*"),
-        "URIPATHPARAM" => Some(r"%{URIPATH}(?:%{URIPARAM})?"),
-        "URI" => Some(r"%{URIPROTO}://(?:%{USER}(?::[^@]*)?@)?(?:%{URIHOST})?(?:%{URIPATHPARAM})?"),
-
-        // Dates and times
-        "MONTH" => Some(
-            r"\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\b",
-        ),
-        "MONTHNUM" => Some(r"(?:0?[1-9]|1[0-2])"),
-        "MONTHNUM2" => Some(r"(?:0[1-9]|1[0-2])"),
-        "MONTHDAY" => Some(r"(?:0[1-9]|[12][0-9]|3[01]|[1-9])"),
-        "DAY" => Some(
-            r"(?:Mon(?:day)?|Tue(?:sday)?|Wed(?:nesday)?|Thu(?:rsday)?|Fri(?:day)?|Sat(?:urday)?|Sun(?:day)?)",
-        ),
-        "YEAR" => Some(r"(?:\d\d){1,2}"),
-        "HOUR" => Some(r"(?:2[0123]|[01]?[0-9])"),
-        "MINUTE" => Some(r"(?:[0-5][0-9])"),
-        "SECOND" => Some(r"(?:(?:[0-5]?[0-9]|60)(?:[:.,][0-9]+)?)"),
-        "TIME" => Some(r"(?:%{HOUR}:%{MINUTE}(?::%{SECOND})?)"),
-        "DATE_US" => Some(r"%{MONTHNUM}[/-]%{MONTHDAY}[/-]%{YEAR}"),
-        "DATE_EU" => Some(r"%{MONTHDAY}[./-]%{MONTHNUM}[./-]%{YEAR}"),
-        "DATE" => Some(r"(?:%{DATE_US}|%{DATE_EU})"),
-        "ISO8601_TIMEZONE" => Some(r"(?:Z|[+-]%{HOUR}(?::?%{MINUTE})?)"),
-        "TIMESTAMP_ISO8601" => Some(
-            r"%{YEAR}-%{MONTHNUM2}-%{MONTHDAY}[T ]%{HOUR}:?%{MINUTE}(?::?%{SECOND})?(?:%{ISO8601_TIMEZONE})?",
-        ),
-        "DATESTAMP" => Some(r"%{DATE}[- ]%{TIME}"),
-        "TZ" => Some(r"(?:[APMCE][SD]T|UTC|GMT)"),
-        "HTTPDATE" => Some(r"%{MONTHDAY}/%{MONTH}/%{YEAR}:%{TIME} %{INT}"),
-        "SYSLOGTIMESTAMP" => Some(r"%{MONTH} +%{MONTHDAY} %{TIME}"),
-
-        // Log shapes
-        "LOGLEVEL" => Some(
-            r"(?:[Aa]lert|ALERT|[Tt]race|TRACE|[Dd]ebug|DEBUG|[Nn]otice|NOTICE|[Ii]nfo(?:rmation)?|INFO(?:RMATION)?|[Ww]arn(?:ing)?|WARN(?:ING)?|[Ee]rr(?:or)?|ERR(?:OR)?|[Cc]rit(?:ical)?|CRIT(?:ICAL)?|[Ff]atal|FATAL|[Ss]evere|SEVERE|[Ee]merg(?:ency)?|EMERG(?:ENCY)?)",
-        ),
-        "PROG" => Some(r"[\x21-\x5a\x5c\x5e-\x7e]+"),
-        "SYSLOGPROG" => Some(r"%{PROG:program}(?:\[%{POSINT:pid}\])?"),
-        "SYSLOGFACILITY" => Some(r"<%{NONNEGINT:facility}\.%{NONNEGINT:priority}>"),
-        "SYSLOGBASE" => Some(
-            r"%{SYSLOGTIMESTAMP:timestamp} (?:%{SYSLOGFACILITY} )?%{IPORHOST:logsource} %{SYSLOGPROG}:",
-        ),
-        "JAVACLASS" => Some(r"(?:[a-zA-Z$_][a-zA-Z$_0-9]*\.)*[a-zA-Z$_][a-zA-Z$_0-9]*"),
-        "COMMONAPACHELOG" => Some(
-            r#"%{IPORHOST:clientip} %{USER:ident} %{USER:auth} \[%{HTTPDATE:timestamp}\] "(?:%{WORD:verb} %{NOTSPACE:request}(?: HTTP/%{NUMBER:httpversion})?|%{DATA:rawrequest})" %{NUMBER:response} (?:%{NUMBER:bytes}|-)"#,
-        ),
-        "COMBINEDAPACHELOG" => Some(r"%{COMMONAPACHELOG} %{QS:referrer} %{QS:agent}"),
-        "HTTPMETHOD" => Some(r"(?:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|CONNECT|TRACE)"),
-        _ => None,
-    }
 }
 
 // A line's key=value pairs (`Utils/Log/KeyValueParser.ts`) are read in `ou-network-events`, which
@@ -516,7 +137,7 @@ impl LogPipelineService {
         ordered.sort_by_key(|p| p.sort_order);
 
         for pipeline in ordered {
-            let filter = compiled_filter_cached(&pipeline.filter_query, true);
+            let filter = compiled_filter_cached(&pipeline.filter_query);
             if !evaluate_filter(log, &filter) {
                 continue;
             }
@@ -567,7 +188,7 @@ impl LogPipelineService {
                 categories,
             } => {
                 for cat in categories {
-                    let f = compiled_filter_cached(&cat.filter_query, true);
+                    let f = compiled_filter_cached(&cat.filter_query);
                     if evaluate_filter(log, &f) {
                         log.attributes.insert(target_key.clone(), cat.name.clone());
                         break;
@@ -584,7 +205,7 @@ impl LogPipelineService {
                 if pattern.is_empty() || src_val.is_empty() {
                     return;
                 }
-                let Some(compiled) = compiled_grok_cached(pattern) else {
+                let Ok(compiled) = compiled_grok_cached(pattern) else {
                     return;
                 };
                 let Some(extracted) = compiled.extract(&src_val) else {
@@ -885,7 +506,7 @@ impl TracePipelineService {
         ordered.sort_by_key(|p| p.sort_order);
 
         for pipeline in ordered {
-            let filter = compiled_filter_cached(&pipeline.filter_query, true);
+            let filter = compiled_filter_cached(&pipeline.filter_query);
             if !evaluate_filter(span, &filter) {
                 continue;
             }
@@ -976,7 +597,7 @@ impl TracePipelineService {
                 categories,
             } => {
                 for cat in categories {
-                    let f = compiled_filter_cached(&cat.filter_query, false);
+                    let f = compiled_filter_cached(&cat.filter_query);
                     if evaluate_filter(span, &f) {
                         span.attributes.insert(target_key.clone(), cat.name.clone());
                         break;
@@ -984,29 +605,5 @@ impl TracePipelineService {
                 }
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_builtin_grok_pattern_name_resolves_and_compiles() {
-        let names = grok_pattern_names();
-        assert!(names.len() >= 60);
-        for name in &names {
-            assert!(
-                grok_macro_pattern(name).is_some(),
-                "missing macro definition for {name}"
-            );
-            let pattern = format!("%{{{name}:val}}");
-            assert!(
-                compile_grok_pattern_checked(&pattern).is_ok(),
-                "builtin grok macro {name} failed to compile"
-            );
-        }
-        assert!(grok_macro_pattern("NOT_A_REAL_GROK_PATTERN").is_none());
-        assert!(compile_grok_pattern_checked("%{NOT_A_REAL_GROK_PATTERN:x}").is_err());
     }
 }

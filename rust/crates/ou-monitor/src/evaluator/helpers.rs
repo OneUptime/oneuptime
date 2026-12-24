@@ -100,23 +100,6 @@ pub(super) fn build_agreed_verdict(
     }
 }
 
-/// Extracts the configured destination string (URL / Hostname / IP) on `step`
-/// so stored check evidence preserves `{{monitorSecrets.*}}` templates instead
-/// of leaking resolved destination secrets.
-pub(super) fn configured_destination_of_step(step: &Map<String, Value>) -> Option<String> {
-    let dest = step.get("monitorDestination")?;
-    match dest {
-        Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
-        Value::Object(obj) => obj
-            .get("value")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string),
-        _ => None,
-    }
-}
-
 pub(super) fn step_position(steps: &Value, current_step: &Map<String, Value>) -> (usize, usize) {
     let list: Vec<&Map<String, Value>> = steps
         .pointer("/value/monitorStepsInstanceArray")
@@ -494,6 +477,23 @@ pub(super) fn step_needs_criteria_in_effect(step: &Map<String, Value>) -> bool {
         })
 }
 
+/// The criteria that look at more than traps. That what one of them opened is over, the device's
+/// next poll says, and no trap.
+pub(super) fn criteria_that_polls_decide(criteria: &[&Map<String, Value>]) -> Vec<String> {
+    let looks_at_a_poll = |criteria: &Map<String, Value>| {
+        let filters = criteria.get("filters").and_then(Value::as_array);
+        filters.into_iter().flatten().any(|filter| {
+            let check_on = filter.get("checkOn").and_then(Value::as_str);
+            !check_on.is_some_and(is_check_of_trap)
+        })
+    };
+    criteria
+        .iter()
+        .filter(|criteria| looks_at_a_poll(criteria))
+        .filter_map(|criteria| stored_id(criteria.get("id")))
+        .collect()
+}
+
 /// Whether the monitor has its status from a criteria that could not be judged now. A criteria
 /// before that one decides on the status all the same.
 pub(super) fn is_status_undecided(
@@ -642,6 +642,31 @@ pub(super) fn populate_summary_events_with_series(
 mod helpers_unit_tests {
     use super::*;
     use crate::probe_agreement::{ProbeAgreementResult, VerdictAgreement};
+
+    #[test]
+    fn a_criteria_that_looks_at_more_than_traps_is_decided_by_polls() {
+        let criteria = |id: &str, check_ons: &[&str]| {
+            let filters = check_ons
+                .iter()
+                .map(|check_on| json!({ "checkOn": check_on }));
+            let filters: Vec<Value> = filters.collect();
+            Map::from_iter([
+                ("id".to_string(), json!(id)),
+                ("filters".to_string(), json!(filters)),
+            ])
+        };
+        let (trap, varbind) = (
+            extra_check_on::SNMP_TRAP_RECEIVED,
+            extra_check_on::SNMP_TRAP_VARBIND,
+        );
+        let all = [
+            criteria("traps", &[trap, varbind]),
+            criteria("poll", &[extra_check_on::SNMP_IS_ONLINE]),
+            criteria("both", &[trap, extra_check_on::SNMP_INTERFACE_IS_DOWN]),
+        ];
+        let all: Vec<&Map<String, Value>> = all.iter().collect();
+        assert_eq!(criteria_that_polls_decide(&all), ["poll", "both"]);
+    }
 
     #[test]
     fn agreed_verdict_and_evaluation_details_cover_fallback_branches() {

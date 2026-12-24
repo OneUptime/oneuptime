@@ -2,7 +2,9 @@
 
 use super::*;
 use crate::auth::CloudStreamConnection;
+use crate::cloud_logging::{read_message, PushedMessage};
 use ou_telemetry::aws_stream_stack::AwsStreamStack;
+use ou_telemetry::unpacked::{texts_bytes, Unpacked};
 
 // ============================================================================
 // 4. Cloud Streams (AWS Firehose, GCP Pub/Sub, Azure Event Hubs, Vercel)
@@ -542,6 +544,7 @@ async fn decode_firehose_records(
     let mut log_records: Vec<OtlpLogRecord> = Vec::new();
     let mut log_sightings: HashMap<String, FirehoseLogSightingAccum> = HashMap::new();
     let mut log_sighting_order: Vec<String> = Vec::new();
+    let mut unpacked = Unpacked::default();
 
     for rec in &envelope.records {
         let Ok(raw_rec) = BASE64_STD.decode(rec.data.trim()) else {
@@ -664,6 +667,21 @@ async fn decode_firehose_records(
                             if !entry.log_groups.iter().any(|g| g == log_group) {
                                 entry.log_groups.push(log_group.to_string());
                             }
+                        }
+                        let of_an_event = texts_bytes([log_group, log_stream, acct, arn_region]);
+                        if let Err(err) = unpacked.records(events.len(), of_an_event) {
+                            state
+                                .release_dedup(DedupNamespace::Firehose, dedup_key)
+                                .await;
+                            state.key_store.note_cloud_stream_refusal(
+                                &conn.connection_id,
+                                CloudStreamRefusalReason::TooLarge,
+                            );
+                            return Err(firehose_response(
+                                StatusCode::PAYLOAD_TOO_LARGE,
+                                request_id,
+                                Some(&err.to_string()),
+                            ));
                         }
                         for ev in events {
                             log_records.push(cloudwatch_log_event_to_otlp(
@@ -928,8 +946,11 @@ pub(super) struct PubSubEnvelope {
 pub(super) struct PubSubMessage {
     #[serde(default)]
     pub(super) data: String,
-    #[serde(default, alias = "message_id")]
-    pub(super) message_id: String,
+    /// Google sends it under both names.
+    #[serde(default)]
+    pub(super) message_id: Option<String>,
+    #[serde(default, rename = "message_id")]
+    pub(super) message_id_again: Option<String>,
     #[serde(default)]
     pub(super) attributes: HashMap<String, String>,
 }
@@ -986,14 +1007,20 @@ pub(super) async fn gcp_pubsub_ingest(
             return pubsub_answer(StatusCode::BAD_REQUEST, "Malformed Pub/Sub push JSON.");
         }
     };
-    if envelope.message.message_id.trim().is_empty() {
+    let PubSubEnvelope {
+        message,
+        subscription,
+    } = envelope;
+    let message_id = message.message_id.or(message.message_id_again);
+    let message_id = message_id.unwrap_or_default();
+    if message_id.trim().is_empty() {
         state
             .key_store
             .note_cloud_stream_refusal(&conn.connection_id, CloudStreamRefusalReason::Malformed);
         return pubsub_answer(StatusCode::BAD_REQUEST, "Pub/Sub messageId is required.");
     }
 
-    let decoded_data = match BASE64_STD.decode(envelope.message.data.trim()) {
+    let decoded_data = match BASE64_STD.decode(message.data.trim()) {
         Ok(d) => d,
         Err(_) => {
             state.key_store.note_cloud_stream_refusal(
@@ -1016,30 +1043,40 @@ pub(super) async fn gcp_pubsub_ingest(
         );
     }
 
-    let dedup_key = format!("{}:{}", conn.connection_id, envelope.message.message_id);
+    let dedup_key = format!("{}:{message_id}", conn.connection_id);
     if state.claim_dedup(DedupNamespace::PubSub, &dedup_key).await == DedupClaimOutcome::Duplicate {
         return pubsub_no_content();
     }
 
     let now_ns = datetime_to_unix_nano(Utc::now());
-    let (otlp_rec, gcp_project, gcp_region, gcp_log_id) = build_gcp_pubsub_log_record(
-        &decoded_data,
-        envelope.message.attributes,
-        envelope.subscription,
-        now_ns,
-    );
-
-    let req = wrap_scope_logs(
-        "oneuptime-gcp-pubsub",
-        (!service_name.is_empty()).then_some(service_name.as_str()),
-        vec![otlp_rec],
-    );
+    let text = String::from_utf8_lossy(&decoded_data);
+    let pushed = PushedMessage {
+        text: &text,
+        attributes: message.attributes,
+        subscription: subscription.as_deref().unwrap_or(""),
+    };
+    let read = read_message(pushed, &service_name, &conn.connection_id, now_ns);
+    let (logs, mut origin) = match read {
+        Ok(read) => read,
+        Err(err) => {
+            state
+                .release_dedup(DedupNamespace::PubSub, &dedup_key)
+                .await;
+            state
+                .key_store
+                .note_cloud_stream_refusal(&conn.connection_id, CloudStreamRefusalReason::TooLarge);
+            return pubsub_answer(StatusCode::PAYLOAD_TOO_LARGE, &err.to_string());
+        }
+    };
+    if origin.project.is_empty() {
+        origin.project = read_gcp_subscription_project(subscription.as_deref());
+    }
     if ingest_otlp_logs_raw(
         &state,
         &conn.project_id,
         &conn.connection_id,
         (!service_name.is_empty()).then_some(service_name.as_str()),
-        &req,
+        &logs,
         decoded_data.len() as u64,
     )
     .await
@@ -1055,21 +1092,17 @@ pub(super) async fn gcp_pubsub_ingest(
         );
     }
 
-    let sightings = if !gcp_project.is_empty() {
+    let sightings = if origin.project.is_empty() {
+        Vec::new()
+    } else {
         vec![CloudStreamSighting {
-            account_id: gcp_project,
-            region: gcp_region,
+            account_id: origin.project,
+            region: origin.region,
             namespaces: Vec::new(),
-            log_groups: if gcp_log_id.is_empty() {
-                Vec::new()
-            } else {
-                vec![gcp_log_id]
-            },
+            log_groups: Vec::from_iter(Some(origin.log_id).filter(|id| !id.is_empty())),
             template_version: None,
             every_metric: None,
         }]
-    } else {
-        Vec::new()
     };
     state
         .key_store
@@ -1288,137 +1321,6 @@ async fn authenticate_and_admit_pubsub_stream(
     }
 
     Ok((conn, service_name))
-}
-
-fn build_gcp_pubsub_log_record(
-    decoded_data: &[u8],
-    message_attributes: HashMap<String, String>,
-    subscription: Option<String>,
-    now_ns: u64,
-) -> (OtlpLogRecord, String, String, String) {
-    let mut attrs: Vec<KeyValue> = message_attributes
-        .into_iter()
-        .map(|(k, v)| kv_str(k, v))
-        .collect();
-    attrs.push(kv_str("cloud.provider", "gcp"));
-    let sub_project = read_gcp_subscription_project(subscription.as_deref());
-    if let Some(sub) = subscription {
-        attrs.push(kv_str("gcp.pubsub.subscription", sub));
-    }
-
-    let mut gcp_project = sub_project;
-    let mut gcp_region = String::new();
-    let mut gcp_log_id = String::new();
-
-    let otlp_rec = match js_json::from_slice::<Value>(decoded_data) {
-        Ok(Value::Object(obj)) => {
-            let raw_sev = obj
-                .get("severity")
-                .and_then(Value::as_str)
-                .unwrap_or("INFO");
-            let sev_num = {
-                let n = log_severity_number_from_text(raw_sev);
-                if n > 0 {
-                    n
-                } else {
-                    9
-                }
-            };
-            if let Some(log_name) = obj.get("logName").and_then(Value::as_str) {
-                attrs.push(kv_str("gcp.log_name", log_name));
-                if let Some((_, id)) = log_name.rsplit_once("/logs/") {
-                    gcp_log_id = id.to_string();
-                }
-            }
-            if let Some(insert_id) = obj.get("insertId").and_then(Value::as_str) {
-                attrs.push(kv_str("gcp.insert_id", insert_id));
-            }
-            if let Some(labels) = obj.get("labels").and_then(Value::as_object) {
-                for (k, v) in labels {
-                    attrs.push(kv_str(format!("gcp.label.{k}"), json_value_to_string(v)));
-                }
-            }
-            if let Some(http_req) = obj.get("httpRequest").and_then(Value::as_object) {
-                for (k, v) in http_req {
-                    attrs.push(kv_str(format!("http.{k}"), json_value_to_string(v)));
-                }
-            }
-            if let Some(resource) = obj.get("resource").and_then(Value::as_object) {
-                if let Some(rtype) = resource.get("type").and_then(Value::as_str) {
-                    attrs.push(kv_str("gcp.resource.type", rtype));
-                }
-                if let Some(labels) = resource.get("labels").and_then(Value::as_object) {
-                    for (k, v) in labels {
-                        attrs.push(kv_str(format!("gcp.resource.{k}"), json_value_to_string(v)));
-                    }
-                    if let Some(pid) = labels.get("project_id").and_then(Value::as_str) {
-                        if !pid.trim().is_empty() {
-                            gcp_project = pid.trim().to_string();
-                        }
-                    }
-                    if let Some(loc) = labels
-                        .get("location")
-                        .or_else(|| labels.get("region"))
-                        .or_else(|| labels.get("zone"))
-                        .and_then(Value::as_str)
-                    {
-                        gcp_region = loc.trim().to_string();
-                    }
-                }
-            }
-            let trace_id = obj
-                .get("trace")
-                .and_then(Value::as_str)
-                .and_then(|t| t.rsplit_once("/traces/").map(|(_, id)| id).or(Some(t)))
-                .and_then(|s| crate::compatible_decoders::normalize_hex_id(s, 32))
-                .unwrap_or_default();
-            let span_id = obj
-                .get("spanId")
-                .and_then(Value::as_str)
-                .and_then(|s| crate::compatible_decoders::normalize_hex_id(s, 16))
-                .unwrap_or_default();
-            let text_payload = obj
-                .get("textPayload")
-                .and_then(Value::as_str)
-                .map(ToString::to_string)
-                .or_else(|| obj.get("jsonPayload").map(ToString::to_string))
-                .or_else(|| obj.get("protoPayload").map(ToString::to_string))
-                .unwrap_or_else(|| Value::Object(obj.clone()).to_string());
-            let time_ns = parse_flexible_timestamp_ns(
-                obj.get("timestamp").or_else(|| obj.get("receiveTimestamp")),
-                now_ns,
-            );
-            OtlpLogRecord {
-                time_unix_nano: time_ns,
-                observed_time_unix_nano: now_ns,
-                severity_number: sev_num,
-                severity_text: canonical_severity_text_for_number(sev_num).to_string(),
-                body: Some(AnyValue::String(text_payload)),
-                attributes: attrs,
-                dropped_attributes_count: 0,
-                flags: 0,
-                trace_id,
-                span_id,
-                event_name: String::new(),
-            }
-        }
-        _ => OtlpLogRecord {
-            time_unix_nano: now_ns,
-            observed_time_unix_nano: now_ns,
-            severity_number: 9,
-            severity_text: "Information".to_string(),
-            body: Some(AnyValue::String(
-                String::from_utf8_lossy(decoded_data).into_owned(),
-            )),
-            attributes: attrs,
-            dropped_attributes_count: 0,
-            flags: 0,
-            trace_id: String::new(),
-            span_id: String::new(),
-            event_name: String::new(),
-        },
-    };
-    (otlp_rec, gcp_project, gcp_region, gcp_log_id)
 }
 
 /// Summary of records processed by `AzureEventHubsProcessor`.

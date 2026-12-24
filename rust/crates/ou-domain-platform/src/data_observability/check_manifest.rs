@@ -34,8 +34,18 @@ pub const MAX_MANIFEST_LENGTH: usize = 1_000_000;
 /// The most checks one file holds.
 pub const MAX_CHECKS_PER_MANIFEST: usize = 500;
 
-/// How deep the file's maps and lists may nest: far deeper than any manifest.
+/// How deep the file's maps and lists may nest, those an alias brings with them: far deeper than
+/// any manifest. Every level is copied and freed a step of the stack deeper, and a stack that runs
+/// out ends the process.
 const MAX_DEPTH: usize = 64;
+
+/// The most values the file's anchors and aliases may copy: far more than the most checks with the
+/// most accepted values each. An alias inside another, again and again, would otherwise make a few
+/// lines into more than memory holds.
+const MAX_COPIED_VALUES: usize = 1_000_000;
+
+/// The bytes of a text that weigh as much as a value when it is copied.
+const TEXT_PER_VALUE: usize = 64;
 
 /// The keys a check may have.
 const KNOWN_KEYS: [&str; 16] = [
@@ -137,6 +147,29 @@ impl ManifestValue {
             Self::Text(text) => string_to_number(text),
             Self::List(_) => string_to_number(&self.js_string()),
             Self::Map(_) => f64::NAN,
+        }
+    }
+
+    /// How many maps and lists deep it goes.
+    fn levels(&self) -> usize {
+        match self {
+            Self::List(items) => 1 + items.iter().map(Self::levels).max().unwrap_or(0),
+            Self::Map(entries) => 1 + entries.iter().map(|(_, v)| v.levels()).max().unwrap_or(0),
+            _ => 0,
+        }
+    }
+
+    /// How many values a copy of it is, a long text as many as it takes the room of.
+    fn count(&self) -> usize {
+        let of_text = |text: &str| text.len() / TEXT_PER_VALUE;
+        1 + match self {
+            Self::Text(text) => of_text(text),
+            Self::List(items) => items.iter().map(Self::count).sum(),
+            Self::Map(entries) => entries
+                .iter()
+                .map(|(key, value)| of_text(key) + value.count())
+                .sum(),
+            _ => 0,
         }
     }
 }
@@ -664,6 +697,14 @@ pub fn load_json_schema_yaml(text: &str) -> Result<Option<ManifestValue>, String
     let mut anchors: HashMap<usize, ManifestValue> = HashMap::new();
     let mut root: Option<ManifestValue> = None;
     let mut documents = 0usize;
+    let mut copied = 0usize;
+    let mut copy = |value: &ManifestValue, mark: &Marker| {
+        copied += value.count();
+        if copied > MAX_COPIED_VALUES {
+            return Err(format!("its aliases copy too much {}", at(mark)));
+        }
+        Ok(value.clone())
+    };
     loop {
         let (event, mark) = parser
             .next_token()
@@ -711,14 +752,17 @@ pub fn load_json_schema_yaml(text: &str) -> Result<Option<ManifestValue>, String
                 (value, anchor)
             }
             Event::Alias(anchor) => {
-                let Some(value) = anchors.get(&anchor).cloned() else {
+                let Some(value) = anchors.get(&anchor) else {
                     return Err(format!("unidentified alias {}", at(&mark)));
                 };
-                (value, 0)
+                if stack.len() + value.levels() > MAX_DEPTH {
+                    return Err(format!("the file nests too deeply {}", at(&mark)));
+                }
+                (copy(value, &mark)?, 0)
             }
         };
         if anchor != 0 {
-            anchors.insert(anchor, finished.clone());
+            anchors.insert(anchor, copy(&finished, &mark)?);
         }
         match stack.last_mut() {
             None => root = Some(finished),
@@ -924,6 +968,90 @@ mod tests {
             "]".repeat(MAX_DEPTH + 1)
         );
         assert!(load_json_schema_yaml(&deep).is_err());
+    }
+
+    /// `lines` lines whose values each hold the one of the line before.
+    fn named(lines: usize, value: impl Fn(&str) -> String) -> String {
+        let mut text = "v0: &v0 [1]\n".to_string();
+        for line in 1..=lines {
+            let before = format!("*v{}", line - 1);
+            text.push_str(&format!("v{line}: &v{line} {}\n", value(&before)));
+        }
+        text
+    }
+
+    #[test]
+    fn values_that_use_one_another_by_name_nest_no_deeper_than_a_file_may() -> std::io::Result<()> {
+        let listed = |levels: usize| {
+            move |value: &str| format!("{}{value} {}", "[".repeat(levels), "]".repeat(levels))
+        };
+        // One level more with each line, in the map that is the file.
+        let read = |lines| load_json_schema_yaml(&named(lines, listed(1)));
+        assert_eq!(
+            read(MAX_DEPTH - 2).map(|read| read.map(|read| read.levels())),
+            Ok(Some(MAX_DEPTH))
+        );
+        let refused = read(MAX_DEPTH - 1).err().unwrap_or_default();
+        assert!(
+            refused.starts_with("the file nests too deeply ("),
+            "{refused}"
+        );
+        // As deep as the file has room for, on a thread with a server's stack.
+        let endless = named(2_000, listed(60));
+        let errors =
+            ou_testkit::on_a_server_thread(move || read_data_check_manifest(Some(&endless)))?
+                .errors;
+        assert!(
+            matches!(errors.as_slice(), [error] if error.starts_with("The file is not YAML: the file nests too deeply")),
+            "{errors:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn values_copied_by_name_are_no_more_than_a_file_can_hold() {
+        let long = "x".repeat(100_000);
+        for file in [
+            // Twice as many with every line.
+            named(20, |value| format!("[{value} , {value} ]")),
+            // A long text as a value and as a key, and a list of them that is copied for each
+            // name it is given.
+            format!("a: &a {long}\nb: [{}]", "*a,".repeat(1_000)),
+            format!("a: &a {long}\nb: [{}]", "{*a : 1},".repeat(1_000)),
+            format!(
+                "{}[{}]{}",
+                "&a [".repeat(60),
+                "1,".repeat(20_000),
+                "]".repeat(60)
+            ),
+        ] {
+            let errors = read(&file).errors;
+            assert!(
+                matches!(errors.as_slice(), [error] if error.starts_with("The file is not YAML: its aliases copy too much (")),
+                "{errors:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn five_hundred_checks_share_a_list_by_its_name() {
+        let countries: Vec<String> = (0..200).map(|n| format!("A country's name {n}")).collect();
+        let mut file = format!(
+            "countries: &countries [{}]\nchecks:\n",
+            countries.join(", ")
+        );
+        for check in 0..MAX_CHECKS_PER_MANIFEST {
+            file.push_str(&format!(
+                "  - {{name: Check {check}, table: public.orders, type: Invalid Percent, column: country, accepted_values: *countries }}\n"
+            ));
+        }
+        let manifest = read(&file);
+        assert_eq!(manifest.errors, Vec::<String>::new());
+        assert_eq!(manifest.checks.len(), MAX_CHECKS_PER_MANIFEST);
+        assert!(manifest
+            .checks
+            .iter()
+            .all(|check| check.accepted_values.as_ref() == Some(&countries)));
     }
 
     #[test]

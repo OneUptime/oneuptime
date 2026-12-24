@@ -26,13 +26,15 @@ hyper.workspace = true
 hyper-util.workspace = true
 md-5.workspace = true
 mongodb.workspace = true
-oracledb.workspace = true
 ou-config.workspace = true
 ou-data-classifier.workspace = true
 ou-database-agent.workspace = true
 ou-http-kit.workspace = true
 ou-log-redaction = { version = "18.8.0", path = "../ou-log-redaction" }
+ou-mongodb-relay.workspace = true
 ou-network-events.workspace = true
+ou-oracle-reader.workspace = true
+ou-postgres-relay.workspace = true
 ou-runtime.workspace = true
 ou-sandbox.workspace = true
 parking_lot.workspace = true
@@ -70,6 +72,11 @@ webpki-roots.workspace = true
 tiberius = { workspace = true, features = ["integrated-auth-gssapi"] }
 
 [dev-dependencies]
+ou-mongodb-relay = { workspace = true, features = ["testing"] }
+ou-postgres-relay = { workspace = true, features = ["testing"] }
+# A certificate authority of a test's own.
+ou-http-kit = { workspace = true, features = ["testing"] }
+ou-testkit.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tower.workspace = true

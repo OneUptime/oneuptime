@@ -50,13 +50,13 @@ const VALID_COLUMN_ROLES: &[&str] = &[
 const VALID_VALUE_TYPES: &[&str] = &["Number", "Text"];
 
 /// Strips surrounding whitespace and a single leading `.` (`SnmpOidListUtil.normalizeOid`).
-pub(super) fn normalize_oid(raw: &str) -> String {
+pub fn normalize_oid(raw: &str) -> String {
     let trimmed = raw.trim();
     trimmed.strip_prefix('.').unwrap_or(trimmed).to_string()
 }
 
 /// Checks `^\d+(\.\d+)+$` on an already-normalized OID string (`SnmpOidListUtil.isValidOid`).
-pub(super) fn is_valid_oid(normalized: &str) -> bool {
+pub fn is_valid_oid(normalized: &str) -> bool {
     let mut parts = normalized.split('.');
     let Some(first) = parts.next() else {
         return false;

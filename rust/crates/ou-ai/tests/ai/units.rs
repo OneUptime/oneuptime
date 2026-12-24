@@ -67,6 +67,11 @@ fn tokens_are_counted_as_node_counts_them() {
             denominator: 4
         }
     );
+    // One that charges a twentieth for a read.
+    assert_eq!(
+        count(&usage(Some("claude-opus-5-5"), 1000, 400, 100)),
+        500 + 20 + 125
+    );
     // One without a cache-read price counts as the defaults.
     assert_eq!(
         cache_weights(Some("gpt-5.4-pro")),

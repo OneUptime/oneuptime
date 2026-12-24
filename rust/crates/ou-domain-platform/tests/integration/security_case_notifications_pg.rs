@@ -9,6 +9,7 @@
 //! cases only; Eve (on SOC) chose nothing - High and above; Fay (on SOC) switched every channel
 //! of new cases off; Cy is a project member with no role that reads cases.
 
+use crate::common::stored_jobs::StoredJobs;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_base_api::pg_auth::props_of_person_in_project;
@@ -173,6 +174,7 @@ struct World {
     mailbox: Arc<Mailbox>,
     channels: Arc<Channels>,
     deps: ExecutorDeps,
+    worker: StoredJobs,
     project: Uuid,
     critical: Uuid,
     high: Uuid,
@@ -471,6 +473,7 @@ async fn world(pool: &PgPool) -> TestResult<World> {
         service,
         mailbox,
         channels,
+        worker: StoredJobs::new(&deps).await?,
         deps,
         project,
         critical,
@@ -558,7 +561,8 @@ impl World {
             .collect())
     }
 
-    /// Runs `job` with `data` as the server's registry resolves it.
+    /// Runs `job` with `data`, handed over as the queue does, as the server's registry resolves
+    /// it.
     async fn run(&self, job: &str, data: Value) -> Result<JobExecutionResult, HandlerError> {
         let mut registry = DomainExecutorRegistry::ported_only();
         ou_workers::register_executors(&mut registry, &self.deps);
@@ -566,18 +570,17 @@ impl World {
         let spec = find_job_spec(job, false)
             .ok_or_else(|| HandlerError::Failed(format!("{job} is in the catalog")))?;
         assert!(registry.runs(spec), "{job} runs on the server");
-        let ctx = WorkerJobContext::new(job, spec.queue, data, JobDeadline::none());
+        let entry = json!({ "jobName": job, "data": data });
+        let ctx = WorkerJobContext::new(job, spec.queue, entry, JobDeadline::none());
         registry.resolve(spec).execute(spec, &ctx).await
     }
 
-    /// Runs each notice queued since the last look.
+    /// Has the worker send the notices queued since the last look; the queue is emptied.
     async fn send_queued(&self) -> TestResult<usize> {
-        let notices = self.queued_notices().await?;
-        for (data, _) in &notices {
-            self.run(SECURITY_CASE_NOTIFICATION_JOB, data.clone())
-                .await?;
-        }
-        Ok(notices.len())
+        let ends = self.worker.run(SECURITY_CASE_NOTIFICATION_JOB).await?;
+        assert!(ends.iter().all(Result::is_ok), "{ends:?}");
+        self.queued_notices().await?;
+        Ok(ends.len())
     }
 
     /// The case's timeline: each entry's kind, Markdown, more information and color.

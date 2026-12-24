@@ -1,0 +1,323 @@
+//! The PostgreSQL driver and a server, with the relay between them.
+
+use ou_http_kit::testing::TestCa;
+use ou_postgres_relay::connect;
+use ou_postgres_relay::testing::serve;
+use ou_testkit::block_on_a_server_thread;
+use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, IsCa, KeyPair};
+use rustls::crypto::aws_lc_rs;
+use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+use rustls::server::WebPkiClientVerifier;
+use rustls::RootCertStore;
+use sqlx::postgres::{PgConnectOptions, PgConnection, PgSslMode, PgTypeInfo, PgTypeKind};
+use sqlx::{Column, Connection, Executor, SqlSafeStr, Statement, TypeInfo};
+use std::io::Error;
+use std::net::{IpAddr, Ipv4Addr};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio_rustls::TlsAcceptor;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+/// How to connect to the server at `port` of this machine, which goes by a name of its own.
+fn options(port: u16) -> PgConnectOptions {
+    PgConnectOptions::new_without_pgpass()
+        .host("db.example.com")
+        .hostaddr(Ipv4Addr::LOCALHOST)
+        .port(port)
+        .username("shop")
+        .password("secret")
+        .ssl_mode(PgSslMode::Disable)
+}
+
+/// The type the driver knows another to be made of.
+fn made_of(kind: &PgTypeInfo) -> Option<&PgTypeInfo> {
+    match kind.kind() {
+        PgTypeKind::Domain(part) | PgTypeKind::Array(part) | PgTypeKind::Range(part) => Some(part),
+        PgTypeKind::Composite(fields) => fields.first().map(|(_, part)| part),
+        _ => None,
+    }
+}
+
+/// Asks a server whose types are `levels` deep what a statement answers and ends the connection,
+/// on a server's thread: the name of the answer's type and how deep the driver knows it to be, or
+/// what a person reads instead.
+fn ask(levels: usize) -> std::io::Result<Result<(String, usize), String>> {
+    block_on_a_server_thread(move || async move {
+        let port = serve(levels, None).await?;
+        let connected = connect(&options(port)).await;
+        let mut connection = connected.map_err(Error::other)?;
+        let prepared = connection.prepare("SELECT price".into_sql_str()).await;
+        let answer = match &prepared {
+            Ok(statement) => {
+                let kind = statement.column(0).type_info();
+                let (mut levels, mut inside) = (0, kind);
+                while let Some(next) = made_of(inside) {
+                    levels += 1;
+                    inside = next;
+                }
+                Ok((kind.name().to_string(), levels))
+            }
+            Err(error) => Err(error.to_string()),
+        };
+        let _ = connection.close().await;
+        Ok(answer)
+    })?
+}
+
+/// Each type is let go of from within the one before: this many overflow a server's stack.
+#[test]
+fn types_made_of_types_without_end_do_not_reach_the_driver() -> TestResult {
+    let refused = ask(100_000)?.err().ok_or("the driver has them")?;
+    let expected = "The database describes types made of other types, more than 100 levels deep.";
+    assert!(refused.contains(expected), "{refused}");
+    Ok(())
+}
+
+#[test]
+fn types_as_deep_as_any_databases_are_the_drivers() -> TestResult {
+    assert_eq!(ask(1)??, ("price".to_string(), 1));
+    assert_eq!(ask(100)??, ("price".to_string(), 100));
+    Ok(())
+}
+
+/// How connecting went, as a person reads it, without the line of its source the driver ends some
+/// errors with.
+fn outcome(connected: Result<PgConnection, sqlx::Error>) -> Result<(), String> {
+    connected.map(drop).map_err(|error| {
+        let error = error.to_string();
+        error
+            .split(" (sqlx_postgres::")
+            .next()
+            .unwrap_or_default()
+            .to_string()
+    })
+}
+
+/// Connects as `options` say, through the relay and with the driver alone, and answers how it
+/// went, which has to be the same.
+async fn both_ways(options: &PgConnectOptions) -> Result<(), String> {
+    let relayed = outcome(connect(options).await);
+    // In a program with two libraries for TLS the driver alone panics when it is to check a
+    // certificate and nobody chose one. The relay names its own.
+    let _ = aws_lc_rs::default_provider().install_default();
+    let alone = outcome(PgConnection::connect_with(options).await);
+    assert_eq!(relayed, alone);
+    relayed
+}
+
+#[tokio::test]
+async fn a_certificate_is_checked_as_the_options_ask() -> TestResult {
+    let error = |error: ou_http_kit::testing::TestError| error.to_string();
+    let authority = TestCa::new("A certificate authority").map_err(error)?;
+    let file = authority.pem_file().map_err(error)?;
+    let config = authority
+        .server_config(&["db.example.com"])
+        .map_err(error)?;
+    let port = serve(1, Some(TlsAcceptor::from(Arc::new(config)))).await?;
+    let asking_for = |mode| options(port).ssl_mode(mode);
+
+    for unchecked in [PgSslMode::Disable, PgSslMode::Prefer, PgSslMode::Require] {
+        both_ways(&asking_for(unchecked)).await?;
+    }
+    for checked in [PgSslMode::VerifyCa, PgSslMode::VerifyFull] {
+        let refused = both_ways(&asking_for(checked)).await.err();
+        let refused = refused.ok_or("nobody trusts the authority")?;
+        assert!(refused.contains("certificate"), "{refused}");
+        let by_text = asking_for(checked).ssl_root_cert_from_pem(authority.pem().into_bytes());
+        both_ways(&by_text).await?;
+        both_ways(&asking_for(checked).ssl_root_cert(file.path())).await?;
+    }
+
+    let elsewhere = |mode| {
+        let options = asking_for(mode).ssl_root_cert(file.path());
+        options.host("other.example.com")
+    };
+    both_ways(&elsewhere(PgSslMode::VerifyCa)).await?;
+    let refused = both_ways(&elsewhere(PgSslMode::VerifyFull)).await.err();
+    let refused = refused.ok_or("the certificate is for another")?;
+    assert!(refused.contains("other.example.com"), "{refused}");
+
+    let missing = asking_for(PgSslMode::VerifyFull).ssl_root_cert("/no/such/authority.pem");
+    let refused = both_ways(&missing).await.err();
+    refused.ok_or("there is no such file")?;
+    Ok(())
+}
+
+/// Some servers know a client by its certificate.
+#[tokio::test]
+async fn a_clients_own_certificate_is_shown() -> TestResult {
+    let mut authority = CertificateParams::new(Vec::<String>::new())?;
+    authority.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let authority = CertifiedIssuer::self_signed(authority, KeyPair::generate()?)?;
+    let (server_key, client_key) = (KeyPair::generate()?, KeyPair::generate()?);
+    let server = CertificateParams::new(vec!["db.example.com".to_string()])?
+        .signed_by(&server_key, &authority)?;
+    let client =
+        CertificateParams::new(vec!["shop".to_string()])?.signed_by(&client_key, &authority)?;
+
+    let mut clients = RootCertStore::empty();
+    clients.add(authority.der().clone())?;
+    let provider = Arc::new(aws_lc_rs::default_provider());
+    let config = rustls::ServerConfig::builder_with_provider(Arc::clone(&provider))
+        .with_safe_default_protocol_versions()?
+        .with_client_cert_verifier(
+            WebPkiClientVerifier::builder_with_provider(Arc::new(clients), provider).build()?,
+        )
+        .with_single_cert(
+            vec![server.der().clone()],
+            PrivateKeyDer::from(PrivatePkcs8KeyDer::from(server_key.serialize_der())),
+        )?;
+    let port = serve(1, Some(TlsAcceptor::from(Arc::new(config)))).await?;
+
+    let options = options(port).ssl_mode(PgSslMode::Require);
+    let with_certificate = options.clone().ssl_client_cert_from_pem(client.pem());
+    let with_both = with_certificate
+        .clone()
+        .ssl_client_key_from_pem(client_key.serialize_pem());
+    both_ways(&with_both).await?;
+    let refused = both_ways(&with_certificate).await.err();
+    let refused = refused.ok_or("it has no key")?;
+    assert!(refused.contains("given together"), "{refused}");
+    let refused = outcome(connect(&options).await).err();
+    let refused = refused.ok_or("the server knows nobody without a certificate")?;
+    assert!(refused.contains("CertificateRequired"), "{refused}");
+    Ok(())
+}
+
+/// Listens on this machine and does with each connection what `answer` says: the port.
+async fn listen<F>(answer: impl Fn(TcpStream) -> F + Send + 'static) -> std::io::Result<u16>
+where
+    F: std::future::Future<Output = std::io::Result<()>> + Send + 'static,
+{
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    tokio::spawn(async move {
+        while let Ok((connection, _)) = listener.accept().await {
+            tokio::spawn(answer(connection));
+        }
+    });
+    Ok(port)
+}
+
+#[tokio::test]
+async fn a_server_that_cannot_be_used_is_told_of_in_the_drivers_words() -> TestResult {
+    let without_tls = serve(1, None).await?;
+    both_ways(&options(without_tls).ssl_mode(PgSslMode::Prefer)).await?;
+    let refused = both_ways(&options(without_tls).ssl_mode(PgSslMode::Require)).await;
+    let refused = refused.err().ok_or("it has no TLS")?;
+    assert!(refused.contains("server does not support TLS"), "{refused}");
+
+    // Whatever is said to it, it is no PostgreSQL server.
+    let another = listen(|mut connection| async move {
+        connection.read_u32().await?;
+        connection
+            .write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n")
+            .await
+    });
+    let another = another.await?;
+    let refused = both_ways(&options(another).ssl_mode(PgSslMode::Require)).await;
+    refused.err().ok_or("it is another kind of server")?;
+    let refused = outcome(connect(&options(another)).await).err();
+    let refused = refused.ok_or("it is another kind of server")?;
+    let expected = "The database sent an answer that cannot be read.";
+    assert!(refused.contains(expected), "{refused}");
+
+    let hangs_up = listen(|mut connection| async move {
+        let length = connection.read_u32().await?.saturating_sub(4);
+        let mut rest = Vec::new();
+        (&mut connection)
+            .take(length.into())
+            .read_to_end(&mut rest)
+            .await?;
+        connection.shutdown().await
+    });
+    let hangs_up = hangs_up.await?;
+    for mode in [PgSslMode::Disable, PgSslMode::Require] {
+        let refused = both_ways(&options(hangs_up).ssl_mode(mode)).await;
+        refused.err().ok_or("it hung up")?;
+    }
+
+    let free = TcpListener::bind("127.0.0.1:0").await?;
+    let nobody = free.local_addr()?.port();
+    drop(free);
+    let refused = both_ways(&options(nobody)).await.err();
+    let refused = refused.ok_or("nobody is there")?;
+    assert!(refused.contains("refused"), "{refused}");
+    Ok(())
+}
+
+/// A host's address is looked up once, when it is checked; the options hold it from then on.
+#[tokio::test]
+async fn the_address_the_options_hold_is_the_one_connected_to() -> TestResult {
+    let port = serve(1, None).await?;
+    // Neither can stand in a URL, nor be looked up.
+    for host in ["no such host", "[db.example.com", "db.example.com/shop"] {
+        connect(&options(port).host(host).username("a b:c@d")).await?;
+    }
+    // The same port of another address of this machine, where nobody listens.
+    let elsewhere = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
+    let refused = connect(&options(port).host("127.0.0.1").hostaddr(elsewhere)).await;
+    assert!(refused.is_err());
+    // Without one, the host is looked up.
+    let by_name = PgConnectOptions::new_without_pgpass()
+        .host("localhost")
+        .port(port)
+        .ssl_mode(PgSslMode::Disable);
+    connect(&by_name).await?;
+    Ok(())
+}
+
+/// What a server that lets everybody in was told after that, once it is told no more.
+async fn told_after(
+    then: impl AsyncFnOnce(PgConnection) -> Result<(), sqlx::Error>,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let options = options(listener.local_addr()?.port());
+    let server = async {
+        let (mut connection, _) = listener.accept().await?;
+        let length = connection.read_u32().await?.saturating_sub(4);
+        let mut startup = vec![0; usize::try_from(length).map_err(Error::other)?];
+        connection.read_exact(&mut startup).await?;
+        connection
+            .write_all(b"R\0\0\0\x08\0\0\0\0Z\0\0\0\x05I")
+            .await?;
+        let mut told = Vec::new();
+        connection.read_to_end(&mut told).await?;
+        Ok::<_, Error>(told)
+    };
+    let client = async { then(connect(&options).await?).await };
+    let both = async { tokio::join!(server, client) };
+    let (told, client) = tokio::time::timeout(Duration::from_secs(20), both).await?;
+    client?;
+    Ok(told?)
+}
+
+#[tokio::test]
+async fn a_server_learns_that_a_connection_ended() -> TestResult {
+    let closed = told_after(async |connection| connection.close().await).await?;
+    assert_eq!(closed, b"X\0\0\0\x04");
+    let dropped = told_after(async |connection| {
+        drop(connection);
+        Ok(())
+    });
+    assert_eq!(dropped.await?, b"");
+    Ok(())
+}
+
+/// Whoever waits for a server only so long leaves nothing behind that goes on waiting.
+#[tokio::test]
+async fn a_connection_given_up_on_is_closed() -> TestResult {
+    let silent = TcpListener::bind("127.0.0.1:0").await?;
+    let options = options(silent.local_addr()?.port());
+    let connecting = tokio::time::timeout(Duration::from_millis(300), connect(&options));
+    let (given_up, accepted) = tokio::join!(connecting, silent.accept());
+    assert!(given_up.is_err());
+    let mut told = Vec::new();
+    let (mut connection, _) = accepted?;
+    let until_closed = connection.read_to_end(&mut told);
+    tokio::time::timeout(Duration::from_secs(20), until_closed).await??;
+    Ok(())
+}

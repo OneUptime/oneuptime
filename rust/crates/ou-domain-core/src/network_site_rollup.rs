@@ -18,7 +18,6 @@
 
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use ou_db_pg::{find_table, CreateBy, DbError, InteractionProps, PgService};
-use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_markdown::FeedMarkdown;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -28,9 +27,6 @@ use uuid::Uuid;
 /// The longest a site's rollup waits when nothing else makes it due
 /// (`NETWORK_SITE_ROLLUP_SAFETY_NET_IN_HOURS`).
 pub const NETWORK_SITE_ROLLUP_SAFETY_NET_IN_HOURS: i64 = 12;
-
-/// The job that rolls up a project's due sites (`NETWORK_SITE_ROLLUP_JOB`).
-pub const NETWORK_SITE_ROLLUP_JOB: &str = "NetworkSite:RecomputeDueRollups";
 
 /// A device's polling interval when it names none (`DEFAULT_DEVICE_POLLING_INTERVAL_IN_MINUTES`).
 const DEFAULT_DEVICE_POLLING_INTERVAL_IN_MINUTES: i64 = 5;
@@ -44,8 +40,8 @@ const SYNTHETIC_STALE_AGE_IN_MINUTES: i64 = 365 * 24 * 60;
 const DEFAULT_SITE_OFFLINE_THRESHOLD_PERCENT: f64 = 50.0;
 /// Statuses read of a project (`LIMIT_PER_PROJECT`).
 const LIMIT_PER_PROJECT: i64 = 10_000;
-/// How long the queue keeps one rollup job of a project from another (`queueJob`'s burst).
-const ROLLUP_JOB_BURST_SECONDS: i64 = 5;
+/// How soon a site is due again whose rollup began and never ended, its server having stopped.
+const UNFINISHED_ROLLUP_DUE_IN_MINUTES: i32 = 5;
 
 fn db(err: sqlx::Error) -> DbError {
     DbError::Database(err.to_string())
@@ -786,7 +782,24 @@ pub enum SiteRollupOutcome {
     Cleared,
 }
 
-/// The site's columns of the rollup, past its hooks (`updateColumnsByIdWithoutHooks`).
+/// Takes the mark that made a site due, before anything is read for its rollup: a change made
+/// from here on marks it again, and is not lost to what this rollup read before it.
+async fn take_due_mark(pool: &PgPool, site_id: Uuid) -> Result<(), DbError> {
+    sqlx::query(
+        r#"UPDATE "NetworkSite" SET "nextRollupDueAt" = now() + make_interval(mins => $2)
+           WHERE "_id" = $1 AND "deletedAt" IS NULL
+             AND "nextRollupDueAt" < now() + make_interval(mins => $2)"#,
+    )
+    .bind(site_id)
+    .bind(UNFINISHED_ROLLUP_DUE_IN_MINUTES)
+    .execute(pool)
+    .await
+    .map_err(db)?;
+    Ok(())
+}
+
+/// The site's columns of the rollup, past its hooks (`updateColumnsByIdWithoutHooks`). A site
+/// that was marked again since [`take_due_mark`] stays due now.
 async fn write_site_columns(
     pool: &PgPool,
     site_id: Uuid,
@@ -798,7 +811,8 @@ async fn write_site_columns(
         r#"UPDATE "NetworkSite"
            SET "currentMonitorStatusId" = CASE WHEN $2 THEN $3 ELSE "currentMonitorStatusId" END,
                "lastRollupAt" = $4,
-               "nextRollupDueAt" = $5,
+               "nextRollupDueAt" = CASE WHEN "nextRollupDueAt" <= clock_timestamp()
+                                        THEN "nextRollupDueAt" ELSE $5 END,
                "updatedAt" = now(),
                "version" = "version" + 1
            WHERE "_id" = $1"#,
@@ -1087,6 +1101,7 @@ pub async fn recompute_rollup_for_site(
     now: DateTime<Utc>,
 ) -> Result<SiteRollupOutcome, DbError> {
     let pool = writer.pool;
+    take_due_mark(pool, site_id).await?;
     let row = sqlx::query(
         r#"SELECT "_id", "projectId", "currentMonitorStatusId", "name", "shouldAlertWhenUnhealthy",
                   "alertSeverityId", "currentActiveAlertId", "healthRollupPolicy",
@@ -1300,63 +1315,13 @@ pub async fn mark_rollup_due_now(pool: &PgPool, site_id: Uuid) {
     }
 }
 
-/// Has `site_ids` of `project_id`, and every site above them, rolled up by the project's rollup
-/// job (`requestRollupsForSitesAndAncestors`): they are made due now, and the job is queued,
-/// one per project per burst. Never fails: the stale-rollup sweep is the backstop.
-pub async fn request_rollups_for_sites_and_ancestors(
-    pool: &PgPool,
-    project_id: Uuid,
-    site_ids: &[Uuid],
-) {
-    if site_ids.is_empty() {
-        return;
-    }
-    let marked = sqlx::query(
-        r#"WITH RECURSIVE chain AS (
-               SELECT s."_id", s."parentSiteId", 0 AS "level" FROM "NetworkSite" s
-               WHERE s."_id" = ANY($2) AND s."projectId" = $1 AND s."deletedAt" IS NULL
-             UNION
-               SELECT p."_id", p."parentSiteId", c."level" + 1 FROM "NetworkSite" p
-               JOIN chain c ON p."_id" = c."parentSiteId"
-               WHERE p."projectId" = $1 AND p."deletedAt" IS NULL AND c."level" < 64
-           )
-           UPDATE "NetworkSite" SET "nextRollupDueAt" = now()
-           WHERE "_id" IN (SELECT "_id" FROM chain) AND "nextRollupDueAt" > now()"#,
-    )
-    .bind(project_id)
-    .bind(site_ids)
-    .execute(pool)
-    .await;
-    if let Err(err) = marked {
-        tracing::error!(
-            "NetworkSiteService: could not mark the sites of project {project_id} due for their rollup: {err}"
-        );
-        return;
-    }
-    let queue = PgJobQueue::new(pool.clone());
-    let bucket = Utc::now().timestamp() / ROLLUP_JOB_BURST_SECONDS;
-    let mut job = EnqueueJob::new(
-        "Worker",
-        json!({
-            "jobName": NETWORK_SITE_ROLLUP_JOB,
-            "data": { "projectId": project_id.to_string() },
-        }),
-    );
-    job.idempotency_key = Some(format!("network-site-rollup:{project_id}:{bucket}"));
-    if let Err(err) = queue.enqueue(&job).await {
-        tracing::warn!(
-            "NetworkSiteService: could not queue the rollup job of project {project_id}; the stale-rollup sweep rolls its sites up: {err}"
-        );
-    }
-}
-
 /// What a run of rollups did (`SiteRollupRun`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SiteRollupRun {
     /// Sites rolled up.
     pub rolled_up: u64,
     /// Sites whose rollup failed: each made due at once.
-    pub failed: u64,
+    pub failed: Vec<Uuid>,
     /// Sites not reached before the deadline: still due.
     pub not_reached: Vec<Uuid>,
 }
@@ -1415,7 +1380,7 @@ pub async fn recompute_rollups(
                 tracing::error!(
                     "NetworkSiteService.recomputeRollupsForSitesAndAncestors: rollup failed for site {site_id}: {err}"
                 );
-                run.failed += 1;
+                run.failed.push(*site_id);
                 mark_rollup_due_now(writer.pool, *site_id).await;
             }
         }
@@ -1724,10 +1689,6 @@ mod coverage_push_tests {
             recompute_rollup_for_site(&writer, Uuid::new_v4(), now).await?,
             SiteRollupOutcome::NoSite
         );
-
-        // Empty request_rollups + real request_rollups
-        request_rollups_for_sites_and_ancestors(&pool, pid, &[]).await;
-        request_rollups_for_sites_and_ancestors(&pool, pid, &[child_site]).await;
 
         // Roll up child + ancestors (opens site alert on Offline transition!)
         let run1 =

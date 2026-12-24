@@ -1,0 +1,514 @@
+//! What a request comes to once every record has its own copy of the texts it shares.
+//!
+//! A sender writes a text once where many records have it: the attributes of a resource, the
+//! functions of a profile, a table its spans name by number. What is stored has a copy in each
+//! record, so a request of a few kilobytes can come to more than the server has memory for. The
+//! copies are counted before they are made, and a request that comes to too much is refused.
+
+use crate::otlp_codec::{
+    AnyValue, InstrumentationScope, KeyValue, OtlpLogRecord, OtlpMetric, OtlpMetricData,
+    OtlpProfile, OtlpResource, OtlpSpan, ProfilesDictionary,
+};
+use std::collections::HashSet;
+use thiserror::Error;
+
+/// The most a request may come to, unless the write-ahead log is set to take more of one: twice
+/// what the log takes by default, as filters may leave out part of it.
+pub const MAX_UNPACKED_BYTES: usize = 256 * 1024 * 1024;
+
+/// What a record takes beside its texts: its ids, its times and its other columns.
+const RECORD_BYTES: usize = 1024;
+/// What an event or a link of a span takes beside its texts.
+const EVENT_BYTES: usize = 256;
+/// What an attribute, a frame of a stack or a text takes beside its letters.
+const PART_BYTES: usize = 48;
+const NUMBER_BYTES: usize = 8;
+
+/// A request that comes to more than is taken at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("This request comes to more than {megabytes} MB once every record has its own copy of the labels and texts it shares with others. Send fewer records a request: lower the client's batch size.")]
+pub struct UnpackedTooLarge {
+    megabytes: usize,
+}
+
+/// Counts what a request comes to.
+#[derive(Debug)]
+pub struct Unpacked {
+    bytes: usize,
+    limit: usize,
+}
+
+impl Default for Unpacked {
+    fn default() -> Self {
+        Self {
+            bytes: 0,
+            limit: MAX_UNPACKED_BYTES,
+        }
+    }
+}
+
+impl Unpacked {
+    /// The rows of a request, for a write-ahead log that takes `log_bytes` of them.
+    pub(crate) fn rows(log_bytes: usize) -> Self {
+        Self {
+            bytes: 0,
+            limit: log_bytes.saturating_mul(2).max(MAX_UNPACKED_BYTES),
+        }
+    }
+
+    /// Whether the request may come to `bytes` more: what it then comes to.
+    pub(crate) fn with(&self, bytes: usize) -> Result<usize, UnpackedTooLarge> {
+        let bytes = self.bytes.saturating_add(bytes);
+        if bytes > self.limit {
+            return Err(UnpackedTooLarge {
+                megabytes: self.limit / (1024 * 1024),
+            });
+        }
+        Ok(bytes)
+    }
+
+    /// Counts `bytes`.
+    pub fn add(&mut self, bytes: usize) -> Result<(), UnpackedTooLarge> {
+        self.bytes = self.with(bytes)?;
+        Ok(())
+    }
+
+    /// Counts `records`, each of which has a copy of `shared` bytes.
+    pub fn records(&mut self, records: usize, shared: usize) -> Result<(), UnpackedTooLarge> {
+        self.add(records.saturating_mul(RECORD_BYTES.saturating_add(shared)))
+    }
+
+    /// A copy of `text`, counted.
+    pub fn copy(&mut self, text: &str) -> Result<String, UnpackedTooLarge> {
+        self.add(texts_bytes([text]))?;
+        Ok(text.to_string())
+    }
+}
+
+/// What a copy of each of `texts` takes.
+pub fn texts_bytes<'a>(texts: impl IntoIterator<Item = &'a str>) -> usize {
+    total(texts.into_iter().map(|text| PART_BYTES + text.len()))
+}
+
+/// What `attributes` take in a record: each key twice, as a row lists its keys too, and each
+/// field of a map with the whole path to it.
+pub fn attributes_bytes(attributes: &[KeyValue]) -> usize {
+    fields_bytes(0, attributes)
+}
+
+fn fields_bytes(path: usize, fields: &[KeyValue]) -> usize {
+    total(fields.iter().map(|field| {
+        let path = path + field.key.len();
+        match &field.value {
+            AnyValue::KvList(fields) if !fields.is_empty() => fields_bytes(path + 1, fields),
+            value => total([PART_BYTES, 2 * path, text_bytes(value)]),
+        }
+    }))
+}
+
+/// About how long `value` is as text.
+fn text_bytes(value: &AnyValue) -> usize {
+    match value {
+        AnyValue::Empty => 0,
+        AnyValue::String(text) => text.len(),
+        AnyValue::Bytes(bytes) => bytes.len(),
+        AnyValue::Bool(_) | AnyValue::Int(_) | AnyValue::Double(_) => NUMBER_BYTES,
+        AnyValue::Array(values) => total(values.iter().map(text_bytes)),
+        AnyValue::KvList(fields) => total(
+            fields
+                .iter()
+                .map(|field| field.key.len() + text_bytes(&field.value)),
+        ),
+    }
+}
+
+fn total(parts: impl IntoIterator<Item = usize>) -> usize {
+    parts.into_iter().fold(0, usize::saturating_add)
+}
+
+/// What each record has of its resource and its scope.
+pub(crate) fn shared_bytes(
+    resource: Option<&OtlpResource>,
+    scope: Option<&InstrumentationScope>,
+) -> usize {
+    total([
+        resource.map_or(0, |resource| {
+            fields_bytes("resource.".len(), &resource.attributes)
+        }),
+        scope.map_or(0, |scope| {
+            total([
+                scope.name.len(),
+                scope.version.len(),
+                fields_bytes("scope.".len(), &scope.attributes),
+            ])
+        }),
+    ])
+}
+
+/// What the row of `record` comes to, `shared` of it its resource's and its scope's.
+pub(crate) fn log_bytes(shared: usize, record: &OtlpLogRecord) -> usize {
+    total([
+        RECORD_BYTES,
+        shared,
+        attributes_bytes(&record.attributes),
+        record.body.as_ref().map_or(0, text_bytes),
+        record.event_name.len(),
+    ])
+}
+
+/// What the rows of `span` come to: its own, and one for each exception it reports, which has
+/// the span's attributes too.
+pub(crate) fn span_bytes(shared: usize, span: &OtlpSpan) -> usize {
+    let row = total([RECORD_BYTES, shared, attributes_bytes(&span.attributes)]);
+    let exceptions = span
+        .events
+        .iter()
+        .filter(|event| event.name == "exception")
+        .count();
+    total([
+        row.saturating_mul(1 + exceptions),
+        span.name.len(),
+        span.status_message.len(),
+        total(span.events.iter().map(|event| {
+            total([
+                EVENT_BYTES,
+                event.name.len(),
+                attributes_bytes(&event.attributes),
+            ])
+        })),
+        total(
+            span.links
+                .iter()
+                .map(|link| total([EVENT_BYTES, attributes_bytes(&link.attributes)])),
+        ),
+    ])
+}
+
+/// What the rows of `metric` come to, one for each of its points.
+pub(crate) fn metric_bytes(shared: usize, metric: &OtlpMetric) -> usize {
+    let point = |attributes: &[KeyValue], numbers: usize| {
+        total([
+            RECORD_BYTES,
+            shared,
+            metric.name.len(),
+            // Copied for each point too, though only the metric's catalog keeps them.
+            metric.description.len(),
+            metric.unit.len(),
+            attributes_bytes(attributes),
+            NUMBER_BYTES * numbers,
+        ])
+    };
+    match &metric.data {
+        OtlpMetricData::Empty => 0,
+        OtlpMetricData::Gauge(points)
+        | OtlpMetricData::Sum {
+            data_points: points,
+            ..
+        } => total(points.iter().map(|sent| point(&sent.attributes, 0))),
+        OtlpMetricData::Histogram { data_points, .. } => total(data_points.iter().map(|sent| {
+            point(
+                &sent.attributes,
+                sent.bucket_counts.len() + sent.explicit_bounds.len(),
+            )
+        })),
+        OtlpMetricData::ExponentialHistogram { data_points, .. } => {
+            total(data_points.iter().map(|sent| {
+                point(
+                    &sent.attributes,
+                    sent.positive.bucket_counts.len() + sent.negative.bucket_counts.len(),
+                )
+            }))
+        }
+        OtlpMetricData::Summary(points) => total(
+            points
+                .iter()
+                .map(|sent| point(&sent.attributes, 2 * sent.quantile_values.len())),
+        ),
+    }
+}
+
+/// What each entry of the tables a request's profiles share comes to.
+pub(crate) struct ProfileTables {
+    texts: Vec<usize>,
+    attributes: Vec<usize>,
+    links: Vec<usize>,
+    stacks: Vec<usize>,
+}
+
+/// The entry `index` names, 0 for none.
+fn entry(table: &[usize], index: i32) -> usize {
+    usize::try_from(index)
+        .ok()
+        .and_then(|index| table.get(index))
+        .copied()
+        .unwrap_or(0)
+}
+
+fn entries(table: &[usize], indices: &[i32]) -> usize {
+    total(indices.iter().map(|index| entry(table, *index)))
+}
+
+impl ProfileTables {
+    pub(crate) fn of(tables: &ProfilesDictionary) -> Self {
+        let texts: Vec<usize> = tables.string_table.iter().map(String::len).collect();
+        let attributes: Vec<usize> = tables
+            .attribute_table
+            .iter()
+            .map(|attribute| {
+                total([
+                    PART_BYTES,
+                    entry(&texts, attribute.key_strindex),
+                    attribute.value.as_ref().map_or(0, text_bytes),
+                ])
+            })
+            .collect();
+        let functions: Vec<usize> = tables
+            .function_table
+            .iter()
+            .map(|function| {
+                entries(
+                    &texts,
+                    &[function.name_strindex, function.filename_strindex],
+                )
+            })
+            .collect();
+        // Each line of a location is a frame, which has the location's kind.
+        let locations: Vec<usize> = tables
+            .location_table
+            .iter()
+            .map(|location| {
+                let frame = total([
+                    PART_BYTES,
+                    entries(&attributes, &location.attribute_indices),
+                ]);
+                let names = location
+                    .lines
+                    .iter()
+                    .map(|line| entry(&functions, line.function_index));
+                total([
+                    frame.saturating_mul(location.lines.len().max(1)),
+                    total(names),
+                ])
+            })
+            .collect();
+        let stacks = tables
+            .stack_table
+            .iter()
+            .map(|stack| {
+                total(
+                    stack
+                        .location_indices
+                        .iter()
+                        .map(|index| entry(&locations, *index).max(PART_BYTES)),
+                )
+            })
+            .collect();
+        Self {
+            links: tables
+                .link_table
+                .iter()
+                .map(|link| link.trace_id.len() + link.span_id.len())
+                .collect(),
+            texts,
+            attributes,
+            stacks,
+        }
+    }
+
+    /// What the rows of `profile` come to: its own, one for each sample with the names of all
+    /// frames of its stack, and one for each stack.
+    pub(crate) fn profile_bytes(&self, shared: usize, profile: &OtlpProfile) -> usize {
+        let of_each_sample = total([
+            RECORD_BYTES,
+            profile.profile_id.len(),
+            profile
+                .sample_type
+                .as_ref()
+                .map_or(0, |kind| entry(&self.texts, kind.type_strindex)),
+        ]);
+        let mut stacks = HashSet::new();
+        let samples = profile.samples.iter().map(|sample| {
+            let copies = 1 + usize::from(stacks.insert(sample.stack_index));
+            total([
+                of_each_sample,
+                entry(&self.stacks, sample.stack_index).saturating_mul(copies),
+                entries(&self.attributes, &sample.attribute_indices),
+                entry(&self.links, sample.link_index),
+            ])
+        });
+        total([
+            RECORD_BYTES,
+            shared,
+            entries(&self.attributes, &profile.attribute_indices),
+            total(samples),
+        ])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::otlp_codec::{
+        log_record_to_row, metric_to_rows, profile_to_rows, span_to_row, NumberDataPoint,
+        OtlpProfileSample, OtlpSpanEvent, ProfileFunction, ProfileLine, ProfileLocation,
+        ProfileStack, RowMaterializeContext, ScalarEntityKeys,
+    };
+    use chrono::Utc;
+    use serde::Serialize;
+    use std::collections::BTreeMap;
+
+    const MB: usize = 1024 * 1024;
+
+    fn texts(pairs: &[(&str, &str)]) -> Vec<KeyValue> {
+        pairs
+            .iter()
+            .map(|(key, value)| KeyValue {
+                key: (*key).to_string(),
+                value: AnyValue::String((*value).to_string()),
+            })
+            .collect()
+    }
+
+    fn in_the_log(rows: &[impl Serialize]) -> serde_json::Result<usize> {
+        rows.iter()
+            .map(|row| serde_json::to_vec(row).map(|row| row.len() + 1))
+            .sum()
+    }
+
+    /// Not so much that a request the log takes is refused, and not so little that the copies are
+    /// made for nothing.
+    #[test]
+    fn a_row_is_counted_as_about_what_it_takes_in_the_log() -> serde_json::Result<()> {
+        let id = "0b0f7a52-0000-4000-8000-000000000001";
+        let context = RowMaterializeContext {
+            project_id: id.to_string(),
+            primary_entity_id: id.to_string(),
+            primary_entity_type: "OpenTelemetry".to_string(),
+            entity_keys: vec!["0123456789abcdef".to_string()],
+            scalar_entity_keys: ScalarEntityKeys::default(),
+            resource_stamps: BTreeMap::new(),
+            retention_days: 15,
+            now: Utc::now(),
+        };
+        let of_a_pod = texts(&[
+            ("service.name", "checkout"),
+            ("k8s.cluster.name", "production-eu"),
+            ("k8s.namespace.name", "payments"),
+            ("k8s.pod.name", "checkout-7f9c6d5b8-x2x4z"),
+            ("k8s.pod.uid", id),
+            ("telemetry.sdk.language", "java"),
+        ]);
+        let of_a_request = texts(&[
+            ("http.request.method", "POST"),
+            ("url.path", "/v1/orders"),
+            ("user_agent.original", "Mozilla/5.0 (X11; Linux x86_64)"),
+        ]);
+        let frame = |name_strindex| ProfileFunction {
+            name_strindex,
+            filename_strindex: 3,
+            ..ProfileFunction::default()
+        };
+        let location = |function_index| ProfileLocation {
+            lines: vec![ProfileLine {
+                function_index,
+                line: 120,
+                ..ProfileLine::default()
+            }],
+            ..ProfileLocation::default()
+        };
+        let profiled = ProfilesDictionary {
+            string_table: [
+                "",
+                "com.example.checkout.OrderService.place",
+                "com.example.checkout.Main.main",
+                "OrderService.java",
+            ]
+            .map(String::from)
+            .to_vec(),
+            function_table: vec![frame(1), frame(2)],
+            location_table: vec![location(0), location(1)],
+            stack_table: vec![ProfileStack {
+                location_indices: vec![0, 1],
+            }],
+            ..ProfilesDictionary::default()
+        };
+
+        for (of_resource, of_record, tables) in [
+            (Vec::new(), Vec::new(), ProfilesDictionary::default()),
+            (of_a_pod, of_a_request, profiled),
+        ] {
+            let resource = OtlpResource {
+                attributes: of_resource,
+                ..OtlpResource::default()
+            };
+            let resource = Some(&resource);
+            let shared = shared_bytes(resource, None);
+            let log = OtlpLogRecord {
+                attributes: of_record.clone(),
+                ..OtlpLogRecord::default()
+            };
+            let span = OtlpSpan {
+                attributes: of_record.clone(),
+                events: vec![OtlpSpanEvent {
+                    name: "retry".to_string(),
+                    attributes: of_record.clone(),
+                    ..OtlpSpanEvent::default()
+                }],
+                ..OtlpSpan::default()
+            };
+            let point = NumberDataPoint {
+                attributes: of_record,
+                ..NumberDataPoint::default()
+            };
+            let metric = OtlpMetric {
+                name: "orders".to_string(),
+                data: OtlpMetricData::Gauge(vec![point; 2]),
+                ..OtlpMetric::default()
+            };
+            let profile = OtlpProfile {
+                samples: vec![OtlpProfileSample::default(); 2],
+                ..OtlpProfile::default()
+            };
+            let (row, samples, stacks) =
+                profile_to_rows(&profile, &tables, resource, None, &context);
+            for (what, counted, stored) in [
+                (
+                    "log",
+                    log_bytes(shared, &log),
+                    in_the_log(&[log_record_to_row(&log, resource, None, &context)])?,
+                ),
+                (
+                    "span",
+                    span_bytes(shared, &span),
+                    in_the_log(&[span_to_row(&span, resource, None, &context)])?,
+                ),
+                (
+                    "metric",
+                    metric_bytes(shared, &metric),
+                    in_the_log(&metric_to_rows(&metric, resource, None, &context))?,
+                ),
+                (
+                    "profile",
+                    ProfileTables::of(&tables).profile_bytes(shared, &profile),
+                    in_the_log(&[row])? + in_the_log(&samples)? + in_the_log(&stacks)?,
+                ),
+            ] {
+                assert!(
+                    counted <= 2 * stored && stored <= 2 * counted,
+                    "{what}: {counted} counted, {stored} in the log"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_log_that_is_set_to_take_more_is_given_more() -> Result<(), UnpackedTooLarge> {
+        for (log, megabytes) in [(0, 256), (128, 256), (1024, 2048)] {
+            let mut rows = Unpacked::rows(log * MB);
+            rows.add(megabytes * MB)?;
+            assert_eq!(rows.add(1), Err(UnpackedTooLarge { megabytes }));
+        }
+        Ok(())
+    }
+}

@@ -36,6 +36,8 @@ pub struct QueuedWorkflowJob {
     pub delay_ms: u64,
     /// Optional deduplication key.
     pub idempotency_key: Option<String>,
+    /// Whether the job wakes a run that waits (Node's `isResume`), rather than starts one.
+    pub is_resume: bool,
 }
 
 /// Queue abstraction decoupling `WorkflowEngine` from `PgJobQueue` vs in-memory queues.
@@ -67,7 +69,8 @@ impl PgWorkflowQueue {
     /// `WorkflowJobExecutor`.
     pub fn build_enqueue_job(job: &QueuedWorkflowJob) -> ou_jobs::EnqueueJob {
         // Text, flags and JSON values only, so the request always serializes.
-        let data = serde_json::to_value(&job.request).unwrap_or_default();
+        let mut data = serde_json::to_value(&job.request).unwrap_or_default();
+        data["isResume"] = Value::Bool(job.is_resume);
         let delay_i64 = i64::try_from(job.delay_ms).unwrap_or(i64::MAX);
         let due_at = Utc::now() + chrono::Duration::milliseconds(delay_i64);
         let payload = serde_json::json!({
@@ -172,11 +175,11 @@ pub trait WorkflowStore: Send + Sync + Debug {
     /// Fetches a `WorkflowLogRecord` by ID.
     async fn get_log(&self, log_id: &str) -> Result<Option<WorkflowLogRecord>, WorkflowError>;
 
-    /// Takes a run off its wait, to carry it on or to end it: from `Waiting` to `Running`, with
-    /// its resume state off its row. Returns the run as its row holds it now, with the resume
-    /// state it waited with; `None` when it waits no longer. Two that ask at once - an approval
-    /// decided as its time runs out, a late resume job as the sweeper ends the run - never both
-    /// get it, so neither writes over the other's log.
+    /// Takes a run off its wait, to carry it on or to end it: from `Waiting` to `Running`.
+    /// Returns the run as its row holds it now; `None` when it waits no longer. Two that ask at
+    /// once - an approval decided as its time runs out, a late resume job as the sweeper ends the
+    /// run - never both get it, so neither writes over the other's log. What it goes on with
+    /// stays on its row until it ends or waits again, for the case that its server stops first.
     async fn take_waiting_run(
         &self,
         log_id: &str,
@@ -254,6 +257,13 @@ pub trait WorkflowStore: Send + Sync + Debug {
     async fn list_scheduled_workflows(&self) -> Result<Vec<WorkflowDefinition>, WorkflowError> {
         Ok(Vec::new())
     }
+
+    /// Whether the work named `name`, done once for an installation, is recorded as done
+    /// ([`Self::record_done_once`]).
+    async fn is_done_once(&self, name: &str) -> Result<bool, WorkflowError>;
+
+    /// Records the work named `name`, done once for an installation, as done.
+    async fn record_done_once(&self, name: &str) -> Result<(), WorkflowError>;
 
     /// Checks whether `project_id`'s subscription plan refuses a new workflow run right now
     /// (`QueueWorkflow.checkPlan`), returning `Some(reason)` when refused.
@@ -377,11 +387,11 @@ pub struct RunByHand<'a> {
     pub refusal: &'a str,
 }
 
-/// Outcome of queueing a new workflow run through [`enqueue_workflow_run`]
-/// (`QueueWorkflow.addWorkflowToQueue`).
+/// Outcome of letting a new workflow run in ([`enqueue_workflow_run`],
+/// `QueueWorkflow.addWorkflowToQueue`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EnqueuedWorkflowRun {
-    /// A `Scheduled` `WorkflowLog` row was created and a `Workflow:Run` job was queued.
+    /// A `Scheduled` `WorkflowLog` row was created for the run.
     Scheduled {
         /// Identifier of the newly created `WorkflowLog` row.
         workflow_log_id: String,
@@ -396,15 +406,34 @@ pub enum EnqueuedWorkflowRun {
 }
 
 /// Unified `QueueWorkflow.addWorkflowToQueue` entrypoint for manual, webhook, Huntress,
-/// incoming-email, model-trigger, child-workflow, and scheduled runs:
-/// validates archived / enabled / blocked-project / plan gates, creates the initial
-/// `WorkflowLog` row (`Scheduled` or `Workflow Count Exceeded`), and enqueues a `Workflow:Run`
-/// job carrying that `workflowLogId`.
+/// incoming-email, model-trigger, child-workflow, and scheduled runs: lets the run in
+/// ([`admit_workflow_run`]) and enqueues a `Workflow:Run` job carrying its `workflowLogId`.
 pub async fn enqueue_workflow_run(
     store: &dyn WorkflowStore,
     queue: &dyn WorkflowQueue,
     mut request: ExecuteWorkflowRequest,
     idempotency_key: Option<String>,
+) -> Result<EnqueuedWorkflowRun, WorkflowError> {
+    let admitted = admit_workflow_run(store, &mut request).await?;
+    if let EnqueuedWorkflowRun::Scheduled { workflow_log_id } = &admitted {
+        queue
+            .enqueue(QueuedWorkflowJob {
+                request,
+                delay_ms: 0,
+                idempotency_key: idempotency_key.or_else(|| Some(workflow_log_id.clone())),
+                is_resume: false,
+            })
+            .await?;
+    }
+    Ok(admitted)
+}
+
+/// Lets a run in, or refuses it: validates archived / enabled / blocked-project / plan gates and
+/// creates the run's `WorkflowLog` row (`Scheduled` or `Workflow Count Exceeded`), which
+/// `request` names from then on.
+pub(crate) async fn admit_workflow_run(
+    store: &dyn WorkflowStore,
+    request: &mut ExecuteWorkflowRequest,
 ) -> Result<EnqueuedWorkflowRun, WorkflowError> {
     let wf = store
         .get_workflow(&request.workflow_id)
@@ -432,7 +461,7 @@ pub async fn enqueue_workflow_run(
         .workflow_log_id
         .clone()
         .unwrap_or_else(|| Uuid::new_v4().to_string());
-    let trigger_values = kept_trigger_values(&request);
+    let trigger_values = kept_trigger_values(request);
 
     if let Some(refusal) = store.check_plan_refusal(&wf.project_id).await? {
         let log_line = format!("{}: {refusal}", crate::run_queue::run_log_time(now));
@@ -500,14 +529,6 @@ pub async fn enqueue_workflow_run(
         .await;
 
     request.workflow_log_id = Some(log_id.clone());
-    queue
-        .enqueue(QueuedWorkflowJob {
-            request,
-            delay_ms: 0,
-            idempotency_key: idempotency_key.or_else(|| Some(log_id.clone())),
-        })
-        .await?;
-
     Ok(EnqueuedWorkflowRun::Scheduled {
         workflow_log_id: log_id,
     })
@@ -528,6 +549,7 @@ pub struct InMemoryWorkflowStore {
     webhook_states: Mutex<BTreeMap<String, WorkflowWebhookState>>,
     blocked_projects: Mutex<BTreeSet<String>>,
     project_plans: Mutex<BTreeMap<String, ProjectPlan>>,
+    done_once: Mutex<BTreeSet<String>>,
 }
 
 #[cfg(any(test, feature = "testkit"))]
@@ -675,14 +697,10 @@ impl WorkflowStore for InMemoryWorkflowStore {
             .get_mut(log_id)
             .filter(|log| log.workflow_status == WorkflowStatus::Waiting);
         Ok(waiting.map(|log| {
-            let resume_data = log.resume_data.take();
             log.resume_at = None;
             log.workflow_status = WorkflowStatus::Running;
             log.updated_at = now;
-            WorkflowLogRecord {
-                resume_data,
-                ..log.clone()
-            }
+            log.clone()
         }))
     }
 
@@ -826,6 +844,15 @@ impl WorkflowStore for InMemoryWorkflowStore {
             .lock()
             .get(&project_id.to_lowercase())
             .copied())
+    }
+
+    async fn is_done_once(&self, name: &str) -> Result<bool, WorkflowError> {
+        Ok(self.done_once.lock().contains(name))
+    }
+
+    async fn record_done_once(&self, name: &str) -> Result<(), WorkflowError> {
+        self.done_once.lock().insert(name.to_string());
+        Ok(())
     }
 
     async fn list_scheduled_workflows(&self) -> Result<Vec<WorkflowDefinition>, WorkflowError> {

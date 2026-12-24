@@ -2,7 +2,7 @@
 //! (`suppressAlertNotifications`): none of its own policies runs, and its feed says which rule
 //! skipped them (Node's `AlertService.executeAlertOnCallDutyPoliciesAsync` with a suppression).
 
-use super::schedule_on_call_policies_for_record_with_clock;
+use super::schedule_on_call_policies_with_clock;
 use crate::escalation::TriggeredRecordKind;
 use crate::pg::pg_err;
 use crate::state::{DomainError, SystemClock};
@@ -47,7 +47,7 @@ async fn suppressing_rule(
 }
 
 /// Whether an alert's grouping rule pages for its episode instead of the alert.
-pub(super) async fn is_paged_by_episode(
+pub(crate) async fn is_paged_by_episode(
     pool: &PgPool,
     project_id: Uuid,
     alert_id: Uuid,
@@ -58,19 +58,20 @@ pub(super) async fn is_paged_by_episode(
 }
 
 /// Leaves the pages of an alert to its episode. Its policies count as started, so that nothing
-/// starts them later, and the feed of an alert that has any says once why none of them ran.
+/// starts them later, and the feed of an alert that has any says once why none of them ran. Its
+/// `creator`, who is made its owner once its create returns, counts as one already.
 pub(crate) async fn leave_paging_to_episode(
     service: &PgService,
     feeds: &RecordFeeds,
     pool: &PgPool,
-    project_id: Uuid,
-    alert_id: Uuid,
+    (project_id, alert_id): (Uuid, Uuid),
+    creator: Option<Uuid>,
 ) -> Result<(), DomainError> {
-    let left = schedule_on_call_policies_for_record_with_clock(
+    let left = schedule_on_call_policies_with_clock(
         pool,
         TriggeredRecordKind::Alert,
-        project_id,
-        alert_id,
+        (project_id, alert_id),
+        creator,
         Arc::new(SystemClock),
         true,
     )

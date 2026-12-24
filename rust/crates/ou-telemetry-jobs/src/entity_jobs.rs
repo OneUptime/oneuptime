@@ -1,11 +1,10 @@
 //! Telemetry entity registry & service dependency background jobs (`#14440` Finding 3):
-//! - `TelemetryEntity:SyncInventoryEntities` (`InventoryEntityRegistry.ts`)
 //! - `TelemetryEntity:ComputeServiceDependencies` (`ComputeServiceDependencies.ts` + `ServiceDependencyDiscovery.ts`)
 //! - `TelemetryEntity:PruneStaleEntities` (`PruneStaleEntities.ts`)
 //!
 //! Uses Node's exact lowercase `EntityType` strings, 16-hex SHA-256 canonical `entityKey`
-//! hashes, `'depends-on'` relationship type, latest-window overwrite metrics, keyset
-//! pagination with zero arbitrary 500-row installation caps, and orphan sweeps.
+//! hashes, `'depends-on'` relationship type, latest-window overwrite metrics and keyset
+//! pagination with zero arbitrary 500-row installation caps.
 
 use crate::database_discovery::{
     date_time_sql, discover_database_servers, AutoCreateBudget, DatabaseDiscoverySettings,
@@ -27,80 +26,20 @@ use ou_workers::executors::support::failed;
 use ou_workers::rotation::{order_for_rotation, read_cursor, RotationRun};
 use ou_workers::ExecutorDeps;
 use sqlx::types::{JsonValue, Uuid};
-use sqlx::Row;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
-/// Job name for `TelemetryEntity:SyncInventoryEntities`.
-pub const SYNC_INVENTORY_ENTITIES_JOB: &str = "TelemetryEntity:SyncInventoryEntities";
 /// Job name for `TelemetryEntity:ComputeServiceDependencies`.
 pub const COMPUTE_SERVICE_DEPENDENCIES_JOB: &str = "TelemetryEntity:ComputeServiceDependencies";
 /// Job name for `TelemetryEntity:PruneStaleEntities`.
 pub const PRUNE_STALE_ENTITIES_JOB: &str = "TelemetryEntity:PruneStaleEntities";
 
-const SYNC_PAGE_SIZE: i64 = 1000;
 const PRUNE_BATCH_SIZE: i64 = 1000;
 /// `WINDOW_MINUTES`: a little past the job's ten minutes, so a slow or missed run leaves no gap.
 const DEPENDENCY_WINDOW_MINUTES: i64 = 15;
 /// `MAX_PROJECTS_PER_RUN`.
 const MAX_PROJECTS_PER_RUN: usize = 1000;
 const RELATIONSHIP_TTL_DAYS: i64 = 30;
-
-/// Exact 7 poller-collected inventory tables mirrored with `source = 'inventory'`
-/// (`InventoryEntityRegistry.ts`). `Service`, `Host`, and `KubernetesCluster` are
-/// deliberately NOT here — they are registered as `source = 'discovered'` by OTLP
-/// `EntityRegistry` so upgraded installs never duplicate services or hosts.
-struct InventorySourceSpec {
-    table: &'static str,
-    entity_type: &'static str,
-    resource_type: &'static str,
-    has_is_archived: bool,
-}
-
-const INVENTORY_SOURCES: [InventorySourceSpec; 7] = [
-    InventorySourceSpec {
-        table: "NetworkDevice",
-        entity_type: "network.device",
-        resource_type: "NetworkDevice",
-        has_is_archived: true,
-    },
-    InventorySourceSpec {
-        table: "CloudResource",
-        entity_type: "cloud.resource",
-        resource_type: "CloudResource",
-        has_is_archived: true,
-    },
-    InventorySourceSpec {
-        table: "ServerlessFunction",
-        entity_type: "serverless.function",
-        resource_type: "ServerlessFunction",
-        has_is_archived: true,
-    },
-    InventorySourceSpec {
-        table: "RumApplication",
-        entity_type: "rum.application",
-        resource_type: "RumApplication",
-        has_is_archived: true,
-    },
-    InventorySourceSpec {
-        table: "IoTDevice",
-        entity_type: "iot.device",
-        resource_type: "IoTDevice",
-        has_is_archived: false,
-    },
-    InventorySourceSpec {
-        table: "DockerHost",
-        entity_type: "docker.host",
-        resource_type: "DockerHost",
-        has_is_archived: true,
-    },
-    InventorySourceSpec {
-        table: "PodmanHost",
-        entity_type: "podman.host",
-        resource_type: "PodmanHost",
-        has_is_archived: true,
-    },
-];
 
 /// Exact Node lowercase `EntityType` TTL table (`PruneStaleEntities.ts`).
 pub const DISCOVERED_ENTITY_TTL_HOURS: [(&str, i64); 28] = [
@@ -137,14 +76,10 @@ pub const DISCOVERED_ENTITY_TTL_HOURS: [(&str, i64); 28] = [
     ("docker.swarm.cluster", 30 * 24),
 ];
 
-/// Registers the three Node-faithful telemetry entity jobs on `registry`, overriding
+/// Registers the two Node-faithful telemetry entity jobs on `registry`, overriding
 /// the legacy `ou-workers` implementations.
 pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
     let exec = Arc::new(TelemetryEntityJobsExecutor { deps: deps.clone() });
-    registry.register_job(
-        SYNC_INVENTORY_ENTITIES_JOB,
-        Arc::clone(&exec) as Arc<dyn DomainJobExecutor>,
-    );
     registry.register_job(
         COMPUTE_SERVICE_DEPENDENCIES_JOB,
         Arc::clone(&exec) as Arc<dyn DomainJobExecutor>,
@@ -165,9 +100,6 @@ impl DomainJobExecutor for TelemetryEntityJobsExecutor {
         ctx: &WorkerJobContext,
     ) -> Result<JobExecutionResult, HandlerError> {
         let count = match spec.name {
-            SYNC_INVENTORY_ENTITIES_JOB => {
-                sync_inventory_entities(&self.deps, &ctx.deadline).await?
-            }
             COMPUTE_SERVICE_DEPENDENCIES_JOB => {
                 compute_service_dependencies(&self.deps, &ctx.deadline).await?
             }
@@ -239,16 +171,6 @@ pub fn coarse_last_seen_day(ts: DateTime<Utc>) -> DateTime<Utc> {
         .unwrap_or(ts)
 }
 
-fn btree_to_json(map: &BTreeMap<String, String>) -> JsonValue {
-    let mut obj = sqlx::types::JsonValue::Object(Default::default());
-    if let JsonValue::Object(ref mut m) = obj {
-        for (k, v) in map {
-            m.insert(k.clone(), JsonValue::String(v.clone()));
-        }
-    }
-    obj
-}
-
 fn json_str(row: &JsonValue, key: &str) -> String {
     match row.get(key) {
         Some(JsonValue::String(s)) => s.trim().to_string(),
@@ -258,292 +180,7 @@ fn json_str(row: &JsonValue, key: &str) -> String {
 }
 
 // ============================================================================
-// 1. TelemetryEntity:SyncInventoryEntities
-// ============================================================================
-
-/// Projects the 7 poller-collected inventory tables into `"InventoryItem"` with
-/// `source = 'inventory'`, Node's exact lowercase `entityType` & 16-hex SHA-256
-/// `entityKey`, keyset paging, and orphan sweep.
-pub async fn sync_inventory_entities(
-    deps: &ExecutorDeps,
-    deadline: &ou_workers::execution::JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let coarse_day = coarse_last_seen_day(now);
-    let mut total_processed = 0u64;
-
-    for spec in &INVENTORY_SOURCES {
-        if deadline.has_passed() {
-            break;
-        }
-        let mut live_ids: HashSet<Uuid> = HashSet::new();
-        let mut after_id: Option<Uuid> = None;
-        let mut completed_forward = true;
-
-        let select_sql = if spec.has_is_archived {
-            format!(
-                r#"SELECT "_id", "projectId", "name", COALESCE("isArchived", FALSE) AS "isArchived"
-                   FROM "{}"
-                   WHERE "deletedAt" IS NULL
-                     AND ($1::uuid IS NULL OR "_id" > $1)
-                   ORDER BY "_id" ASC
-                   LIMIT $2"#,
-                spec.table
-            )
-        } else {
-            format!(
-                r#"SELECT "_id", "projectId", "name", FALSE AS "isArchived"
-                   FROM "{}"
-                   WHERE "deletedAt" IS NULL
-                     AND ($1::uuid IS NULL OR "_id" > $1)
-                   ORDER BY "_id" ASC
-                   LIMIT $2"#,
-                spec.table
-            )
-        };
-
-        loop {
-            if deadline.has_passed() {
-                completed_forward = false;
-                break;
-            }
-            let rows = match sqlx::query(sqlx::AssertSqlSafe(select_sql.as_str()))
-                .bind(after_id)
-                .bind(SYNC_PAGE_SIZE)
-                .fetch_all(&deps.pool)
-                .await
-            {
-                Ok(r) => r,
-                Err(err) => {
-                    tracing::warn!(
-                        table = spec.table,
-                        error = %err,
-                        "SyncInventoryEntities failed reading source table"
-                    );
-                    completed_forward = false;
-                    break;
-                }
-            };
-            if rows.is_empty() {
-                break;
-            }
-            let page_len = rows.len();
-
-            let mut ins_ids: Vec<Uuid> = Vec::with_capacity(page_len);
-            let mut proj_ids: Vec<Uuid> = Vec::with_capacity(page_len);
-            let mut keys: Vec<String> = Vec::with_capacity(page_len);
-            let mut names: Vec<String> = Vec::with_capacity(page_len);
-            let mut res_ids: Vec<Uuid> = Vec::with_capacity(page_len);
-            let mut ident_jsons: Vec<JsonValue> = Vec::with_capacity(page_len);
-            let mut archived_flags: Vec<bool> = Vec::with_capacity(page_len);
-
-            for row in &rows {
-                let Ok(id) = row.try_get::<Uuid, _>("_id") else {
-                    continue;
-                };
-                after_id = Some(id);
-                let Ok(project_id) = row.try_get::<Uuid, _>("projectId") else {
-                    continue;
-                };
-                live_ids.insert(id);
-                let raw_name: String = row
-                    .try_get::<Option<String>, _>("name")
-                    .ok()
-                    .flatten()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| id.to_string());
-                let display_name: String = raw_name.trim().chars().take(100).collect();
-                let is_archived: bool = row.try_get("isArchived").unwrap_or(false);
-
-                let mut ident = BTreeMap::new();
-                ident.insert("oneuptime.resource.id".to_string(), id.to_string());
-                let entity_key =
-                    compute_entity_key(&project_id.to_string(), spec.entity_type, &ident);
-
-                ins_ids.push(Uuid::new_v4());
-                proj_ids.push(project_id);
-                keys.push(entity_key);
-                names.push(display_name);
-                res_ids.push(id);
-                ident_jsons.push(btree_to_json(&ident));
-                archived_flags.push(is_archived);
-            }
-
-            if !proj_ids.is_empty() {
-                let res = sqlx::query(
-                    r#"INSERT INTO "InventoryItem" (
-                           "_id", "createdAt", "updatedAt", "version", "projectId",
-                           "entityType", "entityKey", "displayName",
-                           "identifyingAttributes", "source",
-                           "resourceType", "resourceId",
-                           "firstSeenAt", "lastSeenAt", "coarseLastSeenAt",
-                           "isArchived", "createdByActorType"
-                       )
-                       SELECT u.id, $10, $10, 1, u.project_id,
-                              $8, u.entity_key, u.display_name,
-                              u.ident, 'inventory',
-                              $9, u.res_id,
-                              $10, $10, $11,
-                              u.is_archived, 'System'
-                       FROM UNNEST(
-                           $1::uuid[], $2::uuid[], $3::text[], $4::text[],
-                           $5::uuid[], $6::jsonb[], $7::bool[]
-                       ) AS u(id, project_id, entity_key, display_name, res_id, ident, is_archived)
-                       ON CONFLICT ("projectId", "entityType", "entityKey") DO UPDATE
-                       SET "displayName" = EXCLUDED."displayName",
-                           "identifyingAttributes" = EXCLUDED."identifyingAttributes",
-                           "source" = 'inventory',
-                           "resourceType" = EXCLUDED."resourceType",
-                           "resourceId" = EXCLUDED."resourceId",
-                           "lastSeenAt" = EXCLUDED."lastSeenAt",
-                           "coarseLastSeenAt" = GREATEST(COALESCE("InventoryItem"."coarseLastSeenAt", EXCLUDED."coarseLastSeenAt"), EXCLUDED."coarseLastSeenAt"),
-                           "isArchived" = EXCLUDED."isArchived",
-                           "deletedAt" = NULL,
-                           "updatedAt" = EXCLUDED."updatedAt""#,
-                )
-                .bind(&ins_ids)
-                .bind(&proj_ids)
-                .bind(&keys)
-                .bind(&names)
-                .bind(&res_ids)
-                .bind(&ident_jsons)
-                .bind(&archived_flags)
-                .bind(spec.entity_type)
-                .bind(spec.resource_type)
-                .bind(now)
-                .bind(coarse_day)
-                .execute(&deps.pool)
-                .await
-                .map_err(failed)?;
-                total_processed = total_processed.saturating_add(res.rows_affected());
-            }
-
-            if i64::try_from(page_len).unwrap_or(0) < SYNC_PAGE_SIZE {
-                break;
-            }
-        }
-
-        // Orphan sweep: only runs if the full forward scan completed without deadline interruption.
-        if completed_forward && !deadline.has_passed() {
-            let mut inv_after_id: Option<Uuid> = None;
-            loop {
-                if deadline.has_passed() {
-                    break;
-                }
-                type OrphanInventoryRow =
-                    (Uuid, Uuid, String, Option<Uuid>, Option<JsonValue>, bool);
-                let inv_rows: Vec<OrphanInventoryRow> = sqlx::query_as(
-                    r#"SELECT "_id", "projectId", "entityKey", "resourceId", "customFields",
-                                  COALESCE("isArchived", FALSE)
-                           FROM "InventoryItem"
-                           WHERE "source" = 'inventory'
-                             AND "entityType" = $1
-                             AND "deletedAt" IS NULL
-                             AND ($2::uuid IS NULL OR "_id" > $2)
-                           ORDER BY "_id" ASC
-                           LIMIT $3"#,
-                )
-                .bind(spec.entity_type)
-                .bind(inv_after_id)
-                .bind(SYNC_PAGE_SIZE)
-                .fetch_all(&deps.pool)
-                .await
-                .map_err(failed)?;
-
-                if inv_rows.is_empty() {
-                    break;
-                }
-                let page_len = inv_rows.len();
-                inv_after_id = inv_rows.last().map(|r| r.0);
-
-                let mut to_delete_ids: Vec<Uuid> = Vec::new();
-                let mut to_delete_keys: Vec<(Uuid, String)> = Vec::new();
-                let mut to_archive_ids: Vec<Uuid> = Vec::new();
-
-                for (inv_id, proj_id, entity_key, resource_id, custom_fields, is_archived) in
-                    inv_rows
-                {
-                    let is_live = resource_id.is_some_and(|rid| live_ids.contains(&rid));
-                    if is_live {
-                        continue;
-                    }
-                    let has_custom_fields = custom_fields
-                        .as_ref()
-                        .and_then(JsonValue::as_object)
-                        .is_some_and(|m| !m.is_empty());
-                    if has_custom_fields {
-                        if !is_archived {
-                            to_archive_ids.push(inv_id);
-                        }
-                    } else {
-                        to_delete_ids.push(inv_id);
-                        to_delete_keys.push((proj_id, entity_key));
-                    }
-                }
-
-                if !to_archive_ids.is_empty() {
-                    let res = sqlx::query(
-                        r#"UPDATE "InventoryItem"
-                           SET "isArchived" = TRUE,
-                               "archivedAt" = $2,
-                               "updatedAt" = $2
-                           WHERE "_id" = ANY($1::uuid[])"#,
-                    )
-                    .bind(&to_archive_ids)
-                    .bind(now)
-                    .execute(&deps.pool)
-                    .await
-                    .map_err(failed)?;
-                    total_processed = total_processed.saturating_add(res.rows_affected());
-                }
-
-                if !to_delete_ids.is_empty() {
-                    let del_proj_ids: Vec<Uuid> = to_delete_keys.iter().map(|(p, _)| *p).collect();
-                    let del_keys: Vec<String> =
-                        to_delete_keys.iter().map(|(_, k)| k.clone()).collect();
-                    if let Err(err) = sqlx::query(
-                        r#"DELETE FROM "InventoryItemRelationship" AS r
-                           USING UNNEST($1::uuid[], $2::text[]) AS u(project_id, entity_key)
-                           WHERE r."projectId" = u.project_id
-                             AND (r."fromEntityKey" = u.entity_key OR r."toEntityKey" = u.entity_key)"#,
-                    )
-                    .bind(&del_proj_ids)
-                    .bind(&del_keys)
-                    .execute(&deps.pool)
-                    .await
-                    {
-                        tracing::warn!(
-                            entity_type = spec.entity_type,
-                            count = del_keys.len(),
-                            error = %err,
-                            "SyncInventoryEntities failed deleting orphaned InventoryItemRelationship rows"
-                        );
-                    }
-
-                    let res =
-                        sqlx::query(r#"DELETE FROM "InventoryItem" WHERE "_id" = ANY($1::uuid[])"#)
-                            .bind(&to_delete_ids)
-                            .execute(&deps.pool)
-                            .await
-                            .map_err(failed)?;
-                    total_processed = total_processed.saturating_add(res.rows_affected());
-                }
-
-                if i64::try_from(page_len).unwrap_or(0) < SYNC_PAGE_SIZE {
-                    break;
-                }
-            }
-        }
-    }
-
-    Ok(total_processed)
-}
-
-// ============================================================================
-// 2. TelemetryEntity:ComputeServiceDependencies
+// 1. TelemetryEntity:ComputeServiceDependencies
 // ============================================================================
 
 /// `TelemetryEntity:ComputeServiceDependencies` (`ComputeServiceDependencies.ts`): for each
@@ -756,7 +393,7 @@ async fn projects_with_recent_telemetry(
 }
 
 // ============================================================================
-// 3. TelemetryEntity:PruneStaleEntities
+// 2. TelemetryEntity:PruneStaleEntities
 // ============================================================================
 
 /// Hard-deletes stale `source = 'discovered'` `"InventoryItem"` and
@@ -839,13 +476,6 @@ pub async fn prune_stale_entities(
     Ok(deleted)
 }
 
-/// Ensures `pool` has a helper for tests to verify entity key parity.
-pub fn entity_key_for_inventory_row(project_id: &str, entity_type: &str, row_id: &str) -> String {
-    let mut ident = BTreeMap::new();
-    ident.insert("oneuptime.resource.id".to_string(), row_id.to_string());
-    compute_entity_key(project_id, entity_type, &ident)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -861,10 +491,6 @@ mod tests {
         attrs.insert("other".to_string(), "val".to_string());
         let key = compute_entity_key("proj-1", "service", &attrs);
         assert_eq!(key.len(), 16);
-        assert_eq!(
-            entity_key_for_inventory_row("proj-1", "host", "id-1").len(),
-            16
-        );
         let obj = json!({ "s": "  hi ", "n": 42, "b": true });
         assert_eq!(json_str(&obj, "s"), "hi");
         assert_eq!(json_str(&obj, "n"), "42");
@@ -873,7 +499,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sync_and_prune_respect_passed_deadline_and_handle_unreachable_db(
+    async fn prune_and_dependencies_respect_a_passed_deadline_and_handle_an_unreachable_db(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let bad_pool = sqlx::postgres::PgPoolOptions::new()
             .acquire_timeout(std::time::Duration::from_millis(150))
@@ -890,14 +516,8 @@ mod tests {
 
         let passed = JobDeadline::none();
         passed.end(DeadlineReason::Shutdown("stop".into()));
-        assert_eq!(sync_inventory_entities(&deps, &passed).await?, 0);
         assert_eq!(prune_stale_entities(&deps, &passed).await?, 0);
 
-        // Unreachable DB: sync warns and returns 0, prune returns Err.
-        assert_eq!(
-            sync_inventory_entities(&deps, &JobDeadline::none()).await?,
-            0
-        );
         assert!(prune_stale_entities(&deps, &JobDeadline::none())
             .await
             .is_err());

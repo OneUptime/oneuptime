@@ -38,7 +38,6 @@ use ou_db_ch::ClickHouseClient;
 use ou_ingest::rum_metrics::RumMetrics;
 use ou_mcp::event_broadcaster::McpEventBroadcaster;
 use ou_mcp::{McpApiClient, McpApiResponse, PgMcpAuditStore};
-use ou_notifications::project_messaging::register_auto_recharge_handler;
 use ou_notifications::router::EmailEventSecrets;
 use ou_runtime::log_level::services_of;
 use ou_runtime::{GracefulShutdownBudget, StartupGate};
@@ -291,14 +290,6 @@ impl Composition {
                     self.database.set_licensing(licensing);
                 }
                 if let Some(provider) = crate::enterprise::billing_provider(module, &enterprise) {
-                    // Every message paid from a project's SMS and call balance asks Auto
-                    // Recharge first, where the server bills its projects (#15626).
-                    if crate::billing_enabled(&self.env) {
-                        register_auto_recharge_handler(Some(Arc::new(sms_or_call_auto_recharge(
-                            self,
-                            Arc::clone(&provider),
-                        ))));
-                    }
                     self.database.set_billing_provider(provider);
                 }
             })
@@ -958,7 +949,25 @@ async fn drain_handles(
         }
     }
 
-    if otlp_shutdown.is_some() || !otlp_tasks.is_empty() {
+    // The pages on their way, those of the last requests and jobs too.
+    let has_otlp = otlp_shutdown.is_some() || !otlp_tasks.is_empty();
+    let reserve = if has_otlp {
+        OTLP_FLUSH_RESERVE.min(shutdown_budget.remaining() / 2)
+    } else {
+        Duration::ZERO
+    };
+    let pages = tokio::time::timeout(
+        shutdown_budget.tier_budget(reserve, None),
+        ou_domain_incidents::on_their_way::finish(),
+    );
+    if pages.await.is_err() {
+        tracing::warn!(
+            left = ou_domain_incidents::on_their_way::left(),
+            "graceful shutdown: on-call notifications were still being sent when the time was up; the job that settles stuck notifications says which"
+        );
+    }
+
+    if has_otlp {
         report.otlp_awaited = true;
         if let Some(tx) = otlp_shutdown {
             let _ = tx.send(true);
@@ -1575,13 +1584,13 @@ pub(crate) use ai_and_analytics::{
 };
 pub(crate) use core_and_notifications::project_send_checks;
 pub use core_and_notifications::{read_docs_nav, DOCS_NAV_FILE};
-pub(crate) use runbook_and_jobs::runbook_step_executor;
+pub(crate) use runbook_and_jobs::{runbook_step_executor, runbook_store};
 pub(crate) use shared_wiring::{SharedWiring, WiringParts};
 
 use ai_and_analytics::mcp;
 use core_and_notifications::{
     admin, api_reference, base_api, docs, frontend, identity, install, load_email_event_secrets,
-    notification, sms_or_call_auto_recharge, telemetry, workers, workflow, REALTIME_ROUTER,
+    notification, telemetry, workers, workflow, REALTIME_ROUTER,
 };
 use runbook_and_jobs::runbook;
 use shared_wiring::SHARED_WIRING;

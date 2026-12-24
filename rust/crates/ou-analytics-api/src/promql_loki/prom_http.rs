@@ -429,7 +429,8 @@ pub(super) fn format_eval_value_instant(
     }
 }
 
-pub(super) fn format_eval_value_range(val: EvalValue) -> Result<Value, PromEvalError> {
+/// The series of an answer over a range of time, by their labels.
+pub(super) fn series_of_range(val: EvalValue) -> Result<Vec<EvalSeries>, PromEvalError> {
     let mut series = match val {
         EvalValue::Vector(v) => v,
         EvalValue::Scalar(pts) => {
@@ -455,7 +456,11 @@ pub(super) fn format_eval_value_range(val: EvalValue) -> Result<Value, PromEvalE
     };
     // By their labels, as Prometheus answers them: `topk` and `sort` order one step alone.
     series.sort_by(|a, b| a.labels.cmp(&b.labels));
-    let result: Vec<Value> = series
+    Ok(series)
+}
+
+pub(super) fn format_eval_value_range(val: EvalValue) -> Result<Value, PromEvalError> {
+    let result: Vec<Value> = series_of_range(val)?
         .into_iter()
         .map(|s| {
             let values: Vec<Value> = s

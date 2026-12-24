@@ -66,6 +66,7 @@ use ou_domain_incidents::state::{
 };
 use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
 use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
+use ou_jobs::PgJobQueue;
 use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
@@ -1496,33 +1497,7 @@ async fn wave6_owner_runbook_rules_alert_fallback_and_grouping_buffer_pg() -> Te
     )
     .await?;
     assert!(added >= 2);
-    sqlx::query(
-        r#"CREATE TABLE IF NOT EXISTS "ou_jobs" (
-            "id" BIGSERIAL PRIMARY KEY NOT NULL,
-            "queue" VARCHAR(100) NOT NULL,
-            "payload" JSONB NOT NULL,
-            "status" VARCHAR(32) NOT NULL DEFAULT 'queued',
-            "priority" INT4 NOT NULL DEFAULT 0,
-            "attempts" INT4 NOT NULL DEFAULT 0,
-            "max_attempts" INT4 NOT NULL DEFAULT 5,
-            "idempotency_key" VARCHAR(200) NULL,
-            "available_at" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-            "locked_by" VARCHAR(128) NULL,
-            "lease_expires_at" TIMESTAMPTZ NULL,
-            "last_error" TEXT NULL,
-            "created_at" TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-            "updated_at" TIMESTAMPTZ NOT NULL DEFAULT NOW()
-        )"#,
-    )
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"CREATE UNIQUE INDEX IF NOT EXISTS idx_ou_jobs_active_idem
-           ON "ou_jobs" ("queue", "idempotency_key")
-           WHERE "idempotency_key" IS NOT NULL AND "status" IN ('queued', 'running')"#,
-    )
-    .execute(&pool)
-    .await?;
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
     let rb_runs =
         apply_runbook_rules(&pool, RuleRecordKind::Incident, s.project_id, raw_inc).await?;
     assert_eq!(rb_runs, 1);
@@ -1568,6 +1543,14 @@ async fn wave6_owner_runbook_rules_alert_fallback_and_grouping_buffer_pg() -> Te
     assert_eq!(rule_steps[1]["step"]["title"], json!("Approve the result"));
     assert!(exec_rows[0].2.is_some(), "stuckAfter must be populated");
     assert_eq!(exec_rows[0].3, Some(0));
+
+    // Asked for once more, as by a create that goes on after its server stopped: they run once.
+    let again = apply_runbook_rules(&pool, RuleRecordKind::Incident, s.project_id, raw_inc).await?;
+    assert_eq!(again, 0);
+    sqlx::query(r#"DELETE FROM "RunbookExecution" WHERE "incidentId" = $1"#)
+        .bind(raw_inc)
+        .execute(&pool)
+        .await?;
 
     // #16599: blocked project must start 0 rule-triggered runbooks.
     sqlx::query(r#"UPDATE "Project" SET "isBlocked" = TRUE WHERE "_id" = $1"#)

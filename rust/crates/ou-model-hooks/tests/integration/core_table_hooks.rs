@@ -27,6 +27,10 @@ use ou_model_hooks::metric_type::METRIC_TYPE_CATALOG_GENERATION_NAMESPACE;
 use ou_model_hooks::monitor_probe::PROBE_PENDING_WORK_KEY_PREFIX;
 use ou_model_hooks::notification_logs::NOTIFICATION_LOG_TABLES;
 use ou_model_hooks::probe_pending_work::{self, feature as probe_feature, ProbePendingWork};
+use ou_model_hooks::runbook_access::{
+    check_may_start, reaches_runbook, RUNBOOK_ADVANCE_GRANULAR_PERMISSIONS,
+    RUNBOOK_RUN_GRANULAR_PERMISSIONS,
+};
 use ou_model_hooks::runner::BUNDLED_GLOBAL_RUNNER_ID;
 use ou_model_hooks::telemetry_exception::GROUP_FINGERPRINTS_GENERATION_NAMESPACE;
 use ou_model_hooks::telemetry_source_map::{inflate_source_map_brotli, TelemetrySourceMapHooks};
@@ -3269,6 +3273,249 @@ async fn a_runbooks_steps_that_run_and_its_triggers_take_their_own_permissions()
             vec![],
         )
         .await?;
+    Ok(())
+}
+
+/// Three runbooks of the harness's project: one labelled payments, one labelled search and one
+/// with no label, and the label payments.
+async fn labelled_runbooks(
+    h: &TestHarness,
+    pool: &PgPool,
+) -> Result<([Uuid; 3], Uuid), Box<dyn std::error::Error>> {
+    let mut labels = Vec::new();
+    for name in ["payments", "search"] {
+        let label: Uuid = sqlx::query_scalar(
+            r##"INSERT INTO "Label" (version, "projectId", name, slug, color)
+                VALUES (1, $1, $2, $2, '#000000') RETURNING "_id""##,
+        )
+        .bind(h.project_id)
+        .bind(name)
+        .fetch_one(pool)
+        .await?;
+        labels.push(label);
+    }
+    let mut runbooks = [Uuid::nil(); 3];
+    for (index, name) in ["Retry the refunds", "Rebuild the index", "Say hello"]
+        .into_iter()
+        .enumerate()
+    {
+        let runbook: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "Runbook" (version, "projectId", name, slug, "isEnabled", steps)
+               VALUES (1, $1, $2, $3, TRUE, '[]') RETURNING "_id""#,
+        )
+        .bind(h.project_id)
+        .bind(name)
+        .bind(format!("runbook-{}", Uuid::new_v4().simple()))
+        .fetch_one(pool)
+        .await?;
+        if let Some(label) = labels.get(index) {
+            sqlx::query(r#"INSERT INTO "RunbookLabel" ("runbookId", "labelId") VALUES ($1, $2)"#)
+                .bind(runbook)
+                .bind(label)
+                .execute(pool)
+                .await?;
+        }
+        runbooks[index] = runbook;
+    }
+    let payments = labels.first().copied().ok_or("no label")?;
+    Ok((runbooks, payments))
+}
+
+/// `permission`, limited to the records labelled `label`.
+fn limited_to(label: Uuid, permission: UserPermission) -> UserPermission {
+    UserPermission {
+        label_ids: vec![label.to_string()],
+        ..permission
+    }
+}
+
+/// A runbook's schedule or webhook starts runs of it, so it is set up only by those whose grant
+/// to run runbooks reaches that runbook (`RunbookTriggerAccess.assertMayRunTriggersOf`): who may
+/// edit every runbook and run the payments ones gives those alone a trigger. Turning one off
+/// starts nothing, and takes permission to edit only.
+#[tokio::test]
+async fn a_runbooks_schedule_and_webhook_are_set_up_only_by_who_may_run_that_runbook() -> TestResult
+{
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = build_harness(&pool).await?;
+    let ([refund, reindex, _], payments) = labelled_runbooks(&h, &pool).await?;
+    let tbl = table("Runbook")?;
+    let editor = user_props_with_perms(
+        h.user_id,
+        h.project_id,
+        vec![
+            UserPermission::allow("EditRunbook"),
+            UserPermission::allow("ReadRunbook"),
+            limited_to(payments, UserPermission::allow("RunbookMember")),
+        ],
+    );
+    let scheduled = json!({ "isScheduleEnabled": true, "scheduleCron": "0 9 * * *" });
+    let on_webhook = json!({ "isWebhookEnabled": true });
+    let refusal = ou_model_hooks::runbook::RUNBOOK_TRIGGER_REFUSED_MESSAGE;
+    for sent in [
+        &scheduled,
+        &on_webhook,
+        &json!({ "scheduleCron": "0 9 * * *" }),
+    ] {
+        let refused = h
+            .service
+            .update_by(
+                tbl,
+                UpdateBy::by_id(reindex, row(sent.clone()), editor.clone()),
+            )
+            .await;
+        assert!(
+            matches!(&refused, Err(DbError::NotAuthorized(why)) if why == refusal),
+            "{sent}: {refused:?}"
+        );
+        let set_up = h
+            .service
+            .update_by(
+                tbl,
+                UpdateBy::by_id(refund, row(sent.clone()), editor.clone()),
+            )
+            .await?;
+        assert_eq!(set_up, 1, "{sent}");
+    }
+    let triggers = |runbook: Uuid| {
+        sqlx::query_as::<_, (bool, bool, Option<String>)>(
+            r#"SELECT "isScheduleEnabled", "isWebhookEnabled", "scheduleCron" FROM "Runbook"
+               WHERE "_id" = $1"#,
+        )
+        .bind(runbook)
+        .fetch_one(&pool)
+    };
+    assert_eq!(
+        triggers(refund).await?,
+        (true, true, Some("0 9 * * *".to_string()))
+    );
+    assert_eq!(triggers(reindex).await?, (false, false, None));
+
+    // One write of both runbooks gives neither the schedule: it is refused whole.
+    let both = UpdateBy::new(
+        row(json!({ "projectId": h.project_id.to_string() })),
+        row(json!({ "scheduleCron": "0 1 * * *" })),
+        editor.clone(),
+    );
+    let refused = h.service.update_by(tbl, both).await;
+    assert!(
+        matches!(&refused, Err(DbError::NotAuthorized(why)) if why == refusal),
+        "{refused:?}"
+    );
+    assert_eq!(triggers(refund).await?.2.as_deref(), Some("0 9 * * *"));
+
+    // Turned off, and renamed, by who may edit the runbook.
+    sqlx::query(r#"UPDATE "Runbook" SET "isWebhookEnabled" = TRUE WHERE "_id" = $1"#)
+        .bind(reindex)
+        .execute(&pool)
+        .await?;
+    for sent in [
+        json!({ "isWebhookEnabled": false }),
+        json!({ "name": "Rebuild it" }),
+    ] {
+        h.service
+            .update_by(tbl, UpdateBy::by_id(reindex, row(sent), editor.clone()))
+            .await?;
+    }
+    assert_eq!(triggers(reindex).await?, (false, false, None));
+    Ok(())
+}
+
+/// Which runbooks a person's grant to run them reaches (`RunbookRunAccess`): the one answer the
+/// run routes, the approval inbox, Ask AI, the approval of a fix and a runbook's triggers act on.
+#[tokio::test]
+async fn a_grant_to_run_runbooks_reaches_the_runbooks_it_is_given_for() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = build_harness(&pool).await?;
+    let (runbooks, payments) = labelled_runbooks(&h, &pool).await?;
+    let missing = Uuid::new_v4();
+    let allow = |permission: &str| UserPermission::allow(permission);
+    let block = |permission: &str| UserPermission::block(permission);
+    let run = RUNBOOK_RUN_GRANULAR_PERMISSIONS.as_slice();
+    let advance = RUNBOOK_ADVANCE_GRANULAR_PERMISSIONS.as_slice();
+
+    // Who, the grants that reach every runbook, and whether the payments one, the search one, the
+    // one with no label and one that does not exist are reached.
+    let cases: [(Vec<UserPermission>, &[&str], [bool; 4]); 13] = [
+        (vec![allow("ProjectOwner")], run, [true, true, true, false]),
+        (vec![allow("ProjectAdmin")], run, [true, true, true, false]),
+        (vec![allow("ProjectMember")], run, [true, true, true, false]),
+        (vec![allow("RunbookAdmin")], run, [true, true, true, false]),
+        // What only shows runbooks widens nothing.
+        (
+            vec![
+                limited_to(payments, allow("RunbookMember")),
+                allow("Viewer"),
+                allow("ReadRunbook"),
+            ],
+            run,
+            [true, false, false, false],
+        ),
+        (
+            vec![
+                allow("RunbookMember"),
+                limited_to(payments, block("RunbookMember")),
+            ],
+            run,
+            [false, true, true, false],
+        ),
+        (vec![allow("RunbookViewer")], run, [false; 4]),
+        (
+            vec![allow("EditRunbook"), allow("ReadRunbook")],
+            run,
+            [false; 4],
+        ),
+        // These are about runs, which carry no labels.
+        (vec![allow("CreateRunbookExecution")], run, [true; 4]),
+        (
+            vec![
+                allow("CreateRunbookExecution"),
+                block("CreateRunbookExecution"),
+            ],
+            run,
+            [false; 4],
+        ),
+        (vec![allow("EditRunbookExecution")], run, [false; 4]),
+        (vec![allow("EditRunbookExecution")], advance, [true; 4]),
+        (
+            vec![
+                limited_to(payments, allow("RunbookMember")),
+                allow("Viewer"),
+            ],
+            advance,
+            [true, false, false, false],
+        ),
+    ];
+    let [refund, reindex, hello] = runbooks;
+    let asked = [refund, reindex, hello, missing];
+    for (case, (permissions, granular, expected)) in cases.into_iter().enumerate() {
+        let props = user_props_with_perms(h.user_id, h.project_id, permissions);
+        let mut reached = [false; 4];
+        for (runbook, reached) in asked.into_iter().zip(&mut reached) {
+            *reached = reaches_runbook(&h.service, h.project_id, runbook, &props, granular).await?;
+        }
+        assert_eq!(reached, expected, "{case}");
+        // Nobody's grant in one project is asked about another.
+        let elsewhere = Uuid::new_v4();
+        assert!(!reaches_runbook(&h.service, elsewhere, refund, &props, granular).await?);
+    }
+
+    // OneUptime and a master admin are not asked.
+    let mut master_admin = user_props_with_perms(h.user_id, h.project_id, Vec::new());
+    master_admin.is_master_admin = true;
+    for props in [InteractionProps::root(), master_admin] {
+        assert!(reaches_runbook(&h.service, h.project_id, reindex, &props, run).await?);
+        check_may_start(&h.service, h.project_id, reindex, &props).await?;
+    }
+
+    // A failure of the read is no answer.
+    let props = user_props_with_perms(h.user_id, h.project_id, vec![allow("RunbookMember")]);
+    pool.close().await;
+    let failed = reaches_runbook(&h.service, h.project_id, refund, &props, run).await;
+    assert!(
+        matches!(&failed, Err(error) if !matches!(error, DbError::NotAuthorized(_))),
+        "{failed:?}"
+    );
     Ok(())
 }
 

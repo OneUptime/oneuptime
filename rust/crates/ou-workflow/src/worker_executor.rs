@@ -12,7 +12,9 @@ use ou_workers::queues::QueueName;
 use ou_workers::WorkerRuntime;
 use serde_json::Value;
 
-use crate::engine::{TimeoutJobsSweeper, WorkflowEngine};
+use crate::engine::{
+    admit_workflow_run, EnqueuedWorkflowRun, RunJob, TimeoutJobsSweeper, WorkflowEngine,
+};
 use crate::run_queue::WORKFLOW_RUN_JOB_NAME;
 use crate::scheduler::{WorkflowScheduler, WORKFLOW_SCHEDULE_JOB_NAME, WORKFLOW_TIMEOUT_JOB_NAME};
 use crate::types::{
@@ -100,16 +102,7 @@ impl WorkflowJobExecutor {
     /// Parses either a `WorkerRuntime` job envelope (`{ jobName: "Workflow:Run", data: { ... } }`)
     /// or a bare [`ExecuteWorkflowRequest`] JSON payload into an [`ExecuteWorkflowRequest`].
     pub fn parse_job_payload(payload: &Value) -> Result<ExecuteWorkflowRequest, HandlerError> {
-        let is_envelope = payload.get("jobName").is_some()
-            || (payload.get("workflowId").is_none() && payload.get("workflow_id").is_none());
-        let inner = if is_envelope {
-            payload
-                .get("data")
-                .filter(|v| v.is_object())
-                .unwrap_or(payload)
-        } else {
-            payload
-        };
+        let inner = job_data(payload);
 
         // Try direct serde deserialization first (handles full ExecuteWorkflowRequest shapes).
         if let Ok(req) = serde_json::from_value::<ExecuteWorkflowRequest>(inner.clone()) {
@@ -227,14 +220,50 @@ impl WorkflowJobExecutor {
         })
     }
 
+    /// Why the run `req` asks for may not start, if it may not: its workflow is gone, archived or
+    /// off, or its project is blocked or its plan used up. One that may gets its log row.
+    async fn keep_out(
+        &self,
+        req: &mut ExecuteWorkflowRequest,
+    ) -> Result<Option<String>, HandlerError> {
+        match admit_workflow_run(self.engine.store.as_ref(), req).await {
+            Ok(EnqueuedWorkflowRun::Scheduled { .. }) => Ok(None),
+            Ok(EnqueuedWorkflowRun::RefusedByPlan { refusal, .. }) => Ok(Some(refusal)),
+            Err(
+                why @ (WorkflowError::NotFound(_)
+                | WorkflowError::BadData(_)
+                | WorkflowError::ProjectBlocked(_)),
+            ) => Ok(Some(why.to_string())),
+            Err(err) => Err(HandlerError::Failed(err.to_string())),
+        }
+    }
+
     async fn execute_payload(&self, ctx: &WorkerJobContext) -> Result<String, HandlerError> {
         if ctx.deadline.has_passed() {
             return Err(HandlerError::Timeout(
                 "Workflow:Run job deadline passed before execution started".to_owned(),
             ));
         }
-        let req = Self::parse_job_payload(&ctx.payload)?;
-        let log = self.engine.execute(req).await.map_err(|err| match err {
+        let mut req = Self::parse_job_payload(&ctx.payload)?;
+        // A schedule's run is let in when it starts: nothing was written for it before.
+        if req.workflow_log_id.is_none() {
+            if let Some(why) = self.keep_out(&mut req).await? {
+                tracing::info!(workflow_id = %req.workflow_id, "A scheduled run did not start: {why}");
+                return Ok(format!("workflow {} did not run: {why}", req.workflow_id));
+            }
+        }
+        let job = RunJob {
+            is_resume: job_data(&ctx.payload)
+                .get("isResume")
+                .and_then(Value::as_bool),
+            was_cut_off: ctx
+                .payload
+                .get("stalledCounter")
+                .and_then(Value::as_u64)
+                .is_some_and(|stalls| stalls > 0),
+        };
+        let ran = self.engine.execute_job(req, job).await;
+        let log = ran.map_err(|err| match err {
             WorkflowError::Timeout(msg) => HandlerError::Timeout(msg),
             other => HandlerError::Failed(other.to_string()),
         })?;
@@ -243,6 +272,17 @@ impl WorkflowJobExecutor {
             log.workflow_id, log.id, log.workflow_status
         ))
     }
+}
+
+/// What a job on the `Workflow` queue carries for its run: the `data` of its envelope, or the
+/// whole payload of one without an envelope.
+fn job_data(payload: &Value) -> &Value {
+    let is_envelope = payload.get("jobName").is_some()
+        || (payload.get("workflowId").is_none() && payload.get("workflow_id").is_none());
+    payload
+        .get("data")
+        .filter(|data| is_envelope && data.is_object())
+        .unwrap_or(payload)
 }
 
 #[async_trait]
@@ -337,6 +377,11 @@ impl WorkerJobHandler for WorkflowScheduleTickHandler {
                 "Workflow:RunScheduledWorkflows tick completed"
             );
         }
+        if let Err(err) =
+            WorkflowScheduler::tell_unread_schedules_once(self.engine.store.as_ref()).await
+        {
+            tracing::warn!(%err, "Could not tell the workflows whose schedule cannot be read; the next minute tries again");
+        }
         Ok(())
     }
 }
@@ -346,6 +391,29 @@ mod tests {
     use super::*;
     use crate::engine::{PgWorkflowQueue, QueuedWorkflowJob};
     use serde_json::json;
+
+    /// What a server queues for a run that a Node.js release had left waiting, as `ou-workers`
+    /// tests that it does.
+    const HANDED_OVER_RUN: &str =
+        include_str!("../../ou-workers/tests/fixtures/node_workflow_run_handed_over.json");
+
+    #[test]
+    fn a_run_that_a_node_release_left_is_read_as_it_was_started(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let run = WorkflowJobExecutor::parse_job_payload(&serde_json::from_str(HANDED_OVER_RUN)?)?;
+        assert_eq!(run.workflow_id, "0a5a4bd1-0d0e-4b4e-9f3a-1f00000000a1");
+        assert_eq!(
+            run.workflow_log_id.as_deref(),
+            Some("0a5a4bd1-0d0e-4b4e-9f3a-1f00000000c1")
+        );
+        assert_eq!(run.data, json!({ "webhook": { "body": { "order": 7 } } }));
+        assert!(run.is_test_run);
+        assert_eq!(
+            run.started_by_user_id.as_deref(),
+            Some("0a5a4bd1-0d0e-4b4e-9f3a-1f00000000d1")
+        );
+        Ok(())
+    }
 
     #[test]
     fn pg_workflow_queue_wraps_job_name_and_executor_parses_both_shapes(
@@ -369,6 +437,7 @@ mod tests {
             request: req.clone(),
             delay_ms: 0,
             idempotency_key: None,
+            is_resume: false,
         });
         assert_eq!(enq.payload["jobName"], WORKFLOW_RUN_JOB_NAME);
         let parsed_wrapped =

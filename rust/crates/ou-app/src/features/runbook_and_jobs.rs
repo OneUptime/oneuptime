@@ -18,10 +18,12 @@ use ou_db_pg::{PgService, ReadAudience};
 use ou_http_kit::SsrfPolicy;
 use ou_runbook::{
     redact_secrets, truncate_step_output, AiStepExecutionContext, DefaultWorkerStepExecutor,
-    HttpStepExecutionContext, PgRunbookServerState, RunbookStep, RunbookStepExecutionState,
-    RunbookTriggerType, RunnerJobResult, ServerSecurityConfig, WorkerStepExecutor,
+    HttpStepExecutionContext, PgRunbookServerState, PgRunbookStore, RunbookStep,
+    RunbookStepExecutionState, RunbookTriggerType, RunnerJobResult, ServerSecurityConfig,
+    WorkerStepExecutor,
 };
 use ou_security::{CacheRateLimitStore, ClientIpResolver, RateLimitStore, WrongComponentKeyLimit};
+use ou_telemetry::OwnChanges;
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row as _};
 use uuid::Uuid;
@@ -189,8 +191,9 @@ impl AiBackedRunbookStepExecutor {
         }
     }
 
-    pub(crate) fn with_ssrf_policy(mut self, ssrf_policy: SsrfPolicy) -> Self {
-        self.http.ssrf_policy = ssrf_policy;
+    /// What sends its HTTP steps ([`runbook_http_steps`]).
+    fn with_http_steps(mut self, http: DefaultWorkerStepExecutor) -> Self {
+        self.http = http;
         self
     }
 
@@ -262,8 +265,8 @@ impl AiBackedRunbookStepExecutor {
     async fn run_ai_step_with_trigger(
         &self,
         ctx: &AiStepExecutionContext<'_>,
-        trigger_type: Option<RunbookTriggerType>,
-        trigger_details: Option<&str>,
+        trigger_type: Option<&RunbookTriggerType>,
+        trigger_details: Option<&Map<String, Value>>,
         step: &RunbookStep,
         inputs: &Map<String, Value>,
     ) -> RunnerJobResult {
@@ -552,15 +555,17 @@ fn build_read_only_mcp_extra_tools() -> Vec<ExternalReadOnlyMcpTool> {
 async fn build_trigger_context(
     pool: Option<&PgPool>,
     ctx: &AiStepExecutionContext<'_>,
-    trigger_type: Option<RunbookTriggerType>,
-    trigger_details: Option<&str>,
+    trigger_type: Option<&RunbookTriggerType>,
+    trigger_details: Option<&Map<String, Value>>,
     inputs: &Map<String, Value>,
 ) -> String {
     let mut sections: Vec<String> = Vec::new();
-    let parsed_trigger_details: Option<Value> = trigger_details
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .and_then(|s| serde_json::from_str::<Value>(s).ok());
+    let detail = |name: &str| {
+        trigger_details
+            .and_then(|details| details.get(name))
+            .and_then(Value::as_str)
+            .filter(|text| !text.trim().is_empty())
+    };
 
     if let Some(pool) = pool {
         if let Some(incident_id) = ctx.incident_id {
@@ -577,12 +582,7 @@ async fn build_trigger_context(
 
     match trigger_type {
         Some(RunbookTriggerType::Schedule) => {
-            let scheduled_for = parsed_trigger_details
-                .as_ref()
-                .and_then(|d| d.get("scheduledFor"))
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty());
-            sections.push(match scheduled_for {
+            sections.push(match detail("scheduledFor") {
                 Some(ts) => format!(
                     "This runbook was started by its schedule, for the run due at {ts} (UTC)."
                 ),
@@ -596,6 +596,15 @@ async fn build_trigger_context(
         }
         Some(RunbookTriggerType::Workflow) => {
             sections.push("This runbook was started by a workflow.".to_owned());
+        }
+        Some(RunbookTriggerType::SecurityPlaybook) => {
+            let case = match detail("caseNumber") {
+                Some(number) => format!("security case {number}"),
+                None => "a security case".to_owned(),
+            };
+            sections.push(format!(
+                "This runbook was started by a security playbook, for {case}. The inputs below describe the case."
+            ));
         }
         _ => {}
     }
@@ -1091,6 +1100,16 @@ pub(crate) fn runbook_http_ssrf_policy(env: &EnvSource) -> SsrfPolicy {
     }
 }
 
+/// What sends a Runbook's HTTP Request steps: where [`runbook_http_ssrf_policy`] lets it, saying
+/// that this version of OneUptime asks.
+fn runbook_http_steps(env: &EnvSource) -> DefaultWorkerStepExecutor {
+    DefaultWorkerStepExecutor {
+        ssrf_policy: runbook_http_ssrf_policy(env),
+        app_version: env.app_version(),
+        ..DefaultWorkerStepExecutor::default()
+    }
+}
+
 fn escape_runbook_untrusted_context(text: &str) -> String {
     text.replace("</untrusted_context>", "<\\/untrusted_context>")
         .replace("<untrusted_context", "<\\untrusted_context")
@@ -1189,12 +1208,12 @@ impl WorkerStepExecutor for AiBackedRunbookStepExecutor {
     async fn execute_ai_step_with_trigger(
         &self,
         ctx: &AiStepExecutionContext<'_>,
-        trigger_type: RunbookTriggerType,
-        trigger_details: Option<&str>,
+        trigger_type: Option<&RunbookTriggerType>,
+        trigger_details: Option<&Map<String, Value>>,
         step: &RunbookStep,
         inputs: &serde_json::Map<String, serde_json::Value>,
     ) -> RunnerJobResult {
-        self.run_ai_step_with_trigger(ctx, Some(trigger_type), trigger_details, step, inputs)
+        self.run_ai_step_with_trigger(ctx, trigger_type, trigger_details, step, inputs)
             .await
     }
 }
@@ -1202,7 +1221,7 @@ impl WorkerStepExecutor for AiBackedRunbookStepExecutor {
 /// What carries out a runbook's steps on the server itself, for its routes and for the jobs that
 /// run it: an AI step asks the project's AI through `ai_service`, with what triggered the run,
 /// the read-only observability and External MCP tools, and an eye on the run being cancelled; an
-/// HTTP Request step is held to [`runbook_http_ssrf_policy`].
+/// HTTP Request step is sent by [`runbook_http_steps`].
 pub(crate) fn runbook_step_executor(
     parts: WiringParts<'_>,
     ai_service: Arc<ou_ai::AiService>,
@@ -1219,8 +1238,26 @@ pub(crate) fn runbook_step_executor(
     };
     Arc::new(
         AiBackedRunbookStepExecutor::new(ai_service)
-            .with_ssrf_policy(runbook_http_ssrf_policy(parts.env))
+            .with_http_steps(runbook_http_steps(parts.env))
             .with_runtime(runtime),
+    )
+}
+
+/// The runbooks, their runs and the Runners' jobs, on `datastores`. What ends there is recorded as
+/// a change OneUptime made.
+pub(crate) fn runbook_store(env: &EnvSource, datastores: &Datastores) -> Arc<PgRunbookStore> {
+    let changes = OwnChanges::new(
+        datastores.postgres.clone(),
+        datastores.clickhouse.clone(),
+        datastores.atomic_cache(),
+    );
+    Arc::new(
+        PgRunbookStore::new(datastores.postgres.clone())
+            .with_encryption_secrets(
+                crate::keys::encryption_secret(env),
+                env.previous_encryption_secret(),
+            )
+            .with_own_changes(changes),
     )
 }
 
@@ -1239,13 +1276,8 @@ pub(super) fn runbook(context: &Context<'_>, builder: &mut Builder) {
         trusted_proxy_hops: ClientIpResolver::from_env(context.env).trusted_proxy_hops,
         ..ServerSecurityConfig::default()
     };
-    let runbook_store = Arc::new(
-        ou_runbook::PgRunbookStore::new(context.datastores.postgres.clone())
-            .with_encryption_secrets(
-                crate::keys::encryption_secret(context.env),
-                context.env.previous_encryption_secret(),
-            ),
-    );
+    let runbook_store = runbook_store(context.env, context.datastores);
+    let records_own_changes = runbook_store.records_own_changes();
     let step_executor =
         runbook_step_executor(WiringParts::of(context), Arc::clone(&shared.ai.ai_service));
     let pg_runbook = PgRunbookServerState::with_store(
@@ -1316,6 +1348,7 @@ pub(super) fn runbook(context: &Context<'_>, builder: &mut Builder) {
             "records_audit_events",
             pg_runbook.server_state().has_audit_emitter(),
         ),
+        ("records_own_changes", records_own_changes),
     ];
     builder.mount(feature_set, RUNBOOK_ROUTER, pg_runbook.router());
     builder.wired(RUNBOOK_ROUTER, wiring);
@@ -1372,14 +1405,10 @@ mod tests {
         RunbookStep {
             id: "step-ai".into(),
             name: "Diagnose".into(),
-            step_type: RunbookStepType::Ai,
+            step_type: RunbookStepType::Ai.into(),
             script: String::new(),
             payload,
             runner_id: None,
-            resource_ai_agent_id: None,
-            cluster_identifier: None,
-            resource_identifier: None,
-            external_mcp_server_id: None,
             secret_variable_names: Vec::new(),
             claim_timeout_ms: None,
             timeout_in_ms: 5_000,
@@ -1549,6 +1578,16 @@ mod tests {
         assert!(!cloud_override.allow_private_networks);
     }
 
+    #[test]
+    fn a_runbooks_http_steps_say_which_oneuptime_sends_them() {
+        let steps = runbook_http_steps(&EnvSource::from_pairs([
+            ("APP_VERSION", "18.8.1"),
+            ("BILLING_ENABLED", "true"),
+        ]));
+        assert_eq!(steps.app_version, "18.8.1");
+        assert!(!steps.ssrf_policy.allow_private_networks);
+    }
+
     #[derive(Debug)]
     struct ScriptedProjectLlm {
         replies: Mutex<std::collections::VecDeque<AiLogResponse>>,
@@ -1700,6 +1739,7 @@ mod tests {
             next_scheduled_run_at: None,
             steps: vec![ai_step(json!({
                 "prompt": "Classify incident",
+                "includeTriggerContext": true,
                 "outputSchema": {
                     "type": "object",
                     "properties": {
@@ -1716,14 +1756,16 @@ mod tests {
                 ou_runbook::StartRunbookRequest {
                     project_id,
                     runbook_id,
-                    trigger_type: RunbookTriggerType::Manual,
+                    trigger_type: RunbookTriggerType::Schedule,
                     triggered_by_user_id: None,
                     incident_id: None,
                     alert_id: None,
                     scheduled_maintenance_id: None,
                     inputs_body: None,
                     raw_body_len: None,
-                    trigger_details: None,
+                    trigger_details: json!({ "scheduledFor": "2026-12-23T14:00:00.000Z" })
+                        .as_object()
+                        .cloned(),
                 },
                 now,
             )
@@ -1738,7 +1780,62 @@ mod tests {
         let seen = llm.requests.lock().map_err(|_| "lock poisoned")?;
         assert_eq!(seen.len(), 1);
         assert!(!seen[0].store_content_previews);
+        // The step is told what the run knows of its start (#16982).
+        let asked = &seen[0].messages[1].content;
+        assert!(
+            asked.contains("for the run due at 2026-12-23T14:00:00.000Z (UTC)."),
+            "{asked}"
+        );
         Ok(())
+    }
+
+    /// What an AI step is told of what started its run, in Node's words (`buildTriggerContext`).
+    #[tokio::test]
+    async fn an_ai_step_is_told_what_started_its_run() {
+        let ctx = AiStepExecutionContext {
+            project_id: Uuid::new_v4(),
+            runbook_id: Uuid::new_v4(),
+            execution_id: Uuid::new_v4(),
+            runbook_name: "Restart API",
+            incident_id: None,
+            alert_id: None,
+            scheduled_maintenance_id: None,
+            triggered_by_user_id: None,
+            previous_steps: &[],
+        };
+        let nothing = "No trigger information is available for this execution.";
+        let no_inputs = Map::new();
+        for (trigger, details, told) in [
+            (
+                "Schedule",
+                json!({ "scheduledFor": "2026-12-23T14:00:00.000Z", "isCatchUp": true }),
+                "This runbook was started by its schedule, for the run due at 2026-12-23T14:00:00.000Z (UTC).",
+            ),
+            ("Schedule", Value::Null, "This runbook was started by its schedule."),
+            (
+                "Webhook",
+                json!({ "callerIp": "203.0.113.7" }),
+                "This runbook was started by another tool calling its webhook URL.",
+            ),
+            (
+                "SecurityPlaybook",
+                json!({ "caseNumber": "CASE-12", "playbookName": "Contain host" }),
+                "This runbook was started by a security playbook, for security case CASE-12. The inputs below describe the case.",
+            ),
+            (
+                "SecurityPlaybook",
+                Value::Null,
+                "This runbook was started by a security playbook, for a security case. The inputs below describe the case.",
+            ),
+            ("Rule", Value::Null, nothing),
+            ("Manual", Value::Null, nothing),
+        ] {
+            let trigger = RunbookTriggerType::from(trigger.to_string());
+            let context =
+                build_trigger_context(None, &ctx, Some(&trigger), details.as_object(), &no_inputs)
+                    .await;
+            assert_eq!(context, told);
+        }
     }
 
     /// Regression test for `A4-T6-11`: agentic observability toolbox loop executes multi-turn
@@ -1787,7 +1884,7 @@ mod tests {
         let res = exec
             .execute_ai_step_with_trigger(
                 &ctx,
-                RunbookTriggerType::Webhook,
+                Some(&RunbookTriggerType::Webhook),
                 None,
                 &ai_step(json!({
                     "prompt": "Check active incidents before deciding.",
@@ -2008,8 +2105,8 @@ mod tests {
         let res_pub = exec
             .execute_ai_step_with_trigger(
                 &ctx_pub,
-                RunbookTriggerType::Schedule,
-                Some(r#"{"scheduledFor":"2026-12-23T06:00:00Z"}"#),
+                Some(&RunbookTriggerType::Schedule),
+                json!({ "scheduledFor": "2026-12-23T06:00:00.000Z" }).as_object(),
                 &ai_step(json!({ "prompt": "Summarize trigger" })),
                 &Map::new(),
             )
@@ -2053,7 +2150,7 @@ mod tests {
             assert!(p0.contains("INC-42") && p0.contains("Checkout 500 spike"));
             assert!(p0.contains("Critical") && p0.contains("Investigating"));
             assert!(p0.contains("Public status: mitigating checkout latency"));
-            assert!(p0.contains("Alice SRE") && p0.contains("2026-12-23T06:00:00Z"));
+            assert!(p0.contains("Alice SRE") && p0.contains("2026-12-23T06:00:00.000Z"));
             assert!(
                 !p0.contains("TOP SECRET INTERNAL NOTE DO NOT EXPOSE"),
                 "IncidentInternalNote must never leak into runbook AI step prompt"

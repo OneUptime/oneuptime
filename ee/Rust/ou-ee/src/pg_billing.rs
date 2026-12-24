@@ -5,7 +5,6 @@
 //! `TelemetryUsageBilling`.
 
 use crate::billing::{BillingSettings, SubscriptionPlans, SubscriptionStatus};
-use crate::marketplace::CloudMarketplaceKind;
 use ou_base_api::session_token::is_valid_email;
 use ou_config::EnvSource;
 use parking_lot::Mutex as ParkingMutex;
@@ -107,10 +106,6 @@ pub const SUBSCRIPTION_STATUS_WEBHOOK_EVENTS: &[&str] = &[
     "invoice.payment_failed",
 ];
 
-/// Fallback message when Stripe declines without a cardholder message (`PAYMENT_PROVIDER_REFUSED_MESSAGE`).
-pub const PAYMENT_PROVIDER_REFUSED_MESSAGE: &str =
-    "The payment provider did not accept this payment.";
-
 /// Node's `PAY_AS_YOU_GO_PAYMENT_REQUIRED_MESSAGE`.
 pub const PAY_AS_YOU_GO_PAYMENT_REQUIRED_MESSAGE: &str = "Add a payment method in Project Settings > Billing and Invoices > Billing before using paid monitoring or telemetry. These features have usage charges even on the Free plan. Manual monitors remain free.";
 
@@ -126,38 +121,6 @@ const ZERO_DECIMAL_CURRENCIES: &[&str] = &[
 ];
 
 const THREE_DECIMAL_CURRENCIES: &[&str] = &["bhd", "jod", "kwd", "omr", "tnd"];
-
-/// Formats a Stripe card/provider refusal into Node's actionable message (`getPaymentNotCompletedMessage`).
-pub fn format_payment_not_completed_message(provider_message: &str) -> String {
-    let trimmed = provider_message.trim();
-    let msg = if trimmed.is_empty() {
-        PAYMENT_PROVIDER_REFUSED_MESSAGE
-    } else {
-        trimmed
-    };
-    let sentence = if msg.ends_with('.') || msg.ends_with('!') || msg.ends_with('?') {
-        msg.to_string()
-    } else {
-        format!("{msg}.")
-    };
-    format!(
-        "Your payment could not be completed: {sentence} Please update your payment method in Project Settings > Billing and Invoices > Billing and try again."
-    )
-}
-
-/// Formats Node's `MarketplaceChargeService.getInactivePurchaseMessage`.
-pub fn inactive_marketplace_purchase_message(marketplace: Option<&str>) -> String {
-    let name = match marketplace.map(str::trim) {
-        Some("aws") => "AWS Marketplace",
-        Some("azure") => "Microsoft Azure Marketplace",
-        Some("gcp" | "google-cloud") => "Google Cloud Marketplace",
-        Some("vercel") => "Vercel Marketplace",
-        _ => "its cloud marketplace",
-    };
-    format!(
-        "This project is billed through {name}, and its subscription there is not active. Resolve it on {name}, then try again."
-    )
-}
 
 /// Parses a comma/semicolon/whitespace-separated list of email addresses, deduplicating lowercase valid addresses.
 pub fn parse_email_list(raw: &str) -> Vec<String> {
@@ -213,16 +176,6 @@ pub fn parse_subscription_status(raw: &str) -> SubscriptionStatus {
         "incomplete_expired" => SubscriptionStatus::IncompleteExpired,
         "paused" => SubscriptionStatus::Paused,
         _ => SubscriptionStatus::Canceled,
-    }
-}
-
-fn parse_marketplace_kind(raw: &str) -> Option<CloudMarketplaceKind> {
-    match raw.trim() {
-        "aws" => Some(CloudMarketplaceKind::Aws),
-        "azure" => Some(CloudMarketplaceKind::Azure),
-        "gcp" | "google-cloud" => Some(CloudMarketplaceKind::GoogleCloud),
-        "vercel" => Some(CloudMarketplaceKind::Vercel),
-        _ => None,
     }
 }
 

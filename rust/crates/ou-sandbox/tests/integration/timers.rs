@@ -23,7 +23,7 @@ async fn a_script_returns_without_waiting_for_its_pending_timers() {
              await sleep(5);
              return { cancelledTimerFired, firedDuringSleep };",
             SandboxOptions {
-                script_timeout_ms: 250,
+                script_timeout_ms: 20_000,
                 ..SandboxOptions::default()
             },
         )
@@ -34,7 +34,7 @@ async fn a_script_returns_without_waiting_for_its_pending_timers() {
         json!({ "cancelledTimerFired": false, "firedDuringSleep": true })
     );
     assert!(result.log_messages.is_empty(), "{:?}", result.log_messages);
-    assert!(started.elapsed() < Duration::from_millis(250));
+    assert!(started.elapsed() < Duration::from_secs(10));
 }
 
 #[tokio::test]

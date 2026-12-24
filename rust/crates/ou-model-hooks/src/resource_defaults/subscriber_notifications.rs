@@ -1,6 +1,7 @@
 //! Status-page subscriber notification transition hooks.
 
 use super::*;
+use ou_db_pg::unwrap_typed_wire_scalar;
 
 /// Tables registered by [`register_subscriber_notification_hooks`].
 pub const SUBSCRIBER_NOTIFICATION_HOOK_TABLES: [&str; 8] = [
@@ -139,6 +140,16 @@ pub const PUBLIC_NOTE_POSTED_WITHOUT_NOTIFYING_MESSAGE: &str =
 pub const PUBLIC_NOTE_NOT_PUBLISHED_MESSAGE: &str =
     "Subscribers are told about this public note once it is published. It is waiting for approval.";
 
+/// Refusal when somebody who may not post a public note asks to send one's notification again
+/// (`SubscriberNotificationResend.noPermissionToResendNoteMessage`).
+pub const NO_PERMISSION_TO_RESEND_NOTE_MESSAGE: &str =
+    "You do not have permission to send this note's notification again. Sending it again needs the permission to post public notes that notify subscribers, as well as the permission to edit public notes.";
+
+/// Refusal when somebody who may not post a public note asks to tell subscribers about an edit
+/// of one (`SubscriberNotificationResend.noPermissionToNotifyAboutEditMessage`).
+pub const NO_PERMISSION_TO_NOTIFY_ABOUT_EDIT_MESSAGE: &str =
+    "You do not have permission to notify subscribers about this edit. Notifying them needs the permission to post public notes that notify subscribers, as well as the permission to edit public notes. Save the edit without notifying subscribers, or ask someone who can post notifying notes.";
+
 /// Queued message for announcement / public note edit notifications
 /// (`SubscriberUpdateNotification.queuedMessage`).
 pub const SUBSCRIBER_UPDATE_QUEUED_MESSAGE: &str =
@@ -151,6 +162,14 @@ pub(super) const SUBSCRIBER_UPDATE_CARRY_KEY: &str = "__ou_subscriber_update_not
 pub(super) fn is_strict_yes(value: Option<&Value>) -> bool {
     matches!(value, Some(Value::Bool(true)))
         || matches!(value, Some(Value::String(s)) if s == "true")
+}
+
+/// Whether a write puts a notification back in the queue: its status column is written
+/// `Pending`, bare or as a typed text, which is stored the same.
+fn queues_notification(data: &Map<String, Value>, status_column: &str) -> bool {
+    data.get(status_column)
+        .and_then(|written| unwrap_typed_wire_scalar(written).ok())
+        .is_some_and(|written| written == "Pending")
 }
 
 pub(super) fn is_notification_in_progress(status: Option<&str>) -> bool {
@@ -240,17 +259,15 @@ impl ModelHooks for IncidentSubscriberNotificationHooks {
             false
         };
         let direct_created_resend = !update_by.props.is_root
-            && update_by
-                .data
-                .get("subscriberNotificationStatusOnIncidentCreated")
-                .and_then(Value::as_str)
-                == Some("Pending");
+            && queues_notification(
+                &update_by.data,
+                "subscriberNotificationStatusOnIncidentCreated",
+            );
         let direct_postmortem_resend = !update_by.props.is_root
-            && update_by
-                .data
-                .get("subscriberNotificationStatusOnPostmortemPublished")
-                .and_then(Value::as_str)
-                == Some("Pending");
+            && queues_notification(
+                &update_by.data,
+                "subscriberNotificationStatusOnPostmortemPublished",
+            );
 
         if wants_resend_all
             && update_by
@@ -446,15 +463,7 @@ impl ModelHooks for SubscriberNotificationResendGuardHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
-        if update_by.props.is_root {
-            return Ok(OnUpdate::new(update_by));
-        }
-        if update_by
-            .data
-            .get(self.status_column)
-            .and_then(Value::as_str)
-            != Some("Pending")
-        {
+        if update_by.props.is_root || !queues_notification(&update_by.data, self.status_column) {
             return Ok(OnUpdate::new(update_by));
         }
         let mut select = Map::new();
@@ -517,9 +526,50 @@ pub(super) const SUBSCRIBER_UPDATE_NOTIFICATION_SPECS: [SubscriberUpdateNotifica
 ///   or `shouldSendSubscriberNotification`) and queues `subscriberNotificationStatusOnAnnouncementUpdated`
 ///   / `subscriberNotificationStatusOnNoteUpdated = 'Pending'` (refusing while `'InProgress'`).
 /// - Refuses invalid public-note creation notification resends (`SubscriberNotificationResend`).
+/// - Refuses both for a public note to somebody who may not post one
+///   (`SubscriberNotificationResendAccess`).
 #[derive(Debug, Clone, Copy)]
 pub struct SubscriberUpdateNotificationHooks {
     pub(super) spec: SubscriberUpdateNotificationSpec,
+}
+
+/// Refuses with `refusal` a request to tell subscribers about a public note, unless the caller
+/// may write `columns` of it and post a note that tells subscribers. An editor can change the
+/// whole text first, so with the permission to edit alone this would be a way to post.
+///
+/// Asked before any note is read, so that a refusal says nothing about the note. An expired
+/// session or an unpaid plan keeps its own words.
+fn check_caller_may_tell_subscribers(
+    ctx: HookContext<'_>,
+    update_by: &UpdateBy,
+    [status_column, message_column]: [&str; 2],
+    refusal: &str,
+) -> Result<(), DbError> {
+    let props = &update_by.props;
+    if props.is_root || props.is_master_admin {
+        return Ok(());
+    }
+    let queued = Map::from_iter([
+        (status_column.to_string(), json!("Pending")),
+        (message_column.to_string(), json!("")),
+    ]);
+    let note_that_tells = Map::from_iter([(
+        "shouldStatusPageSubscribersBeNotifiedOnNoteCreated".to_string(),
+        Value::Bool(true),
+    )]);
+    let rbac = ctx.service.rbac();
+    rbac.check_update_permission(ctx.table, &update_by.query, &queued, props)
+        .map(|_| ())
+        .and_then(|()| {
+            rbac.check_create_permission(ctx.table, &note_that_tells, props, Vec::new())
+                .map(|_| ())
+        })
+        .map_err(|error| match error {
+            DbError::NotAuthorized(_) | DbError::BadData(_) => {
+                DbError::NotAuthorized(refusal.to_string())
+            }
+            other => other,
+        })
 }
 
 #[async_trait]
@@ -545,16 +595,35 @@ impl ModelHooks for SubscriberUpdateNotificationHooks {
                 )
                 || is_strict_yes(data_flag.as_ref());
 
-        let direct_note_resend = self.spec.is_public_note
-            && !update_by.props.is_root
-            && update_by
-                .data
-                .get("subscriberNotificationStatusOnNoteCreated")
-                .and_then(Value::as_str)
-                == Some("Pending");
+        let is_callers_note_write = self.spec.is_public_note && !update_by.props.is_root;
+        let direct_note_resend = is_callers_note_write
+            && queues_notification(&update_by.data, "subscriberNotificationStatusOnNoteCreated");
+        let tells_about_edit = notify_update_requested
+            || (is_callers_note_write
+                && queues_notification(&update_by.data, self.spec.update_status_col));
 
-        if !notify_update_requested && !direct_note_resend {
+        if !tells_about_edit && !direct_note_resend {
             return Ok(OnUpdate::new(update_by));
+        }
+
+        if direct_note_resend {
+            check_caller_may_tell_subscribers(
+                ctx,
+                &update_by,
+                [
+                    "subscriberNotificationStatusOnNoteCreated",
+                    "subscriberNotificationStatusMessage",
+                ],
+                NO_PERMISSION_TO_RESEND_NOTE_MESSAGE,
+            )?;
+        }
+        if tells_about_edit && self.spec.is_public_note {
+            check_caller_may_tell_subscribers(
+                ctx,
+                &update_by,
+                [self.spec.update_status_col, self.spec.update_message_col],
+                NO_PERMISSION_TO_NOTIFY_ABOUT_EDIT_MESSAGE,
+            )?;
         }
 
         let mut select = Map::new();
@@ -602,7 +671,7 @@ impl ModelHooks for SubscriberUpdateNotificationHooks {
             }
         }
 
-        if notify_update_requested {
+        if tells_about_edit {
             for row in &matched {
                 let current_update_status =
                     row.get(self.spec.update_status_col).and_then(Value::as_str);
@@ -615,6 +684,9 @@ impl ModelHooks for SubscriberUpdateNotificationHooks {
                     return Err(DbError::BadData(msg.to_string()));
                 }
             }
+        }
+
+        if notify_update_requested {
             let mut cols = Map::new();
             cols.insert(
                 self.spec.update_status_col.to_string(),

@@ -562,9 +562,9 @@ Docker Engine ۲۷ و نسخه‌های بعدی یک زیرشبکهٔ IPv6 بر
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | تلاش‌های دوباره پس از نخستین تلاش یک بررسی ناموفق، وقتی یک گام شمار خودش را تعیین نکند، یعنی تا ۴ تلاش. `0` تلاش دوباره را خاموش می‌کند. |
 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | مهلت بررسی یک مانیتور، که پس از آن بررسی رها و در دور بعد دوباره انجام می‌شود. وقتی مهلت اسکریپت‌های Synthetic بالا برود، پیش‌فرض هم بزرگ‌تر می‌شود تا هیچ اسکریپتی نیمه‌کاره قطع نشود. |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | مهلت اسکریپت‌های مانیتور Synthetic، به میلی‌ثانیه. |
-| `PROBE_BROWSER_RUNNER_URL` | none | Where the probe's browser runner answers, such as `http://127.0.0.1:4100`. Without it, the probe runs no synthetic monitors. See [Run synthetic monitors](#run-synthetic-monitors). |
-| `PROBE_BROWSER_RUNNER_KEY_FILE` | none | The file the browser runner writes its key to. The probe sends the key with each check. |
-| `PROBE_BROWSER_RUNNER_KEY` | none | The key itself, for a probe and a browser runner that share no folder: set the same one on both. |
+| `PROBE_BROWSER_RUNNER_URL` | ندارد | نشانی‌ای که `browser-runner` پراب در آن پاسخ می‌دهد، مانند `http://127.0.0.1:4100`. بدون آن، پراب هیچ مانیتور سینتتیکی اجرا نمی‌کند. [Run synthetic monitors](#run-synthetic-monitors) را ببینید. |
+| `PROBE_BROWSER_RUNNER_KEY_FILE` | ندارد | فایلی که `browser-runner` کلید خود را در آن می‌نویسد. پراب این کلید را با هر بررسی می‌فرستد. |
+| `PROBE_BROWSER_RUNNER_KEY` | ندارد | خود کلید، برای یک پراب و یک `browser-runner` که پوشهٔ مشترکی ندارند: روی هر دو یک کلید بگذارید. |
 | `PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED` | `false` | تنظیمی برای `browser-runner`: آن را همان‌جا روی `true` بگذارید تا Chromium در مانیتورهای Synthetic درون سندباکس خودش اجرا شود. فقط وقتی روشنش کنید که کانتینر آن با یک پروفایل seccomp اجرا می‌شود که سندباکس را مجاز می‌کند، مانند پروفایل Playwright: بدون آن، Chromium نمی‌تواند شروع شود. تا وقتی خاموش است، `browser-runner` هنگام شروع یک هشدار در لاگ می‌نویسد. |
 | `PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE` | `16` | حداکثر تعداد اجراهای مانیتور Synthetic که روی این پراب در انتظار یک جایگاه مرورگر می‌مانند پیش از آنکه پراب دیگر بررسی جدیدی برندارد، حداقل 1. پیش‌فرض آن چهار برابر هم‌زمانی مانیتورهای Synthetic پراب است (حداقل 4). |
 | `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | مهلت اسکریپت‌های مانیتور Custom Code، به میلی‌ثانیه. |

@@ -9,7 +9,6 @@ mod security_playbooks;
 pub use public_notes::PublicNoteApprovals;
 pub use security_playbooks::SecurityPlaybookApprovals;
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -25,10 +24,8 @@ use ou_ai::unified_approval::{
 };
 use ou_ai::AiError;
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
-use ou_db_pg::{
-    DatabaseRequestType, InteractionProps, PgService, UserGlobalAccessPermission,
-    UserTenantAccessPermission,
-};
+use ou_db_pg::{DatabaseRequestType, PgService};
+use ou_model_hooks::runbook_access::{reaches_runbook, RUNBOOK_ADVANCE_GRANULAR_PERMISSIONS};
 use ou_runbook::{
     get_runbook_step_wait, EngineError, ManualStepAction, PgRunbookStore, RunbookExecutionEngine,
     RunbookStepExecutionState, RunbookStepWait,
@@ -53,17 +50,6 @@ const RUNBOOK_ADVANCE_PERMISSIONS: [&str; 7] = [
     "RunbookMember",
     "EditRunbookExecution",
 ];
-/// The roles whose grant reaches only the runbooks it reaches (`RUNBOOK_RUN_ROLE_PERMISSIONS`).
-const RUNBOOK_RUN_ROLE_PERMISSIONS: [&str; 5] = [
-    "ProjectOwner",
-    "ProjectAdmin",
-    "ProjectMember",
-    "RunbookAdmin",
-    "RunbookMember",
-];
-/// The grants that advance any run of the project (`RUNBOOK_ADVANCE_GRANULAR_PERMISSIONS`).
-const RUNBOOK_ADVANCE_GRANULAR_PERMISSIONS: [&str; 2] =
-    ["CreateRunbookExecution", "EditRunbookExecution"];
 /// A refused decision on a step (`RUNBOOK_ADVANCE_REFUSED_MESSAGE`).
 const RUNBOOK_ADVANCE_REFUSED_MESSAGE: &str =
     "You do not have permission to change runbook executions in this project.";
@@ -168,77 +154,6 @@ impl RunbookStepApprovals {
             .await?;
         Ok(found.rows)
     }
-
-    /// Whether a grant of the caller that advances runs reaches the runbook `runbook_id`
-    /// (`RunbookRunAccess.assertMayAdvance`): a role's grant through the runbooks it shows,
-    /// a granular grant on every run.
-    async fn reaches_runbook(
-        &self,
-        context: &ApprovalContext,
-        runbook_id: Uuid,
-    ) -> Result<bool, ApprovalError> {
-        if context.props.is_master_admin || context.props.is_root {
-            return Ok(true);
-        }
-        if context.holds_any(&RUNBOOK_RUN_ROLE_PERMISSIONS) {
-            let held = props_holding_only(
-                &context.props,
-                &context.project_id,
-                &RUNBOOK_RUN_ROLE_PERMISSIONS,
-            );
-            if let Some(table) = ou_db_pg::find_table("Runbook") {
-                let mut select = Map::new();
-                select.insert("_id".to_string(), Value::Bool(true));
-                match self
-                    .service
-                    .find_one_by_id(table, runbook_id, Some(&select), &held)
-                    .await
-                {
-                    Ok(Some(_)) => return Ok(true),
-                    Ok(None) | Err(ou_db_pg::DbError::NotAuthorized(_)) => {}
-                    Err(error) => return Err(error.into()),
-                }
-            }
-        }
-        Ok(context.holds_any(&RUNBOOK_ADVANCE_GRANULAR_PERMISSIONS))
-    }
-}
-
-/// The caller's props holding only their rows of `permissions` in the project - and every
-/// block row - and none of their global permissions (`PropsHoldingOnly.build`): for asking
-/// which records one grant reaches.
-fn props_holding_only(
-    props: &InteractionProps,
-    project_id: &str,
-    permissions: &[&str],
-) -> InteractionProps {
-    let access = props.tenant_access(project_id);
-    let rows = access
-        .map(|access| {
-            access
-                .permissions
-                .iter()
-                .filter(|row| {
-                    row.is_block_permission || permissions.contains(&row.permission.as_str())
-                })
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default();
-    let mut held = props.clone();
-    held.tenant_id = Some(project_id.to_string());
-    held.user_global_access_permission = Some(UserGlobalAccessPermission {
-        project_ids: vec![project_id.to_string()],
-        global_permissions: Vec::new(),
-    });
-    held.user_tenant_access_permission = HashMap::from([(
-        project_id.to_string(),
-        UserTenantAccessPermission {
-            permissions: rows,
-            is_sso_sign_in_awaited: access.is_some_and(|access| access.is_sso_sign_in_awaited),
-        },
-    )]);
-    held
 }
 
 /// `<executionId>:<stepId>` (`parseRunbookStepSourceRecordId`).
@@ -570,7 +485,15 @@ impl ApprovalSource for RunbookStepApprovals {
                 )));
             }
         }
-        if !self.reaches_runbook(context, execution.runbook_id).await? {
+        // Whoever may run its runbook moves a run along (`RunbookRunAccess.assertMayAdvance`).
+        let may_advance = reaches_runbook(
+            &self.service,
+            project_uuid,
+            execution.runbook_id,
+            &context.props,
+            &RUNBOOK_ADVANCE_GRANULAR_PERMISSIONS,
+        );
+        if !may_advance.await? {
             return Err(ApprovalError::not_authorized(
                 RUNBOOK_ADVANCE_REFUSED_MESSAGE,
             ));
@@ -611,7 +534,6 @@ impl ApprovalSource for RunbookStepApprovals {
             UnifiedApprovalDecisionAction::Dismiss => ManualStepAction::Skip,
         };
         let now = Utc::now();
-        self.engine.upsert_execution(execution);
         self.engine
             .complete_or_skip_manual_step(
                 execution_id,
@@ -962,7 +884,7 @@ pub fn approval_inbox_router(ai: Arc<ou_ai::AiState>, parts: ApprovalInboxParts)
 mod tests {
     use super::*;
     use chrono::Duration as ChronoDuration;
-    use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor, UserPermission};
+    use ou_db_pg::InteractionProps;
 
     #[test]
     fn a_step_is_named_by_its_run_and_its_id() {
@@ -1052,45 +974,6 @@ mod tests {
 
         let project_id = Uuid::new_v4().to_string();
         let user_id = Uuid::new_v4().to_string();
-        let mut props = InteractionProps::for_user(&user_id, Some(&project_id));
-        props.user_tenant_access_permission.insert(
-            project_id.clone(),
-            UserTenantAccessPermission {
-                permissions: vec![
-                    UserPermission {
-                        permission: "RunbookAdmin".into(),
-                        label_ids: Vec::new(),
-                        is_block_permission: false,
-                        scope: None,
-                        team_id: None,
-                        team_name: None,
-                    },
-                    UserPermission {
-                        permission: "Unrelated".into(),
-                        label_ids: Vec::new(),
-                        is_block_permission: false,
-                        scope: None,
-                        team_id: None,
-                        team_name: None,
-                    },
-                    UserPermission {
-                        permission: "BlockAll".into(),
-                        label_ids: Vec::new(),
-                        is_block_permission: true,
-                        scope: None,
-                        team_id: None,
-                        team_name: None,
-                    },
-                ],
-                is_sso_sign_in_awaited: false,
-            },
-        );
-        let held = props_holding_only(&props, &project_id, &RUNBOOK_RUN_ROLE_PERMISSIONS);
-        assert_eq!(
-            held.tenant_access(&project_id).map(|a| a.permissions.len()),
-            Some(2)
-        );
-
         let now = Utc::now();
         let ctx = ApprovalContext::new(&project_id, &user_id, &InteractionProps::root(), now);
         for (extra_key, wait, expected_subject) in [
@@ -1160,79 +1043,5 @@ mod tests {
         };
         let norm = normalize_record(&expired_rec, &ctx);
         assert_eq!(norm.status, UnifiedApprovalStatus::Expired);
-    }
-
-    #[tokio::test]
-    async fn runbook_step_approvals_reaches_runbook_checks_role_and_granular_permissions(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
-            return Ok(());
-        };
-        let service = Arc::new(PgService::new(
-            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-            PgServiceConfig::default(),
-        ));
-        let runbook_store = Arc::new(PgRunbookStore::new(pool.clone()));
-        let (engine, _queue) = RunbookExecutionEngine::in_memory();
-        let runbook_engine = Arc::new(engine.with_pg_store(Arc::clone(&runbook_store)));
-        let approvals =
-            RunbookStepApprovals::new(Arc::clone(&service), runbook_store, runbook_engine);
-
-        let project_id = Uuid::new_v4();
-        let runbook_id = Uuid::new_v4();
-        sqlx::query(
-            r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'ApprProj', 'appr-proj')"#,
-        )
-        .bind(project_id)
-        .execute(&pool)
-        .await?;
-        sqlx::query(
-            r#"INSERT INTO "Runbook" ("_id", "version", "projectId", "name", "slug") VALUES ($1, 1, $2, 'Restart', 'restart')"#,
-        )
-        .bind(runbook_id)
-        .bind(project_id)
-        .execute(&pool)
-        .await?;
-
-        // 1. Root / master admin always reaches any runbook
-        let root_ctx = ApprovalContext {
-            project_id: project_id.to_string(),
-            user_id: Uuid::new_v4().to_string(),
-            props: InteractionProps::root(),
-            now: Utc::now(),
-        };
-        assert!(approvals.reaches_runbook(&root_ctx, runbook_id).await?);
-
-        // 2. Non-root with Runbook role permission (ProjectOwner) reaches existing runbook, not missing one
-        let member_user_id = Uuid::new_v4().to_string();
-        let mut role_props = InteractionProps {
-            user_id: Some(member_user_id.clone()),
-            tenant_id: Some(project_id.to_string()),
-            ..Default::default()
-        };
-        role_props.user_tenant_access_permission.insert(
-            project_id.to_string(),
-            ou_db_pg::UserTenantAccessPermission {
-                permissions: vec![UserPermission {
-                    permission: "ProjectOwner".into(),
-                    label_ids: Vec::new(),
-                    is_block_permission: false,
-                    scope: None,
-                    team_id: None,
-                    team_name: None,
-                }],
-                is_sso_sign_in_awaited: false,
-            },
-        );
-        let role_ctx = ApprovalContext {
-            project_id: project_id.to_string(),
-            user_id: member_user_id,
-            props: role_props,
-            now: Utc::now(),
-        };
-        assert!(approvals.reaches_runbook(&role_ctx, runbook_id).await?);
-        // Missing runbook falls through to granular check (false)
-        assert!(!approvals.reaches_runbook(&role_ctx, Uuid::new_v4()).await?);
-        Ok(())
     }
 }

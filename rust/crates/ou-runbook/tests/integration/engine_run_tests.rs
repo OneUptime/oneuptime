@@ -49,14 +49,10 @@ fn step(id: &str, name: &str, step_type: RunbookStepType) -> RunbookStep {
     RunbookStep {
         id: id.to_string(),
         name: name.to_string(),
-        step_type,
+        step_type: step_type.into(),
         script: "echo working".to_string(),
         payload: json!({}),
         runner_id: None,
-        resource_ai_agent_id: None,
-        cluster_identifier: None,
-        resource_identifier: None,
-        external_mcp_server_id: None,
         secret_variable_names: Vec::new(),
         claim_timeout_ms: Some(5_000),
         timeout_in_ms: 10_000,
@@ -439,32 +435,33 @@ async fn a_run_walks_past_what_it_already_did_and_ends_once() -> TestResult {
 #[tokio::test]
 async fn a_run_whose_step_a_runner_holds_looks_again_later() -> TestResult {
     let h = harness();
-    let execution = h
-        .start(vec![h.runner_step("restart", "Restart the API")])
-        .await?;
-    h.run(&execution).await?;
-    let job = h.claim()?;
-    let before = h.queue.snapshot().len();
-    let waiting = h.run(&execution).await?;
-    assert_eq!(waiting.status, RunbookExecutionStatus::WaitingOnRunner);
-    // It looks again when the Runner's lease would have run out.
-    assert_eq!(
-        waiting.next_look_at,
-        Some(h.now + ChronoDuration::seconds(30))
-    );
-    let queued = h.queue.snapshot();
-    assert_eq!(queued.len(), before + 1);
-    let check = queued.last().ok_or("no check-back queued")?;
-    assert_eq!(check.runbook_execution_id, execution.id);
-    assert_eq!(check.delay, std::time::Duration::from_secs(30));
-    assert_eq!(
-        check.idempotency_key.as_deref(),
-        Some(format!("runbook-check-{}-{}", execution.id, waiting.version).as_str())
-    );
-    // The Runner keeps the job, and its result ends the step.
-    h.report(&job, success("restarted")).await?;
-    let done = h.run(&execution).await?;
-    assert_eq!(done.status, RunbookExecutionStatus::Completed);
+    // It looks again when the step's time is up: its time limit, and 5 seconds for the Runner's
+    // answer to come in. A step that may take long is looked at each minute.
+    for (limit_ms, looks_after) in [(10_000, 16), (600_000, 61)] {
+        let mut restart = h.runner_step("restart", "Restart the API");
+        restart.timeout_in_ms = limit_ms;
+        let execution = h.start(vec![restart]).await?;
+        h.run(&execution).await?;
+        let job = h.claim()?;
+        h.queue.drain();
+        let waiting = h.run(&execution).await?;
+        assert_eq!(waiting.status, RunbookExecutionStatus::WaitingOnRunner);
+        assert_eq!(
+            waiting.next_look_at,
+            Some(h.now + ChronoDuration::seconds(looks_after))
+        );
+        let queued = h.queue.drain();
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].runbook_execution_id, execution.id);
+        assert_eq!(
+            Some(queued[0].delay),
+            ChronoDuration::seconds(looks_after).to_std().ok()
+        );
+        // The Runner keeps the job, and its result ends the step.
+        h.report(&job, success("restarted")).await?;
+        let done = h.run(&execution).await?;
+        assert_eq!(done.status, RunbookExecutionStatus::Completed);
+    }
     Ok(())
 }
 
@@ -510,14 +507,11 @@ async fn an_ai_step_without_a_prompt_says_what_to_do() -> TestResult {
 #[tokio::test]
 async fn a_step_nobody_picked_up_says_who_did_not_and_what_to_do() -> TestResult {
     // RunnerJobService.describeRunnerJobTimeout, kind "unclaimed", for a
-    // runbook step: worded for the project's own agent, for the global
-    // Runners, or for an MCP proxy request.
+    // runbook step: worded for the project's own agent or for the global
+    // Runners.
     let h = harness();
     let mut global = step("check", "Check the API", RunbookStepType::JavaScript);
     global.runner_id = None;
-    let mut mcp = h.runner_step("ask", "Ask the MCP server");
-    mcp.step_type = RunbookStepType::McpProxy;
-    mcp.claim_timeout_ms = Some(12_400);
     for (step, claim_window_ms, expected) in [
         (
             h.runner_step("restart", "Restart the API"),
@@ -529,12 +523,6 @@ async fn a_step_nobody_picked_up_says_who_did_not_and_what_to_do() -> TestResult
             global,
             5_000,
             "No global Runner picked up this step before the wait window expired. The global Runners may be busy with other steps or offline. Run the runbook again, raise the step's claim timeout, or pick one of your own Runners for the step."
-                .to_string(),
-        ),
-        (
-            mcp,
-            12_400,
-            "The project's Runner did not pick up this MCP proxy request within 12s — it may be offline, restarting or busy with other work."
                 .to_string(),
         ),
     ] {
@@ -605,7 +593,8 @@ async fn a_run_cancelled_while_its_step_runs_stays_cancelled() -> TestResult {
         worker.started.notified().await;
         let cancelled = h
             .engine
-            .cancel_execution(execution.id, h.project_id, None, h.now);
+            .cancel_execution(execution.id, h.project_id, None, h.now)
+            .await;
         worker.release.notify_one();
         cancelled
     });

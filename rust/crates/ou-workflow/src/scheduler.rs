@@ -1,18 +1,26 @@
-//! Scheduled workflow discovery and execution (`#14457` Finding 2): evaluates enabled,
-//! non-archived workflows with `triggerId = 'schedule'` every minute, resolves any
-//! `{{local.variables.*}}` / `{{global.variables.*}}` references in their cron expression,
-//! and queues due runs through [`enqueue_workflow_run`] under a per-(workflow, minute)
-//! deduplication key.
+//! Scheduled workflows. Every minute, each enabled, non-archived workflow with
+//! `triggerId = 'schedule'` has its schedule read with its `{{local.variables.*}}` /
+//! `{{global.variables.*}}` filled in, and the runs due in that minute are started: a schedule
+//! with seconds runs at those seconds. A schedule that cannot be read starts nothing, and the
+//! workflow's logs say so: when it is saved, when a variable it names is, and once for those an
+//! installation holds when it starts on this server.
 
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, Timelike, Utc};
+use chrono::{DateTime, Duration, Timelike, Utc};
 use ou_workers::cron::CronExpression;
 use serde_json::{json, Value};
+use uuid::Uuid;
 
-use crate::engine::{enqueue_workflow_run, EnqueuedWorkflowRun, WorkflowQueue, WorkflowStore};
+use crate::engine::{
+    enqueue_workflow_run, EnqueuedWorkflowRun, QueuedWorkflowJob, WorkflowQueue, WorkflowStore,
+};
+use crate::redaction::{get_secret_workflow_variable_values, redact_secrets_from_string};
 use crate::template::{StorageMap, TemplateEngine};
-use crate::types::{ExecuteWorkflowRequest, WorkflowDefinition, WorkflowError};
+use crate::types::{
+    ExecuteWorkflowRequest, WorkflowDefinition, WorkflowError, WorkflowLogRecord, WorkflowRunAs,
+    WorkflowStatus, WorkflowVariable,
+};
 
 /// Scheduled cron job name registered on `WorkerRuntime` to fire due scheduled workflows.
 pub const WORKFLOW_SCHEDULE_JOB_NAME: &str = "Workflow:RunScheduledWorkflows";
@@ -20,14 +28,17 @@ pub const WORKFLOW_SCHEDULE_JOB_NAME: &str = "Workflow:RunScheduledWorkflows";
 /// Scheduled cron job name for stuck/zombie workflow sweeping (`TimeoutJobsSweeper`).
 pub const WORKFLOW_TIMEOUT_JOB_NAME: &str = "Workflow:TimeoutJobs";
 
+/// Recorded once the logs of every workflow whose schedule cannot be read say so.
+const UNREAD_SCHEDULES_TOLD: &str = "Workflow:TellUnreadSchedules";
+
 /// Summary returned by one 1-minute tick of [`WorkflowScheduler`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScheduleTickReport {
     /// Total enabled, non-archived scheduled workflows inspected.
     pub evaluated: usize,
-    /// Workflows whose cron expression matched the current UTC minute.
+    /// Workflows whose schedule names a second of the current UTC minute.
     pub due: usize,
-    /// Due workflows successfully enqueued with a `Scheduled` `WorkflowLog`.
+    /// Runs queued: one for each second of the minute a due workflow's schedule names.
     pub enqueued: usize,
     /// Due workflows refused by the project's subscription plan (`Workflow Count Exceeded`).
     pub refused_by_plan: usize,
@@ -48,8 +59,7 @@ impl WorkflowScheduler {
         queue: &dyn WorkflowQueue,
         now: DateTime<Utc>,
     ) -> Result<ScheduleTickReport, WorkflowError> {
-        let minute_dt = truncate_to_minute(now);
-        let minute_epoch = minute_dt.timestamp() / 60;
+        let minute = truncate_to_minute(now);
         let workflows = store.list_scheduled_workflows().await?;
         let mut report = ScheduleTickReport {
             evaluated: workflows.len(),
@@ -57,16 +67,16 @@ impl WorkflowScheduler {
         };
 
         for wf in workflows {
-            if !wf.is_enabled || wf.is_archived || wf.trigger_id.as_deref() != Some("schedule") {
+            if !is_live_schedule(&wf) {
                 continue;
             }
-            let Some(raw_schedule) = extract_schedule_pattern(&wf) else {
-                report.skipped_invalid_cron += 1;
-                continue;
-            };
-            let resolved_cron = match resolve_schedule_pattern(store, &wf, &raw_schedule).await {
-                Ok(Some(cron)) => cron,
-                Ok(None) => {
+            let cron = match read_schedule(store, &wf).await {
+                Ok(Some(Ok(cron))) => cron,
+                Ok(unread) => {
+                    // Its own logs said so when it was saved (`tell_if_not_scheduled`).
+                    if let Some(Err(why)) = unread {
+                        tracing::debug!(workflow_id = %wf.id, "Skipped a schedule: {why}");
+                    }
                     report.skipped_invalid_cron += 1;
                     continue;
                 }
@@ -80,64 +90,159 @@ impl WorkflowScheduler {
                     continue;
                 }
             };
-
-            let normalized_cron = normalize_cron_alias(&resolved_cron);
-            let expr = match CronExpression::parse(normalized_cron) {
-                Ok(expr) => expr,
-                Err(err) => {
-                    tracing::warn!(
-                        workflow_id = %wf.id,
-                        schedule = %resolved_cron,
-                        %err,
-                        "Skipping scheduled workflow with invalid cron expression"
-                    );
-                    report.skipped_invalid_cron += 1;
-                    continue;
-                }
-            };
-
-            if !expr.matches(minute_dt) {
+            let seconds: Vec<i64> = (0..60)
+                .filter(|second| cron.matches(minute + Duration::seconds(*second)))
+                .collect();
+            if seconds.is_empty() {
                 continue;
             }
-
             report.due += 1;
-            let dedup_key = format!("workflow-schedule:{}:{minute_epoch}", wf.id);
-            let req = ExecuteWorkflowRequest {
-                workflow_id: wf.id.clone(),
-                workflow_log_id: None,
-                data: json!({}),
-                is_test_run: false,
-                is_dry_run: false,
-                call_chain: Vec::new(),
-                run_only_component_id: None,
-                pinned_step_outputs: BTreeMap::new(),
-                resume_state: None,
-                started_by_user_id: None,
-                caller_run_as: None,
-                timeout_ms: None,
-                fail_on_unresolved_references: false,
-            };
-
-            match enqueue_workflow_run(store, queue, req, Some(dedup_key)).await {
-                Ok(EnqueuedWorkflowRun::Scheduled { .. }) => {
-                    report.enqueued += 1;
-                }
-                Ok(EnqueuedWorkflowRun::RefusedByPlan { .. }) => {
-                    report.refused_by_plan += 1;
-                }
-                Err(err) => {
-                    tracing::warn!(
-                        workflow_id = %wf.id,
-                        %err,
-                        "Could not enqueue scheduled workflow run"
-                    );
-                    report.failed += 1;
-                }
+            if let Err(err) =
+                start_due_runs(store, queue, &wf.id, (minute, &seconds), now, &mut report).await
+            {
+                tracing::warn!(
+                    workflow_id = %wf.id,
+                    %err,
+                    "Could not enqueue scheduled workflow run"
+                );
+                report.failed += 1;
             }
         }
 
         Ok(report)
     }
+
+    /// Tells the workflows whose stored schedule cannot be read, each in its logs, and records
+    /// that they are told: the schedules saved from then on are checked as they are saved. Asked
+    /// after every tick, and does nothing once it is recorded. Answers how many it told.
+    pub async fn tell_unread_schedules_once(
+        store: &dyn WorkflowStore,
+    ) -> Result<usize, WorkflowError> {
+        if store.is_done_once(UNREAD_SCHEDULES_TOLD).await? {
+            return Ok(0);
+        }
+        let mut told = 0;
+        for wf in store.list_scheduled_workflows().await? {
+            match tell_if_not_scheduled(store, &wf).await {
+                Ok(is_told) => told += usize::from(is_told),
+                Err(err) => tracing::warn!(
+                    workflow_id = %wf.id,
+                    %err,
+                    "Could not tell whether a workflow's schedule can be read"
+                ),
+            }
+        }
+        store.record_done_once(UNREAD_SCHEDULES_TOLD).await?;
+        Ok(told)
+    }
+}
+
+/// Starts the runs of the workflow `workflow_id` due at `seconds` of `minute`: at once where the
+/// second has come - one run, however many have, as a late job of Node's ran once - and each
+/// other one at its second. Such a run is let in, and gets its log row, when it starts.
+async fn start_due_runs(
+    store: &dyn WorkflowStore,
+    queue: &dyn WorkflowQueue,
+    workflow_id: &str,
+    (minute, seconds): (DateTime<Utc>, &[i64]),
+    now: DateTime<Utc>,
+    report: &mut ScheduleTickReport,
+) -> Result<(), WorkflowError> {
+    let key = format!(
+        "workflow-schedule:{workflow_id}:{}",
+        minute.timestamp() / 60
+    );
+    let wait_for = |second: i64| (minute + Duration::seconds(second) - now).num_milliseconds();
+    let (come, to_come): (Vec<i64>, Vec<i64>) =
+        seconds.iter().partition(|second| wait_for(**second) <= 0);
+    if !come.is_empty() {
+        let run = scheduled_run(workflow_id);
+        match enqueue_workflow_run(store, queue, run, Some(key.clone())).await? {
+            EnqueuedWorkflowRun::Scheduled { .. } => report.enqueued += 1,
+            EnqueuedWorkflowRun::RefusedByPlan { .. } => report.refused_by_plan += 1,
+        }
+    }
+    for second in to_come {
+        queue
+            .enqueue(QueuedWorkflowJob {
+                request: scheduled_run(workflow_id),
+                delay_ms: u64::try_from(wait_for(second)).unwrap_or_default(),
+                idempotency_key: Some(format!("{key}:{second}")),
+                is_resume: false,
+            })
+            .await?;
+        report.enqueued += 1;
+    }
+    Ok(())
+}
+
+/// A run of `workflow_id` its schedule starts.
+fn scheduled_run(workflow_id: &str) -> ExecuteWorkflowRequest {
+    ExecuteWorkflowRequest {
+        workflow_id: workflow_id.to_string(),
+        workflow_log_id: None,
+        data: json!({}),
+        is_test_run: false,
+        is_dry_run: false,
+        call_chain: Vec::new(),
+        run_only_component_id: None,
+        pinned_step_outputs: BTreeMap::new(),
+        resume_state: None,
+        started_by_user_id: None,
+        caller_run_as: None,
+        timeout_ms: None,
+        fail_on_unresolved_references: false,
+    }
+}
+
+/// Whether the schedule of `wf` starts it: it is on, not archived, and has the Schedule trigger
+/// (`isScheduleLive`).
+fn is_live_schedule(wf: &WorkflowDefinition) -> bool {
+    wf.is_enabled && !wf.is_archived && wf.trigger_id.as_deref() == Some("schedule")
+}
+
+/// Writes a `Not Scheduled` row to the logs of `wf` where its schedule cannot be read, saying
+/// why: nothing starts such a workflow, and its owner would not know. Answers whether it did.
+pub(crate) async fn tell_if_not_scheduled(
+    store: &dyn WorkflowStore,
+    wf: &WorkflowDefinition,
+) -> Result<bool, WorkflowError> {
+    if !is_live_schedule(wf) {
+        return Ok(false);
+    }
+    let Some(Err(why)) = read_schedule(store, wf).await? else {
+        return Ok(false);
+    };
+    tracing::warn!(workflow_id = %wf.id, "A workflow could not be scheduled: {why}");
+    let now = Utc::now();
+    store
+        .save_log(WorkflowLogRecord {
+            id: Uuid::new_v4().to_string(),
+            project_id: wf.project_id.clone(),
+            workflow_id: wf.id.clone(),
+            workflow_status: WorkflowStatus::NotScheduled,
+            logs: format!(
+                "{}: Workflow could not be scheduled. {why}",
+                crate::run_queue::run_log_time(now)
+            ),
+            step_trace: Vec::new(),
+            trigger_values: Value::Null,
+            resume_data: None,
+            resume_at: None,
+            created_at: now,
+            started_at: None,
+            updated_at: now,
+            completed_at: None,
+            started_by_user_id: None,
+            run_as: WorkflowRunAs::default(),
+            run_as_given_by_user_id: None,
+            run_as_given_by_api_key_id: None,
+            run_as_given_by_api_key_name: None,
+            is_test_run: false,
+            is_dry_run: false,
+        })
+        .await?;
+    Ok(true)
 }
 
 /// Truncates `dt` down to the start of its UTC minute (zero seconds and nanoseconds).
@@ -168,47 +273,60 @@ pub fn extract_schedule_pattern(wf: &WorkflowDefinition) -> Option<String> {
         .map(ToString::to_string)
 }
 
-async fn resolve_schedule_pattern(
+/// When `wf` runs, its schedule read with its variables filled in, or why it cannot be read, in
+/// Node's words (`QueueWorkflow.resolveScheduleCron`). `None` for one that names no schedule.
+async fn read_schedule(
     store: &dyn WorkflowStore,
     wf: &WorkflowDefinition,
-    raw_schedule: &str,
-) -> Result<Option<String>, WorkflowError> {
-    if !raw_schedule.contains("{{") {
-        return Ok(Some(raw_schedule.trim().to_string()));
-    }
-    let variables = store.list_variables(&wf.project_id, &wf.id).await?;
-    let withhold_global = wf.run_as.should_withhold_global_variables();
-    let mut storage = StorageMap::default();
-    for var in &variables {
-        if var.workflow_id.is_some() {
-            storage.local_variables.insert(
-                var.name.clone(),
-                Value::String(var.effective_value().to_string()),
-            );
-        } else if !withhold_global {
-            storage.global_variables.insert(
-                var.name.clone(),
-                Value::String(var.effective_value().to_string()),
-            );
-        }
-    }
-    let storage_obj = storage.to_json_object();
-    let rendered = TemplateEngine::render_value(
-        &storage_obj,
-        &Value::String(raw_schedule.to_string()),
-        false,
-        None,
-    )
-    .map_err(|err| WorkflowError::BadData(err.reason))?;
-    let resolved = rendered
-        .as_str()
-        .map(str::trim)
-        .unwrap_or_default()
-        .to_string();
-    if resolved.is_empty() || resolved.contains("{{") {
+) -> Result<Option<Result<CronExpression, String>>, WorkflowError> {
+    let Some(raw) = extract_schedule_pattern(wf) else {
         return Ok(None);
+    };
+    if !raw.contains("{{") {
+        return Ok(Some(read_cron(&raw, &raw)));
     }
-    Ok(Some(resolved))
+    let mut variables = store.list_variables(&wf.project_id, &wf.id).await?;
+    if wf.run_as.should_withhold_global_variables() {
+        variables.retain(|variable| variable.workflow_id.is_some());
+    }
+    // The words quote the schedule as it reads with its variables, for all who read the logs.
+    let secrets = get_secret_workflow_variable_values(&variables);
+    let read = fill_in_variables(&raw, &variables).and_then(|resolved| read_cron(&raw, &resolved));
+    Ok(Some(
+        read.map_err(|why| redact_secrets_from_string(&why, &secrets)),
+    ))
+}
+
+/// The schedule `raw` with the values of the variables it names, or why it has none.
+fn fill_in_variables(raw: &str, variables: &[WorkflowVariable]) -> Result<String, String> {
+    let mut storage = StorageMap::default();
+    for variable in variables {
+        let scope = match variable.workflow_id {
+            Some(_) => &mut storage.local_variables,
+            None => &mut storage.global_variables,
+        };
+        let value = Value::String(variable.effective_value().to_string());
+        scope.insert(variable.name.clone(), value);
+    }
+    let schedule = Value::String(raw.to_string());
+    let filled = TemplateEngine::render_value(&storage.to_json_object(), &schedule, false, None)
+        .map_err(|_| format!("Failed to resolve schedule variables for \"{raw}\"."))?;
+    let resolved = filled.as_str().unwrap_or_default().trim().to_string();
+    if resolved.contains("{{") && resolved.contains("}}") {
+        return Err(format!("The schedule \"{raw}\" references a variable that could not be resolved. Make sure the referenced workflow or global variable exists and contains a valid cron expression."));
+    }
+    Ok(resolved)
+}
+
+/// The schedule `raw`, which reads `resolved` with its variables filled in, or why it is none.
+fn read_cron(raw: &str, resolved: &str) -> Result<CronExpression, String> {
+    CronExpression::parse_as_shown(normalize_cron_alias(resolved)).map_err(|why| {
+        let resolved_note = match resolved == raw {
+            true => String::new(),
+            false => format!(" (resolved to \"{resolved}\")"),
+        };
+        format!("The schedule \"{raw}\"{resolved_note} is not a valid cron expression. {why}")
+    })
 }
 
 fn normalize_cron_alias(cron: &str) -> &str {

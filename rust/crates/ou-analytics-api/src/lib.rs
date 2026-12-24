@@ -28,6 +28,7 @@ pub(crate) mod network_traffic;
 pub mod network_traffic_api;
 pub mod pprof;
 pub mod product_analytics_api;
+mod profile_trees;
 pub mod profiles_api;
 pub mod promql_check;
 pub mod promql_loki;

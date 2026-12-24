@@ -1,0 +1,1212 @@
+//! The server the tests of whole pages run on: records are made and changed through the service
+//! every write of the Dashboard and the API runs through, with its hooks; runs are started as
+//! they are written; and the mail of each page is kept. No job runs unless a test runs it.
+//!
+//! Ada, Bob, Cat, Dan and Fay are members of the project, and each is emailed at once about every
+//! kind of record. Eve is no member.
+
+use async_trait::async_trait;
+use chrono::{DateTime, Duration, Utc};
+use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
+use ou_db_pg::{
+    find_table, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
+    UserPermission, UserTenantAccessPermission, UserType,
+};
+use ou_domain_incidents::escalation::{EscalationEngine, PAGING_LEVEL_MESSAGE_START};
+use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
+use ou_domain_incidents::live_notifications::LiveNotificationDispatcher;
+use ou_domain_incidents::on_their_way;
+use ou_domain_incidents::paging_feed::PagingFeed;
+use ou_domain_incidents::pg::PgOnCallStore;
+use ou_domain_incidents::policy_runs::execute_pending::{execute_pending_runs, ExecutePendingDeps};
+use ou_domain_incidents::policy_runs::in_flight::level_in_flight;
+use ou_domain_incidents::policy_runs::page_again::{
+    page_again_after_ack_timeout, PageAgainDeps, PageAgainTickReport,
+};
+use ou_domain_incidents::policy_runs::run_message::RunMessageConfig;
+use ou_domain_incidents::policy_runs::run_starter::{RunStarter, RunStarterRelay, RunTeller};
+use ou_domain_incidents::policy_runs::user_on_call_pending::{
+    execute_pending_user_on_call_logs, UserOnCallPendingDeps,
+};
+use ou_domain_incidents::schedule_math::{
+    LayerConfig, RestrictionTimes, RotationInterval, RotationUnit, UserOverrideRecord,
+};
+use ou_domain_incidents::state::{
+    EscalationRuleRecord, NotificationDispatcher, OnCallPolicyRecord, OnCallScheduleRecord,
+    OnCallStore, StoredScheduleLayer, StoredScheduleLayerUser, StoredUserOverride, SystemClock,
+};
+use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
+use ou_http_kit::{AllowlistEntry, SsrfPolicy};
+use ou_jobs::PgJobQueue;
+use ou_model_hooks::{
+    register_model_hooks as register_base_model_hooks, DashboardUrl, ModelHookDeps,
+};
+use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
+use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
+use ou_notifications::email_settings::{
+    EmailServer, EmailServerType, SendGridConfig, ServerEmailEnvironmentReading,
+    ServerEmailSettings,
+};
+use ou_notifications::email_store::PgEmailStore;
+use ou_notifications::email_templates::EmailRenderSettings;
+use ou_testkit::TestPgDatabase;
+use parking_lot::Mutex;
+use serde_json::{json, Map, Value};
+use sqlx::{PgPool, Row};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration as StdDuration;
+use tokio::sync::RwLock;
+use uuid::Uuid;
+
+pub(crate) type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+pub(crate) const PROJECT: Uuid = Uuid::from_u128(0x1111_1111_1111_4111_8111_1111_1111_1101);
+pub(crate) const ADA: Uuid = Uuid::from_u128(0x2222_2222_2222_4222_8222_2222_2222_2201);
+pub(crate) const BOB: Uuid = Uuid::from_u128(0x2222_2222_2222_4222_8222_2222_2222_2202);
+pub(crate) const CAT: Uuid = Uuid::from_u128(0x2222_2222_2222_4222_8222_2222_2222_2203);
+pub(crate) const DAN: Uuid = Uuid::from_u128(0x2222_2222_2222_4222_8222_2222_2222_2204);
+/// No member of the project.
+pub(crate) const EVE: Uuid = Uuid::from_u128(0x2222_2222_2222_4222_8222_2222_2222_2205);
+pub(crate) const FAY: Uuid = Uuid::from_u128(0x2222_2222_2222_4222_8222_2222_2222_2206);
+/// The team everybody who is a member is in.
+pub(crate) const TEAM: Uuid = Uuid::from_u128(0x3333_3333_3333_4333_8333_3333_3333_3301);
+
+/// The people, their names and the part of their addresses before the "@".
+const PEOPLE: [(Uuid, &str, &str); 6] = [
+    (ADA, "Ada Lovelace", "ada"),
+    (BOB, "Bob Kahn", "bob"),
+    (CAT, "Cat Stevens", "cat"),
+    (DAN, "Dan Rather", "dan"),
+    (EVE, "Eve Curie", "eve"),
+    (FAY, "Fay Wray", "fay"),
+];
+
+/// How long a test waits for what happens behind a request: far longer than it takes, far less
+/// than the minute the job that pages overdue runs waits.
+const SOON: StdDuration = StdDuration::from_secs(20);
+
+/// The kinds of record an on-call policy pages about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Incident,
+    Alert,
+    IncidentEpisode,
+    AlertEpisode,
+}
+
+impl Kind {
+    pub(crate) const ALL: [Self; 4] = [
+        Self::Incident,
+        Self::Alert,
+        Self::IncidentEpisode,
+        Self::AlertEpisode,
+    ];
+
+    pub(crate) const fn table(self) -> &'static str {
+        match self {
+            Self::Incident => "Incident",
+            Self::Alert => "Alert",
+            Self::IncidentEpisode => "IncidentEpisode",
+            Self::AlertEpisode => "AlertEpisode",
+        }
+    }
+
+    /// What a run about this kind of record tells people of.
+    pub(crate) const fn event_type(self) -> &'static str {
+        match self {
+            Self::Incident => "Incident Created",
+            Self::Alert => "Alert Created",
+            Self::IncidentEpisode => "Incident Episode Created",
+            Self::AlertEpisode => "Alert Episode Created",
+        }
+    }
+
+    /// The column of a run that names the record it pages about.
+    pub(crate) const fn triggered_by(self) -> &'static str {
+        match self {
+            Self::Incident => "triggeredByIncidentId",
+            Self::Alert => "triggeredByAlertId",
+            Self::IncidentEpisode => "triggeredByIncidentEpisodeId",
+            Self::AlertEpisode => "triggeredByAlertEpisodeId",
+        }
+    }
+
+    const fn is_of_alerts(self) -> bool {
+        matches!(self, Self::Alert | Self::AlertEpisode)
+    }
+
+    pub(crate) const fn severity_column(self) -> &'static str {
+        if self.is_of_alerts() {
+            "alertSeverityId"
+        } else {
+            "incidentSeverityId"
+        }
+    }
+
+    /// The table the record's changes of state are in, with its columns for the record and for
+    /// the state it moved to.
+    pub(crate) const fn state_timeline(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::Incident => ("IncidentStateTimeline", "incidentId", "incidentStateId"),
+            Self::Alert => ("AlertStateTimeline", "alertId", "alertStateId"),
+            Self::IncidentEpisode => (
+                "IncidentEpisodeStateTimeline",
+                "incidentEpisodeId",
+                "incidentStateId",
+            ),
+            Self::AlertEpisode => (
+                "AlertEpisodeStateTimeline",
+                "alertEpisodeId",
+                "alertStateId",
+            ),
+        }
+    }
+
+    const fn rule_type(self) -> &'static str {
+        match self {
+            Self::Incident => "When incident on-call policy is executed",
+            Self::Alert => "When alert on-call policy is executed",
+            Self::IncidentEpisode => "When incident episode on-call policy is executed",
+            Self::AlertEpisode => "When alert episode on-call policy is executed",
+        }
+    }
+
+    /// The project's severities of this kind of record.
+    pub(crate) const fn severity(self, severity: Severity) -> Uuid {
+        let base = if self.is_of_alerts() {
+            0x4444_4444_4444_4444_8444_4444_4444_4410
+        } else {
+            0x4444_4444_4444_4444_8444_4444_4444_4400
+        };
+        Uuid::from_u128(base + severity as u128)
+    }
+
+    /// The project's states of this kind of record.
+    pub(crate) const fn state(self, state: State) -> Uuid {
+        let base = if self.is_of_alerts() {
+            0x5555_5555_5555_4555_8555_5555_5555_5510
+        } else {
+            0x5555_5555_5555_4555_8555_5555_5555_5500
+        };
+        Uuid::from_u128(base + state as u128)
+    }
+}
+
+/// The project's severities, the highest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum Severity {
+    Critical = 1,
+    Low = 2,
+}
+
+/// The project's states, in order: `Investigating` is one the project added.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum State {
+    Created = 1,
+    Acknowledged = 2,
+    Investigating = 3,
+    Resolved = 4,
+}
+
+/// The emails of the pages, in the order they were sent.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Mailbox {
+    sent: Arc<Mutex<Vec<EmailMessage>>>,
+    /// Held for writing, the mail service answers nobody.
+    pub(crate) mail_service: Arc<RwLock<()>>,
+    /// How long the mail service needs for a message.
+    needs: Arc<Mutex<StdDuration>>,
+}
+
+impl Mailbox {
+    /// Whom each email went to, by the part of the address before the "@", and its subject.
+    pub(crate) fn sent(&self) -> Vec<(String, String)> {
+        self.sent
+            .lock()
+            .iter()
+            .map(|mail| {
+                let person = mail.to.split('@').next().unwrap_or_default().to_string();
+                (person, mail.subject.clone())
+            })
+            .collect()
+    }
+
+    /// Has the mail service need `needs` for each message from now on.
+    pub(crate) fn needs(&self, needs: StdDuration) {
+        *self.needs.lock() = needs;
+    }
+
+    /// Whom each email went to.
+    pub(crate) fn people(&self) -> Vec<String> {
+        self.sent().into_iter().map(|(person, _)| person).collect()
+    }
+}
+
+#[derive(Debug)]
+struct Post(Mailbox);
+
+#[async_trait]
+impl MailTransport for Post {
+    fn provider_name(&self) -> &'static str {
+        "MockSendGrid"
+    }
+
+    async fn send_mail(&self, message: &EmailMessage) -> Result<Option<String>, EmailError> {
+        let _answers = self.0.mail_service.read().await;
+        let needs = *self.0.needs.lock();
+        tokio::time::sleep(needs).await;
+        self.0.sent.lock().push(message.clone());
+        Ok(Some("mock-msg-id".to_string()))
+    }
+}
+
+#[async_trait]
+impl MailTransports for Mailbox {
+    async fn transport(
+        &self,
+        _server: &EmailServer,
+        _timeout: Option<StdDuration>,
+    ) -> Result<Box<dyn MailTransport>, EmailSendError> {
+        Ok(Box::new(Post(self.clone())))
+    }
+
+    fn server_sendgrid(&self, _config: &SendGridConfig) -> Box<dyn MailTransport> {
+        Box::new(Post(self.clone()))
+    }
+}
+
+fn mail_service(service: &Arc<PgService>, mail: &Mailbox) -> Arc<MailService> {
+    let env = ServerEmailEnvironmentReading {
+        is_set: true,
+        server_type: Some(EmailServerType::Sendgrid),
+        settings: Some(ServerEmailSettings {
+            email_server_type: Some("Sendgrid".to_string()),
+            sendgrid_api_key: Some("SG.test-key".to_string()),
+            sendgrid_from_email: Some("noreply@example.com".to_string()),
+            sendgrid_from_name: Some("OneUptime".to_string()),
+            ..ServerEmailSettings::default()
+        }),
+        problems: Vec::new(),
+        ignored: Vec::new(),
+    };
+    Arc::new(MailService::new(
+        Arc::new(PgEmailStore::new(Arc::clone(service))),
+        Arc::new(mail.clone()),
+        env,
+        EmailRenderSettings::default(),
+        "https://oneuptime.example.com".to_string(),
+    ))
+}
+
+/// One notification of a page, as the person's log keeps it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Notified {
+    /// The person's first name.
+    pub(crate) person: String,
+    /// The policy that paged them.
+    pub(crate) policy: String,
+    pub(crate) at: DateTime<Utc>,
+}
+
+/// A run, as a test reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Run {
+    pub(crate) id: Uuid,
+    pub(crate) policy: String,
+    pub(crate) status: String,
+    pub(crate) message: String,
+}
+
+pub(crate) struct OnCallWorld {
+    _db: TestPgDatabase,
+    pub(crate) pool: PgPool,
+    pub(crate) service: Arc<PgService>,
+    pub(crate) cache: Arc<LocalCacheBackend>,
+    pub(crate) mail: Mailbox,
+    pub(crate) store: Arc<dyn OnCallStore>,
+    pub(crate) live: Arc<LiveNotificationDispatcher>,
+    pub(crate) starter: Arc<RunStarter>,
+    /// What the crates below this one tell of the runs they write.
+    pub(crate) run_feed: OnCallRunFeedRelay,
+    run_messages: RunMessageConfig,
+}
+
+/// Whom a level of a policy names, and how many minutes it waits for one of them.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Level<'a> {
+    pub(crate) people: &'a [Uuid],
+    pub(crate) teams: &'a [Uuid],
+    pub(crate) schedules: &'a [Uuid],
+    /// Schedules whose next person it names.
+    pub(crate) next_in: &'a [Uuid],
+    pub(crate) minutes: i64,
+}
+
+/// A line of a run. People are named by their first names.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Line {
+    pub(crate) policy: Option<String>,
+    pub(crate) level: Option<String>,
+    pub(crate) person: Option<String>,
+    pub(crate) status: String,
+    pub(crate) message: String,
+    pub(crate) team: Option<String>,
+    pub(crate) schedule: Option<String>,
+    pub(crate) is_next: bool,
+    pub(crate) covering_for: Option<String>,
+}
+
+fn object(value: Value) -> Map<String, Value> {
+    match value {
+        Value::Object(object) => object,
+        _ => Map::new(),
+    }
+}
+
+async fn run_sql(pool: &PgPool, sql: String) -> TestResult {
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// The project, its people, severities and states, and the queue the follow-up jobs go to.
+async fn seed(pool: &PgPool) -> TestResult {
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let mut sql = format!(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+           VALUES ('{PROJECT}', 1, 'Acme', 'acme');
+           INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug")
+           VALUES ('{TEAM}', 1, '{PROJECT}', 'SRE', 'sre');"#
+    );
+    for kind in [Kind::Incident, Kind::Alert] {
+        let table = kind.table();
+        for (severity, name) in [(Severity::Critical, "Critical"), (Severity::Low, "Low")] {
+            let id = kind.severity(severity);
+            let order = severity as u8;
+            sql.push_str(&format!(
+                r#"INSERT INTO "{table}Severity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+                   VALUES ('{id}', 1, '{PROJECT}', '{name}', '{name}-{table}', '#dc2626', {order});"#
+            ));
+        }
+        for (state, name) in [
+            (State::Created, "Created"),
+            (State::Acknowledged, "Acknowledged"),
+            (State::Investigating, "Investigating"),
+            (State::Resolved, "Resolved"),
+        ] {
+            let id = kind.state(state);
+            let order = state as u8;
+            let is = |of: State| state == of;
+            let (created, acknowledged, resolved) = (
+                is(State::Created),
+                is(State::Acknowledged),
+                is(State::Resolved),
+            );
+            // Only an incident's state has a slug.
+            let (slug_column, slug) = if kind == Kind::Incident {
+                (r#""slug", "#, format!("'{name}', "))
+            } else {
+                ("", String::new())
+            };
+            sql.push_str(&format!(
+                r#"INSERT INTO "{table}State" ("_id", "version", "projectId", "name", {slug_column}"color", "order",
+                       "isCreatedState", "isAcknowledgedState", "isResolvedState")
+                   VALUES ('{id}', 1, '{PROJECT}', '{name}', {slug}'#dc2626', {order},
+                       {created}, {acknowledged}, {resolved});"#
+            ));
+        }
+    }
+    for (user, name, address) in PEOPLE {
+        sql.push_str(&format!(
+            r#"INSERT INTO "User" ("_id", "version", "name", "email", "slug")
+               VALUES ('{user}', 1, '{name}', '{address}@example.com', '{address}');"#
+        ));
+        if user != EVE {
+            sql.push_str(&format!(
+                r#"INSERT INTO "TeamMember" ("version", "projectId", "teamId", "userId", "hasAcceptedInvitation", "invitationAcceptedAt")
+                   VALUES (1, '{PROJECT}', '{TEAM}', '{user}', true, now());"#
+            ));
+        }
+        sql.push_str(&format!(
+            r#"INSERT INTO "UserEmail" ("version", "projectId", "userId", "email", "verificationCode", "isVerified")
+               VALUES (1, '{PROJECT}', '{user}', '{address}@oncall.example.com', '123456', true);"#
+        ));
+    }
+    run_sql(pool, sql).await
+}
+
+impl OnCallWorld {
+    /// `None` when there is no database to test on.
+    pub(crate) async fn new() -> TestResult<Option<Self>> {
+        let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(None);
+        };
+        seed(&pool).await?;
+        let dashboard = DashboardUrl::new(true, "oneuptime.example.com");
+        let cache = Arc::new(LocalCacheBackend::new(500));
+        let starter_relay = RunStarterRelay::default();
+        let run_feed = OnCallRunFeedRelay::default();
+        let mut hooks = PgHookRegistry::new();
+        register_base_model_hooks(
+            &mut hooks,
+            &ModelHookDeps::default()
+                .with_postgres(pool.clone())
+                .with_dashboard_url(dashboard.clone())
+                .with_on_call_run_feed(run_feed.clone()),
+        )?;
+        register_model_hooks(
+            &mut hooks,
+            &IncidentsHookDeps::new(false)
+                .with_postgres(pool.clone())
+                .with_dashboard_url(dashboard.clone())
+                .with_run_starter(starter_relay.clone())
+                .with_cache(Arc::clone(&cache) as Arc<dyn CacheBackend>),
+        )?;
+        let service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+            PgServiceConfig {
+                hooks,
+                ..PgServiceConfig::default()
+            },
+        ));
+        let feed = PagingFeed::new(pool.clone(), Arc::clone(&service), dashboard)
+            .with_cache(Arc::clone(&cache) as Arc<dyn CacheBackend>);
+        let mail = Mailbox::default();
+        let live = Arc::new(
+            LiveNotificationDispatcher::new(
+                pool.clone(),
+                Some(mail_service(&service, &mail)),
+                Arc::new(InMemoryTwilioAccounts::new()),
+                "test-secret",
+                None,
+            )
+            .with_paging_feed(feed.clone())
+            .with_webhook_ssrf_policy(SsrfPolicy {
+                allow_private_networks: true,
+                allowlist: vec![AllowlistEntry::ExactHost("127.0.0.1".to_string())],
+                ..SsrfPolicy::default()
+            }),
+        );
+        let store: Arc<dyn OnCallStore> = Arc::new(
+            PgOnCallStore::new(pool.clone(), "test-secret", None).with_paging_feed(feed.clone()),
+        );
+        let run_messages = RunMessageConfig::default();
+        let starter = Arc::new(RunStarter::new(
+            pool.clone(),
+            Arc::clone(&cache) as Arc<dyn CacheBackend>,
+            Arc::clone(&store),
+            Arc::clone(&live) as Arc<dyn NotificationDispatcher>,
+            run_messages.clone(),
+        ));
+        starter_relay.fill(Arc::clone(&starter));
+        run_feed.fill(Arc::new(RunTeller::new(feed, Arc::clone(&starter))));
+        let world = Self {
+            _db: db,
+            pool,
+            service,
+            cache,
+            mail,
+            store,
+            live,
+            starter,
+            run_feed,
+            run_messages,
+        };
+        for (person, ..) in PEOPLE {
+            world.notify(person, 0).await?;
+        }
+        Ok(Some(world))
+    }
+
+    /// Has `person` emailed `after_minutes` after a page of theirs, about every kind of record.
+    pub(crate) async fn notify(&self, person: Uuid, after_minutes: i32) -> TestResult {
+        for kind in Kind::ALL {
+            for severity in [Severity::Critical, Severity::Low] {
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    r#"INSERT INTO "UserNotificationRule" ("version", "projectId", "userId", "ruleType",
+                           "{}", "userEmailId", "notifyAfterMinutes", "isOptOut")
+                       SELECT 1, "projectId", "userId", $2, $3, "_id", $4, false
+                       FROM "UserEmail" WHERE "userId" = $1"#,
+                    kind.severity_column()
+                )))
+                .bind(person)
+                .bind(kind.rule_type())
+                .bind(kind.severity(severity))
+                .bind(after_minutes)
+                .execute(&self.pool)
+                .await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Has `policy` page again about a record that is not resolved `minutes` after it was
+    /// acknowledged.
+    pub(crate) async fn page_again_after(&self, policy: Uuid, minutes: i32) -> TestResult {
+        sqlx::query(
+            r#"UPDATE "OnCallDutyPolicy" SET "acknowledgementTimeoutInMinutes" = $2 WHERE "_id" = $1"#,
+        )
+        .bind(policy)
+        .bind(minutes)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// A policy whose levels each page `people` and wait so many minutes for one of them.
+    pub(crate) async fn policy(&self, name: &str, levels: &[(&[Uuid], i64)]) -> TestResult<Uuid> {
+        let levels: Vec<Level> = levels
+            .iter()
+            .map(|(people, minutes)| Level {
+                people,
+                minutes: *minutes,
+                ..Level::default()
+            })
+            .collect();
+        self.policy_of(name, &levels).await
+    }
+
+    /// A policy of `levels`.
+    pub(crate) async fn policy_of(&self, name: &str, levels: &[Level<'_>]) -> TestResult<Uuid> {
+        let texts = |ids: &[Uuid]| ids.iter().map(Uuid::to_string).collect();
+        let id = Uuid::new_v4();
+        self.store
+            .upsert_policy(OnCallPolicyRecord {
+                id: id.to_string(),
+                project_id: PROJECT.to_string(),
+                name: name.to_string(),
+                repeat_policy_if_no_one_acknowledges: false,
+                repeat_policy_if_no_one_acknowledges_no_of_times: 0,
+                owner_team_ids: Vec::new(),
+            })
+            .await?;
+        for (order, level) in (1..).zip(levels) {
+            self.store
+                .upsert_escalation_rule(EscalationRuleRecord {
+                    id: Uuid::new_v4().to_string(),
+                    project_id: PROJECT.to_string(),
+                    on_call_duty_policy_id: id.to_string(),
+                    name: format!("Level {order}"),
+                    order,
+                    escalate_after_in_minutes: level.minutes,
+                    user_ids: texts(level.people),
+                    team_ids: texts(level.teams),
+                    schedule_ids: texts(level.schedules),
+                    next_in_rotation_schedule_ids: texts(level.next_in),
+                })
+                .await?;
+        }
+        Ok(id)
+    }
+
+    /// A team of the project. Each of `members` joined it.
+    pub(crate) async fn team(&self, name: &str, members: &[Uuid]) -> TestResult<Uuid> {
+        let team = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug") VALUES ($1, 1, $2, $3, $3)"#,
+        )
+        .bind(team)
+        .bind(PROJECT)
+        .bind(name)
+        .execute(&self.pool)
+        .await?;
+        for member in members {
+            self.add_to_team(team, *member, true).await?;
+        }
+        Ok(team)
+    }
+
+    /// Adds `person` to `team`: they joined it, or were invited and have not answered yet.
+    pub(crate) async fn add_to_team(&self, team: Uuid, person: Uuid, joined: bool) -> TestResult {
+        sqlx::query(
+            r#"INSERT INTO "TeamMember" ("version", "projectId", "teamId", "userId", "hasAcceptedInvitation", "invitationAcceptedAt")
+               VALUES (1, $1, $2, $3, $4, CASE WHEN $4 THEN now() END)"#,
+        )
+        .bind(PROJECT)
+        .bind(team)
+        .bind(person)
+        .bind(joined)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Takes `person` out of every team of the project: they are no member of it any more.
+    pub(crate) async fn leave_project(&self, person: Uuid) -> TestResult {
+        sqlx::query(r#"UPDATE "TeamMember" SET "deletedAt" = now() WHERE "userId" = $1"#)
+            .bind(person)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// An on-call schedule that hands over each day: the first of `rotation` is on call today,
+    /// the second is next. Nobody is on call in a schedule with nobody in it.
+    pub(crate) async fn schedule(&self, name: &str, rotation: &[Uuid]) -> TestResult<Uuid> {
+        let id = Uuid::new_v4();
+        let since = Utc::now() - Duration::hours(1);
+        self.store
+            .upsert_schedule(OnCallScheduleRecord {
+                id: id.to_string(),
+                project_id: PROJECT.to_string(),
+                name: name.to_string(),
+                timezone: Some("UTC".to_string()),
+                layers: vec![StoredScheduleLayer {
+                    id: Uuid::new_v4().to_string(),
+                    name: "Layer".to_string(),
+                    order: 1,
+                    config: LayerConfig {
+                        start_date_time_of_layer: since,
+                        hand_off_time: since,
+                        rotation: RotationInterval::new(RotationUnit::Day, 1),
+                        restriction_times: RestrictionTimes::default(),
+                        timezone: Some("UTC".to_string()),
+                    },
+                    layer_users: (1..)
+                        .zip(rotation)
+                        .map(|(order, person)| StoredScheduleLayerUser {
+                            id: Uuid::new_v4().to_string(),
+                            user_id: person.to_string(),
+                            order,
+                        })
+                        .collect(),
+                    holiday_calendar_id: None,
+                }],
+                ..OnCallScheduleRecord::default()
+            })
+            .await?;
+        Ok(id)
+    }
+
+    /// `person` is away until `until`: `cover` takes their pages, or nobody does.
+    pub(crate) async fn away(
+        &self,
+        person: Uuid,
+        cover: Option<Uuid>,
+        until: DateTime<Utc>,
+    ) -> TestResult {
+        self.store
+            .upsert_override(StoredUserOverride {
+                id: Uuid::new_v4().to_string(),
+                project_id: PROJECT.to_string(),
+                record: UserOverrideRecord {
+                    override_user_id: person.to_string(),
+                    route_alerts_to_user_id: cover.map(|cover| cover.to_string()),
+                    on_call_duty_policy_id: None,
+                    starts_at: Utc::now() - Duration::hours(1),
+                    ends_at: until,
+                },
+            })
+            .await?;
+        Ok(())
+    }
+
+    /// The engine the server's requests page, pass on and answer with.
+    pub(crate) fn engine(&self) -> EscalationEngine {
+        EscalationEngine::new(
+            Arc::clone(&self.store),
+            Arc::clone(&self.live) as Arc<dyn NotificationDispatcher>,
+            Arc::new(SystemClock),
+        )
+    }
+
+    /// An on-call rule of the project: it pages `policies` about `kind`'s records of `severity`.
+    pub(crate) async fn on_call_rule(
+        &self,
+        kind: Kind,
+        name: &str,
+        when_to_page: &str,
+        severity: Severity,
+        policies: &[Uuid],
+    ) -> TestResult<Uuid> {
+        let rule = Uuid::new_v4();
+        let table = kind.table();
+        let (rule_column, severity_table) = (
+            format!("{}{}OnCallRuleId", table[..1].to_lowercase(), &table[1..]),
+            if kind.is_of_alerts() {
+                "AlertSeverity"
+            } else {
+                "IncidentSeverity"
+            },
+        );
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"INSERT INTO "{table}OnCallRule" ("_id", "version", "projectId", "name", "isEnabled", "pageAs", "whenToPage")
+               VALUES ($1, 1, $2, $3, true, 'Responders', $4)"#
+        )))
+        .bind(rule)
+        .bind(PROJECT)
+        .bind(name)
+        .bind(when_to_page)
+        .execute(&self.pool)
+        .await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"INSERT INTO "{table}OnCallRule{severity_table}" ("{rule_column}", "{}") VALUES ($1, $2)"#,
+            kind.severity_column()
+        )))
+        .bind(rule)
+        .bind(kind.severity(severity))
+        .execute(&self.pool)
+        .await?;
+        for policy in policies {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                r#"INSERT INTO "{table}OnCallRuleOnCallDutyPolicy" ("{rule_column}", "onCallDutyPolicyId") VALUES ($1, $2)"#
+            )))
+            .bind(rule)
+            .bind(policy)
+            .execute(&self.pool)
+            .await?;
+        }
+        Ok(rule)
+    }
+
+    /// Creates a row of `table` as the server does for itself.
+    pub(crate) async fn create_row(&self, table: &str, data: Value) -> TestResult<Uuid> {
+        self.create_row_as(table, data, &InteractionProps::root())
+            .await
+    }
+
+    /// Creates a row of `table` with `props`.
+    pub(crate) async fn create_row_as(
+        &self,
+        table: &str,
+        data: Value,
+        props: &InteractionProps,
+    ) -> TestResult<Uuid> {
+        let created = self
+            .service
+            .create(
+                find_table(table).ok_or("no such table")?,
+                object(data),
+                props,
+                Vec::new(),
+            )
+            .await?;
+        let id = created.record.get("_id").and_then(Value::as_str);
+        Ok(Uuid::parse_str(id.ok_or("the row has no ID")?)?)
+    }
+
+    /// Starts `policy` about the record, as `props` asks (Execute On-Call Policy). Its run.
+    pub(crate) async fn start_policy(
+        &self,
+        kind: Kind,
+        record: Uuid,
+        policy: Uuid,
+        props: &InteractionProps,
+    ) -> TestResult<Uuid> {
+        let run = json!({
+            "projectId": PROJECT,
+            "onCallDutyPolicyId": policy,
+            kind.triggered_by(): record,
+            "userNotificationEventType": kind.event_type(),
+        });
+        self.create_row_as("OnCallDutyPolicyExecutionLog", run, props)
+            .await
+    }
+
+    /// Opens a record of `severity` that names `policies`.
+    pub(crate) async fn open(
+        &self,
+        kind: Kind,
+        severity: Severity,
+        policies: &[Uuid],
+    ) -> TestResult<Uuid> {
+        self.create_row(
+            kind.table(),
+            json!({
+                "projectId": PROJECT,
+                "title": "Checkout down",
+                kind.severity_column(): kind.severity(severity),
+                "onCallDutyPolicies": policies_json(policies),
+            }),
+        )
+        .await
+    }
+
+    /// Moves the record to `state`, as a request with `props` does.
+    pub(crate) async fn move_to(
+        &self,
+        kind: Kind,
+        record: Uuid,
+        state: State,
+        props: &InteractionProps,
+    ) -> TestResult {
+        let (table, record_column, state_column) = kind.state_timeline();
+        let change = json!({
+            "projectId": PROJECT,
+            record_column: record,
+            state_column: kind.state(state),
+        });
+        self.create_row_as(table, change, props).await?;
+        Ok(())
+    }
+
+    /// Changes a row of `table`.
+    pub(crate) async fn change(&self, table: &str, id: Uuid, data: Value) -> TestResult {
+        self.service
+            .update_one_by_id(
+                find_table(table).ok_or("no such table")?,
+                id,
+                object(data),
+                None,
+                &InteractionProps::root(),
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Deletes a row of `table`.
+    pub(crate) async fn delete(&self, table: &str, id: Uuid) -> TestResult {
+        self.service
+            .delete_one_by_id(
+                find_table(table).ok_or("no such table")?,
+                id,
+                false,
+                &InteractionProps::root(),
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// The runs of the record, the first written first.
+    pub(crate) async fn runs(&self, kind: Kind, record: Uuid) -> TestResult<Vec<Run>> {
+        let rows: Vec<(Uuid, String, String, String)> =
+            sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                r#"SELECT run."_id", COALESCE(policy."name", ''), run."status",
+                          COALESCE(run."statusMessage", '')
+                   FROM "OnCallDutyPolicyExecutionLog" run
+                   LEFT JOIN "OnCallDutyPolicy" policy ON policy."_id" = run."onCallDutyPolicyId"
+                   WHERE run."{}" = $1 AND run."deletedAt" IS NULL
+                   ORDER BY run."createdAt", policy."name""#,
+                kind.triggered_by()
+            )))
+            .bind(record)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, policy, status, message)| Run {
+                id,
+                policy,
+                status,
+                message,
+            })
+            .collect())
+    }
+
+    /// The lines of the record's runs: what each did about each of its targets, in the order
+    /// they were written.
+    pub(crate) async fn lines(&self, kind: Kind, record: Uuid) -> TestResult<Vec<Line>> {
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"SELECT policy."name" AS policy, level."name" AS level,
+                      split_part(person."name", ' ', 1) AS person, line."status",
+                      COALESCE(line."statusMessage", '') AS message, team."name" AS team,
+                      schedule."name" AS schedule, line."isNextInRotation" AS is_next,
+                      split_part(covered."name", ' ', 1) AS covering_for
+               FROM "OnCallDutyPolicyExecutionLogTimeline" line
+               LEFT JOIN "OnCallDutyPolicy" policy ON policy."_id" = line."onCallDutyPolicyId"
+               LEFT JOIN "OnCallDutyPolicyEscalationRule" level ON level."_id" = line."onCallDutyPolicyEscalationRuleId"
+               LEFT JOIN "User" person ON person."_id" = line."alertSentToUserId"
+               LEFT JOIN "User" covered ON covered."_id" = line."overridedByUserId"
+               LEFT JOIN "Team" team ON team."_id" = line."userBelongsToTeamId"
+               LEFT JOIN "OnCallDutyPolicySchedule" schedule ON schedule."_id" = line."onCallDutyScheduleId"
+               WHERE line."{}" = $1 AND line."deletedAt" IS NULL
+               ORDER BY line."createdAt""#,
+            kind.triggered_by()
+        )))
+        .bind(record)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                Ok(Line {
+                    policy: row.try_get("policy")?,
+                    level: row.try_get("level")?,
+                    person: row.try_get("person")?,
+                    status: row.try_get("status")?,
+                    message: row.try_get("message")?,
+                    team: row.try_get("team")?,
+                    schedule: row.try_get("schedule")?,
+                    is_next: row.try_get("is_next")?,
+                    covering_for: row.try_get("covering_for")?,
+                })
+            })
+            .collect()
+    }
+
+    /// Every notification that was sent about the record, the first sent first.
+    pub(crate) async fn notified(&self, kind: Kind, record: Uuid) -> TestResult<Vec<Notified>> {
+        let rows: Vec<(String, String, DateTime<Utc>)> =
+            sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                r#"SELECT person."name", COALESCE(policy."name", ''), sent."createdAt"
+                   FROM "UserOnCallLogTimeline" sent
+                   JOIN "OnCallDutyPolicyExecutionLog" run ON run."_id" = sent."onCallDutyPolicyExecutionLogId"
+                   JOIN "User" person ON person."_id" = sent."userId"
+                   LEFT JOIN "OnCallDutyPolicy" policy ON policy."_id" = run."onCallDutyPolicyId"
+                   WHERE run."{}" = $1 AND sent."status" IN ('Sent', 'Acknowledged')
+                   ORDER BY sent."createdAt", person."name""#,
+                kind.triggered_by()
+            )))
+            .bind(record)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(name, policy, at)| Notified {
+                person: first_name(&name),
+                policy,
+                at,
+            })
+            .collect())
+    }
+
+    /// Whom the notifications about the record went to, the first sent first.
+    pub(crate) async fn people_notified(
+        &self,
+        kind: Kind,
+        record: Uuid,
+    ) -> TestResult<Vec<String>> {
+        Ok(self
+            .notified(kind, record)
+            .await?
+            .into_iter()
+            .map(|sent| sent.person)
+            .collect())
+    }
+
+    /// Waits until notifications about the record went to as many people, and answers whom.
+    pub(crate) async fn wait_for_people(
+        &self,
+        kind: Kind,
+        record: Uuid,
+        count: usize,
+    ) -> TestResult<Vec<String>> {
+        let deadline = tokio::time::Instant::now() + SOON;
+        loop {
+            let people = self.people_notified(kind, record).await?;
+            if people.len() >= count {
+                return Ok(people);
+            }
+            if tokio::time::Instant::now() > deadline {
+                let runs = self.runs(kind, record).await?;
+                return Err(format!(
+                    "{people:?} were notified about the {kind:?}, not {count} people: {runs:?}"
+                )
+                .into());
+            }
+            tokio::time::sleep(StdDuration::from_millis(25)).await;
+        }
+    }
+
+    /// Waits for what the server does behind a request to be over: nothing more is sent.
+    pub(crate) async fn settle(&self) {
+        let mut sent = None;
+        loop {
+            on_their_way::finish().await;
+            let now = Some(self.mail.sent.lock().len());
+            if now == sent {
+                return;
+            }
+            sent = now;
+            tokio::time::sleep(StdDuration::from_millis(400)).await;
+        }
+    }
+
+    /// Waits until the levels under way paged whom they name, as they do in the minutes a test
+    /// skips: a job of a later minute takes a level still under way for one whose server died,
+    /// and goes on with that one first.
+    async fn levels_paged(&self) -> TestResult {
+        let deadline = tokio::time::Instant::now() + SOON;
+        loop {
+            let runs: Vec<(Uuid, String, Option<String>)> = sqlx::query_as(
+                r#"SELECT "_id", "status", "statusMessage" FROM "OnCallDutyPolicyExecutionLog"
+                   WHERE "status" IN ('Scheduled', 'Started', 'Executing')"#,
+            )
+            .fetch_all(&self.pool)
+            .await?;
+            let mut under_way = Vec::new();
+            for (run, status, message) in runs {
+                let message = message.unwrap_or_default();
+                if status != "Executing"
+                    || message.starts_with(PAGING_LEVEL_MESSAGE_START)
+                    || level_in_flight(self.cache.as_ref(), &run.to_string())
+                        .await
+                        .is_some()
+                {
+                    under_way.push((run, status, message));
+                }
+            }
+            if under_way.is_empty() {
+                return Ok(());
+            }
+            if tokio::time::Instant::now() > deadline {
+                return Err(format!("these levels are still under way: {under_way:?}").into());
+            }
+            tokio::time::sleep(StdDuration::from_millis(10)).await;
+        }
+    }
+
+    /// Runs the job that pages overdue runs, as if `minutes` had passed, until its pages are
+    /// sent.
+    pub(crate) async fn run_job(&self, minutes: i64) -> TestResult {
+        self.run_job_at(Utc::now() + Duration::minutes(minutes))
+            .await
+    }
+
+    /// Runs the job that pages overdue runs, as if it were `at`, until its pages are sent.
+    pub(crate) async fn run_job_at(&self, at: DateTime<Utc>) -> TestResult {
+        self.run_job_until(at, &|| false).await?;
+        on_their_way::finish().await;
+        Ok(())
+    }
+
+    /// Runs the job that pages overdue runs, as if it were `at`, until `has_passed`: its time ran
+    /// out.
+    pub(crate) async fn run_job_until(
+        &self,
+        at: DateTime<Utc>,
+        has_passed: &(dyn Fn() -> bool + Send + Sync),
+    ) -> TestResult {
+        if at > Utc::now() + Duration::minutes(1) {
+            self.levels_paged().await?;
+        }
+        execute_pending_runs(
+            ExecutePendingDeps {
+                pool: &self.pool,
+                cache: self.cache.as_ref(),
+                oncall_store: Arc::clone(&self.store),
+                dispatcher: Arc::clone(&self.live) as Arc<dyn NotificationDispatcher>,
+                run_message_config: &self.run_messages,
+            },
+            at,
+            has_passed,
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Runs the job that pages again about what was acknowledged and is not resolved, as if
+    /// `minutes` had passed, until its pages are sent.
+    pub(crate) async fn page_again_job(&self, minutes: i64) -> TestResult<PageAgainTickReport> {
+        let report = page_again_after_ack_timeout(
+            PageAgainDeps {
+                pool: &self.pool,
+                cache: self.cache.as_ref(),
+                oncall_store: Arc::clone(&self.store),
+                dispatcher: Arc::clone(&self.live) as Arc<dyn NotificationDispatcher>,
+                run_message_config: &self.run_messages,
+            },
+            Utc::now() + Duration::minutes(minutes),
+            &|| false,
+        )
+        .await?;
+        on_their_way::finish().await;
+        Ok(report)
+    }
+
+    /// Runs the job that sends people the later notifications of their pages, as if `minutes`
+    /// had passed, until they are sent.
+    pub(crate) async fn person_page_job(&self, minutes: i64) -> TestResult {
+        self.start_person_page_job(minutes).await?;
+        on_their_way::finish().await;
+        Ok(())
+    }
+
+    /// Runs the job that sends people the later notifications of their pages, as if `minutes`
+    /// had passed.
+    pub(crate) async fn start_person_page_job(&self, minutes: i64) -> TestResult {
+        if minutes > 1 {
+            self.levels_paged().await?;
+        }
+        execute_pending_user_on_call_logs(
+            UserOnCallPendingDeps {
+                pool: &self.pool,
+                service: &self.service,
+                cache: self.cache.as_ref(),
+                dispatcher: &self.live,
+            },
+            Utc::now() + Duration::minutes(minutes),
+            &|| false,
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// The entries of the on-call policies in the record's feed, the oldest first.
+    pub(crate) async fn feed(&self, kind: Kind, record: Uuid) -> TestResult<Vec<String>> {
+        let table = kind.table();
+        let column = format!("{}{}Id", table[..1].to_lowercase(), &table[1..]);
+        let event = format!("{}{}FeedEventType", table[..1].to_lowercase(), &table[1..]);
+        Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "feedInfoInMarkdown" FROM "{table}Feed"
+               WHERE "{column}" = $1 AND "{event}" IN ('OnCallPolicy', 'OnCallNotification')
+               ORDER BY "postedAt", "createdAt", "_id""#
+        )))
+        .bind(record)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+}
+
+/// A list of on-call policies as the Dashboard and the API send it.
+pub(crate) fn policies_json(policies: &[Uuid]) -> Value {
+    policies.iter().map(|id| json!({ "_id": id })).collect()
+}
+
+/// `person` with `permissions` in the project, as a request of theirs acts.
+pub(crate) fn member(person: Uuid, permissions: &[&str]) -> InteractionProps {
+    InteractionProps {
+        tenant_id: Some(PROJECT.to_string()),
+        user_id: Some(person.to_string()),
+        user_tenant_access_permission: HashMap::from([(
+            PROJECT.to_string(),
+            UserTenantAccessPermission {
+                permissions: permissions
+                    .iter()
+                    .map(|permission| UserPermission::allow(*permission))
+                    .collect(),
+                is_sso_sign_in_awaited: false,
+            },
+        )]),
+        ..InteractionProps::default()
+    }
+}
+
+/// A request of `person`, signed in as an owner of the project.
+pub(crate) fn signed_in(person: Uuid) -> InteractionProps {
+    member(person, &["ProjectOwner"])
+}
+
+/// A request of an API key of the project that may do everything.
+pub(crate) fn api_key() -> InteractionProps {
+    InteractionProps {
+        user_type: UserType::Api,
+        user_id: None,
+        api_key_id: Some(Uuid::new_v4().to_string()),
+        api_key_name: Some("Deploys".to_string()),
+        ..member(ADA, &["ProjectOwner"])
+    }
+}
+
+/// What a feed entry says, without where its links lead.
+pub(crate) fn without_links(markdown: &str) -> String {
+    let mut said = String::new();
+    let mut rest = markdown;
+    while let Some((before, link)) = rest.split_once('[') {
+        let Some((name, after)) = link.split_once("](") else {
+            break;
+        };
+        said.push_str(before);
+        said.push_str(name);
+        rest = after.split_once(')').map_or("", |(_, after)| after);
+    }
+    said + rest
+}
+
+fn first_name(name: &str) -> String {
+    name.split(' ').next().unwrap_or_default().to_string()
+}

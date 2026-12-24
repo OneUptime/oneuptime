@@ -78,7 +78,7 @@ pub struct InvoiceEmailOptions<'a> {
 pub enum MarketplaceBalanceType {
     /// AI credit balance (`"AI"`).
     Ai,
-    /// SMS/Call/WhatsApp/Telegram notification balance (`"SMS/Call"`).
+    /// SMS/Call/WhatsApp/Telegram notification balance (`"SmsOrCall"`).
     SmsOrCall,
 }
 
@@ -87,8 +87,21 @@ impl MarketplaceBalanceType {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Ai => "AI",
-            Self::SmsOrCall => "SMS/Call",
+            Self::SmsOrCall => "SmsOrCall",
         }
+    }
+}
+
+/// The name a cloud marketplace goes by, from the word stored for it in
+/// `Project.billingMarketplace` (Node's `CloudMarketplaceUtil.getDisplayName`);
+/// a word that is none of the four is answered as it is.
+pub fn cloud_marketplace_display_name(marketplace: &str) -> &str {
+    match marketplace.trim() {
+        "AWS" => "AWS Marketplace",
+        "Azure" => "Microsoft Marketplace",
+        "GoogleCloud" => "Google Cloud Marketplace",
+        "Vercel" => "Vercel Marketplace",
+        other => other,
     }
 }
 
@@ -260,6 +273,19 @@ mod tests {
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     #[test]
+    fn a_marketplace_is_named_as_its_own_pages_name_it() {
+        for (stored, name) in [
+            ("AWS", "AWS Marketplace"),
+            ("Azure", "Microsoft Marketplace"),
+            ("GoogleCloud", "Google Cloud Marketplace"),
+            (" Vercel ", "Vercel Marketplace"),
+            ("Another", "Another"),
+        ] {
+            assert_eq!(cloud_marketplace_display_name(stored), name);
+        }
+    }
+
+    #[test]
     fn subscriptions_and_payments_are_written_in_camel_case() -> TestResult {
         let item = SubscriptionItemSpec {
             item_id: "si_1".into(),
@@ -377,7 +403,7 @@ mod tests {
         assert!(format!("{page:?}").contains("sub_1"));
 
         assert_eq!(MarketplaceBalanceType::Ai.as_str(), "AI");
-        assert_eq!(MarketplaceBalanceType::SmsOrCall.as_str(), "SMS/Call");
+        assert_eq!(MarketplaceBalanceType::SmsOrCall.as_str(), "SmsOrCall");
         let email_opts = InvoiceEmailOptions {
             send_invoice_by_email: true,
             recipient_emails: &["finance@example.com"],

@@ -272,7 +272,7 @@ pub fn tune(before: Option<&DetectorTuning>, verdicts: &[Verdict], now: DateTime
         .iter()
         .filter(|verdict| verdict.is_dismissed)
         .count();
-    let share = (!verdicts.is_empty()).then(|| dismissed as f64 / verdicts.len() as f64);
+    let share = (!verdicts.is_empty()).then_some(dismissed as f64 / verdicts.len() as f64);
     let newest = verdicts.iter().map(|verdict| verdict.at).max();
     let days = days_between(was.evaluated_at, now);
     let lowered = |days: f64| held_bar(was.bar - LOWERED_A_DAY * days);

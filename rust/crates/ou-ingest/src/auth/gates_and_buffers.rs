@@ -14,7 +14,8 @@ use crate::telemetry_writer::{
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_db_ch::{ClickHouseError, IngestBuffer, WalRecord};
-use ou_jobs::{EnqueueJob, JobError, PgJobQueue};
+use ou_jobs::{list_job, EnqueueJob, JobError, ListItems, PgJobQueue};
+use ou_monitor::snmp_trap_queue::SNMP_TRAP_LISTS_QUEUE;
 use ou_telemetry::auth::{BudgetSignal, IngestionBudgetGate, QueueShedder};
 use ou_telemetry::cloud_stream_readings::{CloudStreamReadingsStore, ValkeyStreamReadingsStore};
 use ou_telemetry::ingest_refusals::{
@@ -363,7 +364,7 @@ impl From<JobError> for JobEnqueueError {
 pub const INGEST_JOB_QUEUES: [&str; 23] = [
     "MonitorIngest",
     "probe-offline-report",
-    "probe-snmp-trap",
+    SNMP_TRAP_LISTS_QUEUE,
     "probe-monitor-test",
     "probe-network-device-poll",
     "probe-network-device-poll-batch",
@@ -395,6 +396,15 @@ pub trait JobEnqueuer: Send + Sync + std::fmt::Debug {
     /// Enqueues the jobs of one request together: all of them or, when the queue cannot be
     /// reached, none, so that a request that is sent again repeats no job.
     async fn enqueue_many(&self, jobs: &[EnqueueJob]) -> Result<(), JobEnqueueError>;
+    /// Puts items at the end of their lists of `queue`, where each list is worked in the order
+    /// its items came ([`PgJobQueue::push_to_lists`]): which lists lost their oldest items,
+    /// because they hold `most`, and how many.
+    async fn push_to_lists(
+        &self,
+        queue: &str,
+        lists: &[ListItems],
+        most: u32,
+    ) -> Result<Vec<(String, u64)>, JobEnqueueError>;
     /// The jobs on [`INGEST_JOB_QUEUES`] still waiting for a worker, as
     /// Node's `Queue.getQueueBacklogSize` counts them for the autoscaler:
     /// waiting and delayed (a retry waiting out its backoff), never one a
@@ -430,6 +440,16 @@ impl JobEnqueuer for PgJobEnqueuer {
         Ok(())
     }
 
+    async fn push_to_lists(
+        &self,
+        queue: &str,
+        lists: &[ListItems],
+        most: u32,
+    ) -> Result<Vec<(String, u64)>, JobEnqueueError> {
+        let pushed = self.queue.push_to_lists(queue, lists, most).await;
+        pushed.map_err(not_queued)
+    }
+
     async fn backlog_size(&self) -> Result<u64, JobEnqueueError> {
         // `queued` is waiting or delayed; `running` is a worker's. `ou_jobs`
         // keeps no scheduler placeholders, which Node takes off its count.
@@ -455,6 +475,7 @@ fn not_queued(error: JobError) -> JobEnqueueError {
 #[derive(Debug, Default)]
 pub struct MemoryJobEnqueuer {
     jobs: Mutex<Vec<EnqueueJob>>,
+    lists: Mutex<Vec<(String, ListItems)>>,
     active_idem_keys: Mutex<HashSet<(String, String)>>,
     next_id: AtomicU64,
     fail_enqueue: AtomicBool,
@@ -465,6 +486,7 @@ impl MemoryJobEnqueuer {
     pub fn new() -> Self {
         Self {
             jobs: Mutex::new(Vec::new()),
+            lists: Mutex::new(Vec::new()),
             active_idem_keys: Mutex::new(HashSet::new()),
             next_id: AtomicU64::new(1),
             fail_enqueue: AtomicBool::new(false),
@@ -481,9 +503,17 @@ impl MemoryJobEnqueuer {
         self.jobs.lock().clone()
     }
 
-    /// Clears stored jobs and active idempotency keys.
+    /// The lists of `queue`, in the order they were begun.
+    pub fn lists_of(&self, queue: &str) -> Vec<ListItems> {
+        let lists = self.lists.lock();
+        let of_queue = lists.iter().filter(|(of, _)| of == queue);
+        of_queue.map(|(_, list)| list.clone()).collect()
+    }
+
+    /// Clears stored jobs, lists and active idempotency keys.
     pub fn clear(&self) {
         self.jobs.lock().clear();
+        self.lists.lock().clear();
         self.active_idem_keys.lock().clear();
     }
 }
@@ -523,6 +553,37 @@ impl JobEnqueuer for MemoryJobEnqueuer {
             self.enqueue(job).await?;
         }
         Ok(())
+    }
+
+    async fn push_to_lists(
+        &self,
+        queue: &str,
+        lists: &[ListItems],
+        most: u32,
+    ) -> Result<Vec<(String, u64)>, JobEnqueueError> {
+        let mut lost = Vec::new();
+        for pushed in lists {
+            self.enqueue(&list_job(queue, &pushed.list, Duration::ZERO))
+                .await?;
+            let mut held = self.lists.lock();
+            let is_it = |(of, list): &(String, ListItems)| of == queue && list.list == pushed.list;
+            let at = held.iter().position(is_it).unwrap_or_else(|| {
+                let list = ListItems {
+                    list: pushed.list.clone(),
+                    items: Vec::new(),
+                };
+                held.push((queue.to_string(), list));
+                held.len() - 1
+            });
+            let items = &mut held[at].1.items;
+            items.extend(pushed.items.iter().cloned());
+            let too_many = items.len().saturating_sub(most as usize);
+            if too_many > 0 {
+                items.drain(..too_many);
+                lost.push((pushed.list.clone(), too_many as u64));
+            }
+        }
+        Ok(lost)
     }
 
     /// Every job held waits, as none is ever claimed: those on the ingest

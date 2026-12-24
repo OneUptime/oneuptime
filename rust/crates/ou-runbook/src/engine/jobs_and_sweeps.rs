@@ -1,55 +1,56 @@
 use super::*;
 
+/// How often a cancel looks at a run anew that goes on while it is being cancelled.
+const CANCEL_TRIES: usize = 10;
+
 impl RunbookExecutionEngine {
-    /// Cancels an active runbook execution and all of its non-terminal `RunnerJob`s.
-    pub fn cancel_execution(
+    /// Cancels a run that has not ended, and calls its jobs back from their Runners. The worker that
+    /// is at the run finds it cancelled when it writes next, and does nothing more for it.
+    pub async fn cancel_execution(
         &self,
         execution_id: Uuid,
         project_id: Uuid,
         actor_user_id: Option<Uuid>,
         now: DateTime<Utc>,
     ) -> Result<RunbookExecution, EngineError> {
-        let (updated, cancelled_jobs) = {
-            let mut guard = self.executions.write();
-            let exec = guard
-                .get_mut(&execution_id)
-                .ok_or(EngineError::ExecutionNotFound)?;
-            if exec.project_id != project_id {
+        for _try in 0..CANCEL_TRIES {
+            let mut run = self.read_run(execution_id).await?;
+            if run.project_id != project_id {
                 return Err(EngineError::ProjectMismatch);
             }
-            if exec.status.is_terminal() {
+            if run.status.is_terminal() {
                 return Err(EngineError::Conflict(format!(
                     "execution is already terminal ({:?})",
-                    exec.status
+                    run.status
                 )));
             }
-            exec.status = RunbookExecutionStatus::Cancelled;
-            exec.completed_at = Some(now);
-            exec.next_look_at = None;
-            exec.stuck_after = None;
-            exec.status_message = Some("Execution cancelled by operator.".to_string());
-            for step_exec in &mut exec.step_executions {
-                if !step_exec.status.is_settled() {
-                    step_exec.status = RunbookStepExecutionStatus::Cancelled;
-                    step_exec.completed_at = Some(now);
+            let read_at = run.version;
+            run.status = RunbookExecutionStatus::Cancelled;
+            run.completed_at = Some(now);
+            run.next_look_at = None;
+            run.status_message = Some("Execution cancelled by operator.".to_string());
+            for state in &mut run.step_executions {
+                if !state.status.is_settled() {
+                    state.status = RunbookStepExecutionStatus::Cancelled;
+                    state.completed_at = Some(now);
                 }
             }
-            exec.version += 1;
-            // Its jobs are cancelled before the run's lock is let go, so no
-            // agent finds a cancelled run whose job it may still run.
-            (exec.clone(), self.cancel_jobs_for_execution(execution_id))
-        };
-
-        self.record_audit(RunbookAuditEntry {
-            timestamp: now,
-            project_id,
-            resource_id: execution_id,
-            actor_user_id,
-            action: "runbook.cancel".to_string(),
-            details: json!({ "cancelledJobs": cancelled_jobs }),
-        });
-
-        Ok(updated)
+            // A run that went on since it was read is read again: what its steps brought is kept.
+            if !self.save_run(&mut run, Some(read_at), now).await? {
+                continue;
+            }
+            self.call_back_jobs(execution_id, now).await?;
+            self.record_audit(RunbookAuditEntry {
+                timestamp: now,
+                project_id,
+                resource_id: execution_id,
+                actor_user_id,
+                action: "runbook.cancel".to_string(),
+                details: json!({}),
+            });
+            return Ok(run);
+        }
+        Err(EngineError::Conflict(RUN_CHANGED_MESSAGE.to_string()))
     }
 
     /// Cancels all non-terminal `RunnerJob`s associated with `execution_id`.
@@ -369,16 +370,8 @@ impl RunbookExecutionEngine {
             job.runbook_execution_id
         };
 
-        if let Some(exec_id) = parent_exec_id {
-            let _ = self
-                .queue
-                .enqueue(QueuedRunbookJob {
-                    runbook_execution_id: exec_id,
-                    delay: Duration::ZERO,
-                    idempotency_key: Some(format!("runbook-wake-{job_id}")),
-                    enqueued_at: now,
-                })
-                .await;
+        if let Some(execution_id) = parent_exec_id {
+            self.wake_run(execution_id, now).await;
         }
 
         Ok(true)
@@ -390,27 +383,30 @@ impl RunbookExecutionEngine {
 
     /// `Runbook:StartScheduledRuns` — starts every enabled runbook whose `next_scheduled_run_at <= now`.
     pub async fn sweep_start_scheduled_runs(&self, now: DateTime<Utc>) -> SweeperSummary {
-        let due: Vec<(Uuid, Uuid, Option<i64>)> = self
+        let due: Vec<(Uuid, Uuid, DateTime<Utc>, Option<i64>)> = self
             .runbooks
             .read()
             .values()
-            .filter(|rb| {
-                rb.is_enabled
-                    && !rb.steps.is_empty()
-                    && rb.next_scheduled_run_at.is_some_and(|t| t <= now)
+            .filter(|rb| rb.is_enabled && !rb.steps.is_empty())
+            .filter_map(|rb| {
+                let due_at = rb.next_scheduled_run_at.filter(|at| *at <= now)?;
+                Some((rb.id, rb.project_id, due_at, rb.schedule_interval_secs))
             })
-            .map(|rb| (rb.id, rb.project_id, rb.schedule_interval_secs))
             .collect();
 
         let mut summary = SweeperSummary::default();
-        for (rb_id, project_id, interval_secs) in due {
+        for (rb_id, project_id, due_at, interval_secs) in due {
+            let scheduled_for = due_at.to_rfc3339_opts(SecondsFormat::Millis, true);
             if let Ok(exec) = self
                 .start_execution(
                     StartRunbookRequest {
                         runbook_id: rb_id,
                         project_id,
                         trigger_type: RunbookTriggerType::Schedule,
-                        trigger_details: Some("scheduled cron".to_string()),
+                        trigger_details: Some(Map::from_iter([(
+                            "scheduledFor".to_string(),
+                            json!(scheduled_for),
+                        )])),
                         inputs_body: None,
                         raw_body_len: None,
                         incident_id: None,
@@ -483,17 +479,7 @@ impl RunbookExecutionEngine {
 
         let mut summary = SweeperSummary::default();
         for exec_id in lost {
-            if self
-                .queue
-                .enqueue(QueuedRunbookJob {
-                    runbook_execution_id: exec_id,
-                    delay: Duration::ZERO,
-                    idempotency_key: Some(format!("requeue-lost-{exec_id}")),
-                    enqueued_at: now,
-                })
-                .await
-                .is_ok()
-            {
+            if self.queue_run(exec_id, Duration::ZERO, now).await.is_ok() {
                 summary.affected_count += 1;
                 summary.affected_ids.push(exec_id);
             }
@@ -521,19 +507,6 @@ impl RunbookExecutionEngine {
     }
 }
 
-/// What the job a runner-side step sent says when its run looks at it.
-#[derive(Debug)]
-pub(super) enum StepJobLook {
-    /// No job to look at: one is to be sent.
-    Send,
-    /// The job ended, or its claim window did: the step's result.
-    Finished(RunnerJobResult),
-    /// No Runner has claimed it, and its claim window is still open.
-    Unclaimed,
-    /// A Runner holds it.
-    Held,
-}
-
 /// Whether a step's job waits for the global Runners: no Runner of the
 /// project's own is named for it, and its type is one they run.
 pub(super) fn runs_on_global_runner(runner_id: Option<Uuid>, step_type: RunbookStepType) -> bool {
@@ -551,73 +524,54 @@ pub(super) enum StepJobTimeoutKind {
     Overall,
 }
 
-/// Grace margin added on top of an active step's maximum runtime before the stuck-execution
-/// sweeper marks the run as abandoned (`STUCK_EXECUTION_GRACE_IN_MS` = 5 minutes).
-pub(super) const STUCK_EXECUTION_GRACE_MS: u64 = 5 * 60 * 1_000;
+/// How long the sweep over stuck runs waits past the time a run's step may take, and past the
+/// run's last write (`STUCK_EXECUTION_GRACE_IN_MS`).
+const STUCK_EXECUTION_GRACE: Duration = Duration::from_secs(5 * 60);
 
-/// Computes the step-aware `stuckAfter` deadline for an active execution (`A4-T6-10`),
-/// anchored on the active step's `started_at` (matching `RunbookExecutionDeadline.ts`).
+/// When the sweep over stuck runs gives a run up that is written at `written_at`, as Node's
+/// `getStuckAfter`: when the step it is at has had all of its time. None for a run that waits for
+/// a person, or that has ended.
 pub(super) fn compute_execution_stuck_after(
-    exec: &RunbookExecution,
+    run: &RunbookExecution,
     written_at: DateTime<Utc>,
 ) -> Option<DateTime<Utc>> {
     if !matches!(
-        exec.status,
+        run.status,
         RunbookExecutionStatus::Running | RunbookExecutionStatus::WaitingOnRunner
     ) {
         return None;
     }
-    let active_step = exec.step_executions.iter().find(|s| {
+    let at_work = run.step_executions.iter().find(|state| {
         matches!(
-            s.status,
+            state.status,
             RunbookStepExecutionStatus::Running | RunbookStepExecutionStatus::WaitingOnRunner
         )
     });
-    let Some(step_exec) = active_step else {
-        return Some(written_at + ChronoDuration::milliseconds(STUCK_EXECUTION_GRACE_MS as i64));
-    };
-    let step = &step_exec.step;
-    let max_runtime_ms = match step.step_type {
-        RunbookStepType::JavaScript
-        | RunbookStepType::Bash
-        | RunbookStepType::Ssh
-        | RunbookStepType::Kubernetes
-        | RunbookStepType::Kubectl
-        | RunbookStepType::McpProxy
-        | RunbookStepType::ResourceCommand => {
-            let claim_ms = clamp_claim_timeout_ms(step.claim_timeout_ms);
-            let exec_ms = if runs_on_global_runner(step.runner_id, step.step_type) {
-                resolve_step_timeout_ms(step.timeout_in_ms).min(GLOBAL_RUNNER_MAX_STEP_TIMEOUT_MS)
-            } else {
-                resolve_step_timeout_ms(step.timeout_in_ms)
-            };
-            claim_ms.saturating_add(exec_ms)
-        }
-        RunbookStepType::HttpRequest => resolve_step_timeout_ms(step.timeout_in_ms),
-        RunbookStepType::Manual => 0,
-        RunbookStepType::Ai => MAX_STEP_TIMEOUT_MS,
-    };
-    let anchor = step_exec.started_at.unwrap_or(written_at);
-    Some(
-        anchor
-            + ChronoDuration::milliseconds(
-                max_runtime_ms.saturating_add(STUCK_EXECUTION_GRACE_MS) as i64
-            ),
-    )
+    let is_done_by = at_work.map_or(written_at, |state| {
+        state.started_at.unwrap_or(written_at) + longest_step_time(&state.step)
+    });
+    Some(is_done_by.max(written_at) + STUCK_EXECUTION_GRACE)
+}
+
+/// The longest a step may take. One left to a Runner first waits for the Runner to take it.
+fn longest_step_time(step: &RunbookStep) -> Duration {
+    let limit_ms = resolve_step_timeout_ms(step.timeout_in_ms);
+    Duration::from_millis(match step.step_type.known() {
+        None | Some(RunbookStepType::Manual) => 0,
+        Some(RunbookStepType::HttpRequest) => limit_ms,
+        Some(RunbookStepType::Ai) => MAX_STEP_TIMEOUT_MS,
+        Some(_) => limit_ms.saturating_add(clamp_claim_timeout_ms(step.claim_timeout_ms)),
+    })
 }
 
 /// Formats `ms` as whole seconds (at least `1s`), matching Node's `describeSeconds`.
-fn describe_seconds(ms: u64) -> String {
+pub(super) fn describe_seconds(ms: u64) -> String {
     format!("{}s", (ms.saturating_add(500) / 1_000).max(1))
 }
 
 /// Why a runbook step's job timed out, matching Node's `describeRunnerJobTimeout`
 /// (`RunnerJobService.ts`, `A4-T6-10`).
-pub(super) fn describe_step_job_timeout(
-    job: &RunnerJob,
-    kind: StepJobTimeoutKind,
-    claim_timeout_ms: u64,
-) -> String {
+pub(super) fn describe_step_job_timeout(job: &RunnerJob, kind: StepJobTimeoutKind) -> String {
     if runs_on_global_runner(job.runner_id, job.step_type) {
         return match kind {
             StepJobTimeoutKind::Unclaimed => "No global Runner picked up this step before the wait window expired. The global Runners may be busy with other steps or offline. Run the runbook again, raise the step's claim timeout, or pick one of your own Runners for the step.".to_string(),
@@ -626,19 +580,6 @@ pub(super) fn describe_step_job_timeout(
                 "This step did not finish within its execution timeout ({}) on a global Runner, which runs a step for {} minutes at most. Make the script finish sooner, raise the step's timeout, or pick one of your own Runners for the step.",
                 describe_seconds(job.timeout_in_ms),
                 GLOBAL_RUNNER_MAX_STEP_TIMEOUT_MS / 60_000
-            ),
-        };
-    }
-    if job.step_type == RunbookStepType::McpProxy {
-        return match kind {
-            StepJobTimeoutKind::Unclaimed => format!(
-                "The project's Runner did not pick up this MCP proxy request within {} — it may be offline, restarting or busy with other work.",
-                describe_seconds(claim_timeout_ms)
-            ),
-            StepJobTimeoutKind::LeaseExpired => "The project's Runner stopped responding while proxying this MCP request — it may have restarted or lost its connection.".to_string(),
-            StepJobTimeoutKind::Overall => format!(
-                "The project's Runner did not report a result for this MCP proxy request within {}.",
-                describe_seconds(job.timeout_in_ms)
             ),
         };
     }
@@ -677,27 +618,16 @@ pub(super) fn count_execution_pass(
     );
 }
 
-/// A step's type as Node names it (`RunbookStepType`): `HttpRequest`, `AI`, `SSH` and the rest.
-pub(super) fn step_type_name(step_type: RunbookStepType) -> String {
-    match serde_json::to_value(step_type) {
-        Ok(Value::String(name)) => name,
-        _ => "unknown".to_string(),
-    }
-}
-
 /// A step counted in OneUptime's own metrics (`recordStepMetric`): by its type and `outcome`
 /// (`completed`, `failed`, or `waiting` for a person or a runner), timed from `started`, when
 /// the pass took the step up.
-pub(super) fn count_step(step_type: RunbookStepType, outcome: &str, started: Instant) {
-    let step_type = step_type_name(step_type);
+pub(super) fn count_step(step_type: &AuthoredStepType, outcome: &str, started: Instant) {
+    let step_type = step_type.known().map_or("unknown", RunbookStepType::name);
     automation::record(
         &automation::RUNBOOK_STEP_COUNT,
         &automation::RUNBOOK_STEP_DURATION,
         started.elapsed().as_secs_f64() * 1000.0,
-        &[
-            ("runbook.step.type", step_type.as_str()),
-            ("outcome", outcome),
-        ],
+        &[("runbook.step.type", step_type), ("outcome", outcome)],
     );
 }
 
@@ -709,7 +639,7 @@ pub(super) fn record_step_result(
     started: Instant,
 ) {
     count_step(
-        state.step.step_type,
+        &state.step.step_type,
         if result.success {
             "completed"
         } else {

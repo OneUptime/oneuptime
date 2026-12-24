@@ -7,6 +7,7 @@
 //! need, into a [`PgHookRegistry`]; the server builds one registry from every crate's and
 //! hands it to each `PgService` through `PgServiceConfig::hooks`.
 
+use crate::job_with_record::JobWithRecord;
 use crate::metadata::find_table;
 use crate::project_references::ProjectReferenceWrite;
 use crate::props::{DbError, InteractionProps};
@@ -16,6 +17,7 @@ use crate::written_rows::WrittenRowsListener;
 use async_trait::async_trait;
 use ou_schema_ir::PgTableDescriptor;
 use ou_wire::LIMIT_MAX;
+use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use std::any::Any;
 use std::collections::{BTreeMap, HashMap};
@@ -320,6 +322,13 @@ pub struct OnCreate {
     /// `on_create_success` returns: true unless that hook says otherwise (a Node service's
     /// `onTriggerWorkflow` that leaves a record out).
     pub starts_workflows: bool,
+    /// A job to queue in the transaction that writes the record, which `on_create_permitted`
+    /// sets: the one that goes on with the create should its server stop.
+    pub job: Option<JobWithRecord>,
+    /// Set on a create that goes on after its server stopped
+    /// ([`PgService::go_on_with_create`]), to what the hooks had handed on then: a step of
+    /// `on_create_success` that is done already is not done again.
+    pub resumed: Option<Value>,
 }
 
 impl OnCreate {
@@ -334,7 +343,25 @@ impl OnCreate {
             create_by,
             carry_forward,
             starts_workflows: true,
+            job: None,
+            resumed: None,
         }
+    }
+
+    /// Takes what the hook handed on to its `on_create_success`, when it is a `T`: what it
+    /// carried forward, or, in a create that goes on after its server stopped, what its job
+    /// kept of that.
+    pub fn take_handed_on<T: DeserializeOwned + Any + Send + Sync>(&mut self) -> Option<T> {
+        let kept = match &self.resumed {
+            None => return self.carry_forward.take(),
+            Some(Value::Null) => return None,
+            Some(kept) => kept.clone(),
+        };
+        serde_json::from_value(kept)
+            .inspect_err(|error| {
+                tracing::error!(%error, "what a create's job kept for its later steps could not be read");
+            })
+            .ok()
     }
 }
 

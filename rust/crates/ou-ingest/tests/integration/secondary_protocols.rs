@@ -7,10 +7,9 @@ use flate2::write::GzEncoder;
 use flate2::Compression;
 use http_body_util::BodyExt;
 use ou_db_ch::{ClickHouseError, IngestBuffer, WalRecord};
-use ou_ingest::auth::MemoryIngestBuffer;
 use ou_ingest::auth::{
-    CloudStreamConnection, IngestSignal, IngestionKeyError, IoTDeviceCredential, OidcClaims,
-    TelemetryKeyPolicy, TelemetryKeyStore, TelemetryState,
+    CloudStreamConnection, IngestSignal, IngestionKeyError, IoTDeviceCredential,
+    MemoryIngestBuffer, OidcClaims, TelemetryKeyPolicy, TelemetryKeyStore, TelemetryState,
 };
 use ou_ingest::secondary::{
     self, AzureEventHubsProcessor, MqttBroker, MqttPacket, SyslogListener, FIREHOSE_MAX_WIRE_BYTES,
@@ -593,6 +592,153 @@ fn ws_masked_binary_frame(payload: &[u8]) -> Vec<u8> {
         frame.push(b ^ mask[i % 4]);
     }
     frame
+}
+
+/// A Google Cloud project's logs are of the resources that their entries name, and an audit log's
+/// entry is kept whole. Google sends the id of a message under two names.
+#[tokio::test]
+async fn a_google_cloud_projects_streamed_logs_are_of_the_resources_they_come_from() -> TestResult {
+    let (state, store, buffer, _, oidc) = TelemetryState::in_memory();
+    let pusher = "push@acme.iam.gserviceaccount.com";
+    store.upsert_cloud_stream(CloudStreamConnection::gcp("gcp-1", "proj-1", "key", pusher));
+    let claims = OidcClaims {
+        audience: "key".to_string(),
+        email: pusher.to_string(),
+    };
+    oidc.register_token("a-push", claims);
+    let app = secondary::router(state);
+    let entry = |log: &str, kind: &str, labels: Value| {
+        json!({
+            "logName": format!("projects/acme/logs/{log}"),
+            "insertId": "i-1",
+            "timestamp": "2025-12-23T14:26:30.5Z",
+            "receiveTimestamp": "2025-12-23T14:26:31Z",
+            "resource": { "type": kind, "labels": labels },
+        })
+    };
+    let zone = json!({ "project_id": "acme", "zone": "us-central1-a", "instance_id": "42" });
+    let mut machine = entry("syslog", "gce_instance", zone);
+    machine["textPayload"] = json!("disk full");
+    machine["severity"] = json!("ALERT");
+    let function = json!({
+        "project_id": "acme", "region": "europe-west1", "function_name": "checkout",
+    });
+    let mut function = entry(
+        "cloudfunctions.googleapis.com%2Fcloud-functions",
+        "cloud_function",
+        function,
+    );
+    function["jsonPayload"] = json!({ "message": "slow", "ms": 912 });
+    function["severity"] = json!("DEFAULT");
+    let database = json!({
+        "project_id": "acme", "region": "us-central1", "database_id": "acme:orders",
+    });
+    let mut audit = entry(
+        "cloudaudit.googleapis.com%2Factivity",
+        "cloudsql_database",
+        database,
+    );
+    audit["protoPayload"] = json!({ "methodName": "cloudsql.instances.delete" });
+    audit["severity"] = json!("NOTICE");
+    for (id, entry) in [
+        ("1", &machine),
+        ("2", &function),
+        ("3", &audit),
+        ("3", &audit),
+    ] {
+        let push = json!({
+            "message": {
+                "attributes": { "logging.googleapis.com/timestamp": entry["timestamp"] },
+                "data": BASE64_STD.encode(entry.to_string()),
+                "messageId": id,
+                "message_id": id,
+                "publishTime": "2025-12-23T14:26:32Z",
+                "publish_time": "2025-12-23T14:26:32Z",
+            },
+            "subscription": "projects/acme/subscriptions/oneuptime",
+        });
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("/gcp-pubsub/v1/logs")
+            .header("authorization", "Bearer a-push")
+            .body(Body::from(push.to_string()))?;
+        let (status, _, answer) = send(&app, request).await?;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{answer:?}");
+    }
+
+    let read: Vec<Value> = buffer
+        .rows_for_table("LogItemV3")
+        .iter()
+        .map(|log| {
+            let of = |name: &str| log["attributes"][format!("resource.{name}")].clone();
+            json!([
+                log["body"],
+                [&log["severityText"], &log["severityNumber"]],
+                [of("cloud.account.id"), of("cloud.region")],
+                of("cloud.resource_id"),
+                [of("cloud.platform"), of("faas.name")],
+                of("oneuptime.cloud.connection.id"),
+                log["attributes"]["gcp.json_payload.ms"],
+            ])
+        })
+        .collect();
+    let machine = "//compute.googleapis.com/projects/acme/zones/us-central1-a/instances/42";
+    let database = "//cloudsql.googleapis.com/projects/acme/instances/orders";
+    let deployed =
+        "//cloudfunctions.googleapis.com/projects/acme/locations/europe-west1/functions/checkout";
+    assert_eq!(
+        read,
+        [
+            json!([
+                "disk full",
+                ["Fatal", 23],
+                ["acme", "us-central1"],
+                machine,
+                [null, null],
+                "gcp-1",
+                null
+            ]),
+            json!([
+                "slow",
+                ["Unspecified", 0],
+                ["acme", "europe-west1"],
+                deployed,
+                ["gcp_cloud_functions", "checkout"],
+                "gcp-1",
+                "912"
+            ]),
+            json!([
+                audit.to_string(),
+                ["Information", 11],
+                ["acme", "us-central1"],
+                database,
+                [null, null],
+                "gcp-1",
+                null
+            ]),
+        ]
+    );
+    let seen = store.cloud_stream_deliveries();
+    let seen: Vec<(&str, &[String])> = seen
+        .iter()
+        .flat_map(|(_, seen)| seen)
+        .map(|seen| (seen.region.as_str(), seen.log_groups.as_slice()))
+        .collect();
+    let names = [
+        "syslog",
+        "cloudfunctions.googleapis.com/cloud-functions",
+        "cloudaudit.googleapis.com/activity",
+    ];
+    let names = names.map(|name| [name.to_string()]);
+    assert_eq!(
+        seen,
+        [
+            ("us-central1", &names[0][..]),
+            ("europe-west1", &names[1][..]),
+            ("us-central1", &names[2][..]),
+        ]
+    );
+    Ok(())
 }
 
 #[tokio::test]
@@ -2303,10 +2449,15 @@ async fn secondary_fluent_syslog_mqtt_and_cloud_streams_edge_cases() -> TestResu
         .0,
         StatusCode::PAYLOAD_TOO_LARGE
     );
-    // jsonPayload + plain-text + buffer 503 release
+    // jsonPayload + plain-text, each with the level it says or none + buffer 503 release
+    let stored = buf.rows_for_table("LogItemV3").len();
     for (mid, raw) in [
         ("m-jp", r#"{"jsonPayload":{"k":"v"},"severity":"ERROR"}"#),
         ("m-obj", r#"{"other":1}"#),
+        (
+            "m-def",
+            r#"{"textPayload":"said nothing","severity":"DEFAULT"}"#,
+        ),
         ("m-txt", "plain non-json pubsub body"),
     ] {
         assert_eq!(
@@ -2326,6 +2477,14 @@ async fn secondary_fluent_syslog_mqtt_and_cloud_streams_edge_cases() -> TestResu
             StatusCode::NO_CONTENT
         );
     }
+    let levels: Vec<Value> = buf.rows_for_table("LogItemV3")[stored..]
+        .iter()
+        .map(|log| log["severityText"].clone())
+        .collect();
+    assert_eq!(
+        levels,
+        ["Error", "Unspecified", "Unspecified", "Unspecified"]
+    );
     buf.set_backpressure(Some(503));
     assert_eq!(
         send(
@@ -3522,6 +3681,16 @@ impl ou_ingest::auth::JobEnqueuer for DownQueue {
         &self,
         _jobs: &[ou_jobs::EnqueueJob],
     ) -> Result<(), ou_ingest::auth::JobEnqueueError> {
+        Err(ou_ingest::auth::JobEnqueueError::Unavailable(
+            "down".to_string(),
+        ))
+    }
+    async fn push_to_lists(
+        &self,
+        _queue: &str,
+        _lists: &[ou_jobs::ListItems],
+        _most: u32,
+    ) -> Result<Vec<(String, u64)>, ou_ingest::auth::JobEnqueueError> {
         Err(ou_ingest::auth::JobEnqueueError::Unavailable(
             "down".to_string(),
         ))

@@ -14,17 +14,16 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::router_support::{keyed_router, TestResult};
+use crate::telephony_support::{call_status, page_status, seed_page};
 use axum::Router;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
-use ou_notifications::delivery_reports::with_provider_config;
-use ou_notifications::router::alt_callbacks::{
-    alt_provider_status_callback_url, project_call_sms_config_to_alternative_config,
-};
+use ou_notifications::router::alt_callbacks::project_call_sms_config_to_alternative_config;
 use ou_notifications::router::{
     AltProviderCallbackSecrets, NewCallLog, NotificationDataStore, NotificationRouterState,
     PgNotificationDataStore, ProjectCallSmsConfigRecord,
 };
+use ou_notifications::voice_sms::OutgoingMessage;
 use ou_notifications::{AlternativeTelephonyDispatcher, TelephonyError, TelephonyProviderKind};
 use ou_sip_gateway::inbound::{SipInboundServer, SipInboundServerConfig, SipInboundTransportMode};
 use ou_sip_gateway::rtp::{encode_rfc4733_event_packet, Rfc4733Event};
@@ -185,113 +184,6 @@ async fn pbx() -> Result<(u16, Arc<Mutex<PbxLog>>), Box<dyn std::error::Error>> 
     Ok((port, log))
 }
 
-async fn seed(pool: &PgPool, project: Uuid, user: Uuid, timeline: Uuid) -> Result<(), sqlx::Error> {
-    let policy = Uuid::new_v4();
-    let execution = Uuid::new_v4();
-    let execution_timeline = Uuid::new_v4();
-    let user_log = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
-           VALUES ($1, 'SIP Gateway Contract', $2, NOW(), NOW(), 1)"#,
-    )
-    .bind(project)
-    .bind(format!("sip-contract-{}", project.simple()))
-    .execute(pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "User" ("_id", "email", "slug", "isEmailVerified", "createdAt", "updatedAt", "version")
-           VALUES ($1, $2, $3, true, NOW(), NOW(), 1)"#,
-    )
-    .bind(user)
-    .bind(format!("oncall-{}@example.com", user.simple()))
-    .bind(format!("user-{}", user.simple()))
-    .execute(pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "OnCallDutyPolicy" ("_id", "projectId", "name", "slug", "createdAt", "updatedAt", "version")
-           VALUES ($1, $2, 'Primary On-Call', $3, NOW(), NOW(), 1)"#,
-    )
-    .bind(policy)
-    .bind(project)
-    .bind(format!("ocp-{}", policy.simple()))
-    .execute(pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "OnCallDutyPolicyExecutionLog" (
-               "_id", "projectId", "onCallDutyPolicyId", "status", "statusMessage",
-               "userNotificationEventType", "createdAt", "updatedAt", "version"
-           ) VALUES ($1, $2, $3, 'Executing', 'Paging', 'Incident Created', NOW(), NOW(), 1)"#,
-    )
-    .bind(execution)
-    .bind(project)
-    .bind(policy)
-    .execute(pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "OnCallDutyPolicyExecutionLogTimeline" (
-               "_id", "projectId", "onCallDutyPolicyExecutionLogId", "status", "statusMessage",
-               "userNotificationEventType", "createdAt", "updatedAt", "version"
-           ) VALUES ($1, $2, $3, 'Executing', 'Paging', 'Incident Created', NOW(), NOW(), 1)"#,
-    )
-    .bind(execution_timeline)
-    .bind(project)
-    .bind(execution)
-    .execute(pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "UserOnCallLog" (
-               "_id", "projectId", "userId", "onCallDutyPolicyExecutionLogId",
-               "onCallDutyPolicyExecutionLogTimelineId", "status", "statusMessage",
-               "userNotificationEventType", "createdAt", "updatedAt", "version"
-           ) VALUES ($1, $2, $3, $4, $5, 'Executing', 'Paging', 'Incident Created', NOW(), NOW(), 1)"#,
-    )
-    .bind(user_log)
-    .bind(project)
-    .bind(user)
-    .bind(execution)
-    .bind(execution_timeline)
-    .execute(pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "UserOnCallLogTimeline" (
-               "_id", "projectId", "userId", "userNotificationLogId",
-               "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyExecutionLogTimelineId",
-               "status", "statusMessage", "userNotificationEventType",
-               "createdAt", "updatedAt", "version"
-           ) VALUES ($1, $2, $3, $4, $5, $6, 'Sent', 'Call placed', 'Incident Created', NOW(), NOW(), 1)"#,
-    )
-    .bind(timeline)
-    .bind(project)
-    .bind(user)
-    .bind(user_log)
-    .bind(execution)
-    .bind(execution_timeline)
-    .execute(pool)
-    .await?;
-    Ok(())
-}
-
-/// The call's status and status message.
-async fn call_status(
-    pool: &PgPool,
-    id: Uuid,
-) -> Result<(Option<String>, Option<String>), sqlx::Error> {
-    let row = sqlx::query(r#"SELECT "status", "statusMessage" FROM "CallLog" WHERE "_id" = $1"#)
-        .bind(id)
-        .fetch_one(pool)
-        .await?;
-    Ok((row.try_get("status")?, row.try_get("statusMessage")?))
-}
-
-/// The on-call page's status.
-async fn page_status(pool: &PgPool, id: Uuid) -> Result<Option<String>, sqlx::Error> {
-    sqlx::query(r#"SELECT "status" FROM "UserOnCallLogTimeline" WHERE "_id" = $1"#)
-        .bind(id)
-        .fetch_one(pool)
-        .await?
-        .try_get("status")
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn live_pg_a_call_through_the_rust_gateway_is_answered_and_its_keypad_1_acknowledges_the_page(
 ) -> TestResult {
@@ -306,7 +198,7 @@ async fn live_pg_a_call_through_the_rust_gateway_is_answered_and_its_keypad_1_ac
         },
     ));
     let (project, user, timeline) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
-    seed(&pool, project, user, timeline).await?;
+    seed_page(&pool, project, user, timeline).await?;
 
     // The app's notification routes, served as the gateway reaches them.
     let state = Arc::new(
@@ -371,13 +263,15 @@ async fn live_pg_a_call_through_the_rust_gateway_is_answered_and_its_keypad_1_ac
             json!({ "gatewaySecret": SECRET, "sipPassword": "trunk-pass" }).to_string(),
         ),
     };
-    let mut cfg =
-        project_call_sms_config_to_alternative_config(&record, true).ok_or("no provider config")?;
+    let cfg = project_call_sms_config_to_alternative_config(&record)
+        .ok_or("no provider config")?
+        .for_message(OutgoingMessage {
+            is_call: true,
+            public_url: &app_url,
+            log: Some((call_log.clone(), TOKEN)),
+            ..OutgoingMessage::default()
+        });
     assert_eq!(cfg.kind, TelephonyProviderKind::SipVoiceGateway);
-    cfg.status_callback_url =
-        alt_provider_status_callback_url(&app_url, cfg.kind, &call_log, TOKEN, true)
-            .map(|url| with_provider_config(&url, true));
-    cfg.call_id = Some(call_log.clone());
 
     let mut policy = SsrfPolicy::default();
     policy.allowlist.extend(AllowlistEntry::parse("127.0.0.1"));
@@ -473,7 +367,7 @@ async fn live_pg_a_call_whose_pbx_cannot_be_reached_is_reported_failed_to_the_ap
         },
     ));
     let (project, user, timeline) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
-    seed(&pool, project, user, timeline).await?;
+    seed_page(&pool, project, user, timeline).await?;
 
     let state = Arc::new(
         NotificationRouterState {
@@ -535,12 +429,14 @@ async fn live_pg_a_call_whose_pbx_cannot_be_reached_is_reported_failed_to_the_ap
         })),
         provider_secrets: Some(json!({ "gatewaySecret": SECRET }).to_string()),
     };
-    let mut cfg =
-        project_call_sms_config_to_alternative_config(&record, true).ok_or("no provider config")?;
-    cfg.status_callback_url =
-        alt_provider_status_callback_url(&app_url, cfg.kind, &call_log, TOKEN, true)
-            .map(|url| with_provider_config(&url, true));
-    cfg.call_id = Some(call_log.clone());
+    let cfg = project_call_sms_config_to_alternative_config(&record)
+        .ok_or("no provider config")?
+        .for_message(OutgoingMessage {
+            is_call: true,
+            public_url: &app_url,
+            log: Some((call_log.clone(), TOKEN)),
+            ..OutgoingMessage::default()
+        });
     let mut policy = SsrfPolicy::default();
     policy.allowlist.extend(AllowlistEntry::parse("127.0.0.1"));
     let dispatcher = AlternativeTelephonyDispatcher::new().with_ssrf_policy(policy);

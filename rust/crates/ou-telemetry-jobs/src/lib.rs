@@ -6,8 +6,7 @@
 //!
 //! One module per family of Node's jobs:
 //! - [`telemetry_usage`][]: the daily telemetry usage rows (`Jobs/TelemetryUsage`).
-//! - [`entity_jobs`][]: `TelemetryEntity:SyncInventoryEntities`,
-//!   `TelemetryEntity:ComputeServiceDependencies`, and
+//! - [`entity_jobs`][]: `TelemetryEntity:ComputeServiceDependencies` and
 //!   `TelemetryEntity:PruneStaleEntities` (`#14440` Finding 3), with
 //!   [`database_discovery`][]: the databases services call, from their spans.
 //! - [`liveness_sweeps`][]: downtime-aware liveness, auto-archive, and container

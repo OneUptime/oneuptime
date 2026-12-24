@@ -1,6 +1,7 @@
 //! Owner and runbook rule engines.
 
 use super::*;
+use ou_jobs::{runbook_execution_job, PgJobQueue};
 
 // ============================================================================
 // 2. Owner Rule Engine
@@ -392,7 +393,7 @@ async fn plan_owner_rules(
     let mut matched: Vec<(&OwnerRuleRow, Vec<Uuid>)> = Vec::new();
 
     for rule in rules {
-        if !matches_rule(pool, &rule.filter, subject).await? {
+        if !matches_rule(&rule.filter, subject) {
             continue;
         }
         plan.any_rule_matched = true;
@@ -738,7 +739,7 @@ pub(crate) async fn apply_chosen_owner_rules(
 
 /// Evaluates enabled `RunbookRule` rows for `kind` (`Incident`, `Alert`, `ScheduledMaintenance`),
 /// creates `RunbookExecution` (`status = 'Scheduled'`, `triggerType = 'Rule'`), and enqueues
-/// `Runbook:Execute` onto `ou_jobs` (`QueueName::Runbook`).
+/// `Runbook:Execute` onto `ou_jobs` (the `Runbook` queue).
 pub async fn apply_runbook_rules(
     pool: &PgPool,
     kind: RuleRecordKind,
@@ -878,7 +879,7 @@ pub async fn apply_runbook_rules(
                 .filter(|s| !s.trim().is_empty()),
             ..LegacyRuleFilter::default()
         };
-        if !matches_rule(pool, &filter, &subject).await? {
+        if !matches_rule(&filter, &subject) {
             continue;
         }
         for &rb_id in rb_ids {
@@ -1053,18 +1054,33 @@ pub(super) async fn finish_runbook_rule_starts(
         return Ok(0);
     }
 
-    let active_runbooks: Vec<(Uuid, String, Option<Value>, bool)> = sqlx::query_as(
-        r#"SELECT "_id", COALESCE("name", ''), "steps", COALESCE("isEnabled", TRUE)
-           FROM "Runbook"
-           WHERE "projectId" = $1
-             AND "_id" = ANY($2)
-             AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .bind(runbooks_to_start)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| pg_failed("Runbook.lookup", e))?;
+    // Once for each record: the rules are asked again when a create goes on after its server
+    // stopped.
+    let record_column = match kind {
+        RuleRecordKind::Alert => "alertId",
+        RuleRecordKind::ScheduledMaintenance => "scheduledMaintenanceId",
+        _ => "incidentId",
+    };
+    let active_runbooks: Vec<(Uuid, String, Option<Value>, bool)> =
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "_id", COALESCE("name", ''), "steps", COALESCE("isEnabled", TRUE)
+               FROM "Runbook"
+               WHERE "projectId" = $1
+                 AND "_id" = ANY($2)
+                 AND "deletedAt" IS NULL
+                 AND NOT EXISTS (
+                     SELECT 1 FROM "RunbookExecution" started
+                     WHERE started."{record_column}" = $3
+                       AND started."runbookId" = "Runbook"."_id"
+                       AND started."triggerType" = 'Rule'
+                 )"#
+        )))
+        .bind(project_id)
+        .bind(runbooks_to_start)
+        .bind(record_id)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| pg_failed("Runbook.lookup", e))?;
 
     let (inc_id, alert_id, maint_id) = match kind {
         RuleRecordKind::Incident => (Some(record_id), None, None),
@@ -1111,34 +1127,13 @@ pub(super) async fn finish_runbook_rule_starts(
         .await
         .map_err(|e| pg_failed("RunbookExecution.insert", e))?;
 
-        let enqueued_at = now.to_rfc3339();
-        let payload = json!({
-            "jobName": RUNBOOK_EXECUTION_JOB_NAME,
-            "isScheduledRun": false,
-            "dueAt": enqueued_at,
-            "runbookExecutionId": exec_id.to_string(),
-            "enqueuedAt": enqueued_at,
-            "data": {
-                "runbookExecutionId": exec_id.to_string(),
-                "enqueuedAt": enqueued_at,
-            },
-        });
-        let idempotency_key = format!("runbook-exec:{exec_id}");
-        let queued = sqlx::query(
-            r#"INSERT INTO "ou_jobs"
-               ("queue", "payload", "status", "max_attempts", "idempotency_key", "available_at")
-               VALUES ($1, $2, 'queued', 1, $3, NOW())
-               ON CONFLICT DO NOTHING"#,
-        )
-        .bind(QueueName::Runbook.as_str())
-        .bind(payload)
-        .bind(&idempotency_key)
-        .execute(pool)
-        .await;
-        count_enqueue(
-            QueueName::Runbook.as_str(),
-            Enqueued::of_insert(&queued.as_ref().map(|done| done.rows_affected())),
-        );
+        let queued = PgJobQueue::new(pool.clone())
+            .enqueue(&runbook_execution_job(
+                exec_id,
+                now,
+                std::time::Duration::ZERO,
+            ))
+            .await;
         if let Err(err) = queued {
             tracing::error!(
                 runbook_execution_id = %exec_id,

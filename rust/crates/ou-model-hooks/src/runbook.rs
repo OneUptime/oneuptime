@@ -23,6 +23,7 @@
 use crate::cloud_cost_report::holds_any_of;
 use crate::column_writers::{column_permissions, holds_column_permission, permission_titles};
 use crate::js;
+use crate::runbook_access::{reaches_runbook, RUNBOOK_RUN_GRANULAR_PERMISSIONS};
 use async_trait::async_trait;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -71,10 +72,12 @@ const STEP_SECRET_IN_STEP_MESSAGE: &str = "keeps a key, a password or a kubeconf
 
 const STEP_NAMES_REMOVED_CREDENTIAL_MESSAGE: &str = "names a runbook credential, and runbook credentials were removed. An SSH or kubectl step signs in with a secret runbook variable: give the step a script and pick the variable (for SSH, the host, user and the variable holding its key or password; for kubectl, the variable holding its kubeconfig). On the runbook's Steps page, Turn into a script step does this for a step written with a credential.";
 
-const MONTH_NAMES: &[&str] = &[
+/// The names a cron expression may use for months, from January.
+pub const MONTH_NAMES: &[&str] = &[
     "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
 ];
-const DAY_NAMES: &[&str] = &["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+/// The names a cron expression may use for days of the week, from Sunday.
+pub const DAY_NAMES: &[&str] = &["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 
 /// How far ahead a next run is searched: covers leap years even across non-leap century boundaries.
 const MAX_DAYS_SEARCHED: u64 = 366 * 8 + 2;
@@ -463,7 +466,10 @@ fn parse_cron_value(
     Ok(value)
 }
 
-fn parse_cron_field(
+/// The values between `min` and `max` a cron field names, and whether it is a bare `*`, or why it
+/// cannot be read, naming it `field_name` (`CronTab.parseField`). `names` are the words it may use
+/// for its values, from `min` up, known by their first three letters.
+pub fn parse_cron_field(
     field: &str,
     min: u32,
     max: u32,
@@ -498,7 +504,8 @@ fn parse_cron_field(
                         "Invalid {field_name} field: step \"{raw_step}\" must be a positive number."
                     ));
                 }
-                let parsed = raw_step.parse::<u32>().unwrap_or(0);
+                // Digits alone, so one that is no `u32` is past every field's end.
+                let parsed = raw_step.parse::<u32>().unwrap_or(u32::MAX);
                 if parsed == 0 {
                     return Err(format!(
                         "Invalid {field_name} field: step must be greater than 0."
@@ -680,6 +687,69 @@ fn step_display_name(step: &Map<String, Value>) -> String {
         .map(js::to_string)
         .unwrap_or_else(|| "undefined".to_string());
     format!("of type {ty}")
+}
+
+/// The types a person gives a runbook's step (`RunbookStepType`, without the three of the
+/// commands OneUptime AI sends itself).
+pub const RUNBOOK_STEP_TYPES: &[&str] = &[
+    "Manual",
+    "JavaScript",
+    "HttpRequest",
+    "Bash",
+    "SSH",
+    "Kubernetes",
+    "AI",
+];
+
+/// Why `steps` cannot be saved: a run could not carry one of them out. Node saved such a step
+/// and failed it in every run. The type is read as the engine reads it, by either name.
+fn get_unknown_step_refusal(steps: &Value) -> Option<String> {
+    let items = match steps {
+        Value::Null => return None,
+        Value::Array(items) => items,
+        _ => return Some("A runbook's steps are a list. Send a list of steps.".to_string()),
+    };
+    items.iter().enumerate().find_map(|(index, step)| {
+        let number = index + 1;
+        let Some(step) = step.as_object() else {
+            return Some(format!(
+                "Step {number} of this runbook is empty or is not a step. Give it a type and a title, or remove it."
+            ));
+        };
+        let name = step
+            .get("title")
+            .and_then(Value::as_str)
+            .map(js::trim)
+            .filter(|title| !title.is_empty())
+            .map_or_else(
+                || format!("Step {number} of this runbook"),
+                |title| format!("The step \"{}\"", js::slice(title, 80)),
+            );
+        let step_type = ["type", "stepType"]
+            .into_iter()
+            .filter_map(|field| step.get(field))
+            .find(|step_type| !step_type.is_null());
+        let problem = match step_type {
+            None => "has no type".to_string(),
+            Some(step_type) => {
+                if RUNBOOK_STEP_TYPES
+                    .iter()
+                    .any(|known| step_type.as_str() == Some(*known))
+                {
+                    return None;
+                }
+                let step_type = js::to_string(step_type);
+                format!(
+                    "has the type \"{}\", which a runbook's step cannot have",
+                    js::slice(&step_type, 80)
+                )
+            }
+        };
+        Some(format!(
+            "{name} {problem}. A step's type is one of: {}.",
+            RUNBOOK_STEP_TYPES.join(", ")
+        ))
+    })
 }
 
 fn get_step_secret_field_refusal(steps: &Value) -> Option<String> {
@@ -1027,6 +1097,51 @@ fn assert_may_run_triggers_in(
     }
 }
 
+/// An update that sets up a schedule or a webhook is held to runbooks the caller's permission to
+/// run runbooks reaches (`RunbookTriggerAccess.assertMayRunTriggersOf`).
+async fn assert_may_run_triggers_of(
+    ctx: HookContext<'_>,
+    update_by: &mut UpdateBy,
+) -> Result<(), DbError> {
+    if update_by.props.is_root || update_by.props.is_master_admin {
+        return Ok(());
+    }
+    let select = Map::from_iter([
+        ("_id".to_string(), Value::Bool(true)),
+        ("projectId".to_string(), Value::Bool(true)),
+    ]);
+    let rows = ctx
+        .service
+        .find_rows_and_hold_update_to_them(ctx.table, update_by, &select)
+        .await?;
+    for row in &rows {
+        let id = |column: &str| {
+            row.get(column)
+                .and_then(relation_id::read)
+                .and_then(|id| Uuid::parse_str(&id).ok())
+        };
+        let is_reached = match (id("projectId"), id("_id")) {
+            (Some(project), Some(runbook)) => {
+                reaches_runbook(
+                    ctx.service,
+                    project,
+                    runbook,
+                    &update_by.props,
+                    &RUNBOOK_RUN_GRANULAR_PERMISSIONS,
+                )
+                .await?
+            }
+            _ => false,
+        };
+        if !is_reached {
+            return Err(DbError::NotAuthorized(
+                RUNBOOK_TRIGGER_REFUSED_MESSAGE.to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The project a create or an update is made in: the one it names, or the caller's.
 fn project_of(data: &PgRow, props: &InteractionProps) -> Option<String> {
     data.get("projectId")
@@ -1045,6 +1160,9 @@ impl ModelHooks for RunbookHooks {
         // Who may write a step that runs, before anything about the steps is read.
         assert_may_write_steps_that_run(&create_by.data, &create_by.props, project_id.as_deref())?;
         if let Some(steps) = create_by.data.get("steps") {
+            if let Some(refusal) = get_unknown_step_refusal(steps) {
+                return Err(DbError::BadData(refusal));
+            }
             if let Some(refusal) = get_step_secret_field_refusal(steps) {
                 return Err(DbError::BadData(refusal));
             }
@@ -1096,8 +1214,12 @@ impl ModelHooks for RunbookHooks {
                 &update_by.props,
                 update_by.props.normalized_tenant_id().as_deref(),
             )?;
+            assert_may_run_triggers_of(ctx, update_by).await?;
         }
         if let Some(steps) = update_by.data.get("steps").cloned() {
+            if let Some(refusal) = get_unknown_step_refusal(&steps) {
+                return Err(DbError::BadData(refusal));
+            }
             if let Some(refusal) = get_step_secret_field_refusal(&steps) {
                 return Err(DbError::BadData(refusal));
             }
@@ -1436,6 +1558,46 @@ mod tests {
         assert_eq!(get_step_credential_ids(&dup_creds).len(), 1);
         let held = [HashSet::from([id1.to_ascii_lowercase()])];
         assert_eq!(get_removed_credential_refusal(&dup_creds, &held), None);
+    }
+
+    #[test]
+    fn a_step_no_run_could_carry_out_is_refused_by_name() {
+        let kinds = "Manual, JavaScript, HttpRequest, Bash, SSH, Kubernetes, AI";
+        for step_type in RUNBOOK_STEP_TYPES {
+            let steps = json!([{ "type": step_type }, { "stepType": step_type }]);
+            assert_eq!(get_unknown_step_refusal(&steps), None);
+        }
+        for steps in [json!([]), Value::Null] {
+            assert_eq!(get_unknown_step_refusal(&steps), None);
+        }
+        for (steps, refusal) in [
+            (
+                json!([{ "type": "Bash" }, { "type": "Kubectl", "title": " Restart " }]),
+                format!("The step \"Restart\" has the type \"Kubectl\", which a runbook's step cannot have. A step's type is one of: {kinds}."),
+            ),
+            (
+                json!([{ "type": "McpProxy" }]),
+                format!("Step 1 of this runbook has the type \"McpProxy\", which a runbook's step cannot have. A step's type is one of: {kinds}."),
+            ),
+            (
+                json!([{ "type": "httprequest", "title": "Ping" }]),
+                format!("The step \"Ping\" has the type \"httprequest\", which a runbook's step cannot have. A step's type is one of: {kinds}."),
+            ),
+            (
+                json!([{ "title": "Ping", "type": null }]),
+                format!("The step \"Ping\" has no type. A step's type is one of: {kinds}."),
+            ),
+            (
+                json!([{ "type": "Bash" }, null]),
+                "Step 2 of this runbook is empty or is not a step. Give it a type and a title, or remove it.".to_string(),
+            ),
+            (
+                json!({ "0": { "type": "Bash" } }),
+                "A runbook's steps are a list. Send a list of steps.".to_string(),
+            ),
+        ] {
+            assert_eq!(get_unknown_step_refusal(&steps), Some(refusal), "{steps}");
+        }
     }
 
     #[test]

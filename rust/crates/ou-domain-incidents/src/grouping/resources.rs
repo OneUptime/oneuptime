@@ -53,14 +53,7 @@ impl RecordPlaces {
             }
         }
         if rule.group_by_affected_resource {
-            match read_resources(pool, meta.kind, subject).await {
-                Ok(resources) => places.resources = resources,
-                Err(error) => tracing::error!(
-                    record_id = %subject.record_id,
-                    %error,
-                    "The resources of a record could not be read; it is grouped by its monitor"
-                ),
-            }
+            places.resources = read_resources(pool, meta.kind, subject).await;
         }
         places
     }
@@ -180,9 +173,46 @@ pub(super) async fn find_connected_episode(
         .find(|episode_id| connected.contains(episode_id)))
 }
 
-/// `AffectedResourceGroupingKey.readKeysForAlert` and `readKeysForIncident`: the resources of
-/// every kind but monitors, and the network devices the monitors watch.
-async fn read_resources(
+/// What stands for `resources` in a grouping key (`AffectedResourceGroupingKey.getGroupingKeyPart`):
+/// for a record on none its monitor, unless the rule groups by that already.
+pub(crate) fn resources_key_part(
+    resources: &BTreeSet<String>,
+    monitor: Option<Uuid>,
+    groups_by_monitor: bool,
+) -> String {
+    if !resources.is_empty() {
+        let resources: Vec<&str> = resources.iter().map(String::as_str).collect();
+        return format!("resources:{}", resources.join(","));
+    }
+    match monitor {
+        Some(monitor) if !groups_by_monitor => format!("monitor:{monitor}"),
+        _ => "resources:none".to_string(),
+    }
+}
+
+/// `<Kind>:<id>` of every resource a record is on, but its monitors
+/// (`AffectedResourceGroupingKey.readKeysForAlert`, `readKeysForIncident`). A read that fails is
+/// logged and counts as none: the record is then grouped by its monitor, rather than not at all.
+pub(crate) async fn read_resources(
+    pool: &PgPool,
+    kind: EpisodeKind,
+    subject: &RuleSubject,
+) -> BTreeSet<String> {
+    match read_linked_resources(pool, kind, subject).await {
+        Ok(resources) => resources,
+        Err(error) => {
+            tracing::error!(
+                record_id = %subject.record_id,
+                %error,
+                "The resources of a record could not be read; it is grouped by its monitor"
+            );
+            BTreeSet::new()
+        }
+    }
+}
+
+/// The resources of every kind but monitors, and the network devices the monitors watch.
+async fn read_linked_resources(
     pool: &PgPool,
     kind: EpisodeKind,
     subject: &RuleSubject,

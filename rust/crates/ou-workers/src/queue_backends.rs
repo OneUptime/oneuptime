@@ -155,12 +155,15 @@ pub trait WorkerQueueBackend: Send + Sync + fmt::Debug {
         lease: Duration,
     ) -> Result<bool, WorkerError>;
 
+    /// The time by the queue's own clock, the one its jobs fall due by.
+    async fn now(&self) -> Result<DateTime<Utc>, WorkerError>;
+
     /// When the next job queued on `queue` falls due, if one is queued.
     async fn next_due_at(&self, queue: QueueName) -> Result<Option<DateTime<Utc>>, WorkerError>;
 
     /// Queues the run of scheduled job `job_name` due at `due_at` on `queue`
     /// once, however many replicas ask: `false` when a run of it due then
-    /// is, or was, queued.
+    /// is, or was, queued. A run whose time has passed is due at once.
     async fn enqueue_due_run(
         &self,
         queue: QueueName,
@@ -204,6 +207,12 @@ pub trait WorkerQueueBackend: Send + Sync + fmt::Debug {
         Ok(0)
     }
 
+    /// Queues a job for each list of raw partition `raw_queue` that has items and no job left to
+    /// work them ([`PgJobQueue::queue_lists_left`]): how many.
+    async fn queue_lists_left(&self, _raw_queue: &str) -> Result<u64, WorkerError> {
+        Ok(0)
+    }
+
     /// The names of the queues jobs are queued on from now on, as they are
     /// queued; `None` where the backend cannot say.
     async fn job_wakeups(&self)
@@ -240,7 +249,7 @@ impl PgQueueBackend {
         Self { pool, inner }
     }
 
-    /// Ensures the `ou_jobs`, `ou_job_dead_letters`, and `ou_cron_leases` tables exist.
+    /// Ensures the queue's tables exist ([`PgJobQueue::ensure_schema`]).
     pub async fn ensure_schema(&self) -> Result<(), WorkerError> {
         self.inner
             .ensure_schema()
@@ -526,6 +535,10 @@ impl WorkerQueueBackend for PgQueueBackend {
         pg_queue::renew_lease(&self.pool, job_id, worker_id, lease).await
     }
 
+    async fn now(&self) -> Result<DateTime<Utc>, WorkerError> {
+        pg_queue::now(&self.pool).await
+    }
+
     async fn next_due_at(&self, queue: QueueName) -> Result<Option<DateTime<Utc>>, WorkerError> {
         pg_queue::next_due_at(&self.pool, queue).await
     }
@@ -569,6 +582,13 @@ impl WorkerQueueBackend for PgQueueBackend {
         retention: &QueueRetention,
     ) -> Result<u64, WorkerError> {
         pg_queue::trim_finished_for_name(&self.pool, raw_queue, retention).await
+    }
+
+    async fn queue_lists_left(&self, raw_queue: &str) -> Result<u64, WorkerError> {
+        self.inner
+            .queue_lists_left(raw_queue)
+            .await
+            .map_err(|e| WorkerError::Queue(e.to_string()))
     }
 
     async fn job_wakeups(
@@ -1063,6 +1083,10 @@ impl WorkerQueueBackend for InMemoryQueueBackend {
             .is_some())
     }
 
+    async fn now(&self) -> Result<DateTime<Utc>, WorkerError> {
+        Ok(Utc::now())
+    }
+
     async fn next_due_at(&self, queue: QueueName) -> Result<Option<DateTime<Utc>>, WorkerError> {
         Ok(self
             .jobs
@@ -1080,16 +1104,18 @@ impl WorkerQueueBackend for InMemoryQueueBackend {
         due_at: DateTime<Utc>,
     ) -> Result<bool, WorkerError> {
         let key = due_run_key(job_name, due_at);
+        let has_passed = due_at <= Utc::now();
         let mut guard = self.jobs.lock();
-        let active = |j: &InMemoryJobRow| {
+        let is_known = |j: &InMemoryJobRow| {
+            let is_active = matches!(
+                j.status,
+                InMemoryJobStatus::Queued | InMemoryJobStatus::Running
+            );
             j.queue == queue.as_str()
                 && j.idempotency_key.as_deref() == Some(&key)
-                && matches!(
-                    j.status,
-                    InMemoryJobStatus::Queued | InMemoryJobStatus::Running
-                )
+                && (is_active || has_passed)
         };
-        if due_at <= Utc::now() || guard.values().any(active) {
+        if guard.values().any(is_known) {
             return Ok(false);
         }
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);

@@ -15,22 +15,22 @@
 //!   [`EscalationEngine`] + [`NotificationDispatcher`], clears the Valkey claim, and refreshes the
 //!   new run's live Slack / Microsoft Teams message.
 
-use crate::escalation::{
-    EscalationEngine, ExecutionLogTimelineRecord, TriggeredRecordKind,
-    UserNotificationExecutionStatus, UserOnCallLogRecord, PAGE_SCHEDULED_MESSAGE,
-    SENDING_NOTIFICATION_TO_USER_MESSAGE,
-};
+use crate::escalation::EscalationEngine;
+use crate::paging_feed::run_text::page_again_status_message;
 use crate::paging_feed::RunFeedNews;
 use crate::pg::pg_err;
+use crate::policy_runs::acknowledgement_clocks::read_acknowledger;
 use crate::policy_runs::execute_pending::{
-    read_record_lifecycle_state, PendingRecordKind, RecordLifecycleState,
+    read_record_lifecycle_state, record_advance_outcome, ExecutePendingDeps, PendingRecordKind,
+    PendingRunsExecuted, RecordLifecycleState,
 };
 use crate::policy_runs::in_flight::{
-    forget_page_again_claim, keep_page_again_claim, pages_again_in_flight, PageAgainClaim,
+    forget_level_in_flight, forget_page_again_claim, keep_level_in_flight, keep_page_again_claim,
+    pages_again_in_flight, PageAgainClaim, PageAgainInFlight,
 };
-use crate::policy_runs::run_message::{refresh_on_call_policy_run_message_now, RunMessageConfig};
+use crate::policy_runs::run_message::RunMessageConfig;
 use crate::policy_runs::runs::keep_page_again_start_if_missing;
-use crate::state::{DomainError, ManualClock, NotificationDispatcher, OnCallStore};
+use crate::state::{DomainError, NotificationDispatcher, OnCallStore, RunningClock};
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::CacheBackend;
 use ou_delivery_ledger::timing::{self, PageStartMoment};
@@ -401,14 +401,67 @@ async fn process_clock_run(
         }
     }
 
-    let next_page_again_number = i32::try_from(pages_again_so_far + 1).unwrap_or(i32::MAX);
+    let due = DuePageAgain {
+        policy_id,
+        record_kind,
+        record_id,
+        number: i32::try_from(pages_again_so_far + 1).unwrap_or(i32::MAX),
+        minutes,
+        due_at,
+    };
+    page_again(deps, run, due, now, report).await;
+}
+
+/// A page again whose clock ran out.
+#[derive(Clone, Copy)]
+struct DuePageAgain {
+    policy_id: Uuid,
+    record_kind: PendingRecordKind,
+    record_id: Uuid,
+    /// Which of the policy's pages again about the record.
+    number: i32,
+    /// The timeout that ran out.
+    minutes: i64,
+    /// When it did.
+    due_at: DateTime<Utc>,
+}
+
+/// Pages again (`startPageAgain`): stops the clock of `run`, writes a run of its own, says so in
+/// the record's feed, and pages whoever acknowledged the record, then the level that was paging
+/// as they did.
+async fn page_again(
+    deps: &PageAgainDeps<'_>,
+    run: &ClockRunRow,
+    due: DuePageAgain,
+    now: DateTime<Utc>,
+    report: &mut PageAgainTickReport,
+) {
+    let DuePageAgain {
+        record_kind,
+        record_id,
+        number,
+        minutes,
+        due_at,
+        ..
+    } = due;
+    // Whoever answered a page of the run, or else whoever moved the record to an acknowledged
+    // state: in the Dashboard or the app, in a chat.
+    let acknowledged_by_user_id = match run.acknowledged_by_user_id {
+        Some(user_id) => Some(user_id),
+        None => read_acknowledger(deps.pool, run.project_id, record_kind, record_id)
+            .await
+            .unwrap_or_else(|err| {
+                tracing::error!(run_id = %run.id, error = %err, "Could not read who acknowledged the record of an on-call run; paging again without them");
+                None
+            }),
+    };
     let orig_id_str = run.id.to_string();
     let mut claim = PageAgainClaim {
         claimed_at: now,
         clock_started_at: run.clock_started_at,
-        page_again_number: f64::from(next_page_again_number),
+        page_again_number: f64::from(number),
         start_at_rule_id: run.last_executed_rule_id.map(|u| u.to_string()),
-        acknowledged_by_user_id: run.acknowledged_by_user_id.map(|u| u.to_string()),
+        acknowledged_by_user_id: acknowledged_by_user_id.map(|u| u.to_string()),
         minutes: minutes as f64,
         due_at,
         page_again_run_id: None,
@@ -433,25 +486,13 @@ async fn process_clock_run(
         }
     }
 
-    // Step 3: Create the new page-again run row in PostgreSQL.
+    // Step 3: Create the new page-again run row in PostgreSQL. Its start is kept before it, for
+    // whoever finds the run without a level to start it from there (#8514).
     let new_run_id = Uuid::new_v4();
-    let status_msg =
-        format!("Paging again ({minutes} minutes since acknowledgement without resolution).");
-    if let Err(err) = insert_page_again_run(
-        deps.pool,
-        NewPageAgainRun {
-            new_run_id,
-            orig: run,
-            policy_id,
-            record_kind,
-            record_id,
-            page_again_number: next_page_again_number,
-            status_message: &status_msg,
-            now,
-        },
-    )
-    .await
-    {
+    let new_run_id_str = new_run_id.to_string();
+    let start = claim.start_in_flight(now);
+    keep_level_in_flight(deps.cache, &new_run_id_str, &start).await;
+    if let Err(err) = insert_page_again_run(deps.pool, new_run_id, run, due, now).await {
         // Give back the clock since no new run was written (#8514).
         if let Err(restore_err) =
             restore_ack_timeout_clock(deps.pool, run.id, run.clock_started_at).await
@@ -462,6 +503,7 @@ async fn process_clock_run(
                 "Failed restoring acknowledgement timeout clock after page-again insert error"
             );
         }
+        forget_level_in_flight(deps.cache, &new_run_id_str).await;
         forget_page_again_claim(deps.cache, &orig_id_str).await;
         tracing::error!(run_id = %run.id, error = %err, "Failed inserting page-again execution log; clock restored");
         report.failed += 1;
@@ -470,7 +512,6 @@ async fn process_clock_run(
 
     // Step 4: Record the created run ID on the Valkey claim before paging responders,
     // and tell the record's feed why the policy is paging again (`getRunPagedAgainMarkdown`).
-    let new_run_id_str = new_run_id.to_string();
     claim.page_again_run_id = Some(new_run_id_str.clone());
     keep_page_again_claim(deps.cache, &orig_id_str, &claim).await;
 
@@ -478,171 +519,55 @@ async fn process_clock_run(
         .tell_run_feed(
             &new_run_id_str,
             RunFeedNews::PagedAgain {
-                page_again_number: i64::from(next_page_again_number),
+                page_again_number: i64::from(number),
                 minutes,
-                acknowledged_by_user_id: run.acknowledged_by_user_id,
+                acknowledged_by_user_id,
             },
         )
         .await;
 
-    // Step 5: Execute the escalation level (starting at the rule that was paging on ack, or rule 1)
-    // AND make sure the acknowledger themselves is also paged if rotation moved on.
+    // Step 5: Page. A start that fails is tried again by the job that moves runs on.
     let page_start = PageStartMoment {
         started_at: timing::get_due_moment(Some(due_at), now),
         start: PageStartKind::PageStarted,
     };
-    let clock = Arc::new(ManualClock::new(now));
     let engine = EscalationEngine::new(
         Arc::clone(&deps.oncall_store),
         Arc::clone(&deps.dispatcher),
-        clock,
+        Arc::new(RunningClock::set_to(now)),
     );
-    let target_rule = claim.start_at_rule_id.as_deref();
-    let advance_res = timing::run_in_page_start(
+    let page_again = PageAgainInFlight {
+        start_at_rule_id: claim.start_at_rule_id.clone(),
+        acknowledged_by_user_id: claim.acknowledged_by_user_id.clone(),
+        minutes: claim.minutes,
+    };
+    let started = timing::run_in_page_start(
         page_start,
-        engine.advance_execution(&new_run_id_str, target_rule, true),
+        engine.start_page_again(&new_run_id_str, &page_again, Some(deps.cache)),
     )
     .await;
-
-    match advance_res {
-        Ok(outcome) => {
-            // If the acknowledger wasn't already paged by the escalation rule (e.g. schedule handed
-            // off to a new on-call responder), page the acknowledger too as Node does!
-            if let Some(ref ack_uid) = claim.acknowledged_by_user_id {
-                let already_paged = outcome
-                    .paged_user_ids
-                    .iter()
-                    .any(|u| u.eq_ignore_ascii_case(ack_uid));
-                if !already_paged {
-                    let _ = timing::run_in_page_start(
-                        page_start,
-                        page_acknowledger_directly(
-                            deps,
-                            DirectAcknowledgerPage {
-                                project_id: run.project_id,
-                                policy_id,
-                                execution_log_id: new_run_id,
-                                record_kind,
-                                record_id,
-                                ack_user_id: ack_uid,
-                                message: &status_msg,
-                                now,
-                            },
-                        ),
-                    )
-                    .await;
-                }
-            }
-            forget_page_again_claim(deps.cache, &orig_id_str).await;
-            let _ = refresh_on_call_policy_run_message_now(
-                deps.pool,
-                new_run_id,
-                deps.run_message_config,
-            )
-            .await;
-            report.paged_again += 1;
-        }
-        Err(err) => {
-            tracing::error!(
-                orig_run_id = %run.id,
-                new_run_id = %new_run_id,
-                error = %err,
-                "Failed executing first level of page-again run; run remains Executing for ExecutePendingExecutions"
-            );
-            forget_page_again_claim(deps.cache, &orig_id_str).await;
-            report.failed += 1;
-        }
+    forget_page_again_claim(deps.cache, &orig_id_str).await;
+    if started.is_ok() {
+        report.paged_again += 1;
+    } else {
+        report.failed += 1;
     }
-}
-
-struct DirectAcknowledgerPage<'a> {
-    project_id: Uuid,
-    policy_id: Uuid,
-    execution_log_id: Uuid,
-    record_kind: PendingRecordKind,
-    record_id: Uuid,
-    ack_user_id: &'a str,
-    message: &'a str,
-    now: DateTime<Utc>,
-}
-
-async fn page_acknowledger_directly(
-    deps: &PageAgainDeps<'_>,
-    page: DirectAcknowledgerPage<'_>,
-) -> Result<(), DomainError> {
-    let DirectAcknowledgerPage {
-        project_id,
-        policy_id,
-        execution_log_id,
-        record_kind,
-        record_id,
-        ack_user_id,
-        message,
-        now,
-    } = page;
-    let triggered_kind = match record_kind {
-        PendingRecordKind::Incident => TriggeredRecordKind::Incident,
-        PendingRecordKind::Alert => TriggeredRecordKind::Alert,
-        PendingRecordKind::IncidentEpisode => TriggeredRecordKind::IncidentEpisode,
-        PendingRecordKind::AlertEpisode => TriggeredRecordKind::AlertEpisode,
+    let runs = ExecutePendingDeps {
+        pool: deps.pool,
+        cache: deps.cache,
+        oncall_store: Arc::clone(&deps.oncall_store),
+        dispatcher: Arc::clone(&deps.dispatcher),
+        run_message_config: deps.run_message_config,
     };
-    let line_id = Uuid::new_v4().to_string();
-    let user_log_id = Uuid::new_v4().to_string();
-    deps.oncall_store
-        .add_execution_log_timeline(ExecutionLogTimelineRecord {
-            id: line_id,
-            execution_log_id: execution_log_id.to_string(),
-            project_id: project_id.to_string(),
-            on_call_duty_policy_id: policy_id.to_string(),
-            escalation_rule_id: None,
-            escalation_rule_order: None,
-            alerted_user_id: Some(ack_user_id.to_lowercase()),
-            team_id: None,
-            schedule_id: None,
-            overrided_by_user_id: None,
-            status: "Executing".to_string(),
-            status_message: SENDING_NOTIFICATION_TO_USER_MESSAGE.to_string(),
-            is_skipped: false,
-            created_at: now,
-        })
-        .await?;
-    deps.oncall_store
-        .upsert_user_on_call_log(UserOnCallLogRecord {
-            id: user_log_id,
-            project_id: project_id.to_string(),
-            user_id: ack_user_id.to_lowercase(),
-            execution_log_id: execution_log_id.to_string(),
-            escalation_rule_id: None,
-            record_kind: triggered_kind,
-            record_id: record_id.to_string(),
-            status: UserNotificationExecutionStatus::Scheduled,
-            merged_into_user_on_call_log_id: None,
-            status_message: Some(PAGE_SCHEDULED_MESSAGE.to_string()),
-            seen_at: None,
-            acknowledged_at: None,
-            created_at: now,
-            updated_at: now,
-        })
-        .await?;
-    let _ = deps
-        .dispatcher
-        .dispatch_page(
-            &project_id.to_string(),
-            &execution_log_id.to_string(),
-            ack_user_id,
-            message,
-        )
-        .await?;
-    Ok(())
-}
-
-const fn record_column(kind: PendingRecordKind) -> &'static str {
-    match kind {
-        PendingRecordKind::Incident => "triggeredByIncidentId",
-        PendingRecordKind::Alert => "triggeredByAlertId",
-        PendingRecordKind::IncidentEpisode => "triggeredByIncidentEpisodeId",
-        PendingRecordKind::AlertEpisode => "triggeredByAlertEpisodeId",
-    }
+    record_advance_outcome(
+        &runs,
+        new_run_id,
+        &start,
+        now,
+        started,
+        &mut PendingRunsExecuted::default(),
+    )
+    .await;
 }
 
 async fn stop_ack_timeout_clock(
@@ -695,7 +620,7 @@ async fn count_pages_again(
     kind: PendingRecordKind,
     record_id: Uuid,
 ) -> Result<i64, DomainError> {
-    let col = record_column(kind);
+    let col = kind.run_column();
     let sql = format!(
         r#"SELECT COUNT(*) FROM "OnCallDutyPolicyExecutionLog"
            WHERE "deletedAt" IS NULL
@@ -717,7 +642,7 @@ async fn has_active_paging_run(
     kind: PendingRecordKind,
     record_id: Uuid,
 ) -> Result<bool, DomainError> {
-    let col = record_column(kind);
+    let col = kind.run_column();
     let sql = format!(
         r#"SELECT EXISTS(
                SELECT 1 FROM "OnCallDutyPolicyExecutionLog"
@@ -735,32 +660,14 @@ async fn has_active_paging_run(
         .map_err(pg_err("page_again_after_ack_timeout"))
 }
 
-struct NewPageAgainRun<'a> {
-    new_run_id: Uuid,
-    orig: &'a ClockRunRow,
-    policy_id: Uuid,
-    record_kind: PendingRecordKind,
-    record_id: Uuid,
-    page_again_number: i32,
-    status_message: &'a str,
-    now: DateTime<Utc>,
-}
-
 async fn insert_page_again_run(
     pool: &PgPool,
-    params: NewPageAgainRun<'_>,
+    new_run_id: Uuid,
+    orig: &ClockRunRow,
+    due: DuePageAgain,
+    now: DateTime<Utc>,
 ) -> Result<(), DomainError> {
-    let NewPageAgainRun {
-        new_run_id,
-        orig,
-        policy_id,
-        record_kind,
-        record_id,
-        page_again_number,
-        status_message,
-        now,
-    } = params;
-    let col = record_column(record_kind);
+    let col = due.record_kind.run_column();
     let sql = format!(
         r#"INSERT INTO "OnCallDutyPolicyExecutionLog" (
                "_id", "projectId", "onCallDutyPolicyId", "status", "statusMessage",
@@ -779,12 +686,15 @@ async fn insert_page_again_run(
     sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(new_run_id)
         .bind(orig.project_id)
-        .bind(policy_id)
-        .bind(status_message)
+        .bind(due.policy_id)
+        .bind(page_again_status_message(
+            i64::from(due.number),
+            due.minutes,
+        ))
         .bind(&orig.user_notification_event_type)
-        .bind(page_again_number)
+        .bind(due.number)
         .bind(now)
-        .bind(record_id)
+        .bind(due.record_id)
         .execute(pool)
         .await
         .map_err(pg_err("page_again_after_ack_timeout"))?;
@@ -837,7 +747,7 @@ async fn find_matching_page_again_run(
     let Some((kind, record_id)) = record else {
         return Ok(None);
     };
-    let col = record_column(kind);
+    let col = kind.run_column();
     let min_created = claim.claimed_at - Duration::seconds(PAGE_AGAIN_WRITTEN_SLACK_SECS);
     let page_num = claim.page_again_number.trunc() as i32;
     let sql = format!(

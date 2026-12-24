@@ -59,14 +59,12 @@ use ou_domain_core::network_import::runner::{
     sweep as sweep_network_imports, ImportRunner, RunnerTiming,
 };
 use ou_domain_core::network_parity::{
-    backfill_missing_site_materialized_paths, on_monitor_status_changed_for_network,
-    register_network_hooks,
+    backfill_missing_site_materialized_paths, register_network_hooks,
 };
 use ou_domain_core::network_site_rollup::{
     ancestor_ids, find_sites_due_for_rollup, health_groups_for_sites, mark_rollup_due_now,
     project_statuses, recompute_rollup_for_site, recompute_rollups,
-    request_rollups_for_sites_and_ancestors, sites_under_ongoing_maintenance, subtree_site_ids,
-    SiteRollupWriter,
+    sites_under_ongoing_maintenance, subtree_site_ids, SiteRollupWriter,
 };
 use ou_domain_core::openstack_across_products::{
     get_reach_of_hypervisor, get_reach_of_part, ReachOfPartInput,
@@ -81,6 +79,7 @@ use ou_domain_core::{
     OpenStackNoticeRecord, ProjectRecord,
 };
 use ou_jobs::PgJobQueue;
+use ou_model_hooks::network_device_status::{follow_monitor_status, request_site_rollups};
 use ou_model_hooks::{register_model_hooks, ModelHookDeps};
 use ou_openstack::maintenance_part::{MaintenancePart, MaintenancePartKind};
 use ou_telemetry::correlation::{entity_key, EntityType};
@@ -2776,6 +2775,98 @@ async fn monitors_templates_and_criteria_replaced_cover_pg_sync_link_unlink_and_
     Ok(())
 }
 
+/// A template names a cluster; the monitors that take its steps are tied to their own project's
+/// (#17367). A synced monitor held no id, and read nothing once somebody renamed the cluster.
+#[tokio::test]
+async fn a_monitor_synced_from_a_template_is_tied_to_the_cluster_that_names() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let user_id = insert_user(&pool, "tie-owner@acme.test", "Tie Owner").await?;
+    let project = insert_project(&pool, "Clusters").await?;
+    let status: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "MonitorStatus" ("version", "projectId", "name", "slug", "color", "priority", "isOperationalState")
+           VALUES (1, $1, 'Operational', 'operational', '#00ff00', 1, true) RETURNING "_id""#,
+    )
+    .bind(project)
+    .fetch_one(&pool)
+    .await?;
+    let cluster = async |name: &str| {
+        sqlx::query_scalar::<_, Uuid>(
+            r#"INSERT INTO "ProxmoxCluster" ("version", "projectId", "name", "slug")
+               VALUES (1, $1, $2, $2) RETURNING "_id""#,
+        )
+        .bind(project)
+        .bind(name)
+        .fetch_one(&pool)
+        .await
+    };
+    let (first, second) = (cluster("pve-1").await?, cluster("pve-2").await?);
+    let steps = |watched: Value| {
+        json!({"_type": "MonitorSteps", "value": {"monitorStepsInstanceArray": [{
+            "_type": "MonitorStep", "value": {
+                "id": "step-1", "proxmoxMonitor": watched,
+                "monitorCriteria": {"_type": "MonitorCriteria", "value": {
+                    "monitorCriteriaInstanceArray": [],
+                }},
+            },
+        }]}})
+    };
+    let template: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "MonitorTemplate" ("version", "projectId", "templateName", "slug", "monitorType", "monitorSteps")
+           VALUES (1, $1, 'Cluster', 'cluster', 'Proxmox', $2) RETURNING "_id""#,
+    )
+    .bind(project)
+    .bind(steps(json!({"clusterIdentifier": "PVE-2"})))
+    .fetch_one(&pool)
+    .await?;
+    let monitor: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Monitor" ("version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "monitorSteps")
+           VALUES (1, $1, 'Rack 1', 'rack-1', 'Proxmox', $2, $3) RETURNING "_id""#,
+    )
+    .bind(project)
+    .bind(status)
+    .bind(steps(json!({"clusterIdentifier": "pve-1", "resourceId": first})))
+    .fetch_one(&pool)
+    .await?;
+
+    let (auth, token) = setup_auth(user_id, project)?;
+    let store = Arc::new(PgCoreStore::new(pool.clone()).with_encryption_secret(ENC_SECRET));
+    let config = CoreDomainConfig {
+        encryption_secret: ENC_SECRET.to_string(),
+        ..CoreDomainConfig::default()
+    };
+    let state = CoreDomainState::with_in_memory_providers(config, auth, store);
+    let app = build_router(Arc::new(state));
+    let tenant = project.to_string();
+    for (route, body) in [
+        (
+            format!("link-monitor/{monitor}"),
+            json!({"applyTemplateSettings": true}),
+        ),
+        (format!("sync-to-monitor/{monitor}"), json!({})),
+        ("sync-to-linked-monitors".to_string(), json!({})),
+    ] {
+        let uri = format!("/monitor-template/{template}/{route}");
+        let answer = req_json(&app, Method::POST, &uri, &token, Some(&tenant), Some(body));
+        let (code, answer) = answer.await?;
+        assert_eq!(code, StatusCode::OK, "{route}: {answer}");
+        let stored: Value = sqlx::query_scalar(
+            r#"SELECT "monitorSteps" #> '{value,monitorStepsInstanceArray,0,value,proxmoxMonitor}'
+               FROM "Monitor" WHERE "_id" = $1"#,
+        )
+        .bind(monitor)
+        .fetch_one(&pool)
+        .await?;
+        let tied = json!({"clusterIdentifier": "PVE-2", "resourceId": second});
+        assert_eq!(stored, tied, "{route}");
+        // Renamed, it is still the one the monitor was tied to.
+        sqlx::query(r#"UPDATE "ProxmoxCluster" SET "name" = 'pve-two' WHERE "_id" = $1"#)
+            .bind(second)
+            .execute(&pool)
+            .await?;
+    }
+    Ok(())
+}
+
 /// Regression test for `#16384` (`R2-T2-07`):
 /// 1. Custom post-resolved states (e.g. "Closed" with `order > Resolved.order` and
 ///    `isResolvedState = false`) must NOT be re-resolved backwards into `Resolved`.
@@ -4939,14 +5030,23 @@ async fn network_parity_hooks_and_backfill_enforce_hierarchy_device_policy_invar
     .bind(dev_id)
     .execute(&pool)
     .await?;
-    on_monitor_status_changed_for_network(&pool, project_id, mon_id, mon_status_id).await;
-    let dev_status: Option<Uuid> = sqlx::query_scalar(
-        r#"SELECT "currentMonitorStatusId" FROM "NetworkDevice" WHERE "_id" = $1"#,
-    )
-    .bind(dev_id)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(dev_status, Some(mon_status_id));
+    // A monitor that only tells of the device says nothing of its status; the one that the device
+    // is bound to does.
+    for (bound_to, expected) in [(None, None), (Some(mon_id), Some(mon_status_id))] {
+        sqlx::query(r#"UPDATE "NetworkDevice" SET "monitorId" = $2 WHERE "_id" = $1"#)
+            .bind(dev_id)
+            .bind(bound_to)
+            .execute(&pool)
+            .await?;
+        follow_monitor_status(&pool, &[mon_id]).await;
+        let dev_status: Option<Uuid> = sqlx::query_scalar(
+            r#"SELECT "currentMonitorStatusId" FROM "NetworkDevice" WHERE "_id" = $1"#,
+        )
+        .bind(dev_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(dev_status, expected);
+    }
 
     // NetworkAlertPolicyHooks + NetworkDiscoveryScanHooks
     let tpl_id = Uuid::new_v4();
@@ -5386,7 +5486,7 @@ async fn network_import_routes_runner_naming_and_site_rollups_work_end_to_end_on
     let due = find_sites_due_for_rollup(&pool, 50, Utc::now()).await?;
     assert!(!due.is_empty());
     mark_rollup_due_now(&pool, child_site).await;
-    request_rollups_for_sites_and_ancestors(&pool, project_id, &[child_site]).await;
+    request_site_rollups(&pool, project_id, &[child_site]).await;
     let writer = SiteRollupWriter {
         service: &svc,
         pool: &pool,

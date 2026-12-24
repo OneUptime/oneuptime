@@ -70264,5 +70264,6 @@
   "Optional sample device for browsing OIDs and tables while writing criteria. Leave blank to bind each monitor to its own device.": "Optional sample device for browsing OIDs and tables while writing criteria. Leave blank to bind each monitor to its own device.",
   "Optional. Leave blank to bind each monitor to its own device on import or alert policy sync.": "Optional. Leave blank to bind each monitor to its own device on import or alert policy sync.",
   "Hides whole values": "Скрывает значения целиком",
-  "OneUptime cannot run this rule's pattern, so the rule hides every value it reads whole. Edit the pattern, or delete the rule.": "OneUptime не может выполнить шаблон этого правила, поэтому правило целиком скрывает каждое значение, которое читает. Отредактируйте шаблон или удалите правило."
+  "OneUptime cannot run this rule's pattern, so the rule hides every value it reads whole. Edit the pattern, or delete the rule.": "OneUptime не может выполнить шаблон этого правила, поэтому правило целиком скрывает каждое значение, которое читает. Отредактируйте шаблон или удалите правило.",
+  "Why No Probe Can Check This Monitor": "Почему ни один зонд не может проверить этот монитор"
 }

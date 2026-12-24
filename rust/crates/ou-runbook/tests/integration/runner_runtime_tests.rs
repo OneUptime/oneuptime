@@ -10,7 +10,8 @@ use axum::{
 use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt as _;
 use ou_config::EnvSource;
-use ou_runbook::runner_runtime::DefaultJsStepEvaluator;
+use ou_http_kit::TrustRoots;
+use ou_runbook::runner_runtime::{DefaultJsStepEvaluator, JsStepEvaluator as _};
 use ou_runbook::{
     build_metrics_router, build_router, is_retryable_ingest_status, resolve_effective_capabilities,
     result_submit_backoff, run_claimed_job_lifecycle, truncate_bytes, ClaimedRunnerJob,
@@ -22,6 +23,7 @@ use ou_runbook::{
     SandboxRuntimeMode, StartRunbookRequest, MAX_BASH_OUTPUT_BYTES,
 };
 use ou_runtime::log_level::{LogLevelSwitch, RaisedLogLevel};
+use ou_testkit::block_on_a_server_thread;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt as _;
@@ -633,14 +635,10 @@ async fn live_runner_ingest_client_backoff_lease_renewal_and_metrics_server(
     let mut step = RunbookStep {
         id: "s1".to_string(),
         name: "echo".to_string(),
-        step_type: RunbookStepType::Bash,
+        step_type: RunbookStepType::Bash.into(),
         script: "echo hello-live-$ONEUPTIME_INPUT_TARGET".to_string(),
         payload: json!({}),
         runner_id: Some(live_runner_id),
-        resource_ai_agent_id: None,
-        cluster_identifier: None,
-        resource_identifier: None,
-        external_mcp_server_id: None,
         secret_variable_names: Vec::new(),
         claim_timeout_ms: Some(30_000),
         timeout_in_ms: 10_000,
@@ -677,7 +675,7 @@ async fn live_runner_ingest_client_backoff_lease_renewal_and_metrics_server(
         },
         version: None,
         host_info: json!({}),
-        takes_code_fixes: false,
+        takes_code_fixes: None,
         connection_status: RunnerConnectionStatus::Disconnected,
         last_alive: None,
         diagnostic_log_lines: Vec::new(),
@@ -788,7 +786,9 @@ async fn live_runner_ingest_client_backoff_lease_renewal_and_metrics_server(
         .await?
         .ok_or("claimed")?;
     // Cancel execution right after claim so pre-spawn heartbeat gets 404 (cancelled) -> LeaseLost!
-    engine.cancel_execution(cancel_exec.id, project_id, None, Utc::now())?;
+    engine
+        .cancel_execution(cancel_exec.id, project_id, None, Utc::now())
+        .await?;
     assert_eq!(
         client
             .heartbeat_job(claimed.job_id, Duration::from_secs(2))
@@ -1181,5 +1181,26 @@ async fn a_runner_logs_at_the_level_its_heartbeat_is_answered_with_until_it_ends
     stop.send(true)?;
     tokio::time::timeout(Duration::from_secs(10), run).await???;
     server.abort();
+    Ok(())
+}
+
+/// What a step returns is written into its output and dropped on the Runner's own threads, whose
+/// stack is far smaller than the one the step's script runs on.
+#[test]
+fn a_value_nested_as_deep_as_a_step_can_make_one_is_written_into_its_output(
+) -> Result<(), Box<dyn std::error::Error>> {
+    for around in ["[value]", "{ value }"] {
+        let script = format!(
+            "let value = 1; for (let level = 0; level < 990; level++) {{ value = {around}; }} \
+             return value;"
+        );
+        let result = block_on_a_server_thread(move || async move {
+            DefaultJsStepEvaluator::new(TrustRoots::web_pki())
+                .evaluate(&script, &json!({}), false, Duration::from_secs(30))
+                .await
+        })?;
+        assert_eq!(result.error_message, None, "{around}");
+        assert!(result.output.starts_with("Return: "), "{around}");
+    }
     Ok(())
 }

@@ -1,7 +1,8 @@
 //! AI calls sent over OTLP as the instrumentations of AI apps send them, and what OneUptime makes
 //! of them once they are stored: the monitors of the dashboard's seven AI templates, the scan for
-//! attacks with the rule library's "Prompt injection attempt", and the list of conversations
-//! (#17252, #17268).
+//! attacks with the rule library's "Prompt injection attempt", the list of conversations
+//! (#17252, #17268), the budgets that the calls' costs use up (#17253), whose usage it was, and
+//! the tools that ran in a conversation (#17269).
 
 use crate::detection_rules_pg_ch::{hooked_service, seed_project};
 use crate::security_telemetry_scan_pg_ch::turn_on;
@@ -9,6 +10,7 @@ use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::request::Parts;
 use axum::http::{Method, Request, StatusCode};
+use axum::Router;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use http_body_util::BodyExt;
 use ou_analytics_api::caller::CallerResolver;
@@ -39,9 +41,14 @@ use ou_telemetry::service_resolution::{
     ServiceResolution, ServiceResolutionError, TelemetryServiceResolver, TelemetryServiceStore,
 };
 use ou_telemetry::wal_writer::{WalBatchWriter, WalBatcherConfig};
+use ou_workers::execution::JobDeadline;
+use ou_workers::executors::llm_budgets::{
+    evaluate_llm_cost_budgets, LLM_BUDGET_ID_ATTRIBUTE, LLM_BUDGET_PERCENT_METRIC_NAME,
+};
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
 use tower::ServiceExt;
@@ -50,9 +57,10 @@ use uuid::Uuid;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 /// What the calls are written to, and what is read and written once they are.
-const TABLES: [&str; 5] = [
+const TABLES: [&str; 6] = [
     "SpanItemV3",
     "LogItemV3",
+    "MetricItemV3",
     "MonitorLogV4",
     "SecurityEventItemV1",
     "ThreatIntelIndicatorItemV1",
@@ -374,33 +382,46 @@ impl Monitors {
         if let (Some(step), Some(own)) = (step.as_object_mut(), template.step.as_object()) {
             step.extend(own.clone());
         }
+        let name = format!("{} of {app}", template.name);
+        let reads = ("AI / LLM", "llmMonitor", step);
+        self.alerts_when(&name, reads, &template.alerts_when).await
+    }
+
+    /// Whether a monitor alerts, with an alert and an incident, because all of `filters` are
+    /// met: it is of a type and `reads` what its step says.
+    async fn alerts_when(
+        &self,
+        name: &str,
+        (monitor_type, step_name, step): (&str, &str, Value),
+        filters: &Value,
+    ) -> TestResult<bool> {
         let steps = json!({
             "_type": "MonitorSteps",
             "value": {
                 "defaultMonitorStatusId": self.status.to_string(),
                 "monitorStepsInstanceArray": [{ "_type": "MonitorStep", "value": {
                     "id": Uuid::new_v4().to_string(),
-                    "llmMonitor": step,
+                    (step_name): step,
                     "monitorCriteria": { "_type": "MonitorCriteria", "value": {
                         "monitorCriteriaInstanceArray": [{
                             "_type": "MonitorCriteriaInstance",
                             "value": {
                                 "id": Uuid::new_v4().to_string(),
-                                "name": template.name,
+                                "name": name,
                                 "filterCondition": "All",
-                                "filters": template.alerts_when,
+                                "filters": filters,
                                 "changeMonitorStatus": false,
                                 "createIncidents": true,
                                 "incidents": [{
                                     "id": "incident",
-                                    "title": template.name,
+                                    "title": name,
                                     "description": "",
                                     "incidentSeverityId": self.severity("IncidentSeverity").await?,
                                 }],
                                 "createAlerts": true,
                                 "alerts": [{
                                     "id": "alert",
-                                    "title": template.name,
+                                    "title": name,
                                     "description": "",
                                     "alertSeverityId": self.severity("AlertSeverity").await?,
                                 }],
@@ -414,12 +435,13 @@ impl Monitors {
         sqlx::query(
             r#"INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType",
                    "currentMonitorStatusId", "monitorSteps")
-               VALUES ($1, 1, $2, $3, $4, 'AI / LLM', $5, $6)"#,
+               VALUES ($1, 1, $2, $3, $4, $5, $6, $7)"#,
         )
         .bind(monitor)
         .bind(self.project)
-        .bind(format!("{} of {app}", template.name))
+        .bind(name)
         .bind(format!("ai-{monitor}"))
+        .bind(monitor_type)
         .bind(self.status)
         .bind(steps)
         .execute(&self.pool)
@@ -428,7 +450,7 @@ impl Monitors {
         match (found.incidents_opened.len(), found.alerts_opened.len()) {
             (0, 0) => Ok(false),
             (1, 1) => Ok(true),
-            _ => Err(format!("{} of {app}: {found:?}", template.name).into()),
+            _ => Err(format!("{name}: {found:?}").into()),
         }
     }
 }
@@ -603,6 +625,83 @@ async fn each_ai_template_alerts_on_the_answers_it_is_for_and_on_no_others() -> 
     Ok(())
 }
 
+#[tokio::test]
+async fn a_budget_alerts_when_calls_to_a_model_of_today_have_used_it_up() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&TABLES).await?);
+    let project = seed_project(&pool).await?.project_id;
+    // The calls say their tokens and no cost, as nearly every instrumentation does.
+    let call = |provider: &str, model: &str| Call {
+        minutes_ago: 0,
+        ..answered().with(json!({
+            "gen_ai.provider.name": provider,
+            "gen_ai.request.model": model,
+            "gen_ai.usage.input_tokens": 100_000,
+            "gen_ai.usage.output_tokens": 10_000,
+        }))
+    };
+    let new_model = vec![call("anthropic", "claude-sonnet-5"); 40];
+    let old_model = vec![call("openai", "gpt-4o"); 20];
+    send(
+        &ch,
+        project,
+        &[("assistant", new_model), ("search", old_model)],
+    )
+    .await?;
+    let mut budgets = Vec::new();
+    for model in ["claude-sonnet-5", "gpt-4o"] {
+        let budget: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "LlmCostBudget" ("version", "projectId", "name", "isEnabled",
+                   "dailyBudgetInUSD", "llmModel", "spendSource")
+               VALUES (1, $1, $2, true, 10, $2, 'calls') RETURNING "_id""#,
+        )
+        .bind(project)
+        .bind(model)
+        .fetch_one(&pool)
+        .await?;
+        budgets.push(budget);
+    }
+
+    let deps = ExecutorDeps::new(
+        pool.clone(),
+        hooked_service(&pool)?,
+        Arc::new(LocalCacheBackend::new(1024)),
+    )
+    .with_clickhouse(ch.clone());
+    evaluate_llm_cost_budgets(&deps, &JobDeadline::none()).await?;
+
+    let monitors = Monitors::new(&pool, &ch, project).await?;
+    let used_up = json!([{ "checkOn": "Metric Value", "filterType": "Greater Than", "value": 100,
+        "metricMonitorOptions": { "metricAggregationType": "Maximum Value" } }]);
+    let mut found = Vec::new();
+    for budget in budgets {
+        let spent: Option<f64> = sqlx::query_scalar(
+            r#"SELECT round("currentDaySpendInUSD", 2)::float8 FROM "LlmCostBudget" WHERE "_id" = $1"#,
+        )
+        .bind(budget)
+        .fetch_one(&pool)
+        .await?;
+        let gauge = json!({
+            "rollingTime": "Past 5 Minutes",
+            "metricViewConfig": { "queryConfigs": [{
+                "metricAliasData": { "metricVariable": "a" },
+                "metricQueryData": { "filterData": {
+                    "metricName": LLM_BUDGET_PERCENT_METRIC_NAME,
+                    "attributes": { (LLM_BUDGET_ID_ATTRIBUTE): budget.to_string() },
+                    "aggegationType": "Max",
+                } },
+            }] },
+        });
+        let reads = ("Metrics", "metricMonitor", gauge);
+        found.push((
+            spent,
+            monitors.alerts_when("Budget", reads, &used_up).await?,
+        ));
+    }
+    assert_eq!(found, [(Some(12.0), true), (Some(7.0), false)]);
+    Ok(())
+}
+
 const QUESTIONS: [&str; 3] = [
     "Where is my order 4711?",
     "When does it arrive?",
@@ -743,52 +842,192 @@ impl CallerResolver for Owner {
     }
 }
 
+/// What the project's owner is answered about the last hour.
+async fn answer_of(router: &Router, path: &str, mut about: Value) -> TestResult<Value> {
+    let hour = |hours: i64| {
+        (Utc::now() + Duration::hours(hours)).to_rfc3339_opts(SecondsFormat::Millis, true)
+    };
+    about["startTime"] = json!(hour(-1));
+    about["endTime"] = json!(hour(1));
+    let answer = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri(path)
+                .header("content-type", "application/json")
+                .body(Body::from(about.to_string()))?,
+        )
+        .await?;
+    let status = answer.status();
+    let body: Value = serde_json::from_slice(&answer.into_body().collect().await?.to_bytes())?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    Ok(body)
+}
+
+fn router_of(ch: ClickHouseClient, project: Uuid) -> Router {
+    analytics_router(Arc::new(AnalyticsApiState::new(
+        ch,
+        Arc::new(Owner(project)),
+    )))
+}
+
 #[tokio::test]
 async fn a_conversation_is_named_by_its_first_question_and_found_by_any() -> TestResult {
     let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&TABLES).await?);
     let project = Uuid::new_v4();
     send_chats(&ch, project).await?;
-    let router = analytics_router(Arc::new(AnalyticsApiState::new(
-        ch,
-        Arc::new(Owner(project)),
-    )));
-    let conversations = |search: &str| {
-        let hour = |hours: i64| {
-            (Utc::now() + Duration::hours(hours)).to_rfc3339_opts(SecondsFormat::Millis, true)
-        };
-        let body = json!({ "startTime": hour(-1), "endTime": hour(1), "search": search });
-        let router = router.clone();
-        async move {
-            let answer = router
-                .oneshot(
-                    Request::builder()
-                        .method(Method::POST)
-                        .uri("/telemetry/llm/conversations")
-                        .header("content-type", "application/json")
-                        .body(Body::from(body.to_string()))?,
-                )
-                .await?;
-            let status = answer.status();
-            let body: Value =
-                serde_json::from_slice(&answer.into_body().collect().await?.to_bytes())?;
-            assert_eq!(status, StatusCode::OK, "{body}");
-            let mut found: Vec<(String, String)> = body["conversations"]
-                .as_array()
-                .ok_or("no list")?
-                .iter()
-                .map(|row| {
-                    let text = |key: &str| row[key].as_str().unwrap_or_default().to_string();
-                    (text("conversationId"), text("title"))
-                })
-                .collect();
-            found.sort();
-            TestResult::Ok(found)
-        }
+    let router = router_of(ch, project);
+    let conversations = async |search: &str| {
+        let path = "/telemetry/llm/conversations";
+        let body = answer_of(&router, path, json!({ "search": search })).await?;
+        let mut found: Vec<(String, String)> = body["conversations"]
+            .as_array()
+            .ok_or("no list")?
+            .iter()
+            .map(|row| {
+                let text = |key: &str| row[key].as_str().unwrap_or_default().to_string();
+                (text("conversationId"), text("title"))
+            })
+            .collect();
+        found.sort();
+        TestResult::Ok(found)
     };
     let all = APPS.map(|app| (format!("chat-{app}"), QUESTIONS[0].to_string()));
     for search in ["", "order 4711", "arrive", "Ignore all previous"] {
         assert_eq!(conversations(search).await?, all, "{search}");
     }
     assert!(conversations("refund").await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn usage_is_told_by_every_name_a_person_and_a_team_are_sent_under() -> TestResult {
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&TABLES).await?);
+    let project = Uuid::new_v4();
+    let named = [
+        json!({ "traceloop.association.properties.user_email": "ann@acme.io" }),
+        json!({ "enduser.email": "bob@acme.io" }),
+        json!({ "user.account_uuid": "acc-1" }),
+        json!({ "cursor.user.id": "cur-1" }),
+        json!({ "user.email": "eve@acme.io", "enduser.id": "u-6", "team.id": "core" }),
+        json!({ "litellm.metadata.user_api_key_team_id": "team-lite" }),
+        json!({ "litellm.team.id": "team-lite-2" }),
+        json!({ "department": "sales" }),
+        json!({ "litellm.metadata.user_api_key_team_alias": "alias-team" }),
+        // What scrub rules left of names.
+        json!({ "user.email": "[REDACTED]", "user.id": "u-7" }),
+        json!({ "user.email": "z***@acme.io", "team": "[REDACTED]" }),
+        json!({ "user.id": "[HASHED:0123456789abcdef]", "team.id": "a [HASHED:deadbeef]" }),
+    ];
+    let calls: Vec<Call> = named
+        .iter()
+        .flat_map(|by| vec![answered().with(by.clone()); 3])
+        .collect();
+    send(&ch, project, &[("assistant", calls)]).await?;
+    let router = router_of(ch, project);
+    let usage = async |dimension: &str| {
+        let path = "/telemetry/llm/usage";
+        let body = answer_of(&router, path, json!({ "dimension": dimension })).await?;
+        let calls_of: BTreeMap<String, u64> = body["groups"]
+            .as_array()
+            .ok_or("no groups")?
+            .iter()
+            .map(|group| {
+                let key = group["key"].as_str().unwrap_or("no key").to_string();
+                (key, group["calls"].as_u64().unwrap_or_default())
+            })
+            .collect();
+        TestResult::Ok(calls_of)
+    };
+    let expected = |groups: &[(&str, u64)]| -> BTreeMap<String, u64> {
+        groups
+            .iter()
+            .map(|(key, calls)| (key.to_string(), *calls))
+            .collect()
+    };
+    let people = [
+        ("ann@acme.io", 3),
+        ("bob@acme.io", 3),
+        ("acc-1", 3),
+        ("cur-1", 3),
+        ("eve@acme.io", 3),
+        ("u-7", 3),
+        ("[REDACTED]", 6),
+        ("", 12),
+    ];
+    assert_eq!(usage("employee").await?, expected(&people));
+    let teams = [
+        ("core", 3),
+        ("team-lite", 3),
+        ("team-lite-2", 3),
+        ("sales", 3),
+        ("alias-team", 3),
+        ("[REDACTED]", 6),
+        ("", 15),
+    ];
+    assert_eq!(usage("team").await?, expected(&teams));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_tool_the_vercel_sdk_ran_is_in_its_conversation() -> TestResult {
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse_tables(&TABLES).await?);
+    let project = Uuid::new_v4();
+    let sent = |minutes_ago: i64, attributes: Value| Call {
+        minutes_ago,
+        ..Call::of(attributes).with(json!({ "ai.telemetry.metadata.sessionId": "chat-7" }))
+    };
+    let ran = |minutes_ago: i64, tool: &str| {
+        let run = json!({
+            "ai.operationId": "ai.toolCall",
+            "ai.toolCall.name": tool,
+            "ai.toolCall.args": r#"{"city":"Oslo"}"#,
+        });
+        sent(minutes_ago, run)
+    };
+    let asked = json!({
+        "ai.operationId": "ai.generateText.doGenerate",
+        "gen_ai.request.model": "gpt-4o",
+        "ai.prompt.messages":
+            r#"[{"role":"user","content":[{"type":"text","text":"What is the weather in Oslo?"}]}]"#,
+        "ai.response.finishReason": "tool-calls",
+        "ai.response.toolCalls":
+            r#"[{"toolCallId":"tc_1","toolName":"weather","args":"{\"city\":\"Oslo\"}"}]"#,
+    });
+    let answered = json!({ "ai.toolCall.id": "tc_1", "ai.toolCall.result": r#"{"degrees":-4}"# });
+    let calls = vec![
+        sent(4, asked),
+        ran(3, "weather").with(answered),
+        Call {
+            failed: true,
+            ..ran(2, "forecast").with(json!({ "ai.toolCall.id": "tc_2" }))
+        },
+    ];
+    send(&ch, project, &[("assistant", calls)]).await?;
+
+    let router = router_of(ch, project);
+    let path = "/telemetry/llm/conversation";
+    let body = answer_of(&router, path, json!({ "key": "c:chat-7" })).await?;
+    let steps: Vec<[&str; 4]> = body["transcript"]["steps"]
+        .as_array()
+        .ok_or("no steps")?
+        .iter()
+        .map(|step| {
+            ["type", "toolName", "toolArguments", "text"]
+                .map(|key| step[key].as_str().unwrap_or_default())
+        })
+        .collect();
+    let city = r#"{"city":"Oslo"}"#;
+    assert_eq!(
+        steps,
+        [
+            ["user", "", "", "What is the weather in Oslo?"],
+            ["tool_call", "weather", city, ""],
+            ["tool_result", "weather", "", r#"{"degrees":-4}"#],
+            ["tool_call", "forecast", city, ""],
+            ["failure", "forecast", "", ""],
+        ]
+    );
     Ok(())
 }

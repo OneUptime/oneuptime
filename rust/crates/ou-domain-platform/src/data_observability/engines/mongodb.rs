@@ -33,6 +33,7 @@ use mongodb::options::{ClientOptions, ReadPreference, SelectionCriteria, ServerA
 use mongodb::{Client as MongoClient, Collection, Database};
 use ou_database_agent::check_types::MAX_SEGMENTS_PER_CHECK;
 use ou_database_agent::rows::{Cell, Row};
+use ou_mongodb_relay::MongoRelay;
 use percent_encoding::percent_decode_str;
 use serde_json::{Map, Value};
 use std::collections::{BTreeSet, HashSet};
@@ -496,9 +497,17 @@ struct MongoCollectionRead {
 /// MongoDB catalog session (`MongoCatalog`).
 pub struct MongoCatalog {
     client: MongoClient,
+    /// What the client's connections go through, for as long as it has any.
+    _relay: MongoRelay,
     databases: Vec<String>,
     view_edges: Vec<CollectedLineageEdge>,
     is_complete: bool,
+}
+
+/// One approved address to try: the name of its host, and the options for it alone.
+struct MongoCandidate {
+    host: String,
+    options: ClientOptions,
 }
 
 /// Builds single-host pinned `ClientOptions` candidates from `base` and `approved`:
@@ -513,7 +522,7 @@ pub struct MongoCatalog {
 fn pin_mongo_client_options(
     base: &ClientOptions,
     approved: &ApprovedHosts,
-) -> Result<Vec<ClientOptions>, EngineError> {
+) -> Result<Vec<MongoCandidate>, EngineError> {
     if base.hosts.is_empty() {
         return Err(EngineError::plain(
             "MongoDB connection string has no hosts.",
@@ -541,7 +550,10 @@ fn pin_mongo_client_options(
                         candidate.direct_connection = Some(true);
                         candidate.repl_set_name = None;
                     }
-                    pinned.push(candidate);
+                    pinned.push(MongoCandidate {
+                        host: host.clone(),
+                        options: candidate,
+                    });
                 }
             }
             #[cfg(unix)]
@@ -602,8 +614,15 @@ impl MongoCatalog {
         let named = parsed_uri.database;
         let mut last_error: Option<EngineError> = None;
 
-        for candidate in candidates {
-            let client = match MongoClient::with_options(candidate) {
+        for MongoCandidate { host, mut options } in candidates {
+            let relay = match MongoRelay::start(&mut options, &host).await {
+                Ok(relay) => relay,
+                Err(why) => {
+                    last_error = Some(EngineError::plain(why));
+                    continue;
+                }
+            };
+            let client = match MongoClient::with_options(options) {
                 Ok(c) => c,
                 Err(e) => {
                     last_error = Some(format_mongo_error(&e.to_string()));
@@ -632,13 +651,14 @@ impl MongoCatalog {
                 Ok(databases) => {
                     return Ok(Self {
                         client,
+                        _relay: relay,
                         databases,
                         view_edges: Vec::new(),
                         is_complete: false,
                     });
                 }
                 Err(e) => {
-                    last_error = Some(format_mongo_error(&e.to_string()));
+                    last_error = Some(format_mongo_error(&relay.explain(&e)));
                 }
             }
         }
@@ -1205,24 +1225,26 @@ mod tests {
         assert!(pinned.is_ok());
         if let Ok(candidates) = pinned {
             assert_eq!(candidates.len(), 2);
+            assert_eq!(candidates[0].host, "db1.example.com");
             assert_eq!(
-                candidates[0].hosts,
+                candidates[0].options.hosts,
                 vec![ServerAddress::Tcp {
                     host: "198.51.100.1".to_string(),
                     port: Some(27018),
                 }]
             );
-            assert_eq!(candidates[0].direct_connection, Some(true));
-            assert_eq!(candidates[0].repl_set_name, None);
+            assert_eq!(candidates[0].options.direct_connection, Some(true));
+            assert_eq!(candidates[0].options.repl_set_name, None);
+            assert_eq!(candidates[1].host, "db2.example.com");
             assert_eq!(
-                candidates[1].hosts,
+                candidates[1].options.hosts,
                 vec![ServerAddress::Tcp {
                     host: "198.51.100.2".to_string(),
                     port: Some(27019),
                 }]
             );
-            assert_eq!(candidates[1].direct_connection, Some(true));
-            assert_eq!(candidates[1].repl_set_name, None);
+            assert_eq!(candidates[1].options.direct_connection, Some(true));
+            assert_eq!(candidates[1].options.repl_set_name, None);
         }
 
         // Load-balanced options preserve load_balanced=true without conflicting direct_connection=true.
@@ -1236,8 +1258,8 @@ mod tests {
         assert!(lb_pinned.is_ok());
         if let Ok(candidates) = lb_pinned {
             assert_eq!(candidates.len(), 1);
-            assert_eq!(candidates[0].direct_connection, None);
-            assert_eq!(candidates[0].load_balanced, Some(true));
+            assert_eq!(candidates[0].options.direct_connection, None);
+            assert_eq!(candidates[0].options.load_balanced, Some(true));
         }
 
         // Unix socket ServerAddress is unconditionally refused.
@@ -1637,6 +1659,42 @@ mod tests {
             }
         });
         Some((port, handle))
+    }
+
+    /// Whether a catalog opens at a server that answers with documents nested `levels` deep, read
+    /// on a server's thread.
+    fn opened_at_nested_answers(levels: usize) -> std::io::Result<Result<(), EngineError>> {
+        ou_testkit::block_on_a_server_thread(move || async move {
+            let hello = doc! {
+                "isWritablePrimary": true,
+                "maxWireVersion": 21_i32,
+                "maxBsonObjectSize": 16_777_216_i32,
+                "maxMessageSizeBytes": 48_000_000_i32,
+                "ok": 1.0,
+            };
+            let answer = ou_mongodb_relay::testing::nested_answer(&hello, levels)?;
+            let port = ou_mongodb_relay::testing::serve(answer, None).await?;
+            let mut approved = ApprovedHosts::default();
+            approved.approve("127.0.0.1", vec![std::net::IpAddr::from([127, 0, 0, 1])]);
+            let address = format!("mongodb://127.0.0.1:{port}/shop");
+            std::io::Result::Ok(MongoCatalog::open(&address, &approved).await.map(|_| ()))
+        })?
+    }
+
+    #[test]
+    fn a_server_whose_answer_is_nested_without_end_is_refused() -> std::io::Result<()> {
+        let refused = opened_at_nested_answers(100_000)?.err();
+        let words = refused.map(EngineError::into_message).unwrap_or_default();
+        assert!(words.contains("deeper than 200 levels"), "{words}");
+        Ok(())
+    }
+
+    /// MongoDB itself keeps no document nested deeper than 180 levels.
+    #[test]
+    fn a_server_whose_answer_is_nested_as_deep_as_mongodb_nests_is_read() -> std::io::Result<()> {
+        let opened = opened_at_nested_answers(199)?;
+        assert!(opened.is_ok(), "{opened:?}");
+        Ok(())
     }
 
     #[tokio::test]

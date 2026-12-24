@@ -1,10 +1,10 @@
 //! Records from Fluentd and Fluent Bit over HTTP (`POST /fluentd/v1/logs`).
 
 use super::*;
-use crate::compatible_decoders::normalize_hex_id;
-use crate::otlp_fields::push_fields;
-use chrono::{Duration as ChronoDuration, NaiveDate};
+use crate::otlp_fields::{names_bytes, normalize_hex_id, push_fields, stated_unix_nano};
+use chrono::Duration as ChronoDuration;
 use ou_config::{js, js_json};
+use ou_telemetry::unpacked::Unpacked;
 
 /// The service of the records of a request that names none (`x-oneuptime-service-name`).
 const DEFAULT_SERVICE_NAME: &str = "Fluentd";
@@ -28,10 +28,7 @@ const SPAN_ID_FIELDS: [&str; 3] = ["span_id", "spanId", "spanid"];
 const TIME_FIELDS: [&str; 5] = ["time", "timestamp", "@timestamp", "ts", "fluentd_time"];
 
 /// A time before 2000 is a duration, a count or a clock that was never set.
-const EARLIEST_TIME_UNIX_NANO: i128 = 946_684_800 * NANOS_PER_SECOND;
-const NANOS_PER_SECOND: i128 = 1_000_000_000;
-/// Text longer than this is no time.
-const MAX_TIME_TEXT_LENGTH: usize = 64;
+const EARLIEST_TIME_UNIX_NANO: u64 = 946_684_800_000_000_000;
 
 /// What a request with nothing to store is answered, in Node's words.
 const NO_RECORDS_MESSAGE: &str = "The request holds no log records OneUptime reads. Send them as JSON, newline-delimited JSON or lines of text: set Fluent Bit's format to json_lines or json.";
@@ -67,6 +64,13 @@ pub(super) async fn fluent_ingest(
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
     let records = read_records(&content_type, &String::from_utf8_lossy(&decoded))
         .map_err(|message| json_refusal(StatusCode::BAD_REQUEST, message))?;
+
+    let mut unpacked = Unpacked::default();
+    for record in &records {
+        unpacked
+            .records(1, names_bytes(record))
+            .map_err(|err| map_wire_codec_error(err.into()))?;
+    }
 
     let now = Utc::now();
     let req = OtlpLogsRequest {
@@ -234,133 +238,12 @@ fn read_record_time(
     record: &Map<String, Value>,
     arrived: DateTime<Utc>,
 ) -> Option<(&'static str, u64)> {
-    let latest = i128::from(datetime_to_unix_nano(arrived + ChronoDuration::days(1)));
+    let latest = datetime_to_unix_nano(arrived + ChronoDuration::days(1));
     TIME_FIELDS.into_iter().find_map(|field| {
-        let unix_nano = match record.get(field)? {
-            Value::Number(number) => match (number.is_f64(), number.as_f64()) {
-                (true, Some(float)) => read_epoch_text(&js::number_to_string(float)),
-                _ => read_epoch_text(&number.to_string()),
-            },
-            Value::String(text) => {
-                let text = js::trim(text);
-                if text.len() > MAX_TIME_TEXT_LENGTH {
-                    return None;
-                }
-                read_epoch_text(text).or_else(|| read_iso_text(text))
-            }
-            _ => None,
-        }?;
+        let unix_nano = stated_unix_nano(record.get(field)?)?;
         let is_a_logs_time = (EARLIEST_TIME_UNIX_NANO..=latest).contains(&unix_nano);
-        let unix_nano = u64::try_from(unix_nano).ok()?;
         is_a_logs_time.then_some((field, unix_nano))
     })
-}
-
-/// An epoch number written out in digits, with a fraction or not, as nanoseconds. Its size tells
-/// its unit: past 1e11 it is no time in seconds but one in milliseconds, past 1e14 microseconds,
-/// past 1e17 nanoseconds. The digits are moved, not multiplied, so none are lost.
-fn read_epoch_text(text: &str) -> Option<i128> {
-    let (whole, fraction) = match text.split_once('.') {
-        Some((whole, fraction)) => (whole, Some(fraction)),
-        None => (text, None),
-    };
-    let are_digits = |digits: &str| {
-        (1..=30).contains(&digits.len()) && digits.bytes().all(|digit| digit.is_ascii_digit())
-    };
-    if !are_digits(whole) || !fraction.is_none_or(are_digits) {
-        return None;
-    }
-    let magnitude: f64 = text.parse().ok()?;
-    let places = [(1e17, 9), (1e14, 6), (1e11, 3)]
-        .into_iter()
-        .find(|(above, _)| magnitude > *above)
-        .map_or(0, |(_, places)| places);
-    let (seconds, rest) = whole.split_at(whole.len().checked_sub(places)?);
-    let nanos: String = rest
-        .chars()
-        .chain(fraction.unwrap_or_default().chars())
-        .chain("000000000".chars())
-        .take(9)
-        .collect();
-    let seconds: i128 = if seconds.is_empty() {
-        0
-    } else {
-        seconds.parse().ok()?
-    };
-    Some(seconds * NANOS_PER_SECOND + nanos.parse::<i128>().ok()?)
-}
-
-/// An ISO 8601 date and time as nanoseconds since the epoch: `2026-11-14T08:00:00.123456789Z`,
-/// with a space for the `T`, its seconds, its fraction and its zone optional (`Z`, `UTC`,
-/// `+01:00`, `+0100` or `+01`, after a space or not). Without a zone it is UTC.
-fn read_iso_text(text: &str) -> Option<i128> {
-    let bytes = text.as_bytes();
-    let is = |at: usize, one_of: &[u8]| bytes.get(at).is_some_and(|byte| one_of.contains(byte));
-    let number = |from: usize, digits: usize| {
-        let digits = bytes.get(from..from + digits)?;
-        digits.iter().try_fold(0_i64, |number, digit| {
-            digit
-                .is_ascii_digit()
-                .then(|| number * 10 + i64::from(digit - b'0'))
-        })
-    };
-    let part = |from: usize| u32::try_from(number(from, 2)?).ok();
-    if !(is(4, b"-") && is(7, b"-") && is(10, b"Tt ") && is(13, b":")) {
-        return None;
-    }
-    let date = NaiveDate::from_ymd_opt(i32::try_from(number(0, 4)?).ok()?, part(5)?, part(8)?)?;
-    let (hour, minute) = (part(11)?, part(14)?);
-
-    let (mut at, mut second, mut nanos) = (16, 0, 0);
-    if is(at, b":") {
-        second = part(at + 1)?;
-        at += 3;
-        if is(at, b".,") {
-            let places = bytes
-                .get(at + 1..)?
-                .iter()
-                .take_while(|byte| byte.is_ascii_digit())
-                .count();
-            if !(1..=12).contains(&places) {
-                return None;
-            }
-            let kept = places.min(9);
-            nanos = number(at + 1, kept)? * 10_i64.pow(u32::try_from(9 - kept).ok()?);
-            at += 1 + places;
-        }
-    }
-    if is(at, b" ") {
-        at += 1;
-    }
-    let offset_seconds = match bytes.get(at..)? {
-        b"" | b"Z" | b"z" | b"UTC" => 0,
-        [sign @ (b'+' | b'-'), offset @ ..] => {
-            let minutes_at = match offset {
-                [_, _] => None,
-                [_, _, _, _] => Some(at + 3),
-                [_, _, b':', _, _] => Some(at + 4),
-                _ => return None,
-            };
-            let hours = number(at + 1, 2)?;
-            let minutes = minutes_at.map_or(Some(0), |at| number(at, 2))?;
-            if hours > 23 || minutes > 59 {
-                return None;
-            }
-            let seconds = hours * 3_600 + minutes * 60;
-            if *sign == b'-' {
-                -seconds
-            } else {
-                seconds
-            }
-        }
-        _ => return None,
-    };
-    let seconds = date
-        .and_hms_opt(hour, minute, second)?
-        .and_utc()
-        .timestamp()
-        - offset_seconds;
-    Some(i128::from(seconds) * NANOS_PER_SECOND + i128::from(nanos))
 }
 
 #[cfg(test)]

@@ -16,7 +16,7 @@ use ou_monitor::ingest_jobs::{IngestError, IngestJob};
 use ou_monitor::network_device_stale::run_stale_poll_sweep;
 use ou_monitor::network_device_walk::process_network_device_poll;
 use ou_monitor::receiving_coverage::ReceivingCoverage;
-use ou_monitor::snmp_trap_routing::process_snmp_trap;
+use ou_monitor::snmp_trap_queue::WaitingSnmpTraps;
 use ou_monitor::telemetry_monitor::{IncomingEmailIngestJob, ServerMonitorIngestJob};
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext, WorkerJobHandler};
@@ -25,6 +25,8 @@ use ou_workers::{PgQueueBackend, WorkerQueueBackend, WorkerRuntime};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
+
+use super::monitor_test_results::ProbeMonitorTestConsumer;
 
 // ============================================================================
 // #14141, #14020 & #14428: Real ou-monitor sweep executors & raw monitor-ingest consumers
@@ -99,9 +101,10 @@ pub(super) struct MonitorRawIngestConsumers {
     pub(super) incoming_email_job: Arc<IncomingEmailIngestJob>,
 }
 
-/// Registers all 6 `ou-monitor`-backed raw ingest queue consumers under `QueueName::MonitorIngest`:
-/// `server-monitor-ingest`, `incoming-email`, `probe-monitor-test`, `probe-snmp-trap`,
-/// `probe-network-device-poll`, and `probe-network-device-poll-batch` (`#14020`, `#14428`).
+/// Registers all 7 `ou-monitor`-backed raw ingest queue consumers under `QueueName::MonitorIngest`:
+/// `server-monitor-ingest`, `incoming-email`, `probe-monitor-test`, `probe-snmp-trap-list`,
+/// `probe-snmp-trap`, `probe-network-device-poll`, and `probe-network-device-poll-batch`
+/// (`#14020`, `#14428`).
 pub(super) fn register_monitor_raw_ingest_consumers(
     runtime: &WorkerRuntime,
     consumers: MonitorRawIngestConsumers,
@@ -144,17 +147,8 @@ pub(super) fn register_monitor_raw_ingest_consumers(
         "probe-monitor-test",
     );
 
-    let snmp_trap_handler: Arc<dyn WorkerJobHandler> = Arc::new(ProbeSnmpTrapConsumer {
-        pool: pool.clone(),
-        clickhouse: clickhouse.clone(),
-        evaluator: evaluator.clone(),
-    });
-    dict.register_handler("probe-snmp-trap", timeout_ms, snmp_trap_handler);
-    runtime.also_work_raw_queue(
-        "probe-snmp-trap",
-        QueueName::MonitorIngest,
-        "probe-snmp-trap",
-    );
+    WaitingSnmpTraps::new(pool.clone(), Some(clickhouse.clone()), evaluator.clone())
+        .register(runtime);
 
     let device_poll_handler: Arc<dyn WorkerJobHandler> = Arc::new(ProbeNetworkDevicePollConsumer {
         pool: pool.clone(),
@@ -226,194 +220,6 @@ impl WorkerJobHandler for RawIncomingEmailConsumer {
         if let Err(IngestError::Retry(error)) = self.inner.apply(&data).await {
             return Err(HandlerError::Failed(error));
         }
-        Ok(())
-    }
-}
-
-struct ProbeMonitorTestConsumer {
-    pool: PgPool,
-    evaluator: PgMonitorEvaluator,
-}
-
-impl std::fmt::Debug for ProbeMonitorTestConsumer {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ProbeMonitorTestConsumer")
-            .finish_non_exhaustive()
-    }
-}
-
-#[async_trait]
-impl WorkerJobHandler for ProbeMonitorTestConsumer {
-    async fn run(&self, ctx: WorkerJobContext) -> Result<(), HandlerError> {
-        let body = ctx.payload.get("data").unwrap_or(&ctx.payload);
-        let Some(probe_id) = body
-            .get("probeId")
-            .and_then(Value::as_str)
-            .and_then(|s| Uuid::parse_str(s).ok())
-        else {
-            return Ok(());
-        };
-        let Some(test_id) = body
-            .get("testId")
-            .and_then(Value::as_str)
-            .and_then(|s| Uuid::parse_str(s).ok())
-        else {
-            return Ok(());
-        };
-        let now = Utc::now();
-        let payload = body.get("payload").unwrap_or(body);
-        let mut response = payload
-            .get("probeMonitorResponse")
-            .cloned()
-            .unwrap_or_else(|| payload.clone());
-        if let Some(obj) = response.as_object_mut() {
-            obj.remove("probeKey");
-            obj.entry("monitoredAt".to_string())
-                .or_insert_with(|| json!(now.to_rfc3339()));
-        }
-        let step_id = response
-            .get("monitorStepId")
-            .and_then(Value::as_str)
-            .unwrap_or("default")
-            .to_string();
-
-        if let Some(test_row) = sqlx::query(
-            r#"SELECT "projectId", "monitorId", "monitorType", "monitorSteps"
-               FROM "MonitorTest"
-               WHERE "_id" = $1
-                 AND "probeId" = $2
-                 AND "deletedAt" IS NULL
-               LIMIT 1"#,
-        )
-        .bind(test_id)
-        .bind(probe_id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|e| HandlerError::Failed(e.to_string()))?
-        {
-            let project_id: Option<Uuid> = test_row.try_get("projectId").ok();
-            let monitor_id: Option<Uuid> = test_row.try_get("monitorId").ok().flatten();
-            let monitor_type: Option<String> = test_row.try_get("monitorType").ok().flatten();
-            let monitor_steps: Option<Value> = test_row.try_get("monitorSteps").ok().flatten();
-            // What the check carries of the secrets it ran with is hidden before its criteria
-            // read it or its result is kept (`MonitorCheckSecretValues.hideInMonitorTestCheck`).
-            if let (Some(project_id), Some(monitor_steps)) = (project_id, monitor_steps.as_ref()) {
-                response = self
-                    .evaluator
-                    .hide_monitor_test_secret_values(
-                        project_id,
-                        monitor_id,
-                        monitor_steps,
-                        &response,
-                    )
-                    .await
-                    .map_err(|e| HandlerError::Failed(e.to_string()))?;
-            }
-            if let (Some(project_id), Some(monitor_type), Some(monitor_steps)) = (
-                project_id,
-                monitor_type.filter(|t| !t.trim().is_empty()),
-                monitor_steps.filter(|s| !s.is_null()),
-            ) {
-                match self
-                    .evaluator
-                    .evaluate_monitor_test_response(
-                        project_id,
-                        monitor_id.unwrap_or(test_id),
-                        &monitor_type,
-                        &monitor_steps,
-                        Some(&step_id),
-                        &response,
-                        now,
-                    )
-                    .await
-                {
-                    Ok(eval) => {
-                        if let (Some(resp_obj), Some(eval_obj)) =
-                            (response.as_object_mut(), eval.as_object())
-                        {
-                            for key in [
-                                "criteriaMetId",
-                                "rootCause",
-                                "monitorStatusId",
-                                "perSeriesMode",
-                                "evaluationSummary",
-                            ] {
-                                if let Some(val) = eval_obj.get(key) {
-                                    resp_obj.insert(key.to_string(), val.clone());
-                                }
-                            }
-                        }
-                    }
-                    Err(err) => {
-                        tracing::warn!(
-                            %test_id,
-                            error = %err,
-                            "MonitorTest criteria evaluation failed; persisting raw probe response"
-                        );
-                    }
-                }
-            }
-        }
-
-        let step_patch = json!({ step_id: response });
-
-        sqlx::query(
-            r#"UPDATE "MonitorTest"
-               SET "monitorStepProbeResponse" = COALESCE("monitorStepProbeResponse", '{}'::jsonb) || $2::jsonb,
-                   "isInQueue" = FALSE,
-                   "testedAt" = NOW(),
-                   "updatedAt" = NOW(),
-                   "version" = "version" + 1
-               WHERE "_id" = $1
-                 AND "probeId" = $3
-                 AND "deletedAt" IS NULL"#,
-        )
-        .bind(test_id)
-        .bind(&step_patch)
-        .bind(probe_id)
-        .execute(&self.pool)
-        .await
-        .map_err(|e| HandlerError::Failed(e.to_string()))?;
-        Ok(())
-    }
-}
-
-struct ProbeSnmpTrapConsumer {
-    pool: PgPool,
-    clickhouse: ClickHouseClient,
-    evaluator: PgMonitorEvaluator,
-}
-
-impl std::fmt::Debug for ProbeSnmpTrapConsumer {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ProbeSnmpTrapConsumer")
-            .finish_non_exhaustive()
-    }
-}
-
-#[async_trait]
-impl WorkerJobHandler for ProbeSnmpTrapConsumer {
-    async fn run(&self, ctx: WorkerJobContext) -> Result<(), HandlerError> {
-        let body = ctx.payload.get("data").unwrap_or(&ctx.payload);
-        let Some(probe_id) = body
-            .get("probeId")
-            .and_then(Value::as_str)
-            .and_then(|s| Uuid::parse_str(s).ok())
-        else {
-            return Ok(());
-        };
-        let Some(trap) = body.get("snmpTrap").filter(|v| v.is_object()) else {
-            return Ok(());
-        };
-        process_snmp_trap(
-            &self.pool,
-            Some(&self.clickhouse),
-            &self.evaluator,
-            probe_id,
-            trap.clone(),
-        )
-        .await
-        .map_err(|e| HandlerError::Failed(e.to_string()))?;
         Ok(())
     }
 }
@@ -527,6 +333,7 @@ pub async fn requeue_waiting_workflows_on_boot(
             "data": {
                 "workflowId": workflow_id.to_string(),
                 "workflowLogId": log_id.to_string(),
+                "isResume": true,
             }
         });
         let mut job = EnqueueJob::new(QueueName::Workflow.as_str(), payload);
@@ -874,23 +681,7 @@ mod tests {
                 .await?;
         assert!(!in_queue);
 
-        // 5. ProbeSnmpTrapConsumer & ProbeNetworkDevicePollConsumer (single & batch)
-        let snmp_consumer = ProbeSnmpTrapConsumer {
-            pool: pool.clone(),
-            clickhouse: ds.clickhouse.clone(),
-            evaluator: evaluator.clone(),
-        };
-        assert!(format!("{snmp_consumer:?}").contains("ProbeSnmpTrapConsumer"));
-        snmp_consumer.run(live_ctx.clone()).await?;
-        snmp_consumer
-            .run(WorkerJobContext::new(
-                "probe-snmp-trap",
-                QueueName::MonitorIngest,
-                json!({ "probeId": probe_id.to_string(), "snmpTrap": { "sourceIp": "10.0.0.1", "oid": "1.3.6.1.6.3.1.1.5.3" } }),
-                JobDeadline::with_timeout(Duration::from_secs(10)),
-            ))
-            .await?;
-
+        // 5. ProbeNetworkDevicePollConsumer (single & batch)
         let poll_single = ProbeNetworkDevicePollConsumer {
             pool: pool.clone(),
             clickhouse: ds.clickhouse.clone(),

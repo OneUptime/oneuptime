@@ -14,6 +14,7 @@
 //! - #14215: `Monitor.firstMeasuredAt` truncated to millisecond precision and
 //!   announced exactly once via `RealtimeEventEmitter`
 
+use crate::silent_servers::look_for_silent_servers;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Timelike, Utc};
 use ou_base_api::InMemoryAuthResolver;
@@ -1434,13 +1435,18 @@ async fn issue_14208_receiving_coverage_ledgers_backlog_and_sweeps() -> TestResu
         .execute(&pool)
         .await?;
 
-    let server_sweep = CheckServerOnlineStatusExecutor::new(pool.clone(), evaluator.clone())
-        .with_heartbeat_state(MonitorHeartbeatState::with_cache(Arc::new(
-            LocalCacheBackend::new(1024),
-        )));
-    let evaluated_servers = server_sweep.check_due_monitors(now, 50).await?;
+    let server_sweep = CheckServerOnlineStatusExecutor::new(
+        pool.clone(),
+        evaluator.clone(),
+        Arc::new(LocalCacheBackend::new(1024)),
+        Arc::new(LocalCacheBackend::new(1024)),
+    )
+    .with_heartbeat_state(MonitorHeartbeatState::with_cache(Arc::new(
+        LocalCacheBackend::new(1024),
+    )));
+    let evaluated_servers = look_for_silent_servers(&server_sweep, JobDeadline::none()).await?;
     assert_eq!(
-        evaluated_servers, 0,
+        evaluated_servers.records_processed, 0,
         "backlog-adjusted stale_cutoff must protect server monitors heard from during CatchingUp"
     );
     let server_status = store

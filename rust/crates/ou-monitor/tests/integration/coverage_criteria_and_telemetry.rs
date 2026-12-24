@@ -167,7 +167,7 @@ fn criteria_types_probed_monitors_exhaustive() {
         &filter(
             extra_check_on::ERROR,
             extra_filter_type::STARTS_WITH,
-            json!("reference")
+            json!("Reference")
         )
     )
     .is_some());
@@ -739,7 +739,7 @@ fn criteria_types_probed_monitors_exhaustive() {
         &filter(
             extra_check_on::DOMAIN_REGISTRAR,
             filter_type::CONTAINS,
-            json!("cloudflare")
+            json!("Cloudflare")
         )
     )
     .is_some());
@@ -925,7 +925,7 @@ fn criteria_types_probed_monitors_exhaustive() {
             json!("auth failed")
         )
     )
-    .is_some());
+    .is_none());
     assert!(judge_ext(
         monitor_type::DATABASE,
         now,
@@ -1557,7 +1557,7 @@ fn criteria_types_server_email_network_device_and_probe_status_exhaustive() {
         "snmpMonitorOptions": { "oid": "1.3.6.1.2.1.1.3.0" }
     }))).is_none());
     assert!(judge_ext(monitor_type::NETWORK_DEVICE, now, &nd_resp, &obj(json!({
-        "checkOn": extra_check_on::SNMP_OID_VALUE, "filterType": filter_type::CONTAINS, "value": "cisco",
+        "checkOn": extra_check_on::SNMP_OID_VALUE, "filterType": filter_type::CONTAINS, "value": "Cisco",
         "snmpMonitorOptions": { "oid": "1.3.6.1.2.1.1.1.0" }
     }))).is_some());
     // Interface checks (admin-down Gi0/1 NOT down; Gi0/2 & Gi0/3 ARE down; util, errors, FC)
@@ -3498,13 +3498,17 @@ async fn telemetry_evaluator_and_extra_monitors_live_pg_ch() -> TestResult {
     .await?;
 
     let online_exec = Arc::new(
-        CheckServerOnlineStatusExecutor::new(pool.clone(), evaluator.clone())
-            .with_stale_cutoff_minutes(2),
+        CheckServerOnlineStatusExecutor::new(
+            pool.clone(),
+            evaluator.clone(),
+            Arc::new(LocalCacheBackend::new(1024)),
+            Arc::new(LocalCacheBackend::new(1024)),
+        )
+        .with_stale_cutoff_minutes(2),
     );
     register_server_monitor_executor(&mut reg, Arc::clone(&online_exec));
-    let checked = online_exec.check_due_monitors(now, 50).await?;
-    assert!(checked >= 1);
-    let _ = online_exec.execute(&DUMMY_SPEC, &ctx_sweep).await?;
+    let checked = online_exec.execute(&DUMMY_SPEC, &ctx_sweep).await?;
+    assert_eq!(checked.records_processed, 1, "{}", checked.summary);
 
     // Pause server monitor and verify ingest records not_evaluated
     sqlx::query(r#"UPDATE "Monitor" SET "disableActiveMonitoring" = true WHERE "_id" = $1"#)

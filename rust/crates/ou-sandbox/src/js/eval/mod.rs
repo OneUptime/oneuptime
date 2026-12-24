@@ -86,6 +86,11 @@ pub const NO_TOTP_CODES_MESSAGE: &str = "oneuptime.getTotpCode works only in a m
 /// before the script gets V8's RangeError "Maximum call stack size exceeded".
 pub const MAX_RECURSION_DEPTH: usize = 4_000;
 
+/// How many levels more what is called counts. A call of what another call
+/// gave (`a()()`, `a.b().c()`) takes more of the stack than any other level,
+/// and a script may be one long row of them.
+const CALLEE_LEVELS: usize = 2;
+
 const URI_COMPONENT_SET: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
     .remove(b'_')

@@ -32,14 +32,14 @@ type Fallible<T> = Result<T, Box<dyn std::error::Error>>;
 const SECRET: &str = concat!("workflow-store", "-encryption");
 const PREVIOUS_SECRET: &str = concat!("workflow-store", "-previous");
 
-struct Store {
+pub(crate) struct Store {
     _database: TestPgDatabase,
-    pool: PgPool,
+    pub(crate) pool: PgPool,
     service: Arc<PgService>,
-    store: PgWorkflowStore,
+    pub(crate) store: PgWorkflowStore,
 }
 
-async fn start() -> Fallible<Option<Store>> {
+pub(crate) async fn start() -> Fallible<Option<Store>> {
     let Some((database, pool)) = fresh_pool().await? else {
         return Ok(None);
     };
@@ -64,7 +64,7 @@ async fn start() -> Fallible<Option<Store>> {
     }))
 }
 
-async fn seed_project(pool: &PgPool) -> Fallible<String> {
+pub(crate) async fn seed_project(pool: &PgPool) -> Fallible<String> {
     let id = Uuid::new_v4().to_string();
     sqlx::query(
         "INSERT INTO \"Project\" (\"_id\", version, name, slug) VALUES ($1::uuid, 1, 'Store', $2)",
@@ -77,7 +77,11 @@ async fn seed_project(pool: &PgPool) -> Fallible<String> {
 }
 
 /// A workflow as Node's services write it: `columns` over its defaults.
-async fn seed_workflow(pool: &PgPool, project: &str, columns: Value) -> Fallible<String> {
+pub(crate) async fn seed_workflow(
+    pool: &PgPool,
+    project: &str,
+    columns: Value,
+) -> Fallible<String> {
     let id = Uuid::new_v4().to_string();
     let mut row = json!({
         "_id": id,
@@ -1172,17 +1176,17 @@ async fn pg_workspace_auth_loader_allows_empty_graph_token_for_microsoft_teams()
 
 /// A run's row as the dashboard reads it.
 #[derive(Debug, Clone)]
-struct RunRow {
-    workflow_status: String,
-    logs: String,
+pub(crate) struct RunRow {
+    pub(crate) workflow_status: String,
+    pub(crate) logs: String,
     step_trace: Value,
-    resume_data: Option<Value>,
+    pub(crate) resume_data: Option<Value>,
     can_run_again: bool,
     trigger_values: Option<String>,
 }
 
 impl RunRow {
-    async fn read(pool: &PgPool, run: &str) -> Result<Self, sqlx::Error> {
+    pub(crate) async fn read(pool: &PgPool, run: &str) -> Result<Self, sqlx::Error> {
         let (workflow_status, logs, step_trace, resume_data, can_run_again, trigger_values) =
             sqlx::query_as(
                 "SELECT \"workflowStatus\", \"logs\", \"stepTrace\", \"resumeData\", \
@@ -1235,7 +1239,7 @@ impl IntegrationBackend for Onlooker {
 }
 
 /// An engine on `store`'s own tables, whose integrations are `backend`.
-fn engine_on(
+pub(crate) fn engine_on(
     store: &Store,
     queue: &Arc<InMemoryWorkflowQueue>,
     backend: Arc<dyn IntegrationBackend>,
@@ -1251,7 +1255,7 @@ fn engine_on(
     })
 }
 
-fn start_of(workflow: &str, data: Value) -> ExecuteWorkflowRequest {
+pub(crate) fn start_of(workflow: &str, data: Value) -> ExecuteWorkflowRequest {
     ExecuteWorkflowRequest {
         workflow_id: workflow.to_string(),
         workflow_log_id: None,
@@ -1270,7 +1274,7 @@ fn start_of(workflow: &str, data: Value) -> ExecuteWorkflowRequest {
 }
 
 /// A step as the builder saves it.
-fn built_step(id: &str, component: &str, arguments: Value) -> Value {
+pub(crate) fn built_step(id: &str, component: &str, arguments: Value) -> Value {
     let kind = if component == "manual" {
         "Trigger"
     } else {
@@ -1341,7 +1345,8 @@ async fn what_a_run_did_before_it_waited_stays_on_its_row() -> TestResult {
     assert_eq!(running.workflow_status, "Running");
     assert_eq!(running.logs, waiting.logs);
     assert_eq!(running.steps(), waiting.steps());
-    assert_eq!(running.resume_data, None);
+    // With what it goes on with, for the server that has to take it up again.
+    assert_eq!(running.resume_data, waiting.resume_data);
 
     let ended = RunRow::read(pool, &run).await?;
     assert_eq!(ended.workflow_status, "Success");
@@ -1384,7 +1389,7 @@ async fn a_waiting_run_is_taken_off_its_wait_once() -> TestResult {
         assert_eq!(taken.len() + usize::from(swept?), 1);
 
         let row = RunRow::read(pool, &waiting.id).await?;
-        assert_eq!(row.resume_data, None);
+        assert_eq!(row.resume_data, taken.first().map(|_| state.clone()));
         assert!(row.logs.starts_with("Workflow Scheduled."), "{}", row.logs);
         for run in &taken {
             assert_eq!(row.workflow_status, "Running");

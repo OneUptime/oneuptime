@@ -5,6 +5,7 @@ use crate::api::PROJECT_ID_REQUIRED_MESSAGE;
 use crate::auto_remediation::approval::{
     approver_must_be_a_person_message, Approver, Decision, Person,
 };
+use crate::auto_remediation::chat_message::read_person_name;
 use crate::auto_remediation::cloud_dry_run;
 use crate::auto_remediation::command_plan::CommandPlan;
 use crate::auto_remediation::round::{
@@ -109,7 +110,7 @@ pub(super) async fn first_responder_page_now(
         (None, Some(a)) => (true, a),
         (None, None) => {
             return Err(AiError::BadData(
-                "incidentId or alertId is required".to_string(),
+                "Send one of incidentId or alertId.".to_string(),
             ));
         }
     };
@@ -128,32 +129,14 @@ pub(super) async fn first_responder_page_now(
         };
         viewer.assert_may_page_now(signal_of(id)).await?;
     }
-    let explicit_reason = opt_str(&body, "reason").filter(|s| !s.trim().is_empty());
-    let reason = if let Some(r) = explicit_reason {
-        r.to_string()
-    } else if let (Some(pool), Some(uid_str)) = (
-        state.pipeline_store.pg_pool(),
-        effective_user_id(&body, caller.as_ref()),
-    ) {
-        if let Ok(uid) = Uuid::parse_str(&uid_str) {
-            let name: Option<String> = sqlx::query_scalar(
-                r#"SELECT COALESCE(NULLIF("name", ''), "email") FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(uid)
-            .fetch_optional(pool)
-            .await
-            .ok()
-            .flatten();
-            match name {
-                Some(n) if !n.trim().is_empty() => format!("{} pressed Page now.", n.trim()),
-                _ => "Someone pressed Page now.".to_string(),
-            }
-        } else {
-            "Someone pressed Page now.".to_string()
-        }
-    } else {
-        "Someone pressed Page now.".to_string()
+    // Named as every channel line names a member: never by their address.
+    let user_id = effective_user_id(&body, caller.as_ref())
+        .and_then(|user_id| Uuid::parse_str(&user_id).ok());
+    let name = match (state.pipeline_store.pg_pool(), user_id) {
+        (Some(pool), Some(user_id)) => read_person_name(pool, user_id).await,
+        _ => None,
     };
+    let reason = format!("{} pressed Page now.", name.as_deref().unwrap_or("Someone"));
 
     if let Some(releaser) = &state.first_responder_hold_releaser {
         let started_runs = releaser

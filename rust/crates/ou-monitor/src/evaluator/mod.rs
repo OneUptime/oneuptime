@@ -20,15 +20,16 @@ use crate::criteria::{
 };
 use crate::criteria_filter_values::read_criteria_values;
 use crate::criteria_types::{
-    extra_check_on, is_infrastructure_monitor_type, is_telemetry_monitor_type, monitor_type,
-    waits_for_window,
+    extra_check_on, is_check_of_trap, is_infrastructure_monitor_type, is_telemetry_monitor_type,
+    monitor_type, waits_for_window,
 };
 use crate::evaluation_summary::{
     MonitorEvaluationEvent, MonitorEvaluationSummary, MonitorEvaluationWindow,
     SkippedIncomingRequestsNote,
 };
 use crate::evidence_redaction::{
-    redact_json, redact_text, redact_url, strip_agent_credentials, to_stored_check,
+    configured_destination_of_step, redact_json, redact_text, redact_url, strip_agent_credentials,
+    to_stored_check,
 };
 use crate::grouping::{
     collect_recoveries, decide_for_matched_criteria, is_grouping_configured, GroupingDecision,
@@ -37,7 +38,9 @@ use crate::heartbeat_state::{
     HeartbeatEvaluation, HeartbeatKind, HeartbeatWrite, MonitorHeartbeatState,
     SERVER_REPORT_WRITE_EVERY_SECONDS,
 };
-use crate::history::{ClickHouseMonitorSeriesReader, CriteriaInEffect, MonitorSeriesReader};
+use crate::history::{
+    ClickHouseMonitorSeriesReader, CriteriaInEffect, MonitorSeriesReader, WithThisCheck,
+};
 use crate::incoming_request::{
     readers_copy_for, to_millisecond, to_storable_json, INCOMING_REQUEST,
 };
@@ -56,7 +59,7 @@ use crate::monitor_log::{
     read_monitor_log_retention_days, ClickHouseMonitorLogWriter, MonitorLogRecord,
     MonitorLogWriter, ProbeLastLogWriteFence,
 };
-use crate::monitor_metrics::extract_monitor_metric_points;
+use crate::monitor_metrics::{extract_monitor_metric_points, MonitorMetricPoint};
 use crate::probe_agreement::{
     can_reuse_compact_verdict, check_probe_agreement, criteria_hash_of_step, read_assigned_probes,
     CacheProbeVerdictStore, CompactProbeVerdict, InMemoryProbeVerdictStore, ProbeAgreementInput,
@@ -285,6 +288,9 @@ pub enum EvaluationError {
     /// or the lock is unreachable.
     #[error("The monitor's evaluation lock could not be taken: {0}")]
     Locked(String),
+    /// ClickHouse, or what it was asked for, did not answer.
+    #[error("The telemetry this monitor checks could not be read: {0}")]
+    Telemetry(String),
 }
 
 /// Payload and metadata for [`PgMonitorEvaluator::record_not_evaluated`].
@@ -321,6 +327,8 @@ struct JudgeCheckRequest<'a> {
     /// The time whose telemetry `response` was read from, for the log.
     judged_window: Option<MonitorEvaluationWindow>,
     attach_incoming_summary: bool,
+    /// What the check measured, which the database may not have yet.
+    measured: &'a [MonitorMetricPoint],
 }
 
 struct ApplyVerdictRequest<'a> {
@@ -391,7 +399,7 @@ pub enum StatusWrite {
 pub trait MonitorStatusWriter: Send + Sync {
     /// The monitor's current status, when the store knows the monitor.
     async fn current_status(&self, monitor_id: &str) -> Result<Option<String>, EvaluationError>;
-    /// The status of the monitor's latest status timeline row.
+    /// The status of the monitor's latest status event, when that event has not ended.
     async fn last_status(&self, monitor_id: &str) -> Result<Option<String>, EvaluationError>;
     /// Records the change.
     async fn change_status(&self, change: StatusChange) -> Result<StatusWrite, EvaluationError>;
@@ -432,7 +440,8 @@ impl MonitorStatusWriter for CoreStatusWriter {
             .store
             .latest_monitor_timeline_row(monitor_id)
             .await?;
-        Ok(last.map(|row| row.monitor_status_id))
+        let last = last.filter(|event| event.ends_at_ms.is_none());
+        Ok(last.map(|event| event.monitor_status_id))
     }
 
     async fn change_status(&self, change: StatusChange) -> Result<StatusWrite, EvaluationError> {
@@ -579,7 +588,17 @@ fn criteria_has_silence_filter(criteria: &Map<String, Value>) -> bool {
         })
 }
 
-fn id_in(response: &Value, key: &str) -> Option<Uuid> {
+/// Why its probe could not run the check that `response` reports, if it could not
+/// (`isNotRun`): an error of the probe's, which says nothing of the monitor.
+fn why_not_run(response: &Value) -> Option<&str> {
+    if response.get("isNotRun") != Some(&Value::Bool(true)) {
+        return None;
+    }
+    let why = response.get("failureCause").and_then(Value::as_str);
+    Some(why.unwrap_or("The probe does not say why."))
+}
+
+pub(crate) fn id_in(response: &Value, key: &str) -> Option<Uuid> {
     stored_id(response.get(key)).and_then(|id| Uuid::parse_str(&id).ok())
 }
 
@@ -598,8 +617,7 @@ fn ensure_lock_held(guard: &EvaluationLockGuard) -> Result<(), EvaluationError> 
 enum StatusMove {
     /// A met criteria sets it (`updateMonitorStatusTimeline`).
     Criteria,
-    /// The monitor goes back to its default status (`moveToDefaultStatus`),
-    /// which its owners are told of already.
+    /// The monitor goes back to its default status (`moveToDefaultStatus`).
     BackToDefault,
 }
 
@@ -747,9 +765,8 @@ struct Judged<'a> {
     /// True when multi-probe agreement agreed on primary criteria but did NOT
     /// reach agreement on status criteria (so current status is preserved).
     hold_status: bool,
-    /// True when this check is an asynchronous discrete event (such as an SNMP trap)
-    /// that can open records or set status when matched, but must NEVER auto-resolve
-    /// existing open records or revert the monitor to default status (`#14428` Finding 5).
+    /// Whether this is an SNMP trap and no poll: one that meets no criteria changes nothing, and
+    /// none resolves what a criteria opened that looks at polls (#14428).
     is_event: bool,
     /// Configured destination on the evaluated step (preserves secret placeholders in logs).
     configured_destination: Option<String>,
@@ -1065,6 +1082,41 @@ impl PgMonitorEvaluator {
             .await;
     }
 
+    /// Gives up a check, whose evaluation failed with `error` on its last attempt: says so in
+    /// the log of the server and in the one of its monitor, as far as that is known.
+    pub(crate) async fn give_up_check(&self, monitor_id: Option<Uuid>, error: &str) {
+        tracing::error!(
+            monitor = ?monitor_id,
+            error,
+            "a check could not be evaluated and was given up"
+        );
+        let Some(monitor_id) = monitor_id else {
+            return;
+        };
+        let monitor: Result<Option<(Uuid, Option<String>)>, sqlx::Error> = sqlx::query_as(
+            r#"SELECT "projectId", "monitorType" FROM "Monitor"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(monitor_id)
+        .fetch_optional(&self.pool)
+        .await;
+        match monitor {
+            Ok(Some((project_id, monitor_type))) => {
+                let summary = MonitorEvaluationSummary::given_up(Utc::now());
+                let ids = (project_id, monitor_id);
+                let monitor_type = monitor_type.unwrap_or_default();
+                self.log_not_evaluated(ids, &monitor_type, (&json!({}), true), summary)
+                    .await;
+            }
+            Ok(None) => {}
+            Err(error) => tracing::warn!(
+                monitor = %monitor_id,
+                %error,
+                "a check that was given up could not be listed in its monitor's log"
+            ),
+        }
+    }
+
     /// Writes the log entry of a check that judged nothing, whose content may be kept or not.
     async fn log_not_evaluated(
         &self,
@@ -1267,16 +1319,22 @@ impl PgMonitorEvaluator {
         response: &Value,
         now: DateTime<Utc>,
     ) -> Result<Value, EvaluationError> {
-        let mut monitor_steps = monitor_steps.clone();
-        read_criteria_values(&mut monitor_steps);
-        let Some(step) = find_step_to_judge(&monitor_steps, step_id) else {
-            return Ok(json!({
+        let nothing_judged = |summary: MonitorEvaluationSummary| {
+            json!({
                 "criteriaMetId": Value::Null,
                 "rootCause": Value::Null,
                 "monitorStatusId": Value::Null,
                 "perSeriesMode": false,
-                "evaluationSummary": MonitorEvaluationSummary::new(now).to_json_value(),
-            }));
+                "evaluationSummary": summary.to_json_value(),
+            })
+        };
+        if let Some(why) = why_not_run(response) {
+            return Ok(nothing_judged(MonitorEvaluationSummary::not_run(now, why)));
+        }
+        let mut monitor_steps = monitor_steps.clone();
+        read_criteria_values(&mut monitor_steps);
+        let Some(step) = find_step_to_judge(&monitor_steps, step_id) else {
+            return Ok(nothing_judged(MonitorEvaluationSummary::new(now)));
         };
         let async_ctx = AsyncJudgeContext {
             monitor: JudgedMonitor {

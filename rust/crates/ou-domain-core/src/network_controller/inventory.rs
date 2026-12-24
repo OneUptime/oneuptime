@@ -16,6 +16,7 @@ use super::topology::CONTROLLER_LINKS_KEY;
 use crate::infra_jobs::discovered_inventory::{
     merge_discovered_details, DiscoveredDetailsPatch, WhenHeld,
 };
+use crate::infra_jobs::inventory_items::copy_refreshed_device;
 use crate::network_manufacturer::refresh_manufacturer;
 use chrono::{DateTime, Duration, Utc};
 use serde_json::{Map, Value};
@@ -103,6 +104,8 @@ fn is_same_reading(stored: &Map<String, Value>, next: &Map<String, Value>) -> bo
 struct InventoryPlan {
     patches: Vec<DiscoveredDetailsPatch>,
     described: usize,
+    /// The devices read again because somebody asked for it.
+    refreshed: Vec<Uuid>,
 }
 
 /// `planControllerInventory`.
@@ -114,6 +117,7 @@ fn plan_inventory(
 ) -> InventoryPlan {
     let connection_id = read_by.connection_id.to_string();
     let mut patches = Vec::new();
+    let mut refreshed = Vec::new();
     let mut described: HashSet<String> = HashSet::new();
     let mut seen: HashSet<Uuid> = HashSet::new();
     for candidate in candidates.iter().filter(|candidate| !candidate.is_archived) {
@@ -144,26 +148,33 @@ fn plan_inventory(
         ) else {
             continue;
         };
-        let is_still_current = stored.is_some_and(|(reading, stored_at)| {
-            next.as_object()
-                .is_some_and(|next| is_same_reading(reading, next))
-                && stored_at <= read_by.read_at
-                && read_by.read_at - stored_at < unchanged_reading_refresh()
-                && candidate
-                    .refresh_requested_at
-                    .is_none_or(|asked_at| asked_at <= stored_at)
-        });
-        if !is_still_current {
-            patches.push(DiscoveredDetailsPatch {
-                device_id,
-                set: Map::from_iter([(CONTROLLER_KEY.to_string(), next)]),
-                unset: Vec::new(),
+        // Asked since the stored reading, or at all when there is none (`isRefreshAskedSince`).
+        let is_asked_since = candidate
+            .refresh_requested_at
+            .is_some_and(|asked_at| stored.is_none_or(|(_, stored_at)| asked_at > stored_at));
+        let is_still_current = !is_asked_since
+            && stored.is_some_and(|(reading, stored_at)| {
+                next.as_object()
+                    .is_some_and(|next| is_same_reading(reading, next))
+                    && stored_at <= read_by.read_at
+                    && read_by.read_at - stored_at < unchanged_reading_refresh()
             });
+        if is_still_current {
+            continue;
+        }
+        patches.push(DiscoveredDetailsPatch {
+            device_id,
+            set: Map::from_iter([(CONTROLLER_KEY.to_string(), next)]),
+            unset: Vec::new(),
+        });
+        if is_asked_since {
+            refreshed.push(device_id);
         }
     }
     InventoryPlan {
         patches,
         described: described.len(),
+        refreshed,
     }
 }
 
@@ -180,6 +191,9 @@ pub async fn record_inventory<'a>(
     let matches = match_controller_devices(devices, &candidates);
     let plan = plan_inventory(read_by, is_device_list_complete, &matches, &candidates);
     merge_discovered_details(pool, read_by.project_id, &plan.patches, WhenHeld::Wait).await?;
+    for device_id in &plan.refreshed {
+        copy_refreshed_device(pool, *device_id).await;
+    }
     Ok(InventoryOutcome {
         device_count: devices.len(),
         described_device_count: plan.described,
@@ -369,6 +383,7 @@ mod tests {
         assert_eq!(plan.described, 3);
         // fresh written, same skipped, refresh written, removed unset -> 3 patches
         assert_eq!(plan.patches.len(), 3);
+        assert_eq!(plan.refreshed, [dev_refresh_id]);
         assert!(plan
             .patches
             .iter()

@@ -6,10 +6,9 @@
 
 use super::model::RecordKind;
 use super::record_rules::RecordRule;
+use crate::rules::{columns_match, texts_meet};
 use crate::state::DomainError;
 use ou_model_hooks::rule_criteria::validation_error;
-use ou_model_hooks::rule_matching::text_pattern;
-use ou_model_hooks::rule_patterns::test_regex;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
@@ -167,11 +166,6 @@ pub struct PlannedEpisode {
     pub label_ids: Vec<String>,
 }
 
-/// Whether `value` matches a rule's pattern (`testRegex`): one that cannot run matches nothing.
-fn test(pattern: &str, value: &str) -> bool {
-    !value.is_empty() && test_regex(pattern, value).unwrap_or(false)
-}
-
 /// The columns an episode rule is matched by.
 #[derive(Debug, Clone, Default)]
 struct EpisodeColumns {
@@ -183,9 +177,6 @@ struct EpisodeColumns {
 
 /// Whether an episode rule's columns match the episode (`doesEpisodeMatchLegacyRule`).
 fn matches_columns(columns: &EpisodeColumns, episode: &PlannedEpisode) -> bool {
-    let set = |pattern: &Option<String>| -> Option<String> {
-        pattern.clone().filter(|pattern| !pattern.is_empty())
-    };
     if !columns.severities.is_empty()
         && (episode.severity_id.is_empty() || !columns.severities.contains(&episode.severity_id))
     {
@@ -199,17 +190,13 @@ fn matches_columns(columns: &EpisodeColumns, episode: &PlannedEpisode) -> bool {
     {
         return false;
     }
-    if let Some(pattern) = set(&columns.title_pattern) {
-        if !test(&pattern, &episode.title) {
-            return false;
-        }
+    fn set(pattern: &Option<String>) -> Option<&str> {
+        pattern.as_deref().filter(|pattern| !pattern.is_empty())
     }
-    if let Some(pattern) = set(&columns.description_pattern) {
-        if !test(&pattern, &episode.description) {
-            return false;
-        }
-    }
-    true
+    columns_match([
+        (&episode.title, set(&columns.title_pattern)),
+        (&episode.description, set(&columns.description_pattern)),
+    ]) == Some(true)
 }
 
 /// Whether one condition holds of the episode (`matchesLegacyFilterSync`).
@@ -255,19 +242,12 @@ fn condition_holds(kind: RecordKind, filter: &Value, episode: &PlannedEpisode) -
             _ => !values.into_iter().any(|id| with_ids(vec![id])),
         };
     }
-    if !is_text {
-        return false;
-    }
-    let Some((pattern, negated)) = text_pattern(operator, value) else {
-        return false;
-    };
-    let mut columns = EpisodeColumns::default();
-    if field == "episodeTitlePattern" {
-        columns.title_pattern = Some(pattern);
+    let text = if field == "episodeTitlePattern" {
+        &episode.title
     } else {
-        columns.description_pattern = Some(pattern);
-    }
-    matches_columns(&columns, episode) != negated
+        &episode.description
+    };
+    is_text && texts_meet(operator, &[text], value) == Some(true)
 }
 
 /// Whether an episode rule matches the episode (`doesEpisodeMatchRule`): by its conditions when

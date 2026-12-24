@@ -16,10 +16,10 @@
 //!   entry, and author-attributed mention notifications).
 
 pub(super) use crate::collaborative_document::{
-    create_ydoc_from_markdown, create_ydoc_from_state, encode_ydoc_state, get_mention_context,
-    get_mentioned_ids_from_state, get_mentioned_ids_inserted_by, group_mentions_by_author,
-    merge_note_into_state, rebase_editing_started_markdown, to_mentioned_by_user_ids_json,
-    ydoc_to_markdown,
+    check_document, check_state_vector, check_update, create_ydoc_from_markdown,
+    create_ydoc_from_state, encode_ydoc_state, get_mention_context, get_mentioned_ids_from_state,
+    get_mentioned_ids_inserted_by, group_mentions_by_author, merge_note_into_state,
+    rebase_editing_started_markdown, to_mentioned_by_user_ids_json, ydoc_to_markdown,
 };
 pub(super) use crate::rooms::{
     is_object_id, PostmortemDocumentRefusal, MAX_POSTMORTEM_UPDATE_BYTES,
@@ -462,36 +462,69 @@ impl PostmortemDocumentLimits {
         state.len().div_ceil(3) * 3 + pending + edit <= self.max_document_bytes
     }
 
-    /// Validates `update` size and v1 encoding, returning whether it brings anything beyond
-    /// `known` (or beyond nothing when `known` is `None`).
+    /// Validates `update` size and v1 encoding, returning what it brings beyond `known` (or
+    /// beyond nothing when `known` is `None`).
     fn check_edit(
         &self,
         update: &[u8],
         known: Option<&PostmortemDocumentKnownState>,
-    ) -> Result<bool, PostmortemDocumentRefusal> {
+    ) -> Result<CheckedEdit, PostmortemDocumentRefusal> {
         if update.len() > self.max_update_bytes {
             return Err(PostmortemDocumentRefusal::TooLarge);
         }
-        let _ = Update::decode_v1(update).map_err(|_| PostmortemDocumentRefusal::InvalidRequest)?;
+        let brings_elements =
+            check_update(update).map_err(|_| PostmortemDocumentRefusal::InvalidRequest)?;
         let default_known = PostmortemDocumentKnownState::nothing_known();
         let baseline = known.unwrap_or(&default_known);
-        Ok(!is_known_to_document(update, baseline)?)
+        Ok(CheckedEdit {
+            is_new: !is_known_to_document(update, baseline)?,
+            brings_elements,
+        })
     }
+}
+
+/// What an edit brings that is one.
+struct CheckedEdit {
+    /// Whether it brings anything beyond what its sender is known to have sent.
+    is_new: bool,
+    /// Whether elements are among it: how deep they then are in others, its document tells.
+    brings_elements: bool,
 }
 
 /// The document: its state with the edits waiting in its log merged in (`mergeEditLog`).
 fn merge_edit_log(state: &[u8], edits: &[Vec<u8>]) -> Result<Vec<u8>, PostmortemDocumentRefusal> {
-    if edits.is_empty() {
-        return Ok(state.to_vec());
-    }
     let state = (!state.is_empty()).then_some(state);
-    merge_updates_v1(state.into_iter().chain(edits.iter().map(Vec::as_slice))).map_err(failed)
+    let parts = state.into_iter().chain(edits.iter().map(Vec::as_slice));
+    for part in parts.clone() {
+        check_update(part).map_err(failed)?;
+    }
+    if edits.is_empty() {
+        return Ok(state.unwrap_or_default().to_vec());
+    }
+    merge_updates_v1(parts).map_err(failed)
+}
+
+/// Refuses an edit with which the document, `state` and the edits in its log, would have elements
+/// deeper in each other than it may.
+fn check_nesting_with(
+    state: &[u8],
+    edits: &[Vec<u8>],
+    update: &[u8],
+) -> Result<(), PostmortemDocumentRefusal> {
+    let before = merge_edit_log(state, edits)?;
+    let parts = [before.as_slice(), update];
+    let document = merge_updates_v1(parts.into_iter().filter(|part| !part.is_empty()));
+    match check_document(&document.map_err(failed)?) {
+        Ok(_) => Ok(()),
+        Err(_) => Err(PostmortemDocumentRefusal::InvalidRequest),
+    }
 }
 
 /// A document stored compacted, as a document made of it writes itself
 /// (`encodeYDocState(createYDocFromState(...))`): what was deleted is collected.
 fn compacted(document: &[u8]) -> Result<Vec<u8>, PostmortemDocumentRefusal> {
-    let read = Update::decode_v1(document).map_err(failed)?;
+    let document = check_document(document).map_err(failed)?;
+    let read = Update::decode_v1(&document).map_err(failed)?;
     let doc = Doc::new();
     doc.transact_mut().apply_update(read).map_err(failed)?;
     Ok(encode_ydoc_state(&doc))
@@ -517,7 +550,9 @@ fn opening(
     let lacking = match client_state_vector {
         [] => document.to_vec(),
         // A state vector that does not read: the page gets all of it.
-        known => diff_updates_v1(document, known).unwrap_or_else(|_| document.to_vec()),
+        known => check_state_vector(known)
+            .and_then(|()| diff_updates_v1(document, known))
+            .unwrap_or_else(|_| document.to_vec()),
     };
     Ok((STANDARD.encode(lacking), STANDARD.encode(state_vector)))
 }
@@ -913,7 +948,8 @@ impl PostmortemDocumentStore for InMemoryPostmortemDocumentStore {
         editor_user_id: Option<&str>,
         known: Option<&PostmortemDocumentKnownState>,
     ) -> Result<bool, PostmortemDocumentRefusal> {
-        if !self.limits.check_edit(update, known)? {
+        let edit = self.limits.check_edit(update, known)?;
+        if !edit.is_new {
             return Ok(false);
         }
 
@@ -929,6 +965,9 @@ impl PostmortemDocumentStore for InMemoryPostmortemDocumentStore {
             if is_known_to_document(update, &current_known)? {
                 return Ok(false);
             }
+        }
+        if edit.brings_elements {
+            check_nesting_with(&document.state, &document.edits, update)?;
         }
 
         let limits = &self.limits;

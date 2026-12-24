@@ -8,6 +8,7 @@
 //! and policies' real pages, its status-page scope updates, and the state each row its timeline
 //! gains (or loses on delete) moves it to.
 
+mod declared_from_alerts;
 mod episodes;
 mod helpers;
 mod record_hooks;
@@ -16,6 +17,7 @@ mod status_page_scope;
 mod tests;
 mod timelines;
 
+use declared_from_alerts::apply_carried_incident_alerts;
 use episodes::*;
 use helpers::*;
 pub(super) use helpers::{add_owners, status_page_ids, written_by_api_key};
@@ -25,7 +27,7 @@ use timelines::*;
 use super::episode_roles;
 use super::feeds::{
     self, actor_root_props, most_severe_severity_of_records, sync_episode_count_and_templates,
-    FeedRecordKind,
+    update_record_episode_pointer_via_service, FeedRecordKind,
 };
 use super::incident_templates::{
     readable_status_pages, status_pages_of_readable_templates, unreadable_status_pages_message,
@@ -37,10 +39,10 @@ use super::state_on_update::{
 };
 use super::{
     columns, find_rows, id_of, in_the_background, invalidate_maintenance_suppression_projects,
-    is_project_member, is_set, is_uuid, millis_text, moment_of, now_text, object, project_of, read,
-    refuse, request_network_site_rollups_for_event, table, FormFollowUpStateChangeRelay,
-    IncidentAnalyticsMilestone, IncidentsHookDeps, MeasuredRecordKind, MeasurementAndAnalyticsSink,
-    PostmortemExternalNoteChangeCallback,
+    is_project_member, is_set, is_uuid, millis_text, moment_of, now_text, object, project_of,
+    queue_follow_up_with_record, read, refuse, request_network_site_rollups_for_event, table,
+    FormFollowUpStateChangeRelay, IncidentAnalyticsMilestone, IncidentsHookDeps,
+    MeasuredRecordKind, MeasurementAndAnalyticsSink, PostmortemExternalNoteChangeCallback,
 };
 use crate::escalation::TriggeredRecordKind;
 use crate::grouping::{
@@ -51,10 +53,12 @@ use crate::incidents_api::MAX_EPISODE_MEMBERS_PER_ADD;
 use crate::monitor_pause::apply_monitors_on_incident_create;
 use crate::paging_feed::runs::tell_runs_created;
 use crate::paging_feed::PagingFeedDeps;
+use crate::policy_runs::run_starter::RunStarterRelay;
 use crate::record_on_call::{
-    apply_incident_on_call_rules_on_change, leave_paging_to_episode, on_record_state_changed,
-    reevaluate_waiting_runs_on_record_change_with_feed, release_ai_holds_on_record_change,
-    schedule_on_call_policies_for_record,
+    alert_owners_changed, apply_incident_on_call_rules_on_change, leave_paging_to_episode,
+    on_record_state_changed, reevaluate_waiting_runs_on_record_change_with_feed,
+    release_ai_holds_on_record_change, schedule_on_call_policies_for_new_record,
+    schedule_on_call_policies_for_record, NewAlert, RecordStateChange,
 };
 use crate::rules::{
     apply_label_rules, apply_owner_rules, apply_privacy_rules, apply_runbook_rules,
@@ -72,7 +76,9 @@ use crate::state_timeline::{
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_ai::ai_rules::RuleEntity;
+use ou_ai::{AiPipelineStore, PgAiPipelinesStore};
 use ou_cache::CacheBackend;
+use ou_db_pg::creator_owner::is_creator_made_owner;
 use ou_db_pg::record_privacy::{PrivateRecordKind, ALERT as PRIV_ALERT, INCIDENT as PRIV_INCIDENT};
 use ou_db_pg::relation_id::{
     is_present, read as read_id, read_consistent, read_into_id_column, stamp,
@@ -88,13 +94,16 @@ use ou_delivery_ledger::timing as on_call_timing;
 use ou_model_hooks::column_value::to_stored_boolean;
 use ou_model_hooks::edit_entries::select_to_tell;
 use ou_model_hooks::feed::{BLUE_500, GREEN_500, RED_500};
+use ou_model_hooks::js;
 use ou_model_hooks::openstack_scoped_rules::{self, ScopedRecord, ScopedRulesMatch};
 use ou_model_hooks::owner_picks::{check_owners_picked_on_create, OwnerPicks};
 use ou_model_hooks::record_entries::RecordFeeds;
+use ou_model_hooks::record_follow_up::{self, StepsDone};
 use ou_model_hooks::service_references::check_create_for_table;
 use ou_model_hooks::state_changes::StateChange;
-use ou_model_hooks::{js, record_follow_up};
 use ou_runtime::app_metrics::notification::{self, TriggerType};
+use ou_workers::executors::monitor_status_follow_up::STATUS_DECIDED_BY_CHECK_OF;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::HashSet;
@@ -183,6 +192,7 @@ pub(super) fn register(
             project_llm: deps.project_llm.clone(),
             feeds: deps.feeds(),
             cache: deps.cache.clone(),
+            run_starter: deps.run_starter.clone(),
             analytics: Arc::clone(&deps.measurement_and_analytics_sink),
             postmortem_external_note_change: deps.postmortem_external_note_change.clone(),
         };
@@ -206,6 +216,7 @@ pub(super) fn register(
             postgres: deps.postgres.clone(),
             feeds: deps.feeds(),
             cache: deps.cache.clone(),
+            run_starter: deps.run_starter.clone(),
         };
         registry.register(episode.names().table, Arc::new(hooks))?;
         registry.register(
@@ -809,6 +820,8 @@ pub(super) struct RecordHooks {
     feeds: RecordFeeds,
     /// Shared cache for remembering failed initial on-call run feed entries.
     cache: Option<Arc<dyn CacheBackend>>,
+    /// What pages the first level of the on-call runs a record starts.
+    run_starter: RunStarterRelay,
     /// Live measurement recomputation & ClickHouse analytics sink (`A4-T2-04`).
     analytics: Arc<dyn MeasurementAndAnalyticsSink>,
     /// What merges a postmortem note written outside its editor into the postmortem as people are
@@ -896,7 +909,8 @@ pub(super) async fn opening_monitor_type(
 pub(super) const MAX_ALERTS_PER_INCIDENT_LINK_ACTION: usize = 50;
 
 /// Validated alert-linking instructions carried from `Incident.on_before_create` to `on_create_success`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct CarriedIncidentAlerts {
     alert_ids_to_link: Vec<String>,
     acknowledged_alert_state_id: Option<String>,

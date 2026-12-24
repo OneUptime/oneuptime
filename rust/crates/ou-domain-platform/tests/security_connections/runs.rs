@@ -7,8 +7,11 @@ use crate::support::{
     SECOPS_TOKEN,
 };
 use chrono::{DateTime, Duration, Utc};
+use ou_domain_platform::security_connections::platform_health::SCHEDULER_JOB;
 use ou_domain_platform::security_connections::run::{RunOptions, RunType};
-use ou_domain_platform::security_connections::run_executor::{NotQueued, RunRequest, TickSummary};
+use ou_domain_platform::security_connections::run_executor::{
+    NotQueued, RunRequest, TickSummary, RUN_JOB,
+};
 use ou_domain_platform::security_connections::SecurityConnections;
 use ou_domain_platform::security_detection::SecurityDetectionAndOpsExecutor;
 use ou_security_connectors::iso;
@@ -527,6 +530,42 @@ async fn a_google_secops_poll_imports_its_detections_once_and_moves_on() -> Test
     Ok(())
 }
 
+/// From the schedule to the stored events, each job as the queue holds it (#17444).
+#[tokio::test]
+async fn a_connection_that_is_due_has_its_events_after_the_worker_ran() -> TestResult {
+    let server = ou_testkit::or_skip!(server().await?);
+    let connection = server.connect_okta().await?;
+    let api = okta(vec![okta_event("A1", minutes_ago(10))]);
+    let worker = server.worker(&api).await?;
+
+    let scheduled = json!({ "jobName": SCHEDULER_JOB, "isScheduledRun": true, "data": {} });
+    let polled = worker.run_alone(&scheduled).await?;
+    let queued = server.runs(connection).await?;
+    assert_eq!(queued.len(), 1, "{polled:?}");
+    assert_eq!(text(&queued[0], "status"), "queued");
+
+    let run = text(&queued[0], "_id");
+    assert_eq!(
+        worker.run(RUN_JOB).await?,
+        [Ok(format!(
+            "Carried out the security event connection run {run}"
+        ))]
+    );
+    let events = server.events().await?;
+    let [event] = events.as_slice() else {
+        return Err(format!("{} events", events.len()).into());
+    };
+    assert_eq!(text(event, "eventUid"), "A1");
+    let runs = server.runs(connection).await?;
+    assert_eq!(runs.len(), 1);
+    assert_eq!(text(&runs[0], "status"), "success");
+    assert_eq!(runs[0]["result"]["ingestedCount"], json!(1));
+    let row = server.connection(connection).await?;
+    assert_eq!(row["lastError"], Value::Null);
+    assert!(moment(&row, "lastSuccessfulPollAt")? > minutes_ago(5));
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_connection_whose_settings_no_longer_pass_fails_its_runs_and_keeps_its_place(
 ) -> TestResult {
@@ -548,18 +587,18 @@ async fn a_connection_whose_settings_no_longer_pass_fails_its_runs_and_keeps_its
     let executor = SecurityDetectionAndOpsExecutor::new(server.deps.clone());
     let carry_out = async |name: &str, payload: Value, attempt: i32| {
         let spec = find_job_spec(name, false).ok_or("no such job")?;
-        let context = WorkerJobContext::new(name, QueueName::Worker, payload, JobDeadline::none())
+        let entry = json!({ "jobName": name, "data": payload });
+        let context = WorkerJobContext::new(name, QueueName::Worker, entry, JobDeadline::none())
             .with_attempt(attempt, 3);
         executor
             .execute(spec, &context)
             .await
             .map_err(|error| error.to_string())
     };
-    let poll = "SecurityEvents:PollSecurityEventConnections";
-    let run = "SecurityEvents:RunSecurityEventConnection";
-    assert_eq!(carry_out(poll, json!({}), 1).await?.records_processed, 1);
+    let polled = carry_out(SCHEDULER_JOB, json!({}), 1).await?;
+    assert_eq!(polled.records_processed, 1);
     let queued = server.runs(connection).await?;
-    carry_out(run, json!({ "runId": queued[0]["_id"] }), 1).await?;
+    carry_out(RUN_JOB, json!({ "runId": queued[0]["_id"] }), 1).await?;
 
     let runs = server.runs(connection).await?;
     let said = "Service account JSON must contain client_email and private_key as strings.";
@@ -572,13 +611,13 @@ async fn a_connection_whose_settings_no_longer_pass_fails_its_runs_and_keeps_its
     assert_eq!(text(&row, "cursor"), cursor);
     assert_eq!(row["lastSuccessfulPollAt"], Value::Null);
 
-    let no_run = carry_out(run, json!({ "connectionId": connection }), 1).await;
+    let no_run = carry_out(RUN_JOB, json!({ "connectionId": connection }), 1).await;
     assert_eq!(
         no_run.err().as_deref(),
         Some("job failed: A valid security event connection operation ID is required.")
     );
     // A run that ended is not done again.
-    carry_out(run, json!({ "runId": queued[0]["_id"] }), 2).await?;
+    carry_out(RUN_JOB, json!({ "runId": queued[0]["_id"] }), 2).await?;
     assert_eq!(server.runs(connection).await?, runs);
     Ok(())
 }

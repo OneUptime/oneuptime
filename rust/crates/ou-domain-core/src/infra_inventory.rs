@@ -148,7 +148,7 @@ fn parse_owner_id(owner: &InventoryOwner, raw: &str) -> Result<Uuid, DomainError
 }
 
 /// A `PgService` reading as this server is set up to read.
-fn pg_service(state: &CoreDomainState, pool: &PgPool) -> PgService {
+pub(crate) fn pg_service(state: &CoreDomainState, pool: &PgPool) -> PgService {
     build_pg_service(
         pool,
         &state.config.encryption_secret,

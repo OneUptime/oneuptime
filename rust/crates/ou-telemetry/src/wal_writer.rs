@@ -387,7 +387,12 @@ impl WalBatchWriter {
     /// Opens or recovers the underlying `LocalDiskWal` and creates a `WalBatchWriter`.
     pub fn open(config: WalBatcherConfig) -> Result<Self, WalWriterError> {
         let wal = LocalDiskWal::open(config.wal.clone())?;
-        Ok(Self {
+        Ok(Self::with_wal(config, wal))
+    }
+
+    /// Creates a `WalBatchWriter` over a log that is open.
+    pub fn with_wal(config: WalBatcherConfig, wal: LocalDiskWal) -> Self {
+        Self {
             config,
             wal: Arc::new(wal),
             state: Mutex::new(BatcherState {
@@ -406,7 +411,7 @@ impl WalBatchWriter {
             flush_observer: RwLock::new(None),
             handoff: RwLock::new(None),
             handoff_id: uuid::Uuid::new_v4().to_string(),
-        })
+        }
     }
 
     /// This writer, as a handoff names its sender: a replica refuses rows its own writer
@@ -449,12 +454,23 @@ impl WalBatchWriter {
         &self.wal
     }
 
+    /// The bytes that are in memory only: staged, or waiting for the log's next write.
+    fn in_memory_bytes(&self) -> usize {
+        let waiting = usize::try_from(self.wal.waiting_bytes()).unwrap_or(usize::MAX);
+        self.state.lock().in_memory_bytes.saturating_add(waiting)
+    }
+
+    /// The most bytes of rows the log holds in memory at once.
+    pub(crate) fn max_in_memory_bytes(&self) -> usize {
+        self.config.max_in_memory_bytes
+    }
+
     /// Returns a point-in-time snapshot of buffered memory and WAL disk usage.
     pub fn stats(&self) -> WalBatcherStats {
-        let guard = self.state.lock();
-        let in_memory_rows = guard.tables.values().map(|b| b.rows).sum();
+        let in_memory_bytes = self.in_memory_bytes();
+        let in_memory_rows = self.state.lock().tables.values().map(|b| b.rows).sum();
         WalBatcherStats {
-            in_memory_bytes: guard.in_memory_bytes,
+            in_memory_bytes,
             in_memory_rows,
             wal_disk_bytes: self.wal.buffered_bytes(),
             wal_max_bytes: self.wal.max_total_bytes(),
@@ -493,17 +509,18 @@ impl WalBatchWriter {
             return Ok(0);
         };
         let mut handed = 0usize;
-        for (segment, records) in self.wal.read_sealed_segments_sync()? {
-            for (at, record) in records.iter().enumerate() {
-                if let Err(error) = handoff.hand_off(record, &self.handoff_id).await {
-                    let kept = records.get(at..).unwrap_or_default();
-                    self.wal.rewrite_sealed_segment(segment, kept)?;
+        for (segment, records) in self.wal.read_sealed_segments().await? {
+            let mut left = records.into_iter();
+            while let Some(record) = left.next() {
+                if let Err(error) = handoff.hand_off(&record, &self.handoff_id).await {
+                    let kept = std::iter::once(record).chain(left).collect();
+                    self.wal.rewrite_sealed_segment(segment, kept).await?;
                     self.reconcile_project_pending_bytes();
                     return Err(error.into());
                 }
                 handed += 1;
             }
-            self.wal.compact_sealed_segment(segment)?;
+            self.wal.compact_sealed_segment(segment).await?;
         }
         self.reconcile_project_pending_bytes();
         Ok(handed)
@@ -606,7 +623,7 @@ impl WalBatchWriter {
     /// Returns a snapshot of WAL disk/memory utilization and per-project pending bytes
     /// for fair backpressure shedding.
     pub fn pressure_snapshot(&self) -> WalPressureSnapshot {
-        let in_memory_bytes = self.state.lock().in_memory_bytes;
+        let in_memory_bytes = self.in_memory_bytes();
         let project_pending_bytes = self.project_pending_bytes.lock().clone();
         WalPressureSnapshot {
             wal_disk_bytes: self.wal.buffered_bytes(),
@@ -629,7 +646,7 @@ impl WalBatchWriter {
 
     fn reconcile_project_pending_bytes(&self) {
         let wal_bytes = self.wal.buffered_bytes();
-        let mem_bytes = self.state.lock().in_memory_bytes as u64;
+        let mem_bytes = self.in_memory_bytes() as u64;
         let total_pending = wal_bytes.saturating_add(mem_bytes);
         let mut guard = self.project_pending_bytes.lock();
         if total_pending == 0 {
@@ -720,7 +737,7 @@ impl WalBatchWriter {
             .fold(0usize, |acc, n| acc.saturating_add(n));
 
         if self.config.durable_commit_on_accept {
-            let current_mem = self.state.lock().in_memory_bytes;
+            let current_mem = self.in_memory_bytes();
             if current_mem.saturating_add(total_incoming_bytes) > self.config.max_in_memory_bytes {
                 self.record_backpressure().await;
                 return Err(WalWriterError::Backpressure {
@@ -737,7 +754,7 @@ impl WalBatchWriter {
                 .map(|(table, payload, _)| WalRecord { table, payload })
                 .collect();
             let count = records.len();
-            if let Err(err) = self.wal.append_batch_sync(&records) {
+            if let Err(err) = self.wal.append_batch(&records).await {
                 let converted: WalWriterError = err.into();
                 if matches!(converted, WalWriterError::Backpressure { .. }) {
                     self.record_backpressure().await;
@@ -752,7 +769,7 @@ impl WalBatchWriter {
         // Non-durable batching mode: enforce atomic all-or-nothing acceptance across
         // all tables in the request. If any table hits a flush threshold, persist the
         // entire request (+ pre-existing staged prefixes of those tables) atomically via
-        // `append_batch_sync`, restoring only pre-existing prefixes on failure.
+        // `append_batch`, restoring only pre-existing prefixes on failure.
         let planned: Result<Option<PlannedBatchCommit>, WalWriterError> = {
             let mut guard = self.state.lock();
             if guard.in_memory_bytes.saturating_add(total_incoming_bytes)
@@ -831,7 +848,7 @@ impl WalBatchWriter {
 
         if let Some(PlannedBatchCommit { records, prefixes }) = planned {
             let count = records.len();
-            if let Err(err) = self.wal.append_batch_sync(&records) {
+            if let Err(err) = self.wal.append_batch(&records).await {
                 if !prefixes.is_empty() {
                     let mut guard = self.state.lock();
                     for prefix in prefixes {

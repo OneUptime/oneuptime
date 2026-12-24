@@ -1,6 +1,4 @@
 //! Wave 4D live PostgreSQL regression tests for `ou-telemetry-jobs`:
-//! - `TelemetryEntity:SyncInventoryEntities` (7 inventory tables, lowercase types, 16-hex SHA-256
-//!   entity keys, orphan deletion vs custom-field archiving, no duplicate Service/Host rows)
 //! - `TelemetryEntity:PruneStaleEntities` (Node lowercase TTL pruning, preserving `inventory` rows)
 //! - `DatabaseServer:DiscoverContainerDatabases` (real K8s pod & Docker image discovery,
 //!   zeroing `instanceCount` when pods disappear, ignoring disconnected parents)
@@ -14,8 +12,8 @@ use chrono::{DateTime, Duration, Utc};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_model_hooks::resource_rules::testing::{ruled, rules_for_every_new, took};
 use ou_telemetry_jobs::entity_jobs::{
-    compute_entity_key, compute_service_dependencies, entity_key_for_inventory_row,
-    COMPUTE_SERVICE_DEPENDENCIES_JOB, PRUNE_STALE_ENTITIES_JOB, SYNC_INVENTORY_ENTITIES_JOB,
+    compute_entity_key, compute_service_dependencies, COMPUTE_SERVICE_DEPENDENCIES_JOB,
+    PRUNE_STALE_ENTITIES_JOB,
 };
 use ou_telemetry_jobs::liveness_sweeps::{
     compute_receiving_silence_cutoff, link_apps_to_their_cloud_resources, prune_unseen_apps,
@@ -286,166 +284,50 @@ async fn run_registered(
     Ok(run_job(exec.as_ref(), job_name, JobDeadline::none()).await??)
 }
 
+/// Telemetry's items go once it no longer shows them; the copy of a record stays however long ago
+/// it was made.
 #[tokio::test]
-async fn live_sync_inventory_entities_and_prune_stale_entities() -> TestResult {
+async fn prune_takes_away_what_telemetry_no_longer_shows() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let pid = seed_project(&pool).await?;
     let d = deps(&pool);
     let mut reg = DomainExecutorRegistry::ported_only();
     register_executors(&mut reg, &d);
 
-    let net_dev_id = Uuid::new_v4();
-    let docker_host_id = Uuid::new_v4();
-    let orphan_plain_id = Uuid::new_v4();
-    let orphan_cf_id = Uuid::new_v4();
-
-    // Seed live NetworkDevice + DockerHost + a Service (which SyncInventoryEntities must NOT duplicate!).
-    write_unchecked(
-        &pool,
-        &format!(
-            r#"INSERT INTO "NetworkDevice" ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "slug", "hostname")
-               VALUES ('{net_dev_id}', NOW(), NOW(), 1, '{pid}', 'core-switch-01', 'core-switch-01', '10.0.0.1')"#,
-        ),
-    )
-    .await?;
-    write_unchecked(
-        &pool,
-        &format!(
-            r#"INSERT INTO "DockerHost" ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "slug", "hostIdentifier")
-               VALUES ('{docker_host_id}', NOW(), NOW(), 1, '{pid}', 'docker-prod-1', 'docker-prod-1', 'docker-prod-1')"#,
-        ),
-    )
-    .await?;
-    write_unchecked(
-        &pool,
-        &format!(
-            r#"INSERT INTO "Service" ("_id", "createdAt", "updatedAt", "version", "projectId", "name", "slug", "telemetryServiceName", "serviceColor")
-               VALUES ('{}', NOW(), NOW(), 1, '{pid}', 'api-gateway', 'api-gateway', 'api-gateway', '#6366f1')"#,
-            Uuid::new_v4()
-        ),
-    )
-    .await?;
-
-    // Seed two orphan inventory items (one without customFields -> deleted; one with customFields -> archived!).
-    let k_plain = entity_key_for_inventory_row(
-        &pid.to_string(),
-        "network.device",
-        &orphan_plain_id.to_string(),
-    );
-    let k_cf = entity_key_for_inventory_row(
-        &pid.to_string(),
-        "network.device",
-        &orphan_cf_id.to_string(),
-    );
-    sqlx::query(
-        r#"INSERT INTO "InventoryItem" (
-               "_id", "createdAt", "updatedAt", "version", "projectId",
-               "entityType", "entityKey", "displayName", "source",
-               "resourceType", "resourceId", "customFields",
-               "firstSeenAt", "lastSeenAt", "isArchived"
-           ) VALUES
-               ($1, NOW(), NOW(), 1, $5, 'network.device', $2, 'deleted-switch', 'inventory', 'NetworkDevice', $6, NULL, NOW(), NOW(), FALSE),
-               ($3, NOW(), NOW(), 1, $5, 'network.device', $4, 'asset-switch', 'inventory', 'NetworkDevice', $7, '{"assetTag":"SW-99"}'::jsonb, NOW(), NOW(), FALSE)"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(&k_plain)
-    .bind(Uuid::new_v4())
-    .bind(&k_cf)
-    .bind(pid)
-    .bind(orphan_plain_id)
-    .bind(orphan_cf_id)
-    .execute(&pool)
-    .await?;
-
-    let res = run_registered(&reg, SYNC_INVENTORY_ENTITIES_JOB).await?;
-    assert!(res.records_processed >= 4);
-
-    let expected_net_key =
-        entity_key_for_inventory_row(&pid.to_string(), "network.device", &net_dev_id.to_string());
-    let expected_docker_key =
-        entity_key_for_inventory_row(&pid.to_string(), "docker.host", &docker_host_id.to_string());
-
-    let net_found: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*)::bigint FROM "InventoryItem"
-           WHERE "projectId" = $1 AND "entityType" = 'network.device' AND "entityKey" = $2 AND "source" = 'inventory'"#,
-    )
-    .bind(pid)
-    .bind(&expected_net_key)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(net_found, 1);
-
-    let docker_found: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*)::bigint FROM "InventoryItem"
-           WHERE "projectId" = $1 AND "entityType" = 'docker.host' AND "entityKey" = $2 AND "source" = 'inventory'"#,
-    )
-    .bind(pid)
-    .bind(&expected_docker_key)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(docker_found, 1);
-
-    // Service must NOT be duplicated by SyncInventoryEntities!
-    let svc_inv_cnt: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*)::bigint FROM "InventoryItem"
-           WHERE "projectId" = $1 AND LOWER("entityType") = 'service'"#,
-    )
-    .bind(pid)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(svc_inv_cnt, 0);
-
-    // Plain orphan deleted; custom-field orphan archived!
-    let plain_left: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*)::bigint FROM "InventoryItem" WHERE "projectId" = $1 AND "entityKey" = $2"#,
-    )
-    .bind(pid)
-    .bind(&k_plain)
-    .fetch_one(&pool)
-    .await?;
-    assert_eq!(plain_left, 0);
-
-    let cf_archived: bool = sqlx::query_scalar(
-        r#"SELECT "isArchived" FROM "InventoryItem" WHERE "projectId" = $1 AND "entityKey" = $2"#,
-    )
-    .bind(pid)
-    .bind(&k_cf)
-    .fetch_one(&pool)
-    .await?;
-    assert!(cf_archived);
-
-    // PruneStaleEntities: deletes stale discovered lowercase `k8s.pod` (>24h), keeps fresh `k8s.pod` & `inventory` items!
-    let stale_pod_key = "1111222233334444";
     let fresh_pod_key = "5555666677778888";
-    let old_ts = Utc::now() - Duration::hours(36);
-    sqlx::query(
-        r#"INSERT INTO "InventoryItem" (
-               "_id", "createdAt", "updatedAt", "version", "projectId",
-               "entityType", "entityKey", "displayName", "source",
-               "firstSeenAt", "lastSeenAt", "coarseLastSeenAt", "isArchived"
-           ) VALUES
-               ($1, $5, $5, 1, $3, 'k8s.pod', $2, 'old-pod', 'discovered', $5, $5, $5, FALSE),
-               ($4, NOW(), NOW(), 1, $3, 'k8s.pod', $6, 'live-pod', 'discovered', NOW(), NOW(), NOW(), FALSE)"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(stale_pod_key)
-    .bind(pid)
-    .bind(Uuid::new_v4())
-    .bind(old_ts)
-    .bind(fresh_pod_key)
-    .execute(&pool)
-    .await?;
+    let copy_key = "9999000099990000";
+    let now = Utc::now();
+    let old = now - Duration::hours(36);
+    for (key, source, seen_at) in [
+        ("1111222233334444", "discovered", old),
+        (fresh_pod_key, "discovered", now),
+        (copy_key, "inventory", old),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "InventoryItem" (
+                   "version", "projectId", "entityType", "entityKey", "displayName", "source",
+                   "firstSeenAt", "lastSeenAt", "coarseLastSeenAt"
+               ) VALUES (1, $1, 'k8s.pod', $2, 'pod', $3, $4, $4, $4)"#,
+        )
+        .bind(pid)
+        .bind(key)
+        .bind(source)
+        .bind(seen_at)
+        .execute(&pool)
+        .await?;
+    }
 
     let prune_res = run_registered(&reg, PRUNE_STALE_ENTITIES_JOB).await?;
     assert_eq!(prune_res.records_processed, 1);
 
     let remaining_pods: Vec<String> = sqlx::query_scalar(
-        r#"SELECT "entityKey" FROM "InventoryItem" WHERE "projectId" = $1 AND "entityType" = 'k8s.pod'"#,
+        r#"SELECT "entityKey" FROM "InventoryItem"
+           WHERE "projectId" = $1 AND "entityType" = 'k8s.pod' ORDER BY "entityKey""#,
     )
     .bind(pid)
     .fetch_all(&pool)
     .await?;
-    assert_eq!(remaining_pods, vec![fresh_pod_key.to_string()]);
+    assert_eq!(remaining_pods, [fresh_pod_key, copy_key]);
 
     // Verify ComputeServiceDependencies executor is registered as well.
     assert!(reg
@@ -930,7 +812,7 @@ async fn executors_reject_unexpected_specs_and_service_dependencies_handles_pg_f
     register_executors(&mut reg, &base);
 
     // Routing an unexpected job spec to either executor fails cleanly.
-    let entity_spec = find_job_spec(SYNC_INVENTORY_ENTITIES_JOB, false).ok_or("entity spec")?;
+    let entity_spec = find_job_spec(PRUNE_STALE_ENTITIES_JOB, false).ok_or("entity spec")?;
     let cloud_spec = find_job_spec(CLOUD_CLEANUP_JOB, false).ok_or("cloud spec")?;
     let entity_exec = reg.resolve(entity_spec);
     let liveness_exec = reg.resolve(cloud_spec);
@@ -941,7 +823,7 @@ async fn executors_reject_unexpected_specs_and_service_dependencies_handles_pg_f
     );
     assert!(run_job(
         liveness_exec.as_ref(),
-        SYNC_INVENTORY_ENTITIES_JOB,
+        PRUNE_STALE_ENTITIES_JOB,
         JobDeadline::none()
     )
     .await?

@@ -21,12 +21,14 @@ use ou_auth::store::{IdentityStore, UserRecord};
 use ou_auth::{AuthConfig, HttpProtocol};
 use ou_cache::{CacheBackend, CacheError, PubSubBackend};
 use ou_config::{AppConfig, EnvSource};
+use ou_db_ch::ClickHouseClient;
 use ou_runtime::{RuntimeState, StartupGate};
 use ou_testkit::{service_url, TestPgDatabase};
 use percent_encoding::percent_decode_str;
 use tempfile::TempDir;
 use tower::ServiceExt;
 use url::Url;
+use uuid::Uuid;
 
 pub type TestResult<T = ()> = Result<T, Box<dyn Error + Send + Sync>>;
 
@@ -345,6 +347,88 @@ pub async fn master_admin_cookie(pool: &sqlx::PgPool, env: &EnvSource) -> TestRe
     Ok(format!("user-token={token}"))
 }
 
+/// `user`, a person signed in with the installation's key as `env` keeps it, who owns `project`,
+/// both made here: the cookie their browser sends.
+pub async fn signed_in_owner(
+    pool: &sqlx::PgPool,
+    env: &EnvSource,
+    user: Uuid,
+    project: Uuid,
+) -> TestResult<String> {
+    let team = Uuid::new_v4();
+    let email = format!("owner-{}@example.com", user.simple());
+    let store = identity_store(pool.clone());
+    store
+        .upsert_user(UserRecord {
+            id: user.to_string(),
+            email: email.clone(),
+            name: "Olive Owner".into(),
+            timezone: None,
+            clock_format: None,
+            profile_pic_id: None,
+            password_hash: String::new(),
+            password_salt: None,
+            is_password_generated: false,
+            is_email_verified: true,
+            is_blocked: false,
+            is_master_admin: false,
+            enable_two_factor_auth: false,
+            reset_password_token: None,
+            reset_password_expires_at: None,
+            magic_link_token: None,
+            magic_link_expires_at: None,
+        })
+        .await?;
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Acme', $2)"#,
+    )
+    .bind(project)
+    .bind(format!("acme-{}", project.simple()))
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug") VALUES ($1, 1, $2, 'Owners', $3)"#,
+    )
+    .bind(team)
+    .bind(project)
+    .bind(format!("owners-{}", team.simple()))
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" ("version", "projectId", "teamId", "userId", "hasAcceptedInvitation") VALUES (1, $1, $2, $3, true)"#,
+    )
+    .bind(project)
+    .bind(team)
+    .bind(user)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamPermission" ("version", "projectId", "teamId", "permission", "isBlockPermission") VALUES (1, $1, $2, 'ProjectOwner', false)"#,
+    )
+    .bind(project)
+    .bind(team)
+    .execute(pool)
+    .await?;
+    let session = store
+        .create_session(&user.to_string(), true, None, None)
+        .await?
+        .id;
+    let claims = UserSessionClaims {
+        user_id: user.to_string(),
+        email,
+        name: "Olive Owner".into(),
+        timezone: None,
+        is_master_admin: false,
+        is_global_login: true,
+        session_id: session,
+        signed_in_at: None,
+        last_active_at: None,
+    };
+    let key = ou_app::keys::token_signing_key(pool, env).await?;
+    let token = JsonWebToken::sign_user_login_token(&key, &claims, 3600, None)?;
+    Ok(format!("user-token={token}"))
+}
+
 /// Who may load the Admin Dashboard's page, read on `pool` with [`signing_key`].
 pub fn admin_access(pool: sqlx::PgPool) -> AdminPageAccess {
     AdminPageAccess::new(Arc::new(identity_store(pool)), signing_key())
@@ -507,6 +591,31 @@ pub async fn post_json(
         builder = builder.header(*name, *value);
     }
     send(router, builder.body(Body::from(body.to_string()))?).await
+}
+
+/// The rows `sql` reads, once there are `expected`.
+pub async fn rows_once(
+    clickhouse: &ClickHouseClient,
+    sql: &str,
+    expected: usize,
+) -> TestResult<Vec<serde_json::Value>> {
+    let started = std::time::Instant::now();
+    loop {
+        let read = clickhouse
+            .execute(&format!("{sql} FORMAT JSONEachRow"))
+            .await?;
+        let rows = read
+            .lines()
+            .map(serde_json::from_str)
+            .collect::<Result<Vec<serde_json::Value>, _>>()?;
+        if rows.len() >= expected {
+            return Ok(rows);
+        }
+        if started.elapsed() > LIMIT {
+            return Err(format!("{} rows of {expected}: {rows:?}", rows.len()).into());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
 /// Waits until the boot has mounted the routes.

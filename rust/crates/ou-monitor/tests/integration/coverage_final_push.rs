@@ -1,3 +1,4 @@
+use crate::snmp_traps::process_snmp_trap;
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, TimeZone, Utc};
 use fred::interfaces::KeysInterface as _;
@@ -19,7 +20,8 @@ use ou_monitor::criteria::{judge_step, JudgedMonitor, StepVerdict};
 use ou_monitor::criteria_types::monitor_type;
 use ou_monitor::edge::KnownKeys;
 use ou_monitor::evaluator::{
-    is_unmeasured_network_device_check, CoreStatusWriter, MonitorStatusWriter, PgMonitorEvaluator,
+    is_unmeasured_network_device_check, CoreStatusWriter, EvaluationError, MonitorStatusWriter,
+    PgMonitorEvaluator,
 };
 use ou_monitor::evidence_redaction::redact_urls_in_text;
 use ou_monitor::grouping::{decide_for_matched_criteria, IncomingRequestRecoveries};
@@ -47,9 +49,7 @@ use ou_monitor::js_expression::{
     build_expression_storage_map, evaluate_javascript_expression, extract_expression_references,
 };
 use ou_monitor::lock_renewal::DistributedLockRenewer;
-use ou_monitor::metric_formula::{
-    evaluate_metric_formula, promql_evaluation_times, MetricPoint, NamedMetricSeries,
-};
+use ou_monitor::metric_formula::{evaluate_metric_formula, MetricPoint, NamedMetricSeries};
 use ou_monitor::metric_zero_fill::ZeroFill;
 use ou_monitor::monitor_keys::{KeySecrets, MonitorKeys};
 use ou_monitor::monitor_log::{
@@ -83,9 +83,7 @@ use ou_monitor::server_process_watch::{find_process, ProcessFilterKind, ProcessP
 use ou_monitor::snmp_rates::{attach_interface_rates, attach_oid_rates};
 use ou_monitor::snmp_tables::{materialize_table_snapshots, merge_table_snapshots};
 use ou_monitor::snmp_transceivers::{classify_transceiver_health, merge_transceiver_snapshot};
-use ou_monitor::snmp_trap_routing::{
-    process_snmp_trap, select_trap_devices, DeviceTiers, TrapCandidateDevice,
-};
+use ou_monitor::snmp_trap_routing::{select_trap_devices, DeviceTiers, TrapCandidateDevice};
 use ou_monitor::subscription_confirmation::{
     apply_fields_to_keep, find as find_subscription_confirmation, get_fields_to_keep, has_expired,
     SubscriptionConfirmationAction, SubscriptionConfirmationProvider,
@@ -483,8 +481,6 @@ fn pure_helpers_subscription_confirmation_process_watch_unmeasured_and_agreement
             .is_err()
     );
     assert!(evaluate_metric_formula("", &[series_a], &ZeroFill::default()).is_ok());
-    let long_window = promql_evaluation_times(t0 - ChronoDuration::days(30), t0);
-    assert!(long_window.step_ms >= 60_000);
 
     // 7. Probe secret cache + request body secret replacement
     let sec_cache = MonitorSecretCache::new();
@@ -2082,6 +2078,7 @@ async fn live_pg_ch_evaluator_incoming_jobs_email_sweep_traps_syslog_and_probe_s
                 criteria_id: Some("crit-whole"),
                 root_cause: "Recovered",
                 series_resolved_explicitly: false,
+                status_is_decided: false,
             },
             &whole_recov,
         )
@@ -2295,8 +2292,8 @@ async fn live_pg_ch_evaluator_incoming_jobs_email_sweep_traps_syslog_and_probe_s
     ] {
         let _ = process_snmp_trap(&pool, Some(&ch.client), &evaluator, probe1, trap).await?;
     }
-    // Exercise SNMP trap evaluation failure warning branch (snmp_trap_routing.rs:889-896)
-    let _ = process_snmp_trap(
+    // A trap whose monitor is busy is not judged, and says so.
+    let not_judged = process_snmp_trap(
         &pool,
         None,
         &busy_eval,
@@ -2310,8 +2307,12 @@ async fn live_pg_ch_evaluator_incoming_jobs_email_sweep_traps_syslog_and_probe_s
             "varbinds": []
         }),
     )
-    .await?;
-    // Exercise is_event + per-series load_open_without_resolving (evaluator/verdict.rs:256-274)
+    .await;
+    assert!(
+        matches!(not_judged, Err(EvaluationError::Locked(_))),
+        "{not_judged:?}"
+    );
+    // A trap that names a series.
     let _ = evaluator
         .evaluate_network_device(
             &json!({

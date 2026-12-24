@@ -121,6 +121,14 @@ fn finds_placeholders_on_their_own_lines() {
     assert!(placeholders("no braces").is_empty());
 }
 
+/// As Node's search does, it takes a time in line with the text's length. One that read on to the
+/// line's end from each of these would take hours.
+#[test]
+fn a_line_of_many_placeholders_is_read_once() {
+    assert_eq!(placeholders(&"{{a}}".repeat(200_000)).len(), 200_000);
+    assert_eq!(find_each_opening(&"{{#each".repeat(200_000), 0), None);
+}
+
 #[test]
 fn writes_values_as_javascript_does() {
     assert_eq!(

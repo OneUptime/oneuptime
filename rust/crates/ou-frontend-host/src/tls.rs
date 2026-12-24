@@ -610,7 +610,31 @@ pub fn generate_self_signed_with_window(
     let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).map_err(
         failed("ECDSA P-256 key generation failed", TlsError::Certificate),
     )?;
-    let key_pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref())
+    let private_key_pem = encode_pem("PRIVATE KEY", pkcs8.as_ref());
+    self_sign_with_window(
+        &private_key_pem,
+        common_name,
+        san_entries,
+        not_before,
+        not_after,
+    )
+}
+
+/// As [`generate_self_signed_with_window`], for a key there is already: a renewed certificate.
+#[cfg(feature = "testing")]
+pub fn self_sign_with_window(
+    private_key_pem: &str,
+    common_name: &str,
+    san_entries: &[&str],
+    not_before: DateTime<Utc>,
+    not_after: DateTime<Utc>,
+) -> Result<CertificatePairPem, TlsError> {
+    let rng = SystemRandom::new();
+    let (_, pkcs8) = parse_pem_blocks(private_key_pem)
+        .into_iter()
+        .next()
+        .ok_or_else(|| TlsError::Certificate("no private key".to_string()))?;
+    let key_pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &pkcs8?)
         .map_err(failed("ECDSA P-256 key load failed", TlsError::Certificate))?;
 
     let mut serial = [0u8; 16];
@@ -698,7 +722,7 @@ pub fn generate_self_signed_with_window(
 
     Ok(CertificatePairPem {
         certificate_pem: encode_pem("CERTIFICATE", &cert_der),
-        private_key_pem: encode_pem("PRIVATE KEY", pkcs8.as_ref()),
+        private_key_pem: private_key_pem.to_string(),
     })
 }
 

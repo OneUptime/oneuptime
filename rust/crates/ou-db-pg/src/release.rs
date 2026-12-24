@@ -73,10 +73,55 @@ pub fn rust_schema_migrations() -> Vec<SqlMigration> {
             non_transactional: false,
         },
         SqlMigration {
+            timestamp: 1_809_355_300_000,
+            name: "JudgeWhatRealTimeDetectionRulesMissed".to_string(),
+            sql: include_str!(
+                "../migrations/1809355300000-JudgeWhatRealTimeDetectionRulesMissed.sql"
+            )
+            .to_string(),
+            non_transactional: false,
+        },
+        SqlMigration {
             timestamp: 1_809_356_000_000,
             name: "ChatAccountsAndWebhooksGetTheirRules".to_string(),
             sql: include_str!(
                 "../migrations/1809356000000-ChatAccountsAndWebhooksGetTheirRules.sql"
+            )
+            .to_string(),
+            non_transactional: false,
+        },
+        SqlMigration {
+            timestamp: 1_809_356_948_000,
+            name: "MarkStatusPageSubscribersAddedByTeam".to_string(),
+            sql: include_str!(
+                "../migrations/1809356948000-MarkStatusPageSubscribersAddedByTeam.sql"
+            )
+            .to_string(),
+            non_transactional: false,
+        },
+        SqlMigration {
+            timestamp: 1_809_357_012_000,
+            name: "ReadUploadedCertificateEndDatesAgain".to_string(),
+            sql: include_str!(
+                "../migrations/1809357012000-ReadUploadedCertificateEndDatesAgain.sql"
+            )
+            .to_string(),
+            non_transactional: false,
+        },
+        SqlMigration {
+            timestamp: 1_809_357_367_000,
+            name: "BindInfrastructureMonitorStepsAgain".to_string(),
+            sql: include_str!(
+                "../migrations/1809357367000-BindInfrastructureMonitorStepsAgain.sql"
+            )
+            .to_string(),
+            non_transactional: false,
+        },
+        SqlMigration {
+            timestamp: 1_809_357_600_000,
+            name: "NetworkSitesAreWorkedOutOnceAfterAnUpdate".to_string(),
+            sql: include_str!(
+                "../migrations/1809357600000-NetworkSitesAreWorkedOutOnceAfterAnUpdate.sql"
             )
             .to_string(),
             non_transactional: false,

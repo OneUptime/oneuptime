@@ -75,7 +75,7 @@ impl CountStats {
         } else {
             (self.mean, self.stddev)
         };
-        (spread.is_finite() && spread > 0.0).then(|| Distance {
+        (spread.is_finite() && spread > 0.0).then_some(Distance {
             sigmas: (count - center) / spread,
             center,
             spread,

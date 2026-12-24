@@ -5,6 +5,7 @@
 //! - `Workflow`, composed after `ou-model-hooks`' own: who may change, delete and read the
 //!   trigger keys of a workflow that runs with more than the default permissions
 //!   (`holdRunAsToItsHolders`): see [`WorkflowRunAsHooks`].
+//!   And the schedule of a saved workflow is checked.
 //!
 //! [`register_model_hooks`] registers them, with what they need ([`WorkflowHookDeps`]), into
 //! the registry the server hands every `PgService`.
@@ -19,6 +20,8 @@ use std::sync::Arc;
 use ou_db_pg::{find_table, DbError, HookRegistryError, PgHookRegistry, PgRow};
 use ou_schema_ir::PgTableDescriptor;
 use sqlx::PgPool;
+
+use schedules::WorkflowScheduleHooks;
 
 pub use notice::{ClusterKeySource, WorkflowServiceNotice};
 pub use run_as_holders::{WorkflowRunAsHooks, RUN_AS_ONE_WORKFLOW_PROBLEM};
@@ -54,7 +57,11 @@ pub fn register_model_hooks(
         Arc::new(WorkflowVariableHooks::new(deps.clone())),
     )?;
     // After `ou-model-hooks`' `WorkflowHooks`, which own the table and tidy what a write sends.
-    registry.register_additional("Workflow", Arc::new(WorkflowRunAsHooks::new()))
+    registry.register_additional("Workflow", Arc::new(WorkflowRunAsHooks::new()))?;
+    registry.register_additional(
+        "Workflow",
+        Arc::new(WorkflowScheduleHooks::new(deps.clone())),
+    )
 }
 
 /// The id a row holds in `column`.

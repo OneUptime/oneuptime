@@ -859,6 +859,7 @@ mod tests {
             output_price_per_million: 2.0,
             cache_read_price_per_million: None,
             cache_write_price_per_million: None,
+            long_prompt: None,
         }];
         assert_eq!(estimate_daily_cost_usd(&used, &own), Some(2.0));
         // Never a guess: no price, or no tokens.
