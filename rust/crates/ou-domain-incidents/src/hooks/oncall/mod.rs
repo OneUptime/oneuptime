@@ -101,6 +101,7 @@ pub(super) fn register(
         "OnCallDutyPolicySchedule",
         Arc::new(ScheduleHooks {
             postgres: deps.postgres.clone(),
+            schedules: target_hooks(RuleTargetKind::Schedule),
         }),
     )?;
     registry.register(
