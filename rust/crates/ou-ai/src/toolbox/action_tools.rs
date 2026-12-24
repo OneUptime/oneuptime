@@ -4,6 +4,7 @@ use super::*;
 use crate::agent_command::{self, AgentKind};
 use crate::agentic::ToolExecutionOutcome;
 use crate::command_switches;
+use crate::evidence_for_viewer::resource_table;
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, PgService};
 use ou_schema_ir::PgTableDescriptor;
@@ -32,7 +33,7 @@ pub(crate) fn ai_resource_type_table(resource_type: &str) -> Option<&'static str
             ou_resource_policy::AiResourceType::XcpNgPool => "XcpNgPool",
         });
     }
-    crate::resource_telemetry::find_resource_kind(resource_type).map(|k| k.table)
+    resource_table(resource_type)
 }
 
 /// Looks up a PostgreSQL table descriptor from the generated schema IR.

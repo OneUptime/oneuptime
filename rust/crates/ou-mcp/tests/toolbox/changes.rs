@@ -11,7 +11,7 @@ use crate::harness::{
 };
 
 /// A change event of `service`, or of no resource, recorded `at`.
-fn change(
+pub(crate) fn change(
     project: &str,
     service: Option<&str>,
     at: DateTime<Utc>,

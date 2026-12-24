@@ -304,7 +304,8 @@ async fn read_change_code(
     let project_id = Uuid::parse_str(read.project_id())
         .map_err(|_| ToolError::bad_data("The project is not one OneUptime knows."))?;
     let lookup = ChangeCodeLookup {
-        db: read.service,
+        // The one that can read what a connection signs in with.
+        db: commits.db().as_ref(),
         commits,
         project_id,
         props: &read.caller.props,

@@ -1,8 +1,7 @@
 //! Node/MCP-parity operational PostgreSQL read tools on [`PgClickHouseToolExecutor`] (`#16581`):
-//! `query_on_call_policies`, `get_on_call_status`, `query_on_call_pages`,
-//! `query_cloud_resource`, `query_cloud_accounts`, `query_scheduled_maintenance`,
-//! `query_status_pages`, `query_status_page_announcements`, `query_runbooks`,
-//! `query_workflows`, and `query_teams`.
+//! `query_on_call_policies`, `get_on_call_status`, `query_cloud_resource`,
+//! `query_cloud_accounts`, `query_scheduled_maintenance`, `query_status_pages`,
+//! `query_status_page_announcements`, `query_runbooks`, `query_workflows`, and `query_teams`.
 //!
 //! Every tool runs through [`PgClickHouseToolExecutor::pg_reader`], so both viewer-scoped
 //! Ask AI / Investigation Evidence calls and project-scoped autonomous investigation runs
@@ -18,13 +17,11 @@ use uuid::Uuid;
 use super::action_tools::{format_db_error, pg_table};
 use super::pg_viewer_reads::{
     is_rbac_refusal, pg_bool, pg_i64, pg_plain, pg_select_cols, pg_sort, pg_str, pg_timestamp,
-    pg_uuid,
 };
 use super::*;
 use crate::agentic::ToolExecutionOutcome;
 use crate::workflow_reads::{query_workflows, WorkflowReader, QUERY_WORKFLOWS};
 
-const TEST_PAGE_EVENT_TYPE: &str = "Test Page";
 const NO_ONE_ON_CALL: &str = "No one is on call";
 
 fn arg_skip(args: &Value) -> u64 {
@@ -729,242 +726,6 @@ impl PgClickHouseToolExecutor {
                     format!("Schedule '{name}'"),
                     fb.get(&sid.to_lowercase()),
                 )
-            })
-            .collect();
-        let n = rows.len();
-        Ok(json_outcome(json!({ "rows": rows, "count": n }), n))
-    }
-
-    /// `query_on_call_pages`: filters by policy/incident/alert/time window, excludes test pages,
-    /// enriches with notification timeline, and filters private incidents/alerts when
-    /// `shared_report_of` is set (`#16581`).
-    pub(super) async fn tool_query_on_call_pages(
-        &self,
-        args: &Value,
-    ) -> Result<ToolExecutionOutcome, String> {
-        let (service, props) = self.pg_reader();
-        let table = pg_table("OnCallDutyPolicyExecutionLog")?;
-        let limit = u32::try_from(arg_limit(args, 15, 50)).unwrap_or(15);
-        let skip = arg_skip(args);
-
-        let mut q = Map::new();
-        q.insert(
-            "projectId".to_string(),
-            json!(self.caller.project_id.to_string()),
-        );
-        q.insert(
-            "userNotificationEventType".to_string(),
-            json!({ "_type": "NotEqual", "value": TEST_PAGE_EVENT_TYPE }),
-        );
-        if let Some(pid) = arg_uuid(args, "onCallPolicyId") {
-            q.insert("onCallDutyPolicyId".to_string(), json!(pid.to_string()));
-        }
-        if let Some(iid) = arg_uuid(args, "incidentId") {
-            q.insert("triggeredByIncidentId".to_string(), json!(iid.to_string()));
-        }
-        if let Some(aid) = arg_uuid(args, "alertId") {
-            q.insert("triggeredByAlertId".to_string(), json!(aid.to_string()));
-        }
-        if arg_str(args, "startTime").is_some() || arg_str(args, "endTime").is_some() {
-            let (start, end) = ch_time_window(args, 24 * 60);
-            q.insert(
-                "createdAt".to_string(),
-                json!({ "_type": "InBetween", "startValue": start, "endValue": end }),
-            );
-        }
-
-        let person = json!({ "_id": true, "name": true, "email": true });
-        let sel = Map::from_iter([
-            ("_id".to_string(), json!(true)),
-            ("createdAt".to_string(), json!(true)),
-            ("status".to_string(), json!(true)),
-            ("statusMessage".to_string(), json!(true)),
-            ("aiHoldOutcome".to_string(), json!(true)),
-            ("lastExecutedEscalationRuleOrder".to_string(), json!(true)),
-            ("acknowledgedAt".to_string(), json!(true)),
-            ("onCallDutyPolicyId".to_string(), json!(true)),
-            ("triggeredByIncidentId".to_string(), json!(true)),
-            ("triggeredByAlertId".to_string(), json!(true)),
-            ("triggeredByWorkflowName".to_string(), json!(true)),
-            (
-                "onCallDutyPolicy".to_string(),
-                json!({ "_id": true, "name": true }),
-            ),
-            (
-                "triggeredByIncident".to_string(),
-                json!({ "_id": true, "title": true, "incidentNumber": true }),
-            ),
-            (
-                "triggeredByAlert".to_string(),
-                json!({ "_id": true, "title": true }),
-            ),
-            ("triggeredByUser".to_string(), person.clone()),
-            ("acknowledgedByUser".to_string(), person.clone()),
-        ]);
-        let sort = pg_sort("createdAt", "DESC");
-        let found = service
-            .find_by(
-                table,
-                q,
-                Some(&sel),
-                Some(&sort),
-                skip,
-                limit,
-                &props,
-                false,
-            )
-            .await
-            .map_err(|e| format_db_error("query_on_call_pages", e))?;
-
-        // Filter out private incidents/alerts other than the shared report subject (#16581).
-        let mut private_inc_ids: HashSet<Uuid> = HashSet::new();
-        let mut private_alert_ids: HashSet<Uuid> = HashSet::new();
-        if let Some(subject_id) = self.caller.shared_report_of {
-            let other_inc_ids: Vec<Uuid> = found
-                .rows
-                .iter()
-                .filter_map(|l| pg_uuid(l, "triggeredByIncidentId"))
-                .filter(|id| *id != subject_id)
-                .collect();
-            if !other_inc_ids.is_empty() {
-                let ids: Vec<Uuid> = sqlx::query_scalar(
-                    r#"SELECT "_id" FROM "Incident"
-                        WHERE "projectId" = $1 AND "_id" = ANY($2)
-                          AND "isPrivate" = TRUE AND "deletedAt" IS NULL"#,
-                )
-                .bind(self.caller.project_id)
-                .bind(&other_inc_ids)
-                .fetch_all(&self.pool)
-                .await
-                .map_err(|e| format!("query_on_call_pages privacy check failed: {e}"))?;
-                private_inc_ids.extend(ids);
-            }
-            let other_alert_ids: Vec<Uuid> = found
-                .rows
-                .iter()
-                .filter_map(|l| pg_uuid(l, "triggeredByAlertId"))
-                .filter(|id| *id != subject_id)
-                .collect();
-            if !other_alert_ids.is_empty() {
-                let ids: Vec<Uuid> = sqlx::query_scalar(
-                    r#"SELECT "_id" FROM "Alert"
-                        WHERE "projectId" = $1 AND "_id" = ANY($2)
-                          AND "isPrivate" = TRUE AND "deletedAt" IS NULL"#,
-                )
-                .bind(self.caller.project_id)
-                .bind(&other_alert_ids)
-                .fetch_all(&self.pool)
-                .await
-                .map_err(|e| format!("query_on_call_pages privacy check failed: {e}"))?;
-                private_alert_ids.extend(ids);
-            }
-        }
-        let logs: Vec<PgRow> = found
-            .rows
-            .into_iter()
-            .filter(|log| {
-                if pg_uuid(log, "triggeredByIncidentId")
-                    .is_some_and(|id| private_inc_ids.contains(&id))
-                {
-                    return false;
-                }
-                if pg_uuid(log, "triggeredByAlertId")
-                    .is_some_and(|id| private_alert_ids.contains(&id))
-                {
-                    return false;
-                }
-                true
-            })
-            .collect();
-
-        let log_ids: Vec<String> = logs.iter().filter_map(|l| pg_str(l, "_id")).collect();
-        let mut notified_by_log: HashMap<String, Vec<String>> = HashMap::new();
-        if !log_ids.is_empty() {
-            let mut tq = Map::new();
-            tq.insert(
-                "projectId".to_string(),
-                json!(self.caller.project_id.to_string()),
-            );
-            tq.insert(
-                "onCallDutyPolicyExecutionLogId".to_string(),
-                json!({ "_type": "Includes", "value": &log_ids }),
-            );
-            let tsel = Map::from_iter([
-                ("onCallDutyPolicyExecutionLogId".to_string(), json!(true)),
-                ("status".to_string(), json!(true)),
-                ("isAcknowledged".to_string(), json!(true)),
-                ("acknowledgedAt".to_string(), json!(true)),
-                ("alertSentToUser".to_string(), person),
-            ]);
-            if let Ok(tl) = service
-                .find_by(
-                    pg_table("OnCallDutyPolicyExecutionLogTimeline")?,
-                    tq,
-                    Some(&tsel),
-                    Some(&pg_sort("createdAt", "ASC")),
-                    0,
-                    500,
-                    &props,
-                    false,
-                )
-                .await
-            {
-                for step in &tl.rows {
-                    let Some(lid) = pg_str(step, "onCallDutyPolicyExecutionLogId") else {
-                        continue;
-                    };
-                    let Some(who) = person_label(step, "alertSentToUser") else {
-                        continue;
-                    };
-                    let st = pg_str(step, "status").unwrap_or_else(|| "Unknown".to_string());
-                    let ack = if pg_bool(step, "isAcknowledged") == Some(true)
-                        || pg_timestamp(step, "acknowledgedAt").is_some()
-                    {
-                        " (acknowledged)"
-                    } else {
-                        ""
-                    };
-                    notified_by_log
-                        .entry(lid.to_lowercase())
-                        .or_default()
-                        .push(format!("{who}: {st}{ack}"));
-                }
-            }
-        }
-
-        let rows: Vec<Value> = logs
-            .iter()
-            .map(|log| {
-                let id = pg_str(log, "_id").unwrap_or_default();
-                let trigger = if let Some(title) = related_str(log, "triggeredByIncident", "title")
-                {
-                    format!("Incident: {title}")
-                } else if let Some(title) = related_str(log, "triggeredByAlert", "title") {
-                    format!("Alert: {title}")
-                } else if let Some(who) = person_label(log, "triggeredByUser") {
-                    format!("Manually triggered by {who}")
-                } else {
-                    String::new()
-                };
-                let notified = notified_by_log
-                    .get(&id.to_lowercase())
-                    .map(|entries| entries.join(", "))
-                    .unwrap_or_else(|| "No individual notifications recorded".to_string());
-                json!({
-                    "id": id,
-                    "triggeredAt": pg_timestamp(log, "createdAt"),
-                    "createdAt": pg_timestamp(log, "createdAt"),
-                    "policy": related_str(log, "onCallDutyPolicy", "name"),
-                    "policyId": pg_str(log, "onCallDutyPolicyId"),
-                    "trigger": if trigger.is_empty() { Value::Null } else { json!(trigger) },
-                    "status": pg_str(log, "status"),
-                    "statusMessage": pg_str(log, "statusMessage"),
-                    "aiHoldOutcome": pg_str(log, "aiHoldOutcome"),
-                    "escalatedToRuleOrder": pg_i64(log, "lastExecutedEscalationRuleOrder"),
-                    "acknowledgedBy": person_label(log, "acknowledgedByUser"),
-                    "acknowledgedAt": pg_timestamp(log, "acknowledgedAt"),
-                    "notified": notified,
-                })
             })
             .collect();
         let n = rows.len();

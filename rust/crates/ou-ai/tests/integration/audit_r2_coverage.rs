@@ -1259,6 +1259,7 @@ async fn int_llm_connections_insight_store_fix_rules_and_resource_telemetry() ->
     .execute(&pool)
     .await?;
 
+    crate::shared_reads::install();
     let exec = ProjectScopedToolExecutor::new(pool.clone(), Some(ch_query));
     for args in [
         json!({"resourceType": "KubernetesCluster", "resourceId": k8s_id.to_string(), "signal": "metrics"}),
