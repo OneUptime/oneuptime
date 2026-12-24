@@ -447,7 +447,7 @@ pub(crate) fn gb_to_bytes(gb: f64) -> Option<u64> {
     }
 }
 
-fn mb_to_bytes(mb: f64) -> Option<u64> {
+pub(crate) fn mb_to_bytes(mb: f64) -> Option<u64> {
     if !mb.is_finite() || mb <= 0.0 {
         return None;
     }
@@ -461,7 +461,7 @@ fn mb_to_bytes(mb: f64) -> Option<u64> {
     }
 }
 
-fn resolve_project_limit(
+pub(crate) fn resolve_project_limit(
     override_val: Option<f64>,
     instance_default: Option<f64>,
     to_bytes: fn(f64) -> Option<u64>,
@@ -472,7 +472,7 @@ fn resolve_project_limit(
     instance_default.and_then(to_bytes)
 }
 
-fn tighter(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+pub(crate) fn tighter(a: Option<u64>, b: Option<u64>) -> Option<u64> {
     match (a, b) {
         (Some(x), Some(y)) => Some(x.min(y)),
         (Some(x), None) | (None, Some(x)) => Some(x),
@@ -504,7 +504,7 @@ struct ResolvedScopeSpec {
 
 /// The daily budgets in force for a project: its total across every signal,
 /// and `signal`'s own, a project admin's share held to both.
-fn resolve_project_daily(
+pub(crate) fn resolve_project_daily(
     signal: BudgetSignal,
     instance: &InstanceBudgetSettings,
     project: Option<&ProjectBudgetOverrides>,
@@ -670,7 +670,7 @@ pub(crate) fn format_budget_gb(bytes: u64) -> String {
     format!("{} GB", format_amount(bytes as f64 / BYTES_PER_GIB as f64))
 }
 
-fn format_budget_mb_per_sec(bytes: u64) -> String {
+pub(crate) fn format_budget_mb_per_sec(bytes: u64) -> String {
     format!(
         "{} MB per second",
         format_amount(bytes as f64 / BYTES_PER_MIB as f64)
@@ -822,6 +822,80 @@ fn read_signal_limits_from_row(row: &PgRow) -> StoredSignalLimits {
         }
     }
     StoredSignalLimits { by_signal }
+}
+
+/// The total across every signal in `row`.
+fn read_total_from_row(row: &PgRow) -> StoredLimitPair {
+    let value =
+        |column: &str| non_negative_finite(row.try_get::<Option<f64>, _>(column).ok().flatten());
+    StoredLimitPair {
+        daily_gb: value("total_daily"),
+        rate_mb_per_sec: value("total_rate"),
+    }
+}
+
+/// The server's settings as they are stored now.
+pub(crate) async fn read_instance_settings(
+    pool: &PgPool,
+) -> Result<InstanceBudgetSettings, sqlx::Error> {
+    let row = sqlx::query(GLOBAL_CONFIG_BUDGET_SQL)
+        .bind(GLOBAL_CONFIG_ID)
+        .fetch_optional(pool)
+        .await?;
+    let Some(row) = row else {
+        return Ok(InstanceBudgetSettings::default());
+    };
+    let text = |column: &str| row.try_get::<Option<String>, _>(column).ok().flatten();
+    Ok(InstanceBudgetSettings {
+        signals: read_signal_limits_from_row(&row),
+        total: read_total_from_row(&row),
+        warning_percent: row
+            .try_get::<Option<i32>, _>("warning_percent")
+            .ok()
+            .flatten()
+            .and_then(|v| u32::try_from(v).ok())
+            .filter(|v| (1..=99).contains(v))
+            .unwrap_or(DEFAULT_WARNING_PERCENT),
+        reset_time: text("reset_time")
+            .filter(|s| parse_reset_time(Some(s)).is_some())
+            .unwrap_or_else(|| "00:00".to_string()),
+        timezone: text("reset_timezone")
+            .filter(|s| s.trim().parse::<Tz>().is_ok())
+            .unwrap_or_else(|| "UTC".to_string()),
+    })
+}
+
+/// A project's own budgets and shares as they are stored now; none when it has none.
+pub(crate) async fn read_project_overrides(
+    pool: &PgPool,
+    project_id: Uuid,
+) -> Result<Option<ProjectBudgetOverrides>, sqlx::Error> {
+    let row = sqlx::query(PROJECT_BUDGET_SQL)
+        .bind(project_id)
+        .fetch_optional(pool)
+        .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let mut signal_shares_gb = HashMap::new();
+    for (signal, column) in [
+        (BudgetSignal::Logs, "share_logs"),
+        (BudgetSignal::Traces, "share_traces"),
+        (BudgetSignal::Metrics, "share_metrics"),
+        (BudgetSignal::Profiles, "share_profiles"),
+        (BudgetSignal::SecurityEvents, "share_security"),
+    ] {
+        let share = non_negative_finite(row.try_get::<Option<f64>, _>(column).ok().flatten());
+        if let Some(share) = share.filter(|share| *share > 0.0) {
+            signal_shares_gb.insert(signal, share);
+        }
+    }
+    let overrides = ProjectBudgetOverrides {
+        signals: read_signal_limits_from_row(&row),
+        total: read_total_from_row(&row),
+        signal_shares_gb,
+    };
+    Ok((overrides != ProjectBudgetOverrides::default()).then_some(overrides))
 }
 
 #[derive(Debug)]
@@ -1042,52 +1116,8 @@ impl PgValkeyBudgetGate {
             }
         }
 
-        let (settings, ttl) = match sqlx::query(GLOBAL_CONFIG_BUDGET_SQL)
-            .bind(GLOBAL_CONFIG_ID)
-            .fetch_optional(&self.pool)
-            .await
-        {
-            Ok(Some(row)) => {
-                let signals = read_signal_limits_from_row(&row);
-                let total = StoredLimitPair {
-                    daily_gb: non_negative_finite(
-                        row.try_get::<Option<f64>, _>("total_daily").ok().flatten(),
-                    ),
-                    rate_mb_per_sec: non_negative_finite(
-                        row.try_get::<Option<f64>, _>("total_rate").ok().flatten(),
-                    ),
-                };
-                let warning_percent = row
-                    .try_get::<Option<i32>, _>("warning_percent")
-                    .ok()
-                    .flatten()
-                    .and_then(|v| u32::try_from(v).ok())
-                    .filter(|&v| (1..=99).contains(&v))
-                    .unwrap_or(DEFAULT_WARNING_PERCENT);
-                let reset_time = row
-                    .try_get::<Option<String>, _>("reset_time")
-                    .ok()
-                    .flatten()
-                    .filter(|s| parse_reset_time(Some(s)).is_some())
-                    .unwrap_or_else(|| "00:00".to_string());
-                let timezone = row
-                    .try_get::<Option<String>, _>("reset_timezone")
-                    .ok()
-                    .flatten()
-                    .filter(|s| s.trim().parse::<Tz>().is_ok())
-                    .unwrap_or_else(|| "UTC".to_string());
-                (
-                    InstanceBudgetSettings {
-                        signals,
-                        total,
-                        warning_percent,
-                        reset_time,
-                        timezone,
-                    },
-                    BUDGET_SETTINGS_TTL,
-                )
-            }
-            Ok(None) => (InstanceBudgetSettings::default(), BUDGET_SETTINGS_TTL),
+        let (settings, ttl) = match read_instance_settings(&self.pool).await {
+            Ok(settings) => (settings, BUDGET_SETTINGS_TTL),
             Err(err) => {
                 self.log_unavailable_throttled(
                     "PgValkeyBudgetGate: could not read GlobalConfig ingestion budgets; admitting without instance defaults",
@@ -1119,49 +1149,8 @@ impl PgValkeyBudgetGate {
             return None;
         };
 
-        let (overrides, ttl) = match sqlx::query(PROJECT_BUDGET_SQL)
-            .bind(uuid)
-            .fetch_optional(&self.pool)
-            .await
-        {
-            Ok(Some(row)) => {
-                let signals = read_signal_limits_from_row(&row);
-                let total = StoredLimitPair {
-                    daily_gb: non_negative_finite(
-                        row.try_get::<Option<f64>, _>("total_daily").ok().flatten(),
-                    ),
-                    rate_mb_per_sec: non_negative_finite(
-                        row.try_get::<Option<f64>, _>("total_rate").ok().flatten(),
-                    ),
-                };
-                let mut signal_shares_gb = HashMap::new();
-                for (sig, col) in [
-                    (BudgetSignal::Logs, "share_logs"),
-                    (BudgetSignal::Traces, "share_traces"),
-                    (BudgetSignal::Metrics, "share_metrics"),
-                    (BudgetSignal::Profiles, "share_profiles"),
-                    (BudgetSignal::SecurityEvents, "share_security"),
-                ] {
-                    if let Some(v) =
-                        non_negative_finite(row.try_get::<Option<f64>, _>(col).ok().flatten())
-                    {
-                        if v > 0.0 {
-                            signal_shares_gb.insert(sig, v);
-                        }
-                    }
-                }
-                let has_any = !signals.by_signal.is_empty()
-                    || total.daily_gb.is_some()
-                    || total.rate_mb_per_sec.is_some()
-                    || !signal_shares_gb.is_empty();
-                let val = has_any.then_some(ProjectBudgetOverrides {
-                    signals,
-                    total,
-                    signal_shares_gb,
-                });
-                (val, BUDGET_SETTINGS_TTL)
-            }
-            Ok(None) => (None, BUDGET_SETTINGS_TTL),
+        let (overrides, ttl) = match read_project_overrides(&self.pool, uuid).await {
+            Ok(overrides) => (overrides, BUDGET_SETTINGS_TTL),
             Err(err) => {
                 self.log_unavailable_throttled(
                     "PgValkeyBudgetGate: could not read Project ingestion budgets; admitting without project overrides",

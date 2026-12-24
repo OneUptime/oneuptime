@@ -624,6 +624,12 @@ impl ModelHooks for ProjectHooks {
             &mut update_by,
         )
         .await?;
+        crate::project_defaults::assert_signal_shares_are_within_the_project(
+            ctx.service,
+            ctx.table,
+            &mut update_by,
+        )
+        .await?;
         let patch_snapshot = update_by.data.clone();
         let is_root = update_by.props.is_root;
         crate::project_defaults::assert_project_telemetry_retention_within_limit(

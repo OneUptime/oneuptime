@@ -818,6 +818,56 @@ async fn a_monitor_made_for_a_device_keeps_checking_it() -> TestResult {
     Ok(())
 }
 
+/// A project's admins divide what the server's admin gives it: no signal's share is more than
+/// that, as the save leaves it (#17538).
+#[tokio::test]
+async fn a_signals_share_is_within_what_its_project_is_given() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(database().await?);
+    let service = service(&pool)?;
+    let given = json!({ "logsDailyIngestionBudgetInGB": 10, "totalDailyIngestionBudgetInGB": 20 });
+    let save = |data: Value, props: InteractionProps| {
+        let service = &service;
+        async move { update(service, "Project", PROJECT, data, &props).await }
+    };
+    assert_eq!(save(given, master_admin()).await?, Ok(1));
+
+    let logs = "projectLogsDailyIngestionBudgetInGB";
+    let traces = "projectTracesDailyIngestionBudgetInGB";
+    let above = |refusal: &str| Err(DbError::BadData(refusal.to_string()));
+    assert_eq!(
+        save(json!({ logs: 50 }), owner(ADA)).await?,
+        above("This project's daily logs budget (50 GB) is more than the project's logs budget (10 GB). A signal share can only subdivide what the instance admin gives the project: set 10 GB or less, or leave it empty.")
+    );
+    assert_eq!(
+        save(json!({ traces: "25" }), owner(ADA)).await?,
+        above("This project's daily traces budget (25 GB) is more than the project's total daily budget (20 GB). A signal share can only subdivide what the instance admin gives the project: set 20 GB or less, or leave it empty.")
+    );
+    assert_eq!(
+        save(json!({ logs: 10, traces: 20 }), owner(ADA)).await?,
+        Ok(1)
+    );
+
+    // Both in one save, by the server's admin.
+    let lowered = json!({ logs: 10, "logsDailyIngestionBudgetInGB": 4 });
+    assert_eq!(
+        save(lowered, master_admin()).await?,
+        above("This project's daily logs budget (10 GB) is more than the project's logs budget (4 GB). A signal share can only subdivide what the instance admin gives the project: set 4 GB or less, or leave it empty.")
+    );
+    let raised = json!({
+        logs: 50,
+        "logsDailyIngestionBudgetInGB": 60,
+        "totalDailyIngestionBudgetInGB": null,
+    });
+    assert_eq!(save(raised, master_admin()).await?, Ok(1));
+
+    // The budget alone is lowered below a share: the share is held to it, and no later save of
+    // something else is refused for it.
+    let lowered = json!({ "logsDailyIngestionBudgetInGB": 1 });
+    assert_eq!(save(lowered, master_admin()).await?, Ok(1));
+    assert_eq!(save(json!({ "name": "Acme EU" }), owner(ADA)).await?, Ok(1));
+    Ok(())
+}
+
 /// A project's ingestion budget, or whether it publishes its usage as metrics, saved through
 /// the API applies at once to the ingest of the server that saved it
 /// (`ProjectService.onUpdateSuccess`: `clearProjectCache` and `forgetProject`), not a minute
