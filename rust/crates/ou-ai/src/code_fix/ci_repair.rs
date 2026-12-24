@@ -626,7 +626,7 @@ const REVISIONS_SQL: &str = r#"SELECT
            AND LOWER("taskContext" #>> '{ciFailureAutoRepair,headSha}') = $5), false) AS is_commit_attempted
 FROM (
   SELECT run.*, ("taskContext" #>> '{ciFailureAutoRepair,pullRequestRecordId}' = $4
-                 OR ("taskContext" #>> '{ciFailureAutoRepair,codeRepositoryId}' = $2::text
+                 OR ("taskContext" #>> '{ciFailureAutoRepair,codeRepositoryId}' = $2::uuid::text
                      AND "taskContext" #>> '{ciFailureAutoRepair,pullRequestNumber}' = $3)) IS TRUE AS is_repair
   FROM "AIRun" run
   WHERE "projectId" = $1 AND "codeRepositoryId" = $2 AND "runType" = 'CodeFix'

@@ -1250,7 +1250,7 @@ impl PgBillingStore {
     ) -> Result<u64, sqlx::Error> {
         let primary = sqlx::query(
             r#"UPDATE "Project"
-               SET "paymentProviderSubscriptionStatus" = $2,
+               SET "paymentProviderSubscriptionStatus" = $2::text,
                    "paymentFailedDate" = CASE WHEN $2 IN ('past_due', 'unpaid', 'incomplete_expired') THEN COALESCE("paymentFailedDate", $3) ELSE NULL END,
                    "paymentSuccessDate" = CASE WHEN $2 IN ('active', 'trialing') THEN $3 ELSE "paymentSuccessDate" END,
                    "updatedAt" = NOW()
@@ -1383,7 +1383,7 @@ impl PgBillingStore {
         let res = match sub.kind {
             ProjectSubscriptionKind::Plan => sqlx::query(
                 r#"UPDATE "Project"
-                   SET "paymentProviderSubscriptionStatus" = $4,
+                   SET "paymentProviderSubscriptionStatus" = $4::text,
                        "paymentFailedDate" = CASE WHEN $4 IN ('past_due', 'unpaid', 'incomplete_expired') THEN COALESCE("paymentFailedDate", $5) ELSE NULL END,
                        "paymentSuccessDate" = CASE WHEN $4 IN ('active', 'trialing') THEN $5 ELSE "paymentSuccessDate" END,
                        "updatedAt" = NOW()

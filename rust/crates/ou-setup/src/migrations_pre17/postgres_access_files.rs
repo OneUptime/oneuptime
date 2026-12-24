@@ -211,7 +211,7 @@ pub(super) async fn add_incident_sla_breached_notification_settings_for_users(
                "alertByCustomChannel", "createdByActorType"
            )
            SELECT
-               1, m."projectId", m."userId", $1,
+               1, m."projectId", m."userId", $1::text,
                true,
                COALESCE(src."alertBySMS", false),
                COALESCE(src."alertByCall", false),

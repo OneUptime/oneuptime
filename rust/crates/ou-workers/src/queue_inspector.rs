@@ -444,7 +444,7 @@ async fn list_queue_jobs(
                       "idempotency_key", "available_at", "locked_by", "last_error",
                       "created_at", "payload"
                FROM "ou_jobs"
-               WHERE "queue" = $1 AND "status" = 'running' AND $2 IS NOT NULL
+               WHERE "queue" = $1 AND "status" = 'running' AND $2::timestamptz IS NOT NULL
                ORDER BY "updated_at" DESC, "id" DESC
                LIMIT $3 OFFSET $4"#
         }
@@ -453,7 +453,7 @@ async fn list_queue_jobs(
                       "idempotency_key", "available_at", "locked_by", "last_error",
                       "created_at", "payload"
                FROM "ou_jobs"
-               WHERE "queue" = $1 AND "status" = 'completed' AND $2 IS NOT NULL
+               WHERE "queue" = $1 AND "status" = 'completed' AND $2::timestamptz IS NOT NULL
                ORDER BY "updated_at" DESC, "id" DESC
                LIMIT $3 OFFSET $4"#
         }

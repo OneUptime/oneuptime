@@ -6,7 +6,7 @@
 //! `PgService` writes that. A statement of its own that writes a record says it too, or is listed
 //! here with why it does not (#19095).
 
-use super::encrypted_columns::{is_here, items_of, sources};
+use super::sources::{compare, items_of, sources};
 use chrono::{DateTime, Utc};
 use ou_db_pg::{
     InteractionProps, PgRow, PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UserPermission,
@@ -446,25 +446,13 @@ fn every_statement_that_writes_a_record_says_who_made_it_or_is_listed() -> TestR
             found.push((place.clone(), name.to_string(), table));
         }
     }
-    let unlisted: Vec<_> = found
-        .iter()
-        .filter(|(place, name, _)| !LEFT_OUT.iter().any(|(at, of, _)| at == place && of == name))
-        .collect();
+    let (unlisted, for_nothing) = compare(&found, &LEFT_OUT);
     assert!(
         unlisted.is_empty(),
         "records written without who made them: {unlisted:#?}. Write them through PgService, or \
          write \"createdByActorType\" ('System' for what OneUptime makes by itself), or list the \
          function above with why it does not."
     );
-    let for_nothing: Vec<_> = LEFT_OUT
-        .iter()
-        .filter(|(at, ..)| is_here(at))
-        .filter(|(at, of, _)| {
-            !found
-                .iter()
-                .any(|(place, name, _)| at == place && of == name)
-        })
-        .collect();
     assert!(
         for_nothing.is_empty(),
         "listed for nothing: {for_nothing:#?}"
@@ -492,12 +480,6 @@ fn of_no_record() {
     r#"INSERT INTO "IncidentLabel" ("incidentId", "labelId") VALUES ($1, $2)"#;
     r#"INSERT INTO "{join}" ("{one}", "{other}") VALUES ($1, $2)"#;
     r#"INSERT INTO "ou_jobs" ("queue") VALUES ($1)"#;
-}
-#[cfg(test)]
-mod tests {
-    fn seed() {
-        r#"INSERT INTO "Incident" ("_id", "version") VALUES ($1, 1)"#;
-    }
 }
 "##;
     let found = |name, table: &str| (name, table.to_string());

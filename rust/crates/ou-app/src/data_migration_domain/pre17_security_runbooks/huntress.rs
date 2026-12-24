@@ -420,7 +420,7 @@ async fn insert_workflow_for_huntress_connection(
         let _ = sqlx::query(
             r#"UPDATE "Workflow"
                SET "lastWebhookRequestAt" = COALESCE($2, "lastWebhookRequestAt"),
-                   "lastWebhookError" = CASE WHEN $3 IS NOT NULL AND $4 IS NOT NULL THEN $3 ELSE "lastWebhookError" END,
+                   "lastWebhookError" = CASE WHEN $3::text IS NOT NULL AND $4::timestamptz IS NOT NULL THEN $3 ELSE "lastWebhookError" END,
                    "lastWebhookErrorAt" = CASE WHEN $3 IS NOT NULL AND $4 IS NOT NULL THEN $4 ELSE "lastWebhookErrorAt" END
                WHERE "_id" = $1"#,
         )

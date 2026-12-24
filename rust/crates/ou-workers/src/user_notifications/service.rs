@@ -228,7 +228,7 @@ impl UserNotificationService {
                    "alertByCustomChannel", "createdByActorType"
                )
                SELECT $1, NOW(), NOW(), 1,
-                      $2, $3, $4,
+                      $2, $3, $4::text,
                       TRUE, FALSE, FALSE, TRUE,
                       FALSE, FALSE, FALSE,
                       FALSE, FALSE, FALSE,
@@ -370,7 +370,7 @@ impl UserNotificationService {
                    "alertByCustomChannel", "createdByActorType"
                )
                SELECT $1, NOW(), NOW(), 1,
-                      $2, $3, $4,
+                      $2, $3, $4::text,
                       TRUE, FALSE, FALSE, FALSE,
                       FALSE, FALSE, FALSE,
                       FALSE, FALSE, FALSE,

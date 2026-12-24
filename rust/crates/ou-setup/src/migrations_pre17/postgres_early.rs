@@ -287,7 +287,7 @@ async fn seed_default_user_notification_settings(pool: &PgPool) -> Result<(), St
                    "alertBySlack", "alertByMicrosoftTeams", "alertByMattermost",
                    "alertByCustomChannel", "createdByActorType"
                )
-               SELECT 1, m."projectId", m."userId", $1,
+               SELECT 1, m."projectId", m."userId", $1::text,
                       TRUE, FALSE, FALSE, $2,
                       FALSE, FALSE, FALSE,
                       FALSE, FALSE, FALSE,

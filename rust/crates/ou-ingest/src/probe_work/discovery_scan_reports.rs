@@ -58,7 +58,7 @@ impl PgProbeWorkStore {
         let written = sqlx::query(
             r#"UPDATE "NetworkDeviceDiscoveryScan"
                SET "discoveredDevices" = COALESCE($3, CASE WHEN "statusMessage" IS DISTINCT FROM $4 THEN "discoveredDevices" END),
-                   "respondedHostCount" = COALESCE(CASE WHEN "isSnmpEnabled" THEN $5 ELSE $6 END,
+                   "respondedHostCount" = COALESCE(CASE WHEN "isSnmpEnabled" THEN $5::int4 ELSE $6 END,
                                                    CASE WHEN "statusMessage" IS DISTINCT FROM $4 THEN "respondedHostCount" END),
                    "scannedHostCount" = COALESCE($7, CASE WHEN "statusMessage" IS DISTINCT FROM $4 THEN "scannedHostCount" END),
                    "statusMessage" = COALESCE($8, NULLIF("statusMessage", $4)),
@@ -73,7 +73,7 @@ impl PgProbeWorkStore {
                WHERE "_id" = $1
                  AND "probeId" = $2
                  AND "deletedAt" IS NULL
-                 AND ("status" = 'In Progress' OR ($9 IS NOT NULL AND "status" <> 'Pending'))"#,
+                 AND ("status" = 'In Progress' OR ($9::text IS NOT NULL AND "status" <> 'Pending'))"#,
         )
         .bind(scan_id)
         .bind(probe_id)

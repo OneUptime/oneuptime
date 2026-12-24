@@ -997,7 +997,7 @@ async fn settle_move_on_in_flight(
                "version" = "version" + 1
            WHERE "_id" = $1
              AND "status" = 'Executing'
-             AND date_trunc('milliseconds', "lastEscalationRuleExecutedAt") = date_trunc('milliseconds', $2)
+             AND date_trunc('milliseconds', "lastEscalationRuleExecutedAt") = date_trunc('milliseconds', $2::timestamptz)
              AND "lastExecutedEscalationRuleId" IS NOT DISTINCT FROM $4
              AND ($5::int4 IS NULL OR "onCallPolicyExecutionRepeatCount" = $5)
              AND "deletedAt" IS NULL"#,

@@ -41,7 +41,7 @@ pub(super) async fn give_source_once(
         let given = sqlx::query(
             r#"INSERT INTO "SecurityTelemetrySource"
                    ("version", "projectId", "kind", "isEnabled", "cursor", "createdByActorType")
-               SELECT 1, p."_id", $2, true, $3, 'System'
+               SELECT 1, p."_id", $2::text, true, $3, 'System'
                FROM "Project" p
                WHERE p."createdAt" >= $1 AND p."deletedAt" IS NULL
                  AND EXISTS (SELECT 1 FROM "SecurityTelemetrySource" s

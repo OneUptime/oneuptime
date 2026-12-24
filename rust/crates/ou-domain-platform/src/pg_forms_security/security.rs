@@ -1222,7 +1222,7 @@ impl PgPlatformStore {
                )
                VALUES (
                    $1, $2, $3, $4,
-                   $5, CASE WHEN $5 IS NOT NULL THEN now() END,
+                   $5::text, CASE WHEN $5 IS NOT NULL THEN now() END,
                    $6, $7,
                    CASE WHEN $5 IS NULL THEN now() END,
                    $8,
@@ -1298,7 +1298,7 @@ impl PgPlatformStore {
                 r#"UPDATE "SecurityBlocklistFeed"
                    SET "lastFetchedAt" = $2,
                        "usualFetchIntervalInSeconds" = CASE
-                           WHEN $3 IS NULL THEN "usualFetchIntervalInSeconds"
+                           WHEN $3::int4 IS NULL THEN "usualFetchIntervalInSeconds"
                            WHEN "usualFetchIntervalInSeconds" IS NULL THEN $3
                            ELSE (("usualFetchIntervalInSeconds" * 3 + $3) / 4)::integer
                        END,

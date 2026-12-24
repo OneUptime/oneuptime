@@ -4,12 +4,10 @@
 
 use std::collections::BTreeSet;
 use std::error::Error;
-use std::path::{Path, PathBuf};
 
 use ou_schema_ir::{find_pg_table, PgTableDescriptor};
 
-/// The Enterprise crates, which are not in every checkout.
-const ENTERPRISE: &str = "../ee/Rust";
+use super::sources::{compare, items_of, sources};
 
 /// The functions and constants that hold such a statement and encrypt nothing: the file, the name,
 /// and why that is right.
@@ -45,42 +43,6 @@ const LISTED: [(&str, &str, &str); 6] = [
         "moves what an older release stored, which CredentialsAtRest:EncryptInPlace encrypts later",
     ),
 ];
-
-/// The function or constant that begins on `line`.
-fn item_on(line: &str) -> Option<&str> {
-    let mut words = line
-        .split_whitespace()
-        .skip_while(|word| word.starts_with("pub") || *word == "async" || word.ends_with(')'));
-    if !matches!(words.next()?, "fn" | "const" | "static") {
-        return None;
-    }
-    words
-        .find(|word| !matches!(*word, "fn" | "async"))?
-        .split(['(', '<', ':'])
-        .next()
-}
-
-/// The functions and constants of a source file, each with its code on one line, without what its
-/// comments say. A file ends with its tests.
-pub(super) fn items_of(source: &str) -> Vec<(&str, String)> {
-    let mut items: Vec<(&str, String)> = Vec::new();
-    let mut before = "";
-    for line in source.lines() {
-        if before.trim() == "#[cfg(test)]" && line.contains("mod ") && line.ends_with('{') {
-            break;
-        }
-        before = line;
-        if let Some(name) = item_on(line) {
-            items.push((name, String::new()));
-        }
-        if let Some((_, code)) = items.last_mut() {
-            let line = line.split("// ").next().unwrap_or_default();
-            code.push_str(line.replace("\\\"", "\"").trim());
-            code.push(' ');
-        }
-    }
-    items
-}
 
 /// The entries of the list that `sql` begins with: it ends with its closing parenthesis, or where
 /// the next part of the statement begins.
@@ -173,57 +135,6 @@ fn written_as_it_came(source: &str) -> Vec<(&str, BTreeSet<String>)> {
         .collect()
 }
 
-/// The source files below `dir` but those of tests.
-fn source_files(dir: &Path, files: &mut Vec<PathBuf>) -> std::io::Result<()> {
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        let (path, name) = (entry.path(), entry.file_name());
-        let name = name.to_string_lossy();
-        let of = name.strip_suffix(".rs").unwrap_or(&name);
-        if matches!(of, "tests" | "testing") || of.ends_with("_tests") || of.ends_with("_testing") {
-            continue;
-        }
-        if path.is_dir() {
-            source_files(&path, files)?;
-        } else if name.ends_with(".rs") {
-            files.push(path);
-        }
-    }
-    Ok(())
-}
-
-fn workspace() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
-/// Whether this checkout has `place`.
-pub(super) fn is_here(place: &str) -> bool {
-    !place.starts_with(ENTERPRISE) || workspace().join(ENTERPRISE).is_dir()
-}
-
-/// The source files of the product without its tests: where each is, and what it says.
-pub(super) fn sources() -> Result<Vec<(String, String)>, Box<dyn Error>> {
-    let workspace = workspace();
-    let mut files = Vec::new();
-    for top in ["crates", "bins", ENTERPRISE] {
-        if !is_here(top) {
-            continue;
-        }
-        for entry in std::fs::read_dir(workspace.join(top))? {
-            let src = entry?.path().join("src");
-            if src.is_dir() {
-                source_files(&src, &mut files)?;
-            }
-        }
-    }
-    let mut sources = Vec::new();
-    for file in &files {
-        let place = file.strip_prefix(&workspace)?.to_string_lossy();
-        sources.push((place.replace('\\', "/"), std::fs::read_to_string(file)?));
-    }
-    Ok(sources)
-}
-
 #[test]
 fn no_statement_writes_an_encrypted_column_as_it_came_unlisted() -> Result<(), Box<dyn Error>> {
     let mut found = Vec::new();
@@ -232,24 +143,12 @@ fn no_statement_writes_an_encrypted_column_as_it_came_unlisted() -> Result<(), B
             found.push((place.clone(), name.to_string(), columns));
         }
     }
-    let unlisted: Vec<_> = found
-        .iter()
-        .filter(|(place, name, _)| !LISTED.iter().any(|(at, of, _)| at == place && of == name))
-        .collect();
+    let (unlisted, for_nothing) = compare(&found, &LISTED);
     assert!(
         unlisted.is_empty(),
         "encrypted columns written past PgService: {unlisted:#?}. Write them through it, or \
          encrypt the value (ou_crypto::encrypt), or list the function above with why it need not."
     );
-    let for_nothing: Vec<_> = LISTED
-        .iter()
-        .filter(|(at, ..)| is_here(at))
-        .filter(|(at, of, _)| {
-            !found
-                .iter()
-                .any(|(place, name, _)| at == place && of == name)
-        })
-        .collect();
     assert!(
         for_nothing.is_empty(),
         "listed for nothing: {for_nothing:#?}"
@@ -278,10 +177,6 @@ fn a_statement_that_writes_an_encrypted_column_as_it_came_is_found() {
         }
         fn another_column() {
             query(r#"UPDATE "WorkflowLog" SET "logs" = "triggerValues" WHERE "_id" = $1"#)
-        }
-        #[cfg(test)]
-        mod tests {
-            const PLAIN: &str = r#"UPDATE "WorkflowLog" SET "triggerValues" = $1"#;
         }
     "##;
     let found: Vec<(&str, Vec<String>)> = written_as_it_came(source)

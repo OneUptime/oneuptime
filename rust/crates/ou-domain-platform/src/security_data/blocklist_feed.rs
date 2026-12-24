@@ -678,7 +678,7 @@ async fn record_blocklist_feed_fetch_audit(
                    "lastFetchSourceIp" = COALESCE($3, "lastFetchSourceIp"),
                    "lastFetchUserAgent" = COALESCE($4, "lastFetchUserAgent"),
                    "usualFetchIntervalInSeconds" = CASE
-                       WHEN $5 IS NULL THEN "usualFetchIntervalInSeconds"
+                       WHEN $5::int4 IS NULL THEN "usualFetchIntervalInSeconds"
                        WHEN "usualFetchIntervalInSeconds" IS NULL THEN $5
                        ELSE (("usualFetchIntervalInSeconds" * 3 + $5) / 4)::integer
                    END,

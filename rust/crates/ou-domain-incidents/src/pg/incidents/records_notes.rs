@@ -372,8 +372,8 @@ impl PgIncidentsStore {
                    "isVisibleOnStatusPage", "isScopedToStatusPages", "statusPagesNotifiedOnCreation",
                    "isPrivate", "version", "createdByActorType", "createdAt", "updatedAt")
                VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7, (SELECT x."incidentSeverityId"
-                   FROM "Incident" x WHERE x."_id" = $1)), $8, $9, COALESCE($10, $17), $11, $12,
-                   $13, $14, $15, $16, 1, '{SYSTEM}', $17, $17)
+                   FROM "Incident" x WHERE x."_id" = $1)), $8, $9, COALESCE($10, $17::timestamptz),
+                   $11, $12, $13, $14, $15, $16, 1, '{SYSTEM}', $17, $17)
                ON CONFLICT ("_id") DO UPDATE SET "title" = EXCLUDED."title",
                    "description" = EXCLUDED."description",
                    "currentIncidentStateId" = EXCLUDED."currentIncidentStateId",

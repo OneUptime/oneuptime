@@ -413,7 +413,7 @@ pub async fn ensure_notice_setting(
                "alertByTelegram", "alertByWebhook", "alertBySlack", "alertByMicrosoftTeams",
                "alertByMattermost", "alertByCustomChannel", "createdByActorType"
            )
-           SELECT $1, NOW(), NOW(), 1, $2, $3, $4,
+           SELECT $1, NOW(), NOW(), 1, $2, $3, $4::text,
                   TRUE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, $5, $6, $7, FALSE, 'System'
            WHERE NOT EXISTS (
                SELECT 1 FROM "UserNotificationSetting"

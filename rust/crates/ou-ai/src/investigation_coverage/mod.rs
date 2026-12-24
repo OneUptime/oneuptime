@@ -290,7 +290,7 @@ impl<'p> Newcomer<'p> {
                              NULLIF(a."seriesFingerprint", '') IS NOT DISTINCT FROM $6
                              AS "isOfSeries") signal
                 CROSS JOIN LATERAL (
-                      SELECT COALESCE(r."coveredAlertIds", '[]'::jsonb) ? $2::text
+                      SELECT COALESCE(r."coveredAlertIds", '[]'::jsonb) ? $2::uuid::text
                              AS "coversIt") covered
                 WHERE r."projectId" = $1 AND r."runType" = 'Investigation'
                   AND r."status" IN ('Queued', 'Running') AND r."deletedAt" IS NULL

@@ -523,7 +523,7 @@ impl PgCoreStore {
             sqlx::query(
                 r#"INSERT INTO "UserTwoFactorBackupCode" ("_id", "userId", "codeHash", "version",
                    "createdByActorType", "createdAt", "updatedAt")
-                   SELECT $1, $2, $3, 1, $4, $5, $5 WHERE NOT EXISTS (SELECT 1 FROM
+                   SELECT $1, $2, $3::text, 1, $4, $5, $5 WHERE NOT EXISTS (SELECT 1 FROM
                    "UserTwoFactorBackupCode" WHERE "userId" = $2 AND "codeHash" = $3
                    AND "usedAt" IS NULL AND "deletedAt" IS NULL)"#,
             )

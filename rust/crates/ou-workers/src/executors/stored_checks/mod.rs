@@ -497,7 +497,7 @@ pub(super) async fn mark_table_done(
         r#"INSERT INTO "DataMigrations"
                ("_id", "createdAt", "updatedAt", "version", "name", "executed", "executedAt",
                "createdByActorType")
-           SELECT $1, NOW(), NOW(), 1, $2, TRUE, NOW(), 'System'
+           SELECT $1, NOW(), NOW(), 1, $2::text, TRUE, NOW(), 'System'
            WHERE NOT EXISTS (
                SELECT 1 FROM "DataMigrations"
                WHERE "name" = $2 AND "executed" = TRUE AND "deletedAt" IS NULL

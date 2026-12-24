@@ -121,7 +121,7 @@ pub(crate) async fn add_security_case_notification_settings_for_members(
                    "version", "projectId", "userId", "eventType",
                    "alertByEmail", "alertByPush", "createdByActorType"
                )
-               SELECT 1, m."projectId", m."userId", $1, true, true, 'System'
+               SELECT 1, m."projectId", m."userId", $1::text, true, true, 'System'
                FROM (
                    SELECT DISTINCT tm."projectId", tm."userId"
                    FROM "TeamMember" tm
