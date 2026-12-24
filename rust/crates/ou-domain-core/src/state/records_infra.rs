@@ -228,6 +228,15 @@ pub struct MonitorTemplateChangeRecord {
     /// The policy's name when the change was made.
     #[serde(default)]
     pub network_alert_policy_name: Option<String>,
+    /// Whether the auto-import rule uses the template now.
+    #[serde(default)]
+    pub is_auto_import_rule_pointed: bool,
+    /// How many monitors of the rule's devices are not on the template, which left the rule as it was.
+    #[serde(default)]
+    pub auto_import_rule_monitors_left_count: Option<u64>,
+    /// Why the rule could not be pointed at the template.
+    #[serde(default)]
+    pub auto_import_rule_error: Option<String>,
     /// Prior change UUID when this row is a retry.
     #[serde(default)]
     pub retry_of_change_id: Option<String>,
