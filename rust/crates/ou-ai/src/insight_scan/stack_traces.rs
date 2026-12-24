@@ -563,7 +563,7 @@ impl StackTraceEvidence {
 }
 
 /// The detector (Node's `ExceptionMissingStackTraceDetector`), run by the Exceptions product's
-/// AI. Postgres only.
+/// AI. Postgres only. What was merged into another exception counts on that one.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ExceptionMissingStackTraceDetector;
 
@@ -586,6 +586,8 @@ impl InsightDetector for ExceptionMissingStackTraceDetector {
                FROM "TelemetryException"
                WHERE "projectId" = $1
                  AND "deletedAt" IS NULL
+                 AND "mergedIntoTelemetryExceptionId" IS NULL
+                 AND "formerFingerprintOfTelemetryExceptionId" IS NULL
                  AND "lastSeenAt" >= $2
                  AND "isResolved" = FALSE
                  AND "isArchived" = FALSE
@@ -712,7 +714,9 @@ async fn count_with_stack_trace(
     sqlx::query_scalar::<_, i64>(
         r#"SELECT COUNT(*) FROM "TelemetryException"
            WHERE "projectId" = $1 AND "primaryEntityId" = $2 AND "lastSeenAt" >= $3
-             AND "stackTrace" <> '' AND "deletedAt" IS NULL"#,
+             AND "stackTrace" <> '' AND "deletedAt" IS NULL
+             AND "mergedIntoTelemetryExceptionId" IS NULL
+             AND "formerFingerprintOfTelemetryExceptionId" IS NULL"#,
     )
     .bind(ctx.project_id)
     .bind(service_id)
