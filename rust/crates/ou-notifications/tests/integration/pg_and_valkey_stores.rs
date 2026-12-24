@@ -162,7 +162,7 @@ async fn pg_whatsapp_status_store_tracks_monotonic_transitions_and_queued_sends(
         ou_notifications::WhatsAppStatusMoved {
             from: Some(WhatsAppDeliveryStatus::Delivered),
             project_id: Some(project_id),
-            is_on_call_page: false,
+            page: None,
             created_at: moved.created_at,
         }
     );
