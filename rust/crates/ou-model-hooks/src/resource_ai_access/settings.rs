@@ -273,6 +273,11 @@ pub fn writes_a_setting(place: Place, data: &PgRow) -> bool {
         .any(|key| data.contains_key(*key))
 }
 
+/// Whether `written` turns Fixes on, in whichever mode (`doesTurnFixesOn`).
+pub(super) fn turns_fixes_on(written: &PgRow) -> bool {
+    FixesMode::read_stored(written.get(FIXES_MODE)) != FixesMode::Disabled
+}
+
 /// Whether an update of `place` is one these rules check.
 pub fn writes_ai_access(place: Place, data: &PgRow) -> bool {
     writes_a_setting(place, data)

@@ -5,6 +5,7 @@ use super::*;
 use crate::agent_ai_settings::{AgentInPlace, Allowed, Line, Settled};
 use ou_db_pg::{announce_update, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_model_hooks::feed::{create_feed_item, FeedItem};
+use ou_model_hooks::resource_ai_access::fix_again::{decide_again, Cause, FixTarget};
 use ou_model_hooks::resource_ai_access::settings::{FixesMode, Place};
 use sqlx::AssertSqlSafe;
 
@@ -160,7 +161,31 @@ impl PgRunbookStore {
         .filter_map(|(column, is_new)| is_new.then_some(column))
         .collect();
         announce_update(table, &[found.id], &changed).await;
+        if now.fixes != before.fixes && now.fixes != FixesMode::Disabled {
+            let target = FixTarget::in_place(place, found.id);
+            decide_again(&self.pool, found.project_id, Cause::FixesTurnedOn(target)).await;
+        }
         Ok(true)
+    }
+
+    /// Has OneUptime AI decide again how to fix what waited for the agent `agent_id` in its
+    /// `place`, now that it is connected (`decideAgainOnceConnected`). Nothing waits for one whose
+    /// place OneUptime has not seen yet.
+    ///
+    /// Never an error: the agent is registered, or its check-in taken, by the time this runs.
+    pub(crate) async fn agent_connected(&self, place: Place, agent_id: Uuid) {
+        match self.agent_in_place(place, agent_id).await {
+            Ok(Some(found)) => {
+                let target = FixTarget::in_place(place, found.id);
+                decide_again(&self.pool, found.project_id, Cause::AgentConnected(target)).await;
+            }
+            Ok(None) => {}
+            Err(error) => tracing::error!(
+                %agent_id,
+                %error,
+                "could not have OneUptime AI decide again about what waited for an AI agent"
+            ),
+        }
     }
 
     /// Adds `line` to the feed of a place. Best-effort, like every feed.

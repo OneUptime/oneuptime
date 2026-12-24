@@ -17,7 +17,7 @@ use crate::feed::{
 };
 use crate::js;
 use crate::resource_ai_access::settings::{AccessChange, Place, Teller};
-use crate::resource_ai_access::{cleanup, settings, AiResourceType};
+use crate::resource_ai_access::{cleanup, fix_again, settings, AiResourceType};
 use async_trait::async_trait;
 use ou_db_pg::{
     relation_id, CarryForward, CreateBy, DbError, DeleteBy, HookContext, ModelHooks, OnCreate,
@@ -25,6 +25,7 @@ use ou_db_pg::{
 };
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use serde_json::{Map, Value};
+use sqlx::PgPool;
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
@@ -45,10 +46,15 @@ pub(crate) const CLOUD_ACCOUNT_FEED: FeedTable = FeedTable {
     event_type_column: "cloudAccountFeedEventType",
 };
 
+/// An account of whichever cloud: they all have the same settings.
+const ANY_CLOUD: Place = Place::Resource(AiResourceType::AwsAccount);
+
 /// The hooks of `CloudAccount`.
 #[derive(Debug, Clone)]
 pub struct CloudAccountHooks {
     dashboard_url: DashboardUrl,
+    /// Where what waited for an account's Fixes is queued.
+    postgres: Option<PgPool>,
 }
 
 /// What an update found before it wrote: handed to its success hook.
@@ -66,9 +72,13 @@ fn kind_of(row: &PgRow) -> Option<AiResourceType> {
 }
 
 impl CloudAccountHooks {
-    /// The hooks, linking to the dashboard at `dashboard_url`.
-    pub fn new(dashboard_url: DashboardUrl) -> Self {
-        Self { dashboard_url }
+    /// The hooks, linking to the dashboard at `dashboard_url`; `postgres` is where a write that
+    /// turns an account's Fixes on queues what waited for them.
+    pub fn new(dashboard_url: DashboardUrl, postgres: Option<PgPool>) -> Self {
+        Self {
+            dashboard_url,
+            postgres,
+        }
     }
 
     /// "[AWS account prod](...)": its cloud's noun and its name, or its id without one
@@ -296,9 +306,7 @@ impl ModelHooks for CloudAccountHooks {
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
         let data = &update_by.data;
-        // Every cloud's accounts have the same settings.
-        let of_any_cloud = Place::Resource(AiResourceType::AwsAccount);
-        if !settings::writes_ai_access(of_any_cloud, data) && !data.contains_key(LOG_READS) {
+        if !settings::writes_ai_access(ANY_CLOUD, data) && !data.contains_key(LOG_READS) {
             return Ok(OnUpdate::new(update_by));
         }
         settings::refuse_server_only(&update_by)?;
@@ -352,6 +360,13 @@ impl ModelHooks for CloudAccountHooks {
         on_update: &mut OnUpdate,
         updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
+        fix_again::after_settings_were_written(
+            self.postgres.as_ref(),
+            ANY_CLOUD,
+            &on_update.update_by.data,
+            updated_ids,
+        )
+        .await;
         let Some(write) = on_update.carry_forward.get::<AccountWrite>() else {
             return Ok(());
         };
