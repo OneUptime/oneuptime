@@ -7,12 +7,14 @@
 //! and [`crate::source_maps`].
 
 mod attributes_facets;
+mod charts;
 mod logs;
 mod metrics_exceptions_profiles;
 mod resource_facets;
 mod traces_llm;
 
 use attributes_facets::*;
+use charts::*;
 use logs::*;
 use metrics_exceptions_profiles::*;
 use resource_facets::*;
@@ -63,13 +65,13 @@ pub(super) use axum::routing::{get, post};
 pub(super) use axum::{Json, Router};
 pub(super) use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 pub(super) use ou_db_ch::{
-    all_mutable_metric_names, any_kept_out_of_plan, append_attribute_filters, bare_identifier,
-    escape_ilike_pattern, format_clickhouse_datetime, format_clickhouse_datetime64,
-    is_mutable_metric_name, parse_datetime_value, rows_with_attribute,
-    validate_and_canonicalize_timezone, ChParamType, FindRequest, ParamOptions, QuerySettings,
-    SortOrder, Statement, StatementGenerator, MAX_WILDCARD_PATTERNS,
+    all_mutable_metric_names, any_kept_out_of_plan, append_attribute_filters, escape_ilike_pattern,
+    format_clickhouse_datetime, format_clickhouse_datetime64, is_mutable_metric_name,
+    parse_datetime_value, rows_with_attribute, validate_and_canonicalize_timezone, ChParamType,
+    FindRequest, ParamOptions, QuerySettings, SortOrder, Statement, StatementGenerator,
+    MAX_WILDCARD_PATTERNS,
 };
-pub(super) use ou_schema_ir::{find_ch_table, ChTableDescriptor};
+pub(super) use ou_schema_ir::ChTableDescriptor;
 pub(super) use ou_telemetry::mobile_app_telemetry::STORED_APP_INSTALL_SQL;
 pub(super) use ou_wire::copy_safe_json_value;
 pub(super) use serde::Deserialize;
@@ -87,6 +89,9 @@ pub(super) struct SignalSpec {
     pub(super) ts_col: &'static str,
     pub(super) resource_col: &'static str,
     pub(super) has_retention: bool,
+    /// The columns a facet or a chart may name, as Node's services list them. Any other name is
+    /// that of an attribute, though the table may have a column called so too.
+    pub(super) dimensions: &'static [&'static str],
 }
 
 pub(super) const SIG_LOG: SignalSpec = SignalSpec {
@@ -94,42 +99,68 @@ pub(super) const SIG_LOG: SignalSpec = SignalSpec {
     ts_col: "time",
     resource_col: "primaryEntityId",
     has_retention: true,
+    dimensions: &["severityText", "primaryEntityId", "traceId", "spanId"],
 };
 pub(super) const SIG_TRACE: SignalSpec = SignalSpec {
     table: "SpanItemV3",
     ts_col: "startTime",
     resource_col: "primaryEntityId",
     has_retention: true,
+    dimensions: &[
+        "primaryEntityId",
+        "traceId",
+        "spanId",
+        "parentSpanId",
+        "name",
+        "kind",
+        "statusCode",
+        "isRootSpan",
+        "isEntrySpan",
+    ],
 };
 pub(super) const SIG_METRIC: SignalSpec = SignalSpec {
     table: "MetricItemV3",
     ts_col: "time",
     resource_col: "primaryEntityId",
     has_retention: true,
+    dimensions: &["primaryEntityId", "name"],
 };
 pub(super) const SIG_EXCEPTION: SignalSpec = SignalSpec {
     table: "ExceptionItemV3",
     ts_col: "time",
     resource_col: "primaryEntityId",
     has_retention: true,
+    dimensions: &[
+        "primaryEntityId",
+        "exceptionType",
+        "environment",
+        "fingerprint",
+        "traceId",
+        "spanId",
+        "escaped",
+        "release",
+    ],
 };
 pub(super) const SIG_SECURITY: SignalSpec = SignalSpec {
     table: "SecurityEventItemV1",
     ts_col: "time",
     resource_col: "primaryEntityId",
     has_retention: true,
+    dimensions: &["primaryEntityId"],
 };
 pub(super) const SIG_PROFILE: SignalSpec = SignalSpec {
     table: "ProfileItemV3",
     ts_col: "startTime",
     resource_col: "primaryEntityId",
     has_retention: true,
+    dimensions: &["primaryEntityId"],
 };
 pub(super) const SIG_PROFILE_SAMPLE: SignalSpec = SignalSpec {
     table: "ProfileSampleItemV3",
     ts_col: "time",
     resource_col: "primaryEntityId",
     has_retention: true,
+    dimensions: &["primaryEntityId"],
 };
 
 /// Builds the complete `TelemetryAPI` Axum router (all `/telemetry/*` and

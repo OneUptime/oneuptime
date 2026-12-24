@@ -711,20 +711,19 @@ async fn telemetry_reads_take_what_their_bodies_and_rows_hold(
         (StatusCode::OK, &json!(2), &json!(1))
     );
 
-    // Each aggregation the analytics read takes; anything else counts.
+    // Each aggregation the analytics read takes, of the numbers an attribute holds.
     for (aggregation, sql) in [
-        ("sum", "sum(severityNumber)"),
-        ("AVG", "avg(severityNumber)"),
-        ("min", "min(severityNumber)"),
-        ("max", "max(severityNumber)"),
-        ("p95", "quantile(0.95)(severityNumber)"),
-        ("p99", "quantile(0.99)(severityNumber)"),
-        ("median", "count()"),
+        ("sum", "sum(toFloat64OrNull("),
+        ("avg", "avg(toFloat64OrNull("),
+        ("min", "min(toFloat64OrNull("),
+        ("max", "max(toFloat64OrNull("),
+        ("p95", "quantile(0.95)(toFloat64OrNull("),
+        ("p99", "quantile(0.99)(toFloat64OrNull("),
     ] {
         let (status, _) = read(
             &router,
             "/telemetry/logs/analytics",
-            json!({"aggregationType": aggregation}),
+            json!({"aggregation": aggregation, "aggregationField": "duration_ms"}),
         )
         .await?;
         assert_eq!(status, StatusCode::OK);

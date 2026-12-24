@@ -194,58 +194,31 @@ pub(in crate::telemetry_api) async fn traces_analytics(
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&st, &h, b, SIG_TRACE).await?;
-    let chart_type = req
-        .body
-        .get("chartType")
-        .and_then(Value::as_str)
-        .unwrap_or("timeseries");
-    let metric = req
-        .body
-        .get("metric")
-        .or_else(|| req.body.get("aggregationType"))
-        .and_then(Value::as_str)
-        .unwrap_or("count");
-    let group_by = extract_group_by_vec(&req.body);
-    let limit = req
-        .body
-        .get("limit")
-        .and_then(Value::as_u64)
-        .unwrap_or(100)
-        .clamp(1, 1000);
-    let bucket_mins = compute_bucket_minutes(
-        req.start,
-        req.end,
-        req.body.get("bucketSizeInMinutes").and_then(Value::as_u64),
-    );
+    let chart = ChartType::of(&req.body)?;
+    let metric_expr = span_measure(&req.body)?;
+    let group_by = chart.dimensions(&req.body)?;
+    let limit = chart_rows(&req.body);
+    let bucket_mins = chart_bucket_minutes(&req);
     let tz = bucket_timezone_opt(&req.body, bucket_mins);
-
-    let metric_expr = match metric {
-        "errorCount" => "countIf(statusCode = 2)",
-        "avgDuration" | "avg" => "avg(durationUnixNano) / 1e6",
-        "minDuration" | "min" => "min(durationUnixNano) / 1e6",
-        "maxDuration" | "max" => "max(durationUnixNano) / 1e6",
-        "p50Duration" | "p50" => "quantile(0.50)(durationUnixNano) / 1e6",
-        "p90Duration" | "p90" => "quantile(0.90)(durationUnixNano) / 1e6",
-        "p95Duration" | "p95" => "quantile(0.95)(durationUnixNano) / 1e6",
-        "p99Duration" | "p99" => "quantile(0.99)(durationUnixNano) / 1e6",
-        _ => "count()",
+    let append_filters = |stmt: &mut Statement| -> Result<(), AnalyticsApiError> {
+        append_common_where(stmt, SIG_TRACE, &req)?;
+        append_resource_dimension_filters(stmt, &group_by);
+        append_attribute_dimension_filters(stmt, SIG_TRACE, &group_by);
+        append_trace_filters(stmt, &req.body, req.hashed_addresses.as_ref())
     };
 
-    match chart_type {
-        "toplist" => {
-            let field = group_by.first().map(String::as_str).unwrap_or("name");
+    match chart {
+        ChartType::TopList => {
             let mut stmt = Statement::from_sql("SELECT ");
-            push_group_field_expr(&mut stmt, SIG_TRACE.table, field)?;
+            push_dimension(&mut stmt, SIG_TRACE, &group_by[0])?;
             stmt.push_sql(&format!(
                 " AS value, {metric_expr} AS metricValue, count() AS count FROM "
             ));
             stmt.push_identifier(st.client.database());
             stmt.push_sql(".SpanItemV3");
-            append_common_where(&mut stmt, SIG_TRACE, &req)?;
-            append_group_by_dimension_filters(&mut stmt, &[field.to_string()]);
-            append_trace_filters(&mut stmt, &req.body, req.hashed_addresses.as_ref())?;
+            append_filters(&mut stmt)?;
             stmt.push_sql(&format!(
-                " GROUP BY value ORDER BY metricValue DESC LIMIT {limit}"
+                " GROUP BY value HAVING value != '' ORDER BY metricValue DESC LIMIT {limit}"
             ));
             let rows = st
                 .client
@@ -264,7 +237,7 @@ pub(in crate::telemetry_api) async fn traces_analytics(
                 .collect();
             Ok((StatusCode::OK, Json(json!({ "data": data }))).into_response())
         }
-        "table" => {
+        ChartType::Table => {
             let mut stmt = Statement::from_sql(
                 "SELECT count() AS count, countIf(statusCode = 2) AS errorCount, \
                  avg(durationUnixNano) / 1e6 AS avgDurationMs, \
@@ -277,23 +250,19 @@ pub(in crate::telemetry_api) async fn traces_analytics(
             );
             for (idx, g) in group_by.iter().enumerate() {
                 stmt.push_sql(", ");
-                push_group_field_expr(&mut stmt, SIG_TRACE.table, g)?;
+                push_dimension(&mut stmt, SIG_TRACE, g)?;
                 stmt.push_sql(&format!(" AS g_{idx}"));
             }
             stmt.push_sql(" FROM ");
             stmt.push_identifier(st.client.database());
             stmt.push_sql(".SpanItemV3");
-            append_common_where(&mut stmt, SIG_TRACE, &req)?;
-            append_group_by_dimension_filters(&mut stmt, &group_by);
-            append_trace_filters(&mut stmt, &req.body, req.hashed_addresses.as_ref())?;
-            if !group_by.is_empty() {
-                stmt.push_sql(" GROUP BY ");
-                for idx in 0..group_by.len() {
-                    if idx > 0 {
-                        stmt.push_sql(", ");
-                    }
-                    stmt.push_sql(&format!("g_{idx}"));
+            append_filters(&mut stmt)?;
+            stmt.push_sql(" GROUP BY ");
+            for idx in 0..group_by.len() {
+                if idx > 0 {
+                    stmt.push_sql(", ");
                 }
+                stmt.push_sql(&format!("g_{idx}"));
             }
             let sort_col = match req
                 .body
@@ -309,7 +278,7 @@ pub(in crate::telemetry_api) async fn traces_analytics(
                 Some("p99") => "p99DurationMs",
                 Some("min") => "minDurationMs",
                 Some("max") => "maxDurationMs",
-                Some("group") if !group_by.is_empty() => "g_0",
+                Some("group") => "g_0",
                 _ => "count",
             };
             let sort_dir = match req
@@ -357,22 +326,20 @@ pub(in crate::telemetry_api) async fn traces_analytics(
                 .collect();
             Ok((StatusCode::OK, Json(json!({ "data": data }))).into_response())
         }
-        _ => {
+        ChartType::TimeSeries => {
             let bucket_expr = bucket_sql_expr(SIG_TRACE.ts_col, bucket_mins, tz.as_deref());
             let mut stmt = Statement::from_sql(format!(
                 "SELECT {bucket_expr} AS time, {metric_expr} AS value"
             ));
             for (idx, g) in group_by.iter().enumerate() {
                 stmt.push_sql(", ");
-                push_group_field_expr(&mut stmt, SIG_TRACE.table, g)?;
+                push_dimension(&mut stmt, SIG_TRACE, g)?;
                 stmt.push_sql(&format!(" AS g_{idx}"));
             }
             stmt.push_sql(" FROM ");
             stmt.push_identifier(st.client.database());
             stmt.push_sql(".SpanItemV3");
-            append_common_where(&mut stmt, SIG_TRACE, &req)?;
-            append_group_by_dimension_filters(&mut stmt, &group_by);
-            append_trace_filters(&mut stmt, &req.body, req.hashed_addresses.as_ref())?;
+            append_filters(&mut stmt)?;
             stmt.push_sql(" GROUP BY time");
             for idx in 0..group_by.len() {
                 stmt.push_sql(&format!(", g_{idx}"));
