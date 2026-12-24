@@ -15,6 +15,7 @@ use crate::framework::{
 };
 use crate::otlp::gzip_bytes;
 use crate::redact::{mask_secret, redact_secret, REDACTED_PLACEHOLDER};
+use crate::trust::told_of_oneuptime;
 use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
 use parking_lot::Mutex;

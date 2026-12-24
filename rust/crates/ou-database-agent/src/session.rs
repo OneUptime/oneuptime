@@ -112,7 +112,7 @@ impl ReadOnlySession {
     pub async fn open_postgres(
         options: PgConnectOptions,
         approved: Option<&[IpAddr]>,
-        explain: fn(sqlx::Error) -> SessionError,
+        explain: impl Fn(sqlx::Error) -> SessionError,
     ) -> Result<Self, SessionError> {
         let options = options
             .application_name(APPLICATION_NAME)
@@ -148,7 +148,7 @@ impl ReadOnlySession {
     pub async fn open_mysql(
         options: MySqlConnectOptions,
         approved: Option<&[IpAddr]>,
-        explain: fn(sqlx::Error) -> SessionError,
+        explain: impl Fn(sqlx::Error) -> SessionError,
     ) -> Result<Self, SessionError> {
         let options = options.statement_cache_capacity(0);
         let ways = match approved {
@@ -162,7 +162,7 @@ impl ReadOnlySession {
             "No database address to connect to.".to_string(),
         ));
         for options in &ways {
-            let connecting = async { connect_mysql(options).await.map_err(explain) };
+            let connecting = async { connect_mysql(options).await.map_err(&explain) };
             connected = within(CONNECT_TIMEOUT, "Connecting", connecting).await;
             if connected.is_ok() {
                 break;

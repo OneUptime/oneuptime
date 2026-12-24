@@ -115,13 +115,12 @@ pub fn reply_error(reply: &Obj) -> Option<DbError> {
         .unwrap_or("the server answered with ok: 0")
         .to_string();
     Some(DbError {
-        code: None,
-        errno: None,
         mongo_code: reply
             .get("code")
             .and_then(to_number)
             .map(|code| code as i64),
         message,
+        ..DbError::default()
     })
 }
 

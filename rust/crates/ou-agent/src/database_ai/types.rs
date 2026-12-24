@@ -15,6 +15,7 @@
 use super::output::OutputSection;
 use super::settings::DatabaseSettings;
 use super::value::Val;
+use ou_http_kit::TlsError;
 use ou_resource_policy::database::{DatabaseParamValue, ParsedDatabaseCommand};
 use std::future::Future;
 use std::pin::Pin;
@@ -110,6 +111,8 @@ pub struct DbError {
     pub errno: Option<i64>,
     pub mongo_code: Option<i64>,
     pub message: String,
+    /// Why the TLS connection failed, where that is what happened.
+    pub tls: Option<Box<TlsError>>,
 }
 
 impl DbError {

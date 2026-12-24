@@ -53,7 +53,7 @@ mod tests;
 
 use crate::data_observability::{
     AI_DATABASE_CA_FILE_ENV, DATABASE_SERVER_ADDRESS_ENV, DATABASE_SERVER_PORT_ENV,
-    DATABASE_SYSTEM_ENV, DATABASE_TLS_INSECURE_ENV, DATABASE_TLS_INSECURE_SKIP_VERIFY_ENV,
+    DATABASE_SYSTEM_ENV, DATABASE_TLS_INSECURE_ENV,
 };
 use crate::database_identity::{parse_tcp_port, resolve_database_server_endpoint};
 use crate::resource_ai::{
@@ -66,6 +66,7 @@ use drivers::{
 };
 use net::DatabaseTlsOptions;
 use ou_config::EnvSource;
+use ou_database_agent::refused_tls::refused_tls;
 use ou_resource_policy::database::{
     get_database_engine_refusal, parse_database_command, DatabaseEngine, ParsedDatabaseCommand,
     DATABASE_PROGRAM,
@@ -200,18 +201,6 @@ fn describe_engine_error(err: &DbError, settings: &DatabaseSettings) -> Option<S
     }
 }
 
-const TLS_VERIFY_ERROR_CODES: &[&str] = &[
-    "DEPTH_ZERO_SELF_SIGNED_CERT",
-    "SELF_SIGNED_CERT_IN_CHAIN",
-    "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
-    "UNABLE_TO_GET_ISSUER_CERT",
-    "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
-    "CERT_HAS_EXPIRED",
-    "CERT_NOT_YET_VALID",
-    "CERT_UNTRUSTED",
-    "ERR_TLS_CERT_ALTNAME_INVALID",
-];
-
 /// `describeConnectionError`: settings problems and connection failures in an operator's words.
 pub fn describe_connection_error(
     err: &DbError,
@@ -223,6 +212,10 @@ pub fn describe_connection_error(
     let message = err.message.as_str();
     let lower = message.to_lowercase();
     let loopback = loopback_hint(settings);
+    let refused = (err.tls.as_deref()).and_then(|reason| refused_tls(reason, settings.engine));
+    if let Some(said) = refused {
+        return said;
+    }
     if lower.contains("no pg_hba.conf entry")
         && (lower.contains("ssl off") || lower.contains("no encryption"))
     {
@@ -252,20 +245,6 @@ pub fn describe_connection_error(
             settings.endpoint
         );
     }
-    let untrusted = [
-        "self signed certificate",
-        "self-signed certificate",
-        "unable to verify the first certificate",
-        "unable to get issuer certificate",
-        "unable to get local issuer certificate",
-        "certificate has expired",
-        "hostname/ip does not match",
-    ];
-    if code.is_some_and(|code| TLS_VERIFY_ERROR_CODES.contains(&code))
-        || untrusted.iter().any(|words| lower.contains(words))
-    {
-        return format!("the server's TLS certificate is not trusted ({message}). Set {AI_DATABASE_CA_FILE_ENV} to the CA bundle that signed it, or {DATABASE_TLS_INSECURE_SKIP_VERIFY_ENV}=true to accept it without verification.");
-    }
     let mismatch = [
         "does not support ssl",
         "wrong version number",
@@ -280,7 +259,12 @@ pub fn describe_connection_error(
         return if settings.tls == DatabaseTlsMode::Off {
             format!("the connection failed at the protocol level ({message}); the server may require TLS. Set {DATABASE_TLS_INSECURE_ENV}=false.")
         } else {
-            format!("the server does not speak TLS on this port ({message}). Set {DATABASE_TLS_INSECURE_ENV}=true, or turn TLS on in the server.")
+            // The TLS library says the same.
+            let words = match err.tls {
+                Some(_) => String::new(),
+                None => format!(" ({message})"),
+            };
+            format!("the server does not speak TLS on this port{words}. Set {DATABASE_TLS_INSECURE_ENV}=true, or turn TLS on in the server.")
         };
     }
     if matches!(code, Some("ETIMEDOUT" | "ESOCKETTIMEDOUT"))

@@ -32,6 +32,7 @@ pub mod redact;
 pub mod resource_ai;
 pub mod severity;
 pub mod spawn_sandbox;
+pub(crate) mod trust;
 pub mod xcp_ng_ai;
 
 use crate::config::CollectorKind;

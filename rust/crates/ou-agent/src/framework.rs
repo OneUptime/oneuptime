@@ -4,15 +4,17 @@
 use crate::config::{resolved_agent_version, AgentRuntimeConfig, CollectorKind, ConfigError};
 use crate::health::HealthState;
 use crate::otlp::OtlpExporter;
+use crate::trust::agent_roots;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_config::EnvSource;
 use ou_http_kit::{
-    program_user_agent, through_the_proxies, with_process_roots, ProxyConfig, ProxySettingError,
+    program_user_agent, through_the_proxies, with_roots, CertificateCheck, ProxyConfig,
+    ProxySettingError, TrustRoots,
 };
 use reqwest::{redirect, Client, ClientBuilder};
 use std::collections::BTreeMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 use thiserror::Error;
 use tokio::sync::watch;
@@ -169,10 +171,7 @@ pub fn is_redirect_refused_error(err: &reqwest::Error) -> bool {
     false
 }
 
-/// Returns a `reqwest::ClientBuilder` trusting Mozilla's bundled web PKI roots,
-/// `NODE_EXTRA_CA_CERTS` (`ou_http_kit::with_process_roots`), and the host OS
-/// native CA store / `SSL_CERT_FILE` / `SSL_CERT_DIR` (`rustls_native_certs`),
-/// matching both Go `agents/InfrastructureAgent` and Node `--use-openssl-ca`.
+/// The set-up of every HTTP client of the agent, which takes the certificates of [`agent_roots`].
 ///
 /// It speaks HTTP/1.1, as Node's agents did. The library offers HTTP/2 as well when another crate
 /// of the same build asks for that, and an agent is the same one however it was built.
@@ -180,24 +179,15 @@ pub fn is_redirect_refused_error(err: &reqwest::Error) -> bool {
 /// Its requests say that the agent sends them, but for one that gives a name of its own,
 /// as the AI agents' do. They take the proxies the environment names.
 pub(crate) fn agent_http_builder() -> ClientBuilder {
-    static NATIVE_CERTS: OnceLock<Vec<Vec<u8>>> = OnceLock::new();
-    let native = NATIVE_CERTS.get_or_init(|| {
-        let loaded = rustls_native_certs::load_native_certs();
-        if !loaded.errors.is_empty() {
-            tracing::debug!(
-                count = loaded.errors.len(),
-                "some OS native CA certificates could not be loaded"
-            );
-        }
-        loaded.certs.into_iter().map(|c| c.to_vec()).collect()
-    });
-    let builder = native
-        .iter()
-        .filter_map(|der| reqwest::Certificate::from_der(der).ok())
-        .fold(
-            with_process_roots(Client::builder()),
-            ClientBuilder::add_root_certificate,
-        )
+    agent_http_builder_trusting(CertificateCheck::of_process(), &agent_roots())
+}
+
+/// The same, taking the certificates of `roots` where `check` says to check them.
+pub(crate) fn agent_http_builder_trusting(
+    check: CertificateCheck,
+    roots: &TrustRoots,
+) -> ClientBuilder {
+    let builder = with_roots(Client::builder(), check, roots)
         .http1_only()
         .user_agent(agent_user_agent());
     through_the_proxies(proxies_of_the_environment(), builder.no_proxy())

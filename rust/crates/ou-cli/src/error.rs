@@ -3,6 +3,10 @@
 
 use serde_json::Value;
 
+/// What a failed request says of a server whose certificate is not trusted, is for another name
+/// or is not valid today.
+pub(crate) const CERTIFICATE_REFUSED: &str = "The server's certificate was not accepted";
+
 /// Process exit codes used across `oneuptime-cli`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -249,15 +253,19 @@ impl CliError {
                     .to_string(),
             );
         }
-        if self.message.starts_with("Request failed")
-            && self
-                .message
-                .contains("The server's certificate was not accepted")
+        if self.message.starts_with("Request failed") && self.message.contains(CERTIFICATE_REFUSED)
         {
-            return Some(
-                "If the server's certificate comes from your own certificate authority, put the authority's certificate in a PEM file and set NODE_EXTRA_CA_CERTS to its path."
-                    .to_string(),
-            );
+            let holds = |codes: &[&str]| codes.iter().any(|code| self.message.contains(code));
+            let hint = if holds(&["(ERR_TLS_CERT_ALTNAME_INVALID)"]) {
+                "Use an address of the server that its certificate names, or make a certificate that names this one too. With openssl, that is `-addext \"subjectAltName=DNS:oneuptime.example.com\"`."
+            } else if holds(&["(CERT_HAS_EXPIRED)", "(CERT_NOT_YET_VALID)"]) {
+                "Renew the server's certificate or, if it is valid today, set the clock of this machine."
+            } else if holds(&["SELF_SIGNED_CERT", "(UNABLE_TO_"]) {
+                "If the server's certificate comes from your own certificate authority, put the authority's certificate in a PEM file and set NODE_EXTRA_CA_CERTS to its path. If the server signed its certificate itself, put that one in the file."
+            } else {
+                "Give the server another certificate."
+            };
+            return Some(hint.to_string());
         }
         if self.is_not_from_oneuptime() {
             return Some(

@@ -708,6 +708,17 @@ master admin turned off ClickHouse's disk notification.
   provider's `apiKey`, the `clientSecret` of a single sign-on. A script that
   reads such a field names it:
   `oneuptime llm-provider list --fields name,apiKey -o json`.
+- **Agents and the `oneuptime` command say what is wrong with a certificate
+  they refuse.** They take one that is valid today and names the address they
+  connect to, when they trust the authority that signed it, or the certificate
+  itself. They trust what their machine or container trusts, and what the PEM
+  file that `NODE_EXTRA_CA_CERTS` names holds. Where you set
+  `ONEUPTIME_AI_DATABASE_CA_FILE`, the AI agent of a database trusts that file
+  alone. A name in the Common Name alone counts too, and so does a certificate
+  of X.509 version 1. Only XCP-ng's has to list its address in its
+  subjectAltName. The agent writes in its log, and tells OneUptime AI, what to
+  change. The `openssl` command in the steps above makes a certificate that
+  passes.
 - **From the release after 18.7.0, the Kubernetes agent runs its log tailer,
   cost agent and AI agent from the `oneuptime/agent` image.** The
   `kubernetes-log-tailer`, `kubernetes-cost-agent` and `kubernetes-ai-agent`
