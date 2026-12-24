@@ -69,6 +69,8 @@ http-body-util.workspace = true
 ou-base-api = { workspace = true, features = ["testkit"] }
 ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
+# A server that keeps who calls it.
+ou-http-kit = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 ou-tls = { workspace = true, features = ["testing"] }
 # Certificates for the TLS test are made when it runs: no key is committed.

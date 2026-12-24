@@ -1,10 +1,11 @@
 //! What the CLI's connections trust (#14472, finding 9): the certificates of the file
 //! `NODE_EXTRA_CA_CERTS` names, as Node's runtime trusted them, any certificate with
-//! `NODE_TLS_REJECT_UNAUTHORIZED=0`, and a failure that says why it failed.
+//! `NODE_TLS_REJECT_UNAUTHORIZED=0`, and a failure that says why it failed. And what they call
+//! themselves.
 
 use ou_cli::{run_cli, CliExitCode, CliOutput, CliRuntime};
 use ou_config::EnvSource;
-use ou_http_kit::testing::{run_again, TestCa, TestError};
+use ou_http_kit::testing::{run_again, CalledServer, TestCa, TestError};
 use std::ffi::OsString;
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -64,6 +65,34 @@ async fn count(port: u16, home: &std::path::Path, extra: &[(&str, &str)]) -> Cli
     .map(|arg| (*arg).to_string())
     .collect();
     run_cli(&line, &runtime).await
+}
+
+/// A firewall in front of OneUptime, and its access log, know the CLI by this name.
+#[tokio::test]
+async fn every_request_to_oneuptime_names_the_cli_and_its_version() -> Result<(), TestError> {
+    let oneuptime = CalledServer::answering(r#"{"data":[],"ingested":1}"#).await?;
+    let (home, url) = (tempfile::tempdir()?, oneuptime.url());
+    let env = EnvSource::from_pairs([
+        ("HOME", home.path().display().to_string()),
+        ("ONEUPTIME_TELEMETRY_INGESTION_KEY", "a-key".to_string()),
+    ]);
+    let runtime = CliRuntime::from_process(env, false);
+    for line in [
+        ["oneuptime", "login", "key", &url],
+        ["oneuptime", "deploy", "--service-version", "1.2.3"],
+    ] {
+        let out = run_cli(&line.map(str::to_string), &runtime).await;
+        assert_eq!(out.exit_code, CliExitCode::Success, "{out:?}");
+    }
+    let name = format!("OneUptime-CLI/{}", runtime.cli_version);
+    assert_eq!(
+        oneuptime.callers(),
+        [
+            format!("POST /api/project/get-list {name}"),
+            format!("POST /telemetry/change-events/v1/ingest {name}"),
+        ]
+    );
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]

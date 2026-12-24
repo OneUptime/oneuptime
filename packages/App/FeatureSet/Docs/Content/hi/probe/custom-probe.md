@@ -375,6 +375,8 @@ OneUptime से बाद की रिलीज़ वाला प्रो�
 
 प्रोब जो भी अनुरोध भेजता है, उसमें उसकी ID और कुंजी, वह जो रिलीज़ चलाता है और वह क्या कर सकता है, यह सब होता है, और हर मिनट वह उन पतों के साथ चेक इन करता है जिनसे वह खुद को जानता है, और यह भी कि पिछले चेक-इन के बाद उस पर क्या गलत हुआ। आपके नेटवर्क के बारे में और कुछ नहीं भेजा जाता, सिवाय उसकी जाँचों के नतीजों के और उसकी चेतावनियाँ और त्रुटियाँ जो कहती हैं उसके।
 
+Each request also names the probe and its release in the `User-Agent` header, such as `OneUptime-Probe/19.0.0`. A firewall in front of a self-hosted OneUptime can let probes through by that name: see [Let probes, agents and the CLI through a firewall](/docs/installation/docker-compose#let-probes-agents-and-the-cli-through-a-firewall).
+
 | फ़ील्ड | कब भेजा जाता है | OneUptime इससे क्या करता है |
 | --- | --- | --- |
 | `probeVersion` | हर अनुरोध के साथ | प्रोब जो रिलीज़ चला रहा है उसे सहेजता है। उसका पेज और **कस्टम प्रोब** बताते हैं कि वह OneUptime से पुराना कब है, और एक मेजर रिलीज़ पीछे रह जाने पर उसके स्वामियों को एक बार बताया जाता है। |

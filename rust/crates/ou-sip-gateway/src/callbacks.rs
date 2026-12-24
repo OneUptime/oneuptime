@@ -6,6 +6,8 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use hmac::{Hmac, Mac};
+use ou_config::EnvSource;
+use ou_http_kit::program_user_agent;
 use ou_http_kit::unanswered_reason;
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
@@ -55,13 +57,15 @@ pub(crate) fn is_valid_callback_url(raw: &str) -> bool {
 /// The client the gateway's POSTs go out with: the web PKI's roots and the
 /// file `NODE_EXTRA_CA_CERTS` names, no proxy from the environment (Node's
 /// `fetch` took none), no HTTP redirects (preventing signature leakage and
-/// redirect-based SSRF), and undici's timeouts.
+/// redirect-based SSRF), and undici's timeouts. Its requests say what sends them.
 fn client() -> Option<&'static reqwest::Client> {
     static CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
     CLIENT
         .get_or_init(|| {
+            let version = EnvSource::from_os_pairs(std::env::vars_os()).app_version();
             let builder = ou_http_kit::trusting_process_roots(reqwest::Client::builder());
             ou_http_kit::connecting_within(builder, Duration::from_secs(10))
+                .user_agent(program_user_agent("OneUptime-SipVoiceGateway", &version))
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
                 .read_timeout(Duration::from_secs(300))
@@ -181,6 +185,7 @@ mod tests {
     use hyper::body::{Bytes, Incoming};
     use hyper::service::service_fn;
     use hyper_util::rt::TokioIo;
+    use ou_http_kit::testing::CalledServer;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -227,6 +232,18 @@ mod tests {
             raw_body: r#"{"digit":"1"}"#.to_owned(),
             secret: Some("top-secret".to_owned()),
         }
+    }
+
+    /// A firewall in front of OneUptime, and its access log, know the gateway by this name.
+    #[tokio::test]
+    async fn every_request_to_oneuptime_names_the_gateway_and_its_version() -> TestResult {
+        let oneuptime = CalledServer::answering("{}").await?;
+        let report = report_to(format!("{}/report", oneuptime.url()));
+        assert!(report.is_settled().await);
+        let version = EnvSource::from_process_env()?.app_version();
+        let name = format!("OneUptime-SipVoiceGateway/{version}");
+        assert_eq!(oneuptime.callers(), [format!("POST /report {name}")]);
+        Ok(())
     }
 
     #[tokio::test]

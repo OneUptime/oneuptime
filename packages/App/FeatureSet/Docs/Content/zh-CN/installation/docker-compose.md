@@ -762,6 +762,22 @@ Application Load Balancer 使用来自 AWS Certificate Manager 的证书终止 T
 > [!NOTE]
 > 基于 HTTP 的 OTLP（`/otlp`）会原样经由你的代理到达 OneUptime。对于基于 gRPC 的 OTLP，请让你的代理把它转发到端口 4317：请参阅[经由你自己的代理](#经由你自己的代理)。
 
+### Let probes, agents and the CLI through a firewall
+
+A web application firewall in front of OneUptime, such as Cloudflare's or AWS WAF, can turn away requests that do not come from a browser. OneUptime's programs name themselves in the `User-Agent` header of every request, so you can write a rule that lets them through:
+
+| Program | `User-Agent` |
+| --- | --- |
+| [Probes](/docs/probe/custom-probe) | `OneUptime-Probe/19.0.0` |
+| Agents on your [servers](/docs/monitor/server-monitor), [Docker hosts](/docs/telemetry/docker-host) and [Kubernetes clusters](/docs/telemetry/kubernetes-agent) | `OneUptime-Agent/19.0.0` |
+| The Kubernetes AI agent | `oneuptime-kubernetes-ai-agent/19.0.0` |
+| The other [infrastructure AI agents](/docs/ai/infrastructure-ai-agents) | `oneuptime-resource-ai-agent/19.0.0` |
+| [Runners](/docs/runbooks/agents) | `OneUptime-Runner/19.0.0` |
+| The [CLI](/docs/cli/index) | `OneUptime-CLI/19.0.0` |
+| The [SIP Voice Gateway](/docs/self-hosted/air-gapped-sms-and-calls) | `OneUptime-SipVoiceGateway/19.0.0` |
+
+Match each name up to its slash: the version after it changes with every release. Anyone can send these names, so let the rule skip only the checks for bots and browsers; OneUptime checks each program's key itself. OpenTelemetry Collectors and SDKs send names of their own, and what a probe [passes on for other systems](/docs/probe/incoming-request-ingress) keeps the `User-Agent` of its sender.
+
 ### 在你自己的代理后面使用自定义域名
 
 使用自有域名的状态页面、仪表板和表单也会经由你的代理到达 OneUptime，因此代理必须通过 HTTPS 为每个这样的域名提供服务。有两种设置可以做到这一点，有人添加域名时无需更改代理，并且只为 OneUptime 已验证其 CNAME 记录的域名提供服务：

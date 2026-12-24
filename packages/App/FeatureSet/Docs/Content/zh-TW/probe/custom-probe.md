@@ -375,6 +375,8 @@ kubectl set image deployment/oneuptime-probe oneuptime-probe=oneuptime/probe:{{P
 
 探測器傳送的每個請求都帶有其 ID 和金鑰、它執行的版本以及它能做什麼；它每分鐘回報一次，附上它用來識別自己的位址，以及自上次回報以來它出了什麼問題。除了其檢查的結果，以及其警告和錯誤的內容之外，不會傳送任何其他關於您網路的資訊。
 
+Each request also names the probe and its release in the `User-Agent` header, such as `OneUptime-Probe/19.0.0`. A firewall in front of a self-hosted OneUptime can let probes through by that name: see [Let probes, agents and the CLI through a firewall](/docs/installation/docker-compose#let-probes-agents-and-the-cli-through-a-firewall).
+
 | 欄位 | 傳送時機 | OneUptime 如何使用 |
 | --- | --- | --- |
 | `probeVersion` | 每個請求 | 保存探測器執行的版本。它的頁面與 **自訂探測器** 會在它比 OneUptime 舊時顯示出來，並在它落後一個主要版本時通知其擁有者一次。 |

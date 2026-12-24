@@ -4,8 +4,8 @@ use super::*;
 use crate::code_fix_git::SUPPORTED_CODE_HOSTS;
 use crate::code_task_outcome::CodeTaskOutcomeReport;
 use crate::governance::redact_secrets;
-use crate::runner_runtime::is_retryable_ingest_status;
-use ou_http_kit::{node_tls_config_with, through_the_outbound_proxy, CertificateCheck, TrustRoots};
+use crate::runner_runtime::{client_for_oneuptime, is_retryable_ingest_status};
+use ou_http_kit::TrustRoots;
 use reqwest::redirect::Policy as RedirectPolicy;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -158,17 +158,20 @@ impl CodeFixBackendClient {
         agent_id: impl Into<String>,
         agent_key: impl Into<String>,
     ) -> Result<Self, CodeAgentError> {
-        Self::connect(base_url, agent_id.into(), agent_key.into(), None)
+        Self::connect(base_url, agent_id.into(), agent_key.into(), None, "")
     }
 
-    /// Creates a new backend client trusting the provided TLS `roots` (OpenSSL + `NODE_EXTRA_CA_CERTS`).
+    /// Creates a new backend client of a Runner of this `version`, trusting the provided TLS
+    /// `roots` (OpenSSL + `NODE_EXTRA_CA_CERTS`).
     pub fn trusting(
         base_url: &str,
         agent_id: impl Into<String>,
         agent_key: impl Into<String>,
         roots: &TrustRoots,
+        version: &str,
     ) -> Result<Self, CodeAgentError> {
-        Self::connect(base_url, agent_id.into(), agent_key.into(), Some(roots))
+        let (id, key) = (agent_id.into(), agent_key.into());
+        Self::connect(base_url, id, key, Some(roots), version)
     }
 
     // One function whatever types `new` is called with, so every client shares one
@@ -178,6 +181,7 @@ impl CodeFixBackendClient {
         agent_id: String,
         agent_key: String,
         roots: Option<&TrustRoots>,
+        version: &str,
     ) -> Result<Self, CodeAgentError> {
         let parsed = Url::parse(base_url).map_err(backend_failure("invalid URL"))?;
         let origin_for_redirect = parsed.clone();
@@ -192,12 +196,7 @@ impl CodeFixBackendClient {
                 attempt.error(refusal)
             }
         });
-        let check = CertificateCheck::of_process();
-        let tls = roots.and_then(|roots| node_tls_config_with(check, roots).ok());
-        let builder = tls
-            .into_iter()
-            .fold(reqwest::Client::builder(), |builder, tls| tls.onto(builder));
-        let http = through_the_outbound_proxy(builder)
+        let http = client_for_oneuptime(roots, version)
             .redirect(redirect_policy)
             .timeout(Duration::from_secs(60))
             .build()
