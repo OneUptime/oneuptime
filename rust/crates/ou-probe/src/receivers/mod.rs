@@ -30,6 +30,7 @@ mod waiting;
 
 use crate::batcher::is_retryable_client_error;
 use crate::client::{ProbeClientError, LONGEST_CONNECT};
+use axum::serve::Listener;
 use open_port::{open_port, Transport};
 use ou_runtime::faults;
 use parking_lot::Mutex;
@@ -40,7 +41,7 @@ use std::future::Future;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::time::Duration;
-use tokio::net::{TcpListener, UdpSocket};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::Notify;
 use tokio::time::MissedTickBehavior;
 
@@ -479,17 +480,16 @@ pub(crate) async fn receive_and_forward<F>(
     tokio::join!(receiving, forwarding);
 }
 
-/// Accepts a connection on whichever of `listeners` has one first.
-pub(crate) async fn accept_any(
-    listeners: &[TcpListener],
-) -> io::Result<(tokio::net::TcpStream, SocketAddr)> {
+/// Accepts a connection on whichever of `listeners` has one first. One that cannot be accepted is
+/// said in the log, and the next is tried a moment later.
+pub(crate) async fn accept_any(listeners: &mut [TcpListener]) -> (TcpStream, SocketAddr) {
     match listeners {
         [] => std::future::pending().await,
-        [only] => only.accept().await,
+        [only] => Listener::accept(only).await,
         [first, second, ..] => {
             tokio::select! {
-                accepted = first.accept() => accepted,
-                accepted = second.accept() => accepted,
+                accepted = Listener::accept(first) => accepted,
+                accepted = Listener::accept(second) => accepted,
             }
         }
     }
@@ -949,13 +949,13 @@ mod tests {
             ]
         );
 
-        let (listeners, ipv6_error) = bind_tcp(ListenAddresses::of("0.0.0.0", port)?).await?;
+        let (mut listeners, ipv6_error) = bind_tcp(ListenAddresses::of("0.0.0.0", port)?).await?;
         assert!(ipv6_error.is_none(), "{ipv6_error:?}");
         assert_eq!(listeners.len(), 2);
-        let _client = tokio::net::TcpStream::connect(("::1", port)).await?;
-        let (_, peer) = tokio::time::timeout(Duration::from_secs(5), accept_any(&listeners))
+        let _client = TcpStream::connect(("::1", port)).await?;
+        let (_, peer) = tokio::time::timeout(Duration::from_secs(5), accept_any(&mut listeners))
             .await
-            .map_err(io::Error::other)??;
+            .map_err(io::Error::other)?;
         assert!(peer.is_ipv6());
         Ok(())
     }

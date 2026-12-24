@@ -14,6 +14,8 @@
 
 mod captured_log;
 mod dashboard_routes;
+#[cfg(unix)]
+mod failing_listener;
 mod fresh_mysql;
 mod login_role;
 mod silent_relay;
@@ -24,6 +26,8 @@ mod warnings;
 
 pub use captured_log::CapturedLog;
 pub use dashboard_routes::DashboardRoutes;
+#[cfg(unix)]
+pub use failing_listener::FailingListener;
 pub use fresh_mysql::{FreshMySql, MySqlLogin};
 pub use login_role::TestPgRole;
 pub use silent_relay::SilentRelay;
