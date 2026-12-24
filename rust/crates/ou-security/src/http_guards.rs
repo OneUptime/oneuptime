@@ -18,6 +18,7 @@ pub(super) use axum::Json;
 pub(super) use bytes::Bytes;
 pub(super) use flate2::write::{GzDecoder, ZlibDecoder};
 pub(super) use http_body_util::BodyExt as _;
+use ou_config::limits::MAX_GZIP_STREAMS;
 pub(super) use ou_config::EnvSource;
 pub(super) use ou_http_kit::trusting_process_roots;
 pub(super) use serde::Deserialize;
@@ -1002,9 +1003,6 @@ fn too_many_json_values(tally: &JsonElementTally) -> GzipBodyError {
     };
     GzipBodyError::TooManyJsonValues { passed, limit }
 }
-
-/// The most gzip streams a body may come in, on every route.
-pub const MAX_GZIP_STREAMS: usize = 50_000;
 
 struct LimitedDecompressWriter {
     max_bytes: usize,
