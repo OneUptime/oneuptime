@@ -1,0 +1,122 @@
+{
+  "email, not set up": {
+    "channel": "email",
+    "result": "not-set-up",
+    "to": "ada@example.com",
+    "sentThrough": null,
+    "message": "Nothing is set up for email."
+  },
+  "sms, not set up": {
+    "channel": "sms",
+    "result": "not-set-up",
+    "to": "+14155550100",
+    "sentThrough": "Twilio",
+    "message": "Nothing is set up for SMS."
+  },
+  "call, not set up": {
+    "channel": "call",
+    "result": "not-set-up",
+    "to": "+14155550100",
+    "sentThrough": "Twilio",
+    "message": "Nothing is set up for phone calls."
+  },
+  "push, not set up": {
+    "channel": "push",
+    "result": "not-set-up",
+    "to": "",
+    "sentThrough": null,
+    "message": "You have no phone or browser registered for push notifications. Register one under User Settings > Notification Methods in the Dashboard."
+  },
+  "email, accepted": {
+    "channel": "email",
+    "result": "accepted",
+    "to": "ada@example.com",
+    "sentThrough": "smtp.example.com",
+    "message": null
+  },
+  "email, refused": {
+    "channel": "email",
+    "result": "refused",
+    "to": "ada@example.com",
+    "sentThrough": "smtp.example.com",
+    "message": "535 5.7.8 Authentication failed"
+  },
+  "sms, accepted": {
+    "channel": "sms",
+    "result": "accepted",
+    "to": "+14155550100",
+    "sentThrough": "Twilio",
+    "message": null
+  },
+  "sms, delivered": {
+    "channel": "sms",
+    "result": "accepted",
+    "to": "+14155550101",
+    "sentThrough": "Twilio",
+    "message": null,
+    "isDelivered": true
+  },
+  "sms, not delivered": {
+    "channel": "sms",
+    "result": "undelivered",
+    "to": "+14155550102",
+    "sentThrough": "Twilio",
+    "message": "Twilio error 30034: The sending number is not registered for A2P 10DLC, which US carriers require."
+  },
+  "sms, refused": {
+    "channel": "sms",
+    "result": "refused",
+    "to": "+14155550103",
+    "sentThrough": "Twilio",
+    "message": "Twilio could not send this SMS: The 'To' number +14155550103 is not a valid phone number (Twilio error 21211)."
+  },
+  "call, accepted": {
+    "channel": "call",
+    "result": "accepted",
+    "to": "+14155550100",
+    "sentThrough": "Twilio",
+    "message": null
+  },
+  "call, refused": {
+    "channel": "call",
+    "result": "refused",
+    "to": "+14155550103",
+    "sentThrough": "Twilio",
+    "message": "Twilio could not place this call: The 'To' number +14155550103 is not a valid phone number (Twilio error 21211)."
+  },
+  "sms, accepted by a gateway": {
+    "channel": "sms",
+    "result": "accepted",
+    "to": "+14155550100",
+    "sentThrough": "127.0.0.1",
+    "message": null
+  },
+  "push, accepted": {
+    "channel": "push",
+    "result": "accepted",
+    "to": "Pixel 9, Unknown Device",
+    "sentThrough": null,
+    "message": null
+  },
+  "push, accepted by some": {
+    "channel": "push",
+    "result": "accepted",
+    "to": "Pixel 9, Unknown Device",
+    "sentThrough": null,
+    "message": "2/3 devices took it. Old phone: Expo says this device is no longer registered for push notifications (DeviceNotRegistered): the mobile app was removed from it, or its push token is no longer valid. The device is marked as not receiving notifications; open the mobile app on it to register it again."
+  },
+  "push, refused": {
+    "channel": "push",
+    "result": "refused",
+    "to": "",
+    "sentThrough": null,
+    "message": "Old phone: Expo says this device is no longer registered for push notifications (DeviceNotRegistered): the mobile app was removed from it, or its push token is no longer valid. The device is marked as not receiving notifications; open the mobile app on it to register it again."
+  },
+  "push, turned off": {
+    "channel": "push",
+    "result": "not-set-up",
+    "to": "",
+    "sentThrough": null,
+    "message": "Push notifications are turned off under Settings > Push Notifications."
+  }
+}
