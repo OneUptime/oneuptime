@@ -2,9 +2,11 @@
 //! Node's `DiscoveredNameUpgrade` and `RunImportedDeviceNaming` find it: a device that went by
 //! its address or its DNS name gets its own name once it answers with one. One a person or a
 //! naming rule named keeps its name, and so does one whose address may be another machine's by
-//! now.
+//! now. Only the devices the scan's probe knows are named: another site's device at an address
+//! is another machine.
 
 use super::details::is_same_dns_name;
+use super::devices::ListedDevice;
 use super::hosts::{
     choose_host_name, device_name, fallback_device_name, has_usable_address, host_address,
     host_text, DiscoveredHost, ImportScan,
@@ -198,21 +200,21 @@ pub fn plan_run_renames(scan: &ImportScan, devices: &[NamedDevice]) -> Vec<Renam
     plans
 }
 
-/// The project's devices at `addresses` (`readDevicesAtAddresses`): those discovery named less
-/// well than it can, and those made since `made_since`.
-async fn devices_at_addresses(
+/// Those of the devices `ids` that discovery named less well than it can, and those made since
+/// `made_since` (`readDevicesAtAddresses`).
+async fn devices_to_name(
     pool: &PgPool,
     project_id: Uuid,
-    addresses: &[&str],
+    ids: &[Uuid],
     made_since: Option<DateTime<Utc>>,
 ) -> Result<Vec<NamedDevice>, sqlx::Error> {
     let mut devices = Vec::new();
-    for chunk in addresses.chunks(LOOKUP_CHUNK_SIZE) {
+    for chunk in ids.chunks(LOOKUP_CHUNK_SIZE) {
         let rows = sqlx::query(
             r#"SELECT "_id", "name", "hostname", "dnsName", "discoveredName",
                       "discoveredNameSource", "ruleAssignedName", "createdAt"
                FROM "NetworkDevice"
-               WHERE "projectId" = $1 AND "hostname" = ANY($2) AND "deletedAt" IS NULL
+               WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL
                  AND ("discoveredNameSource" IN ('netbios-name', 'dns-name', 'address')
                       OR "createdAt" >= $3)"#,
         )
@@ -241,35 +243,40 @@ async fn devices_at_addresses(
     Ok(devices)
 }
 
-/// Gives the devices a finished scan found better names for those names
+/// Gives those of `known`, the devices the scan's probe knows at the addresses it found
+/// something at, that a finished scan found better names for those names
 /// (`improveDiscoveredDeviceNames`), the first of each that no other device has. Returns how
 /// many it renamed.
-pub async fn improve_names(
+pub(super) async fn improve_names(
     service: &PgService,
     pool: &PgPool,
     scan: &ImportScan,
+    known: &[ListedDevice],
 ) -> Result<u64, DbError> {
     let db = |err: sqlx::Error| DbError::Database(err.to_string());
     if scan.status.as_deref() != Some("Completed") {
         return Ok(0);
     }
-    let addresses: Vec<&str> = {
-        let mut seen = HashSet::new();
-        scan.hosts
-            .iter()
-            .filter(|host| {
-                has_usable_address(host)
-                    && choose_host_name(host, false)
-                        .is_some_and(|choice| choice.source != DeviceNameSource::Address)
-            })
-            .map(host_address)
-            .filter(|address| seen.insert(*address))
-            .collect()
+    let named: HashSet<&str> = scan
+        .hosts
+        .iter()
+        .filter(|host| {
+            has_usable_address(host)
+                && choose_host_name(host, false)
+                    .is_some_and(|choice| choice.source != DeviceNameSource::Address)
+        })
+        .map(host_address)
+        .collect();
+    let is_named = |device: &&ListedDevice| {
+        let address = device.hostname.as_deref();
+        address.is_some_and(|address| named.contains(address))
     };
-    if addresses.is_empty() {
-        return Ok(0);
-    }
-    let devices = devices_at_addresses(pool, scan.project_id, &addresses, scan.started_at)
+    let ids: Vec<Uuid> = known
+        .iter()
+        .filter(is_named)
+        .map(|device| device.id)
+        .collect();
+    let devices = devices_to_name(pool, scan.project_id, &ids, scan.started_at)
         .await
         .map_err(db)?;
     let mut plans = plan_upgrades(scan, &devices);
@@ -347,6 +354,7 @@ pub async fn improve_names(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::network_import::devices::known_devices;
     use crate::network_import::hosts::normalize_hosts;
 
     fn at(minute: i64) -> Option<DateTime<Utc>> {
@@ -497,12 +505,17 @@ mod tests {
                 "sysName": "taken-sw"
             }
         ]));
-        let renamed = improve_names(&service, &pool, &s).await?;
+        let addresses = ["10.77.0.9".to_string(), "10.77.0.10".to_string()];
+        let known = known_devices(&pool, pid, &addresses, None).await?;
+        assert_eq!(known.len(), 2);
+        let renamed = improve_names(&service, &pool, &s, &known).await?;
         assert!(renamed >= 1);
+        // Nothing is known at the addresses: nothing is renamed.
+        assert_eq!(improve_names(&service, &pool, &s, &[]).await?, 0);
 
         // Non-completed scan returns 0 immediately
         s.status = Some("Running".into());
-        assert_eq!(improve_names(&service, &pool, &s).await?, 0);
+        assert_eq!(improve_names(&service, &pool, &s, &known).await?, 0);
         Ok(())
     }
 }
