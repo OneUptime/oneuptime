@@ -313,7 +313,7 @@ pub(super) fn without_brackets(host: &str) -> &str {
 }
 
 /// Validates required configuration & secret fields for an audit log export destination.
-pub(crate) fn validate_export_destination(
+fn validate_export_destination(
     dest_type: &str,
     config: &Map<String, Value>,
     secrets: &Map<String, Value>,

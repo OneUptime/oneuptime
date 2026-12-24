@@ -900,10 +900,6 @@ pub fn register_connection_and_credential_hooks(
         "DeviceManagementConnection",
         Arc::new(DeviceManagementConnectionHooks),
     )?;
-    registry.register_additional(
-        "LlmObservabilityConnection",
-        Arc::new(LlmObservabilityConnectionHooks),
-    )?;
     registry.register_additional("AuditLogExport", Arc::new(AuditLogExportHooks))?;
     registry.register_additional("VideoCallConnection", Arc::new(VideoCallConnectionHooks))?;
     registry.register_additional("ProjectCallSMSConfig", Arc::new(ProjectCallSMSConfigHooks))?;
