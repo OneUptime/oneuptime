@@ -557,3 +557,141 @@ async fn a_log_rule_counts_a_text_in_any_case_whatever_its_letters() -> TestResu
     assert_eq!(counted, expected);
     Ok(())
 }
+
+/// The forms propose `service.name` for **Group By**, which a resource sends: a rule reads an
+/// attribute of the record itself, or where it has none of that name, its resource's. A key that is
+/// filtered on is found in any case.
+#[tokio::test]
+async fn a_rule_reads_an_attribute_that_the_resource_sends() -> TestResult {
+    ou_testkit::trace_everything();
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, ch) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let (deps, _cache) = deps(&pool, Vec::new());
+    let deps = deps.with_clickhouse(ch.clone());
+    let own = project(&pool, "own").await?;
+    let target_at = last_minute();
+
+    // The last one says itself which service and environment it is of.
+    let sent = [("checkout", "production", 2), ("checkout", "staging", 3)].map(
+        |(service, environment, depth)| {
+            json!({
+                "resource.service.name": service, "resource.queue.depth": depth.to_string(),
+                "resource.Deployment.Environment": environment,
+            })
+        },
+    );
+    let mut sent = sent.to_vec();
+    sent.push(json!({
+        "resource.service.name": "gateway", "service.name": "payments",
+        "resource.queue.depth": "5", "resource.Deployment.Environment": "staging",
+        "deployment.environment": "production",
+    }));
+    let at: &[&str] = &["time"];
+    let from_to: &[&str] = &["startTime", "endTime"];
+    let span = json!({ "name": "GET /", "traceId": "t", "spanId": "s" });
+    for (table, times, columns) in [
+        ("MetricItemV3", at, json!({ "name": "cpu", "value": 1.0 })),
+        ("LogItemV3", at, json!({ "body": "paid" })),
+        ("SpanItemV3", from_to, span),
+    ] {
+        let rows: Vec<(Uuid, Value)> = sent
+            .iter()
+            .map(|attributes| {
+                let keys = attributes
+                    .as_object()
+                    .into_iter()
+                    .flat_map(|map| map.keys());
+                let mut row = columns.clone();
+                row["attributeKeys"] = json!(keys.collect::<Vec<_>>());
+                row["attributes"] = attributes.clone();
+                (own, row)
+            })
+            .collect();
+        stored(&ch, table, times, target_at, &rows).await?;
+    }
+
+    let filter = json!([{ "key": "deployment.environment", "value": "production" }]);
+    let log_rule = |aggregation: &str, key: &str| {
+        json!({
+            "aggregationType": aggregation, "valueAttribute": "queue.depth",
+            "groupByAttributes": [key], "filter": { "attributeFilters": filter },
+        })
+    };
+    let metric_rule = |key: &str| {
+        json!({
+            "sources": [{
+                "alias": "A", "metricName": "cpu", "aggregationType": "Sum",
+                "filterAttributeKey": "deployment.environment",
+                "filterAttributeValue": "production",
+            }],
+            "expression": "A", "groupByAttribute": key,
+        })
+    };
+    let trace_rule = |key: &str| {
+        json!({
+            "sources": [{
+                "alias": "A", "aggregationType": "Count", "filterAttributes": filter,
+            }],
+            "expression": "A", "groupByAttribute": key,
+        })
+    };
+    let bare = "service.name";
+    let of_resource = "resource.service.name";
+    for (table, output, definition) in [
+        ("LogRecordingRule", "log_count", log_rule("Count", bare)),
+        ("LogRecordingRule", "log_depth", log_rule("Sum", bare)),
+        (
+            "LogRecordingRule",
+            "log_of_resource",
+            log_rule("Count", of_resource),
+        ),
+        ("MetricRecordingRule", "metric_sum", metric_rule(bare)),
+        (
+            "MetricRecordingRule",
+            "metric_of_resource",
+            metric_rule(of_resource),
+        ),
+        ("TraceRecordingRule", "span_count", trace_rule(bare)),
+        (
+            "TraceRecordingRule",
+            "span_of_resource",
+            trace_rule(of_resource),
+        ),
+    ] {
+        rule(&pool, table, own, output, &definition, target_at).await?;
+    }
+    for job in [LOG_RULES, METRIC_RULES, TRACE_RULES] {
+        run(&deps, job).await?;
+    }
+
+    let written: Vec<Value> = ch
+        .query_json_rows(&format!(
+            "SELECT name, attributes['{bare}'] AS service, attributes['{of_resource}'] AS of_resource, value \
+             FROM MetricItemV3 WHERE projectId = '{own}' AND name != 'cpu' ORDER BY name, service, of_resource"
+        ))
+        .await?;
+    let written: Vec<(&str, &str, &str, f64)> = written
+        .iter()
+        .map(|row| {
+            let text = |name: &str| row[name].as_str().unwrap_or_default();
+            let value = row["value"].as_f64().unwrap_or(f64::NAN);
+            (text("name"), text("service"), text("of_resource"), value)
+        })
+        .collect();
+    let of_each = |name: &'static str, first: f64, last: f64| {
+        [(name, "checkout", "", first), (name, "payments", "", last)]
+    };
+    let of_each_resource =
+        |name: &'static str| [(name, "", "checkout", 1.0), (name, "", "gateway", 1.0)];
+    let expected = [
+        of_each("log_count", 1.0, 1.0),
+        of_each("log_depth", 2.0, 5.0),
+        of_each_resource("log_of_resource"),
+        of_each_resource("metric_of_resource"),
+        of_each("metric_sum", 1.0, 1.0),
+        of_each("span_count", 1.0, 1.0),
+        of_each_resource("span_of_resource"),
+    ];
+    assert_eq!(written, expected.concat());
+    Ok(())
+}
