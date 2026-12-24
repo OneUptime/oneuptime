@@ -444,7 +444,7 @@ async fn live_pg_probe_ingest_queue_consumers_cover_all_14_queues(
         "Host",
         json!({
             "_id": host_id, "projectId": project_id, "name": "host-1", "slug": "host-1",
-            "hostIdentifier": "host-1", "collectionProbeId": probe_id, "collectionMethod": "Agentless",
+            "hostIdentifier": "host-1", "collectionProbeId": probe_id, "collectionMethod": "Probe",
             "collectionSettingsVersion": 2, "aiRemediationMode": "Disabled",
             "isAiInvestigationEnabled": false, "isArchived": false, "isCollectorConfigPinned": false
         }),
@@ -456,7 +456,7 @@ async fn live_pg_probe_ingest_queue_consumers_cover_all_14_queues(
         "VMwareVCenter",
         json!({
             "_id": vcenter_id, "projectId": project_id, "name": "vc-1", "slug": "vc-1",
-            "collectionProbeId": probe_id, "collectionMethod": "Agentless",
+            "collectionProbeId": probe_id, "collectionMethod": "Probe",
             "collectionIntervalInMinutes": 5, "collectionSettingsVersion": 1,
             "isVCenterPasswordSet": true, "aiRemediationMode": "Disabled",
             "isAiInvestigationEnabled": false, "isArchived": false
@@ -469,7 +469,7 @@ async fn live_pg_probe_ingest_queue_consumers_cover_all_14_queues(
         "StorageArrayConnection",
         json!({
             "_id": storage_id, "projectId": project_id, "name": "san-1",
-            "address": "https://san.local", "storageSystem": "NetAppOntap", "username": "admin",
+            "address": "https://san.local", "storageSystem": "dell.powermax", "username": "admin",
             "isPasswordSet": true, "collectionProbeId": probe_id,
             "collectionIntervalInMinutes": 5, "collectionSettingsVersion": 1
         }),
@@ -482,7 +482,7 @@ async fn live_pg_probe_ingest_queue_consumers_cover_all_14_queues(
         json!({
             "_id": os_cloud_id, "projectId": project_id, "name": "os-1", "slug": "os-1",
             "endpointInterface": "public", "isCredentialSet": true, "collectionProbeId": probe_id,
-            "collectionMethod": "Agentless", "collectionIntervalInMinutes": 5,
+            "collectionMethod": "Probe", "collectionIntervalInMinutes": 5,
             "collectionSettingsVersion": 1, "aiRemediationMode": "Disabled",
             "isAiInvestigationEnabled": false, "isArchived": false
         }),
