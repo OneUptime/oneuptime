@@ -55,7 +55,7 @@ flowchart TB
 
 新規インストールは `postgres:17` を実行します: `npm start` は、PostgreSQL が初めて起動する前に `config.env` に `POSTGRES_VERSION=17` を設定します。`config.env` に `POSTGRES_VERSION` がないインストールは、[PostgreSQL を新しいメジャーバージョンに移す](#postgresql-を新しいメジャーバージョンに移す) のとおり `npm run upgrade-postgres` が PostgreSQL 17 と `postgres-17` ボリュームに移すまで、`postgres:15` を実行します。スタンドアロン・クイックスタートは `postgres:15` を実行します。
 
-Valkey がない場合、`app` は Valkey が保持するはずのものを自分のメモリーに保持します。停止するときにそれを PostgreSQL に書き込むので、OneUptime を再起動しても更新しても何も失われません。強制終了されたりサーバーが故障したりしても、呼び出そうとしていた人は全員呼び出されます。失われるのは一部の集計の最後の数秒だけで、その瞬間にサインインしていた人は最初からやり直します。後から OneUptime に Valkey を用意すると、次の起動時に、保持していたものがそこへ移されます。
+Valkey がない場合、`app` は Valkey が保持するはずのものを自分のメモリーに保持します。停止するときにそれを PostgreSQL に書き込むので、OneUptime を再起動しても更新しても何も失われません。強制終了されたりサーバーが故障したりしても、呼び出そうとしていた人は全員呼び出されます。失われるのは一部の集計の最後の数秒だけで、その瞬間にサインインしていた人は最初からやり直します。後から OneUptime に Valkey を用意したり、それを再びオフにしたりすると、集計も一緒に移され、失われてはならないものは PostgreSQL に残ります。
 
 > [!NOTE]
 > `valkey` サービスを実行するには、`config.env` で `COMPOSE_PROFILES` に `ha` を加え、`VALKEY_HOST=valkey` を設定します。このサービスは、Redis 7.2 の BSD ライセンスのフォークである [Valkey](https://valkey.io) を実行し、`VALKEY_*` 設定で構成します。Redis プロトコルを話すサーバーならどれでも動作します。必要ならマネージド Redis に `VALKEY_HOST` を向けてください。これらの設定は 13.0.0 までは `REDIS_*` という名前でした。古い名前も引き続き読み込まれ、コンテナーは引き続きホスト名 `redis` にも応答します。古い `config.env` を編集する必要はありません。その `VALKEY_HOST` または `REDIS_HOST` が `valkey` サービスを指していて、それを起動するものがないとき、`npm start` はその設定を空にし、そのことを表示します。
@@ -1413,7 +1413,7 @@ DATABASE_PORT=6432
 
 | プロファイル | 追加されるもの | 対応する `config.env` 設定 |
 | --- | --- | --- |
-| `worker` | 専用の BullMQ キューワーカー（`WORKER_REPLICAS`、既定値 `2`）。 | `app` が API・UI・取り込みのみを担当するよう `DISABLE_QUEUE_WORKERS=true` を設定します。 |
+| `worker` | `app` の代わりにバックグラウンドジョブを実行するワーカー（`WORKER_REPLICAS`、既定値 `2`）。 | `app` が API・UI・取り込みのみを担当するよう `DISABLE_QUEUE_WORKERS=true` を設定します。 |
 | `critical-worker` | オンコールの呼び出しとエスカレーション、プローブの結果、テレメトリモニターの評価、新しいインシデントの後続処理だけを受け持つワーカー。テレメトリが殺到しても遅れません（`CRITICAL_WORKER_REPLICAS`、既定値 `2`）。 | `app` と `worker` がそれらのキューをこのワーカーに任せるよう `WORKER_QUEUES=-critical` を設定します。 |
 | `telemetry-writer` | 固定サイズの ClickHouse ファンイン書き込み層（`TELEMETRY_WRITER_REPLICAS`、既定値 `2`）。 | `TELEMETRY_WRITER_URL=http://telemetry-writer:3002` を設定します。 |
 | `pgbouncer` | 内部ポート `6432` の PgBouncer トランザクション接続プーラー。 | `DATABASE_HOST=pgbouncer` と `DATABASE_PORT=6432` を設定します。 |
@@ -1663,7 +1663,13 @@ docker compose -f compose.quickstart.yml up -d
 
 `npm run update` と同じく、新しいリリースのデータベースのマイグレーションはアプリの起動時に実行されます: `up -d` はそれを最大 20 分待ち、アプリの準備ができると `ingress`、`probe-1`、`global-runner` を起動します。`docker compose -f compose.quickstart.yml logs app` がまだ `Still applying` と示している間に `dependency failed to start` で止まった場合は、マイグレーションが終わるのを待ってから、`docker compose -f compose.quickstart.yml up -d` をもう一度実行します。
 
-18.4.0 の次のリリースから、クイックスタートの Valkey はデータを `valkey` ボリュームに保存し、フルインストールの Valkey と同じく `.env` から `VALKEY_APPEND_ONLY` を読みます: 指定しなければ `no` で、これまでどおり Valkey はディスクに何も保存しません。Valkey の再起動後も、まだ誰も回答していないワークフローの承認や、レート制限などのカウンターを保持するには、そこに `VALKEY_APPEND_ONLY=yes` を設定してください。同梱の ClamAV は `.env` に `COMPOSE_PROFILES=clamav` があるときだけ起動し、`CLAMAV_HOST=clamav` もあれば、OneUptime はアップロードされたファイルをそれでスキャンします。
+18.7 までのクイックスタートは Valkey を動かし、キューにあるジョブと、まだ誰も回答していないワークフローの承認をそこに保持していました。新しいリリースに Valkey は必要ありません。18.7 以前から更新すると、古い Valkey にまだあるものを新しいリリースが自動で引き継ぎ、`up -d` はそのためにそのコンテナーを動かしたままにします。1 時間後にコンテナーを削除してください:
+
+```bash
+docker compose -f compose.quickstart.yml rm --stop --force valkey
+```
+
+それでもクイックスタートで Valkey を動かすには、`.env` に `COMPOSE_PROFILES=ha` と `VALKEY_HOST=valkey` を設定します。ClamAV も動かす場合は `COMPOSE_PROFILES=clamav,ha` とします。この Valkey はディスクに何も保存しないため、再起動するとレート制限のカウンターは最初から数え直しになります。`valkey` ボリュームに保持するには、そこに `VALKEY_APPEND_ONLY=yes` も設定してください。同梱の ClamAV は `.env` に `COMPOSE_PROFILES=clamav` があるときだけ起動し、`CLAMAV_HOST=clamav` もあれば、OneUptime はアップロードされたファイルをそれでスキャンします。
 
 新しいファイルは、隣の `certs` フォルダーを ingress に、`TRUSTED_CA_CERTIFICATES_FILE` が指すファイルをアプリ、ingress、プローブ、グローバル Runner、doctor にも、フルインストールと同じようにマウントします: 独自の証明書と独自の認証局は `.env` から使えます。`certs` フォルダーがなければ、Docker が空のフォルダーを作成します。`.env` ですでに `TRUSTED_CA_CERTIFICATES_FILE` を設定している場合 (これまではどのコンテナーにも届いていませんでした)、更新の前にそのファイルを置いてください: ファイルがない間、`up -d` はどのコンテナーも置き換える前に、Docker の `bind source path does not exist` で止まります。
 
