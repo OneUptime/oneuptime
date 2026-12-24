@@ -1060,7 +1060,7 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
     let project = leak(who.project.clone());
     let fresh = || leak(Uuid::new_v4().to_string());
 
-    // A block with no labels takes the table away, named with its team; a
+    // A block with no labels takes the table away, named with its teams; a
     // check that holds the role refuses it in the route's words.
     let blocked = session_holding(
         fresh(),
@@ -1068,11 +1068,12 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
         vec![
             UserPermission::allow("ProjectOwner"),
             UserPermission::block("ProjectOwner").with_team(fresh(), Some("Night Shift")),
+            UserPermission::block("ProjectOwner").with_team(fresh(), Some("Contractors")),
         ],
     );
     assert_eq!(
         ask(&router, Method::POST, "/api/security-case/incident-security", &blocked, None).await?,
-        not_authorized("You are not authorized to read Security Case because Project Owner is in the \"Night Shift\" team's permission block list.")
+        not_authorized("You are not authorized to read Security Case because Project Owner is in the \"Night Shift\", \"Contractors\" teams' permission block list.")
     );
     assert_eq!(
         ask(

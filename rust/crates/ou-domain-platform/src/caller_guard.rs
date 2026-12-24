@@ -21,9 +21,7 @@ use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use ou_db_pg::server_products::ProductKey;
-use ou_db_pg::table_permission::{
-    block_refusal_clause, missing_permission_refusal, TitledPermission,
-};
+use ou_db_pg::table_permission::{missing_permission_refusal, TitledPermission};
 use ou_db_pg::{
     find_table, operational_wildcard_for, DatabaseRequestType, DbError, HeldPermissions,
     InteractionProps, PlanType, RbacEngine, UserType, OPERATIONAL_RESOURCE_WILDCARDS,
@@ -54,50 +52,6 @@ pub const PROJECT_NOT_FOUND_IN_REQUEST: &str = "Project not found in request";
 /// of a caller who is not of the project.
 pub const NOT_AUTHORIZED_FOR_PROJECT: &str =
     "You are not authorized to access this project's data.";
-
-/// `PermissionHelper.getTitle` of the permissions the models a route checks
-/// with `assertCanReadTable` or `assertCanCreateTable` accept: what a
-/// refusal of a block calls the permission blocked.
-const PERMISSION_TITLES: &[(&str, &str)] = &[
-    ("ProjectOwner", "Project Owner"),
-    ("ProjectAdmin", "Project Admin"),
-    ("ProjectMember", "Project Member"),
-    ("CreateDashboard", "Create Dashboard"),
-    ("DashboardAdmin", "Dashboard Admin"),
-    ("SettingsAdmin", "Settings Admin"),
-    ("SettingsMember", "Settings Member"),
-    (
-        "CreateWorkspaceNotificationRule",
-        "Create Workspace Notification Rule",
-    ),
-    ("SecurityAdmin", "Security Admin"),
-    ("SecurityMember", "Security Member"),
-    ("SecurityViewer", "Security Viewer"),
-    ("CreateProjectDetectionRule", "Create Detection Rule"),
-    ("ReadProjectDetectionRule", "Read Detection Rule"),
-    ("EditProjectDetectionRule", "Edit Detection Rule"),
-    ("ReadSecurityCase", "Read Security Case"),
-    ("CreateSecurityPlaybook", "Create Security Playbook"),
-    ("ReadSecurityPlaybook", "Read Security Playbook"),
-    ("CreateSecurityBlock", "Create Security Block"),
-    ("ReadSecurityBlock", "Read Security Block"),
-    (
-        "ReadSecurityUserErasureRequest",
-        "Read Security Erasure Request",
-    ),
-    (
-        "CreateDataSecurityCustomDataType",
-        "Create Custom Data Type",
-    ),
-];
-
-/// What a refusal of a block calls `permission`.
-pub fn permission_title(permission: &str) -> &str {
-    PERMISSION_TITLES
-        .iter()
-        .find(|&&(name, _)| name == permission)
-        .map_or(permission, |&(_, title)| title)
-}
 
 /// How a route answers what it refuses, as Node's route answers it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -434,8 +388,7 @@ impl Holding {
 /// `CommonAPI.assertCanOperateOnTable`: an allow row for one of the model's
 /// permissions for `op` (its wildcard included), then no block with no
 /// labels on any of them (`TablePermission.checkTableLevelBlockPermissions`),
-/// which is refused naming the first such block the caller holds and its
-/// team.
+/// which is refused naming the permission and every team that blocks it.
 fn can_operate(
     props: &InteractionProps,
     table_name: &'static str,
@@ -452,18 +405,13 @@ fn can_operate(
     if !is_granted_any(&held, accepted, model.wildcard(op), false) {
         return Err(not_authorized(message));
     }
-    let block = held.rows.iter().find(|row| {
-        row.is_block_row() && !row.has_labels() && accepted.contains(&row.permission.as_str())
-    });
-    let Some(row) = block else {
+    let Some(clause) = held.block_clause(accepted) else {
         return Ok(());
     };
     let singular_name = find_table(table_name).map_or(table_name, |table| table.singular_name);
-    let teams: Vec<&str> = row.team_name.as_deref().into_iter().collect();
     Err(not_authorized(&format!(
-        "You are not authorized to {} {singular_name} because {}.",
-        op.verb(),
-        block_refusal_clause(permission_title(&row.permission), &teams)
+        "You are not authorized to {} {singular_name} because {clause}.",
+        op.verb()
     )))
 }
 

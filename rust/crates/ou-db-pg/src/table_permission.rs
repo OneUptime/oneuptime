@@ -173,7 +173,7 @@ pub fn missing_permission_refusal(
 /// `PermissionRefusalUtil.formatBlockRefusalClause`): the permission by its
 /// title, and the teams whose block list holds it - each once, trimmed - or
 /// "your team" when no row names one.
-pub fn block_refusal_clause(title: &str, team_names: &[&str]) -> String {
+pub(crate) fn block_refusal_clause(title: &str, team_names: &[&str]) -> String {
     let mut names: Vec<&str> = Vec::new();
     for name in team_names.iter().map(|name| name.trim()) {
         if !name.is_empty() && !names.contains(&name) {
@@ -481,34 +481,21 @@ pub fn check_table_level_permissions(
 
 /// Node's `TablePermission.checkTableLevelBlockPermissions`: a block with no
 /// labels on one of the model's permissions for `op` takes the whole table
-/// away, whatever the caller is allowed. The block named is the first such
-/// row the caller holds, with the team that row comes from.
+/// away, whatever the caller is allowed. The refusal names the first
+/// permission that is blocked so, with every team that blocks it.
 pub fn check_table_level_block_permissions(
     model: &ModelPermissions,
     props: &InteractionProps,
     op: DatabaseRequestType,
 ) -> Result<(), DbError> {
     check_signed_in(model, props, op)?;
-    let list = model.permissions(op);
-    let held = held_of(props);
-    let block = held
-        .rows
-        .iter()
-        .filter(|row| row.is_block_row() && !row.has_labels())
-        .find_map(|row| {
-            list.iter()
-                .find(|&&(name, _)| name == row.permission)
-                .map(|&(_, title)| (title, row.team_name.as_deref()))
-        });
-    let Some((title, team_name)) = block else {
+    let Some(clause) = held_of(props).block_clause(&model.names(op)) else {
         return Ok(());
     };
-    let teams: Vec<&str> = team_name.into_iter().collect();
     Err(DbError::NotAuthorized(format!(
-        "You are not authorized to {} {} because {}.",
+        "You are not authorized to {} {} because {clause}.",
         op.verb(),
-        model.singular_name,
-        block_refusal_clause(title, &teams)
+        model.singular_name
     )))
 }
 
@@ -524,25 +511,16 @@ pub fn check_table_level_read_for_write(
     op: DatabaseRequestType,
 ) -> Result<(), DbError> {
     let held = held_of(props);
-    let blocked = model
-        .read
-        .iter()
-        .find(|&&(name, _)| held.blocked.contains(name));
-    if let Some(&(name, title)) = blocked {
-        let teams: Vec<&str> = held
-            .blocked_team_names
-            .get(name)
-            .map(|names| names.iter().map(String::as_str).collect())
-            .unwrap_or_default();
+    let read = DatabaseRequestType::Read;
+    let readers = model.names(read);
+    if let Some(clause) = held.block_clause(&readers) {
         return Err(DbError::NotAuthorized(format!(
-            "You are not authorized to {} {} because you may not read it: {}.",
+            "You are not authorized to {} {} because you may not read it: {clause}.",
             op.verb(),
-            model.singular_name,
-            block_refusal_clause(title, &teams)
+            model.singular_name
         )));
     }
-    let read = DatabaseRequestType::Read;
-    if held.is_granted_any(&model.names(read), model.wildcard(read)) {
+    if held.is_granted_any(&readers, model.wildcard(read)) {
         return Ok(());
     }
     Err(DbError::NotAuthorized(missing_permission_refusal(
@@ -959,7 +937,7 @@ mod tests {
         "Authenticated user or a valid API key is needed to read record of Monitor Group.";
     const BLOCKED_BY_OPS: &str = "You are not authorized to read Monitor because Project Member is in the \"Ops\" team's permission block list.";
     const BLOCKED_BY_YOUR_TEAM: &str = "You are not authorized to read Monitor because Project Member is in your team's permission block list.";
-    const BLOCKED_BY_FIRST_ROW: &str = "You are not authorized to read Monitor because Read Monitor is in the \"Night\" team's permission block list.";
+    const BLOCKED_BY_TWO_TEAMS: &str = "You are not authorized to read Monitor because Project Member is in the \"Ops\", \"Sec\" teams' permission block list.";
     const UPDATE_BLOCKED: &str = "You are not authorized to update Monitor because Edit Monitor is in the \"Ops\" team's permission block list.";
     const CREATE_BLOCKED: &str = "You are not authorized to create Network Device because Project Member is in the \"Ops\" team's permission block list.";
     const UPDATE_NEEDS_READ: &str = "You do not have permission to update monitors: changing or deleting a record needs permission to read it too. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Project Member, Viewer, Monitor Admin, Monitor Member, Monitor Viewer, Read Monitor.";
@@ -1265,16 +1243,19 @@ mod tests {
             ))?,
             BLOCKED_BY_YOUR_TEAM
         );
-        let first_row = user(vec![
+        let by_two_teams = user(vec![
             allow("ProjectMember"),
             block("ReadProjectMonitor", Some("Night")),
             block("ProjectMember", Some("Ops")),
+            block("ProjectMember", Some("Sec")),
         ]);
         assert_eq!(
             refusal(check_table_level_block_permissions(
-                &MONITOR, &first_row, READ
+                &MONITOR,
+                &by_two_teams,
+                READ
             ))?,
-            BLOCKED_BY_FIRST_ROW
+            BLOCKED_BY_TWO_TEAMS
         );
         let labelled = user(vec![
             allow("ProjectMember"),

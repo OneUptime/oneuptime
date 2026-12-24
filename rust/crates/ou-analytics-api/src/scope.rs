@@ -9,9 +9,8 @@ pub use snapped_cache::{SnappedWindowBucket, SnappedWindowCache, MIN_AGGREGATE_C
 use http::HeaderMap;
 use ou_db_ch::{ParamOptions, Statement, QUERY_OR_GROUPS_KEY};
 use ou_db_pg::table_permission::{
-    block_refusal_clause, column_query_refusal, column_select_refusal, column_sort_refusal,
-    column_who_may, missing_permission_refusal, nobody_may_refusal,
-    read_for_write_nobody_may_refusal,
+    column_query_refusal, column_select_refusal, column_sort_refusal, column_who_may,
+    missing_permission_refusal, nobody_may_refusal, read_for_write_nobody_may_refusal,
 };
 use ou_db_pg::{
     plan_required_message, DatabaseRequestType, HeldPermissions, InteractionProps, PermissionScope,
@@ -1254,14 +1253,7 @@ pub fn check_table_level_permissions(
             None,
         )));
     }
-    if let Some(&blocked_perm) = model_perms.iter().find(|p| held.blocked.contains(**p)) {
-        let title = permission_display_title(blocked_perm);
-        let teams: Vec<&str> = held
-            .blocked_team_names
-            .get(blocked_perm)
-            .map(|names| names.iter().map(String::as_str).collect())
-            .unwrap_or_default();
-        let clause = block_refusal_clause(title, &teams);
+    if let Some(clause) = held.block_clause(model_perms) {
         return Err(ScopeError::NotAuthorized(format!(
             "You are not authorized to {} {} because {clause}.",
             op.as_str(),
@@ -1279,14 +1271,7 @@ pub fn check_table_level_read_for_write(
     op: OperationKind,
 ) -> Result<(), ScopeError> {
     let read_perms = table.read_permissions();
-    if let Some(&blocked_perm) = read_perms.iter().find(|p| held.blocked.contains(**p)) {
-        let title = permission_display_title(blocked_perm);
-        let teams: Vec<&str> = held
-            .blocked_team_names
-            .get(blocked_perm)
-            .map(|names| names.iter().map(String::as_str).collect())
-            .unwrap_or_default();
-        let clause = block_refusal_clause(title, &teams);
+    if let Some(clause) = held.block_clause(read_perms) {
         return Err(ScopeError::NotAuthorized(format!(
             "You are not authorized to {} {} because you may not read it: {clause}.",
             op.as_str(),
