@@ -12,3 +12,4 @@ mod pg_auth_node;
 mod reads_across_projects_pg;
 mod record_ownership_node;
 mod unnamed_and_server_columns;
+mod whole_numbers;
