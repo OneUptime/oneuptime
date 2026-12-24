@@ -42,7 +42,7 @@ pub const HARDWARE_FIELDS: [&str; 5] = [
 /// Where the scan that last found the device is kept.
 const FOUND_BY: &str = "foundBy";
 /// Where another machine seen at the device's address is kept.
-const OTHER_MACHINE: &str = "otherMachine";
+pub(super) const OTHER_MACHINE: &str = "otherMachine";
 
 /// `normalizeSystemObjectId`: dotted numbers, without the leading dot.
 fn normalize_object_id(value: &str) -> Option<String> {
