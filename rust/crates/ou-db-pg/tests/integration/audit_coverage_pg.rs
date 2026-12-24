@@ -409,6 +409,31 @@ async fn data_check_health_refreshes_rows_and_respects_public_vs_private_and_res
     );
     // Re-writing unchanged rows writes 0.
     assert_eq!(write_health_of(&pool, &rows).await, 0);
+
+    // The alert is resolved while its check is written as failing: it ends as passing.
+    sqlx::query(
+        r#"UPDATE "DataCheck" SET "health" = 'Passing', "healthRank" = 2 WHERE "_id" = $1"#,
+    )
+    .bind(chk_failing)
+    .execute(&pool)
+    .await?;
+    sqlx::raw_sql(
+        r#"CREATE FUNCTION resolve_meanwhile() RETURNS trigger LANGUAGE plpgsql AS
+               $$ BEGIN
+                   UPDATE "Alert" SET "currentAlertStateId" =
+                       (SELECT "_id" FROM "AlertState" WHERE "isResolvedState");
+                   RETURN NEW;
+               END $$;
+           CREATE TRIGGER resolve_meanwhile BEFORE UPDATE ON "DataCheck"
+               FOR EACH ROW EXECUTE FUNCTION resolve_meanwhile()"#,
+    )
+    .execute(&pool)
+    .await?;
+    let written = refresh_checks(&pool, &[chk_failing], Some(project_id)).await;
+    assert_eq!(written, 2, "as failing, and as passing again");
+    let rows = read_check_health_rows(&pool, &[chk_failing], None).await?;
+    let health = rows[0].health.as_deref();
+    assert_eq!(health, Some(DataCheckHealth::Passing.as_str()));
     Ok(())
 }
 
