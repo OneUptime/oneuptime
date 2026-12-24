@@ -27,6 +27,7 @@ use ou_ingest::session_replay::{SessionReplayChunkStorage, SessionReplayState};
 use ou_ingest::source_maps::SourceMapState;
 use ou_ingest::wire::hmac_sha256_hex;
 use ou_ingest::wire::sha256_hex;
+use ou_monitor::criteria::judge_incoming_request_filter;
 use ou_monitor::incoming_request::IncomingRequestJobData;
 use ou_monitor::probe_extras::ProbeSchedulingMetrics;
 use ou_monitor::server_process_watch::WatchedProcesses;
@@ -2096,6 +2097,51 @@ async fn incoming_bearer_tokens_are_presented_as_node_reads_them() -> TestResult
         [sha256_hex(b"TOK")]
     );
 
+    Ok(())
+}
+
+/// As Node's HTTP reader hands them on: a value's bytes one by one, and the values of a repeated
+/// header joined, or the first of a header that it keeps one of.
+#[tokio::test]
+async fn incoming_request_headers_are_read_as_node_reads_them() -> TestResult {
+    let (state, jobs) = MonitorIngestState::in_memory();
+    let app = monitor_ingest::router(state);
+    let mut request = Request::builder()
+        .method(Method::POST)
+        .uri("/incoming-request/any-key")
+        .header("content-type", "application/json");
+    for (name, value) in [
+        ("X-Site", &b"K\xf6ln"[..]),
+        ("X-Tag", b"one"),
+        ("X-Tag", b"two"),
+        ("User-Agent", b"first"),
+        ("User-Agent", b"second"),
+    ] {
+        request = request.header(name, value);
+    }
+    let (status, ..) = send(&app, request.body(Body::from("{}"))?).await?;
+    assert_eq!(status, StatusCode::OK);
+    let job = jobs.snapshot().pop().ok_or("expected a job")?;
+    let received = &job.payload["data"];
+    assert_eq!(
+        received["requestHeaders"],
+        json!({
+            "content-type": "application/json",
+            "user-agent": "first",
+            "x-site": "Köln",
+            "x-tag": "one, two",
+        })
+    );
+    for (check_on, value) in [
+        ("Request Header", "X-Site"),
+        ("Request Header Value", "Köln"),
+        ("Request Header Value", "one, two"),
+    ] {
+        let filter = json!({ "checkOn": check_on, "filterType": "Contains", "value": value });
+        let filter = filter.as_object().ok_or("not a filter")?;
+        let met = judge_incoming_request_filter(received, filter, Utc::now())?;
+        assert!(met.is_some(), "{filter:?}");
+    }
     Ok(())
 }
 
