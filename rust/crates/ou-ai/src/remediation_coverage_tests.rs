@@ -104,6 +104,29 @@ fn pure_remediation_fingerprint_risk_approval_step_and_error_mapping() {
         }]
     })))
     .is_some());
+    // An evacuation is approved only by somebody who is told what it touches.
+    let instance = Uuid::new_v4();
+    let mut plan = json!({
+        "commands": [{
+            "sequence": 2,
+            "stepType": "ResourceCommand",
+            "runnerId": Uuid::new_v4().to_string(),
+            "resourceType": "OpenStackCloud",
+            "resourceId": Uuid::new_v4().to_string(),
+            "resourceNameSnapshot": "prod",
+            "command": format!("openstack server evacuate {instance}"),
+            "policyVerdict": "RequiresApproval"
+        }]
+    });
+    assert_eq!(
+        refusal_of_plan(Some(&plan)).as_deref(),
+        Some("Command 2 evacuates instances of OpenStack cloud \"prod\", and this plan does not say which, or whose they are. Nothing ran. Dismiss the suggestion and let a new plan be composed.")
+    );
+    plan["commands"][0]["reach"] = json!({ "route": "server evacuate", "kind": "changes" });
+    assert_eq!(refusal_of_plan(Some(&plan)), None);
+    plan["commands"][0]["reach"] = json!(null);
+    plan["commands"][0]["command"] = json!(format!("openstack server reboot --soft {instance}"));
+    assert_eq!(refusal_of_plan(Some(&plan)), None);
 
     // refused status mapping
     assert_eq!(

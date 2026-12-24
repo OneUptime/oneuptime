@@ -7,6 +7,7 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
+use ou_resource_policy::openstack::read_openstack_change_reach;
 use parking_lot::Mutex;
 use std::sync::Arc;
 use tempfile::NamedTempFile;
@@ -398,7 +399,7 @@ fn change_reach_round_trips_and_masks_user_data() {
     projects.insert("proj-1".to_string(), "ou-research".to_string());
     let reach = build_openstack_change_reach(OpenStackChangeReachInput {
         route: "server evacuate",
-        kind: "changes",
+        kind: OpenStackReachKind::Changes,
         instances: &[OpenStackReachInstance {
             id: "srv-1".to_string(),
             name: Some("ou-evacuate-research".to_string()),
