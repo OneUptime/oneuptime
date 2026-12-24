@@ -97,6 +97,13 @@ pub(crate) fn js_number_to_string(x: f64) -> String {
 /// `VMRunner.runCodeInSandbox` semantics) and returns an exact, TOTP-redacted
 /// `CustomCodeMonitorResponse`.
 pub async fn execute_custom_code(options: &CustomCodeOptions) -> CustomCodeMonitorResponse {
+    run_script(&SandboxRunner::new(), options).await
+}
+
+async fn run_script(
+    sandbox: &SandboxRunner,
+    options: &CustomCodeOptions,
+) -> CustomCodeMonitorResponse {
     let mut totp = TotpCodeIssuer::new(options.totp_secrets.clone());
     // Filled before the clock starts so waiting for an expiring TOTP period is not
     // charged against script execution time (`waitedBeforeRunInMs`).
@@ -147,9 +154,12 @@ pub async fn execute_custom_code(options: &CustomCodeOptions) -> CustomCodeMonit
     };
 
     let start = Instant::now();
-    let sandbox_result = SandboxRunner::new()
-        .run_code(&script, sandbox_options)
-        .await;
+    let sandbox_result = sandbox.run_code(&script, sandbox_options).await;
+    if sandbox_result.has_engine_stopped {
+        // An error in the engine's code, on a thread of its own: it goes on in the check, which
+        // says nothing of the monitor then.
+        std::panic::resume_unwind(Box::new("the script engine stopped without a result"));
+    }
     let issuer = totp_shared.lock();
     let waited_during_run_ms = issuer.waited_in_ms().saturating_sub(waited_before_run_ms);
     let elapsed_ms =
@@ -209,6 +219,8 @@ mod tests {
     use crate::test_support::{serve, serve_https, TestCa};
     use axum::{http::StatusCode, routing::get, Json, Router};
     use ou_http_kit::AllowlistEntry;
+    use ou_runtime::faults;
+    use ou_sandbox::{SandboxResult, ScriptEngineDriver};
     use serde_json::json;
     use std::sync::Arc;
     use tokio::net::TcpListener;
@@ -220,6 +232,36 @@ mod tests {
             ..CustomCodeOptions::default()
         })
         .await
+    }
+
+    /// An engine whose own code panicked while a script ran.
+    #[derive(Debug)]
+    struct LostEngine;
+
+    #[async_trait::async_trait]
+    impl ScriptEngineDriver for LostEngine {
+        fn engine_name(&self) -> &'static str {
+            "lost"
+        }
+
+        async fn execute(
+            &self,
+            _code: &str,
+            _options: SandboxOptions,
+        ) -> Result<SandboxResult, SandboxError> {
+            Err(SandboxError::EngineStopped)
+        }
+    }
+
+    #[tokio::test]
+    async fn an_error_in_the_engine_s_code_says_nothing_of_the_script() {
+        let sandbox = SandboxRunner::with_driver(Arc::new(LostEngine));
+        let options = CustomCodeOptions::default();
+        let ended = faults::caught(run_script(&sandbox, &options)).await;
+        assert_eq!(
+            ended.err().map(|panicked| panicked.to_string()).as_deref(),
+            Some("an error in OneUptime's code: the script engine stopped without a result")
+        );
     }
 
     #[test]
@@ -301,6 +343,33 @@ mod tests {
         assert_eq!(run("return 5;").await.result, None);
         assert_eq!(run("return 'UP';").await.result, None);
         assert_eq!(run("return { status: 'UP' };").await.result, None);
+    }
+
+    /// What a script returns is cleaned, sent and dropped on the probe's own threads, whose stack
+    /// is far smaller than the one the script runs on.
+    #[test]
+    fn a_value_nested_as_deep_as_a_script_can_make_one_is_returned(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        for around in ["[value]", "{ value }"] {
+            let script = format!(
+                "let value = 1; for (let level = 0; level < 990; level++) {{ value = {around}; }} \
+                 return {{ data: value }};"
+            );
+            let work = move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?;
+                let response = runtime.block_on(run(&script)).clone();
+                let sent = serde_json::to_string(&response)?;
+                Ok::<_, std::io::Error>((response.script_error, sent.len()))
+            };
+            let probe = std::thread::Builder::new().stack_size(2 * 1024 * 1024);
+            let ran = probe.spawn(work)?.join();
+            let (error, sent) = ran.map_err(|_| "the thread panicked")??;
+            assert_eq!(error, None, "{around}");
+            assert!(sent > 990, "{around}: {sent} bytes");
+        }
+        Ok(())
     }
 
     #[tokio::test]

@@ -1352,7 +1352,6 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
         twilio_callback_token: Some("cb-tok".to_owned()),
         keypad_signing_secret: "test-keypad-secret".to_owned(),
         gateway_client: Some(Arc::new(gw)),
-        gateway_callback_token: Some("gw-cb-tok".to_owned()),
         telegram_client: Some(Arc::new(TelegramClient::new(&base))),
         telegram_bot_token: Some("123:TOK".to_owned()),
         telegram_webhook_secret: Some(TELEGRAM_SECRET.to_owned()),
@@ -1535,7 +1534,7 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
             .body(Body::empty())?;
         assert_eq!(app.clone().oneshot(inc_req).await?.status(), StatusCode::OK);
 
-        // Call & SMS Gateway send, test & signed status callback
+        // Call & SMS Gateway send & test
         let (st, _) = send_json(
             &app,
             &format!("{prefix}/call-and-sms-gateway/send"),
@@ -1551,22 +1550,6 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
         )
         .await?;
         assert_eq!(st, StatusCode::OK);
-
-        let gw_body = br#"{"status":"delivered"}"#;
-        let gw_cb_req = Request::builder()
-            .method("POST")
-            .uri(format!(
-                "{prefix}/call-and-sms-gateway/status-callback/gw-cb-tok"
-            ))
-            .header(
-                "x-oneuptime-signature",
-                sign_oneuptime_webhook("gw-sec", gw_body),
-            )
-            .body(Body::from(&gw_body[..]))?;
-        assert_eq!(
-            app.clone().oneshot(gw_cb_req).await?.status(),
-            StatusCode::OK
-        );
 
         // Telegram send + webhook
         let (st, _) = send_json(

@@ -103,8 +103,7 @@ impl WebhookPost<'_> {
     }
 }
 
-/// Why no answer came, as Node's `error.code` names it; "" where it has no name. The client's
-/// own words are read for it and go no further: they start with the URL.
+/// Why no answer came, as Node's `error.code` names it; "" where it has no name.
 pub(crate) fn failure_code(error: &PinnedRequestError) -> &str {
     let reason = match error {
         PinnedRequestError::Unanswered { reason, .. } => reason,
@@ -136,13 +135,11 @@ fn code_of_attempt(attempt: &str) -> &str {
     }
 }
 
-/// The code for the client's words, read after the URL they start with: the URL could hold any
-/// of these itself.
+/// The code for the client's words.
 fn code_in_words(words: &str) -> &'static str {
-    let causes = words.split_once("): ").map_or("", |(_, causes)| causes);
     CODES_BY_WORDS
         .iter()
-        .find(|(said, _)| causes.contains(said))
+        .find(|(said, _)| words.contains(said))
         .map_or("", |(_, code)| code)
 }
 
@@ -342,22 +339,38 @@ mod tests {
     fn a_failure_is_named_without_its_words() {
         let other = |words: &str| PinnedRequestError::Unanswered {
             reason: Unanswered::Other(words.to_string()),
-            detail: words.to_string(),
         };
-        let asked = format!("error sending request for url ({SLACK}): client error (Connect): ");
+        let asked = "error sending request: client error (Connect): ";
         let cases = [
-            (other(&format!("{asked}tcp connect error: Network is unreachable (os error 101)")), "ENETUNREACH"),
-            (other(&format!("{asked}tcp connect error: No route to host (os error 113)")), "EHOSTUNREACH"),
-            (other(&format!("{asked}received corrupt message of type InvalidContentType")), "EPROTO"),
-            (other(&format!("{asked}received fatal alert: HandshakeFailure")), "EPROTO"),
+            (
+                other(&format!(
+                    "{asked}tcp connect error: Network is unreachable (os error 101)"
+                )),
+                "ENETUNREACH",
+            ),
+            (
+                other(&format!(
+                    "{asked}tcp connect error: No route to host (os error 113)"
+                )),
+                "EHOSTUNREACH",
+            ),
+            (
+                other(&format!(
+                    "{asked}received corrupt message of type InvalidContentType"
+                )),
+                "EPROTO",
+            ),
+            (
+                other(&format!("{asked}received fatal alert: HandshakeFailure")),
+                "EPROTO",
+            ),
             (other(&format!("{asked}tls handshake eof")), "ECONNRESET"),
             (other(&format!("{asked}operation timed out")), "ETIMEDOUT"),
-            (other(&format!("{asked}something new")), ""),
-            // What the URL itself says is no reason.
             (
-                other("error sending request for url (https://a.example/No route to host/timed out): x"),
-                "",
+                other("error sending request: operation timed out"),
+                "ETIMEDOUT",
             ),
+            (other(&format!("{asked}something new")), ""),
             (other("Invalid TLS servername"), ""),
             (
                 PinnedRequestError::Unanswered {
@@ -365,21 +378,20 @@ mod tests {
                         "connect EHOSTUNREACH 10.0.0.1:443".to_string(),
                         "connect ECONNREFUSED 10.0.0.2:443".to_string(),
                     ]),
-                    detail: String::new(),
                 },
                 "EHOSTUNREACH",
             ),
             (
                 PinnedRequestError::Unanswered {
-                    reason: Unanswered::Aggregate(vec![format!("connect 10.0.0.1:443 ({asked}No route to host)")]),
-                    detail: String::new(),
+                    reason: Unanswered::Aggregate(vec![format!(
+                        "connect 10.0.0.1:443 ({asked}No route to host)"
+                    )]),
                 },
                 "EHOSTUNREACH",
             ),
             (
                 PinnedRequestError::Unanswered {
                     reason: Unanswered::HungUp,
-                    detail: String::new(),
                 },
                 "ECONNRESET",
             ),

@@ -1,7 +1,7 @@
 //! Plivo (Node `Providers/Plivo/*`).
 //!
 //! Plivo calls somebody and asks for the words only when they answer, at the address it was
-//! given. It tells that address the key they press, too.
+//! given.
 
 use std::time::Duration;
 
@@ -13,7 +13,7 @@ use serde_json::json;
 
 use super::asker::json_headers;
 use super::kept_calls::KeptCalls;
-use super::{filled, missing, object, Message, Request};
+use super::{filled, missing, object, CallScript, Message, Request};
 use crate::voice_sms::{build_plivo_voice_xml_with_steps, path_segment, TelephonyError, TwimlStep};
 
 const API: &str = "https://api.plivo.com/v1/Account";
@@ -50,6 +50,27 @@ pub(super) fn sms(message: &Message<'_>) -> Result<Request, TelephonyError> {
     Request::to(&url, headers, Some(body.to_string()))
 }
 
+pub(super) fn xml(script: &CallScript<'_>) -> String {
+    let steps = [
+        Some(TwimlStep::Say {
+            message: script.said.to_owned(),
+        }),
+        script.question.map(|question| TwimlStep::Gather {
+            action_url: question.action_url.clone().unwrap_or_default(),
+            num_digits: question.num_digits,
+            timeout_seconds: question.timeout_seconds,
+            intro_message: question.intro_message.clone().unwrap_or_default(),
+            no_input_message: question.no_input_message.clone(),
+        }),
+    ];
+    build_plivo_voice_xml_with_steps(
+        &steps.into_iter().flatten().collect::<Vec<_>>(),
+        None,
+        script.voice,
+        Some(script.language()),
+    )
+}
+
 /// The request that places a call. What it is to say is kept in `shared`.
 pub(super) async fn call(
     message: &Message<'_>,
@@ -69,25 +90,12 @@ pub(super) async fn call(
         ));
     };
     let (said, question) = message.opening();
-    let steps = [
-        Some(TwimlStep::Say {
-            message: said.to_owned(),
-        }),
-        question.map(|question| TwimlStep::Gather {
-            // The page's own address takes keys from Twilio alone.
-            action_url: answer_url.to_owned(),
-            num_digits: question.num_digits,
-            timeout_seconds: question.timeout_seconds,
-            intro_message: question.intro_message.unwrap_or_default(),
-            no_input_message: question.no_input_message,
-        }),
-    ];
-    let words = build_plivo_voice_xml_with_steps(
-        &steps.into_iter().flatten().collect::<Vec<_>>(),
-        None,
-        message.voice().as_deref(),
-        Some(message.language()),
-    );
+    let words = xml(&CallScript {
+        said,
+        question: question.as_ref(),
+        voice: message.voice().as_deref(),
+        language: message.config.locale.as_deref(),
+    });
     ANSWERS.keep(log, words, shared).await;
     let callback = message.callback_url();
     let body = object([

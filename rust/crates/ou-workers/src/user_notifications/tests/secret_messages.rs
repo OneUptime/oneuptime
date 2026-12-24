@@ -230,18 +230,23 @@ async fn a_gateway_is_told_that_a_code_is_a_secret() -> TestResult {
                 .await;
             assert!(call.sent, "{}", call.status_message);
             let told: Vec<Value> = posted.lock().drain(..).collect();
-            let told: Vec<_> = told
+            let events: Vec<_> = told
                 .iter()
                 .map(|body| (body["event"].as_str(), body["isSensitive"].as_bool()))
                 .collect();
             assert_eq!(
-                told,
+                events,
                 [
                     (Some("sms"), Some(is_sensitive)),
                     (Some("call"), Some(is_sensitive))
                 ],
                 "own settings: {own_settings:?}"
             );
+            // Neither is a page, so there is nothing to acknowledge.
+            for body in &told {
+                assert_eq!(body["actions"], Value::Null, "{body}");
+                assert_eq!(body["project"], json!({ "id": project, "name": "Acme" }));
+            }
         }
     }
     Ok(())

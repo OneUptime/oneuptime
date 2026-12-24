@@ -9,6 +9,7 @@
 //! on, nor can anybody else, until the pool refuses them.
 
 use ou_cache::redis_semaphore::{HeldLock, LockRequest, LostLockError, Semaphore, SemaphoreError};
+use ou_db_pg::heap_future::boxed;
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::fmt;
@@ -191,7 +192,7 @@ impl AmongServers {
             })),
             ..LockRequest::new(name.namespace, name.key)
         };
-        match valkey.lock(request).await {
+        match boxed(|| valkey.lock(request)).await {
             Ok(lock) => Some(Self { valkey, lock }),
             Err(error) => {
                 if !matches!(error, SemaphoreError::Timeout { .. }) {
@@ -205,7 +206,7 @@ impl AmongServers {
 
     /// Gives it back. One that cannot be given back runs out by itself.
     async fn give_back(self) {
-        if let Err(error) = self.valkey.release(&self.lock).await {
+        if let Err(error) = boxed(|| self.valkey.release(&self.lock)).await {
             tracing::error!(%error, key = self.lock.key(), "A record's lock was not given back");
         }
     }

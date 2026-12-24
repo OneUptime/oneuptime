@@ -5,6 +5,7 @@ const fs = require("fs");
 const path = require("path");
 const { readSettings } = require("./ReplacePlaceholderSecrets");
 const { lastAssignmentOf, withValue } = require("./EditConfig");
+const { compareVersions } = require("./RunningVersion");
 const { listed } = require("./StartOutput");
 const { ELSEWHERE_SETTING } = require("./ScaleTiers");
 
@@ -71,6 +72,12 @@ const VALKEY_HOST_WHY =
   "empty runs single-node in-process cache and pub/sub without a Valkey container; set COMPOSE_PROFILES=ha and VALKEY_HOST=valkey for multi-replica HA";
 const VALKEY_HOST_TELL_WHY =
   "config.env runs a Compose HA or scale profile that starts Valkey, or names a tier on another server that shares it";
+
+// Emptied, npm start would remove that Valkey with the jobs in it (#16933).
+const VALKEY_HOST_LEFT_ONCE = {
+  until: "18.8.0",
+  why: "the release that runs keeps its queued jobs in that Valkey, and the new one goes on with them",
+};
 
 // The scale tiers that run OneUptime's server beside the app, sharing its Valkey.
 const TIERS_SHARING_VALKEY = ["worker", "critical-worker", "telemetry-writer"];
@@ -141,6 +148,9 @@ const reachesPostgresOverTls = (settings) => {
  *                  which the new default could stop OneUptime, so npm run
  *                  update says it and leaves it instead, with tellWhy
  *   tellWhy        why it is left then, said after "as"
+ *   leftOnce       for an "auto" one a release before `until` works with
+ *                  while it runs: { until, why }. An update from such a
+ *                  release leaves it and says why; the next one moves it
  */
 const CHANGED_DEFAULTS = [
   {
@@ -285,6 +295,7 @@ const CHANGED_DEFAULTS = [
     migrate: "auto",
     tellWhen: usesValkeyComposeProfile,
     tellWhy: VALKEY_HOST_TELL_WHY,
+    leftOnce: VALKEY_HOST_LEFT_ONCE,
   },
   // #17210: a config.env from before 13.0.0 has it under this name for good.
   {
@@ -297,6 +308,7 @@ const CHANGED_DEFAULTS = [
     migrate: "auto",
     tellWhen: usesValkeyComposeProfile,
     tellWhy: VALKEY_HOST_TELL_WHY,
+    leftOnce: VALKEY_HOST_LEFT_ONCE,
   },
 ];
 
@@ -558,6 +570,7 @@ const commentLines = (text) => {
  *
  *   templateSettings  config.example.env's settings (see appliesWith)
  *   release           the release being updated to, for the comment
+ *   from              the release that runs here, or nothing
  *   keep              ONEUPTIME_KEEP_OLD_DEFAULTS of this update (the
  *                     environment's, or "true" for --keep-old-defaults)
  *
@@ -570,6 +583,7 @@ const applyChangedDefaults = (options) => {
   const changed = [];
   const kept = [];
   const told = [];
+  const leftOnce = [];
 
   for (const item of oldDefaultsIn(
     options.contents,
@@ -588,6 +602,12 @@ const applyChangedDefaults = (options) => {
     ) {
       if (item.entry.tellWhen && item.entry.tellWhen(settings)) {
         told.push(Object.assign({}, item, { leftAs: item.entry.tellWhy }));
+      } else if (
+        item.entry.leftOnce &&
+        options.from &&
+        compareVersions(options.from, item.entry.leftOnce.until) < 0
+      ) {
+        leftOnce.push(item);
       } else {
         changed.push(item);
       }
@@ -631,6 +651,13 @@ const applyChangedDefaults = (options) => {
     said.push({
       level: "ok",
       text: `Changed ${listed(keysOf(group))} in config.env from ${valuesOf(group)}, the default${one ? "" : "s"} up to OneUptime ${entry.lastShippedIn}, to ${shown(entry.newDefault)}: ${entry.why}.`,
+    });
+  }
+
+  for (const group of groupsOf(leftOnce)) {
+    said.push({
+      level: "ok",
+      text: `Left ${listed(keysOf(group))} in config.env at ${valuesOf(group)} for this update: ${group[0].entry.leftOnce.why}. The next npm run update changes it to ${shown(group[0].entry.newDefault)}.`,
     });
   }
 

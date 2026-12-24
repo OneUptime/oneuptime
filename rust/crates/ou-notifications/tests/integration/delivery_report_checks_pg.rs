@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::provider_webhooks::{telnyx_public_key, Webhook, PUBLIC_BASE};
+use crate::provider_webhooks::{telnyx_public_key, PostTo, Webhook, PUBLIC_BASE};
 use crate::router_support::{router, BoxError};
 use crate::telephony_support::{page_status, seed_page};
 
@@ -151,8 +151,9 @@ impl Installation {
     }
 }
 
-/// `provider`, whose webhooks are signed with `webhook_secret` and whose messages are sent with
-/// [`API_SECRET`], wherever each keeps those.
+/// `provider`, whose webhooks are signed with `webhook_secret` and whose messages were sent with
+/// [`API_SECRET`], wherever each keeps those. It has no number to send from any more: that
+/// opens no webhook.
 fn provider<'a>(name: &'a str, webhook_secret: &str) -> Result<Provider<'a>, BoxError> {
     let (settings, secrets) = match name {
         "Telnyx" => (
@@ -184,7 +185,7 @@ fn provider<'a>(name: &'a str, webhook_secret: &str) -> Result<Provider<'a>, Box
 }
 
 /// `provider`'s report, signed with `secret`, that the SMS `id` arrived.
-fn sms_delivered(provider: &str, secret: &str, id: Uuid) -> Result<Webhook, BoxError> {
+fn sms_delivered(provider: &str, secret: &str, id: Uuid) -> Result<Webhook, String> {
     let name = provider.to_ascii_lowercase();
     let path = format!("/sms/{name}-status-callback/{id}/{TOKEN}");
     match provider {
@@ -198,7 +199,7 @@ fn sms_delivered(provider: &str, secret: &str, id: Uuid) -> Result<Webhook, BoxE
 }
 
 /// `provider`'s report, signed with `secret`, that the call `id` was picked up and ended.
-fn call_completed(provider: &str, secret: &str, id: Uuid) -> Result<Webhook, BoxError> {
+fn call_completed(provider: &str, secret: &str, id: Uuid) -> Result<Webhook, String> {
     let name = match provider {
         "SipVoiceGateway" => "sip".to_owned(),
         _ => provider.to_ascii_lowercase(),

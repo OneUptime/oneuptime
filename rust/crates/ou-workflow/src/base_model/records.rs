@@ -56,18 +56,7 @@ pub(super) async fn find(
     })
 }
 
-const MAX_AFFECTED_RESOURCE_REFERENCES: usize = 50;
 const MAX_OWNERS_ON_CREATE: usize = 50;
-
-/// Linkable resource tables checked by `affectedResources` (`AffectedResourcesArgument.ts`).
-const AFFECTED_RESOURCE_TABLES: [(&str, &str); 6] = [
-    ("Monitor", "monitors"),
-    ("Service", "services"),
-    ("Host", "hosts"),
-    ("KubernetesCluster", "kubernetesClusters"),
-    ("DockerHost", "dockerHosts"),
-    ("PodmanHost", "podmanHosts"),
-];
 
 /// Incident template fields applied onto a new Incident when not explicitly set in `json`.
 const INCIDENT_TEMPLATE_SCALAR_FIELDS: [(&str, &str); 7] = [
@@ -167,30 +156,6 @@ fn parse_text_entries(value: Option<&Value>) -> Vec<String> {
             .collect(),
         _ => Vec::new(),
     }
-}
-
-fn read_relation_id_list(value: Option<&Value>) -> Vec<String> {
-    let Some(val) = value else {
-        return Vec::new();
-    };
-    let items: Vec<&Value> = match val {
-        Value::Array(arr) => arr.iter().collect(),
-        other if js::is_truthy(other) => vec![other],
-        _ => Vec::new(),
-    };
-    items
-        .into_iter()
-        .filter_map(|item| match item {
-            Value::String(s) => Some(s.trim().to_string()),
-            Value::Object(obj) => obj
-                .get("_id")
-                .or_else(|| obj.get("id"))
-                .and_then(Value::as_str)
-                .map(|s| s.trim().to_string()),
-            _ => None,
-        })
-        .filter(|s| !s.is_empty())
-        .collect()
 }
 
 /// Applies an `IncidentTemplate` onto `fields` (explicit keys in `fields` always win) and
@@ -325,110 +290,6 @@ async fn apply_incident_template(
         .collect();
 
     Ok((tpl_user_ids, tpl_team_ids))
-}
-
-/// Resolves `affectedResources` (names or IDs) into relation lists on `fields` before create
-/// (`AffectedResourcesArgument.linkAffectedResourcesFromSetting`).
-pub(crate) async fn link_affected_resources_setting(
-    table_name: &str,
-    fields: &mut Map<String, Value>,
-    setting: Option<&Value>,
-    store: &dyn BaseModelStore,
-    principal: &RunPrincipal,
-    logs: &mut Vec<String>,
-) {
-    let Some(table) = Table::find(table_name) else {
-        return;
-    };
-    let mut entries = parse_text_entries(setting);
-    if entries.is_empty() {
-        return;
-    }
-    if entries.len() > MAX_AFFECTED_RESOURCE_REFERENCES {
-        let left_out = entries.len() - MAX_AFFECTED_RESOURCE_REFERENCES;
-        logs.push(format!(
-            "Affected Resources: only the first {MAX_AFFECTED_RESOURCE_REFERENCES} entries are looked up; {left_out} more were left out."
-        ));
-        entries.truncate(MAX_AFFECTED_RESOURCE_REFERENCES);
-    }
-
-    let linkable: Vec<(&str, &str)> = AFFECTED_RESOURCE_TABLES
-        .iter()
-        .copied()
-        .filter(|(_, rel)| table.is_column(rel))
-        .collect();
-    if linkable.is_empty() {
-        return;
-    }
-
-    let proj_query = Map::from_iter([(
-        "projectId".to_string(),
-        Value::String(principal.project_id.clone()),
-    )]);
-    let mut candidates_by_rel: Vec<(&str, Vec<(String, String)>)> = Vec::new();
-    for (res_table, rel_col) in &linkable {
-        if let Ok(rows) = store
-            .find_many(res_table, principal, &proj_query, None, 1_000)
-            .await
-        {
-            let items: Vec<(String, String)> = rows
-                .into_iter()
-                .filter_map(|row| {
-                    let id = row.get("_id").and_then(Value::as_str)?.to_string();
-                    let name = row
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string();
-                    Some((id, name))
-                })
-                .collect();
-            candidates_by_rel.push((*rel_col, items));
-        }
-    }
-
-    let mut linked_names: Vec<String> = Vec::new();
-    for reference in entries {
-        let ref_lower = reference.to_lowercase();
-        let mut matched = false;
-        for (rel_col, candidates) in &candidates_by_rel {
-            if let Some((id, name)) = candidates.iter().find(|(id, name)| {
-                id.eq_ignore_ascii_case(&reference) || name.trim().to_lowercase() == ref_lower
-            }) {
-                let mut existing = read_relation_id_list(fields.get(*rel_col));
-                if !existing.iter().any(|e| e.eq_ignore_ascii_case(id)) {
-                    existing.push(id.clone());
-                }
-                fields.insert(
-                    (*rel_col).to_string(),
-                    Value::Array(
-                        existing
-                            .into_iter()
-                            .map(|eid| json!({ "_id": eid }))
-                            .collect(),
-                    ),
-                );
-                linked_names.push(if name.is_empty() {
-                    id.clone()
-                } else {
-                    name.clone()
-                });
-                matched = true;
-                break;
-            }
-        }
-        if !matched {
-            logs.push(format!(
-                "Affected Resources: nothing in this project is called \"{reference}\", so it was not linked."
-            ));
-        }
-    }
-    if !linked_names.is_empty() {
-        logs.push(format!(
-            "Affected Resources: linked {}.",
-            linked_names.join(", ")
-        ));
-    }
 }
 
 /// Reads `ownerUsers` (UUIDs or emails) and `ownerTeams` (UUIDs) arguments for `Create One`

@@ -6,7 +6,7 @@ use crate::test_support::{joined, self_signed_localhost_leaf, serve, serve_raw_h
 use async_trait::async_trait;
 use axum::{
     body::Bytes as AxumBytes,
-    http::{header, HeaderMap as AxumHeaders, HeaderValue},
+    http::{header, HeaderMap as AxumHeaders, HeaderValue, Uri},
     response::{IntoResponse, Response},
     routing::{get, head, post},
     Json, Router,
@@ -355,6 +355,10 @@ async fn spawn_edge_case_http() -> Result<String, crate::test_support::BoxError>
         )
         .route("/no-location", get(|| async { StatusCode::FOUND }))
         .route(
+            "/empty-location",
+            get(|| async { (StatusCode::FOUND, [(header::LOCATION, "")]) }),
+        )
+        .route(
             "/odd-header",
             get(|| async {
                 let mut resp = "ok".into_response();
@@ -362,8 +366,15 @@ async fn spawn_edge_case_http() -> Result<String, crate::test_support::BoxError>
                     "x-odd",
                     HeaderValue::from_bytes(b"caf\xe9").unwrap_or(HeaderValue::from_static("")),
                 );
-                resp.headers_mut()
-                    .insert("x-plain", HeaderValue::from_static("1"));
+                for (name, value) in [
+                    ("x-plain", "1"),
+                    ("x-plain", "2"),
+                    ("server", "first"),
+                    ("server", "second"),
+                ] {
+                    resp.headers_mut()
+                        .append(name, HeaderValue::from_static(value));
+                }
                 resp
             }),
         );
@@ -612,21 +623,47 @@ async fn a_307_redirect_keeps_the_method_and_body() -> Result<(), crate::test_su
 async fn a_redirect_without_location_is_the_final_response(
 ) -> Result<(), crate::test_support::BoxError> {
     let base = spawn_edge_case_http().await?;
-    let res = execute_http_monitor(&api(
-        format!("{base}/no-location"),
-        Method::GET,
-        &[],
-        ApiRequestBody::None,
-    ))
-    .await;
-    assert!(res.is_online);
-    assert_eq!(res.response_code, Some(302));
-    assert_eq!(res.http_timings.and_then(|t| t.tls_handshake_in_ms), None);
+    for page in ["no-location", "empty-location"] {
+        let res = execute_http_monitor(&api(
+            format!("{base}/{page}"),
+            Method::GET,
+            &[],
+            ApiRequestBody::None,
+        ))
+        .await;
+        assert!(res.is_online, "{page}: {}", res.failure_cause);
+        assert_eq!(res.response_code, Some(302), "{page}");
+        assert_eq!(res.http_timings.and_then(|t| t.tls_handshake_in_ms), None);
+    }
+    Ok(())
+}
+
+/// Some sites send the letters of an address as they are (#17635).
+#[tokio::test]
+async fn a_redirect_to_an_address_with_an_accent_is_followed_as_a_browser_does(
+) -> Result<(), crate::test_support::BoxError> {
+    let sent: [(&[u8], &str); 2] = [
+        (b"/pages/caf\xc3\xa9", "/pages/caf%C3%A9"),
+        (b"/pages/caf\xe9", "/pages/caf%E9"),
+    ];
+    for (location, opened) in sent {
+        let location = HeaderValue::from_bytes(location)?;
+        let app = Router::new()
+            .route(
+                "/",
+                get(move || async move { (StatusCode::FOUND, [(header::LOCATION, location)]) }),
+            )
+            .fallback(|page: Uri| async move { page.path().to_string() });
+        let base = format!("http://{}", serve(app).await?);
+        let res = execute_http_monitor(&api(base, Method::GET, &[], ApiRequestBody::None)).await;
+        assert_eq!(res.response_code, Some(200), "{}", res.failure_cause);
+        assert_eq!(res.response_body.as_deref(), Some(opened));
+    }
     Ok(())
 }
 
 #[tokio::test]
-async fn response_headers_that_are_not_visible_ascii_are_left_out(
+async fn every_response_header_is_reported_as_node_reads_it(
 ) -> Result<(), crate::test_support::BoxError> {
     let base = spawn_edge_case_http().await?;
     let res = execute_http_monitor(&api(
@@ -637,11 +674,14 @@ async fn response_headers_that_are_not_visible_ascii_are_left_out(
     ))
     .await;
     assert!(res.is_online);
-    assert_eq!(
-        res.response_headers.get("x-plain").map(String::as_str),
-        Some("1")
-    );
-    assert!(!res.response_headers.contains_key("x-odd"));
+    for (name, value) in [
+        ("x-odd", "caf\u{e9}"),
+        ("x-plain", "1, 2"),
+        ("server", "first"),
+    ] {
+        let header = res.response_headers.get(name).map(String::as_str);
+        assert_eq!(header, Some(value), "{name}");
+    }
     Ok(())
 }
 

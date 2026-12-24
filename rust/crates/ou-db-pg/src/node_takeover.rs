@@ -1,0 +1,54 @@
+//! What a database says of the Node.js release of OneUptime that used it before this server did.
+
+use chrono::{DateTime, Duration, Utc};
+use sqlx::PgPool;
+
+/// The mark in `DataMigrations` that this server read the queues the Node.js release kept in
+/// Valkey. The table's own migrations have no `:` in their names.
+pub const NODE_QUEUES_READ: &str = "NodeQueues:Read";
+
+/// How long after the update it is said that nobody read them.
+const SAID_FOR: Duration = Duration::days(3);
+
+/// When this server took the database over from a Node.js release; `None` for one it made itself.
+///
+/// It writes the settings of a database it makes, and notes the migrations that would have, in
+/// one transaction, so the two are of the same time. A Node.js release wrote them one after the
+/// other.
+///
+/// # Errors
+///
+/// When the database cannot be read.
+pub async fn taken_over_at(pool: &PgPool) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
+    sqlx::query_scalar(
+        r#"SELECT MIN(m."appliedAt") FROM public.ou_schema_migrations m
+           WHERE NOT EXISTS (
+               SELECT 1 FROM "GlobalConfig" g
+               JOIN "DataMigrations" d ON d."createdAt" = g."createdAt"
+           )"#,
+    )
+    .fetch_one(pool)
+    .await
+}
+
+/// [`taken_over_at`], for three days, while nobody has read the queues of that release since.
+///
+/// # Errors
+///
+/// When the database cannot be read.
+pub async fn queues_unread_since(pool: &PgPool) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
+    let is_read: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM "DataMigrations"
+               WHERE "name" = $1 AND "executed" = TRUE AND "deletedAt" IS NULL
+           )"#,
+    )
+    .bind(NODE_QUEUES_READ)
+    .fetch_one(pool)
+    .await?;
+    if is_read {
+        return Ok(None);
+    }
+    let since = taken_over_at(pool).await?;
+    Ok(since.filter(|at| Utc::now() - *at < SAID_FOR))
+}

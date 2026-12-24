@@ -19,10 +19,10 @@ use ou_config::{AppConfig, AppRole, EnvSource, FeatureSet};
 use ou_runtime::faults::{self, essential, FAULT_EXIT_DEADLINE};
 use ou_runtime::requests::AtWork;
 use ou_runtime::{
-    init_tracing_on, open_files, GateState, GracefulShutdownBudget, LogStream, RuntimeState,
+    init_tracing_on, GateState, GracefulShutdownBudget, LogStream, RuntimeState,
     ShutdownController, ShutdownSignal, StartupGate,
 };
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -1366,6 +1366,8 @@ async fn run_args(
     if config.role == AppRole::Probe {
         let probe_cfg =
             ou_probe::config::ProbeConfig::from_env(env, cli.port).map_err(|e| e.to_string())?;
+        // A panic ends the check it is in, and the probe goes on with the other monitors.
+        faults::keep_running_as("probe");
         return Box::pin(ou_probe::daemon::run_probe_daemon_with_shutdown(
             probe_cfg, state, signal,
         ))
@@ -1454,8 +1456,12 @@ where
 /// environment) the server decides its edition.
 #[tokio::main]
 pub async fn run(enterprise: Enterprise) -> ExitCode {
-    faults::stop_on_panic();
-    open_files::raise_limit();
+    ou_runtime::start_program();
+    // One database, read for another process of this server: it needs no setting.
+    let first = std::env::args_os().nth(1);
+    if first.as_deref() == Some(OsStr::new(ou_oracle_reader::READ_ORACLE_FLAG)) {
+        return ou_oracle_reader::read_oracle();
+    }
     if let Some(code) = ops::run_ops_command(std::env::args_os().collect()).await {
         return ExitCode::from(code);
     }

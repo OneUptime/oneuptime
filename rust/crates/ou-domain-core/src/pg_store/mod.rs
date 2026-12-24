@@ -30,6 +30,7 @@ use crate::state::GitHubConnectStateRecord;
 use crate::DomainError;
 use chrono::{DateTime, Utc};
 use ou_cache::{AtomicCacheBackend, CacheBackend};
+use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::{AccessChangeAnnouncer, AuditEmitter, RehashOnUse};
 use parking_lot::Mutex;
@@ -81,6 +82,9 @@ pub struct PgCoreStore {
     /// `ENCRYPTION_SECRET` was rotated (`ENCRYPTION_SECRET_PREVIOUS`), read
     /// too while the rotation is under way.
     previous_encryption_secret: Option<Arc<str>>,
+    /// The environment the server runs with, which some of its settings are
+    /// set by: none, and the process's is read.
+    env: Option<Arc<EnvSource>>,
     /// The process's `RehashOnUse`, which takes a password that was right
     /// off those still to hash again while `ENCRYPTION_SECRET` is rotated:
     /// none, and none is taken off.
@@ -117,6 +121,7 @@ impl PgCoreStore {
             audited: Arc::new(AtomicU64::new(0)),
             encryption_secret: None,
             previous_encryption_secret: None,
+            env: None,
             rehash_on_use: None,
             access_changes: None,
             cache: None,
@@ -168,6 +173,34 @@ impl PgCoreStore {
     pub fn with_previous_encryption_secret(mut self, secret: Option<&str>) -> Self {
         self.previous_encryption_secret = secret.filter(|s| !s.is_empty()).map(Arc::from);
         self
+    }
+
+    /// This store, reading the settings the environment sets from `env`, the
+    /// one the server runs with.
+    #[must_use]
+    pub fn with_env(mut self, env: &EnvSource) -> Self {
+        self.env = Some(Arc::new(env.clone()));
+        self
+    }
+
+    /// The environment, with the secrets this store reads by.
+    fn env(&self) -> EnvSource {
+        let mut env = match &self.env {
+            Some(env) => env.as_ref().clone(),
+            None => EnvSource::from_process_env().unwrap_or_default(),
+        };
+        for (name, secret) in [
+            ("ENCRYPTION_SECRET", &self.encryption_secret),
+            (
+                "ENCRYPTION_SECRET_PREVIOUS",
+                &self.previous_encryption_secret,
+            ),
+        ] {
+            if let Some(secret) = secret {
+                env.set(name, secret.as_ref());
+            }
+        }
+        env
     }
 
     /// This store, taking a password that was right off those still to hash

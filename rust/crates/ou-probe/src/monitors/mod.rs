@@ -80,6 +80,7 @@ use chrono::Utc;
 use http::Method;
 use ou_http_kit::SsrfPolicy;
 use ou_runtime::app_metrics::probe as metrics;
+use ou_runtime::faults::{self, Panicked};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
@@ -100,6 +101,10 @@ const RESOLV_CONF_PATH: &str = "/etc/resolv.conf";
 /// The retries of a Domain, DNSSEC or External Status Page step whose own setting is not a
 /// usable count (`DEFAULT_RETRIES_WHEN_UNSET` of each).
 const DEFAULT_LOOKUP_RETRIES: u32 = 2;
+
+/// What is said of a check that an error in the probe's own code ended.
+const CHECK_NOT_RUN: &str = "The probe could not run this check because of an error in \
+    OneUptime's own code. The error is in the probe's log: please report it.";
 
 /// Unified monitor step executor dispatching every OneUptime monitor type.
 #[derive(Debug, Clone)]
@@ -760,18 +765,18 @@ impl MonitorExecutor {
             probe_egress::start_step(|| CheckTarget::of(&monitor_id, monitor_type, step_val));
             let step_id = extract_id(step_val.get("id")).unwrap_or_else(|| "step-0".to_string());
             let started = Instant::now();
-            let resp = Box::pin(self.execute_step_with_meta(
-                StepMeta {
-                    monitor_type,
-                    project_id: &project_id,
-                    monitor_id: &monitor_id,
-                    step_id: &step_id,
-                    probe_id,
-                    default_monitor_status_id: default_monitor_status_id.as_deref(),
-                },
-                step_val,
-            ))
-            .await;
+            let meta = StepMeta {
+                monitor_type,
+                project_id: &project_id,
+                monitor_id: &monitor_id,
+                step_id: &step_id,
+                probe_id,
+                default_monitor_status_id: default_monitor_status_id.as_deref(),
+            };
+            // An error in the code of one check ends that check, and no other.
+            let resp = faults::caught(self.execute_step_with_meta(meta, step_val))
+                .await
+                .unwrap_or_else(|panicked| Some(not_run(meta, &panicked)));
             record_check(type_attribute, resp.as_ref(), started.elapsed());
             results.extend(resp);
         }
@@ -855,6 +860,7 @@ impl MonitorExecutor {
 }
 
 /// Metadata identifying the monitor step being executed.
+#[derive(Clone, Copy)]
 struct StepMeta<'a> {
     monitor_type: &'a str,
     project_id: &'a str,
@@ -1542,12 +1548,38 @@ fn parse_host_port(dest: &str, default_port: u16) -> (String, u16) {
     (dest.to_string(), default_port)
 }
 
+/// The result of a step whose check `panicked`, an error in the probe's own code, ended. What it
+/// says is said of the probe, not of the monitor. A server from before `is_not_run` reads a
+/// failed check with its cause in it, as the TS probe reported one (`getStepThrewResult`).
+fn not_run(step: StepMeta<'_>, panicked: &Panicked) -> ProbeMonitorResponse {
+    tracing::error!(
+        "Monitor {} ({}) step {} was not checked: {}",
+        step.monitor_id,
+        step.monitor_type,
+        step.step_id,
+        panicked.with_place()
+    );
+    ProbeMonitorResponse {
+        is_online: Some(false),
+        is_not_run: Some(true),
+        failure_cause: CHECK_NOT_RUN.to_string(),
+        ..ProbeMonitorResponse::new(
+            step.project_id,
+            step.monitor_id,
+            step.step_id,
+            step.probe_id,
+        )
+    }
+}
+
 /// Records a step's check as the TS probe's `MonitorUtil.probeMonitorStep` does: `skipped`
-/// when it reports nothing, else `timeout`, `offline` or `online` (a step that says neither
-/// online nor offline, such as a synthetic one's, is `online`).
+/// when it reports nothing, `error` when the probe could not run it, else `timeout`, `offline`
+/// or `online` (a step that says neither online nor offline, such as a synthetic one's, is
+/// `online`).
 fn record_check(monitor_type: &str, response: Option<&ProbeMonitorResponse>, took: Duration) {
     let outcome = match response {
         None => "skipped",
+        Some(response) if response.is_not_run == Some(true) => "error",
         Some(response) if response.is_timeout == Some(true) => "timeout",
         Some(response) if response.is_online == Some(false) => "offline",
         Some(_) => "online",

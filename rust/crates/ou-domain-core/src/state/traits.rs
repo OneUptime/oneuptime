@@ -1,6 +1,7 @@
 //! Area storage traits (`ProjectStore`, `UserStore`, `ChannelStore`, `GlobalConfigStore`, `SettingsStore`, `MonitorStore`, `NetworkInventoryStore`, `CoreStore`).
 
 use super::*;
+use ou_notifications::telephony_config::ServerTelephonyConfig;
 
 // ============================================================================
 // CoreStore Trait + InMemoryCoreStore
@@ -535,6 +536,11 @@ pub trait GlobalConfigStore: Send + Sync {
     ) -> Result<Option<ou_workers::update_check::StoredUpdateCheck>, DomainError> {
         Ok(None)
     }
+    /// What the server's own SMS and calls go out through, as their sender reads
+    /// it. A store that keeps no such settings has nothing set up.
+    async fn get_server_telephony(&self) -> Result<ServerTelephonyConfig, DomainError> {
+        Ok(ServerTelephonyConfig::default())
+    }
 }
 
 /// Files, custom fields, custom domains, ACME challenges and GitHub.
@@ -685,6 +691,17 @@ pub trait MonitorStore: Send + Sync {
         &self,
         project_id: &str,
     ) -> Result<Vec<MonitorRecord>, DomainError>;
+    /// The project's monitors of `monitor_types`, by name.
+    async fn list_monitors_by_name(
+        &self,
+        project_id: &str,
+        monitor_types: &[&str],
+    ) -> Result<Vec<MonitorRecord>, DomainError> {
+        let mut monitors = self.list_monitors_in_project(project_id).await?;
+        monitors.retain(|monitor| monitor_types.contains(&monitor.monitor_type.as_str()));
+        monitors.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
+        Ok(monitors)
+    }
     /// How many of the project's monitors count against its plan's limit of
     /// active monitors: every one but the manual ones
     /// (`ActiveMonitorLimit.countActiveMonitors`).

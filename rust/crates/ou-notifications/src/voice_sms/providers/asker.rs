@@ -101,6 +101,18 @@ impl Asker {
         }
     }
 
+    /// Where `url` is asked for: there, or in a test at the same path of the server that stands
+    /// in for every provider.
+    pub(crate) fn place_of(&self, url: &Url) -> Url {
+        let Some(stand_in) = &self.stand_in else {
+            return url.clone();
+        };
+        let mut place = stand_in.clone();
+        place.set_path(url.path());
+        place.set_query(url.query());
+        place
+    }
+
     /// The answer to `question`, whatever its status is. `account` is whose settings it goes out
     /// on: it waits while ten of the same account are open.
     pub(super) async fn ask(
@@ -112,17 +124,11 @@ impl Asker {
         let _place = places.acquire().outside().await;
         let asked = question.url;
         let mut headers = question.headers;
-        let url = match &self.stand_in {
-            Some(stand_in) => {
-                let host = &asked[Position::BeforeHost..Position::AfterPort];
-                headers.insert(header::HOST, header_value(question.provider, host)?);
-                let mut url = stand_in.clone();
-                url.set_path(asked.path());
-                url.set_query(asked.query());
-                url
-            }
-            None => asked.clone(),
-        };
+        if self.stand_in.is_some() {
+            let host = &asked[Position::BeforeHost..Position::AfterPort];
+            headers.insert(header::HOST, header_value(question.provider, host)?);
+        }
+        let url = self.place_of(&asked);
         let client = self
             .client_for(question.provider, question.server, &url)
             .await?

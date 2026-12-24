@@ -362,6 +362,21 @@ mod tests {
     }
 
     #[test]
+    fn a_record_as_deep_as_one_is_read_fits_a_servers_stack() -> std::io::Result<()> {
+        for (open, close) in [("[", "]"), (r#"{"a":"#, "}")] {
+            let text = format!("{}1{}", open.repeat(512), close.repeat(512));
+            let read = text.clone();
+            let work = move || parse(&read).as_ref().map(stringify);
+            let thread = std::thread::Builder::new().stack_size(2 * 1024 * 1024);
+            match thread.spawn(work)?.join() {
+                Ok(written) => assert_eq!(written, Some(text)),
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_record_is_written_back_as_json_stringify_writes_it() {
         let parsed = parse(r#" {"b": "xé\/", "2": 1.50, "a": [true, null], "b": "y\u0001"} "#);
         let written = parsed.as_ref().map(stringify);

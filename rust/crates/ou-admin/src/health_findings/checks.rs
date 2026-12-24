@@ -6,6 +6,7 @@ use std::time::Instant;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_config::setup::InstallKind;
 use ou_db_ch::ClickHouseClient;
+use ou_db_pg::node_takeover::queues_unread_since;
 use ou_jobs::{PgJobQueue, OVERDUE_SCHEDULED_JOB_AFTER, QUEUE_WORKER_HEARTBEAT_PREFIX};
 use serde::Deserialize;
 use serde_json::Value;
@@ -1319,6 +1320,20 @@ impl PgInstallationHealthFindings {
         }
         if let Some(found) = self.audit_log_entries_finding().await {
             checks.push(found);
+        }
+        // Releases before this server kept their queued jobs in Valkey.
+        match queues_unread_since(&self.pool).await {
+            Ok(Some(updated_at)) => checks.push(
+                finding(
+                    EARLIER_RELEASE_JOBS_NOT_READ,
+                    InstallationHealthLevel::Warn,
+                    self.install_kind,
+                )
+                .time("time", updated_at)
+                .build(),
+            ),
+            Ok(None) => {}
+            Err(err) => checks.failed("queues", err),
         }
 
         status

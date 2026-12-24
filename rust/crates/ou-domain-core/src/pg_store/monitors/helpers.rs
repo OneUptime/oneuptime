@@ -30,9 +30,12 @@ pub(super) const GLOBAL_PROBE_MOVE_LOCK_KEY: &str = "global-probe-monitor-move";
 pub(super) const GLOBAL_PROBE_MOVE_LOCK_STATEMENT: &str =
     "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))";
 
-/// A monitor's own columns, of the monitors `$where` picks, oldest first.
+/// A monitor's own columns, of the monitors `$where` picks, oldest first or by `$order`.
 macro_rules! monitors_where {
     ($where:literal) => {
+        monitors_where!($where, r#""createdAt", "_id""#)
+    };
+    ($where:literal, $order:literal) => {
         concat!(
             r#"SELECT "_id", "projectId", "name", "monitorType", "currentMonitorStatusId",
                "disableActiveMonitoring", "isArchived",
@@ -42,7 +45,8 @@ macro_rules! monitors_where {
                "monitorTemplateId", "networkDeviceId"
                FROM "Monitor" WHERE "deletedAt" IS NULL AND "#,
             $where,
-            r#" ORDER BY "createdAt", "_id""#
+            " ORDER BY ",
+            $order
         )
     };
 }

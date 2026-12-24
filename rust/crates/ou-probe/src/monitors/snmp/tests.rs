@@ -1,7 +1,7 @@
 //! Unit and UDP mock-agent tests for SNMP codec, polling, topology, and walks.
 
 use super::*;
-use crate::test_support::joined;
+use crate::test_support::{joined, spawn_mock_snmp_walk_agent};
 use serde_json::json;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::Arc;
@@ -1099,80 +1099,6 @@ async fn poll_rejects_invalid_oids_before_sending() {
     assert!(!res.is_online);
     assert_eq!(res.failure_cause, "invalid OID 'not-an-oid'");
     assert_eq!(res.response_time_in_ms, 0.0);
-}
-
-async fn spawn_mock_snmp_walk_agent(
-    tree: Vec<SnmpVarbind>,
-) -> Result<(SocketAddr, JoinHandle<()>, tokio::sync::oneshot::Sender<()>), std::io::Error> {
-    let sock = UdpSocket::bind("127.0.0.1:0").await?;
-    let addr = sock.local_addr()?;
-    let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
-    let handle = tokio::spawn(async move {
-        let mut buf = [0u8; 4096];
-        loop {
-            tokio::select! {
-                _ = &mut stop_rx => break,
-                recv = sock.recv_from(&mut buf) => {
-                    let Ok((len, peer)) = recv else { break };
-                    let Ok(req) = decode_snmp_message(&buf[..len]) else { continue };
-                    let reply_vbs = match req.pdu_tag {
-                        PDU_GET_REQUEST => req
-                            .varbinds
-                            .iter()
-                            .map(|asked| {
-                                tree.iter()
-                                    .find(|vb| vb.oid == asked.oid)
-                                    .cloned()
-                                    .unwrap_or(SnmpVarbind {
-                                        oid: asked.oid.clone(),
-                                        value: SnmpValue::NoSuchObject,
-                                    })
-                            })
-                            .collect::<Vec<_>>(),
-                        PDU_GET_NEXT_REQUEST | PDU_GET_BULK_REQUEST => {
-                            let start_oid = req
-                                .varbinds
-                                .first()
-                                .map(|vb| vb.oid.as_str())
-                                .unwrap_or_default();
-                            let count = if req.pdu_tag == PDU_GET_BULK_REQUEST {
-                                usize::try_from(req.error_index.max(1)).unwrap_or(1)
-                            } else {
-                                1
-                            };
-                            let mut matched: Vec<SnmpVarbind> = tree
-                                .iter()
-                                .filter(|vb| compare_oid_str(&vb.oid, start_oid) == Ordering::Greater)
-                                .take(count)
-                                .cloned()
-                                .collect();
-                            if matched.is_empty() {
-                                matched.push(SnmpVarbind {
-                                    oid: start_oid.to_string(),
-                                    value: SnmpValue::EndOfMibView,
-                                });
-                            }
-                            matched
-                        }
-                        _ => Vec::new(),
-                    };
-                    let community = req.community.as_deref().unwrap_or("public");
-                    if let Ok(encoded) = encode_snmp_v1_v2c_message(
-                        req.version,
-                        community,
-                        PDU_GET_RESPONSE,
-                        req.request_id,
-                        0,
-                        0,
-                        &reply_vbs,
-                    ) {
-                        let _ = sock.send_to(&encoded, peer).await;
-                    }
-                }
-            }
-        }
-    });
-    Ok((addr, handle, stop_tx))
 }
 
 #[tokio::test]

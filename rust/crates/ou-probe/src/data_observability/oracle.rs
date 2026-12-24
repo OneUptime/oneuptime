@@ -1,14 +1,11 @@
-//! Oracle Database table-health collector over the pure-Rust thin `oracledb` driver
-//! (`OracleConnection.ts` and `OracleCatalog` in `TableHealthCollector.ts`).
+//! Oracle Database table-health collector (`OracleConnection.ts` and `OracleCatalog` in
+//! `TableHealthCollector.ts`). A process of its own reads the database ([`ou_oracle_reader`]).
 
 use super::egress::{execute_checks_and_freshness, resolve_and_pin_host, CheckQueryRunner};
 use super::*;
 use async_trait::async_trait;
-use oracledb::{
-    Config as OracleConfig, Connection as OracleConnection, DbType as OracleDbType,
-    OracleTimestamp, ToDbValue,
-};
 use ou_http_kit::SsrfPolicy;
+use ou_oracle_reader::{Bind as OracleBind, Login, OracleReader};
 use tokio::sync::{mpsc, oneshot};
 
 /// Parsed Oracle Database connection (`OracleConnectAttributes`).
@@ -245,11 +242,6 @@ fn oracle_user_join(alias: &str, column: &str) -> String {
     )
 }
 
-enum OracleBind {
-    Int(i64),
-    Text(String),
-}
-
 enum OracleCommand {
     Query {
         sql: String,
@@ -259,116 +251,6 @@ enum OracleCommand {
     Close {
         reply: oneshot::Sender<()>,
     },
-}
-
-fn oracle_row_cell(row: &oracledb::Row, idx: usize, db_type: &OracleDbType) -> Cell {
-    if db_type == oracledb::DB_TYPE_BOOLEAN {
-        return row
-            .get::<Option<bool>>(idx)
-            .ok()
-            .flatten()
-            .map_or(Cell::Null, Cell::Bool);
-    }
-    if db_type == oracledb::DB_TYPE_BINARY_FLOAT || db_type == oracledb::DB_TYPE_BINARY_DOUBLE {
-        return row
-            .get::<Option<f64>>(idx)
-            .ok()
-            .flatten()
-            .map_or(Cell::Null, Cell::Float);
-    }
-    if db_type == oracledb::DB_TYPE_BINARY_INTEGER {
-        return row
-            .get::<Option<i64>>(idx)
-            .ok()
-            .flatten()
-            .map_or(Cell::Null, Cell::Int);
-    }
-    if db_type == oracledb::DB_TYPE_NUMBER {
-        if let Ok(Some(v)) = row.get::<Option<i64>>(idx) {
-            return Cell::Int(v);
-        }
-        if let Ok(Some(v)) = row.get::<Option<f64>>(idx) {
-            return Cell::Float(v);
-        }
-        return row
-            .get::<Option<String>>(idx)
-            .ok()
-            .flatten()
-            .map_or(Cell::Null, Cell::Decimal);
-    }
-    if db_type == oracledb::DB_TYPE_DATE
-        || db_type == oracledb::DB_TYPE_TIMESTAMP
-        || db_type == oracledb::DB_TYPE_TIMESTAMP_LTZ
-        || db_type == oracledb::DB_TYPE_TIMESTAMP_TZ
-    {
-        if let Ok(Some(ts)) = row.get::<Option<OracleTimestamp>>(idx) {
-            if let Some(dt) = NaiveDate::from_ymd_opt(
-                i32::from(ts.year()),
-                u32::from(ts.month()),
-                u32::from(ts.day()),
-            )
-            .and_then(|d| {
-                d.and_hms_nano_opt(
-                    u32::from(ts.hour()),
-                    u32::from(ts.minute()),
-                    u32::from(ts.second()),
-                    ts.nanoseconds(),
-                )
-            }) {
-                return Cell::Time(dt.and_utc());
-            }
-        }
-    }
-    if let Ok(Some(text)) = row.get::<Option<String>>(idx) {
-        return Cell::Text(text);
-    }
-    if let Ok(Some(bytes)) = row.get::<Option<Vec<u8>>>(idx) {
-        return Cell::Bytes(bytes);
-    }
-    Cell::Null
-}
-
-fn run_oracle_query_blocking(
-    conn: &OracleConnection,
-    sql: &str,
-    binds: &[OracleBind],
-) -> Result<Vec<Row>, String> {
-    conn.execute("SET TRANSACTION READ ONLY", &[])
-        .map_err(|e| e.to_string())?;
-    let bind_refs: Vec<&dyn ToDbValue> = binds
-        .iter()
-        .map(|b| match b {
-            OracleBind::Int(n) => n as &dyn ToDbValue,
-            OracleBind::Text(s) => s as &dyn ToDbValue,
-        })
-        .collect();
-    let result = match conn.query(sql, &bind_refs) {
-        Ok(cursor) => {
-            let mut rows = Vec::new();
-            for item in cursor {
-                if rows.len() >= MAX_COLUMNS_PER_COLLECTION {
-                    break;
-                }
-                let r = item.map_err(|e| e.to_string())?;
-                let cells = r
-                    .columns()
-                    .iter()
-                    .enumerate()
-                    .map(|(idx, meta)| {
-                        (
-                            meta.name().to_ascii_lowercase(),
-                            oracle_row_cell(&r, idx, meta.db_type()),
-                        )
-                    })
-                    .collect();
-                rows.push(Row { cells });
-            }
-            Ok(rows)
-        }
-        Err(e) => Err(e.to_string()),
-    };
-    let _ = conn.rollback();
-    result
 }
 
 struct OracleWorker {
@@ -381,38 +263,28 @@ impl OracleWorker {
         let (ready_tx, ready_rx) = oneshot::channel::<Result<(), String>>();
 
         tokio::task::spawn_blocking(move || {
-            let cfg = match OracleConfig::default()
-                .set_credentials(&user, &password)
-                .set_transport_connect_timeout(Some(CONNECT_TIMEOUT))
-                .set_connect_string(&connect_str)
-            {
-                Ok(c) => c,
+            let mut reader = match OracleReader::connect(Login {
+                user,
+                password,
+                connect_string: connect_str,
+                connect_timeout: CONNECT_TIMEOUT,
+                statement_timeout: STATEMENT_TIMEOUT,
+            }) {
+                Ok(reader) => reader,
                 Err(err) => {
-                    let _ = ready_tx.send(Err(err.to_string()));
+                    let _ = ready_tx.send(Err(err));
                     return;
                 }
             };
-            let mut conn = match oracledb::connect(cfg) {
-                Ok(c) => c,
-                Err(err) => {
-                    let _ = ready_tx.send(Err(err.to_string()));
-                    return;
-                }
-            };
-            if let Err(err) = conn.set_call_timeout(Some(STATEMENT_TIMEOUT)) {
-                let _ = conn.close();
-                let _ = ready_tx.send(Err(err.to_string()));
-                return;
-            }
             let _ = ready_tx.send(Ok(()));
 
             while let Some(cmd) = cmd_rx.blocking_recv() {
                 match cmd {
                     OracleCommand::Query { sql, binds, reply } => {
-                        let _ = reply.send(run_oracle_query_blocking(&conn, &sql, &binds));
+                        let _ = reply.send(reader.query(sql, binds, MAX_COLUMNS_PER_COLLECTION));
                     }
                     OracleCommand::Close { reply } => {
-                        let _ = conn.close();
+                        reader.close();
                         let _ = reply.send(());
                         break;
                     }

@@ -64,6 +64,7 @@ pub(super) use ou_db_pg::{
     UpdateBy,
 };
 pub(super) use ou_jobs::{EnqueueJob, PgJobQueue};
+use ou_model_hooks::network_device_status::follow_monitor_status;
 pub(super) use ou_workers::executors::monitor_status_follow_up;
 pub(super) use ou_workers::queues::QueueName;
 pub(super) use serde::{Deserialize, Serialize};
@@ -893,7 +894,6 @@ impl MonitorStatusTimelineEngine {
 pub(super) struct StatusChangeIds {
     pub(super) project_id: Uuid,
     pub(super) monitor_id: Uuid,
-    pub(super) status_id: Uuid,
     pub(super) timeline_id: Uuid,
 }
 
@@ -902,7 +902,6 @@ impl StatusChangeIds {
         Some(Self {
             project_id: Uuid::parse_str(&row.project_id).ok()?,
             monitor_id: Uuid::parse_str(&row.monitor_id).ok()?,
-            status_id: Uuid::parse_str(&row.monitor_status_id).ok()?,
             timeline_id: Uuid::parse_str(&row.id).ok()?,
         })
     }
@@ -971,13 +970,7 @@ pub(super) async fn run_monitor_status_change_side_effects(
         return;
     };
     if status_changed {
-        crate::network_parity::on_monitor_status_changed_for_network(
-            pool,
-            ids.project_id,
-            ids.monitor_id,
-            ids.status_id,
-        )
-        .await;
+        follow_monitor_status(pool, &[ids.monitor_id]).await;
         if follow_up == StatusChangeFollowUp::NotQueued {
             file_status_change_feed_item_here(
                 state,

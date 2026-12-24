@@ -27,6 +27,7 @@ use crate::monitors::snmp::{
 };
 use crate::wire::SnmpSecurityLevel;
 use futures::stream::{self, StreamExt};
+use ou_runtime::faults;
 use parking_lot::Mutex;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
@@ -34,6 +35,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
+use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::process::Stdio;

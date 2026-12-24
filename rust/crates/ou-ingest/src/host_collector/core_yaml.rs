@@ -42,7 +42,7 @@ pub(super) enum Node {
     },
     /// A map or list nested past what the walk reads, left out of the tree: the walk stops
     /// at the first node past its depth, before it would read this. `as_key` is the text it
-    /// reads as when it is a key (`None` for a list holding a list).
+    /// reads as when it is a key (`None` for a list holding a list, or put here by an alias).
     TooDeep {
         is_seq: bool,
         as_key: Option<String>,
@@ -91,6 +91,9 @@ const NESTED_LIST_KEY: &str = "nested arrays are not supported inside keys";
 const TAB_AFTER_COLON: &str = "':' must be followed by a valid YAML whitespace";
 const VALUE_NOT_ALLOWED: &str = "mapping values are not allowed in this context";
 const SIMPLE_KEY_EXPECTED: &str = "simple key expect ':'";
+/// The most text a config's keys and aliases may write out, in bytes: far more than a config is
+/// long. A long text used as a key again and again would otherwise take more than memory holds.
+const MAX_REPEATED_TEXT: usize = 4 * 1024 * 1024;
 /// How far yaml-rust2 reads a key, in characters from its start to its `:` (the YAML spec's
 /// limit for an implicit key; js-yaml has none).
 const IMPLICIT_KEY_LIMIT: usize = 1024;
@@ -823,7 +826,10 @@ enum ReadError {
 fn read_events(source: &Source, max_depth: usize) -> Result<Read, ReadError> {
     let mut parser = Parser::new_from_str(&source.text);
     let mut stack: Vec<Frame> = Vec::new();
-    let mut anchors: HashMap<usize, Rc<Node>> = HashMap::new();
+    // How many maps and lists deep what each open one holds goes, and what each anchor names.
+    let mut nested: Vec<usize> = Vec::new();
+    let mut anchors: HashMap<usize, (Rc<Node>, usize)> = HashMap::new();
+    let mut repeated_text = 0usize;
     let mut root: Option<Rc<Node>> = None;
     let mut documents = 0usize;
     let mut empty_keys = HashSet::new();
@@ -832,7 +838,7 @@ fn read_events(source: &Source, max_depth: usize) -> Result<Read, ReadError> {
         let (event, mark) = parser.next_token().map_err(ReadError::Scan)?;
         let refused = |reason: &str| ReadError::Refused(format!("{reason} {}", source.at(&mark)));
         let is_sequence_start = matches!(event, Event::SequenceStart(..));
-        let (finished, anchor): (Rc<Node>, usize) = match event {
+        let (finished, anchor, levels): (Rc<Node>, usize, usize) = match event {
             Event::StreamStart | Event::Nothing | Event::DocumentEnd => continue,
             Event::StreamEnd => break,
             Event::DocumentStart => {
@@ -861,17 +867,22 @@ fn read_events(source: &Source, max_depth: usize) -> Result<Read, ReadError> {
                 if anchor != 0 {
                     // An alias inside it is the map or list itself.
                     let is_map = !is_seq;
-                    anchors.insert(anchor, Rc::new(Node::Ancestor { anchor, is_map }));
+                    anchors.insert(anchor, (Rc::new(Node::Ancestor { anchor, is_map }), 0));
                 }
                 stack.push(Frame::new(anchor, is_seq, kept));
+                nested.push(0);
                 continue;
             }
             Event::SequenceEnd | Event::MappingEnd => {
                 let Some(frame) = stack.pop() else {
                     return Err(refused("unexpected end of a collection"));
                 };
-                let anchor = frame.anchor();
-                (Rc::new(frame.finish().map_err(refused)?), anchor)
+                let (anchor, is_kept) = (frame.anchor(), frame.is_kept());
+                let levels = nested
+                    .pop()
+                    .filter(|_| is_kept)
+                    .map_or(0, |levels| levels + 1);
+                (Rc::new(frame.finish().map_err(refused)?), anchor, levels)
             }
             Event::Scalar(text, style, anchor, tag) => {
                 let (text, style) = match source.long_keys.get(&text) {
@@ -891,18 +902,36 @@ fn read_events(source: &Source, max_depth: usize) -> Result<Read, ReadError> {
                 }
                 let kind = tag_kind(tag.as_ref()).map_err(|e| refused(&e))?;
                 let node = resolve_scalar(text, style, kind).map_err(|e| refused(&e))?;
-                (Rc::new(node), anchor)
+                (Rc::new(node), anchor, 0)
             }
             Event::Alias(anchor) => {
-                let Some(node) = anchors.get(&anchor).cloned() else {
+                let Some((node, levels)) = anchors.get(&anchor).cloned() else {
                     return Err(refused("unidentified alias"));
                 };
-                (node, 0)
+                if let Node::Str(text) | Node::Other(text) = node.as_ref() {
+                    repeated_text += text.len();
+                }
+                // It brings its own levels: values that each hold the one before them nest as
+                // deep as the config has lines.
+                if stack.len() + levels > max_depth + 1 {
+                    let is_map = node.is_map();
+                    let as_key = is_map.then(|| OBJECT_KEY.to_string());
+                    let is_seq = !is_map;
+                    (Rc::new(Node::TooDeep { is_seq, as_key }), 0, 0)
+                } else {
+                    (node, 0, levels)
+                }
             }
         };
+        if repeated_text > MAX_REPEATED_TEXT {
+            return Err(refused("its keys and aliases repeat too much text"));
+        }
 
         if anchor != 0 {
-            anchors.insert(anchor, Rc::clone(&finished));
+            anchors.insert(anchor, (Rc::clone(&finished), levels));
+        }
+        if let Some(deepest) = nested.last_mut() {
+            *deepest = levels.max(*deepest);
         }
 
         let Some(mut parent) = stack.pop() else {
@@ -922,6 +951,7 @@ fn read_events(source: &Source, max_depth: usize) -> Result<Read, ReadError> {
                 None => {
                     // The parent is out of the stack: an alias to it, a map, needs no lookup.
                     let text = key_text(&finished, &stack).map_err(|e| refused(&e))?;
+                    repeated_text += text.len();
                     if !keys.insert(text.clone()) {
                         return Err(refused("duplicated mapping key"));
                     }
@@ -1239,6 +1269,72 @@ mod tests {
         };
         assert_eq!(items.get(1).map(|item| keys(item)), Some(vec!["a"]));
         Ok(())
+    }
+
+    /// `lines` lines whose values each hold the one of the line before, `levels` lists deeper.
+    fn named(lines: usize, levels: usize) -> String {
+        let mut text = "v0: &v0 [1]\n".to_string();
+        for line in 1..=lines {
+            let (open, close) = ("[".repeat(levels), "]".repeat(levels));
+            text.push_str(&format!("v{line}: &v{line} {open}*v{} {close}\n", line - 1));
+        }
+        text
+    }
+
+    #[test]
+    fn values_that_use_one_another_by_name_are_kept_no_deeper_than_the_walk_reads(
+    ) -> std::io::Result<()> {
+        fn levels(node: &Node) -> usize {
+            match node {
+                Node::Seq(items) => 1 + items.iter().map(|item| levels(item)).max().unwrap_or(0),
+                Node::Map(entries) => 1 + entries.iter().map(|(_, v)| levels(v)).max().unwrap_or(0),
+                _ => 0,
+            }
+        }
+        // The map that is the config is one, and each line makes one more.
+        for (lines, kept) in [(20, 22), (31, 33), (32, 33), (1_000, 33)] {
+            let read = load(&named(lines, 1)).map(|document| levels(&document));
+            assert_eq!(read, Ok(kept), "{lines} lines");
+        }
+        // As deep as a config has room for, read and freed on a thread with a server's stack.
+        let endless = named(1_500, 31);
+        assert!(endless.len() < crate::host_collector::HOST_COLLECTOR_CONFIG_MAX_BYTES);
+        let is_map = move || load(&endless).map(|document| document.is_map());
+        assert_eq!(ou_testkit::on_a_server_thread(is_map)?, Ok(true));
+        Ok(())
+    }
+
+    #[test]
+    fn a_long_text_is_a_key_no_more_often_than_memory_holds() {
+        let long = "x".repeat(50_000);
+        for uses in [
+            // A key of its own in each map, one key made of many, and past the depth read.
+            "{*a : 1},".repeat(1_000),
+            format!("{{? [{}] : 1}}", "*a,".repeat(1_000)),
+            format!(
+                "{}{}{}",
+                "[".repeat(40),
+                "*a,".repeat(1_000),
+                "]".repeat(40)
+            ),
+            format!("&l [*a], {}", "{*l : 1},".repeat(1_000)),
+        ] {
+            let refused = load(&format!("a: &a {long}\nb: [{uses}]\n")).err();
+            assert!(
+                refused
+                    .as_ref()
+                    .is_some_and(|reason| reason
+                        .starts_with("its keys and aliases repeat too much text (2:")),
+                "{refused:?}"
+            );
+        }
+        // A setting that many components share is no such text.
+        let shared = format!(
+            "a: &a {}\nb: [{}]\n",
+            "x".repeat(300),
+            "{*a : *a },".repeat(1_000)
+        );
+        assert!(load(&shared).is_ok_and(|document| document.is_map()));
     }
 
     #[test]

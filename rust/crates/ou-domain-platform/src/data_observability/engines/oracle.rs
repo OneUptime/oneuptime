@@ -1,10 +1,11 @@
-//! Oracle Database collector over the pure-Rust thin `oracledb` driver (Node's
-//! `OracleConnection.ts` and `OracleCatalog` in `TableHealthCollector.ts`, at `9d77202ce4e`).
+//! Oracle Database collector (Node's `OracleConnection.ts` and `OracleCatalog` in
+//! `TableHealthCollector.ts`, at `9d77202ce4e`).
 //!
-//! Because `oracledb` is synchronous, each open [`OracleCatalog`] owns a dedicated blocking worker
-//! task communicating over a bounded Tokio `mpsc` channel, reusing a single `oracledb::Connection`
-//! across every statement of the collection. Every query runs inside `SET TRANSACTION READ ONLY`
-//! followed by `rollback()`, bounded by `set_call_timeout(Some(STATEMENT_TIMEOUT))`.
+//! A process of its own reads the database ([`ou_oracle_reader`]). Because speaking with it
+//! blocks, each open [`OracleCatalog`] owns a dedicated blocking worker task communicating over a
+//! bounded Tokio `mpsc` channel, reusing a single connection across every statement of the
+//! collection. Every query runs inside a transaction that is only read and rolled back, bounded
+//! by `STATEMENT_TIMEOUT`.
 
 use crate::data_observability::asset_facts::{asset_kind, data_table_key};
 use crate::data_observability::check_planner::CheckLimits;
@@ -20,12 +21,8 @@ use crate::data_observability::table_health::{
     TableHealthCollectOptions, MAX_COLUMNS_PER_COLLECTION, MAX_LINEAGE_EDGES_PER_COLLECTION,
 };
 use async_trait::async_trait;
-use chrono::NaiveDate;
-use oracledb::{
-    Config as OracleConfig, Connection as OracleConnection, DbType as OracleDbType,
-    OracleTimestamp, ToDbValue,
-};
-use ou_database_agent::rows::{Cell, Row};
+use ou_database_agent::rows::Row;
+use ou_oracle_reader::{Bind as OracleBind, Login, OracleReader};
 use percent_encoding::percent_decode_str;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -186,11 +183,6 @@ fn oracle_user_join(alias: &str, column: &str) -> String {
     )
 }
 
-pub(crate) enum OracleBind {
-    Int(i64),
-    Text(String),
-}
-
 pub(crate) enum OracleCommand {
     Query {
         sql: String,
@@ -202,208 +194,20 @@ pub(crate) enum OracleCommand {
     },
 }
 
-enum OracleCellWant {
-    Bool,
-    F64,
-    I64,
-    Text,
-    Timestamp,
-    Bytes,
-}
-
-enum OracleCellGot {
-    Bool(Option<bool>),
-    F64(Option<f64>),
-    I64(Option<i64>),
-    Text(Option<String>),
-    Timestamp(Option<OracleTimestamp>),
-    Bytes(Option<Vec<u8>>),
-}
-
-trait OracleCellSource {
-    fn read(&self, want: OracleCellWant) -> Result<OracleCellGot, ()>;
-}
-
-struct OracleRowCell<'a>(&'a oracledb::Row, usize);
-
-impl OracleCellSource for OracleRowCell<'_> {
-    fn read(&self, want: OracleCellWant) -> Result<OracleCellGot, ()> {
-        let (r, i) = (self.0, self.1);
-        match want {
-            OracleCellWant::Bool => r.get(i).map(OracleCellGot::Bool).map_err(|_| ()),
-            OracleCellWant::F64 => r.get(i).map(OracleCellGot::F64).map_err(|_| ()),
-            OracleCellWant::I64 => r.get(i).map(OracleCellGot::I64).map_err(|_| ()),
-            OracleCellWant::Text => r.get(i).map(OracleCellGot::Text).map_err(|_| ()),
-            OracleCellWant::Timestamp => r.get(i).map(OracleCellGot::Timestamp).map_err(|_| ()),
-            OracleCellWant::Bytes => r.get(i).map(OracleCellGot::Bytes).map_err(|_| ()),
-        }
-    }
-}
-
-fn oracle_cell_from_source(db_type: &OracleDbType, src: &dyn OracleCellSource) -> Cell {
-    if db_type == oracledb::DB_TYPE_BOOLEAN {
-        return match src.read(OracleCellWant::Bool) {
-            Ok(OracleCellGot::Bool(Some(v))) => Cell::Bool(v),
-            _ => Cell::Null,
-        };
-    }
-    if db_type == oracledb::DB_TYPE_BINARY_FLOAT || db_type == oracledb::DB_TYPE_BINARY_DOUBLE {
-        return match src.read(OracleCellWant::F64) {
-            Ok(OracleCellGot::F64(Some(v))) => Cell::Float(v),
-            _ => Cell::Null,
-        };
-    }
-    if db_type == oracledb::DB_TYPE_BINARY_INTEGER {
-        return match src.read(OracleCellWant::I64) {
-            Ok(OracleCellGot::I64(Some(v))) => Cell::Int(v),
-            _ => Cell::Null,
-        };
-    }
-    if db_type == oracledb::DB_TYPE_NUMBER {
-        if let Ok(OracleCellGot::I64(opt)) = src.read(OracleCellWant::I64) {
-            return opt.map_or(Cell::Null, Cell::Int);
-        }
-        if let Ok(OracleCellGot::F64(opt)) = src.read(OracleCellWant::F64) {
-            return opt.map_or(Cell::Null, Cell::Float);
-        }
-        return match src.read(OracleCellWant::Text) {
-            Ok(OracleCellGot::Text(Some(v))) => Cell::Decimal(v),
-            _ => Cell::Null,
-        };
-    }
-    if db_type == oracledb::DB_TYPE_DATE
-        || db_type == oracledb::DB_TYPE_TIMESTAMP
-        || db_type == oracledb::DB_TYPE_TIMESTAMP_LTZ
-        || db_type == oracledb::DB_TYPE_TIMESTAMP_TZ
-    {
-        if let Ok(OracleCellGot::Timestamp(Some(ts))) = src.read(OracleCellWant::Timestamp) {
-            let dt = NaiveDate::from_ymd_opt(
-                i32::from(ts.year()),
-                u32::from(ts.month()),
-                u32::from(ts.day()),
-            )
-            .and_then(|d| {
-                d.and_hms_nano_opt(
-                    u32::from(ts.hour()),
-                    u32::from(ts.minute()),
-                    u32::from(ts.second()),
-                    ts.nanoseconds(),
-                )
-            });
-            if let Some(dt) = dt {
-                return Cell::Time(dt.and_utc());
-            }
-        }
-    }
-    if let Ok(OracleCellGot::Text(opt)) = src.read(OracleCellWant::Text) {
-        return opt.map_or(Cell::Null, Cell::Text);
-    }
-    if let Ok(OracleCellGot::Bytes(opt)) = src.read(OracleCellWant::Bytes) {
-        return opt.map_or(Cell::Null, Cell::Bytes);
-    }
-    Cell::Null
-}
-
-fn collect_oracle_rows<I>(cursor: I, max_rows: usize) -> Result<Vec<Row>, String>
-where
-    I: IntoIterator<Item = Result<Vec<(String, Cell)>, String>>,
-{
-    let mut rows = Vec::new();
-    for item in cursor {
-        if rows.len() >= max_rows {
-            break;
-        }
-        let cells = item?
-            .into_iter()
-            .map(|(name, cell)| (name.to_lowercase(), cell))
-            .collect();
-        rows.push(Row { cells });
-    }
-    Ok(rows)
-}
-
-trait OracleDriverSession: Send {
-    fn set_call_timeout(&mut self, timeout: std::time::Duration) -> Result<(), String>;
-    fn begin_read_only(&self) -> Result<(), String>;
-    fn query_rows(
-        &self,
-        sql: &str,
-        binds: &[OracleBind],
-        max_rows: usize,
-    ) -> Result<Vec<Row>, String>;
-    fn rollback(&self);
+/// What reads the database for a catalog.
+trait OracleSession: Send {
+    fn query_rows(&mut self, sql: String, binds: Vec<OracleBind>) -> Result<Vec<Row>, String>;
     fn close(self: Box<Self>);
 }
 
-fn bind_refs(binds: &[OracleBind]) -> Vec<&dyn ToDbValue> {
-    binds
-        .iter()
-        .map(|b| match b {
-            OracleBind::Int(n) => n as &dyn ToDbValue,
-            OracleBind::Text(s) => s as &dyn ToDbValue,
-        })
-        .collect()
-}
-
-fn oracle_row_cells(r: &oracledb::Row) -> Vec<(String, Cell)> {
-    let f = |(i, c): (usize, &oracledb::Metadata)| {
-        (
-            c.name().to_string(),
-            oracle_cell_from_source(c.db_type(), &OracleRowCell(r, i)),
-        )
-    };
-    r.columns().iter().enumerate().map(f).collect()
-}
-
-struct LiveOracleConnection(OracleConnection);
-
-impl OracleDriverSession for LiveOracleConnection {
-    fn set_call_timeout(&mut self, t: std::time::Duration) -> Result<(), String> {
-        self.0.set_call_timeout(Some(t)).map_err(|e| e.to_string())
+impl OracleSession for OracleReader {
+    fn query_rows(&mut self, sql: String, binds: Vec<OracleBind>) -> Result<Vec<Row>, String> {
+        self.query(sql, binds, MAX_COLUMNS_PER_COLLECTION)
     }
-    fn begin_read_only(&self) -> Result<(), String> {
-        let r = self.0.execute("SET TRANSACTION READ ONLY", &[]);
-        r.map(|_| ()).map_err(|e| e.to_string())
-    }
-    fn query_rows(&self, sql: &str, b: &[OracleBind], max: usize) -> Result<Vec<Row>, String> {
-        let cur = self
-            .0
-            .query(sql, &bind_refs(b))
-            .map_err(|e| e.to_string())?;
-        let map_row = |it: Result<oracledb::Row, oracledb::Error>| {
-            it.map(|r| oracle_row_cells(&r)).map_err(|e| e.to_string())
-        };
-        collect_oracle_rows(cur.into_iter().map(map_row), max)
-    }
-    fn rollback(&self) {
-        let _ = self.0.rollback();
-    }
-    fn close(mut self: Box<Self>) {
-        let _ = self.0.close();
-    }
-}
 
-fn build_oracle_config(
-    user: &str,
-    password: &str,
-    connect_str: &str,
-) -> Result<OracleConfig, String> {
-    OracleConfig::default()
-        .set_credentials(user, password)
-        .set_transport_connect_timeout(Some(CONNECT_TIMEOUT))
-        .set_connect_string(connect_str)
-        .map_err(|e| e.to_string())
-}
-
-fn run_oracle_query_on_session(
-    conn: &dyn OracleDriverSession,
-    sql: &str,
-    binds: &[OracleBind],
-) -> Result<Vec<Row>, String> {
-    conn.begin_read_only()?;
-    let query_result = conn.query_rows(sql, binds, MAX_COLUMNS_PER_COLLECTION);
-    conn.rollback();
-    query_result
+    fn close(self: Box<Self>) {
+        OracleReader::close(*self);
+    }
 }
 
 /// Pins every host in an Oracle Easy Connect string (single-host, multi-host, `tcp://`, or
@@ -510,11 +314,15 @@ impl OracleCatalog {
         Self::open_with_connector(
             connection_string,
             approved,
-            |user, password, connect_str| {
-                let config = build_oracle_config(&user, &password, &connect_str)?;
-                oracledb::connect(config)
-                    .map(|c| Box::new(LiveOracleConnection(c)) as Box<dyn OracleDriverSession>)
-                    .map_err(|e| e.to_string())
+            |user, password, connect_string| {
+                let reader = OracleReader::connect(Login {
+                    user,
+                    password,
+                    connect_string,
+                    connect_timeout: CONNECT_TIMEOUT,
+                    statement_timeout: STATEMENT_TIMEOUT,
+                });
+                reader.map(|reader| Box::new(reader) as Box<dyn OracleSession>)
             },
         )
         .await
@@ -526,7 +334,7 @@ impl OracleCatalog {
         connector: F,
     ) -> Result<Self, EngineError>
     where
-        F: FnOnce(String, String, String) -> Result<Box<dyn OracleDriverSession>, String>
+        F: FnOnce(String, String, String) -> Result<Box<dyn OracleSession>, String>
             + Send
             + 'static,
     {
@@ -546,18 +354,12 @@ impl OracleCatalog {
                     return;
                 }
             };
-            if let Err(err) = conn.set_call_timeout(STATEMENT_TIMEOUT) {
-                conn.close();
-                let _ = ready_tx.send(Err(err));
-                return;
-            }
             let _ = ready_tx.send(Ok(()));
 
             while let Some(cmd) = cmd_rx.blocking_recv() {
                 match cmd {
                     OracleCommand::Query { sql, binds, reply } => {
-                        let _ =
-                            reply.send(run_oracle_query_on_session(conn.as_ref(), &sql, &binds));
+                        let _ = reply.send(conn.query_rows(sql, binds));
                     }
                     OracleCommand::Close { reply } => {
                         conn.close();
@@ -828,89 +630,26 @@ impl std::fmt::Debug for OracleCatalog {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use ou_database_agent::rows::Cell;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
 
-    struct FakeCellSource {
-        b: Result<Option<bool>, ()>,
-        f: Result<Option<f64>, ()>,
-        i: Result<Option<i64>, ()>,
-        s: Result<Option<String>, ()>,
-        ts: Result<Option<OracleTimestamp>, ()>,
-        bytes: Result<Option<Vec<u8>>, ()>,
-    }
-
-    impl FakeCellSource {
-        fn all_err() -> Self {
-            Self {
-                b: Err(()),
-                f: Err(()),
-                i: Err(()),
-                s: Err(()),
-                ts: Err(()),
-                bytes: Err(()),
-            }
-        }
-    }
-
-    impl OracleCellSource for FakeCellSource {
-        fn read(&self, want: OracleCellWant) -> Result<OracleCellGot, ()> {
-            match want {
-                OracleCellWant::Bool => self.b.map(OracleCellGot::Bool),
-                OracleCellWant::F64 => self.f.map(OracleCellGot::F64),
-                OracleCellWant::I64 => self.i.map(OracleCellGot::I64),
-                OracleCellWant::Text => self.s.clone().map(OracleCellGot::Text),
-                OracleCellWant::Timestamp => self.ts.map(OracleCellGot::Timestamp),
-                OracleCellWant::Bytes => self.bytes.clone().map(OracleCellGot::Bytes),
-            }
-        }
-    }
-
-    struct FakeDriverSession {
-        fail_timeout: bool,
-        fail_read_only: bool,
-        fail_query: bool,
-        rollbacks: Arc<AtomicUsize>,
+    struct FakeSession {
         closed: Arc<AtomicBool>,
     }
 
-    impl OracleDriverSession for FakeDriverSession {
-        fn set_call_timeout(&mut self, _timeout: std::time::Duration) -> Result<(), String> {
-            if self.fail_timeout {
-                Err("ORA-timeout-config".to_string())
-            } else {
-                Ok(())
-            }
-        }
-
-        fn begin_read_only(&self) -> Result<(), String> {
-            if self.fail_read_only {
-                Err("ORA-01453: SET TRANSACTION must be first".to_string())
-            } else {
-                Ok(())
-            }
-        }
-
-        fn query_rows(
-            &self,
-            sql: &str,
-            binds: &[OracleBind],
-            _max_rows: usize,
-        ) -> Result<Vec<Row>, String> {
-            if self.fail_query {
+    impl OracleSession for FakeSession {
+        fn query_rows(&mut self, sql: String, binds: Vec<OracleBind>) -> Result<Vec<Row>, String> {
+            if sql.contains("MISSING") {
                 return Err("ORA-00942: query failed".to_string());
             }
             let bind_count = i64::try_from(binds.len()).unwrap_or(0);
             Ok(vec![Row {
                 cells: vec![
-                    ("sql".into(), Cell::Text(sql.to_string())),
+                    ("sql".into(), Cell::Text(sql)),
                     ("binds".into(), Cell::Int(bind_count)),
                 ],
             }])
-        }
-
-        fn rollback(&self) {
-            self.rollbacks.fetch_add(1, Ordering::SeqCst);
         }
 
         fn close(self: Box<Self>) {
@@ -1244,141 +983,7 @@ mod tests {
     }
 
     #[test]
-    fn oracle_cell_from_source_maps_every_db_type_and_fallback(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let b = FakeCellSource {
-            b: Ok(Some(true)),
-            ..FakeCellSource::all_err()
-        };
-        assert_eq!(
-            oracle_cell_from_source(oracledb::DB_TYPE_BOOLEAN, &b),
-            Cell::Bool(true)
-        );
-        assert_eq!(
-            oracle_cell_from_source(oracledb::DB_TYPE_BOOLEAN, &FakeCellSource::all_err()),
-            Cell::Null
-        );
-
-        let f = FakeCellSource {
-            f: Ok(Some(3.5)),
-            ..FakeCellSource::all_err()
-        };
-        assert_eq!(
-            oracle_cell_from_source(oracledb::DB_TYPE_BINARY_FLOAT, &f),
-            Cell::Float(3.5)
-        );
-        assert_eq!(
-            oracle_cell_from_source(oracledb::DB_TYPE_BINARY_DOUBLE, &f),
-            Cell::Float(3.5)
-        );
-
-        let bi = FakeCellSource {
-            i: Ok(Some(42)),
-            ..FakeCellSource::all_err()
-        };
-        assert_eq!(
-            oracle_cell_from_source(oracledb::DB_TYPE_BINARY_INTEGER, &bi),
-            Cell::Int(42)
-        );
-
-        // NUMBER chain: i64 -> f64 -> Decimal -> Null.
-        assert_eq!(
-            oracle_cell_from_source(oracledb::DB_TYPE_NUMBER, &bi),
-            Cell::Int(42)
-        );
-        assert_eq!(
-            oracle_cell_from_source(oracledb::DB_TYPE_NUMBER, &f),
-            Cell::Float(3.5)
-        );
-        let dec = FakeCellSource {
-            s: Ok(Some("12345678901234567890.123".into())),
-            ..FakeCellSource::all_err()
-        };
-        assert_eq!(
-            oracle_cell_from_source(oracledb::DB_TYPE_NUMBER, &dec),
-            Cell::Decimal("12345678901234567890.123".into())
-        );
-        assert_eq!(
-            oracle_cell_from_source(oracledb::DB_TYPE_NUMBER, &FakeCellSource::all_err()),
-            Cell::Null
-        );
-
-        // DATE / TIMESTAMP / LTZ / TZ.
-        let ts = FakeCellSource {
-            ts: Ok(Some(OracleTimestamp::new_utc_timestamp(
-                2026, 5, 12, 10, 20, 30, 500,
-            )?)),
-            ..FakeCellSource::all_err()
-        };
-        for ty in [
-            oracledb::DB_TYPE_DATE,
-            oracledb::DB_TYPE_TIMESTAMP,
-            oracledb::DB_TYPE_TIMESTAMP_LTZ,
-            oracledb::DB_TYPE_TIMESTAMP_TZ,
-        ] {
-            assert!(matches!(oracle_cell_from_source(ty, &ts), Cell::Time(_)));
-        }
-        let null_ts = FakeCellSource {
-            ts: Ok(None),
-            ..FakeCellSource::all_err()
-        };
-        assert_eq!(
-            oracle_cell_from_source(oracledb::DB_TYPE_DATE, &null_ts),
-            Cell::Null
-        );
-
-        // Timestamp error falls through to text / bytes / null.
-        let fallback_text = FakeCellSource {
-            s: Ok(Some("fallback".into())),
-            ..FakeCellSource::all_err()
-        };
-        assert_eq!(
-            oracle_cell_from_source(oracledb::DB_TYPE_TIMESTAMP, &fallback_text),
-            Cell::Text("fallback".into())
-        );
-
-        let raw = FakeCellSource {
-            bytes: Ok(Some(vec![1, 2, 3])),
-            ..FakeCellSource::all_err()
-        };
-        assert_eq!(
-            oracle_cell_from_source(oracledb::DB_TYPE_RAW, &raw),
-            Cell::Bytes(vec![1, 2, 3])
-        );
-        assert_eq!(
-            oracle_cell_from_source(oracledb::DB_TYPE_RAW, &FakeCellSource::all_err()),
-            Cell::Null
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn collect_oracle_rows_normalizes_columns_truncates_and_propagates_errors(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let items: Vec<Result<Vec<(String, Cell)>, String>> = vec![
-            Ok(vec![("TABLE_NAME".into(), Cell::Text("A".into()))]),
-            Ok(vec![("TABLE_NAME".into(), Cell::Text("B".into()))]),
-            Ok(vec![("TABLE_NAME".into(), Cell::Text("C".into()))]),
-        ];
-        let rows = collect_oracle_rows(items, 2)?;
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].get("table_name").as_text().as_deref(), Some("A"));
-        assert_eq!(rows[1].get("table_name").as_text().as_deref(), Some("B"));
-
-        let failing: Vec<Result<Vec<(String, Cell)>, String>> = vec![
-            Ok(vec![("COL".into(), Cell::Int(1))]),
-            Err("ORA-cursor-error".into()),
-        ];
-        assert_eq!(
-            collect_oracle_rows(failing, 10).err().as_deref(),
-            Some("ORA-cursor-error")
-        );
-
-        let binds = vec![OracleBind::Int(7), OracleBind::Text("abc".into())];
-        assert_eq!(bind_refs(&binds).len(), 2);
-
-        assert!(build_oracle_config("reader", "secret", "198.51.100.1:1521/ORCL").is_ok());
-        assert!(build_oracle_config("reader", "secret", "(DESCRIPTION=(").is_err());
+    fn connections_without_a_user_or_a_host_are_refused() {
         assert!(read_oracle_connection(
             r#"{"user":null,"password":"p","connectString":"h:1521/S"}"#
         )
@@ -1401,11 +1006,10 @@ mod tests {
         .is_err());
         assert!(apply_approved_connect_string(":1521/ORCL", &one).is_err());
         assert!(apply_approved_connect_string("db1.example.com,:1521/ORCL", &one).is_err());
-        Ok(())
     }
 
     #[tokio::test]
-    async fn oracle_open_with_connector_exercises_worker_lifecycle_read_only_rollback_and_errors(
+    async fn oracle_open_with_connector_exercises_worker_lifecycle_and_errors(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let mut approved = ApprovedHosts::default();
         approved.approve(
@@ -1414,18 +1018,11 @@ mod tests {
         );
         let conn_url = "oracle://reader:secret@db1.example.com:1521/ORCLPDB1";
 
-        // 0. Live OracleCatalog::open against a closed localhost port exercises build_oracle_config
-        //    and returns an immediate connection-refused EngineError.
-        let closed_port = {
-            let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
-            listener.local_addr()?.port()
-        };
-        let mut local_approved = ApprovedHosts::default();
-        local_approved.approve("127.0.0.1", vec![std::net::IpAddr::from([127, 0, 0, 1])]);
-        let refused_url = format!("oracle://reader:secret@127.0.0.1:{closed_port}/ORCL");
-        assert!(OracleCatalog::open(&refused_url, &local_approved)
-            .await
-            .is_err());
+        // 0. Live OracleCatalog::open starts this program again, which is a test here and ends at
+        //    once: as a process that a database brought to its end, that is an EngineError.
+        let ended = OracleCatalog::open(conn_url, &approved).await.err();
+        let words = ended.map(EngineError::into_message).unwrap_or_default();
+        assert!(words.contains("ended before it had answered"), "{words}");
 
         // Dropped worker ready channel surfaces EngineError cleanly.
         let (dropped_tx, dropped_rx) = oneshot::channel::<Result<(), String>>();
@@ -1435,22 +1032,14 @@ mod tests {
             .await
             .is_err());
 
-        // 1. Happy path: open_with_connector -> query runs read-only + rollback -> close.
-        let rollbacks = Arc::new(AtomicUsize::new(0));
+        // 1. Happy path: open_with_connector -> query -> a query that fails -> close.
         let closed = Arc::new(AtomicBool::new(false));
-        let rb = Arc::clone(&rollbacks);
         let cl = Arc::clone(&closed);
         let mut cat = OracleCatalog::open_with_connector(conn_url, &approved, move |u, p, cs| {
             assert_eq!(u, "reader");
             assert_eq!(p, "secret");
             assert_eq!(cs, "198.51.100.1:1521/ORCLPDB1");
-            Ok(Box::new(FakeDriverSession {
-                fail_timeout: false,
-                fail_read_only: false,
-                fail_query: false,
-                rollbacks: rb,
-                closed: cl,
-            }))
+            Ok(Box::new(FakeSession { closed: cl }))
         })
         .await
         .ok()
@@ -1463,7 +1052,8 @@ mod tests {
             .ok_or("expected read_aggregate Ok")?;
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].get("binds"), &Cell::Int(1));
-        assert_eq!(rollbacks.load(Ordering::SeqCst), 1);
+        let failed = cat.read_aggregate("SELECT MISSING", &[], None).await.err();
+        assert!(failed.is_some_and(|e| e.message.contains("ORA-00942")));
 
         Box::new(cat).close().await;
         assert!(closed.load(Ordering::SeqCst));
@@ -1477,49 +1067,7 @@ mod tests {
             .err()
             .is_some_and(|e| e.message.contains("ORA-12541")));
 
-        // 3. set_call_timeout failure closes connection and returns EngineError.
-        let closed_timeout = Arc::new(AtomicBool::new(false));
-        let cl_t = Arc::clone(&closed_timeout);
-        let timeout_err =
-            OracleCatalog::open_with_connector(conn_url, &approved, move |_, _, _| {
-                Ok(Box::new(FakeDriverSession {
-                    fail_timeout: true,
-                    fail_read_only: false,
-                    fail_query: false,
-                    rollbacks: Arc::new(AtomicUsize::new(0)),
-                    closed: cl_t,
-                }))
-            })
-            .await;
-        assert!(timeout_err
-            .err()
-            .is_some_and(|e| e.message.contains("ORA-timeout-config")));
-        assert!(closed_timeout.load(Ordering::SeqCst));
-
-        // 4. Query failure still rolls back; begin_read_only failure returns before query.
-        let rb_err = Arc::new(AtomicUsize::new(0));
-        let sess_q_err = FakeDriverSession {
-            fail_timeout: false,
-            fail_read_only: false,
-            fail_query: true,
-            rollbacks: Arc::clone(&rb_err),
-            closed: Arc::new(AtomicBool::new(false)),
-        };
-        assert!(run_oracle_query_on_session(&sess_q_err, "SELECT 1", &[]).is_err());
-        assert_eq!(rb_err.load(Ordering::SeqCst), 1);
-
-        let rb_ro = Arc::new(AtomicUsize::new(0));
-        let sess_ro_err = FakeDriverSession {
-            fail_timeout: false,
-            fail_read_only: true,
-            fail_query: false,
-            rollbacks: Arc::clone(&rb_ro),
-            closed: Arc::new(AtomicBool::new(false)),
-        };
-        assert!(run_oracle_query_on_session(&sess_ro_err, "SELECT 1", &[]).is_err());
-        assert_eq!(rb_ro.load(Ordering::SeqCst), 0);
-
-        // 5. CatalogSession::read propagates all_tables error even when both segment queries fail.
+        // 3. CatalogSession::read propagates all_tables error even when both segment queries fail.
         let (tx_err, mut rx_err) = mpsc::channel::<OracleCommand>(8);
         let worker_err = tokio::spawn(async move {
             while let Some(cmd) = rx_err.recv().await {

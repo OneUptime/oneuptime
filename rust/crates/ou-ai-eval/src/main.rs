@@ -37,6 +37,7 @@ fn print_usage() {
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    ou_runtime::start_program();
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
     let Some((subcommand, rest)) = raw_args.split_first() else {
         print_usage();

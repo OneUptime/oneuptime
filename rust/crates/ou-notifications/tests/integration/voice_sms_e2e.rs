@@ -12,9 +12,9 @@ use ou_notifications::voice_sms::{
     build_call_and_sms_gateway_payload, build_twiml_for_call, compute_twilio_signature,
     mask_twilio_account_sid, resolve_spoken_voice, rewrite_twilio_public_path,
     verify_gateway_status_callback, verify_plivo_v3_signature, verify_twilio_webhook_signature,
-    with_twilio_callback_retry_fragment, AlternativeProviderConfig, AvailableNumberSearch,
-    CallAndSmsGatewayClient, CallAndSmsGatewayEvent, GatewayActionLinks, GatewayInLanguage,
-    GatewayPayloadInput, TelephonyProviderKind, TwilioClient, TwimlStep,
+    with_twilio_callback_retry_fragment, AlternativeProviderConfig, AlternativeTelephonyDispatcher,
+    AvailableNumberSearch, CallAndSmsGatewayClient, CallAndSmsGatewayEvent, GatewayActionLinks,
+    GatewayInLanguage, GatewayPayloadInput, TelephonyProviderKind, TwilioClient, TwimlStep,
 };
 use serde_json::json;
 use sha2::Sha256;
@@ -462,7 +462,8 @@ async fn call_and_sms_gateway_retries_signing_and_all_ten_alternative_providers(
     }
 
     // Unreachable Twilio upstream propagates transport error
-    let twilio_err = dispatcher
+    let twilio_err = AlternativeTelephonyDispatcher::new()
+        .without_waits()
         .dispatch(
             &AlternativeProviderConfig {
                 kind: TelephonyProviderKind::Twilio,

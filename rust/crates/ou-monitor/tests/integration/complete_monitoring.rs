@@ -17,6 +17,7 @@
 //! 6. `IncomingRequestIncidentGrouping` full lifecycle: per-key incident creation,
 //!    deduplication, partial recovery, and final recovery back to default status.
 
+use crate::silent_servers::look_for_silent_servers;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use fred::prelude::KeysInterface;
@@ -60,7 +61,7 @@ use ou_workers::catalog::{find_job_spec, DomainJobExecutor};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::{
     CronRunReport, InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder,
-    NoopBootMigrationHooks,
+    JobDeadline, NoopBootMigrationHooks,
 };
 use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OwnerNotificationDispatcher};
 use ou_workers::{JobProcessOutcome, PgQueueBackend, WorkerConfig, WorkerRuntime};
@@ -2716,10 +2717,11 @@ async fn every_job_that_judges_a_monitor_reads_criteria_written_another_way() ->
     // Servers and mailboxes that went silent.
     let is_offline = json!([{ "checkOn": "isOnline", "filterType": "false" }]);
     let server = stored(monitor_type::SERVER, is_offline, None).await?;
-    let swept = CheckServerOnlineStatusExecutor::new(pool.clone(), evaluator.clone())
-        .check_due_monitors(now, 10)
-        .await?;
-    assert_eq!(swept, 1);
+    let cache = Arc::new(LocalCacheBackend::new(100));
+    let silent_servers =
+        CheckServerOnlineStatusExecutor::new(pool.clone(), evaluator.clone(), cache.clone(), cache);
+    let swept = look_for_silent_servers(&silent_servers, JobDeadline::none()).await?;
+    assert_eq!(swept.records_processed, 1, "{}", swept.summary);
     let no_email = json!([{ "checkOn": "EmailReceived", "filterType": "not_recieved_in_minutes", "value": 5 }]);
     let mailbox = stored(monitor_type::INCOMING_EMAIL, no_email, None).await?;
     let spec = find_job_spec("IncomingEmailMonitor:CheckOnlineStatus", false)

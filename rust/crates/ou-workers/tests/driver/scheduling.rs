@@ -1,12 +1,12 @@
 //! Scheduled runs: queued ahead of their time, once per due time however
-//! many replicas queue them, never again for a time gone by, and run once,
-//! late, when they fell due while no worker ran; the run after each queued
-//! when it falls due; and the claims on the schedules a server runs, renewed.
+//! many replicas queue them and however late, and run once, late, when they
+//! fell due while no worker ran; the run after each queued when it falls
+//! due; and the claims on the schedules a server runs, renewed.
 //!
-//! A run is queued only while its time is still ahead by the database's
-//! clock, and a loaded machine can take longer than any margin of seconds
-//! to queue it. So these runs are due a day or an hour ahead, and a test
-//! that needs one to fall due moves it to now rather than wait for it.
+//! A loaded machine can take longer than any margin of seconds to queue a
+//! run, which is then due at once. So these runs are due a day or an hour
+//! ahead, and a test that needs one to fall due moves it to now rather than
+//! wait for it.
 
 use crate::support::{
     backend_on, booted, config, drive, eventually, queue_db, quick, runtime_on, schedule, Driving,
@@ -212,21 +212,28 @@ async fn a_schedule_that_never_falls_due_is_never_queued() -> TestResult {
     Ok(())
 }
 
-/// On either backend: a time gone by is not queued; a time ahead is queued
-/// once, is no backlog until it falls due, and is its queue's next due time.
-/// Then `fall_due` makes it fall due: it is backlog, is taken, is not queued
-/// again while taken, and once done its queue has nothing due.
+/// On either backend: a time just gone by is queued to run at once, and not
+/// again once it ran; a time ahead is queued once, is no backlog until it
+/// falls due, and is its queue's next due time. Then `fall_due` makes it fall
+/// due: it is backlog, is taken, is not queued again while taken or once it
+/// is done, and then its queue has nothing due.
 async fn due_runs_on<F, Fut>(backend: &dyn WorkerQueueBackend, fall_due: F) -> TestResult
 where
     F: FnOnce(String) -> Fut,
     Fut: Future<Output = TestResult>,
 {
     let gone_by = Utc::now() - ChronoDuration::seconds(1);
-    assert!(
-        !backend
-            .enqueue_due_run(QueueName::Worker, "Test:Due", gone_by)
-            .await?
-    );
+    let queue_gone_by = || backend.enqueue_due_run(QueueName::Worker, "Test:Due", gone_by);
+    assert!(queue_gone_by().await?);
+    assert!(!queue_gone_by().await?);
+    let late = backend
+        .claim_next(QueueName::Worker, "worker-a", Duration::from_secs(60))
+        .await?
+        .ok_or("the run is due already")?;
+    assert_eq!(late.payload["dueAt"], gone_by.to_rfc3339());
+    assert!(!queue_gone_by().await?);
+    assert!(backend.ack(late.id, "worker-a").await?);
+    assert!(!queue_gone_by().await?);
     let ahead = Utc::now() + ChronoDuration::hours(1);
     assert!(
         backend
@@ -375,9 +382,8 @@ async fn saturated_worker_does_not_pile_up_scheduled_runs() -> TestResult {
         .fetch_one(&pool)
         .await
     };
-    // The first run is waited for, not a time: the queue refuses a run whose
-    // second passed before it was queued (see this file's head), as a loaded
-    // machine makes happen, and the scheduler queues another a while later.
+    // The first run is waited for, not a time: a loaded machine can take a
+    // while to queue it (see this file's head).
     eventually("a scheduled run waiting", WITHIN, || async {
         Ok(queued_runs().await? >= 1)
     })

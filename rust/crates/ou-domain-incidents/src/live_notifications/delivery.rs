@@ -1330,7 +1330,7 @@ impl LiveNotificationDispatcher {
             page: page.clone(),
             content: self.load_page_content(page, message).await,
             message: message.to_string(),
-            channel_dispatcher: self.build_channel_dispatcher().await,
+            channel_dispatcher: self.build_channel_dispatcher(),
             page_start,
             scheduled_send,
         }

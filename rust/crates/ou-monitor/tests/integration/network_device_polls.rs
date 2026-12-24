@@ -1,0 +1,389 @@
+//! What a poll of a network device makes of the device and of the monitors that watch it. The
+//! polls are those that a probe of release 18.8.0 reports, recorded from its own code.
+
+use crate::complete_monitoring::{
+    build_evaluator_and_store, seed_monitor, seed_probe_row, seed_project_fixture,
+    single_criteria_steps, steps_of_template, SeededProject,
+};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_cache::LocalCacheBackend;
+use ou_db_ch::testing::fresh_clickhouse_tables;
+use ou_db_ch::ClickHouseClient;
+use ou_db_pg::testing::fresh_pool;
+use ou_domain_core::InMemoryCoreStore;
+use ou_monitor::criteria_types::monitor_type;
+use ou_monitor::evaluator::PgMonitorEvaluator;
+use ou_monitor::network_device_walk::process_network_device_poll;
+use ou_monitor::snmp_oid_list::oids_to_poll;
+use ou_testkit::{TestClickHouseDatabase, TestPgDatabase};
+use serde_json::{json, Value};
+use sqlx::PgPool;
+use std::error::Error;
+use std::sync::Arc;
+use std::time::Duration;
+use uuid::Uuid;
+
+type TestError = Box<dyn Error + Send + Sync>;
+type TestResult = Result<(), TestError>;
+
+/// `polls`: what the probe of release 18.8.0 reports in each case, and `monitor`: the criteria
+/// the dashboard gives a new Network Device monitor.
+const NODE_PROBE: &str = include_str!("../fixtures/node_probe_device_polls.json");
+
+/// A project with a probe that polls its network devices.
+struct Network {
+    _databases: (TestPgDatabase, TestClickHouseDatabase),
+    pool: PgPool,
+    clickhouse: ClickHouseClient,
+    evaluator: PgMonitorEvaluator,
+    store: Arc<InMemoryCoreStore>,
+    seeded: SeededProject,
+    probe: Uuid,
+    node: Value,
+}
+
+impl Network {
+    async fn open() -> Result<Option<Self>, TestError> {
+        let Some((pg_database, pool)) = fresh_pool().await? else {
+            return Ok(None);
+        };
+        let tables = ["MetricItemV3", "MonitorLogV4"];
+        let Some((ch_database, clickhouse)) = fresh_clickhouse_tables(&tables).await? else {
+            return Ok(None);
+        };
+        let seeded = seed_project_fixture(&pool).await?;
+        let lock = Arc::new(LocalCacheBackend::new(100));
+        let (evaluator, store) = build_evaluator_and_store(&pool, lock)?;
+        let probe = seed_probe_row(&pool, seeded.project_id, "Office", "connected", false).await?;
+        Ok(Some(Self {
+            _databases: (pg_database, ch_database),
+            evaluator: evaluator.with_clickhouse(clickhouse.clone()),
+            pool,
+            clickhouse,
+            store,
+            seeded,
+            probe,
+            node: serde_json::from_str(NODE_PROBE)?,
+        }))
+    }
+
+    async fn device(&self) -> Result<Uuid, sqlx::Error> {
+        let device = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "NetworkDevice"
+                 ("_id", "version", "projectId", "probeId", "name", "slug", "hostname")
+               VALUES ($1, 1, $2, $3, 'Edge 1', $1::text, '10.20.0.1')"#,
+        )
+        .bind(device)
+        .bind(self.seeded.project_id)
+        .bind(self.probe)
+        .execute(&self.pool)
+        .await?;
+        Ok(device)
+    }
+
+    /// A monitor of `device` with the criteria the dashboard gives a new one.
+    async fn watched(&self, device: Uuid) -> Result<Uuid, TestError> {
+        let mut template = self.node["monitor"].clone();
+        template["config"] = json!({ "networkDeviceId": device, "oids": [] });
+        let steps = steps_of_template(&self.seeded, "networkDeviceMonitor", &template)?;
+        self.monitor(steps).await
+    }
+
+    /// A monitor of `device` that opens an incident once `filter` is met.
+    async fn watched_for(&self, device: Uuid, filter: Value) -> Result<Uuid, TestError> {
+        let config = json!({ "networkDeviceId": device, "oids": [] });
+        let config = Some(("networkDeviceMonitor", config));
+        let steps = single_criteria_steps("step", "met", &self.seeded, json!([filter]), config);
+        self.monitor(steps).await
+    }
+
+    async fn monitor(&self, steps: Value) -> Result<Uuid, TestError> {
+        let (pool, store, seeded) = (&self.pool, &self.store, &self.seeded);
+        let kind = monitor_type::NETWORK_DEVICE;
+        seed_monitor(pool, store, seeded, kind, steps, None, true).await
+    }
+
+    /// The probe reports the recorded poll `poll` of `device`.
+    async fn polled(&self, device: Uuid, poll: &str) -> TestResult {
+        let report = self.node["polls"][poll].clone();
+        assert!(report.is_object(), "no such poll: {poll}");
+        self.reported(device, report, Utc::now()).await
+    }
+
+    async fn reported(&self, device: Uuid, mut report: Value, at: DateTime<Utc>) -> TestResult {
+        report["networkDeviceId"] = json!(device);
+        let judged = process_network_device_poll(
+            &self.pool,
+            Some(&self.clickhouse),
+            &self.evaluator,
+            self.probe,
+            report.clone(),
+            at,
+            None,
+        )
+        .await?;
+        assert!(judged.inventory_updated, "{report}");
+        Ok(())
+    }
+
+    /// The titles and the root causes of what `monitor` opened.
+    async fn opened(&self, monitor: Uuid) -> Result<Vec<(String, String)>, sqlx::Error> {
+        sqlx::query_as(
+            r#"SELECT i."title", COALESCE(i."rootCause", '') FROM "Incident" i
+               JOIN "IncidentMonitor" im ON im."incidentId" = i."_id" AND im."monitorId" = $1
+               UNION ALL
+               SELECT a."title", COALESCE(a."rootCause", '') FROM "Alert" a
+               WHERE a."monitorId" = $1"#,
+        )
+        .bind(monitor)
+        .fetch_all(&self.pool)
+        .await
+    }
+
+    /// The ping's metrics that were written for `entity`, a device or a monitor.
+    async fn ping_metrics(&self, entity: Uuid) -> Result<Vec<(String, f64)>, TestError> {
+        let sql = format!(
+            "SELECT name, value FROM MetricItemV3 WHERE primaryEntityId = '{entity}' \
+             AND name LIKE 'oneuptime.monitor.ping.%' ORDER BY name"
+        );
+        let rows: Vec<Value> = self.clickhouse.query_json_rows(&sql).await?;
+        Ok(rows
+            .iter()
+            .map(|row| {
+                let name = row["name"].as_str().unwrap_or_default();
+                let name = name.trim_start_matches("oneuptime.monitor.ping.");
+                (name.to_string(), row["value"].as_f64().unwrap_or(f64::NAN))
+            })
+            .collect())
+    }
+
+    /// Why the only check of `monitor` failed, as its log says it. The log is written beside the
+    /// check, so it may be a moment behind.
+    async fn logged_cause(&self, monitor: Uuid) -> Result<String, TestError> {
+        let sql = format!("SELECT logBody FROM MonitorLogV4 WHERE monitorId = '{monitor}'");
+        for _ in 0..100 {
+            let rows: Vec<Value> = self.clickhouse.query_json_rows(&sql).await?;
+            if let Some(log) = rows.first().and_then(|row| row["logBody"].as_str()) {
+                let check: Value = serde_json::from_str(log)?;
+                let cause = check["failureCause"].as_str();
+                return Ok(cause.ok_or("the log says no cause")?.to_string());
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        Err("the check is not in the log".into())
+    }
+}
+
+/// A poll that ran no walk, as probes report it.
+fn pinged(ping: &Value) -> Value {
+    json!({ "pollMode": "ping", "isOnline": ping["isOnline"], "pingResponse": ping })
+}
+
+/// Issue #17345: a probe of release 18 that is handed no OID of a device whose interfaces are not
+/// read says that its SNMP failed. So it is asked for the description of the device.
+#[tokio::test]
+async fn a_device_with_nothing_to_read_stays_up_for_a_probe_of_release_18() -> TestResult {
+    let Some(network) = Network::open().await? else {
+        return Ok(());
+    };
+    let handed_out = oids_to_poll(&[], &[], false).oids;
+    for (answers_ping, handed_out, reachable, opened) in [
+        (true, &handed_out, true, vec![]),
+        (false, &handed_out, true, vec![]),
+        // What it said while it was handed nothing to ask for.
+        (true, &vec![], true, vec!["SNMP is failing on Edge 1"]),
+        (false, &vec![], false, vec!["Edge 1 is offline"]),
+    ] {
+        let poll = match (handed_out.is_empty(), answers_ping) {
+            (false, true) => "SNMP and ping answer",
+            (false, false) => "SNMP answers, ping does not",
+            (true, true) => "no OIDs to read, ping answers",
+            (true, false) => "no OIDs to read, ping does not answer",
+        };
+        let device = network.device().await?;
+        let monitor = network.watched(device).await?;
+        network.polled(device, poll).await?;
+        let is_reachable: Option<bool> =
+            sqlx::query_scalar(r#"SELECT "isReachable" FROM "NetworkDevice" WHERE "_id" = $1"#)
+                .bind(device)
+                .fetch_one(&network.pool)
+                .await?;
+        assert_eq!(is_reachable, Some(reachable), "{poll}");
+        let titles: Vec<String> = network
+            .opened(monitor)
+            .await?
+            .into_iter()
+            .map(|(title, _)| title)
+            .collect();
+        assert_eq!(titles, opened, "{poll}");
+    }
+    Ok(())
+}
+
+/// Issue #16922: criteria and charts read what the probe measured.
+#[tokio::test]
+async fn the_ping_of_a_device_is_judged_and_charted_as_its_probe_measured_it() -> TestResult {
+    const REACHABLE: &str = "Device Is Reachable (ICMP)";
+    const TIME: &str = "ICMP Response Time (in ms)";
+    const LOSS: &str = "ICMP Packet Loss (in %)";
+    let Some(network) = Network::open().await? else {
+        return Ok(());
+    };
+    for (ping, filters, of_the_device, of_the_monitor) in [
+        (
+            json!({ "isOnline": true, "avgRttMs": 12.5, "packetLossPercent": 0, "packetsSent": 5,
+                    "packetsReceived": 5 }),
+            vec![
+                (TIME, "Greater Than", json!(1), true),
+                (TIME, "Greater Than", json!(50), false),
+                (TIME, "Less Than", json!(50), true),
+                (REACHABLE, "True", Value::Null, true),
+            ],
+            vec![("packet.loss.percent", 0.0), ("round.trip.time", 12.5)],
+            vec![
+                ("packet.loss.percent", 0.0),
+                ("reachable", 1.0),
+                ("round.trip.time", 12.5),
+            ],
+        ),
+        // The probe could not start a ping at all.
+        (
+            json!({ "isOnline": false, "avgRttMs": null, "packetLossPercent": null,
+                    "failureCause": "spawn ping ENOENT" }),
+            vec![
+                (REACHABLE, "False", Value::Null, true),
+                (LOSS, "Greater Than", json!(50), true),
+                (TIME, "Less Than", json!(50), false),
+            ],
+            vec![("packet.loss.percent", 100.0)],
+            vec![("packet.loss.percent", 100.0), ("reachable", 0.0)],
+        ),
+        // One that says no loss.
+        (
+            json!({ "isOnline": true, "avgRttMs": 3 }),
+            vec![
+                (REACHABLE, "True", Value::Null, true),
+                (LOSS, "Less Than", json!(1), true),
+            ],
+            vec![("packet.loss.percent", 0.0), ("round.trip.time", 3.0)],
+            vec![
+                ("packet.loss.percent", 0.0),
+                ("reachable", 1.0),
+                ("round.trip.time", 3.0),
+            ],
+        ),
+    ] {
+        let device = network.device().await?;
+        let mut judged = Vec::new();
+        for (check_on, filter_type, value, is_met) in filters {
+            let filter = json!({ "checkOn": check_on, "filterType": filter_type, "value": value });
+            let monitor = network.watched_for(device, filter.clone()).await?;
+            judged.push((monitor, filter, is_met));
+        }
+        network.reported(device, pinged(&ping), Utc::now()).await?;
+        for (monitor, filter, is_met) in &judged {
+            let opened = network.opened(*monitor).await?;
+            assert_eq!(opened.len(), usize::from(*is_met), "{ping} {filter}");
+        }
+        let named = |metrics: Vec<(&str, f64)>| -> Vec<(String, f64)> {
+            let named = metrics.into_iter();
+            named
+                .map(|(name, value)| (name.to_string(), value))
+                .collect()
+        };
+        assert_eq!(network.ping_metrics(device).await?, named(of_the_device));
+        let monitor = judged.first().ok_or("no monitor")?.0;
+        assert_eq!(network.ping_metrics(monitor).await?, named(of_the_monitor));
+    }
+    Ok(())
+}
+
+/// Issue #16922: a criteria over the last minutes reads the pings before this one.
+#[tokio::test]
+async fn criteria_over_time_read_the_pings_of_a_device() -> TestResult {
+    let Some(network) = Network::open().await? else {
+        return Ok(());
+    };
+    let device = network.device().await?;
+    let over_time = |threshold: u32| {
+        json!({
+            "checkOn": "ICMP Response Time (in ms)", "filterType": "Greater Than",
+            "value": threshold, "evaluateOverTime": true,
+            "evaluateOverTimeOptions": { "timeValueInMinutes": 5, "evaluateOverTimeType": "Average" },
+        })
+    };
+    let slow = network.watched_for(device, over_time(10)).await?;
+    let slower = network.watched_for(device, over_time(30)).await?;
+    let now = Utc::now();
+    for minutes_ago in (0..=6).rev() {
+        let ping = json!({ "isOnline": true, "avgRttMs": 12.5, "packetLossPercent": 0 });
+        let at = now - ChronoDuration::minutes(minutes_ago);
+        network.reported(device, pinged(&ping), at).await?;
+    }
+    assert_eq!(network.opened(slow).await?.len(), 1);
+    assert_eq!(network.opened(slower).await?.len(), 0);
+    Ok(())
+}
+
+/// Issue #17363: whoever is paged for a device reads why.
+#[tokio::test]
+async fn an_incident_of_a_device_says_why_it_was_opened() -> TestResult {
+    let Some(network) = Network::open().await? else {
+        return Ok(());
+    };
+    for (poll, title, snapshot, cause) in [
+        (
+            "neither SNMP nor ping answers",
+            "Edge 1 is offline",
+            "**Response Snapshot**\n\
+             - SNMP Response Time: 1002 ms\n\
+             - ICMP Reachability: Unreachable\n\
+             - Packet Loss: 100%\n\
+             - Ping Error: No ICMP echo reply from 192.0.2.1 (2 sent)\n\
+             - Timed Out: Yes\n",
+            "Request was tried 3 times and it timed out.",
+        ),
+        (
+            "SNMP does not answer, ping does",
+            "SNMP is failing on Edge 1",
+            "**Response Snapshot**\n\
+             - SNMP Response Time: 1002 ms\n\
+             - ICMP Reachability: Reachable\n\
+             - ICMP Response Time: 0.03 ms\n\
+             - Packet Loss: 0%\n\
+             - Timed Out: Yes\n",
+            "Request was tried 3 times and it timed out.",
+        ),
+    ] {
+        let device = network.device().await?;
+        let monitor = network.watched(device).await?;
+        network.polled(device, poll).await?;
+        let opened = network.opened(monitor).await?;
+        let [(opened_as, root_cause)] = opened.as_slice() else {
+            return Err(format!("{poll}: {opened:?}").into());
+        };
+        assert_eq!(opened_as, title);
+        assert!(root_cause.contains(snapshot), "{poll}: {root_cause}");
+        let said = format!("\n**Cause**: {cause}\n");
+        assert!(root_cause.contains(&said), "{poll}: {root_cause}");
+        assert_eq!(network.logged_cause(monitor).await?, cause, "{poll}");
+    }
+
+    // Nothing is wrong with a device that drops pings and answers SNMP.
+    let device = network.device().await?;
+    let filter = json!({ "checkOn": "Device Is Reachable (ICMP)", "filterType": "False" });
+    let monitor = network.watched_for(device, filter).await?;
+    network
+        .polled(device, "SNMP answers, ping does not")
+        .await?;
+    let opened = network.opened(monitor).await?;
+    let [(_, root_cause)] = opened.as_slice() else {
+        return Err(format!("{opened:?}").into());
+    };
+    let ping_error = "- Ping Error: No ICMP echo reply from 192.0.2.1 (2 sent)\n";
+    assert!(root_cause.contains(ping_error), "{root_cause}");
+    assert!(!root_cause.contains("**Cause**"), "{root_cause}");
+    assert_eq!(network.logged_cause(monitor).await?, "");
+    Ok(())
+}

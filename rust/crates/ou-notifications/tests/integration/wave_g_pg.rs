@@ -91,8 +91,7 @@ use ou_notifications::telegram_polling::{
 };
 use ou_notifications::telegram_updates::{TelegramUpdateContext, TelegramVerificationOutcome};
 use ou_notifications::telephony_config::{
-    fit_notification_sms_for_sending, ServerGatewayConfig, ServerTelephonyConfig,
-    NOTIFICATION_SMS_TURN_OFF,
+    fit_notification_sms_for_sending, ServerTelephonyConfig, NOTIFICATION_SMS_TURN_OFF,
 };
 use ou_notifications::voice_sms::{
     compute_twilio_signature, AlternativeProviderConfig, AlternativeTelephonyDispatcher,
@@ -127,6 +126,7 @@ use tokio::net::TcpListener;
 use uuid::Uuid;
 
 use crate::router_support::{router, send, TestResult};
+use crate::telephony_support::servers_gateway;
 
 const TWILIO_SID: &str = concat!("AC", "99000000000000000000000000000001");
 const META_TOKEN: &str = concat!("EAA", "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdef");
@@ -735,11 +735,7 @@ async fn notification_data_store_trait_default_methods_behave_safely() -> TestRe
         .await?;
     store.set_sms_log_cost("sms-1", 10).await?;
     store.set_call_log_cost("call-1", 25).await?;
-    assert!(store
-        .load_server_telephony_config()
-        .await?
-        .twilio_credentials(false)
-        .is_none());
+    assert!(store.load_server_telephony_config().await?.twilio.is_none());
     assert!(store
         .load_global_telegram_config()
         .await?
@@ -854,12 +850,8 @@ impl NotificationDataStore for FaultyCallbackStore {
             id: "c1".to_owned(),
             project_id: "p1".to_owned(),
             provider_type: Some("Gateway".to_owned()),
-            twilio_account_sid: None,
-            twilio_auth_token: None,
-            twilio_primary_phone_number: None,
-            twilio_call_voice: None,
-            provider_config: None,
             provider_secrets: Some(json!({ "secret": "gw-proj-sec" }).to_string()),
+            ..ProjectCallSmsConfigRecord::default()
         }])
     }
     async fn create_sms_log(&self, _: &NewSmsLog) -> Result<String, DbError> {
@@ -901,6 +893,7 @@ impl NotificationDataStore for FaultyCallbackStore {
         Ok(Some(CallLogCallbackRecord {
             id: id.to_owned(),
             project_id: Some("p1".to_owned()),
+            provider_type: None,
             status: Some("Calling".to_owned()),
             status_callback_token: Some("cb-tok-1".to_owned()),
             user_on_call_log_timeline_id: Some("tl-1".to_owned()),
@@ -930,13 +923,7 @@ impl NotificationDataStore for FaultyCallbackStore {
         Ok(Vec::new())
     }
     async fn load_server_telephony_config(&self) -> Result<ServerTelephonyConfig, DbError> {
-        Ok(ServerTelephonyConfig {
-            gateway: Some(ServerGatewayConfig {
-                url: "http://127.0.0.1:9".to_owned(),
-                secret: "gw-srv-sec".to_owned(),
-            }),
-            ..ServerTelephonyConfig::default()
-        })
+        Ok(servers_gateway("http://127.0.0.1:9", "gw-srv-sec"))
     }
     async fn record_on_call_timeline_provider_report(
         &self,

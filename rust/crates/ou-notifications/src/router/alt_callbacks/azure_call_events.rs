@@ -253,8 +253,9 @@ impl AzureCall<'_> {
         let azure = TelephonyProviderKind::AzureAcs;
         if self.placed_on == DeliveryConfig::Server {
             let server = self.store.load_server_telephony_config().await?;
-            let settings = server.call_alt_provider.into_iter();
-            return Ok(settings.filter(|settings| settings.kind == azure).collect());
+            let calls = server.channel(true).other();
+            let settings = calls.filter(|settings| settings.kind == azure);
+            return Ok(settings.cloned().into_iter().collect());
         }
         let Some(project) = self.log.project_id.as_deref() else {
             return Ok(Vec::new());

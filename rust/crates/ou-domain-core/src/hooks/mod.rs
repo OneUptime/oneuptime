@@ -12,7 +12,7 @@ mod monitor_probe_ties;
 mod notification_rule_emails;
 mod project_hooks;
 mod site_type_hierarchy;
-mod snmp_oid_validation;
+pub mod snmp_oid_validation;
 mod team_and_user_hooks;
 mod team_member_hooks;
 mod views_timelines;

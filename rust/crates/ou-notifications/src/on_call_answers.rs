@@ -1,8 +1,8 @@
 //! What answers an on-call page from a key pressed on a call that another provider than
-//! Twilio placed - Sinch, Azure Communication Services, a SIP voice gateway: the incidents
-//! domain, which answers it as a key pressed on Twilio's call is answered (the escalation
-//! engine), once the server has built it. This crate cannot reach the engine itself, so the
-//! server fills an [`OnCallKeypadAnswersRelay`] the notification stores hold.
+//! Twilio placed: the incidents domain, which answers it as a key pressed on Twilio's call is
+//! answered (the escalation engine), once the server has built it. This crate cannot reach the
+//! engine itself, so the server fills an [`OnCallKeypadAnswersRelay`] the notification stores
+//! hold.
 
 use std::fmt;
 use std::sync::{Arc, OnceLock};
@@ -10,6 +10,36 @@ use std::sync::{Arc, OnceLock};
 use async_trait::async_trait;
 use ou_db_pg::DbError;
 use uuid::Uuid;
+
+use crate::voice_sms::AlternativeCallGather;
+
+/// A key somebody pressed on the call that pages them, as the call's provider told it.
+#[derive(Debug, Clone, Copy)]
+pub struct KeyPress<'a> {
+    /// The notification the call is about.
+    pub timeline_id: Uuid,
+    /// Nothing when the call waited for one in vain.
+    pub key: Option<&'a str>,
+    /// The query of the address the page gave for its keys: what each of them answers, signed.
+    pub answers: &'a str,
+    /// What the call speaks: English when it names none.
+    pub language: Option<&'a str>,
+}
+
+/// What the person hears after it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AfterKey {
+    pub said: String,
+    /// What they are asked again, after a key that does nothing. Without it, the call ends.
+    pub asked_again: Option<AskedAgain>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AskedAgain {
+    pub question: AlternativeCallGather,
+    /// How many keys did nothing so far.
+    pub wrong_keys: u32,
+}
 
 /// Answers an on-call page from a key pressed on its call, as its person.
 #[async_trait]
@@ -27,6 +57,10 @@ pub trait OnCallKeypadAnswers: Send + Sync + fmt::Debug {
     /// Passes the page the notification `timeline_id` is of on to the next level, and stops
     /// paging its person. Whether it was passed on.
     async fn pass_on(&self, timeline_id: Uuid) -> Result<bool, DbError>;
+
+    /// Does what the page said the key does, and gives the words the person hears then. Nothing
+    /// when OneUptime did not sign `press.answers` for this page: then nothing is done.
+    async fn press(&self, press: KeyPress<'_>) -> Result<Option<AfterKey>, DbError>;
 }
 
 /// The [`OnCallKeypadAnswers`] the server sets once the incidents domain is built; empty until
@@ -69,6 +103,10 @@ mod tests {
 
         async fn pass_on(&self, _: Uuid) -> Result<bool, DbError> {
             Ok(false)
+        }
+
+        async fn press(&self, _: KeyPress<'_>) -> Result<Option<AfterKey>, DbError> {
+            Ok(None)
         }
     }
 

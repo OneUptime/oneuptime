@@ -691,6 +691,109 @@ async fn a_create_runs_its_hooks_where_node_does() -> TestResult {
     Ok(())
 }
 
+/// Hooks that say what was handed on to the ones that follow the write.
+struct HandsOn(Arc<Log>);
+
+#[async_trait]
+impl ModelHooks for HandsOn {
+    async fn on_before_create(
+        &self,
+        _ctx: HookContext<'_>,
+        create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        Ok(OnCreate::with_carry_forward(
+            create_by,
+            CarryForward::new("carried".to_string()),
+        ))
+    }
+
+    async fn on_create_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        let is_resumed = on_create.resumed.is_some();
+        let handed_on = on_create.take_handed_on::<String>();
+        let picked = on_create.create_by.misc_data_props.len();
+        self.0.push(format!(
+            "create_success: resumed {is_resumed}, {handed_on:?}, {picked} picked"
+        ));
+        Ok(created)
+    }
+
+    async fn after_create_owners(
+        &self,
+        _ctx: HookContext<'_>,
+        _on_create: &mut OnCreate,
+        _created: &PgRow,
+    ) {
+        self.0.push("after_create_owners");
+    }
+}
+
+#[tokio::test]
+async fn a_create_that_goes_on_does_what_follows_its_write() -> TestResult {
+    let incident = table("Incident")?;
+    let log = Arc::new(Log::default());
+    let (service, exec) = service_with("Incident", Arc::new(HandsOn(log.clone())), &log)?;
+    let create_by = |title: &str| {
+        let mut create_by = CreateBy::new(row(json!({ "title": title })), owner());
+        create_by
+            .misc_data_props
+            .insert("ownerTeams".to_string(), json!([]));
+        create_by
+    };
+    let created = service.create_with(incident, create_by("Down")).await?;
+    assert_eq!(
+        log.take(),
+        [
+            "audit:create",
+            "create_success: resumed false, Some(\"carried\"), 1 picked",
+            "after_create_owners",
+            "workflow:on-create",
+            "realtime:create",
+        ]
+    );
+
+    // Its server stopped once the row was written: the row stays as it is.
+    let id = id_of(&created.record)?;
+    let before = exec.all_rows("Incident");
+    let went_on = service
+        .go_on_with_create(incident, id, create_by("Up"), json!("kept"))
+        .await?
+        .ok_or("the record is there")?;
+    assert_eq!(went_on["title"], json!("Down"));
+    assert_eq!(
+        log.take(),
+        [
+            "create_success: resumed true, Some(\"kept\"), 1 picked",
+            "after_create_owners",
+            "realtime:create",
+        ]
+    );
+    assert_eq!(exec.all_rows("Incident"), before);
+
+    // Nothing was handed on, or something else than the hooks hand on now.
+    for handed_on in [Value::Null, json!({ "of": "another release" })] {
+        service
+            .go_on_with_create(incident, id, create_by("Down"), handed_on)
+            .await?;
+        assert_eq!(
+            log.take()[0],
+            "create_success: resumed true, None, 1 picked"
+        );
+    }
+
+    // It was deleted since.
+    let gone = service
+        .go_on_with_create(incident, Uuid::new_v4(), create_by("Down"), Value::Null)
+        .await?;
+    assert_eq!(gone, None);
+    assert_eq!(log.take(), Vec::<String>::new());
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_column_a_create_hook_writes_is_one_its_props_may_write() -> TestResult {
     let metric_type = table("MetricType")?;

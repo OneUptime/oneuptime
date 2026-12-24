@@ -193,10 +193,11 @@ async fn messaging_sms_call_incoming_gateway_and_alt_callbacks_edge_paths_pg() -
     let gw_url = format!("{base}/send");
     let enc_gw_sec = ou_crypto::encrypt("gw-db-secret", "wave-f2-encryption-secret");
     sqlx::query(
-        r#"INSERT INTO "GlobalConfig" ("_id", "callAndSmsGatewayUrl", "callAndSmsGatewaySecret", "createdAt", "updatedAt", "version")
-           VALUES ($1, $2, $3, NOW(), NOW(), 1)
+        r#"INSERT INTO "GlobalConfig" ("_id", "callAndSmsProvider", "callAndSmsGatewayUrl", "callAndSmsGatewaySecret", "createdAt", "updatedAt", "version")
+           VALUES ($1, 'Gateway', $2, $3, NOW(), NOW(), 1)
            ON CONFLICT ("_id") DO UPDATE
-           SET "callAndSmsGatewayUrl" = EXCLUDED."callAndSmsGatewayUrl",
+           SET "callAndSmsProvider" = EXCLUDED."callAndSmsProvider",
+               "callAndSmsGatewayUrl" = EXCLUDED."callAndSmsGatewayUrl",
                "callAndSmsGatewaySecret" = EXCLUDED."callAndSmsGatewaySecret""#,
     )
     .bind(Uuid::nil())
@@ -251,6 +252,10 @@ async fn messaging_sms_call_incoming_gateway_and_alt_callbacks_edge_paths_pg() -
     )
     .await?;
     assert_eq!(r.status, StatusCode::OK, "gw test body={}", r.text());
+    // What follows goes out through Twilio again.
+    sqlx::query(r#"UPDATE "GlobalConfig" SET "callAndSmsProvider" = 'Twilio'"#)
+        .execute(&pool)
+        .await?;
 
     // 3. /telegram/register-webhook invalid URL & non-HTTPS URL
     for bad_url in ["not a url", "http://insecure.example.com/hook"] {

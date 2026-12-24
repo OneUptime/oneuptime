@@ -24,10 +24,7 @@ use crate::sending_health::{
     ServerSendingOutcome,
 };
 use crate::telegram_updates::TelegramVerificationOutcome;
-use crate::telephony_config::{
-    load_server_telephony_config_via_service, read_server_telephony_config, ServerTelephonyConfig,
-};
-use crate::twilio_numbers::{listed_numbers, TwilioNumbers, TwilioUse};
+use crate::telephony_config::ServerTelephonyConfig;
 use crate::user_notification_rule_defaults::{
     add_default_notification_rules_for_verified_method, VerifiedNotificationMethod,
 };
@@ -38,6 +35,20 @@ use super::*;
 /// provider's words can be, and the log would not be written at all.
 fn log_words(said: Option<&str>) -> Option<String> {
     said.map(|said| clip_text(said, 500))
+}
+
+fn call_log_of(row: &sqlx::postgres::PgRow) -> CallLogCallbackRecord {
+    let id = |column: &str| row.get::<Option<Uuid>, _>(column).map(|id| id.to_string());
+    let created_at: Option<DateTime<Utc>> = row.try_get("createdAt").ok().flatten();
+    CallLogCallbackRecord {
+        id: row.get::<Uuid, _>("_id").to_string(),
+        project_id: id("projectId"),
+        provider_type: row.get("providerType"),
+        status: row.get("status"),
+        status_callback_token: row.get("statusCallbackToken"),
+        user_on_call_log_timeline_id: id("userOnCallLogTimelineId"),
+        created_at,
+    }
 }
 
 #[async_trait]
@@ -111,7 +122,7 @@ impl NotificationDataStore for PgNotificationDataStore {
         &self,
         config_id: &str,
         props: &InteractionProps,
-    ) -> Result<Option<TestedCallSmsConfig>, DbError> {
+    ) -> Result<Option<ProjectCallSmsConfigRecord>, DbError> {
         let Ok(id) = parse_uuid(config_id) else {
             return Ok(None);
         };
@@ -127,32 +138,7 @@ impl NotificationDataStore for PgNotificationDataStore {
             return Ok(None);
         }
         // Read as OneUptime only now, for the credentials the send needs.
-        let Some(record) = self.find_call_sms_config(config_id).await? else {
-            return Ok(None);
-        };
-        let select: Map<String, Value> = [
-            "usedFor",
-            "twilioPrimaryPhoneNumber",
-            "twilioSecondaryPhoneNumbers",
-            "twilioSmsPhoneNumbers",
-        ]
-        .into_iter()
-        .map(|column| (column.to_owned(), Value::Bool(true)))
-        .collect();
-        let root = InteractionProps::root();
-        let row = self
-            .service
-            .find_one_by_id(table, id, Some(&select), &root)
-            .await?
-            .unwrap_or_default();
-        let field = |column: &str| pg_string_field(&row, column);
-        let numbers = TwilioNumbers {
-            used_for: TwilioUse::read(field("usedFor").as_deref()),
-            primary: field("twilioPrimaryPhoneNumber"),
-            secondary: listed_numbers(field("twilioSecondaryPhoneNumbers").as_deref()),
-            sms: listed_numbers(field("twilioSmsPhoneNumbers").as_deref()),
-        };
-        Ok(Some(TestedCallSmsConfig { record, numbers }))
+        self.find_call_sms_config(config_id).await
     }
 
     async fn project_channel_is_on(&self, project_id: &str, calls: bool) -> Result<bool, DbError> {
@@ -496,7 +482,7 @@ impl NotificationDataStore for PgNotificationDataStore {
         let row = sqlx::query(
             r#"
             SELECT "_id", "projectId", "status", "statusCallbackToken", "userOnCallLogTimelineId",
-                   "createdAt"
+                   "providerType", "createdAt"
             FROM "CallLog"
             WHERE "_id" = $1 AND "deletedAt" IS NULL
             "#,
@@ -506,19 +492,7 @@ impl NotificationDataStore for PgNotificationDataStore {
         .await
         .map_err(|e| DbError::Database(e.to_string()))?;
 
-        Ok(row.map(|r| CallLogCallbackRecord {
-            id: r.get::<Uuid, _>("_id").to_string(),
-            project_id: r.get::<Option<Uuid>, _>("projectId").map(|u| u.to_string()),
-            status: r.get::<Option<String>, _>("status"),
-            status_callback_token: r.get::<Option<String>, _>("statusCallbackToken"),
-            user_on_call_log_timeline_id: r
-                .get::<Option<Uuid>, _>("userOnCallLogTimelineId")
-                .map(|u| u.to_string()),
-            created_at: r
-                .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("createdAt")
-                .ok()
-                .flatten(),
-        }))
+        Ok(row.as_ref().map(call_log_of))
     }
 
     async fn update_call_log_status(
@@ -870,27 +844,7 @@ impl NotificationDataStore for PgNotificationDataStore {
                 false,
             )
             .await?;
-        let mut out = Vec::with_capacity(found.rows.len());
-        for row in &found.rows {
-            let (Some(id), Some(pid)) = (
-                pg_string_field(row, "_id"),
-                pg_string_field(row, "projectId"),
-            ) else {
-                continue;
-            };
-            out.push(ProjectCallSmsConfigRecord {
-                id,
-                project_id: pid,
-                provider_type: pg_string_field(row, "providerType"),
-                twilio_account_sid: pg_string_field(row, "twilioAccountSID"),
-                twilio_auth_token: pg_string_field(row, "twilioAuthToken"),
-                twilio_primary_phone_number: pg_string_field(row, "twilioPrimaryPhoneNumber"),
-                twilio_call_voice: pg_string_field(row, "twilioCallVoice"),
-                provider_config: row.get("providerConfig").cloned().filter(|v| !v.is_null()),
-                provider_secrets: pg_string_field(row, "providerSecrets"),
-            });
-        }
-        Ok(out)
+        Ok(found.rows.iter().filter_map(call_sms_config_of).collect())
     }
 
     async fn find_sms_log_by_provider_message_id(
@@ -941,7 +895,7 @@ impl NotificationDataStore for PgNotificationDataStore {
         let row = sqlx::query(
             r#"
             SELECT "_id", "projectId", "status", "statusCallbackToken", "userOnCallLogTimelineId",
-                   "createdAt"
+                   "providerType", "createdAt"
             FROM "CallLog"
             WHERE "providerCallId" = $1 AND "deletedAt" IS NULL
             ORDER BY "createdAt" DESC
@@ -952,19 +906,7 @@ impl NotificationDataStore for PgNotificationDataStore {
         .fetch_optional(&self.pool)
         .await
         .map_err(|e| DbError::Database(e.to_string()))?;
-        Ok(row.map(|r| CallLogCallbackRecord {
-            id: r.get::<Uuid, _>("_id").to_string(),
-            project_id: r.get::<Option<Uuid>, _>("projectId").map(|u| u.to_string()),
-            status: r.get::<Option<String>, _>("status"),
-            status_callback_token: r.get::<Option<String>, _>("statusCallbackToken"),
-            user_on_call_log_timeline_id: r
-                .get::<Option<Uuid>, _>("userOnCallLogTimelineId")
-                .map(|u| u.to_string()),
-            created_at: r
-                .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("createdAt")
-                .ok()
-                .flatten(),
-        }))
+        Ok(row.as_ref().map(call_log_of))
     }
 
     async fn find_call_log_call_data(&self, call_log_id: &str) -> Result<Option<Value>, DbError> {
@@ -1104,20 +1046,12 @@ impl NotificationDataStore for PgNotificationDataStore {
     }
 
     async fn load_server_telephony_config(&self) -> Result<ServerTelephonyConfig, DbError> {
-        Ok(
-            load_server_telephony_config_via_service(&self.service, &|k| std::env::var(k).ok())
-                .await,
-        )
-    }
-
-    async fn server_webhook_secret(
-        &self,
-        provider: TelephonyProviderKind,
-        is_call: bool,
-    ) -> Result<Option<String>, DbError> {
-        let get_env = |name: &str| std::env::var(name).ok();
-        let config = read_server_telephony_config(&self.service, &get_env).await?;
-        Ok(config.webhook_secret(provider, is_call).map(str::to_owned))
+        if let Some(env) = &self.env {
+            return ServerTelephonyConfig::read_through(&self.service, env).await;
+        }
+        let env = EnvSource::from_process_env()
+            .map_err(|error| DbError::Database(format!("Could not read the settings: {error}")))?;
+        ServerTelephonyConfig::read_through(&self.service, &env).await
     }
 
     async fn load_global_telegram_config(&self) -> Result<GlobalTelegramConfig, DbError> {

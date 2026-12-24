@@ -33,7 +33,10 @@ members = [
     "crates/ou-kubernetes",
     "crates/ou-databases",
     "crates/ou-message-queues",
+    "crates/ou-mongodb-relay",
     "crates/ou-openstack",
+    "crates/ou-oracle-reader",
+    "crates/ou-postgres-relay",
     "crates/ou-telemetry",
     "crates/ou-telemetry-jobs",
     "crates/ou-ingest",
@@ -216,6 +219,9 @@ ou-delivery-ledger = { version = "18.8.0", path = "crates/ou-delivery-ledger" }
 ou-database-agent = { version = "18.8.0", path = "crates/ou-database-agent" }
 ou-databases = { version = "18.8.0", path = "crates/ou-databases" }
 ou-message-queues = { version = "18.8.0", path = "crates/ou-message-queues" }
+ou-mongodb-relay = { version = "18.8.0", path = "crates/ou-mongodb-relay" }
+ou-oracle-reader = { version = "18.8.0", path = "crates/ou-oracle-reader" }
+ou-postgres-relay = { version = "18.8.0", path = "crates/ou-postgres-relay" }
 ou-openstack = { version = "18.8.0", path = "crates/ou-openstack" }
 ou-db-pg = { version = "18.8.0", path = "crates/ou-db-pg" }
 ou-dsym = { version = "18.8.0", path = "crates/ou-dsym" }

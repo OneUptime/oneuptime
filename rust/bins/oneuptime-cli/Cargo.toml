@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 ou-cli.workspace = true
+ou-runtime.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]

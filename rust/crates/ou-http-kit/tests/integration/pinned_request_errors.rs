@@ -411,7 +411,7 @@ async fn a_body_over_the_limit_keeps_the_response_and_the_bytes_read() -> TestRe
 }
 
 #[tokio::test]
-async fn the_older_senders_keep_their_errors() -> TestResult {
+async fn the_older_senders_say_why_in_the_same_words() -> TestResult {
     let port = closed_port().await?;
     let (cutting, _cutting) = http_server(Answer::Bytes(
         b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\nabc",
@@ -452,12 +452,12 @@ async fn the_older_senders_keep_their_errors() -> TestResult {
         assert_eq!(
             send(format!("http://{HOST}:{port}/"), direct).await,
             Some(format!(
-                "HTTP request failed: error sending request for url (http://{HOST}:{port}/)"
+                "HTTP request failed: connect ECONNREFUSED 127.0.0.1:{port}"
             ))
         );
         assert_eq!(
             send(format!("http://{HOST}:{cutting}/"), direct).await,
-            Some("HTTP request failed: error decoding response body".to_string())
+            Some("HTTP request failed: aborted".to_string())
         );
         assert_eq!(
             send(format!("ftp://{HOST}:{port}/"), direct).await,
@@ -475,6 +475,61 @@ async fn the_older_senders_keep_their_errors() -> TestResult {
         refused.to_string(),
         "response exceeded maximum size of 7 bytes"
     );
+    Ok(())
+}
+
+/// The address may hold a token, and whoever sends the request logs why it failed (#17626).
+#[tokio::test]
+async fn a_failure_never_names_the_address_it_was_sent_to() -> TestResult {
+    let closed = closed_port().await?;
+    let (cutting, _cutting) = http_server(Answer::Bytes(
+        b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\nabc",
+    ))
+    .await?;
+    // Speaks no TLS, and says so before it reads a word.
+    let plain = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let plain_port = plain.local_addr()?.port();
+    let _plain = Server(tokio::spawn(async move {
+        while let Ok((mut socket, _)) = plain.accept().await {
+            let _ = socket.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n").await;
+            let _ = socket.read_to_end(&mut Vec::new()).await;
+        }
+    }));
+    // Takes connections, and answers nothing.
+    let silent = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let retry = RetryConfig {
+        request_timeout: Duration::from_secs(1),
+        ..retry(1024)
+    };
+    for (scheme, port, why) in [
+        ("http", closed, "ECONNREFUSED"),
+        ("http", cutting, "aborted"),
+        ("https", plain_port, "InvalidContentType"),
+        ("http", silent.local_addr()?.port(), "operation timed out"),
+    ] {
+        let url = format!("{scheme}://{HOST}:{port}/catch/1234?token=s3cr3t");
+        let sent = send_pinned_request(
+            &policy(),
+            &retry,
+            Method::POST,
+            &url,
+            vec![LOCALHOST],
+            HeaderMap::new(),
+            None,
+        )
+        .await;
+        let Err(error) = sent else {
+            return Err(format!("{scheme} on {port} did not fail").into());
+        };
+        let said = error.to_string();
+        assert!(said.contains(why), "{said}");
+        for text in [said, format!("{error:?}")] {
+            assert!(
+                !text.contains("s3cr3t") && !text.contains("/catch"),
+                "{text}"
+            );
+        }
+    }
     Ok(())
 }
 
@@ -678,17 +733,14 @@ async fn a_refusal_openssl_would_word_otherwise_keeps_rustls_words() -> TestResu
     let url = format!("https://{HOST}:{port}/");
     let Ok(Err(PinnedRequestError::Unanswered {
         reason: Unanswered::Other(words),
-        detail,
     })) = get(&url, vec![LOCALHOST], CertificateCheck::Required, 1024).await
     else {
         return Err("a certificate that is not one was not refused in rustls's words".into());
     };
     assert_eq!(
         words,
-        format!("error sending request for url ({url}): client error (Connect): invalid peer certificate: BadEncoding")
+        "error sending request: client error (Connect): invalid peer certificate: BadEncoding"
     );
-    // The older senders' words for it, as before.
-    assert_eq!(detail, format!("error sending request for url ({url})"));
     Ok(())
 }
 

@@ -14,6 +14,7 @@
 
 mod captured_log;
 mod login_role;
+mod tls_database;
 mod transaction_pooler;
 
 pub use captured_log::CapturedLog;
@@ -22,6 +23,7 @@ use sqlx::postgres::PgPoolOptions;
 use sqlx::{Connection, PgConnection, PgPool};
 use std::time::Duration;
 use thiserror::Error;
+pub use tls_database::{DatabaseProtocol, TlsDatabase};
 pub use transaction_pooler::{PreparedStatements, TransactionPooler};
 use url::Url;
 use uuid::Uuid;
@@ -343,6 +345,17 @@ where
             .build()?;
         Ok(runtime.block_on(make()))
     })?
+}
+
+/// The most memory this process held at any time until now, in kB: for input of a few bytes that
+/// asks for far more than it is. It counts the other tests of the process too, so `cargo nextest`,
+/// which gives each test a process, tells it exactly.
+#[cfg(target_os = "linux")]
+pub fn most_memory_kb() -> std::io::Result<u64> {
+    let status = std::fs::read_to_string("/proc/self/status")?;
+    let most = status.lines().find_map(|line| line.strip_prefix("VmHWM:"));
+    most.and_then(|most| most.trim().strip_suffix(" kB")?.parse().ok())
+        .ok_or_else(|| std::io::Error::other("/proc/self/status has no VmHWM"))
 }
 
 /// A ClickHouse server's address and credentials, read from `OU_TEST_CLICKHOUSE_URL`.

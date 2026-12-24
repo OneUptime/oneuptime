@@ -575,6 +575,17 @@ async fn audit_log_enrichment_redaction_project_hook_and_sso_session_timeout() -
         AUDIT_LOG_REDACTED_VALUE
     );
     assert_eq!(nested_entry["newValue"]["arr"][0]["label"], "safe");
+    // One that changed is told as set before and after.
+    let mut changed_map = smtp_map.clone();
+    changed_map.insert("password".into(), json!("another-smtp-pw"));
+    assert_eq!(
+        build_redacted_audit_changes("Update", smtp_table, Some(&smtp_map), Some(&changed_map)),
+        [json!({
+            "field": "password",
+            "oldValue": AUDIT_LOG_REDACTED_VALUE,
+            "newValue": AUDIT_LOG_REDACTED_VALUE,
+        })]
+    );
 
     // 2. PgAuditProjectHook immediate cache invalidation when Project.enableAuditLogs toggles!
     let cell = Arc::new(PgAuditRecorderCell::default());

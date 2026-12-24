@@ -6,10 +6,9 @@ use crate::agentic::ToolExecutionOutcome;
 use crate::command_switches;
 use chrono::{Duration as ChronoDuration, SecondsFormat, Utc};
 use ou_db_pg::on_call_run_feed::OnCallRunFeedNews;
-use ou_db_pg::{
-    find_table, CreateBy, DatabaseRequestType, DbError, InteractionProps, PgRow, PgService,
-    RbacEngine,
-};
+use ou_db_pg::record_privacy::{ALERT, INCIDENT};
+use ou_db_pg::{find_table, CreateBy, DbError, InteractionProps, PgRow, PgService};
+use ou_model_hooks::runbook_access::{check_may_run_for, check_may_start};
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
 use sqlx::Row;
@@ -60,34 +59,6 @@ pub(super) fn pg_sort(column: &str, direction: &str) -> Map<String, Value> {
     let mut sort = Map::new();
     sort.insert(column.to_string(), Value::String(direction.to_string()));
     sort
-}
-
-/// Checks that `props` holds an unblocked table-level permission for `op` on `table_name`.
-pub(super) fn assert_table_permission(
-    props: &InteractionProps,
-    project_id: Uuid,
-    table_name: &'static str,
-    op: DatabaseRequestType,
-    action: &str,
-) -> Result<(), String> {
-    if props.is_root {
-        return Ok(());
-    }
-    let table = pg_table(table_name)?;
-    let tenant = project_id.to_string();
-    let held = RbacEngine::held_permissions_for(props, Some(tenant.as_str()));
-    let required = RbacEngine::table_permissions(table, op);
-    if let Some((blocked, _)) = held.find_table_wide_block(required) {
-        return Err(format!(
-            "Permission '{blocked}' is blocked for {action} on {table_name}."
-        ));
-    }
-    if !held.is_granted_any(required, None) {
-        return Err(format!(
-            "You do not have permission to perform {action} on {table_name}."
-        ));
-    }
-    Ok(())
 }
 
 /// Formats a `DbError` cleanly without losing authorization or validation reasons.
@@ -1322,34 +1293,36 @@ impl PgClickHouseToolExecutor {
         let inc_id = opt_arg_uuid(args, "incidentId")?;
         let alert_id = opt_arg_uuid(args, "alertId")?;
 
-        // Verify caller holds an unblocked RunbookExecution create permission in this project.
-        assert_table_permission(
-            &props,
-            self.caller.project_id,
-            "RunbookExecution",
-            DatabaseRequestType::Create,
-            "run_runbook",
-        )?;
-
-        // Verify the runbook belongs to this project and is accessible to the caller.
-        Self::require_accessible_record(
-            &service,
-            &props,
-            "Runbook",
-            runbook_id,
-            &["_id", "name"],
-            "Runbook",
-        )
-        .await?;
-
-        // Verify any linked incident or alert belongs to this project and is readable by caller.
-        if let Some(id) = inc_id {
-            Self::require_accessible_record(&service, &props, "Incident", id, &["_id"], "Incident")
-                .await?;
+        // The runbook is read as OneUptime and matched to the project: whether the person may
+        // start it is asked right after, and a permission to start runs may reach a runbook it
+        // does not show.
+        let project_id = self.caller.project_id;
+        let runbook = service
+            .find_one_by_id(
+                pg_table("Runbook")?,
+                runbook_id,
+                Some(&pg_select(&["projectId"])),
+                &InteractionProps::root(),
+            )
+            .await
+            .map_err(|e| format_db_error("run_runbook", e))?;
+        if runbook.and_then(|row| row_uuid(&row, "projectId")) != Some(project_id) {
+            return Err("Runbook not found.".to_string());
         }
-        if let Some(id) = alert_id {
-            Self::require_accessible_record(&service, &props, "Alert", id, &["_id"], "Alert")
-                .await?;
+        check_may_start(&service, project_id, runbook_id, &props)
+            .await
+            .map_err(|e| format_db_error("run_runbook", e))?;
+
+        // What it runs for is an incident or alert the person reads, and a private one only
+        // where its owners let them run runbooks.
+        for (kind, label, id) in [(INCIDENT, "Incident", inc_id), (ALERT, "Alert", alert_id)] {
+            let Some(id) = id else {
+                continue;
+            };
+            Self::require_accessible_record(&service, &props, label, id, &["_id"], label).await?;
+            check_may_run_for(&service, kind, id, &props)
+                .await
+                .map_err(|e| format_db_error("run_runbook", e))?;
         }
 
         let triggered_by = props

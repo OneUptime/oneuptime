@@ -62,7 +62,7 @@ mod tests;
 
 pub use follow_up::FollowUpPaging;
 pub(crate) use owner_changes::{alert_owners_changed, NewAlert};
-pub(crate) use quiet_alerts::leave_paging_to_episode;
+pub(crate) use quiet_alerts::{is_paged_by_episode, leave_paging_to_episode};
 use rules::{
     attach_rule_responder_policies, load_already_started_policy_ids, load_attached_policy_ids,
     load_enabled_on_call_rules, load_policy_archive_flags, load_record_snapshot,
@@ -353,6 +353,8 @@ struct RecordScheduleContext<'a> {
 
 struct CollectedRecordPolicies {
     matched_rule_ids: Vec<Uuid>,
+    /// Those of the responder policies that only a rule adds, not on the record yet.
+    rule_added_responders: Vec<Uuid>,
     responder_policy_ids: Vec<Uuid>,
     observer_policy_ids: Vec<Uuid>,
     hold_by_policy: HashMap<Uuid, PolicyHoldState>,
@@ -487,11 +489,9 @@ async fn collect_policies_for_record(
     // Responders take precedence over observers (`OnCallRulePageAs`).
     observer_policy_ids.retain(|pid| !responder_seen.contains(pid));
 
-    // Persist responder policies added by matching rules onto the record's M2M join table.
-    attach_rule_responder_policies(ctx.pool, ctx.spec, ctx.record_id, &rule_added_responders).await;
-
     Ok(CollectedRecordPolicies {
         matched_rule_ids,
+        rule_added_responders,
         responder_policy_ids,
         observer_policy_ids,
         hold_by_policy,
@@ -676,6 +676,8 @@ async fn schedule_on_call_policies_with_clock(
     // 4. Stamp `onCallPoliciesStartedAt` (and `isOnCallPolicyExecuted` on episodes).
     let claimed_start = stamp_on_call_policies_started(pool, spec, record_id, now).await?;
     if is_left_to_episode {
+        attach_rule_responder_policies(pool, spec, record_id, &collected.rule_added_responders)
+            .await;
         return Ok(ScheduledRecordPolicies {
             claimed_start,
             matched_rule_ids: collected.matched_rule_ids,
@@ -718,6 +720,11 @@ async fn schedule_on_call_policies_with_clock(
             }
         }
     }
+
+    // The policies a rule adds go on the record once their runs are there: a server that goes on
+    // where this one stopped finds the rule's, with its wait, and not a policy of the record's
+    // own, which pages right away.
+    attach_rule_responder_policies(pool, spec, record_id, &collected.rule_added_responders).await;
 
     Ok(ScheduledRecordPolicies {
         claimed_start,

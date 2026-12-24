@@ -107,8 +107,10 @@ impl AgentlessCoordinator {
             let sessions = self.vmware_sessions.clone();
             let running_set = Arc::clone(&self.running_vmware_ids);
             let deps = Arc::clone(&deps);
-            let handle = tokio::spawn(async move {
+            let what = format!("The collection of vCenter {}", job.vmware_vcenter_id);
+            let handle = start(what, async move {
                 let vcenter_id = job.vmware_vcenter_id.clone();
+                let _running_guard = RunningSetGuard::new(running_set, vcenter_id.clone());
                 let vcenter_label = if job.vcenter_name.is_empty() {
                     vcenter_id.clone()
                 } else {
@@ -153,7 +155,6 @@ impl AgentlessCoordinator {
                         );
                     }
                 }
-                running_set.lock().remove(&vcenter_id);
             });
             self.vmware_tasks.lock().push(handle);
         }
@@ -174,8 +175,13 @@ impl AgentlessCoordinator {
             let client = self.client.clone();
             let running_tests = Arc::clone(&self.running_vmware_test_ids);
             let deps = Arc::clone(&deps);
-            let handle = tokio::spawn(async move {
+            let what = format!(
+                "vCenter connection test {}",
+                job.vmware_vcenter_connection_test_id
+            );
+            let handle = start(what, async move {
                 let test_id = job.vmware_vcenter_connection_test_id.clone();
+                let _running_guard = RunningSetGuard::new(running_tests, test_id.clone());
                 let report = VMwareCollector::test_with_deps(&job, &deps).await;
                 match serde_json::to_value(&report) {
                     Ok(payload) => {
@@ -195,7 +201,6 @@ impl AgentlessCoordinator {
                         );
                     }
                 }
-                running_tests.lock().remove(&test_id);
             });
             self.vmware_tasks.lock().push(handle);
         }
@@ -305,7 +310,8 @@ impl AgentlessCoordinator {
             let state = self.xcp_ng_state.clone();
             let deps = Arc::clone(&deps);
             let running_set = Arc::clone(&self.running_xcp_ng_ids);
-            let handle = tokio::spawn(async move {
+            let what = format!("The collection of XCP-ng pool {}", job.xcp_ng_connection_id);
+            let handle = start(what, async move {
                 let conn_id = job.xcp_ng_connection_id.clone();
                 let _running_guard = RunningSetGuard::new(running_set, conn_id.clone());
                 let report = XcpNgCollector::collect_with_deps(&job, &state, &deps).await;
@@ -372,7 +378,8 @@ impl AgentlessCoordinator {
             let client = self.client.clone();
             let deps = Arc::clone(&deps);
             let running_tests = Arc::clone(&self.running_xcp_ng_test_ids);
-            let handle = tokio::spawn(async move {
+            let what = format!("XCP-ng connection test {}", job.xcp_ng_connection_test_id);
+            let handle = start(what, async move {
                 let test_id = job.xcp_ng_connection_test_id.clone();
                 let _running_guard = RunningSetGuard::new(running_tests, test_id.clone());
                 let report = XcpNgCollector::test_with_deps(&job, &deps).await;
@@ -527,7 +534,11 @@ impl AgentlessCoordinator {
             let state = Arc::clone(&self.storage_array_state);
             let deps = Arc::clone(&deps);
             let running_set = Arc::clone(&self.running_storage_array_ids);
-            let handle = tokio::spawn(async move {
+            let what = format!(
+                "The collection of storage array {}",
+                job.storage_array_connection_id
+            );
+            let handle = start(what, async move {
                 let conn_id = job.storage_array_connection_id.clone();
                 let _running_guard = RunningSetGuard::new(running_set, conn_id.clone());
                 let report = collect_storage_array(&job, &state, &deps).await;
@@ -586,7 +597,11 @@ impl AgentlessCoordinator {
             let client = self.client.clone();
             let deps = Arc::clone(&deps);
             let running_tests = Arc::clone(&self.running_storage_array_test_ids);
-            let handle = tokio::spawn(async move {
+            let what = format!(
+                "Storage array connection test {}",
+                job.storage_array_connection_test_id
+            );
+            let handle = start(what, async move {
                 let test_id = job.storage_array_connection_test_id.clone();
                 let _running_guard = RunningSetGuard::new(running_tests, test_id.clone());
                 let report = test_storage_array(&job, &deps).await;

@@ -13,6 +13,7 @@ use crate::wire::SnmpMonitorResponse;
 use chrono::{SecondsFormat, Utc};
 use futures::stream::{self, StreamExt};
 use http::StatusCode;
+use ou_runtime::faults::essential;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -22,6 +23,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{oneshot, Notify, Semaphore};
 
+#[cfg(test)]
+#[path = "network_device_contract_tests.rs"]
+mod contract_tests;
 #[cfg(test)]
 #[path = "network_device_coverage_tests.rs"]
 mod coverage_tests;
@@ -289,19 +293,33 @@ fn resolve_poll_mode(device: &DevicePollConfig, snmp_cfg: Option<&SnmpPollConfig
     }
 }
 
+/// Whose diagnostic `job` is. One without an id cannot be reported.
+fn diagnostic_id(job: &Value) -> Option<&str> {
+    job.get("id")
+        .or_else(|| job.get("_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+}
+
+/// The report of a diagnostic that an error in the probe's own code ended. One that was claimed
+/// is always answered: whoever asked for it would wait for nothing.
+pub(crate) fn report_of_a_diagnostic_not_run(job: &Value) -> Option<Value> {
+    Some(json!({
+        "networkDeviceDiagnosticId": diagnostic_id(job)?,
+        "status": "Failed",
+        "statusMessage": "The probe could not run this diagnostic because of an error in \
+            OneUptime's own code. The error is in the probe's log: please report it."
+    }))
+}
+
 /// Runs one on-demand network device diagnostic (`Ping`, `Traceroute`, `SNMP Walk`)
 /// and returns its JSON report ready for `POST /probe/network-device-diagnostic/response/ingest`.
 pub async fn run_network_device_diagnostic(
     executor: &MonitorExecutor,
     job: &Value,
 ) -> Option<Value> {
-    let id = job
-        .get("id")
-        .or_else(|| job.get("_id"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?
-        .to_string();
+    let id = diagnostic_id(job)?.to_string();
     let diagnostic_type = job
         .get("diagnosticType")
         .and_then(Value::as_str)
@@ -703,7 +721,7 @@ impl NetworkDeviceResponseBatcher {
                 break;
             }
             let this = self.clone();
-            tokio::spawn(async move {
+            tokio::spawn(essential("The report of the device polls", async move {
                 this.deliver_batch(batch).await;
                 drop(permit);
                 let should_continue = {
@@ -720,7 +738,7 @@ impl NetworkDeviceResponseBatcher {
                 } else {
                     this.drain_done.notify_waiters();
                 }
-            });
+            }));
         }
     }
 

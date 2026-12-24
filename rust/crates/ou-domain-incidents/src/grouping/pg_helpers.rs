@@ -339,7 +339,7 @@ pub(super) async fn load_pg_record_grouping_extra(
 }
 
 /// These ids as a key names them: sorted, each once.
-fn sorted_ids<'a>(ids: impl IntoIterator<Item = &'a Uuid>) -> String {
+pub(crate) fn sorted_ids<'a>(ids: impl IntoIterator<Item = &'a Uuid>) -> String {
     let ids: BTreeSet<&Uuid> = ids.into_iter().collect();
     let ids: Vec<String> = ids.into_iter().map(Uuid::to_string).collect();
     ids.join(",")
@@ -391,12 +391,11 @@ pub(super) fn build_node_raw_grouping_key(
         });
     }
     if rule.group_by_affected_resource {
-        parts.push(if places.resources.is_empty() {
-            monitor_or("resources:none")
-        } else {
-            let resources: Vec<&str> = places.resources.iter().map(String::as_str).collect();
-            format!("resources:{}", resources.join(","))
-        });
+        parts.push(resources_key_part(
+            &places.resources,
+            monitor.map(|monitor| monitor.id),
+            rule.group_by_monitor,
+        ));
     }
     if rule.group_by_series_fingerprint {
         parts.push(match extra.series_fingerprint.as_deref() {
@@ -1104,19 +1103,15 @@ pub(super) async fn announce(service: &PgService, table_name: &str, id: Uuid, cr
 /// added at once (`EpisodeMembersBatch`).
 pub const EPISODE_MEMBERS_ADDED_TOGETHER: &str = "episodeMembersAddedTogether";
 
-/// Announces the members the engine put in an episode as their creates would have, then queues
-/// the one entry that names them all (`addIncidentsGroupedByRule`, `EpisodeMembersAddedPost`).
+/// Announces the members the engine put in an episode as their creates would have, then lets the
+/// one entry that names them all be written (`addIncidentsGroupedByRule`).
 pub(super) async fn announce_members(
     service: &PgService,
     pool: &PgPool,
     meta: PgEpisodeMeta,
-    project_id: Uuid,
-    episode_id: Uuid,
     member_ids: &[Uuid],
+    post: Option<JobWithRecord>,
 ) {
-    if member_ids.is_empty() {
-        return;
-    }
     for &member_id in member_ids {
         let mut create_by = CreateBy::new(PgRow::new(), InteractionProps::root());
         create_by
@@ -1124,7 +1119,35 @@ pub(super) async fn announce_members(
             .insert(EPISODE_MEMBERS_ADDED_TOGETHER.to_string(), json!(true));
         announce(service, meta.member_table, member_id, create_by).await;
     }
-    let record_ids: Vec<Uuid> = match sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+    let Some(post) = post else {
+        return;
+    };
+    if let Err(error) = post.let_go(pool).await {
+        tracing::warn!(
+            post = %post.idempotency_key,
+            error = %error,
+            "the entry that names the records a grouping rule added to an episode is written later"
+        );
+    }
+}
+
+/// How long the entry that names the records waits for what comes before it in the episode's feed,
+/// should this server stop.
+const MEMBERS_ADDED_POST_HELD_FOR: std::time::Duration = std::time::Duration::from_secs(45);
+
+/// Queues the one entry that names the records the engine put in an episode, with them
+/// (`EpisodeMembersAddedPost`); [`announce_members`] lets it be written.
+pub(super) async fn queue_members_added_post_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    meta: PgEpisodeMeta,
+    project_id: Uuid,
+    episode_id: Uuid,
+    member_ids: &[Uuid],
+) -> Result<Option<JobWithRecord>, DomainError> {
+    if member_ids.is_empty() {
+        return Ok(None);
+    }
+    let record_ids: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"SELECT "{rec_col}" FROM "{members}"
            WHERE "_id" = ANY($1::uuid[]) AND "projectId" = $2 AND "deletedAt" IS NULL
            ORDER BY "createdAt" ASC, "_id" ASC"#,
@@ -1133,33 +1156,24 @@ pub(super) async fn announce_members(
     )))
     .bind(member_ids)
     .bind(project_id)
-    .fetch_all(pool)
+    .fetch_all(&mut **tx)
     .await
-    {
-        Ok(ids) => ids,
-        Err(error) => {
-            tracing::error!(
-                episode_id = %episode_id,
-                error = %error,
-                "the records a grouping rule added to an episode could not be read for its entry"
-            );
-            return;
-        }
-    };
+    .map_err(pg_err("grouping"))?;
     let record_ids: Vec<String> = record_ids.iter().map(Uuid::to_string).collect();
     let member_type = match meta.kind {
         EpisodeKind::Incident => "Incident",
         EpisodeKind::Alert => "Alert",
     };
-    enqueue_episode_members_added_post(
-        Some(pool),
+    let mut post = episode_members_added_post(
         &project_id.to_string(),
         member_type,
         &episode_id.to_string(),
         &record_ids,
         None,
-    )
-    .await;
+    );
+    post.held_for = MEMBERS_ADDED_POST_HELD_FOR;
+    post.queue_on(tx).await.map_err(pg_err("grouping"))?;
+    Ok(Some(post))
 }
 
 /// What an incident episode's reopen by its grouping rule says in its state timeline (Node's

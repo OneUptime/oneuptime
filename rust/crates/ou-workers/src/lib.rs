@@ -31,6 +31,7 @@ pub mod not_ported;
 pub mod owner_dispatch;
 pub mod owner_words;
 mod pg_queue;
+mod queue_clock;
 /// Whether a probe is behind, read by OneUptime Health too: kept in ou-admin,
 /// which the checks are in, and named here as the jobs have always named it.
 pub use ou_admin::probe_behind;
@@ -103,6 +104,7 @@ pub mod executors {
 pub use crate::backlog::{
     backlog_of, is_clickhouse_pushing_back, WorkerQueueBacklog, TELEMETRY_INSERT_BACKPRESSURE_KEY,
 };
+pub use crate::consumers::accepted_batches::{AcceptedBatch, AcceptedBatchIngest, BatchSource};
 pub use crate::consumers::register_queue_consumers;
 pub use crate::cron::{
     CacheServerAlertsCheckStore, OWN_CHECK_RUN_TTL, OWN_CHECK_SERVER_ALERTS_KEY,

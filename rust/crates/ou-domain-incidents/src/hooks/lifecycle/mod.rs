@@ -7,8 +7,8 @@ pub(super) use super::moved_together::{self, MovedRecord};
 pub(super) use super::records::add_owners;
 pub(super) use super::role_feed_text::RoleCause;
 pub(super) use super::{
-    columns, id_of, is_project_member, is_set, moment_of, now_text, object, project_of, refuse,
-    table, IncidentsHookDeps,
+    columns, id_of, is_project_member, is_set, moment_of, now_text, object, project_of, read,
+    refuse, table, IncidentsHookDeps,
 };
 pub(super) use crate::maintenance_phase::EventPhase;
 pub(super) use crate::maintenance_schedule::{

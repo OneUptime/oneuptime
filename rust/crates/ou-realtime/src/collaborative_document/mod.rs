@@ -1233,7 +1233,7 @@ pub use to_markdown::{
     document_to_markdown, escape_inline_text, escape_line_start, markdown_table_cell, write_inline,
     write_inline_code,
 };
-pub(crate) use update_reader::{check_nesting, check_update};
+pub(crate) use update_reader::{check_document, check_state_vector, check_update};
 pub use ydoc_and_mentions::{
     apply_document_to_y_fragment, apply_markdown_to_ydoc, create_ydoc_from_markdown,
     create_ydoc_from_state, encode_ydoc_state, get_mention_context, get_mentioned_ids,

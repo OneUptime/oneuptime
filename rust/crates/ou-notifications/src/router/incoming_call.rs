@@ -1085,12 +1085,8 @@ mod tests {
             id: Uuid::new_v4().to_string(),
             project_id: Uuid::new_v4().to_string(),
             provider_type: Some("SipVoiceGateway".to_owned()),
-            twilio_account_sid: None,
-            twilio_auth_token: None,
-            twilio_primary_phone_number: None,
-            twilio_call_voice: None,
             provider_config,
-            provider_secrets: None,
+            ..ProjectCallSmsConfigRecord::default()
         }
     }
 

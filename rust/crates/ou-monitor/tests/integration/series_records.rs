@@ -20,7 +20,7 @@ use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-const KINDS: [RecordKind; 2] = [RecordKind::Incident, RecordKind::Alert];
+pub(super) const KINDS: [RecordKind; 2] = [RecordKind::Incident, RecordKind::Alert];
 
 /// A monitor of the project of Node's fixture, which is online to begin with.
 pub(super) struct Fleet {

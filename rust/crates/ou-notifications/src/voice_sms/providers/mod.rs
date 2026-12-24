@@ -51,6 +51,53 @@ fn filled(text: Option<&str>) -> Option<&str> {
     text.map(str::trim).filter(|text| !text.is_empty())
 }
 
+/// What somebody hears on a call, and what it asks them.
+pub(crate) struct CallScript<'a> {
+    pub(crate) said: &'a str,
+    /// Without one, the call ends there.
+    pub(crate) question: Option<&'a AlternativeCallGather>,
+    pub(crate) voice: Option<&'a str>,
+    /// English when it names none.
+    pub(crate) language: Option<&'a str>,
+}
+
+impl CallScript<'_> {
+    fn language(&self) -> &str {
+        filled(self.language).unwrap_or(DEFAULT_LANGUAGE)
+    }
+
+    /// All of it in one text, up to where the call listens for a key.
+    fn words(&self) -> String {
+        let question = self
+            .question
+            .and_then(|question| question.intro_message.as_deref());
+        [filled(Some(self.said)), filled(question)]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// The type and the text of the answer that has a provider go on with this. Nothing for one
+    /// that asks no server what to say.
+    pub(crate) fn answer_to(
+        &self,
+        provider: TelephonyProviderKind,
+    ) -> Option<(&'static str, String)> {
+        use TelephonyProviderKind as Kind;
+
+        const XML: &str = "application/xml; charset=utf-8";
+        const JSON: &str = "application/json; charset=utf-8";
+        Some(match provider {
+            Kind::Telnyx => (XML, telnyx::texml(self)),
+            Kind::Plivo => (XML, plivo::xml(self)),
+            Kind::Vonage => (JSON, vonage::ncco(self).to_string()),
+            Kind::Sinch => (JSON, sinch::svaml(self).to_string()),
+            _ => return None,
+        })
+    }
+}
+
 /// A setting is missing, or not one the provider knows.
 fn missing(sentence: &str) -> TelephonyError {
     TelephonyError::Validation(sentence.to_owned())
@@ -182,15 +229,17 @@ impl<'a> Message<'a> {
 
     /// All a call says until it listens for a key.
     fn words(&self) -> String {
-        let question = self
-            .keypad
-            .as_ref()
-            .and_then(|keypad| keypad.intro_message.as_deref());
-        [filled(Some(self.text)), question]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join(" ")
+        self.once(None).words()
+    }
+
+    /// What a call says and asks, without anything it says again.
+    fn once<'b>(&'b self, voice: Option<&'b str>) -> CallScript<'b> {
+        CallScript {
+            said: self.text,
+            question: self.keypad.as_ref(),
+            voice,
+            language: self.config.locale.as_deref(),
+        }
     }
 
     fn sms_sender(&self) -> Option<String> {

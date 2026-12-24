@@ -2,10 +2,11 @@
 
 use chrono::{SecondsFormat, Utc};
 use http::{header, HeaderName, HeaderValue};
-use serde_json::json;
+use ou_markdown::cut_to_length;
+use serde_json::{json, Value};
 
 use super::asker::{credential, json_headers};
-use super::{missing, object, Message, Request};
+use super::{filled, missing, object, CallScript, Message, Request};
 use crate::voice_sms::{
     build_sinch_ace_dtmf_svaml, path_segment, sign_sinch_voice_request, strip_leading_plus,
     TelephonyError,
@@ -14,6 +15,8 @@ use crate::voice_sms::{
 const CALLOUTS_PATH: &str = "/calling/v1/callouts";
 /// Part of what a call's signature is made of.
 const CALLOUTS_CONTENT_TYPE: &str = "application/json; charset=UTF-8";
+/// The longest text Sinch reads out of an answer.
+const MAX_SAY_LENGTH: usize = 600;
 
 pub(super) fn request(message: &Message<'_>) -> Result<Request, TelephonyError> {
     let region = message
@@ -74,6 +77,21 @@ fn sms(message: &Message<'_>, region: &str) -> Result<Request, TelephonyError> {
     Request::to(&url, headers, Some(body.to_string()))
 }
 
+/// Sinch's script of a call.
+pub(super) fn svaml(script: &CallScript<'_>) -> Value {
+    if let Some(question) = script.question {
+        return build_sinch_ace_dtmf_svaml(script.said, Some(script.language()), question);
+    }
+    let said = filled(Some(script.said)).map(|said| cut_to_length(said, MAX_SAY_LENGTH));
+    object([
+        (
+            "instructions",
+            said.map(|said| json!([{ "name": "say", "text": said, "locale": script.language() }])),
+        ),
+        ("action", Some(json!({ "name": "hangup" }))),
+    ])
+}
+
 fn call(message: &Message<'_>, calls_at: &str) -> Result<Request, TelephonyError> {
     let (Some(key), Some(secret)) = (
         message.setting("applicationKey"),
@@ -99,7 +117,8 @@ fn call(message: &Message<'_>, calls_at: &str) -> Result<Request, TelephonyError
                 "destination": destination,
                 "custom": custom,
                 "ace": build_sinch_ace_dtmf_svaml(message.text, Some(language), keypad).to_string(),
-                "pie": "true",
+                // Where the key goes. Node wrote "true", which is no address.
+                "pie": keypad.action_url.as_deref().unwrap_or("true"),
             },
         }),
         None => json!({

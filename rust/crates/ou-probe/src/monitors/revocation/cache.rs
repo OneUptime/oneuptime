@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use ou_runtime::app_metrics::probe;
+use ou_runtime::faults::{self, Panicked};
 use parking_lot::Mutex;
 use tokio::sync::watch;
 
@@ -373,7 +374,9 @@ impl RevocationCaches {
                 let caches = Arc::clone(self);
                 let asked = ask();
                 tokio::spawn(async move {
-                    let answer = asked.await;
+                    let answer = faults::caught(asked)
+                        .await
+                        .unwrap_or_else(|panicked| RevocationAnswer::NoAnswer(not_read(&panicked)));
                     let keep_for =
                         cache_time(answer.next_update(), answer.is_answer(), caches.now_utc());
                     {
@@ -433,7 +436,10 @@ impl RevocationCaches {
                     let caches = Arc::clone(self);
                     let answer = download(to_revalidate.as_ref().map(|(_, named)| named.clone()));
                     tokio::spawn(async move {
-                        let (next, result) = match (answer.await, to_revalidate) {
+                        let answer = faults::caught(answer)
+                            .await
+                            .unwrap_or_else(|panicked| CrlDownload::Failed(not_read(&panicked)));
+                        let (next, result) = match (answer, to_revalidate) {
                             (CrlDownload::Verified(crl, validators), _) => {
                                 let crl = Arc::new(crl);
                                 (KeptCrl::Verified { crl, validators }, "miss")
@@ -518,6 +524,15 @@ async fn waited_for<T: Clone>(mut answer: watch::Receiver<Option<T>>, wait: Dura
         Ok(Ok(answer)) => (*answer).clone(),
         _ => None,
     }
+}
+
+/// The problem of a lookup that `panicked`, an error in the probe's own code, ended: worded to
+/// follow the source's name.
+fn not_read(panicked: &Panicked) -> String {
+    let why = panicked.with_place();
+    tracing::error!("Certificate revocation: a lookup was ended by {why}");
+    "could not be read because of an error in OneUptime's own code, which is in the probe's log"
+        .to_string()
 }
 
 /// Counts a lookup in `probe.certificate_revocation.cache.lookup.count`.
@@ -609,6 +624,42 @@ mod tests {
         );
         assert_eq!(cache_time(minutes(0), true, now), Duration::from_secs(60));
         assert_eq!(cache_time(minutes(-10), true, now), Duration::from_secs(60));
+    }
+
+    fn panics<T>() -> T {
+        std::panic::resume_unwind(Box::new("index out of bounds"))
+    }
+
+    #[tokio::test]
+    async fn a_lookup_that_an_error_in_the_probe_s_code_ended_is_asked_again_later() {
+        let caches = RevocationCaches::new(1);
+        let wait = Duration::from_secs(5);
+        let not_read = "could not be read because of an error in OneUptime's own code, which is \
+                        in the probe's log";
+        let not_revoked = RevocationAnswer::NotRevoked { next_update: None };
+        let ocsp = |answer: Option<RevocationAnswer>| {
+            let ask = move || async move { answer.unwrap_or_else(panics) };
+            caches.ocsp_answer("responder".to_string(), ask, wait)
+        };
+        let unread = RevocationAnswer::NoAnswer(not_read.to_string());
+        assert_eq!(ocsp(None).await, Some(unread.clone()));
+        // Kept for a while, as any other problem is.
+        assert_eq!(ocsp(Some(not_revoked.clone())).await, Some(unread));
+
+        let crl = |answer: Option<CrlDownload>| {
+            let download = move |_| async move { answer.unwrap_or_else(panics) };
+            caches.crl("list".to_string(), download, wait)
+        };
+        let problem_of = |crl: Option<KeptCrl>| match crl {
+            Some(KeptCrl::Unusable(problem)) => problem,
+            _ => String::new(),
+        };
+        assert_eq!(problem_of(crl(None).await), not_read);
+
+        caches.skip(Duration::from_secs(6 * 60));
+        assert_eq!(ocsp(Some(not_revoked.clone())).await, Some(not_revoked));
+        let refused = CrlDownload::Failed("answered HTTP 503".to_string());
+        assert_eq!(problem_of(crl(Some(refused)).await), "answered HTTP 503");
     }
 
     #[test]

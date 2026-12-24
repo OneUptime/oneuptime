@@ -40,6 +40,8 @@ mod phone_number_providers;
 pub mod playbook_approval;
 mod policy_phone_numbers;
 pub mod project_messaging;
+#[cfg(any(test, feature = "testkit"))]
+pub mod provider_webhooks;
 pub mod public_note_approval;
 pub mod push_support;
 pub(crate) mod record_channels;
@@ -48,6 +50,8 @@ pub mod remediation_approval;
 pub mod rollup_category;
 pub mod router;
 pub mod rules;
+#[cfg(any(test, feature = "testkit"))]
+pub mod saved_telephony;
 pub mod secret_messages;
 pub mod sending_health;
 pub mod server_aws_identity;

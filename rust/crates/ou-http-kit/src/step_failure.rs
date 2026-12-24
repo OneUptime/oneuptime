@@ -92,7 +92,7 @@ impl StepRequest<'_> {
             Unanswered::NameMismatch(_) => {
                 StepFailure::Told(self.certificate_refused(NameMismatch::CODE))
             }
-            Unanswered::Other(words) => self.other(without_url(words), elapsed),
+            Unanswered::Other(words) => self.other(cause_in(words), elapsed),
             known => StepFailure::Reason(known.to_string()),
         }
     }
@@ -185,14 +185,12 @@ fn too_large(max_bytes: usize) -> String {
     format!("The answer was larger than {size}\u{a0}MB, so it was not read.")
 }
 
-/// The client's words without the URL they name, which ends at the first `): `: a URL holds no
-/// space. Of `error sending request for url (https://a.example/b): client error (Connect): dns
-/// error: no such host` it leaves `dns error: no such host`.
-fn without_url(words: &str) -> &str {
-    let cause = match words.split_once(" for url (") {
-        Some((said, rest)) => rest.split_once("): ").map_or(said, |(_, cause)| cause),
-        None => words,
-    };
+/// The cause in the client's words: of `error sending request: client error (Connect): dns error:
+/// no such host` it leaves `dns error: no such host`.
+fn cause_in(words: &str) -> &str {
+    let cause = words
+        .strip_prefix("error sending request: ")
+        .unwrap_or(words);
     match cause.strip_prefix("client error (") {
         Some(rest) => rest.split_once("): ").map_or(cause, |(_, cause)| cause),
         None => cause,
@@ -210,7 +208,6 @@ mod tests {
     ) -> Result<StepFailure, url::ParseError> {
         let error = PinnedRequestError::Unanswered {
             reason: Unanswered::Other(words.to_string()),
-            detail: words.to_string(),
         };
         let request = StepRequest {
             url: &Url::parse("https://api.example.com/v1?key=secret")?,
@@ -229,7 +226,7 @@ mod tests {
             ("InvalidPurpose", "INVALID_PURPOSE"),
             ("UnhandledCriticalExtension", "CERT_REJECTED"),
         ] {
-            let words = format!("error sending request for url (https://api.example.com/v1?key=secret): client error (Connect): invalid peer certificate: {problem}");
+            let words = format!("error sending request: client error (Connect): invalid peer certificate: {problem}");
             // However long it took: the server's certificate is what failed.
             assert_eq!(
                 failure(&words, StepCertificateCheck::AsEveryRequest, 31)?,
@@ -244,8 +241,8 @@ mod tests {
     }
 
     #[test]
-    fn the_clients_words_are_kept_without_the_url() -> Result<(), url::ParseError> {
-        let sent = "error sending request for url (https://api.example.com/a):b(c)?key=secret)";
+    fn of_the_clients_words_the_cause_is_kept() -> Result<(), url::ParseError> {
+        let sent = "error sending request";
         for (words, kept) in [
             (
                 format!("{sent}: client error (Connect): dns error: no such host"),

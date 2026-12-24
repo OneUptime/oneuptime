@@ -625,6 +625,34 @@ describe.each([
     },
   );
 
+  // Before 18.8.0 the queues are in that Valkey, which npm start removes once nothing names it.
+  test.each([
+    ["18.7.6", OLD_VALUE],
+    ["18.8.0", ""],
+    [null, ""],
+  ])(
+    "an update of a server that runs %s ends with it at %j",
+    (from, value) => {
+      const contents = configWith([]);
+      const result = update(contents, { from: from });
+
+      expect(readSettings(result.contents).get(VALKEY)).toBe(value);
+
+      if (value === "") {
+        expect(result.said[0].text).toContain(`Changed ${VALKEY} in `);
+        return;
+      }
+
+      expect(result.contents).toBe(contents);
+      expect(result.said).toEqual([
+        {
+          level: "ok",
+          text: `Left ${VALKEY} in config.env at ${OLD_VALUE} for this update: the release that runs keeps its queued jobs in that Valkey, and the new one goes on with them. The next npm run update changes it to empty.`,
+        },
+      ]);
+    },
+  );
+
   test.each([
     ["the ha profile", ["COMPOSE_PROFILES=ha"]],
     [

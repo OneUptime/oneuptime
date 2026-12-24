@@ -176,11 +176,7 @@ pub fn project_call_sms_config_to_alternative_config(
         .provider_type
         .as_deref()
         .and_then(parse_telephony_provider_kind)?;
-    let owner = ProviderOwner::Project {
-        project_id: record.project_id.clone(),
-        config_id: (!record.id.is_empty()).then(|| record.id.clone()),
-    };
-    AlternativeProviderConfig::from_saved(kind, owner, ProviderSettings::of(record))
+    AlternativeProviderConfig::from_saved(kind, record.owner(), ProviderSettings::of(record))
 }
 
 /// Parses an inline `customProviderConfig` JSON object from `/sms/send` or `/call/make-call`:
@@ -405,7 +401,8 @@ pub fn verify_vonage_webhook_jwt(
 }
 
 /// Verifies a Sinch Voice callback HMAC-SHA256 `Authorization: Application {key}:{sig}` header
-/// (`SinchAuth.verifySinchVoiceCallbackSignature`).
+/// (`SinchAuth.verifySinchVoiceCallbackSignature`). Sinch's documentation writes the scheme
+/// `Application` for the requests it takes, and `application` for those it makes.
 #[allow(clippy::too_many_arguments)]
 pub fn verify_sinch_voice_callback_signature(
     method: &str,
@@ -419,7 +416,10 @@ pub fn verify_sinch_voice_callback_signature(
 ) -> bool {
     let auth = authorization_header.unwrap_or("").trim();
     let ts = timestamp_header.unwrap_or("").trim();
-    if !auth.starts_with("Application ") || ts.is_empty() {
+    let Some((scheme, signed)) = auth.split_once(' ') else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("Application") || ts.is_empty() {
         return false;
     }
     let Ok((expected_auth, _)) = sign_sinch_voice_request(
@@ -433,7 +433,8 @@ pub fn verify_sinch_voice_callback_signature(
     ) else {
         return false;
     };
-    constant_time_str_eq(auth, &expected_auth)
+    let expected = expected_auth.split_once(' ');
+    expected.is_some_and(|(_, expected)| constant_time_str_eq(signed, expected))
 }
 
 /// Validates an AWS SNS `SubscribeURL` (`https://sns.<region>.amazonaws.com[.cn]/...`).
@@ -687,6 +688,7 @@ pub async fn confirm_aws_sns_subscription(subscribe_url: &str) -> bool {
 
 mod azure_call_events;
 mod handlers;
+mod pressed_key;
 
 pub use azure_call_events::handle_azure_acs_call_events;
 pub use handlers::{
@@ -698,6 +700,8 @@ pub use handlers::{
     handle_vonage_call_status_callback, handle_vonage_sms_status_callback,
     sip_voice_gateway_status_message, StoreSmppReceipts,
 };
+pub use pressed_key::handle_pressed_key;
+pub(crate) use pressed_key::pressed_key_url;
 
 #[cfg(test)]
 mod tests {

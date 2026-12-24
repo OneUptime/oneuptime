@@ -15,6 +15,7 @@ workspace = true
 [dependencies]
 chrono.workspace = true
 ou-config.workspace = true
+ou-postgres-relay.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sqlx = { workspace = true, features = ["mysql"] }
@@ -22,4 +23,5 @@ thiserror.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+ou-postgres-relay = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true

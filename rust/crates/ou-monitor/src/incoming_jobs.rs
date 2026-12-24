@@ -39,12 +39,17 @@ use crate::incoming_request_stores::{
 };
 use crate::incoming_secrets::SecretGate;
 use crate::infra_scoping::MAX_MONITOR_WINDOW_MINUTES;
-use crate::ingest_jobs::{
-    incoming_request_pending_job, jobs, monitor_sweep_evaluation_job, IngestError, IngestJob,
-};
+use crate::ingest_jobs::{incoming_request_pending_job, jobs, IngestError, IngestJob};
 use crate::json::truthy;
-use crate::lock_renewal::{DistributedLockRenewer, EvaluationLockGuard, LockLeaseRenewer};
+use crate::lock_renewal::LockLeaseRenewer;
 use crate::monitor_keys::{KeySecrets, MonitorKeyColumn, MonitorKeys, PresentedKey};
+use crate::monitor_sweep::{
+    hold_sweep_lock, sweep_lock_renewer, BatchCount, DueMonitor, SweepClock, SweepJudges,
+};
+pub use crate::monitor_sweep::{
+    sweep_lock_key, MONITOR_SWEEP_CONCURRENCY, SWEEP_BATCH_SIZE, SWEEP_LOCK_REFRESH_INTERVAL,
+    SWEEP_LOCK_TTL,
+};
 use crate::probe_store::ACTIVE_SUBSCRIPTION_STATUSES;
 use crate::receiving_coverage::TELEMETRY_EVALUATION_MAX_DEFERRAL_MS;
 use crate::records::{criteria_of_steps, steps_of_row};
@@ -55,7 +60,6 @@ use ou_cache::{CacheBackend, DistributedLock};
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
-use ou_workers::execution::JobDeadline;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
@@ -72,12 +76,6 @@ pub const MAX_ATTEMPTS_PER_REQUEST: u64 = 3;
 /// Delay before queuing the next job for a monitor's waiting requests after a job's
 /// final attempt failed (`ProcessIncomingRequestIngest.RETRY_WAITING_REQUESTS_AFTER_MS`).
 pub const RETRY_WAITING_REQUESTS_AFTER: Duration = Duration::from_secs(60);
-
-/// Concurrency cap for inline sweep work (`MonitorSweep.MONITOR_SWEEP_CONCURRENCY`).
-pub const MONITOR_SWEEP_CONCURRENCY: usize = 10;
-
-/// Bulk enqueue chunk size (`TelemetryQueueService.addMonitorSweepEvaluationJobsBulk`).
-const SWEEP_BULK_CHUNK_SIZE: usize = 500;
 
 /// The refusals that say a monitor is not being checked, which end its
 /// request as handled (`isNotCheckedRefusal`).
@@ -921,23 +919,9 @@ impl IngestJob for MonitorSweepEvaluationJob {
 /// The heartbeat sweep's job (`IncomingRequestMonitor:CheckHeartbeat`).
 pub const CHECK_HEARTBEAT: &str = "IncomingRequestMonitor:CheckHeartbeat";
 
-/// How many monitors the sweep reads at a time (`MONITOR_SWEEP_BATCH_SIZE`).
-pub const SWEEP_BATCH_SIZE: i64 = 100;
-
-/// How long a sweep holds its lock before renewal (`lockTimeout`).
-pub const SWEEP_LOCK_TTL: Duration = Duration::from_secs(60);
-
-/// How often the sweep refreshes its distributed lock lease while running.
-pub const SWEEP_LOCK_REFRESH_INTERVAL: Duration = Duration::from_secs(20);
-
 /// How often a monitor's last heartbeat check is written down
 /// (`HEARTBEAT_CHECK_STAMP_WRITE_EVERY_SECONDS`).
 pub const CHECK_STAMP_WRITE_EVERY: Duration = Duration::from_secs(CHECK_STAMP_WRITE_EVERY_SECONDS);
-
-/// The sweep's lock (`Semaphore.lock` of `monitor-heartbeat-sweep`).
-pub fn sweep_lock_key(job_name: &str) -> String {
-    format!("mutex:monitor-heartbeat-sweep-{job_name}")
-}
 
 /// Fence key for a monitor's last heartbeat check stamp
 /// (`MonitorHeartbeatState` namespace `monitor-heartbeat:write-incoming-request-check-{id}`).
@@ -1066,13 +1050,7 @@ impl CheckHeartbeat {
             .heartbeat_state()
             .cloned()
             .unwrap_or_else(|| MonitorHeartbeatState::with_cache(Arc::clone(&cache)));
-        let lock_renewer: Option<Arc<dyn LockLeaseRenewer>> =
-            evaluator.lock_renewer().or_else(|| {
-                lock.supports_extend().then(|| {
-                    Arc::new(DistributedLockRenewer::new(Arc::clone(&lock)))
-                        as Arc<dyn LockLeaseRenewer>
-                })
-            });
+        let lock_renewer = sweep_lock_renewer(&evaluator, &lock);
         Self {
             pool,
             evaluator,
@@ -1127,10 +1105,6 @@ impl CheckHeartbeat {
         self
     }
 
-    fn should_dispatch_to_queue(&self) -> bool {
-        !self.inline_only && self.sweep_queue.is_some()
-    }
-
     /// One sweep, started at `now`: acquires the sweep lock, starts background lease
     /// renewal so large fleets finish cleanly past 60s, and stops early only if the lock
     /// is lost or `ctx.deadline` passes.
@@ -1139,32 +1113,14 @@ impl CheckHeartbeat {
         ctx: &WorkerJobContext,
         now: DateTime<Utc>,
     ) -> Result<SweepOutcome, HandlerError> {
-        let key = sweep_lock_key(CHECK_HEARTBEAT);
-        let lease = match self.lock.acquire(&key, SWEEP_LOCK_TTL).await {
-            Ok(Some(lease)) => lease,
-            Ok(None) => {
-                tracing::debug!(
-                    "{CHECK_HEARTBEAT}: skipping tick because another sweep is running"
-                );
-                return Ok(SweepOutcome {
-                    skipped: true,
-                    judged: 0,
-                    dispatched_to_queue: 0,
-                });
-            }
-            Err(error) => {
-                return Err(HandlerError::Failed(format!(
-                    "{CHECK_HEARTBEAT} could not take the sweep lock: {error}"
-                )));
-            }
+        let renewer = self.lock_renewer.clone();
+        let Some(guard) = hold_sweep_lock(CHECK_HEARTBEAT, &self.lock, renewer).await? else {
+            return Ok(SweepOutcome {
+                skipped: true,
+                judged: 0,
+                dispatched_to_queue: 0,
+            });
         };
-        let guard = EvaluationLockGuard::start(
-            Arc::clone(&self.lock),
-            lease,
-            SWEEP_LOCK_TTL,
-            SWEEP_LOCK_REFRESH_INTERVAL,
-            self.lock_renewer.clone(),
-        );
         let started = Instant::now();
         let clock = SweepClock {
             started,
@@ -1346,128 +1302,6 @@ impl CheckHeartbeat {
         failed_stamps
     }
 
-    async fn dispatch_or_evaluate_candidates(
-        &self,
-        ctx: &WorkerJobContext,
-        due_candidates: Vec<(&SweptMonitor, Value)>,
-        checked_at: DateTime<Utc>,
-        clock: &SweepClock<'_>,
-    ) -> (u64, u64) {
-        // Horizontal bulk fan-out to MonitorIngest (unless MONITOR_SWEEP_INLINE_ONLY=true).
-        if self.should_dispatch_to_queue() {
-            if let Some(queue) = &self.sweep_queue {
-                let jobs: Vec<EnqueueJob> = due_candidates
-                    .iter()
-                    .map(|(monitor, request)| {
-                        monitor_sweep_evaluation_job(
-                            "incoming-request",
-                            monitor.monitor_id,
-                            monitor.project_id,
-                            request.clone(),
-                        )
-                    })
-                    .collect();
-                let mut ok = true;
-                for chunk in jobs.chunks(SWEEP_BULK_CHUNK_SIZE) {
-                    if let Err(err) = queue.enqueue_many(chunk).await {
-                        tracing::error!(
-                            error = %err,
-                            count = due_candidates.len(),
-                            "IncomingRequestMonitor:CheckHeartbeat failed to bulk-enqueue {} monitor evaluations; falling back to inline evaluation.",
-                            due_candidates.len()
-                        );
-                        ok = false;
-                        break;
-                    }
-                }
-                if ok {
-                    let count = due_candidates.len() as u64;
-                    return (count, count);
-                }
-            }
-        }
-
-        // Inline bounded-concurrency fallback (MONITOR_SWEEP_CONCURRENCY = 10).
-        if self.inline_concurrency <= 1 {
-            let mut judgements = BatchCount::default();
-            for (monitor, request) in due_candidates {
-                if !clock.is_acquired() {
-                    break;
-                }
-                match self
-                    .evaluator
-                    .evaluate_incoming_request(&request, None, checked_at)
-                    .await
-                    .map_err(IngestError::from)
-                {
-                    Ok(_) => judgements.done += 1,
-                    Err(IngestError::Retry(error)) => {
-                        tracing::error!(
-                            "Error while processing incoming request monitor: {}: {error}",
-                            monitor.monitor_id
-                        );
-                        judgements.fail(error);
-                    }
-                    Err(IngestError::Dropped(reason)) => {
-                        tracing::debug!(
-                            "Incoming request monitor {} was not judged: {reason}",
-                            monitor.monitor_id
-                        );
-                        judgements.done += 1;
-                    }
-                }
-            }
-            let judged = judgements.done;
-            judgements.report(ctx, "monitors");
-            return (judged, 0);
-        }
-
-        let sem = Arc::new(Semaphore::new(self.inline_concurrency));
-        let mut handles = Vec::with_capacity(due_candidates.len());
-        for (monitor, request) in due_candidates {
-            if !clock.is_acquired() {
-                break;
-            }
-            let Ok(permit) = Arc::clone(&sem).acquire_owned().await else {
-                break;
-            };
-            let evaluator = self.evaluator.clone();
-            let monitor_id = monitor.monitor_id;
-            handles.push(tokio::spawn(async move {
-                let _permit = permit;
-                let res = evaluator
-                    .evaluate_incoming_request(&request, None, checked_at)
-                    .await;
-                (monitor_id, res)
-            }));
-        }
-
-        let mut judgements = BatchCount::default();
-        for handle in handles {
-            match handle.await {
-                Ok((monitor_id, judged)) => match judged.map_err(IngestError::from) {
-                    Ok(_) => judgements.done += 1,
-                    Err(IngestError::Retry(error)) => {
-                        tracing::error!(
-                            "Error while processing incoming request monitor: {monitor_id}: {error}"
-                        );
-                        judgements.fail(error);
-                    }
-                    Err(IngestError::Dropped(reason)) => {
-                        tracing::debug!(
-                            "Incoming request monitor {monitor_id} was not judged: {reason}"
-                        );
-                        judgements.done += 1;
-                    }
-                },
-                Err(join_err) => judgements.fail(join_err.to_string()),
-            }
-        }
-        let judged = judgements.done;
-        judgements.report(ctx, "monitors");
-        (judged, 0)
-    }
-
     /// `checkHeartbeatPage`: exact Node order —
     /// 1. batched check-stamp write fencing (`getWritesDueBatch` -> bounded concurrent PG writes -> `markWrittenBatch`),
     /// 2. filter to monitors whose criteria check `Incoming Request`,
@@ -1577,7 +1411,7 @@ impl CheckHeartbeat {
 
         // 5. Filter out skippable, arrival-store grace, and receiving-outage grace monitors.
         let mut silence_cutoffs: HashMap<i64, DateTime<Utc>> = HashMap::new();
-        let mut due_candidates: Vec<(&SweptMonitor, Value)> = Vec::new();
+        let mut due: Vec<DueMonitor> = Vec::new();
 
         for (monitor, request, effective_received_at) in candidates {
             if skippable_ids.contains(&monitor.monitor_id) {
@@ -1620,16 +1454,35 @@ impl CheckHeartbeat {
                     continue;
                 }
             }
-            due_candidates.push((monitor, request));
+            due.push(DueMonitor {
+                monitor_id: monitor.monitor_id,
+                project_id: monitor.project_id,
+                check: request,
+            });
         }
 
-        if due_candidates.is_empty() || !clock.is_acquired() {
+        if due.is_empty() || !clock.is_acquired() {
             return (0, 0);
         }
 
         // 6. Horizontal bulk fan-out to MonitorIngest (unless MONITOR_SWEEP_INLINE_ONLY=true).
-        self.dispatch_or_evaluate_candidates(ctx, due_candidates, checked_at, clock)
-            .await
+        let judges = SweepJudges {
+            job_name: CHECK_HEARTBEAT,
+            kind: "incoming-request",
+            queue: self.sweep_queue.as_deref().filter(|_| !self.inline_only),
+            concurrency: self.inline_concurrency,
+        };
+        let evaluator = &self.evaluator;
+        let judge = |request: Value| {
+            let evaluator = evaluator.clone();
+            async move {
+                evaluator
+                    .evaluate_incoming_request(&request, None, checked_at)
+                    .await
+            }
+        };
+        let page = judges.judge(ctx, clock, None, due, judge).await;
+        (page.judged, page.dispatched)
     }
 }
 
@@ -1650,57 +1503,6 @@ pub fn is_within_arrival_store_grace(
     let window_ms = shortest_heartbeat_window_minutes(monitor_steps).saturating_mul(60_000);
     let grace_ms = window_ms.min(TELEMETRY_EVALUATION_MAX_DEFERRAL_MS);
     checked_at.timestamp_millis() - keeping_since.timestamp_millis() < grace_ms
-}
-
-/// When a sweep started, and whether it still holds its lock.
-struct SweepClock<'a> {
-    started: Instant,
-    now: DateTime<Utc>,
-    deadline: &'a JobDeadline,
-    guard: &'a EvaluationLockGuard,
-    has_renewer: bool,
-}
-
-impl SweepClock<'_> {
-    /// Whether the sweep still holds its lock (`mutex.isAcquired`) and its
-    /// run's deadline has not passed. When a lease renewer is running, relies on
-    /// `guard.is_lost()` rather than cutting off at 60s.
-    fn is_acquired(&self) -> bool {
-        if self.deadline.has_passed() || self.guard.is_lost() {
-            return false;
-        }
-        self.has_renewer || self.started.elapsed() < SWEEP_LOCK_TTL
-    }
-
-    /// The time now, as the sweep's start and how long it has taken since.
-    fn now(&self) -> DateTime<Utc> {
-        let elapsed = ChronoDuration::from_std(self.started.elapsed()).unwrap_or_default();
-        self.now + elapsed
-    }
-}
-
-/// What came of a batch of a page's monitors, as the run's report counts it
-/// (`forEachWithConcurrency`'s partial).
-#[derive(Debug, Default)]
-struct BatchCount {
-    failed: u64,
-    done: u64,
-    first_error: Option<String>,
-}
-
-impl BatchCount {
-    fn fail(&mut self, error: String) {
-        self.failed += 1;
-        self.first_error.get_or_insert(error);
-    }
-
-    /// Tells the run's report, when anything was tried.
-    fn report(self, ctx: &WorkerJobContext, what: &str) {
-        if self.failed > 0 || self.done > 0 {
-            ctx.report
-                .partial(what, self.failed, self.done, self.first_error);
-        }
-    }
 }
 
 /// Default heartbeat grace window in minutes when no positive threshold is found

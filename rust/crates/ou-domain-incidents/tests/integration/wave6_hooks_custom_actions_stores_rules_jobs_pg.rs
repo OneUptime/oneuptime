@@ -1544,6 +1544,14 @@ async fn wave6_owner_runbook_rules_alert_fallback_and_grouping_buffer_pg() -> Te
     assert!(exec_rows[0].2.is_some(), "stuckAfter must be populated");
     assert_eq!(exec_rows[0].3, Some(0));
 
+    // Asked for once more, as by a create that goes on after its server stopped: they run once.
+    let again = apply_runbook_rules(&pool, RuleRecordKind::Incident, s.project_id, raw_inc).await?;
+    assert_eq!(again, 0);
+    sqlx::query(r#"DELETE FROM "RunbookExecution" WHERE "incidentId" = $1"#)
+        .bind(raw_inc)
+        .execute(&pool)
+        .await?;
+
     // #16599: blocked project must start 0 rule-triggered runbooks.
     sqlx::query(r#"UPDATE "Project" SET "isBlocked" = TRUE WHERE "_id" = $1"#)
         .bind(s.project_id)

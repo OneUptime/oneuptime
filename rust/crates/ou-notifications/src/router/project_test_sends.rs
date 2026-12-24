@@ -10,22 +10,19 @@
 //! It goes out from the number a real message to the same phone would, which the answer names, is
 //! kept in the project's log as one, and is never said to be sent when it was not.
 
-use super::alt_callbacks::{
-    project_call_sms_config_to_alternative_config, provider_kind_db_name, provider_kind_of,
-    provider_label,
-};
+use super::alt_callbacks::{provider_kind_db_name, provider_kind_of, provider_label};
 use super::answers::{self, error_response, exception_answer};
 use super::auth::{
     require_authenticated_project_member, tenant_holds_permission_group, ProjectRouteAccess,
     TEST_NOTIFICATION_PERMISSION_MESSAGE,
 };
-use super::stores::{NewCallLog, NewSmsLog, NotificationDataStore, TestedCallSmsConfig};
+use super::stores::{NewCallLog, NewSmsLog, NotificationDataStore, ProjectCallSmsConfigRecord};
 use super::NotificationRouterState;
 use crate::delivery_reports::with_provider_config;
 use crate::email_settings::{js_text, js_truthy};
 use crate::twilio_numbers::{twilio_refusal, TwilioUse};
 use crate::voice_sms::{
-    telephony_failure_reason, OutgoingMessage, TelephonyError, TelephonyProviderKind, TwilioClient,
+    telephony_failure_reason, OutgoingMessage, Sender, TelephonyError, TelephonyProviderKind,
     TwimlStep,
 };
 use axum::body::Bytes;
@@ -84,7 +81,7 @@ struct TestSend<'a> {
     store: &'a dyn NotificationDataStore,
     request_id: &'a str,
     project_id: String,
-    config: TestedCallSmsConfig,
+    config: ProjectCallSmsConfigRecord,
     to: String,
     /// A call, or else an SMS.
     calls: bool,
@@ -148,10 +145,7 @@ async fn test_send(
         .call_sms_config_to_test(&config_id, &caller.props)
         .await
         .map_err(failed)?
-        .filter(|config| {
-            let project_id = &config.record.project_id;
-            project_id.eq_ignore_ascii_case(&caller.project_id)
-        })
+        .filter(|config| config.project_id.eq_ignore_ascii_case(&caller.project_id))
         .ok_or_else(not_the_projects)?;
     let refused =
         |message: &str| exception_answer(ExceptionCode::BadDataException, message, &request_id);
@@ -169,7 +163,7 @@ async fn test_send(
         to: phone(&to).map_err(|refusal| refused(&refusal))?,
         calls,
     };
-    let provider = provider_kind_of(&test.config.record);
+    let provider = provider_kind_of(&test.config);
     if provider == TelephonyProviderKind::Twilio {
         test.through_twilio().await
     } else {
@@ -192,6 +186,16 @@ impl TestSend<'_> {
     /// What the configuration lacks (`Response.sendErrorResponse`).
     fn lacks(&self, message: &str) -> Response {
         error_response(ExceptionCode::BadDataException, message, self.request_id)
+    }
+
+    /// The configuration is not for what is being tested.
+    fn cannot_send(&self, provider: TelephonyProviderKind) -> Response {
+        let label = provider_label(provider);
+        self.lacks(&if self.calls {
+            format!("This {label} configuration cannot place voice calls.")
+        } else {
+            format!("This {label} configuration cannot send SMS.")
+        })
     }
 
     fn failed(&self, error: &DbError) -> Response {
@@ -324,22 +328,25 @@ impl TestSend<'_> {
     }
 
     async fn through_twilio(&self) -> Result<Response, Response> {
-        let (config, numbers) = (&self.config.record, &self.config.numbers);
-        let filled = |value: &Option<String>| value.clone().filter(|value| !value.is_empty());
-        let sid = filled(&config.twilio_account_sid)
-            .ok_or_else(|| self.lacks("twilioAccountSID is required"))?;
-        let token = filled(&config.twilio_auth_token)
-            .ok_or_else(|| self.lacks("twilioAuthToken is required"))?;
+        let (config, numbers) = (&self.config, self.config.numbers());
+        if config.twilio_account_sid.is_none() {
+            return Err(self.lacks("twilioAccountSID is required"));
+        }
+        if config.twilio_auth_token.is_none() {
+            return Err(self.lacks("twilioAuthToken is required"));
+        }
         if numbers.primary.is_none() && numbers.used_for != TwilioUse::SmsOnly {
             return Err(self.lacks("twilioPrimaryPhoneNumber is required"));
         }
         if let Some(reason) = numbers.cannot_send_reason(self.calls) {
             return Err(self.lacks(&reason));
         }
-        let from = numbers
-            .sender_for(&self.to, self.calls)
-            .unwrap_or_default()
-            .to_owned();
+        let sender = match config.sender(&self.to, self.calls) {
+            Ok(Some(Sender::Twilio(sender))) => sender,
+            Ok(_) => return Err(self.cannot_send(TelephonyProviderKind::Twilio)),
+            Err(lacks) => return Err(self.lacks(&lacks)),
+        };
+        let from = sender.from.clone();
         self.check_channel_is_on().await?;
         let log = self.log(Some(&from), "Twilio").await?;
         let base = self.state.twilio_public_base_url.trim_end_matches('/');
@@ -353,13 +360,13 @@ impl TestSend<'_> {
             true,
         );
         let api = self.state.twilio_api_base_url_override.clone();
-        let client = TwilioClient::new(sid, token, from.clone(), api);
+        let client = sender.client(api);
         let dispatch = self.dispatch(DeliveryProvider::Twilio);
         let sent = if self.calls {
             let says = [TwimlStep::Say {
                 message: TEST_CALL.to_owned(),
             }];
-            let voice = config.twilio_call_voice.as_deref();
+            let voice = sender.account.call_voice.as_deref();
             client
                 .make_call(&self.to, &says, "en", voice, Some(&callback), None)
                 .await
@@ -381,18 +388,11 @@ impl TestSend<'_> {
     }
 
     async fn through(&self, provider: TelephonyProviderKind) -> Result<Response, Response> {
-        let record = &self.config.record;
-        let label = provider_label(provider);
-        let config = project_call_sms_config_to_alternative_config(record)
-            .filter(|_| provider.can(self.calls))
-            .ok_or_else(|| {
-                let cannot = if self.calls {
-                    "place voice calls"
-                } else {
-                    "send SMS"
-                };
-                self.lacks(&format!("This {label} configuration cannot {cannot}."))
-            })?;
+        let config = match self.config.sender(&self.to, self.calls) {
+            Ok(Some(Sender::Other(config))) => config,
+            Ok(_) => return Err(self.cannot_send(provider)),
+            Err(lacks) => return Err(self.lacks(&lacks)),
+        };
         self.check_channel_is_on().await?;
         let from = config.sender_for_log(&self.to, self.calls);
         let from = from.as_deref();
@@ -424,6 +424,7 @@ impl TestSend<'_> {
         };
         self.finish(&log, &sent, taken, dispatch).await;
         sent.map(|_| Self::sent_from(from)).map_err(|error| {
+            let label = provider_label(provider);
             tracing::warn!(%error, provider = label, "a project's telephony test was not taken");
             self.refuse(&error.to_string())
         })

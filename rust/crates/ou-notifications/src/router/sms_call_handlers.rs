@@ -1,11 +1,12 @@
 //! Outbound SMS, voice call, TwiML, and call keypad gather handlers.
 
+use super::message_senders::{self, NoSender};
 use super::*;
 use crate::project_messaging::{PaidMessagingChannel, SendHeld};
 use crate::secret_messages::MESSAGE_NOT_LOGGED;
 use crate::voice_sms::{
-    build_twiml_for_call, AlternativeProviderConfig, MessageAbout, OutgoingMessage, TwilioClient,
-    TwimlStep,
+    build_twiml_for_call, AlternativeProviderConfig, MessageAbout, OutgoingMessage, ProviderOwner,
+    Sender, TwilioSender, TwimlStep,
 };
 use axum::body::Bytes;
 use axum::extract::{OriginalUri, Path, State};
@@ -222,6 +223,67 @@ async fn sms_held(
     send_checks::held_answer(held, fail_words, delivery, request_id)
 }
 
+/// The answer to an SMS nothing sends: why, which its log and the page it is of say too.
+async fn sms_without_sender(
+    state: &NotificationRouterState,
+    input: SmsSendInput<'_>,
+    none: NoSender,
+) -> Response {
+    let why = match not_sendable(input.body, none, DeliveryChannel::Sms, input.request_id) {
+        Ok(why) => why,
+        Err(answer) => return answer,
+    };
+    if let (Some(store), Some(_)) = (&state.data_store, input.project_id) {
+        let log = sms_log_of(
+            input.body,
+            input.to,
+            None,
+            input.logged_text,
+            "Error",
+            Some(why.clone()),
+            None,
+            None,
+        );
+        if let Err(error) = store.create_sms_log(&log).await {
+            tracing::error!(%error, "Could not log an SMS nothing sends ({why})");
+        }
+    }
+    said_not_sendable(state, input.body, &why, input.request_id).await
+}
+
+/// Counts a message as not sent, and gives why nothing sends it. `Err` is the answer when that
+/// could not be read, so that it is posted again.
+fn not_sendable(
+    body: &Value,
+    none: NoSender,
+    channel: DeliveryChannel,
+    request_id: &str,
+) -> Result<String, Response> {
+    route_delivery(channel, body, DeliveryConfig::Server).end_as_sent(false);
+    match none {
+        NoSender::Because(why) => Ok(why),
+        NoSender::Unread(error) => {
+            tracing::error!(%error, "What a message goes out through could not be read");
+            Err(answers::db_error_answer(&error, request_id))
+        }
+    }
+}
+
+/// The answer to a message nothing sends: `why`, which the page it is of says too.
+async fn said_not_sendable(
+    state: &NotificationRouterState,
+    body: &Value,
+    why: &str,
+    request_id: &str,
+) -> Response {
+    if let (Some(store), Some(timeline)) = (&state.data_store, send_checks::timeline_of(body)) {
+        let _ = store
+            .record_on_call_timeline_send_result(&timeline, false, why)
+            .await;
+    }
+    answers::exception_answer(ExceptionCode::BadDataException, why, request_id)
+}
+
 struct SmsSendInput<'a> {
     body: &'a Value,
     headers: &'a HeaderMap,
@@ -231,41 +293,6 @@ struct SmsSendInput<'a> {
     logged_text: String,
     explicit_callback: Option<String>,
     project_id: Option<&'a str>,
-}
-
-/// The provider other than Twilio a posted SMS, or call when `is_call`, goes out through
-/// (`SmsService.ts`, `CallService.ts`): the one `body` names with its `customProviderConfig` or
-/// with a project's configuration, else the server's own (`#14109`).
-async fn alternative_provider(
-    state: &NotificationRouterState,
-    body: &Value,
-    is_call: bool,
-) -> Option<AlternativeProviderConfig> {
-    if let Some(custom) = alt_callbacks::parse_custom_provider_config(body) {
-        return Some(custom);
-    }
-    let store = state.data_store.as_ref()?;
-    let config_id = body_wire_str(
-        body,
-        &["projectCallSmsConfigId", "project_call_sms_config_id"],
-    );
-    if let Some(config_id) = config_id {
-        if let Ok(Some(config)) = store.find_call_sms_config(&config_id).await {
-            let provider = alt_callbacks::project_call_sms_config_to_alternative_config(&config);
-            if provider.is_some() {
-                return provider;
-            }
-        }
-    }
-    if twilio_from_custom_config(body, state.twilio_api_base_url_override.clone()).is_some() {
-        return None;
-    }
-    let server = store.load_server_telephony_config().await.ok()?;
-    if is_call {
-        server.call_alt_provider
-    } else {
-        server.sms_alt_provider
-    }
 }
 
 /// What a gateway is told a posted message is about.
@@ -448,45 +475,18 @@ async fn dispatch_alternative_sms(
     }
 }
 
-async fn dispatch_twilio_sms(state: &NotificationRouterState, input: SmsSendInput<'_>) -> Response {
-    let custom_client =
-        twilio_from_custom_config(input.body, state.twilio_api_base_url_override.clone());
-    let mut global_twilio_client: Option<TwilioClient> = None;
-    if custom_client.is_none() && state.twilio_client.is_none() {
-        if let Some(store) = &state.data_store {
-            if let Ok(server_cfg) = store.load_server_telephony_config().await {
-                if let Some((sid, tok, from)) = server_cfg.twilio_credentials(false) {
-                    global_twilio_client = Some(TwilioClient::new(
-                        sid,
-                        tok,
-                        from,
-                        state.twilio_api_base_url_override.clone(),
-                    ));
-                }
-            }
-        }
-    }
-    let client_ref: Option<&TwilioClient> = custom_client
-        .as_ref()
-        .or(state.twilio_client.as_deref())
-        .or(global_twilio_client.as_ref());
-    // The project's own Twilio account when the body names one (`customTwilioConfig`).
-    let on_project_account = custom_client.is_some();
+async fn dispatch_twilio_sms(
+    state: &NotificationRouterState,
+    input: SmsSendInput<'_>,
+    sender: &TwilioSender,
+) -> Response {
+    let on_project_account = sender.account.owner != ProviderOwner::Server;
     let mut delivery = route_delivery(
         DeliveryChannel::Sms,
         input.body,
         account_of(on_project_account),
-    );
-    let Some(twilio) = client_ref else {
-        // Nothing to send it with: failed, as `SmsService` threw with no Twilio account.
-        delivery.end_as_sent(false);
-        return answers::exception_answer(
-            ExceptionCode::BadDataException,
-            "Twilio is not configured for this server or project.",
-            input.request_id,
-        );
-    };
-    delivery.set_provider(DeliveryProvider::Twilio);
+    )
+    .via(DeliveryProvider::Twilio);
 
     // On the server's account where it bills, every segment is paid from the project's
     // balance (`shouldChargeForSMS`), at the high-risk price for a high-risk number.
@@ -510,7 +510,7 @@ async fn dispatch_twilio_sms(state: &NotificationRouterState, input: SmsSendInpu
             input.body,
             &held,
             input.to,
-            None,
+            Some(sender.from.clone()),
             input.logged_text,
             "Twilio",
             &mut delivery,
@@ -528,7 +528,7 @@ async fn dispatch_twilio_sms(state: &NotificationRouterState, input: SmsSendInpu
         let log = sms_log_of(
             input.body,
             input.to,
-            None,
+            Some(sender.from.clone()),
             input.logged_text,
             "Sending",
             None,
@@ -552,7 +552,7 @@ async fn dispatch_twilio_sms(state: &NotificationRouterState, input: SmsSendInpu
         input.body,
         &["userOnCallLogTimelineId", "user_on_call_log_timeline_id"],
     );
-    match twilio
+    match message_senders::twilio_client(state, sender)
         .send_sms(input.to, input.message, effective_callback_url.as_deref())
         .await
     {
@@ -699,9 +699,10 @@ pub(super) async fn handle_sms_send(
         project_id: project_id.as_deref(),
     };
 
-    match alternative_provider(&state, &body, false).await {
-        Some(provider) => dispatch_alternative_sms(&state, input, provider).await,
-        None => dispatch_twilio_sms(&state, input).await,
+    match message_senders::sender_of(&state, &body, &to, false).await {
+        Ok(Sender::Other(provider)) => dispatch_alternative_sms(&state, input, *provider).await,
+        Ok(Sender::Twilio(sender)) => dispatch_twilio_sms(&state, input, &sender).await,
+        Err(none) => sms_without_sender(&state, input, none).await,
     }
 }
 
@@ -1112,58 +1113,56 @@ async fn dispatch_alternative_call(
     }
 }
 
+/// The answer to a call nothing places: why, which its log and the page it is of say too.
+async fn call_without_sender(
+    state: &NotificationRouterState,
+    input: &CallMakeInput<'_>,
+    none: NoSender,
+) -> Response {
+    let why = match not_sendable(input.body, none, DeliveryChannel::Call, input.request_id) {
+        Ok(why) => why,
+        Err(answer) => return answer,
+    };
+    if let (Some(store), Some(_)) = (&state.data_store, input.project_id) {
+        let log = call_log_of(
+            input.body,
+            input.to,
+            None,
+            twilio_call_data(input),
+            "Error",
+            Some(why.clone()),
+            None,
+            None,
+        );
+        if let Err(error) = store.create_call_log(&log).await {
+            tracing::error!(%error, "Could not log a call nothing places ({why})");
+        }
+    }
+    said_not_sendable(state, input.body, &why, input.request_id).await
+}
+
+/// What the log of a call through Twilio keeps of it: the request it was posted as.
+fn twilio_call_data(input: &CallMakeInput<'_>) -> Value {
+    if input.is_sensitive {
+        return json!({ "sensitive": true });
+    }
+    let posted = input.body.get("callRequest").cloned();
+    posted.unwrap_or_else(|| json!({ "steps": input.steps }))
+}
+
 async fn dispatch_twilio_call(
     state: &NotificationRouterState,
     input: &CallMakeInput<'_>,
+    sender: &TwilioSender,
 ) -> Response {
-    let custom_client =
-        twilio_from_custom_config(input.body, state.twilio_api_base_url_override.clone());
-    let mut global_twilio_client: Option<TwilioClient> = None;
-    if custom_client.is_none() && state.twilio_client.is_none() {
-        if let Some(store) = &state.data_store {
-            if let Ok(server_cfg) = store.load_server_telephony_config().await {
-                if let Some((sid, tok, from)) = server_cfg.twilio_credentials(true) {
-                    global_twilio_client = Some(TwilioClient::new(
-                        sid,
-                        tok,
-                        from,
-                        state.twilio_api_base_url_override.clone(),
-                    ));
-                }
-            }
-        }
-    }
-    let client_ref: Option<&TwilioClient> = custom_client
-        .as_ref()
-        .or(state.twilio_client.as_deref())
-        .or(global_twilio_client.as_ref());
-    // The project's own Twilio account when the body names one (`customTwilioConfig`).
-    let on_project_account = custom_client.is_some();
+    let on_project_account = sender.account.owner != ProviderOwner::Server;
     let mut delivery = route_delivery(
         DeliveryChannel::Call,
         input.body,
         account_of(on_project_account),
-    );
-    let Some(twilio) = client_ref else {
-        // Nothing to call with: failed, as `CallService` threw with no Twilio account.
-        delivery.end_as_sent(false);
-        return answers::exception_answer(
-            ExceptionCode::BadDataException,
-            "Twilio is not configured for this server or project.",
-            input.request_id,
-        );
-    };
-    delivery.set_provider(DeliveryProvider::Twilio);
-
-    let call_data = if input.is_sensitive {
-        json!({ "sensitive": true })
-    } else {
-        input
-            .body
-            .get("callRequest")
-            .cloned()
-            .unwrap_or_else(|| json!({ "steps": input.steps }))
-    };
+    )
+    .via(DeliveryProvider::Twilio);
+    let call_data = twilio_call_data(input);
     // On the server's account where it bills, the call is paid from the project's balance
     // (`shouldChargeForCall`): a minute, at the high-risk price for a high-risk number.
     let should_charge = send_checks::is_billed(state, on_project_account);
@@ -1186,7 +1185,7 @@ async fn dispatch_twilio_call(
             input.body,
             &held,
             input.to,
-            None,
+            Some(sender.from.clone()),
             call_data,
             "Twilio",
             &mut delivery,
@@ -1205,7 +1204,7 @@ async fn dispatch_twilio_call(
         let log = call_log_of(
             input.body,
             input.to,
-            None,
+            Some(sender.from.clone()),
             call_data,
             "Calling",
             None,
@@ -1267,12 +1266,12 @@ async fn dispatch_twilio_call(
         input.body,
         &["userOnCallLogTimelineId", "user_on_call_log_timeline_id"],
     );
-    match twilio
+    match message_senders::twilio_client(state, sender)
         .make_call(
             input.to,
             input.steps,
             input.language,
-            input.voice,
+            input.voice.or(sender.account.call_voice.as_deref()),
             effective_callback_url.as_deref(),
             effective_voicemail_callback.as_deref(),
         )
@@ -1440,9 +1439,10 @@ pub(super) async fn handle_call_make(
         is_sensitive: is_sensitive(&body),
     };
 
-    match alternative_provider(&state, &body, true).await {
-        Some(provider) => dispatch_alternative_call(&state, &input, provider).await,
-        None => dispatch_twilio_call(&state, &input).await,
+    match message_senders::sender_of(&state, &body, &to, true).await {
+        Ok(Sender::Other(provider)) => dispatch_alternative_call(&state, &input, *provider).await,
+        Ok(Sender::Twilio(sender)) => dispatch_twilio_call(&state, &input, &sender).await,
+        Err(none) => call_without_sender(&state, &input, none).await,
     }
 }
 

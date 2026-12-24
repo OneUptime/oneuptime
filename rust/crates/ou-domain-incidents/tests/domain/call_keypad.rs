@@ -19,6 +19,7 @@ use ou_domain_incidents::escalation::{
 };
 use ou_domain_incidents::page_links::{decode_signed_claims, sign_page_link_token};
 use ou_domain_incidents::twilio::{TwilioCallbackHealth, TwilioCallbackKey};
+use ou_i18n::ServerTranslator;
 use serde_json::{json, Map, Value};
 
 const ITEM: &str = "0e5c8f2a-1b3c-4d5e-8f90-123456789abc";
@@ -47,6 +48,11 @@ fn object(value: &Value) -> Result<Map<String, Value>, AnyError> {
 /// The voice a fixture names, as the call speaks with it.
 fn voice_of(case: &Value) -> Option<CallVoice> {
     spoken_call_voice(case["voice"].as_str())
+}
+
+/// The language a call in the voice `name` is answered in.
+fn answers_in(name: Option<&str>) -> ServerTranslator {
+    ServerTranslator::plain(spoken_call_voice(name).map(|voice| voice.reader_language))
 }
 
 #[test]
@@ -139,8 +145,9 @@ fn the_call_answers_in_the_language_of_its_voice() -> TestResult {
             level_choices: Vec::new(),
             ..PassOnResult::default()
         };
+        let answers = answers_in(case["voice"].as_str());
         assert_eq!(
-            call_answer_escalated(voice, text(case, "noun")?, &result),
+            call_answer_escalated(&answers, text(case, "noun")?, &result),
             text(case, "sentence")?,
             "{case}"
         );
@@ -153,7 +160,7 @@ fn the_call_answers_in_the_language_of_its_voice() -> TestResult {
     };
     assert_eq!(
         call_answer_escalated(
-            spoken_call_voice(Some("Polly.Vicki-Neural")),
+            &answers_in(Some("Polly.Vicki-Neural")),
             "incident",
             &still_paged
         ),
@@ -161,7 +168,7 @@ fn the_call_answers_in_the_language_of_its_voice() -> TestResult {
     );
     assert_eq!(
         call_answer_escalated(
-            spoken_call_voice(Some("Polly.Kazuha-Neural")),
+            &answers_in(Some("Polly.Kazuha-Neural")),
             "incident",
             &still_paged
         ),
@@ -169,21 +176,22 @@ fn the_call_answers_in_the_language_of_its_voice() -> TestResult {
     );
     for case in list(answers, "notEscalated")? {
         let refusal: PassOnRefusal = serde_json::from_value(case["refusal"].clone())?;
+        let answers = answers_in(case["voice"].as_str());
         assert_eq!(
-            call_answer_not_escalated(voice_of(case), refusal, text(case, "noun")?),
+            call_answer_not_escalated(&answers, refusal, text(case, "noun")?),
             text(case, "sentence")?,
             "{case}"
         );
     }
     for case in list(answers, "wrongKey")? {
         assert_eq!(
-            call_answer_wrong_key_sentence(voice_of(case)),
+            call_answer_wrong_key_sentence(&answers_in(case["voice"].as_str())),
             text(case, "sentence")?
         );
     }
     for case in list(answers, "notAcknowledged")? {
         assert_eq!(
-            call_answer_not_acknowledged(voice_of(case)),
+            call_answer_not_acknowledged(&answers_in(case["voice"].as_str())),
             text(case, "sentence")?
         );
     }
@@ -203,12 +211,12 @@ fn pass_on_call_speaks_level_responder_names_and_next_step_time() -> TestResult 
         ..PassOnResult::default()
     };
     assert_eq!(
-        call_answer_escalated(None, "incident", &next_one),
+        call_answer_escalated(&answers_in(None), "incident", &next_one),
         "You escalated this incident. The policy is now paging Platform leads (Level 2 of 3): Sam Lee. Good bye."
     );
     assert_eq!(
         call_answer_escalated(
-            spoken_call_voice(Some("Polly.Vicki-Neural")),
+            &answers_in(Some("Polly.Vicki-Neural")),
             "incident",
             &next_one
         ),
@@ -226,7 +234,7 @@ fn pass_on_call_speaks_level_responder_names_and_next_step_time() -> TestResult 
         ..PassOnResult::default()
     };
     assert_eq!(
-        call_answer_escalated(None, "alert", &next_three),
+        call_answer_escalated(&answers_in(None), "alert", &next_three),
         "You escalated this alert. The policy is now paging Level 2 of 3: Ana, Bob and Carl. Good bye."
     );
 
@@ -246,7 +254,7 @@ fn pass_on_call_speaks_level_responder_names_and_next_step_time() -> TestResult 
         ..PassOnResult::default()
     };
     assert_eq!(
-        call_answer_escalated(None, "incident", &others),
+        call_answer_escalated(&answers_in(None), "incident", &others),
         "You escalated this incident. Bob Smith is still being paged. If nobody acknowledges by 5:28 AM UTC, the policy pages Level 3 of 3 next. Good bye."
     );
     Ok(())

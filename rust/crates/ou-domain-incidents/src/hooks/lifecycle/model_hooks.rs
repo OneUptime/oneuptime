@@ -141,6 +141,24 @@ pub(super) async fn write_link_entries(
     feeds.write(service, &alert, entry).await;
 }
 
+/// Whether an alert's feed says that it was linked to the incident, the last thing that is done
+/// about a link ([`write_link_entries`]).
+async fn has_link_entry(
+    service: &PgService,
+    feeds: &RecordFeeds,
+    project_id: &str,
+    incident_id: &str,
+    alert_id: &str,
+) -> Result<bool, DbError> {
+    let incident = WorkspaceRecord::new(project_id, WorkspaceEventType::Incident, incident_id);
+    let alert = WorkspaceRecord::new(project_id, WorkspaceEventType::Alert, alert_id);
+    let named = LinkedRecord::read(service, feeds, &incident).await;
+    let told = incident_link_changed(true, &named.mention("incident"));
+    feeds
+        .has_entry(service, &alert, "LinkedToIncident", |said| said == told)
+        .await
+}
+
 /// The one entry of an incident declared from alerts, in its feed and its channels
 /// (`IncidentAlertService.createDeclaredFromAlertsFeedItem`): the alerts among `alert_ids` that
 /// can be found, in that order, headed with the alert incident rule that declared it when one
@@ -157,6 +175,13 @@ pub(crate) async fn write_declared_from_alerts(
     declared_by: (Option<&str>, Option<&str>),
     feed_starts_at: Option<DateTime<Utc>>,
 ) {
+    // Written once: the create may go on after its server stopped.
+    let is_written = feeds.has_entry(service, incident, "AlertLinked", |said| {
+        said.contains("Declared from ")
+    });
+    if matches!(is_written.await, Ok(true)) {
+        return;
+    }
     let mut mentions = Vec::new();
     let mut found = Vec::new();
     for alert_id in alert_ids {
@@ -254,6 +279,18 @@ impl ModelHooks for IncidentAlertHooks {
         let incident_id = id_of(&created, "incidentId");
         let alert_id = id_of(&created, "alertId");
         if project_id.is_empty() || incident_id.is_empty() || alert_id.is_empty() {
+            return Ok(created);
+        }
+        if on_create.resumed.is_some()
+            && has_link_entry(
+                ctx.service,
+                &self.feeds,
+                &project_id,
+                &incident_id,
+                &alert_id,
+            )
+            .await?
+        {
             return Ok(created);
         }
 
@@ -871,21 +908,47 @@ impl ModelHooks for ReminderRuleHooks {
 // Episode Create Role Assignments (`miscDataProps.episodeRoles`, `#14418` F4)
 // ============================================================================
 
+/// Who holds which role on an episode: the role, and the person.
+pub(crate) type HeldEpisodeRoles = HashSet<(String, String)>;
+
+/// The roles people hold on an episode already, for a create that goes on after its server
+/// stopped.
+pub(crate) async fn held_episode_roles(
+    ctx: HookContext<'_>,
+    episode_id: &str,
+) -> Result<HeldEpisodeRoles, DbError> {
+    let held = read(
+        ctx,
+        "IncidentEpisodeRoleMember",
+        object([("incidentEpisodeId", json!(episode_id))]),
+        &["incidentRoleId", "userId"],
+        None,
+    )
+    .await?;
+    let id = |row: &PgRow, column: &str| id_of(row, column).to_ascii_lowercase();
+    Ok(held
+        .iter()
+        .map(|row| (id(row, "incidentRoleId"), id(row, "userId")))
+        .collect())
+}
+
 /// Creates `IncidentEpisodeRoleMember` rows from `miscDataProps.episodeRoles` (or defaults
-/// primary roles to the creator when none were picked) on `IncidentEpisode` create.
+/// primary roles to the creator when none were picked) on `IncidentEpisode` create, but for the
+/// roles that are `held` already.
 pub(crate) async fn add_incident_episode_roles_on_create(
     ctx: HookContext<'_>,
     pool: Option<&PgPool>,
-    project_id: &str,
-    episode_id: &str,
+    (project_id, episode_id): (&str, &str),
     misc: &Map<String, Value>,
     props: &InteractionProps,
+    held: &HeldEpisodeRoles,
 ) {
     let Ok(role_member_table) = table("IncidentEpisodeRoleMember") else {
         return;
     };
     let root = InteractionProps::root();
-    let mut assigned_role_ids: HashSet<String> = HashSet::new();
+    let mut assigned_role_ids: HashSet<String> =
+        held.iter().map(|(role_id, _)| role_id.clone()).collect();
 
     if let Some(Value::Array(items)) = misc.get("episodeRoles") {
         for item in items {
@@ -913,6 +976,9 @@ pub(crate) async fn add_incident_episode_roles_on_create(
                 }
             }
             for uid in user_ids {
+                if held.contains(&(role_id.to_ascii_lowercase(), uid.to_ascii_lowercase())) {
+                    continue;
+                }
                 if !is_project_member(ctx, project_id, &uid)
                     .await
                     .unwrap_or(false)

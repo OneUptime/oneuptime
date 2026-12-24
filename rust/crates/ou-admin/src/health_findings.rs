@@ -133,6 +133,8 @@ const QUEUE_PRIORITY_ORDER: &[&str] = &[
 const AUDIT_LOG_WRITE_QUEUE: &str = "AuditLogWrite";
 /// Audit log entries ClickHouse did not store (`AuditLogEntriesNotStored`).
 pub const AUDIT_LOG_ENTRIES_NOT_STORED: &str = "audit-log-entries-not-stored";
+/// The queued jobs of the release before an update, which no server has read (`#16933`).
+const EARLIER_RELEASE_JOBS_NOT_READ: &str = "earlier-release-jobs-not-read";
 
 /// The longest reason of a failed job a finding quotes.
 const MAX_REASON_LENGTH: usize = 300;
@@ -213,6 +215,7 @@ const CHECK_OF_FINDING: &[(&str, &str)] = &[
     (CLICKHOUSE_SCHEMA_DRIFT, "migrations"),
     ("queue-backlog", "queues"),
     (AUDIT_LOG_ENTRIES_NOT_STORED, "queues"),
+    (EARLIER_RELEASE_JOBS_NOT_READ, "queues"),
     ("background-jobs-failing", "queue-job-failures"),
     ("no-queue-workers", "queue-workers"),
     ("scheduled-jobs-overdue", "queue-workers"),

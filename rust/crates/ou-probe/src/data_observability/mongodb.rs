@@ -12,6 +12,7 @@ use futures::TryStreamExt;
 use ou_database_agent::check_types::MAX_SEGMENTS_PER_CHECK;
 use ou_database_agent::work::DatabaseAgentColumn;
 use ou_http_kit::SsrfPolicy;
+use ou_mongodb_relay::MongoRelay;
 use std::collections::BTreeSet;
 
 const DEFAULT_PORT: u16 = 27017;
@@ -316,10 +317,16 @@ fn read_mongo_sampled_fields(field_docs: &[Document]) -> Vec<DatabaseAgentColumn
     out
 }
 
+/// One address to try: the name of its host, and the options for it alone.
+struct MongoCandidate {
+    host: String,
+    options: ClientOptions,
+}
+
 async fn pin_mongo_candidates(
     connection_string: &str,
     policy: &SsrfPolicy,
-) -> Result<(Vec<ClientOptions>, Option<String>), String> {
+) -> Result<(Vec<MongoCandidate>, Option<String>), String> {
     let parsed_uri = read_mongo_uri(connection_string)
         .ok_or_else(|| "Not a valid MongoDB connection string.".to_string())?;
     for seed in &parsed_uri.hosts {
@@ -358,7 +365,10 @@ async fn pin_mongo_candidates(
                         candidate.direct_connection = Some(true);
                         candidate.repl_set_name = None;
                     }
-                    pinned.push(candidate);
+                    pinned.push(MongoCandidate {
+                        host: host.clone(),
+                        options: candidate,
+                    });
                 }
             }
             #[cfg(unix)]
@@ -432,14 +442,23 @@ async fn read_mongo_sample(
     (newest_at, cols)
 }
 
+/// A client, the relay its connections go through, which has to last as long, and the databases
+/// to read.
 async fn open_mongo_client(
     connection_string: &str,
     policy: &SsrfPolicy,
-) -> Result<(MongoClient, Vec<String>), String> {
+) -> Result<(MongoClient, MongoRelay, Vec<String>), String> {
     let (candidates, named_db) = pin_mongo_candidates(connection_string, policy).await?;
     let mut last_error: Option<String> = None;
-    for candidate in candidates {
-        let client = match MongoClient::with_options(candidate) {
+    for MongoCandidate { host, mut options } in candidates {
+        let relay = match MongoRelay::start(&mut options, &host).await {
+            Ok(relay) => relay,
+            Err(e) => {
+                last_error = Some(e);
+                continue;
+            }
+        };
+        let client = match MongoClient::with_options(options) {
             Ok(c) => c,
             Err(e) => {
                 last_error = Some(e.to_string());
@@ -464,8 +483,8 @@ async fn open_mongo_client(
                 })
         };
         match connected {
-            Ok(dbs) => return Ok((client, dbs)),
-            Err(e) => last_error = Some(e.to_string()),
+            Ok(dbs) => return Ok((client, relay, dbs)),
+            Err(e) => last_error = Some(relay.explain(&e)),
         }
     }
     Err(last_error.unwrap_or_else(|| "Could not connect to MongoDB.".to_string()))
@@ -641,7 +660,7 @@ pub(super) async fn collect_mongodb(
     secrets: &[String],
     policy: &SsrfPolicy,
 ) -> Result<TableHealthSnapshot, String> {
-    let (client, databases) = open_mongo_client(connection_string, policy).await?;
+    let (client, _relay, databases) = open_mongo_client(connection_string, policy).await?;
     let collected_at = Utc::now();
     let excluded = read_exclusions(&work.exclusions);
     let mut warnings = Vec::new();
