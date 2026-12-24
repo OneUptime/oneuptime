@@ -4897,6 +4897,7 @@
   "An event moves to this state when its maintenance ends. It can be renamed, but not deleted.": "An event moves to this state when its maintenance ends. It can be renamed, but not deleted.",
   "An event moves to this state when its maintenance starts, so it can't be archived.": "An event moves to this state when its maintenance starts, so it can't be archived.",
   "An event moves to this state when its maintenance starts. It can be renamed, but not deleted.": "An event moves to this state when its maintenance starts. It can be renamed, but not deleted.",
+  "An event should have been created at {{date}} but has not been yet. OneUptime tries again every minute.": "An event should have been created at {{date}} but has not been yet. OneUptime tries again every minute.",
   "An event that never reaches this moment gets no number, rather than a zero.": "An event that never reaches this moment gets no number, rather than a zero.",
   "An event your project named in a log pipeline: {{name}}.": "An event your project named in a log pipeline: {{name}}.",
   "An example of what this page shows once it is in use.": "An example of what this page shows once it is in use.",

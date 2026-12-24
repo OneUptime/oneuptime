@@ -115,7 +115,7 @@ En mall som skapades innan mallar hade en tidszon visar **UTC**, den tidszon som
 
 Sätt **Första händelsen schemalagd** så långt före starten som du vill att dina kunder ska få höra om arbetet. Alla tre tiderna måste ligga i framtiden när du skapar mallen, händelsen måste skapas innan den börjar och slutar, och den måste börja innan den slutar; formuläret säger vilken regel en tid bryter mot.
 
-Ett jobb kontrollerar de återkommande mallarna varje minut. När en malls nästa tid kommer skapar det händelsen och flyttar den tiden framåt till schemats nästa händelse. Malllistan visar den tiden i sin kolumn **Återkommande händelse**, och **Nej** för en mall som inte återkommer. En händelse som har skapats från schemat är som vilken annan som helst: dess regler körs, dess ägare läggs till och dess prenumeranter får veta att den är schemalagd.
+Ett jobb kontrollerar de återkommande mallarna varje minut. När en malls nästa tid kommer skapar det händelsen och flyttar den tiden framåt till schemats nästa händelse. Om servern har legat nere en tid skapar jobbet varje missad händelse som inte är över än. Malllistan visar den tiden i sin kolumn **Återkommande händelse**, och **Nej** för en mall som inte återkommer. En händelse som har skapats från schemat är som vilken annan som helst: dess regler körs, dess ägare läggs till och dess prenumeranter får veta att den är schemalagd.
 
 ## Ändra eller stoppa en mall
 
@@ -135,6 +135,8 @@ Alla tre första tiderna måste ligga efter nu när du skapar den. Flytta fram d
 
 :::details En återkommande mall skapade ingen händelse
 Kontrollera att **Återkommande händelse** fortfarande är på, och titta på tiden i listans kolumn **Återkommande händelse**: händelsen skapas då, inte vid sin start. Jobbet körs varje minut, så ge det en minut.
+
+Om listan och mallens sida säger att en händelse skulle ha skapats men inte har skapats än, kunde OneUptime inte skapa den. OneUptime försöker igen varje minut tills händelsen har skapats eller dess sluttid har passerat, och går sedan vidare till nästa. På ett egenhostat OneUptime säger serverns logg varför.
 :::
 
 :::details Händelser från en återkommande mall kommer en timme för tidigt eller för sent efter att klockan ställts om

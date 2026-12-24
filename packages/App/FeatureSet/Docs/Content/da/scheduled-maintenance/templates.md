@@ -115,7 +115,7 @@ En skabelon, der blev oprettet, før skabeloner havde en tidszone, viser **UTC**
 
 Sæt **Første begivenhed planlagt til** så langt før starten, som du vil have, at dine kunder hører om arbejdet. Alle tre tidspunkter skal ligge i fremtiden, når du opretter skabelonen, begivenheden skal oprettes, før den starter og slutter, og den skal starte, før den slutter; formularen siger, hvilken regel et tidspunkt bryder.
 
-Et job kontrollerer de tilbagevendende skabeloner hvert minut. Når en skabelons næste tidspunkt kommer, opretter det begivenheden og flytter tidspunktet frem til tidsplanens næste begivenhed. Skabelonlisten viser det tidspunkt i sin kolonne **Tilbagevendende begivenhed**, og **Nej** for en skabelon, der ikke gentages. En begivenhed, der er oprettet ud fra tidsplanen, er som enhver anden: dens regler kører, dens ejere tilføjes, og dens abonnenter får at vide, at den er planlagt.
+Et job kontrollerer de tilbagevendende skabeloner hvert minut. Når en skabelons næste tidspunkt kommer, opretter det begivenheden og flytter tidspunktet frem til tidsplanens næste begivenhed. Har serveren været nede et stykke tid, opretter jobbet alle de begivenheder, det gik glip af, og som ikke er slut endnu. Skabelonlisten viser det tidspunkt i sin kolonne **Tilbagevendende begivenhed**, og **Nej** for en skabelon, der ikke gentages. En begivenhed, der er oprettet ud fra tidsplanen, er som enhver anden: dens regler kører, dens ejere tilføjes, og dens abonnenter får at vide, at den er planlagt.
 
 ## Ændr eller stop en skabelon
 
@@ -135,6 +135,8 @@ Alle tre første tidspunkter skal ligge efter nu, når du opretter den. Flyt dem
 
 :::details En tilbagevendende skabelon oprettede ingen begivenhed
 Kontrollér, at **Tilbagevendende begivenhed** stadig er slået til, og se på tidspunktet i listens kolonne **Tilbagevendende begivenhed**: begivenheden oprettes på det tidspunkt, ikke ved sin start. Jobbet kører hvert minut, så giv det et minut.
+
+Siger listen og skabelonens side, at en begivenhed skulle have været oprettet, men ikke er det endnu, kunne OneUptime ikke oprette den. OneUptime prøver igen hvert minut, indtil begivenheden er oprettet, eller dens sluttidspunkt er passeret, og fortsætter så med den næste. På en selvhostet OneUptime siger serverens log hvorfor.
 :::
 
 :::details Begivenheder fra en tilbagevendende skabelon ligger en time for tidligt eller for sent, efter at uret er stillet om

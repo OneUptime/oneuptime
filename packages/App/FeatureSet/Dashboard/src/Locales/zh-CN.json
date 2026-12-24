@@ -4897,6 +4897,7 @@
   "An event moves to this state when its maintenance ends. It can be renamed, but not deleted.": "维护结束时，事件会进入此状态。可以重命名，但不能删除。",
   "An event moves to this state when its maintenance starts, so it can't be archived.": "维护开始时事件会进入此状态，因此无法归档。",
   "An event moves to this state when its maintenance starts. It can be renamed, but not deleted.": "维护开始时，事件会进入此状态。可以重命名，但不能删除。",
+  "An event should have been created at {{date}} but has not been yet. OneUptime tries again every minute.": "本应在 {{date}} 创建一个事件，但尚未创建。OneUptime 每分钟重试一次。",
   "An event that never reaches this moment gets no number, rather than a zero.": "从未到达此时间点的事件不会得到数值，而不是记为零。",
   "An event your project named in a log pipeline: {{name}}.": "你的项目在日志管道中命名的事件：{{name}}。",
   "An example of what this page shows once it is in use.": "此页面投入使用后所显示内容的示例。",

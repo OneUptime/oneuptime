@@ -40,7 +40,8 @@ pub trait CreateLimit: fmt::Debug + Send + Sync {
         Ok(())
     }
 
-    /// Refuses the create when there is no room for its row, reading through `connection`.
+    /// Refuses the create when there is no room for its row, reading through `connection`. What
+    /// it writes there is written together with the row, or not at all.
     async fn check(&self, connection: &mut PgConnection) -> Result<(), DbError>;
 }
 

@@ -225,7 +225,7 @@ impl World {
         props
     }
 
-    fn owner(&self) -> InteractionProps {
+    pub(super) fn owner(&self) -> InteractionProps {
         self.person_with(&["ProjectOwner"])
     }
 
@@ -367,7 +367,7 @@ impl World {
         Ok(self.service.create_with(table(name)?, create).await?.record)
     }
 
-    async fn update(&self, name: &str, id: Uuid, data: Value) -> Result<(), DbError> {
+    pub(super) async fn update(&self, name: &str, id: Uuid, data: Value) -> Result<(), DbError> {
         let table = find_table(name).ok_or_else(|| DbError::Database(name.to_string()))?;
         let update = UpdateBy::new(
             object(json!({ "_id": id.to_string() })),
