@@ -419,7 +419,26 @@ impl RecordFeeds {
         let Some(kind) = kind_of(record.event_type) else {
             return Ok(false);
         };
-        has_feed_item(service, kind.feed, &record.id, event_type, is_the_one).await
+        has_feed_item(service, kind.feed, &record.id, event_type, None, is_the_one).await
+    }
+
+    /// [`Self::has_entry`], of the entries written since `since`.
+    pub(crate) async fn has_entry_since(
+        &self,
+        service: &PgService,
+        record: &WorkspaceRecord,
+        event_type: &str,
+        since: DateTime<Utc>,
+        is_the_one: impl Fn(&str) -> bool,
+    ) -> Result<bool, DbError> {
+        let Some(kind) = kind_of(record.event_type) else {
+            return Ok(false);
+        };
+        let since = Some(since);
+        has_feed_item(
+            service, kind.feed, &record.id, event_type, since, is_the_one,
+        )
+        .await
     }
 
     /// Writes `entry` in a record's feed and tells the record's channels: whether it was written.
