@@ -32,8 +32,8 @@ use ou_notifications::telephony_config::build_notification_sms;
 use ou_notifications::whatsapp_templates::{build_whatsapp_template_message, WhatsAppTemplateId};
 use ou_workers::cron::HandlerError;
 use ou_workers::executors::owner_notifications::{
-    deliver_to_owner, format_open_duration, resolve_resource_owners, DeliveryRowParams,
-    OwnerDeliveryOutcome,
+    format_open_duration, owners_told, resolve_resource_owners, start_telling_owner,
+    DeliveryRowParams, OwnerDeliveryOutcome, Settled,
 };
 use ou_workers::executors::support::{failed, ExecutorDeps};
 use ou_workers::queues::QueueName;
@@ -53,7 +53,7 @@ pub const TELL_OWNERS_OF_BREACH_JOB: &str = "IncidentSla:TellOwnersOfBreach";
 /// What the owners' `OwnerNotificationDelivery` rows call the notice.
 const SLA_BREACHED: &str = "IncidentSlaBreached";
 
-/// How many owners are told at the same time: one whose webhook is away holds up no other.
+/// How many owners' notices are started at the same time. None waits for another's.
 const OWNERS_TOLD_AT_ONCE: usize = 10;
 
 /// Which deadline an incident missed (`IncidentSlaBreachType`).
@@ -382,23 +382,12 @@ pub(crate) async fn tell_owners(deps: &ExecutorDeps, payload: &Value) -> Result<
     .map_err(failed)?;
 
     let notifications = &UserNotificationService::from_executor_deps(deps);
-    let outcomes: Vec<Result<OwnerDeliveryOutcome, sqlx::Error>> = stream::iter(owners)
+    let being_told: Vec<_> = stream::iter(owners)
         .map(|user_id| breach.tell(pool, notifications, user_id, are_project_owners))
         .buffer_unordered(OWNERS_TOLD_AT_ONCE)
         .collect()
         .await;
-    let mut told = 0;
-    let mut not_told = Vec::new();
-    for outcome in outcomes {
-        match outcome {
-            Ok(outcome) if outcome.is_transport_failure() => {
-                not_told.push("no channel of theirs took it".to_string());
-            }
-            Ok(OwnerDeliveryOutcome::Delivered(_)) => told += 1,
-            Ok(_) => {}
-            Err(error) => not_told.push(error.to_string()),
-        }
-    }
+    let (told, not_told) = owners_told(being_told).await;
     if told > 0 {
         breach.note_when_told(deps).await.map_err(failed)?;
     }
@@ -471,14 +460,14 @@ impl Breach {
         }))
     }
 
-    /// Tells one of the owners, unless they were told.
+    /// Starts to tell one of the owners, unless they were told.
     async fn tell(
         &self,
         pool: &PgPool,
         notifications: &UserNotificationService,
         user_id: Uuid,
         is_project_owner: bool,
-    ) -> Result<OwnerDeliveryOutcome, sqlx::Error> {
+    ) -> Result<Result<Settled, OwnerDeliveryOutcome>, sqlx::Error> {
         let clock: Option<(Option<String>, Option<String>)> = sqlx::query_as(
             r#"SELECT "timezone", "clockFormat" FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
@@ -519,7 +508,7 @@ impl Breach {
             writes_feed: false,
             now: Utc::now(),
         };
-        Ok(deliver_to_owner(pool, notifications, &row, &request).await)
+        Ok(start_telling_owner(pool, notifications, &row, &request).await)
     }
 
     /// Writes on the SLA when its owners were first told of a deadline it missed.

@@ -42,6 +42,7 @@ use ou_notifications::telephony_config::build_notification_sms;
 use ou_notifications::whatsapp_templates::{build_whatsapp_template_message, WhatsAppTemplateId};
 use ou_runtime::app_metrics::notification::{count_shift_reminder, ShiftReminderOutcome};
 use ou_tz::Tz;
+use ou_workers::notices_on_their_way;
 use ou_workers::user_notifications::{
     NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
     UserNotificationService, UserWhatsAppPayload,
@@ -777,9 +778,9 @@ pub(crate) async fn yield_to_concurrent_sibling(
     winner
 }
 
-/// Sends `message` to `user_id` through their notification settings, then stamps the claim
-/// (`deliver`). A send that fails gives the claim back, so the next sweep sends it again.
-/// Whether it went out.
+/// Hands `message` to every method of `user_id`'s notification settings and stamps the claim
+/// (`deliver`): no run that is cut off does one without the other. When the settings cannot be
+/// read the claim is given back, so the next sweep sends it. Whether it was handed over.
 pub(crate) async fn deliver(
     deps: &ShiftReminderDeps<'_>,
     claim_id: Uuid,
@@ -790,21 +791,40 @@ pub(crate) async fn deliver(
     message: &ShiftReminderMessage,
 ) -> bool {
     let request = notification_request(project_id, user_id, schedule_id, policies, message);
-    match deps.notifications.send_user_notification(&request).await {
-        Ok(summary) => {
-            if !summary.setting_found {
+    let delivering = hand_over(
+        deps.pool.clone(),
+        deps.notifications.clone(),
+        claim_id,
+        request,
+    );
+    notices_on_their_way::to_its_end(delivering)
+        .await
+        .unwrap_or(false)
+}
+
+async fn hand_over(
+    pool: PgPool,
+    notifications: UserNotificationService,
+    claim_id: Uuid,
+    request: SendUserNotificationRequest,
+) -> bool {
+    let (project_id, user_id) = (request.project_id, request.user_id);
+    let event_type = request.event_type.as_str();
+    match notifications.start_user_notification(&request).await {
+        Ok(notice) => {
+            if !notice.setting_found() {
                 count_shift_reminder(ShiftReminderOutcome::MissingSettings);
                 tracing::warn!(
                     user_id = %user_id,
                     project_id = %project_id,
-                    event_type = message.event_type,
+                    event_type,
                     "This person has no notification setting for this event, so nothing is delivered; have them save their notification settings again"
                 );
             }
         }
         Err(err) => {
-            tracing::error!(user_id = %user_id, event_type = message.event_type, error = %err, "Sending an on-call shift message failed; giving its claim back so the next sweep sends it");
-            if let Err(err) = delete_ledger_row(deps.pool, claim_id).await {
+            tracing::error!(user_id = %user_id, event_type, error = %err, "Sending an on-call shift message failed; giving its claim back so the next sweep sends it");
+            if let Err(err) = delete_ledger_row(&pool, claim_id).await {
                 tracing::error!(claim_id = %claim_id, error = %err, "Could not release a shift reminder claim; it can be claimed again after 10 minutes");
             }
             return false;
@@ -817,7 +837,7 @@ pub(crate) async fn deliver(
     )
     .bind(claim_id)
     .bind(Utc::now())
-    .execute(deps.pool)
+    .execute(&pool)
     .await
     {
         tracing::error!(claim_id = %claim_id, error = %err, "An on-call shift message was delivered, but its claim could not be stamped as sent");

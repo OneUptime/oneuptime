@@ -151,11 +151,10 @@ async fn run_job(deps: &ExecutorDeps, job_name: &str) -> Result<u64, Box<dyn std
     register_executors(&mut registry, deps);
     let spec = find_job_spec(job_name, false).ok_or_else(|| format!("unknown job {job_name}"))?;
     let ctx = WorkerJobContext::new(job_name, spec.queue, json!({}), JobDeadline::none());
-    Ok(registry
-        .resolve(spec)
-        .execute(spec, &ctx)
-        .await?
-        .records_processed)
+    let ended = registry.resolve(spec).execute(spec, &ctx).await?;
+    // What it tells people goes out behind it.
+    ou_workers::notices_on_their_way::finish().await;
+    Ok(ended.records_processed)
 }
 
 /// A project, and a member of it with a verified address who gets `event_type` by email.

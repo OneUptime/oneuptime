@@ -2,12 +2,12 @@
 
 use super::*;
 use crate::execution::DeadlineReason;
-use crate::test_helpers::{
-    answered, capture_mail_service, seed_person, seed_row, test_deps, CapturedEmails, Endpoint,
-};
-use ou_config::EnvSource;
+use crate::notices_on_their_way;
+use crate::test_helpers::{capture_mail_service, seed_person, seed_row, test_deps, CapturedEmails};
 use ou_testkit::TestPgDatabase;
 use sqlx::PgPool;
+use std::time::Duration;
+use tokio::time::sleep;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -88,6 +88,7 @@ impl Shop {
 
     /// The names of those who were mailed since this was asked last.
     async fn mailed(&self) -> Vec<String> {
+        notices_on_their_way::finish().await;
         let sent = std::mem::take(&mut *self.mails.lock().await);
         let mut names: Vec<String> = sent
             .into_iter()
@@ -203,39 +204,12 @@ async fn a_mention_that_cannot_be_read_now_is_told_by_the_next_run() -> TestResu
 /// The run's time is over while it tells of the first comment.
 #[tokio::test]
 async fn a_mention_the_run_has_no_time_for_is_told_by_the_next_run() -> TestResult {
-    let Some(mut shop) = Shop::new().await? else {
+    let Some(shop) = Shop::new().await? else {
         return Ok(());
     };
-    let deadline = JobDeadline::none();
-    let webhook = {
-        let deadline = deadline.clone();
-        Endpoint::answering(move |_, _| {
-            deadline.end(DeadlineReason::Timeout(
-                "The run took too long.".to_string(),
-            ));
-            answered(200)
-        })
-        .await?
-    };
-    shop.deps = shop.deps.clone().with_env(EnvSource::from_pairs([(
-        "ALLOW_PRIVATE_NETWORK_WEBHOOKS",
-        "true",
-    )]));
     let ana = shop.person("ana", &[whole("ProjectOwner")]).await?;
     let mia = shop.person("mia", &[whole("ProjectMember")]).await?;
     let pat = shop.person("pat", &[whole("ProjectMember")]).await?;
-    for (table, row) in [
-        (
-            "UserWebhook",
-            json!({ "userId": mia, "name": "Own", "webhookUrl": webhook.url }),
-        ),
-        (
-            "UserNotificationSetting",
-            json!({ "userId": mia, "eventType": EVENT_POSTMORTEM_MENTION, "alertByWebhook": true }),
-        ),
-    ] {
-        seed_row(&shop.pool, &shop.project, table, row).await?;
-    }
     for (person, at) in [
         (&mia, "2026-01-01T00:00:00Z"),
         (&pat, "2026-01-02T00:00:00Z"),
@@ -253,11 +227,32 @@ async fn a_mention_the_run_has_no_time_for_is_told_by_the_next_run() -> TestResu
         .await?;
     }
 
-    assert_eq!(shop.run(&deadline).await?, (1, Vec::new(), None));
-    assert_eq!(webhook.asked().len(), 1);
+    // Until its time is over, the run waits for what the first of them has switched on.
+    let deadline = JobDeadline::none();
+    let mut settings = shop.pool.begin().await?;
+    sqlx::raw_sql(r#"LOCK TABLE "UserNotificationSetting""#)
+        .execute(&mut *settings)
+        .await?;
+    let time_is_over = async {
+        let waits = r#"SELECT EXISTS (
+            SELECT 1 FROM pg_locks l JOIN pg_database d ON d.oid = l.database
+            WHERE NOT l.granted AND d.datname = current_database())"#;
+        while !sqlx::query_scalar::<_, bool>(waits)
+            .fetch_one(&shop.pool)
+            .await?
+        {
+            sleep(Duration::from_millis(5)).await;
+        }
+        deadline.end(DeadlineReason::Timeout(
+            "The run took too long.".to_string(),
+        ));
+        settings.rollback().await?;
+        TestResult::Ok(())
+    };
+    let (told, ()) = tokio::try_join!(shop.run(&deadline), time_is_over)?;
+    assert_eq!(told, (1, vec!["mia".to_string()], None));
     let told = shop.run(&JobDeadline::none()).await?;
     assert_eq!(told, (1, vec!["pat".to_string()], None));
-    assert_eq!(webhook.asked().len(), 1, "each is told once");
     Ok(())
 }
 

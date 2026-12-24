@@ -30,6 +30,7 @@ use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
 use ou_workers::executors::support::ExecutorDeps;
+use ou_workers::notices_on_their_way;
 use ou_workers::user_notifications::{
     EVENT_INCIDENT_CREATED_OWNER, EVENT_INCIDENT_NOTE_POSTED, EVENT_INCIDENT_SLA_BREACHED,
 };
@@ -149,11 +150,9 @@ async fn run(deps: &ExecutorDeps, job: &'static str) -> TestResult<u64> {
     let spec = find_job_spec(job, false).ok_or("the job is in the catalog")?;
     assert!(registry.runs(spec), "{job} runs on the server");
     let ctx = WorkerJobContext::new(job, spec.queue, json!({}), JobDeadline::none());
-    Ok(registry
-        .resolve(spec)
-        .execute(spec, &ctx)
-        .await?
-        .records_processed)
+    let ran = registry.resolve(spec).execute(spec, &ctx).await?;
+    notices_on_their_way::finish().await;
+    Ok(ran.records_processed)
 }
 
 /// The notices that wait in the queue: each one's id, queue and payload.

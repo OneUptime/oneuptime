@@ -43,6 +43,7 @@ use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
 use ou_workers::executors::support::ExecutorDeps;
+use ou_workers::notices_on_their_way;
 use ou_workers::user_notifications::{ChannelDispatcher, UserNotificationService};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -179,7 +180,7 @@ fn deps(pool: &PgPool, mailbox: &Arc<Mailbox>) -> ExecutorDeps {
     .with_mail_service(mail)
 }
 
-/// Runs the job as the server's registry resolves it.
+/// Runs the job as the server's registry resolves it, until all are told.
 async fn run_from_the_registry(deps: &ExecutorDeps) -> TestResult<u64> {
     let mut registry = DomainExecutorRegistry::ported_only();
     ou_workers::register_executors(&mut registry, deps);
@@ -187,14 +188,12 @@ async fn run_from_the_registry(deps: &ExecutorDeps) -> TestResult<u64> {
     let spec = find_job_spec(JOB, false).ok_or("the job is in the catalog")?;
     assert!(registry.runs(spec), "{JOB} runs on the server");
     let ctx = WorkerJobContext::new(JOB, spec.queue, json!({}), JobDeadline::none());
-    Ok(registry
-        .resolve(spec)
-        .execute(spec, &ctx)
-        .await?
-        .records_processed)
+    let ran = registry.resolve(spec).execute(spec, &ctx).await?;
+    notices_on_their_way::finish().await;
+    Ok(ran.records_processed)
 }
 
-/// Runs the job's work at `now`, texting through `twilio`.
+/// Runs the job's work at `now`, texting through `twilio`, until all are told.
 async fn run_at(deps: &ExecutorDeps, twilio: &str, now: DateTime<Utc>) -> TestResult<u64> {
     let store = PgOnCallStore::new(deps.pool.clone(), String::new(), None);
     let notifications = UserNotificationService::new(
@@ -210,7 +209,9 @@ async fn run_at(deps: &ExecutorDeps, twilio: &str, now: DateTime<Utc>) -> TestRe
         channels: &PolicyChannels::from_executor_deps(deps),
         user_groups: deps.workspace_user_groups.as_ref(),
     };
-    Ok(run_refresh_handoff_time(&handoff, now, &|| false).await?)
+    let handed_over = run_refresh_handoff_time(&handoff, now, &|| false).await?;
+    notices_on_their_way::finish().await;
+    Ok(handed_over)
 }
 
 async fn exec(pool: &PgPool, sql: &'static str, ids: &[Uuid]) -> TestResult {
@@ -759,7 +760,9 @@ async fn a_layer_change_made_through_the_api_is_told_once_it_is_quiet_then_let_g
     assert!(registry.runs(spec), "{job} runs on the server");
     let run = || async {
         let ctx = WorkerJobContext::new(job, spec.queue, json!({}), JobDeadline::none());
-        registry.resolve(spec).execute(spec, &ctx).await
+        let ran = registry.resolve(spec).execute(spec, &ctx).await;
+        notices_on_their_way::finish().await;
+        ran
     };
     assert_eq!(run().await?.records_processed, 0);
     assert!(mailbox.take().is_empty());
