@@ -372,33 +372,31 @@ async fn read_stored(pool: &PgPool) -> Result<Option<String>, sqlx::Error> {
     Ok(value.flatten().filter(|value| !value.is_empty()))
 }
 
-/// Up to [`KEY_CHECK_SAMPLE_SIZE`] stored encrypted values, and whether every
-/// column could be asked within `budget` (`readSample`).
-async fn read_sample(pool: &PgPool, budget: Duration) -> (Vec<String>, bool) {
+/// Up to [`KEY_CHECK_SAMPLE_SIZE`] stored encrypted values, and why not every
+/// column could be asked within `budget`, if one could not (`readSample`).
+async fn read_sample(pool: &PgPool, budget: Duration) -> (Vec<String>, Option<String>) {
     let mut values: Vec<String> = Vec::new();
-    let mut is_complete = true;
+    let mut unread = None;
     let deadline = Instant::now() + budget;
     for (table, column) in sample_columns() {
         if values.len() >= KEY_CHECK_SAMPLE_SIZE {
             break;
         }
         if Instant::now() >= deadline {
-            is_complete = false;
+            unread.get_or_insert_with(|| "it took too long".to_string());
             break;
         }
         match sample_column(pool, table, column).await {
             Ok(found) => values.extend(found),
             Err(err) => {
-                is_complete = false;
-                tracing::debug!(
-                    "EncryptionKeyCheck: could not sample {table}.{column}: {}",
-                    reason_of(&err.to_string())
-                );
+                let why = format!("{table}.{column}: {}", reason_of(&err.to_string()));
+                tracing::debug!("EncryptionKeyCheck: could not sample {why}");
+                unread.get_or_insert(why);
             }
         }
     }
     values.truncate(KEY_CHECK_SAMPLE_SIZE);
-    (values, is_complete)
+    (values, unread)
 }
 
 /// Up to [`KEY_CHECK_SAMPLE_PER_COLUMN`] encrypted values of `table`.`column`,
@@ -431,11 +429,13 @@ async fn sample_column(
 
 /// What a sample says of the key, or why none could be read.
 async fn sample_or_unknown(pool: &PgPool, settings: &EncryptionSettings) -> KeyCheckResult {
-    let (values, is_complete) = read_sample(pool, KEY_CHECK_SAMPLE_TIME_BUDGET).await;
-    if values.is_empty() && !is_complete {
-        return KeyCheckResult::unknown("no stored value could be read to sample".to_string());
+    let (values, unread) = read_sample(pool, KEY_CHECK_SAMPLE_TIME_BUDGET).await;
+    match unread {
+        Some(why) if values.is_empty() => {
+            KeyCheckResult::unknown(format!("no stored value could be read to sample: {why}"))
+        }
+        _ => judge_sample(&values, settings),
     }
-    judge_sample(&values, settings)
 }
 
 /// What OneUptime Health reads of the key
@@ -794,8 +794,9 @@ mod tests {
         assert_eq!(stored_check(&pool).await?, None);
 
         // Out of time before the first column: nothing could be read.
-        let (values, is_complete) = read_sample(&pool, Duration::ZERO).await;
-        assert!(values.is_empty() && !is_complete);
+        let (values, unread) = read_sample(&pool, Duration::ZERO).await;
+        assert!(values.is_empty());
+        assert_eq!(unread.as_deref(), Some("it took too long"));
 
         // Three a column, and at most twelve.
         sqlx::query(
@@ -820,9 +821,9 @@ mod tests {
         .bind(encrypt("value", "key-one"))
         .execute(&pool)
         .await?;
-        let (values, is_complete) = read_sample(&pool, KEY_CHECK_SAMPLE_TIME_BUDGET).await;
+        let (values, unread) = read_sample(&pool, KEY_CHECK_SAMPLE_TIME_BUDGET).await;
         assert_eq!(values.len(), KEY_CHECK_SAMPLE_SIZE);
-        assert!(is_complete);
+        assert_eq!(unread, None);
         pool.close().await;
         Ok(())
     }
@@ -849,10 +850,15 @@ mod tests {
         .execute(&pool)
         .await?;
         let unsampled = check_at_boot(&pool, &key, InstallKind::Unknown, false).await?;
-        assert_eq!(
-            unsampled.result.reason.as_deref(),
-            Some("no stored value could be read to sample")
-        );
+        // With the first table that is not there.
+        assert!(unsampled
+            .result
+            .reason
+            .as_deref()
+            .is_some_and(
+                |reason| reason.starts_with("no stored value could be read to sample: ")
+                    && reason.contains("does not exist")
+            ));
         pool.close().await;
         Ok(())
     }
