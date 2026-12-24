@@ -55,7 +55,7 @@
 
 워크플로가 꺼져 있는 동안에는 아무것도 예약되지 않습니다. **변수**를 쓰는 일정은 `{{local.variables.schedule}}` 같은 워크플로 변수나 전역 변수를 읽습니다. 변수에 새 값을 저장하면 워크플로를 저장하지 않아도 일정이 바로 바뀝니다. 그것이 유효한 cron 식이 되지 않으면 워크플로는 이전 일정을 유지하고, 실행 목록의 **예약 안 됨** 행에 그 이유가 나옵니다. 변수를 삭제해도 일정은 그대로 남습니다.
 
-A scheduled time that comes while OneUptime is down, or while its queue is full, isn't lost: the workflow runs once as soon as it can, however many of its times passed. A workflow that was off at that time, or had another schedule, doesn't run for it.
+OneUptime이 멈춰 있거나 대기열이 가득 찬 동안 온 예약 시각은 사라지지 않습니다. 지나간 시각이 몇 개든 워크플로는 가능해지는 즉시 한 번 실행됩니다. 그 시각에 꺼져 있었거나 다른 일정을 쓰던 워크플로는 그 시각 때문에 실행되지 않습니다.
 
 일정을 기다리지 않고 워크플로를 테스트하려면 **빌더**에서 **워크플로 실행**을 클릭하세요. 실행이 바로 시작됩니다.
 
