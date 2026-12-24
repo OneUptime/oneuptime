@@ -185,11 +185,11 @@ OneUptime در مجموع ۱۲۲ قالب دارد – ۱۲ قالب برای Fl
 | Capacity Above 90% | ظرفیت | بحرانی | `powerstore_cap_physical_used_percent`، Max به ازای هر `appliance_id`، ۱۵ دقیقه گذشته | > ۹۰ – یک دستگاه اختصاصی نزدیک رد کردن نوشتن‌هاست؛ در ≤ ۸۱ بهبود می‌یابد |
 | High Read Latency | کارایی | هشدار | `powerstore_perf_avg_read_latency`، Avg به ازای هر `appliance_id`، ۱۵ دقیقه گذشته | > ۵۰۰۰ µs (۵ ms)؛ در ≤ ۴۵۰۰ بهبود می‌یابد |
 | High Write Latency | کارایی | هشدار | `powerstore_perf_avg_write_latency`، Avg به ازای هر `appliance_id`، ۱۵ دقیقه گذشته | > ۵۰۰۰ µs (۵ ms)؛ در ≤ ۴۵۰۰ بهبود می‌یابد |
-| Drive Failed | سخت‌افزار | بحرانی | `powerstore_hardware_Drive_state`، Min به ازای هر `name`، ۱۰ دقیقه گذشته | < ۱ – یک درایو خراب یا برداشته شده است؛ در ≥ ۱ بهبود می‌یابد |
+| Drive Failed | سخت‌افزار | بحرانی | `powerstore_hardware_drive_state`، Min به ازای هر `name`، ۱۰ دقیقه گذشته | < ۱ – یک درایو خراب یا برداشته شده است؛ در ≥ ۱ بهبود می‌یابد |
 | Node Unhealthy | سخت‌افزار | بحرانی | `powerstore_hardware_node_state`، Min به ازای هر `name`، ۱۰ دقیقه گذشته | < ۱ – یک گره Healthy نیست؛ در ≥ ۱ بهبود می‌یابد |
-| Power Supply Unhealthy | سخت‌افزار | هشدار | `powerstore_hardware_Power_Supply_state`، Min به ازای هر `name`، ۱۰ دقیقه گذشته | < ۱ – یک منبع تغذیه خراب شده یا برقش قطع شده است؛ در ≥ ۱ بهبود می‌یابد |
-| Fan Unhealthy | سخت‌افزار | هشدار | `powerstore_hardware_Fan_state`، Min به ازای هر `name`، ۱۰ دقیقه گذشته | < ۱ – یک فن خراب شده است؛ در ≥ ۱ بهبود می‌یابد |
-| Battery Unhealthy | سخت‌افزار | هشدار | `powerstore_hardware_Battery_state`، Min به ازای هر `name`، ۱۰ دقیقه گذشته | < ۱ – یک ماژول باتری پشتیبان دچار خطا شده است؛ در ≥ ۱ بهبود می‌یابد |
+| Power Supply Unhealthy | سخت‌افزار | هشدار | `powerstore_hardware_power_supply_state`، Min به ازای هر `name`، ۱۰ دقیقه گذشته | < ۱ – یک منبع تغذیه خراب شده یا برقش قطع شده است؛ در ≥ ۱ بهبود می‌یابد |
+| Fan Unhealthy | سخت‌افزار | هشدار | `powerstore_hardware_fan_state`، Min به ازای هر `name`، ۱۰ دقیقه گذشته | < ۱ – یک فن خراب شده است؛ در ≥ ۱ بهبود می‌یابد |
+| Battery Unhealthy | سخت‌افزار | هشدار | `powerstore_hardware_battery_state`، Min به ازای هر `name`، ۱۰ دقیقه گذشته | < ۱ – یک ماژول باتری پشتیبان دچار خطا شده است؛ در ≥ ۱ بهبود می‌یابد |
 | Drive Wearing Out | سخت‌افزار | هشدار | `powerstore_wear_metrics_by_drive`، Min به ازای هر `name`، ۱۵ دقیقه گذشته | < ۱۰ – کمتر از ۱۰٪ از دوام یک درایو باقی مانده است؛ در ≥ ۱۱ بهبود می‌یابد |
 | NAS Server Not Started | سامانه‌های فایل | هشدار | `powerstore_nas_server_operational_status`، Max به ازای هر `name`، ۱۰ دقیقه گذشته | < ۱ – یک سرور NAS متوقف شده یا افت کارکرد دارد؛ در ≥ ۱ بهبود می‌یابد |
 | Volume Not Ready | سلامت آرایه | هشدار | `powerstore_volume_state`، Max به ازای هر `name`، ۱۵ دقیقه گذشته | < ۱ – یک حجم آفلاین است؛ در ≥ ۱ بهبود می‌یابد |
@@ -511,17 +511,17 @@ OneUptime در مجموع ۱۲۲ قالب دارد – ۱۲ قالب برای Fl
 | `powerstore_volume_state` | — | PowerStore | `count` | 1 تا وقتی یک حجم Ready است، 0 تا وقتی Initializing، Offline یا در حال حذف است. برای یافتن حجمی که میزبان‌ها به آن دسترسی ندارند بر اساس name گروه‌بندی کنید. |
 | `powerstore_volume_size` | — | PowerStore | `bytes` | اندازه هر حجم از دید میزبان‌ها، به بایت. |
 | `powerstore_volume_logical_used` | — | PowerStore | `bytes` | داده‌ای که میزبان‌ها در هر حجم نوشته‌اند، به بایت، پیش از حذف داده‌های تکراری و فشرده‌سازی. |
-| `powerstore_metricVolume_avg_read_latency` | — | PowerStore | `µs` | میانگین تأخیر خواندن هر حجم به میکروثانیه. برای یافتن حجم کند بر اساس volume_id گروه‌بندی کنید، که نام حجم را در خود دارد. |
-| `powerstore_metricVolume_avg_write_latency` | — | PowerStore | `µs` | میانگین تأخیر نوشتن هر حجم به میکروثانیه. |
-| `powerstore_metricVolume_avg_read_iops` | — | PowerStore | `ops/s` | عملیات خواندن در ثانیه هر حجم. |
-| `powerstore_metricVolume_avg_write_iops` | — | PowerStore | `ops/s` | عملیات نوشتن در ثانیه هر حجم. |
-| `powerstore_metricVolume_avg_read_bandwidth` | — | PowerStore | `bytes/s` | بایت‌های خوانده‌شده در ثانیه از هر حجم. |
-| `powerstore_metricVolume_avg_write_bandwidth` | — | PowerStore | `bytes/s` | بایت‌های نوشته‌شده در ثانیه در هر حجم. |
+| `powerstore_metricvolume_avg_read_latency` | — | PowerStore | `µs` | میانگین تأخیر خواندن هر حجم به میکروثانیه. برای یافتن حجم کند بر اساس volume_id گروه‌بندی کنید، که نام حجم را در خود دارد. |
+| `powerstore_metricvolume_avg_write_latency` | — | PowerStore | `µs` | میانگین تأخیر نوشتن هر حجم به میکروثانیه. |
+| `powerstore_metricvolume_avg_read_iops` | — | PowerStore | `ops/s` | عملیات خواندن در ثانیه هر حجم. |
+| `powerstore_metricvolume_avg_write_iops` | — | PowerStore | `ops/s` | عملیات نوشتن در ثانیه هر حجم. |
+| `powerstore_metricvolume_avg_read_bandwidth` | — | PowerStore | `bytes/s` | بایت‌های خوانده‌شده در ثانیه از هر حجم. |
+| `powerstore_metricvolume_avg_write_bandwidth` | — | PowerStore | `bytes/s` | بایت‌های نوشته‌شده در ثانیه در هر حجم. |
 | `powerstore_volumegroup_logical_provisioned` | — | PowerStore | `bytes` | ظرفیت تأمین‌شده برای حجم‌های هر گروه حجم، به بایت. بر اساس name گروه‌بندی کنید. |
 | `powerstore_volumegroup_logical_used` | — | PowerStore | `bytes` | داده‌ای که میزبان‌ها در حجم‌های هر گروه حجم نوشته‌اند، به بایت، پیش از حذف داده‌های تکراری و فشرده‌سازی. |
-| `powerstore_metricVg_avg_read_latency` | — | PowerStore | `µs` | میانگین تأخیر خواندن در حجم‌های هر گروه حجم، به میکروثانیه. بر اساس volume_group_id گروه‌بندی کنید، که نام گروه را در خود دارد. |
-| `powerstore_metricVg_avg_write_latency` | — | PowerStore | `µs` | میانگین تأخیر نوشتن در حجم‌های هر گروه حجم، به میکروثانیه. |
-| `powerstore_metricVg_avg_total_iops` | — | PowerStore | `ops/s` | عملیات خواندن و نوشتن در ثانیه در حجم‌های هر گروه حجم. |
+| `powerstore_metricvg_avg_read_latency` | — | PowerStore | `µs` | میانگین تأخیر خواندن در حجم‌های هر گروه حجم، به میکروثانیه. بر اساس volume_group_id گروه‌بندی کنید، که نام گروه را در خود دارد. |
+| `powerstore_metricvg_avg_write_latency` | — | PowerStore | `µs` | میانگین تأخیر نوشتن در حجم‌های هر گروه حجم، به میکروثانیه. |
+| `powerstore_metricvg_avg_total_iops` | — | PowerStore | `ops/s` | عملیات خواندن و نوشتن در ثانیه در حجم‌های هر گروه حجم. |
 | `netapp_svm_new_status` | — | ONTAP | — | ۱ تا وقتی SVM در حال اجراست – بر پایه `svm` گروه‌بندی کنید |
 | `netapp_svm_labels` | `state=stopped`، `type=data` | ONTAP | — | یک سری به ازای هر SVM داده که متوقف شده است |
 | `netapp_volume_size_used_percent` | — | ONTAP | `%` | سهم فضای هر حجم که در حال استفاده است، آن‌طور که `volume show` گزارش می‌کند – بر پایه `volume` و `svm` گروه‌بندی کنید |
@@ -624,22 +624,22 @@ OneUptime در مجموع ۱۲۲ قالب دارد – ۱۲ قالب برای Fl
 | `purefa_network_interface_performance_errors` | `dimension=total_errors_per_sec` | FlashArray | `errors/s` | خطاها در ثانیه روی هر رابط Ethernet و Fibre Channel – خطاهای پایدار معمولاً یعنی کابل، ماژول نوری یا پورت سوئیچ خراب |
 | `purefb_hardware_health` | — | FlashBlade | — | سلامت هر قطعه سخت‌افزاری (bladeها، ماژول‌های fabric، منابع تغذیه، فن‌ها، ...): ۱ = سالم، ۲ = بی‌استفاده، ۰ = ناسالم. کمینه را به ازای هر `name` بگیرید |
 | `powerstore_hardware_node_state` | — | PowerStore | `count` | 1 تا وقتی گره یک دستگاه اختصاصی Healthy است، 0 در هر وضعیت دیگری که برچسب state آن نام می‌برد (Failed، Disconnected، Initializing...). بر اساس name و appliance_id گروه‌بندی کنید. |
-| `powerstore_hardware_Drive_state` | — | PowerStore | `count` | 1 تا وقتی یک درایو Healthy است، 0 وقتی خراب شده، برداشته شده یا آماده نیست. برای ایجاد یک حادثه به ازای هر درایو بر اساس name گروه‌بندی کنید. |
+| `powerstore_hardware_drive_state` | — | PowerStore | `count` | 1 تا وقتی یک درایو Healthy است، 0 وقتی خراب شده، برداشته شده یا آماده نیست. برای ایجاد یک حادثه به ازای هر درایو بر اساس name گروه‌بندی کنید. |
 | `powerstore_wear_metrics_by_drive` | — | PowerStore | `%` | سهم باقی‌مانده از دوام نوشتن هر درایو، به درصد. درایوی نزدیک 0 به پایان عمر خود نزدیک است: تعویض آن را برنامه‌ریزی کنید. |
-| `powerstore_hardware_Fan_state` | — | PowerStore | `count` | 1 تا وقتی ماژول فن یک گره Healthy است، 0 وقتی خراب شده یا برداشته شده است. |
-| `powerstore_hardware_Power_Supply_state` | — | PowerStore | `count` | 1 تا وقتی منبع تغذیه یک گره Healthy است، 0 وقتی خراب شده، برق ورودی را از دست داده یا قطع شده است. |
-| `powerstore_hardware_Battery_state` | — | PowerStore | `count` | 1 تا وقتی ماژول باتری پشتیبان یک گره Healthy است، 0 وقتی دچار خطا شده یا قطع شده است. |
+| `powerstore_hardware_fan_state` | — | PowerStore | `count` | 1 تا وقتی ماژول فن یک گره Healthy است، 0 وقتی خراب شده یا برداشته شده است. |
+| `powerstore_hardware_power_supply_state` | — | PowerStore | `count` | 1 تا وقتی منبع تغذیه یک گره Healthy است، 0 وقتی خراب شده، برق ورودی را از دست داده یا قطع شده است. |
+| `powerstore_hardware_battery_state` | — | PowerStore | `count` | 1 تا وقتی ماژول باتری پشتیبان یک گره Healthy است، 0 وقتی دچار خطا شده یا قطع شده است. |
 | `powerstore_fc_port_is_link_up` | — | PowerStore | `count` | 1 تا وقتی لینک یک پورت Fibre Channel برقرار است، 0 تا وقتی قطع است؛ پورتی که کابلی به آن وصل نیست همیشه قطع است. بر اساس fc_port_id گروه‌بندی کنید، که نام پورت را در خود دارد. |
 | `powerstore_eth_port_is_link_up` | — | PowerStore | `count` | 1 تا وقتی لینک یک پورت Ethernet برقرار است، 0 تا وقتی قطع است. بر اساس eth_port_id گروه‌بندی کنید، که نام پورت را در خود دارد. |
-| `powerstore_metricFcPort_avg_read_latency` | — | PowerStore | `µs` | میانگین تأخیر یک خواندن از طریق هر پورت Fibre Channel، به میکروثانیه. |
-| `powerstore_metricFcPort_avg_write_latency` | — | PowerStore | `µs` | میانگین تأخیر یک نوشتن از طریق هر پورت Fibre Channel، به میکروثانیه. |
-| `powerstore_metricFcPort_avg_total_iops` | — | PowerStore | `ops/s` | عملیات خواندن و نوشتن در ثانیه از طریق هر پورت Fibre Channel. |
-| `powerstore_metricFcPort_avg_total_bandwidth` | — | PowerStore | `bytes/s` | بایت‌های خوانده و نوشته‌شده در ثانیه از طریق هر پورت Fibre Channel. |
-| `powerstore_metricFcPort_avg_invalid_crc_count_ps` | — | PowerStore | `errors/s` | فریم‌های دریافت‌شده با CRC نامعتبر در ثانیه روی هر پورت Fibre Channel. خطاهای پایدار معمولاً یعنی کابل، ماژول نوری یا پورت سوئیچ معیوب است. |
-| `powerstore_metricFcPort_avg_link_failure_count_ps` | — | PowerStore | `errors/s` | خرابی‌های لینک در ثانیه روی هر پورت Fibre Channel. هر کدام ارزش بررسی کابل، ماژول نوری و سوئیچ پورت را دارد. |
-| `powerstore_metricEthPort_avg_bytes_rx_ps` | — | PowerStore | `bytes/s` | بایت‌های دریافت‌شده در ثانیه روی هر پورت Ethernet. |
-| `powerstore_metricEthPort_avg_bytes_tx_ps` | — | PowerStore | `bytes/s` | بایت‌های ارسال‌شده در ثانیه روی هر پورت Ethernet. |
-| `powerstore_metricEthPort_avg_pkt_rx_crc_error_ps` | — | PowerStore | `errors/s` | بسته‌های دریافت‌شده با خطای CRC در ثانیه روی هر پورت Ethernet. خطاهای پایدار معمولاً یعنی کابل، ماژول نوری یا پورت سوئیچ معیوب است. |
+| `powerstore_metricfcport_avg_read_latency` | — | PowerStore | `µs` | میانگین تأخیر یک خواندن از طریق هر پورت Fibre Channel، به میکروثانیه. |
+| `powerstore_metricfcport_avg_write_latency` | — | PowerStore | `µs` | میانگین تأخیر یک نوشتن از طریق هر پورت Fibre Channel، به میکروثانیه. |
+| `powerstore_metricfcport_avg_total_iops` | — | PowerStore | `ops/s` | عملیات خواندن و نوشتن در ثانیه از طریق هر پورت Fibre Channel. |
+| `powerstore_metricfcport_avg_total_bandwidth` | — | PowerStore | `bytes/s` | بایت‌های خوانده و نوشته‌شده در ثانیه از طریق هر پورت Fibre Channel. |
+| `powerstore_metricfcport_avg_invalid_crc_count_ps` | — | PowerStore | `errors/s` | فریم‌های دریافت‌شده با CRC نامعتبر در ثانیه روی هر پورت Fibre Channel. خطاهای پایدار معمولاً یعنی کابل، ماژول نوری یا پورت سوئیچ معیوب است. |
+| `powerstore_metricfcport_avg_link_failure_count_ps` | — | PowerStore | `errors/s` | خرابی‌های لینک در ثانیه روی هر پورت Fibre Channel. هر کدام ارزش بررسی کابل، ماژول نوری و سوئیچ پورت را دارد. |
+| `powerstore_metricethport_avg_bytes_rx_ps` | — | PowerStore | `bytes/s` | بایت‌های دریافت‌شده در ثانیه روی هر پورت Ethernet. |
+| `powerstore_metricethport_avg_bytes_tx_ps` | — | PowerStore | `bytes/s` | بایت‌های ارسال‌شده در ثانیه روی هر پورت Ethernet. |
+| `powerstore_metricethport_avg_pkt_rx_crc_error_ps` | — | PowerStore | `errors/s` | بسته‌های دریافت‌شده با خطای CRC در ثانیه روی هر پورت Ethernet. خطاهای پایدار معمولاً یعنی کابل، ماژول نوری یا پورت سوئیچ معیوب است. |
 | `netapp_node_new_status` | — | ONTAP | — | ۱ تا وقتی ONTAP گره را سالم گزارش می‌کند – بر پایه `node` گروه‌بندی کنید |
 | `netapp_node_avg_processor_busy` | — | ONTAP | `%` | پردازنده‌های هر گره چقدر مشغول‌اند |
 | `netapp_node_failed_fan` | — | ONTAP | `count` | فن‌های خراب هر گره |
@@ -707,16 +707,16 @@ OneUptime در مجموع ۱۲۲ قالب دارد – ۱۲ قالب برای Fl
 | `purefb_file_systems_space_bytes` | `space=total_physical` | FlashBlade | `bytes` | فضای فیزیکی که هر سیستم فایل مصرف می‌کند |
 | `purefb_file_systems_space_bytes` | `space=available_ratio` | FlashBlade | `ratio` | سهمی از اندازه تأمین‌شده هر سیستم فایل که هنوز در دسترس است، از ۰ تا ۱ – نزدیک ۰ یعنی در آستانه پر کردن سهمیه‌اش است |
 | `powerstore_nas_server_operational_status` | — | PowerStore | `count` | 1 تا وقتی یک سرور NAS در وضعیت Started است، 0 تا وقتی Stopped، Starting، Stopping، failover‌شده یا Degraded (در حال کار بدون گره پشتیبانش) است. بر اساس name گروه‌بندی کنید. |
-| `powerstore_metricNas_avg_read_latency` | — | PowerStore | `µs` | میانگین تأخیر یک خواندن که هر سرور NAS پاسخ می‌دهد، به میکروثانیه. بر اساس nas_id گروه‌بندی کنید، که نام سرور را در خود دارد. |
-| `powerstore_metricNas_avg_write_latency` | — | PowerStore | `µs` | میانگین تأخیر یک نوشتن که هر سرور NAS پاسخ می‌دهد، به میکروثانیه. |
-| `powerstore_metricNas_avg_total_iops` | — | PowerStore | `ops/s` | عملیات خواندن و نوشتن در ثانیه که هر سرور NAS پاسخ می‌دهد. |
+| `powerstore_metricnas_avg_read_latency` | — | PowerStore | `µs` | میانگین تأخیر یک خواندن که هر سرور NAS پاسخ می‌دهد، به میکروثانیه. بر اساس nas_id گروه‌بندی کنید، که نام سرور را در خود دارد. |
+| `powerstore_metricnas_avg_write_latency` | — | PowerStore | `µs` | میانگین تأخیر یک نوشتن که هر سرور NAS پاسخ می‌دهد، به میکروثانیه. |
+| `powerstore_metricnas_avg_total_iops` | — | PowerStore | `ops/s` | عملیات خواندن و نوشتن در ثانیه که هر سرور NAS پاسخ می‌دهد. |
 | `powerstore_filesystem_logical_used_percent` | — | PowerStore | `%` | سهم مصرف‌شده از اندازه هر سامانه فایل، به درصد: مصرف منطقی آن تقسیم بر اندازه تأمین‌شده آن. بر اساس name گروه‌بندی کنید. |
 | `powerstore_filesystem_logical_provisioned` | — | PowerStore | `bytes` | اندازه هر سامانه فایل از دید کلاینت‌ها، به بایت. |
 | `powerstore_filesystem_logical_used` | — | PowerStore | `bytes` | داده‌ای که کلاینت‌ها در هر سامانه فایل نوشته‌اند، به بایت. |
-| `powerstore_metricFilesystem_avg_read_latency` | — | PowerStore | `µs` | میانگین تأخیر یک خواندن از هر سامانه فایل، به میکروثانیه. بر اساس name گروه‌بندی کنید. |
-| `powerstore_metricFilesystem_avg_write_latency` | — | PowerStore | `µs` | میانگین تأخیر یک نوشتن در هر سامانه فایل، به میکروثانیه. |
-| `powerstore_metricFilesystem_avg_read_iops` | — | PowerStore | `ops/s` | عملیات خواندن در ثانیه هر سامانه فایل. |
-| `powerstore_metricFilesystem_avg_write_iops` | — | PowerStore | `ops/s` | عملیات نوشتن در ثانیه هر سامانه فایل. |
+| `powerstore_metricfilesystem_avg_read_latency` | — | PowerStore | `µs` | میانگین تأخیر یک خواندن از هر سامانه فایل، به میکروثانیه. بر اساس name گروه‌بندی کنید. |
+| `powerstore_metricfilesystem_avg_write_latency` | — | PowerStore | `µs` | میانگین تأخیر یک نوشتن در هر سامانه فایل، به میکروثانیه. |
+| `powerstore_metricfilesystem_avg_read_iops` | — | PowerStore | `ops/s` | عملیات خواندن در ثانیه هر سامانه فایل. |
+| `powerstore_metricfilesystem_avg_write_iops` | — | PowerStore | `ops/s` | عملیات نوشتن در ثانیه هر سامانه فایل. |
 
 ### باکت‌ها
 

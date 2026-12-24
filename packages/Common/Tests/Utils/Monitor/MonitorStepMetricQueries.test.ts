@@ -638,6 +638,39 @@ describe("the step's queries as the monitor reads them", () => {
     expect(reads.telemetryServiceIds).toEqual([]);
   });
 
+  test("a metric is read by the name it is stored under, whatever case the step names it in", () => {
+    const read: (metricName: string) => MetricQueryConfigData = (
+      metricName: string,
+    ): MetricQueryConfigData => {
+      return MonitorStepMetricQueries.getReads({
+        monitorType: MonitorType.StorageArray,
+        monitorStep: stepOf({
+          stepKey: "storageArrayMonitor",
+          settings: {
+            storageSystem: StorageSystem.DellPowerStore,
+            resourceFilters: { componentName: "Drive_0_0_7" },
+          },
+          queryConfigs: [queryOf({ metricName })],
+        }),
+      })!.queryConfigs[0]!;
+    };
+
+    // As Dell's exporter writes it, which a monitor saved earlier holds.
+    expect(read("powerstore_hardware_Drive_state")).toEqual(
+      read("powerstore_hardware_drive_state"),
+    );
+    expect(
+      read("powerstore_hardware_Drive_state").metricQueryData.filterData,
+    ).toMatchObject({
+      metricName: "powerstore_hardware_drive_state",
+      attributes: { name: "Drive_0_0_7" },
+    });
+    // What a monitor's script captures is stored as the script names it.
+    expect(
+      read("custom.monitor.checkoutLatency").metricQueryData.filterData,
+    ).toMatchObject({ metricName: "custom.monitor.checkoutLatency" });
+  });
+
   test("a query read with nothing carries no attributes at all", () => {
     const reads: MonitorStepMetricReads = MonitorStepMetricQueries.getReads({
       monitorType: MonitorType.Metrics,
