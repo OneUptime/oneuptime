@@ -190,13 +190,10 @@ pub(super) async fn build_pinned_oauth_client(
     let validated = policy
         .validate_url_and_ips(raw_url, &resolved_ips)
         .map_err(|e| EmailError::OAuth(format!("token URL blocked by SSRF policy: {e}")))?;
-    let mut builder = trusting_process_roots(Client::builder())
+    let builder = trusting_process_roots(Client::builder())
         .redirect(redirect::Policy::none())
         .timeout(timeout);
-    if let Some(Host::Domain(domain)) = validated.host() {
-        builder = builder.dns_resolver(Arc::new(PinnedDnsResolver::new(domain, resolved_ips)));
-    }
-    let client = builder
+    let client = pinned_client(builder, &validated, resolved_ips)
         .build()
         .map_err(|e| EmailError::OAuth(format!("failed to build OAuth HTTP client: {e}")))?;
     Ok((validated, client))

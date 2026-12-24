@@ -1,27 +1,24 @@
-//! A push relay's `410` and `422` count as Expo's word about the push only in the shape
-//! the relay gives them (Node `Common/Server/Services/PushNotificationService.ts`
-//! `isRelayDeviceNotRegisteredAnswer`, `getRelayExpoRefusal`): the same status from a
+//! What a push relay answers a push with, and what is made of it (Node
+//! `Common/Server/Services/PushNotificationService.ts` `sendViaRelay`,
+//! `isRelayDeviceNotRegisteredAnswer`, `getRelayExpoRefusal`). A `410` and a `422` count as
+//! Expo's word about the push only in the shape the relay gives them: the same status from a
 //! proxy, or from a relay URL pointed somewhere else, says nothing about the device.
 use crate::support::{Answer, FakeServer};
 use ou_notifications::{
-    ExpoPlatform, ExpoPushClient, ExpoPushTarget, ExpoRelayOutcome, MessagingError,
-    PushDeliveryLevel,
+    ExpoPlatform, ExpoPushClient, ExpoPushTarget, ExpoPushTicket, MessagingError, PushDeliveryLevel,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
-async fn relay_answering(
-    status: u16,
-    body: &Value,
-) -> Result<Result<ExpoRelayOutcome, MessagingError>, Box<dyn std::error::Error>> {
+type Outcome = Result<Vec<ExpoPushTicket>, MessagingError>;
+
+async fn relay_answering(status: u16, body: &Value) -> Result<Outcome, Box<dyn std::error::Error>> {
     relay_answering_with(Answer::json(status, body)).await
 }
 
-async fn relay_answering_with(
-    answer: Answer,
-) -> Result<Result<ExpoRelayOutcome, MessagingError>, Box<dyn std::error::Error>> {
+async fn relay_answering_with(answer: Answer) -> Result<Outcome, Box<dyn std::error::Error>> {
     let server = FakeServer::start(vec![answer]).await?;
-    let client = ExpoPushClient::new(&server.base, &server.base, None);
+    let client = ExpoPushClient::through_relay(&server.base, &server.base);
     Ok(client
         .send_batch(&[ExpoPushTarget {
             to: "ExponentPushToken[abc]".to_owned(),
@@ -38,12 +35,20 @@ async fn relay_answering_with(
         .await)
 }
 
-fn is_relay_error(outcome: &Result<ExpoRelayOutcome, MessagingError>, status: u16) -> bool {
+fn is_relay_error(outcome: &Outcome, status: u16) -> bool {
     matches!(
         outcome,
         Err(MessagingError::Provider { provider, status_code, .. })
-            if provider == "ExpoPush" && *status_code == status
+            if provider == "The push relay" && *status_code == status
     )
+}
+
+/// Expo's code in the one ticket of `outcome`, when Expo refused the push.
+fn refusal_code(outcome: &Outcome) -> Option<&str> {
+    match outcome.as_deref() {
+        Ok([ticket]) if ticket.status == "error" => ticket.error_code.as_deref().or(Some("")),
+        _ => None,
+    }
 }
 
 #[tokio::test]
@@ -53,7 +58,7 @@ async fn gone_needs_expos_device_not_registered() -> Result<(), Box<dyn std::err
         &json!({ "message": "gone", "details": { "error": "DeviceNotRegistered" } }),
     )
     .await?;
-    assert!(matches!(gone, Ok(ExpoRelayOutcome::GoneDeactivate(_))));
+    assert_eq!(refusal_code(&gone), Some("DeviceNotRegistered"));
     Ok(())
 }
 
@@ -78,15 +83,15 @@ async fn any_other_410_is_a_relay_error_and_the_device_is_kept(
 
 #[tokio::test]
 async fn expos_refusal_needs_its_message_and_details() -> Result<(), Box<dyn std::error::Error>> {
-    for body in [
-        json!({ "message": "Message too big", "details": { "error": "MessageTooBig" } }),
-        json!({ "message": "Expo refused it", "details": {} }),
+    for (body, code) in [
+        (
+            json!({ "message": "Message too big", "details": { "error": "MessageTooBig" } }),
+            "MessageTooBig",
+        ),
+        (json!({ "message": "Expo refused it", "details": {} }), ""),
     ] {
         let outcome = relay_answering(422, &body).await?;
-        assert!(
-            matches!(outcome, Ok(ExpoRelayOutcome::InvalidPayload(_))),
-            "{body}"
-        );
+        assert_eq!(refusal_code(&outcome), Some(code), "{body}: {outcome:?}");
     }
     Ok(())
 }
@@ -105,6 +110,40 @@ async fn any_other_422_is_a_relay_error() -> Result<(), Box<dyn std::error::Erro
     ] {
         let outcome = relay_answering(422, &body).await?;
         assert!(is_relay_error(&outcome, 422), "{body}: {outcome:?}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_accepted_answer_that_is_no_relays_is_an_error() -> Result<(), Box<dyn std::error::Error>>
+{
+    // PUSH_NOTIFICATION_RELAY_URL pointed at a web page: no push went anywhere.
+    for answer in [
+        Answer::new(200, "<html>Welcome</html>"),
+        Answer::json(200, &json!(["ok"])),
+        Answer::new(200, ""),
+    ] {
+        let outcome = relay_answering_with(answer).await?;
+        assert!(is_relay_error(&outcome, 200), "{outcome:?}");
+        let words = outcome.err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(words.contains("PUSH_NOTIFICATION_RELAY_URL"), "{words}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_receipt_id_is_kept_only_in_expos_form() -> Result<(), Box<dyn std::error::Error>> {
+    for (receipt_id, kept) in [
+        (json!("6e3c1a2b-4d5f"), Some("6e3c1a2b-4d5f")),
+        (json!(""), None),
+        (json!("a b"), None),
+        (json!(7), None),
+        (Value::Null, None),
+    ] {
+        let answer = json!({ "success": true, "receiptId": receipt_id });
+        let tickets = relay_answering(200, &answer).await??;
+        assert_eq!(tickets[0].status, "ok");
+        assert_eq!(tickets[0].id.as_deref(), kept, "{answer}");
     }
     Ok(())
 }

@@ -3,8 +3,7 @@
 //! them out: replaced with `[push token]`, in time in line with the text (#7291).
 use crate::support::{Answer, FakeServer};
 use ou_notifications::{
-    scrub_expo_push_tokens, ExpoPlatform, ExpoPushClient, ExpoPushTarget, ExpoRelayOutcome,
-    PushDeliveryLevel,
+    scrub_expo_push_tokens, ExpoPlatform, ExpoPushClient, ExpoPushTarget, PushDeliveryLevel,
 };
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -94,10 +93,7 @@ async fn expos_words_name_no_token_and_its_receipt_ids_are_kept(
         category_id: None,
         data: BTreeMap::new(),
     };
-    let ExpoRelayOutcome::Tickets(tickets) = client.send_batch(&[target.clone(), target]).await?
-    else {
-        return Err("tickets".into());
-    };
+    let tickets = client.send_batch(&[target.clone(), target]).await?;
     assert_eq!(
         tickets[0].id.as_deref(),
         Some("0f0e0d0c-0b0a-4000-8000-000000000001")

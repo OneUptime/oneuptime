@@ -44,7 +44,7 @@ pub(super) use ou_delivery_ledger::{
     count_failed_before_send, count_not_sent, DeliveryChannel, DeliveryConfig, DeliveryDestination,
     DeliveryDispatch, DeliveryOutcome, DeliveryProvider,
 };
-pub(super) use ou_http_kit::{trusting_process_roots, PinnedDnsResolver, SsrfPolicy};
+pub(super) use ou_http_kit::{pinned_client, trusting_process_roots, SsrfPolicy};
 pub(super) use ou_markdown::{
     fit_text_to_length, is_teams_inline_image_supported, neutralize_chat_control_sequences,
     ChatInlineImages, ChatMarkdownPiece, FeedMarkdown, MarkdownArg, MicrosoftTeamsMessageSize,

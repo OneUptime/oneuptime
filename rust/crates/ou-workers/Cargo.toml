@@ -62,6 +62,8 @@ http.workspace = true
 http-body-util.workspace = true
 ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
+# An outbound proxy, and tests run again in a child process behind it.
+ou-http-kit = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 # The certificates the served-certificate job reads are made as its tests run,
 # and served by a TLS server of the test's own.

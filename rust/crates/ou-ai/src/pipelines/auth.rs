@@ -9,7 +9,6 @@ use axum::extract::FromRequestParts;
 use axum::http::{HeaderMap, HeaderName};
 use ou_base_api::{resolve_caller, AuthRequestInput};
 use ou_db_pg::{InteractionProps, UserType};
-use ou_http_kit::PinnedDnsResolver;
 use ou_security::{ComponentKeyKind, WrongKeyRefusal};
 use ou_telemetry::exception::sha256_hex;
 use serde_json::{Map, Value};
@@ -520,8 +519,8 @@ pub(super) fn authorize_agent_run(
     Ok(())
 }
 
-/// Performs real DNS resolution and SSRF policy validation (`SsrfPolicy` +
-/// `PinnedDnsResolver`) on an external MCP server or LLM provider URL, blocking
+/// Performs real DNS resolution and SSRF policy validation (`SsrfPolicy`) on
+/// an external MCP server or LLM provider URL, blocking
 /// loopback, link-local, metadata, and (unless `allow_private` is authorized)
 /// RFC 1918 private addresses.
 pub(super) async fn validate_ssrf_url(
@@ -529,7 +528,7 @@ pub(super) async fn validate_ssrf_url(
     raw_url: &str,
     allow_private: bool,
     label: &str,
-) -> Result<PinnedDnsResolver, AiError> {
+) -> Result<(), AiError> {
     let policy = build_llm_ssrf_policy(allow_private, Vec::new());
     let parsed =
         Url::parse(raw_url).map_err(|e| AiError::BadData(format!("{label} blocked: {e}")))?;
@@ -571,5 +570,5 @@ pub(super) async fn validate_ssrf_url(
                 scrub_internal_addresses(&e.to_string())
             ))
         })?;
-    Ok(PinnedDnsResolver::new(bare_host, resolved_ips))
+    Ok(())
 }

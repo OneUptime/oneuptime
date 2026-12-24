@@ -25,7 +25,7 @@ use hmac::{Hmac, Mac as HmacMac};
 use http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use md5::{Digest as Md5Digest, Md5};
 use ou_http_kit::{
-    classify_ip, is_forbidden_hostname, is_private_hostname, AddressTier, PinnedDnsResolver,
+    classify_ip, is_forbidden_hostname, is_private_hostname, pinned_client_direct, AddressTier,
     SsrfError, SsrfPolicy,
 };
 use parking_lot::Mutex;
@@ -726,10 +726,7 @@ impl PinnedRequest {
                 })?);
             }
         } else if !addresses.is_empty() && bare_host.parse::<IpAddr>().is_err() {
-            builder = builder.dns_resolver(Arc::new(PinnedDnsResolver::new(
-                bare_host.clone(),
-                addresses.to_vec(),
-            )));
+            builder = pinned_client_direct(builder, &bare_host, addresses.to_vec());
         }
         let client = builder
             .build()

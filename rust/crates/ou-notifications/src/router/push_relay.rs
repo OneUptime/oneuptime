@@ -13,7 +13,8 @@ use super::answers::{
 };
 use super::NotificationRouterState;
 use crate::messaging_push::{
-    is_push_address, scrub_expo_push_tokens, ExpoPushClient, EXPO_DEVICE_NOT_REGISTERED,
+    is_expo_push_receipt_id, is_expo_push_token, is_push_address, scrub_expo_push_tokens,
+    ExpoPushClient, EXPO_DEVICE_NOT_REGISTERED, EXPO_DEVICE_NOT_REGISTERED_EXPLANATION,
     PUSH_TOKEN_MARKER,
 };
 use crate::rules::is_js_truthy;
@@ -96,12 +97,6 @@ const PUSH_NOTIFICATION_CATEGORIES: [&str; 3] =
 /// The most receipt ids one request asks for: Expo's own chunk size
 /// (`MAX_EXPO_PUSH_RECEIPT_IDS_PER_REQUEST`).
 pub const MAX_EXPO_PUSH_RECEIPT_IDS_PER_REQUEST: usize = 300;
-
-/// The words the relay answers a gone device's push with
-/// (`PushNotificationService.getRelayDeviceNotRegisteredAnswer`). A sender stops pushing
-/// to the token only on a `410` whose `details.error` says `DeviceNotRegistered`
-/// (`isRelayDeviceNotRegisteredAnswer`).
-const EXPO_DEVICE_NOT_REGISTERED_EXPLANATION: &str = "Expo says this device is no longer registered for push notifications (DeviceNotRegistered): the mobile app was removed from it, or its push token is no longer valid.";
 
 /// One key's requests in its window.
 #[derive(Debug, Clone, Copy)]
@@ -509,29 +504,6 @@ fn rate_limited() -> Response {
 
 fn bad_data(message: &str, request_id: &str) -> Response {
     exception_answer(ExceptionCode::BadDataException, message, request_id)
-}
-
-/// Expo's push token forms (`Expo.isExpoPushToken`): `ExponentPushToken[...]`,
-/// `ExpoPushToken[...]`, or the bare 8-4-4-4-12 form of letters and digits.
-fn is_expo_push_token(token: &str) -> bool {
-    let bracketed = (token.starts_with("ExponentPushToken[")
-        || token.starts_with("ExpoPushToken["))
-        && token.ends_with(']');
-    let bare = token.len() == 36
-        && token.bytes().enumerate().all(|(at, byte)| {
-            if matches!(at, 8 | 13 | 18 | 23) {
-                byte == b'-'
-            } else {
-                byte.is_ascii_alphanumeric()
-            }
-        });
-    bracketed || bare
-}
-
-/// A receipt id the relay answers its sends with, or reads back
-/// (`PushNotificationService.isExpoPushReceiptId`): 1 to 128 letters, digits or dashes.
-fn is_expo_push_receipt_id(id: &str) -> bool {
-    (1..=128).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
 /// The relay's `sound` (`parseRelaySound`): absent is `None`, which the relay sends as

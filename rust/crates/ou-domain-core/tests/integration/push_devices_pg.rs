@@ -262,7 +262,7 @@ async fn a_test_notification_goes_out_as_a_page_would() -> TestResult {
         .await?,
     )?;
     let uri = format!("/api/user-push/{phone}/test-notification");
-    let sent = json!({ "data": [{ "status": "ok", "id": "ticket" }] });
+    let sent = json!({ "success": true, "receiptId": "receipt" });
     relay.answer("/send", StatusCode::OK, sent);
 
     let (status, reply) = scene.ask(&olive, Method::POST, &uri, None).await?;
@@ -277,7 +277,7 @@ async fn a_test_notification_goes_out_as_a_page_would() -> TestResult {
     );
     let asked = relay.take_asked();
     assert_eq!(asked.len(), 1);
-    let message = asked[0].json()[0].clone();
+    let message = asked[0].json();
     assert_eq!(message["to"], token);
     assert_eq!(message["title"], "Test Notification from OneUptime");
     assert_eq!(message["sound"], "default");
@@ -296,7 +296,7 @@ async fn a_test_notification_goes_out_as_a_page_would() -> TestResult {
     let (status, reply) = scene.ask(&olive, Method::POST, &uri, None).await?;
     assert_eq!(status, StatusCode::OK, "{reply}");
     assert_eq!(reply["isCriticalAlert"], true);
-    let message = relay.take_asked()[0].json()[0].clone();
+    let message = relay.take_asked()[0].json();
     assert_eq!(message["title"], "Test Critical Alert from OneUptime");
     assert_eq!(message["interruptionLevel"], "critical");
     assert_eq!(message["sound"]["critical"], true);
@@ -324,12 +324,11 @@ async fn a_test_notification_goes_out_as_a_page_would() -> TestResult {
     // phone comes back.
     relay.answer(
         "/send",
-        StatusCode::OK,
-        json!({ "data": [{
-            "status": "error",
+        StatusCode::GONE,
+        json!({
             "message": "The recipient device is not registered with FCM.",
             "details": { "error": "DeviceNotRegistered" }
-        }] }),
+        }),
     );
     let (status, reply) = scene.ask(&olive, Method::POST, &uri, None).await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);

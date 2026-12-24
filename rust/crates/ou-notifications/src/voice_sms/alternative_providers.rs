@@ -21,7 +21,7 @@ use crate::smpp_snpp::{
 use base64::engine::general_purpose::STANDARD;
 use chrono::{SecondsFormat, Utc};
 use http::{HeaderName, StatusCode};
-use ou_http_kit::{trusting_only, trusting_process_roots, PinnedDnsResolver, SsrfPolicy};
+use ou_http_kit::{pinned_client, trusting_only, trusting_process_roots, SsrfPolicy};
 use ou_markdown::{fit_text_to_length, MAX_SMS_LENGTH, TRUNCATED_TEXT_NOTE_PLAIN};
 use ou_runtime::job_places::WaitsOutside;
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
@@ -33,7 +33,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 use subtle::ConstantTimeEq;
-use url::{Host, Position, Url};
+use url::{Position, Url};
 use uuid::Uuid;
 
 // ============================================================================
@@ -356,13 +356,7 @@ async fn client_for(
         }
     };
     let builder = builder.redirect(redirect::Policy::none()).timeout(timeout);
-    let builder = match url.host() {
-        Some(Host::Domain(name)) => {
-            builder.dns_resolver(Arc::new(PinnedDnsResolver::new(name, addresses)))
-        }
-        _ => builder,
-    };
-    builder
+    pinned_client(builder, &url, addresses)
         .build()
         .map_err(|error| request_error(provider_name(cfg.kind, is_call), error))
 }

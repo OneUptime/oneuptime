@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::redis_semaphore::{HeldLock, LockRequest, Semaphore, SemaphoreError};
-use ou_http_kit::ssrf::{PinnedDnsResolver, SsrfPolicy};
+use ou_http_kit::ssrf::{pinned_client, SsrfPolicy};
 use serde_json::{Map, Value};
 use sqlx::pool::PoolConnection;
 use sqlx::{PgPool, Postgres, Row};
@@ -934,16 +934,12 @@ impl UnifiedVideoCallTokenStore {
             let validated = policy
                 .validate_url_and_ips(url, &ips)
                 .map_err(|err| VideoCallTokenError::Network(err.to_string()))?;
-            if let Some(url::Host::Domain(domain)) = validated.host() {
-                ou_http_kit::trusting_process_roots(reqwest::Client::builder())
-                    .redirect(reqwest::redirect::Policy::none())
-                    .timeout(VIDEO_CALL_HTTP_TIMEOUT)
-                    .dns_resolver(std::sync::Arc::new(PinnedDnsResolver::new(domain, ips)))
-                    .build()
-                    .map_err(|e| VideoCallTokenError::Network(e.to_string()))?
-            } else {
-                http_client().map_err(VideoCallTokenError::Network)?
-            }
+            let builder = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(VIDEO_CALL_HTTP_TIMEOUT);
+            pinned_client(builder, &validated, ips)
+                .build()
+                .map_err(|e| VideoCallTokenError::Network(e.to_string()))?
         } else {
             http_client().map_err(VideoCallTokenError::Network)?
         };
@@ -1572,10 +1568,39 @@ mod token_store_unit_tests {
     use axum::routing::any;
     use axum::Router;
     use ou_http_kit::ssrf::AllowlistEntry;
+    use ou_http_kit::testing::{is_behind_a_proxy, run_behind_a_proxy, TestError};
     use serde_json::json;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn a_token_is_renewed_through_a_proxy_named_by_its_host_name() -> Result<(), TestError> {
+        if is_behind_a_proxy() {
+            let policy = SsrfPolicy {
+                allowlist: AllowlistEntry::parse("localhost").into_iter().collect(),
+                ..SsrfPolicy::default()
+            };
+            let endpoints = VideoCallProviderEndpoints::default();
+            UnifiedVideoCallTokenStore::new(endpoints, "secret", None)
+                .with_ssrf_policy(policy)
+                .send_token_post(
+                    "http://localhost:8092/token",
+                    None,
+                    &[("grant_type", "refresh_token")],
+                    "Zoom token refresh",
+                )
+                .await?;
+            return Ok(());
+        }
+        let asked = run_behind_a_proxy(
+            "video_calls::token_store::token_store_unit_tests::a_token_is_renewed_through_a_proxy_named_by_its_host_name",
+            "",
+        )
+        .await?;
+        assert_eq!(asked, ["POST http://localhost:8092/token"]);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn token_store_helpers_missing_tokens_lock_timeout_and_idle_failure(

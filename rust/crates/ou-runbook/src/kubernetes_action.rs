@@ -13,13 +13,12 @@
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{SecondsFormat, Utc};
 use ou_http_kit::{
     certificate_name_mismatch, node_dial_order, node_tls_config_trusting, node_tls_config_with,
-    unanswered_reason, CertificateCheck, PinnedDnsResolver, ProxyConfig, TrustRoots,
+    pinned_client_direct, unanswered_reason, CertificateCheck, ProxyConfig, TrustRoots,
 };
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use serde_json::Value;
@@ -205,18 +204,17 @@ async fn patch(workload: &Workload<'_>, url: &str, body: String) -> Result<(), S
         Err(_) => look_up(host, port).await?,
     };
     let dialled = node_dial_order(&addresses, port);
-    let mut builder = reqwest::Client::builder()
+    let builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
-        .use_preconfigured_tls(tls)
-        .dns_resolver(Arc::new(PinnedDnsResolver::new(host, addresses)));
+        .use_preconfigured_tls(tls);
+    let mut builder = pinned_client_direct(builder, host, addresses);
     if workload.timeout_ms > 0 {
         let quiet = Duration::from_millis(workload.timeout_ms);
         builder = builder.connect_timeout(quiet).read_timeout(quiet);
     }
-    builder = match proxy.and_then(|proxy| reqwest::Proxy::all(proxy.as_str()).ok()) {
-        Some(proxy) => builder.proxy(proxy),
-        None => builder.no_proxy(),
-    };
+    if let Some(proxy) = proxy.and_then(|proxy| reqwest::Proxy::all(proxy.as_str()).ok()) {
+        builder = builder.proxy(proxy);
+    }
     let failed = |error: reqwest::Error| request_failure(&error, &dialled, workload.timeout_ms);
     let client = builder.build().map_err(failed)?;
     let mut response = client

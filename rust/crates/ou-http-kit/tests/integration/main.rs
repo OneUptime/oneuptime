@@ -4,6 +4,7 @@ mod app_clients_trust_process_roots;
 mod certificate_codes;
 mod cluster_key_answer;
 mod egress;
+mod pinned_clients;
 mod pinned_request_errors;
 mod pinned_request_proxy;
 mod process_roots;

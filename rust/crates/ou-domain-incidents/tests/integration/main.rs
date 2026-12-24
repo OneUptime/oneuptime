@@ -7,6 +7,7 @@ mod audit5_regressions_pg;
 mod audit_p1_oncall_16126_pg;
 mod call_transcript_providers;
 mod call_transcripts_pg;
+mod calls_to_schedules_pg;
 mod concurrency_locks_pg;
 mod dashboard_feeds_notes_deletes_pg;
 mod epic_14394_oncall_regressions;

@@ -36,8 +36,8 @@ pub use proxy::{format_proxy_tunnel_refusal, ProxyConfig};
 pub use request_host::{normalize_request_host, request_host};
 pub use ssrf::{
     classify_ip, classify_ip_with_k8s_host, classify_ipv4, classify_ipv6, is_forbidden_hostname,
-    is_private_hostname, AddressTier, AllowlistEntry, PinnedDnsResolver, SsrfError, SsrfPolicy,
-    WEBHOOK_PRIVATE_NETWORK_HINT,
+    is_private_hostname, pinned_client, pinned_client_direct, AddressTier, AllowlistEntry,
+    SsrfError, SsrfPolicy, WEBHOOK_PRIVATE_NETWORK_HINT,
 };
 pub use tls::{
     node_tls_config, node_tls_config_reading, node_tls_config_trusting, node_tls_config_with,
@@ -734,12 +734,20 @@ mod tests {
             Err(HttpClientError::ResponseTooLarge { .. })
         ));
 
-        // 4. PinnedDnsResolver rejects unexpected hostnames
-        use reqwest::dns::Resolve as _;
-        let resolver =
-            PinnedDnsResolver::new("allowed.test", vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
-        let wrong_name: reqwest::dns::Name = "evil.test".parse()?;
-        assert!(resolver.resolve(wrong_name).await.is_err());
+        // 4. A client that takes no proxy finds the name it is pinned to and no other.
+        let pinned = pinned_client_direct(
+            trusting_process_roots(reqwest::Client::builder()),
+            "allowed.test",
+            vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+        )
+        .build()?;
+        let answered = pinned.get(format!("http://allowed.test:{port}/large"));
+        assert!(answered.send().await.is_ok());
+        let wrong_name = pinned.get(format!("http://evil.test:{port}/large"));
+        assert!(wrong_name
+            .send()
+            .await
+            .is_err_and(|error| error.is_connect()));
 
         // 5. Additional edge coverage: RetryConfig::default, 503 without Retry-After (backoff),
         // chunked body exceeding max_response_bytes, transport error, IPv6 classify_ip,

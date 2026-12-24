@@ -68,8 +68,12 @@ ou-db-pg = { workspace = true, features = ["testing"] }
 # A monitor's status is changed through its hooks, which that crate has.
 ou-domain-core = { version = "18.8.0", path = "../ou-domain-core" }
 ou-domain-incidents = { path = ".", features = ["testing"] }
+# An outbound proxy, and tests run again in a child process behind it.
+ou-http-kit = { workspace = true, features = ["testing"] }
 ou-jobs.workspace = true
 # A monitor's incidents and alerts are created as the server creates them: by its evaluator.
 ou-monitor.workspace = true
+# The routes a call to a schedule comes in through.
+ou-notifications = { version = "18.8.0", path = "../ou-notifications", features = ["testkit"] }
 ou-testkit.workspace = true
 tower.workspace = true

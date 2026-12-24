@@ -10,9 +10,9 @@ use ou_admin::status_health::InstallationHealthLevel;
 use ou_config::EnvSource;
 use ou_db_pg::{CreateBy, DbError, InteractionProps, PgRow, PgService};
 use ou_http_kit::{
-    classify_ip, is_forbidden_hostname, is_private_hostname, parse_retry_after,
-    sign_oneuptime_webhook, trusting_process_roots, AddressTier, PinnedDnsResolver, SsrfError,
-    SsrfPolicy, WEBHOOK_PRIVATE_NETWORK_HINT,
+    classify_ip, is_forbidden_hostname, is_private_hostname, parse_retry_after, pinned_client,
+    sign_oneuptime_webhook, trusting_process_roots, AddressTier, SsrfError, SsrfPolicy,
+    WEBHOOK_PRIVATE_NETWORK_HINT,
 };
 use ou_notifications::custom_channel::ssrf_policy_from_webhook_env;
 use ou_notifications::slack::{markdown_to_slack_mrkdwn, SlackClient, SlackError};
@@ -268,13 +268,10 @@ impl DestinationPoster {
             }
         }
 
-        let mut builder = trusting_process_roots(Client::builder())
+        let builder = trusting_process_roots(Client::builder())
             .redirect(redirect::Policy::none())
             .timeout(POST_TIMEOUT);
-        if let Some(Host::Domain(domain)) = target.host() {
-            builder = builder.dns_resolver(Arc::new(PinnedDnsResolver::new(domain, ips)));
-        }
-        let client = match builder.build() {
+        let client = match pinned_client(builder, &target, ips).build() {
             Ok(client) => client,
             Err(err) => return PostResult::not_taken(&request_error(&err), url, 0),
         };
