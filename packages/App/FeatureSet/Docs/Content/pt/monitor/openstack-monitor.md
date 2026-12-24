@@ -740,7 +740,7 @@ Uma execução de ciclo de vida reporta uma vez a cada 30 minutos, e um template
 
 Silêncio não é recuperação. Um veredito mais antigo que duas vezes e meia o intervalo deixa de ser repetido, e nada é repetido quando a sonda para, então um incidente aberto permanece aberto em vez de aparecer como resolvido.
 
-While Keystone issues no token, a check can't read the catalog, which is what names the cloud's regions and services. `openstack_check_token_success` is then 0 for each region that the catalog named last or, if no check has had a token yet, for each region in the cloud's inventory. Until a region is known, it is one series without `openstack.region.name`, and opens one incident. A service that did not answer goes on reading 0, and a certificate goes on counting down, so what is open for them stays open until a check has a token again.
+Enquanto o Keystone não emite um token, uma verificação não consegue ler o catálogo, que é o que nomeia as regiões e os serviços da nuvem. `openstack_check_token_success` é então 0 para cada região que o catálogo nomeou por último ou, se nenhuma verificação teve um token ainda, para cada região no inventário da nuvem. Enquanto nenhuma região é conhecida, é uma única série sem `openstack.region.name`, e ela abre um incidente. Um serviço que não respondeu continua em 0, e um certificado continua em contagem regressiva, então o que está aberto para eles continua aberto até que uma verificação tenha um token de novo.
 
 ### Construindo sobre estas séries
 
