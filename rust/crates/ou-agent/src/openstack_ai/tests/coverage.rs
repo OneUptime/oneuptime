@@ -4,6 +4,7 @@
 use super::super::*;
 use crate::resource_ai::{evaluate_resource_argv, GuardedCommand, ResourceAiConfig};
 use ou_config::EnvSource;
+use ou_resource_policy::openstack::read_openstack_change_reach;
 use ou_resource_policy::{tokenize_resource_command, AiResourceType};
 use serde_json::json;
 use std::collections::HashMap;
@@ -420,7 +421,7 @@ other_top_level:
     pnames.insert("proj-1".to_string(), "Payments".to_string());
     let reach = build_openstack_change_reach(OpenStackChangeReachInput {
         route: "server evacuate",
-        kind: "changes",
+        kind: OpenStackReachKind::Changes,
         instances: &[inst1],
         project_names: &pnames,
         hosts: &[OpenStackReachHost {

@@ -5,6 +5,7 @@
 use crate::auto_remediation::approval::{fix_not_found, Approver};
 use crate::auto_remediation::command_access::{denied, refusal_of_approval};
 use crate::auto_remediation::command_plan::CommandPlan;
+use crate::auto_remediation::command_tools::is_evacuation;
 use crate::auto_remediation::mcp_plan::{change_count, McpCallPlan, McpCallStatus};
 use crate::auto_remediation::runbook_start::{start_runbook, RunbookStart};
 use crate::auto_remediation::suggestion::{Subject, Suggestion, COLUMNS};
@@ -933,8 +934,19 @@ pub(crate) fn refusal_of_plan(plan: Option<&Value>) -> Option<String> {
         return Some("This fix's command plan is missing or cannot be run.".to_string());
     };
     plan.commands.iter().find_map(|command| {
-        let reason = denied(command, &command.command)?;
-        Some(format!("Command {} cannot run: {reason}", command.sequence))
+        let number = command.sequence;
+        if let Some(reason) = denied(command, &command.command) {
+            return Some(format!("Command {number} cannot run: {reason}"));
+        }
+        // A person approves an evacuation knowing which instances it touches and whose they are.
+        // One without that was not proposed by this version, and is never approved blind.
+        (command.reach.is_none() && is_evacuation(command)).then(|| {
+            let cloud = match &command.resource_name_snapshot {
+                Some(name) => format!("OpenStack cloud \"{name}\""),
+                None => "an OpenStack cloud".to_string(),
+            };
+            format!("Command {number} evacuates instances of {cloud}, and this plan does not say which, or whose they are. Nothing ran. Dismiss the suggestion and let a new plan be composed.")
+        })
     })
 }
 
