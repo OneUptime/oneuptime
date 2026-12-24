@@ -70,10 +70,12 @@ const CHECK_CALL_AND_SMS: string =
 
 // What the reader is told of each.
 const SAID: Record<string, string> = {
-  "email, not set up": "Nothing was sent: Nothing is set up for email.",
+  "email, not set up":
+    "Nothing was sent: Nothing is set up under Settings > Emails yet.",
   "email, accepted": `smtp.example.com accepted the test email to ${ADMIN_EMAIL}. If it does not arrive, look in the spam folder and in the mail server's logs.`,
   "email, refused": `smtp.example.com did not take the test email to ${ADMIN_EMAIL}. Check the server's email settings, then send the test again.`,
-  "sms, not set up": "Nothing was sent: Nothing is set up for SMS.",
+  "sms, not set up":
+    "Nothing was sent: No Twilio account or SMS gateway is set up under Settings > Call and SMS.",
   "sms, accepted": "Twilio accepted the test SMS to +14155550100.",
   "sms, accepted by a gateway":
     "127.0.0.1 accepted the test SMS to +14155550100.",
@@ -81,7 +83,8 @@ const SAID: Record<string, string> = {
   "sms, not delivered":
     "Twilio took the test SMS to +14155550102, but could not deliver it. The details say why.",
   "sms, refused": `Twilio did not take the test SMS to +14155550103. ${CHECK_CALL_AND_SMS}`,
-  "call, not set up": "Nothing was sent: Nothing is set up for phone calls.",
+  "call, not set up":
+    "Nothing was sent: No Twilio account or call gateway is set up under Settings > Call and SMS.",
   "call, accepted": "Twilio accepted the test call to +14155550100.",
   "call, refused": `Twilio did not place the test call to +14155550103. ${CHECK_CALL_AND_SMS}`,
   "push, not set up":
@@ -228,6 +231,22 @@ describe("what the Rust server answers a test send", () => {
       expect(textOf(screen.getByTestId(`${testId}-details-words`))).toBe(
         DETAILS[name],
       );
+    }
+  });
+
+  test("what the settings are missing is said in the reader's language", () => {
+    for (const name of [
+      "email, not set up",
+      "sms, not set up",
+      "call, not set up",
+      "push, turned off",
+    ]) {
+      const answer: ServerTestSendAnswer = read(name);
+
+      expect(answer.messageWords).toEqual({
+        template: answer.message,
+        values: {},
+      });
     }
   });
 
