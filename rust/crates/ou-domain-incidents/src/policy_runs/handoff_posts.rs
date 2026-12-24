@@ -28,6 +28,16 @@ use ou_workers::notices_on_their_way;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+/// Somebody in a schedule's rotation joined the project during a shift: nobody's turn changed,
+/// and a page reaches them from now on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JustJoined {
+    /// Whoever is on call now.
+    OnCall,
+    /// Whoever is next.
+    Next,
+}
+
 /// A change of who is on call in a schedule, for one policy that pages it (`OnCallHandoff`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Handoff {
@@ -61,6 +71,8 @@ pub struct Handoff {
     pub is_next_member: bool,
     /// Nobody on call in the schedule's off hours, until then.
     pub off_hours_until: Option<DateTime<Utc>>,
+    /// Who joined the project, when that is the change.
+    pub just_joined: Option<JustJoined>,
 }
 
 /// What a hand-off is to a policy (`OnCallHandoffChange`).
@@ -115,6 +127,17 @@ impl Handoff {
     /// What the roster's change is to the policy; `None` when it is nothing to tell
     /// (`getChange`).
     fn change(&self, now: DateTime<Utc>) -> Option<Change> {
+        match self.just_joined {
+            Some(JustJoined::OnCall) => {
+                return (self.current_user_id.is_some() && self.is_current_member)
+                    .then_some(Change::NowOnCall)
+            }
+            Some(JustJoined::Next) => {
+                return (self.next_to_name().is_some() && self.is_next_member)
+                    .then_some(Change::NextOnCall)
+            }
+            None => {}
+        }
         if self.previous_user_id != self.current_user_id {
             if self.current_user_id.is_some() {
                 return Some(if self.is_current_member {
@@ -231,7 +254,7 @@ fn say(
                 policy,
                 handoff.next_starts_at,
                 &handoff.schedule_name,
-                false,
+                handoff.just_joined == Some(JustJoined::Next),
                 moment,
             )
         }
@@ -246,7 +269,7 @@ fn say(
                 &policy.with_schedule,
                 handoff.handoff_at,
                 &next,
-                false,
+                handoff.just_joined == Some(JustJoined::OnCall),
                 moment,
             )
         }
@@ -581,6 +604,7 @@ mod tests {
             is_current_member: true,
             is_next_member: true,
             off_hours_until: None,
+            just_joined: None,
         }
     }
 
@@ -628,6 +652,35 @@ mod tests {
             }),
             None
         );
+    }
+
+    #[test]
+    fn whoever_joined_during_a_shift_is_told_of_while_they_are_a_member() {
+        // Bob is on call and Cy is next, as before.
+        let same = |just_joined| Handoff {
+            previous_user_id: id(2),
+            previous_next_user_id: id(3),
+            just_joined: Some(just_joined),
+            ..handoff()
+        };
+        let on_call = same(JustJoined::OnCall);
+        assert_eq!(on_call.change(now()), Some(Change::NowOnCall));
+        assert_eq!(on_call.posts(Change::NowOnCall).len(), 2);
+        assert_eq!(
+            same(JustJoined::Next).change(now()),
+            Some(Change::NextOnCall)
+        );
+        for (just_joined, is_current_member, is_next_member) in [
+            (JustJoined::OnCall, false, true),
+            (JustJoined::Next, true, false),
+        ] {
+            let left_again = Handoff {
+                is_current_member,
+                is_next_member,
+                ..same(just_joined)
+            };
+            assert_eq!(left_again.change(now()), None);
+        }
     }
 
     #[test]

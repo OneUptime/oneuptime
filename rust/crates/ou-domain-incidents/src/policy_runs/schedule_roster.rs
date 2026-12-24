@@ -50,7 +50,7 @@ pub enum RosterRefresh {
 }
 
 /// The roster `schedule_id` stores, or `None` when the schedule is gone.
-async fn read_stored_roster(
+pub(super) async fn read_stored_roster(
     pool: &PgPool,
     schedule_id: Uuid,
 ) -> Result<Option<StoredRoster>, DomainError> {
