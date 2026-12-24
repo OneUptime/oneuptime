@@ -89,6 +89,37 @@ pub struct HandoffPolicy {
     pub rules: Vec<HandoffRule>,
 }
 
+impl HandoffPolicy {
+    /// The change of `schedule_id`'s roster from `previous` to `new`, as the policy's feed and
+    /// channels are told of it. Only the people `is_member` says so of are paged.
+    pub(super) fn handoff(
+        &self,
+        schedule_id: Uuid,
+        previous: &StoredRoster,
+        new: &StoredRoster,
+        is_member: impl Fn(Uuid) -> bool,
+    ) -> Handoff {
+        Handoff {
+            project_id: self.project_id,
+            policy_id: self.policy_id,
+            policy_name: self.policy_name.clone(),
+            schedule_id,
+            schedule_name: self.schedule_name.clone(),
+            schedule_timezone: self.schedule_timezone.clone(),
+            previous_user_id: previous.current_user_id,
+            previous_next_user_id: previous.next_user_id,
+            current_user_id: new.current_user_id,
+            handoff_at: new.handoff_at,
+            next_user_id: new.next_user_id,
+            next_starts_at: new.next_start_at.or(new.handoff_at),
+            is_current_member: new.current_user_id.is_none_or(&is_member),
+            is_next_member: new.next_user_id.is_none_or(&is_member),
+            off_hours_until: new.off_hours_until,
+            just_joined: None,
+        }
+    }
+}
+
 /// A row that attaches the schedule to an escalation rule, with what it names: each `None`
 /// when it is missing (deleted), and the policy when it is archived too.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -392,7 +423,7 @@ pub fn cover_shift_link(
 
 /// The rows that attach `schedule_id` to escalation rules, with their policy, rule and
 /// schedule, each `None` when deleted, and the policy when archived.
-async fn read_attachments(
+pub(super) async fn read_attachments(
     pool: &PgPool,
     schedule_id: Uuid,
 ) -> Result<Vec<HandoffAttachment>, sqlx::Error> {
@@ -972,25 +1003,8 @@ pub async fn tell_schedule_handoff(
     }
 
     // Each policy's feed and channels, once.
-    let is_member = |user_id: Option<Uuid>| user_id.is_none_or(|id| reach.is_member(id));
     for policy in &policies {
-        let handoff = Handoff {
-            project_id: policy.project_id,
-            policy_id: policy.policy_id,
-            policy_name: policy.policy_name.clone(),
-            schedule_id,
-            schedule_name: policy.schedule_name.clone(),
-            schedule_timezone: policy.schedule_timezone.clone(),
-            previous_user_id: previous.current_user_id,
-            previous_next_user_id: previous.next_user_id,
-            current_user_id: new.current_user_id,
-            handoff_at: new.handoff_at,
-            next_user_id: new.next_user_id,
-            next_starts_at: new.next_start_at.or(new.handoff_at),
-            is_current_member: is_member(new.current_user_id),
-            is_next_member: is_member(new.next_user_id),
-            off_hours_until: new.off_hours_until,
-        };
+        let handoff = policy.handoff(schedule_id, previous, new, |id| reach.is_member(id));
         handoff_posts::post(deps.channels, deps.pool, &handoff, now).await;
     }
     Ok(policies)

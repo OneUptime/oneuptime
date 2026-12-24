@@ -13,6 +13,7 @@ use crate::policy_runs::chat_people::PolicyChannels;
 use crate::policy_runs::execute_pending::{
     execute_pending_runs, ExecutePendingDeps, EXECUTE_PENDING_EXECUTIONS,
 };
+use crate::policy_runs::handoff_posts;
 use crate::policy_runs::joined_and_left::{read_news_of_joining, read_news_of_leaving};
 use crate::policy_runs::page_again::{
     page_again_after_ack_timeout, PageAgainDeps, PAGE_AGAIN_AFTER_ACK_TIMEOUT,
@@ -966,10 +967,11 @@ impl DomainJobExecutor for TellWhomPoliciesPage {
     ) -> Result<JobExecutionResult, HandlerError> {
         let deps = &self.deps;
         let data = ctx.payload.get("data").unwrap_or(&serde_json::Value::Null);
+        let now = Utc::now();
         let news = match spec.name {
             MEMBER_JOINED_JOB => {
                 let joined = MemberJoined::deserialize(data).map_err(failed)?;
-                read_news_of_joining(&deps.pool, &joined).await
+                read_news_of_joining(&deps.pool, &joined, now).await
             }
             MEMBERS_LEFT_JOB => {
                 let left = MembersLeft::deserialize(data).map_err(failed)?;
@@ -978,7 +980,7 @@ impl DomainJobExecutor for TellWhomPoliciesPage {
                     deps.env.encryption_secret_or_default(),
                     deps.env.previous_encryption_secret(),
                 );
-                read_news_of_leaving(&deps.pool, &store, &left, Utc::now()).await
+                read_news_of_leaving(&deps.pool, &store, &left, now).await
             }
             name => {
                 let told = policy_notices::tell(deps, data).await?;
@@ -990,7 +992,12 @@ impl DomainJobExecutor for TellWhomPoliciesPage {
         };
         let queue = PgJobQueue::new(deps.pool.clone());
         let news = news.map_err(failed)?;
-        let queued = queue.enqueue_many(&news).await.map_err(failed)?;
+        let queued = queue.enqueue_many(&news.notices).await.map_err(failed)?;
+        // After all that can fail: a job that runs again posts nothing twice.
+        let channels = PolicyChannels::from_executor_deps(deps);
+        for shift in &news.shifts {
+            handoff_posts::post(&channels, &deps.pool, shift, now).await;
+        }
         Ok(JobExecutionResult {
             records_processed: queued,
             summary: format!("{}: {queued} notices", spec.name),
