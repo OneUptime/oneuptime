@@ -1509,7 +1509,7 @@ fn report_slo(project_id: &str, timezone: Option<&str>) -> SloRecord {
         active_policy_tier_name: None,
         deployments_allowed: true,
         deployments_frozen_at: None,
-        monitor_ids: vec![],
+        monitor_ids: vec!["checkout-monitor".to_string()],
     }
 }
 
