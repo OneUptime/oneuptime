@@ -21,10 +21,7 @@ use crate::infra_scoping::{
     string_list, ResolvedInfraScope, DEFAULT_LLM_LOOKBACK_SECONDS,
     DEFAULT_PROFILES_LOOKBACK_SECONDS, MAX_LLM_LOOKBACK_SECONDS, MAX_METRIC_QUERY_ROWS,
 };
-use crate::metric_formula::{
-    evaluate_metric_formula, evaluate_promql_query, promql_result_to_payload, FormulaError,
-    MetricPoint, NamedMetricSeries, PROMQL_MONITOR_MAX_SERIES,
-};
+use crate::metric_formula::{evaluate_metric_formula, MetricPoint, NamedMetricSeries};
 use crate::metric_zero_fill::{is_total, MetricCatalog, ZeroFill};
 use crate::platform_metric_units::catalogue_unit;
 use crate::retry_hints::judged_criteria;
@@ -545,11 +542,9 @@ impl TelemetryMonitorEvaluator {
         // The form keeps the PromQL query of a step that is written with the query builder again
         // (`MonitorStepMetricMonitor.ts`).
         let language = cfg.and_then(|cfg| cfg.get("queryLanguage")?.as_str());
-        if language == Some("PromQL") {
-            let promql = cfg.and_then(|cfg| non_empty_str(cfg.get("promQLQuery")));
-            let promql = promql.unwrap_or_default();
+        if let Some(cfg) = cfg.filter(|_| language == Some("PromQL")) {
             return self
-                .evaluate_promql_metric_step((project_id, monitor_id), cfg, promql, start, now)
+                .evaluate_promql((project_id, monitor_id), cfg, (start, now))
                 .await;
         }
 
@@ -883,58 +878,6 @@ impl TelemetryMonitorEvaluator {
         })
     }
 
-    async fn evaluate_promql_metric_step(
-        &self,
-        (project_id, monitor_id): (Uuid, Uuid),
-        cfg: Option<&Map<String, Value>>,
-        promql: &str,
-        start: DateTime<Utc>,
-        now: DateTime<Utc>,
-    ) -> Result<Value, EvaluationError> {
-        let service_ids = cfg
-            .map(|c| string_list(c.get("telemetryServiceIds")))
-            .unwrap_or_default();
-        let mut result = evaluate_promql_query(
-            &self.clickhouse,
-            project_id,
-            promql,
-            start,
-            now,
-            &service_ids,
-        )
-        .await
-        .map_err(|error| match error {
-            FormulaError::QueryFailed(_) => EvaluationError::Locked(error.to_string()),
-            why => NotJudged(format!(
-                "The PromQL query of this monitor cannot be read: {why}"
-            ))
-            .into(),
-        })?;
-        if result.series.len() > PROMQL_MONITOR_MAX_SERIES {
-            tracing::warn!(
-                monitor = %monitor_id,
-                series = result.series.len(),
-                judged = PROMQL_MONITOR_MAX_SERIES,
-                "a PromQL monitor has more series than a check judges: those with an open incident \
-                 or alert are judged first, and then the rest by their labels"
-            );
-            let records = self.evaluator.records();
-            let open = records.series_with_open_records(project_id, monitor_id);
-            result.keep_judged_series(&open.await?);
-        }
-        let mut payload = promql_result_to_payload(&result, promql, now);
-        if let Some(obj) = payload.as_object_mut() {
-            obj.insert(
-                "startAndEndDate".to_string(),
-                json!({
-                    "startValue": start.to_rfc3339(),
-                    "endValue": now.to_rfc3339(),
-                }),
-            );
-        }
-        Ok(payload)
-    }
-
     /// Queries ClickHouse `MetricItemV3` using distribution-aware SQL aggregation
     /// (weighted mean, stored min/max, weighted histogram quantiles P50/P75/P90/P95/P99)
     /// and time bucketing (or single `Total` bucket), falling back gracefully to scalar
@@ -1026,7 +969,7 @@ impl TelemetryMonitorEvaluator {
         self.clickhouse
             .query_json_rows::<Value>(sql)
             .await
-            .map_err(|err| EvaluationError::Locked(format!("ClickHouse query failed: {err}")))
+            .map_err(|err| EvaluationError::Telemetry(err.to_string()))
     }
 
     pub(super) async fn query_single_u64(

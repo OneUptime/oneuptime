@@ -373,7 +373,8 @@ fn format_num(value: f64) -> String {
 }
 
 fn cmp_num(label: &str, value: Option<f64>, threshold: Option<f64>, ft: &str) -> Option<String> {
-    let value = value.filter(|v| v.is_finite())?;
+    // An infinite value is one to compare, a ratio over nothing is; "not a number" is none.
+    let value = value.filter(|v| !v.is_nan())?;
     let threshold = threshold.filter(|v| v.is_finite())?;
     let (met, phrase) = match ft {
         filter_type::GREATER_THAN => (value > threshold, "above the"),

@@ -614,9 +614,9 @@ impl MonitorRecords {
         let Some(severity) = self.severity(kind, opening, template).await? else {
             return Ok(None);
         };
-        let (series_fingerprint, series_labels) = match about {
-            About::One(series) => (series.fingerprint, series.labels),
-            About::Rest(_) | About::AllSilent(_) => (None, None),
+        let (series_fingerprint, series_labels, series_identity) = match about {
+            About::One(series) => (series.fingerprint, series.labels, series.identity),
+            About::Rest(_) | About::AllSilent(_) => (None, None, None),
         };
 
         let mut data = Map::new();
@@ -701,10 +701,10 @@ impl MonitorRecords {
         }
 
         // What the record is about (`SeriesResourceLinker`, `MonitorResourceContext`): what its
-        // series' labels name, what the monitor's configuration names and what it was linked
+        // series names, what the monitor's configuration names and what it was linked
         // to by hand, merged, each once; and the owners of the network device its step watches,
         // beside the template's own.
-        let resources = self.resources_of(opening, series_labels).await;
+        let resources = self.resources_of(opening, series_identity).await;
         for (resource_kind, ids) in resources.non_empty() {
             data.insert(resource_kind.relation().to_string(), json!(ids));
         }

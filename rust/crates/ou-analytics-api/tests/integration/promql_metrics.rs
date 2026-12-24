@@ -10,6 +10,7 @@ use crate::common::{
 use axum::http::{Method, StatusCode};
 use axum::Router;
 use chrono::{DateTime, Duration, Utc};
+use ou_analytics_api::promql_loki::{LabelMap, PromqlEvaluator, PromqlExpression, PromqlTimes};
 use ou_analytics_api::{analytics_router, AnalyticsApiState};
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::ClickHouseClient;
@@ -177,7 +178,24 @@ async fn store_catalogue(pool: &PgPool) -> Result<(), sqlx::Error> {
 /// The metrics above in the test project, asked about the time they were sent.
 struct Project {
     router: Router,
+    /// What answers its Metrics monitors, where there is a catalogue.
+    monitors: Option<PromqlEvaluator>,
     at: DateTime<Utc>,
+}
+
+/// A series in a line: its name, its other labels, and its value.
+fn line_of(labels: &LabelMap, value: &str) -> String {
+    let mut line = labels.get("__name__").cloned().unwrap_or_default();
+    for (name, label) in labels.iter().filter(|(name, _)| *name != "__name__") {
+        line.push_str(&format!(" {name}={label}"));
+    }
+    format!("{line} {value}")
+}
+
+/// A value the API writes, as this crate writes it.
+fn number(written: &Value) -> Result<String, Box<dyn std::error::Error>> {
+    let number: f64 = written.as_str().ok_or("a value in quotes")?.parse()?;
+    Ok(number.to_string())
 }
 
 impl Project {
@@ -195,13 +213,16 @@ impl Project {
                 .insert_json_each_row_bytes(table, ndjson(&rows).as_bytes())
                 .await?;
         }
-        let mut state = AnalyticsApiState::new(clickhouse, Arc::new(HeaderCallers));
+        let mut state = AnalyticsApiState::new(clickhouse.clone(), Arc::new(HeaderCallers));
+        let mut monitors = None;
         if let Some(pool) = catalogue {
             store_catalogue(&pool).await?;
+            monitors = Some(PromqlEvaluator::new(clickhouse, pool.clone()));
             state = state.with_pg_pool(pool);
         }
         Ok(Self {
             router: analytics_router(Arc::new(state)),
+            monitors,
             at,
         })
     }
@@ -253,7 +274,8 @@ impl Project {
         Ok(answer[told].take())
     }
 
-    /// The series a query finds, a line for each: its name, its other labels, and its value.
+    /// The series a query finds, a line for each: its name, its other labels, and its value. A
+    /// monitor that is checked at that time finds the same.
     async fn series(
         &self,
         query: &str,
@@ -261,25 +283,52 @@ impl Project {
     ) -> Result<Vec<String>, Box<dyn std::error::Error>> {
         let (status, answer) = self.ask(query, headers).await?;
         assert_eq!(status, StatusCode::OK, "{query}: {answer}");
-        let mut lines: Vec<String> = answer["data"]["result"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|series| {
-                let label = |name: &str| series["metric"][name].as_str().unwrap_or_default();
-                let mut line = label("__name__").to_string();
-                for (name, _) in series["metric"].as_object().into_iter().flatten() {
-                    if name != "__name__" {
-                        line.push_str(&format!(" {name}={}", label(name)));
-                    }
-                }
-                let value = series["value"][1].as_str().unwrap_or_default();
-                format!("{line} {value}")
-            })
-            .collect();
+        let mut lines = Vec::new();
+        for series in answer["data"]["result"].as_array().into_iter().flatten() {
+            let labels: LabelMap = serde_json::from_value(series["metric"].clone())?;
+            lines.push(line_of(&labels, &number(&series["value"][1])?));
+        }
         lines.sort_unstable();
+        if let Some(monitors) = self.monitors.as_ref().filter(|_| headers.is_empty()) {
+            let judged = series_of_a_monitor(monitors, query, self.at, self.at).await?;
+            assert_eq!(judged, lines, "{query}, judged by a monitor");
+        }
         Ok(lines)
     }
+}
+
+/// What a monitor is judged by when its expression is evaluated at each minute from `start` to
+/// `end`: a line for each value of each series.
+async fn series_of_a_monitor(
+    monitors: &PromqlEvaluator,
+    query: &str,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let expression = query.parse::<PromqlExpression>();
+    let expression = expression.map_err(|problem| format!("{query}: {problem:?}"))?;
+    let times = PromqlTimes {
+        start_ms: start.timestamp_millis(),
+        end_ms: end.timestamp_millis(),
+        step_ms: 60_000,
+    };
+    let project_id = TEST_TENANT_ID.parse()?;
+    let answer = monitors
+        .evaluate(project_id, &[], &expression, times)
+        .await?;
+    let mut lines: Vec<String> = answer
+        .series
+        .iter()
+        .flat_map(|series| {
+            let written = |value: f64| line_of(&series.labels, &value.to_string());
+            series
+                .samples
+                .iter()
+                .map(move |sample| written(sample.value))
+        })
+        .collect();
+    lines.sort_unstable();
+    Ok(lines)
 }
 
 /// The histogram's series, under the name its unit is part of.
@@ -461,6 +510,64 @@ async fn a_name_a_pattern_and_a_label_find_the_metrics_prometheus_would() -> Tes
     Ok(())
 }
 
+/// A monitor is judged by what the API answers for its expression, at each step of a while: the
+/// PromQL page draws the same for it (#16925).
+#[tokio::test]
+async fn a_monitor_is_judged_by_what_the_api_answers() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let tables = ["MetricItemV3", "MutableMetricItem"];
+    let (_ch, clickhouse) = ou_testkit::or_skip!(fresh_clickhouse_tables(&tables).await?);
+    let project = Project::of(clickhouse, Some(pool)).await?;
+    let monitors = project.monitors.as_ref().ok_or("a catalogue")?;
+    let (start, end) = (
+        project.at - Duration::minutes(2),
+        project.at + Duration::minutes(7),
+    );
+    for query in [
+        "http_requests_total",
+        "http_requests_total > 100",
+        "http_requests_total >= bool 100",
+        "-http_requests_total",
+        "sum(http_requests_total)",
+        "sum by (job) (http_requests_total) / on () group_left () sum(http_requests_total) * 100",
+        "avg without (job) (http_requests_total)",
+        "topk(1, http_requests_total)",
+        "count_values(\"times\", http_requests_total)",
+        "clamp_max(http_requests_total, 50)",
+        "count_over_time(http_requests_total[5m])",
+        "max_over_time(http_requests_total[5m:1m] offset 1m)",
+        "histogram_quantile(0.9, http_server_request_duration_seconds_bucket)",
+        "rpc_latency_milliseconds{quantile=\"0.99\"} or http_requests_total",
+        "http_requests_total unless on (job) rpc_latency_milliseconds_count",
+        "absent(no_such_metric{job=\"api\"})",
+        "label_replace(http_requests_total, \"team\", \"$1\", \"job\", \"(.).*\")",
+        "http_requests_total / 0",
+        "scalar(sum(http_requests_total)) + 1",
+        "vector(time())",
+        "1 + 1",
+    ] {
+        let parameters = [
+            ("query", query),
+            ("start", &start.timestamp().to_string()),
+            ("end", &end.timestamp().to_string()),
+            ("step", "60"),
+        ];
+        let answer = project.told("query_range", &parameters, &[]).await?;
+        let mut drawn = Vec::new();
+        for series in answer["result"].as_array().into_iter().flatten() {
+            let labels: LabelMap = serde_json::from_value(series["metric"].clone())?;
+            for value in series["values"].as_array().into_iter().flatten() {
+                drawn.push(line_of(&labels, &number(&value[1])?));
+            }
+        }
+        drawn.sort_unstable();
+        assert!(!drawn.is_empty(), "{query}: {answer}");
+        let judged = series_of_a_monitor(monitors, query, start, end).await?;
+        assert_eq!(judged, drawn, "{query}");
+    }
+    Ok(())
+}
+
 /// Dashboards read PromQL where there is no catalogue: every name is found by its points.
 #[tokio::test]
 async fn a_name_finds_its_metric_where_no_catalogue_lists_it() -> TestResult {
@@ -557,6 +664,7 @@ async fn the_catalogues_metrics_are_read_where_finding_others_takes_too_long() -
     let state = (*mock.state()?).clone().with_pg_pool(pool);
     let project = Project {
         router: analytics_router(Arc::new(state)),
+        monitors: None,
         at,
     };
     let pattern = r#"{__name__=~"http_.+"}"#;
@@ -579,7 +687,12 @@ async fn the_catalogues_metrics_are_read_where_finding_others_takes_too_long() -
     );
     // Without a catalogue nobody knows which metrics there are, and that is said.
     let router = mock.router()?;
-    let (status, answer) = Project { router, at }.ask(pattern, &[]).await?;
+    let project = Project {
+        router,
+        monitors: None,
+        at,
+    };
+    let (status, answer) = project.ask(pattern, &[]).await?;
     assert_eq!(status, StatusCode::GATEWAY_TIMEOUT, "{answer}");
     assert_eq!(answer["errorType"], json!("timeout"));
     Ok(())

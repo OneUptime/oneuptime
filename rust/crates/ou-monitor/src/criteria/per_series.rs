@@ -296,6 +296,7 @@ async fn judge_criteria_with_recovery(
 struct SeriesHit {
     fingerprint: String,
     labels: Map<String, Value>,
+    attributes: Option<Map<String, Value>>,
     context: Option<Map<String, Value>>,
     root_cause: String,
 }
@@ -386,6 +387,7 @@ impl CriteriaOverSeries<'_> {
             criteria: Arc::clone(&criteria),
             fingerprint: hit.fingerprint,
             labels: hit.labels,
+            attributes: hit.attributes,
             context: hit.context,
             root_cause: hit.root_cause,
         });
@@ -548,6 +550,7 @@ async fn judge_step_part_by_part(
             let hit = root_cause.map(|root_cause| SeriesHit {
                 fingerprint: part.fingerprint,
                 labels: part.labels,
+                attributes: None,
                 context: None,
                 root_cause,
             });

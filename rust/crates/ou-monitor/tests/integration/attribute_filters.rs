@@ -353,7 +353,7 @@ async fn a_monitor_that_cannot_be_checked_says_why_in_its_log() -> Result<(), Te
             "metricMonitor",
             promql,
             "Metric Value",
-            "The PromQL query of this monitor cannot be read: Unclosed '('",
+            "The PromQL expression does not parse: ",
         ),
         // Its type was changed by a request to the API that sent no new settings.
         (
