@@ -531,24 +531,6 @@ pub struct NetworkDeviceRecord {
     pub serial_number: Option<String>,
 }
 
-/// Discovered network device record.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct NetworkDiscoveredDeviceRecord {
-    /// Discovered device UUID.
-    pub id: String,
-    /// Project UUID.
-    pub project_id: String,
-    /// Discovery scan UUID.
-    pub scan_id: String,
-    /// Hostname or IP.
-    pub hostname: String,
-    /// IP address.
-    pub ip_address: String,
-    /// Whether hidden from topology map.
-    pub hidden_from_map: bool,
-}
-
 /// Network discovery import job.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

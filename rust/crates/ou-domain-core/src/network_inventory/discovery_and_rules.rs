@@ -52,27 +52,6 @@ pub(super) fn routes() -> Router<Arc<CoreDomainState>> {
         )
         .route("/network-device-naming/plan", post(network_naming_plan))
         .route("/network-device-naming/apply", post(network_naming_apply))
-        // Discovered Devices
-        .route(
-            "/network-discovered-device/list",
-            post(discovered_device_list),
-        )
-        .route(
-            "/network-discovered-device/ids",
-            post(discovered_device_ids),
-        )
-        .route(
-            "/network-discovered-device/hide-from-map",
-            post(discovered_device_hide),
-        )
-        .route(
-            "/network-discovered-device/show-on-map",
-            post(discovered_device_show),
-        )
-        .route(
-            "/network-discovered-device/show-everything-on-map",
-            post(discovered_device_show_all),
-        )
         // Controller & Device Management Connections
         .route(
             "/network-controller-connection/test",
@@ -525,100 +504,6 @@ pub(super) async fn network_naming_apply(
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     network_naming_op(st, headers, qp, body, "apply", true).await
-}
-
-pub(super) async fn discovered_device_list(
-    State(state): State<Arc<CoreDomainState>>,
-    headers: HeaderMap,
-    Query(qp): Query<HashMap<String, String>>,
-    body: Bytes,
-) -> Result<Json<Value>, DomainError> {
-    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
-    assert_can_read_discovered_devices(&props)?;
-    let devices = state.store.list_discovered_devices(&project_id).await?;
-    Ok(Json(json!({ "devices": devices })))
-}
-
-pub(super) async fn discovered_device_ids(
-    State(state): State<Arc<CoreDomainState>>,
-    headers: HeaderMap,
-    Query(qp): Query<HashMap<String, String>>,
-    body: Bytes,
-) -> Result<Json<Value>, DomainError> {
-    let (project_id, props, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
-    assert_can_read_discovered_devices(&props)?;
-    let ids: Vec<String> = state
-        .store
-        .list_discovered_devices(&project_id)
-        .await?
-        .into_iter()
-        .map(|d| d.id)
-        .collect();
-    Ok(Json(json!({ "ids": ids })))
-}
-
-pub(super) async fn discovered_device_set_hidden(
-    state: Arc<CoreDomainState>,
-    headers: HeaderMap,
-    qp: HashMap<String, String>,
-    body: Bytes,
-    hidden: bool,
-    all: bool,
-) -> Result<Json<Value>, DomainError> {
-    let (project_id, props, payload) =
-        auth_project_request(&state, &headers, qp, &body, true).await?;
-    assert_server_product_is_on(&state, ProductKey::Network).await?;
-    assert_can_read_discovered_devices(&props)?;
-    assert_can_change_map(&props, hidden)?;
-    let target_ids: HashSet<String> = payload
-        .get("ids")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(|s| s.trim().to_ascii_lowercase())
-                .collect()
-        })
-        .unwrap_or_default();
-    let devices = state.store.list_discovered_devices(&project_id).await?;
-    let mut updated = 0usize;
-    for mut d in devices {
-        if all || target_ids.contains(&d.id.to_ascii_lowercase()) {
-            d.hidden_from_map = hidden;
-            state.store.upsert_discovered_device(d).await?;
-            updated += 1;
-        }
-    }
-    Ok(Json(
-        json!({ "updatedCount": updated, "hiddenFromMap": hidden }),
-    ))
-}
-
-pub(super) async fn discovered_device_hide(
-    State(st): State<Arc<CoreDomainState>>,
-    headers: HeaderMap,
-    Query(qp): Query<HashMap<String, String>>,
-    body: Bytes,
-) -> Result<Json<Value>, DomainError> {
-    discovered_device_set_hidden(st, headers, qp, body, true, false).await
-}
-
-pub(super) async fn discovered_device_show(
-    State(st): State<Arc<CoreDomainState>>,
-    headers: HeaderMap,
-    Query(qp): Query<HashMap<String, String>>,
-    body: Bytes,
-) -> Result<Json<Value>, DomainError> {
-    discovered_device_set_hidden(st, headers, qp, body, false, false).await
-}
-
-pub(super) async fn discovered_device_show_all(
-    State(st): State<Arc<CoreDomainState>>,
-    headers: HeaderMap,
-    Query(qp): Query<HashMap<String, String>>,
-    body: Bytes,
-) -> Result<Json<Value>, DomainError> {
-    discovered_device_set_hidden(st, headers, qp, body, false, true).await
 }
 
 pub(super) async fn controller_connection_test(
