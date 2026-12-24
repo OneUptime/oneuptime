@@ -2,8 +2,10 @@
 //! permission, the workflow is read against the grant that lets the caller run it - a Workflow
 //! Member's labels decide which workflows they run, an editor's update scope which they run -
 //! and a workflow that runs as more than Default is run by hand only by someone who holds what
-//! it runs as. A refused run writes and queues nothing.
+//! it runs as. A refused run writes and queues nothing. Who may run a workflow by hand decides
+//! what its runs ask for approval.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -20,9 +22,9 @@ use ou_db_pg::{
 use ou_jobs::PgJobQueue;
 use ou_testkit::TestPgDatabase;
 use ou_workflow::{
-    build_router, start_run_by_hand, BaseModelStore, PgBaseModelStore, PgWorkflowQueue,
-    PgWorkflowStore, RunByHandAsk, WorkflowEngine, WorkflowError, WorkflowQueue, WorkflowState,
-    WorkflowStore,
+    build_router, refused_approvals, start_run_by_hand, BaseModelStore, PgBaseModelStore,
+    PgWorkflowQueue, PgWorkflowStore, RunByHandAsk, WorkflowEngine, WorkflowError, WorkflowQueue,
+    WorkflowState, WorkflowStore,
 };
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -217,12 +219,8 @@ impl Server {
         Ok((status, body["message"].clone()))
     }
 
-    /// Run by hand by an AI agent of a person who holds `rows`, as the MCP server starts a run.
-    async fn run_for_an_ai_agent(
-        &self,
-        workflow: &str,
-        rows: Vec<UserPermission>,
-    ) -> Result<(), WorkflowError> {
+    /// A person of the project who holds `rows`.
+    fn caller(&self, rows: Vec<UserPermission>) -> InteractionProps {
         let mut props =
             InteractionProps::for_user(Uuid::new_v4().to_string(), Some(self.project.as_str()));
         props.user_tenant_access_permission.insert(
@@ -232,6 +230,16 @@ impl Server {
                 is_sso_sign_in_awaited: false,
             },
         );
+        props
+    }
+
+    /// Run by hand by an AI agent of a person who holds `rows`, as the MCP server starts a run.
+    async fn run_for_an_ai_agent(
+        &self,
+        workflow: &str,
+        rows: Vec<UserPermission>,
+    ) -> Result<(), WorkflowError> {
+        let props = self.caller(rows);
         let ask = RunByHandAsk {
             workflow_id: workflow.to_string(),
             data: json!({}),
@@ -420,6 +428,70 @@ async fn a_workflow_member_whose_team_blocks_editing_runs_no_workflow() -> TestR
     }
     server.run_for_an_ai_agent(&workflow, member).await?;
     assert_eq!(server.runs_of(&workflow).await?, 4);
+    Ok(())
+}
+
+/// Issue #18295: who approves or rejects what a run asks is who may run its workflow by hand,
+/// asked of many workflows at once.
+#[tokio::test]
+async fn who_may_run_a_workflow_decides_what_its_runs_ask() -> TestResult {
+    let Some(server) = Server::start().await? else {
+        return Ok(());
+    };
+    let staging = server.label("Staging").await?;
+    let on_staging = server
+        .workflow("Restart checkout", "Default", Some(&staging))
+        .await?;
+    let unlabelled = server.workflow("Warm up", "Default", None).await?;
+    let as_owner = server
+        .workflow("Rotate keys", "ProjectOwner", Some(&staging))
+        .await?;
+    let gone = Uuid::new_v4().to_string();
+    let ids = BTreeSet::from([&on_staging, &unlabelled, &as_owner, &gone].map(String::clone));
+    let another =
+        "You do not have permission to run this workflow, so you cannot approve or reject its requests.";
+    let not_its_owner =
+        "This workflow runs as Project Owner, so only Project Owners can approve or reject its requests.";
+    let runs_none =
+        "You do not have permission to approve or reject workflow approval steps in this project.";
+
+    let staging = [staging.as_str()];
+    for (rows, expected) in [
+        (
+            vec![UserPermission::allow("WorkflowMember").with_labels(staging)],
+            vec![
+                (&unlabelled, another),
+                (&as_owner, not_its_owner),
+                (&gone, another),
+            ],
+        ),
+        (
+            vec![
+                UserPermission::allow("WorkflowAdmin"),
+                UserPermission::block("WorkflowAdmin").with_labels(staging),
+            ],
+            vec![
+                (&on_staging, another),
+                (&as_owner, not_its_owner),
+                (&gone, another),
+            ],
+        ),
+        (
+            vec![UserPermission::allow("ProjectOwner")],
+            vec![(&gone, another)],
+        ),
+        (
+            vec![UserPermission::allow("WorkflowViewer")],
+            ids.iter().map(|id| (id, runs_none)).collect(),
+        ),
+    ] {
+        let expected: BTreeMap<String, String> = (expected.into_iter())
+            .map(|(id, why)| (id.clone(), why.to_string()))
+            .collect();
+        let who = format!("{rows:?}");
+        let refused = refused_approvals(server.store.as_ref(), &server.caller(rows), &ids).await?;
+        assert_eq!(refused, expected, "{who}");
+    }
     Ok(())
 }
 
