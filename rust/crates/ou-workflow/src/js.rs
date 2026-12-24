@@ -5,12 +5,88 @@
 //! conversions make of a value decides which branch a step takes, so the Rust
 //! steps convert the JSON values they are handed the same way.
 //!
-//! One difference is left on purpose: `serde_json` keeps an object's keys in
-//! sorted order (the workspace does not enable `preserve_order`), so
-//! [`json_stringify`] writes them sorted where `JSON.stringify` keeps the
-//! order they arrived in.
+//! A value is held in one of two ways. What a run carries from step to step, and what
+//! goes in and out of a script, is a [`JsValue`], whose keys stay in the order they
+//! arrived in, as JavaScript keeps them. `serde_json`'s value keeps them sorted (the
+//! workspace does not enable `preserve_order`), and [`json_stringify`] writes it so.
 
+use ou_config::js_json::{self, JsValue};
 use serde_json::Value;
+
+/// A JSON value, whichever way it is held.
+pub(crate) trait JsonValue {
+    /// What a list of it holds.
+    type Item: JsonValue;
+
+    /// What it is.
+    fn view(&self) -> View<'_, Self::Item>;
+
+    /// `JSON.stringify(value)`, an object's keys in the order they are held in.
+    fn stringify(&self) -> String;
+}
+
+/// What a JSON value is.
+#[derive(Debug)]
+pub(crate) enum View<'a, Item> {
+    Null,
+    Bool(bool),
+    Number(f64),
+    String(&'a str),
+    Array(&'a [Item]),
+    Object,
+}
+
+impl JsonValue for JsValue {
+    type Item = JsValue;
+
+    fn view(&self) -> View<'_, JsValue> {
+        match self {
+            JsValue::Null => View::Null,
+            JsValue::Bool(flag) => View::Bool(*flag),
+            JsValue::Number(number) => View::Number(*number),
+            JsValue::String(text) => View::String(text),
+            JsValue::Array(items) => View::Array(items),
+            JsValue::Object(_) => View::Object,
+        }
+    }
+
+    fn stringify(&self) -> String {
+        js_json::stringify(self)
+    }
+}
+
+impl JsonValue for Value {
+    type Item = Value;
+
+    fn view(&self) -> View<'_, Value> {
+        match self {
+            Value::Null => View::Null,
+            Value::Bool(flag) => View::Bool(*flag),
+            Value::Number(number) => View::Number(json_number(number)),
+            Value::String(text) => View::String(text),
+            Value::Array(items) => View::Array(items),
+            Value::Object(_) => View::Object,
+        }
+    }
+
+    fn stringify(&self) -> String {
+        let mut out = String::new();
+        write_json(self, &mut out);
+        out
+    }
+}
+
+impl<V: JsonValue> JsonValue for &V {
+    type Item = V::Item;
+
+    fn view(&self) -> View<'_, V::Item> {
+        (**self).view()
+    }
+
+    fn stringify(&self) -> String {
+        (**self).stringify()
+    }
+}
 
 /// ECMAScript WhiteSpace or LineTerminator: what `trim()` removes and `\s`
 /// matches. Rust's `char::is_whitespace` adds U+0085 and leaves out U+FEFF.
@@ -195,55 +271,54 @@ fn json_number(number: &serde_json::Number) -> f64 {
 
 /// `String(value)` for a JSON value: an array is its items joined with `,`
 /// (null as nothing), an object `[object Object]`.
-pub(crate) fn value_to_string(value: &Value) -> String {
-    match value {
-        Value::Null => "null".to_string(),
-        Value::Bool(b) => b.to_string(),
-        Value::Number(n) => number_to_string(json_number(n)),
-        Value::String(s) => s.clone(),
-        Value::Array(items) => items
+pub(crate) fn value_to_string<V: JsonValue>(value: &V) -> String {
+    match value.view() {
+        View::Null => "null".to_string(),
+        View::Bool(b) => b.to_string(),
+        View::Number(n) => number_to_string(n),
+        View::String(s) => s.to_string(),
+        View::Array(items) => items
             .iter()
-            .map(|item| match item {
-                Value::Null => String::new(),
-                other => value_to_string(other),
+            .map(|item| match item.view() {
+                View::Null => String::new(),
+                _ => value_to_string(item),
             })
             .collect::<Vec<_>>()
             .join(","),
-        Value::Object(_) => "[object Object]".to_string(),
+        View::Object => "[object Object]".to_string(),
     }
 }
 
 /// `Number(value)` for a JSON value.
-pub(crate) fn value_to_number(value: &Value) -> f64 {
-    match value {
-        Value::Null => 0.0,
-        Value::Bool(b) => f64::from(u8::from(*b)),
-        Value::Number(n) => json_number(n),
-        other => string_to_number(&value_to_string(other)),
+pub(crate) fn value_to_number<V: JsonValue>(value: &V) -> f64 {
+    match value.view() {
+        View::Null => 0.0,
+        View::Bool(b) => f64::from(u8::from(b)),
+        View::Number(n) => n,
+        _ => string_to_number(&value_to_string(value)),
     }
 }
 
 /// Whether a JSON value is truthy in JavaScript.
-pub(crate) fn is_truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => {
-            let n = json_number(n);
-            n != 0.0 && !n.is_nan()
-        }
-        Value::String(s) => !s.is_empty(),
-        Value::Array(_) | Value::Object(_) => true,
+pub(crate) fn is_truthy<V: JsonValue>(value: &V) -> bool {
+    match value.view() {
+        View::Null => false,
+        View::Bool(b) => b,
+        View::Number(n) => n != 0.0 && !n.is_nan(),
+        View::String(s) => !s.is_empty(),
+        View::Array(_) | View::Object => true,
     }
 }
 
 /// `value?.toString()`: JavaScript's `toString()`; None for null or nothing.
-pub(crate) fn to_string_unless_null(value: Option<&Value>) -> Option<String> {
-    value.filter(|value| !value.is_null()).map(value_to_string)
+pub(crate) fn to_string_unless_null<V: JsonValue>(value: Option<&V>) -> Option<String> {
+    value
+        .filter(|value| !matches!(value.view(), View::Null))
+        .map(value_to_string)
 }
 
 /// `value ? value.toString() : ""`.
-pub(crate) fn truthy_to_string(value: Option<&Value>) -> String {
+pub(crate) fn truthy_to_string<V: JsonValue>(value: Option<&V>) -> String {
     value
         .filter(|value| is_truthy(value))
         .map(value_to_string)
@@ -253,12 +328,14 @@ pub(crate) fn truthy_to_string(value: Option<&Value>) -> String {
 /// `toText` and `formatValueAsText` of Node's steps: nothing as "", text as
 /// itself, numbers and true or false as JavaScript writes them, anything
 /// else as JSON.
-pub(crate) fn to_text(value: Option<&Value>) -> String {
-    match value {
-        None | Some(Value::Null) => String::new(),
-        Some(Value::String(text)) => text.clone(),
-        Some(value @ (Value::Bool(_) | Value::Number(_))) => value_to_string(value),
-        Some(value) => json_stringify(value),
+pub(crate) fn to_text<V: JsonValue>(value: Option<&V>) -> String {
+    let Some(value) = value else {
+        return String::new();
+    };
+    match value.view() {
+        View::Null => String::new(),
+        View::Array(_) | View::Object => json_stringify(value),
+        View::Bool(_) | View::Number(_) | View::String(_) => value_to_string(value),
     }
 }
 
@@ -271,12 +348,10 @@ pub(crate) fn unescape_delimiter(raw: &str) -> String {
 }
 
 /// `JSON.stringify(value)`, numbers written as JavaScript writes them
-/// (`5`, not `5.0`; `1e+21`). Keys are in `serde_json`'s order (see the
+/// (`5`, not `5.0`; `1e+21`). Keys are in the order the value holds them in (see the
 /// module documentation).
-pub(crate) fn json_stringify(value: &Value) -> String {
-    let mut out = String::new();
-    write_json(value, &mut out);
-    out
+pub(crate) fn json_stringify<V: JsonValue>(value: &V) -> String {
+    value.stringify()
 }
 
 fn write_json(value: &Value, out: &mut String) {
@@ -457,7 +532,7 @@ mod tests {
 
     #[test]
     fn step_arguments_read_as_text_as_node_reads_them() {
-        assert_eq!(to_string_unless_null(None), None);
+        assert_eq!(to_string_unless_null::<Value>(None), None);
         assert_eq!(to_string_unless_null(Some(&json!(null))), None);
         assert_eq!(
             to_string_unless_null(Some(&json!(0))),
@@ -465,7 +540,7 @@ mod tests {
         );
         assert_eq!(truthy_to_string(Some(&json!(0))), "");
         assert_eq!(truthy_to_string(Some(&json!(7))), "7");
-        assert_eq!(to_text(None), "");
+        assert_eq!(to_text::<Value>(None), "");
         assert_eq!(to_text(Some(&json!(null))), "");
         assert_eq!(to_text(Some(&json!("a"))), "a");
         assert_eq!(to_text(Some(&json!(2.0))), "2");
@@ -484,6 +559,9 @@ mod tests {
             r#"{"a":"q\"\n","b":[1,2.5,null,true]}"#
         );
         assert_eq!(json_stringify(&json!([])), "[]");
+        let as_written = r#"{"b":[1,2.5,null,true],"a":"q\"\n"}"#;
+        let read = js_json::parse(as_written).unwrap_or_default();
+        assert_eq!(json_stringify(&read), as_written);
         assert_eq!(utf16_len("a\u{1F600}"), 3);
     }
 }
