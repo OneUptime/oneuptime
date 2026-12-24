@@ -304,6 +304,7 @@ impl ProbeDaemon {
             let ingress_addr = address(&self.config.bind_host, ingress_port);
             match listen_for_http(&self.config.bind_host, ingress_port).await {
                 Ok(listener) => {
+                    let port = listener.local_addr().map_or(ingress_port, |at| at.port());
                     let ing_shutdown = shutdown.clone();
                     bg_tasks.spawn(
                         async move {
@@ -313,7 +314,7 @@ impl ProbeDaemon {
                         }
                         .with_current_subscriber(),
                     );
-                    tracing::info!(%ingress_addr, "probe incoming-request ingress listening");
+                    tracing::info!(%ingress_addr, "Probe ingress listener started on port {port} (heartbeat / incoming-request endpoints)");
                 }
                 Err(err) => {
                     tracing::error!(%ingress_addr, error = %err, "failed to bind incoming-request ingress");

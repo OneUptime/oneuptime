@@ -10,27 +10,30 @@ use crate::openstack::types::OpenStackCollectionReport;
 use crate::outbound_proxy::ProbeProxy;
 use crate::recent_problems::{
     run_connectivity_self_test, what_it_means, ProbeRecentLogLevel, ProbeRecentProblemsTracker,
-    CONNECTION_LOG, STALL_RESPONSE_BODY, STALL_SOCKET_ASSIGNMENT, STALL_TCP_CONNECT,
-    STALL_TLS_HANDSHAKE, STALL_UNKNOWN, STALL_WAITING_FOR_RESPONSE,
+    CONNECTION_LOG, STALL_REQUEST_SEND, STALL_RESPONSE_BODY, STALL_SOCKET_ASSIGNMENT,
+    STALL_TCP_CONNECT, STALL_TLS_HANDSHAKE, STALL_UNKNOWN, STALL_WAITING_FOR_RESPONSE,
 };
 use crate::registration::js_trim;
 use crate::trusted_ca::TrustedCas;
+use crate::watched_body::{WatchedBody, QUEUED_BYTES};
 use crate::wire::{
     build_probe_key_headers, AuthenticatedPayload, ListData, NetworkFlowRecord, ProbeAuthBody,
     ProbeMonitorResponse, ProbeStatusReport, SnmpTrap, SyslogMessage, NO_MONITOR_DUE,
     PROBE_MONITORS_DUE_IN_HEADER, PROBE_SYNTHETIC_LIMIT_APPLIED_HEADER,
 };
+use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use flate2::{write::GzEncoder, Compression};
 use http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use ou_http_kit::{connecting_within, parse_retry_after, tls_failure_code};
 use ou_runtime::faults::Panicked;
 use parking_lot::Mutex;
-use reqwest::{redirect, Client};
+use reqwest::{redirect, Body, Client, Response};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::Write;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use thiserror::Error;
@@ -1261,16 +1264,13 @@ impl ProbeApiClient {
 
         let started_wall = Utc::now();
         let started = Instant::now();
-        let mut request = self.http.post(url).headers(headers).body(payload);
-        if let Some(timeout) = timeout {
-            request = request.timeout(timeout);
-        }
-        let resp = match request.send().await {
+        let sent = self.send_payload(url, headers, payload.into(), timeout);
+        let resp = match sent.await {
             Ok(resp) => resp,
-            Err(e) => {
+            Err((e, is_written)) => {
                 let after = started.elapsed();
                 let scrubbed = scrub_secret(&error_chain(&e), &self.probe_key);
-                let stalled_at = self.stalled_at(url, &e).await;
+                let stalled_at = self.stalled_at(url, &e, is_written).await;
                 self.note_failed_request(url, (started_wall, after), stalled_at, &scrubbed);
                 return Err(if e.is_connect() {
                     ProbeClientError::NotDelivered(scrubbed)
@@ -1347,6 +1347,38 @@ impl ProbeApiClient {
         })
     }
 
+    /// Posts `payload` to `url`. With the error of one that failed comes whether the connection had
+    /// taken all of it.
+    async fn send_payload(
+        &self,
+        url: &str,
+        headers: HeaderMap,
+        payload: Bytes,
+        timeout: Option<Duration>,
+    ) -> Result<Response, (reqwest::Error, bool)> {
+        let send = |body: Body| {
+            let mut request = self.http.post(url).headers(headers.clone()).body(body);
+            if let Some(timeout) = timeout {
+                request = request.timeout(timeout);
+            }
+            request.send()
+        };
+        if payload.len() > QUEUED_BYTES {
+            let (body, is_taken) = WatchedBody::new(payload.clone());
+            let answer = send(Body::wrap(body)).await;
+            let answer = answer.map_err(|error| (error, is_taken.load(Ordering::Acquire)))?;
+            // The client goes on to where a request moved with a body that it can send again.
+            let moved = [
+                StatusCode::TEMPORARY_REDIRECT,
+                StatusCode::PERMANENT_REDIRECT,
+            ];
+            if !moved.contains(&answer.status()) {
+                return Ok(answer);
+            }
+        }
+        send(payload.into()).await.map_err(|error| (error, true))
+    }
+
     /// Says in the log, and keeps for the probe's page, that a request to `url` got no answer: when
     /// it began and how long it took (`ran`), where it stopped, and why. Tests the connection step
     /// by step when that is due.
@@ -1383,10 +1415,18 @@ impl ProbeApiClient {
     }
 
     /// Where a request to `url` stopped that ended in `error`, in the words that the docs explain
-    /// (Custom Probes, Diagnosing a Disconnected Probe).
-    async fn stalled_at(&self, url: &str, error: &reqwest::Error) -> &'static str {
+    /// (Custom Probes, Diagnosing a Disconnected Probe). `is_written`: whether the connection had
+    /// taken all of it.
+    async fn stalled_at(
+        &self,
+        url: &str,
+        error: &reqwest::Error,
+        is_written: bool,
+    ) -> &'static str {
         if !error.is_connect() {
-            return if error.is_timeout() {
+            return if !is_written && !error.is_redirect() {
+                STALL_REQUEST_SEND
+            } else if error.is_timeout() {
                 STALL_WAITING_FOR_RESPONSE
             } else {
                 STALL_UNKNOWN
@@ -1544,7 +1584,7 @@ mod tests {
     use crate::wire::{NetworkFlowFormat, SnmpTrapVarbind};
     use axum::{
         body::Bytes,
-        extract::State,
+        extract::{DefaultBodyLimit, State},
         http::HeaderMap as AxumHeaders,
         response::{IntoResponse, Response},
         routing::post,
@@ -2210,9 +2250,64 @@ mod tests {
             let Err(error) = client.http.post(&url).send().await else {
                 return Err(format!("{url} answered").into());
             };
-            assert_eq!(client.stalled_at(&url, &error).await, place, "{error:?}");
+            let stalled_at = client.stalled_at(&url, &error, true).await;
+            assert_eq!(stalled_at, place, "{error:?}");
         }
         server.abort();
+        Ok(())
+    }
+
+    /// A request that is not written in full before its time is up is told from one that waits for
+    /// its answer, in the log and in what the probe's page shows (#18770).
+    #[tokio::test]
+    async fn a_request_the_far_end_stops_reading_is_told_from_one_that_waits() -> TestResult {
+        let reads_nothing = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let app = Router::new()
+            .route(
+                "/probe-ingest/alive",
+                post(|_: Bytes| std::future::pending::<StatusCode>()),
+            )
+            .layer(DefaultBodyLimit::disable());
+        let reads_all = serve(app).await?;
+        for (address, place, meaning) in [
+            (
+                reads_nothing.local_addr()?,
+                STALL_REQUEST_SEND,
+                "the request was never fully written",
+            ),
+            (
+                reads_all,
+                STALL_WAITING_FOR_RESPONSE,
+                "The request was delivered",
+            ),
+        ] {
+            let url = format!("http://{address}");
+            let env = EnvSource::from_pairs([
+                ("ONEUPTIME_URL", url.as_str()),
+                ("PROBE_ID", "probe-test"),
+                ("PROBE_KEY", "a-strong-random-key-for-tests"),
+                ("PROBE_API_REQUEST_TIMEOUT_IN_MS", "1000"),
+            ]);
+            let client = ProbeApiClient::new(&ProbeConfig::from_env(&env, None)?)?;
+            let (logs, _guard) = capture_logs();
+            // The page shows a disconnection from the third failed request in a row on. Each is
+            // more than two sockets hold between them.
+            for _ in 0..3 {
+                let body = vec![b' '; 24 * 1024 * 1024];
+                let answer = client.post_json("/alive", body, false, None).await;
+                assert!(
+                    matches!(&answer, Err(ProbeClientError::Transport(text)) if text.contains("timed out")),
+                    "{answer:?}"
+                );
+            }
+            assert_eq!(logs.count(&format!("stalledAt=\"{place}\"")), 3);
+            assert_eq!(logs.count(meaning), 3);
+            let problems = client.recent_problems();
+            problems.record_server_contact(Utc::now());
+            let report = problems.read_for_check_in("inst-1", "host-1", Utc::now());
+            let report = report.ok_or("a disconnection")?;
+            assert_eq!(report.disconnections[0].stalled_at, place);
+        }
         Ok(())
     }
 
@@ -2264,10 +2359,11 @@ mod tests {
             .with_state(Arc::clone(&loops));
         let client = probe_client(&format!("http://{}", serve(app).await?))?;
 
-        let moved = client
-            .post_raw("/moved", &json!({ "kept": true }), false)
-            .await?;
-        assert_eq!(moved.json, json!({ "kept": true }));
+        for kept in ["kept".to_string(), "kept".repeat(QUEUED_BYTES)] {
+            let kept = json!({ "is": kept });
+            let moved = client.post_raw("/moved", &kept, false).await?;
+            assert_eq!(moved.json, kept);
+        }
 
         let looped = client.post_raw("/loop", &json!({}), false).await;
         assert!(

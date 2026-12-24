@@ -222,7 +222,7 @@ pub struct ProbeConfig {
     /// checks of public addresses until it is back (`PROBE_HOLD_RESULTS_WHEN_OFFLINE`,
     /// default `true`), so their monitors keep their status.
     pub hold_results_when_offline: bool,
-    /// Maximum concurrent traceroute executions (`PROBE_MAX_CONCURRENT_TRACEROUTES`, default `4`).
+    /// Maximum concurrent traceroute executions (`PROBE_MAX_CONCURRENT_TRACEROUTES`, default `8`).
     pub max_concurrent_traceroutes: usize,
     /// Timeout for forwarding incoming requests (`PROBE_INGRESS_FORWARD_TIMEOUT_MS`, default `10_000`).
     pub ingress_forward_timeout_ms: u64,
@@ -555,7 +555,7 @@ fn parse_discovery_and_network_batch_settings(
         "PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE",
         1000,
         Some(1),
-        Some(50_000),
+        Some(20_000),
         warnings,
     ))
     .unwrap_or(1000);
@@ -935,6 +935,19 @@ pub(crate) fn probe_user_agent(probe_version: &str) -> String {
     program_user_agent("OneUptime-Probe", probe_version)
 }
 
+/// What a probe is told that does not know where OneUptime is. The docs quote its first words, and
+/// those of a missing key and ID (Custom Probes, The probe stops right after it starts).
+const NO_SERVER_ADDRESS: &str = "Neither ONEUPTIME_URL nor PROBE_INGEST_URL is set, so this probe does not know which OneUptime server to report to. Set ONEUPTIME_URL to the server's address, such as https://oneuptime.com, then start the probe again.";
+/// What a probe without its ID or its key is told to do.
+const COPY_ID_AND_KEY: &str = "Open the probe under Monitors > Settings > Probes, copy its Probe ID and Probe Key, and set them as PROBE_ID and PROBE_KEY where the probe runs, then start the probe again.";
+
+fn not_set(key: &str, reason: String) -> ConfigError {
+    ConfigError::InvalidValue {
+        key: key.to_string(),
+        reason,
+    }
+}
+
 impl ProbeConfig {
     /// Starts a client for the probe's requests to OneUptime: they go through its proxy, trust
     /// its certificate authorities, and say what sends them.
@@ -951,10 +964,7 @@ impl ProbeConfig {
         let raw_url = env
             .get_non_empty("ONEUPTIME_URL")
             .or_else(|| env.get_non_empty("PROBE_INGEST_URL"))
-            .ok_or_else(|| ConfigError::InvalidValue {
-                key: "ONEUPTIME_URL".to_string(),
-                reason: "either ONEUPTIME_URL or PROBE_INGEST_URL must be set".to_string(),
-            })?;
+            .ok_or_else(|| not_set("ONEUPTIME_URL", NO_SERVER_ADDRESS.to_string()))?;
 
         let (oneuptime_base_url, probe_ingest_url) = normalize_ingest_urls(&raw_url)?;
 
@@ -962,12 +972,10 @@ impl ProbeConfig {
         // one that cannot be read or is empty stops the probe.
         let probe_key = match env.get_non_empty("PROBE_KEY_FILE") {
             Some(file) => read_secret_file("PROBE_KEY_FILE", &file)?,
-            None => env
-                .get_non_empty("PROBE_KEY")
-                .ok_or_else(|| ConfigError::InvalidValue {
-                    key: "PROBE_KEY".to_string(),
-                    reason: "PROBE_KEY is required".to_string(),
-                })?,
+            None => env.get_non_empty("PROBE_KEY").ok_or_else(|| {
+                let why = "PROBE_KEY is not set, so this probe cannot sign in to OneUptime.";
+                not_set("PROBE_KEY", format!("{why} {COPY_ID_AND_KEY}"))
+            })?,
         };
 
         let probe_id = env.get_non_empty("PROBE_ID");
@@ -1039,12 +1047,12 @@ impl ProbeConfig {
 
         let max_concurrent_traceroutes = usize::try_from(env.parse_int(
             "PROBE_MAX_CONCURRENT_TRACEROUTES",
-            4,
+            8,
             Some(1),
             Some(64),
             &mut warnings,
         ))
-        .unwrap_or(4);
+        .unwrap_or(8);
 
         let ingress_forward_timeout_ms = u64::try_from(env.parse_int(
             "PROBE_INGRESS_FORWARD_TIMEOUT_MS",
@@ -1202,10 +1210,12 @@ impl ProbeConfig {
             });
         }
         if self.register_probe_key.is_none() && self.probe_id.is_none() {
-            return Err(ConfigError::InvalidValue {
-                key: "PROBE_ID".to_string(),
-                reason: "PROBE_ID is required when REGISTER_PROBE_KEY is not set".to_string(),
-            });
+            let why = "PROBE_ID is not set, so OneUptime cannot tell which probe this is.";
+            let global = "A global probe sets REGISTER_PROBE_KEY instead.";
+            return Err(not_set(
+                "PROBE_ID",
+                format!("{why} {COPY_ID_AND_KEY} {global}"),
+            ));
         }
         Ok(())
     }
