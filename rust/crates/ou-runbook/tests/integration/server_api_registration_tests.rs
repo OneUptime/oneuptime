@@ -187,8 +187,7 @@ async fn the_in_cluster_runner_is_answered_its_identity_in_nodes_fields() -> Tes
         .as_str()
         .ok_or("no runnerKey")?
         .to_string();
-    // The port keeps no cluster rows: the cluster is known by its name.
-    assert_eq!(first["clusterId"], "eks-prod");
+    let cluster_id = Uuid::parse_str(first["clusterId"].as_str().ok_or("no clusterId")?)?;
     assert_eq!(first["isBoundToCluster"], true);
     assert_eq!(first["bindingState"], "first_bind");
     assert_eq!(first["capabilities"], ai_commands_only);
@@ -221,7 +220,7 @@ async fn the_in_cluster_runner_is_answered_its_identity_in_nodes_fields() -> Tes
     assert_eq!(status, StatusCode::OK);
     assert_eq!(again["runnerId"], json!(runner_id));
     assert_ne!(again["runnerKey"], json!(runner_key));
-    assert_eq!(again["clusterId"], "eks-prod");
+    assert_eq!(again["clusterId"], json!(cluster_id));
     assert_eq!(again["isBoundToCluster"], true);
     assert_eq!(again["bindingState"], "already_bound");
     assert_eq!(again["capabilities"], ai_commands_only);

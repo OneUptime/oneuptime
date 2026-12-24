@@ -34,6 +34,7 @@ mod engine_sweeper_tests;
 mod glob_match_tests;
 mod governance_tests;
 mod http_step_failures_tests;
+mod in_cluster_runner_registration_pg_tests;
 mod js_step_inherited_descriptors_tests;
 mod kubectl_guard_tests;
 mod kubectl_policy_parity_tests;
