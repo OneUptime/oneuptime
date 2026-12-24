@@ -53,9 +53,10 @@ use crate::paging_feed::runs::tell_runs_created;
 use crate::paging_feed::PagingFeedDeps;
 use crate::policy_runs::run_starter::RunStarterRelay;
 use crate::record_on_call::{
-    apply_incident_on_call_rules_on_change, leave_paging_to_episode, on_record_state_changed,
-    reevaluate_waiting_runs_on_record_change_with_feed, release_ai_holds_on_record_change,
-    schedule_on_call_policies_for_record, RecordStateChange,
+    alert_owners_changed, apply_incident_on_call_rules_on_change, leave_paging_to_episode,
+    on_record_state_changed, reevaluate_waiting_runs_on_record_change_with_feed,
+    release_ai_holds_on_record_change, schedule_on_call_policies_for_new_record,
+    schedule_on_call_policies_for_record, NewAlert, RecordStateChange,
 };
 use crate::rules::{
     apply_label_rules, apply_owner_rules, apply_privacy_rules, apply_runbook_rules,
@@ -74,6 +75,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_ai::ai_rules::RuleEntity;
 use ou_cache::CacheBackend;
+use ou_db_pg::creator_owner::is_creator_made_owner;
 use ou_db_pg::record_privacy::{PrivateRecordKind, ALERT as PRIV_ALERT, INCIDENT as PRIV_INCIDENT};
 use ou_db_pg::relation_id::{
     is_present, read as read_id, read_consistent, read_into_id_column, stamp,

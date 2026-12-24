@@ -362,7 +362,7 @@ async fn find_matching_alert_incident_rule(
                 .filter(|s| !s.trim().is_empty()),
             ..LegacyRuleFilter::default()
         };
-        if matches_rule(pool, &filter, &subject).await? {
+        if matches_rule(&filter, &subject) {
             return Ok(Some((subject, row)));
         }
     }

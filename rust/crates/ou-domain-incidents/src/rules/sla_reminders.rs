@@ -111,7 +111,7 @@ async fn find_matching_sla_rule(
                 .filter(|s| !s.trim().is_empty()),
             ..LegacyRuleFilter::default()
         };
-        if matches_rule(pool, &filter, &subject).await? {
+        if matches_rule(&filter, &subject) {
             return Ok(Some(LoadedSlaRule {
                 id,
                 name: row.try_get("name").unwrap_or_default(),
@@ -758,7 +758,7 @@ pub async fn find_matching_reminder_rule(
             label_ids: labels.get(&id).cloned().unwrap_or_default(),
             ..LegacyRuleFilter::default()
         };
-        if matches_rule(pool, &filter, &subject).await? {
+        if matches_rule(&filter, &subject) {
             return Ok(Some(MatchedReminderRule {
                 id,
                 interval_minutes: i64::from(interval),

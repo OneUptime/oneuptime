@@ -10,18 +10,17 @@ use uuid::Uuid;
 
 /// The privacy rules that make the record private, in the order they were read
 /// (`getPrivacyRulesThatApply(planRules(...))`): none when it is private already - its create
-/// asks no rule then - or none matches. A rule whose patterns could not all be read to the end
-/// counts as matching in Node; this server's matcher reads every pattern to its end.
-pub async fn privacy_rules_that_apply<'a>(
-    pool: &PgPool,
+/// asks no rule then - or none matches. A rule with a pattern that was stopped is not among them:
+/// the create counts it as matching, to be safe (`rules::label_privacy`).
+pub fn privacy_rules_that_apply<'a>(
     rules: &'a [RecordRule],
     record: &DraftRecord<'_>,
     is_private: bool,
-) -> Result<Vec<&'a RecordRule>, DomainError> {
+) -> Vec<&'a RecordRule> {
     if is_private {
-        return Ok(Vec::new());
+        return Vec::new();
     }
-    matching_rules(pool, rules, record).await
+    matching_rules(rules, record)
 }
 
 /// What the matched label rules add (`LabelRulePlan`): every label they name or inherit from
@@ -108,10 +107,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn a_record_private_already_asks_no_privacy_rule(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let pool = PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/none")?;
+    #[test]
+    fn a_record_private_already_asks_no_privacy_rule() {
         let monitor = RuleMonitor::default();
         let record = DraftRecord {
             kind: RecordKind::Incident,
@@ -127,11 +124,8 @@ mod tests {
             columns: RuleColumns::default(),
             ..RecordRule::default()
         }];
-        let applying = privacy_rules_that_apply(&pool, &every, &record, false).await?;
+        let applying = privacy_rules_that_apply(&every, &record, false);
         assert_eq!(applying.len(), 1);
-        assert!(privacy_rules_that_apply(&pool, &every, &record, true)
-            .await?
-            .is_empty());
-        Ok(())
+        assert!(privacy_rules_that_apply(&every, &record, true).is_empty());
     }
 }

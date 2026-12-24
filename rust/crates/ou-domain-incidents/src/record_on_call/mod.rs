@@ -54,21 +54,20 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 mod follow_up;
+mod owner_changes;
 mod quiet_alerts;
 mod rules;
 #[cfg(test)]
 mod tests;
 
 pub use follow_up::FollowUpPaging;
+pub(crate) use owner_changes::{alert_owners_changed, NewAlert};
 pub(crate) use quiet_alerts::leave_paging_to_episode;
 use rules::{
     attach_rule_responder_policies, load_already_started_policy_ids, load_attached_policy_ids,
     load_enabled_on_call_rules, load_policy_archive_flags, load_record_snapshot,
     rule_matches_record, stamp_on_call_policies_started,
 };
-/// Legacy regular expression written by Node for criteria that can never match (`RuleCriteria.ts`).
-const LEGACY_NEVER_MATCH_PATTERN: &str = "(?!)";
-
 /// Prefix written on a waiting run that reached nobody and is waiting for a schedule's on-call
 /// hours to begin (`ON_CALL_POLICY_RUN_WAITING_FOR_ON_CALL_HOURS_MESSAGE_START`, `#12654`).
 const ON_CALL_POLICY_RUN_WAITING_FOR_ON_CALL_HOURS_MESSAGE_START: &str =
@@ -235,6 +234,8 @@ struct RecordSnapshot {
     is_created_by_person: bool,
     label_ids: HashSet<Uuid>,
     monitors: Vec<MonitorInfo>,
+    /// The people and teams that own an alert; none for other records, whose rules do not ask.
+    owner_ids: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone)]
@@ -308,9 +309,21 @@ pub async fn schedule_on_call_policies_for_record(
     project_id: Uuid,
     record_id: Uuid,
 ) -> Result<ScheduledRecordPolicies, DomainError> {
+    schedule_on_call_policies_for_new_record(pool, kind, project_id, record_id, None).await
+}
+
+/// Same as [`schedule_on_call_policies_for_record`], as the record is created. Its `creator`, who
+/// is made its owner once the create returns, counts as one already.
+pub(crate) async fn schedule_on_call_policies_for_new_record(
+    pool: &PgPool,
+    kind: TriggeredRecordKind,
+    project_id: Uuid,
+    record_id: Uuid,
+    creator: Option<Uuid>,
+) -> Result<ScheduledRecordPolicies, DomainError> {
     let clock: Arc<dyn DomainClock> = Arc::new(SystemClock);
-    schedule_on_call_policies_for_record_with_clock(pool, kind, project_id, record_id, clock, false)
-        .await
+    let record = (project_id, record_id);
+    schedule_on_call_policies_with_clock(pool, kind, record, creator, clock, false).await
 }
 
 /// Same as [`schedule_on_call_policies_for_record`], pinned to `now` for deterministic tests
@@ -323,8 +336,8 @@ pub async fn schedule_on_call_policies_for_record_at(
     now: DateTime<Utc>,
 ) -> Result<ScheduledRecordPolicies, DomainError> {
     let clock: Arc<dyn DomainClock> = Arc::new(ManualClock::new(now));
-    schedule_on_call_policies_for_record_with_clock(pool, kind, project_id, record_id, clock, false)
-        .await
+    let record = (project_id, record_id);
+    schedule_on_call_policies_with_clock(pool, kind, record, None, clock, false).await
 }
 
 struct RecordScheduleContext<'a> {
@@ -382,7 +395,7 @@ async fn collect_policies_for_record(
         if rule.policy_ids.is_empty() {
             continue;
         }
-        if !rule_matches_record(ctx.pool, rule, ctx.snapshot).await? {
+        if !rule_matches_record(rule, ctx.snapshot) {
             continue;
         }
         matched_rule_ids.push(rule.id);
@@ -599,11 +612,11 @@ async fn schedule_single_candidate_policy(
 }
 
 /// `is_left_to_episode`: the policies are found and count as started, and none of them runs.
-async fn schedule_on_call_policies_for_record_with_clock(
+async fn schedule_on_call_policies_with_clock(
     pool: &PgPool,
     kind: TriggeredRecordKind,
-    project_id: Uuid,
-    record_id: Uuid,
+    (project_id, record_id): (Uuid, Uuid),
+    creator: Option<Uuid>,
     clock: Arc<dyn DomainClock>,
     is_left_to_episode: bool,
 ) -> Result<ScheduledRecordPolicies, DomainError> {
@@ -618,9 +631,12 @@ async fn schedule_on_call_policies_for_record_with_clock(
         return Ok(ScheduledRecordPolicies::default());
     }
 
-    let Some(snapshot) = load_record_snapshot(pool, spec, project_id, record_id).await? else {
+    let Some(mut snapshot) = load_record_snapshot(pool, spec, project_id, record_id).await? else {
         return Ok(ScheduledRecordPolicies::default());
     };
+    if let (Some(owner_ids), Some(creator)) = (snapshot.owner_ids.as_mut(), creator) {
+        owner_ids.push(creator.to_string());
+    }
 
     let now = clock.now();
     let oncall_store: Arc<dyn OnCallStore> =
@@ -1034,7 +1050,7 @@ pub async fn reevaluate_waiting_runs_on_record_change_with_feed(
         if held_until.is_some() {
             continue;
         }
-        if !rule_matches_record(pool, rule, &snapshot).await? {
+        if !rule_matches_record(rule, &snapshot) {
             continue;
         }
         for &pid in &rule.policy_ids {
@@ -1110,18 +1126,46 @@ pub async fn apply_incident_on_call_rules_on_change(
     let Some(spec) = RecordOnCallSpec::for_kind(TriggeredRecordKind::Incident) else {
         return Ok(Vec::new());
     };
+    let mut rules = load_enabled_on_call_rules(pool, spec, project_id).await?;
+    rules.reverse();
+    let ran = run_rules_on_change(pool, spec, (project_id, incident_id), &rules, now).await?;
+    if let Some(feed) = feed.filter(|_| !ran.execution_log_ids.is_empty()) {
+        tell_runs_created(feed, &ran.execution_log_ids).await;
+    }
+    Ok(ran.execution_log_ids)
+}
+
+/// What a record's on-call rules did when they ran again, because it changed.
+#[derive(Debug, Default)]
+struct RanOnChange {
+    /// The rules that did it, newest first: each that names one of these policies no newer one does.
+    rule_names: Vec<String>,
+    /// The policies this run put on the record, which page.
+    attached_policy_ids: Vec<Uuid>,
+    /// The policies that page as observers now, which are not on the record.
+    observer_policy_ids: Vec<Uuid>,
+    /// The runs of both.
+    execution_log_ids: Vec<Uuid>,
+}
+
+/// Runs `rules`, newest first, on a record that changed and is not resolved. The responder policies
+/// of those it matches now go on the record and page, and their observer policies page unless they
+/// have. A rule that waits for OneUptime AI pages right away: it responds first to new records only.
+async fn run_rules_on_change(
+    pool: &PgPool,
+    spec: RecordOnCallSpec,
+    (project_id, record_id): (Uuid, Uuid),
+    rules: &[LoadedOnCallRule],
+    now: DateTime<Utc>,
+) -> Result<RanOnChange, DomainError> {
     let lifecycle =
-        read_record_lifecycle_state(pool, project_id, spec.pending_kind, incident_id).await?;
-    if lifecycle == RecordLifecycleState::Resolved {
-        return Ok(Vec::new());
+        read_record_lifecycle_state(pool, project_id, spec.pending_kind, record_id).await?;
+    if rules.is_empty() || lifecycle == RecordLifecycleState::Resolved {
+        return Ok(RanOnChange::default());
     }
-    let Some(snapshot) = load_record_snapshot(pool, spec, project_id, incident_id).await? else {
-        return Ok(Vec::new());
+    let Some(snapshot) = load_record_snapshot(pool, spec, project_id, record_id).await? else {
+        return Ok(RanOnChange::default());
     };
-    let loaded_rules = load_enabled_on_call_rules(pool, spec, project_id).await?;
-    if loaded_rules.is_empty() {
-        return Ok(Vec::new());
-    }
 
     let oncall_store: Arc<dyn OnCallStore> =
         Arc::new(PgOnCallStore::new(pool.clone(), String::new(), None));
@@ -1139,23 +1183,25 @@ pub async fn apply_incident_on_call_rules_on_change(
         .filter_map(|rec| Uuid::parse_str(&rec.id).ok().map(|id| (id, rec)))
         .collect();
 
-    let attached_before: HashSet<Uuid> = load_attached_policy_ids(pool, spec, incident_id)
+    let attached_before: HashSet<Uuid> = load_attached_policy_ids(pool, spec, record_id)
         .await?
         .into_iter()
         .collect();
+    let mut matched: Vec<&LoadedOnCallRule> = Vec::new();
     let mut new_responder_seen: HashSet<Uuid> = HashSet::new();
     let mut new_responder_ids: Vec<Uuid> = Vec::new();
     let mut observer_seen: HashSet<Uuid> = HashSet::new();
     let mut observer_ids: Vec<Uuid> = Vec::new();
     let mut hold_by_policy: HashMap<Uuid, PolicyHoldState> = HashMap::new();
 
-    for rule in &loaded_rules {
+    for rule in rules {
         if rule.policy_ids.is_empty() {
             continue;
         }
-        if !rule_matches_record(pool, rule, &snapshot).await? {
+        if !rule_matches_record(rule, &snapshot) {
             continue;
         }
+        matched.push(rule);
         // Only working-hours holds apply on change: `After OneUptime AI` pages right away.
         let rule_hold = if rule
             .when_to_page
@@ -1191,30 +1237,37 @@ pub async fn apply_incident_on_call_rules_on_change(
         }
     }
 
-    // Responders take precedence over observers.
-    observer_ids.retain(|pid| !new_responder_seen.contains(pid));
-    if new_responder_ids.is_empty() && observer_ids.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    attach_rule_responder_policies(pool, spec, incident_id, &new_responder_ids).await;
-
-    let all_candidates: Vec<Uuid> = new_responder_ids
+    // Only the project's own policies page. Responders take precedence over observers, and who was
+    // paged about the record before knows about it.
+    let candidates: Vec<Uuid> = new_responder_ids
         .iter()
-        .chain(observer_ids.iter())
+        .chain(&observer_ids)
         .copied()
         .collect();
-    let policy_archived_map = load_policy_archive_flags(pool, project_id, &all_candidates).await?;
-    let already_started = load_already_started_policy_ids(pool, spec, incident_id).await?;
-    let already_responder_paged: HashSet<Uuid> = sqlx::query_scalar(
+    let policy_archived_map = load_policy_archive_flags(pool, project_id, &candidates).await?;
+    let already_started = load_already_started_policy_ids(pool, spec, record_id).await?;
+    new_responder_ids.retain(|pid| policy_archived_map.contains_key(pid));
+    observer_ids.retain(|pid| {
+        policy_archived_map.contains_key(pid)
+            && !new_responder_seen.contains(pid)
+            && !already_started.contains(pid)
+    });
+
+    // One that another run put on the record meanwhile is that run's to page.
+    let attached = attach_rule_responder_policies(pool, spec, record_id, &new_responder_ids).await;
+    if attached.is_empty() && observer_ids.is_empty() {
+        return Ok(RanOnChange::default());
+    }
+    let already_responder_paged: HashSet<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"SELECT DISTINCT "onCallDutyPolicyId"
-           FROM "OnCallDutyPolicyExecutionLog"
-           WHERE "triggeredByIncidentId" = $1
-             AND COALESCE("isObserverPage", FALSE) = FALSE
-             AND "deletedAt" IS NULL
-             AND "onCallDutyPolicyId" IS NOT NULL"#,
-    )
-    .bind(incident_id)
+               FROM "OnCallDutyPolicyExecutionLog"
+               WHERE "{col}" = $1
+                 AND COALESCE("isObserverPage", FALSE) = FALSE
+                 AND "deletedAt" IS NULL
+                 AND "onCallDutyPolicyId" IS NOT NULL"#,
+        col = spec.triggered_by_col
+    )))
+    .bind(record_id)
     .fetch_all(pool)
     .await
     .map_err(pg_err("record_on_call"))?
@@ -1225,18 +1278,19 @@ pub async fn apply_incident_on_call_rules_on_change(
         pool,
         spec,
         project_id,
-        record_id: incident_id,
+        record_id,
         snapshot: &snapshot,
         now,
         oncall_store: &oncall_store,
         engine: &engine,
     };
 
-    let mut scheduled_log_ids = Vec::new();
-    for &pid in &new_responder_ids {
-        if already_responder_paged.contains(&pid) {
-            continue;
-        }
+    let mut execution_log_ids = Vec::new();
+    let responders = attached
+        .iter()
+        .filter(|pid| !already_responder_paged.contains(*pid))
+        .map(|&pid| (pid, false));
+    for (pid, is_observer_page) in responders.chain(observer_ids.iter().map(|&pid| (pid, true))) {
         let Some(&is_archived) = policy_archived_map.get(&pid) else {
             continue;
         };
@@ -1245,36 +1299,35 @@ pub async fn apply_incident_on_call_rules_on_change(
             .copied()
             .unwrap_or(PolicyHoldState::RightAway);
         if let Some((log_uuid, _)) =
-            schedule_single_candidate_policy(&ctx, pid, false, is_archived, hold_state).await?
+            schedule_single_candidate_policy(&ctx, pid, is_observer_page, is_archived, hold_state)
+                .await?
         {
-            scheduled_log_ids.push(log_uuid);
-        }
-    }
-    for &pid in &observer_ids {
-        if already_started.contains(&pid) {
-            continue;
-        }
-        let Some(&is_archived) = policy_archived_map.get(&pid) else {
-            continue;
-        };
-        let hold_state = hold_by_policy
-            .get(&pid)
-            .copied()
-            .unwrap_or(PolicyHoldState::RightAway);
-        if let Some((log_uuid, _)) =
-            schedule_single_candidate_policy(&ctx, pid, true, is_archived, hold_state).await?
-        {
-            scheduled_log_ids.push(log_uuid);
+            execution_log_ids.push(log_uuid);
         }
     }
 
-    if let Some(feed_deps) = feed {
-        if !scheduled_log_ids.is_empty() {
-            tell_runs_created(feed_deps, &scheduled_log_ids).await;
+    let page_now: HashSet<Uuid> = attached.iter().chain(&observer_ids).copied().collect();
+    Ok(RanOnChange {
+        rule_names: names_of_rules_that_did(&matched, &page_now),
+        attached_policy_ids: attached,
+        observer_policy_ids: observer_ids,
+        execution_log_ids,
+    })
+}
+
+/// Of the rules `matched`, newest first, the names a record's feed gives: of each that names one of
+/// the policies that `page_now` no newer one does. One that matched before did nothing now.
+fn names_of_rules_that_did(matched: &[&LoadedOnCallRule], page_now: &HashSet<Uuid>) -> Vec<String> {
+    let mut named: HashSet<Uuid> = HashSet::new();
+    let mut names = Vec::new();
+    for rule in matched {
+        let named_before = named.len();
+        named.extend(rule.policy_ids.iter().filter(|id| page_now.contains(id)));
+        if named.len() > named_before {
+            names.push(rule.name.clone());
         }
     }
-
-    Ok(scheduled_log_ids)
+    names
 }
 
 /// Releases active AI first-responder holds (`status = 'Waiting' AND aiHoldOutcome = 'Holding'`)
@@ -1374,7 +1427,7 @@ pub async fn release_ai_holds_on_record_change(
             {
                 continue;
             }
-            if rule_matches_record(pool, rule, &snapshot).await? {
+            if rule_matches_record(rule, &snapshot) {
                 ai_matching_policies.extend(rule.policy_ids.iter().copied());
             }
         }

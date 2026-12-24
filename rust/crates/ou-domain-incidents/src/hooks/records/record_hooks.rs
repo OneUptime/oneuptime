@@ -258,6 +258,10 @@ impl ModelHooks for RecordHooks {
         let create_by = &on_create.create_by;
         let record_id = id_of(&created, "_id");
         let project_id = id_of(&created, "projectId");
+        let new_alert = Uuid::parse_str(&record_id)
+            .ok()
+            .filter(|_| self.record == Record::Alert)
+            .map(NewAlert::start);
         // A record that notifies people, for whoever runs OneUptime (`recordTrigger`).
         count_record_trigger(
             self.postgres.as_ref(),
@@ -394,6 +398,9 @@ impl ModelHooks for RecordHooks {
             self.encryption_secret.as_str()
         };
 
+        if let Some(alert) = &new_alert {
+            alert.rules_read_owners();
+        }
         let is_quiet = if let Some((pool, proj_uuid, rec_uuid)) = parsed_uuids {
             self.dispatch_post_create_paging_grouping_and_ai(
                 ctx,
@@ -403,6 +410,7 @@ impl ModelHooks for RecordHooks {
                 &project_id,
                 proj_uuid,
                 rec_uuid,
+                creator_to_own(&create_by.props),
                 &created,
                 starting_stage,
             )
@@ -411,6 +419,13 @@ impl ModelHooks for RecordHooks {
             release_created_notification(self.postgres.as_ref(), names, &created).await;
             false
         };
+        if let (true, Some((pool, proj_uuid, rec_uuid))) =
+            (new_alert.is_some_and(NewAlert::finish), parsed_uuids)
+        {
+            let feed = run_feed(pool, ctx, &self.feeds, self.cache.as_deref());
+            let runs = alert_owners_changed(feed, proj_uuid, rec_uuid).await;
+            self.run_starter.start_in_background(runs);
+        }
         record_follow_up::let_go(self.postgres.as_ref(), &record, is_quiet).await;
         Ok(created)
     }
@@ -1100,6 +1115,7 @@ impl RecordHooks {
         project_id: &str,
         proj_uuid: Uuid,
         rec_uuid: Uuid,
+        creator: Option<Uuid>,
         created: &PgRow,
         stage: StartingStage,
     ) -> bool {
@@ -1225,8 +1241,8 @@ impl RecordHooks {
                             ctx.service,
                             &self.feeds,
                             pool,
-                            proj_uuid,
-                            rec_uuid,
+                            (proj_uuid, rec_uuid),
+                            creator,
                         )
                         .await,
                         (),
@@ -1234,11 +1250,12 @@ impl RecordHooks {
                     );
                 } else {
                     release_created_notification(self.postgres.as_ref(), names, created).await;
-                    let scheduled = schedule_on_call_policies_for_record(
+                    let scheduled = schedule_on_call_policies_for_new_record(
                         pool,
                         TriggeredRecordKind::Alert,
                         proj_uuid,
                         rec_uuid,
+                        creator,
                     )
                     .await;
                     if let Ok(scheduled) = &scheduled {
@@ -1326,6 +1343,15 @@ impl RecordHooks {
         }
         is_quiet
     }
+}
+
+/// The person a create makes an owner of the record once it returns, if any.
+fn creator_to_own(props: &InteractionProps) -> Option<Uuid> {
+    let creator = props
+        .user_id
+        .as_deref()
+        .filter(|_| is_creator_made_owner(props))?;
+    Uuid::parse_str(creator.trim()).ok()
 }
 
 /// Resolves the [`StartingStage`] of a newly created `Incident` or `Alert` from its committed

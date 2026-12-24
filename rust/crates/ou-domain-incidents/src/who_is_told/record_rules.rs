@@ -16,11 +16,9 @@
 //! so "Monitor type is Website" never held there (#15374).
 
 use super::model::RecordKind;
-use crate::rules::{is_of_monitor_type, monitor_types_meet, wanted_monitor_type};
+use crate::rules::{columns_match, is_of_monitor_type, texts_meet, wanted_monitor_type};
 use crate::state::DomainError;
 use ou_model_hooks::rule_criteria::validation_error;
-use ou_model_hooks::rule_matching::text_pattern;
-use ou_model_hooks::rule_patterns::test_regex;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
@@ -381,12 +379,6 @@ pub struct DraftRecord<'a> {
     pub owner_ids: Option<&'a [String]>,
 }
 
-/// Whether `value` matches `pattern` as a rule's regular expression (`testRegex`): one that
-/// cannot run matches nothing.
-fn test(pattern: &str, value: &str) -> bool {
-    !value.is_empty() && test_regex(pattern, value).unwrap_or(false)
-}
-
 /// A pattern a rule sets: one empty is no criterion (`if (rule.monitorNamePattern)`).
 fn set(pattern: &Option<String>) -> Option<&str> {
     pattern.as_deref().filter(|pattern| !pattern.is_empty())
@@ -430,34 +422,33 @@ pub fn matches_columns(columns: &RuleColumns, record: &DraftRecord<'_>) -> bool 
         {
             return false;
         }
-        if let Some(pattern) = set(&columns.monitor_name_pattern) {
-            if !test(pattern, &monitor.name) {
-                return false;
-            }
-        }
-        if let Some(pattern) = set(&columns.monitor_description_pattern) {
-            if !test(pattern, &monitor.description) {
-                return false;
-            }
-        }
-    }
-    if let Some(pattern) = set(&columns.title_pattern) {
-        if !test(pattern, record.title) {
+        let its_texts_match = columns_match([
+            (&monitor.name, set(&columns.monitor_name_pattern)),
+            (
+                &monitor.description,
+                set(&columns.monitor_description_pattern),
+            ),
+        ]);
+        if its_texts_match != Some(true) {
             return false;
         }
     }
-    if let Some(pattern) = set(&columns.description_pattern) {
-        if !test(pattern, record.description) {
-            return false;
-        }
-    }
-    true
+    columns_match([
+        (record.title, set(&columns.title_pattern)),
+        (record.description, set(&columns.description_pattern)),
+    ]) == Some(true)
 }
 
-/// A legacy rule with one column set, as a condition asks it (`cloneRuleForFilter`).
+/// What a condition asks: the ids of one column of a rule (`cloneRuleForFilter`), or a text of the
+/// record - its monitor's only when it has one.
 enum Column {
     Ids(fn(&mut RuleColumns) -> &mut Vec<String>),
-    Pattern(fn(&mut RuleColumns) -> &mut Option<String>),
+    Text(for<'r> fn(&DraftRecord<'r>) -> Option<&'r str>),
+}
+
+/// A text of the monitor a record is opened on.
+fn of_monitor<'r>(record: &DraftRecord<'r>, text: &'r str) -> Option<&'r str> {
+    (!record.monitor.id.is_empty()).then_some(text)
 }
 
 /// The column a condition on `field` names, for a rule of `kind` (`legacyFields`). One on the
@@ -480,12 +471,12 @@ fn column_of(kind: RecordKind, field: &str) -> Option<Column> {
     Some(match field {
         "monitors" => Column::Ids(|c| &mut c.monitors),
         "monitorLabels" => Column::Ids(|c| &mut c.monitor_labels),
-        "monitorNamePattern" => Column::Pattern(|c| &mut c.monitor_name_pattern),
-        "monitorDescriptionPattern" => Column::Pattern(|c| &mut c.monitor_description_pattern),
+        "monitorNamePattern" => Column::Text(|r| of_monitor(r, &r.monitor.name)),
+        "monitorDescriptionPattern" => Column::Text(|r| of_monitor(r, &r.monitor.description)),
         f if f == severities => Column::Ids(|c| &mut c.severities),
         f if f == labels => Column::Ids(|c| &mut c.labels),
-        f if f == title => Column::Pattern(|c| &mut c.title_pattern),
-        f if f == description => Column::Pattern(|c| &mut c.description_pattern),
+        f if f == title => Column::Text(|r| Some(r.title)),
+        f if f == description => Column::Text(|r| Some(r.description)),
         _ => return None,
     })
 }
@@ -571,7 +562,7 @@ fn condition_holds(kind: RecordKind, filter: &Value, record: &DraftRecord<'_>) -
             *get(&mut columns) = ids;
             matches_columns(&columns, record)
         }
-        Column::Pattern(_) => false,
+        Column::Text(_) => false,
     };
     if matches!(operator, "HasAnyOf" | "HasAllOf" | "HasNoneOf") {
         let values: Vec<String> = value
@@ -590,32 +581,22 @@ fn condition_holds(kind: RecordKind, filter: &Value, record: &DraftRecord<'_>) -
             _ => !values.into_iter().any(|id| with_ids(vec![id])),
         };
     }
-    let Some((pattern, negated)) = text_pattern(operator, value) else {
-        return false;
-    };
-    let Column::Pattern(get) = column else {
+    let Column::Text(text_of) = column else {
         // A text asked of a list column: the list is the pattern itself, which no id is.
         return false;
     };
-    let mut columns = RuleColumns::default();
-    *get(&mut columns) = Some(pattern);
-    matches_columns(&columns, record) != negated
+    texts_meet(operator, text_of(record).as_slice(), value) == Some(true)
 }
 
 /// Whether a rule matches the record (`doesIncidentMatchRule`, `doesAlertMatchRule`): by its
 /// conditions when it has any - valid ones, all or any of them as it says, every record when
-/// they are an empty list - else by its columns. A condition on the monitor's type is asked of
-/// the database's patterns as the grouping engine asks it, so `pool`.
-pub async fn rule_matches(
-    pool: &PgPool,
-    rule: &RecordRule,
-    record: &DraftRecord<'_>,
-) -> Result<bool, DomainError> {
+/// they are an empty list - else by its columns.
+pub fn rule_matches(rule: &RecordRule, record: &DraftRecord<'_>) -> bool {
     let Some(criteria) = rule.criteria.as_ref() else {
-        return Ok(matches_columns(&rule.columns, record));
+        return matches_columns(&rule.columns, record);
     };
     if validation_error(criteria).is_some() {
-        return Ok(false);
+        return false;
     }
     let filters = criteria
         .get("filters")
@@ -623,7 +604,7 @@ pub async fn rule_matches(
         .map(Vec::as_slice)
         .unwrap_or_default();
     if filters.is_empty() {
-        return Ok(true);
+        return true;
     }
     let all = criteria.get("filterCondition").and_then(Value::as_str) == Some("All");
     for filter in filters {
@@ -634,79 +615,54 @@ pub async fn rule_matches(
                 } else {
                     vec![record.monitor.monitor_type.as_str()]
                 };
-                monitor_types_meet(pool, operator, &monitor_types, value).await?
+                texts_meet(operator, &monitor_types, value) == Some(true)
             }
             None => condition_holds(record.kind, filter, record),
         };
         // One that fails "all of them", or holds for "any of them", decides.
         if holds != all {
-            return Ok(holds);
+            return holds;
         }
     }
-    Ok(all)
-}
-
-/// The rules of `rules` that match the record, in the order they were read.
-async fn matching<'a>(
-    pool: &PgPool,
-    rules: impl Iterator<Item = &'a RecordRule>,
-    record: &DraftRecord<'_>,
-) -> Result<Vec<&'a RecordRule>, DomainError> {
-    let mut matched = Vec::new();
-    for rule in rules {
-        if rule_matches(pool, rule, record).await? {
-            matched.push(rule);
-        }
-    }
-    Ok(matched)
+    all
 }
 
 /// The on-call rules that match the record and page a policy, in the order they were read
 /// (`getMatchingRules`).
-pub async fn matching_on_call_rules<'a>(
-    pool: &PgPool,
+pub fn matching_on_call_rules<'a>(
     rules: &'a [RecordRule],
     record: &DraftRecord<'_>,
-) -> Result<Vec<&'a RecordRule>, DomainError> {
-    let paging = rules.iter().filter(|rule| !rule.policy_ids.is_empty());
-    matching(pool, paging, record).await
+) -> Vec<&'a RecordRule> {
+    rules
+        .iter()
+        .filter(|rule| !rule.policy_ids.is_empty() && rule_matches(rule, record))
+        .collect()
 }
 
 /// The first rule that matches the record, in the order they were read: the one that groups
 /// it (`findMatchingRule`) or declares an incident from it (`findFirstMatchingRule`).
-pub async fn first_matching_rule<'a>(
-    pool: &PgPool,
+pub fn first_matching_rule<'a>(
     rules: &'a [RecordRule],
     record: &DraftRecord<'_>,
-) -> Result<Option<&'a RecordRule>, DomainError> {
-    for rule in rules {
-        if rule_matches(pool, rule, record).await? {
-            return Ok(Some(rule));
-        }
-    }
-    Ok(None)
+) -> Option<&'a RecordRule> {
+    rules.iter().find(|rule| rule_matches(rule, record))
 }
 
 /// The rules that match the record, in the order they were read (`planRules`).
-pub async fn matching_rules<'a>(
-    pool: &PgPool,
+pub fn matching_rules<'a>(
     rules: &'a [RecordRule],
     record: &DraftRecord<'_>,
-) -> Result<Vec<&'a RecordRule>, DomainError> {
-    matching(pool, rules.iter(), record).await
+) -> Vec<&'a RecordRule> {
+    rules
+        .iter()
+        .filter(|rule| rule_matches(rule, record))
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
-
-    type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-    /// A pool no test connects to: only a pattern on the monitor's type asks the database.
-    fn pool() -> Result<PgPool, sqlx::Error> {
-        PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/none")
-    }
 
     fn monitor() -> RuleMonitor {
         RuleMonitor {
@@ -745,99 +701,89 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn a_rule_without_conditions_matches_by_its_columns() -> TestResult {
-        let pool = pool()?;
+    #[test]
+    fn a_rule_without_conditions_matches_by_its_columns() {
         let monitor = monitor();
         let labels = ["db".to_string()];
         let record = incident(&monitor, &labels);
-        assert!(rule_matches(&pool, &rule(None, RuleColumns::default()), &record).await?);
-        let columns = async |f: fn(&mut RuleColumns)| {
+        assert!(rule_matches(&rule(None, RuleColumns::default()), &record));
+        let columns = |f: fn(&mut RuleColumns)| {
             let mut columns = RuleColumns::default();
             f(&mut columns);
-            rule_matches(&pool, &rule(None, columns), &record).await
+            rule_matches(&rule(None, columns), &record)
         };
-        assert!(columns(|c| c.severities = vec!["critical".to_string()]).await?);
-        assert!(!columns(|c| c.severities = vec!["minor".to_string()]).await?);
-        assert!(columns(|c| c.labels = vec!["db".to_string(), "web".to_string()]).await?);
-        assert!(!columns(|c| c.labels = vec!["web".to_string()]).await?);
-        assert!(columns(|c| c.monitors = vec!["m1".to_string()]).await?);
-        assert!(!columns(|c| c.monitors = vec!["m2".to_string()]).await?);
-        assert!(columns(|c| c.monitor_labels = vec!["prod".to_string()]).await?);
-        assert!(columns(|c| c.title_pattern = Some("^checkout".to_string())).await?);
-        assert!(!columns(|c| c.title_pattern = Some("^payments".to_string())).await?);
+        assert!(columns(|c| c.severities = vec!["critical".to_string()]));
+        assert!(!columns(|c| c.severities = vec!["minor".to_string()]));
+        assert!(columns(
+            |c| c.labels = vec!["db".to_string(), "web".to_string()]
+        ));
+        assert!(!columns(|c| c.labels = vec!["web".to_string()]));
+        assert!(columns(|c| c.monitors = vec!["m1".to_string()]));
+        assert!(!columns(|c| c.monitors = vec!["m2".to_string()]));
+        assert!(columns(|c| c.monitor_labels = vec!["prod".to_string()]));
+        assert!(columns(|c| c.title_pattern = Some("^checkout".to_string())));
+        assert!(!columns(|c| c.title_pattern = Some("^payments".to_string())));
         assert!(
-            columns(|c| c.title_pattern = Some(String::new())).await?,
+            columns(|c| c.title_pattern = Some(String::new())),
             "an empty pattern is none"
         );
-        assert!(columns(|c| c.monitor_name_pattern = Some("api$".to_string())).await?);
+        assert!(columns(
+            |c| c.monitor_name_pattern = Some("api$".to_string())
+        ));
         // An empty description matches no pattern of one.
-        assert!(!columns(|c| c.description_pattern = Some(".*".to_string())).await?);
-        Ok(())
+        assert!(!columns(|c| c.description_pattern = Some(".*".to_string())));
     }
 
-    #[tokio::test]
-    async fn conditions_are_asked_of_their_column_all_or_any_of_them() -> TestResult {
-        let pool = pool()?;
+    #[test]
+    fn conditions_are_asked_of_their_column_all_or_any_of_them() {
         let monitor = monitor();
         let labels = ["db".to_string()];
         let record = incident(&monitor, &labels);
-        let by = async |condition: &str, filters: Value| {
+        let by = |condition: &str, filters: Value| {
             let rule = rule(Some(criteria(condition, filters)), RuleColumns::default());
-            rule_matches(&pool, &rule, &record).await
+            rule_matches(&rule, &record)
         };
         let title = |operator: &str, value: &str| json!({ "field": "incidentTitlePattern", "operator": operator, "value": value });
-        assert!(by("All", json!([title("Contains", "OFFLINE")])).await?);
-        assert!(!by("All", json!([title("DoesNotContain", "offline")])).await?);
-        assert!(by("All", json!([title("StartsWith", "checkout")])).await?);
-        assert!(by("All", json!([title("EndsWith", "offline")])).await?);
-        assert!(!by("All", json!([title("Equals", "checkout")])).await?);
-        assert!(by("All", json!([title("NotEquals", "checkout")])).await?);
-        assert!(by("All", json!([title("MatchesPattern", "*API*")])).await?);
+        assert!(by("All", json!([title("Contains", "OFFLINE")])));
+        assert!(!by("All", json!([title("DoesNotContain", "offline")])));
+        assert!(by("All", json!([title("StartsWith", "checkout")])));
+        assert!(by("All", json!([title("EndsWith", "offline")])));
+        assert!(!by("All", json!([title("Equals", "checkout")])));
+        assert!(by("All", json!([title("NotEquals", "checkout")])));
+        assert!(by("All", json!([title("MatchesPattern", "*API*")])));
         let severity = |operator: &str, values: Value| json!({ "field": "incidentSeverities", "operator": operator, "value": values });
-        assert!(
-            by(
-                "All",
-                json!([severity("HasAnyOf", json!(["minor", "critical"]))])
-            )
-            .await?
-        );
-        assert!(
-            !by(
-                "All",
-                json!([severity("HasAllOf", json!(["minor", "critical"]))])
-            )
-            .await?
-        );
-        assert!(by("All", json!([severity("HasNoneOf", json!(["minor"]))])).await?);
+        assert!(by(
+            "All",
+            json!([severity("HasAnyOf", json!(["minor", "critical"]))])
+        ));
+        assert!(!by(
+            "All",
+            json!([severity("HasAllOf", json!(["minor", "critical"]))])
+        ));
+        assert!(by("All", json!([severity("HasNoneOf", json!(["minor"]))])));
         // All of them, or any.
         let both = json!([
             title("Contains", "offline"),
             severity("HasAnyOf", json!(["minor"]))
         ]);
-        assert!(!by("All", both.clone()).await?);
-        assert!(by("Any", both).await?);
+        assert!(!by("All", both.clone()));
+        assert!(by("Any", both));
         // A condition on a column incident rules do not have never holds.
-        assert!(
-            !by(
-                "All",
-                json!([{ "field": "alertOwners", "operator": "HasAnyOf", "value": ["ana"] }])
-            )
-            .await?
-        );
+        assert!(!by(
+            "All",
+            json!([{ "field": "alertOwners", "operator": "HasAnyOf", "value": ["ana"] }])
+        ));
         // An empty list of conditions matches every incident; invalid conditions match none.
-        assert!(by("All", json!([])).await?);
+        assert!(by("All", json!([])));
         let invalid = rule(
             Some(json!({ "filterCondition": "All", "filters": [] })),
             RuleColumns::default(),
         );
-        assert!(!rule_matches(&pool, &invalid, &record).await?);
-        Ok(())
+        assert!(!rule_matches(&invalid, &record));
     }
 
-    #[tokio::test]
-    async fn an_alert_owner_condition_is_asked_of_who_will_own_the_alert() -> TestResult {
-        let pool = pool()?;
+    #[test]
+    fn an_alert_owner_condition_is_asked_of_who_will_own_the_alert() {
         let monitor = monitor();
         let owners = ["ANA".to_string(), "team-1".to_string()];
         let record = DraftRecord {
@@ -854,28 +800,24 @@ mod tests {
                 RuleColumns::default(),
             )
         };
-        let owned = async |operator: &str, values: Value| {
-            rule_matches(&pool, &owned_by(operator, values), &record).await
-        };
-        assert!(owned("HasAnyOf", json!(["ana", "bob"])).await?);
-        assert!(!owned("HasAllOf", json!(["ana", "bob"])).await?);
-        assert!(owned("HasAllOf", json!(["ana", "TEAM-1"])).await?);
-        assert!(owned("HasNoneOf", json!(["bob"])).await?);
-        assert!(!owned("HasNoneOf", json!(["ana"])).await?);
+        let owned =
+            |operator: &str, values: Value| rule_matches(&owned_by(operator, values), &record);
+        assert!(owned("HasAnyOf", json!(["ana", "bob"])));
+        assert!(!owned("HasAllOf", json!(["ana", "bob"])));
+        assert!(owned("HasAllOf", json!(["ana", "TEAM-1"])));
+        assert!(owned("HasNoneOf", json!(["bob"])));
+        assert!(!owned("HasNoneOf", json!(["ana"])));
         // Only an alert's on-call rules ask who owns it.
         let unasked = DraftRecord {
             owner_ids: None,
             ..record
         };
         let none_of_bob = owned_by("HasNoneOf", json!(["bob"]));
-        assert!(!rule_matches(&pool, &none_of_bob, &unasked).await?);
-        Ok(())
+        assert!(!rule_matches(&none_of_bob, &unasked));
     }
 
-    #[tokio::test]
-    async fn an_alert_grouping_rule_asks_the_monitor_s_type_as_its_engine_compares_it() -> TestResult
-    {
-        let pool = pool()?;
+    #[test]
+    fn an_alert_grouping_rule_asks_the_monitor_s_type_as_its_engine_compares_it() {
         let monitor = monitor();
         let record = DraftRecord {
             kind: RecordKind::Alert,
@@ -890,14 +832,13 @@ mod tests {
             ..rule(criteria, RuleColumns::default())
         };
         // Its column names the type in any case, trimmed; a blank one names none.
-        let by_column = async |monitor_type: &str| {
-            rule_matches(&pool, &grouping(None, Some(monitor_type)), &record).await
-        };
-        assert!(by_column("API").await?);
-        assert!(by_column("api").await?);
-        assert!(by_column(" API ").await?);
-        assert!(by_column("  ").await?);
-        assert!(!by_column("Website").await?);
+        let by_column =
+            |monitor_type: &str| rule_matches(&grouping(None, Some(monitor_type)), &record);
+        assert!(by_column("API"));
+        assert!(by_column("api"));
+        assert!(by_column(" API "));
+        assert!(by_column("  "));
+        assert!(!by_column("Website"));
         // A condition on it holds as the engine's does, the type taken as a text in any case:
         // "is API" holds of an API monitor, as it never did in Node (#15374).
         let condition = |operator: &str, value: &str| {
@@ -906,18 +847,18 @@ mod tests {
                 json!([{ "field": "monitorType", "operator": operator, "value": value }]),
             ))
         };
-        let by_condition = async |operator: &str, value: &str| {
-            rule_matches(&pool, &grouping(condition(operator, value), None), &record).await
+        let by_condition = |operator: &str, value: &str| {
+            rule_matches(&grouping(condition(operator, value), None), &record)
         };
-        assert!(by_condition("Equals", "API").await?);
-        assert!(by_condition("Equals", "api").await?);
-        assert!(!by_condition("Equals", "Website").await?);
-        assert!(!by_condition("NotEquals", "API").await?);
-        assert!(by_condition("NotEquals", "Website").await?);
-        assert!(by_condition("Contains", "p").await?);
-        assert!(!by_condition("DoesNotContain", "p").await?);
-        assert!(by_condition("StartsWith", "a").await?);
-        assert!(by_condition("EndsWith", "I").await?);
+        assert!(by_condition("Equals", "API"));
+        assert!(by_condition("Equals", "api"));
+        assert!(!by_condition("Equals", "Website"));
+        assert!(!by_condition("NotEquals", "API"));
+        assert!(by_condition("NotEquals", "Website"));
+        assert!(by_condition("Contains", "p"));
+        assert!(!by_condition("DoesNotContain", "p"));
+        assert!(by_condition("StartsWith", "a"));
+        assert!(by_condition("EndsWith", "I"));
         // A record with no monitor has no type to hold: only a negated condition does.
         let no_monitor = RuleMonitor::default();
         let unmonitored = DraftRecord {
@@ -925,15 +866,15 @@ mod tests {
             ..record
         };
         let is_api = grouping(condition("Equals", "API"), None);
-        assert!(!rule_matches(&pool, &is_api, &unmonitored).await?);
+        assert!(!rule_matches(&is_api, &unmonitored));
         let is_not_api = grouping(condition("NotEquals", "API"), None);
-        assert!(rule_matches(&pool, &is_not_api, &unmonitored).await?);
+        assert!(rule_matches(&is_not_api, &unmonitored));
         // Any other engine has no such column.
         let other = RecordRule {
             reads_monitor_type: false,
             ..grouping(condition("Equals", "API"), None)
         };
-        assert!(!rule_matches(&pool, &other, &record).await?);
+        assert!(!rule_matches(&other, &record));
         // The first rule that matches is the one that groups it.
         let rules = [
             grouping(None, Some("Website")),
@@ -946,14 +887,12 @@ mod tests {
                 ..grouping(None, None)
             },
         ];
-        let first = first_matching_rule(&pool, &rules, &record).await?;
+        let first = first_matching_rule(&rules, &record);
         assert_eq!(first.map(|rule| rule.id.as_str()), Some("second"));
-        Ok(())
     }
 
-    #[tokio::test]
-    async fn only_a_rule_that_pages_a_policy_is_matched() -> TestResult {
-        let pool = pool()?;
+    #[test]
+    fn only_a_rule_that_pages_a_policy_is_matched() {
         let monitor = monitor();
         let record = incident(&monitor, &[]);
         let silent = RecordRule {
@@ -962,15 +901,11 @@ mod tests {
         };
         let paging = rule(None, RuleColumns::default());
         let rules = [silent, paging.clone()];
+        assert_eq!(matching_on_call_rules(&rules, &record), vec![&paging]);
         assert_eq!(
-            matching_on_call_rules(&pool, &rules, &record).await?,
-            vec![&paging]
-        );
-        assert_eq!(
-            matching_rules(&pool, &rules, &record).await?.len(),
+            matching_rules(&rules, &record).len(),
             2,
             "other engines match any rule"
         );
-        Ok(())
     }
 }

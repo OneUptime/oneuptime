@@ -355,9 +355,7 @@ impl Resolve<'_> {
             RecordKind::Alert => &self.alert_rules,
         };
         // 1. Privacy rules, unless it is private already.
-        let matched_privacy =
-            privacy_rules_that_apply(self.pool, &rules.privacy, &record, opening.is_private)
-                .await?;
+        let matched_privacy = privacy_rules_that_apply(&rules.privacy, &record, opening.is_private);
         let privacy_rules: Vec<Rule> = matched_privacy
             .iter()
             .map(|r| Rule {
@@ -367,7 +365,7 @@ impl Resolve<'_> {
             .collect();
         let is_private = opening.is_private || !privacy_rules.is_empty();
         // 2. Owner rules, and who it is owned by.
-        let owner_matched = matching_rules(self.pool, &rules.owners, &record).await?;
+        let owner_matched = matching_rules(&rules.owners, &record);
         let inherited = inherited_owners(
             &mut self.owners,
             &mut self.resources,
@@ -415,7 +413,7 @@ impl Resolve<'_> {
                 "ProjectOwners"
             };
         // 3. Label rules: their labels are the record's when its on-call rules match.
-        let label_matched = matching_rules(self.pool, &rules.labels, &record).await?;
+        let label_matched = matching_rules(&rules.labels, &record);
         let planned = match inherited_labels(
             &mut self.resources,
             self.pool,
@@ -451,8 +449,7 @@ impl Resolve<'_> {
             owner_ids: asked_owners,
             ..record
         };
-        let matched: Vec<PagingRule> = matching_on_call_rules(self.pool, &rules.on_call, &labelled)
-            .await?
+        let matched: Vec<PagingRule> = matching_on_call_rules(&rules.on_call, &labelled)
             .into_iter()
             .map(|rule| PagingRule {
                 id: rule.id.clone(),
@@ -542,7 +539,7 @@ impl Resolve<'_> {
             RecordKind::Incident => &self.incident_rules,
             RecordKind::Alert => &self.alert_rules,
         };
-        let Some(rule) = first_matching_rule(self.pool, &rules.grouping, record).await? else {
+        let Some(rule) = first_matching_rule(&rules.grouping, record) else {
             return Ok((None, None));
         };
         let episode = plan_new_episode(rule, &opened_by);
@@ -622,9 +619,7 @@ impl Resolve<'_> {
             monitor: &rule_monitor,
             owner_ids: None,
         };
-        let Some(rule) =
-            first_matching_rule(self.pool, &self.alert_incident_rules, &record).await?
-        else {
+        let Some(rule) = first_matching_rule(&self.alert_incident_rules, &record) else {
             return Ok(None);
         };
         let Some(severity) = declared_incident_severity(
@@ -924,9 +919,7 @@ impl Resolve<'_> {
             monitor: &rule_monitor,
             owner_ids: None,
         };
-        let Some(rule) =
-            first_matching_rule(self.pool, &self.alert_incident_rules, &record).await?
-        else {
+        let Some(rule) = first_matching_rule(&self.alert_incident_rules, &record) else {
             return Ok(None);
         };
         let Some(severity) = declared_incident_severity(

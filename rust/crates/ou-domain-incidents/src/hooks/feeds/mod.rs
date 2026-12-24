@@ -15,7 +15,7 @@
 //! - Releasing monitors paused by a deleted `ScheduledMaintenance` event (and recording
 //!   `ScheduledMaintenanceFeed` items via `register_additional`).
 
-use super::records::add_owners;
+use super::records::{add_owners, run_feed};
 use super::state_on_update::SCHEDULED_MAINTENANCE_STATE;
 use super::{
     columns, find_rows, id_of, invalidate_maintenance_suppression_projects, is_set, lifecycle,
@@ -24,6 +24,8 @@ use super::{
 };
 use crate::grouping::{EpisodeTemplateVariables, EPISODE_MEMBERS_ADDED_TOGETHER};
 use crate::monitor_pause::{give_monitors_back, LetGo};
+use crate::policy_runs::run_starter::RunStarterRelay;
+use crate::record_on_call::alert_owners_changed;
 use crate::rules::{
     apply_label_rules, apply_owner_rules, apply_runbook_rules, refresh_reminder_schedule,
     ReminderRecordKind, RuleRecordKind,
@@ -32,6 +34,7 @@ use crate::state::EpisodeKind;
 use async_trait::async_trait;
 use chrono::Utc;
 use ou_cache::CacheBackend;
+use ou_db_pg::creator_owner::names_creator_of_new_record;
 use ou_db_pg::relation_id::read as read_id;
 use ou_db_pg::workspace_messaging::{
     WorkspaceEventType, WorkspaceInviteReason, WorkspaceRecord, WorkspaceUpdateKind,
@@ -92,10 +95,17 @@ pub(super) fn register(
         }
     }
 
-    // Owner tables: tell of owners added and removed, and add them to the record's channels.
+    // Owner tables: tell of owners added and removed, add them to the record's channels, and run
+    // the on-call rules of alerts that ask who owns them.
     for of in OWNER_TABLES {
-        let feeds = deps.feeds();
-        registry.register_additional(of.table, Arc::new(OwnerFeedHooks { of, feeds }))?;
+        let hooks = OwnerFeedHooks {
+            of,
+            feeds: deps.feeds(),
+            postgres: deps.postgres.clone(),
+            cache: deps.cache.clone(),
+            run_starter: deps.run_starter.clone(),
+        };
+        registry.register_additional(of.table, Arc::new(hooks))?;
     }
 
     // Episode member tables: post IncidentAdded/Removed and AlertAdded/Removed feed entries
@@ -512,6 +522,10 @@ const OWNER_TABLES: [OwnerTable; 12] = {
 struct OwnerFeedHooks {
     of: OwnerTable,
     feeds: RecordFeeds,
+    postgres: Option<PgPool>,
+    cache: Option<Arc<dyn CacheBackend>>,
+    /// What pages the first level of the on-call runs a new owner brings.
+    run_starter: RunStarterRelay,
 }
 
 #[derive(Debug)]
@@ -596,6 +610,26 @@ impl OwnerFeedHooks {
         .await;
     }
 
+    /// Runs the on-call rules of the alerts these owners are of that ask who owns them.
+    async fn run_on_call_rules(&self, ctx: HookContext<'_>, owners: &[PgRow]) {
+        let (Some(pool), WorkspaceEventType::Alert) = (&self.postgres, self.of.record_type) else {
+            return;
+        };
+        let mut seen: HashSet<Uuid> = HashSet::new();
+        for owner in owners {
+            let project_id = Uuid::parse_str(&id_of(owner, "projectId"));
+            let alert_id = Uuid::parse_str(&id_of(owner, self.of.record_column));
+            let (Ok(project_id), Ok(alert_id)) = (project_id, alert_id) else {
+                continue;
+            };
+            if seen.insert(alert_id) {
+                let feed = run_feed(pool, ctx, &self.feeds, self.cache.as_deref());
+                let runs = alert_owners_changed(feed, project_id, alert_id).await;
+                self.run_starter.start_in_background(runs);
+            }
+        }
+    }
+
     fn log_failure(&self, told: Result<(), DbError>) {
         if let Err(err) = told {
             error!(
@@ -622,6 +656,11 @@ impl ModelHooks for OwnerFeedHooks {
                 .await,
         );
         self.invite(&created).await;
+        // A new record's creator counts as its owner from the start.
+        if !names_creator_of_new_record(&on_create.create_by) {
+            self.run_on_call_rules(ctx, std::slice::from_ref(&created))
+                .await;
+        }
         Ok(created)
     }
 
@@ -656,15 +695,17 @@ impl ModelHooks for OwnerFeedHooks {
             return Ok(());
         };
         let props = &on_delete.delete_by.props;
-        for row in carried.rows {
-            let id = id_of(&row, "_id");
-            if deleted_ids
+        let mut removed = carried.rows;
+        removed.retain(|row| {
+            let id = id_of(row, "_id");
+            deleted_ids
                 .iter()
                 .any(|deleted| deleted.to_string().eq_ignore_ascii_case(&id))
-            {
-                self.log_failure(self.tell(ctx.service, &row, true, None, props).await);
-            }
+        });
+        for row in &removed {
+            self.log_failure(self.tell(ctx.service, row, true, None, props).await);
         }
+        self.run_on_call_rules(ctx, &removed).await;
         Ok(())
     }
 }

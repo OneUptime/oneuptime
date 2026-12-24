@@ -581,7 +581,7 @@ pub(super) fn matched_rules_line(
 
 /// `RuleFeedMarkdown.executedLine`: `🏷️ **Monitor Label Rule executed:** **Prod**`, or "Rules"
 /// and every rule's name.
-pub(crate) fn executed_line(emoji: &str, rule_kind: &str, rule_names: &[String]) -> MarkdownText {
+pub fn executed_line(emoji: &str, rule_kind: &str, rule_names: &[String]) -> MarkdownText {
     let names: Vec<MarkdownText> = rule_names
         .iter()
         .map(|name| FeedMarkdown::template(&["**", "**"], &[MarkdownArg::Text(name)]))
