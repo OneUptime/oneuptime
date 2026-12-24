@@ -31,6 +31,25 @@ impl Page {
     pub(crate) const fn first(limit: u32) -> Self {
         Self { skip: 0, limit }
     }
+
+    /// `text`, the `shown` rows of a page of `total`, after a sentence that says which rows these
+    /// are and how the next are read; past the last of them, how many there are. A page that is
+    /// all there is needs none.
+    pub(crate) fn saying_which_rows(self, shown: usize, total: u64, text: &str) -> String {
+        let skip = u64::from(self.skip);
+        let shown = shown as u64;
+        match shown {
+            _ if total <= shown => text.to_owned(),
+            0 => format!(
+                "No rows at skip={skip}; there are {total} total. Lower skip to page back.\n{text}"
+            ),
+            _ => format!(
+                "Showing rows {}\u{2013}{} of {total} total. Pass skip to page further.\n{text}",
+                skip + 1,
+                skip + shown,
+            ),
+        }
+    }
 }
 
 /// What a tool reads through, and as whom.

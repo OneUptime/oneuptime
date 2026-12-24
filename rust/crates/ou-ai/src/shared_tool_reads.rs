@@ -11,8 +11,10 @@
 use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
+use ou_db_ch::ClickHouseClient;
 use ou_db_pg::{InteractionProps, PgService};
 use serde_json::{Map, Value};
+use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::agentic::ToolExecutionOutcome;
@@ -26,10 +28,18 @@ pub const NOT_READ_HERE: &str =
 pub struct SharedRead<'a> {
     /// What the records are read with.
     pub service: &'a PgService,
+    /// The stores the telemetry is read in, and who may read it looked up in, by a reader that
+    /// has no routes of a server's to read it through.
+    pub pool: &'a PgPool,
+    /// The telemetry's own store; none where none is configured.
+    pub clickhouse: Option<&'a ClickHouseClient>,
     /// The project the read is held to, whoever reads.
     pub project_id: Uuid,
     /// The person who asks, or OneUptime in a run of its own.
     pub props: &'a InteractionProps,
+    /// Whether OneUptime, or a server admin, reads what a company's people wrote to its AI tools
+    /// too: never in a run whose findings others read. For anybody else their permissions say.
+    pub reads_company_ai_chats: bool,
     /// The tool the model called.
     pub tool_name: &'a str,
     /// What it called it with.

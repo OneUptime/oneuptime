@@ -651,10 +651,7 @@ async fn toolbox_read_and_viewer_scoped_matrix_live_pg_ch() -> TestResult {
         ("find_workflow_components", json!({ "query": "webhook" })),
         ("check_workflow_draft", json!({ "nodes": [], "edges": [] })),
         ("recent_changes", json!({ "timeRangeMinutes": 60 })),
-        (
-            "search_logs",
-            json!({ "searchText": "deadlock", "timeRangeMinutes": 60 }),
-        ),
+        ("search_logs", json!({ "bodySearchText": "deadlock" })),
     ];
 
     for (tool, a) in &pg_read_calls {
@@ -682,8 +679,15 @@ async fn toolbox_read_and_viewer_scoped_matrix_live_pg_ch() -> TestResult {
         }
         if *tool == "top_exceptions" {
             assert!(
-                out.text.contains("\"occurrenceCount\":42"),
+                out.text.contains(" | occurrences=42 | "),
                 "expected decoded occuranceCount: {}",
+                out.text
+            );
+        }
+        if *tool == "search_logs" {
+            assert!(
+                out.text.contains("database deadlock on checkout"),
+                "{}",
                 out.text
             );
         }
@@ -873,6 +877,13 @@ async fn toolbox_read_and_viewer_scoped_matrix_live_pg_ch() -> TestResult {
         .await?;
     assert_eq!(hidden_timeline.row_count, Some(0));
     assert!(hidden_timeline.text.contains("was not found"));
+    let hidden_logs = empty_viewer
+        .execute_observability_tool(&pstr, "search_logs", &args(json!({})))
+        .await?;
+    assert!(
+        !hidden_logs.success && !hidden_logs.text.contains("deadlock"),
+        "{hidden_logs:?}"
+    );
 
     // 3. ProjectScopedToolExecutor + timeout + telemetry_scopes error path
     let scoped_exec = ProjectScopedToolExecutor::new(pool.clone(), Some(Arc::clone(&ch_client)));
@@ -902,8 +913,9 @@ async fn toolbox_read_and_viewer_scoped_matrix_live_pg_ch() -> TestResult {
         caller(project_id, None, false),
     )
     .with_timeout(Duration::from_millis(15));
+    let indicators = args(json!({ "values": ["198.51.100.1"] }));
     let timeout_err = timeout_exec
-        .execute_observability_tool(&pstr, "search_logs", &args(json!({})))
+        .execute_observability_tool(&pstr, "lookup_threat_intel", &indicators)
         .await
         .err()
         .ok_or("expected timeout")?;
@@ -918,7 +930,7 @@ async fn toolbox_read_and_viewer_scoped_matrix_live_pg_ch() -> TestResult {
     )
     .with_telemetry_scopes(empty_scopes);
     assert!(denied_scope_exec
-        .execute_observability_tool(&pstr, "search_logs", &args(json!({})))
+        .execute_observability_tool(&pstr, "lookup_threat_intel", &indicators)
         .await
         .is_err());
 
@@ -932,6 +944,7 @@ async fn toolbox_read_and_viewer_scoped_matrix_live_pg_ch() -> TestResult {
 #[tokio::test]
 async fn toolbox_write_action_setup_and_analytics_edges_live_pg_ch() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    crate::shared_reads::install();
     let (ch_db, ch) = ou_testkit::or_skip!(
         ou_db_ch::testing::fresh_clickhouse_tables(&[
             "LogItemV3",
@@ -1118,7 +1131,7 @@ async fn toolbox_write_action_setup_and_analytics_edges_live_pg_ch() -> TestResu
     for (ch_tool, tool_args) in [
         ("search_logs", json!({})),
         ("log_histogram", json!({})),
-        ("query_metrics", json!({})),
+        ("query_metrics", json!({ "metricName": "cpu" })),
         ("baseline_anomaly", json!({ "metricName": "cpu" })),
         ("query_traces", json!({})),
         ("get_trace", json!({ "traceId": "abc" })),
@@ -1687,13 +1700,10 @@ async fn toolbox_write_action_setup_and_analytics_edges_live_pg_ch() -> TestResu
 
     // Execute remaining CH read tools against live CH (even with empty/seeded tables)
     for (tool, a) in [
-        ("log_histogram", json!({ "timeRangeMinutes": 60 })),
-        (
-            "query_metrics",
-            json!({ "metricName": "http.duration", "timeRangeMinutes": 60 }),
-        ),
+        ("log_histogram", json!({})),
+        ("query_metrics", json!({ "metricName": "http.duration" })),
         ("baseline_anomaly", json!({ "metricName": "http.duration" })),
-        ("query_traces", json!({ "timeRangeMinutes": 60 })),
+        ("query_traces", json!({})),
         (
             "get_trace",
             json!({ "traceId": "0123456789abcdef0123456789abcdef" }),
