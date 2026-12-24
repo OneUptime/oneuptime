@@ -28,6 +28,7 @@ use chrono::Utc;
 use ou_db_pg::testing::ToldWorkflows;
 use ou_db_pg::{DbError, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_notifications::email_store::GLOBAL_CONFIG_ID;
+use ou_notifications::missed_calls::CallEnd;
 use ou_notifications::on_call_duty::{OnCallDuty, OnCallDutyRelay, OnCallInSchedule};
 use ou_notifications::router::incoming_call::{
     IncomingCallEscalationRuleRecord, IncomingCallLogItemPatch, IncomingCallLogItemRecord,
@@ -584,6 +585,9 @@ impl IncomingCallStore for FaultyIncomingCallStore {
     }
     async fn find_call_log_by_id(&self, _: &str) -> Result<Option<IncomingCallLogRecord>, DbError> {
         self.answer(FailPoint::FindCallLogById, Some(Self::log()))
+    }
+    async fn end_call(&self, _: &CallEnd) -> Result<(), DbError> {
+        Err(DbError::Database("no call of these tests ends so".into()))
     }
     async fn update_call_log(&self, _: &str, _: &IncomingCallLogPatch) -> Result<(), DbError> {
         self.answer(FailPoint::UpdateCallLog, ())

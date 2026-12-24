@@ -29,7 +29,7 @@ flowchart TB
 | --- | --- |
 | Een Twilio-account, met de Account SID en het Auth Token ervan | De nummers en gesprekken van het beleid lopen erover, en Twilio brengt ze daarop in rekening. |
 | Het abonnement **Growth**, op OneUptime Cloud | Een project heeft het nodig voor een eigen Twilio-configuratie. |
-| Een OneUptime-server die Twilio kan bereiken, als u die zelf host | Twilio stuurt elk gesprek naar `https://<your host>/notification/incoming-call/voice`, en hoe elke belpoging afliep naar `https://<your host>/notification/incoming-call/dial-status/...`. |
+| Een OneUptime-server die Twilio kan bereiken, als u die zelf host | Twilio stuurt elk gesprek naar `https://<your host>/notification/incoming-call/voice`, hoe elke belpoging afliep naar `https://<your host>/notification/incoming-call/dial-status/...`, en dat een gesprek voorbij is naar `https://<your host>/notification/incoming-call/ended`. |
 | **SMS** aan in het project | Het nummer van elke engineer wordt geverifieerd met een code die per sms wordt verstuurd. |
 | Een geverifieerd nummer voor elke engineer | Een regel laat alleen mensen overgaan die in het project een nummer voor inkomende oproepen hebben toegevoegd en geverifieerd. |
 
@@ -142,7 +142,7 @@ Een nummer dat zijn gesprekken al ergens anders heen stuurt, meldt "Currently ha
 3. Klik op **Reserveren** naast een nummer en bevestig met **Reserveren**. Twilio brengt het nummer in rekening op uw Twilio-account.
 :::
 
-OneUptime stelt de voice-webhook van het nummer in op `https://<your host>/notification/incoming-call/voice`, opgebouwd uit `HOST` en `HTTP_PROTOCOL` op een zelfgehoste installatie. Om een beleid naar een ander Twilio-account te verhuizen, geeft u eerst de nummers ervan vrij: het account kan alleen wijzigen zolang het beleid er geen heeft.
+OneUptime stelt de voice-webhook van het nummer in op `https://<your host>/notification/incoming-call/voice` en de webhook voor wijzigingen van de gespreksstatus op `https://<your host>/notification/incoming-call/ended`, beide opgebouwd uit `HOST` en `HTTP_PROTOCOL` op een zelfgehoste installatie. Om een beleid naar een ander Twilio-account te verhuizen, geeft u eerst de nummers ervan vrij: het account kan alleen wijzigen zolang het beleid er geen heeft.
 
 Om een nummer vrij te geven, klikt u op **Nummer vrijgeven** ernaast en bevestigt u met **Nummer vrijgeven**.
 
@@ -197,7 +197,7 @@ Elk gesprek staat op de pagina **Belogboeken** van het beleid, onder **Basis** i
 | **Gestart**, **Geëscaleerd** | Het gesprek loopt nog: het kwam binnen en een telefoon gaat over, of het ging naar een latere regel. |
 | **Voltooid** | Iemand nam op, en de beller werd doorverbonden. |
 | **Geen antwoord** | Elke escalatieregel is geprobeerd en niemand nam op. De beller hoorde uw **Bericht bij geen antwoord**. |
-| **Beller heeft opgehangen** | De beller hing op terwijl de telefoon van een engineer overging. |
+| **Beller heeft opgehangen** | De beller hing op voordat iemand opnam. |
 | **Mislukt** | Niemand kon worden gebeld: geen enkele escalatieregel had een dienstdoende gebruiker met een geverifieerd nummer voor inkomende oproepen (de beller hoorde uw **Bericht bij niemand beschikbaar**), of **Gesprekken aannemen** staat uit. |
 
 ## Gemiste oproepen
@@ -270,6 +270,10 @@ De berichten van een beleid zijn de velden `greetingMessage`, `noAnswerMessage` 
 
 :::details Het gesprek wordt aangenomen, maar niemand wordt gebeld
 Het belogboek zegt **Mislukt**. Controleer of **Gesprekken aannemen** aan staat in de **Instellingen** van het beleid, of het bereikbaarheidsschema van elke regel nu iemand van dienst heeft, en of de mensen die de regels laten overgaan een geverifieerd nummer hebben onder **Gebruikersinstellingen** > **Oproepen en gesprekken** > **Inkomende telefoonnummers**, in dit project. Regels bellen alleen leden van het project.
+:::
+
+:::details Een beller hing op, en het belogboek zegt dat pas een dag later
+Het nummer is toegevoegd voordat OneUptime Twilio vroeg te melden dat een gesprek voorbij is. Open het nummer in de Twilio Console en zet **Call status changes** op `https://<your host>/notification/incoming-call/ended`, met HTTP POST. Zonder die instelling blijft een gesprek waarvan de beller ophangt terwijl een bericht wordt voorgelezen 26 uur lang op **Gestart** of **Geëscaleerd** staan. Daarna beëindigt OneUptime het in het belogboek en krijgen de eigenaren van het beleid bericht.
 :::
 
 :::details Gesprekken eindigen in de voicemail

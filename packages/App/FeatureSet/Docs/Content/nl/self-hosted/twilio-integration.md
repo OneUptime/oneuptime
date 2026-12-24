@@ -238,6 +238,7 @@ Dit zijn de externe paden, via de Nginx-gateway van OneUptime. De placeholders v
 | POST | `/api/user-notification-log-timeline/call/gather-input/:itemId?token=...` | Bevestigen met het toetsenblok |
 | POST | `/notification/incoming-call/voice` | Optionele instructies voor inkomende oproepen |
 | POST | `/notification/incoming-call/dial-status/:callLogId/:callLogItemId` | Optionele resultaten van het routeren van inkomende oproepen |
+| POST | `/notification/incoming-call/ended` | Optioneel einde van een inkomende oproep |
 
 OneUptime maakt de URL's voor sms, de afloop van oproepen en bevestiging automatisch aan. Vervang hun tokens niet door een vaste webhook-URL. Volg voor inkomende oproepen [het beleid voor inkomende oproepen](/docs/on-call/incoming-call-policy), dat de webhook van het nummer configureert wanneer u een nummer koppelt.
 

@@ -16,7 +16,15 @@ use super::*;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-const WEBHOOK: &str = "https://oneuptime.example/notification/incoming-call/voice";
+const VOICE: &str = "https://oneuptime.example/notification/incoming-call/voice";
+const ENDED: &str = "https://oneuptime.example/notification/incoming-call/ended";
+
+fn webhooks() -> CallWebhooks {
+    CallWebhooks {
+        voice: VOICE.to_owned(),
+        ended: ENDED.to_owned(),
+    }
+}
 
 /// One request a [`FakeApi`] was sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -381,11 +389,11 @@ async fn telnyx_numbers_are_bought_assigned_and_released() -> TestResult {
     let telnyx = provider(&telnyx_account(), Some(&api.base_url))?;
 
     assert_eq!(
-        telnyx.purchase("+14155550123", WEBHOOK).await,
+        telnyx.purchase("+14155550123", &webhooks()).await,
         Ok(number("id-1", "+14155550123"))
     );
     assert_eq!(
-        telnyx.assign("id/2", WEBHOOK).await,
+        telnyx.assign("id/2", &webhooks()).await,
         Ok(number("id/2", "+14155550124"))
     );
     assert_eq!(telnyx.release("id-1").await, Ok(()));
@@ -414,7 +422,12 @@ async fn telnyx_numbers_are_bought_assigned_and_released() -> TestResult {
                 "phone_numbers": [{ "phone_number": "+14155550123" }],
                 "connection_id": "app/1",
             }),
-            json!({ "voice_url": WEBHOOK, "voice_method": "POST" }),
+            json!({
+                "voice_url": VOICE,
+                "voice_method": "POST",
+                "status_callback": ENDED,
+                "status_callback_method": "POST",
+            }),
             json!({ "connection_id": "app/1" }),
         ]
     );
@@ -501,11 +514,11 @@ async fn vonage_numbers_are_bought_assigned_and_released() -> TestResult {
     let vonage = provider(&vonage_account(), Some(&api.base_url))?;
 
     assert_eq!(
-        vonage.purchase("+14155550123", WEBHOOK).await,
+        vonage.purchase("+14155550123", &webhooks()).await,
         Ok(number("US:14155550123", "+14155550123"))
     );
     assert_eq!(
-        vonage.assign("GB:442079460018", WEBHOOK).await,
+        vonage.assign("GB:442079460018", &webhooks()).await,
         Ok(number("GB:442079460018", "+442079460018"))
     );
     assert_eq!(vonage.release("GB:442079460018").await, Ok(()));
@@ -517,7 +530,7 @@ async fn vonage_numbers_are_bought_assigned_and_released() -> TestResult {
     let update = |country: &str, digits: &str| {
         (
             "POST /number/update".to_owned(),
-            format!("country={country}&msisdn={digits}&voiceCallbackType=app&voiceCallbackValue=vonage-app&voiceStatusCallback=https%3A%2F%2Foneuptime.example%2Fnotification%2Fincoming-call%2Fvoice"),
+            format!("country={country}&msisdn={digits}&voiceCallbackType=app&voiceCallbackValue=vonage-app&voiceStatusCallback=https%3A%2F%2Foneuptime.example%2Fnotification%2Fincoming-call%2Fended"),
         )
     };
     assert_eq!(
@@ -583,11 +596,11 @@ async fn plivo_numbers_are_found_listed_bought_assigned_and_released() -> TestRe
         ])
     );
     assert_eq!(
-        plivo.purchase("+14155550123", WEBHOOK).await,
+        plivo.purchase("+14155550123", &webhooks()).await,
         Ok(number("14155550123", "+14155550123"))
     );
     assert_eq!(
-        plivo.assign("+14155550124", WEBHOOK).await,
+        plivo.assign("+14155550124", &webhooks()).await,
         Ok(number("14155550124", "+14155550124"))
     );
     assert_eq!(plivo.release("14155550123").await, Ok(()));
@@ -612,7 +625,12 @@ async fn plivo_numbers_are_found_listed_bought_assigned_and_released() -> TestRe
         sent,
         [
             json!({ "app_id": "app-1" }),
-            json!({ "answer_url": WEBHOOK, "answer_method": "POST" }),
+            json!({
+                "answer_url": VOICE,
+                "answer_method": "POST",
+                "hangup_url": ENDED,
+                "hangup_method": "POST",
+            }),
             json!({ "app_id": "app-1" }),
         ]
     );
@@ -621,7 +639,7 @@ async fn plivo_numbers_are_found_listed_bought_assigned_and_released() -> TestRe
     let api = FakeApi::answering(vec![(200, json!({}))]).await?;
     let plivo = provider(&plivo_account(None), Some(&api.base_url))?;
     assert_eq!(
-        plivo.assign("14155550124", WEBHOOK).await,
+        plivo.assign("14155550124", &webhooks()).await,
         Ok(number("14155550124", "+14155550124"))
     );
     let asked = api.asked();
@@ -665,18 +683,18 @@ async fn a_gateways_numbers_are_the_ones_its_settings_list() -> TestResult {
     assert_eq!(sip.owned().await, Ok(vec![owned("+14155550100")]));
 
     assert_eq!(
-        sip.assign("sip: 1001 ", WEBHOOK).await,
+        sip.assign("sip: 1001 ", &webhooks()).await,
         Ok(number("sip:1001", "1001"))
     );
     assert_eq!(
-        refusal(sip.assign("sip: ", WEBHOOK).await),
+        refusal(sip.assign("sip: ", &webhooks()).await),
         "SIP Voice Gateway: phone number is required."
     );
     assert_eq!(sip.release("sip:1001").await, Ok(()));
     assert!(refusal(sip.search(&search_of(None, None)).await)
         .starts_with("SIP Voice Gateway uses on-premises DIDs provisioned on your SIP PBX"));
     assert_eq!(
-        refusal(sip.purchase("1001", WEBHOOK).await),
+        refusal(sip.purchase("1001", &webhooks()).await),
         "SIP Voice Gateway does not purchase cloud phone numbers. Provision the DID on your SIP PBX and assign it as an existing number."
     );
     Ok(())
@@ -840,7 +858,7 @@ async fn a_bought_number_whose_calls_cannot_be_set_up_is_released() -> TestResul
         let api = FakeApi::answering(answers).await?;
         let failing = provider(&account, Some(&api.base_url))?;
         assert_eq!(
-            refusal(failing.purchase("+14155550123", WEBHOOK).await),
+            refusal(failing.purchase("+14155550123", &webhooks()).await),
             sentence
         );
         assert_eq!(api.requests(), requests);

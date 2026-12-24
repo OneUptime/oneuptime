@@ -29,7 +29,7 @@ flowchart TB
 | --- | --- |
 | Un account Twilio, con il suo Account SID e il suo Auth Token | I numeri e le chiamate della policy passano da lì, e Twilio li addebita a quell'account. |
 | Il piano **Growth**, su OneUptime Cloud | Un progetto ne ha bisogno per una propria configurazione Twilio. |
-| Un server OneUptime raggiungibile da Twilio, se lo ospiti tu | Twilio invia ogni chiamata a `https://<your host>/notification/incoming-call/voice`, e l'esito di ogni squillo a `https://<your host>/notification/incoming-call/dial-status/...`. |
+| Un server OneUptime raggiungibile da Twilio, se lo ospiti tu | Twilio invia ogni chiamata a `https://<your host>/notification/incoming-call/voice`, l'esito di ogni squillo a `https://<your host>/notification/incoming-call/dial-status/...`, e la fine di una chiamata a `https://<your host>/notification/incoming-call/ended`. |
 | **SMS** attivi nel progetto | Il numero di ogni persona viene verificato con un codice inviato via SMS. |
 | Un numero verificato per ogni persona | Una regola fa squillare solo chi ha aggiunto e verificato un numero per le chiamate in entrata nel progetto. |
 
@@ -142,7 +142,7 @@ Un numero le cui chiamate vanno già altrove lo indica con «Currently has a web
 3. Fai clic su **Prenota** accanto a un numero e conferma con **Prenota**. Twilio addebita il numero sul tuo account Twilio.
 :::
 
-OneUptime imposta il webhook vocale del numero su `https://<your host>/notification/incoming-call/voice`, costruito da `HOST` e `HTTP_PROTOCOL` su un'installazione self-hosted. Per spostare una policy su un altro account Twilio, rilascia prima i suoi numeri: l'account può cambiare solo finché la policy non ne ha.
+OneUptime imposta il webhook vocale del numero su `https://<your host>/notification/incoming-call/voice` e il suo webhook per i cambi di stato della chiamata su `https://<your host>/notification/incoming-call/ended`, entrambi costruiti da `HOST` e `HTTP_PROTOCOL` su un'installazione self-hosted. Per spostare una policy su un altro account Twilio, rilascia prima i suoi numeri: l'account può cambiare solo finché la policy non ne ha.
 
 Per rilasciare un numero, fai clic su **Rilascia numero** accanto a esso e conferma con **Rilascia numero**.
 
@@ -197,7 +197,7 @@ Ogni chiamata compare nella pagina **Log chiamate** della policy, in **Base** ne
 | **Avviata**, **Escalato** | La chiamata è ancora in corso: è arrivata e un telefono sta squillando, o è passata a una regola successiva. |
 | **Completato** | Qualcuno ha risposto e chi chiamava è stato messo in contatto. |
 | **Nessuna risposta** | Sono state provate tutte le regole di escalation e nessuno ha risposto. Chi chiamava ha sentito il tuo **Messaggio di mancata risposta**. |
-| **Il chiamante ha riattaccato** | Chi chiamava ha riagganciato mentre il telefono di una persona squillava. |
+| **Il chiamante ha riattaccato** | Chi chiamava ha riagganciato prima che qualcuno rispondesse. |
 | **Non riuscito** | Non è stato possibile far squillare nessuno: nessuna regola di escalation aveva una persona reperibile con un numero verificato per le chiamate in entrata (chi chiamava ha sentito il tuo **Messaggio di nessuno disponibile**), oppure **Rispondi alle chiamate** è disattivato. |
 
 ## Chiamate perse
@@ -270,6 +270,10 @@ I messaggi di una policy sono i suoi `greetingMessage`, `noAnswerMessage` e `noO
 
 :::details La chiamata viene presa, ma non squilla nessuno
 Il log chiamate indica **Non riuscito**. Verifica che **Rispondi alle chiamate** sia attivo nelle **Impostazioni** della policy, che la pianificazione di reperibilità di ogni regola abbia qualcuno reperibile in questo momento e che le persone che le regole fanno squillare abbiano un numero verificato in **Impostazioni utente** > **Reperibilità e chiamate** > **Numeri di telefono in entrata**, in questo progetto. Le regole fanno squillare solo membri del progetto.
+:::
+
+:::details Chi chiamava ha riagganciato, e il log chiamate lo dice un giorno dopo
+Il numero è stato aggiunto prima che OneUptime chiedesse a Twilio di segnalare la fine di una chiamata. Nella console di Twilio, apri il numero e imposta **Call status changes** su `https://<your host>/notification/incoming-call/ended`, con HTTP POST. Senza, una chiamata in cui si riaggancia mentre viene letto un messaggio resta **Avviata** o **Escalato** per 26 ore. Poi OneUptime la chiude nel log chiamate e avvisa i proprietari della policy.
 :::
 
 :::details Le chiamate finiscono in segreteria
