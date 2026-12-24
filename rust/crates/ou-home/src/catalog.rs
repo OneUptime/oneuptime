@@ -4,6 +4,7 @@
 
 use crate::blog::{blog_tag_slug, BlogPostHeader};
 use flate2::read::GzDecoder;
+use ou_runtime::printing;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use serde_json::{json, Map, Value};
@@ -411,7 +412,7 @@ pub fn home_catalog() -> &'static HomeCatalog {
 fn decode_embedded_catalog(bytes: &[u8]) -> HomeCatalog {
     decode_catalog_gz(bytes).unwrap_or_else(|err| {
         tracing::error!("corrupt embedded home-catalog.json.gz: {err}");
-        std::process::exit(1)
+        printing::exit(1)
     })
 }
 
