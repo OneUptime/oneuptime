@@ -26,6 +26,12 @@ impl Evaluator {
         match handle {
             NativeHandle::Date(time_cell) => {
                 let current = *time_cell.lock();
+                if matches!(
+                    method,
+                    "toLocaleString" | "toLocaleDateString" | "toLocaleTimeString"
+                ) {
+                    return self.locale_date(current, method, &args);
+                }
                 if let Some(res) = builtins::format_date_method(current, method, &args) {
                     return res;
                 }
@@ -204,57 +210,8 @@ impl Evaluator {
             }
             NativeHandle::DataView(dv) => self.call_data_view_method(dv, method, &args, callee),
             NativeHandle::BufferNs => self.call_buffer_ns_method(method, args, callee),
-            NativeHandle::IntlNs => self
-                .construct_intl_format(method, &args)?
-                .ok_or_else(|| callee.not_a_function()),
-            NativeHandle::IntlFormat(fmt) => match method {
-                "format" => match fmt.as_ref() {
-                    IntlFormatter::DateTimeFormat { .. } => {
-                        let ms = match args.first() {
-                            None | Some(JsValue::Undefined) => Utc::now().timestamp_millis() as f64,
-                            Some(JsValue::Native(NativeHandle::Date(t))) => *t.lock(),
-                            Some(v) => v.to_number(),
-                        };
-                        Ok(JsValue::string(builtins::format_intl_date(fmt, ms)?))
-                    }
-                    IntlFormatter::NumberFormat { .. } => {
-                        let n = args.first().map_or(f64::NAN, JsValue::to_number);
-                        Ok(JsValue::string(builtins::format_intl_number(fmt, n)))
-                    }
-                },
-                "resolvedOptions" => {
-                    let mut out = JsObjectData::new();
-                    match fmt.as_ref() {
-                        IntlFormatter::DateTimeFormat {
-                            locale, time_zone, ..
-                        } => {
-                            out.insert("locale".to_string(), JsValue::string(locale.clone()));
-                            out.insert(
-                                "timeZone".to_string(),
-                                JsValue::string(
-                                    time_zone.clone().unwrap_or_else(|| "UTC".to_string()),
-                                ),
-                            );
-                        }
-                        IntlFormatter::NumberFormat {
-                            locale,
-                            style,
-                            currency,
-                            use_grouping,
-                            ..
-                        } => {
-                            out.insert("locale".to_string(), JsValue::string(locale.clone()));
-                            out.insert("style".to_string(), JsValue::string(style.clone()));
-                            if let Some(c) = currency {
-                                out.insert("currency".to_string(), JsValue::string(c.clone()));
-                            }
-                            out.insert("useGrouping".to_string(), JsValue::Bool(*use_grouping));
-                        }
-                    }
-                    Ok(JsValue::object_data(out))
-                }
-                _ => Err(callee.not_a_function()),
-            },
+            NativeHandle::IntlNs => self.call_intl(method, &args),
+            NativeHandle::IntlFormat(object) => self.call_intl_object(object, method, &args),
             NativeHandle::Iterator(_)
             | NativeHandle::Generator(_)
             | NativeHandle::AsyncGenerator(_) => {
@@ -332,6 +289,9 @@ impl Evaluator {
             NativeHandle::NativeMethod(pair) => {
                 let (orig_receiver, meth_name) = pair.as_ref();
                 match method {
+                    "supportedLocalesOf" if matches!(orig_receiver, NativeHandle::IntlNs) => {
+                        self.supported_locales_of(meth_name, &args)
+                    }
                     "call" => {
                         let call_args: Vec<JsValue> = args.into_iter().skip(1).collect();
                         Box::pin(self.call_native_method(

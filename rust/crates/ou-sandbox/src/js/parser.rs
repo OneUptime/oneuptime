@@ -10,8 +10,10 @@ use crate::js::eval::{invalid_assignment_target, is_valid_assignment_target};
 use crate::js::heap::Charged;
 use crate::js::lexer::{TemplateText, TokenKind, Tokens};
 use crate::js::source::{Source, SourceText};
-use crate::js::value::number_to_js_string;
+use crate::js::value::{number_to_js_string, private_key, written_key};
+use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 /// Maximum nesting depth the parser accepts.
@@ -127,6 +129,25 @@ struct Parser<'a> {
     labels: Vec<String>,
     /// The function whose code is parsed.
     function: FunctionKind,
+    /// The private names that may be used here.
+    private_names: Option<Arc<PrivateNames>>,
+}
+
+/// The private names (`#count`) of a class, each with the key its values are kept under, and
+/// those of the classes around it.
+#[derive(Debug)]
+struct PrivateNames {
+    keys: HashMap<String, String>,
+    around: Option<Arc<PrivateNames>>,
+}
+
+/// What stands between the braces of a class.
+#[derive(Debug, Default)]
+struct ClassBody {
+    constructor: Option<FnDef>,
+    members: Vec<ClassMember>,
+    fields: Vec<Arc<ClassField>>,
+    static_blocks: Vec<Vec<Stmt>>,
 }
 
 impl<'a> Parser<'a> {
@@ -154,6 +175,7 @@ impl<'a> Parser<'a> {
             switches: 0,
             labels: Vec::new(),
             function,
+            private_names: None,
         })
     }
 
@@ -277,7 +299,7 @@ impl<'a> Parser<'a> {
 
     fn parse_property_name(&mut self) -> Result<String, SandboxError> {
         match self.bump() {
-            TokenKind::Ident(s) | TokenKind::PrivateIdent(s) | TokenKind::String(s) => Ok(s),
+            TokenKind::Ident(s) | TokenKind::String(s) => Ok(s),
             TokenKind::Number(n) => Ok(number_to_js_string(n)),
             TokenKind::BigInt(n) => Ok(n.to_string()),
             other => other
@@ -285,6 +307,57 @@ impl<'a> Parser<'a> {
                 .map(str::to_string)
                 .ok_or_else(|| other.unexpected()),
         }
+    }
+
+    /// The name of a class's member, or the one behind a dot: private ones have keys instead.
+    fn parse_member_name(&mut self) -> Result<String, SandboxError> {
+        let TokenKind::PrivateIdent(name) = self.peek() else {
+            return self.parse_property_name();
+        };
+        let key = self.key_of_private(name)?;
+        self.bump();
+        Ok(key)
+    }
+
+    fn key_of_private(&self, name: &str) -> Result<String, SandboxError> {
+        let mut names = self.private_names.as_ref();
+        while let Some(class) = names {
+            if let Some(key) = class.keys.get(name) {
+                return Ok(key.clone());
+            }
+            names = class.around.as_ref();
+        }
+        Err(SandboxError::SyntaxError(format!(
+            "Private field '{name}' must be declared in an enclosing class"
+        )))
+    }
+
+    /// The private names declared in the class whose body comes next. Its first methods may use
+    /// the ones that are declared last.
+    fn declared_private_names(&self) -> HashMap<String, String> {
+        static CLASSES: AtomicU64 = AtomicU64::new(0);
+        let class = CLASSES.fetch_add(1, Ordering::Relaxed);
+        let mut keys = HashMap::new();
+        let mut depth = 0_usize;
+        let mut is_after_dot = false;
+        let tokens = self.tokens.get(self.pos..).unwrap_or_default();
+        for (token, next) in tokens.iter().zip(tokens.iter().skip(1)) {
+            match token {
+                TokenKind::LBrace | TokenKind::LParen | TokenKind::LBracket => depth += 1,
+                TokenKind::RBrace if depth == 0 => break,
+                TokenKind::RBrace | TokenKind::RParen | TokenKind::RBracket => {
+                    depth = depth.saturating_sub(1);
+                }
+                TokenKind::PrivateIdent(name)
+                    if depth == 0 && !is_after_dot && !matches!(next, TokenKind::In) =>
+                {
+                    keys.insert(name.clone(), private_key(name, class));
+                }
+                _ => {}
+            }
+            is_after_dot = matches!(token, TokenKind::Dot | TokenKind::QuestionDot);
+        }
+        keys
     }
 
     fn is_contextual_ident(&self, word: &str) -> bool {
@@ -720,10 +793,39 @@ impl<'a> Parser<'a> {
             None
         };
         self.expect(&TokenKind::LBrace)?;
-        let mut constructor = None;
-        let mut members = Vec::new();
-        let mut fields = Vec::new();
-        let mut static_blocks = Vec::new();
+        let around = self.private_names.clone();
+        self.private_names = Some(Arc::new(PrivateNames {
+            keys: self.declared_private_names(),
+            around: around.clone(),
+        }));
+        let body = self.parse_class_body();
+        self.private_names = around;
+        let ClassBody {
+            constructor,
+            members,
+            fields,
+            static_blocks,
+        } = body?;
+        self.expect(&TokenKind::RBrace)?;
+        let text = self.text_from(start_token);
+        Ok(ClassDef {
+            name,
+            super_class,
+            constructor,
+            members,
+            fields,
+            static_blocks,
+            text,
+        })
+    }
+
+    fn parse_class_body(&mut self) -> Result<ClassBody, SandboxError> {
+        let ClassBody {
+            mut constructor,
+            mut members,
+            mut fields,
+            mut static_blocks,
+        } = ClassBody::default();
         while !matches!(self.peek(), TokenKind::RBrace | TokenKind::Eof) {
             if self.eat(&TokenKind::Semi) {
                 continue;
@@ -781,7 +883,7 @@ impl<'a> Parser<'a> {
                 self.expect(&TokenKind::RBracket)?;
                 (String::new(), Some(expr))
             } else {
-                (self.parse_property_name()?, None)
+                (self.parse_member_name()?, None)
             };
 
             // Class field: `x;` or `x = expr;` or `[k] = expr;` or `#priv = expr;`
@@ -812,7 +914,7 @@ impl<'a> Parser<'a> {
                     ..FunctionKind::default()
                 },
                 member_start,
-                (!member_name.is_empty()).then(|| member_name.clone()),
+                (!member_name.is_empty()).then(|| written_key(&member_name).to_string()),
             )?;
             if !is_static
                 && computed_key.is_none()
@@ -830,16 +932,11 @@ impl<'a> Parser<'a> {
                 });
             }
         }
-        self.expect(&TokenKind::RBrace)?;
-        let text = self.text_from(start_token);
-        Ok(ClassDef {
-            name,
-            super_class,
+        Ok(ClassBody {
             constructor,
             members,
             fields,
             static_blocks,
-            text,
         })
     }
 
@@ -1498,7 +1595,7 @@ impl<'a> Parser<'a> {
                 let mut callee = self.parse_primary()?;
                 loop {
                     if self.eat(&TokenKind::Dot) {
-                        let property = self.parse_property_name()?;
+                        let property = self.parse_member_name()?;
                         callee = Expr::Member {
                             object: Box::new(callee),
                             property,
@@ -1538,7 +1635,7 @@ impl<'a> Parser<'a> {
             match self.peek() {
                 TokenKind::Dot => {
                     self.bump();
-                    let property = self.parse_property_name()?;
+                    let property = self.parse_member_name()?;
                     expr = Expr::Member {
                         object: Box::new(expr),
                         property,
@@ -1563,7 +1660,7 @@ impl<'a> Parser<'a> {
                             optional: true,
                         };
                     } else {
-                        let property = self.parse_property_name()?;
+                        let property = self.parse_member_name()?;
                         expr = Expr::Member {
                             object: Box::new(expr),
                             property,
@@ -1654,7 +1751,10 @@ impl<'a> Parser<'a> {
             TokenKind::Number(n) => Ok(Expr::Number(n)),
             TokenKind::BigInt(n) => Ok(Expr::BigInt(n)),
             TokenKind::String(s) => Ok(Expr::String(s)),
-            TokenKind::PrivateIdent(s) => Ok(Expr::String(s)),
+            // `#count in object`
+            TokenKind::PrivateIdent(name) if matches!(self.peek(), TokenKind::In) => {
+                self.key_of_private(&name).map(Expr::String)
+            }
             TokenKind::RegExp(pattern, flags) => Ok(Expr::RegExp { pattern, flags }),
             TokenKind::Ident(s) => Ok(Expr::Ident(s)),
             TokenKind::Of => Ok(Expr::Ident("of".to_string())),
@@ -1738,8 +1838,13 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
-        self.parse_function(kind, start_token, name)
-            .map(Expr::Function)
+        let is_named = name.is_some();
+        let def = self.parse_function(kind, start_token, name)?;
+        Ok(if is_named {
+            Expr::NamedFunction(def)
+        } else {
+            Expr::Function(def)
+        })
     }
 
     /// Whether the word that comes next says what kind of method follows it

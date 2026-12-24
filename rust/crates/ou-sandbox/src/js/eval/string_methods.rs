@@ -481,35 +481,19 @@ impl Evaluator {
             "trim" => JsValue::string(s.trim().to_string()),
             "trimStart" | "trimLeft" => JsValue::string(s.trim_start().to_string()),
             "trimEnd" | "trimRight" => JsValue::string(s.trim_end().to_string()),
-            "toLowerCase" | "toLocaleLowerCase" => JsValue::string(s.to_lowercase()),
-            "toUpperCase" | "toLocaleUpperCase" => JsValue::string(s.to_uppercase()),
-            "localeCompare" => {
-                let other = args.first().unwrap_or(&JsValue::Undefined).to_js_string();
-                let ord = s
-                    .to_lowercase()
-                    .cmp(&other.to_lowercase())
-                    .then_with(|| s.cmp(&other));
-                JsValue::Number(match ord {
-                    Ordering::Less => -1.0,
-                    Ordering::Equal => 0.0,
-                    Ordering::Greater => 1.0,
-                })
-            }
+            "toLowerCase" => JsValue::string(s.to_lowercase()),
+            "toUpperCase" => JsValue::string(s.to_uppercase()),
+            "toLocaleLowerCase" | "toLocaleUpperCase" => self.locale_case(s, method, &args)?,
+            "localeCompare" => self.locale_compare(s, &args)?,
             "normalize" => {
                 let form = args
                     .first()
                     .filter(|v| !matches!(v, JsValue::Undefined))
                     .map(JsValue::to_js_string)
                     .unwrap_or_else(|| "NFC".to_string());
-                if !matches!(form.as_str(), "NFC" | "NFD" | "NFKC" | "NFKD") {
-                    return Err(SandboxError::RuntimeError(
-                        "RangeError: The normalization form should be one of NFC, NFD, NFKC, NFKD."
-                            .to_string(),
-                    ));
-                }
-                JsValue::string(s.to_string())
+                self.normalized(s, &form)?
             }
-            "toString" | "valueOf" => JsValue::string(s.to_string()),
+            "toString" | "toLocaleString" | "valueOf" => JsValue::string(s.to_string()),
             "charAt" => {
                 let idx = args.first().map_or(0.0, JsValue::to_number);
                 let out = if idx.is_finite() && idx >= 0.0 {
