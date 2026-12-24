@@ -1251,13 +1251,14 @@ describe("the agent's environment", () => {
       path.join(REPOSITORY_DIRECTORY, "rust/crates/ou-agent/src/config.rs"),
       "utf8",
     );
-    const resourceAi: string = fs.readFileSync(
-      path.join(
-        REPOSITORY_DIRECTORY,
-        "rust/crates/ou-agent/src/resource_ai.rs",
-      ),
-      "utf8",
-    );
+    const resourceAi: string = ["resource_ai.rs", "resource_ai/settings.rs"]
+      .map((file: string): string => {
+        return fs.readFileSync(
+          path.join(REPOSITORY_DIRECTORY, "rust/crates/ou-agent/src", file),
+          "utf8",
+        );
+      })
+      .join("\n");
 
     // The account's own key goes first: an agent that has it reads it before an ingestion key.
     expect(RESOURCE_AI_AGENT_API_KEY_ENVS[0]).toBe(CLOUD_AI_AGENT_KEY_ENV);

@@ -4,7 +4,7 @@
 //!
 //! Replaces `agents/ResourceAIAgent` and `agents/HostAIAgent`.
 
-use crate::config::{resolve_ingestion_key, resolved_agent_version, ConfigError};
+use crate::config::resolved_agent_version;
 use crate::data_observability::{
     data_observability_posture, report_target, resolve_data_observability_settings,
     DataObservabilitySettings, FIRST_ROUND_DELAY,
@@ -39,6 +39,7 @@ mod agent;
 mod before_change;
 mod client_and_proxmox;
 mod executor;
+mod settings;
 
 pub use client_and_proxmox::*;
 pub use executor::*;
@@ -171,10 +172,12 @@ pub fn is_same_resource_identifier(left: Option<&str>, right: Option<&str>) -> b
 
 /// Refusal prefix matching `PrepareGuard.ts`.
 pub fn refusal_prefix(resource_type: Option<AiResourceType>) -> String {
-    let name = resource_type
-        .map(|rt| rt.info().agent_display_name)
-        .unwrap_or("resource AI agent");
-    format!("Refused by the {name}")
+    format!("Refused by the {}", agent_name(resource_type))
+}
+
+/// What the agent of a resource is called: `Docker AI agent` (`getAgentDisplayName`).
+fn agent_name(resource_type: Option<AiResourceType>) -> &'static str {
+    resource_type.map_or("resource AI agent", |kind| kind.info().agent_display_name)
 }
 
 /// Default interval for Proxmox stopped-guest power task polling (5 minutes, matching Node).
@@ -261,7 +264,7 @@ pub enum AgentAiFixesMode {
 impl AgentAiFixesMode {
     /// `parseAgentAiFixesSetting`: `ask-for-approval`, `Ask for approval` and
     /// `RequireApproval` read alike.
-    fn parse(value: &str) -> Option<Self> {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
         match squash_setting(value).as_str() {
             "off" | "disabled" => Some(Self::Disabled),
             "askforapproval" | "requireapproval" => Some(Self::RequireApproval),
@@ -272,7 +275,7 @@ impl AgentAiFixesMode {
     }
 
     /// How a configuration writes it (`AGENT_AI_FIXES_SETTING_VALUES`).
-    const fn setting(self) -> &'static str {
+    pub(crate) const fn setting(self) -> &'static str {
         match self {
             Self::Disabled => "off",
             Self::RequireApproval => "ask-for-approval",
@@ -358,14 +361,6 @@ pub fn resolve_agent_ai_settings(
     }
 }
 
-/// Resolves the resource AI agent key, accepting `ONEUPTIME_AI_AGENT_KEY`,
-/// telemetry ingestion keys, and `ONEUPTIME_SERVICE_TOKEN` (including `ouca_` cloud keys).
-pub fn resolve_resource_ai_agent_key(env: &EnvSource) -> Option<String> {
-    env.get_non_empty("ONEUPTIME_AI_AGENT_KEY")
-        .or_else(|| resolve_ingestion_key(env))
-        .or_else(|| env.get_non_empty("ONEUPTIME_SERVICE_TOKEN"))
-}
-
 /// An XCP-ng pool's identity (Node's `resolveXcpNgPoolIdentity`): its XAPI UUID, in lower case,
 /// from `ONEUPTIME_AI_AGENT_RESOURCE_NAME` or `XCP_NG_POOL_ID`. Unset is no problem: the agent
 /// asks Xen Orchestra for the one pool it manages when it starts. A name is a problem, never
@@ -401,84 +396,28 @@ pub fn resolve_xcp_ng_pool_identity(env: &EnvSource) -> (String, Option<String>)
     )
 }
 
-fn resolve_resource_identifier(env: &EnvSource, resource_type: Option<AiResourceType>) -> String {
-    if let Some(v) = env
-        .get_non_empty("ONEUPTIME_AI_AGENT_RESOURCE_NAME")
-        .or_else(|| env.get_non_empty("RESOURCE_IDENTIFIER"))
-    {
-        return v;
-    }
-    let type_specific = match resource_type {
-        Some(AiResourceType::Host) => env
-            .get_non_empty("HOST_NAME")
-            .or_else(|| env.get_non_empty("ONEUPTIME_HOST_NAME")),
-        Some(AiResourceType::DockerHost) => env.get_non_empty("DOCKER_HOST_NAME"),
-        Some(AiResourceType::PodmanHost) => env.get_non_empty("PODMAN_HOST_NAME"),
-        Some(AiResourceType::DockerSwarmCluster) => env.get_non_empty("DOCKER_SWARM_CLUSTER_NAME"),
-        Some(AiResourceType::ProxmoxCluster) => env.get_non_empty("PROXMOX_CLUSTER_NAME"),
-        Some(AiResourceType::VMwareVCenter) => env
-            .get_non_empty("VMWARE_VCENTER_NAME")
-            .or_else(|| env.get_non_empty("VCENTER_NAME")),
-        Some(AiResourceType::CephCluster) => env.get_non_empty("CEPH_CLUSTER_NAME"),
-        Some(AiResourceType::DatabaseServer) => resolve_database_identity(env, None)
-            .identifier
-            .or_else(|| env.get_non_empty("DATABASE_SERVER_NAME"))
-            .or_else(|| env.get_non_empty("DATABASE_SERVER_IDENTIFIER"))
-            .or_else(|| env.get_non_empty("DATABASE_SERVER_HOST")),
-        Some(AiResourceType::OpenStackCloud) => env
-            .get_non_empty("OPENSTACK_CLOUD_NAME")
-            .or_else(|| env.get_non_empty("OS_CLOUD")),
-        // The last four are named by what they run on ([`ResourceAiConfig::from_env`]).
-        None
-        | Some(
-            AiResourceType::AwsAccount
-            | AiResourceType::AzureSubscription
-            | AiResourceType::GoogleCloudProject
-            | AiResourceType::XcpNgPool,
-        ) => None,
-    };
-    if resource_type == Some(AiResourceType::Host) {
-        // The host itself says what it is called when no setting does
-        // ([`crate::host_ai::await_hostname`]).
-        return type_specific.unwrap_or_default();
-    }
-    type_specific
-        .or_else(|| env.get_non_empty("HOST_NAME"))
-        .or_else(|| env.get_non_empty("DOCKER_HOST_NAME"))
-        .or_else(|| env.get_non_empty("PODMAN_HOST_NAME"))
-        .or_else(|| env.get_non_empty("DOCKER_SWARM_CLUSTER_NAME"))
-        .or_else(|| env.get_non_empty("PROXMOX_CLUSTER_NAME"))
-        .or_else(|| env.get_non_empty("VMWARE_VCENTER_NAME"))
-        .or_else(|| env.get_non_empty("CEPH_CLUSTER_NAME"))
-        .or_else(|| env.get_non_empty("DATABASE_SERVER_NAME"))
-        .or_else(|| env.get_non_empty("AWS_ACCOUNT_ID"))
-        .or_else(|| env.get_non_empty("AZURE_SUBSCRIPTION_ID"))
-        .or_else(|| env.get_non_empty("GOOGLE_CLOUD_PROJECT"))
-        .or_else(|| env.get_non_empty("XCP_NG_POOL_ID"))
-        .or_else(|| env.get_non_empty("OPENSTACK_CLOUD_NAME"))
-        .or_else(|| env.get_non_empty("HOSTNAME"))
-        .unwrap_or_else(|| "default-resource".to_string())
-}
-
 impl ResourceAiConfig {
     /// Load Resource AI agent settings from environment variables (reading Node names first,
-    /// keeping legacy Rust names as aliases).
+    /// keeping legacy Rust names as aliases). What is not set is empty: the agent says so and
+    /// does nothing ([`settings::problems_of`]).
     pub fn from_env(env: &EnvSource, default_type: Option<AiResourceType>) -> Self {
-        let oneuptime_url = env
-            .get_non_empty("ONEUPTIME_URL")
-            .unwrap_or_else(|| "https://oneuptime.com".to_string());
-        let ingestion_key = resolve_resource_ai_agent_key(env).unwrap_or_default();
-        let resource_type = env
-            .get_non_empty("ONEUPTIME_AI_AGENT_RESOURCE_TYPE")
-            .or_else(|| env.get_non_empty("ONEUPTIME_RESOURCE_TYPE"))
-            .or_else(|| env.get_non_empty("RESOURCE_TYPE"))
-            .and_then(|v| AiResourceType::parse(&v))
-            .or(default_type);
+        let oneuptime_url = env.get_non_empty("ONEUPTIME_URL").unwrap_or_default();
+        let oneuptime_url = oneuptime_url.trim_end_matches('/').to_string();
+        let ingestion_key = settings::key_of(env).unwrap_or_default();
+        let resource_type = settings::kind_of(env, default_type);
         let is_cloud = resource_type.is_some_and(AiResourceType::is_cloud);
+        let database = if resource_type == Some(AiResourceType::DatabaseServer) {
+            resolve_database_identity(env, settings::given_name(env).as_deref())
+        } else {
+            DatabaseIdentity::default()
+        };
         let (resource_identifier, identity_problem) = match resource_type {
             Some(AiResourceType::XcpNgPool) => resolve_xcp_ng_pool_identity(env),
+            Some(AiResourceType::DatabaseServer) => {
+                (database.identifier.clone().unwrap_or_default(), None)
+            }
             Some(kind) if is_cloud => crate::cloud_ai::identity::named_account(env, kind),
-            _ => (resolve_resource_identifier(env, resource_type), None),
+            _ => (settings::name_of(env, resource_type), None),
         };
         let cloud_account_id = is_cloud
             .then(|| crate::cloud_ai::identity::set_up_for(env))
@@ -503,9 +442,7 @@ impl ResourceAiConfig {
         for warning in &ai.warnings {
             warn!("{warning}");
         }
-        let ai_settings = ai.settings;
-        let writes_off_by_fixes = ai_settings.fixes == AgentAiFixesMode::Disabled
-            && env.get_non_empty("ONEUPTIME_AI_FIXES").is_some();
+        let mut ai_settings = ai.settings;
         let mut allow_writes = ai.allow_writes;
 
         // Where fixes need a second opt-in, the write switch is not a choice of how they run:
@@ -519,6 +456,12 @@ impl ResourceAiConfig {
             }
             allow_writes = false;
         }
+        // Until somebody chose one, no fix can run, and OneUptime is told so.
+        if fixes_wait_for_a_choice {
+            ai_settings.fixes = AgentAiFixesMode::Disabled;
+        }
+        let writes_off_by_fixes = write_switch
+            && (!ai.allow_writes || (fixes_wait_for_a_choice && ai_settings.is_configured));
 
         let write_targets = parse_target_list(env.get(WRITE_TARGETS_ENV), WRITE_TARGETS_ENV);
         let protected_targets =
@@ -557,7 +500,7 @@ impl ResourceAiConfig {
             allow_writes = false;
         }
         // Said only where the switch and the AI settings would otherwise let it write.
-        if !(write_switch && !writes_off_by_fixes) {
+        if !ai.allow_writes {
             writes_off_reason = None;
         }
         let write_targets = write_targets.targets;
@@ -611,17 +554,6 @@ impl ResourceAiConfig {
             resolve_data_observability_settings(env)
         } else {
             resolve_data_observability_settings(&EnvSource::default())
-        };
-
-        let database = if resource_type == Some(AiResourceType::DatabaseServer) {
-            resolve_database_identity(
-                env,
-                env.get_non_empty("ONEUPTIME_AI_AGENT_RESOURCE_NAME")
-                    .or_else(|| env.get_non_empty("RESOURCE_IDENTIFIER"))
-                    .as_deref(),
-            )
-        } else {
-            DatabaseIdentity::default()
         };
 
         Self {
