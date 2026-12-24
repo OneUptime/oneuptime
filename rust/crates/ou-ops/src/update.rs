@@ -1,10 +1,12 @@
 //! `oneuptime update` (`Scripts/Install/Update.js` & `MergeEnvTemplate.js`):
 //! checks the currently running release, resolves the target release (from git
 //! upstream, `--to <version>`, or air-gapped `--bundle <folder>`), blocks
-//! multi-major jumps unless `--allow-major-skip`, optionally backs up first,
-//! moves the checkout, merges `config.example.env` into `config.env` while
-//! preserving renamed keys and pinning `enterprise-` tags when requested,
-//! loads/pulls images, and brings Compose up.
+//! multi-major jumps unless `--allow-major-skip`, looks for room on the disk
+//! and at what the pull needs, optionally backs up first, moves the checkout,
+//! merges `config.example.env` into `config.env` while preserving renamed keys
+//! and pinning `enterprise-` tags when requested, loads/pulls images, lets a
+//! release from before 18.8 finish its queued jobs, brings Compose up, and
+//! waits until OneUptime answers.
 
 use std::collections::HashSet;
 use std::fs;
@@ -13,16 +15,23 @@ use std::path::{Path, PathBuf};
 use clap::Args;
 
 use crate::backup::{self, BackupArgs};
+use crate::before_update::{can_pull, has_room_for_images};
 use crate::compose::{compose, words};
 use crate::console::{listed, Console, OK, STOP, WARN};
 use crate::doctor::services::compose_check_of;
+use crate::doctor::{self, DoctorArgs};
 use crate::files::{not_written_reason_of, rewrite_config, unreadable_finding_of};
+use crate::init::ready_to_start;
 use crate::install::{Context, Install};
+use crate::is_up::is_up;
+use crate::node_queues::wait_for_node_queues;
 use crate::release_migrations::release_migrations_of;
+use crate::rollback_check::FIRST_RUST_RELEASE;
 use crate::runner::{Command, Output, Runner};
 use crate::settings::{
     assigned_key_of, is_comment_line, set_setting, split_line_ending, unquoted_value_of, Settings,
 };
+use crate::turned_off_services::{stop_turned_off_services, stop_turned_off_valkey};
 use crate::update_parity::{
     apply_changed_defaults, ask_are_scheduled_backups_on, describe_breaking_changes,
     format_duration_ms, read_breaking_changes_ledger, take_pre_upgrade_backup, PreUpgradeOutcome,
@@ -327,7 +336,7 @@ fn is_truthy(val: Option<&str>) -> bool {
     )
 }
 
-fn record_version_files(folder: &Path, previous: &str, current: &str) {
+pub(crate) fn record_version_files(folder: &Path, previous: &str, current: &str) {
     let dir = folder.join(".oneuptime");
     if fs::create_dir_all(&dir).is_err() {
         return;
@@ -348,8 +357,39 @@ pub fn read_previous_version(folder: &Path) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-fn git(runner: &dyn Runner, folder: &Path, args: &[&str]) -> crate::runner::Finished {
+pub(crate) fn git(runner: &dyn Runner, folder: &Path, args: &[&str]) -> crate::runner::Finished {
     runner.run(&Command::new("git", args.iter().copied()).cwd(folder.to_path_buf()))
+}
+
+/// The tag of the release `version`, looked for before anything changes, once
+/// git has fetched the tags. `None`, once it has said so, when there is none.
+pub(crate) fn release_tag_of(
+    runner: &dyn Runner,
+    folder: &Path,
+    version: &str,
+    console: &mut Console<'_>,
+) -> Option<String> {
+    if !git(runner, folder, &["fetch", "--tags"]).succeeded() {
+        console.say(&format!("  {WARN} git fetch --tags failed, so only the releases this checkout already has can be picked."));
+    }
+    let bare = version
+        .trim_start_matches(ENTERPRISE_TAG_PREFIX)
+        .trim_start_matches('v');
+    let tag = [bare.to_string(), format!("v{bare}")]
+        .into_iter()
+        .find(|tag| {
+            let commit = format!("refs/tags/{tag}^{{commit}}");
+            git(
+                runner,
+                folder,
+                &["rev-parse", "--verify", "--quiet", &commit],
+            )
+            .succeeded()
+        });
+    if tag.is_none() {
+        console.say(&format!("  {STOP} This checkout has no release {bare} (git tag --list lists the ones it has), so nothing was changed."));
+    }
+    tag
 }
 
 fn load_bundle_images(
@@ -425,28 +465,7 @@ fn resolve_update_target(
     let mut target_git_ref: Option<String> = None;
     let target_version = if let Some(explicit) = target_override {
         if is_git && bundle.is_none() {
-            let v_tag = if explicit.starts_with('v') {
-                explicit.to_string()
-            } else {
-                format!("v{explicit}")
-            };
-            let resolved = if git(
-                runner,
-                &install.folder,
-                &[
-                    "rev-parse",
-                    "--verify",
-                    "--quiet",
-                    &format!("refs/tags/{v_tag}^{{commit}}"),
-                ],
-            )
-            .succeeded()
-            {
-                v_tag
-            } else {
-                explicit.to_string()
-            };
-            target_git_ref = Some(resolved);
+            target_git_ref = Some(release_tag_of(runner, &install.folder, explicit, console)?);
         }
         explicit.to_string()
     } else if let Some(bundle_dir) = bundle {
@@ -482,40 +501,28 @@ fn resolve_update_target(
     })
 }
 
-struct VersionGuardInputs<'a> {
-    current_version: &'a str,
-    target_version: &'a str,
-    target_git_ref: Option<&'a str>,
-    bundle: Option<&'a Path>,
+/// Whether the update goes forward, and past no major version it must stop at.
+fn guard_version(
+    current_version: &str,
+    target_version: &str,
     allow_major_skip: bool,
-}
-
-fn guard_version_and_breaking_changes(
-    install: &Install,
-    runner: &dyn Runner,
-    inputs: &VersionGuardInputs<'_>,
     console: &mut Console<'_>,
 ) -> bool {
-    if inputs.current_version.is_empty() || inputs.target_version.is_empty() {
+    if current_version.is_empty() || target_version.is_empty() {
         return true;
     }
     if let (Some(cur), Some(tgt)) = (
-        parse_version(inputs.current_version),
-        parse_version(inputs.target_version),
+        parse_version(current_version),
+        parse_version(target_version),
     ) {
         if tgt < cur {
             console.say(&format!(
-                "  {STOP} {} is older than {}, which runs here. Going back is a rollback, not an update: run oneuptime rollback --to {}. Nothing was changed.",
-                inputs.target_version, inputs.current_version, inputs.target_version
+                "  {STOP} {target_version} is older than {current_version}, which runs here. Going back is a rollback, not an update: run oneuptime rollback --to {target_version}. Nothing was changed."
             ));
             return false;
         }
     }
-    let jump = check_major_version_jump(
-        inputs.current_version,
-        inputs.target_version,
-        inputs.allow_major_skip,
-    );
+    let jump = check_major_version_jump(current_version, target_version, allow_major_skip);
     if jump.blocked {
         if let Some(msg) = jump.message {
             console.say(&format!("  {STOP} {msg}"));
@@ -525,11 +532,22 @@ fn guard_version_and_breaking_changes(
     if let Some(warn) = jump.warning {
         console.say(&format!("  {WARN} {warn}"));
     }
+    true
+}
 
-    // BreakingChanges.js: review breaking changes before backing up, pulling, or moving git
+/// BreakingChanges.js: says the breaking changes on the way, and asks whether
+/// to go on, before anything is backed up, pulled or moved.
+fn review_breaking_changes(
+    install: &Install,
+    runner: &dyn Runner,
+    current_version: &str,
+    target: &UpdateTarget,
+    bundle: Option<&Path>,
+    console: &mut Console<'_>,
+) -> bool {
     if let (Some(cur), Some(tgt)) = (
-        parse_version(inputs.current_version),
-        parse_version(inputs.target_version),
+        parse_version(current_version),
+        parse_version(&target.version),
     ) {
         if tgt > cur {
             let from_str = cur.to_string();
@@ -537,8 +555,8 @@ fn guard_version_and_breaking_changes(
             match read_breaking_changes_ledger(
                 runner,
                 &install.folder,
-                inputs.target_git_ref,
-                inputs.bundle,
+                target.git_ref.as_deref(),
+                bundle,
             ) {
                 None => {
                     console.say(&format!(
@@ -671,7 +689,7 @@ async fn run_pre_update_backups(
 fn advance_git_checkout(
     install: &Install,
     runner: &dyn Runner,
-    target_override: Option<&str>,
+    tag: Option<&str>,
     console: &mut Console<'_>,
 ) -> bool {
     let dirty = git(
@@ -686,22 +704,14 @@ fn advance_git_checkout(
         ));
         return false;
     }
-    if let Some(to_ver) = target_override {
-        let tag = if to_ver.starts_with('v') {
-            to_ver.to_string()
-        } else {
-            format!("v{to_ver}")
-        };
-        let checked = git(runner, &install.folder, &["checkout", &tag]);
+    if let Some(tag) = tag {
+        let checked = git(runner, &install.folder, &["checkout", tag]);
         if !checked.succeeded() {
-            let fallback = git(runner, &install.folder, &["checkout", to_ver]);
-            if !fallback.succeeded() {
-                console.say(&format!(
-                    "  {STOP} git checkout {to_ver} failed: {}",
-                    fallback.stderr.trim()
-                ));
-                return false;
-            }
+            console.say(&format!(
+                "  {STOP} git checkout {tag} failed: {}",
+                checked.stderr.trim()
+            ));
+            return false;
         }
     } else {
         let merged = git(runner, &install.folder, &["merge", "--ff-only", "@{u}"]);
@@ -825,7 +835,7 @@ fn update_config_file(
     true
 }
 
-fn pull_and_restart_stack(
+fn pull_images(
     reloaded: &Install,
     runner: &dyn Runner,
     bundle: Option<&Path>,
@@ -848,10 +858,23 @@ fn pull_and_restart_stack(
             return false;
         }
     }
+    true
+}
 
+/// Starts the release just pulled, once it can use the datastores and the old queues are done.
+fn start_release(
+    reloaded: &Install,
+    runner: &dyn Runner,
+    leaves_node: bool,
+    console: &mut Console<'_>,
+) -> bool {
     if !datastores_are_usable(reloaded, runner, console) {
         return false;
     }
+    if leaves_node && !wait_for_node_queues(reloaded, runner, console) {
+        return false;
+    }
+    stop_turned_off_services(reloaded, runner, console);
 
     console.say(&format!("  {OK} Starting updated OneUptime services..."));
     let started = runner.run(
@@ -1025,18 +1048,25 @@ pub async fn run(args: &UpdateArgs, context: &Context<'_>, console: &mut Console
         return 1;
     };
 
-    if !guard_version_and_breaking_changes(
-        &install,
-        context.runner,
-        &VersionGuardInputs {
-            current_version: &current_version,
-            target_version: &target.version,
-            target_git_ref: target.git_ref.as_deref(),
-            bundle: bundle.as_deref(),
-            allow_major_skip,
-        },
-        console,
-    ) {
+    if !guard_version(&current_version, &target.version, allow_major_skip, console)
+        || !has_room_for_images(&install, context.runner, "oneuptime update", console)
+        || (bundle.is_none()
+            && !can_pull(
+                &install,
+                context.runner,
+                &context.process,
+                "oneuptime update",
+                console,
+            ))
+        || !review_breaking_changes(
+            &install,
+            context.runner,
+            &current_version,
+            &target,
+            bundle.as_deref(),
+            console,
+        )
+    {
         return 1;
     }
 
@@ -1049,7 +1079,7 @@ pub async fn run(args: &UpdateArgs, context: &Context<'_>, console: &mut Console
         && !advance_git_checkout(
             &install,
             context.runner,
-            target_override.as_deref(),
+            target_override.as_ref().and(target.git_ref.as_deref()),
             console,
         )
     {
@@ -1069,7 +1099,18 @@ pub async fn run(args: &UpdateArgs, context: &Context<'_>, console: &mut Console
     }
 
     let reloaded = Install::load(&install.folder, context.process.clone());
-    if !pull_and_restart_stack(&reloaded, context.runner, bundle.as_deref(), console) {
+    if !pull_images(&reloaded, context.runner, bundle.as_deref(), console)
+        || !ready_to_start(&install.folder, context, console)
+    {
+        return 1;
+    }
+    // With what the checks wrote into config.env.
+    let reloaded = Install::load(&install.folder, context.process.clone());
+    // A release from before 18.8 keeps jobs in queues that this server does not all read.
+    let is_node = |version: &str| parse_version(version).map(|one| one < FIRST_RUST_RELEASE);
+    let leaves_node =
+        is_node(&current_version) != Some(false) && is_node(&target.version) != Some(true);
+    if !start_release(&reloaded, context.runner, leaves_node, console) {
         return 1;
     }
 
@@ -1079,6 +1120,11 @@ pub async fn run(args: &UpdateArgs, context: &Context<'_>, console: &mut Console
         reloaded.installed_version(context.runner)
     };
     record_version_files(&reloaded.folder, &current_version, &final_version);
+    if !is_up(&reloaded, context, console).await {
+        return 1;
+    }
+    stop_turned_off_valkey(&reloaded, context.runner, console);
+    console.say(&format!("  {OK} The images of earlier releases stay on the disk: npm run cleanup, or docker image prune --all, removes those that no container uses."));
     console.say(&format!(
         "  {OK} OneUptime update complete{}.",
         if final_version.is_empty() {
@@ -1092,8 +1138,21 @@ pub async fn run(args: &UpdateArgs, context: &Context<'_>, console: &mut Console
 
 /// Runs `oneuptime update` on this server's terminal.
 pub async fn main(args: &UpdateArgs) -> i32 {
-    let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
-    let mut input = std::io::stdin().lock();
-    let mut console = Console::new(&mut out, &mut err, &mut input);
-    run(args, &Context::of_this_server(), &mut console).await
+    let code = {
+        let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
+        let mut input = std::io::stdin().lock();
+        let mut console = Console::new(&mut out, &mut err, &mut input);
+        run(args, &Context::of_this_server(), &mut console).await
+    };
+    if code == 0 {
+        // The last step of `npm start`: it schedules the backups and the doctor as config.env
+        // says, and says what needs attention.
+        let after_start = DoctorArgs {
+            folder: args.folder.clone(),
+            after_start: true,
+            ..DoctorArgs::default()
+        };
+        doctor::main(&after_start).await;
+    }
+    code
 }

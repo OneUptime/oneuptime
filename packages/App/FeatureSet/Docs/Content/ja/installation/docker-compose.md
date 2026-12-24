@@ -286,7 +286,7 @@ sh Scripts/Install/WithConfig.sh docker compose up --remove-orphans -d
 ```
 最初の起動の前に、[ランダムなシークレットを生成する](#ランダムなシークレットを生成する) のとおりにプレースホルダーのシークレットを自分で置き換えてください。自動で置き換えるのは `npm start` だけです。
 
-`oneuptime init` の後は `.env` が `config.env` へのリンクになるので、単純な `docker compose up --remove-orphans -d` でも `config.env` が直接読み込まれます。ただし、単純な `docker compose` は低 RAM オーバーレイ（`ONEUPTIME_COMPOSE_OVERLAY=low-ram`）を自動では加えず、シェルですでにエクスポートされている変数を `.env` より優先します。どちらかに頼る場合は、`npm start` か `sh Scripts/Install/WithConfig.sh docker compose ...` を使ってください。
+素の `docker compose` が読むのは `config.env` ではなく `.env` です。`WithConfig.sh` なしで実行するには、`.env` を `config.env` へのリンクにしておきます（一度だけ）: `ln -s config.env .env`。それでも低 RAM オーバーレイ（`ONEUPTIME_COMPOSE_OVERLAY=low-ram`）は追加されず、シェルがエクスポートした変数が `.env` の変数より優先されます。どちらかに頼っている場合は、`npm start` か `sh Scripts/Install/WithConfig.sh docker compose ...` を使ってください。
 :::
 
 `npm start` は最初にサーバーを確認します。対象は Docker、メモリー、ディスクの空き容量、OneUptime が使うポート、そして `HOST` です。OneUptime の動作を妨げる問題があればそこで止まり、何を変えればよいかを示します。続いて `config.env` のプレースホルダーのシークレットそれぞれにランダムな値を設定し、OneUptime を起動して、すべての部分が応答するまで待ちます。最初の起動には数分かかります。Docker がイメージをダウンロードし、OneUptime がデータベースを作成するためです。最後に **OneUptime is up!** と開くアドレスを表示して終了します。
