@@ -361,11 +361,59 @@ pub(super) fn scrub_inline_sensitive_text(text: &str) -> String {
     out
 }
 
-pub(super) fn mask_value_text(text: &str) -> String {
-    if text.is_empty() {
-        String::new()
+/// The sign that a recorder writes in place of what it hides, and how many: for a value, and for
+/// a short, a medium and a long text.
+const HIDDEN_SIGN: char = '•';
+const HIDDEN_LENGTHS: [usize; 4] = [3, 4, 16, 40];
+
+/// `signs` signs in place of `text`. What the recorder hid stays as it is.
+fn hidden(text: &str, signs: usize) -> String {
+    let is_hidden = text.chars().all(|sign| sign == HIDDEN_SIGN)
+        && HIDDEN_LENGTHS.contains(&text.chars().count());
+    if text.is_empty() || is_hidden {
+        text.to_string()
     } else {
-        "*".repeat(text.chars().count().clamp(3, 32))
+        HIDDEN_SIGN.to_string().repeat(signs)
+    }
+}
+
+/// What stands in place of a value: nothing of it tells how long the value was
+/// (`maskInputValue`).
+fn mask_value_text(text: &str) -> String {
+    hidden(text, 3)
+}
+
+/// What stands in place of a text of the page: enough of it that the page keeps its shape
+/// (`maskText`).
+fn mask_page_text(text: Option<&mut Value>) {
+    let Some(Value::String(text)) = text else {
+        return;
+    };
+    let signs = match text.trim().chars().take(33).count() {
+        0 => return,
+        1..=8 => 4,
+        9..=32 => 16,
+        _ => 40,
+    };
+    *text = hidden(text, signs);
+}
+
+/// What the server hides of a piece of a recording.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Masking<'a> {
+    /// The application's masking mode, which says what is hidden of the page's values.
+    mode: &'a str,
+    /// Whether the texts of the page are hidden.
+    hides_texts: bool,
+}
+
+impl<'a> Masking<'a> {
+    /// Under "Mask all text" a recorder hides every text but those that the page shows. Such a
+    /// piece keeps its texts. Those of a recorder that hid less are hidden here: the mode can
+    /// have been made stricter during a visit.
+    pub(super) fn new(mode: &'a str, has_hidden_texts: bool) -> Self {
+        let hides_texts = mode == "MaskAllText" && !has_hidden_texts;
+        Self { mode, hides_texts }
     }
 }
 
@@ -415,17 +463,9 @@ fn mask_value_attribute(attributes: &mut Map<String, Value>) {
     }
 }
 
-fn mask_text(value: Option<&mut Value>) {
-    if let Some(Value::String(text)) = value {
-        if !text.trim().is_empty() {
-            *text = mask_value_text(text);
-        }
-    }
-}
-
-pub(super) fn inspect_and_scrub_dom_node(
+fn inspect_and_scrub_dom_node(
     node: &mut Value,
-    masking_mode: &str,
+    masking: Masking<'_>,
     form_fields: &mut ReplayFormFields,
 ) {
     let Some(obj) = node.as_object_mut() else {
@@ -434,10 +474,11 @@ pub(super) fn inspect_and_scrub_dom_node(
     let node_type = obj.get("type").and_then(Value::as_i64).unwrap_or(-1);
     let node_id = obj.get("id").and_then(Value::as_i64);
 
-    if node_type == 3 && masking_mode == "MaskAllText" {
-        mask_text(obj.get_mut("textContent"));
+    if node_type == 3 && masking.hides_texts {
+        mask_page_text(obj.get_mut("textContent"));
     }
 
+    let mut below = masking;
     // Whether the text below the node is its value.
     let mut hides_text = false;
     if node_type == 2 {
@@ -461,17 +502,19 @@ pub(super) fn inspect_and_scrub_dom_node(
                 let mut is_hidden = is_sensitive_field(attributes);
                 if let Some(id) = node_id {
                     form_fields.remember(id, attributes, value, is_hidden);
-                    is_hidden = form_fields.is_hidden(node_id, masking_mode);
+                    is_hidden = form_fields.is_hidden(node_id, masking.mode);
                 }
-                if is_hidden || value.is_hidden_in(masking_mode) {
+                if is_hidden || value.is_hidden_in(masking.mode) {
                     mask_value_attribute(attributes);
                     hides_text = tag == "textarea";
                 }
             }
             // The one that is chosen is the value of its list.
-            "option" if NodeValue::Typed.is_hidden_in(masking_mode) => {
+            "option" if NodeValue::Typed.is_hidden_in(masking.mode) => {
                 attributes.remove("selected");
             }
+            // What stands below says how the page looks.
+            "style" => below.hides_texts = false,
             // The value of these is a number that the page shows, and no text: it may change.
             "progress" | "meter" | "li" => {
                 let is_shown = tag != "li" || attributes.contains_key("value");
@@ -486,19 +529,21 @@ pub(super) fn inspect_and_scrub_dom_node(
     if let Some(children) = obj.get_mut("childNodes").and_then(Value::as_array_mut) {
         for child in children {
             if hides_text {
-                mask_text(child.get_mut("textContent"));
+                if let Some(Value::String(text)) = child.get_mut("textContent") {
+                    *text = mask_value_text(text);
+                }
             }
-            inspect_and_scrub_dom_node(child, masking_mode, form_fields);
+            inspect_and_scrub_dom_node(child, below, form_fields);
         }
     }
 }
 
-/// Scrubs an rrweb event array in place according to `masking_mode`, and adds its form fields to
+/// Scrubs an rrweb event array in place according to `masking`, and adds its form fields to
 /// the page's `form_fields`. What is typed into a field names it by its id alone: when no piece so
 /// far serialized the field, the text is hidden, since nothing says that it is no secret (#17814).
 pub(super) fn scrub_rrweb_events(
     events: &mut [Value],
-    masking_mode: &str,
+    masking: Masking<'_>,
     form_fields: &mut ReplayFormFields,
 ) {
     for ev in events {
@@ -510,7 +555,7 @@ pub(super) fn scrub_rrweb_events(
             // FullSnapshot: inspect DOM tree for form fields & mask according to policy.
             2 => {
                 if let Some(node) = obj.get_mut("data").and_then(|d| d.get_mut("node")) {
-                    inspect_and_scrub_dom_node(node, masking_mode, form_fields);
+                    inspect_and_scrub_dom_node(node, masking, form_fields);
                 }
             }
             // IncrementalSnapshot: mutations (source=0) and inputs (source=5).
@@ -523,21 +568,21 @@ pub(super) fn scrub_rrweb_events(
                     if let Some(adds) = data.get_mut("adds").and_then(Value::as_array_mut) {
                         for add in adds {
                             if let Some(node) = add.get_mut("node") {
-                                inspect_and_scrub_dom_node(node, masking_mode, form_fields);
+                                inspect_and_scrub_dom_node(node, masking, form_fields);
                             }
                         }
                     }
-                    if masking_mode == "MaskAllText" {
+                    if masking.hides_texts {
                         if let Some(texts) = data.get_mut("texts").and_then(Value::as_array_mut) {
                             for t in texts {
-                                mask_text(t.get_mut("value"));
+                                mask_page_text(t.get_mut("value"));
                             }
                         }
                     }
                     if let Some(attrs) = data.get_mut("attributes").and_then(Value::as_array_mut) {
                         for entry in attrs {
                             let id = entry.get("id").and_then(Value::as_i64);
-                            if form_fields.is_hidden(id, masking_mode) {
+                            if form_fields.is_hidden(id, masking.mode) {
                                 if let Some(changed) =
                                     entry.get_mut("attributes").and_then(Value::as_object_mut)
                                 {
@@ -549,7 +594,7 @@ pub(super) fn scrub_rrweb_events(
                 } else if source == 5 {
                     let id = data.get("id").and_then(Value::as_i64);
                     if let Some(Value::String(text)) = data.get_mut("text") {
-                        if form_fields.is_hidden(id, masking_mode) {
+                        if form_fields.is_hidden(id, masking.mode) {
                             *text = mask_value_text(text);
                         } else {
                             *text = scrub_inline_sensitive_text(text);
@@ -599,6 +644,11 @@ pub(super) fn scrub_rrweb_events(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Scrubs a piece whose recorder hid nothing itself.
+    fn scrub(events: &mut [Value], masking_mode: &str, fields: &mut ReplayFormFields) {
+        scrub_rrweb_events(events, Masking::new(masking_mode, false), fields);
+    }
 
     #[test]
     fn replay_scrub_urls_segments_inline_secrets_and_rrweb_events_cover_all_branches() {
@@ -711,19 +761,19 @@ mod tests {
                 }
             }),
         ];
-        scrub_rrweb_events(&mut events, "MaskAllText", &mut fields);
+        scrub(&mut events, "MaskAllText", &mut fields);
         assert!(fields.is_hidden(Some(10), "MaskSensitiveInputsOnly"));
         assert!(fields.is_hidden(Some(11), "MaskSensitiveInputsOnly"));
         assert_eq!(
             events[1]["data"]["node"]["childNodes"][0]["textContent"],
-            "***********"
+            "••••••••••••••••"
         );
-        assert_eq!(events[2]["data"]["texts"][0]["value"], "************");
+        assert_eq!(events[2]["data"]["texts"][0]["value"], "••••••••••••••••");
         assert_eq!(
             events[2]["data"]["attributes"][0]["attributes"]["value"],
-            "**************"
+            "•••"
         );
-        assert_eq!(events[3]["data"]["text"], "************");
+        assert_eq!(events[3]["data"]["text"], "•••");
         assert_eq!(
             events[4]["data"]["href"],
             "https://app.example.com/u/[redacted]"
@@ -748,7 +798,7 @@ mod tests {
             ] } }),
             json!({ "type": 3, "data": { "source": 5, "id": 999, "text": "123-45-6789" } }),
         ];
-        scrub_rrweb_events(&mut default_events, "MaskSensitiveInputsOnly", &mut fields);
+        scrub(&mut default_events, "MaskSensitiveInputsOnly", &mut fields);
         assert_eq!(default_events[1]["data"]["text"], "***-**-****");
     }
 
@@ -772,7 +822,7 @@ mod tests {
             "attributes": { "type": "text", "value": "hunter2" } } } });
         let mut fields = ReplayFormFields::default();
         let mut pages = [page, shown];
-        scrub_rrweb_events(&mut pages, "MaskSensitiveInputsOnly", &mut fields);
+        scrub(&mut pages, "MaskSensitiveInputsOnly", &mut fields);
         assert_eq!(
             pages[1]["data"]["node"]["attributes"]["value"],
             mask_value_text("hunter2")
@@ -795,8 +845,8 @@ mod tests {
                     { "id": id, "attributes": { "value": "12", "title": "12" } }
                 ] } }),
             ];
-            scrub_rrweb_events(&mut events, "MaskSensitiveInputsOnly", &mut fields);
-            let kept = if is_kept { "12" } else { "***" };
+            scrub(&mut events, "MaskSensitiveInputsOnly", &mut fields);
+            let kept = if is_kept { "12" } else { "•••" };
             assert_eq!(events[0]["data"]["text"], kept, "{id}");
             let changed = &events[1]["data"]["attributes"][0]["attributes"];
             assert_eq!(changed["value"], kept, "{id}");
@@ -849,12 +899,8 @@ mod tests {
                     ] } }),
                     json!({ "type": 3, "data": { "source": 5, "id": 2, "text": "Springfield" } }),
                 ];
-                scrub_rrweb_events(&mut events, mode, &mut ReplayFormFields::default());
-                let expected = if is_kept {
-                    "Springfield"
-                } else {
-                    "***********"
-                };
+                scrub(&mut events, mode, &mut ReplayFormFields::default());
+                let expected = if is_kept { "Springfield" } else { "•••" };
                 let node = &events[0]["data"]["node"]["childNodes"][0];
                 let changed = &events[1]["data"]["attributes"][0]["attributes"];
                 let stored = [
@@ -873,8 +919,8 @@ mod tests {
     fn a_value_that_stands_below_its_field_is_hidden_with_it() {
         for (mode, text, is_chosen) in [
             ("MaskSensitiveInputsOnly", "Dear Alice", true),
-            ("MaskInputsOnly", "**********", false),
-            ("MaskAllText", "**********", false),
+            ("MaskInputsOnly", "•••", false),
+            ("MaskAllText", "•••", false),
         ] {
             let page = json!({ "type": 0, "childNodes": [
                 { "type": 2, "id": 2, "tagName": "textarea", "childNodes": [
@@ -886,12 +932,77 @@ mod tests {
                 ] }
             ] });
             let mut events = [json!({ "type": 2, "data": { "node": page } })];
-            scrub_rrweb_events(&mut events, mode, &mut ReplayFormFields::default());
+            scrub(&mut events, mode, &mut ReplayFormFields::default());
             let fields = &events[0]["data"]["node"]["childNodes"];
             assert_eq!(fields[0]["childNodes"][0]["textContent"], text, "{mode}");
             let option = &fields[1]["childNodes"][0]["attributes"];
             assert_eq!(option["selected"] == true, is_chosen, "{mode}");
             assert_eq!(option["value"], "1", "{mode}");
+        }
+    }
+
+    /// Whatever is hidden, what stands in its place does not tell how long it was, and what the
+    /// recorder hid stays as it wrote it.
+    #[test]
+    fn what_stands_in_place_of_a_value_does_not_tell_its_length() {
+        for (value, kept) in [
+            ("", ""),
+            ("7", "•••"),
+            ("4111 1111 1111 1111", "•••"),
+            ("a passphrase of many words, longer than any other", "•••"),
+            ("•••", "•••"),
+            ("••••••••••••••••", "••••••••••••••••"),
+            // Dots that a page shows of a value of its own.
+            ("•••••••••••", "•••"),
+        ] {
+            assert_eq!(mask_value_text(value), kept, "{value}");
+        }
+    }
+
+    /// The texts that a page shows with the class `oneuptime-unmask` stay as they are when the
+    /// recorder says that it hid the others: those the page has at first, adds and changes. Of
+    /// one that hid less, every text is hidden, and how the page looks is not.
+    #[test]
+    fn a_page_shows_its_words_when_the_recorder_hid_the_others() {
+        let long = "a".repeat(33);
+        for (has_hidden_texts, text, kept) in [
+            (true, "Orders", "Orders"),
+            (true, "••••", "••••"),
+            (false, "Orders", "••••"),
+            (false, "Place the order", "••••••••••••••••"),
+            (
+                false,
+                long.as_str(),
+                "••••••••••••••••••••••••••••••••••••••••",
+            ),
+            (false, "••••••••••••••••", "••••••••••••••••"),
+            (false, " \n", " \n"),
+        ] {
+            let mut events = [
+                json!({ "type": 2, "data": { "node": { "type": 0, "id": 1, "childNodes": [
+                    { "type": 2, "id": 2, "tagName": "h1",
+                      "attributes": { "class": "oneuptime-unmask" },
+                      "childNodes": [{ "type": 3, "id": 3, "textContent": text }] },
+                    { "type": 2, "id": 4, "tagName": "style", "attributes": {},
+                      "childNodes": [{ "type": 3, "id": 5, "textContent": "h1 { color: red }" }] }
+                ] } } }),
+                json!({ "type": 3, "data": { "source": 0,
+                    "adds": [{ "parentId": 2, "node": { "type": 3, "id": 6, "textContent": text } }],
+                    "texts": [{ "id": 3, "value": text }]
+                } }),
+            ];
+            let masking = Masking::new("MaskAllText", has_hidden_texts);
+            scrub_rrweb_events(&mut events, masking, &mut ReplayFormFields::default());
+            let page = &events[0]["data"]["node"]["childNodes"];
+            let change = &events[1]["data"];
+            let stored = [
+                &page[0]["childNodes"][0]["textContent"],
+                &change["adds"][0]["node"]["textContent"],
+                &change["texts"][0]["value"],
+            ];
+            assert_eq!(stored, [kept; 3], "{has_hidden_texts} {text}");
+            let style = &page[1]["childNodes"][0]["textContent"];
+            assert_eq!(style, "h1 { color: red }");
         }
     }
 }

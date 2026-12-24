@@ -330,6 +330,10 @@ pub struct SessionReplayChunkEnvelope {
     /// Masking mode reported by the recorder.
     #[serde(default)]
     pub masking_mode: String,
+    /// Whether the recorder says that it hid the texts of the page itself, all but those that the
+    /// page shows with the class `oneuptime-unmask`.
+    #[serde(default)]
+    pub has_hidden_texts: bool,
     /// Recorder build version string.
     #[serde(default)]
     pub recorder_version: String,
@@ -708,7 +712,7 @@ fn build_replay_chunk_envelope(
         .unwrap_or("sampled")
         .to_string();
 
-    let masking_mode = parse_masking_mode(obj.get("maskingMode")).to_string();
+    let said_mode = obj.get("maskingMode");
     let snapshot_part = obj.get("snapshotPart").and_then(Value::as_object);
     let snapshot_part_index = snapshot_part
         .and_then(|p| p.get("index"))
@@ -771,7 +775,8 @@ fn build_replay_chunk_envelope(
         trace_ids: read_string_array(obj.get("traceIds"), 64, 64),
         fidelity_notices: read_string_array(obj.get("fidelityNotices"), 32, 128),
         capabilities: read_string_array(obj.get("capabilities"), 32, 64),
-        masking_mode,
+        masking_mode: parse_masking_mode(said_mode).to_string(),
+        has_hidden_texts: said_mode.and_then(Value::as_str) == Some("MaskAllText"),
         recorder_version: read_trimmed_str(obj.get("recorderVersion"), 32),
         rrweb_version: read_trimmed_str(obj.get("rrwebVersion"), 32),
         snapshot_part_index,
