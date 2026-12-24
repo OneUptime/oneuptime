@@ -170,12 +170,14 @@ impl ModelHooks for BillingPaymentMethodHooks {
             .await
             .map_err(sqlx_db_err)?
             .ok_or_else(project_not_found)?;
-        let customer_id = project
-            .customer_id
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| {
-                DbError::BadData("Payment provider customer id not found.".to_string())
-            })?;
+        let customer_id = project.customer_id.filter(|s| !s.is_empty());
+        if customer_id.is_none() && project.billing_marketplace.is_some() {
+            // The marketplace collects, or did until its purchase ended: no card is added yet.
+            return Ok(OnFind::new(find_by));
+        }
+        let customer_id = customer_id.ok_or_else(|| {
+            DbError::BadData("Payment provider customer id not found.".to_string())
+        })?;
 
         let provider = require_enabled_provider(&runtime)?;
 

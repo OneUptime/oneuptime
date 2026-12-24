@@ -52,6 +52,21 @@ pub fn pairs(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
         .collect()
 }
 
+/// How Stripe lists the subscription `call` asked it for, under `id`.
+pub fn made_for(call: &Call, id: &str) -> Value {
+    let form: HashMap<String, String> = call.form().into_iter().collect();
+    json!({
+        "id": id,
+        "customer": form.get("customer"),
+        "status": "active",
+        "items": { "data": [{ "id": format!("si_{id}"), "price": { "id": form.get("items[0][price]") } }] },
+        "metadata": {
+            "projectId": form.get("metadata[projectId]"),
+            "replacedSubscriptionId": form.get("metadata[replacedSubscriptionId]"),
+        },
+    })
+}
+
 /// One answer the scripted Stripe gives.
 #[derive(Debug, Clone)]
 pub struct Reply {

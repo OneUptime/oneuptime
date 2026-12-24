@@ -256,7 +256,7 @@ pub const ENTERPRISE_ROUTERS: &[EnterpriseRouterSpec] = &[
         area: "Billing",
         kind: EnterpriseRouterKind::Billing,
         mount: EnterpriseMount::Api,
-        name: "ou-ee billing (Node's Billing area: /api/billing/webhook, /api/billing/pay-as-you-go-status, /api/billing/customer-balance, /api/billing-payment-methods/setup, /api/billing-payment-methods/set-default, /api/billing-invoices/pay)",
+        name: "ou-ee billing (Node's Billing area: /api/billing/webhook, /api/billing/pay-as-you-go-status, /api/billing/customer-balance, /api/billing-payment-methods/setup, /api/billing-payment-methods/set-default, /api/billing-invoices/pay; and /api/billing/pay-by-card)",
         billing_only: false,
     },
     EnterpriseRouterSpec {
