@@ -8,7 +8,7 @@ use sqlx::PgPool;
 use std::sync::Arc;
 use uuid::Uuid;
 
-pub struct AccessChecks(Arc<PgAuthResolver>);
+pub struct AccessChecks(pub Arc<PgAuthResolver>);
 
 impl AccessChecks {
     /// Those of a server on `pool`, and what they remember, for whoever changes it.
