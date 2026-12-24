@@ -138,16 +138,17 @@ pub use sql_script::split_statements;
 
 pub use criteria_switch::reminder_rule_is_on_sql;
 pub use metadata::{
-    find_column, find_link_table_relation, find_relation, find_table, has_markdown_columns,
-    is_count_by_group_column, is_excluded_for_read, is_owner_only_column, is_parent_read_optional,
-    is_retired_column, is_scope_exempt_permission, is_server_owned_on_create,
-    is_server_owned_on_update, join_table_columns, list_order_spec, list_relation_columns,
-    operational_wildcard_for, parent_access_rule, parent_list_rule, table_name_to_join_fk,
-    target_table_of, BillingPlanGate, BillingPlanGateRegistry, ColumnBillingPlanGate,
-    LinkTableRelation, ListOrderSpec, OwnerTableEntry, OwnerTableRegistry, ParentAccessRule,
-    ParentListRule, TableBillingLeftoverPolicy, COUNT_BY_GROUP_COLUMN_TYPES,
-    EXCLUDED_COLUMNS_FOR_READ, LINK_TABLE_RELATIONS, LIST_ORDER_SPECS, NUMBERED_LIST_TABLES,
-    OPERATIONAL_RESOURCE_WILDCARDS, OWNER_ONLY_COLUMNS, RETIRED_COLUMNS,
+    can_show_markdown_files, custom_field_definition_table, find_column, find_link_table_relation,
+    find_relation, find_table, is_count_by_group_column, is_excluded_for_read,
+    is_owner_only_column, is_parent_read_optional, is_retired_column, is_scope_exempt_permission,
+    is_server_owned_on_create, is_server_owned_on_update, join_table_columns, list_order_spec,
+    list_relation_columns, markdown_columns, operational_wildcard_for, parent_access_rule,
+    parent_list_rule, table_name_to_join_fk, target_table_of, BillingPlanGate,
+    BillingPlanGateRegistry, ColumnBillingPlanGate, LinkTableRelation, ListOrderSpec,
+    OwnerTableEntry, OwnerTableRegistry, ParentAccessRule, ParentListRule,
+    TableBillingLeftoverPolicy, COUNT_BY_GROUP_COLUMN_TYPES, CUSTOM_FIELDS_COLUMN,
+    CUSTOM_FIELD_RECORD_KINDS, EXCLUDED_COLUMNS_FOR_READ, LINK_TABLE_RELATIONS, LIST_ORDER_SPECS,
+    NUMBERED_LIST_TABLES, OPERATIONAL_RESOURCE_WILDCARDS, OWNER_ONLY_COLUMNS, RETIRED_COLUMNS,
     SCHEMA_COLUMN_BILLING_GATES, SCHEMA_TABLE_BILLING_GATES, SCOPE_EXEMPT_PERMISSIONS,
     SYSTEM_SERVER_OWNED_COLUMNS,
 };
