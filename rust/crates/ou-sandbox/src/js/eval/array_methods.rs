@@ -5,7 +5,7 @@ use super::*;
 #[derive(Clone, Copy)]
 pub(super) struct JsonPrepareOptions<'a> {
     pub(super) replacer: Option<&'a JsValue>,
-    pub(super) whitelist: Option<&'a [String]>,
+    pub(super) whitelist: Option<&'a json::Whitelist<'a>>,
 }
 
 impl Evaluator {
@@ -672,11 +672,18 @@ impl Evaluator {
         }
         match compare_fn {
             None => {
-                let mut keyed: Vec<(Vec<u16>, JsValue)> = defined
-                    .into_iter()
-                    .map(|v| (v.to_js_string().encode_utf16().collect(), v))
-                    .collect();
-                keyed.sort_by(|a, b| a.0.cmp(&b.0));
+                let mut keyed = Vec::with_capacity(defined.len());
+                for item in defined {
+                    keyed.push((item.shared_text(), item));
+                    self.host.memory.check()?;
+                }
+                keyed.sort_by(|(a, _), (b, _)| {
+                    if Shared::ptr_eq(a, b) {
+                        Ordering::Equal
+                    } else {
+                        utf16_cmp(a, b)
+                    }
+                });
                 let mut out: Vec<JsValue> = keyed.into_iter().map(|(_, v)| v).collect();
                 out.resize(out.len() + undef_count, JsValue::Undefined);
                 Ok(out)
@@ -802,10 +809,11 @@ impl Evaluator {
                     }
                     visited.push(addr);
                     let holder_val = JsValue::Object(cell.clone());
-                    let entries: Vec<(String, JsValue)> = if let Some(wl) = options.whitelist {
-                        let guard = cell.lock();
-                        wl.iter()
-                            .filter_map(|k| guard.get(k).map(|v| (k.clone(), v.clone())))
+                    let entries: Vec<(String, JsValue)> = if let Some(names) = options.whitelist {
+                        let object = cell.lock();
+                        let entries = names.entries_of(&object).into_iter();
+                        entries
+                            .map(|(name, item)| (name.to_string(), item.clone()))
                             .collect()
                     } else {
                         cell.lock()

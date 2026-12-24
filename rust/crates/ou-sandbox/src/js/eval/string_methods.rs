@@ -392,8 +392,10 @@ impl Evaluator {
                 .collect()),
             JsValue::Native(NativeHandle::Proxy(p)) => self.own_entries(&p.target),
             JsValue::Native(NativeHandle::TypedArray(ta)) => {
+                let count = ta.length;
+                self.ensure_room_for_strings(count.saturating_mul(10), count.saturating_mul(2))?;
                 let bytes = ta.buffer.lock();
-                Ok((0..ta.length)
+                Ok((0..count)
                     .map(|i| {
                         (
                             i.to_string(),
@@ -413,11 +415,9 @@ impl Evaluator {
                     .collect())
             }
             JsValue::String(text) => {
-                let units = utf16_units_as_strings(text);
-                let count = units.len();
+                let count = utf16_len(text);
                 self.ensure_room_for_strings(count.saturating_mul(10), count.saturating_mul(2))?;
-                Ok(units
-                    .into_iter()
+                Ok(utf16_units_as_strings(text)
                     .enumerate()
                     .map(|(index, unit)| (index.to_string(), JsValue::string(unit)))
                     .collect())
@@ -438,6 +438,26 @@ impl Evaluator {
     pub(super) fn chars_of(&self, s: &str) -> Result<Vec<JsValue>, SandboxError> {
         self.ensure_room_for_strings(s.len(), s.chars().count())?;
         Ok(s.chars().map(|c| JsValue::string(c.to_string())).collect())
+    }
+
+    /// The names "0", "1" and so on of the first `count` places of a list.
+    pub(super) fn names_of_places(&self, count: usize) -> Result<Vec<JsValue>, SandboxError> {
+        self.ensure_room_for_strings(count.saturating_mul(10), count)?;
+        Ok((0..count)
+            .map(|place| JsValue::string(place.to_string()))
+            .collect())
+    }
+
+    /// Adds the text of `value` to `out`, which holds no more than the script has memory for.
+    pub(super) fn push_text_of(
+        &self,
+        out: &mut String,
+        value: &JsValue,
+    ) -> Result<(), SandboxError> {
+        let memory = &self.host.memory;
+        value
+            .write_js_string(out, memory.room())
+            .map_err(|needed| memory.out_of_room(needed))
     }
 
     pub(super) fn ensure_room_for_strings(
@@ -666,19 +686,10 @@ impl Evaluator {
                 JsValue::string(utf16_slice(s, start, start.saturating_add(count)))
             }
             "concat" => {
-                let mut total_len = s.len();
-                self.host.memory.ensure_room(total_len)?;
-                let mut parts = Vec::with_capacity(args.len());
-                for a in &args {
-                    let part = a.to_js_string();
-                    total_len = total_len.saturating_add(part.len());
-                    self.host.memory.ensure_room(total_len)?;
-                    parts.push(part);
-                }
-                let mut out = String::with_capacity(total_len);
-                out.push_str(s);
-                for part in parts {
-                    out.push_str(&part);
+                let mut out = String::new();
+                push_str_bounded(&mut out, s, &self.host.memory)?;
+                for value in &args {
+                    self.push_text_of(&mut out, value)?;
                 }
                 JsValue::string(out)
             }
@@ -804,17 +815,17 @@ impl Evaluator {
                     Some(sep_val) => {
                         let arg0 = sep_val.to_js_string();
                         let parts: Vec<JsValue> = if arg0.is_empty() {
-                            let units = utf16_units_as_strings(s);
-                            self.ensure_room_for_strings(s.len(), units.len())?;
-                            units.into_iter().map(JsValue::string).collect()
+                            let count = utf16_len(s).min(limit);
+                            self.ensure_room_for_strings(count.saturating_mul(3), count)?;
+                            let units = utf16_units_as_strings(s).take(limit);
+                            units.map(JsValue::string).collect()
                         } else {
-                            let count = s.matches(arg0.as_str()).count() + 1;
-                            self.ensure_room_for_strings(s.len(), count)?;
-                            s.split(&arg0)
-                                .map(|p| JsValue::string(p.to_string()))
-                                .collect()
+                            let count = s.matches(arg0.as_str()).count().saturating_add(1);
+                            self.ensure_room_for_strings(s.len(), count.min(limit))?;
+                            let parts = s.split(&arg0).take(limit);
+                            parts.map(JsValue::string).collect()
                         };
-                        JsValue::array(parts.into_iter().take(limit).collect())
+                        JsValue::array(parts)
                     }
                 }
             }
