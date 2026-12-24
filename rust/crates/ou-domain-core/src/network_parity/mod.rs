@@ -35,7 +35,10 @@ mod hooks;
 #[cfg(test)]
 mod tests;
 
-pub use discovery_scan_hooks::{NetworkDiscoveryScanHooks, NetworkDiscoveryScanWakeProbeHooks};
+pub use discovery_scan_hooks::{
+    parse_snmp_auth_protocol, parse_snmp_priv_protocol, parse_snmp_security_level,
+    NetworkDiscoveryScanHooks, NetworkDiscoveryScanWakeProbeHooks,
+};
 pub use hooks::*;
 
 /// Maximum depth of a `NetworkSite` hierarchy (`1 + 13 * 37 = 482 <= 500` chars).

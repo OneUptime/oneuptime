@@ -30,11 +30,12 @@ use subtle::ConstantTimeEq;
 
 /// Monitor & email raw queues registered alongside [`PROBE_INGEST_RAW_QUEUES`] and
 /// [`PROBE_OFFLINE_REPORT_QUEUE`] so Queue Inspector surfaces every production raw queue.
-pub const MONITOR_RAW_QUEUES: [&str; 6] = [
+pub const MONITOR_RAW_QUEUES: [&str; 7] = [
     "server-monitor-ingest",
     "incoming-email",
     "probe-monitor-test",
     "probe-snmp-trap",
+    "probe-snmp-trap-list",
     "probe-network-device-poll",
     "probe-network-device-poll-batch",
 ];
@@ -49,7 +50,7 @@ pub(crate) fn register_inspector_raw_queue(name: &str) {
     }
 }
 
-/// Returns all canonical built-in raw queue names (17 probe ingest + probe offline + 6 monitor/email).
+/// Returns all canonical built-in raw queue names (17 probe ingest + probe offline + 7 monitor/email).
 pub fn known_raw_queues() -> Vec<&'static str> {
     let mut out = Vec::with_capacity(1 + PROBE_INGEST_RAW_QUEUES.len() + MONITOR_RAW_QUEUES.len());
     out.push(PROBE_OFFLINE_REPORT_QUEUE);

@@ -1,0 +1,114 @@
+//! OneUptime's own SIP voice gateway, which somebody runs next to their telephone system
+//! (Node `Providers/SipVoiceGateway/*`, `rust/crates/ou-sip-gateway`).
+
+use http::{header, HeaderMap, HeaderName, HeaderValue, Method};
+use serde_json::{json, Value};
+use url::Url;
+use uuid::Uuid;
+
+use super::asker::{credential, Answer, Asker, Purpose, Question};
+use super::{filled, missing, not_sent, object, refused, taken, Message};
+use crate::voice_sms::alternative_providers::{failed_sip_call, provider_message_id};
+use crate::voice_sms::provider_words::provider_name;
+use crate::voice_sms::{
+    sign_sip_voice_gateway_payload, AlternativeProviderConfig, ProviderDispatchResult,
+    TelephonyError,
+};
+
+/// Has the gateway call somebody. It reads out all of it and listens for a key, which it tells
+/// with the call's status.
+pub(super) async fn call(
+    asker: &Asker,
+    message: &Message<'_>,
+) -> Result<ProviderDispatchResult, TelephonyError> {
+    let config = message.config;
+    if !message.is_call {
+        return Err(missing(
+            "SIP Voice Gateway makes calls only, it sends no SMS.",
+        ));
+    }
+    // What the settings say is for a call in no particular language.
+    let language = filled(config.locale.as_deref())
+        .map(str::to_owned)
+        .or_else(|| {
+            let saved = &config.saved;
+            saved.first_setting(&["voiceLanguage", "voice", "callVoice"])
+        });
+    let id =
+        filled(config.call_id.as_deref()).map_or_else(|| Uuid::new_v4().to_string(), str::to_owned);
+    let payload = object([
+        ("callId", Some(json!(id))),
+        ("to", Some(json!(message.to))),
+        ("from", filled(Some(&config.from)).map(Into::into)),
+        ("message", Some(json!(message.words()))),
+        ("language", language.map(Into::into)),
+        ("statusCallbackUrl", message.callback_url().map(Into::into)),
+        ("sip", config.sip_override.clone()),
+    ]);
+    let answer = ask(asker, config, "call", Purpose::Call, &payload).await?;
+    let answered: Value = serde_json::from_str(&answer.text).unwrap_or_default();
+    match failed_sip_call(config, &answered) {
+        Some(sentence) => Err(not_sent(config, answer.status, sentence)),
+        None => {
+            let id = provider_message_id(&answered).unwrap_or(id);
+            Ok(taken(config, answer.status, Some(id)))
+        }
+    }
+}
+
+/// Has the gateway sign in to the telephone system, and answers what it says.
+pub(crate) async fn test(
+    asker: &Asker,
+    config: &AlternativeProviderConfig,
+) -> Result<Value, TelephonyError> {
+    let payload = object([("sip", config.sip_override.clone())]);
+    let answer = ask(asker, config, "test", Purpose::Answer, &payload).await?;
+    Ok(serde_json::from_str(&answer.text).unwrap_or_else(|_| json!({ "ok": true })))
+}
+
+async fn ask(
+    asker: &Asker,
+    config: &AlternativeProviderConfig,
+    path: &str,
+    purpose: Purpose,
+    payload: &Value,
+) -> Result<Answer, TelephonyError> {
+    let provider = provider_name(config.kind, true);
+    let gateway = config.base_url.trim().trim_end_matches('/');
+    if gateway.is_empty() {
+        return Err(missing(
+            "SIP Voice Gateway configuration is missing gatewayUrl.",
+        ));
+    }
+    let url = Url::parse(&format!("{gateway}/{path}")).map_err(|_| {
+        missing("SIP Voice Gateway: Gateway URL must be a valid http:// or https:// URL.")
+    })?;
+    let body = payload.to_string();
+    let mut headers = HeaderMap::from_iter([(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    )]);
+    if let Some(secret) = filled(Some(&config.api_key)) {
+        let signature = sign_sip_voice_gateway_payload(&body, secret);
+        headers.insert(
+            HeaderName::from_static("x-oneuptime-signature"),
+            credential(provider, &signature)?,
+        );
+    }
+    let question = Question {
+        provider,
+        purpose,
+        method: Method::POST,
+        url,
+        headers,
+        body: Some(body),
+        server: config.named_server(),
+        timeout: config.timeout(),
+    };
+    let answer = asker.ask(&config.account(), question).await?;
+    if answer.status.is_success() {
+        Ok(answer)
+    } else {
+        Err(refused(config, true, &answer))
+    }
+}

@@ -122,12 +122,13 @@ async fn seed_base(pool: &PgPool) -> Result<(Uuid, Uuid, Uuid, Uuid, Uuid), sqlx
     .execute(pool)
     .await?;
     sqlx::query(
-        r#"INSERT INTO "Runbook" ("_id", version, "projectId", name, slug, "isEnabled")
-           VALUES ($1, 1, $2, 'Restart Checkout', $3, TRUE)"#,
+        r#"INSERT INTO "Runbook" ("_id", version, "projectId", name, slug, "isEnabled", steps)
+           VALUES ($1, 1, $2, 'Restart Checkout', $3, TRUE, $4)"#,
     )
     .bind(runbook_id)
     .bind(project_id)
     .bind(format!("rb-{}", runbook_id.simple()))
+    .bind(json!([{ "id": "1", "title": "Restart", "type": "Manual", "order": 1 }]))
     .execute(pool)
     .await?;
 

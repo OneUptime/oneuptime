@@ -41,7 +41,8 @@ use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::{EmailEnvelope, EmailRenderSettings};
 use ou_notifications::messaging_push::TelegramClient;
 use ou_notifications::router::alt_callbacks::{
-    apply_smpp_delivery_receipt, AltProviderCallbackSecrets, SinchVoiceAppSecret, StoreSmppReceipts,
+    apply_smpp_delivery_receipt, project_call_sms_config_to_alternative_config,
+    AltProviderCallbackSecrets, SinchVoiceAppSecret, StoreSmppReceipts,
 };
 use ou_notifications::router::call_keypad::{
     sign_on_call_keypad_token, CacheKeypadReplayGuard, CallKeypadHandler, CallKeypadPrompt,
@@ -66,7 +67,7 @@ use ou_notifications::telephony_config::{
 use ou_notifications::voice_sms::{
     build_polly_ssml, build_telnyx_texml, compute_twilio_signature, resolve_polly_voice_id,
     sign_sinch_voice_request, AlternativeProviderConfig, AlternativeTelephonyDispatcher,
-    CallAndSmsGatewayClient, TelephonyProviderKind, TwimlStep,
+    CallAndSmsGatewayClient, TelephonyError, TelephonyProviderKind, TwimlStep,
 };
 use parking_lot::Mutex;
 use rcgen::{CertificateParams, CertifiedIssuer, DnType, KeyPair as RcgenKeyPair, SanType};
@@ -84,6 +85,7 @@ use uuid::Uuid;
 use crate::router_support::{
     post_json, post_json_with_headers, router, send, FakeProvider, TestAuthFixture, TestResult,
 };
+use crate::telephony_support::project_config;
 
 #[derive(Debug)]
 struct Batch4MailTransport {
@@ -190,7 +192,7 @@ fn plivo_v3_sig(
             }
         }
         sorted.sort();
-        base.push('.');
+        base.push(if url.contains('?') { '.' } else { '?' });
         base.push_str(&sorted.join(""));
     }
     base.push('.');
@@ -377,7 +379,7 @@ async fn telephony_config_loaders_email_rollup_and_sms_helpers_end_to_end() -> T
         ("GLOBAL_SMS_PROVIDER", "CallAndSmsGateway"),
         (
             "GLOBAL_SMS_PROVIDER_CONFIG_JSON",
-            r#"{"gatewayUrl":"https://gw.env.test"}"#,
+            r#"{"url":"https://gw.env.test"}"#,
         ),
         (
             "GLOBAL_SMS_PROVIDER_SECRETS_JSON",
@@ -954,15 +956,19 @@ async fn smpp_snpp_and_alternative_providers_end_to_end() -> TestResult {
     assert!(texml.contains("Hello &amp; bye") && texml.contains("alice"));
 
     let strict_disp = AlternativeTelephonyDispatcher::new();
-    let bad_proto_cfg = AlternativeProviderConfig {
-        kind: TelephonyProviderKind::HttpTemplate,
-        base_url: "ftp://example.com/sms".to_owned(),
-        ..AlternativeProviderConfig::default()
-    };
-    assert!(strict_disp
+    let bad_proto_cfg = project_call_sms_config_to_alternative_config(&project_config(
+        "HTTP Template",
+        json!({ "url": "ftp://example.com/sms" }),
+        &json!({}),
+    ))
+    .ok_or("no provider")?;
+    let refused = strict_disp
         .dispatch(&bad_proto_cfg, "+15551234567", "hi", false)
-        .await
-        .is_err());
+        .await;
+    assert!(
+        matches!(&refused, Err(TelephonyError::Validation(why)) if why.contains("http:// or https://")),
+        "{refused:?}"
+    );
 
     Ok(())
 }

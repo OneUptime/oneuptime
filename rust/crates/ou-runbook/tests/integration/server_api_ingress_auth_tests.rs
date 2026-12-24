@@ -52,7 +52,7 @@ impl Ingress {
             capabilities: RunnerCapabilitySet::default(),
             version: None,
             host_info: json!({}),
-            takes_code_fixes: false,
+            takes_code_fixes: None,
             connection_status: RunnerConnectionStatus::Connected,
             last_alive: None,
             diagnostic_log_lines: Vec::new(),

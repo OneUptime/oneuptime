@@ -949,6 +949,7 @@ impl IncomingEmailIngestJob {
                     "workflowId": wf.workflow_id.to_string(),
                     "callChain": [],
                     "runOnlyComponentId": Value::Null,
+                    "isResume": false,
                 },
             }),
         );

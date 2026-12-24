@@ -107,7 +107,6 @@ async fn target_access_all_gap_codes_and_subject_linking_live_pg() -> TestResult
     .await?;
     let off_gates = get_project_gates(&pool, project_id).await?;
     assert!(!off_gates.is_ai_enabled && !off_gates.has_llm_provider);
-    assert!(off_gates.require_two_approvals_for_riskier_fixes);
 
     let (incident_id, alert_id) = seed_incident_and_alert(&pool, project_id).await?;
     let now = Utc::now();
@@ -509,7 +508,6 @@ async fn target_access_all_gap_codes_and_subject_linking_live_pg() -> TestResult
         has_llm_provider: true,
         automatic_incident_remediation: true,
         automatic_alert_remediation: true,
-        require_two_approvals_for_riskier_fixes: false,
     };
 
     Ok(())

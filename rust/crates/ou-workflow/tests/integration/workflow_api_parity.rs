@@ -1292,7 +1292,7 @@ fn member(user: &str, project: &str, run: bool, edit: bool, read: bool) -> Authe
     }
 }
 
-/// A state whose sessions are tok-runner (runs and reads), tok-editor (edits),
+/// A state whose sessions are tok-runner (runs and reads), tok-editor (edits and runs),
 /// tok-viewer (neither) and tok-other (another project's runner).
 fn member_state(
     store: &Arc<InMemoryWorkflowStore>,
@@ -1306,7 +1306,7 @@ fn member_state(
         Arc::clone(models),
     );
     state.register_member_token("tok-runner", member("user-1", "proj-1", true, false, true));
-    state.register_member_token("tok-editor", member("user-3", "proj-1", false, true, false));
+    state.register_member_token("tok-editor", member("user-3", "proj-1", true, true, false));
     state.register_member_token(
         "tok-viewer",
         member("user-2", "proj-1", false, false, false),

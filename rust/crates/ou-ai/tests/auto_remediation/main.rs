@@ -15,6 +15,7 @@ mod mcp_round;
 mod openstack_workflow_fix;
 mod plan;
 mod queue;
+mod rollback_rules;
 mod service;
 mod signals;
 mod stranded;

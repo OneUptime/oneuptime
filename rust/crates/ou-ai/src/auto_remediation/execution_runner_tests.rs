@@ -196,7 +196,6 @@ async fn prepare_resource_round_fails_closed_when_iac_cloud_resource_lookup_erro
         has_llm_provider: true,
         automatic_incident_remediation: true,
         automatic_alert_remediation: true,
-        require_two_approvals_for_riskier_fixes: false,
     };
 
     let prep_ctx = RoundPrepContext {
@@ -296,7 +295,6 @@ async fn prepare_rule_round_fails_closed_when_cluster_hold_check_errors(
         has_llm_provider: true,
         automatic_incident_remediation: true,
         automatic_alert_remediation: true,
-        require_two_approvals_for_riskier_fixes: false,
     };
 
     let prep_ctx = RoundPrepContext {

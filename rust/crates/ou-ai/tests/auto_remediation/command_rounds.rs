@@ -25,7 +25,7 @@ use crate::support::{TestResult, World};
 /// Spawns a simulated background agent that polls `"RunnerJob"` and settles every pending job
 /// targeting `agent_id` (or `kubernetes_agent_id` / `resource_agent_id` / `runner_id`), recording
 /// every executed script in order.
-struct FakeAgent {
+pub(crate) struct FakeAgent {
     ran: Arc<Mutex<Vec<(String, String)>>>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -37,7 +37,7 @@ impl Drop for FakeAgent {
 }
 
 impl FakeAgent {
-    fn spawn(
+    pub(crate) fn spawn(
         pool: PgPool,
         project_id: Uuid,
         target_col: &'static str,
@@ -96,6 +96,14 @@ impl FakeAgent {
                             r#"{"kind":"Deployment","metadata":{"name":"api","namespace":"shop"},"spec":{"replicas":2}}"#,
                             None,
                         )
+                    } else if script.starts_with("cloud ") {
+                        // A cloud account's agent says first what the change replaced.
+                        (
+                            "Succeeded",
+                            0i32,
+                            "oneuptime-replaced-value: {\"count\":\"2\",\"state\":\"running\"}\ndone",
+                            None,
+                        )
                     } else {
                         ("Succeeded", 0i32, "ok", None)
                     };
@@ -126,12 +134,12 @@ impl FakeAgent {
         Self { ran, task }
     }
 
-    fn ran_scripts(&self) -> Vec<String> {
+    pub(crate) fn ran_scripts(&self) -> Vec<String> {
         self.ran.lock().iter().map(|(_, s)| s.clone()).collect()
     }
 }
 
-async fn seed_cluster(
+pub(crate) async fn seed_cluster(
     world: &World,
     name: &str,
     mode: &str,
@@ -161,7 +169,7 @@ async fn seed_cluster(
     Ok((cluster_id, agent_id))
 }
 
-async fn link_cluster_to_incident(
+pub(crate) async fn link_cluster_to_incident(
     pool: &PgPool,
     incident_id: Uuid,
     cluster_id: Uuid,

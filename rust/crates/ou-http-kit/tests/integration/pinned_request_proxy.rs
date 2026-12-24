@@ -23,10 +23,11 @@ use axum::Router;
 use http::{HeaderMap, Method, StatusCode};
 use ou_http_kit::{
     send_pinned_request, send_pinned_request_direct, AllowlistEntry, CertificateCheck,
-    PinnedRequest, RetryConfig, SsrfPolicy, TlsOptions,
+    PinnedRequest, RetryConfig, SsrfPolicy, StepCertificateCheck, StepRequest, TlsOptions,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+use url::Url;
 
 type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
@@ -40,6 +41,10 @@ const PROXY_VARIABLES: [&str; 6] = [
     "ALL_PROXY",
     "all_proxy",
 ];
+
+/// What the fake proxy answers whoever connects.
+const BAD_GATEWAY: &[u8] =
+    b"HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
 
 #[tokio::test]
 async fn a_direct_pinned_request_never_goes_through_the_proxy_the_environment_names() -> TestResult
@@ -114,10 +119,57 @@ async fn a_pinned_request_finds_the_proxy_the_environment_names_by_its_host_name
     let reached = in_a_child_with_a_proxy_at(
         "a_pinned_request_finds_the_proxy_the_environment_names_by_its_host_name",
         "localhost",
+        &[BAD_GATEWAY],
     )
     .await?;
     assert!(reached.proxy >= 1, "the proxy was not asked");
     assert_eq!(reached.target, 0, "the target was dialled past the proxy");
+    Ok(())
+}
+
+/// A step whose https request the proxy opens no tunnel for says that it was the proxy, and not
+/// where the proxy is.
+#[tokio::test]
+async fn a_step_says_that_the_proxy_opened_no_connection_to_its_server() -> TestResult {
+    if let Some(port) = child_target_port()? {
+        let url = Url::parse(&format!("https://pinned.test:{port}/?key=secret"))?;
+        let step = StepRequest {
+            url: &url,
+            time_limit: retry().request_timeout,
+            certificate_check: StepCertificateCheck::AsEveryRequest,
+        };
+        let refused = format!("The outbound proxy did not open a connection to pinned.test:{port}, so the request was not sent. Ask whoever runs this OneUptime server to let the proxy reach that host.");
+        for words in [
+            format!("The outbound proxy answered 407 Proxy Authentication Required: it did not take OneUptime's user name and password, so the request to pinned.test:{port} was not sent. Ask whoever runs this OneUptime server to check the user name and password in HTTPS_PROXY, HTTP_PROXY or ALL_PROXY."),
+            refused.clone(),
+            refused,
+        ] {
+            let request = PinnedRequest {
+                method: Method::GET,
+                url: url.as_str(),
+                resolved_ips: vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+                headers: HeaderMap::new(),
+                body: None,
+                certificate_check: CertificateCheck::Required,
+                tls_options: TlsOptions::default(),
+            };
+            let error = request.send(&policy(), &retry()).await.err();
+            let error = error.ok_or("the request was answered")?;
+            assert_eq!(step.failure(&error, Duration::ZERO).to_string(), words);
+        }
+        return Ok(());
+    }
+    let reached = in_a_child_with_a_proxy_at(
+        "a_step_says_that_the_proxy_opened_no_connection_to_its_server",
+        "127.0.0.1",
+        &[
+            b"HTTP/1.1 407 Proxy Authentication Required\r\nproxy-authenticate: Basic\r\n\r\n",
+            b"HTTP/1.1 403 Forbidden\r\n\r\n",
+            b"",
+        ],
+    )
+    .await?;
+    assert_eq!((reached.proxy, reached.target), (3, 0));
     Ok(())
 }
 
@@ -156,13 +208,15 @@ struct Reached {
 async fn in_a_child_with_a_proxy(
     test: &str,
 ) -> Result<Reached, Box<dyn std::error::Error + Send + Sync>> {
-    in_a_child_with_a_proxy_at(test, "127.0.0.1").await
+    in_a_child_with_a_proxy_at(test, "127.0.0.1", &[BAD_GATEWAY]).await
 }
 
-/// The same, the proxy named by `proxy_host`.
+/// The same, the proxy named by `proxy_host` and giving each connection the next of `answers`,
+/// the last one again and again.
 async fn in_a_child_with_a_proxy_at(
     test: &str,
     proxy_host: &str,
+    answers: &'static [&'static [u8]],
 ) -> Result<Reached, Box<dyn std::error::Error + Send + Sync>> {
     let target_hits = Arc::new(AtomicUsize::new(0));
     let hits = Arc::clone(&target_hits);
@@ -187,14 +241,12 @@ async fn in_a_child_with_a_proxy_at(
     let connections = Arc::clone(&proxy_hits);
     let proxy_task = tokio::spawn(async move {
         while let Ok((mut socket, _)) = proxy.accept().await {
-            connections.fetch_add(1, Ordering::SeqCst);
+            let answered = connections.fetch_add(1, Ordering::SeqCst);
             let mut request = [0u8; 1024];
             let _ = socket.read(&mut request).await;
-            let _ = socket
-                .write_all(
-                    b"HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
-                )
-                .await;
+            if let Some(answer) = answers.get(answered).or(answers.last()) {
+                let _ = socket.write_all(answer).await;
+            }
         }
     });
 

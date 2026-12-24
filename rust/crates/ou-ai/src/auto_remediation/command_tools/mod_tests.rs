@@ -152,7 +152,9 @@ fn scope_descriptions_and_cloud_helpers_cover_all_branches() {
 
     let err = tool_error("denied".to_string());
     assert!(!err.success && err.error_message.as_deref() == Some("denied"));
-    assert!(command_item_schema().get("properties").is_some());
+    assert!(command_item_schema(ROLLBACK_ON_A_RESOURCE)
+        .get("properties")
+        .is_some());
 }
 
 type ChQueryHandler = Arc<dyn Fn(&str) -> Result<Vec<Value>, String> + Send + Sync>;
@@ -174,11 +176,11 @@ impl ClickHouseQueryClient for ScriptedCh {
     }
 }
 
-fn obj(val: Value) -> Map<String, Value> {
+pub(super) fn obj(val: Value) -> Map<String, Value> {
     val.as_object().cloned().unwrap_or_default()
 }
 
-fn spawn_job_responder<F>(
+pub(super) fn spawn_job_responder<F>(
     pool: PgPool,
     project_id: Uuid,
     responder: F,
@@ -669,7 +671,6 @@ async fn toolkit_full_lifecycle_validation_revocation_gitops_openstack_and_rollb
         resources: vec![os_target.clone(), aws_target.clone()],
         held_resources: vec![("held-host".to_string(), "verifying".to_string())],
         breaker_tripped_resources: vec!["tripped-host".to_string()],
-        require_two_approvals_for_riskier_fixes: true,
         is_cluster_round: true,
     });
     let s_tools = suggest_tk.run_tools();
@@ -877,7 +878,6 @@ async fn toolkit_full_lifecycle_validation_revocation_gitops_openstack_and_rollb
         resources: vec![os_target, aws_target],
         held_resources: Vec::new(),
         breaker_tripped_resources: Vec::new(),
-        require_two_approvals_for_riskier_fixes: true,
         is_cluster_round: true,
     });
     let a_tools = auto_tk.run_tools();
@@ -990,7 +990,13 @@ async fn toolkit_full_lifecycle_validation_revocation_gitops_openstack_and_rollb
     );
     assert!(!auto_tk.commands_needing_approval().await.is_empty());
 
-    // C. FullAuto toolkit with require_two_approvals_for_riskier_fixes = false for live execution
+    // C. FullAuto toolkit for live execution, once the project no longer asks two people
+    sqlx::query(
+        r#"UPDATE "Project" SET "requireTwoApprovalsForRiskierFixes" = FALSE WHERE "_id" = $1"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
     let exec_tk = RemediationCommandToolkit::new(CommandToolkitConfig {
         pool: pool.clone(),
         clickhouse: Some(Arc::clone(&ch_client)),
@@ -1007,7 +1013,6 @@ async fn toolkit_full_lifecycle_validation_revocation_gitops_openstack_and_rollb
         resources: auto_tk.config.resources.clone(),
         held_resources: Vec::new(),
         breaker_tripped_resources: Vec::new(),
-        require_two_approvals_for_riskier_fixes: false,
         is_cluster_round: true,
     });
     let e_tools = exec_tk.run_tools();
@@ -1160,7 +1165,6 @@ async fn toolkit_full_lifecycle_validation_revocation_gitops_openstack_and_rollb
             resources: auto_tk.config.resources.clone(),
             held_resources: Vec::new(),
             breaker_tripped_resources: Vec::new(),
-            require_two_approvals_for_riskier_fixes: false,
             is_cluster_round: false,
         })
     };
@@ -1416,7 +1420,6 @@ async fn toolkit_full_lifecycle_validation_revocation_gitops_openstack_and_rollb
         resources: Vec::new(),
         held_resources: vec![("prod-aws".to_string(), "Incident #2".to_string())],
         breaker_tripped_resources: vec!["staging-aws".to_string()],
-        require_two_approvals_for_riskier_fixes: false,
         is_cluster_round: false,
     });
     let listed = list_tk.list_targets().await;

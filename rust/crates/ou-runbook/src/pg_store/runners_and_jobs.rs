@@ -20,7 +20,7 @@ impl PgRunbookStore {
             r#"
             SELECT r."_id", r."projectId", r."key", r."isGlobalRunner",
                    r."canRunRunbooks", r."canRunCodeFixes", r."canRunAiCommands",
-                   r."agentVersion", r."hostInfo", r."takesCodeFixes",
+                   r."agentVersion", r."name", r."hostInfo", r."takesCodeFixes",
                    r."connectionStatus", r."lastAlive",
                    kc."clusterIdentifier" AS "boundClusterIdentifier"
             FROM "Runner" r
@@ -202,7 +202,7 @@ impl PgRunbookStore {
             r#"
             SELECT r."_id", r."projectId", r."key", r."isGlobalRunner",
                    r."canRunRunbooks", r."canRunCodeFixes", r."canRunAiCommands",
-                   r."agentVersion", r."hostInfo", r."takesCodeFixes",
+                   r."agentVersion", r."name", r."hostInfo", r."takesCodeFixes",
                    r."connectionStatus", r."lastAlive",
                    kc."clusterIdentifier" AS "boundClusterIdentifier"
             FROM "Runner" r
@@ -239,13 +239,14 @@ impl PgRunbookStore {
             .and_then(Value::as_str)
             .map(ToOwned::to_owned);
         let cluster_identifier = bound_cluster.clone().or(host_cluster);
+        let name: String = row.try_get("name")?;
         let is_kubernetes_agent = bound_cluster.is_some()
             || host_info
                 .get("isKubernetesAgentMode")
                 .and_then(Value::as_bool)
-                .unwrap_or(false);
+                .unwrap_or(false)
+            || is_kubernetes_agent_runner_row(Some(&name), Some(&host_info));
         let conn_status_raw: Option<String> = row.try_get("connectionStatus")?;
-        let takes_code_fixes: Option<bool> = row.try_get("takesCodeFixes")?;
         let diagnostic_log_lines = host_info
             .get("diagnosticLogLines")
             .and_then(Value::as_array)
@@ -275,7 +276,7 @@ impl PgRunbookStore {
             },
             version: row.try_get("agentVersion")?,
             host_info,
-            takes_code_fixes: takes_code_fixes.unwrap_or(false),
+            takes_code_fixes: row.try_get("takesCodeFixes")?,
             connection_status: connection_status_from_str(conn_status_raw.as_deref()),
             last_alive: row.try_get("lastAlive")?,
             diagnostic_log_lines,
@@ -395,14 +396,27 @@ impl PgRunbookStore {
         Ok(())
     }
 
-    /// Updates a `Runner`'s live heartbeat fields in PostgreSQL.
+    /// Whether AI works in a code repository of the project `project_id` on its Runner
+    /// `runner_id`.
+    pub(crate) async fn does_runner_work_in_a_repository(
+        &self,
+        project_id: Uuid,
+        runner_id: Uuid,
+    ) -> Result<bool, PgRunbookStoreError> {
+        Ok(does_runner_work_in_a_repository(&self.pool, project_id, runner_id).await?)
+    }
+
+    /// Updates a `Runner`'s live heartbeat fields in PostgreSQL. `markedOfflineAt` is not one of
+    /// them: only the job `Runner:UpdateLiveStatus` writes it, which reads from it that a Runner
+    /// is back and that its owners were told it was away. `takes_code_fixes` is kept as the
+    /// Runner said it, `None` where it said nothing.
     pub async fn record_runner_heartbeat(
         &self,
         runner_id: Uuid,
         now: DateTime<Utc>,
         version: Option<&str>,
         host_info: Option<&Value>,
-        takes_code_fixes: bool,
+        takes_code_fixes: Option<bool>,
     ) -> Result<(), PgRunbookStoreError> {
         let short_ver: Option<String> = version.map(|v| v.chars().take(30).collect());
         sqlx::query(
@@ -413,7 +427,6 @@ impl PgRunbookStore {
                 "agentVersion" = COALESCE($3, "agentVersion"),
                 "hostInfo" = COALESCE($4, "hostInfo"),
                 "takesCodeFixes" = $5,
-                "markedOfflineAt" = NULL,
                 "updatedAt" = NOW()
             WHERE "_id" = $1 AND "deletedAt" IS NULL
             "#,
@@ -428,23 +441,21 @@ impl PgRunbookStore {
         Ok(())
     }
 
-    /// Marks a `Runner` disconnected in PostgreSQL.
+    /// Marks a `Runner` that signed off as disconnected (`RunnerService.markDisconnected`): that
+    /// alone, so that `Runner:UpdateLiveStatus` tells its owners when it stays away.
     pub async fn mark_runner_disconnected(
         &self,
         runner_id: Uuid,
-        now: DateTime<Utc>,
     ) -> Result<(), PgRunbookStoreError> {
         sqlx::query(
             r#"
             UPDATE "Runner"
             SET "connectionStatus" = 'disconnected',
-                "markedOfflineAt" = $2,
                 "updatedAt" = NOW()
             WHERE "_id" = $1 AND "deletedAt" IS NULL
             "#,
         )
         .bind(runner_id)
-        .bind(now)
         .execute(&self.pool)
         .await?;
         Ok(())
