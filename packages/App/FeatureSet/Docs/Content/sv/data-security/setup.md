@@ -272,7 +272,7 @@ Stäng av **Spara maskerade prov** i projektets inställningar för att bara spa
 
 Kopior av data mellan datalager hittas med fingeravtryck, inte med värden: 128 tal på 16 bitar för varje datatyp, hashade med en nyckel som är projektets egen (se [Så förblir fingeravtrycken privata](/docs/data-security/flows-access-residency#hur-fingeravtrycken-förblir-privata)).
 
-Ett fynd räknas till sitt datalager i 30 dagar efter att en skanning senast såg det, eftersom ett prov kan missa det som fortfarande finns där. Om ett datalager skannas mer sällan än var 15:e dag räknas även det som de två senaste skanningarna såg. Ett fynd som inte har setts på 90 dagar tas bort. Ett datalager har högst 2 000 fynd.
+Ett fynd räknas till sitt datalager i 30 dagar efter att en skanning senast såg det, eftersom ett prov kan missa det som fortfarande finns där. Om ett datalager skannas mer sällan än var 15:e dag räknas även det som de två senaste skanningarna såg. Ett datalager som det tar flera skanningar att läsa helt behåller sina fynd tills det har lästs helt två gånger till utan dem. Ett fynd som inte har setts på 90 dagar tas bort när det inte längre räknas. Ett datalager har högst 2 000 fynd.
 
 ## Inställningar
 

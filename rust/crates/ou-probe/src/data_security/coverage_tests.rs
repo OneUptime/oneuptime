@@ -25,6 +25,7 @@ use axum::{
 };
 #[cfg(target_os = "linux")]
 use ou_data_classifier::index_mapping::MappedFields;
+use ou_data_classifier::ner_model::ScanPart;
 use ou_tls::testing::{Certificate, Server, Speaks, TestError, Wanted};
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -507,6 +508,7 @@ async fn a_scan_goes_on_with_the_tables_that_the_last_one_left() -> TestResult {
             ["The scan read its 15 bytes after 2 of 3 tables."]
         );
         options.places = ScanPlaces::read(scan.next_state.as_ref());
+        assert_eq!(options.places.part, Some(ScanPart { passed: 2, all: 3 }));
         read.push(scan.read_log.join(" "));
     }
     assert_eq!(
@@ -518,12 +520,12 @@ async fn a_scan_goes_on_with_the_tables_that_the_last_one_left() -> TestResult {
         ]
     );
 
-    // One that cannot begin leaves the place where it was.
-    let place = options.places.scan.clone();
+    // One that cannot begin leaves the place where it was, and says that it read nothing.
+    let places = options.places.clone();
     options.deadline = Utc::now() - ChronoDuration::seconds(1);
     let late = sample_database("postgresql", &url, &options).await?;
-    assert!(place.is_some());
-    assert_eq!(ScanPlaces::read(late.next_state.as_ref()).scan, place);
+    assert!(places.scan.is_some());
+    assert_eq!(ScanPlaces::read(late.next_state.as_ref()), places.unmoved());
 
     let whole = compiled_options(10, 10, 100_000, Vec::new(), 60);
     let whole = sample_database("postgresql", &url, &whole).await?;
@@ -1093,6 +1095,7 @@ async fn search_sampler_covers_connection_parsing_grouping_posture_and_live_http
             ["The scan read its 100 bytes after 1 of 3 indices."]
         );
         one_index.places = ScanPlaces::read(scan.next_state.as_ref());
+        assert_eq!(one_index.places.part, Some(ScanPart { passed: 1, all: 3 }));
         read.extend(scan.read_log);
     }
     read.sort_unstable();
@@ -1208,6 +1211,7 @@ async fn search_sampler_covers_connection_parsing_grouping_posture_and_live_http
         ScanPlaces {
             scan: Some("users-*".to_string()),
             model: Some("app-logs".to_string()),
+            part: None,
         }
     );
     assert_eq!(parsed_w.password_fields, ["users-* › password"]);

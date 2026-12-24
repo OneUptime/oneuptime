@@ -1,12 +1,15 @@
 //! How long what a scan found counts. The data in a store changes, and no scan reads all of it: what
 //! one saw counts for thirty days, and so does the copy that two stores were found to be (#20415).
-//! Where scans are further apart it counts until the next ones had their turn (#20517).
+//! Where scans are further apart it counts until the next ones had their turn (#20517), and so it
+//! does in a store that takes several scans to get around (#20554).
 
 use crate::cloud_responses::MockObjReader;
 use crate::support::{at, Harness, TestResult};
 use chrono::{DateTime, Duration, Utc};
 use ou_domain_platform::data_security::content_scan::findings::{record_content_scan, ScanOf};
-use ou_domain_platform::data_security::content_scan::object_store::sample_object_store;
+use ou_domain_platform::data_security::content_scan::object_store::{
+    sample_object_store, sample_storage_account,
+};
 use ou_domain_platform::data_security::content_scan::setup::scan_setup;
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -37,6 +40,40 @@ async fn scan(h: &Harness, store: Uuid, csv: &str, now: DateTime<Utc>) -> TestRe
     let setup = scan_setup(&h.pool, h.project, secret, Utc::now()).await?;
     let bucket = MockObjReader::with_file("people.csv", csv);
     let result = sample_object_store(&bucket, &[], None, &setup).await;
+    let scan = ScanOf {
+        project_id: h.project,
+        data_store_id: store,
+        started_at: now,
+        probe_id: None,
+    };
+    record_content_scan(service, &h.pool, scan, &setup, &result, now).await?;
+    Ok(())
+}
+
+/// A scan at `now` of the storage account `store`, whose first container holds `csv`. It reads ten
+/// of its 25 containers, from where the last one stopped.
+async fn scan_account(h: &Harness, store: Uuid, csv: &str, now: DateTime<Utc>) -> TestResult {
+    let service = &h.deps.service;
+    let secret = service.encryption_secret();
+    let setup = scan_setup(&h.pool, h.project, secret, Utc::now()).await?;
+    let containers: Vec<String> = (1..=25).map(|number| format!("c{number:02}")).collect();
+    // The test's days pass at once: what a scan knows of the files it read is left out.
+    let state = h
+        .read(&format!(
+            r#"SELECT "contentScanState" - 'containers' AS "state" FROM "DataStore"
+               WHERE "_id" = '{store}'"#
+        ))
+        .await?;
+    let state = state[0]["state"].as_object();
+    let result = sample_storage_account(&containers, &[], state, &setup, |name| {
+        let holds = if name == "c01" {
+            csv
+        } else {
+            "id,plan\n1,free\n"
+        };
+        Ok(Box::new(MockObjReader::with_file("people.csv", holds)))
+    })
+    .await?;
     let scan = ScanOf {
         project_id: h.project,
         data_store_id: store,
@@ -147,5 +184,39 @@ async fn nothing_closes_while_a_scan_that_runs_every_thirty_days_is_due() -> Tes
     }
     h.evaluate(day(62)).await?;
     assert_eq!(h.read(open).await?, [cards]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn nothing_closes_before_a_big_store_was_read_around_twice_without_it() -> TestResult {
+    let Some(h) = Harness::start().await? else {
+        return Ok(());
+    };
+    let account = Uuid::new_v4();
+    h.run(&[
+        r#"INSERT INTO "DataSecuritySetting" ("version", "projectId", "contentScanIntervalInHours")
+           VALUES (1, '{project}', 720)"#,
+        &format!(
+            r#"INSERT INTO "DataStore" ("_id", "version", "projectId", "name", "storeKey", "kind",
+                   "environment", "isArchived")
+               VALUES ('{account}', 1, '{{project}}', 'files', 'files', 'Azure Storage Account',
+                   'Production', false)"#
+        ),
+    ])
+    .await?;
+    let issue = r#"SELECT "status" FROM "DataSecurityIssue"
+                   WHERE "checkId" = 'card-numbers-readable'"#;
+
+    // The first container is read by the first scan, the third, the sixth and the eighth. The
+    // third finds the cards in it for the last time, and the ninth ends the second round after it.
+    for number in 1..=9 {
+        let holds = if number <= 3 { CUSTOMERS } else { MADE_UP };
+        let now = day(30 * (number - 1));
+        scan_account(&h, account, holds, now).await?;
+        h.evaluate(now).await?;
+        let status = if number < 9 { "Open" } else { "Resolved" };
+        let expected = json!({ "status": status });
+        assert_eq!(h.read(issue).await?, [expected], "scan {number}");
+    }
     Ok(())
 }

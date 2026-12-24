@@ -272,7 +272,7 @@ Schalten Sie **Maskierte Stichproben behalten** in den Einstellungen des Projekt
 
 Kopien von Daten zwischen Datenspeichern werden anhand von Fingerabdrücken gefunden, nicht anhand von Werten: 128 Zahlen zu je 16 Bit für jeden Datentyp, gehasht mit einem eigenen Schlüssel des Projekts (siehe [Wie Fingerabdrücke privat bleiben](/docs/data-security/flows-access-residency#wie-fingerabdrücke-privat-bleiben)).
 
-Ein Fund zählt noch 30 Tage, nachdem ein Scan ihn zuletzt gesehen hat, für seinen Datenspeicher, da eine Stichprobe verfehlen kann, was noch da ist. Wird ein Datenspeicher seltener als alle 15 Tage gescannt, zählt auch, was seine letzten beiden Scans gesehen haben. Einer, der 90 Tage lang nicht gesehen wurde, wird gelöscht. Ein Datenspeicher behält höchstens 2.000 Funde.
+Ein Fund zählt noch 30 Tage, nachdem ein Scan ihn zuletzt gesehen hat, für seinen Datenspeicher, da eine Stichprobe verfehlen kann, was noch da ist. Wird ein Datenspeicher seltener als alle 15 Tage gescannt, zählt auch, was seine letzten beiden Scans gesehen haben. Ein Datenspeicher, der mehrere Scans braucht, bis er ganz gelesen ist, behält seine Funde, bis er noch zweimal ganz ohne sie gelesen wurde. Einer, der 90 Tage lang nicht gesehen wurde, wird gelöscht, sobald er nicht mehr zählt. Ein Datenspeicher behält höchstens 2.000 Funde.
 
 ## Einstellungen
 

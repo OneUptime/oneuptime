@@ -501,6 +501,8 @@ mod tests {
             state(json!({ "resumeAt": "shop.orders", "containers": {} }))?,
             Some(resumed)
         );
+        let resumed = json!({ "resumeAt": "shop.orders", "part": { "passed": 3, "all": 40 } });
+        assert_eq!(state(resumed.clone())?, Some(resumed));
         assert_eq!(state(json!({ "model": {}, "resumeAt": 4 }))?, None);
         assert_eq!(state(json!("shop.people"))?, None);
         Ok(())

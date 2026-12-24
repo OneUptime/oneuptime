@@ -27,6 +27,7 @@ use ou_ai::store::{LlmLogRecord, LlmLogStatus};
 use ou_ai::{AiLogRequest, AiLogResponse, ProjectLlm};
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
+use ou_data_classifier::ner_model::ScanPlaces;
 use ou_db_ch::statement::{format_clickhouse_datetime, format_clickhouse_datetime64};
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::{DbError, InteractionProps, UserPermission, UserTenantAccessPermission};
@@ -1436,8 +1437,9 @@ async fn sampler_pg_reconciler_edges_actions_refusals_and_telemetry_pr_cap() -> 
     )
     .await?;
     assert!(!res3.is_complete);
-    assert!(next.next_state.is_some());
-    assert_eq!(res3.next_state, next.next_state);
+    let places = ScanPlaces::read(next.next_state.as_ref());
+    assert!(places.scan.is_some());
+    assert_eq!(ScanPlaces::read(res3.next_state.as_ref()), places.unmoved());
     assert!(res3.warnings.iter().any(|w| w.contains("time limit")));
 
     // The Dashboard knows each of these sentences, and shows it in the language of its reader.
