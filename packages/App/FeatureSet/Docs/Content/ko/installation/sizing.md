@@ -179,6 +179,8 @@ ClickHouse 볼륨은 측정한 설치가 아니라 [스토리지 공식](#스토
 
 프로필은 새 볼륨의 크기만 정합니다. 볼륨이 이미 있는 설치에서는 더 큰 크기를 설정하고 `helm upgrade`를 실행하세요. 스토리지 클래스가 허용하는 경우 차트가 각 볼륨을 그 자리에서 늘립니다.
 
+텔레메트리를 받는 모든 파드는 ClickHouse가 저장할 때까지 노드 자체 디스크의 로그에도 텔레메트리를 씁니다. 노드의 디스크가 작거나 느리면 이 로그에 볼륨을 주세요. 차트의 `telemetryWal.volume`을 더 빠른 `telemetryWal.storageClass`와 함께 `claim`으로 설정하거나 `memory`로 설정하면 됩니다. 차트의 [구성 페이지](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#telemetrys-write-ahead-log)에서 이들을 비교합니다.
+
 이 단계는 OneUptime 백엔드의 사이징입니다. 모니터링하는 각 클러스터에 설치하는 에이전트는 [Kubernetes 에이전트](/docs/telemetry/kubernetes-agent) 페이지에서 다루며, 그 페이지에서 에이전트가 보내는 데이터 양을 줄이는 방법도 볼 수 있습니다.
 
 ## 고가용성
