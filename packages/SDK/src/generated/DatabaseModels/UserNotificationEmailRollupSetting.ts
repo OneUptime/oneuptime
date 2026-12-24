@@ -18,7 +18,7 @@ export interface UserNotificationEmailRollupSetting {
   createdByActorType?: string | null;
   createdByUserId?: string | null;
   deletedAt?: Date | null;
-  isEnabled?: boolean | null;
+  isEnabled?: boolean;
   lastModifiedAt?: Date | null;
   lastModifiedByActorId?: string | null;
   lastModifiedByActorType?: string | null;
@@ -97,7 +97,7 @@ export const UserNotificationEmailRollupSettingDescriptor: DatabaseModelDescript
     createdByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     createdByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     deletedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    isEnabled: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    isEnabled: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },

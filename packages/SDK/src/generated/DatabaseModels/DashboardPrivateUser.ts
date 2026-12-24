@@ -22,7 +22,7 @@ export interface DashboardPrivateUser {
   deletedAt?: Date | null;
   email?: string | null;
   hasPassword?: boolean;
-  isSsoUser?: boolean | null;
+  isSsoUser?: boolean;
   lastActive?: Date | null;
   lastModifiedAt?: Date | null;
   lastModifiedByActorId?: string | null;
@@ -109,7 +109,7 @@ export const DashboardPrivateUserDescriptor: DatabaseModelDescriptor<
     deletedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     email: { type: "Email", sqlType: "varchar", tsType: "string", nullable: true, required: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     hasPassword: { type: "Boolean", sqlType: "boolean", tsType: "boolean", computed: true, access: { read: TABLE_READ } },
-    isSsoUser: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { read: TABLE_READ } },
+    isSsoUser: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { read: TABLE_READ } },
     lastActive: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
     lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },

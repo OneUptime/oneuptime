@@ -21,9 +21,9 @@ export interface Team {
   customFields?: JSONValue | null;
   deletedAt?: Date | null;
   description?: string | null;
-  isPermissionsEditable?: boolean | null;
-  isTeamDeleteable?: boolean | null;
-  isTeamEditable?: boolean | null;
+  isPermissionsEditable?: boolean;
+  isTeamDeleteable?: boolean;
+  isTeamEditable?: boolean;
   lastModifiedAt?: Date | null;
   lastModifiedByActorId?: string | null;
   lastModifiedByActorType?: string | null;
@@ -31,7 +31,7 @@ export interface Team {
   name?: string;
   projectId?: string;
   scimGroupLinkedAt?: Date | null;
-  shouldHaveAtLeastOneMember?: boolean | null;
+  shouldHaveAtLeastOneMember?: boolean;
   slug?: string;
   updatedAt?: Date | null;
   version?: number | null;
@@ -112,9 +112,9 @@ export const TeamDescriptor: DatabaseModelDescriptor<
     customFields: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { create: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateProjectTeam"], read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "SettingsAdmin", "SettingsMember", "EditProjectTeam"] } },
     deletedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     description: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    isPermissionsEditable: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { read: TABLE_READ } },
-    isTeamDeleteable: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { read: TABLE_READ } },
-    isTeamEditable: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { read: TABLE_READ } },
+    isPermissionsEditable: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { read: TABLE_READ } },
+    isTeamDeleteable: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { read: TABLE_READ } },
+    isTeamEditable: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { read: TABLE_READ } },
     lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
@@ -122,7 +122,7 @@ export const TeamDescriptor: DatabaseModelDescriptor<
     name: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
     scimGroupLinkedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
-    shouldHaveAtLeastOneMember: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { read: TABLE_READ } },
+    shouldHaveAtLeastOneMember: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { read: TABLE_READ } },
     slug: { type: "Slug", sqlType: "varchar", tsType: "string", required: true, unique: true, computed: true, length: 100, access: { read: TABLE_READ } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },

@@ -29,9 +29,9 @@ export interface ScheduledMaintenanceStateTimeline {
   projectId?: string;
   scheduledMaintenanceId?: string;
   scheduledMaintenanceStateId?: string;
-  shouldStatusPageSubscribersBeNotified?: boolean | null;
+  shouldStatusPageSubscribersBeNotified?: boolean;
   startsAt?: Date | null;
-  subscriberNotificationStatus?: string | null;
+  subscriberNotificationStatus?: string;
   subscriberNotificationStatusMessage?: string | null;
   updatedAt?: Date | null;
   version?: number | null;
@@ -122,9 +122,9 @@ export const ScheduledMaintenanceStateTimelineDescriptor: DatabaseModelDescripto
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
     scheduledMaintenanceId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
     scheduledMaintenanceStateId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    shouldStatusPageSubscribersBeNotified: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    shouldStatusPageSubscribersBeNotified: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ } },
     startsAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    subscriberNotificationStatus: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },
+    subscriberNotificationStatus: { type: "Text", sqlType: "varchar", tsType: "string", computed: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },
     subscriberNotificationStatusMessage: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
