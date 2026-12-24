@@ -309,16 +309,15 @@ pub fn describe_remaining(lead: i32, start: DateTime<Utc>, now: DateTime<Utc>) -
     describe_minutes(remaining)
 }
 
-/// The zone a person reads a reminder in: theirs, else the schedule's, else UTC
+/// The zone a person reads a reminder in: theirs, else the schedule's, else UTC, by its own name
 /// (`resolveTimezone`).
 pub fn resolve_timezone(user_timezone: Option<&str>, schedule_timezone: Option<&str>) -> String {
     [user_timezone, schedule_timezone]
         .into_iter()
         .flatten()
-        .map(str::trim)
-        .find(|zone| !zone.is_empty() && zone.parse::<Tz>().is_ok())
-        .map(str::to_string)
-        .unwrap_or_else(|| "UTC".to_string())
+        .find_map(|zone| zone.parse::<Tz>().ok())
+        .map_or("UTC", Tz::name)
+        .to_string()
 }
 
 /// "Thu 3 Sep 18:00 Europe/Berlin", or "Thu 3 Sep 6:00 PM Europe/Berlin" on a 12-hour clock
@@ -1741,6 +1740,10 @@ mod tests {
         assert_eq!(
             resolve_timezone(Some("Not/AZone"), Some("Asia/Kolkata")),
             "Asia/Kolkata"
+        );
+        assert_eq!(
+            resolve_timezone(Some("europe/berlin"), None),
+            "Europe/Berlin"
         );
         assert_eq!(resolve_timezone(None, None), "UTC");
     }

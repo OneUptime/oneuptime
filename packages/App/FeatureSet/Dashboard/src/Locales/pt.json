@@ -34290,6 +34290,7 @@
   "OneUptime docs": "Documentação do OneUptime",
   "OneUptime does not connect to this address": "O OneUptime não se conecta a este endereço",
   "OneUptime does not know the time zone {{timezone}}, so the schedule uses UTC.": "O OneUptime não conhece o fuso horário {{timezone}}, então o agendamento usa UTC.",
+  "OneUptime does not know this timezone, so it reads every time below in UTC. Choose another one.": "O OneUptime não conhece este fuso horário e por isso lê todos os horários abaixo em UTC. Escolha outro.",
   "OneUptime does not know this status.": "O OneUptime não conhece este status.",
   "OneUptime does not manage this host's collector. It was installed by hand, and its config.yaml is kept on the host.": "O OneUptime não gerencia o coletor deste host. Ele foi instalado manualmente, e o config.yaml dele fica no host.",
   "OneUptime does not measure this SLI type. Choose what this SLO measures in Settings: monitor uptime, request success, request latency or a metric.": "O OneUptime não mede este tipo de SLI. Escolha o que este SLO mede em Configurações: disponibilidade dos monitores, sucesso das requisições, latência das requisições ou uma métrica.",

@@ -34290,6 +34290,7 @@
   "OneUptime docs": "OneUptime-dokumentationen",
   "OneUptime does not connect to this address": "OneUptime forbinder ikke til denne adresse",
   "OneUptime does not know the time zone {{timezone}}, so the schedule uses UTC.": "OneUptime kender ikke tidszonen {{timezone}}, så vagtplanen bruger UTC.",
+  "OneUptime does not know this timezone, so it reads every time below in UTC. Choose another one.": "OneUptime kender ikke denne tidszone og læser derfor alle tidspunkter nedenfor i UTC. Vælg en anden.",
   "OneUptime does not know this status.": "OneUptime kender ikke denne status.",
   "OneUptime does not manage this host's collector. It was installed by hand, and its config.yaml is kept on the host.": "OneUptime administrerer ikke denne værts collector. Den blev installeret manuelt, og dens config.yaml ligger på værten.",
   "OneUptime does not measure this SLI type. Choose what this SLO measures in Settings: monitor uptime, request success, request latency or a metric.": "OneUptime måler ikke denne SLI-type. Vælg under Indstillinger, hvad denne SLO måler: monitoroppetid, vellykkede anmodninger, anmodningslatens eller en metrik.",
