@@ -340,6 +340,59 @@ async fn an_investigation_that_goes_in_circles_ends_within_seven_model_calls() -
     Ok(())
 }
 
+/// An investigation reads a security case with the address it is about, and without its secret.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_investigation_knows_the_address_a_security_case_is_about() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = fixture(pool).await?;
+    let status = id_of(
+        &f.pool,
+        r#"INSERT INTO "SecurityCaseStatus" (version, "projectId", name, slug, color, "order")
+           VALUES (1, $1, 'Open', $2, '#ef4444', 1) RETURNING "_id""#,
+        f.project,
+        "open",
+    )
+    .await?;
+    let priority = id_of(
+        &f.pool,
+        r#"INSERT INTO "SecurityCasePriority" (version, "projectId", name, slug, color, "order")
+           VALUES (1, $1, 'High', $2, '#ef4444', 1) RETURNING "_id""#,
+        f.project,
+        "high",
+    )
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "SecurityCase"
+               (version, "projectId", title, description, "securityCaseStatusId", "securityCasePriorityId")
+           VALUES (1, $1, 'Card testing from 203.0.113.7', 'It used password=hunter22.', $2, $3)"#,
+    )
+    .bind(f.project)
+    .bind(status)
+    .bind(priority)
+    .execute(&f.pool)
+    .await?;
+    let script = vec![
+        Reply::Tool("query_security_cases", json!({})),
+        Reply::Report,
+    ];
+    let llm = ScriptedProjectLlm::new(&f.pool, script);
+    f.investigate(&llm).await?;
+
+    let calls = llm.calls_of(AI_INCIDENT_INVESTIGATION_FEATURE);
+    let shown = calls
+        .last()
+        .and_then(|call| {
+            call.messages
+                .iter()
+                .find(|message| message.role == MessageRole::Tool)
+        })
+        .map(|message| message.content.clone())
+        .unwrap_or_default();
+    assert!(shown.contains("Card testing from 203.0.113.7"), "{shown}");
+    assert!(!shown.contains("hunter22"), "{shown}");
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_investigation_is_shown_as_it_works_and_posts_its_report() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
