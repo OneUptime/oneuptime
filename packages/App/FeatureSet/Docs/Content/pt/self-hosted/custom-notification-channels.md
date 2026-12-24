@@ -42,7 +42,7 @@ Na etapa **Delivery**, **Page everyone through this channel** está ativado. O O
 
 As pessoas veem o canal em **Configurações do usuário**, depois **Métodos de notificação**, depois **Canais personalizados**, com um botão **Enviar teste**, e o escolhem nas suas regras de plantão como `Custom Channel: CorpoApp`. Elas não configuram nada: o seu serviço fica sabendo para quem é cada acionamento.
 
-Para parar de enviar sem mudar as regras de ninguém, escolha **Desativar** no menu ⋯ do canal, ou edite o canal e desative **Ativado**; **Ativar** no mesmo menu o liga de novo. Os acionamentos que iriam para ele são registrados no registro de plantão como não enviados. Excluir um canal exclui todas as regras de plantão que o usam.
+Para parar de enviar sem mudar as regras de ninguém, escolha **Desativar** no menu ⋯ do canal, ou edite o canal e desative **Ativado**; **Ativar** no mesmo menu o liga de novo. Os acionamentos que iriam para ele são registrados no registro de plantão como não enviados. Ao ativá-lo de novo, quem entrou em um projeto enquanto ele estava desligado recebe o canal, se **Page everyone through this channel** estiver ativado; as regras de todos os outros ficam como estão. Excluir um canal exclui todas as regras de plantão que o usam.
 
 ## O que o seu serviço recebe
 
