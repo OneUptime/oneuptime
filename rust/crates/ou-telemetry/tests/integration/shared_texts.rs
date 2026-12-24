@@ -29,12 +29,12 @@ use tower::ServiceExt as _;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-const TOKEN: (&str, &str) = (HEADER_ONEUPTIME_TOKEN, "srv-token");
+pub(crate) const TOKEN: (&str, &str) = (HEADER_ONEUPTIME_TOKEN, "srv-token");
 
 /// `records` logs, spans and points of one resource that has `text`, as many samples of a stack
 /// whose function has it for its name, as many fields of a map of that name, and as many points of
 /// a metric it describes: the path each is sent to over HTTP and over gRPC, and the request.
-fn requests(text: &str, records: usize) -> [(&'static str, &'static str, Vec<u8>); 6] {
+pub(crate) fn requests(text: &str, records: usize) -> [(&'static str, &'static str, Vec<u8>); 6] {
     let resource = Some(OtlpResource {
         attributes: vec![KeyValue {
             key: "path".into(),
@@ -165,13 +165,14 @@ async fn a_long_text_that_many_records_share_is_held_to_a_limit() -> TestResult 
     let server =
         spawn_otlp_grpc_server("127.0.0.1:0".parse()?, Arc::clone(&harness.service)).await?;
     let text = "x".repeat(1024 * 1024);
-    let refusal = "This request would be stored as more than 256 MB of rows";
+    // How many MB is what the log on the disk holds.
+    let refusal = " MB of rows, more than is accepted at once. Send fewer records in a request";
 
-    // Three copies are nothing, 300 are 300 MB.
+    // Three copies are nothing, 600 are 600 MB.
     for (records, status, grpc_status, said) in [
         (3, StatusCode::OK, GRPC_STATUS_OK, ""),
         (
-            300,
+            600,
             StatusCode::PAYLOAD_TOO_LARGE,
             GRPC_STATUS_INVALID_ARGUMENT,
             refusal,

@@ -467,7 +467,7 @@ impl ClickHouseClient {
         on_flushed: &(dyn Fn(&str, &[u8]) + Send + Sync),
     ) -> Result<WalFlushReport, ClickHouseError> {
         let _flush_guard = wal.lock_flush().await;
-        let segments = wal.read_sealed_segments().await?;
+        let segments = wal.sealed_segments().await?;
         if segments.is_empty() {
             return Ok(WalFlushReport::default());
         }
@@ -478,7 +478,8 @@ impl ClickHouseClient {
         let semaphore = Arc::new(Semaphore::new(max_concurrent));
 
         let mut report = WalFlushReport::default();
-        for (seg_id, records) in segments {
+        for seg_id in segments {
+            let records = wal.read_sealed_segment(seg_id).await?;
             if records.is_empty() {
                 if wal.compact_sealed_segment(seg_id).await? {
                     report.compacted_segments += 1;

@@ -6,8 +6,9 @@
 //! a request that would be stored as more than the limit is refused with a clear reason.
 
 use crate::otlp_codec::{
-    AnyValue, InstrumentationScope, KeyValue, OtlpLogRecord, OtlpMetric, OtlpMetricData,
-    OtlpProfile, OtlpResource, OtlpSpan, ProfilesDictionary,
+    AnyValue, InstrumentationScope, KeyValue, OtlpLogRecord, OtlpLogsRequest, OtlpMetric,
+    OtlpMetricData, OtlpMetricsRequest, OtlpProfile, OtlpProfilesRequest, OtlpResource, OtlpSpan,
+    OtlpTracesRequest, ProfilesDictionary,
 };
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
@@ -15,8 +16,7 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 use thiserror::Error;
 
-/// The most a request may come to, unless the write-ahead log is set to take more of one: twice
-/// what the log takes by default, as filters may leave out part of it.
+/// The most a request, or one record of it, may come to in memory.
 pub const MAX_UNPACKED_BYTES: usize = 256 * 1024 * 1024;
 
 /// What a record takes beside its texts: its ids, its times and its other columns.
@@ -74,16 +74,22 @@ impl Default for Unpacked {
 }
 
 impl Unpacked {
-    /// The rows of a request, for a write-ahead log that takes `log_bytes` of them.
-    pub(crate) fn rows(log_bytes: usize) -> Self {
+    /// The rows of a request, which go to the write-ahead log in parts: as many as it holds.
+    fn rows(max_log_bytes: usize) -> Self {
         Self {
             bytes: 0,
-            limit: log_bytes.saturating_mul(2).max(MAX_UNPACKED_BYTES),
+            limit: max_log_bytes.max(MAX_UNPACKED_BYTES),
         }
     }
 
+    /// Counts a record whose rows are made at once: `bytes` of them.
+    fn record(&mut self, bytes: usize) -> Result<(), UnpackedTooLarge> {
+        Self::default().with(bytes)?;
+        self.add(bytes)
+    }
+
     /// Whether the request may come to `bytes` more: what it then comes to.
-    pub(crate) fn with(&self, bytes: usize) -> Result<usize, UnpackedTooLarge> {
+    fn with(&self, bytes: usize) -> Result<usize, UnpackedTooLarge> {
         let bytes = self.bytes.saturating_add(bytes);
         if bytes > self.limit {
             return Err(UnpackedTooLarge {
@@ -169,6 +175,75 @@ pub(crate) fn shared_bytes(
             ])
         }),
     ])
+}
+
+/// What the rows of `request` come to, for a log that holds `max_log_bytes`.
+pub(crate) fn logs_bytes(
+    request: &OtlpLogsRequest,
+    max_log_bytes: usize,
+) -> Result<usize, UnpackedTooLarge> {
+    let mut unpacked = Unpacked::rows(max_log_bytes);
+    for sent in &request.resource_logs {
+        for logs in &sent.scope_logs {
+            let shared = shared_bytes(sent.resource.as_ref(), logs.scope.as_ref());
+            for record in &logs.log_records {
+                unpacked.record(log_bytes(shared, record))?;
+            }
+        }
+    }
+    Ok(unpacked.bytes)
+}
+
+/// [`logs_bytes`] of spans.
+pub(crate) fn traces_bytes(
+    request: &OtlpTracesRequest,
+    max_log_bytes: usize,
+) -> Result<usize, UnpackedTooLarge> {
+    let mut unpacked = Unpacked::rows(max_log_bytes);
+    for sent in &request.resource_spans {
+        for spans in &sent.scope_spans {
+            let shared = shared_bytes(sent.resource.as_ref(), spans.scope.as_ref());
+            for span in &spans.spans {
+                unpacked.record(span_bytes(shared, span))?;
+            }
+        }
+    }
+    Ok(unpacked.bytes)
+}
+
+/// [`logs_bytes`] of metrics, whose rows are made point by point.
+pub(crate) fn metrics_bytes(
+    request: &OtlpMetricsRequest,
+    max_log_bytes: usize,
+) -> Result<usize, UnpackedTooLarge> {
+    let mut unpacked = Unpacked::rows(max_log_bytes);
+    for sent in &request.resource_metrics {
+        for metrics in &sent.scope_metrics {
+            let shared = shared_bytes(sent.resource.as_ref(), metrics.scope.as_ref());
+            for metric in &metrics.metrics {
+                unpacked.add(metric_bytes(shared, metric))?;
+            }
+        }
+    }
+    Ok(unpacked.bytes)
+}
+
+/// [`logs_bytes`] of profiles.
+pub(crate) fn profiles_bytes(
+    request: &OtlpProfilesRequest,
+    max_log_bytes: usize,
+) -> Result<usize, UnpackedTooLarge> {
+    let tables = ProfileTables::of(&request.dictionary);
+    let mut unpacked = Unpacked::rows(max_log_bytes);
+    for sent in &request.resource_profiles {
+        for profiles in &sent.scope_profiles {
+            let shared = shared_bytes(sent.resource.as_ref(), profiles.scope.as_ref());
+            for profile in &profiles.profiles {
+                unpacked.record(tables.profile_bytes(shared, profile))?;
+            }
+        }
+    }
+    Ok(unpacked.bytes)
 }
 
 /// What the row of `record` comes to, `shared` of it its resource's and its scope's.
@@ -541,10 +616,13 @@ mod tests {
 
     #[test]
     fn a_log_that_is_set_to_take_more_is_given_more() -> Result<(), UnpackedTooLarge> {
-        for (log, megabytes) in [(0, 256), (128, 256), (1024, 2048)] {
+        for (log, megabytes) in [(0, 256), (512, 512), (1024, 1024)] {
             let mut rows = Unpacked::rows(log * MB);
             rows.add(megabytes * MB)?;
             assert_eq!(rows.add(1), Err(UnpackedTooLarge { megabytes }));
+            // The rows of one record are made at once, whatever the log takes.
+            let refused = Unpacked::rows(log * MB).record(256 * MB + 1);
+            assert_eq!(refused, Err(UnpackedTooLarge { megabytes: 256 }));
         }
         Ok(())
     }

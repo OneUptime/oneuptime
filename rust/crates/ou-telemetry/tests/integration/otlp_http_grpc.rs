@@ -1146,8 +1146,9 @@ async fn otlp_http_and_grpc_edge_cases_json_deflate_pinned_drops_and_backpressur
 
     // 5. WAL backpressure surfaced as HTTP 503 & gRPC UNAVAILABLE (14)
     let bp_dir = tempfile::tempdir()?;
-    let mut bp_wal_cfg = WalBatcherConfig::new(WalConfig::new(bp_dir.path().join("wal-bp")));
-    bp_wal_cfg.max_in_memory_bytes = 4; // forces immediate backpressure
+    let mut full_log = WalConfig::new(bp_dir.path().join("wal-bp"));
+    full_log.max_total_bytes = 4; // no request fits on the disk
+    let mut bp_wal_cfg = WalBatcherConfig::new(full_log);
     bp_wal_cfg.backpressure_status = 503;
     let bp_wal = Arc::new(WalBatchWriter::open(bp_wal_cfg)?);
     let bp_svc = Arc::new(OtlpIngestService {

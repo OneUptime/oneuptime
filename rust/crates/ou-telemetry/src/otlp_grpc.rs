@@ -69,6 +69,8 @@ pub const GRPC_STATUS_PERMISSION_DENIED: u32 = 7;
 pub const GRPC_STATUS_RESOURCE_EXHAUSTED: u32 = 8;
 /// gRPC `UNIMPLEMENTED` status code (`12`).
 pub const GRPC_STATUS_UNIMPLEMENTED: u32 = 12;
+/// gRPC `INTERNAL` status code (`13`).
+const GRPC_STATUS_INTERNAL: u32 = 13;
 /// gRPC `UNAVAILABLE` status code (`14`).
 pub const GRPC_STATUS_UNAVAILABLE: u32 = 14;
 /// gRPC `UNAUTHENTICATED` status code (`16`).
@@ -632,8 +634,18 @@ pub async fn spawn_otlp_grpc_server_with_streams(
                     tokio::spawn(async move {
                         let io = TokioIo::new(stream);
                         let h2_service = service_fn(move |req: Request<Incoming>| {
-                            let s = Arc::clone(&svc);
-                            async move { Ok::<_, Infallible>(handle_grpc_request(s, req).await) }
+                            // In a task of its own, which goes on when the sender hangs up: cut
+                            // off, it would leave a part of the rows stored.
+                            let work = tokio::spawn(handle_grpc_request(Arc::clone(&svc), req));
+                            async move {
+                                Ok::<_, Infallible>(work.await.unwrap_or_else(|_| {
+                                    grpc_error_response(
+                                        GRPC_STATUS_INTERNAL,
+                                        "The request could not be processed.",
+                                        None,
+                                    )
+                                }))
+                            }
                         });
                         let _ = http2::Builder::new(TokioExecutor::new())
                             .max_concurrent_streams(max_concurrent_streams)
