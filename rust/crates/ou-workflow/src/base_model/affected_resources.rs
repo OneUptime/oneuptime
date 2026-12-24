@@ -393,3 +393,335 @@ pub(crate) async fn link_affected_resources_setting(
         ));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use async_trait::async_trait;
+
+    use super::*;
+    use crate::base_model::run_base_model_component;
+    use crate::components::{pascal_case_to_dashes, InMemoryBaseModelStore};
+
+    type Fallible<T> = Result<T, Box<dyn std::error::Error>>;
+
+    /// What Node's own code answers for the kinds, the values a setting can hold, and whole
+    /// steps over the same rows.
+    const NODE: &str = include_str!("../../tests/fixtures/affected_resources.json");
+
+    const PROJECT: &str = "00000000-0000-0000-0000-0000000000a1";
+    const OTHER_PROJECT: &str = "00000000-0000-0000-0000-0000000000b2";
+    const TEMPLATE: &str = "00000000-0000-0000-0000-0000000000c3";
+
+    fn uid(n: usize) -> String {
+        format!("00000000-0000-0000-0000-{n:012}")
+    }
+
+    fn object(value: &Value) -> Map<String, Value> {
+        value.as_object().cloned().unwrap_or_default()
+    }
+
+    fn texts(value: &Value) -> Vec<String> {
+        let items = value.as_array().into_iter().flatten();
+        items
+            .filter_map(|item| Some(item.as_str()?.to_string()))
+            .collect()
+    }
+
+    /// Records in memory; some tables the run may not read, some that cannot be read.
+    #[derive(Debug, Default)]
+    struct Records {
+        held: InMemoryBaseModelStore,
+        refused: Vec<String>,
+        failing: Vec<String>,
+    }
+
+    impl Records {
+        /// The rows of Node's fixture, those of another project too.
+        fn of(node: &Value) -> Self {
+            let records = Self::default();
+            for row in node["rows"].as_array().into_iter().flatten() {
+                if row["isDeleted"] == json!(true) {
+                    continue;
+                }
+                let elsewhere = row["isElsewhere"] == json!(true);
+                records.held.seed_record(
+                    row["table"].as_str().unwrap_or_default(),
+                    if elsewhere { OTHER_PROJECT } else { PROJECT },
+                    row["_id"].as_str().unwrap_or_default(),
+                    object(row),
+                    false,
+                );
+            }
+            records
+        }
+
+        /// Hosts called `host 1`, `host 2` and so on.
+        fn hosts(count: usize) -> Self {
+            let records = Self::default();
+            for n in 1..=count {
+                let host =
+                    object(&json!({ "name": format!("host {n}"), "hostIdentifier": "rack" }));
+                records
+                    .held
+                    .seed_record("Host", PROJECT, &uid(n), host, false);
+            }
+            records
+        }
+
+        /// Creates a record with these settings: its lists of resources, and the run's log.
+        async fn create(
+            &self,
+            table: &str,
+            settings: Value,
+        ) -> Fallible<(BTreeMap<String, Vec<String>>, Vec<String>)> {
+            let run = RunPrincipal {
+                project_id: PROJECT.to_string(),
+                workflow_id: "wf-1".to_string(),
+                ..RunPrincipal::default()
+            };
+            let mut log = Vec::new();
+            let component = format!("{}-create-one", pascal_case_to_dashes(table));
+            let outcome = run_base_model_component(
+                &component,
+                table,
+                &object(&settings),
+                self,
+                &run,
+                &mut log,
+            )
+            .await?;
+            assert_eq!(outcome.execute_port.as_deref(), Some("success"), "{log:?}");
+            let id = outcome.return_values["model"]["_id"].clone();
+            let asked = Map::from_iter([("_id".to_string(), id)]);
+            let created = self.held.find_many(table, &run, &asked, None, 1).await?;
+            let created = created.first().ok_or("no record")?;
+            let mut lists = BTreeMap::new();
+            for (field, value) in object(created) {
+                let ids = ou_db_pg::resolve_reference_ids(&value);
+                if value.is_array() && !ids.is_empty() {
+                    lists.insert(field, ids.iter().map(|id| id.to_lowercase()).collect());
+                }
+            }
+            Ok((lists, log))
+        }
+    }
+
+    #[async_trait]
+    impl BaseModelStore for Records {
+        async fn is_private_record(&self, table: &str, id: &str) -> bool {
+            self.held.is_private_record(table, id).await
+        }
+
+        async fn create_one(
+            &self,
+            table: &str,
+            principal: &RunPrincipal,
+            data: Map<String, Value>,
+        ) -> Result<Value, WorkflowError> {
+            self.held.create_one(table, principal, data).await
+        }
+
+        async fn find_many(
+            &self,
+            table: &str,
+            principal: &RunPrincipal,
+            query: &Map<String, Value>,
+            select: Option<&Map<String, Value>>,
+            limit: usize,
+        ) -> Result<Vec<Value>, WorkflowError> {
+            if self.refused.iter().any(|refused| refused == table) {
+                return Err(WorkflowError::NotAuthorized("refused".to_string()));
+            }
+            if self.failing.iter().any(|failing| failing == table) {
+                return Err(WorkflowError::Internal("the database is down".to_string()));
+            }
+            self.held
+                .find_many(table, principal, query, select, limit)
+                .await
+        }
+
+        async fn update_many(
+            &self,
+            table: &str,
+            principal: &RunPrincipal,
+            query: &Map<String, Value>,
+            data: &Map<String, Value>,
+            limit: usize,
+        ) -> Result<usize, WorkflowError> {
+            self.held
+                .update_many(table, principal, query, data, limit)
+                .await
+        }
+
+        async fn delete_many(
+            &self,
+            table: &str,
+            principal: &RunPrincipal,
+            query: &Map<String, Value>,
+            limit: usize,
+        ) -> Result<usize, WorkflowError> {
+            self.held.delete_many(table, principal, query, limit).await
+        }
+    }
+
+    /// The kinds are Node's, in its order, known by the same columns, and monitors are not among
+    /// them.
+    #[test]
+    fn the_kinds_and_what_each_is_known_by_are_nodes() -> Fallible<()> {
+        let node: Value = serde_json::from_str(NODE)?;
+        let kinds: Vec<Value> = KINDS
+            .iter()
+            .map(|kind| {
+                json!({
+                    "table": kind.table, "relation": kind.relation, "noun": kind.noun,
+                    "texts": kind.texts, "lists": kind.lists
+                })
+            })
+            .collect();
+        assert_eq!(json!(kinds), node["kinds"]);
+        for kind in &KINDS {
+            assert_ne!(kind.table, "Monitor");
+            let table = Table::find(kind.table).ok_or(kind.table)?;
+            for column in ["_id", "projectId", "isArchived"]
+                .iter()
+                .chain(kind.texts)
+                .chain(kind.lists)
+            {
+                assert!(table.is_column(column), "{}.{column}", kind.table);
+            }
+            for record in TABLES_WITH_THE_SETTING {
+                let (related, is_list) = Table::find(record)
+                    .and_then(|record| record.relation(kind.relation))
+                    .ok_or(kind.relation)?;
+                assert_eq!((related.name(), is_list), (kind.table, true), "{record}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_setting_names_each_entry_once_in_the_order_written() -> Fallible<()> {
+        let node: Value = serde_json::from_str(NODE)?;
+        let values = node["values"].as_array().ok_or("values")?;
+        assert!(values.len() > 20);
+        for one in values {
+            let read = References::read(Some(&one["value"]));
+            assert_eq!(read.entries, texts(&one["references"]), "{}", one["value"]);
+            assert_eq!(json!(read.left_out), one["leftOut"], "{}", one["value"]);
+        }
+        assert_eq!(References::read(None), References::default());
+        Ok(())
+    }
+
+    /// A template that is one value gives a list as its JSON text.
+    #[test]
+    fn a_list_an_earlier_step_returned_names_what_it_lists() -> Fallible<()> {
+        let list = json!(["WAN-RTR-01", "10.0.4.1, web 2", 42]);
+        let entries = ["WAN-RTR-01", "10.0.4.1", "web 2", "42"];
+        for text in [
+            list.to_string(),
+            serde_json::to_string_pretty(&list)?,
+            format!(" {list}\n"),
+        ] {
+            assert_eq!(References::read(Some(&json!(text))).entries, entries);
+        }
+        // What is no list of names is text like any other.
+        for (text, entries) in [
+            ("[core] switch 1, b", vec!["[core] switch 1", "b"]),
+            ("[{\"name\":\"a\"}]", vec!["[{\"name\":\"a\"}]"]),
+            ("[]", vec![]),
+        ] {
+            assert_eq!(References::read(Some(&json!(text))).entries, entries);
+        }
+        Ok(())
+    }
+
+    /// Every case Node's code was asked: the same resources in the same lists, and the same
+    /// lines in the run's log.
+    #[tokio::test]
+    async fn a_step_links_what_node_links_and_logs_what_it_logs() -> Fallible<()> {
+        let node: Value = serde_json::from_str(NODE)?;
+        let cases = node["cases"].as_array().ok_or("cases")?;
+        assert!(cases.len() >= 30);
+        for one in cases {
+            let mut records = Records::of(&node);
+            records.refused = texts(&one["refused"]);
+            let mut json = object(&one["json"]);
+            json.insert("title".to_string(), json!("The router is down"));
+            let mut settings = json!({ "json": json, "affectedResources": one["setting"] });
+            if one["template"].is_object() {
+                let lists = object(&one["template"]).into_iter().map(|(list, ids)| {
+                    let items = texts(&ids).into_iter().map(|id| json!({ "_id": id }));
+                    (list, items.collect())
+                });
+                records.held.seed_record(
+                    "IncidentTemplate",
+                    PROJECT,
+                    TEMPLATE,
+                    lists.collect(),
+                    false,
+                );
+                settings["incidentTemplateId"] = json!(TEMPLATE);
+            }
+            for table in texts(&one["tables"]) {
+                let (linked, log) = records.create(&table, settings.clone()).await?;
+                assert_eq!(json!(linked), one["linked"], "{table}: {}", one["setting"]);
+                assert_eq!(json!(log), one["log"], "{table}: {}", one["setting"]);
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_step_links_fifty_resources_at_most_and_says_how_many_it_left_out() -> Fallible<()> {
+        let records = Records::hosts(53);
+        records.held.seed_record(
+            "Service",
+            PROJECT,
+            &uid(99),
+            object(&json!({ "name": "Rack" })),
+            false,
+        );
+        let settings = json!({ "json": { "title": "Down" }, "affectedResources": "RACK" });
+        let (linked, log) = records.create("Incident", settings).await?;
+        assert_eq!(linked["hosts"].len(), 50);
+        assert_eq!(linked.len(), 1, "{linked:?}");
+        assert_eq!(log.len(), 2, "{log:?}");
+        assert_eq!(
+            log[1],
+            "Affected Resources: only 50 resources are linked at once; 4 more were left out."
+        );
+        Ok(())
+    }
+
+    /// The incident is what the workflow is for: it is opened, with what could be found.
+    #[tokio::test]
+    async fn a_kind_that_cannot_be_read_is_named_and_the_rest_is_linked() -> Fallible<()> {
+        let mut records = Records::hosts(2);
+        records.failing = vec!["NetworkDevice".to_string(), "Service".to_string()];
+        let settings = json!({ "json": { "title": "Down" }, "affectedResources": "host 2" });
+        let (linked, log) = records.create("Alert", settings).await?;
+        let hosts = BTreeMap::from([("hosts".to_string(), vec![uid(2)])]);
+        assert_eq!(linked, hosts);
+        assert_eq!(
+            log,
+            [
+                "Affected Resources: linked host host 2.",
+                "Affected Resources: network device, service records could not be read, so none of them was linked."
+            ]
+        );
+        Ok(())
+    }
+
+    /// Only an incident and an alert have the setting.
+    #[tokio::test]
+    async fn a_step_of_another_table_links_nothing() -> Fallible<()> {
+        let settings = json!({ "json": { "title": "Upgrade" }, "affectedResources": "host 1" });
+        let records = Records::hosts(1);
+        let (linked, log) = records.create("ScheduledMaintenance", settings).await?;
+        assert_eq!((linked.len(), log.len()), (0, 0), "{linked:?} {log:?}");
+        Ok(())
+    }
+}
