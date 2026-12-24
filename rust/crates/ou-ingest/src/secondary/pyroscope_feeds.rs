@@ -1,6 +1,7 @@
 //! Pyroscope profile ingestion and specialized telemetry feeds.
 
 use super::*;
+use crate::android_log_sessions::{no_sessions, DeviceLogSessions};
 use crate::wire::{read_json, read_json_http, too_large_http};
 use host_collector::opamp::{
     describe_agent, exchange_with_host_collector, opamp_error_response, opamp_instance_uid_text,
@@ -1303,33 +1304,25 @@ pub(super) async fn android_agent_log_sessions(
     .await?;
 
     let decoded = read_body_http(&headers, &body, LARGE_BODY_LIMIT, false).await?;
-    let val = read_json_http(&decoded)?.ok_or_else(|| {
-        json_error(
-            StatusCode::BAD_REQUEST,
-            "Send the device's host name (hostName) and the sessions it has, as JSON.",
-        )
-    })?;
-    let host_name = val
-        .get("hostName")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("")
-        .to_string();
-    if host_name.is_empty() {
+    let val = read_json_http(&decoded)?;
+    let Some((val, request)) = val.and_then(|val| {
+        let request = DeviceLogSessions::parse(&val)?;
+        Some((val, request))
+    }) else {
         return Err(json_error(
             StatusCode::BAD_REQUEST,
             "Send the device's host name (hostName) and the sessions it has, as JSON.",
         ));
-    }
+    };
 
     if let Some(ref feed_store) = state.feed_store {
         let answer = feed_store
-            .exchange_android_log_sessions(&policy.project_id, &host_name, &val)
+            .exchange_android_log_sessions(&policy.project_id, &request)
             .await
             .map_err(|err| {
                 tracing::warn!(
                     project_id = %policy.project_id,
-                    host_name = %host_name,
+                    host_name = %request.host_name(),
                     error = %err,
                     "android log sessions exchange failed"
                 );
@@ -1342,11 +1335,7 @@ pub(super) async fn android_agent_log_sessions(
     }
 
     state.record_side_effect("android-log-sessions", &policy.project_id, val);
-    Ok((
-        StatusCode::OK,
-        Json(json!({ "hostName": host_name, "sessions": [] })),
-    )
-        .into_response())
+    Ok((StatusCode::OK, Json(no_sessions())).into_response())
 }
 
 #[cfg(test)]
@@ -1424,8 +1413,7 @@ mod tests {
         async fn exchange_android_log_sessions(
             &self,
             _project_id: &str,
-            _host_name: &str,
-            _body: &Value,
+            _request: &DeviceLogSessions,
         ) -> Result<Value, FeedStoreError> {
             Err(FeedStoreError::Database("android down".to_string()))
         }

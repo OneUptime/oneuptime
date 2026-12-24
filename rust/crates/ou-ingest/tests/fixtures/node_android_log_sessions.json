@@ -1,0 +1,1811 @@
+{
+ "now": "2026-12-23T18:30:00.000Z",
+ "requests": [
+  {
+   "name": "the agent's own request",
+   "body": {
+    "hostName": "store-0412-kiosk-02",
+    "androidApiLevel": 34,
+    "agentVersion": "17.0.20",
+    "canSendLogs": true,
+    "sessions": [
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+      "status": "Collecting",
+      "startedAt": "2026-12-23T18:29:00.000Z",
+      "endsAt": "2026-12-23T18:44:00.000Z"
+     },
+     {
+      "id": "0b6f3a52-7c1d-4e2f-8a9b-1c2d3e4f5a6b",
+      "status": "Declined",
+      "statusMessage": "Declined on the device."
+     }
+    ]
+   },
+   "node": {
+    "hostName": "store-0412-kiosk-02",
+    "reports": [
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+      "status": "Collecting",
+      "startedAt": "2026-12-23T18:29:00.000Z",
+      "endsAt": "2026-12-23T18:44:00.000Z"
+     },
+     {
+      "id": "0b6f3a52-7c1d-4e2f-8a9b-1c2d3e4f5a6b",
+      "status": "Declined",
+      "statusMessage": "Declined on the device."
+     }
+    ]
+   }
+  },
+  {
+   "name": "a device with nothing to report",
+   "body": {
+    "hostName": " Store-0412-Kiosk-02 ",
+    "androidApiLevel": 34,
+    "agentVersion": "1.2.0",
+    "canSendLogs": true,
+    "sessions": []
+   },
+   "node": {
+    "hostName": "Store-0412-Kiosk-02",
+    "reports": []
+   }
+  },
+  {
+   "name": "no sessions at all",
+   "body": {
+    "hostName": "kiosk"
+   },
+   "node": {
+    "hostName": "kiosk",
+    "reports": []
+   }
+  },
+  {
+   "name": "sessions that are no list",
+   "body": {
+    "hostName": "kiosk",
+    "sessions": {
+     "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+     "status": "Ended"
+    }
+   },
+   "node": {
+    "hostName": "kiosk",
+    "reports": []
+   }
+  },
+  {
+   "name": "what cannot be read is left out",
+   "body": {
+    "hostName": "kiosk",
+    "sessions": [
+     {
+      "id": "not-an-id",
+      "status": "Ended"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+      "status": "Finished"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f"
+     },
+     "Ended",
+     null,
+     [
+      "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+      "Ended"
+     ],
+     {
+      "id": "6f1c2d0e5a4b4c3d9e8f0a1b2c3d4e5f",
+      "status": "Ended"
+     },
+     {
+      "id": "{6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f}",
+      "status": "Ended"
+     },
+     {
+      "id": " 6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+      "status": "Ended"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+      "status": " Ended"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+      "status": "ended"
+     },
+     {
+      "id": 7,
+      "status": "Ended"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+      "status": "Ended",
+      "startedAt": "yesterday",
+      "endsAt": 1766514540000
+     }
+    ]
+   },
+   "node": {
+    "hostName": "kiosk",
+    "reports": [
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+      "status": "Ended"
+     }
+    ]
+   }
+  },
+  {
+   "name": "every status there is",
+   "body": {
+    "hostName": "kiosk",
+    "sessions": [
+     {
+      "id": "6F1C2D0E-5A4B-4C3D-9E8F-0A1B2C3D4E5F",
+      "status": "Requested"
+     },
+     {
+      "id": "6F1C2D0E-5A4B-4C3D-9E8F-0A1B2C3D4E5F",
+      "status": "AwaitingApproval"
+     },
+     {
+      "id": "6F1C2D0E-5A4B-4C3D-9E8F-0A1B2C3D4E5F",
+      "status": "Starting"
+     },
+     {
+      "id": "6F1C2D0E-5A4B-4C3D-9E8F-0A1B2C3D4E5F",
+      "status": "Collecting"
+     },
+     {
+      "id": "6F1C2D0E-5A4B-4C3D-9E8F-0A1B2C3D4E5F",
+      "status": "Declined"
+     },
+     {
+      "id": "6F1C2D0E-5A4B-4C3D-9E8F-0A1B2C3D4E5F",
+      "status": "Ended"
+     },
+     {
+      "id": "6F1C2D0E-5A4B-4C3D-9E8F-0A1B2C3D4E5F",
+      "status": "Cancelled"
+     },
+     {
+      "id": "6F1C2D0E-5A4B-4C3D-9E8F-0A1B2C3D4E5F",
+      "status": "Expired"
+     },
+     {
+      "id": "6F1C2D0E-5A4B-4C3D-9E8F-0A1B2C3D4E5F",
+      "status": "Unavailable"
+     },
+     {
+      "id": "6F1C2D0E-5A4B-4C3D-9E8F-0A1B2C3D4E5F",
+      "status": "Active"
+     },
+     {
+      "id": "6F1C2D0E-5A4B-4C3D-9E8F-0A1B2C3D4E5F",
+      "status": "Failed"
+     }
+    ]
+   },
+   "node": {
+    "hostName": "kiosk",
+    "reports": [
+     {
+      "id": "6F1C2D0E-5A4B-4C3D-9E8F-0A1B2C3D4E5F",
+      "status": "Requested"
+     },
+     {
+      "id": "6F1C2D0E-5A4B-4C3D-9E8F-0A1B2C3D4E5F",
+      "status": "AwaitingApproval"
+     },
+     {
+      "id": "6F1C2D0E-5A4B-4C3D-9E8F-0A1B2C3D4E5F",
+      "status": "Starting"
+     },
+     {
+      "id": "6F1C2D0E-5A4B-4C3D-9E8F-0A1B2C3D4E5F",
+      "status": "Collecting"
+     },
+     {
+      "id": "6F1C2D0E-5A4B-4C3D-9E8F-0A1B2C3D4E5F",
+      "status": "Declined"
+     },
+     {
+      "id": "6F1C2D0E-5A4B-4C3D-9E8F-0A1B2C3D4E5F",
+      "status": "Ended"
+     },
+     {
+      "id": "6F1C2D0E-5A4B-4C3D-9E8F-0A1B2C3D4E5F",
+      "status": "Cancelled"
+     },
+     {
+      "id": "6F1C2D0E-5A4B-4C3D-9E8F-0A1B2C3D4E5F",
+      "status": "Expired"
+     },
+     {
+      "id": "6F1C2D0E-5A4B-4C3D-9E8F-0A1B2C3D4E5F",
+      "status": "Unavailable"
+     }
+    ]
+   }
+  },
+  {
+   "name": "messages",
+   "body": {
+    "hostName": "kiosk",
+    "sessions": [
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+      "status": "Ended",
+      "statusMessage": "  Stopped at the device.  "
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+      "status": "Ended",
+      "statusMessage": ""
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+      "status": "Ended",
+      "statusMessage": "   "
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+      "status": "Ended",
+      "statusMessage": 7
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+      "status": "Ended",
+      "statusMessage": null
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+      "status": "Ended",
+      "statusMessage": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+      "status": "Ended",
+      "statusMessage": "🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+      "status": "Ended",
+      "statusMessage": "one\ntwo"
+     }
+    ]
+   },
+   "node": {
+    "hostName": "kiosk",
+    "reports": [
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+      "status": "Ended",
+      "statusMessage": "Stopped at the device."
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+      "status": "Ended"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+      "status": "Ended"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+      "status": "Ended"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+      "status": "Ended"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+      "status": "Ended",
+      "statusMessage": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+      "status": "Ended",
+      "statusMessage": "🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍🔍"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+      "status": "Ended",
+      "statusMessage": "one\ntwo"
+     }
+    ]
+   }
+  },
+  {
+   "name": "times",
+   "body": {
+    "hostName": "kiosk",
+    "sessions": [
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+      "status": "Collecting",
+      "startedAt": "2026-12-23T18:29:00Z",
+      "endsAt": "2026-12-23T18:29:00Z"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+      "status": "Collecting",
+      "startedAt": "2026-12-23T18:29:00.123456Z",
+      "endsAt": "2026-12-23T18:29:00.123456Z"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+      "status": "Collecting",
+      "startedAt": "2026-12-23T19:29:00+01:00",
+      "endsAt": "2026-12-23T19:29:00+01:00"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+      "status": "Collecting",
+      "startedAt": "2026-12-23",
+      "endsAt": "2026-12-23"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+      "status": "Collecting",
+      "startedAt": "",
+      "endsAt": ""
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+      "status": "Collecting",
+      "startedAt": "2026-13-40T00:00:00Z",
+      "endsAt": "2026-13-40T00:00:00Z"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+      "status": "Collecting",
+      "startedAt": "2026-12-23T18:29:00.00000000000000000000000000Z",
+      "endsAt": "2026-12-23T18:29:00.00000000000000000000000000Z"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+      "status": "Collecting",
+      "startedAt": null,
+      "endsAt": null
+     }
+    ]
+   },
+   "node": {
+    "hostName": "kiosk",
+    "reports": [
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+      "status": "Collecting",
+      "startedAt": "2026-12-23T18:29:00.000Z",
+      "endsAt": "2026-12-23T18:29:00.000Z"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+      "status": "Collecting",
+      "startedAt": "2026-12-23T18:29:00.123Z",
+      "endsAt": "2026-12-23T18:29:00.123Z"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+      "status": "Collecting",
+      "startedAt": "2026-12-23T18:29:00.000Z",
+      "endsAt": "2026-12-23T18:29:00.000Z"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+      "status": "Collecting",
+      "startedAt": "2026-12-23T00:00:00.000Z",
+      "endsAt": "2026-12-23T00:00:00.000Z"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+      "status": "Collecting"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+      "status": "Collecting"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+      "status": "Collecting"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+      "status": "Collecting"
+     }
+    ]
+   }
+  },
+  {
+   "name": "more than a device has",
+   "body": {
+    "hostName": "kiosk",
+    "sessions": [
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e10",
+      "status": "Collecting"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e11",
+      "status": "Collecting"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e12",
+      "status": "Collecting"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e13",
+      "status": "Collecting"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e14",
+      "status": "Collecting"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e15",
+      "status": "Collecting"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e16",
+      "status": "Collecting"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e17",
+      "status": "Collecting"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e18",
+      "status": "Collecting"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e19",
+      "status": "Collecting"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e20",
+      "status": "Collecting"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e21",
+      "status": "Collecting"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e22",
+      "status": "Collecting"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e23",
+      "status": "Collecting"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e24",
+      "status": "Collecting"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e25",
+      "status": "Collecting"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e26",
+      "status": "Collecting"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e27",
+      "status": "Collecting"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e28",
+      "status": "Collecting"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e29",
+      "status": "Collecting"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e30",
+      "status": "Collecting"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e31",
+      "status": "Collecting"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e32",
+      "status": "Collecting"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e33",
+      "status": "Collecting"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e34",
+      "status": "Collecting"
+     }
+    ]
+   },
+   "node": {
+    "hostName": "kiosk",
+    "reports": [
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e10",
+      "status": "Collecting"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e11",
+      "status": "Collecting"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e12",
+      "status": "Collecting"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e13",
+      "status": "Collecting"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e14",
+      "status": "Collecting"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e15",
+      "status": "Collecting"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e16",
+      "status": "Collecting"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e17",
+      "status": "Collecting"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e18",
+      "status": "Collecting"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e19",
+      "status": "Collecting"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e20",
+      "status": "Collecting"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e21",
+      "status": "Collecting"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e22",
+      "status": "Collecting"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e23",
+      "status": "Collecting"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e24",
+      "status": "Collecting"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e25",
+      "status": "Collecting"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e26",
+      "status": "Collecting"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e27",
+      "status": "Collecting"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e28",
+      "status": "Collecting"
+     },
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e29",
+      "status": "Collecting"
+     }
+    ]
+   }
+  },
+  {
+   "name": "the longest name",
+   "body": {
+    "hostName": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "sessions": []
+   },
+   "node": {
+    "hostName": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "reports": []
+   }
+  },
+  {
+   "name": "a name too long",
+   "body": {
+    "hostName": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "sessions": []
+   },
+   "node": null
+  },
+  {
+   "name": "no name",
+   "body": {
+    "sessions": [
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+      "status": "Collecting"
+     }
+    ]
+   },
+   "node": null
+  },
+  {
+   "name": "a blank name",
+   "body": {
+    "hostName": "  \t",
+    "sessions": [
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+      "status": "Collecting"
+     }
+    ]
+   },
+   "node": null
+  },
+  {
+   "name": "a name that is no text",
+   "body": {
+    "hostName": 7,
+    "sessions": [
+     {
+      "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+      "status": "Collecting"
+     }
+    ]
+   },
+   "node": null
+  },
+  {
+   "name": "a list",
+   "body": [
+    {
+     "hostName": "kiosk"
+    }
+   ],
+   "node": null
+  },
+  {
+   "name": "a text",
+   "body": "kiosk",
+   "node": null
+  },
+  {
+   "name": "nothing",
+   "body": null,
+   "node": null
+  }
+ ],
+ "reports": [
+  {
+   "row": {
+    "status": "Requested"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Requested",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Requested"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "AwaitingApproval",
+    "statusMessage": "As the device says."
+   },
+   "node": {
+    "status": "AwaitingApproval",
+    "statusMessage": "As the device says."
+   }
+  },
+  {
+   "row": {
+    "status": "Requested"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Starting",
+    "statusMessage": "As the device says."
+   },
+   "node": {
+    "status": "Starting",
+    "statusMessage": "As the device says."
+   }
+  },
+  {
+   "row": {
+    "status": "Requested"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Collecting",
+    "statusMessage": "As the device says."
+   },
+   "node": {
+    "status": "Collecting",
+    "statusMessage": "As the device says."
+   }
+  },
+  {
+   "row": {
+    "status": "Requested"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Declined",
+    "statusMessage": "As the device says."
+   },
+   "node": {
+    "status": "Declined",
+    "statusMessage": "As the device says.",
+    "endedAt": "2026-12-23T18:30:00.000Z"
+   }
+  },
+  {
+   "row": {
+    "status": "Requested"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Ended",
+    "statusMessage": "As the device says."
+   },
+   "node": {
+    "status": "Ended",
+    "statusMessage": "As the device says.",
+    "endedAt": "2026-12-23T18:30:00.000Z"
+   }
+  },
+  {
+   "row": {
+    "status": "Requested"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Cancelled",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Requested"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Expired",
+    "statusMessage": "As the device says."
+   },
+   "node": {
+    "status": "Expired",
+    "statusMessage": "As the device says.",
+    "endedAt": "2026-12-23T18:30:00.000Z"
+   }
+  },
+  {
+   "row": {
+    "status": "Requested"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Unavailable",
+    "statusMessage": "As the device says."
+   },
+   "node": {
+    "status": "Unavailable",
+    "statusMessage": "As the device says.",
+    "endedAt": "2026-12-23T18:30:00.000Z"
+   }
+  },
+  {
+   "row": {
+    "status": "AwaitingApproval"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Requested",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "AwaitingApproval"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "AwaitingApproval",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "AwaitingApproval"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Starting",
+    "statusMessage": "As the device says."
+   },
+   "node": {
+    "status": "Starting",
+    "statusMessage": "As the device says."
+   }
+  },
+  {
+   "row": {
+    "status": "AwaitingApproval"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Collecting",
+    "statusMessage": "As the device says."
+   },
+   "node": {
+    "status": "Collecting",
+    "statusMessage": "As the device says."
+   }
+  },
+  {
+   "row": {
+    "status": "AwaitingApproval"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Declined",
+    "statusMessage": "As the device says."
+   },
+   "node": {
+    "status": "Declined",
+    "statusMessage": "As the device says.",
+    "endedAt": "2026-12-23T18:30:00.000Z"
+   }
+  },
+  {
+   "row": {
+    "status": "AwaitingApproval"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Ended",
+    "statusMessage": "As the device says."
+   },
+   "node": {
+    "status": "Ended",
+    "statusMessage": "As the device says.",
+    "endedAt": "2026-12-23T18:30:00.000Z"
+   }
+  },
+  {
+   "row": {
+    "status": "AwaitingApproval"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Cancelled",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "AwaitingApproval"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Expired",
+    "statusMessage": "As the device says."
+   },
+   "node": {
+    "status": "Expired",
+    "statusMessage": "As the device says.",
+    "endedAt": "2026-12-23T18:30:00.000Z"
+   }
+  },
+  {
+   "row": {
+    "status": "AwaitingApproval"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Unavailable",
+    "statusMessage": "As the device says."
+   },
+   "node": {
+    "status": "Unavailable",
+    "statusMessage": "As the device says.",
+    "endedAt": "2026-12-23T18:30:00.000Z"
+   }
+  },
+  {
+   "row": {
+    "status": "Starting"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Requested",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Starting"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "AwaitingApproval",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Starting"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Starting",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Starting"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Collecting",
+    "statusMessage": "As the device says."
+   },
+   "node": {
+    "status": "Collecting",
+    "statusMessage": "As the device says."
+   }
+  },
+  {
+   "row": {
+    "status": "Starting"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Declined",
+    "statusMessage": "As the device says."
+   },
+   "node": {
+    "status": "Declined",
+    "statusMessage": "As the device says.",
+    "endedAt": "2026-12-23T18:30:00.000Z"
+   }
+  },
+  {
+   "row": {
+    "status": "Starting"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Ended",
+    "statusMessage": "As the device says."
+   },
+   "node": {
+    "status": "Ended",
+    "statusMessage": "As the device says.",
+    "endedAt": "2026-12-23T18:30:00.000Z"
+   }
+  },
+  {
+   "row": {
+    "status": "Starting"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Cancelled",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Starting"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Expired",
+    "statusMessage": "As the device says."
+   },
+   "node": {
+    "status": "Expired",
+    "statusMessage": "As the device says.",
+    "endedAt": "2026-12-23T18:30:00.000Z"
+   }
+  },
+  {
+   "row": {
+    "status": "Starting"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Unavailable",
+    "statusMessage": "As the device says."
+   },
+   "node": {
+    "status": "Unavailable",
+    "statusMessage": "As the device says.",
+    "endedAt": "2026-12-23T18:30:00.000Z"
+   }
+  },
+  {
+   "row": {
+    "status": "Collecting"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Requested",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Collecting"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "AwaitingApproval",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Collecting"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Starting",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Collecting"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Collecting",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Collecting"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Declined",
+    "statusMessage": "As the device says."
+   },
+   "node": {
+    "status": "Declined",
+    "statusMessage": "As the device says.",
+    "endedAt": "2026-12-23T18:30:00.000Z"
+   }
+  },
+  {
+   "row": {
+    "status": "Collecting"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Ended",
+    "statusMessage": "As the device says."
+   },
+   "node": {
+    "status": "Ended",
+    "statusMessage": "As the device says.",
+    "endedAt": "2026-12-23T18:30:00.000Z"
+   }
+  },
+  {
+   "row": {
+    "status": "Collecting"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Cancelled",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Collecting"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Expired",
+    "statusMessage": "As the device says."
+   },
+   "node": {
+    "status": "Expired",
+    "statusMessage": "As the device says.",
+    "endedAt": "2026-12-23T18:30:00.000Z"
+   }
+  },
+  {
+   "row": {
+    "status": "Collecting"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Unavailable",
+    "statusMessage": "As the device says."
+   },
+   "node": {
+    "status": "Unavailable",
+    "statusMessage": "As the device says.",
+    "endedAt": "2026-12-23T18:30:00.000Z"
+   }
+  },
+  {
+   "row": {
+    "status": "Declined"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Requested",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Declined"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "AwaitingApproval",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Declined"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Starting",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Declined"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Collecting",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Declined"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Declined",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Declined"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Ended",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Declined"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Cancelled",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Declined"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Expired",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Declined"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Unavailable",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Ended"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Requested",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Ended"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "AwaitingApproval",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Ended"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Starting",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Ended"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Collecting",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Ended"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Declined",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Ended"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Ended",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Ended"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Cancelled",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Ended"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Expired",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Ended"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Unavailable",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Cancelled"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Requested",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Cancelled"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "AwaitingApproval",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Cancelled"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Starting",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Cancelled"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Collecting",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Cancelled"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Declined",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Cancelled"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Ended",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Cancelled"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Cancelled",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Cancelled"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Expired",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Cancelled"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Unavailable",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Expired"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Requested",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Expired"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "AwaitingApproval",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Expired"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Starting",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Expired"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Collecting",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Expired"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Declined",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Expired"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Ended",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Expired"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Cancelled",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Expired"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Expired",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Expired"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Unavailable",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Unavailable"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Requested",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Unavailable"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "AwaitingApproval",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Unavailable"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Starting",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Unavailable"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Collecting",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Unavailable"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Declined",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Unavailable"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Ended",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Unavailable"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Cancelled",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Unavailable"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Expired",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "Unavailable"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Unavailable",
+    "statusMessage": "As the device says."
+   },
+   "node": null
+  },
+  {
+   "row": {
+    "status": "AwaitingApproval"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Collecting"
+   },
+   "node": {
+    "status": "Collecting"
+   }
+  },
+  {
+   "row": {
+    "status": "AwaitingApproval"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Collecting",
+    "startedAt": "2026-12-23T18:29:00.000Z",
+    "endsAt": "2026-12-23T18:44:00.000Z"
+   },
+   "node": {
+    "status": "Collecting",
+    "startedAt": "2026-12-23T18:29:00.000Z",
+    "endsAt": "2026-12-23T18:44:00.000Z"
+   }
+  },
+  {
+   "row": {
+    "status": "Starting",
+    "startedAt": "2026-12-23T18:28:00.000Z"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Collecting",
+    "endsAt": "2026-12-23T18:44:00.000Z"
+   },
+   "node": {
+    "status": "Collecting",
+    "endsAt": "2026-12-23T18:44:00.000Z"
+   }
+  },
+  {
+   "row": {
+    "status": "Starting"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Collecting",
+    "endsAt": "2026-12-23T18:44:00.000Z"
+   },
+   "node": {
+    "status": "Collecting",
+    "endsAt": "2026-12-23T18:44:00.000Z"
+   }
+  },
+  {
+   "row": {
+    "status": "Starting"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Collecting",
+    "startedAt": "2026-12-23T18:30:00.000Z",
+    "endsAt": "2026-12-24T18:30:00.000Z"
+   },
+   "node": {
+    "status": "Collecting",
+    "startedAt": "2026-12-23T18:30:00.000Z",
+    "endsAt": "2026-12-23T22:31:00.000Z"
+   }
+  },
+  {
+   "row": {
+    "status": "Starting"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Collecting",
+    "startedAt": "2026-12-23T18:30:00.000Z",
+    "endsAt": "2026-12-23T22:31:00.000Z"
+   },
+   "node": {
+    "status": "Collecting",
+    "startedAt": "2026-12-23T18:30:00.000Z",
+    "endsAt": "2026-12-23T22:31:00.000Z"
+   }
+  },
+  {
+   "row": {
+    "status": "Starting"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Collecting",
+    "startedAt": "2026-12-23T18:30:00.000Z",
+    "endsAt": "2026-12-23T18:25:00.000Z"
+   },
+   "node": {
+    "status": "Collecting",
+    "startedAt": "2026-12-23T18:30:00.000Z",
+    "endsAt": "2026-12-23T18:30:00.000Z"
+   }
+  },
+  {
+   "row": {
+    "status": "Collecting",
+    "startedAt": "2026-12-23T18:15:00.000Z"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Ended",
+    "startedAt": "2026-12-23T18:16:00.000Z",
+    "endsAt": "2026-12-23T18:31:00.000Z"
+   },
+   "node": {
+    "status": "Ended",
+    "startedAt": "2026-12-23T18:16:00.000Z",
+    "endsAt": "2026-12-23T18:31:00.000Z",
+    "endedAt": "2026-12-23T18:30:00.000Z"
+   }
+  },
+  {
+   "row": {
+    "status": "Collecting",
+    "startedAt": "2026-12-23T18:15:00.000Z"
+   },
+   "report": {
+    "id": "6f1c2d0e-5a4b-4c3d-9e8f-0a1b2c3d4e5f",
+    "status": "Ended",
+    "endsAt": "2026-12-24T02:50:00.000Z"
+   },
+   "node": {
+    "status": "Ended",
+    "endsAt": "2026-12-23T22:16:00.000Z",
+    "endedAt": "2026-12-23T18:30:00.000Z"
+   }
+  }
+ ]
+}
