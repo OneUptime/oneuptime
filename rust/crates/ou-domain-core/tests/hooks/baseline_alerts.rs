@@ -14,6 +14,43 @@ use uuid::Uuid;
 
 const RECOMMENDED: &[u8] = include_bytes!("../fixtures/recommended_monitors.json.gz");
 
+/// The ids the rules carry there: where the Dashboard is open, those of the project.
+const OPERATIONAL: Uuid = Uuid::from_u128(0x1000_0000_0000_4000_8000_0000_0000_0001);
+const OFFLINE: Uuid = Uuid::from_u128(0x1000_0000_0000_4000_8000_0000_0000_0002);
+const INCIDENT_SEVERITY: Uuid = Uuid::from_u128(0x1000_0000_0000_4000_8000_0000_0000_0003);
+const ALERT_SEVERITY: Uuid = Uuid::from_u128(0x1000_0000_0000_4000_8000_0000_0000_0004);
+
+/// The project's statuses and severities, which the rules' criteria name.
+async fn statuses_and_severities(api: &Api) -> Res<()> {
+    for (id, name, priority) in [(OPERATIONAL, "Operational", 1), (OFFLINE, "Offline", 2)] {
+        sqlx::query(
+            r#"INSERT INTO "MonitorStatus"
+                 (_id, version, "projectId", name, slug, color, priority, "isOperationalState", "isOfflineState")
+               VALUES ($1, 1, $2, $3, lower($3), '#2ab57d', $4, $4 = 1, $4 = 2)"#,
+        )
+        .bind(id)
+        .bind(api.project)
+        .bind(name)
+        .bind(priority)
+        .execute(&api.pool)
+        .await?;
+    }
+    for (table, id) in [
+        ("IncidentSeverity", INCIDENT_SEVERITY),
+        ("AlertSeverity", ALERT_SEVERITY),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r##"INSERT INTO "{table}" (_id, version, "projectId", name, slug, color, "order")
+                VALUES ($1, 1, $2, 'Critical', 'critical', '#e25c5c', 1)"##
+        )))
+        .bind(id)
+        .bind(api.project)
+        .execute(&api.pool)
+        .await?;
+    }
+    Ok(())
+}
+
 /// Which of the rules exist, and the monitor of each.
 async fn covered(api: &Api, rules: &[Value]) -> Res<Value> {
     let question = |rule: &Value| {
@@ -32,14 +69,7 @@ async fn covered(api: &Api, rules: &[Value]) -> Res<Value> {
 #[tokio::test]
 async fn baseline_alerts_are_active_once_they_are_enabled() -> Res<()> {
     let api = or_skip!(Api::start(|_| Ok(())).await?).with_domain_routes();
-    let status: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "MonitorStatus"
-             (version, "projectId", name, slug, color, priority, "isOperationalState", "isOfflineState")
-           VALUES (1, $1, 'Operational', 'operational', '#2ab57d', 1, TRUE, FALSE) RETURNING _id"#,
-    )
-    .bind(api.project)
-    .fetch_one(&api.pool)
-    .await?;
+    statuses_and_severities(&api).await?;
 
     let mut text = String::new();
     GzDecoder::new(RECOMMENDED).read_to_string(&mut text)?;
@@ -60,7 +90,7 @@ async fn baseline_alerts_are_active_once_they_are_enabled() -> Res<()> {
             "name": rule["key"],
             "monitorType": rule["monitorType"],
             "monitorSteps": rule["monitorSteps"],
-            "currentMonitorStatusId": status,
+            "currentMonitorStatusId": OPERATIONAL,
         });
         let monitor = ok(api.create("monitor", monitor).await?);
         let key = rule["key"].as_str().unwrap_or_default();

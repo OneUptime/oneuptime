@@ -630,8 +630,11 @@ async fn the_next_read_carries_on_from_its_cursor_and_adds_nothing_twice() -> Te
     let now = time("2026-12-18T10:07:30Z");
     let w = world(pool, now).await?;
     w.read(now).await?;
+    // That a resource is seen is written once a minute at most, by the server's own clock: with
+    // another id, the row takes what the second read says at once.
     sqlx::query(
-        r#"UPDATE "CloudResource" SET "name" = 'checkout web', "lastSeenAt" = $2
+        r#"UPDATE "CloudResource"
+           SET "_id" = gen_random_uuid(), "name" = 'checkout web', "lastSeenAt" = $2
            WHERE "projectId" = $1"#,
     )
     .bind(w.project_id)
