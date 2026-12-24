@@ -149,6 +149,39 @@ pub(super) async fn load_attached_policy_ids(
         .map_err(pg_err("record_on_call"))
 }
 
+/// The policies that the grouping rule of the episode `episode_id` names; none for an episode that
+/// no rule opened.
+pub(super) async fn load_grouping_rule_policy_ids(
+    pool: &PgPool,
+    spec: RecordOnCallSpec,
+    episode_id: Uuid,
+) -> Result<HashSet<Uuid>, DomainError> {
+    let (rule_policies, rule_col) = match spec.kind {
+        TriggeredRecordKind::IncidentEpisode => (
+            "IncidentGroupingRuleOnCallDutyPolicy",
+            "incidentGroupingRuleId",
+        ),
+        TriggeredRecordKind::AlertEpisode => {
+            ("AlertGroupingRuleOnCallDutyPolicy", "alertGroupingRuleId")
+        }
+        TriggeredRecordKind::Incident
+        | TriggeredRecordKind::Alert
+        | TriggeredRecordKind::TestPage => return Ok(HashSet::new()),
+    };
+    let ids: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"SELECT policy."onCallDutyPolicyId"
+           FROM "{episodes}" episode
+           JOIN "{rule_policies}" policy ON policy."{rule_col}" = episode."{rule_col}"
+           WHERE episode."_id" = $1"#,
+        episodes = spec.record_table,
+    )))
+    .bind(episode_id)
+    .fetch_all(pool)
+    .await
+    .map_err(pg_err("record_on_call"))?;
+    Ok(ids.into_iter().collect())
+}
+
 /// The project's enabled on-call rules, newest first as Node reads them, each with the policies it
 /// names that are the project's.
 pub(super) async fn load_enabled_on_call_rules(
@@ -527,21 +560,25 @@ pub(super) async fn stamp_on_call_policies_started(
     Ok(claimed.is_some())
 }
 
+/// The policies that ran about the record already: ever, or since `since`.
 pub(super) async fn load_already_started_policy_ids(
     pool: &PgPool,
     spec: RecordOnCallSpec,
     record_id: Uuid,
+    since: Option<DateTime<Utc>>,
 ) -> Result<HashSet<Uuid>, DomainError> {
     let sql = format!(
         r#"SELECT DISTINCT "onCallDutyPolicyId"
            FROM "OnCallDutyPolicyExecutionLog"
            WHERE "{col}" = $1
              AND "onCallDutyPolicyId" IS NOT NULL
+             AND ($2::timestamptz IS NULL OR "createdAt" >= $2)
              AND "deletedAt" IS NULL"#,
         col = spec.triggered_by_col,
     );
     let ids: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(record_id)
+        .bind(since)
         .fetch_all(pool)
         .await
         .map_err(pg_err("record_on_call"))?;

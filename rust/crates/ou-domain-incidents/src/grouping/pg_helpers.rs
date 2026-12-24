@@ -1231,6 +1231,55 @@ pub const EPISODE_REOPENED_BY_NEW_ALERT: &str =
 /// allows, and only on OneUptime's own create (Node's `createReopen`).
 pub const GROUPING_RULE_REOPEN_KEY: &str = "isGroupingRuleReopen";
 
+/// The episode that a grouping rule reopened for the record that joined it, and when. `None` when
+/// it reopened none for it, or one that flaps, which tells nobody of it.
+pub(crate) async fn read_episode_reopened_for(
+    pool: &PgPool,
+    kind: EpisodeKind,
+    (project_id, record_id): (Uuid, Uuid),
+) -> Result<Option<(Uuid, DateTime<Utc>)>, DomainError> {
+    let meta = PgEpisodeMeta::for_kind(kind);
+    let (root_cause, is_flapping) = match kind {
+        EpisodeKind::Incident => (EPISODE_REOPENED_BY_NEW_INCIDENT, "FALSE"),
+        EpisodeKind::Alert => (
+            EPISODE_REOPENED_BY_NEW_ALERT,
+            r#"COALESCE(episode."isFlapping", FALSE)"#,
+        ),
+    };
+    // One that a later record joined first was reopened for that one.
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        r#"SELECT member."{ep_col}", reopen."startsAt"
+           FROM "{members}" member
+           JOIN "{episodes}" episode ON episode."_id" = member."{ep_col}"
+             AND episode."deletedAt" IS NULL
+           JOIN "{timeline}" reopen ON reopen."{ep_col}" = member."{ep_col}"
+             AND reopen."rootCause" = $3 AND reopen."deletedAt" IS NULL
+             AND reopen."startsAt" >= date_trunc('milliseconds', member."addedAt")
+           WHERE member."{rec_col}" = $1 AND member."projectId" = $2
+             AND member."matchedRuleId" IS NOT NULL AND member."deletedAt" IS NULL
+             AND NOT {is_flapping}
+             AND NOT EXISTS (
+                 SELECT 1 FROM "{members}" later
+                 WHERE later."{ep_col}" = member."{ep_col}"
+                   AND later."addedAt" > member."addedAt"
+                   AND later."addedAt" <= reopen."startsAt"
+             )
+           ORDER BY reopen."startsAt" DESC
+           LIMIT 1"#,
+        ep_col = meta.ep_col,
+        rec_col = meta.rec_col,
+        episodes = meta.ep_table,
+        members = meta.member_table,
+        timeline = meta.ep_timeline_table,
+    )))
+    .bind(record_id)
+    .bind(project_id)
+    .bind(root_cause)
+    .fetch_optional(pool)
+    .await
+    .map_err(pg_err("grouping"))
+}
+
 /// Reopens a resolved episode its grouping rule put a record in within its reopen window, as
 /// Node's `IncidentEpisodeService.reopenEpisode` and `AlertEpisodeService.reopenEpisode` did: a row
 /// of its state timeline in the project's created state, created through `service` as OneUptime's
@@ -1240,6 +1289,9 @@ pub const GROUPING_RULE_REOPEN_KEY: &str = "isGroupingRuleReopen";
 /// an alert episode's reopen is counted. An episode already in the created state (reopened another
 /// way since the rule found it) is left as it is. A failure is logged, as Node logged a failed
 /// step of grouping a record.
+///
+/// Says whether the episode is known to be open now: one that is not notifies nobody of the
+/// record that should have reopened it.
 pub(super) async fn reopen_episode(
     service: &PgService,
     pool: &PgPool,
@@ -1248,7 +1300,7 @@ pub(super) async fn reopen_episode(
     episode_id: Uuid,
     created_state_id: Uuid,
     notify_owners: bool,
-) {
+) -> bool {
     let (state_col, root_cause) = match meta.kind {
         EpisodeKind::Incident => ("incidentStateId", EPISODE_REOPENED_BY_NEW_INCIDENT),
         EpisodeKind::Alert => ("alertStateId", EPISODE_REOPENED_BY_NEW_ALERT),
@@ -1257,7 +1309,7 @@ pub(super) async fn reopen_episode(
         find_table(meta.ep_timeline_table),
         find_table(meta.ep_table),
     ) else {
-        return;
+        return false;
     };
     let latest_state: Result<Option<Option<Uuid>>, sqlx::Error> =
         sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -1291,11 +1343,11 @@ pub(super) async fn reopen_episode(
                 error = %error,
                 "an episode its grouping rule reopens could not be read"
             );
-            return;
+            return false;
         }
     };
     if latest_state == Some(created_state_id) {
-        return;
+        return true;
     }
 
     let row = PgRow::from_iter([
@@ -1315,7 +1367,7 @@ pub(super) async fn reopen_episode(
             error = %error,
             "an episode its grouping rule reopens could not be moved into its created state"
         );
-        return;
+        return false;
     }
 
     let mut cleared = PgRow::from_iter([
@@ -1341,4 +1393,5 @@ pub(super) async fn reopen_episode(
             "the resolved times of an episode its grouping rule reopened could not be cleared"
         );
     }
+    true
 }
