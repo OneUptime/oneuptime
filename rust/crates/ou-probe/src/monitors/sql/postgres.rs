@@ -2,8 +2,8 @@
 //! node-postgres (`SqlMonitor.runPostgresQuery`, `DatabaseMonitor.openPostgresSession`).
 
 use crate::monitors::sql::{
-    js_iso_string, json_cell, socket_error_message, tls_error_message, validator::runnable_query,
-    DbError, JsRow, RowsRead, SqlConnectionConfig,
+    js_iso_string, json_cell, socket_error, tls_error_message, validator::runnable_query, DbError,
+    JsRow, RowsRead, SqlConnectionConfig,
 };
 use chrono::DateTime;
 use futures::TryStreamExt;
@@ -47,7 +47,7 @@ pub(crate) async fn connect(
     };
     let connection = tokio::time::timeout(timeout, connecting)
         .await
-        .map_err(|_| DbError::new("Connection terminated due to connection timeout"))?
+        .map_err(|_| DbError::timed_out("Connection terminated due to connection timeout"))?
         .map_err(|error| {
             // Of several addresses, it tells of the last one that was tried.
             let addresses = (approved.unwrap_or_default().iter()).map(|&ip| (ip, port).into());
@@ -110,7 +110,7 @@ impl PgSession {
         match tokio::time::timeout(self.query_timeout, run).await {
             Ok(Ok(_)) => Ok(()),
             Ok(Err(error)) => Err(pg_error(error, &self.host, self.port)),
-            Err(_) => Err(DbError::new("Query read timeout")),
+            Err(_) => Err(DbError::timed_out("Query read timeout")),
         }
     }
 
@@ -134,7 +134,7 @@ impl PgSession {
         match tokio::time::timeout(self.query_timeout, read).await {
             Ok(Ok(read)) => read.map(|()| rows.into_rows()),
             Ok(Err(error)) => Err(pg_error(error, &self.host, self.port)),
-            Err(_) => Err(DbError::new("Query read timeout")),
+            Err(_) => Err(DbError::timed_out("Query read timeout")),
         }
     }
 
@@ -194,7 +194,7 @@ fn pg_error(error: sqlx::Error, host: &str, port: u16) -> DbError {
             code: error.code().map(|code| code.into_owned()),
             ..DbError::default()
         },
-        sqlx::Error::Io(error) => DbError::new(socket_error_message(&error, host, port)),
+        sqlx::Error::Io(error) => socket_error(&error, host, port),
         sqlx::Error::Tls(error) if error.to_string() == "server does not support TLS" => {
             DbError::new("The server does not support SSL connections")
         }

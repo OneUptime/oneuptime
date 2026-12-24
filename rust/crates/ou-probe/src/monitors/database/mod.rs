@@ -20,8 +20,8 @@ use crate::monitors::sql::mssql::{self, MsSqlSession};
 use crate::monitors::sql::mysql::{self, MySqlSession};
 use crate::monitors::sql::postgres::{self, PgSession};
 use crate::monitors::sql::{
-    is_js_space, is_timeout_message, js_string_to_number, js_template_string, DbError, JsRow,
-    SqlConnectionConfig, SqlDatabaseType,
+    is_js_space, js_string_to_number, js_template_string, DbError, JsRow, SqlConnectionConfig,
+    SqlDatabaseType,
 };
 use crate::monitors::step_limits::{can_retry, RETRY_PAUSE};
 use crate::unreadable;
@@ -62,10 +62,6 @@ const MYSQL_PERMISSION_ERRORS: [i64; 5] = [1044, 1142, 1143, 1227, 1370];
 /// `ER_BAD_FIELD_ERROR`, `ER_UNKNOWN_TABLE`, and `ER_PARSE_ERROR`: servers before 8.0.22
 /// spell SHOW REPLICA STATUS as SHOW SLAVE STATUS).
 const MYSQL_NOT_SUPPORTED_ERRORS: [i64; 4] = [1146, 1054, 1109, 1064];
-/// `ER_QUERY_TIMEOUT`: maximum statement execution time exceeded.
-const MYSQL_QUERY_TIMEOUT: i64 = 3024;
-/// PostgreSQL's SQLSTATE for a statement its `statement_timeout` cancelled.
-const POSTGRES_QUERY_CANCELED: &str = "57014";
 /// PostgreSQL's SQLSTATE for a missing grant.
 const POSTGRES_INSUFFICIENT_PRIVILEGE: &str = "42501";
 /// PostgreSQL's SQLSTATEs for what the server does not have: an undefined table, column,
@@ -175,8 +171,10 @@ pub(crate) async fn execute_database_monitor(
                 });
                 return Some(collection.into_response(attempts));
             }
-            Err(error) => connection.sanitize(&error),
+            Err(error) => error,
         };
+        let is_timeout = error.is_timeout();
+        let error = connection.sanitize(&error);
         let message = format!(
             "Database monitor error: {monitor_id} {}:{} - {error}",
             connection.host,
@@ -208,7 +206,7 @@ pub(crate) async fn execute_database_monitor(
             return None;
         }
         let mut response = offline_response(error.clone(), failed_after_ms);
-        response.is_timeout = Some(is_timeout_message(&error));
+        response.is_timeout = Some(is_timeout);
         response.total_attempts = Some(attempts.len() as u32);
         response.probe_attempts = Some(attempts);
         return Some(response);
@@ -564,10 +562,9 @@ fn describe_query_error(error: &DbError) -> String {
     }
 }
 
-/// `classifyQueryError`: a timeout by its words, then the driver's error code, then the
-/// message's other words.
+/// `classifyQueryError`: a timeout, then the driver's error code, then the message's words.
 fn classify_query_error(engine: SqlDatabaseType, error: &DbError, message: &str) -> Reason {
-    if is_timeout_message(message) {
+    if error.is_timeout() {
         return Reason::Timeout;
     }
     classify_by_error_code(engine, error).unwrap_or_else(|| classify_query_failure(message))
@@ -578,9 +575,6 @@ fn classify_query_error(engine: SqlDatabaseType, error: &DbError, message: &str)
 fn classify_by_error_code(engine: SqlDatabaseType, error: &DbError) -> Option<Reason> {
     match engine {
         SqlDatabaseType::MicrosoftSqlServer => {
-            if error.code.as_deref() == Some("ETIMEOUT") {
-                return Some(Reason::Timeout);
-            }
             // Every number SQL Server gave counts: the one that says "permission" comes
             // before the last for a DMV read (300 or 262, then 297).
             let numbers: Vec<i64> = error
@@ -603,9 +597,7 @@ fn classify_by_error_code(engine: SqlDatabaseType, error: &DbError) -> Option<Re
         }
         SqlDatabaseType::MySql => {
             let number = error.number?;
-            if number == MYSQL_QUERY_TIMEOUT {
-                Some(Reason::Timeout)
-            } else if MYSQL_PERMISSION_ERRORS.contains(&number) {
+            if MYSQL_PERMISSION_ERRORS.contains(&number) {
                 Some(Reason::MissingPermission)
             } else {
                 MYSQL_NOT_SUPPORTED_ERRORS
@@ -615,9 +607,7 @@ fn classify_by_error_code(engine: SqlDatabaseType, error: &DbError) -> Option<Re
         }
         SqlDatabaseType::PostgreSql => {
             let code = error.code.as_deref()?;
-            if code == POSTGRES_QUERY_CANCELED {
-                Some(Reason::Timeout)
-            } else if code == POSTGRES_INSUFFICIENT_PRIVILEGE {
+            if code == POSTGRES_INSUFFICIENT_PRIVILEGE {
                 Some(Reason::MissingPermission)
             } else {
                 POSTGRES_NOT_SUPPORTED
@@ -1982,7 +1972,19 @@ mod tests {
         };
         let none = DbError::default();
         for (engine, error, message, reason) in [
-            (PostgreSql, &none, "Query read timeout", Reason::Timeout),
+            (
+                PostgreSql,
+                &DbError::timed_out("Query read timeout"),
+                "Query read timeout",
+                Reason::Timeout,
+            ),
+            // A table called so is not one.
+            (
+                PostgreSql,
+                &coded("42P01"),
+                "relation \"timeouts\" does not exist",
+                Reason::NotSupportedByEngine,
+            ),
             (
                 SqlServer,
                 &coded("ETIMEOUT"),
