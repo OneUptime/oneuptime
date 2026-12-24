@@ -7,9 +7,9 @@
 //! [`crate::container_databases`].
 //!
 //! Uses ONE canonical set of lowercase collector statuses (`STATUS_CONNECTED`,
-//! `STATUS_DISCONNECTED`), `ReceivingCoverage` gap math over `"InstanceReceivingPeriod"`
-//! & `"InstanceIngestLossPeriod"`, and respects Node's exact auto-archive env vars
-//! and 30-day `manuallyRestoredAt` grace windows.
+//! `STATUS_DISCONNECTED`), counts silence in the time OneUptime was receiving
+//! (`ReceivingCoverage`), and respects Node's exact auto-archive env vars and 30-day
+//! `manuallyRestoredAt` grace windows.
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Timelike as _, Utc};
@@ -23,9 +23,9 @@ use ou_telemetry::discovery::cloud_app_resource::{
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::executors::support::failed;
+use ou_workers::receiving_coverage::ReceivingCoverage;
 use ou_workers::ExecutorDeps;
 use sqlx::types::Uuid;
-use sqlx::PgPool;
 use std::sync::Arc;
 
 /// Canonical lowercase collector status for reporting resources (`#14440` Finding 4).
@@ -54,12 +54,6 @@ const DEFAULT_APP_RETENTION_DAYS: i64 = 30;
 /// every five.
 const APP_PRUNE_MINUTES: u32 = 5;
 const PAGE_LIMIT: i64 = 500;
-
-// ReceivingCoverage constants matching `ReceivingGaps.ts` / `ou-monitor/src/receiving_coverage.rs`.
-const RECEIVING_GAP_THRESHOLD_MS: i64 = 90_000;
-const RECONNECT_GRACE_MS: i64 = 2 * 60_000;
-const OPEN_GAP_MAX_TRUST_MS: i64 = 60 * 60_000;
-const MAX_LOOKBACK_EXTENSION_MS: i64 = 30 * 24 * 60 * 60_000;
 
 /// Registers the upgraded liveness, auto-archive, and container DB discovery jobs on `registry`.
 pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &ExecutorDeps) {
@@ -115,127 +109,6 @@ impl DomainJobExecutor for LivenessSweepsExecutor {
             summary: format!("{}: processed {count} record(s).", spec.name),
         })
     }
-}
-
-// ============================================================================
-// Shared Downtime-Aware ReceivingCoverage Cutoff (`ReceivingGaps.ts`)
-// ============================================================================
-
-/// Walks backwards from `now` accumulating `required_receiving_minutes` of time
-/// during which OneUptime was actively receiving (skipping gaps recorded in
-/// `"InstanceReceivingPeriod"` and `"InstanceIngestLossPeriod"`).
-/// Fail-open: when no ledger rows exist, returns `now - required_receiving_minutes`.
-pub async fn compute_receiving_silence_cutoff(
-    pool: &PgPool,
-    required_receiving_minutes: i64,
-    now: DateTime<Utc>,
-) -> DateTime<Utc> {
-    let required_ms = required_receiving_minutes.max(1) * 60_000;
-    let now_ms = now.timestamp_millis();
-    let horizon = now - ChronoDuration::days(35);
-
-    let periods: Vec<(DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
-        r#"SELECT "startedAt", "lastReceivingAt"
-           FROM "InstanceReceivingPeriod"
-           WHERE "deletedAt" IS NULL
-             AND "lastReceivingAt" >= $1
-           ORDER BY "startedAt" ASC
-           LIMIT 10000"#,
-    )
-    .bind(horizon)
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
-
-    let losses: Vec<(DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
-        r#"SELECT "startedAt", "lastLostAt"
-           FROM "InstanceIngestLossPeriod"
-           WHERE "deletedAt" IS NULL
-             AND "lastLostAt" >= $1
-           ORDER BY "startedAt" ASC
-           LIMIT 10000"#,
-    )
-    .bind(horizon)
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
-
-    let mut raw_gaps: Vec<(i64, i64)> = Vec::new();
-    if !periods.is_empty() {
-        let mut merged: Vec<(i64, i64)> = Vec::new();
-        for (s, e) in periods {
-            let sm = s.timestamp_millis().min(now_ms);
-            let em = e.timestamp_millis().max(sm).min(now_ms);
-            if let Some(prev) = merged.last_mut() {
-                if sm - prev.1 <= RECEIVING_GAP_THRESHOLD_MS {
-                    prev.1 = prev.1.max(em);
-                    continue;
-                }
-            }
-            merged.push((sm, em));
-        }
-        for pair in merged.windows(2) {
-            let gap_start = pair[0].1;
-            let gap_end = (pair[1].0 + RECONNECT_GRACE_MS).min(now_ms);
-            if gap_end > gap_start {
-                raw_gaps.push((gap_start, gap_end));
-            }
-        }
-        if let Some(&(_, last_end)) = merged.last() {
-            if now_ms - last_end > RECEIVING_GAP_THRESHOLD_MS {
-                let open_end = now_ms.min(last_end + OPEN_GAP_MAX_TRUST_MS);
-                if open_end > last_end {
-                    raw_gaps.push((last_end, open_end));
-                }
-            }
-        }
-    }
-    for (s, e) in losses {
-        let sm = s.timestamp_millis().min(now_ms);
-        let em = e.timestamp_millis().max(sm).min(now_ms);
-        if em > sm {
-            raw_gaps.push((sm, em));
-        }
-    }
-
-    // Merge overlapping gaps.
-    raw_gaps.sort_unstable_by_key(|(s, _)| *s);
-    let mut gaps: Vec<(i64, i64)> = Vec::new();
-    for (s, e) in raw_gaps {
-        if let Some(prev) = gaps.last_mut() {
-            if s <= prev.1 {
-                prev.1 = prev.1.max(e);
-                continue;
-            }
-        }
-        gaps.push((s, e));
-    }
-
-    // Walk backwards from `now_ms`, subtracting gaps until we accumulate `required_ms`.
-    let floor_ms = now_ms - required_ms - MAX_LOOKBACK_EXTENSION_MS;
-    let mut remaining = required_ms;
-    let mut cursor = now_ms;
-    for &(gs, ge) in gaps.iter().rev() {
-        if ge <= floor_ms || gs >= cursor {
-            continue;
-        }
-        let clamped_ge = ge.min(cursor);
-        let clamped_gs = gs.max(floor_ms);
-        let receiving_after_gap = cursor - clamped_ge;
-        if receiving_after_gap >= remaining {
-            cursor -= remaining;
-            remaining = 0;
-            break;
-        }
-        remaining -= receiving_after_gap;
-        cursor = clamped_gs;
-    }
-    if remaining > 0 {
-        cursor = (cursor - remaining).max(floor_ms);
-    }
-
-    DateTime::from_timestamp_millis(cursor)
-        .unwrap_or_else(|| now - ChronoDuration::minutes(required_receiving_minutes))
 }
 
 fn read_positive_env_i64(deps: &ExecutorDeps, key: &str, default: i64) -> i64 {
@@ -294,12 +167,14 @@ pub async fn cleanup_stale_cloud_resources(
     let now = Utc::now();
     // A step that fails ends the run as failed once every step ran (#12930).
     let mut steps = Steps::default();
+    // While it cannot be read when OneUptime was receiving, nothing is called silent and the next
+    // run looks again (#17766).
+    let coverage = ReceivingCoverage::new(deps.pool.clone());
 
     // 1. Environments -> disconnected after 15 receiving minutes.
     let environments = async {
-        let env_cutoff =
-            compute_receiving_silence_cutoff(&deps.pool, DEFAULT_COLLECTOR_STALE_MINUTES, now)
-                .await;
+        let env_cutoff = coverage.get_silence_cutoff(DEFAULT_COLLECTOR_STALE_MINUTES, now);
+        let env_cutoff = env_cutoff.await.map_err(failed)?;
         let r1 = sqlx::query(
             r#"UPDATE "CloudResource"
            SET "otelCollectorStatus" = $1,
@@ -330,8 +205,8 @@ pub async fn cleanup_stale_cloud_resources(
             DEFAULT_CLOUD_RESOURCE_DISCONNECT_MINUTES,
         )
         .max(DEFAULT_COLLECTOR_STALE_MINUTES);
-        let res_cutoff =
-            compute_receiving_silence_cutoff(&deps.pool, res_disconnect_mins, now).await;
+        let res_cutoff = coverage.get_silence_cutoff(res_disconnect_mins, now);
+        let res_cutoff = res_cutoff.await.map_err(failed)?;
         let r2 = sqlx::query(
             r#"UPDATE "CloudResource"
            SET "otelCollectorStatus" = $1,
@@ -654,9 +529,9 @@ pub async fn cleanup_stale_rum_applications(
     if deadline.has_passed() {
         return Ok(0);
     }
-    let cutoff =
-        compute_receiving_silence_cutoff(&deps.pool, DEFAULT_COLLECTOR_STALE_MINUTES, Utc::now())
-            .await;
+    let coverage = ReceivingCoverage::new(deps.pool.clone());
+    let cutoff = coverage.get_silence_cutoff(DEFAULT_COLLECTOR_STALE_MINUTES, Utc::now());
+    let cutoff = cutoff.await.map_err(failed)?;
     let res = sqlx::query(
         r#"UPDATE "RumApplication"
            SET "otelCollectorStatus" = $1
@@ -680,6 +555,7 @@ mod tests {
     use ou_config::EnvSource;
     use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
     use ou_workers::execution::{DeadlineReason, JobDeadline};
+    use sqlx::PgPool;
 
     fn test_deps(pool: &PgPool, pairs: Vec<(&str, &str)>) -> ExecutorDeps {
         let service = PgService::new(
@@ -762,10 +638,11 @@ mod tests {
         tx.commit().await?;
 
         // Cutoff with gaps extends further back than 15 wall-clock minutes.
-        let cutoff_15 = compute_receiving_silence_cutoff(&pool, 15, now).await;
+        let coverage = ReceivingCoverage::new(pool.clone());
+        let cutoff_15 = coverage.get_silence_cutoff(15, now).await?;
         assert!(cutoff_15 < now - ChronoDuration::minutes(15));
         // Short required window satisfied before the most recent gap ends.
-        let cutoff_1 = compute_receiving_silence_cutoff(&pool, 1, now).await;
+        let cutoff_1 = coverage.get_silence_cutoff(1, now).await?;
         assert!(cutoff_1 <= now);
 
         // Env parsing helpers: positive, 0 (disables auto-archive), invalid fallback.

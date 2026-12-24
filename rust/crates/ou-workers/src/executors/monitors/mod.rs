@@ -95,10 +95,6 @@ pub(super) const EVENT_PROBE_STATUS_CHANGED_OWNER: &str =
 pub const PROBE_GRACE_NAMESPACE: &str = "probe-connection-status";
 pub(super) const PROBE_GRACE_MISSED_TICK_SECS: u64 = 120;
 pub(super) const PROBE_GRACE_COOLDOWN_SECS: u64 = 10 * 60;
-pub(super) const RECEIVING_GAP_THRESHOLD_MS: i64 = 90_000;
-pub(super) const RECEIVING_RECONNECT_GRACE_MS: i64 = 2 * 60 * 1_000;
-pub(super) const RECEIVING_OPEN_GAP_MAX_TRUST_MS: i64 = 60 * 60 * 1_000;
-pub(super) const RECEIVING_MAX_EXTENSION_MS: i64 = 24 * 60 * 60 * 1_000;
 
 /// The jobs of these domains that Node's catalog does not have.
 static JOBS_NODE_DID_NOT_HAVE: [JobSpec; 5] = [
