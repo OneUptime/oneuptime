@@ -1070,9 +1070,9 @@ pub fn is_yes(answer: &str) -> bool {
 /// `restore_clear_caches`.
 pub(super) fn clear_caches(r: &Restore<'_, '_>, console: &mut Console<'_>) {
     let env = &r.install.env;
-    let host = env.or("VALKEY_HOST", &env.or("REDIS_HOST", "valkey"));
+    let host = env.or("VALKEY_HOST", &env.or("REDIS_HOST", ""));
     let database = env.or("VALKEY_DB", &env.or("REDIS_DB", "0"));
-    if host != "valkey" && host != "redis" {
+    if !["", "valkey", "redis"].contains(&host.as_str()) {
         console.say(&format!("Valkey is at {host}, not in this Docker Compose, so the cached permissions were not cleared. They expire on their own within a day. To clear them sooner, delete from Valkey each key that starts with project-permissions-, and each user-<user id> key."));
         return;
     }
@@ -1092,6 +1092,11 @@ pub(super) fn clear_caches(r: &Restore<'_, '_>, console: &mut Console<'_>) {
         )
         .stdin(Input::Bytes(CLEAR_PERMISSION_CACHES.as_bytes().to_vec())),
     );
+    // Without a setting OneUptime has no Valkey, but one may still run from before an update.
+    if host.is_empty() && !cleared.succeeded() {
+        console.say("OneUptime runs without Valkey here, so the permissions it cached ended when it stopped.");
+        return;
+    }
     console.relay(&cleared.stderr);
     if cleared.succeeded() {
         let count = cleared.stdout.trim();
