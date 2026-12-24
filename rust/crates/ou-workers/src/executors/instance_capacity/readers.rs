@@ -11,12 +11,12 @@ use ou_admin::instance_capacity::{
     probe_near_limit_late_monitors, without_valkey, CapacityCheck, CapacityForecast,
     CapacityResult, CapacitySetting, CapacityState as AdminCapacityState, CapacityValkey,
     ClickhouseDiskReading, ClickhouseDiskSettings, ForecastBasis, Growth, PostgresDiskReading,
-    PostgresReading, ProbeReading, QueueJobsRunBy, QueueReading, ValkeyReading,
+    PostgresReading, ProbeReading, QueueJobsRunBy, ValkeyReading,
     CLICKHOUSE_DISK_NEAR_LIMIT_PERCENT, POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT,
     POSTGRES_DISK_NEAR_LIMIT_PERCENT, PROBE_BACKLOG_NEAR_LIMIT_PERCENT,
     VALKEY_MEMORY_NEAR_LIMIT_PERCENT,
 };
-use ou_admin::instance_capacity_read::queue_jobs_run_by;
+use ou_admin::instance_capacity_read::{queue_jobs_run_by, read_queue_waits};
 use ou_admin::pgbouncer_pools::{
     read_pgbouncer_pools_with_options, PGBOUNCER_READ_INTERVAL, PGBOUNCER_READ_TIMEOUT,
 };
@@ -268,54 +268,18 @@ pub(super) async fn read_queue_backlog_capacity(
     now: DateTime<Utc>,
     was_near_limit: bool,
 ) -> (CapacityEvaluation, Vec<CapacitySampleReading>) {
-    let queues_vec: Vec<String> = INSTANCE_CAPACITY_QUEUES
+    let readings = read_queue_waits(&deps.pool, now).await;
+    let samples = readings
         .iter()
-        .map(|s| (*s).to_string())
+        .filter_map(|reading| {
+            Some(CapacitySampleReading {
+                check: CapacityCheckKind::QueueBacklog.check_slug(),
+                scope: reading.queue.clone(),
+                value: reading.oldest_waiting_ms?,
+                limit: Some(QUEUE_DEFAULT_NEAR_MS),
+            })
+        })
         .collect();
-    let query_fut = sqlx::query(
-        r#"SELECT "queue",
-                  GREATEST(0.0, EXTRACT(EPOCH FROM ($1 - MIN("available_at")))::float8 * 1000.0) AS oldest_ms
-           FROM "ou_jobs"
-           WHERE "status" = 'queued'
-             AND "available_at" <= $1
-             AND "queue" = ANY($2::text[])
-           GROUP BY "queue""#,
-    )
-    .bind(now)
-    .bind(&queues_vec)
-    .fetch_all(&deps.pool);
-
-    let Ok(Ok(rows)) = tokio::time::timeout(READ_TIMEOUT, query_fut).await else {
-        let result = with_install_context(evaluate_queues(&[], false, was_near_limit), settings);
-        return (evaluation_from_result(result, true, now), Vec::new());
-    };
-
-    let mut wait_by_queue: HashMap<String, f64> = HashMap::new();
-    for row in rows {
-        if let (Ok(q), Ok(ms)) = (
-            row.try_get::<String, _>("queue"),
-            row.try_get::<f64, _>("oldest_ms"),
-        ) {
-            wait_by_queue.insert(q, ms.max(0.0));
-        }
-    }
-
-    let mut samples = Vec::with_capacity(INSTANCE_CAPACITY_QUEUES.len());
-    let mut readings = Vec::with_capacity(INSTANCE_CAPACITY_QUEUES.len());
-    for queue in INSTANCE_CAPACITY_QUEUES {
-        let wait_ms = wait_by_queue.get(queue).copied().unwrap_or(0.0);
-        samples.push(CapacitySampleReading {
-            check: CapacityCheckKind::QueueBacklog.check_slug(),
-            scope: queue.to_string(),
-            value: wait_ms,
-            limit: Some(QUEUE_DEFAULT_NEAR_MS),
-        });
-        readings.push(QueueReading {
-            queue: queue.to_string(),
-            oldest_waiting_ms: Some(wait_ms),
-        });
-    }
-
     let result = with_install_context(evaluate_queues(&readings, false, was_near_limit), settings);
     (evaluation_from_result(result, true, now), samples)
 }

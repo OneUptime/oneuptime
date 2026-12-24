@@ -7,6 +7,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
+use ou_admin::health_catalogue::catalogue;
+use ou_admin::health_findings::MONITORED_QUEUES;
 use ou_admin::scheduled_jobs::scheduled_job_findings;
 use ou_app::datastores::{blob_store_is_explicitly_configured, Datastores};
 use ou_app::edition::decide;
@@ -18,7 +20,7 @@ use ou_config::EnvSource;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_frontend_host::spa::ProductBranding;
-use ou_jobs::EnqueueJob;
+use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_runtime::StartupGate;
 use ou_workers::catalog::find_job_spec;
 use ou_workers::cron::WorkerJobContext;
@@ -29,7 +31,7 @@ use ou_workers::{
     BrandingSource, DriverSettings, PgQueueBackend, WorkerConfig, WorkerError, WorkerQueueBackend,
     WorkerRuntime, TELEMETRY_INSERT_BACKPRESSURE_KEY,
 };
-use serde_json::json;
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use tokio::io::copy_bidirectional;
 use tokio::net::{TcpListener, TcpStream};
@@ -37,8 +39,10 @@ use tokio::sync::watch;
 use uuid::Uuid;
 
 use crate::support::{
-    compose, composition, get, image, logged, mounted, Services, TestResult, LIMIT,
+    compose, composition, get, image, logged, master_admin_cookie, mounted, on_a_stack_of_its_own,
+    Services, TestResult, LIMIT,
 };
+use crate::without_valkey::{booted, health_that_finds, server};
 
 #[tokio::test]
 async fn the_background_jobs_work_node_s_queues_until_the_server_shuts_down() -> TestResult {
@@ -878,4 +882,92 @@ async fn waiting_workflows_are_requeued_idempotently_on_boot_and_blob_durability
     .await?;
     assert_eq!(queued_count, 1);
     Ok(())
+}
+
+/// OneUptime Health names each queue whose jobs wait, how long they have, and who should take
+/// them on this install: here the server that answers, whose own workers have stopped.
+#[test]
+fn health_names_the_queues_that_wait_and_who_should_take_their_jobs() -> TestResult {
+    on_a_stack_of_its_own(|| async {
+        let Some(services) = Services::start().await? else {
+            return Ok(());
+        };
+        let server = server(&services, "default", "all").await?;
+        let pool = &server.datastores.postgres;
+        let running = booted(&server).await?;
+        let routes = running.router();
+        let cookie = master_admin_cookie(pool, &server.env).await?;
+        server.gate.begin_shutdown();
+        running.drain_background_tasks(Duration::from_secs(5)).await;
+        sqlx::query(
+            r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "available_at")
+               VALUES ('WorkerCritical', '{}', 'queued', NOW() - INTERVAL '20 minutes'),
+                      ('incoming-email', '{}', 'queued', NOW() - INTERVAL '90 minutes')"#,
+        )
+        .execute(pool)
+        .await?;
+        let said = |health: &Value, id: &str| -> Option<[String; 3]> {
+            let finding = health["findings"]
+                .as_array()?
+                .iter()
+                .find(|finding| finding["id"] == id)?;
+            Some(
+                ["level", "sentence", "fixSentence"]
+                    .map(|key| finding[key].as_str().unwrap_or_default().to_string()),
+            )
+        };
+
+        let health = health_that_finds(&routes, &cookie, &["no-queue-workers"]).await?;
+        let [level, sentence, fix] =
+            said(&health, "no-queue-workers").ok_or("no finding of the queues' workers")?;
+        assert_eq!(level, "fix");
+        assert!(
+            sentence.starts_with(
+                "No server takes jobs from these queues: WorkerCritical, WorkerNotifications, Worker, RecordCreatedFollowUp, MonitorIngest"
+            ) && sentence
+                .ends_with(". On-call paging, escalations and heartbeat checks are not running."),
+            "{sentence}"
+        );
+        assert_eq!(fix, catalogue().word("noQueueWorkersFix.worksHere"));
+
+        // Workers take the jobs again, and are behind.
+        PgJobQueue::new(pool.clone())
+            .heartbeat_queue_workers(
+                &MONITORED_QUEUES,
+                "another-worker",
+                None,
+                Duration::from_secs(90),
+            )
+            .await?;
+        let behind = [
+            "queue-backlog-WorkerCritical",
+            "queue-backlog-MonitorIngest",
+        ];
+        let health = health_that_finds(&routes, &cookie, &behind).await?;
+        assert_eq!(said(&health, "no-queue-workers"), None);
+        // The PostgreSQL all tests share may be near its limit just now.
+        let first = if said(&health, "postgres-connections").is_some() {
+            "queueBacklogFix.postgresFirst"
+        } else {
+            "queueBacklogFix.worksHere"
+        };
+        for (id, level, sentence) in [
+            (
+                behind[0],
+                "warn",
+                "The oldest job in the WorkerCritical queue has waited 20 minutes (",
+            ),
+            (
+                behind[1],
+                "fix",
+                "The oldest job in the MonitorIngest queue has waited 1 hour (",
+            ),
+        ] {
+            let [said_level, said_sentence, fix] = said(&health, id).ok_or(id)?;
+            assert_eq!(said_level, level, "{id}");
+            assert!(said_sentence.starts_with(sentence), "{said_sentence}");
+            assert_eq!(fix, catalogue().word(first), "{id}");
+        }
+        Ok(())
+    })
 }
