@@ -39,7 +39,8 @@ async fn a_backup_restores_with_its_data() -> TestResult {
     let server = ch.server();
     execute_admin(
         db.url(),
-        "CREATE TABLE \"Project\" (id int); INSERT INTO \"Project\" VALUES (1), (2)",
+        "CREATE TABLE \"Project\" (id int); INSERT INTO \"Project\" VALUES (1), (2); \
+         CREATE TABLE ou_jobs (id int); INSERT INTO ou_jobs VALUES (1)",
     )
     .await?;
     for statement in [
@@ -108,6 +109,8 @@ async fn a_backup_restores_with_its_data() -> TestResult {
         db.url(),
         "SELECT string_agg(id::text, ',' ORDER BY id) FROM \"Project\"",
     );
+    // The queue is there, without the job that waited (#17692).
+    let waiting = psql(&tools, db.url(), "SELECT count(*) FROM ou_jobs");
     let monitors = server
         .execute(&format!("SELECT count() FROM `{d}`.`Monitor`"))
         .await?;
@@ -134,8 +137,13 @@ async fn a_backup_restores_with_its_data() -> TestResult {
     }
     assert_eq!(code, 0, "{}{}", terminal.said(), terminal.warned());
     assert_eq!(
-        (projects.as_str(), monitors.trim(), kept.as_str()),
-        ("1,2", "2", "1")
+        (
+            projects.as_str(),
+            waiting.as_str(),
+            monitors.trim(),
+            kept.as_str()
+        ),
+        ("1,2", "0", "2", "1")
     );
     assert!(terminal.said().contains("Restored 2 tables into "));
     Ok(())
