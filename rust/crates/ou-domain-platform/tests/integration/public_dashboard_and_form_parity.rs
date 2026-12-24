@@ -1721,8 +1721,8 @@ async fn public_dashboard_retention_attribute_allowlist_error_propagation_and_ta
         result_kind: "Table".to_string(),
         result: json!({
             "columns": [
-                { "name": "host", "type": "string" },
-                { "name": "latency", "type": "number" }
+                { "key": "host", "title": "host", "type": "Text" },
+                { "key": "latency", "title": "latency", "type": "Number" }
             ],
             "rows": [
                 { "host": "node10", "latency": 12.0 },
@@ -1730,7 +1730,8 @@ async fn public_dashboard_retention_attribute_allowlist_error_propagation_and_ta
                 { "host": "node1", "latency": 30.0 },
                 { "host": "z-missing", "latency": null }
             ]
-        }),
+        })
+        .into(),
         narrowed_service_ids: None,
         narrowed_series_labels: None,
     }));

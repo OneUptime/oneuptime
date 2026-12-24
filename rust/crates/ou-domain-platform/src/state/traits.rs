@@ -9,6 +9,7 @@ use crate::topology::{
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_config::js_json::JsValue;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::hooks::create_limit::CreateLimit;
 use serde::{Deserialize, Serialize};
@@ -28,8 +29,9 @@ pub struct DataSourceQueryResult {
     /// `"TimeSeries"` or `"Table"`.
     pub result_kind: String,
     /// Returned `AggregatedResult` (`{ data, truncated }`) for `TimeSeries`, or
-    /// `DataSourceTableResult` (`{ columns, rows, truncated }`) for `Table`.
-    pub result: Value,
+    /// `DataSourceTableResult` (`{ columns, rows, truncated }`) for `Table`. The labels of a
+    /// series keep their order, as a chart names the series by them.
+    pub result: JsValue,
     /// Applied service narrowing IDs (if any).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub narrowed_service_ids: Option<Vec<String>>,

@@ -2,7 +2,9 @@
 //! and resource-list route handlers.
 
 use super::*;
+use crate::security_data::{promql_did_not_run, QueryAnswer};
 use ou_analytics_api::scope::SnappedWindowCache;
+use ou_config::js_json::{js_to_string, JsObject, JsValue};
 use ou_db_ch::build_bucket_timestamp_select_statement;
 use ou_model_hooks::metric_name::stored_metric_name;
 
@@ -414,7 +416,7 @@ pub(in super::super) async fn dashboard_promql_query(
     headers: RequestHeaders,
     Path(dashboard_id): Path<String>,
     Json(body): Json<Value>,
-) -> Result<Json<Value>, PlatformError> {
+) -> Result<Json<QueryAnswer>, PlatformError> {
     limit_public_dashboard(
         &state,
         &headers,
@@ -525,10 +527,7 @@ pub(in super::super) async fn dashboard_promql_query(
         ));
     }
 
-    let range_secs = (end_date - start_date).num_seconds().max(60) as u64;
-    let step_secs = (range_secs / 250).max(1);
-
-    let mut result = state
+    let answer = state
         .data_source_executor
         .execute_query(DataSourceQueryRequest {
             project_id: &dash.project_id,
@@ -537,26 +536,31 @@ pub(in super::super) async fn dashboard_promql_query(
             result_kind,
             start_date,
             end_date,
-            step_in_seconds: Some(step_secs),
+            step_in_seconds: None,
             service_ids: None,
             excluded_service_ids: None,
             series_labels: None,
         })
         .await
-        .map_err(PlatformError::BadData)?;
-    if result.result_kind.eq_ignore_ascii_case("Table") {
+        .map_err(|why| promql_did_not_run(&why))?;
+    let JsValue::Object(result) = answer.result else {
+        return Err(PlatformError::Storage(
+            "The query of a dashboard's widget has no answer.".to_string(),
+        ));
+    };
+    let result = if answer.result_kind.eq_ignore_ascii_case("Table") {
         let widget_args = find_drawn_component_arguments(&drawn_view_config, component_id);
         let requested_sort = body
             .get(DASHBOARD_WIDGET_SORT_REQUEST_FIELD)
             .or_else(|| body.get("sort"));
-        shape_data_source_table_result(&mut result.result, widget_args, requested_sort);
+        shape_data_source_table_result(result, widget_args, requested_sort)
     } else {
-        shape_promql_time_series_result(&mut result.result, widget_component_type, query_legend);
-    }
-    Ok(Json(json!({
-        "resultKind": result.result_kind,
-        "result": result.result,
-    })))
+        shape_promql_time_series_result(result, widget_component_type, query_legend)
+    };
+    Ok(Json(QueryAnswer {
+        result_kind: answer.result_kind,
+        result: JsValue::Object(result),
+    }))
 }
 
 pub(in super::super) async fn dashboard_master_password(
@@ -938,15 +942,6 @@ pub(in super::super) fn compare_natural_ci(a: &str, b: &str) -> Ordering {
     (ab.len() - i).cmp(&(bb.len() - j))
 }
 
-pub(in super::super) fn cell_as_sort_text(val: &Value) -> String {
-    match val {
-        Value::String(s) => s.clone(),
-        Value::Number(n) => n.to_string(),
-        Value::Bool(b) => b.to_string(),
-        other => other.to_string(),
-    }
-}
-
 pub(in super::super) fn parse_positive_max_rows(value: Option<&Value>) -> Option<usize> {
     let raw = value?;
     let n = match raw {
@@ -963,85 +958,48 @@ pub(in super::super) fn parse_positive_max_rows(value: Option<&Value>) -> Option
 /// Applies Node's `PublicDashboardPromQLPolicy.shapeTable` (`sortDataSourceTableRows`
 /// then `capDataSourceTableRows`) to a `DataSourceTable` answer.
 pub(in super::super) fn shape_data_source_table_result(
-    result: &mut Value,
+    mut result: JsObject,
     widget_args: Option<&Map<String, Value>>,
     requested_sort: Option<&Value>,
-) {
-    let Some(obj) = result.as_object_mut() else {
-        return;
+) -> JsObject {
+    let columns = result.get("columns").and_then(JsValue::as_array);
+    let columns = columns.unwrap_or_default();
+    let of_a_column = |choice: Option<&Value>| {
+        let choice = parse_data_source_sort_choice(choice)?;
+        let mut keys = columns.iter().map(|column| &column["key"]);
+        keys.any(|key| *key == choice.0.as_str()).then_some(choice)
     };
-    let column_keys: BTreeSet<String> = obj
-        .get("columns")
-        .and_then(Value::as_array)
-        .map(|cols| {
-            cols.iter()
-                .filter_map(|c| {
-                    c.get("key")
-                        .or_else(|| c.get("name"))
-                        .and_then(Value::as_str)
-                        .or_else(|| c.as_str())
-                        .map(String::from)
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let own_sort = widget_args.and_then(|args| args.get("sort"));
+    let sort = of_a_column(requested_sort).or_else(|| of_a_column(own_sort));
 
-    let has_col = |choice: &Option<(String, bool)>| -> bool {
-        choice
-            .as_ref()
-            .is_some_and(|(col, _)| column_keys.contains(col))
-    };
-
-    let requested = parse_data_source_sort_choice(requested_sort);
-    let own = parse_data_source_sort_choice(widget_args.and_then(|args| args.get("sort")));
-    let chosen_sort = if has_col(&requested) {
-        requested
-    } else if has_col(&own) {
-        own
-    } else {
-        None
-    };
-
-    let Some(rows) = obj.get_mut("rows").and_then(Value::as_array_mut) else {
-        return;
-    };
-
-    if let Some((column, descending)) = chosen_sort {
-        rows.sort_by(|a, b| {
-            let av = a.get(&column);
-            let bv = b.get(&column);
-            let a_missing = matches!(av, None | Some(Value::Null))
-                || matches!(av, Some(Value::String(s)) if s.is_empty());
-            let b_missing = matches!(bv, None | Some(Value::Null))
-                || matches!(bv, Some(Value::String(s)) if s.is_empty());
-            match (a_missing, b_missing) {
-                (true, true) => return Ordering::Equal,
-                (true, false) => return Ordering::Greater,
-                (false, true) => return Ordering::Less,
-                (false, false) => {}
-            }
-            let (Some(av), Some(bv)) = (av, bv) else {
-                return Ordering::Equal;
-            };
-            let base = match (av.as_f64(), bv.as_f64()) {
-                (Some(an), Some(bn)) if an.is_finite() && bn.is_finite() => an.total_cmp(&bn),
-                _ => compare_natural_ci(&cell_as_sort_text(av), &cell_as_sort_text(bv)),
-            };
-            if descending {
-                base.reverse()
-            } else {
-                base
-            }
-        });
-    }
-
-    if let Some(max_rows) =
-        parse_positive_max_rows(widget_args.and_then(|args| args.get("maxRows")))
-    {
-        if rows.len() > max_rows {
+    if let Some(JsValue::Array(mut rows)) = result.take("rows") {
+        if let Some((column, descending)) = sort {
+            rows.sort_by(|a, b| {
+                let (a, b) = (&a[column.as_str()], &b[column.as_str()]);
+                let is_empty = |cell: &JsValue| cell.is_null() || *cell == "";
+                if is_empty(a) || is_empty(b) {
+                    return is_empty(a).cmp(&is_empty(b));
+                }
+                let order = match (a, b) {
+                    (JsValue::Number(a), JsValue::Number(b)) => {
+                        a.partial_cmp(b).unwrap_or(Ordering::Equal)
+                    }
+                    _ => compare_natural_ci(&js_to_string(a), &js_to_string(b)),
+                };
+                if descending {
+                    order.reverse()
+                } else {
+                    order
+                }
+            });
+        }
+        let max_rows = widget_args.and_then(|args| args.get("maxRows"));
+        if let Some(max_rows) = parse_positive_max_rows(max_rows) {
             rows.truncate(max_rows);
         }
+        result.insert("rows".to_string(), JsValue::Array(rows));
     }
+    result
 }
 
 #[cfg(test)]
@@ -1110,11 +1068,6 @@ mod tests {
         assert_eq!(compare_natural_ci("Host", "host-1"), Ordering::Less);
         assert_eq!(compare_natural_ci("abc", "abc"), Ordering::Equal);
 
-        assert_eq!(cell_as_sort_text(&json!("x")), "x");
-        assert_eq!(cell_as_sort_text(&json!(42)), "42");
-        assert_eq!(cell_as_sort_text(&json!(true)), "true");
-        assert_eq!(cell_as_sort_text(&json!([1])), "[1]");
-
         assert_eq!(parse_positive_max_rows(None), None);
         assert_eq!(parse_positive_max_rows(Some(&json!(0))), None);
         assert_eq!(parse_positive_max_rows(Some(&json!(-5))), None);
@@ -1123,36 +1076,50 @@ mod tests {
         assert_eq!(parse_positive_max_rows(Some(&json!(3.9))), Some(3));
         assert_eq!(parse_positive_max_rows(Some(&json!(" 2 "))), Some(2));
 
-        let mut non_obj = json!(123);
-        shape_data_source_table_result(&mut non_obj, None, None);
-        let mut no_rows = json!({"columns": ["name"]});
-        shape_data_source_table_result(&mut no_rows, None, None);
-
-        let args = json!({"sort": "name:asc", "maxRows": 3})
-            .as_object()
-            .cloned();
-        let mut tbl = json!({
-            "columns": ["name", {"name": "score"}, {"key": "flag"}],
-            "rows": [
-                {"name": "", "score": 10, "flag": true},
-                {"name": "node-10", "score": 2, "flag": false},
-                {"name": "node-2", "score": 20, "flag": true},
-                {"name": null, "score": 5, "flag": false}
-            ]
-        });
-        shape_data_source_table_result(&mut tbl, args.as_ref(), Some(&json!("unknown:asc")));
-        assert_eq!(tbl["rows"].as_array().map(Vec::len), Some(3));
-        assert_eq!(tbl["rows"][0]["name"], json!("node-2"));
-        assert_eq!(tbl["rows"][1]["name"], json!("node-10"));
-
-        let mut num_tbl = json!({
-            "columns": ["score"],
-            "rows": [{"score": 1}, {"score": 10}, {"score": null}]
-        });
-        shape_data_source_table_result(&mut num_tbl, None, Some(&json!("score:desc")));
-        assert_eq!(num_tbl["rows"][0]["score"], json!(10));
-        assert_eq!(num_tbl["rows"][1]["score"], json!(1));
-        assert_eq!(num_tbl["rows"][2]["score"], Value::Null);
+        let table = |rows: Value, args: Option<Value>, asked: Option<Value>| {
+            let columns = ["name", "score", "flag"].map(|key| json!({ "key": key, "title": key }));
+            let table = json!({ "columns": columns, "rows": rows, "truncated": true });
+            let args = args.as_ref().and_then(Value::as_object);
+            let table = table.as_object().cloned().unwrap_or_default().into();
+            let table = shape_data_source_table_result(table, args, asked.as_ref());
+            assert_eq!(table.keys(), ["columns", "rows", "truncated"]);
+            let shown = table.get("rows").and_then(JsValue::as_array);
+            let names = shown
+                .into_iter()
+                .flatten()
+                .map(|row| js_to_string(&row["name"]));
+            names.collect::<Vec<_>>().join(" ")
+        };
+        let rows = json!([
+            {"name": "", "score": 10, "flag": true},
+            {"name": "node-10", "score": 2, "flag": false},
+            {"name": "node-2", "score": 20, "flag": true},
+            {"name": "Node-1", "score": null, "flag": false}
+        ]);
+        for (args, asked, names) in [
+            (json!({}), None, " node-10 node-2 Node-1"),
+            (json!({ "maxRows": 2 }), None, " node-10"),
+            // The visitor's sort when it names a column, else the widget's own.
+            (
+                json!({ "sort": "name:asc", "maxRows": 3 }),
+                Some("unknown:asc"),
+                "Node-1 node-2 node-10",
+            ),
+            (
+                json!({ "sort": "name:asc" }),
+                Some("name:desc"),
+                "node-10 node-2 Node-1 ",
+            ),
+            (json!({}), Some("score:desc"), "node-2  node-10 Node-1"),
+            (json!({}), Some("score:asc"), "node-10  node-2 Node-1"),
+            (json!({}), Some("flag:asc"), "node-10 Node-1  node-2"),
+        ] {
+            let asked = asked.map(|asked| json!(asked));
+            let shown = table(rows.clone(), Some(args.clone()), asked.clone());
+            assert_eq!(shown, names, "{args} {asked:?}");
+        }
+        assert_eq!(table(Value::Null, None, None), "");
+        assert!(shape_data_source_table_result(JsObject::new(), None, None).is_empty());
     }
 
     #[tokio::test]

@@ -1,21 +1,14 @@
-use super::sql_engines::{
-    build_mysql_connect_options, mssql_cell_to_json, mysql_cell_to_json, pg_row_to_json,
-    sanitize_sql_error,
-};
+use super::sql_engines::{build_mysql_connect_options, sanitize_sql_error};
 use super::sql_safety_and_net::*;
 use super::*;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use chrono::{NaiveDate, NaiveTime, TimeZone, Utc};
+use chrono::{DateTime, TimeZone, Utc};
 use ou_config::EnvSource;
 use ou_database_agent::statements::SqlReadOnlyDialect;
 use ou_http_kit::ssrf::AllowlistEntry;
 use sqlx::mysql::MySqlSslMode;
 use std::net::IpAddr;
-use tiberius::numeric::Numeric;
-use tiberius::time::{Date, DateTime, DateTime2, DateTimeOffset, SmallDateTime, Time};
-use tiberius::xml::XmlData;
-use tiberius::ColumnData;
 
 #[tokio::test]
 async fn the_next_address_is_tried_only_where_nothing_answered(
@@ -134,8 +127,17 @@ fn macro_replacements_preserve_longer_tokens() {
         );
         assert_eq!(
             prom,
-            "rate(http_requests_total[120s]) + avg_over_time(x[30s])"
+            "rate(http_requests_total[60s]) + avg_over_time(x[30s])"
         );
+        // A step of its own is no shorter than a metric is read.
+        for (step, filled) in [
+            (1, "15s 15000 60s 60000 3600s 3600 3600000 $__range_x"),
+            (300, "300s 300000 315s 315000 3600s 3600 3600000 $__range_x"),
+        ] {
+            let query = "$__interval ${__interval_ms} ${__rate_interval} $__rate_interval_ms \
+                         $__range $__range_s ${__range_ms} $__range_x";
+            assert_eq!(apply_grafana_interval_macros(query, s, e, step), filled);
+        }
     }
 }
 
@@ -456,7 +458,7 @@ async fn live_postgres_query_supports_show_and_explain_and_blocks_file_read(
             )
             .await;
         match refused {
-            None => assert_eq!(read?.result["rows"].as_array().map(Vec::len), Some(rows)),
+            None => assert_eq!(read?.result["rows"].as_array().map(<[_]>::len), Some(rows)),
             Some(words) => assert!(read.err().is_some_and(|said| said.contains(words))),
         }
     }
@@ -464,7 +466,7 @@ async fn live_postgres_query_supports_show_and_explain_and_blocks_file_read(
 }
 
 #[test]
-fn sql_safety_and_shapers_cover_all_prom_loki_es_rest_and_header_branches(
+fn the_host_the_headers_the_times_and_the_errors_of_a_data_source(
 ) -> Result<(), Box<dyn std::error::Error>> {
     // database_host_port variants
     let ds = |ep: &str, host: Option<&str>, port: Option<u16>| DataSourceRecord {
@@ -531,8 +533,13 @@ fn sql_safety_and_shapers_cover_all_prom_loki_es_rest_and_header_branches(
         build_url_with_query("http://a.test/", "/v1/q", &[("k", "v 1".into())]),
         "http://a.test/v1/q?k=v+1"
     );
-    assert!(ensure_http_ok(200, b"ok", "Prom").is_ok());
-    assert!(ensure_http_ok(500, b"boom", "Prom").is_err());
+    assert!(ensure_http_ok(&bearer_ds, 200, b"ok", "Prom").is_ok());
+    // It is quoted without what the data source is connected to with.
+    let refused = ensure_http_ok(&bearer_ds, 500, b" no tok123 of acme here ", "Prom");
+    assert_eq!(
+        refused.err().as_deref(),
+        Some("Prom returned HTTP 500: no [REDACTED] of [REDACTED] here")
+    );
     let t0 = Utc
         .with_ymd_and_hms(2026, 6, 1, 10, 0, 0)
         .single()
@@ -544,141 +551,20 @@ fn sql_safety_and_shapers_cover_all_prom_loki_es_rest_and_header_branches(
         to_unix_nanoseconds(t0),
         (i128::from(t0.timestamp_millis()) * 1_000_000).to_string()
     );
-    assert!(default_step_in_seconds(t0, t0 + chrono::Duration::hours(2)) >= 1);
-
-    // Prometheus envelope & range/instant shapers
-    assert!(assert_prometheus_success(&serde_json::json!("bad")).is_err());
-    assert!(
-        assert_prometheus_success(&serde_json::json!({"status": "error", "error": "bad ql"}))
-            .is_err()
-    );
-    assert!(assert_prometheus_success(&serde_json::json!({"status": "weird"})).is_err());
-    assert!(assert_prometheus_success(&serde_json::json!({"status": "success"})).is_err());
-
-    let matrix_data = serde_json::json!({
-        "resultType": "matrix",
-        "result": [
-            { "metric": { "__name__": "up", "env": "prod" }, "values": [[1700000000, "1"], [1700000060, "2"]] },
-            { "metric": { "__name__": "only_name" }, "values": [[1700000000, "3"]] }
-        ]
-    });
-    let dm = matrix_data.as_object().ok_or("obj")?;
-    let range_res = parse_prometheus_range_series(dm, None, 1, 10)?;
-    assert_eq!(range_res["truncated"], serde_json::json!(true));
-    assert_eq!(range_res["data"].as_array().map(Vec::len), Some(2));
-    let filt = serde_json::json!({"env": "prod"}).as_object().cloned();
-    let range_filt = parse_prometheus_range_series(dm, filt.as_ref(), 10, 1)?;
-    assert_eq!(range_filt["truncated"], serde_json::json!(true));
-    let tbl_mat = parse_prometheus_instant_table(dm, None, 2)?;
-    assert_eq!(tbl_mat["rows"].as_array().map(Vec::len), Some(2));
-
-    let vec_data = serde_json::json!({
-        "resultType": "vector",
-        "result": [{ "metric": { "__name__": "up" }, "value": [1700000000, "1"] }]
-    });
-    let dv = vec_data.as_object().ok_or("obj")?;
-    assert_eq!(
-        parse_prometheus_range_series(dv, None, 10, 10)?["data"]
-            .as_array()
-            .map(Vec::len),
-        Some(1)
+    // About 250 points, of ten seconds to a day.
+    for (seconds, step) in [(0, 10), (2_501, 11), (7_200, 29), (86_400_000, 86_400)] {
+        let end = t0 + chrono::Duration::seconds(seconds);
+        assert_eq!(default_step_in_seconds(t0, end), step, "{seconds}");
+    }
+    let times = apply_elasticsearch_time_macros(
+        "$__startTime $__endTime $__startTimeMs $__rangeSeconds",
+        t0,
+        t1,
     );
     assert_eq!(
-        parse_prometheus_instant_table(dv, None, 10)?["rows"]
-            .as_array()
-            .map(Vec::len),
-        Some(1)
+        times,
+        "2026-06-01T10:00:00.000Z 2026-06-01T10:00:00.500Z 1780308000000 0"
     );
-
-    let scalar_data = serde_json::json!({ "resultType": "scalar", "result": [1700000000, "42"] });
-    let ds_sc = scalar_data.as_object().ok_or("obj")?;
-    assert_eq!(
-        parse_prometheus_range_series(ds_sc, None, 10, 10)?["data"]
-            .as_array()
-            .map(Vec::len),
-        Some(1)
-    );
-    assert_eq!(
-        parse_prometheus_instant_table(ds_sc, None, 10)?["rows"]
-            .as_array()
-            .map(Vec::len),
-        Some(1)
-    );
-
-    let bad_rt = serde_json::json!({ "resultType": "string", "result": [] });
-    let d_bad = bad_rt.as_object().ok_or("obj")?;
-    assert!(parse_prometheus_range_series(d_bad, None, 10, 10).is_err());
-    assert!(parse_prometheus_instant_table(d_bad, None, 10).is_err());
-
-    // Loki streams table
-    let loki_data = serde_json::json!({
-        "result": [{
-            "stream": { "app": "api", "line": "ignored" },
-            "values": [["1700000000000000000", "GET /health 200"]]
-        }]
-    });
-    let loki_tbl = parse_loki_streams_table(loki_data.as_object().ok_or("obj")?, 10)?;
-    assert_eq!(loki_tbl["rows"][0]["app"], serde_json::json!("api"));
-    assert_eq!(
-        loki_tbl["rows"][0]["line"],
-        serde_json::json!("GET /health 200")
-    );
-
-    // Elasticsearch table & nested terms + date_histogram time series
-    let es_hits = serde_json::json!({
-        "hits": { "hits": [{ "_source": { "host": "h1", "status": 200 } }] }
-    });
-    assert_eq!(
-        parse_elasticsearch_table(&es_hits, 10)["rows"]
-            .as_array()
-            .map(Vec::len),
-        Some(1)
-    );
-    let es_aggs = serde_json::json!({
-        "aggregations": {
-            "by_svc": {
-                "buckets": [{
-                    "key": "checkout",
-                    "over_time": {
-                        "buckets": [
-                            { "key_as_string": "2026-06-01T10:00:00Z", "key": 1780308000000_i64, "doc_count": 5, "avg_lat": { "value": 12.5 } },
-                            { "key_as_string": "2026-06-01T10:05:00Z", "key": 1780308300000_i64, "doc_count": 7 }
-                        ]
-                    }
-                }]
-            }
-        }
-    });
-    let es_ts = parse_elasticsearch_time_series(&es_aggs, 10, 10)?;
-    assert_eq!(es_ts["data"].as_array().map(Vec::len), Some(2));
-    assert_eq!(es_ts["data"][0]["value"], serde_json::json!(12.5));
-    assert_eq!(es_ts["data"][1]["value"], serde_json::json!(7.0));
-    assert!(parse_elasticsearch_time_series(&serde_json::json!({}), 10, 10).is_err());
-
-    // traverse_json_path & JSON row shapers
-    let doc = serde_json::json!({ "data": { "items": [{ "x": 1 }] }, "scalar": 5 });
-    assert_eq!(
-        traverse_json_path(&doc, "data.items.0.x")?,
-        &serde_json::json!(1)
-    );
-    assert!(traverse_json_path(&doc, "data.missing").is_err());
-    assert!(traverse_json_path(&doc, "data.items.abc").is_err());
-    assert!(traverse_json_path(&doc, "data.items.99").is_err());
-    assert!(traverse_json_path(&doc, "scalar.sub").is_err());
-
-    let scalar_tbl = shape_json_rows_to_table(&[serde_json::json!(1), serde_json::json!(2)], 1);
-    assert_eq!(scalar_tbl["truncated"], serde_json::json!(true));
-    assert_eq!(scalar_tbl["rows"][0]["value"], serde_json::json!(1));
-
-    let ts_rows = vec![
-        serde_json::json!({ "created_at": "2026-06-01 10:00:00", "count": "9.5", "svc": "api", "region": "us" }),
-        serde_json::json!({ "ts": 1700000000, "total": 4, "svc": "web" }),
-        serde_json::json!({ "ts": 1700000000000_i64, "val": 8 }),
-        serde_json::json!({ "ts": "2026-06-01 10:00:00.250", "metric": 3 }),
-    ];
-    let shaped_ts =
-        shape_json_rows_to_time_series(&ts_rows, None, None, Some("svc"), &["region".into()], 10)?;
-    assert_eq!(shaped_ts["data"].as_array().map(Vec::len), Some(4));
 
     // decrypt_custom_headers (plain, stringified, {_type: "Encrypted"})
     let dec = |s: String| s.replace("enc:", "");
@@ -707,7 +593,7 @@ fn sql_safety_and_shapers_cover_all_prom_loki_es_rest_and_header_branches(
         Some("v")
     );
 
-    // sanitize_sql_error, mysql_cell_to_json, and mssql_cell_to_json
+    // sanitize_sql_error
     let mut err_src = ds("", Some("secret-host"), Some(3306));
     err_src.username = Some("secret-user".into());
     err_src.password = Some("secret-pass".into());
@@ -718,74 +604,6 @@ fn sql_safety_and_shapers_cover_all_prom_loki_es_rest_and_header_branches(
     );
     assert!(!sanitized.contains("secret-"));
 
-    assert_eq!(mysql_cell_to_json("INT", None), serde_json::Value::Null);
-    assert_eq!(
-        mysql_cell_to_json("INT", Some(b"42")),
-        serde_json::json!(42.0)
-    );
-    assert!(mysql_cell_to_json("DATE", Some(b"2026-06-01"))
-        .as_str()
-        .is_some_and(|s| s.starts_with("2026-06-01")));
-    assert!(mysql_cell_to_json("DATETIME", Some(b"2026-06-01 12:30:00"))
-        .as_str()
-        .is_some_and(|s| s.contains("12:30:00")));
-    assert_eq!(
-        mysql_cell_to_json("JSON", Some(br#"{"a":1}"#)),
-        serde_json::json!({"a": 1})
-    );
-    assert_eq!(
-        mysql_cell_to_json("BLOB", Some(b"\x00\x01")),
-        serde_json::json!("[binary]")
-    );
-    assert_eq!(
-        mysql_cell_to_json("VARCHAR", Some(b"hi")),
-        serde_json::json!("hi")
-    );
-
-    assert_eq!(
-        mssql_cell_to_json(&ColumnData::U8(Some(7))),
-        serde_json::json!(7)
-    );
-    assert_eq!(
-        mssql_cell_to_json(&ColumnData::I16(Some(-2))),
-        serde_json::json!(-2)
-    );
-    assert_eq!(
-        mssql_cell_to_json(&ColumnData::I32(Some(3))),
-        serde_json::json!(3)
-    );
-    assert_eq!(
-        mssql_cell_to_json(&ColumnData::I64(Some(4))),
-        serde_json::json!(4)
-    );
-    assert_eq!(
-        mssql_cell_to_json(&ColumnData::F32(Some(1.5))),
-        serde_json::json!(1.5)
-    );
-    assert_eq!(
-        mssql_cell_to_json(&ColumnData::F64(Some(2.5))),
-        serde_json::json!(2.5)
-    );
-    assert_eq!(
-        mssql_cell_to_json(&ColumnData::Bit(Some(true))),
-        serde_json::json!(true)
-    );
-    assert_eq!(
-        mssql_cell_to_json(&ColumnData::String(Some("ok".into()))),
-        serde_json::json!("ok")
-    );
-    assert_eq!(
-        mssql_cell_to_json(&ColumnData::Binary(Some(vec![1].into()))),
-        serde_json::json!("[binary]")
-    );
-    assert_eq!(
-        mssql_cell_to_json(&ColumnData::Guid(Some(uuid::Uuid::nil()))),
-        serde_json::json!(uuid::Uuid::nil().to_string().to_uppercase())
-    );
-    assert_eq!(
-        mssql_cell_to_json(&ColumnData::U8(None)),
-        serde_json::Value::Null
-    );
     Ok(())
 }
 
@@ -1128,8 +946,7 @@ async fn live_mock_http_and_ch_data_source_engines_execute_queries_and_handle_er
 }
 
 #[tokio::test]
-async fn live_executor_env_dispatch_promql_and_all_sql_cell_converters(
-) -> Result<(), Box<dyn std::error::Error>> {
+async fn live_executor_env_dispatch_and_promql() -> Result<(), Box<dyn std::error::Error>> {
     // 1. from_config_and_env + clickhouse_config_from_settings + Debug + builders
     let env = EnvSource::from_pairs([
         ("DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES", "not-a-bool"),
@@ -1268,166 +1085,7 @@ async fn live_executor_env_dispatch_promql_and_all_sql_cell_converters(
         assert_eq!(tbl_out.result_kind, "Table");
     }
 
-    // 4. Live PG pg_row_to_json across ALL 12 Postgres column types + NULLs
-    if let Some((_pg_db, pool)) = ou_db_pg::testing::fresh_pool().await? {
-        let row = sqlx::query(
-            r#"SELECT
-                 true AS b_col,
-                 NULL::bool AS b_null,
-                 12::int2 AS i2_col,
-                 34::int4 AS i4_col,
-                 56::int8 AS i8_col,
-                 1.5::float4 AS f4_col,
-                 2.25::float8 AS f8_col,
-                 '{"k":1}'::jsonb AS jb_col,
-                 '{"j":2}'::json AS j_col,
-                 '11111111-1111-1111-1111-111111111111'::uuid AS u_col,
-                 '2026-06-01T10:00:00Z'::timestamptz AS tz_col,
-                 '2026-06-01 10:00:00'::timestamp AS ts_col,
-                 '2026-06-01'::date AS d_col,
-                 'hello'::text AS t_col"#,
-        )
-        .fetch_one(&pool)
-        .await?;
-        let mapped = pg_row_to_json(&row);
-        assert_eq!(mapped["b_col"], serde_json::json!(true));
-        assert_eq!(mapped["b_null"], Value::Null);
-        assert_eq!(mapped["i2_col"], serde_json::json!(12));
-        assert_eq!(mapped["i4_col"], serde_json::json!(34));
-        assert_eq!(mapped["i8_col"], serde_json::json!(56));
-        assert_eq!(mapped["f4_col"], serde_json::json!(1.5));
-        assert_eq!(mapped["f8_col"], serde_json::json!(2.25));
-        assert_eq!(mapped["jb_col"], serde_json::json!({"k": 1}));
-        assert_eq!(mapped["j_col"], serde_json::json!({"j": 2}));
-        assert_eq!(
-            mapped["u_col"],
-            serde_json::json!("11111111-1111-1111-1111-111111111111")
-        );
-        assert!(mapped["tz_col"]
-            .as_str()
-            .unwrap_or("")
-            .starts_with("2026-06-01T10:00:00"));
-        assert!(mapped["ts_col"]
-            .as_str()
-            .unwrap_or("")
-            .starts_with("2026-06-01T10:00:00"));
-        assert_eq!(mapped["d_col"], serde_json::json!("2026-06-01"));
-        assert_eq!(mapped["t_col"], serde_json::json!("hello"));
-    }
-
-    // 5. mysql_cell_to_json across all branches
-    assert_eq!(mysql_cell_to_json("INT", None), Value::Null);
-    assert_eq!(
-        mysql_cell_to_json("BIGINT UNSIGNED", Some(b"42")),
-        serde_json::json!(42.0)
-    );
-    assert_eq!(
-        mysql_cell_to_json("DOUBLE", Some(b"not-a-num")),
-        Value::Null
-    );
-    assert_eq!(
-        mysql_cell_to_json("DATE", Some(b"2026-06-01")),
-        serde_json::json!("2026-06-01T00:00:00+00:00")
-    );
-    assert_eq!(
-        mysql_cell_to_json("DATE", Some(b"bad-date")),
-        serde_json::json!("bad-date")
-    );
-    assert_eq!(
-        mysql_cell_to_json("DATETIME", Some(b"2026-06-01 12:30:00")),
-        serde_json::json!("2026-06-01T12:30:00+00:00")
-    );
-    assert_eq!(
-        mysql_cell_to_json("TIMESTAMP", Some(b"bad-ts")),
-        serde_json::json!("bad-ts")
-    );
-    assert_eq!(
-        mysql_cell_to_json("JSON", Some(br#"{"a":true}"#)),
-        serde_json::json!({"a": true})
-    );
-    assert_eq!(mysql_cell_to_json("JSON", Some(b"{broken")), Value::Null);
-    assert_eq!(
-        mysql_cell_to_json("BLOB", Some(b"\x01\x02")),
-        serde_json::json!("[binary]")
-    );
-    assert_eq!(
-        mysql_cell_to_json("VARCHAR", Some(b"text")),
-        serde_json::json!("text")
-    );
-
-    // 6. mssql_cell_to_json across ALL ColumnData variants (Some and None)
-    assert_eq!(
-        mssql_cell_to_json(&ColumnData::U8(Some(7))),
-        serde_json::json!(7)
-    );
-    assert_eq!(mssql_cell_to_json(&ColumnData::U8(None)), Value::Null);
-    assert_eq!(
-        mssql_cell_to_json(&ColumnData::I16(Some(-3))),
-        serde_json::json!(-3)
-    );
-    assert_eq!(
-        mssql_cell_to_json(&ColumnData::I32(Some(99))),
-        serde_json::json!(99)
-    );
-    assert_eq!(
-        mssql_cell_to_json(&ColumnData::I64(Some(1000))),
-        serde_json::json!(1000)
-    );
-    assert_eq!(
-        mssql_cell_to_json(&ColumnData::F32(Some(1.5))),
-        serde_json::json!(1.5)
-    );
-    assert_eq!(
-        mssql_cell_to_json(&ColumnData::F64(Some(2.5))),
-        serde_json::json!(2.5)
-    );
-    assert_eq!(
-        mssql_cell_to_json(&ColumnData::Bit(Some(true))),
-        serde_json::json!(true)
-    );
-    assert_eq!(
-        mssql_cell_to_json(&ColumnData::String(Some("hi".into()))),
-        serde_json::json!("hi")
-    );
-    let guid = uuid::Uuid::nil();
-    assert_eq!(
-        mssql_cell_to_json(&ColumnData::Guid(Some(guid))),
-        serde_json::json!(guid.to_string().to_uppercase())
-    );
-    assert_eq!(
-        mssql_cell_to_json(&ColumnData::Binary(Some(vec![1u8, 2].into()))),
-        serde_json::json!("[binary]")
-    );
-    assert_eq!(
-        mssql_cell_to_json(&ColumnData::Numeric(Some(Numeric::new_with_scale(1234, 2)))),
-        serde_json::json!(12.34)
-    );
-    assert_eq!(
-        mssql_cell_to_json(&ColumnData::Xml(Some(std::borrow::Cow::Owned(
-            XmlData::new("<a/>")
-        )))),
-        serde_json::json!("<a/>")
-    );
-    assert_eq!(
-        mssql_cell_to_json(&ColumnData::DateTime(Some(DateTime::new(0, 0)))),
-        serde_json::json!("1900-01-01T00:00:00+00:00")
-    );
-    assert_eq!(
-        mssql_cell_to_json(&ColumnData::SmallDateTime(Some(SmallDateTime::new(0, 0)))),
-        serde_json::json!("1900-01-01T00:00:00+00:00")
-    );
-    let d2 = DateTime2::new(Date::new(1), Time::new(0, 0));
-    assert!(mssql_cell_to_json(&ColumnData::DateTime2(Some(d2))).is_string());
-    assert!(mssql_cell_to_json(&ColumnData::Date(Some(Date::new(1)))).is_string());
-    assert!(mssql_cell_to_json(&ColumnData::Time(Some(Time::new(0, 0)))).is_string());
-    let dto = DateTimeOffset::new(d2, 0);
-    assert!(mssql_cell_to_json(&ColumnData::DateTimeOffset(Some(dto))).is_string());
-    assert_eq!(
-        mssql_cell_to_json(&ColumnData::DateTimeOffset(None)),
-        Value::Null
-    );
-
-    // 7. sanitize_sql_error redacts all secrets + build_mysql_connect_options variants
+    // 4. sanitize_sql_error redacts all secrets + build_mysql_connect_options variants
     let secret_src = DataSourceRecord {
         password: Some("s3cr3t!".into()),
         api_token: Some("tok-xyz".into()),
@@ -1452,128 +1110,138 @@ async fn live_executor_env_dispatch_promql_and_all_sql_cell_converters(
         true,
         false,
     );
-    let _ = (
-        NaiveDate::from_ymd_opt(2026, 1, 1),
-        NaiveTime::from_hms_opt(0, 0, 0),
+    Ok(())
+}
+
+/// A chart's time and number are found whatever PostgreSQL's type of them is, and a table shows
+/// what each type is.
+#[tokio::test]
+async fn a_real_postgres_is_charted_by_its_dates_and_shown_by_its_types(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let Ok(pg_url) = std::env::var("OU_TEST_PG_URL") else {
+        return Ok(());
+    };
+    let parsed = url::Url::parse(&pg_url)?;
+    let source = DataSourceRecord {
+        data_source_type: "PostgreSQL".to_string(),
+        database_host: parsed.host_str().map(str::to_string),
+        database_port: parsed.port(),
+        database_name: Some(parsed.path().trim_start_matches('/').to_string()),
+        username: Some(parsed.username().to_string()),
+        password: parsed.password().map(str::to_string),
+        additional_options: Some(serde_json::json!({ "sslEnabled": false })),
+        ..DataSourceRecord::default()
+    };
+    let executor = LiveDataSourceExecutor::new(
+        None,
+        SsrfPolicy {
+            allow_private_networks: true,
+            allowlist: vec![AllowlistEntry::ExactHost(
+                source.database_host.clone().unwrap_or_default(),
+            )],
+            ..SsrfPolicy::default()
+        },
+    );
+    let now = Utc::now();
+    let ask = async |query: &str, result_kind: &str| {
+        let request = DataSourceQueryRequest {
+            project_id: "p1",
+            source: Some(&source),
+            query,
+            result_kind,
+            start_date: now - chrono::Duration::hours(1),
+            end_date: now,
+            step_in_seconds: None,
+            service_ids: None,
+            excluded_service_ids: None,
+            series_labels: None,
+        };
+        let answer = executor.execute_query(request).await?;
+        serde_json::to_string(&answer.result).map_err(|error| error.to_string())
+    };
+
+    for (time, at) in [
+        ("'2026-12-25 09:30:00.25'::timestamp", "09:30:00.250"),
+        ("'2026-12-25 10:30:00+01'::timestamptz", "09:30:00.000"),
+        ("'2026-12-25'::date", "00:00:00.000"),
+    ] {
+        let query = format!(
+            "SELECT 'eu' AS region, {time} AS time, 7.50::numeric AS orders, 3::int8 AS failed \
+             -- the last hour"
+        );
+        assert_eq!(
+            ask(&query, "TimeSeries").await?,
+            format!(
+                r#"{{"data":[{{"timestamp":"2026-12-25T{at}Z","value":7.5,"attributes":{{"region":"eu","failed":"3"}}}}],"truncated":false}}"#
+            ),
+            "{time}"
+        );
+    }
+    for (query, said) in [
+        (
+            "SELECT now() AS created_at, 1 AS value",
+            "Time-series queries must return a time column named one of: time, timestamp, date, \
+             ts. Got columns: created_at, value. Use the Table widget for non-time-series \
+             results.",
+        ),
+        (
+            "WITH shops AS (SELECT 'eu' AS region) SELECT now() AS ts, region FROM shops",
+            "Time-series queries must return a numeric column (name it \"value\"). Got columns: \
+             ts, region.",
+        ),
+    ] {
+        assert_eq!(ask(query, "TimeSeries").await.err().as_deref(), Some(said));
+    }
+
+    let query = r#"SELECT true AS paid, 12::int2 AS i2, 34::int4 AS i4, 56::int8 AS i8,
+            1.5::float4 AS f4, 2.25::float8 AS f8, 7.50::numeric AS price,
+            '{"k": [1]}'::jsonb AS more, '{1,2}'::int4[] AS places,
+            '11111111-1111-1111-1111-111111111111'::uuid AS id, '01:30:00'::interval AS took,
+            '\x01'::bytea AS key, 'infinity'::timestamp AS until, 'web-01' AS host,
+            NULL::int4 AS none, 1 AS "Total $", 2 AS "Total $""#;
+    let table: serde_json::Value = serde_json::from_str(&ask(query, "Table").await?)?;
+    let columns = table["columns"].as_array().ok_or("columns")?;
+    let read = columns.iter().map(|column| {
+        let key = column["key"].as_str().unwrap_or_default();
+        assert_eq!(column["title"], key);
+        let kind = column["type"].as_str().unwrap_or_default();
+        (key, kind, table["rows"][0][key].clone())
+    });
+    use serde_json::json;
+    assert_eq!(
+        read.collect::<Vec<_>>(),
+        [
+            ("paid", "Boolean", json!(true)),
+            ("i2", "Number", json!(12)),
+            ("i4", "Number", json!(34)),
+            ("i8", "Text", json!("56")),
+            ("f4", "Number", json!(1.5)),
+            ("f8", "Number", json!(2.25)),
+            ("price", "Text", json!("7.50")),
+            ("more", "Json", json!(r#"{"k":[1]}"#)),
+            ("places", "Json", json!("[1,2]")),
+            ("id", "Text", json!("11111111-1111-1111-1111-111111111111")),
+            ("took", "Text", json!("01:30:00")),
+            ("key", "Json", json!("[binary]")),
+            ("until", "Text", json!("infinity")),
+            ("host", "Text", json!("web-01")),
+            ("none", "Text", json!(null)),
+            ("Total $", "Number", json!(2)),
+        ]
     );
 
-    // 8. Prometheus matrix/vector/scalar/error + Loki streams + Elasticsearch table & nested time series
-    let prom_matrix = serde_json::json!({
-        "resultType": "matrix",
-        "result": [
-            { "metric": { "job": "api", "env": "prod" }, "values": [[1700000000, "1.5"], [1700000060, "2.5"], [1700000120, "3.5"]] },
-            { "metric": { "job": "web", "env": "dev" }, "values": [[1700000000, "9.0"]] },
-            { "metric": { "job": "worker", "env": "prod" }, "values": [[1700000000, "4.0"]] }
-        ]
-    });
-    let mut filter_labels = serde_json::Map::new();
-    filter_labels.insert("env".to_string(), serde_json::json!("prod"));
-    let mat_series = parse_prometheus_range_series(
-        prom_matrix.as_object().ok_or("matrix obj")?,
-        Some(&filter_labels),
-        1,
-        2,
-    )?;
-    assert_eq!(mat_series["truncated"], serde_json::json!(true));
-    assert_eq!(mat_series["data"].as_array().map(Vec::len), Some(2));
-
-    let prom_vec = serde_json::json!({
-        "resultType": "vector",
-        "result": [
-            { "metric": { "job": "api", "env": "prod" }, "value": [1700000000, "10.0"] },
-            { "metric": { "job": "web", "env": "prod" }, "value": [1700000000, "20.0"] }
-        ]
-    });
-    let vec_series = parse_prometheus_range_series(
-        prom_vec.as_object().ok_or("vec obj")?,
-        Some(&filter_labels),
-        1,
-        10,
-    )?;
-    assert_eq!(vec_series["truncated"], serde_json::json!(true));
-    assert_eq!(vec_series["data"].as_array().map(Vec::len), Some(1));
-
-    let prom_scalar = serde_json::json!({ "resultType": "scalar", "result": [1700000000, "42"] });
-    let scalar_series =
-        parse_prometheus_range_series(prom_scalar.as_object().ok_or("scalar obj")?, None, 10, 10)?;
-    assert_eq!(scalar_series["data"][0]["value"], serde_json::json!(42.0));
-    assert!(parse_prometheus_range_series(
-        serde_json::json!({ "resultType": "string", "result": [1700000000, "hi"] })
-            .as_object()
-            .ok_or("str obj")?,
-        None,
-        10,
-        10
-    )
-    .is_err());
-
-    let inst_vec = parse_prometheus_instant_table(
-        prom_vec.as_object().ok_or("vec obj")?,
-        Some(&filter_labels),
-        1,
-    )?;
-    assert_eq!(inst_vec["rows"].as_array().map(Vec::len), Some(1));
-    let inst_mat = parse_prometheus_instant_table(
-        prom_matrix.as_object().ok_or("matrix obj")?,
-        Some(&filter_labels),
-        2,
-    )?;
-    assert_eq!(inst_mat["rows"].as_array().map(Vec::len), Some(2));
-    let inst_scalar =
-        parse_prometheus_instant_table(prom_scalar.as_object().ok_or("scalar obj")?, None, 10)?;
-    assert_eq!(inst_scalar["rows"].as_array().map(Vec::len), Some(1));
-    assert!(parse_prometheus_instant_table(
-        serde_json::json!({ "resultType": "string", "result": [1700000000, "hi"] })
-            .as_object()
-            .ok_or("str obj")?,
-        None,
-        10
-    )
-    .is_err());
-
-    let loki = serde_json::json!({
-        "result": [
-            { "stream": { "app": "api" }, "values": [["1700000000000000000", "line1"], ["1700000001000000000", "line2"]] }
-        ]
-    });
-    let loki_tbl = parse_loki_streams_table(loki.as_object().ok_or("loki obj")?, 1)?;
-    assert_eq!(loki_tbl["rows"].as_array().map(Vec::len), Some(1));
-
-    let es_hits = serde_json::json!({
-        "hits": { "hits": [{ "_source": { "msg": "ok", "code": 200 } }] }
-    });
-    let es_tbl = parse_elasticsearch_table(&es_hits, 5);
-    assert_eq!(es_tbl["rows"].as_array().map(Vec::len), Some(1));
-
-    let es_aggs = serde_json::json!({
-        "aggregations": {
-            "by_service": {
-                "buckets": [
-                    {
-                        "key": "checkout",
-                        "over_time": {
-                            "buckets": [
-                                { "key": 1700000000000_i64, "key_as_string": "2023-11-14T22:13:20Z", "avg_ms": { "value": 12.5 }, "doc_count": 3 },
-                                { "key": 1700000060000_i64, "key_as_string": "2023-11-14T22:14:20Z", "doc_count": 7 }
-                            ]
-                        }
-                    },
-                    {
-                        "key": "billing",
-                        "over_time": {
-                            "buckets": [
-                                { "key": 1700000000000_i64, "key_as_string": "2023-11-14T22:13:20Z", "doc_count": 4 }
-                            ]
-                        }
-                    }
-                ]
-            }
-        }
-    });
-    let es_ts = parse_elasticsearch_time_series(&es_aggs, 1, 2)?;
-    assert_eq!(es_ts["truncated"], serde_json::json!(true));
-    assert_eq!(es_ts["data"].as_array().map(Vec::len), Some(2));
-    assert!(parse_elasticsearch_time_series(&serde_json::json!({}), 5, 5).is_err());
+    // The text of a query is one statement, also behind a comment.
+    for query in [
+        "SELECT 1 AS a /* */ ; SELECT 2 AS b",
+        "SELECT 1 AS a; -- \n SELECT 2 AS b",
+    ] {
+        assert!(ask(query, "Table").await.is_err(), "{query}");
+    }
+    let many = "SELECT n FROM generate_series(1, 1500) AS n";
+    let many: serde_json::Value = serde_json::from_str(&ask(many, "Table").await?)?;
+    assert_eq!(many["truncated"], json!(true));
+    assert_eq!(many["rows"].as_array().map(Vec::len), Some(1_000));
+    assert_eq!(many["rows"][999], json!({ "n": 1_000 }));
     Ok(())
 }
 
