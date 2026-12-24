@@ -2,7 +2,10 @@
 //! single-episode membership enforcement `RecordInAnotherEpisode`, waiting buffer,
 //! reopen window, inactivity auto-resolution, and flapping detection).
 
-use crate::hooks::{episode_members_added_post, raise_episode_severity_via_service};
+use crate::hooks::{
+    episode_members_added_post, raise_episode_severity_via_service, NO_CREATED_ALERT_STATE_MESSAGE,
+    NO_CREATED_INCIDENT_STATE_MESSAGE,
+};
 use crate::record_locks::RecordLocks;
 use crate::record_on_call::{is_paged_by_episode, queue_pages_of_new_texts};
 use crate::rules::{
@@ -955,11 +958,13 @@ impl EpisodeGroupingEngine {
 }
 
 mod episode_texts;
+mod not_opened;
 mod pg_grouping;
 mod pg_helpers;
 mod resources;
 
 pub use episode_texts::{EpisodeTemplateVariables, EpisodeTemplates, EpisodeTexts, NamedAfter};
+pub use not_opened::GroupingFailure;
 pub(crate) use pg_grouping::grouping_keys_of;
 use pg_grouping::*;
 pub use pg_grouping::{
