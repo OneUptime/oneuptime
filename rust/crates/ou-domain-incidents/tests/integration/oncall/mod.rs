@@ -852,11 +852,11 @@ async fn lines_of(
         .collect())
 }
 
-/// A level none of whose pages was delivered, ten minutes of its wait left.
-fn undelivered(rule_id: &str) -> NotDeliveredLevel {
+/// The level that `run` is on, none of whose pages was delivered.
+fn undelivered(run: &ExecutionLogRecord) -> NotDeliveredLevel {
     NotDeliveredLevel {
-        rule_id: rule_id.to_string(),
-        wait_ends_at: Utc::now() + Duration::minutes(10),
+        place: run.place(),
+        is_escalated: false,
     }
 }
 
