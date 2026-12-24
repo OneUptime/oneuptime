@@ -4,6 +4,7 @@
 
 use flate2::read::GzDecoder;
 use ou_mcp::{McpCatalog, WritePolicy, AVAILABLE_TOOLSETS, CORE_TOOL_NAMES};
+use ou_testkit::tool_schemas::lists_without_items;
 use serde_json::Value;
 use std::io::Read as _;
 
@@ -57,6 +58,54 @@ fn every_toolset_lists_the_tools_node_listed_in_its_order() -> TestResult {
     // A request that names no toolset is offered the curated ones.
     assert_eq!(listed(&catalog, None), listed(&catalog, Some(&["core"])));
     Ok(())
+}
+
+/// The four tools that help an agent find its way are described with what they answer.
+const HELPERS: [&str; 4] = [
+    "oneuptime_help",
+    "oneuptime_list_resources",
+    "oneuptime_describe_resource",
+    "oneuptime_whoami",
+];
+
+#[test]
+fn every_tool_is_described_as_node_described_it() -> TestResult {
+    let catalog = McpCatalog::build_from_schema_ir();
+    let node = node()?;
+    let mut differences = Vec::new();
+    for wanted in node["tools"].as_array().ok_or("tools")? {
+        let name = wanted["name"].as_str().ok_or("name")?;
+        if TOOLS_NOBODY_MAY_USE.contains(&name) || HELPERS.contains(&name) {
+            continue;
+        }
+        let tool = catalog.find_tool(name).ok_or(name)?.to_mcp_wire_json();
+        for told in ["title", "description", "inputSchema", "annotations"] {
+            if tool[told] != wanted[told] {
+                differences.push(format!(
+                    "{name}.{told}\n  here {}\n  Node {}",
+                    tool[told], wanted[told]
+                ));
+            }
+        }
+    }
+    assert!(
+        differences.is_empty(),
+        "{} differences:\n{}",
+        differences.len(),
+        differences.join("\n")
+    );
+    Ok(())
+}
+
+/// `#17310`: a client hands these schemas to its model, and OpenAI and Azure OpenAI refuse a
+/// whole request for one list, in whichever tool, that does not say what is in it.
+#[test]
+fn every_list_a_tool_takes_says_what_is_in_it() {
+    let catalog = McpCatalog::build_from_schema_ir();
+    for tool in catalog.list_tools(Some(&["all"]), WritePolicy::default()) {
+        let refused = lists_without_items(&tool.input_schema);
+        assert!(refused.is_empty(), "{}: {refused:?}", tool.name);
+    }
 }
 
 #[test]
