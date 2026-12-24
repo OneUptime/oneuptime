@@ -318,13 +318,22 @@ impl ApprovalStorage for Contended {
         self.kept.get_pending_ids(project_id).await
     }
 
-    async fn set_pending_ids(
+    async fn add_pending_id(
+        &self,
+        project_id: &str,
+        id: &str,
+        ttl: u64,
+    ) -> Result<(), WorkflowError> {
+        self.kept.add_pending_id(project_id, id, ttl).await
+    }
+
+    async fn remove_pending_ids(
         &self,
         project_id: &str,
         ids: &[String],
         ttl: u64,
     ) -> Result<(), WorkflowError> {
-        self.kept.set_pending_ids(project_id, ids, ttl).await
+        self.kept.remove_pending_ids(project_id, ids, ttl).await
     }
 }
 
@@ -453,7 +462,11 @@ impl ApprovalStorage for Misfiled {
         Ok(Vec::new())
     }
 
-    async fn set_pending_ids(&self, _: &str, _: &[String], _: u64) -> Result<(), WorkflowError> {
+    async fn add_pending_id(&self, _: &str, _: &str, _: u64) -> Result<(), WorkflowError> {
+        Ok(())
+    }
+
+    async fn remove_pending_ids(&self, _: &str, _: &[String], _: u64) -> Result<(), WorkflowError> {
         Ok(())
     }
 }
@@ -589,11 +602,20 @@ async fn the_inbox_lists_what_can_still_be_decided_and_drops_the_rest_from_the_l
     Ok(())
 }
 
-/// Storage whose lists of pending requests cannot be read once `broken`.
+/// Storage whose lists of pending requests cannot be reached once `broken`.
 #[derive(Debug, Default)]
 struct Unlistable {
     kept: InMemoryApprovalStorage,
     broken: AtomicBool,
+}
+
+impl Unlistable {
+    fn reach(&self) -> Result<(), WorkflowError> {
+        if self.broken.load(Ordering::SeqCst) {
+            return Err(WorkflowError::Internal(CACHE_NOT_CONNECTED.to_string()));
+        }
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -624,19 +646,28 @@ impl ApprovalStorage for Unlistable {
     }
 
     async fn get_pending_ids(&self, project_id: &str) -> Result<Vec<String>, WorkflowError> {
-        if self.broken.load(Ordering::SeqCst) {
-            return Err(WorkflowError::Internal(CACHE_NOT_CONNECTED.to_string()));
-        }
+        self.reach()?;
         self.kept.get_pending_ids(project_id).await
     }
 
-    async fn set_pending_ids(
+    async fn add_pending_id(
+        &self,
+        project_id: &str,
+        id: &str,
+        ttl: u64,
+    ) -> Result<(), WorkflowError> {
+        self.reach()?;
+        self.kept.add_pending_id(project_id, id, ttl).await
+    }
+
+    async fn remove_pending_ids(
         &self,
         project_id: &str,
         ids: &[String],
         ttl: u64,
     ) -> Result<(), WorkflowError> {
-        self.kept.set_pending_ids(project_id, ids, ttl).await
+        self.reach()?;
+        self.kept.remove_pending_ids(project_id, ids, ttl).await
     }
 }
 
@@ -650,7 +681,7 @@ async fn a_pending_list_that_cannot_be_changed_does_not_undo_a_decision() -> Tes
     store.create(&request).await?;
     let first_id = request.approval_id.clone();
 
-    // Unreadable: Node logs it, and the decision stands.
+    // Out of reach: that is logged, and the decision stands.
     storage.broken.store(true, Ordering::SeqCst);
     let approved = store
         .record_decision(&decision(&project, &first_id, FIRST, true), at(MINUTE))
@@ -668,7 +699,8 @@ async fn a_pending_list_that_cannot_be_changed_does_not_undo_a_decision() -> Tes
         ..request.clone()
     };
     store.create(&second).await?;
-    storage.set_pending_ids(&project, &[], 60).await?;
+    let both = [first_id, second.approval_id.clone()];
+    storage.remove_pending_ids(&project, &both, 60).await?;
     let rejected = store
         .record_decision(
             &decision(&project, &second.approval_id, FIRST, false),
