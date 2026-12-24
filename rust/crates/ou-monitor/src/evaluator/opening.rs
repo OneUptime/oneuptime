@@ -94,7 +94,7 @@ pub(super) fn opens_for(
 ) -> Vec<(Option<PerKeyMatch>, String)> {
     match grouping {
         Some(GroupingDecision::NoNew) => Vec::new(),
-        Some(GroupingDecision::PerKeys(keys)) => keys
+        Some(GroupingDecision::PerKeys { matches, .. }) => matches
             .into_iter()
             .map(|key| {
                 let root_cause = format!("{root_cause} {}", key.root_cause);
@@ -277,6 +277,34 @@ pub(super) fn record_kept_by_parents(
         related_incident_id: None,
         related_alert_id: None,
         series_fingerprint: series.map(str::to_string),
+        not_evaluated_reason: None,
+    });
+}
+
+/// Notes in the evaluation that `left_out` values of a request fire and open nothing, because as
+/// many as may open an incident or alert stand before them.
+pub(super) fn record_values_left_out(
+    summary: &mut MonitorEvaluationSummary,
+    left_out: usize,
+    now: DateTime<Utc>,
+) {
+    if left_out == 0 {
+        return;
+    }
+    summary.push_event(MonitorEvaluationEvent {
+        event_type: "series-left-out".to_string(),
+        title: format!("Values left out: {left_out}"),
+        message: Some(
+            "More values of this request fire than Max incidents per request allows, so nothing \
+             new opened for the last ones. Raise the number in the criteria's settings, or group \
+             by a field with fewer values."
+                .to_string(),
+        ),
+        at: Some(now),
+        related_status_id: None,
+        related_incident_id: None,
+        related_alert_id: None,
+        series_fingerprint: None,
         not_evaluated_reason: None,
     });
 }
