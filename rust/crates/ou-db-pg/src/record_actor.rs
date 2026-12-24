@@ -1,10 +1,13 @@
 //! Who made a record and who last changed it, by kind (Node's `RecordActor`, #10290): a person,
 //! an API key, a workflow, an MCP client acting for a person, a server admin or OneUptime itself,
 //! as `createdByActorType`, `createdByActorId`, `lastModifiedAt`, `lastModifiedByActorType`,
-//! `lastModifiedByActorId` and `lastModifiedByUserId` hold it and the dashboard reads it.
+//! `lastModifiedByActorId` and `lastModifiedByUserId` hold it and the dashboard reads it. Like
+//! everything a record says of who did something to it, that is OneUptime's to say, never a
+//! request's (Node's `UserAttribution`).
 
+use crate::hooks::UpdateBy;
 use crate::metadata::find_column;
-use crate::props::{InteractionProps, UserType};
+use crate::props::{DbError, InteractionProps, UserType};
 use crate::service::PgRow;
 use chrono::{SecondsFormat, Utc};
 use ou_schema_ir::PgTableDescriptor;
@@ -107,6 +110,57 @@ pub const LAST_MODIFIED_COLUMNS: [&str; 4] = [
     "lastModifiedByUserId",
 ];
 
+/// When a person turned one of a record's switches (Node's `ATTRIBUTED_SWITCHES`).
+const SWITCH_TIMES: [&str; 3] = ["archivedAt", "markedAsResolvedAt", "markedAsArchivedAt"];
+
+/// Whether what `field` holds is OneUptime's to say, by its name: who did something to the record
+/// (`createdByUserId`, and `createdByUser` over it), when a person turned one of its switches, and
+/// what made and last changed it (Node's `UserAttribution.isDecidedByServer`).
+pub(crate) fn is_decided_by_server(field: &str) -> bool {
+    let relation = field.strip_suffix("Id").unwrap_or(field);
+    relation
+        .strip_suffix("ByUser")
+        .is_some_and(|act| !act.is_empty())
+        || SWITCH_TIMES.contains(&field)
+        || LAST_MODIFIED_COLUMNS.contains(&field)
+        || ["createdByActorType", "createdByActorId"].contains(&field)
+}
+
+/// Takes out of an update what is OneUptime's to say of the record, whoever sends it, and returns
+/// the names it took out, in the record's own order (Node's `decideUserAttributionOnUpdate`).
+/// OneUptime's own write keeps what it names.
+pub(crate) fn take_out_what_oneuptime_says(
+    table: &PgTableDescriptor,
+    data: &mut PgRow,
+    props: &InteractionProps,
+) -> Vec<&'static str> {
+    if props.is_root {
+        return Vec::new();
+    }
+    table
+        .field_order()
+        .iter()
+        .copied()
+        .filter(|field| is_decided_by_server(field) && data.remove(*field).is_some())
+        .collect()
+}
+
+/// Refuses an update that asked for nothing but what `take_out_what_oneuptime_says` took out of
+/// it, and names that (Node's `assertUpdateChangesSomething`).
+pub(crate) fn refuse_nothing_to_change(
+    taken_out: &[&str],
+    update_by: &UpdateBy,
+) -> Result<(), DbError> {
+    if taken_out.is_empty() || !update_by.data.is_empty() || update_by.list_changes.is_some() {
+        return Ok(());
+    }
+    let are = if taken_out.len() == 1 { "is" } else { "are" };
+    Err(DbError::BadData(format!(
+        "{} {are} recorded by OneUptime and cannot be changed.",
+        taken_out.join(", ")
+    )))
+}
+
 /// Stamps a record with who creates it (Node's `stampCreatedByActor`, #10290): the person, what
 /// kind of caller it is, and which API key, workflow or MCP client. The record's checks have
 /// passed by now, so whatever a request named itself goes. OneUptime's own write keeps what it
@@ -175,6 +229,33 @@ pub(crate) fn stamp_last_change(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Who did something to a record is told by the field's name, under both of its names. A person
+    /// somebody chooses - whom to page, who owns a resource - is not among them.
+    #[test]
+    fn a_field_that_says_who_did_something_is_known_by_its_name() {
+        for field in [
+            "createdByUserId",
+            "createdByUser",
+            "markedAsResolvedByUserId",
+            "markedAsResolvedAt",
+            "archivedAt",
+            "createdByActorType",
+            "lastModifiedByActorId",
+            "lastModifiedAt",
+        ] {
+            assert!(is_decided_by_server(field), "{field}");
+        }
+        for field in [
+            "userId",
+            "ownerUserId",
+            "resolvedAt",
+            "createdAt",
+            "monitorId",
+        ] {
+            assert!(!is_decided_by_server(field), "{field}");
+        }
+    }
 
     /// Node's `RecordActorUtil.fromProps`, kind by kind, and what a record then says.
     #[test]

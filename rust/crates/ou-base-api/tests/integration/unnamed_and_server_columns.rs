@@ -10,7 +10,7 @@
 
 use axum::body::Body;
 use axum::Router;
-use http::{header, Method, Request, StatusCode};
+use http::{header, request, Method, Request, StatusCode};
 use http_body_util::BodyExt as _;
 use ou_base_api::router::TABLES_WITHOUT_ROUTES;
 use ou_base_api::{
@@ -19,14 +19,15 @@ use ou_base_api::{
 use ou_db_pg::metadata::{is_replaced_on_create, is_server_owned_on_create};
 use ou_db_pg::rbac::effective_column_permissions;
 use ou_db_pg::{
-    DatabaseRequestType, InMemoryPgExecutor, PgServiceConfig, PlanType, UserGlobalAccessPermission,
-    UserPermission, UserTenantAccessPermission,
+    DatabaseRequestType, InMemoryPgExecutor, PgRow, PgServiceConfig, PlanType,
+    UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission, LAST_MODIFIED_COLUMNS,
 };
-use ou_schema_ir::{pg_tables, PgTableDescriptor};
+use ou_schema_ir::{pg_tables, PgColumnDescriptor, PgTableDescriptor};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use tower::ServiceExt as _;
+use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -34,6 +35,9 @@ const PROJECT: &str = "11111111-1111-4111-8111-111111111111";
 const OTHER_PROJECT: &str = "22222222-2222-4222-8222-222222222222";
 const MEMBER: &str = "55555555-5555-4555-8555-555555555555";
 const RECORD: &str = "66666666-6666-4666-8666-666666666666";
+/// The instance's master key, and the server admin it acts as.
+const MASTER_KEY: &str = "77777777-7777-4777-8777-777777777777";
+const ADMIN: &str = "88888888-8888-4888-8888-888888888888";
 /// What every text column of a seeded record holds: no answer may hold it.
 const KEPT: &str = "kept-back-from-whoever-asks";
 
@@ -69,6 +73,7 @@ async fn server(
         },
         Vec::new(),
     );
+    resolver.set_master_api_key(Uuid::parse_str(MASTER_KEY)?, Some(ADMIN.to_string()));
     let token = resolver.sign_user_jwt(&UserSessionClaims {
         user_id: MEMBER.to_string(),
         session_id: None,
@@ -100,6 +105,15 @@ async fn send(
             .header(header::AUTHORIZATION, format!("Bearer {token}"))
             .header("tenantid", project);
     }
+    answered(app, request, body).await
+}
+
+/// What the server answers `request` with `body`.
+async fn answered(
+    app: &Router,
+    request: request::Builder,
+    body: Option<Value>,
+) -> Result<(StatusCode, String), Box<dyn std::error::Error>> {
     let body = match body {
         Some(body) => Body::from(serde_json::to_vec(&body)?),
         None => Body::empty(),
@@ -358,6 +372,121 @@ async fn a_create_takes_no_value_for_a_column_only_the_server_sets() -> TestResu
         assert!(refused.contains(&expected), "{expected:?} was not asked");
     }
     assert!(refused.len() > 900, "{} columns asked", refused.len());
+    Ok(())
+}
+
+/// Whether a field says who did something to a record, or when they turned one of its switches:
+/// `createdByUserId`, `archivedByUser`, `lastModifiedAt`.
+fn says_who(field: &str) -> bool {
+    field.trim_end_matches("Id").ends_with("ByUser")
+        || field.starts_with("createdByActor")
+        || field.starts_with("lastModified")
+        || ["archivedAt", "markedAsResolvedAt", "markedAsArchivedAt"].contains(&field)
+}
+
+/// A column of words that takes any, and is kept as it is sent.
+fn takes_any_words(column: &PgColumnDescriptor) -> bool {
+    matches!(column.column_type, Some("Text" | "Long Text" | "Name"))
+        && column.allowed_values().is_empty()
+        && !says_who(column.name)
+        && !(column.encrypted || column.hashed || column.unique)
+}
+
+/// A record goes on naming whoever created it, archived it or answered it, whoever says
+/// otherwise: the instance's master key too. Beside a change such a field is left out, and
+/// alone it is refused, by its name (Node's `decideUserAttributionOnUpdate`).
+#[tokio::test]
+async fn nobody_changes_who_did_something_to_a_record() -> TestResult {
+    let exec = Arc::new(InMemoryPgExecutor::new());
+    let owner = vec![UserPermission::allow("ProjectOwner")];
+    let (app, token) = server(&exec, owner).await?;
+    let mut changed = 0;
+    for table in pg_tables() {
+        let Some(path) = crud_path(table) else {
+            continue;
+        };
+        let fields = table.field_order().iter().copied();
+        let said: Vec<&str> = fields.filter(|field| says_who(field)).collect();
+        let mut record = PgRow::new();
+        for column in table.columns() {
+            let stands = match column.name {
+                "_id" if table.tenant_column == Some("_id") => json!(PROJECT),
+                "_id" => json!(RECORD),
+                "projectId" => json!(PROJECT),
+                "userId" => json!(MEMBER),
+                "createdByActorType" => json!("User"),
+                name if says_who(name) && column.sql_type == "uuid" => json!(MEMBER),
+                _ => Value::Null,
+            };
+            record.insert(column.name.to_string(), stands);
+        }
+        let uri = format!("{path}/{}", record["_id"].as_str().ok_or("no ID")?);
+        exec.seed_row(table.table_name, record.clone());
+
+        let somebody_else = |field: &&str| ((*field).to_string(), json!(OTHER_PROJECT));
+        let mut sent: PgRow = said.iter().map(somebody_else).collect();
+        let master_key = || {
+            Request::builder()
+                .method(Method::PUT)
+                .uri(&uri)
+                .header("apikey", MASTER_KEY)
+        };
+        let alone = Some(json!({ "data": sent }));
+        let (status, answer) = answered(&app, master_key(), alone).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {answer}");
+        let words = format!(
+            "{} are recorded by OneUptime and cannot be changed.",
+            said.join(", ")
+        );
+        assert!(answer.contains(&words), "{uri}: {answer}");
+        assert_eq!(exec.all_rows(table.table_name), [record.clone()], "{uri}");
+
+        let Some(column) = table
+            .columns()
+            .iter()
+            .find(|column| takes_any_words(column))
+        else {
+            continue;
+        };
+        sent.insert(column.name.to_string(), json!("Changed"));
+        let beside = Some(json!({ "data": sent }));
+        let (status, answer) = answered(&app, master_key(), beside).await?;
+        assert_eq!(status, StatusCode::OK, "{uri}: {answer}");
+        let rows = exec.all_rows(table.table_name);
+        let row = rows.first().ok_or("the record is gone")?;
+        assert_eq!(row[column.name], json!("Changed"), "{uri}");
+        for field in table.columns().iter().map(|column| column.name) {
+            if says_who(field) && !LAST_MODIFIED_COLUMNS.contains(&field) {
+                assert_eq!(row[field], record[field], "{uri} {field}");
+            }
+        }
+        // The admin the key acts as changed it, and that is what it says.
+        assert_eq!(
+            row["lastModifiedByActorType"],
+            json!("MasterAdmin"),
+            "{uri}"
+        );
+        assert_eq!(row["lastModifiedByUserId"], json!(ADMIN), "{uri}");
+        changed += 1;
+    }
+    assert!(changed > 450, "{changed} kinds of records changed");
+
+    // A person's request is answered the same.
+    let label = format!("/api/label/{RECORD}");
+    let signed_in = Some((token.as_str(), PROJECT));
+    let creator = json!({ "createdByUserId": OTHER_PROJECT });
+    let sent = Some(json!({ "data": creator }));
+    let (status, answer) = send(&app, Method::PUT, &label, signed_in, sent).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    let words = "createdByUserId is recorded by OneUptime and cannot be changed.";
+    assert!(answer.contains(words), "{answer}");
+    let sent = json!({ "data": { "name": "Renamed", "createdByUserId": OTHER_PROJECT } });
+    let (status, answer) = send(&app, Method::PUT, &label, signed_in, Some(sent)).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let rows = exec.all_rows("Label");
+    let row = rows.first().ok_or("the label is gone")?;
+    assert_eq!(row["name"], json!("Renamed"));
+    assert_eq!(row["createdByUserId"], json!(MEMBER));
     Ok(())
 }
 
