@@ -26,6 +26,7 @@ use crate::marketplace_clients::{
     OidcJwtVerifier, OidcVerifyError, VERCEL_MARKETPLACE_ISSUER, VERCEL_MARKETPLACE_JWKS_URL,
 };
 use crate::pg_marketplace::{insert_marketplace_project, MarketplaceProject};
+use crate::plan_change_notices::SubscriptionNotices;
 use crate::server::is_billing_enabled;
 use crate::vercel_marketplace_api::VercelMarketplaceApi;
 use crate::vercel_marketplace_billing::{
@@ -467,6 +468,8 @@ pub struct VercelProvider {
     plans: SubscriptionPlans,
     semaphore: Arc<Semaphore>,
     cache: Arc<dyn CacheBackend>,
+    /// Who hears that a resource, and with it its project's subscription, changed.
+    notices: SubscriptionNotices,
     encryption_secret: String,
     previous_encryption_secret: Option<String>,
     public_origin: String,
@@ -512,6 +515,7 @@ impl VercelProvider {
             )),
             plans: crate::pg_billing::subscription_plans_from_env(env),
             semaphore,
+            notices: SubscriptionNotices::from_env(env, Some(Arc::clone(&cache))),
             cache,
             encryption_secret: env
                 .encryption_secret()
@@ -539,6 +543,14 @@ impl VercelProvider {
     ) -> Self {
         self.records = Some(records);
         self.permissions = permissions;
+        self
+    }
+
+    /// The same, telling `notices` of every resource that changes a project's subscription
+    /// (tests).
+    #[must_use]
+    pub fn telling(mut self, notices: SubscriptionNotices) -> Self {
+        self.notices = notices;
         self
     }
 
@@ -614,6 +626,7 @@ impl VercelProvider {
                 plans: &self.plans,
                 semaphore: &self.semaphore,
                 cache: self.cache.as_ref(),
+                notices: &self.notices,
             },
             api: &self.api,
             encryption_secret: &self.encryption_secret,
@@ -873,6 +886,9 @@ impl VercelProvider {
                 tx.commit().await?;
                 // As for anyone who joins a project; one who has none is told by default.
                 let _ = seed_default_notification_settings_for_user(&self.pool, project_id, owner)
+                    .await;
+                self.notices
+                    .subscription_changed(&self.pool, project_id, &[])
                     .await;
                 tracing::info!("Vercel installation {installation_id} provisioned resource {resource_id} as project {project_id}.");
                 resource_id

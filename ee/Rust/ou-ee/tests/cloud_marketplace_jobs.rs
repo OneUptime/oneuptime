@@ -51,12 +51,14 @@ use ou_ee::marketplace_api::{
 use ou_ee::pg_billing::{subscription_plans_from_env, EnterpriseBillingProvider};
 use ou_ee::pg_license::PgLicenseStore;
 use ou_ee::pg_marketplace::{LinkTarget, PgMarketplaceStore, PurchaseLink};
+use ou_ee::plan_change_notices::{OperatorSlack, SubscriptionNotices};
 use ou_ee::session_length::{PgSessionLengthStore, SessionLengthProvider};
 use ou_ee::workers::{enterprise_job_catalog, EnterpriseJobContext, EnterpriseJobExecutor};
 use ou_notifications::project_messaging::{
     check_project_channel_gate_with_notice, register_auto_recharge_handler, ChannelGateOutcome,
     PaidMessagingChannel,
 };
+use ou_notifications::slack::SlackClient;
 use ou_notifications::sms_or_call_auto_recharge::SmsOrCallAutoRecharge;
 use ou_workers::catalog::{DomainJobExecutor, JobExecutionResult};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
@@ -99,6 +101,9 @@ struct Marketplaces {
     entra: FakeMarketplace,
     google: FakeMarketplace,
     adapters: Option<CloudMarketplaceAdapters>,
+    /// The channel where the people who run the server read of subscriptions.
+    slack: FakeMarketplace,
+    notices: SubscriptionNotices,
 }
 
 async fn marketplaces() -> Fallible<Marketplaces> {
@@ -138,12 +143,22 @@ async fn marketplaces() -> Fallible<Marketplaces> {
         )),
         vercel: Some(VercelMarketplaceAdapter),
     };
+    let slack = FakeMarketplace::default();
+    let notices = SubscriptionNotices {
+        cache: None,
+        operator_slack: Some(OperatorSlack {
+            webhook: slack.serve().await?,
+            client: SlackClient::new("https://slack.test/api", false),
+        }),
+    };
     Ok(Marketplaces {
         aws,
         microsoft,
         entra,
         google,
         adapters: Some(adapters),
+        slack,
+        notices,
     })
 }
 
@@ -163,7 +178,17 @@ impl Marketplaces {
     }
 
     fn executor(&mut self, pool: &PgPool, env: EnvSource) -> Fallible<EnterpriseJobExecutor> {
-        executor(pool, env, self.adapters.take())
+        executor(pool, env, self.adapters.take(), self.notices.clone())
+    }
+
+    /// What the operator read: of each change of a project's subscription, its status.
+    async fn told(&self, count: usize) -> Vec<String> {
+        let status = |text: String| {
+            let status = text.split("*Subscription Status:* ").nth(1);
+            status.unwrap_or_default().to_string()
+        };
+        let texts = self.slack.slack_texts(count).await;
+        texts.into_iter().map(status).collect()
     }
 }
 
@@ -171,6 +196,7 @@ fn executor(
     pool: &PgPool,
     env: EnvSource,
     adapters: Option<CloudMarketplaceAdapters>,
+    notices: SubscriptionNotices,
 ) -> Fallible<EnterpriseJobExecutor> {
     let clickhouse = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
     let license = Arc::new(LicenseProvider::new(
@@ -193,7 +219,8 @@ fn executor(
         )),
         Arc::new(PgGovernanceStore::new(pool.clone(), clickhouse, None)),
         None,
-    );
+    )
+    .telling(notices);
     let context = match adapters {
         Some(adapters) => context.with_cloud_marketplace_adapters(adapters),
         None => context,
@@ -1651,7 +1678,7 @@ async fn a_purchase_of_a_marketplace_not_set_up_here_is_left_as_it_is() -> TestR
     let project = seed_project(&pool, "AWS", 1, Some(0)).await?;
     let purchase = seed_purchase(&pool, aws_purchase(project)).await?;
     // This server's own settings name no marketplace.
-    let executor = executor(&pool, cloud_env(), None)?;
+    let executor = executor(&pool, cloud_env(), None, SubscriptionNotices::default())?;
     for job in ["Marketplace:ReportUsage", "Marketplace:SyncPurchases"] {
         let (result, context) = run(&executor, job).await?;
         assert!(!context.report.has_failed());
@@ -1858,6 +1885,7 @@ async fn a_subscription_microsoft_ended_is_billed_to_now_and_ends_its_project() 
         project_statuses(&pool, project).await?,
         ("canceled".to_string(), "canceled".to_string())
     );
+    assert_eq!(marketplaces.told(1).await, ["canceled"]);
     Ok(())
 }
 
@@ -1928,6 +1956,8 @@ async fn an_agreement_aws_reinstated_serves_its_project_again() -> TestResult {
         project_statuses(&pool, project).await?,
         ("active".to_string(), "active".to_string())
     );
+    // Told once: of the purchase nobody linked there is nothing to tell.
+    assert_eq!(marketplaces.told(1).await, ["active"]);
     // An hourly usage run right after reinstatement bills nothing across the 5-day suspended gap.
     let (_, report_ctx) = run(
         &marketplaces.executor(&pool, cloud_env())?,
@@ -2565,7 +2595,7 @@ async fn a_deleted_projects_last_usage_is_billed_and_its_purchase_freed() -> Tes
 
     // The hourly report bills the purchase no more.
     let (result, _) = run(
-        &executor(&pool, cloud_env(), None)?,
+        &executor(&pool, cloud_env(), None, SubscriptionNotices::default())?,
         "Marketplace:ReportUsage",
     )
     .await?;
