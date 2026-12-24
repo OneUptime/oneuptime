@@ -89,7 +89,7 @@ use events_and_diff::{
     PreparedRowUpdate, RowUpdateChange, UpdateDiffSnapshot, UpdateWriteSpec, WorkflowUpdateMeta,
 };
 use executor::{
-    check_required_fields, compiled_sql, database_error, is_rule_switch_on,
+    check_required_fields, check_required_lists, compiled_sql, database_error, is_rule_switch_on,
     normalize_bytea_base64_for_hooks, normalize_bytea_for_wire,
 };
 /// The record `row`'s `column` names, if it names one.
@@ -97,7 +97,7 @@ fn id_in(row: &PgRow, column: &str) -> Option<Uuid> {
     row.get(column).and_then(|id| extract_uuid(id).ok())
 }
 use slug_and_errors::{
-    extract_list_entry_id, humanize_column_name, is_js_space, move_of_held_list, random_name,
+    extract_list_entry_id, is_js_space, move_of_held_list, random_name,
     sent_whole_and_by_entry_message,
 };
 

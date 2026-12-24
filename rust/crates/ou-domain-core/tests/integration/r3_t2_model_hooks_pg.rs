@@ -18,6 +18,7 @@ use ou_domain_core::hooks::{
     LAST_COVERING_INCOMING_REQUEST_SECRET_MESSAGE, LAST_INCOMING_REQUEST_SECRET_MESSAGE,
 };
 use ou_domain_core::network_parity::register_network_hooks;
+use ou_domain_core::network_rules::register_network_rule_hooks;
 use ou_domain_core::probe_pending_work::{self, ProbePendingWork};
 use ou_model_hooks::wave4_defaults_and_checks::incoming_request_secret_policy_cache_key;
 use ou_model_hooks::{register_model_hooks, ModelHookDeps};
@@ -48,7 +49,8 @@ fn id_of(record: &Map<String, Value>) -> TestResult<String> {
 }
 
 /// Builds a `PgService` matching production `ou-app/src/database/mod.rs` registration order:
-/// `ou_model_hooks` -> `ou_domain_core::hooks` (with shared cache) -> `network_parity`.
+/// `ou_model_hooks` -> `ou_domain_core::hooks` (with shared cache) -> `network_parity` and
+/// `network_rules`.
 fn production_composed_service(
     pool: &PgPool,
     cache: Arc<LocalCacheBackend>,
@@ -72,6 +74,7 @@ fn production_composed_service(
         None,
     )?;
     register_network_hooks(&mut registry)?;
+    register_network_rule_hooks(&mut registry)?;
 
     Ok(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
@@ -408,6 +411,61 @@ async fn monitor_template_delete_refused_while_referenced_by_policy_or_auto_impo
     svc.delete_by(template_table, DeleteBy::by_id(template_id, root))
         .await?;
 
+    Ok(())
+}
+
+/// A rule that is switched on makes the monitors of its template, so that takes the right to make
+/// monitors, as picking the template does (#17002).
+#[tokio::test]
+async fn an_import_rule_is_switched_on_by_somebody_who_may_make_its_monitors() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let svc = production_composed_service(&pool, Arc::new(LocalCacheBackend::new(1_000)))?;
+    let (project, user) = seed_project_and_owner(&pool).await?;
+    let (project, user) = (project.to_string(), user.to_string());
+    let stored = InteractionProps::root_no_hooks();
+    let template = json!({
+        "projectId": project,
+        "templateName": "The switch answers",
+        "monitorType": "Ping",
+        "monitorSteps": { "_type": "MonitorSteps", "value": { "monitorStepsInstanceArray": [{}] } },
+    });
+    let template = create_row(&svc, "MonitorTemplate", template, &stored).await?;
+    let rule = json!({
+        "projectId": project,
+        "name": "Switches",
+        "isEnabled": false,
+        "ipMatchTarget": "10.0.0.0/8",
+        "monitorTemplateId": id_of(&template)?,
+    });
+    let rule = create_row(&svc, "NetworkDeviceAutoImportRule", rule, &stored).await?;
+    let rule = Uuid::parse_str(&id_of(&rule)?)?;
+
+    let owner = project_owner(&user, &project);
+    let mut editor = owner.clone();
+    if let Some(access) = editor.user_tenant_access_permission.get_mut(&project) {
+        access.permissions = vec![
+            UserPermission::allow("ReadNetworkDeviceAutoImportRule"),
+            UserPermission::allow("EditNetworkDeviceAutoImportRule"),
+        ];
+    }
+    let table = find_table("NetworkDeviceAutoImportRule").ok_or("no import rules")?;
+    let write = |written: Value, who: &InteractionProps| {
+        let written = written.as_object().cloned().unwrap_or_default();
+        svc.update_by(table, UpdateBy::by_id(rule, written, who.clone()))
+    };
+    let renamed = write(json!({ "name": "Core switches" }), &editor).await?;
+    assert_eq!(renamed, 1);
+    let refused = write(json!({ "isEnabled": true }), &editor).await;
+    let Err(DbError::NotAuthorized(refusal)) = refused else {
+        return Err(format!("not refused: {refused:?}").into());
+    };
+    assert!(
+        refusal.starts_with("You do not have permission to create monitors."),
+        "{refusal}"
+    );
+    assert_eq!(write(json!({ "isEnabled": true }), &owner).await?, 1);
+    // Switching it off makes nothing.
+    assert_eq!(write(json!({ "isEnabled": false }), &editor).await?, 1);
     Ok(())
 }
 
