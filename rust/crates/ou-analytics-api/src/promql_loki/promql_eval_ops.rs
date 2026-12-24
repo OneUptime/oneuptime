@@ -6,15 +6,25 @@ use regex_automata::meta::Regex;
 use regex_automata::util::captures::Captures;
 use regex_automata::PatternID;
 use std::cmp::Ordering;
-use std::collections::{btree_map, HashMap};
+use std::collections::{btree_map, HashMap, HashSet};
 
+/// The labels of what `absent()` answers for a selector: those that it gives a value and says
+/// nothing more of (`createLabelsForAbsentFunction` of Prometheus).
 pub(super) fn absent_labels_from_selector(selector: &VectorSelector) -> LabelMap {
-    let mut labels = BTreeMap::new();
-    for m in &selector.matchers {
-        if m.op == MatchOp::Eq && m.name != "__name__" {
-            labels.insert(m.name.clone(), m.value.clone());
+    let mut labels = LabelMap::new();
+    let mut given = HashSet::new();
+    for matcher in &selector.matchers {
+        if matcher.name == METRIC_NAME_LABEL {
+            continue;
+        }
+        if matcher.op == MatchOp::Eq && given.insert(&matcher.name) {
+            labels.insert(matcher.name.clone(), matcher.value.clone());
+        } else {
+            labels.remove(&matcher.name);
         }
     }
+    // A label without a value is no label.
+    labels.retain(|_, value| !value.is_empty());
     labels
 }
 
@@ -110,6 +120,24 @@ fn capture_group<'a>(name: &str, src_val: &'a str, re: &Regex, caps: &Captures) 
     span.map_or("", |span| &src_val[span.start..span.end])
 }
 
+/// The sum of `values`, with what each addition loses added again (`kahanSumInc` of Prometheus):
+/// a small number counts beside a large one too.
+fn exact_sum(values: impl Iterator<Item = f64>) -> f64 {
+    let (mut sum, mut lost) = (0.0_f64, 0.0_f64);
+    for value in values {
+        let next = sum + value;
+        lost = if next.is_infinite() {
+            0.0
+        } else if sum.abs() >= value.abs() {
+            lost + ((sum - next) + value)
+        } else {
+            lost + ((value - next) + sum)
+        };
+        sum = next;
+    }
+    sum + lost
+}
+
 pub(super) fn sample_quantile(phi: f64, vals: &mut [f64]) -> Option<f64> {
     if vals.is_empty() {
         return None;
@@ -123,42 +151,53 @@ pub(super) fn sample_quantile(phi: f64, vals: &mut [f64]) -> Option<f64> {
     if phi > 1.0 {
         return Some(f64::INFINITY);
     }
-    vals.sort_by(|a, b| a.total_cmp(b));
-    let n = vals.len();
-    if n == 1 {
-        return Some(vals[0]);
-    }
-    let rank = phi * (n - 1) as f64;
-    let lo = rank.floor() as usize;
-    let hi = rank.ceil() as usize;
-    let frac = rank - lo as f64;
-    Some(vals[lo] + (vals[hi] - vals[lo]) * frac)
+    // What is no number is below all others, as in Prometheus.
+    vals.sort_by(|a, b| b.is_nan().cmp(&a.is_nan()).then(a.total_cmp(b)));
+    let rank = phi * (vals.len() - 1) as f64;
+    let (below, above) = (rank.floor(), rank.ceil());
+    let (lowest, highest) = (vals[below as usize], vals[above as usize]);
+    let weight = rank - below;
+    Some(if weight == 0.0 {
+        lowest
+    } else {
+        lowest * (1.0 - weight) + highest * weight
+    })
 }
 
+/// The line through the samples of a window that lies nearest to them: how much it rises in a
+/// second, and where it is at `intercept_ts_ms`.
 pub(super) fn linear_regression(
     window: &[SamplePoint],
     intercept_ts_ms: i64,
 ) -> Option<(f64, f64)> {
-    if window.len() < 2 {
+    let (first, others) = window.split_first()?;
+    // One sample tells of no change, nor do several of one time.
+    if others.iter().all(|sample| sample.ts_ms == first.ts_ms) {
         return None;
     }
-    let n = window.len() as f64;
-    let (mut sum_x, mut sum_y, mut sum_xy, mut sum_x2) = (0.0, 0.0, 0.0, 0.0);
-    for p in window {
-        let x = (p.ts_ms - intercept_ts_ms) as f64 / 1000.0;
-        let y = p.value;
-        sum_x += x;
-        sum_y += y;
-        sum_xy += x * y;
-        sum_x2 += x * x;
+    if others.iter().all(|sample| sample.value == first.value) {
+        let is_number = first.value.is_finite();
+        return Some(if is_number {
+            (0.0, first.value)
+        } else {
+            (f64::NAN, f64::NAN)
+        });
     }
-    let denom = n * sum_x2 - sum_x * sum_x;
-    if denom.abs() < 1e-12 {
-        return None;
-    }
-    let slope = (n * sum_xy - sum_x * sum_y) / denom;
-    let intercept = (sum_y - slope * sum_x) / n;
-    Some((slope, intercept))
+    // `x` counts from the first sample: a window can lie far from the time asked about, and the
+    // squares of large numbers have no room for the small differences between them.
+    let sum_of = |part: fn(f64, f64) -> f64| {
+        exact_sum(window.iter().map(|sample| {
+            let x = seconds_between(first.ts_ms, sample.ts_ms);
+            part(x, sample.value)
+        }))
+    };
+    let count = window.len() as f64;
+    let (sum_x, sum_y) = (sum_of(|x, _| x), sum_of(|_, y| y));
+    let covariance = sum_of(|x, y| x * y) - sum_x * sum_y / count;
+    let variance = sum_of(|x, _| x * x) - sum_x * sum_x / count;
+    let slope = covariance / variance;
+    let from_the_middle = seconds_between(first.ts_ms, intercept_ts_ms) - sum_x / count;
+    Some((slope, sum_y / count + slope * from_the_middle))
 }
 
 fn seconds_between(from_ms: i64, to_ms: i64) -> f64 {
@@ -227,8 +266,8 @@ impl RangeFunction {
         };
         Some(match self {
             Self::Count => count,
-            Self::Sum => values().sum(),
-            Self::Avg => values().sum::<f64>() / count,
+            Self::Sum => exact_sum(values()),
+            Self::Avg => exact_sum(values()) / count,
             Self::Min => values().reduce(f64::min)?,
             Self::Max => values().reduce(f64::max)?,
             Self::Last => last.value,
@@ -243,9 +282,12 @@ impl RangeFunction {
             }
             Self::Stdvar => variance(values, count),
             Self::Stddev => variance(values, count).sqrt(),
-            Self::Changes => changes(|before, after| (after - before).abs() > f64::EPSILON),
+            Self::Changes => {
+                changes(|before, after| before != after && !(before.is_nan() && after.is_nan()))
+            }
             Self::Resets => changes(|before, after| after < before),
             Self::Rate | Self::Increase | Self::Delta => self.extrapolated_change(window, edges)?,
+            // Near the samples: their times are large numbers.
             Self::Deriv => linear_regression(window, last.ts_ms)?.0,
             Self::Idelta | Self::Irate => {
                 let before = window.get(window.len().checked_sub(2)?)?;
@@ -312,11 +354,8 @@ impl RangeFunction {
 
 /// The variance of `count` numbers.
 fn variance<I: Iterator<Item = f64>>(values: impl Fn() -> I, count: f64) -> f64 {
-    let mean = values().sum::<f64>() / count;
-    values()
-        .map(|value| (value - mean) * (value - mean))
-        .sum::<f64>()
-        / count
+    let mean = exact_sum(values()) / count;
+    exact_sum(values().map(|value| (value - mean) * (value - mean))) / count
 }
 
 /// The order `sort`, `topk` and `bottomk` put values in. What is no number comes last, whichever
@@ -435,8 +474,8 @@ fn aggregate(op: PromAggOp, parameter: f64, values: &[(usize, f64)]) -> f64 {
     let count = values.len() as f64;
     let values = || values.iter().map(|(_, value)| *value);
     match op {
-        PromAggOp::Sum => values().sum(),
-        PromAggOp::Avg => values().sum::<f64>() / count,
+        PromAggOp::Sum => exact_sum(values()),
+        PromAggOp::Avg => exact_sum(values()) / count,
         PromAggOp::Min => values().fold(f64::NAN, f64::min),
         PromAggOp::Max => values().fold(f64::NAN, f64::max),
         PromAggOp::Count => count,
@@ -548,12 +587,9 @@ pub fn compute_histogram_quantile(phi: &[SamplePoint], input: Vec<EvalSeries>) -
     let mut buckets: Vec<(f64, EvalSeries)> = input
         .into_iter()
         .filter_map(|mut series| {
-            let bound = match series.labels.remove("le")?.as_str() {
-                "+Inf" | "Inf" => f64::INFINITY,
-                bound => bound.parse().ok()?,
-            };
+            let bound: f64 = series.labels.remove("le")?.parse().ok()?;
             series.labels.remove(METRIC_NAME_LABEL);
-            Some((bound, series))
+            (!bound.is_nan()).then_some((bound, series))
         })
         .collect();
     // So the buckets of a group come in this order at each step.
@@ -566,16 +602,12 @@ pub fn compute_histogram_quantile(phi: &[SamplePoint], input: Vec<EvalSeries>) -
     while let Some((labels, at_steps)) = groups.next_group() {
         let mut samples = Vec::new();
         for (phi, counts) in phi.iter().zip(at_steps) {
-            if counts.is_empty() {
-                continue;
-            }
-            let buckets: Vec<(f64, f64)> = counts
-                .iter()
-                .map(|(place, count)| (bounds[*place], *count))
-                .collect();
-            if let Some(value) = interpolate_buckets(phi.value, &buckets) {
-                let ts_ms = phi.ts_ms;
-                samples.push(SamplePoint { ts_ms, value });
+            if !counts.is_empty() {
+                let buckets = counts.iter().map(|(place, count)| (bounds[*place], *count));
+                samples.push(SamplePoint {
+                    ts_ms: phi.ts_ms,
+                    value: bucket_quantile(phi.value, buckets),
+                });
             }
         }
         if !samples.is_empty() {
@@ -585,42 +617,63 @@ pub fn compute_histogram_quantile(phi: &[SamplePoint], input: Vec<EvalSeries>) -
     answers
 }
 
-pub(super) fn interpolate_buckets(phi: f64, buckets: &[(f64, f64)]) -> Option<f64> {
+/// How far two counts can be apart, of their sum, and be the same number: they are sums of rates.
+const SAME_COUNT: f64 = 1e-12;
+
+/// The quantile `phi` of the observations in `buckets`, which come in the order of their bounds
+/// with how many observations are not above it (`BucketQuantile` of Prometheus): no number where
+/// the buckets cannot say it.
+fn bucket_quantile(phi: f64, buckets: impl Iterator<Item = (f64, f64)>) -> f64 {
     if phi.is_nan() {
-        return Some(f64::NAN);
+        return f64::NAN;
     }
     if phi < 0.0 {
-        return Some(f64::NEG_INFINITY);
+        return f64::NEG_INFINITY;
     }
     if phi > 1.0 {
-        return Some(f64::INFINITY);
+        return f64::INFINITY;
     }
-    if buckets.len() < 2 {
-        return None;
-    }
-    let total = buckets.last()?.1;
-    if total <= 0.0 {
-        return None;
-    }
-    let rank = phi * total;
-    for (idx, &(upper, count)) in buckets.iter().enumerate() {
-        if count >= rank {
-            if upper.is_infinite() {
-                return (idx > 0).then(|| buckets[idx - 1].0);
-            }
-            let (lower, prev_count) = if idx == 0 {
-                (0.0, 0.0)
-            } else {
-                buckets[idx - 1]
-            };
-            let bucket_count = count - prev_count;
-            if bucket_count <= 0.0 {
-                return Some(lower);
-            }
-            return Some(lower + (upper - lower) * ((rank - prev_count) / bucket_count));
+    let mut counts: Vec<(f64, f64)> = Vec::new();
+    for (bound, count) in buckets {
+        match counts.last_mut() {
+            // The same bucket of two sources, or with its bound written in two ways.
+            Some((last, together)) if *last == bound => *together += count,
+            _ => counts.push((bound, count)),
         }
     }
-    buckets.last().map(|b| b.0)
+    // Each counts what is in those before it too: one with fewer was read before them.
+    let mut most = counts.first().map_or(0.0, |(_, count)| *count);
+    for (_, count) in &mut counts {
+        if *count - most > SAME_COUNT * (count.abs() + most.abs()) {
+            most = *count;
+        }
+        *count = most;
+    }
+    let [.., (highest, _), (last, observations)] = counts[..] else {
+        return f64::NAN;
+    };
+    // The last one has them all.
+    let has_observations = last.is_infinite() && observations > 0.0;
+    if !has_observations {
+        return f64::NAN;
+    }
+    let rank = phi * observations;
+    let place = counts.partition_point(|(_, count)| *count < rank);
+    if place + 1 >= counts.len() {
+        // The last bucket has no end.
+        return highest;
+    }
+    let (end, count) = counts[place];
+    let (start, before) = match place.checked_sub(1) {
+        Some(before) => counts[before],
+        // Where the first bucket begins is not told: at zero, unless it ends there.
+        None if end <= 0.0 => return end,
+        None => (0.0, 0.0),
+    };
+    if count <= before {
+        return start;
+    }
+    start + (end - start) * ((rank - before) / (count - before))
 }
 
 /// Prometheus `holt_winters` / `double_exponential_smoothing` recurrence
@@ -949,30 +1002,29 @@ mod tests {
             assert_eq!(answers.len(), 2, "agg {op:?}");
         }
 
-        // interpolate_buckets edge cases
-        assert!(interpolate_buckets(f64::NAN, &[(1.0, 1.0)]).is_some_and(f64::is_nan));
-        assert_eq!(
-            interpolate_buckets(-1.0, &[(1.0, 1.0)]),
-            Some(f64::NEG_INFINITY)
-        );
-        assert_eq!(interpolate_buckets(2.0, &[(1.0, 1.0)]), Some(f64::INFINITY));
-        assert_eq!(interpolate_buckets(0.5, &[(1.0, 1.0)]), None);
-        assert_eq!(
-            interpolate_buckets(0.5, &[(1.0, 0.0), (f64::INFINITY, 0.0)]),
-            None
-        );
-        assert_eq!(
-            interpolate_buckets(0.5, &[(1.0, 5.0), (2.0, 5.0), (f64::INFINITY, 10.0)]),
-            Some(1.0)
-        );
-        assert_eq!(
-            interpolate_buckets(0.0, &[(1.0, 0.0), (f64::INFINITY, 10.0)]),
-            Some(0.0)
-        );
-        assert_eq!(
-            interpolate_buckets(0.9, &[(1.0, 2.0), (f64::INFINITY, 10.0)]),
-            Some(1.0)
-        );
+        // The quantiles of histograms at their edges
+        let end = f64::INFINITY;
+        for (phi, buckets, expected) in [
+            (-1.0, &[(1.0, 1.0)][..], f64::NEG_INFINITY),
+            (2.0, &[(1.0, 1.0)], f64::INFINITY),
+            (0.5, &[(1.0, 5.0), (2.0, 5.0), (end, 10.0)], 1.0),
+            (0.0, &[(1.0, 0.0), (end, 10.0)], 0.0),
+            (0.9, &[(1.0, 2.0), (end, 10.0)], 1.0),
+        ] {
+            let quantile = bucket_quantile(phi, buckets.iter().copied());
+            assert_eq!(quantile, expected, "{phi} of {buckets:?}");
+        }
+        // There is no number without a quantile, a last bucket or an observation.
+        for (phi, buckets) in [
+            (f64::NAN, &[(1.0, 1.0), (end, 1.0)][..]),
+            (0.5, &[]),
+            (0.5, &[(1.0, 1.0)]),
+            (0.5, &[(1.0, 1.0), (2.0, 1.0)]),
+            (0.5, &[(1.0, 0.0), (end, 0.0)]),
+        ] {
+            let quantile = bucket_quantile(phi, buckets.iter().copied());
+            assert!(quantile.is_nan(), "{phi} of {buckets:?}");
+        }
         Ok(())
     }
 }

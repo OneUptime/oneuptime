@@ -685,7 +685,8 @@ impl<'a> LogQLParser<'a> {
         let mut lhs = self.parse_metric_unary()?;
         let mut height = self.p.height;
         while let Some((op, prec, right_assoc, op_len)) = self.p.peek_binary_op() {
-            if prec < min_prec {
+            // `atan2` is PromQL's alone.
+            if prec < min_prec || op == BinaryOp::Atan2 {
                 break;
             }
             self.p.pos += op_len;

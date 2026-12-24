@@ -274,7 +274,9 @@ impl<'e> Evaluation<'e> {
         let value = match expr {
             RichPromExpr::Number(number) => at_each(steps, |_| *number),
             RichPromExpr::String(text) => EvalValue::String(text.clone()),
-            RichPromExpr::VectorSelector(selector) => self.latest_samples(selector, steps)?,
+            RichPromExpr::VectorSelector(selector) => {
+                EvalValue::Vector(self.latest_samples(selector, steps, |sample| sample.value)?)
+            }
             RichPromExpr::MatrixSelector { .. } | RichPromExpr::Subquery { .. } => {
                 self.range_vector(expr, steps, "matrix")?.into_matrix()
             }
@@ -311,13 +313,14 @@ impl<'e> Evaluation<'e> {
         Ok(value)
     }
 
-    /// The latest sample each series of a selector has at each of `steps`, unless it is too old
-    /// or the series has ended since.
+    /// What `value_of` says of the latest sample each series of a selector has at each of `steps`,
+    /// unless it is too old or the series has ended since.
     fn latest_samples(
         &self,
         picked: &RichVectorSelector,
         steps: &[i64],
-    ) -> Result<EvalValue, PromEvalError> {
+        value_of: fn(&SamplePoint) -> f64,
+    ) -> Result<Vec<EvalSeries>, PromEvalError> {
         let (at, selector) = (picked.at, &picked.selector);
         let times: Vec<i64> = steps
             .iter()
@@ -338,7 +341,7 @@ impl<'e> Evaluation<'e> {
                 // Its sender said that it ended (#11647): no old value stands for it.
                 let has_ended = ends[..ended].last().is_some_and(|end| *end >= latest.ts_ms);
                 if is_recent && !has_ended {
-                    let value = latest.value;
+                    let value = value_of(latest);
                     samples.push(SamplePoint { ts_ms, value });
                 }
             }
@@ -350,7 +353,7 @@ impl<'e> Evaluation<'e> {
                 });
             }
         }
-        Ok(EvalValue::Vector(answer))
+        Ok(answer)
     }
 
     /// What an aggregation of `input` is at each of `steps`.
@@ -665,6 +668,265 @@ mod tests {
                 (value, expected) => value == expected,
             };
             assert!(is_expected, "{query}: {value:?}, not {expected:?}");
+        }
+        Ok(())
+    }
+
+    /// Most of these are the cases of Prometheus' own tests.
+    #[test]
+    fn functions_and_operators_answer_what_prometheus_does(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        const NO_NUMBER: f64 = f64::NAN;
+        // A value every five minutes.
+        let counter = [
+            0.0, 10.0, 20.0, 30.0, 40.0, 0.0, 10.0, 20.0, 30.0, 40.0, 50.0,
+        ];
+        let counter: Vec<(i64, f64)> = (0..).step_by(300).zip(counter).collect();
+        let of_instances = |name: &str, values: &[f64]| -> Vec<RawSeries> {
+            let numbered = values.iter().zip(1..);
+            let series = |(value, number): (&f64, u32)| {
+                raw_series(name, &number.to_string(), &[(0, *value)])
+            };
+            numbered.map(series).collect()
+        };
+        let one = |name: &str, samples: &[(i64, f64)]| vec![raw_series(name, "", samples)];
+        let every_ten_seconds = |values: &[f64]| -> Vec<(i64, f64)> {
+            (0..).step_by(10).zip(values.iter().copied()).collect()
+        };
+        let far_apart = [1.0, 1e100, 1.0, -1e100];
+        let series = [
+            ("counter", one("counter", &counter)),
+            ("metric", one("metric", &[(0, 1.0), (10, 1.0)])),
+            ("x", one("x", &[(0, 0.0), (10, NO_NUMBER), (20, 0.0)])),
+            (
+                "unknown",
+                one("unknown", &[(0, NO_NUMBER), (10, NO_NUMBER)]),
+            ),
+            ("tiny", one("tiny", &[(0, 0.0), (10, 1e-20)])),
+            (
+                "endless",
+                one("endless", &every_ten_seconds(&[f64::INFINITY; 3])),
+            ),
+            ("flat", one("flat", &every_ten_seconds(&[0.1; 3]))),
+            (
+                "uneven",
+                one("uneven", &every_ten_seconds(&[0.0, 1.0, 4.0])),
+            ),
+            (
+                "gaps",
+                one("gaps", &every_ten_seconds(&[NO_NUMBER, 3.0, 1.0, 2.0])),
+            ),
+            (
+                "far_apart",
+                one("far_apart", &every_ten_seconds(&far_apart)),
+            ),
+            ("instances", of_instances("instances", &far_apart)),
+            (
+                "error_rate",
+                of_instances("error_rate", &[0.1, NO_NUMBER, 0.3]),
+            ),
+            ("trigy", one("trigy", &[(0, 10.0)])),
+            ("trigx", one("trigx", &[(0, 20.0)])),
+        ];
+        let series = series.map(|(name, series)| (name.to_string(), series));
+        let series = SeriesBySelector::named(series.into());
+
+        let start = START_MS / 1_000;
+        let (ten, end) = (start + 10, start + 3_000);
+        let end_of_counter = format!("predict_linear(counter[51m] @ {end}, 3600)");
+        for (seconds, query, expected) in [
+            // When a sample was taken, and not when it is asked about.
+            (5, "timestamp(metric)", start as f64),
+            (10, "timestamp((metric))", ten as f64),
+            (200, "timestamp(metric)", ten as f64),
+            (200, "timestamp(metric offset 195s)", start as f64),
+            (200, "time() - timestamp(metric)", 190.0),
+            // What is worked out of samples has the time it is asked about.
+            (200, "timestamp(-metric)", (start + 200) as f64),
+            (200, "timestamp(timestamp(metric))", (start + 200) as f64),
+            (3_000, "deriv(counter[51m])", 0.010_606_060_606_060_607),
+            // From the time it is asked about, whenever the window was.
+            (
+                3_000,
+                "predict_linear(counter[51m], 3600)",
+                76.818_181_818_181_81,
+            ),
+            (600, &end_of_counter, 51.363_636_363_636_37),
+            (4_200, &end_of_counter, 89.545_454_545_454_55),
+            (
+                4_200,
+                "predict_linear(counter[51m] offset 20m, 3600)",
+                89.545_454_545_454_55,
+            ),
+            (30, "predict_linear(flat[1m], 3600)", 0.1),
+            (30, "deriv(flat[1m])", 0.0),
+            (30, "deriv(endless[1m])", NO_NUMBER),
+            (30, "changes(x[1m])", 2.0),
+            (30, "changes(unknown[1m])", 0.0),
+            (30, "changes(tiny[1m])", 1.0),
+            (30, "quantile_over_time(0.75, uneven[1m])", 2.5),
+            (30, "quantile_over_time(0.8, uneven[1m])", 2.8),
+            // No number is below all numbers.
+            (30, "quantile_over_time(1, gaps[1m])", 3.0),
+            (30, "quantile_over_time(0, gaps[1m])", NO_NUMBER),
+            (30, "quantile(1, error_rate)", 0.3),
+            // Small numbers count beside large ones.
+            (30, "sum_over_time(far_apart[1m])", 2.0),
+            (30, "avg_over_time(far_apart[1m])", 0.5),
+            (30, "sum(instances)", 2.0),
+            (30, "avg(instances)", 0.5),
+            (30, "trigy atan2 trigx", 0.463_647_609_000_806_1),
+            (30, "trigy atan2 unknown", NO_NUMBER),
+            (30, "trigy + trigy ATAN2 trigx * 2", 10.927_295_218_001_612),
+        ] {
+            let time_ms = START_MS + seconds * 1_000;
+            let answer = values_at(query, &series, (time_ms, time_ms), time_ms)?;
+            let [(_, value)] = answer[..] else {
+                return Err(format!("{query} answers {answer:?}").into());
+            };
+            let is_expected =
+                (value - expected).abs() < 1e-9 || (value.is_nan() && expected.is_nan());
+            assert!(is_expected, "{query}: {value}, not {expected}");
+        }
+        Ok(())
+    }
+
+    /// The histograms of Prometheus' own tests.
+    #[test]
+    fn quantiles_of_histograms_are_those_of_prometheus() -> Result<(), Box<dyn std::error::Error>> {
+        const NO_NUMBER: f64 = f64::NAN;
+        let histogram = |name: &str, buckets: &[(&str, f64)]| {
+            let bucket = |(bound, count): &(&str, f64)| {
+                let mut bucket = raw_series(name, "", &[(0, *count)]);
+                bucket.labels.insert("le".to_string(), bound.to_string());
+                bucket
+            };
+            let buckets: Vec<RawSeries> = buckets.iter().map(bucket).collect();
+            (name.to_string(), buckets)
+        };
+        let series = [
+            histogram(
+                "positive",
+                &[("+Inf", 120.0), ("1e0", 110.0), (".2", 70.0), ("0.1", 50.0)],
+            ),
+            histogram(
+                "negative",
+                &[("-.2", 10.0), ("-0.1", 20.0), ("0.3", 20.0), ("+Inf", 30.0)],
+            ),
+            // One bound in three spellings.
+            histogram(
+                "mixed",
+                &[
+                    ("0.1", 10.0),
+                    ("0.2", 10.0),
+                    ("2e-1", 10.0),
+                    ("2.0e-1", 10.0),
+                    ("+Inf", 40.0),
+                ],
+            ),
+            // Buckets that were read at different times.
+            histogram(
+                "falling",
+                &[
+                    ("0.1", 20.0),
+                    ("1", 10.0),
+                    ("10", 50.0),
+                    ("100", 40.0),
+                    ("1000", 90.0),
+                    ("+Inf", 80.0),
+                ],
+            ),
+            // The sums of rates differ by a hair.
+            histogram(
+                "inexact",
+                &[
+                    ("10", 10.0),
+                    ("15", 15.0),
+                    ("20", 15.000_000_000_01),
+                    ("30", 15.0),
+                    ("+Inf", 15.000_000_000_01),
+                ],
+            ),
+            histogram("no_end", &[("0.1", 50.0), ("0.2", 70.0)]),
+            histogram("only_end", &[("+Inf", 10.0)]),
+            histogram("unused", &[("0.1", 0.0), ("0.2", 0.0), ("+Inf", 0.0)]),
+            histogram("unknown", &[("0.1", NO_NUMBER), ("+Inf", NO_NUMBER)]),
+        ];
+        let series = SeriesBySelector::named(series.into());
+
+        for (histogram, phi, expected) in [
+            ("positive", "-0.1", f64::NEG_INFINITY),
+            ("positive", "1.01", f64::INFINITY),
+            ("positive", "NaN", NO_NUMBER),
+            ("positive", "0", 0.0),
+            ("positive", "0.2", 0.048),
+            ("positive", "0.5", 0.15),
+            ("positive", "0.8", 0.72),
+            ("positive", "1", 1.0),
+            ("negative", "0", -0.2),
+            ("negative", "0.2", -0.2),
+            ("negative", "0.5", -0.15),
+            ("negative", "0.8", 0.3),
+            ("negative", "1", 0.3),
+            ("mixed", "0.5", 0.15),
+            ("falling", "0.01", 0.0045),
+            ("falling", "0.5", 8.5),
+            ("falling", "0.99", 979.75),
+            ("inexact", "0.5", 7.5),
+            ("inexact", "0.9", 13.5),
+            ("inexact", "0.99", 14.85),
+            ("inexact", "1", 15.0),
+            ("no_end", "0.5", NO_NUMBER),
+            ("only_end", "0.5", NO_NUMBER),
+            ("unused", "0.5", NO_NUMBER),
+            ("unknown", "0.5", NO_NUMBER),
+        ] {
+            let query = format!("histogram_quantile({phi}, {histogram})");
+            let answer = values_at(&query, &series, (START_MS, START_MS), START_MS)?;
+            let [(_, value)] = answer[..] else {
+                return Err(format!("{query} answers {answer:?}").into());
+            };
+            let is_expected = value == expected
+                || (value - expected).abs() < 1e-9
+                || (value.is_nan() && expected.is_nan());
+            assert!(is_expected, "{query}: {value}, not {expected}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn what_is_absent_has_the_labels_that_its_query_gives_a_value(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let nothing = SeriesBySelector::named(BTreeMap::new());
+        for (query, labels) in [
+            ("absent(up)", &[][..]),
+            (
+                r#"absent(up{job="testjob", instance="testinstance", method=~".x"})"#,
+                &[("instance", "testinstance"), ("job", "testjob")],
+            ),
+            (
+                r#"absent(up{job="testjob",job="testjob2",job="three",foo="bar"})"#,
+                &[("foo", "bar")],
+            ),
+            (
+                r#"absent(up{job="testjob",job=~"testjob2",foo="bar"})"#,
+                &[("foo", "bar")],
+            ),
+            (r#"absent(up{job="", foo="bar"})"#, &[("foo", "bar")]),
+            (r#"absent_over_time(up{job="a", job!="b"}[5m])"#, &[]),
+        ] {
+            let value = evaluate(query, &nothing, (START_MS, START_MS), |evaluation| {
+                evaluation.at(START_MS)
+            })?;
+            let EvalValue::Vector(answer) = value else {
+                return Err(format!("{query} answers no vector").into());
+            };
+            let labels: LabelMap = labels
+                .iter()
+                .map(|(name, value)| (name.to_string(), value.to_string()))
+                .collect();
+            assert_eq!(answer.len(), 1, "{query}");
+            assert_eq!(answer[0].labels, labels, "{query}");
         }
         Ok(())
     }

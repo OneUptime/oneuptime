@@ -287,8 +287,9 @@ impl Evaluation<'_> {
             return Err(call.refusal("requires 2 arguments (range, t)"));
         }
         let seconds = self.scalar(call, 1)?;
-        let mut series = self.over_windows(call, 0, |window, step, (_, end_ms)| {
-            let (slope, intercept) = linear_regression(window, end_ms)?;
+        // From the time of the step, whenever the window was.
+        let mut series = self.over_windows(call, 0, |window, step, _| {
+            let (slope, intercept) = linear_regression(window, step)?;
             Some(slope * scalar_at(&seconds, step) + intercept)
         })?;
         drop_names(&mut series);
@@ -431,12 +432,21 @@ impl Evaluation<'_> {
         }]))
     }
 
+    /// When the samples of a selector were taken. What is worked out of samples has the time of
+    /// the step.
     fn timestamp(&mut self, call: Call<'_>) -> Result<EvalValue, PromEvalError> {
         if call.args.len() != 1 {
             return Err(call.refusal("requires 1 instant-vector argument"));
         }
-        let series = self.vector(call, 0)?;
-        Ok(map_values(series, |sample| sample.ts_ms as f64 / 1000.0))
+        let seconds = |sample: &SamplePoint| sample.ts_ms as f64 / 1000.0;
+        Ok(match call.argument(0)? {
+            RichPromExpr::VectorSelector(selector) => {
+                let mut series = self.latest_samples(selector, call.steps, seconds)?;
+                drop_names(&mut series);
+                EvalValue::Vector(series)
+            }
+            _ => map_values(self.vector(call, 0)?, |sample| seconds(&sample)),
+        })
     }
 
     /// `part` of the time its argument is, or of each step.

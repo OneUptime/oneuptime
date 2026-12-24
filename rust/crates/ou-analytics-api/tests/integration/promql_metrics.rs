@@ -613,6 +613,28 @@ async fn a_monitor_is_judged_by_what_the_api_answers() -> TestResult {
     Ok(())
 }
 
+/// `timestamp()` answers when the last sample was taken: an alert says that a metric got old.
+#[tokio::test]
+async fn a_metric_that_got_old_is_found_by_the_time_of_its_last_sample() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let tables = ["MetricItemV3", "MutableMetricItem"];
+    let (_ch, clickhouse) = ou_testkit::or_skip!(fresh_clickhouse_tables(&tables).await?);
+    let project = Project::of(clickhouse, Some(pool)).await?;
+    let monitors = project.monitors.as_ref().ok_or("a catalogue")?;
+    let query = "time() - timestamp(http_requests_total) > 120";
+    for (seconds, found) in [(120, &[][..]), (180, &[" job=api 180", " job=web 180"])] {
+        let at = project.at + Duration::seconds(seconds);
+        let judged = series_of_a_monitor(monitors, query, at, at).await?;
+        assert_eq!(judged, found, "{seconds} seconds later");
+        let time = at.timestamp().to_string();
+        let parameters = [("query", query), ("time", time.as_str())];
+        let answer = project.told("query", &parameters, &[]).await?;
+        let series = answer["result"].as_array().map(Vec::len);
+        assert_eq!(series, Some(found.len()), "{answer}");
+    }
+    Ok(())
+}
+
 /// Dashboards read PromQL where there is no catalogue: every name is found by its points.
 #[tokio::test]
 async fn a_name_finds_its_metric_where_no_catalogue_lists_it() -> TestResult {

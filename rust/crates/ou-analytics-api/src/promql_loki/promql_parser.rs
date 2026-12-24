@@ -139,6 +139,8 @@ pub enum BinaryOp {
     Mod,
     /// `^`
     Pow,
+    /// `atan2`
+    Atan2,
     /// `==`
     Eq,
     /// `!=`
@@ -668,6 +670,9 @@ impl<'a> PromParser<'a> {
         }
         if is_kw("unless") {
             return Some((BinaryOp::Unless, 2, false, 6));
+        }
+        if is_kw("atan2") {
+            return Some((BinaryOp::Atan2, 5, false, 5));
         }
         None
     }

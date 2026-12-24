@@ -1361,6 +1361,7 @@ fn promql_and_logql_parsers_read_and_refuse_their_edges() -> Result<(), Box<dyn 
         "sum(rate({a=\"b\"}[1m])",
         "sum(rate({a=\"b\"}[1m])) x",
         "rate({a=\"b\"}[1m]) x",
+        "rate({a=\"b\"}[1m]) atan2 1",
         "rate {a=\"b\"}",
         "rate({a=\"b\"})",
         "rate({a=\"b\"}[1m",
@@ -1387,27 +1388,32 @@ fn histogram_quantiles_at_their_edges() {
         };
         compute_histogram_quantile(&[phi], buckets)
     };
-    // A bound that is no number is no bucket, and one bucket no histogram.
-    assert!(quantile(0.5, vec![bucket("abc", 1.0), bucket("1", 1.0)]).is_empty());
-    // No buckets filled: no quantile.
-    assert!(quantile(0.5, vec![bucket("1", 0.0), bucket("+Inf", 0.0)]).is_empty());
+    // A bound that is no number is no bucket.
+    assert!(quantile(0.5, vec![bucket("abc", 1.0), bucket("NaN", 1.0)]).is_empty());
     let first = |phi: f64, buckets: Vec<EvalSeries>| {
         let quantiles = quantile(phi, buckets);
         let samples = quantiles.first().and_then(|s| s.samples.first());
         samples.map(|p| p.value)
     };
     assert!(first(f64::NAN, vec![bucket("1", 1.0), bucket("+Inf", 2.0)]).is_some_and(f64::is_nan));
+    // There is no number where one bucket is no histogram, none has an observation, or their
+    // counts are no numbers.
+    for buckets in [
+        vec![bucket("abc", 1.0), bucket("1", 1.0)],
+        vec![bucket("1", 0.0), bucket("+Inf", 0.0)],
+        vec![bucket("1", f64::NAN), bucket("+Inf", f64::NAN)],
+    ] {
+        assert!(
+            first(0.5, buckets.clone()).is_some_and(f64::is_nan),
+            "{buckets:?}"
+        );
+    }
     // The lowest quantile of an empty first bucket is its lower bound.
     assert!(first(
         0.0,
         vec![bucket("1", 0.0), bucket("2", 0.0), bucket("+Inf", 10.0)]
     )
     .is_some_and(|q| q.abs() < f64::EPSILON));
-    // Counts that are no number reach no rank: the highest bound.
-    assert_eq!(
-        first(0.5, vec![bucket("1", f64::NAN), bucket("+Inf", f64::NAN)]),
-        Some(f64::INFINITY)
-    );
 }
 
 /// A project owner's GET of `path`, its answer as JSON.
