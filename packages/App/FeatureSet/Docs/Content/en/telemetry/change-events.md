@@ -39,7 +39,7 @@ You do not have to send anything for these. OneUptime records them from the tele
 | A GitHub deploy or release | A repository connected through the GitHub App reports that a deployment succeeded, failed or was deactivated, or that a release was published | `github` |
 
 - **The first version a service reports is its baseline, not a deploy.** A service that has run for months is not deployed the moment OneUptime starts receiving its telemetry.
-- **A rollback to a version seen in the last 30 days is not recorded,** because that version is not new. A rollback OneUptime AI runs is recorded as a fix.
+- **Going back to a version or ReplicaSet seen in the last 30 days is recorded as a rollback,** once the newer one has sent nothing for 5 minutes while the earlier one reports. A rollback OneUptime AI runs is recorded as a fix.
 - **More than six new versions or ReplicaSets in an hour stop being recorded until the hour is over.** A "version" that changes with every pod, such as a build timestamp, would otherwise record a deploy for each pod.
 
 A deploy is only recorded for a service that reports `service.version`. Set it, with the environment and the commit, in the resource attributes of your OpenTelemetry SDK or collector:

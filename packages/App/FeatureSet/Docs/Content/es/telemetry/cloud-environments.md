@@ -126,7 +126,7 @@ La página de una aplicación tiene una **Vista general** con sus solicitudes, e
 
 Un número que la aplicación nunca envió no se muestra como 0. Los mosaicos de solicitudes, tasa de errores y latencia de una aplicación que no ha enviado trazas muestran **No se recibieron trazas**, y el mosaico **Instancias** de una aplicación en ejecución cuya telemetría no nombra ninguna instancia muestra **No reportado**. Hasta que la aplicación envíe trazas, registros, una instancia y una versión, su **Vista general** empieza con una **Comprobación de la configuración**: una fila por cada tipo de telemetría, **Recibido**, **No recibido** o **Necesita configuración**, y qué añadir.
 
-Una aplicación que no envía nada durante 30 días se elimina con sus revisiones, igual que una revisión que ninguna instancia informa durante 30 días, salvo que la aplicación todavía la ejecute. En un OneUptime autoalojado, `CLOUD_APP_RETENTION_DAYS` fija esos 30.
+Una aplicación que no envía nada durante 30 días se elimina con sus revisiones, igual que una revisión que ninguna instancia informa durante 30 días, salvo que la aplicación todavía la ejecute. Los días se cuentan hacia atrás desde la última telemetría del entorno, así que un entorno que ha dejado de enviar conserva sus aplicaciones. En un OneUptime autoalojado, `CLOUD_APP_RETENTION_DAYS` fija esos 30.
 
 ## Qué no es un entorno en la nube
 

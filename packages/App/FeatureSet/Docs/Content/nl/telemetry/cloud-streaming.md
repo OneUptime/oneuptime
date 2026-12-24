@@ -163,11 +163,11 @@ OneUptime beantwoordt elke levering zoals Firehose verwacht:
 | Antwoord | Wanneer | Wat Firehose doet |
 | --- | --- | --- |
 | `200` | De levering is aangenomen, of was al eerder aangenomen | Gaat verder |
-| `400` | Het is geen Firehose-levering die OneUptime kan lezen, zoals een met meer dan 10.000 records | Verstuurt hem tot een uur lang opnieuw |
+| `400` | Het is geen Firehose-levering die OneUptime kan lezen, zoals een waarvan de inhoud niet de JSON van Firehose is | Verstuurt hem tot een uur lang opnieuw |
 | `401` | De sleutel is niet een van de sleutels van de koppeling | Verstuurt hem tot een uur lang opnieuw |
 | `402` | Het project kan niet voor telemetrie worden gefactureerd | Verstuurt hem tot een uur lang opnieuw |
 | `403` | De koppeling staat uit, of het project kan geen telemetrie aannemen | Verstuurt hem tot een uur lang opnieuw |
-| `413` | Het verzoek is groter dan 4 MiB, of wordt uitgepakt groter dan 32 MiB | Bewaart hem in de bucket |
+| `413` | Het verzoek is groter dan 4 MiB, wordt uitgepakt groter dan 32 MiB, of zijn records nemen meer dan 256 MiB geheugen in | Bewaart hem in de bucket |
 | `429` | De streams van de koppeling verstuurden meer dan 600 leveringen in een minuut, of OneUptime slaat eerder verstuurde telemetrie nog op | Verstuurt hem later opnieuw |
 
 ## Problemen oplossen
