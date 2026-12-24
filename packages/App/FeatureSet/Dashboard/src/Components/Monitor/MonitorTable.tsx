@@ -966,6 +966,7 @@ const MonitorsTable: FunctionComponent<ComponentProps> = (
           disableActiveMonitoringBecauseOfScheduledMaintenanceEvent: true,
           isNoProbeEnabledOnThisMonitor: true,
           isAllProbesDisconnectedFromThisMonitor: true,
+          noProbeCanCheckReason: true,
           monitorType: true,
           firstMeasuredAt: true,
           createdAt: true,

@@ -451,7 +451,7 @@ describe("release.yml", () => {
 
 /*
  * What check_app_image_edition.sh verifies for the Rust App image
- * (rust/Dockerfile.app): metadata (nonroot 65532:65532, healthcheck,
+ * (rust/Dockerfile.app): metadata (nonroot 1000:1000, healthcheck,
  * ONEUPTIME_FILES_ROOT, edition labels/env), exported filesystem contents
  * (binary sentinel, LICENSE/NOTICE, Dashboard & Admin Dashboard bundles and
  * rendered pages), and the no-network `oneuptime --check-config` boot probe.
@@ -464,7 +464,7 @@ describe("check_app_image_edition.sh's Rust image checks and boot probe", () => 
 
   test("identifies the Rust App image by its ENTRYPOINT and checks its distroless metadata", () => {
     expect(check).toContain('RUST_BINARY="/usr/local/bin/oneuptime"');
-    expect(check).toContain('config.get("User") == "65532:65532"');
+    expect(check).toContain('config.get("User") == "1000:1000"');
     expect(check).toContain(
       'healthcheck == ["CMD", "/usr/local/bin/oneuptime-healthcheck"]',
     );

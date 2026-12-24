@@ -56,12 +56,10 @@ services:
       ingress:
         condition: service_healthy
 
-  # Optional isolated Chromium/Firefox browser runner for probe-1 synthetic
-  # monitors, off unless COMPOSE_PROFILES=browser-synthetics.
+  # The browsers of probe-1's synthetic monitors, which the probe's own image
+  # does not have (docker-compose.base.yml).
   browser-runner:
     image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/browser-runner:${APP_TAG}
-    profiles:
-      - browser-synthetics
     extends:
       file: ./docker-compose.base.yml
       service: browser-runner

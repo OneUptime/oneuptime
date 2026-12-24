@@ -36,6 +36,10 @@ const CLICKHOUSE_REFUSED =
 const POSTGRES_STARTING =
   "Waiting for PostgreSQL at postgres:5432: starting up (57P03). Trying again in 5 s.";
 
+// A connection pooler that loses the server's prepared statements (#17259).
+const POOLER_LOSES_STATEMENTS =
+  "Waiting for PostgreSQL at pooler.example.com:6432: the connection pooler in front of it does not keep prepared statements (42P05). Check max_prepared_statements in PgBouncer, and set it to 200 (PgBouncer 1.21 or later), or connect to PostgreSQL directly with DATABASE_HOST and DATABASE_PORT in config.env (Helm: externalPostgres.host and externalPostgres.port). Trying again in 5 s.";
+
 // A cause the app could not place keeps its own dots.
 const UNKNOWN_WITH_DOTS =
   "Waiting for ClickHouse at ch.example.com:8443: unexpected error: getaddrinfo EBUSY ch.example.com. Trying again in 5 s.";
@@ -64,6 +68,14 @@ describe("the doctor reads the line", () => {
       check: "",
       retrySeconds: 5,
     });
+    const pooler = datastoreWaitOf([POOLER_LOSES_STATEMENTS]);
+
+    expect(pooler.cause).toBe(
+      "the connection pooler in front of it does not keep prepared statements (42P05)",
+    );
+    expect(composeCheckOf(pooler.check)).toBe(
+      "Check max_prepared_statements in PgBouncer, and set it to 200 (PgBouncer 1.21 or later), or connect to PostgreSQL directly with DATABASE_HOST and DATABASE_PORT in config.env.",
+    );
     expect(datastoreWaitOf([UNKNOWN_WITH_DOTS]).cause).toBe(
       "unexpected error: getaddrinfo EBUSY ch.example.com",
     );

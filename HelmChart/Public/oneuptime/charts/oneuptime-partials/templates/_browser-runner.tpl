@@ -19,10 +19,12 @@ A container in the probe's pod, not a Deployment and Service of its own:
     waits on another's browsers, and one runner's restart stops only its own
     probe's checks.
 
-The probe's synthetic limits are the runner's now: the Chromium sandbox, and
-the disk and memory each check may use. The volumes the probe's browsers had,
-/tmp and /dev/shm, are mounted here too, along with the shared key directory
-at /run/oneuptime-browser-runner.
+The probe's synthetic limits are the runner's now: the Chromium sandbox, the
+disk and memory each check may use, and how many run at once. So is its proxy,
+which its browsers went through (oneuptime.probe.proxyEnv, and the proxy names
+of its extraEnv). The volumes the probe's browsers had, /tmp and /dev/shm, are
+mounted here too, along with the shared key directory at
+/run/oneuptime-browser-runner.
 
 probes.<name>.browserRunner:
   enabled               false runs no runner: the probe's synthetic checks
@@ -73,6 +75,29 @@ probes.<name>.browserRunner:
 {{- end }}
 {{- end -}}
 
+{{- /*
+A probe's proxy: probes.<name>.proxy, or the chart's outbound proxy for a
+probe that sets none of its own (#12973).
+*/}}
+{{- define "oneuptime.probe.proxyEnv" -}}
+{{- $proxy := .Probe.proxy | default dict -}}
+{{- if $proxy.httpProxyUrl }}
+- name: HTTP_PROXY_URL
+  value: {{ $proxy.httpProxyUrl | squote }}
+{{- end }}
+{{- if $proxy.httpsProxyUrl }}
+- name: HTTPS_PROXY_URL
+  value: {{ $proxy.httpsProxyUrl | squote }}
+{{- end }}
+{{- if $proxy.noProxy }}
+- name: NO_PROXY
+  value: {{ $proxy.noProxy | squote }}
+{{- end }}
+{{- if not (or $proxy.httpProxyUrl $proxy.httpsProxyUrl $proxy.noProxy) }}
+{{- include "oneuptime.env.outboundProxy" (dict "Values" .Values "ExtraEnv" .ExtraEnv) }}
+{{- end }}
+{{- end -}}
+
 {{- define "oneuptime.probe.browserRunner.container" -}}
 {{- if include "oneuptime.probe.browserRunner.enabled" . }}
 {{- $val := .Probe -}}
@@ -99,6 +124,11 @@ probes.<name>.browserRunner:
     - name: MAX_RUNS_BEFORE_RECYCLE
       value: {{ $runner.maxRunsBeforeRecycle | quote }}
     {{- end }}
+    # The probe runs as many checks at once as both of them take.
+    {{- if $val.syntheticMonitorMaxConcurrency }}
+    - name: PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY
+      value: {{ $val.syntheticMonitorMaxConcurrency | squote }}
+    {{- end }}
     {{- if $val.syntheticMonitorMaxProcessTreeRssBytes }}
     - name: PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES
       value: {{ printf "%.0f" (float64 $val.syntheticMonitorMaxProcessTreeRssBytes) | squote }}
@@ -107,6 +137,12 @@ probes.<name>.browserRunner:
       value: {{ printf "%.0f" (float64 (default 268435456 $val.syntheticMonitorMaxDiskBytes)) | squote }}
     - name: PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED
       value: {{ default false $val.syntheticMonitorChromiumSandboxEnabled | squote }}
+    {{- with include "oneuptime.probe.proxyEnv" (dict "Probe" $val "Values" $root.Values "ExtraEnv" .ExtraEnv) }}{{ . | trim | nindent 4 }}{{- end }}
+    {{- range (.ExtraEnv | default "[]" | fromYamlArray) }}
+    {{- if has (toString .name) (list "HTTP_PROXY_URL" "HTTPS_PROXY_URL" "HTTP_PROXY" "HTTPS_PROXY" "NO_PROXY" "http_proxy" "https_proxy" "no_proxy") }}
+    {{- toYaml (list .) | nindent 4 }}
+    {{- end }}
+    {{- end }}
     {{- with include "oneuptime.trustedCa.entries" (dict "Root" $root "Kind" "env") }}{{ . | trim | nindent 4 }}{{- end }}
   # It answers on 127.0.0.1 only, so the kubelet asks it from inside the
   # container, as the image's own HEALTHCHECK does. While it recycles its

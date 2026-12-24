@@ -40,17 +40,17 @@ const { writeFileAtomically } = require("./WriteConfig");
  * retries.
  *
  * probe-1 gets a container memory limit, GLOBAL_PROBE_1_MEMORY_LIMIT
- * (#12514). Its synthetic checks run browsers beside it, usually 600 to 900
- * MiB each, and with no limit it ran up to 4 at once of up to 1.5 GiB each,
- * beside the limits sized here. Under a limit the probe fits them to it:
- * 2048m holds the probe and one check of up to 1.5 GiB, which it then runs
- * one at a time. That limit is not counted in what the limits come to: a
- * check holds its browser only while it runs, and counted, the 2048m would
- * take an 8 GB server's limits past its memory. The probe keeps the two
- * synthetic settings where config.env sets them, and a config.env from
- * release 18.3.0 or earlier sets them to 4 and 1610612736, four checks at
- * once that 2048m cannot hold: while either is set, probe-1 is given no
- * limit, and npm start says to empty them.
+ * (#12514), which browser-runner, where its synthetic checks' browsers run,
+ * has too. A check's browser usually takes 600 to 900 MiB, and with no limit
+ * up to 4 ran at once of up to 1.5 GiB each, beside the limits sized here.
+ * Under a limit browser-runner fits them to it: 2048m holds the runner and
+ * one check of up to 1.5 GiB, which it then runs one at a time. That limit is
+ * not counted in what the limits come to: a check holds its browser only
+ * while it runs, and counted, the 2048m would take an 8 GB server's limits
+ * past its memory. The two synthetic settings are kept where config.env sets
+ * them, and a config.env from release 18.3.0 or earlier sets them to 4 and
+ * 1610612736, four checks at once that 2048m cannot hold: while either is
+ * set, probe-1 is given no limit, and npm start says to empty them.
  *
  * docker-compose.low-ram.yml gives every container a memory limit of its own
  * and sizes each service inside it, so with that override nothing is sized
@@ -163,9 +163,9 @@ const POSTGRES_SHARED_BUFFERS_SETTING = "POSTGRES_SHARED_BUFFERS";
 const UNSET_POSTGRES_SHARED_BUFFERS_MB = 256;
 const PROBE_1_LIMIT_SETTING = "GLOBAL_PROBE_1_MEMORY_LIMIT";
 /*
- * How many synthetic checks probe-1 runs at once, and the most memory each
- * may hold. The probe fits one that is empty to its memory limit, and keeps
- * one that is set.
+ * How many synthetic checks of probe-1's run at once, and the most memory
+ * each may hold. browser-runner fits one that is empty to its memory limit,
+ * and keeps one that is set.
  */
 const PROBE_1_SYNTHETIC_SETTINGS = [
   "GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY",
@@ -221,9 +221,9 @@ const BUDGETS = [
   {
     setting: PROBE_1_LIMIT_SETTING,
     /*
-     * On every server: room for the 384 MiB the probe keeps for itself and
-     * one synthetic check of up to 1.5 GiB, the most a check may take on a
-     * probe with no limit, in whole GiB as the probe asks for it
+     * On every server: room for the 384 MiB browser-runner keeps for itself
+     * and one synthetic check of up to 1.5 GiB, the most a check may take
+     * with no limit, in whole GiB as the runner asks for it
      * (SyntheticMemoryBudget's memoryForChecks) and as the Helm chart's
      * small profile gives a probe. So each check gets the memory it got
      * before, and they run one at a time.

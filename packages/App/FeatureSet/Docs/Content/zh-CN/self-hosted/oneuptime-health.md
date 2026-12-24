@@ -834,23 +834,25 @@ chart 会为它的探测器授予 `NET_RAW`。去掉该能力的 Pod Security �
 
 ### 探测器合成浏览器
 
-探测器无法可靠地运行合成浏览器检查：缺少 Chromium，或者 `/dev/shm` 对它来说太小。
+探测器无法运行合成浏览器检查，因为没有 `browser-runner` 响应它。浏览器在探测器旁边的第二个容器中运行。该发现会说明探测器看到了什么；没有其他探测器检查的合成监视器，在它响应之前不会被检查。
 
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs -- probe-1
-sh Scripts/Install/WithConfig.sh docker compose exec probe-1 df -h /dev/shm
+npm run ps
+npm run logs -- browser-runner
 ```
 
-OneUptime 的探测器镜像自带 Chromium。为探测器提供至少 512 MiB 的共享内存：`config.env` 中的 `GLOBAL_PROBE_1_SHM_SIZE`（或 `GLOBAL_PROBE_2_SHM_SIZE`），为空时为 `512m`。然后运行 `npm start`。
+`npm start` 会在 `probe-1` 旁边启动 `browser-runner`：列表中没有它时，请运行该命令。如果日志显示端口 4100 已被占用，请把 `config.env` 中的 `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT` 设为空闲端口，然后运行 `npm start`。你自己运行的探测器或 `probe-2` 需要自己的：参见 [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors)。
 @tab Kubernetes
 ```bash
-kubectl exec deploy/my-oneuptime-probe-one -- df -h /dev/shm
+kubectl logs deploy/my-oneuptime-probe-one -c browser-runner --tail=200
 ```
 
-chart 会挂载一个由内存支持的 `/dev/shm`，大小为 `probes.<name>.syntheticMonitorSharedMemorySizeLimit`，为空时为 `512Mi`：如果检查用尽了共享内存，请调高它，然后运行 `helm upgrade`。请使用 OneUptime 提供的探测器镜像，它自带 Chromium。
+chart 会在每个探测器的 pod 中运行 `browser-runner`。如果 pod 中没有这个容器，说明你的 Helm values 中 `probes.<name>.browserRunner.enabled` 为 `false`：请将其设为 `true`，然后运行 `helm upgrade`。你自己运行的探测器需要自己的：参见 [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors)。
 :::
+
+A probe older than 18.8 runs the browsers itself. Update it, or give it Chromium and at least 512 MiB of `/dev/shm`.
 
 ### 探测器副本健康状况
 
@@ -881,7 +883,7 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=200
 
 在你的 Helm 值中设置以下各项，然后运行 `helm upgrade`：
 
-- 合成检查在等待：调高 `probes.<name>.syntheticMonitorMaxConcurrency`，并相应调高 `probes.<name>.resources.limits.memory`，每个大约 1.5 GiB。探测器同时运行的数量以其内存限制能容纳的为准，最多 4 个：当限制使它只能运行更少时，请调高限制。
+- 合成检查在等待：调高 `probes.<name>.syntheticMonitorMaxConcurrency`，并相应调高 `probes.<name>.browserRunner.resources.limits.memory`，每个大约 1.5 GiB。探测器同时运行的数量以其内存限制能容纳的为准，最多 4 个：当限制使它只能运行更少时，请调高限制。
 - 设备轮询在等待：调高 `probes.<name>.networkDevicePollConcurrency`。
 - CPU 不足：调高 `probes.<name>.resources.requests.cpu`；如果它有 CPU 限制，也一并调高。
 :::

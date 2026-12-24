@@ -438,8 +438,21 @@ describe("MonitorRowStatus: what a row says", () => {
       ).kind,
     ).toBe(MonitorRowStatusKind.NoProbeEnabled);
     expect(
-      rowStatus(newRow({ isAllProbesDisconnectedFromThisMonitor: true })).kind,
+      rowStatus(
+        newRow({
+          isAllProbesDisconnectedFromThisMonitor: true,
+          noProbeCanCheckReason: "The browser runner did not answer.",
+        }),
+      ).kind,
     ).toBe(MonitorRowStatusKind.ProbesDisconnected);
+    expect(
+      rowStatus(
+        newRow({
+          firstMeasuredAt: ago(HOUR),
+          noProbeCanCheckReason: "The browser runner did not answer.",
+        }),
+      ).kind,
+    ).toBe(MonitorRowStatusKind.NoProbeCanCheck);
   });
 
   test("Archived and Disabled in gray, a probe problem in red, as the Monitors table drew them", () => {
@@ -457,6 +470,11 @@ describe("MonitorRowStatus: what a row says", () => {
     expect(
       rowStatus(newRow({ isAllProbesDisconnectedFromThisMonitor: true })),
     ).toMatchObject({ text: "Probes Disconnected", color: Red500 });
+    expect(
+      rowStatus(
+        newRow({ noProbeCanCheckReason: "The browser runner did not answer." }),
+      ),
+    ).toMatchObject({ text: "No Probe Can Check", color: Red500 });
   });
 
   test("a monitor something has measured says its status, in its colour, pulsing", () => {

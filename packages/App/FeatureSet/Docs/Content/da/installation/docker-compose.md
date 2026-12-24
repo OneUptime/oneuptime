@@ -11,7 +11,7 @@ Kør en komplet, gratis OneUptime-instans på én Linux-server med Docker Compos
 
 ## Sådan fungerer det
 
-Docker Compose kører hver del af OneUptime som en container på din server. Al trafik kommer ind gennem containeren `ingress`, som sender den videre til `app`. Appen gemmer sine data i PostgreSQL, ClickHouse og Valkey. En medfølgende sonde kører dine monitorers tjek og melder tilbage gennem ingressen.
+Docker Compose kører hver del af OneUptime som en container på din server. Al trafik kommer ind gennem containeren `ingress`, som sender den videre til `app`. Appen gemmer sine data i PostgreSQL og ClickHouse. En medfølgende sonde kører dine monitorers tjek og melder tilbage gennem ingressen.
 
 ```mermaid title="The Docker Compose deployment"
 flowchart TB
@@ -21,13 +21,12 @@ flowchart TB
     subgraph Server["Din server"]
         Ingress["ingress"]
         App["app"]
-        Probe["probe-1"]
+        Probe["probe-1,<br/>browser-runner"]
         Runner["global-runner"]
         subgraph Data["Datalagre"]
             direction LR
             PG[("postgres")]
             CH[("clickhouse")]
-            VK[("valkey")]
         end
     end
     Users -->|HTTPS| Proxy
@@ -36,7 +35,6 @@ flowchart TB
     Ingress --> App
     App --> PG
     App --> CH
-    App --> VK
     Probe -->|resultater| Ingress
     Runner -->|jobs| App
     Probe -->|tjek| Targets
@@ -49,15 +47,16 @@ flowchart TB
 | `ingress` | `oneuptime/nginx` | Modtager al trafik på port 80 og 443 og sender den videre til appen. Leverer HTTPS, når OneUptime administrerer certifikatet. |
 | `app` | `oneuptime/app` | Dashboardet, API'et, statussider, indtag af telemetri og baggrundsworkerne. |
 | `probe-1` | `oneuptime/probe` | En global sonde, der kører dine monitorers tjek. Den bruger værtens netværk. |
+| `browser-runner` | `oneuptime/browser-runner` | The browsers `probe-1` runs synthetic monitors in, Chromium and Firefox. Nothing but `probe-1` reaches it. A probe you run yourself needs one of its own: see [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors). |
 | `global-runner` | `oneuptime/runner` | Den medfølgende globale Runner, der kører runbooks' JavaScript-trin og OneUptime AI's koderettelser for alle projekter. |
 | `postgres` | `postgres:17` | Konfiguration og tilstand: monitorer, hændelser, brugere. Gemt i volumet `postgres`. |
 | `clickhouse` | `clickhouse/clickhouse-server:26.7.38.18` | Telemetri: logs, metrikker, traces og exceptions. Gemt i volumet `clickhouse`. |
-| `valkey` | `valkey/valkey:9.1-alpine` | Cache og køer. Den gemmer intet på disk, medmindre du sætter `VALKEY_APPEND_ONLY=yes`, som bevarer ventende jobs og modtaget telemetri i volumet `valkey` hen over en genstart. |
+| `valkey` | `valkey/valkey:9.1-alpine` | En cache, som flere OneUptime-servere deler. Én `app` holder sin cache i sin egen proces, så tjenesten starter ikke af sig selv: profilen `ha` i `COMPOSE_PROFILES` starter den, og det gør enhver profil i skalerings-overlayet også. |
 
 En ny installation kører `postgres:17`: `npm start` sætter `POSTGRES_VERSION=17` i `config.env`, før PostgreSQL starter første gang. En installation, hvis `config.env` ikke har nogen `POSTGRES_VERSION`, kører `postgres:15`, indtil `npm run upgrade-postgres` flytter den til PostgreSQL 17 og volumet `postgres-17`, som [Flyt PostgreSQL til en nyere hovedversion](#flyt-postgresql-til-en-nyere-hovedversion) beskriver. Den selvstændige hurtigstart kører `postgres:15`.
 
 > [!NOTE]
-> Tjenesten `valkey` kører [Valkey](https://valkey.io), den BSD-licenserede fork af Redis 7.2, konfigureret via indstillingerne `VALKEY_*` i `config.env`. Enhver server, der taler Redis-protokollen, virker — peg `VALKEY_HOST` på en administreret Redis, hvis du foretrækker det. Indtil 13.0.0 hed disse indstillinger `REDIS_*`; de gamle navne læses stadig, containeren svarer stadig på værtsnavnet `redis`, og `npm run update` omskriver dem ikke, så en ældre `config.env` behøver ingen ændringer.
+> For at køre tjenesten `valkey` skal du føje `ha` til `COMPOSE_PROFILES` og sætte `VALKEY_HOST=valkey` i `config.env`. Den kører [Valkey](https://valkey.io), den BSD-licenserede fork af Redis 7.2, konfigureret via indstillingerne `VALKEY_*`. Enhver server, der taler Redis-protokollen, virker: peg `VALKEY_HOST` på en administreret Redis, hvis du foretrækker det. Indtil 13.0.0 hed disse indstillinger `REDIS_*`; de gamle navne læses stadig, og containeren svarer stadig på værtsnavnet `redis`. En ældre `config.env` behøver ingen ændringer: når dens `VALKEY_HOST` eller `REDIS_HOST` peger på tjenesten `valkey`, og intet starter den, tømmer `npm start` indstillingen og siger det.
 
 Til produktion i stor skala, eller når du har brug for høj tilgængelighed, så brug i stedet [Helm-chartet](https://artifacthub.io/packages/helm/oneuptime/oneuptime) på Kubernetes: Docker Compose kører én kopi af hver tjeneste på én server. Se [Flyt OneUptime](/docs/installation/move) for at flytte en installation over med dens data og dens nøgler.
 
@@ -91,6 +90,7 @@ Du har også brug for:
 | 4317 | `ingress` | `ONEUPTIME_OTLP_GRPC_PORT` | OTLP over gRPC uden TLS, fra OpenTelemetry-exportere og fra din egen proxy. Lad indstillingen være tom for at lukke den. Se [Send OTLP via gRPC](#send-otlp-via-grpc). |
 | 5400 | `postgres` | `DATABASE_PUBLISHED_PORT` | Lader `npm run backup` og `restore.sh` nå PostgreSQL fra selve serveren. Den er kun udgivet på `127.0.0.1`. |
 | 3874 | `probe-1` | `GLOBAL_PROBE_1_PORT` | Sondens egen server. Intet uden for serveren har brug for den. |
+| 4100 | `browser-runner` | `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT` | Where `probe-1` hands it synthetic checks, on `127.0.0.1` only. When another program holds the port, `npm start` says so: set this to a free one. |
 | 5140, UDP og TCP | `probe-1` | `GLOBAL_PROBE_1_SYSLOG_RECEIVER_PORT` | Syslog fra dine netværksenheder. Se [Netværksbegivenheder](/docs/monitor/network-events). |
 | 2055, 4739 og 6343, UDP | `probe-1` | `GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT`, `GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT`, `GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT` | NetFlow, IPFIX og sFlow fra dine netværksenheder. Se [Netværkstrafik](/docs/monitor/network-traffic). |
 | 162, UDP | `probe-1` | `GLOBAL_PROBE_1_SNMP_TRAP_RECEIVER_PORT` | SNMP-traps. Sonden har ingen rettigheder til en port under 1024, så på de fleste servere kan den ikke åbne denne: sæt en port over 1024, f.eks. `1162`, og send dine enheders traps dertil. Se [Netværksenheds-monitor](/docs/monitor/network-device-monitor). |
@@ -148,7 +148,7 @@ curl -fsSLO https://oneuptime.com/compose.quickstart.yml -O https://oneuptime.co
 docker compose -f compose.quickstart.yml up -d
 ```
 
-Ved første opstart genererer `init-secrets` tilfældige 256-bit hemmeligheder i vedvarende Docker-volumer, så genstarter genbruger dem automatisk, og ClickHouse-konfigurationen er indlejret direkte i Compose-filen. Sonden kører dine syntetiske monitorers browsere låst ned som i den fulde installation, med seccomp-profilen i `compose.quickstart.seccomp.json`: behold den i samme mappe, ellers stopper starten, før den ændrer noget.
+Ved første opstart genererer `init-secrets` tilfældige 256-bit hemmeligheder i vedvarende Docker-volumer, så genstarter genbruger dem automatisk, og ClickHouse-konfigurationen er indlejret direkte i Compose-filen. Tjenesten `browser-runner` kører dine syntetiske monitorers browsere låst ned som i den fulde installation, med seccomp-profilen i `compose.quickstart.seccomp.json`: behold den i samme mappe, ellers stopper starten, før den ændrer noget.
 
 For at indstille en tilpasset `HOST`, HTTPS, porte, e-mail eller dine egne hemmeligheder skal du placere en standard `.env`-fil ved siden af `compose.quickstart.yml` og køre `docker compose -f compose.quickstart.yml up -d` igen. Alle indstillinger, som [`config.example.env`](https://github.com/OneUptime/oneuptime/blob/release/config.example.env) har for appen, ingress, sonden og runneren, virker der, med samme standardværdi som i den fulde installation. Sæt en værdi med et `$` eller et `#` i enkelte anførselstegn, for eksempel `GLOBAL_EMAIL_SMTP_PASSWORD='p@ss$word #1'`: uden dem læser Compose `$` som starten på en variabel og `#` som starten på en kommentar.
 
@@ -1295,7 +1295,7 @@ MQTT_INGEST_ENABLED=false
 | `GLOBAL_RUNNER_REPLICAS=0` | Tjenesten `global-runner` starter ikke. Kun runbooks og OneUptime AI's koderettelser bruger den. |
 | `MQTT_INGEST_ENABLED=false` | De MQTT-lyttere, som IoT-enheder sender til, er slået fra. |
 
-Seks tjenester kører stadig: `ingress`, `app`, `probe-1`, `postgres`, `clickhouse` og `valkey`. ClickHouse bliver, fordi monitorer gemmer deres resultater og logs i den. På Kubernetes skal du sætte `products.onThisServer: monitoring-and-status-pages`, `telemetry.disableIngestion: true` og `globalRunner.enabled: false` i Helm-values.
+Seks tjenester kører stadig: `ingress`, `app`, `probe-1`, `browser-runner`, `postgres` og `clickhouse`. ClickHouse bliver, fordi monitorer gemmer deres resultater og logs i den. På Kubernetes skal du sætte `products.onThisServer: monitoring-and-status-pages`, `telemetry.disableIngestion: true` og `globalRunner.enabled: false` i Helm-values.
 
 **Hvad den kræver.** Målt på version 18.3.0 med Docker Compose, hver tjeneste begrænset til de samme 4 CPU-kerner, som på en server med 4 kerner. Hukommelse er det, `docker stats` rapporterer, gennemsnittet af fem målinger med 30 sekunders mellemrum:
 
@@ -1325,9 +1325,9 @@ På en server, hvor Docker har mindre end 16 GB hukommelse, giver `npm start` Cl
 | --- | --- | --- | --- |
 | `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse, i bytes | 1/3 | 1024 MB |
 | `VALKEY_MAX_MEMORY` | Valkey | 1/16 | 256 MB |
-| `GLOBAL_PROBE_1_MEMORY_LIMIT` | Hele `probe-1`: sonden og browserne i dens syntetiske kørsler | — | 2048 MB |
+| `GLOBAL_PROBE_1_MEMORY_LIMIT` | `probe-1` og `browser-runner`, hver for sig: sonden og browserne i dens syntetiske kørsler | — | 2048 MB |
 
-`GLOBAL_PROBE_1_MEMORY_LIMIT` er 2048 MB på hver server, den sættes på: plads til sonden og én syntetisk kørsel på op til 1,5 GiB, så `probe-1` kører sine syntetiske kørsler én ad gangen, og dens log siger det, når den starter. Den indgår ikke i de fire femtedele, da en kørsels browser, som regel 600 til 900 MiB, kun bruger sin hukommelse, mens kørslen står på. Så længe `config.env` sætter `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY` eller `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES`, giver `npm start` ikke `probe-1` nogen grænse og siger det ved hver start: En `config.env` fra version 18.3.0 eller tidligere sætter dem til `4` og `1610612736`, fire kørsler ad gangen på op til 1,5 GiB hver, hvilket 2048 MB ikke kan rumme. Tøm begge for at få grænsen sat.
+`GLOBAL_PROBE_1_MEMORY_LIMIT` er 2048 MB på hver server, den sættes på: plads i `browser-runner` til én syntetisk kørsel på op til 1,5 GiB, så `probe-1` kører sine syntetiske kørsler én ad gangen, og loggen fra `browser-runner` siger det, når den starter. Den indgår ikke i de fire femtedele, da en kørsels browser, som regel 600 til 900 MiB, kun bruger sin hukommelse, mens kørslen står på. Så længe `config.env` sætter `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY` eller `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES`, giver `npm start` ikke `probe-1` nogen grænse og siger det ved hver start: En `config.env` fra version 18.3.0 eller tidligere sætter dem til `4` og `1610612736`, fire kørsler ad gangen på op til 1,5 GiB hver, hvilket 2048 MB ikke kan rumme. Tøm begge for at få grænsen sat.
 
 `npm start` udfylder en indstilling, der er tom eller mangler, og beholder en værdi, du har sat: en indstilling, du tømmer, dimensioneres igen ved næste start. Med 16 GB eller mere sætter den ingen, og hver tjeneste beholder sin egen standard. Den sætter heller ingen med low-RAM-overlayet, som selv begrænser hver container. En installation fra før disse indstillinger har `VALKEY_MAX_MEMORY=2gb` i `config.env`, som `npm start` beholder: når den siger, at grænserne tilsammen er for meget af hukommelsen, så tøm den indstilling.
 
@@ -1340,7 +1340,7 @@ Med skalerings-overlayet dimensionerer `npm start` grænserne på enhver server,
 | Indstilling | Hvad den begrænser | Andel af hukommelsen | Mindst |
 | --- | --- | --- | --- |
 | `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse, i bytes | Resten af 85 % | 1024 MB |
-| `GLOBAL_PROBE_1_MEMORY_LIMIT` | Hele `probe-1`: sonden og browserne i dens syntetiske kørsler | 1/8 | 2048 MB |
+| `GLOBAL_PROBE_1_MEMORY_LIMIT` | `probe-1` og `browser-runner`, hver for sig: sonden og browserne i dens syntetiske kørsler | 1/8 | 2048 MB |
 
 På en server med 16 GB, hvor hvert lag kører med sine to replikaer, udgør grænserne 85 % af hukommelsen. `probe-1` kører ét syntetisk tjek ad gangen på en server med 16 GB, to ad gangen med 32 GB og fire med 64 GB. Når `WORKER_REPLICAS`, `CRITICAL_WORKER_REPLICAS` eller `TELEMETRY_WRITER_REPLICAS` kører flere replikaer og bringer grænserne over ni tiendedele af hukommelsen, nævner `npm start` den indstilling, der skal sænkes. Tag overlayet ud på en server med 16 GB eller mere, så tømmer `npm start` de grænser, den skrev.
 

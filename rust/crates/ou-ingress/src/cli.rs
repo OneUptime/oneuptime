@@ -205,6 +205,9 @@ async fn from_database(env: Env, stop: Wait) -> i32 {
         log.say(LogLevel::Error, &error.to_string());
         return 1;
     }
+    for read in source.secret_files_read() {
+        log.say(LogLevel::Info, &read.to_string());
+    }
     let mut env = env;
     for setting in EnvSource::SECRETS_READ_FROM_FILES {
         if let Some(value) = source.get(setting) {

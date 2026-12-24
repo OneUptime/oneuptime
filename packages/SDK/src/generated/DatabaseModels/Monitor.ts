@@ -80,6 +80,7 @@ export interface Monitor {
   networkAlertPolicyId?: string | null;
   networkDeviceId?: string | null;
   networkDeviceTieSource?: string | null;
+  noProbeCanCheckReason?: string | null;
   projectId?: string;
   releasedFromNetworkAlertPolicyId?: string | null;
   serverMonitorRequestReceivedAt?: Date | null;
@@ -168,6 +169,7 @@ export type MonitorColumn =
   | "networkAlertPolicyId"
   | "networkDeviceId"
   | "networkDeviceTieSource"
+  | "noProbeCanCheckReason"
   | "projectId"
   | "releasedFromNetworkAlertPolicyId"
   | "serverMonitorRequestReceivedAt"
@@ -289,6 +291,7 @@ export const MonitorDescriptor: DatabaseModelDescriptor<
     networkAlertPolicyId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { read: TABLE_READ } },
     networkDeviceId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     networkDeviceTieSource: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { read: TABLE_READ } },
+    noProbeCanCheckReason: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, access: { read: TABLE_READ } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
     releasedFromNetworkAlertPolicyId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, serverOwned: "always", access: { read: TABLE_READ } },
     serverMonitorRequestReceivedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, serverOwned: "always", access: { create: TABLE_CREATE, read: TABLE_READ } },

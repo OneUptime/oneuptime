@@ -32,6 +32,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
+use std::io;
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use thiserror::Error;
 
@@ -50,6 +53,16 @@ pub enum ConfigError {
         path: String,
         /// Underlying error reason.
         reason: String,
+    },
+    /// `NAME_FILE` names a file that cannot be read, or an empty one (`SecretFiles.ts`).
+    #[error("{setting}_FILE is {path}, but {problem}")]
+    SecretFile {
+        /// The setting the file is to hold, such as `ENCRYPTION_SECRET`.
+        setting: String,
+        /// The file `NAME_FILE` names.
+        path: String,
+        /// What is wrong with it, and what helps.
+        problem: String,
     },
     /// A required setting was missing or invalid.
     #[error("invalid configuration for '{key}': {reason}")]
@@ -145,18 +158,92 @@ pub fn should_block_private_addresses(
     billing_enabled || configured
 }
 
+/// A setting read from the file its `NAME_FILE` names. Its [`fmt::Display`] is what the log says
+/// of it as a process starts, never what the file holds (`describeSecretFileRead`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretFileRead {
+    /// The setting, such as `ENCRYPTION_SECRET`.
+    pub setting: String,
+    /// The file it was read from.
+    pub path: String,
+    /// The setting was set too, to another value, which the file's replaced.
+    pub replaced_setting: bool,
+}
+
+impl fmt::Display for SecretFileRead {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { setting, path, .. } = self;
+        write!(
+            f,
+            "{setting} is read from {path}, the file {setting}_FILE names."
+        )?;
+        if self.replaced_setting {
+            write!(f, " {setting} is set too, and is not used: the file wins.")?;
+        }
+        Ok(())
+    }
+}
+
+/// The user this process runs as, by number, where the system says it.
+fn own_user() -> Option<u32> {
+    #[cfg(target_os = "linux")]
+    {
+        fs::metadata("/proc/self").ok().map(|own| own.uid())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+/// Why this process, which runs as `user`, cannot read the file of `setting`, and what helps.
+fn unreadable_secret_file(setting: &str, error: &io::Error, user: Option<u32>) -> String {
+    match (error.kind(), user) {
+        (io::ErrorKind::PermissionDenied, Some(user)) => format!(
+            "OneUptime runs as user {user}, which may not read that file ({error}). Let it: run sudo chown {user} on the file, on the server it is mounted from, or on Kubernetes set fsGroup: {user} in the pod's securityContext. Or remove {setting}_FILE to have OneUptime use {setting}."
+        ),
+        (_, user) => {
+            let user = user.map_or_else(
+                || "the user OneUptime runs as".to_string(),
+                |user| format!("user {user}, which OneUptime runs as"),
+            );
+            format!(
+                "OneUptime cannot read that file ({error}). Put {setting} in that file, readable by {user}, or remove {setting}_FILE to have OneUptime use {setting}."
+            )
+        }
+    }
+}
+
+/// What the file `path` holds for `setting`, without the spaces and line breaks around it.
+fn read_secret_file(setting: &str, path: &str) -> Result<String, ConfigError> {
+    let refused = |problem: String| ConfigError::SecretFile {
+        setting: setting.to_string(),
+        path: path.to_string(),
+        problem,
+    };
+    let content = fs::read_to_string(path)
+        .map_err(|error| refused(unreadable_secret_file(setting, &error, own_user())))?;
+    let value = content.trim();
+    if value.is_empty() {
+        return Err(refused(format!(
+            "that file is empty. Put {setting} in it, or remove {setting}_FILE to have OneUptime use {setting}."
+        )));
+    }
+    Ok(value.to_string())
+}
+
 /// Environment key-value store supporting dotenv loading and `*_FILE` secret expansion.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EnvSource {
     values: BTreeMap<String, String>,
+    /// The settings read from files so far.
+    secret_files: Vec<SecretFileRead>,
 }
 
 impl EnvSource {
     /// Creates an empty `EnvSource`.
     pub fn new() -> Self {
-        Self {
-            values: BTreeMap::new(),
-        }
+        Self::default()
     }
 
     /// Creates an `EnvSource` from an iterator of key-value pairs.
@@ -170,7 +257,10 @@ impl EnvSource {
         for (k, v) in iter {
             values.insert(k.into(), v.into());
         }
-        Self { values }
+        Self {
+            values,
+            secret_files: Vec::new(),
+        }
     }
 
     /// Reads the current process environment and expands any `*_FILE` entries.
@@ -248,26 +338,40 @@ impl EnvSource {
     /// Expands `NAME_FILE=/path/to/secret` into `NAME` for every setting in
     /// `SECRETS_READ_FROM_FILES`. When `NAME_FILE` is set, the file wins over `NAME`,
     /// and unreadable or empty files return an error, matching `SecretFiles.ts`.
+    /// [`Self::secret_files_read`] then names each.
     pub fn expand_secret_files(&mut self) -> Result<(), ConfigError> {
         for &setting in Self::SECRETS_READ_FROM_FILES {
-            let file_key = format!("{setting}_FILE");
-            let Some(file_path) = self.get_non_empty(&file_key) else {
+            let Some(path) = self.get_non_empty(&format!("{setting}_FILE")) else {
                 continue;
             };
-            let content = fs::read_to_string(&file_path).map_err(|err| ConfigError::FileRead {
-                path: file_path.clone(),
-                reason: err.to_string(),
-            })?;
-            let cleaned = content.trim().to_string();
-            if cleaned.is_empty() {
-                return Err(ConfigError::InvalidValue {
-                    key: file_key,
-                    reason: format!("secret file '{file_path}' is empty"),
-                });
+            let value = read_secret_file(setting, &path)?;
+            let read = SecretFileRead {
+                setting: setting.to_string(),
+                path,
+                replaced_setting: self
+                    .get_non_empty(setting)
+                    .is_some_and(|given| given != value),
+            };
+            match self
+                .secret_files
+                .iter_mut()
+                .find(|earlier| earlier.setting == read.setting)
+            {
+                // Read again, as after an `--env-file`: `NAME` holds the file's value by now, so
+                // whether it held another is what the first read says.
+                Some(earlier) if earlier.path == read.path => {}
+                Some(earlier) => *earlier = read,
+                None => self.secret_files.push(read),
             }
-            self.values.insert(setting.to_string(), cleaned);
+            self.values.insert(setting.to_string(), value);
         }
         Ok(())
+    }
+
+    /// The settings [`Self::expand_secret_files`] read from files, for the log of a process that
+    /// starts.
+    pub fn secret_files_read(&self) -> &[SecretFileRead] {
+        &self.secret_files
     }
 
     /// Inserts or overwrites a key-value entry.
@@ -1497,24 +1601,23 @@ mod tests {
         env.set("LLVM_PROFILE_FILE", "/nonexistent/%p-%m.profraw");
         env.expand_secret_files()?;
 
-        // Empty secret file produces InvalidValue error
+        // An empty file, and one that is not there, stop the process.
         let empty_secret = dir.path().join("empty.txt");
         fs::write(&empty_secret, "   \n")?;
         env.set("ONEUPTIME_SECRET_FILE", empty_secret.display().to_string());
         assert!(matches!(
             env.expand_secret_files(),
-            Err(ConfigError::InvalidValue { .. })
+            Err(ConfigError::SecretFile { .. })
         ));
         env.set("ONEUPTIME_SECRET_FILE", "");
 
-        // Missing file for allowlisted setting produces FileRead error
         let other_secret = dir.path().join("missing_should_not_be_read.txt");
         env.set(
             "CLICKHOUSE_PASSWORD_FILE",
             other_secret.display().to_string(),
         );
         let err = env.expand_secret_files();
-        assert!(matches!(err, Err(ConfigError::FileRead { .. })));
+        assert!(matches!(err, Err(ConfigError::SecretFile { .. })));
 
         // Missing dotenv file produces FileRead error
         let missing_env = env.load_dotenv_file(&dir.path().join("does-not-exist.env"));
@@ -1523,6 +1626,116 @@ mod tests {
         // Exercise from_process_env
         let proc_env = EnvSource::from_process_env()?;
         let _ = format!("{proc_env:?}");
+        Ok(())
+    }
+
+    /// What stopped a process whose `ONEUPTIME_SECRET_FILE` is `path`.
+    fn refusal_of(path: &Path) -> String {
+        let mut env =
+            EnvSource::from_pairs([("ONEUPTIME_SECRET_FILE", path.display().to_string())]);
+        env.expand_secret_files()
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default()
+    }
+
+    /// A key file that cannot be read is named with its setting, the user the process runs as
+    /// and what helps (#17341): "Permission denied" alone sent nobody to the file's owner.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_key_file_that_cannot_be_read_is_named_with_its_setting_the_user_and_what_helps(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempdir()?;
+        let user = own_user().ok_or("Linux says which user a process runs as")?;
+
+        let missing = dir.path().join("missing");
+        assert_eq!(
+            refusal_of(&missing),
+            format!(
+                "ONEUPTIME_SECRET_FILE is {}, but OneUptime cannot read that file (No such file or directory (os error 2)). Put ONEUPTIME_SECRET in that file, readable by user {user}, which OneUptime runs as, or remove ONEUPTIME_SECRET_FILE to have OneUptime use ONEUPTIME_SECRET.",
+                missing.display()
+            )
+        );
+
+        let empty = dir.path().join("empty");
+        fs::write(&empty, " \n")?;
+        assert_eq!(
+            refusal_of(&empty),
+            format!(
+                "ONEUPTIME_SECRET_FILE is {}, but that file is empty. Put ONEUPTIME_SECRET in it, or remove ONEUPTIME_SECRET_FILE to have OneUptime use ONEUPTIME_SECRET.",
+                empty.display()
+            )
+        );
+
+        // Another user's file: nobody but root may read one of mode 000.
+        let locked = dir.path().join("oneuptime_secret");
+        fs::write(&locked, "a-key-of-the-installation\n")?;
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000))?;
+        if user != 0 {
+            assert_eq!(
+                refusal_of(&locked),
+                format!(
+                    "ONEUPTIME_SECRET_FILE is {}, but {}",
+                    locked.display(),
+                    unreadable_secret_file(
+                        "ONEUPTIME_SECRET",
+                        &io::Error::from_raw_os_error(13),
+                        Some(user)
+                    )
+                )
+            );
+        }
+        assert_eq!(
+            unreadable_secret_file(
+                "ENCRYPTION_SECRET",
+                &io::Error::from_raw_os_error(13),
+                Some(1000)
+            ),
+            "OneUptime runs as user 1000, which may not read that file (Permission denied (os error 13)). Let it: run sudo chown 1000 on the file, on the server it is mounted from, or on Kubernetes set fsGroup: 1000 in the pod's securityContext. Or remove ENCRYPTION_SECRET_FILE to have OneUptime use ENCRYPTION_SECRET."
+        );
+        Ok(())
+    }
+
+    /// The hardening guide has people look for this line, to see that OneUptime took their file.
+    #[test]
+    fn each_setting_read_from_a_file_is_named_with_its_file(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempdir()?;
+        let write = |name: &str, content: &str| -> Result<String, std::io::Error> {
+            let path = dir.path().join(name);
+            fs::write(&path, content)?;
+            Ok(path.display().to_string())
+        };
+        let key = write("encryption_secret", "the-file-s-key\n")?;
+        let password = write("clickhouse_password", "the-password")?;
+        let secret = write("oneuptime_secret", "one-key")?;
+        let mut env = EnvSource::from_pairs([
+            (ENCRYPTION_SECRET, "another-key"),
+            ("ENCRYPTION_SECRET_FILE", key.as_str()),
+            // The file's own value, as a process this one started has it: nobody set it.
+            ("CLICKHOUSE_PASSWORD", "the-password"),
+            ("CLICKHOUSE_PASSWORD_FILE", password.as_str()),
+            ("ONEUPTIME_SECRET_FILE", secret.as_str()),
+            ("DATABASE_PASSWORD", "not-from-a-file"),
+        ]);
+        env.expand_secret_files()?;
+        // Again, as the server does once it has read its `--env-file`.
+        env.expand_secret_files()?;
+        let said: Vec<String> = env
+            .secret_files_read()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(
+            said,
+            [
+                format!("ENCRYPTION_SECRET is read from {key}, the file ENCRYPTION_SECRET_FILE names. ENCRYPTION_SECRET is set too, and is not used: the file wins."),
+                format!("ONEUPTIME_SECRET is read from {secret}, the file ONEUPTIME_SECRET_FILE names."),
+                format!("CLICKHOUSE_PASSWORD is read from {password}, the file CLICKHOUSE_PASSWORD_FILE names."),
+            ]
+        );
         Ok(())
     }
 

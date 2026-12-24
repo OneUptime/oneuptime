@@ -13,7 +13,7 @@ There is no DISA STIG for OneUptime. This guide follows what STIG and SRG review
 
 ## Run the containers with least privilege
 
-The App, the worker and the telemetry writer run as the image's `node` user, UID 1000. Tell Kubernetes so, and take away what they never use:
+The App, the worker and the telemetry writer run as UID 1000, and the probe as UID 65532. Tell Kubernetes so, and take away what they never use:
 
 ```yaml title="values.yaml"
 app:
@@ -31,11 +31,10 @@ app:
 
 Set the same under `worker` and `telemetryWriter` when you run them. Each service takes its own `podSecurityContext` and `containerSecurityContext`; the top-level ones apply to every service that sets none. Try the settings on a staging cluster first, with your own admission policies.
 
-Two containers start as root, on purpose:
+One container starts as root, on purpose:
 
 | Container | Why | What limits it |
 | --- | --- | --- |
-| Probe | It runs each synthetic browser check as a different low-privilege user, which only root can switch to. | `probeContainerSecurityContext` by default: no privilege escalation, every capability dropped but the six it needs, and the `RuntimeDefault` seccomp profile. |
 | Ingress gateway (nginx) | It is the one entry point that serves the install. | Your network policies and the Kubernetes Pod Security level you enforce on its namespace. |
 
 ## Keep traffic inside your boundary

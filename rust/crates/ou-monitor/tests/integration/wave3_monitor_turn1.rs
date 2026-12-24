@@ -1351,14 +1351,16 @@ async fn issue_14050_telemetry_exceptions_formulas_promql_queued_sweep_and_monit
     // 4. TelemetryMonitorSweepExecutor enqueues per-monitor jobs onto QueueName::TelemetryMonitorEvaluation!
     let job_queue = PgJobQueue::new(pool.clone());
     job_queue.ensure_schema().await?;
-    sqlx::query(r#"UPDATE "Monitor" SET "telemetryMonitorNextMonitorAt" = NULL WHERE "_id" = $1"#)
+    // A check moves nobody's next time, so the monitors checked above are put off by hand.
+    sqlx::query(r#"UPDATE "Monitor" SET "telemetryMonitorNextMonitorAt" = $2 WHERE "_id" <> $1"#)
         .bind(promql_monitor_id)
+        .bind(now + ChronoDuration::minutes(1))
         .execute(&pool)
         .await?;
 
     let _sweep = TelemetryMonitorSweepExecutor::new(Arc::clone(&telemetry_eval));
     let enqueued = telemetry_eval.enqueue_due_monitors(now, 50).await?;
-    assert!(enqueued >= 1);
+    assert_eq!(enqueued, 1);
 
     let claimed = job_queue
         .claim_next(

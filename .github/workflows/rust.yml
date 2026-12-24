@@ -1041,11 +1041,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build the image's PostgreSQL tools on its distroless base
+      - name: Build the image's PostgreSQL tools on its distroless base, for the image's user
         run: |
           docker build -f rust/Dockerfile.app --target postgres-tools -t oneuptime-app-postgres-tools:ci .
-          printf 'FROM oneuptime-app-postgres-tools:ci AS tools\nFROM %s\nCOPY --from=tools /out/ /\n' \
+          printf 'FROM oneuptime-app-postgres-tools:ci AS tools\nFROM %s\nCOPY --from=tools /out/ /\n%s\n' \
             "$(sed -n 's/^ARG DISTROLESS_IMAGE=//p' rust/Dockerfile.app)" \
+            "$(grep '^USER ' rust/Dockerfile.app)" \
             | docker build -t oneuptime-app-postgres-tools-check:ci -
 
       - name: Its pg_dump and pg_restore 16, 17 and 18 run, and dump and restore

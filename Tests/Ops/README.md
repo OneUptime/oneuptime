@@ -401,6 +401,27 @@ new values. The installer's own change is in `HomeInstallScript.test.js`, and
 the app's reading of the placeholder in `packages/Common`
 (`Tests/Types/CustomDomain/CnameRecordTarget.test.ts`).
 
+### `MissingValkey.test.js`
+
+`Scripts/Install/MissingValkey.js`, a step of `npm start` before
+`docker compose up`. A `config.env` from before 18.8.0 names the bundled
+Valkey, which Compose no longer starts by itself, so on a new server OneUptime
+waited for it and never started (#17210). With the `config.env` of 12.0.0 and
+of 18.7.6 and no container, the step empties the setting and says so; where
+`config.env` keeps the setting on purpose, or a tier on another server shares
+that Valkey, it adds the `ha` profile, which starts it. With a Valkey that
+runs, or one of the operator's own, nothing changes. Where Compose is
+installed, it renders the compose files with the settings before and after.
+
+### `CheckConnectionPooler.test.js`
+
+`Scripts/Install/CheckConnectionPooler.js`, a step of `npm start` before
+anything stops. The Rust server cannot start behind a connection pooler that
+does not keep prepared statements, where the Node.js release before it ran
+(#17259). With a PostgreSQL that is not Compose's own, and while OneUptime
+runs, a one-off container of the new app image asks, and the step stops
+`npm start` when that is the answer; any other answer is passed over.
+
 ### `StopTurnedOffServices.test.js`
 
 `Scripts/Install/StopTurnedOffServices.js`, a step of `npm start` before

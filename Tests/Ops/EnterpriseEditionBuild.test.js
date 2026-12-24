@@ -482,7 +482,7 @@ describe("rust/Dockerfile.app: the production build", () => {
     );
   });
 
-  test("build stages run as root, and the distroless runtime sets numeric nonroot 65532:65532", () => {
+  test("build stages run as root, and the distroless runtime sets numeric nonroot 1000:1000", () => {
     for (const name of [
       "frontends",
       "enterprise-frontends",
@@ -497,7 +497,7 @@ describe("rust/Dockerfile.app: the production build", () => {
         }),
       }).toEqual({ name, user: [] });
     }
-    expect(stageInstructions("runtime")).toContain("USER 65532:65532");
+    expect(stageInstructions("runtime")).toContain("USER 1000:1000");
   });
 
   describe("the community target", () => {

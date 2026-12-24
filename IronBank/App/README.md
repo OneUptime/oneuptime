@@ -48,7 +48,7 @@ health check. The source is
 [IronBank/App](https://github.com/OneUptime/oneuptime/tree/main/IronBank/App)
 in OneUptime's repository.
 
-The container runs as user and group 65532 (`nonroot`), as the release's does.
+The container runs as user and group 1000 (`nonroot`), as the release's does.
 
 ## Running it
 
@@ -67,7 +67,7 @@ helm install my-oneuptime oneuptime/oneuptime \
 | | |
 | --- | --- |
 | Port | 3002 (HTTP) |
-| User | `nonroot` (65532) |
+| User | `nonroot` (1000) |
 | Health | `GET /status/live` and `GET /status/ready` |
 | Configuration | Environment variables: see OneUptime's [`config.example.env`](https://github.com/OneUptime/oneuptime/blob/main/config.example.env) |
 

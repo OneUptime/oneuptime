@@ -80,6 +80,7 @@ const OOM_BEFORE_DIE_MS = 60 * 1000;
  */
 const MEMORY_LIMIT_SETTINGS = {
   "probe-1": "GLOBAL_PROBE_1_MEMORY_LIMIT",
+  "browser-runner": "GLOBAL_PROBE_1_MEMORY_LIMIT",
 };
 
 // The setting in config.env that sizes what a datastore takes of the server's memory.
@@ -96,6 +97,7 @@ const LOW_RAM_LIMITED_SERVICES = [
   "clickhouse",
   "app",
   "probe-1",
+  "browser-runner",
   "ingress",
 ];
 

@@ -29,6 +29,7 @@ mod workspace_rule_updates;
 
 pub use domain_monitor_maint::*;
 pub use lists_fields_domains::*;
+pub use monitor_lifecycle_helpers::telemetry_next_run_at;
 pub use oncall_schedule_layers::*;
 pub use probe_hooks::*;
 pub use slo_secrets_keys::*;

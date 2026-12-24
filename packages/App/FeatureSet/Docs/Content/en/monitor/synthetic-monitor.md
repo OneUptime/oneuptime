@@ -284,9 +284,11 @@ The script runs in a browser worker, not in Node.js, and cannot open its own net
 
 Exceeding the memory or storage limit terminates that execution and removes its temporary profile. The probe settings apply to self-hosted probes; the Helm chart sets the same values per probe (for example `syntheticMonitorScriptTimeoutInMs`).
 
-On a probe with a memory limit, such as a container's, the probe fits the memory for a run and the runs at the same time to that limit, each when its setting is empty: it keeps 384 MiB for itself, a run may take the rest up to 1.5 GiB, and as many runs go at once as fit, up to 4. A probe with a 2 GiB limit runs one at a time, and one with 7 GiB runs four. The probe logs what it chose when it starts, and warns when a run gets less than 1 GiB, since a browser usually takes 600 to 900 MiB, or when the values you set need more memory than the limit leaves.
+The browsers run in a container beside the probe, the browser runner. When that container has a memory limit, it fits the memory for a run and the runs at the same time to that limit, each when its setting is empty: it keeps 384 MiB for itself, a run may take the rest up to 1.5 GiB, and as many runs go at once as fit, up to 4. With a 2 GiB limit it runs one at a time, and with 7 GiB four. It logs what it chose when it starts, and warns when a run gets less than 1 GiB, since a browser usually takes 600 to 900 MiB, or when the values you set need more memory than the limit leaves.
 
-The browsers ship inside the probe's Docker image, so a self-hosted probe gets newer browsers when you update its image.
+The browsers ship inside the browser runner's Docker image, `oneuptime/browser-runner`, so a self-hosted probe gets newer browsers when you update that image.
+
+Docker Compose, the Helm chart and the probe's install script start a browser runner beside the probe. A probe you run another way needs one of its own: see [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors). On a probe you run yourself, set the limits above on both containers.
 
 ## Troubleshooting
 
@@ -302,8 +304,8 @@ Event listeners cannot cross the isolation boundary. Use `page.waitForEvent(...)
 **Show More Details** on the monitor's summary shows "Page when the script timed out": the page the script was on when its time ran out. To fail the run on the slow step itself, with a clear error, wait for specific elements with `page.waitForSelector(...)` and a `timeout` shorter than the script's own limit.
 :::
 
-:::details A self-hosted probe says the browser executable was not found
-The probe is running outside its Docker image, without Chromium or Firefox installed. Run the probe's image, or install the browsers on that machine.
+:::details No probe can check this monitor
+None of its probes has a browser runner that answers, so its checks do not run. The probe's page says why, under **Self-Checks**. On Docker Compose, `npm start` starts the browser runner of `probe-1`. A probe you run yourself needs one of its own: see [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors).
 :::
 
 ## Next steps

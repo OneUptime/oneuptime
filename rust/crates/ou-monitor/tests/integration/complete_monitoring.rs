@@ -358,6 +358,34 @@ pub(super) async fn seed_monitor(
     Ok(monitor_id)
 }
 
+/// A worker of a server, which runs the checks of telemetry monitors that wait in the queue.
+pub(super) async fn worker_of(
+    telemetry: Arc<TelemetryMonitorEvaluator>,
+) -> Result<WorkerRuntime, Box<dyn Error + Send + Sync>> {
+    let worker_config = WorkerConfig::from_env(&EnvSource::from_pairs([
+        ("APP_VERSION", "18.7.0"),
+        ("WORKER_QUEUES", "all"),
+    ]));
+    let pg_backend = PgQueueBackend::new(telemetry.pool().clone());
+    pg_backend.ensure_schema().await?;
+    let runtime = WorkerRuntime::new(
+        worker_config,
+        Arc::new(pg_backend),
+        Arc::new(InMemoryCronLeaseStore::new()),
+        Arc::new(LocalCacheBackend::new(100)),
+        Arc::new(InMemoryProcessRegistry::new()),
+        Arc::new(InMemoryRunRecorder::new()),
+        Arc::new(OwnerNotificationDispatcher::with_default_jobs(Arc::new(
+            InMemoryOwnerProbeRunner::new(),
+        ))),
+    );
+    runtime
+        .boot(true, true, &NoopBootMigrationHooks, &[])
+        .await?;
+    register_telemetry_monitor_evaluation(&runtime, telemetry);
+    Ok(runtime)
+}
+
 async fn seed_probe_row(
     pool: &PgPool,
     project_id: Uuid,
@@ -1717,23 +1745,10 @@ async fn telemetry_monitor_evaluator_live_clickhouse_and_worker_job() -> TestRes
             Some(seeded.offline_status_id.to_string().as_str()),
             "telemetry monitor {mtype} should transition to OFFLINE"
         );
-        // Verify telemetry timestamps were advanced in PG.
-        let ts_row = sqlx::query(
-            r#"SELECT "telemetryMonitorLastMonitorAt", "telemetryMonitorNextMonitorAt"
-               FROM "Monitor" WHERE "_id" = $1"#,
-        )
-        .bind(mid)
-        .fetch_one(&pool)
-        .await?;
-        let last_at: Option<chrono::DateTime<Utc>> =
-            ts_row.try_get("telemetryMonitorLastMonitorAt")?;
-        let next_at: Option<chrono::DateTime<Utc>> =
-            ts_row.try_get("telemetryMonitorNextMonitorAt")?;
-        assert!(last_at.is_some());
-        assert!(next_at.is_some_and(|n| n > now));
     }
 
-    // Verify all remaining 10 infrastructure monitor types evaluate via evaluate_due_monitors.
+    // Verify all 19 types evaluate via evaluate_due_monitors: a check leaves its monitor due, and
+    // the 10 other infrastructure monitor types are new.
     for (mtype, step_key) in [
         (monitor_type::DOCKER, "dockerMonitor"),
         (monitor_type::PODMAN, "podmanMonitor"),
@@ -1764,40 +1779,27 @@ async fn telemetry_monitor_evaluator_live_clickhouse_and_worker_job() -> TestRes
         let _mid = seed_monitor(&pool, &store, &seeded, mtype, steps, None, true).await?;
     }
     let due_evaluated = telemetry_eval.evaluate_due_monitors(now, 50).await?;
-    assert_eq!(
-        due_evaluated, 10,
-        "all 10 due infrastructure monitors should evaluate"
-    );
+    assert_eq!(due_evaluated, 19, "all 19 due monitors should evaluate");
+    // Verify telemetry timestamps were advanced in PG.
+    let scheduled: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "Monitor"
+           WHERE "telemetryMonitorLastMonitorAt" IS NOT NULL
+             AND "telemetryMonitorNextMonitorAt" > $1"#,
+    )
+    .bind(now)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(scheduled, 19);
 
     // Verify WorkerRuntime executes queued TelemetryMonitorEvaluation job off QueueName::TelemetryMonitorEvaluation.
-    let worker_config = WorkerConfig::from_env(&EnvSource::from_pairs([
-        ("APP_VERSION", "18.7.0"),
-        ("WORKER_QUEUES", "all"),
-    ]));
-    let pg_backend = PgQueueBackend::new(pool.clone());
-    pg_backend.ensure_schema().await?;
-    let runtime = WorkerRuntime::new(
-        worker_config,
-        Arc::new(pg_backend),
-        Arc::new(InMemoryCronLeaseStore::new()),
-        Arc::new(LocalCacheBackend::new(100)),
-        Arc::new(InMemoryProcessRegistry::new()),
-        Arc::new(InMemoryRunRecorder::new()),
-        Arc::new(OwnerNotificationDispatcher::with_default_jobs(Arc::new(
-            InMemoryOwnerProbeRunner::new(),
-        ))),
-    );
-    runtime
-        .boot(true, true, &NoopBootMigrationHooks, &[])
-        .await?;
-    register_telemetry_monitor_evaluation(&runtime, Arc::clone(&telemetry_eval));
+    let runtime = worker_of(telemetry_eval).await?;
     assert!(runtime
         .driven_queues()
         .contains(&TELEMETRY_EVALUATION_QUEUE));
 
     let queue = PgJobQueue::new(pool.clone());
     let job_id = queue
-        .enqueue(&telemetry_evaluation_job(log_monitor_id))
+        .enqueue(&telemetry_evaluation_job(log_monitor_id, now))
         .await?
         .ok_or("enqueue telemetry evaluation job")?;
     let outcome = runtime.process_next_job(TELEMETRY_EVALUATION_QUEUE).await?;

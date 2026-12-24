@@ -1687,6 +1687,7 @@ fn probe_record(stored: StoredProbe, presented_key: &str) -> ProbeRecord {
 mod handlers_collection;
 mod handlers_probe;
 mod inbound_email;
+mod no_browser;
 
 use handlers_collection::*;
 pub use handlers_collection::{

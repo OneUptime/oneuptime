@@ -9,9 +9,9 @@
  * 272, so GLOBAL_EMAIL_* and most others put in .env reached no container,
  * and defaults differed (WORKER_CONCURRENCY 5 against 100). Its probe ran
  * without the full install's hardening. Scripts/Install/GenerateQuickstart.js
- * now writes the settings of its app, ingress, probe-1 and global-runner
- * from docker-compose.base.yml, each with the default config.example.env
- * gives it.
+ * now writes the settings of its app, ingress, probe-1, browser-runner and
+ * global-runner from docker-compose.base.yml, each with the default
+ * config.example.env gives it.
  *
  * These hold compose.quickstart.yml to what the script writes; render both
  * stacks and fail on any setting of those services that differs, but for
@@ -93,7 +93,8 @@ const READ_PASSWORD =
 /*
  * The settings a service of the quickstart may have otherwise than the full
  * install's, each with the services it may differ in, and why. Every other
- * setting of app, ingress, probe-1 and global-runner is the same in both.
+ * setting of app, ingress, probe-1, browser-runner and global-runner is the
+ * same in both.
  */
 const ALLOWED_DIFFERENCES = {
   /*
@@ -124,6 +125,12 @@ const ALLOWED_DIFFERENCES = {
    * network, and reaches it through the ingress, by its name.
    */
   ONEUPTIME_URL: ["probe-1"],
+  /*
+   * And its browser-runner is on that network too, where the probe reaches it
+   * by its name, not at the server's own 127.0.0.1 (#16934).
+   */
+  PROBE_BROWSER_RUNNER_URL: ["probe-1"],
+  BIND_HOST: ["browser-runner"],
   /*
    * The quickstart takes OTLP over gRPC without TLS on 4317 only while .env
    * sets ONEUPTIME_OTLP_GRPC_PORT, as its header says (#12977): it has no
@@ -515,6 +522,7 @@ describe("Scripts/Install/GenerateQuickstart.js", () => {
         app: { environment: { HOST: "${HOST}", PORT: "3002" } },
         ingress: { environment: { HOST: "${HOST}", PORT: "7849" } },
         "probe-1": { environment: { HOST: "${HOST}" } },
+        "browser-runner": { environment: { PORT: "4100" } },
         "global-runner": { environment: { ONEUPTIME_URL: "http://app" } },
       },
     };
@@ -535,6 +543,7 @@ describe("Scripts/Install/GenerateQuickstart.js", () => {
       PORT: "7849",
     });
     expect(parsed["x-probe-1-env"]).toEqual({ HOST: "${HOST:-localhost}" });
+    expect(parsed["x-browser-runner-env"]).toEqual({ PORT: "4100" });
     expect(parsed["x-global-runner-env"]).toEqual({
       ONEUPTIME_URL: "http://app",
     });
@@ -579,6 +588,7 @@ describe("Scripts/Install/GenerateQuickstart.js", () => {
           app: { volumes: [CA_MOUNT] },
           ingress: { volumes: [CA_MOUNT, CERTS_MOUNT] },
           "probe-1": { volumes: [CA_MOUNT] },
+          "browser-runner": { volumes: [CA_MOUNT] },
           "global-runner": { volumes: [CA_MOUNT] },
         },
         overrides || {},
@@ -618,6 +628,7 @@ describe("Scripts/Install/GenerateQuickstart.js", () => {
         app: ["trusted-ca-certificates-file"],
         ingress: ["trusted-ca-certificates-file", "certs-folder"],
         "probe-1": ["trusted-ca-certificates-file"],
+        "browser-runner": ["trusted-ca-certificates-file"],
         "global-runner": ["trusted-ca-certificates-file"],
         "init-secrets": ["trusted-ca-certificates-file"],
         doctor: ["trusted-ca-certificates-file"],
@@ -1086,7 +1097,7 @@ describe("compose.quickstart.yml", () => {
     }
   });
 
-  test("its services take the written settings, and set nothing of their own but probe-1's address and the app's mark", () => {
+  test("its services take the written settings, and set nothing of their own but where probe-1 and its browsers find each other and the app, and the app's mark", () => {
     for (const entry of SERVICES) {
       const environment = quickstart.services[entry.service].environment;
       const anchor = quickstart[`x-${entry.anchor}`];
@@ -1114,9 +1125,11 @@ describe("compose.quickstart.yml", () => {
             ],
             "probe-1": [
               "ONEUPTIME_URL",
+              "PROBE_BROWSER_RUNNER_URL",
               "PROBE_KEY_FILE",
               "REGISTER_PROBE_KEY_FILE",
             ],
+            "browser-runner": ["BIND_HOST"],
             "global-runner": ["ONEUPTIME_RUNNER_KEY_FILE"],
           }[entry.service] || []
         ).sort(),
@@ -1136,7 +1149,7 @@ describeWithCompose("the quickstart against the full install", () => {
     ).toBe(true);
   });
 
-  test("with nothing set, every setting of app, ingress, probe-1 and global-runner is the full install's but those allowed", () => {
+  test("with nothing set, every setting of app, ingress, probe-1, browser-runner and global-runner is the full install's but those allowed", () => {
     const fullInstall = renderFullInstall();
     const quickstart = renderQuickstart();
 
@@ -1354,7 +1367,14 @@ describeWithCompose("the quickstart against the full install", () => {
             ours.map(({ reader }) => {
               return reader;
             }),
-          ).toEqual(["app", "doctor", "global-runner", "ingress", "probe-1"]);
+          ).toEqual([
+            "app",
+            "browser-runner",
+            "doctor",
+            "global-runner",
+            "ingress",
+            "probe-1",
+          ]);
         }
       }
     }

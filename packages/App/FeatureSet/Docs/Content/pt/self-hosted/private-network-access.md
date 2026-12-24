@@ -99,7 +99,7 @@ As entradas da lista de permissões podem ser separadas por vírgulas, espaços 
 - um endereço IPv4 ou IPv6 – `10.20.30.40`, `fd00::1`
 - um CIDR – `10.20.0.0/16`, `fd12:3456::/32`
 
-O esquema, a porta, o caminho ou as informações de usuário de uma entrada são removidos, então colar a URL de webhook que você já tem funciona.
+O esquema, a porta, o caminho ou as informações de usuário de uma entrada são removidos, então colar a URL de webhook que você já tem funciona. Uma entrada que não é nem um nome de host nem um endereço, como `10.0.0.256`, não permite nada: o servidor a cita no log ao iniciar.
 
 Um nome de host listado na lista de permissões é aceito **sem verificação de DNS** – é justamente para isso que você o nomeia, já que se espera que ele se resolva em algo que a lista de bloqueio recusaria. Uma entrada de endereço é comparada com o literal da URL e com cada endereço que o DNS retorna para ela.
 

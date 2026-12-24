@@ -70,7 +70,7 @@ spec:
       imagePullSecrets:
         {{- toYaml $.Values.imagePullSecrets | nindent 8 }}
       {{- end }}
-      {{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "Own" $.Values.criticalWorker.podSecurityContext "User" "nonroot" "Indent" 6) }}
+      {{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "Own" $.Values.criticalWorker.podSecurityContext "User" "node" "Indent" 6) }}
       {{- if $.Values.criticalWorker.hostAliases }}
       hostAliases:
         {{- toYaml $.Values.criticalWorker.hostAliases | nindent 8 }}

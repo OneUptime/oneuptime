@@ -585,7 +585,7 @@ export function evaluateProbeReplicaDiagnostics(
         hostname: replica.hostname,
         summary: `Replica ${replica.hostname} Playwright browser runtime is not ready${detail}`,
         recommendation:
-          "Verify Playwright Chromium is installed under PLAYWRIGHT_BROWSERS_PATH or run the official OneUptime Probe image.",
+          "Start the oneuptime/browser-runner container beside the probe, and set PROBE_BROWSER_RUNNER_URL on the probe to its address.",
       });
     }
 

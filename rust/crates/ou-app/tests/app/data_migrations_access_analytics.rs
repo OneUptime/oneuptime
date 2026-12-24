@@ -1185,7 +1185,7 @@ async fn pre17_analytics_and_platform_migrations_backfill_postgres_and_clickhous
         let temp_ch = ClickHouseClient::new(ch_cfg)?;
 
         // Use local cache (no valkey) so cutoff/done-through keys are isolated to this test!
-        let pa_env = services.env(&[("CLICKHOUSE_CLUSTER", "oneuptime")]);
+        let pa_env = services.env(&[("CLICKHOUSE_CLUSTER_NAME", "default")]);
         // Ensure ou_cron_leases table exists before taking cron lock
         ou_app::workers::ensure_queue(pool).await?;
         let pa_runner = AppDomainDataMigrationRunner::new(

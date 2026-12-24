@@ -65,7 +65,8 @@ mod tests {
         );
         assert!(!is_ops_command(&Command::Migrate {
             dry_run: false,
-            allow_major_skip: false
+            allow_major_skip: false,
+            check_connection: false
         }));
         assert!(refused().contains("doctor"));
         let folder = tempfile::tempdir()?;

@@ -12,6 +12,7 @@ use crate::anomaly::exception_reads::KeptExceptions;
 use crate::anomaly::metric_history::KeptBaselines;
 use crate::criteria::stored_id;
 use crate::criteria_types::TELEMETRY_MONITOR_TYPES;
+use crate::evaluation_summary::MonitorEvaluationWindow;
 use crate::evaluator::{
     find_step_to_judge, refusals, Evaluation, EvaluationError, PgMonitorEvaluator,
 };
@@ -20,16 +21,17 @@ use crate::infra_scoping::ch_quote;
 use crate::metric_formula::MetricPoint;
 use crate::monitor_log::ClickHouseMonitorLogWriter;
 use crate::records::steps_of_row;
-use crate::schedule::resolve_next_ping_at;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_ch::ClickHouseClient;
 use ou_jobs::{EnqueueJob, PgJobQueue};
+use ou_model_hooks::resource_defaults::telemetry_next_run_at;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext, WorkerJobHandler};
 use ou_workers::queues::QueueName;
 use ou_workers::WorkerRuntime;
 use serde_json::{json, Map, Value};
+use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -93,21 +95,57 @@ pub(super) const MAX_RECOVERED_LOG_GROUPS: usize = 5_000;
 /// Maximum `groupByAttributes` keys honored on Logs / Traces monitors.
 pub(super) const MAX_GROUP_BY_ATTRS: usize = 10;
 
-/// Creates an [`EnqueueJob`] on `QueueName::TelemetryMonitorEvaluation` for `monitor_id`.
-pub fn telemetry_evaluation_job(monitor_id: Uuid) -> EnqueueJob {
+/// Creates the [`EnqueueJob`] on `QueueName::TelemetryMonitorEvaluation` that judges `monitor_id`
+/// by the window that ended at `due_at`, however late it runs and however often it is tried. One
+/// check of a monitor waits or runs at a time.
+pub fn telemetry_evaluation_job(monitor_id: Uuid, due_at: DateTime<Utc>) -> EnqueueJob {
     let mut job = EnqueueJob::new(
         TELEMETRY_EVALUATION_QUEUE.as_str(),
         json!({
             "jobName": TELEMETRY_MONITOR_EVALUATION_JOB,
             "isScheduledRun": false,
-            "dueAt": Utc::now().to_rfc3339(),
+            "dueAt": due_at.to_rfc3339(),
             "data": {
                 "monitorId": monitor_id.to_string(),
             },
         }),
     );
     job.max_attempts = TELEMETRY_EVALUATION_QUEUE.policy().retry.max_attempts;
+    job.idempotency_key = Some(format!("telemetry-eval:{monitor_id}"));
     job
+}
+
+/// The check of a monitor that is due.
+struct DueCheck {
+    monitor_id: Uuid,
+    /// When it was due: the end of the window it judges.
+    due_at: DateTime<Utc>,
+    /// When the check after it is due.
+    next_at: DateTime<Utc>,
+}
+
+impl DueCheck {
+    /// The check of a monitor that is due by `now` (`getTelemetryEvaluationDueAt`).
+    ///
+    /// It was due at the time the monitor has stored, however late the scheduler looks, so that
+    /// the windows of a monitor follow on from one another. It is due now when nothing is stored,
+    /// as of a new monitor, or when the check after it is due as well: the monitor was switched
+    /// off, or no server ran. The windows that went by meanwhile are not judged.
+    fn of_row(row: &PgRow, now: DateTime<Utc>) -> Result<Self, sqlx::Error> {
+        let monitor_id: Uuid = row.try_get("_id")?;
+        let interval: Option<String> = row.try_get("monitoringInterval")?;
+        let stored: Option<DateTime<Utc>> = row.try_get("telemetryMonitorNextMonitorAt")?;
+        let id = monitor_id.to_string();
+        let check_after = |run| telemetry_next_run_at(&id, interval.as_deref(), run);
+        let due_at = stored
+            .filter(|stored| check_after(*stored) > now)
+            .unwrap_or(now);
+        Ok(Self {
+            monitor_id,
+            due_at,
+            next_at: check_after(due_at),
+        })
+    }
 }
 
 /// Evaluates all 19 telemetry & infrastructure monitor types by querying ClickHouse
@@ -211,7 +249,7 @@ impl TelemetryMonitorEvaluator {
             };
 
             let rows = sqlx::query(
-                r#"SELECT m."_id", m."monitoringInterval"
+                r#"SELECT m."_id", m."monitoringInterval", m."telemetryMonitorNextMonitorAt"
                    FROM "Monitor" m
                    JOIN "Project" p ON p."_id" = m."projectId"
                    WHERE m."monitorType" = ANY($1::text[])
@@ -239,37 +277,19 @@ impl TelemetryMonitorEvaluator {
             }
             let fetched_len = rows.len() as i64;
             for row in rows {
-                let monitor_id: Uuid = row.try_get("_id")?;
-                after_id = Some(monitor_id);
-                let monitoring_interval: Option<String> = row.try_get("monitoringInterval")?;
-                let fallback_next = now + ChronoDuration::minutes(1);
-                let next_at =
-                    resolve_next_ping_at(monitoring_interval.as_deref(), now, fallback_next)
-                        .next_ping_at;
-
-                let mut job = telemetry_evaluation_job(monitor_id);
-                job.idempotency_key = Some(format!(
-                    "telemetry-eval:{monitor_id}:{}",
-                    now.timestamp() / 10
-                ));
-
-                queue.enqueue(&job).await.map_err(|err| {
+                let check = DueCheck::of_row(&row, now)?;
+                after_id = Some(check.monitor_id);
+                let job = telemetry_evaluation_job(check.monitor_id, check.due_at);
+                let queued = queue.enqueue(&job).await.map_err(|err| {
                     EvaluationError::Locked(format!(
                         "failed to enqueue telemetry monitor job: {err}"
                     ))
                 })?;
-
-                sqlx::query(
-                    r#"UPDATE "Monitor"
-                       SET "telemetryMonitorNextMonitorAt" = $2,
-                           "updatedAt" = CURRENT_TIMESTAMP
-                       WHERE "_id" = $1"#,
-                )
-                .bind(monitor_id)
-                .bind(next_at)
-                .execute(&self.pool)
-                .await?;
-
+                // While the check before it waits or runs, this one stays due as it is.
+                if queued.is_none() {
+                    continue;
+                }
+                self.stamp_next_check(&check, now).await?;
                 enqueued += 1;
             }
 
@@ -288,16 +308,55 @@ impl TelemetryMonitorEvaluator {
         self.enqueue_due_monitors(now, 0).await
     }
 
-    /// Evaluates one telemetry or infrastructure monitor at `now`, querying ClickHouse
-    /// for its configured signal and updating `telemetryMonitorLastMonitorAt` /
-    /// `telemetryMonitorNextMonitorAt`.
+    /// Stamps a monitor whose check was queued, or made, with when that was and when its next one
+    /// is due. A monitor that is due at a later time by now, because its interval was changed or
+    /// another server was first, keeps that time.
+    async fn stamp_next_check(
+        &self,
+        check: &DueCheck,
+        now: DateTime<Utc>,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            r#"UPDATE "Monitor"
+               SET "telemetryMonitorLastMonitorAt" = $2,
+                   "telemetryMonitorNextMonitorAt" = $3,
+                   "updatedAt" = CURRENT_TIMESTAMP
+               WHERE "_id" = $1
+                 AND ("telemetryMonitorNextMonitorAt" IS NULL
+                      OR "telemetryMonitorNextMonitorAt" <= $4)"#,
+        )
+        .bind(check.monitor_id)
+        .bind(now)
+        .bind(check.next_at)
+        .bind(check.due_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Judges one telemetry or infrastructure monitor by the window that ends `now`.
     pub async fn evaluate_monitor(
         &self,
         monitor_id: Uuid,
         now: DateTime<Utc>,
     ) -> Result<Evaluation, EvaluationError> {
+        self.evaluate_check(monitor_id, now, now).await
+    }
+
+    /// Judges one telemetry or infrastructure monitor by the window that ended at `due_at`,
+    /// querying ClickHouse for its configured signal. What comes of it happens `now`. A due time
+    /// that is ahead of this server's clock ends the window now.
+    ///
+    /// The scheduler alone says when a monitor is due next: a check that runs late, or is tried
+    /// again, moves nothing.
+    async fn evaluate_check(
+        &self,
+        monitor_id: Uuid,
+        due_at: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) -> Result<Evaluation, EvaluationError> {
         let row = sqlx::query(
-            r#"SELECT "projectId", "monitorType", "monitorSteps", "monitoringInterval"
+            r#"SELECT "projectId", "monitorType", "monitorSteps"
                FROM "Monitor"
                WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
@@ -311,7 +370,6 @@ impl TelemetryMonitorEvaluator {
             .try_get::<Option<String>, _>("monitorType")?
             .unwrap_or_default();
         let steps = steps_of_row(&row)?;
-        let monitoring_interval: Option<String> = row.try_get("monitoringInterval")?;
 
         let nothing_changed = || Evaluation {
             monitor_id: monitor_id.to_string(),
@@ -326,10 +384,10 @@ impl TelemetryMonitorEvaluator {
         // Consult ReceivingCoverage before evaluating telemetry windows (`#14425` Finding 3):
         // after an outage/restart of OneUptime itself, defer judging empty/incomplete windows
         // and clip evaluation to `evaluate_until` when ingest is behind.
-        let evaluate_at = if let Some(coverage) = self.evaluator.receiving_coverage() {
-            let lookback_ms = step_lookback_seconds(&mtype, step).saturating_mul(1000);
+        let lookback_ms = step_lookback_seconds(&mtype, step).saturating_mul(1000);
+        let evaluate_until = if let Some(coverage) = self.evaluator.receiving_coverage() {
             let plan = coverage
-                .plan_telemetry_evaluation(lookback_ms, now, None)
+                .plan_telemetry_evaluation(lookback_ms, now, Some(due_at))
                 .await;
             if !plan.evaluate {
                 tracing::debug!(
@@ -337,71 +395,43 @@ impl TelemetryMonitorEvaluator {
                     deferred_because = ?plan.deferred_because,
                     "deferring telemetry monitor evaluation until receiving coverage window refills"
                 );
-                let fallback_next = now + ChronoDuration::minutes(1);
-                let next_at =
-                    resolve_next_ping_at(monitoring_interval.as_deref(), now, fallback_next)
-                        .next_ping_at;
-                sqlx::query(
-                    r#"UPDATE "Monitor"
-                       SET "telemetryMonitorNextMonitorAt" = $2,
-                           "updatedAt" = CURRENT_TIMESTAMP
-                       WHERE "_id" = $1"#,
-                )
-                .bind(monitor_id)
-                .bind(next_at)
-                .execute(&self.pool)
-                .await?;
                 return Ok(nothing_changed());
             }
             plan.evaluate_until
         } else {
-            now
+            due_at.min(now)
         };
 
         let (evaluator, step_id) = (&self.evaluator, step_id.as_deref());
         let ids = (project_id, monitor_id);
         let read = self
-            .query_clickhouse_for_step(ids, &mtype, step, evaluate_at)
+            .query_clickhouse_for_step(ids, &mtype, step, evaluate_until)
             .await;
         let judged = match read {
             Ok(check) => {
+                let window = MonitorEvaluationWindow {
+                    starts_at: evaluate_until - ChronoDuration::milliseconds(lookback_ms),
+                    ends_at: evaluate_until,
+                    includes_end: Some(false),
+                };
                 evaluator
-                    .evaluate_telemetry_response(monitor_id, step_id, &check, evaluate_at)
+                    .evaluate_telemetry_window(monitor_id, step_id, &check, Some(window), now)
                     .await
             }
             Err(error) => Err(error),
         };
-        let evaluation = match judged {
+        match judged {
             // Trying again changes nothing. Somebody has to correct the monitor.
             Err(EvaluationError::NotJudged(reason)) => {
-                evaluator
-                    .record_not_judged(ids, &mtype, &reason, evaluate_at)
-                    .await;
-                nothing_changed()
+                evaluator.record_not_judged(ids, &mtype, &reason, now).await;
+                Ok(nothing_changed())
             }
-            judged => judged?,
-        };
-
-        let fallback_next = now + ChronoDuration::minutes(1);
-        let next_at =
-            resolve_next_ping_at(monitoring_interval.as_deref(), now, fallback_next).next_ping_at;
-        sqlx::query(
-            r#"UPDATE "Monitor"
-               SET "telemetryMonitorLastMonitorAt" = $2,
-                   "telemetryMonitorNextMonitorAt" = $3,
-                   "updatedAt" = CURRENT_TIMESTAMP
-               WHERE "_id" = $1"#,
-        )
-        .bind(monitor_id)
-        .bind(now)
-        .bind(next_at)
-        .execute(&self.pool)
-        .await?;
-
-        Ok(evaluation)
+            judged => judged,
+        }
     }
 
-    /// Selects up to `limit` due active telemetry/infrastructure monitors and evaluates each.
+    /// Selects up to `limit` due active telemetry/infrastructure monitors and evaluates each by
+    /// the window that ended when it was due. One whose check fails stays due.
     pub async fn evaluate_due_monitors(
         &self,
         now: DateTime<Utc>,
@@ -411,8 +441,8 @@ impl TelemetryMonitorEvaluator {
             .iter()
             .map(ToString::to_string)
             .collect();
-        let monitor_ids: Vec<Uuid> = sqlx::query_scalar(
-            r#"SELECT m."_id"
+        let rows = sqlx::query(
+            r#"SELECT m."_id", m."monitoringInterval", m."telemetryMonitorNextMonitorAt"
                FROM "Monitor" m
                JOIN "Project" p ON p."_id" = m."projectId"
                WHERE m."monitorType" = ANY($1::text[])
@@ -434,13 +464,18 @@ impl TelemetryMonitorEvaluator {
         .await?;
 
         let mut evaluated = 0;
-        for monitor_id in monitor_ids {
-            match self.evaluate_monitor(monitor_id, now).await {
-                Ok(_) => evaluated += 1,
+        for row in rows {
+            let check = DueCheck::of_row(&row, now)?;
+            let judged = self.evaluate_check(check.monitor_id, check.due_at, now);
+            match judged.await {
+                Ok(_) => {
+                    self.stamp_next_check(&check, now).await?;
+                    evaluated += 1;
+                }
                 Err(EvaluationError::Refused(_)) => {}
                 Err(err) => {
                     tracing::warn!(
-                        monitor_id = %monitor_id,
+                        monitor_id = %check.monitor_id,
                         error = %err,
                         "telemetry monitor evaluation failed"
                     );
@@ -468,23 +503,27 @@ impl TelemetryMonitorEvaluationJob {
 #[async_trait]
 impl WorkerJobHandler for TelemetryMonitorEvaluationJob {
     async fn run(&self, ctx: WorkerJobContext) -> Result<(), HandlerError> {
+        let now = Utc::now();
         let data = ctx.payload.get("data").unwrap_or(&ctx.payload);
         let monitor_id = stored_id(data.get("monitorId"))
             .or_else(|| stored_id(ctx.payload.get("monitorId")))
             .and_then(|s| Uuid::parse_str(&s).ok());
 
         match monitor_id {
-            Some(mid) => match self.evaluator.evaluate_monitor(mid, Utc::now()).await {
-                Ok(_) => Ok(()),
-                Err(EvaluationError::Refused(reason)) => {
-                    tracing::debug!(monitor_id = %mid, "{reason} Skipping telemetry evaluation.");
-                    Ok(())
+            Some(mid) => {
+                let due_at = parse_optional_timestamp(ctx.payload.get("dueAt")).unwrap_or(now);
+                match self.evaluator.evaluate_check(mid, due_at, now).await {
+                    Ok(_) => Ok(()),
+                    Err(EvaluationError::Refused(reason)) => {
+                        tracing::debug!(monitor_id = %mid, "{reason} Skipping telemetry evaluation.");
+                        Ok(())
+                    }
+                    Err(err) => Err(HandlerError::Failed(err.to_string())),
                 }
-                Err(err) => Err(HandlerError::Failed(err.to_string())),
-            },
+            }
             None => {
                 self.evaluator
-                    .evaluate_due_monitors(Utc::now(), 100)
+                    .evaluate_due_monitors(now, 100)
                     .await
                     .map_err(|err| HandlerError::Failed(err.to_string()))?;
                 Ok(())

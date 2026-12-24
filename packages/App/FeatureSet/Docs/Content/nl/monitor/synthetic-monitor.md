@@ -284,9 +284,11 @@ Het script draait in een browser-worker, niet in Node.js, en kan geen eigen netw
 
 Wordt de geheugen- of opslaglimiet overschreden, dan wordt die uitvoering beëindigd en het tijdelijke profiel ervan verwijderd. De sonde-instellingen gelden voor zelfgehoste sondes; de Helm-chart zet dezelfde waarden per sonde (bijvoorbeeld `syntheticMonitorScriptTimeoutInMs`).
 
-Op een sonde met een geheugenlimiet, zoals die van een container, past de sonde het geheugen voor een uitvoering en de gelijktijdige uitvoeringen aan die limiet aan, elk wanneer de instelling ervan leeg is: hij houdt 384 MiB voor zichzelf, een uitvoering mag de rest gebruiken tot 1,5 GiB, en er lopen er zoveel tegelijk als er passen, tot 4. Een sonde met een limiet van 2 GiB doet één uitvoering tegelijk, en een met 7 GiB vier. Bij het starten logt de sonde wat hij koos, en waarschuwt hij wanneer een uitvoering minder dan 1 GiB krijgt, omdat een browser meestal 600 tot 900 MiB gebruikt, of wanneer de waarden die u instelde meer geheugen nodig hebben dan de limiet overlaat.
+De browsers draaien in een container naast de sonde, `browser-runner`. Heeft die een geheugenlimiet, dan past hij het geheugen voor een uitvoering en de gelijktijdige uitvoeringen aan die limiet aan, elk wanneer de instelling ervan leeg is: hij houdt 384 MiB voor zichzelf, een uitvoering mag de rest gebruiken tot 1,5 GiB, en er lopen er zoveel tegelijk als er passen, tot 4. Met een limiet van 2 GiB doet hij één uitvoering tegelijk, en met 7 GiB vier. Bij het starten logt hij wat hij koos, en waarschuwt hij wanneer een uitvoering minder dan 1 GiB krijgt, omdat een browser meestal 600 tot 900 MiB gebruikt, of wanneer de waarden die u instelde meer geheugen nodig hebben dan de limiet overlaat.
 
-De browsers zitten in het Docker-image van de sonde, dus een zelfgehoste sonde krijgt nieuwere browsers als u het image bijwerkt.
+De browsers zitten in het Docker-image `oneuptime/browser-runner`, dus een zelfgehoste sonde krijgt nieuwere browsers als u dat image bijwerkt.
+
+Docker Compose, the Helm chart and the probe's install script start a browser runner beside the probe. A probe you run another way needs one of its own: see [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors). On a probe you run yourself, set the limits above on both containers.
 
 ## Probleemoplossing
 
@@ -302,8 +304,8 @@ Event-listeners kunnen de isolatiegrens niet passeren. Gebruik `page.waitForEven
 **Meer details weergeven** in de samenvatting van de monitor toont “Pagina toen het script een time-out kreeg”: de pagina waarop het script was toen zijn tijd op was. Wacht op specifieke elementen met `page.waitForSelector(...)` en een `timeout` die korter is dan de limiet van het script zelf, zodat de uitvoering mislukt op de stap die traag is, met een duidelijke fout.
 :::
 
-:::details Een zelfgehoste sonde zegt dat het uitvoerbare bestand van de browser niet gevonden is
-De sonde draait buiten haar Docker-image, zonder Chromium of Firefox geïnstalleerd. Draai het image van de sonde, of installeer de browsers op die machine.
+:::details Geen sonde kan deze monitor controleren
+Geen van de sondes heeft een `browser-runner` die antwoordt, dus de controles lopen niet. De pagina van de sonde zegt waarom, onder **Zelfcontroles**. Met Docker Compose start `npm start` die van `probe-1`. Een sonde die u zelf draait, heeft een eigen nodig: zie [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors).
 :::
 
 ## Volgende stappen

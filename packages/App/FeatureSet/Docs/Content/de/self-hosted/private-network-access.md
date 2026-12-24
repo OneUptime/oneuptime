@@ -99,7 +99,7 @@ Einträge der Allowlist können durch Kommas, Leerzeichen oder Zeilenumbrüche g
 - eine IPv4- oder IPv6-Adresse – `10.20.30.40`, `fd00::1`
 - ein CIDR – `10.20.0.0/16`, `fd12:3456::/32`
 
-Schema, Port, Pfad oder Benutzerangaben eines Eintrags werden entfernt; Sie können also einfach die Webhook-URL einfügen, die Sie schon haben.
+Schema, Port, Pfad oder Benutzerangaben eines Eintrags werden entfernt; Sie können also einfach die Webhook-URL einfügen, die Sie schon haben. Ein Eintrag, der weder ein Hostname noch eine Adresse ist, etwa `10.0.0.256`, erlaubt nichts: Der Server nennt ihn beim Start in seinem Log.
 
 Einem in der Allowlist genannten Hostnamen wird **ohne DNS-Prüfung** vertraut – genau darum nennen Sie ihn, denn er soll zu etwas aufgelöst werden, das die Sperrliste verweigern würde. Ein Adresseintrag wird mit dem Literal in der URL und mit jeder Adresse verglichen, die DNS dafür liefert.
 

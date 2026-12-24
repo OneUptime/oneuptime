@@ -23,6 +23,7 @@ use crate::settings::{
     is_comment_line, last_assignment_of, split_line_ending, with_value_kept_quoted, Environment,
     Settings,
 };
+use crate::update::RENAMED_FROM;
 use crate::CONFIG_TEMPLATE;
 
 // ============================================================================
@@ -262,7 +263,13 @@ struct ChangedDefaultSpec {
     health_finding: Option<&'static str>,
 }
 
-const CHANGED_DEFAULTS: [ChangedDefaultSpec; 14] = [
+/// The scale tiers that run OneUptime's server beside the app, sharing its Valkey.
+const TIERS_SHARING_VALKEY: [&str; 3] = ["worker", "critical-worker", "telemetry-writer"];
+
+const VALKEY_HOST_WHY: &str = "empty runs single-node in-process cache and pub/sub without a Valkey container; set COMPOSE_PROFILES=ha and VALKEY_HOST=valkey for multi-replica HA";
+const VALKEY_HOST_TELL_WHY: &str = "config.env runs a Compose HA or scale profile that starts Valkey, or names a tier on another server that shares it";
+
+const CHANGED_DEFAULTS: [ChangedDefaultSpec; 15] = [
     ChangedDefaultSpec {
         key: "TELEMETRY_WAIT_FOR_ASYNC_INSERT",
         old_shipped: &["false"],
@@ -439,33 +446,54 @@ const CHANGED_DEFAULTS: [ChangedDefaultSpec; 14] = [
         old_shipped: &["valkey"],
         reads_as_old: &[],
         new_default: "",
-        last_shipped_in: "18.8.0",
-        why: "empty runs single-node in-process cache and pub/sub without a Valkey container; set COMPOSE_PROFILES=ha and VALKEY_HOST=valkey for multi-replica HA",
+        last_shipped_in: "18.7.6",
+        why: VALKEY_HOST_WHY,
         migrate: MigrateMode::Auto,
         tell_when: TellCondition::UsesValkeyComposeProfile,
-        tell_why: Some("config.env runs a Compose HA or scale profile that starts Valkey"),
+        tell_why: Some(VALKEY_HOST_TELL_WHY),
+        said_by: false,
+        health_finding: None,
+    },
+    // #17210: a config.env from before 13.0.0 has it under this name for good.
+    ChangedDefaultSpec {
+        key: "REDIS_HOST",
+        old_shipped: &["redis"],
+        reads_as_old: &[],
+        new_default: "",
+        last_shipped_in: "12.0.34",
+        why: VALKEY_HOST_WHY,
+        migrate: MigrateMode::Auto,
+        tell_when: TellCondition::UsesValkeyComposeProfile,
+        tell_why: Some(VALKEY_HOST_TELL_WHY),
         said_by: false,
         health_finding: None,
     },
 ];
 
-fn uses_valkey_compose_profile(settings: &Settings) -> bool {
-    let profiles = settings.trimmed("COMPOSE_PROFILES");
-    if profiles
-        .split(|c: char| c.is_whitespace() || c == ',')
-        .map(|s| s.trim().to_ascii_lowercase())
-        .any(|profile| {
-            matches!(
-                profile.as_str(),
-                "ha" | "worker" | "critical-worker" | "telemetry-writer"
-            )
-        })
-    {
-        return true;
-    }
-    settings
-        .trimmed("COMPOSE_FILE")
-        .contains("docker-compose.scale.yml")
+/// Whether `spec` applies: config.example.env ships its new default, under
+/// the name the setting has now (`ChangedDefaults.js::appliesWith`).
+fn applies_with(spec: &ChangedDefaultSpec, template: Option<&Settings>) -> bool {
+    let name_now = RENAMED_FROM
+        .iter()
+        .find(|(_, old)| *old == spec.key)
+        .map_or(spec.key, |(new, _)| new);
+    template.is_none_or(|template| template.get(name_now) == Some(spec.new_default))
+}
+
+/// Whether config.env runs a Compose profile that starts the bundled Valkey
+/// for OneUptime's processes to share, or names a tier on another server
+/// that shares it (`ChangedDefaults.js::usesValkeyComposeProfile`).
+pub(crate) fn uses_valkey_compose_profile(settings: &Settings) -> bool {
+    let names_one = |setting: &str, wanted: &[&str]| {
+        settings
+            .trimmed(setting)
+            .split(|c: char| c.is_whitespace() || c == ',')
+            .any(|name| wanted.contains(&name.to_ascii_lowercase().as_str()))
+    };
+    names_one("COMPOSE_PROFILES", &["ha"])
+        || ["COMPOSE_PROFILES", "ONEUPTIME_TIERS_ON_OTHER_HOSTS"]
+            .into_iter()
+            .any(|setting| names_one(setting, &TIERS_SHARING_VALKEY))
 }
 
 fn reaches_postgres_over_tls(settings: &Settings) -> bool {
@@ -513,7 +541,7 @@ impl KeptOldDefaults {
         Self { all: false, keys }
     }
 
-    fn contains(&self, key: &str) -> bool {
+    pub(crate) fn contains(&self, key: &str) -> bool {
         self.all || self.keys.iter().any(|k| k == key)
     }
 }
@@ -710,10 +738,8 @@ pub fn apply_changed_defaults(
     let mut told: Vec<FoundOldDefault> = Vec::new();
 
     for spec in CHANGED_DEFAULTS {
-        if let Some(tpl) = template_settings {
-            if tpl.get(spec.key) != Some(spec.new_default) {
-                continue;
-            }
+        if !applies_with(&spec, template_settings) {
+            continue;
         }
         let Some(value) = settings.get(spec.key) else {
             continue;
@@ -865,13 +891,11 @@ pub fn changed_default_findings(
 
     let mut found: Vec<FoundOldDefault> = Vec::new();
     for spec in CHANGED_DEFAULTS {
-        if spec.said_by || kept_in_config.contains(spec.key) {
+        if spec.said_by
+            || kept_in_config.contains(spec.key)
+            || !applies_with(&spec, template_settings)
+        {
             continue;
-        }
-        if let Some(tpl) = template_settings {
-            if tpl.get(spec.key) != Some(spec.new_default) {
-                continue;
-            }
         }
         let Some(value) = settings.get(spec.key) else {
             continue;

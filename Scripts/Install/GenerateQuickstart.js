@@ -20,12 +20,12 @@ const {
  * and most others put in .env were accepted and silently reached no
  * container, and the defaults differed (WORKER_CONCURRENCY 5 against 100).
  *
- * So the settings of its app, ingress, probe-1 and global-runner are
- * written from the full install's: every setting docker-compose.yml gives
- * the service (docker-compose.base.yml, read by `docker compose config
- * --no-interpolate`, which merges its anchors and keeps each ${...} as it
- * is written), with the default the full install gets from
- * config.example.env. A setting the template gives a value is that value
+ * So the settings of its app, ingress, probe-1, browser-runner and
+ * global-runner are written from the full install's: every setting
+ * docker-compose.yml gives the service (docker-compose.base.yml, read by
+ * `docker compose config --no-interpolate`, which merges its anchors and
+ * keeps each ${...} as it is written), with the default the full install gets
+ * from config.example.env. A setting the template gives a value is that value
  * when .env does not set it; one it leaves empty, or does not have, keeps
  * the default docker-compose.base.yml gives it, or none. A placeholder the
  * template ships ("please-change-this-...") is never a default: it is
@@ -34,8 +34,8 @@ const {
  * What the quickstart's services read from its secret volumes instead
  * (init-secrets), such as DATABASE_PASSWORD and PROBE_KEY, is no setting
  * here, and what a service of the quickstart sets otherwise, such as
- * probe-1's ONEUPTIME_URL on the quickstart's own network, is set in that
- * service, after these. Tests/Ops/ComposeQuickstartParity.test.js renders
+ * where probe-1 finds OneUptime on the quickstart's own network, is set in
+ * that service, after these. Tests/Ops/ComposeQuickstartParity.test.js renders
  * both stacks and fails when a setting differs outside the few it names,
  * and when compose.quickstart.yml is not what this writes.
  *
@@ -70,6 +70,7 @@ const SERVICES = [
   { service: "app", anchor: "app-env", shares: true },
   { service: "ingress", anchor: "ingress-env", shares: true },
   { service: "probe-1", anchor: "probe-1-env", shares: false },
+  { service: "browser-runner", anchor: "browser-runner-env", shares: false },
   { service: "global-runner", anchor: "global-runner-env", shares: false },
 ];
 
@@ -329,10 +330,10 @@ const settingsBlock = (config, template) => {
   const lines = [
     BEGIN_LINE,
     "#",
-    "# The settings of app, ingress, probe-1 and global-runner, as the full",
-    "# install gives them (docker-compose.base.yml), each with the default it",
-    "# gets from config.example.env, so a setting the guides name works in .env",
-    "# here too. Change those files, then run",
+    "# The settings of app, ingress, probe-1, browser-runner and global-runner,",
+    "# as the full install gives them (docker-compose.base.yml), each with the",
+    "# default it gets from config.example.env, so a setting the guides name",
+    "# works in .env here too. Change those files, then run",
     "# `node ./Scripts/Install/GenerateQuickstart.js`.",
     "",
   ];
@@ -394,9 +395,9 @@ const withSettingsBlock = (contents, block) => {
 /*
  * THE MOUNTS (#13117)
  *
- * Each mount of the full install's app, ingress, probe-1 and global-runner,
- * by where it is mounted: the anchor the quickstart writes it in, and the
- * services of the quickstart's own that take it too. A mount of theirs that
+ * Each mount of the full install's app, ingress, probe-1, browser-runner and
+ * global-runner, by where it is mounted: the anchor the quickstart writes it
+ * in, and the services of the quickstart's own that take it too. A mount of theirs that
  * is not here stops this script, as one here that they no longer have.
  *
  *   - "file": a file a setting names, ${NAME:-stand-in}. The full install's
@@ -579,9 +580,9 @@ const mountsBlock = (config, root) => {
   const lines = [
     MOUNTS_BEGIN_LINE,
     "#",
-    "# What the full install mounts from the server in app, ingress, probe-1",
-    "# and global-runner (docker-compose.base.yml), from the folder this file",
-    "# is in. Each service lists the ones it takes.",
+    "# What the full install mounts from the server in app, ingress, probe-1,",
+    "# browser-runner and global-runner (docker-compose.base.yml), from the",
+    "# folder this file is in. Each service lists the ones it takes.",
   ];
 
   MOUNTS.forEach((mount) => {

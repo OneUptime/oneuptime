@@ -16,6 +16,7 @@ mod llm_budgets;
 mod monitor_status_follow_up;
 mod monitor_status_timelines;
 mod monitor_template_sweep;
+mod no_probe_can_check;
 mod on_call_page_counts;
 mod probe_connection_status;
 mod probe_major_release;

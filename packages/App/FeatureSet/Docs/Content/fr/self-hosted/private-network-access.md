@@ -99,7 +99,7 @@ Les entrées de la liste d'autorisation peuvent être séparées par des virgule
 - une adresse IPv4 ou IPv6 – `10.20.30.40`, `fd00::1`
 - un CIDR – `10.20.0.0/16`, `fd12:3456::/32`
 
-Le schéma, le port, le chemin ou les informations utilisateur d'une entrée sont retirés ; coller l'URL de webhook que vous avez déjà fonctionne donc.
+Le schéma, le port, le chemin ou les informations utilisateur d'une entrée sont retirés ; coller l'URL de webhook que vous avez déjà fonctionne donc. Une entrée qui n'est ni un nom d'hôte ni une adresse, comme `10.0.0.256`, n'autorise rien : le serveur la nomme dans son journal au démarrage.
 
 Un nom d'hôte nommé dans la liste d'autorisation est approuvé **sans vérification DNS** – c'est tout l'intérêt de le nommer, puisqu'on s'attend à ce qu'il se résolve vers une adresse que la liste de blocage refuserait. Une entrée d'adresse est comparée au littéral de l'URL et à chaque adresse que le DNS renvoie pour elle.
 

@@ -7,7 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use ou_http_kit::{AllowlistEntry, SsrfPolicy, TrustRoots};
+use ou_config::{ConfigWarning, EnvSource};
+use ou_http_kit::{SsrfPolicy, TrustRoots, WebhookAllowlist};
 use rand::RngCore;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
@@ -80,19 +81,29 @@ pub fn ssrf_policy_from_webhook_env(
     allow_private_raw: Option<&str>,
     allowlist_raw: Option<&str>,
 ) -> SsrfPolicy {
-    let allow_private = allows_private_network_webhooks(allow_private_raw);
-    let allowlist = allowlist_raw
-        .map(|raw| {
-            raw.split([',', '\n', ';'])
-                .filter_map(AllowlistEntry::parse)
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
     SsrfPolicy {
-        allow_private_networks: allow_private,
-        allowlist,
+        allow_private_networks: allows_private_network_webhooks(allow_private_raw),
+        allowlist: WebhookAllowlist::read(allowlist_raw.unwrap_or_default()).entries,
         ..SsrfPolicy::default()
     }
+}
+
+/// What of `PRIVATE_NETWORK_WEBHOOK_ALLOWLIST` could not be read, and so allows nothing: said
+/// once in the log as the server starts.
+pub fn webhook_allowlist_warning(env: &EnvSource) -> Option<ConfigWarning> {
+    let key = "PRIVATE_NETWORK_WEBHOOK_ALLOWLIST";
+    let unread = WebhookAllowlist::read(&env.get_non_empty(key)?).not_understood;
+    if unread.is_empty() {
+        return None;
+    }
+    let entries: Vec<String> = unread.iter().map(|entry| format!("{entry:?}")).collect();
+    Some(ConfigWarning {
+        key: key.to_string(),
+        message: format!(
+            "{key} has entries that are neither a host name nor an address, so they allow nothing: {}. Write a host name, *.example.internal, an IP address or a range such as 10.20.0.0/16.",
+            entries.join(", ")
+        ),
+    })
 }
 
 /// Builds a webhook [`SsrfPolicy`] reading `ALLOW_PRIVATE_NETWORK_WEBHOOKS` and
@@ -1673,6 +1684,7 @@ pub async fn record_custom_channel_health(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_http_kit::AllowlistEntry;
     use tokio::net::TcpListener;
 
     #[test]
@@ -1688,6 +1700,57 @@ mod tests {
         assert!(relaxed.allow_private_networks);
         assert_eq!(relaxed.allowlist.len(), 3);
 
+        // Entries as the docs let an administrator write them, with the server each names.
+        let private = [std::net::IpAddr::from([10, 1, 2, 3])];
+        for (entries, called) in [
+            (
+                "a.internal mattermost.internal",
+                "https://mattermost.internal/hooks/abc",
+            ),
+            (
+                "a.internal\nmattermost.internal",
+                "https://mattermost.internal/hooks/abc",
+            ),
+            (
+                "mattermost.internal:8065",
+                "https://mattermost.internal:8065/hooks/abc",
+            ),
+            (
+                "https://mattermost.internal/hooks/abc",
+                "https://mattermost.internal/hooks/abc",
+            ),
+            (
+                "https://user:password@mattermost.internal:8065/",
+                "https://mattermost.internal/",
+            ),
+            (
+                "mattermost.internal.",
+                "https://mattermost.internal/hooks/abc",
+            ),
+            ("10.20.30.40:8065", "http://10.20.30.40:8065/hooks/abc"),
+            ("[fd00::1]:8065", "http://[fd00::1]:8065/hooks/abc"),
+            ("[fd00::]/8", "http://[fd00::1]/hooks/abc"),
+            ("192.168.0.0/16 10.0.0.0/8", "http://10.1.2.3/hooks/abc"),
+            ("10.0.0.0/8", "http://[::ffff:10.1.2.3]/hooks/abc"),
+        ] {
+            let policy = ssrf_policy_from_webhook_env(None, Some(entries));
+            assert!(
+                policy.validate_url_and_ips(called, &private).is_ok(),
+                "{entries}"
+            );
+            for near in [
+                "evil-mattermost.internal",
+                "mattermost.internal.example.com",
+            ] {
+                let near = format!("https://{near}/hooks/abc");
+                let elsewhere = [std::net::IpAddr::from([172, 16, 0, 1])];
+                assert!(
+                    policy.validate_url_and_ips(&near, &elsewhere).is_err(),
+                    "{entries}: {near}"
+                );
+            }
+        }
+
         // Only `true` as written opens private addresses, as in Node: a near miss keeps them shut.
         for near_miss in ["TRUE", "True", "1", "yes", "on", " true"] {
             let policy = ssrf_policy_from_webhook_env(Some(near_miss), None);
@@ -1699,6 +1762,25 @@ mod tests {
         }
         assert!(allows_private_network_webhooks(Some("true")));
         assert!(!allows_private_network_webhooks(None));
+    }
+
+    /// An entry nobody can read allows nothing, so the log names it, and nothing of a pasted
+    /// address but its host.
+    #[test]
+    fn entries_of_the_allowlist_that_cannot_be_read_are_named_for_the_log() {
+        let said = |setting: &str| {
+            let env = EnvSource::from_pairs([("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST", setting)]);
+            webhook_allowlist_warning(&env)
+        };
+        assert_eq!(said(""), None);
+        assert_eq!(said("mattermost.internal, 10.0.0.0/8"), None);
+        assert_eq!(
+            said("mattermost.internal 10.0.0.256 https://user:password@host..name/hooks/token"),
+            Some(ConfigWarning {
+                key: "PRIVATE_NETWORK_WEBHOOK_ALLOWLIST".to_string(),
+                message: "PRIVATE_NETWORK_WEBHOOK_ALLOWLIST has entries that are neither a host name nor an address, so they allow nothing: \"10.0.0.256\", \"host..name\". Write a host name, *.example.internal, an IP address or a range such as 10.20.0.0/16.".to_string(),
+            })
+        );
     }
 
     #[test]

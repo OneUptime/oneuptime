@@ -336,22 +336,7 @@ spec:
             - name: ENABLE_PROFILING
               value: {{ $val.enableProfiling | quote }}
             {{- end }}
-            {{- if and $val.proxy $val.proxy.httpProxyUrl }}
-            - name: HTTP_PROXY_URL
-              value: {{ $val.proxy.httpProxyUrl | squote }}
-            {{- end }}
-            {{- if and $val.proxy $val.proxy.httpsProxyUrl }}
-            - name: HTTPS_PROXY_URL
-              value: {{ $val.proxy.httpsProxyUrl | squote }}
-            {{- end }}
-            {{- if and $val.proxy $val.proxy.noProxy }}
-            - name: NO_PROXY
-              value: {{ $val.proxy.noProxy | squote }}
-            {{- end }}
-            {{- /* The chart's outbound proxy, for a probe that sets no proxy of its own (#12973). */}}
-            {{- if not (and $val.proxy (or $val.proxy.httpProxyUrl $val.proxy.httpsProxyUrl $val.proxy.noProxy)) }}
-            {{- with include "oneuptime.env.outboundProxy" (dict "Values" $.Values "ExtraEnv" $probeExtraEnv) }}{{ . | trim | nindent 12 }}{{- end }}
-            {{- end }}
+            {{- with include "oneuptime.probe.proxyEnv" (dict "Probe" $val "Values" $.Values "ExtraEnv" $probeExtraEnv) }}{{ . | trim | nindent 12 }}{{- end }}
             {{- include "oneuptime.env.registerProbeKey" (dict "Values" $.Values "Release" $.Release) | nindent 12 }}
             {{- include "oneuptime.env.gracefulShutdown" (dict "TerminationGracePeriodSeconds" $val.terminationGracePeriodSeconds "DefaultTerminationGracePeriodSeconds" 90 "PreStopSleepSeconds" $val.preStopSleepSeconds "DefaultPreStopSleepSeconds" 0 "ExtraEnv" $probeExtraEnv) | nindent 12 }}
             {{- if $probeExtraEnv }}
@@ -368,7 +353,7 @@ spec:
           resources:
             {{- toYaml $probeEffResources | nindent 12 }}
           {{- end }}
-        {{- with include "oneuptime.probe.browserRunner.container" (dict "Probe" $val "Root" $) }}{{ . | trim | nindent 8 }}{{- end }}
+        {{- with include "oneuptime.probe.browserRunner.container" (dict "Probe" $val "Root" $ "ExtraEnv" $probeExtraEnv) }}{{ . | trim | nindent 8 }}{{- end }}
         {{- if $val.additionalContainers }}
         {{ toYaml $val.additionalContainers | nindent 8 }}
         {{- end }}

@@ -174,7 +174,8 @@ const DNS_TIMEOUT_MS = 3000;
  * The ports the stack publishes, by the service and the port inside it (the
  * ingress), or by the service alone (a service on the host's network, which
  * listens on the host port its PORT setting names): the setting that moves
- * each, an example value, and what it is for.
+ * each, an example value, and what it is for. npm start stops on one another
+ * program has, unless its `level` says "warn".
  */
 const PUBLISHED_PORTS = [
   {
@@ -233,6 +234,20 @@ const PUBLISHED_PORTS = [
     setting: "GLOBAL_PROBE_1_PORT",
     example: "3884",
     purpose: "the bundled probe listens on it",
+  },
+  /*
+   * The browsers of the probe's synthetic monitors (#16934). OneUptime runs
+   * without them, so a port another program has is said and stops nothing.
+   */
+  {
+    service: "browser-runner",
+    setting: "GLOBAL_PROBE_1_BROWSER_RUNNER_PORT",
+    example: "4110",
+    purpose:
+      "browser-runner, which runs the browsers of synthetic monitors, listens on it",
+    orElse:
+      "Until then OneUptime runs, but its probe checks no synthetic monitor.",
+    level: "warn",
   },
   {
     service: "probe-2",
@@ -1411,7 +1426,12 @@ const publishedPortsOf = (config, services) => {
       const port = Number(service.environment && service.environment.PORT);
 
       if (entry && port) {
-        found.push({ service: name, address: "", port: port, entry: entry });
+        found.push({
+          service: name,
+          address: String(service.environment.BIND_HOST || ""),
+          port: port,
+          entry: entry,
+        });
       }
 
       continue;
@@ -1670,7 +1690,7 @@ const portFindings = async (options) => {
         : [];
 
     findings.push({
-      level: "stop",
+      level: result.port.entry.level || "stop",
       message: portInUseMessage(result.port, names),
     });
   }

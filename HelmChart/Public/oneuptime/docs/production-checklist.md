@@ -425,7 +425,10 @@ own, give the chart its limit so it can check, with
   Keep `pgbouncer.defaultPoolSize` and `pgbouncer.maxDbConnections` below
   PostgreSQL's `max_connections`. With a managed PostgreSQL, you can point
   `externalPostgres.host` at your provider's pooled endpoint (RDS Proxy, Neon
-  `-pooler`, Supabase Supavisor) instead.
+  `-pooler`, Supabase Supavisor) instead. In transaction mode it has to keep
+  prepared statements, as PgBouncer does from 1.21 on with
+  `max_prepared_statements` above 0: OneUptime does not start behind one that
+  keeps none.
 - **Or raise `max_connections`**: see
   [Increasing max_connections](../../../Docs/Postgres.md#increasing-max_connections-for-postgres).
 

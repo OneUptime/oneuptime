@@ -834,23 +834,25 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=200
 
 ### مرورگر شبیه‌سازی پراب
 
-پراب نمی‌تواند بررسی‌های مرورگر شبیه‌سازی‌شده را به‌طور پایدار اجرا کند: Chromium وجود ندارد، یا `/dev/shm` برای آن بیش از حد کوچک است.
+پراب نمی‌تواند بررسی‌های مرورگر سینتتیک را اجرا کند، چون هیچ `browser-runner`ی به آن پاسخ نمی‌دهد. مرورگرها در کانتینر دومی کنار پراب اجرا می‌شوند. یافته می‌گوید پراب چه دیده است، و مانیتور سینتتیکی که پراب دیگری آن را بررسی نمی‌کند، تا وقتی پاسخی نیاید بررسی نمی‌شود.
 
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs -- probe-1
-sh Scripts/Install/WithConfig.sh docker compose exec probe-1 df -h /dev/shm
+npm run ps
+npm run logs -- browser-runner
 ```
 
-ایمیج پراب OneUptime، Chromium را دارد. دست‌کم ۵۱۲ MiB حافظهٔ مشترک به پراب بدهید: `GLOBAL_PROBE_1_SHM_SIZE` (یا `GLOBAL_PROBE_2_SHM_SIZE`) در `config.env`، که وقتی خالی باشد `512m` است. سپس `npm start` را اجرا کنید.
+`npm start`، `browser-runner` را کنار `probe-1` اجرا می‌کند: وقتی فهرست آن را ندارد، اجرایش کنید. وقتی لاگ آن می‌گوید پورت 4100 در حال استفاده است، `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT` را در `config.env` روی یک پورت آزاد بگذارید، سپس `npm start` را اجرا کنید. پرابی که خودتان اجرا می‌کنید، یا `probe-2`، یکی برای خودش لازم دارد: [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors) را ببینید.
 @tab Kubernetes
 ```bash
-kubectl exec deploy/my-oneuptime-probe-one -- df -h /dev/shm
+kubectl logs deploy/my-oneuptime-probe-one -c browser-runner --tail=200
 ```
 
-چارت یک `/dev/shm` مبتنی بر حافظه به اندازهٔ `probes.<name>.syntheticMonitorSharedMemorySizeLimit` مانت می‌کند، که وقتی خالی باشد `512Mi` است: اگر حافظهٔ مشترک بررسی‌ها کم می‌آید آن را بالا ببرید، سپس `helm upgrade` را اجرا کنید. از ایمیج پرابی استفاده کنید که OneUptime منتشر می‌کند، که Chromium را دارد.
+چارت، `browser-runner` را در پاد هر پراب اجرا می‌کند. وقتی پاد چنین کانتینری ندارد، `probes.<name>.browserRunner.enabled` در مقادیر Helm شما `false` است: آن را روی `true` بگذارید، سپس `helm upgrade` را اجرا کنید. پرابی که خودتان اجرا می‌کنید یکی برای خودش لازم دارد: [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors) را ببینید.
 :::
+
+A probe older than 18.8 runs the browsers itself. Update it, or give it Chromium and at least 512 MiB of `/dev/shm`.
 
 ### سلامت رپلیکاهای پراب
 
@@ -881,7 +883,7 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=200
 
 این‌ها را در مقادیر Helm خود تنظیم کنید، سپس `helm upgrade` را اجرا کنید:
 
-- بررسی‌های سینتتیک در انتظار: `probes.<name>.syntheticMonitorMaxConcurrency` را بالا ببرید، و `probes.<name>.resources.limits.memory` را هم متناسب با آن، حدود ۱٫۵ GiB برای هر کدام. پراب هم‌زمان به تعدادی اجرا می‌کند که در سقف حافظه‌اش جا شود، حداکثر ۴: تا وقتی سقف آن را به تعداد کمتری محدود می‌کند، سقف را بالا ببرید.
+- بررسی‌های سینتتیک در انتظار: `probes.<name>.syntheticMonitorMaxConcurrency` را بالا ببرید، و `probes.<name>.browserRunner.resources.limits.memory` را هم متناسب با آن، حدود ۱٫۵ GiB برای هر کدام. پراب هم‌زمان به تعدادی اجرا می‌کند که در سقف حافظه‌اش جا شود، حداکثر ۴: تا وقتی سقف آن را به تعداد کمتری محدود می‌کند، سقف را بالا ببرید.
 - پرس‌وجوهای دستگاه در انتظار: `probes.<name>.networkDevicePollConcurrency` را بالا ببرید.
 - کمبود CPU: `probes.<name>.resources.requests.cpu` را بالا ببرید، و اگر سقف CPU دارد، آن را هم همراهش.
 :::

@@ -86,6 +86,9 @@ pub enum Command {
         /// Permit upgrading across a major version boundary.
         #[arg(long)]
         allow_major_skip: bool,
+        /// Only check that this release can use the PostgreSQL the settings lead to.
+        #[arg(long)]
+        check_connection: bool,
     },
     /// Generate (or `--check`) the OpenAPI spec, Terraform & Crossplane providers, MCP tool
     /// schemas and TypeScript SDK from ou-schema-ir (`ou_codegen::generate`).
@@ -1312,8 +1315,12 @@ async fn run_args(
     if let Some(Command::Migrate {
         dry_run,
         allow_major_skip,
+        check_connection,
     }) = cli.command
     {
+        if check_connection {
+            return migrate::check_connection(env).await;
+        }
         return migrate::run_migrate(
             env,
             migrate::MigrateOptions {
@@ -1329,6 +1336,10 @@ async fn run_args(
         return Ok(serde_json::to_string(&config).unwrap_or_default());
     }
 
+    // Each setting read from a file, with the file: the hardening guide has people look for it.
+    for read in env.secret_files_read() {
+        tracing::info!("{read}");
+    }
     // Each setting set here that nothing reads, named once as the server or
     // the probe starts (#14400): it does nothing, and nothing else says so.
     for warning in ou_config::settings_set_and_not_read(env) {

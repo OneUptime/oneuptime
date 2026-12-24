@@ -789,6 +789,15 @@ managed pooled endpoint (RDS Proxy, Neon `-pooler`, Supabase Supavisor), you can
 instead just point `externalPostgres.host` at that endpoint and leave
 `pgbouncer.enabled: false`.
 
+**Prepared statements.** OneUptime prepares its statements under names, so a
+pooler in transaction mode has to keep them. The chart's PgBouncer does. One of
+your own does from 1.21 on, with `max_prepared_statements` above 0: its default
+is 200 from 1.24 on, and 0 before. Ask your provider the same of a managed
+pooled endpoint. Behind a pooler that keeps none, a pod does not become ready,
+and its log says `the connection pooler in front of it does not keep prepared
+statements`, with what to set: the pods of the release before serve meanwhile.
+The Node.js releases, before 18.8.0, ran behind such a pooler.
+
 **TLS.** When fronting an `externalPostgres` with `ssl.enabled: true`, the
 app→pooler hop is in-cluster plaintext and PgBouncer originates TLS to the
 backend. `server_tls_sslmode` defaults to `verify-full` when
@@ -886,7 +895,8 @@ _ignores_ it (does not forward it to the backend), so the backend applies no
 [Statement timeout behind the pooler](#statement-timeout-behind-the-pooler)).
 
 **Pool mode and migrations.** Runtime traffic uses no session-level Postgres
-features, so either pool mode is safe for it. The migrations do use one. With
+features but prepared statements, so either pool mode is safe for it behind a
+pooler that keeps those (above). The migrations do use one. With
 `migrate.enabled: true` (the default) that does not matter: the migrate Job
 connects to Postgres directly, and the runtime pods apply no migrations. With
 `migrate.enabled: false` every replica applies them when it starts, through

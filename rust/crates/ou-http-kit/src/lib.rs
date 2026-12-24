@@ -17,6 +17,7 @@ pub mod tls;
 pub mod uri;
 mod user_agent;
 pub mod webhook;
+mod webhook_allowlist;
 
 pub use aws_sigv4::{sign_aws_request, AwsSignInput};
 pub use client::{
@@ -52,6 +53,7 @@ pub use webhook::{
     verify_sha256_signature, verify_slack_signature, verify_standard_webhook,
     verify_timestamped_v1, DEFAULT_TIMESTAMP_TOLERANCE_SECS,
 };
+pub use webhook_allowlist::WebhookAllowlist;
 
 #[cfg(test)]
 mod tests {

@@ -284,9 +284,11 @@ Skriptet körs i en webbläsar-worker, inte i Node.js, och kan inte öppna egna 
 
 Om gränsen för minne eller lagring överskrids avslutas den körningen och dess tillfälliga profil tas bort. Sondinställningarna gäller självhostade sonder; Helm-diagrammet anger samma värden per sond (till exempel `syntheticMonitorScriptTimeoutInMs`).
 
-På en sond med en minnesgräns, som en containers, anpassar sonden minnet för en körning och de samtidiga körningarna till gränsen, var och en när dess inställning är tom: den behåller 384 MiB för sig själv, en körning får använda resten upp till 1,5 GiB, och så många körningar som får plats körs samtidigt, upp till 4. En sond med en gräns på 2 GiB kör en i taget, och en med 7 GiB kör fyra. Sonden loggar vad den valde när den startar, och varnar när en körning får mindre än 1 GiB, eftersom en webbläsare oftast använder 600 till 900 MiB, eller när värdena du har satt behöver mer minne än gränsen lämnar.
+Webbläsarna körs i en container bredvid sonden, `browser-runner`. Har den en minnesgräns, anpassar den minnet för en körning och de samtidiga körningarna till gränsen, var och en när dess inställning är tom: den behåller 384 MiB för sig själv, en körning får använda resten upp till 1,5 GiB, och så många körningar som får plats körs samtidigt, upp till 4. Med en gräns på 2 GiB kör den en i taget, och med 7 GiB fyra. Den loggar vad den valde när den startar, och varnar när en körning får mindre än 1 GiB, eftersom en webbläsare oftast använder 600 till 900 MiB, eller när värdena du har satt behöver mer minne än gränsen lämnar.
 
-Webbläsarna följer med i sondens Docker-avbildning, så en självhostad sond får nyare webbläsare när du uppdaterar dess avbildning.
+Webbläsarna följer med i Docker-avbildningen `oneuptime/browser-runner`, så en självhostad sond får nyare webbläsare när du uppdaterar den avbildningen.
+
+Docker Compose, the Helm chart and the probe's install script start a browser runner beside the probe. A probe you run another way needs one of its own: see [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors). On a probe you run yourself, set the limits above on both containers.
 
 ## Felsökning
 
@@ -302,8 +304,8 @@ Händelselyssnare kan inte korsa isoleringsgränsen. Använd `page.waitForEvent(
 **Visa fler detaljer** i monitorns sammanfattning visar ”Sida när skriptet fick timeout”: sidan som skriptet var på när tiden tog slut. Vänta på specifika element med `page.waitForSelector(...)` och en `timeout` som är kortare än skriptets egen gräns, så att körningen misslyckas på det steg som är långsamt, med ett tydligt fel.
 :::
 
-:::details En självhostad sond säger att webbläsarens körbara fil inte hittades
-Sonden körs utanför sin Docker-avbildning, utan Chromium eller Firefox installerade. Kör sondens avbildning eller installera webbläsarna på den datorn.
+:::details Ingen sond kan kontrollera den här monitorn
+Ingen av dess sonder har en `browser-runner` som svarar, så kontrollerna körs inte. Sondens sida säger varför, under **Självkontroller**. Med Docker Compose startar `npm start` den som hör till `probe-1`. En sond som du kör själv behöver en egen: se [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors).
 :::
 
 ## Nästa steg

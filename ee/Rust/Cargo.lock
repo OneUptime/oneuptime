@@ -4138,6 +4138,7 @@ dependencies = [
  "ou-jobs",
  "ou-log-redaction",
  "ou-markdown",
+ "ou-model-hooks",
  "ou-monitor-text",
  "ou-network-events",
  "ou-runtime",
@@ -4677,6 +4678,7 @@ dependencies = [
  "sqlx",
  "thiserror",
  "tokio",
+ "tracing",
  "url",
  "uuid",
 ]

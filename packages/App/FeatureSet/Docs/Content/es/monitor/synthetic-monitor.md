@@ -284,9 +284,11 @@ El script se ejecuta en un worker de navegador, no en Node.js, y no puede abrir 
 
 Superar el límite de memoria o de almacenamiento termina esa ejecución y elimina su perfil temporal. Los ajustes de la sonda se aplican a las sondas autoalojadas; el chart de Helm define los mismos valores por sonda (por ejemplo, `syntheticMonitorScriptTimeoutInMs`).
 
-En una sonda con un límite de memoria, como el de un contenedor, la sonda ajusta a ese límite la memoria de una ejecución y las ejecuciones simultáneas, cada una cuando su ajuste está vacío: reserva 384 MiB para sí misma, una ejecución puede usar el resto hasta 1,5 GiB y se ejecutan a la vez tantas como quepan, hasta 4. Una sonda con un límite de 2 GiB hace una ejecución cada vez, y una con 7 GiB hace cuatro. Al arrancar, la sonda registra lo que eligió y avisa cuando una ejecución recibe menos de 1 GiB, ya que un navegador suele usar de 600 a 900 MiB, o cuando los valores definidos necesitan más memoria de la que deja el límite.
+Los navegadores se ejecutan en un contenedor junto a la sonda, `browser-runner`. Cuando ese contenedor tiene un límite de memoria, ajusta a ese límite la memoria de una ejecución y las ejecuciones simultáneas, cada una cuando su ajuste está vacío: reserva 384 MiB para sí mismo, una ejecución puede usar el resto hasta 1,5 GiB y se ejecutan a la vez tantas como quepan, hasta 4. Con un límite de 2 GiB hace una ejecución cada vez, y con 7 GiB hace cuatro. Al arrancar, registra lo que eligió y avisa cuando una ejecución recibe menos de 1 GiB, ya que un navegador suele usar de 600 a 900 MiB, o cuando los valores definidos necesitan más memoria de la que deja el límite.
 
-Los navegadores vienen dentro de la imagen Docker de la sonda, así que una sonda autoalojada recibe navegadores más nuevos cuando actualiza su imagen.
+Los navegadores vienen dentro de la imagen Docker `oneuptime/browser-runner`, así que una sonda autoalojada recibe navegadores más nuevos cuando actualiza esa imagen.
+
+Docker Compose, the Helm chart and the probe's install script start a browser runner beside the probe. A probe you run another way needs one of its own: see [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors). On a probe you run yourself, set the limits above on both containers.
 
 ## Solución de problemas
 
@@ -302,8 +304,8 @@ Los escuchadores de eventos no pueden cruzar la frontera de aislamiento. Use `pa
 **Mostrar más detalles** en el resumen del monitor muestra «Página cuando se agotó el tiempo del script»: la página en la que estaba el script cuando se le acabó el tiempo. Para que la ejecución falle en el propio paso lento, con un error claro, espere elementos concretos con `page.waitForSelector(...)` y un `timeout` más corto que el límite del propio script.
 :::
 
-:::details Una sonda autoalojada dice que no encuentra el ejecutable del navegador
-La sonda se está ejecutando fuera de su imagen Docker, sin Chromium ni Firefox instalados. Ejecute la imagen de la sonda, o instale los navegadores en esa máquina.
+:::details Ninguna sonda puede comprobar este monitor
+Ninguna de sus sondas tiene un `browser-runner` que responda, así que sus comprobaciones no se ejecutan. La página de la sonda dice por qué, en **Autocomprobaciones**. Con Docker Compose, `npm start` inicia el de `probe-1`. Una sonda que ejecute usted necesita uno propio: vea [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors).
 :::
 
 ## Próximos pasos

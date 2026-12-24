@@ -3007,6 +3007,32 @@ export default class Monitor extends BaseModel {
   public isNoProbeEnabledOnThisMonitor?: boolean = undefined;
 
   @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.MonitorAdmin,
+      Permission.MonitorMember,
+      Permission.MonitorViewer,
+      Permission.ReadProjectMonitor,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    volatile: true,
+    type: TableColumnType.VeryLongText,
+    required: false,
+    title: "Why No Probe Can Check This Monitor",
+    description:
+      "Why none of this synthetic monitor's probes can check it: no probe that is connected has a browser to run it in, and this is what the probe says of its browser. Its status is then the last one recorded. Set and cleared by OneUptime; empty while a probe checks the monitor.",
+    example:
+      "Browser runner is not configured (PROBE_BROWSER_RUNNER_URL unset).",
+  })
+  public noProbeCanCheckReason?: string = undefined;
+
+  @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,

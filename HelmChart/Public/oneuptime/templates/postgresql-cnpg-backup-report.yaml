@@ -139,7 +139,7 @@ spec:
           affinity:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-          {{- include "oneuptime.securityContext.pod" (dict "Values" .Values "User" "nonroot" "Indent" 10) }}
+          {{- include "oneuptime.securityContext.pod" (dict "Values" .Values "User" "node" "Indent" 10) }}
           {{- if .Values.imagePullSecrets }}
           imagePullSecrets:
             {{- toYaml .Values.imagePullSecrets | nindent 12 }}

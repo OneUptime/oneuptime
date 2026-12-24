@@ -165,7 +165,7 @@ Your `config.env` began as a copy of `config.example.env`, so it holds the defau
 | `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_CONCURRENCY`, `GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` | `4` and `1610612736`, up to 18.4.0 | empty | `probe-1` fits its synthetic checks to its memory limit, which `npm start` gives it on a server with less than 16 GB while both are empty. | Says so, and leaves them |
 | `GLOBAL_PROBE_2_SYNTHETIC_MONITOR_MAX_CONCURRENCY` | `4`, up to 18.4.0 | empty | `probe-2` fits its synthetic checks to a memory limit you give it, and without one runs as before. | Sets the new default |
 | `DATABASE_SSL_REJECT_UNAUTHORIZED` | `false`, up to 18.4.0 | `true` | Over TLS, OneUptime accepts only a certificate signed for `DATABASE_HOST` by the CA in `DATABASE_SSL_CA`, or by a public CA. | Sets the new default, unless `config.env` turns on TLS to PostgreSQL: then says so, and leaves it |
-| `VALKEY_HOST` | `valkey`, up to 18.8.0 | empty | Empty runs single-node in-process cache and pub/sub without a Valkey container; set `COMPOSE_PROFILES=ha` and `VALKEY_HOST=valkey` for multi-replica HA. | Sets the new default, unless `config.env` runs a Compose HA or scale profile that starts Valkey, or names a tier on another server that shares it (`ONEUPTIME_TIERS_ON_OTHER_HOSTS`): then says so, and leaves it |
+| `VALKEY_HOST`, or its older name `REDIS_HOST` | `valkey`, up to 18.7.6, or `redis`, up to 12.0.34 | empty | Empty runs single-node in-process cache and pub/sub without a Valkey container; set `COMPOSE_PROFILES=ha` and `VALKEY_HOST=valkey` for multi-replica HA. | Sets the new default, unless `config.env` runs a Compose HA or scale profile that starts Valkey, or names a tier on another server that shares it (`ONEUPTIME_TIERS_ON_OTHER_HOSTS`): then says so, and leaves it |
 
 The standalone quickstart has no `npm run update`: [its update](/docs/installation/docker-compose#update-the-quickstart) downloads its file again, which brings each new default for every setting its `.env` leaves out, and says nothing first. So once a quickstart whose `.env` points it at a PostgreSQL of yours over TLS runs a release after 18.4.0, OneUptime checks the database's certificate, and does not connect when it does not pass. Before you update it, put the CA that signed the certificate in `DATABASE_SSL_CA` in `.env`, unless a public CA did, or set `DATABASE_SSL_REJECT_UNAUTHORIZED=false` there to connect without checking it, as before.
 
@@ -457,6 +457,28 @@ you are still on 16, do 16 → 17 first.
 3. **Give the API keys, Terraform configurations and workflows that write
    runbooks, code repositories, Runners or the project's secrets the
    permissions those writes take now.** The other changes below say which.
+4. **If a probe you run yourself checks synthetic monitors, start a browser
+   runner beside it.** From 18.8.0, the probe's image has no browsers: they
+   run in a second container, `oneuptime/browser-runner`. Docker Compose
+   starts one beside `probe-1`, and the Helm chart one in each probe's pod,
+   so those need nothing. For a probe you started with `docker run`, the
+   install script, or a Compose file or Deployment of your own, follow
+   [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors).
+   For the standalone quickstart, download `compose.quickstart.yml` and
+   `compose.quickstart.seccomp.json` again, as
+   [Docker Compose](/docs/installation/docker-compose) says. A synthetic
+   monitor that none of its probes can check says so on its page, and its
+   owners are told once.
+5. **If a connection pooler of yours stands in front of PostgreSQL, check
+   that it keeps prepared statements.** From 18.8.0, OneUptime does not
+   start behind a pooler in transaction mode that keeps none. PgBouncer
+   keeps them from 1.21 on, with `max_prepared_statements` above 0: its
+   default is 200 from 1.24 on, and 0 before. Ask your provider the same of
+   a pooled endpoint, or point `DATABASE_HOST`, `externalPostgres.host` on
+   Helm, at PostgreSQL itself. `npm start` asks the pooler before it
+   replaces the release that runs, and on Kubernetes the old pods serve
+   until a new one has connected. The PgBouncer that OneUptime brings keeps
+   them.
 
 ### Other changes in 18
 
@@ -483,6 +505,13 @@ master admin turned off ClickHouse's disk notification.
   the Rust worker image with `deployment.worker.strategy.type: Recreate`.
   Rust workers also inspect Valkey at startup and log a warning if
   leftover BullMQ jobs remain.
+- **From 18.8.0, the app keeps the telemetry it accepts on disk until
+  ClickHouse has stored it.** Docker Compose gives it a volume for that. In a
+  container whose file system is read-only, as with
+  `app.containerSecurityContext.readOnlyRootFilesystem: true` on Helm, mount a
+  volume at `/tmp`, or at the directory that `TELEMETRY_WAL_DIR` names.
+  Without one, the app keeps up to 24 MiB of it in memory, says so in its log,
+  and loses what ClickHouse has not stored when the container stops.
 - **From the release after 18.7.0, the Kubernetes agent runs its log tailer,
   cost agent and AI agent from the `oneuptime/agent` image.** The
   `kubernetes-log-tailer`, `kubernetes-cost-agent` and `kubernetes-ai-agent`

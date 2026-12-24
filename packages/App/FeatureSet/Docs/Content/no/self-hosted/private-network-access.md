@@ -99,7 +99,7 @@ Oppføringer i tillatelseslisten kan skilles med komma, mellomrom eller linjeski
 - en IPv4- eller IPv6-adresse – `10.20.30.40`, `fd00::1`
 - en CIDR – `10.20.0.0/16`, `fd12:3456::/32`
 
-Et skjema, en port, en sti eller brukerinformasjon i en oppføring fjernes, så det fungerer å lime inn webhook-URL-en du allerede har.
+Et skjema, en port, en sti eller brukerinformasjon i en oppføring fjernes, så det fungerer å lime inn webhook-URL-en du allerede har. En oppføring som verken er et vertsnavn eller en adresse, som `10.0.0.256`, tillater ingenting: Serveren nevner den i loggen når den starter.
 
 Et vertsnavn som er nevnt i tillatelseslisten, stoles på **uten DNS-sjekk** – det er nettopp poenget med å nevne det, siden det forventes å slås opp til noe blokkeringslisten ville avvise. En adresseoppføring sammenlignes med den bokstavelige verdien i URL-en og med hver adresse DNS returnerer for den.
 

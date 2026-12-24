@@ -834,23 +834,25 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=200
 
 ### 프로브 신세틱 브라우저
 
-프로브가 합성 브라우저 검사를 안정적으로 실행할 수 없습니다. Chromium이 없거나 `/dev/shm`이 너무 작습니다.
+응답하는 `browser-runner`가 없어서 프로브가 합성 브라우저 검사를 실행할 수 없습니다. 브라우저는 프로브 옆의 두 번째 컨테이너에서 실행됩니다. 발견 사항은 프로브가 무엇을 확인했는지 알려 주며, 다른 프로브가 검사하지 않는 합성 모니터는 응답이 올 때까지 검사되지 않습니다.
 
 :::tabs
 @tab Docker Compose
 ```bash
-npm run logs -- probe-1
-sh Scripts/Install/WithConfig.sh docker compose exec probe-1 df -h /dev/shm
+npm run ps
+npm run logs -- browser-runner
 ```
 
-OneUptime의 프로브 이미지에는 Chromium이 들어 있습니다. 프로브에 최소 512 MiB의 공유 메모리를 주세요. `config.env`의 `GLOBAL_PROBE_1_SHM_SIZE`(또는 `GLOBAL_PROBE_2_SHM_SIZE`)이며, 비어 있으면 `512m`입니다. 그런 다음 `npm start`를 실행하세요.
+`npm start`는 `probe-1` 옆에 `browser-runner`를 시작합니다. 목록에 없으면 실행하세요. 로그에 4100 포트가 사용 중이라고 나오면 `config.env`의 `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT`를 비어 있는 포트로 설정한 다음 `npm start`를 실행하세요. 직접 실행하는 프로브나 `probe-2`에는 전용 `browser-runner`가 필요합니다. [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors)를 참고하세요.
 @tab Kubernetes
 ```bash
-kubectl exec deploy/my-oneuptime-probe-one -- df -h /dev/shm
+kubectl logs deploy/my-oneuptime-probe-one -c browser-runner --tail=200
 ```
 
-차트는 `probes.<name>.syntheticMonitorSharedMemorySizeLimit` 크기(비어 있으면 `512Mi`)의 메모리 기반 `/dev/shm`을 마운트합니다. 검사에 공유 메모리가 부족하면 이 값을 높인 다음 `helm upgrade`를 실행하세요. Chromium이 들어 있는, OneUptime이 제공하는 프로브 이미지를 사용하세요.
+차트는 각 프로브의 파드에서 `browser-runner`를 실행합니다. 파드에 이 컨테이너가 없으면 Helm 값에서 `probes.<name>.browserRunner.enabled`가 `false`인 것입니다. `true`로 설정한 다음 `helm upgrade`를 실행하세요. 직접 실행하는 프로브에는 전용 `browser-runner`가 필요합니다. [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors)를 참고하세요.
 :::
+
+A probe older than 18.8 runs the browsers itself. Update it, or give it Chromium and at least 512 MiB of `/dev/shm`.
 
 ### 프로브 레플리카 상태
 
@@ -881,7 +883,7 @@ kubectl logs deploy/my-oneuptime-probe-one --tail=200
 
 Helm 값에서 다음을 설정한 다음 `helm upgrade`를 실행하세요:
 
-- 합성 검사 대기 중: `probes.<name>.syntheticMonitorMaxConcurrency`를 높이고, 그에 맞게 `probes.<name>.resources.limits.memory`도 검사 하나당 약 1.5 GiB씩 높이세요. 프로브는 메모리 제한에 들어가는 만큼, 최대 4개까지 동시에 실행합니다. 제한 때문에 그보다 적게 실행된다면 제한을 높이세요.
+- 합성 검사 대기 중: `probes.<name>.syntheticMonitorMaxConcurrency`를 높이고, 그에 맞게 `probes.<name>.browserRunner.resources.limits.memory`도 검사 하나당 약 1.5 GiB씩 높이세요. 프로브는 메모리 제한에 들어가는 만큼, 최대 4개까지 동시에 실행합니다. 제한 때문에 그보다 적게 실행된다면 제한을 높이세요.
 - 디바이스 폴링 대기 중: `probes.<name>.networkDevicePollConcurrency`를 높이세요.
 - CPU 부족: `probes.<name>.resources.requests.cpu`를 높이고, CPU 제한이 있다면 그것도 함께 높이세요.
 :::

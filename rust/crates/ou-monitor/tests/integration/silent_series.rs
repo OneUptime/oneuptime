@@ -274,16 +274,18 @@ const FLEETS: [Fleet; 13] = [
     ),
 ];
 
-/// Lists a resource in its table, by the name it sends.
+/// Lists a resource in its table, by the name it sends: since a time, and with the last time it
+/// sent something.
 async fn list(
     project: &Project,
     [table, name_column, seen_column]: [&str; 3],
     name: &str,
-    seen_at: DateTime<Utc>,
+    [listed_at, seen_at]: [DateTime<Utc>; 2],
     is_archived: bool,
 ) -> TestResult {
     let mut row = json!({
         "_id": Uuid::new_v4(),
+        "createdAt": listed_at,
         "version": 1,
         "projectId": project.seeded.project_id,
         "name": name,
@@ -323,9 +325,10 @@ fn no_data() -> Value {
     })
 }
 
-/// Of four resources one still reports, one stopped two hours ago, one was switched off days ago
-/// and one is archived. The second one alone is missed, and its incident names it. The one that
-/// was switched off used to alert for ever, and a database that went silent never did.
+/// Of five resources one still reports, one stopped two hours ago, one was switched off days ago
+/// and one is archived. The last one is new since the window of the check ended. The second one
+/// alone is missed, and its incident names it. The one that was switched off used to alert for
+/// ever, and a database that went silent never did.
 #[tokio::test]
 async fn a_resource_that_stops_has_an_incident_that_names_it() -> TestResult {
     let Some(project) = Project::open().await? else {
@@ -333,17 +336,20 @@ async fn a_resource_that_stops_has_an_incident_that_names_it() -> TestResult {
     };
     let service = Uuid::new_v4();
     let reading = project.now - ChronoDuration::seconds(90);
-    let [reports, stopped, switched_off, archived] =
-        ["a", "b", "c", "d"].map(|name| format!("{name}0000000-0000-4000-8000-00000000000{name}"));
+    let [reports, stopped, switched_off, archived, new] = ["a", "b", "c", "d", "e"]
+        .map(|name| format!("{name}0000000-0000-4000-8000-00000000000{name}"));
+    let long_ago = project.now - ChronoDuration::days(30);
+    let hours_ago = |hours| project.now - ChronoDuration::hours(hours);
+    let since = project.now + ChronoDuration::seconds(5);
     for (place, fleet) in FLEETS.iter().enumerate() {
-        for (name, hours, is_archived) in [
-            (&reports, 0, false),
-            (&stopped, 2, false),
-            (&switched_off, 72, false),
-            (&archived, 2, true),
+        for (name, times, is_archived) in [
+            (&reports, [long_ago, project.now], false),
+            (&stopped, [long_ago, hours_ago(2)], false),
+            (&switched_off, [long_ago, hours_ago(72)], false),
+            (&archived, [long_ago, hours_ago(2)], true),
+            (&new, [since, since], false),
         ] {
-            let seen_at = project.now - ChronoDuration::hours(hours);
-            list(&project, fleet.listed_in, name, seen_at, is_archived).await?;
+            list(&project, fleet.listed_in, name, times, is_archived).await?;
         }
         let metric = format!("reports.{place}");
         // A host is the same one however its name is written.
@@ -450,8 +456,9 @@ async fn a_fleet_that_goes_silent_as_a_whole_has_one_incident() -> TestResult {
     let service = Uuid::new_v4();
     let hosts = &FLEETS[0];
     let names: Vec<String> = (1..=60).map(|number| format!("web-{number}")).collect();
+    let times = [project.now - ChronoDuration::days(30), project.now];
     for name in &names {
-        list(&project, hosts.listed_in, name, project.now, false).await?;
+        list(&project, hosts.listed_in, name, times, false).await?;
     }
     let report = |names: &[String], check: DateTime<Utc>| -> Vec<Value> {
         let of_host = |name: &String| {
@@ -513,7 +520,8 @@ async fn a_fleet_that_goes_silent_as_a_whole_has_one_incident() -> TestResult {
 }
 
 /// A device of an IoT fleet is expected because it was registered, however long it has been
-/// silent, until its credential is turned off.
+/// silent, until its credential is turned off. One that was registered since the window of the
+/// check ended was not expected in it.
 #[tokio::test]
 async fn a_registered_device_is_missed_until_its_credential_is_off() -> TestResult {
     let Some(project) = Project::open().await? else {
@@ -530,18 +538,26 @@ async fn a_registered_device_is_missed_until_its_credential_is_off() -> TestResu
     .bind(fleet_id.to_string())
     .execute(&project.pool)
     .await?;
-    for (device, is_enabled) in [("Door-1", true), ("Door-2", true), ("Door-3", false)] {
+    let long_ago = project.now - ChronoDuration::days(30);
+    let since = project.now + ChronoDuration::seconds(5);
+    for (device, is_enabled, registered_at) in [
+        ("Door-1", true, long_ago),
+        ("Door-2", true, long_ago),
+        ("Door-3", false, long_ago),
+        ("Door-4", true, since),
+    ] {
         sqlx::query(
             r#"INSERT INTO "IoTDeviceCredential" (
                    "_id", "version", "projectId", "iotFleetId", "name", "externalId",
-                   "isEnabled", "secretKey"
-               ) VALUES ($1, 1, $2, $3, $4, $4, $5, 'unused')"#,
+                   "isEnabled", "secretKey", "createdAt"
+               ) VALUES ($1, 1, $2, $3, $4, $4, $5, 'unused', $6)"#,
         )
         .bind(Uuid::new_v4())
         .bind(project.seeded.project_id)
         .bind(fleet_id)
         .bind(device)
         .bind(is_enabled)
+        .bind(registered_at)
         .execute(&project.pool)
         .await?;
     }
@@ -603,7 +619,8 @@ async fn the_silence_of_every_host_is_no_recovery() -> TestResult {
     };
     let service = Uuid::new_v4();
     let hosts = &FLEETS[0];
-    list(&project, hosts.listed_in, "web-1", project.now, false).await?;
+    let times = [project.now - ChronoDuration::days(30), project.now];
+    list(&project, hosts.listed_in, "web-1", times, false).await?;
     let gauge = json!({
         "name": "cpu",
         "metricPointType": "Gauge",

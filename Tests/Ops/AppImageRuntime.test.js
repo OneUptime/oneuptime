@@ -14,7 +14,10 @@
  * its own - and checks, through curl inside the App's container:
  *
  *   - it boots: every module of its import graph loaded, the migrations ran,
- *     and /status/ready answers (database, cache and ClickHouse reached);
+ *     and /status/ready answers (database, cache and ClickHouse reached),
+ *     in a container whose root file system is read-only;
+ *   - it reads its key from a file only its user may read, set up as the
+ *     hardening guide says (#17341);
  *   - each frontend's page and its bundle (Accounts, Dashboard, Admin
  *     Dashboard, Status Page, Public Dashboard), which the frontends'
  *     removed installs built: the entry each build named for its content
@@ -67,6 +70,13 @@ const describeRuntime = RUN ? describe : describe.skip;
 const PLACEHOLDER = "please-change-this-to-random-value";
 const TEMPLATE = fs.readFileSync(
   path.join(REPO_ROOT, "config.example.env"),
+  "utf8",
+);
+const HARDENING_GUIDE = fs.readFileSync(
+  path.join(
+    REPO_ROOT,
+    "packages/App/FeatureSet/Docs/Content/en/self-hosted/hardening.md",
+  ),
   "utf8",
 );
 
@@ -162,7 +172,7 @@ describeRuntime("the App image, as Docker Compose starts it", () => {
     .toString("hex")}`;
   let directory;
   let configFile;
-  let portOverrideFile;
+  let overrideFile;
   let appPort = 0;
   let ready = false;
   let logs = "";
@@ -192,7 +202,7 @@ describeRuntime("the App image, as Docker Compose starts it", () => {
         "-f",
         path.join(REPO_ROOT, "docker-compose.yml"),
         "-f",
-        portOverrideFile,
+        overrideFile,
         ...args,
       ],
       { cwd: REPO_ROOT, env: env() },
@@ -257,6 +267,34 @@ describeRuntime("the App image, as Docker Compose starts it", () => {
     }
   }
 
+  /*
+   * The key in a file, given to the app's user as the hardening guide says.
+   * Only root can give a file away: there it is sudo, here a container.
+   */
+  function writeKeyFile(file, key) {
+    const owner =
+      /^sudo chown (\d+) \/etc\/oneuptime\/encryption_secret$/m.exec(
+        HARDENING_GUIDE,
+      )[1];
+    fs.writeFileSync(file, `${key}\n`);
+    const given = docker([
+      "run",
+      "--rm",
+      "--user",
+      "0",
+      "--volume",
+      `${directory}:/keys`,
+      "--entrypoint",
+      "sh",
+      compose(["config", "--images", "postgres"]).stdout.trim(),
+      "-c",
+      `chown ${owner} /keys/encryption_secret && chmod 400 /keys/encryption_secret`,
+    ]);
+    if (given.status !== 0) {
+      throw new Error(`The key file could not be made: ${given.output}`);
+    }
+  }
+
   // The addresses of the module scripts a page loads: its frontend's entry.
   function moduleScriptsOf(html) {
     return Array.from(
@@ -275,15 +313,23 @@ describeRuntime("the App image, as Docker Compose starts it", () => {
 
     directory = fs.mkdtempSync(path.join(os.tmpdir(), "oneuptime-ops-app-"));
     configFile = path.join(directory, "config.env");
-    portOverrideFile = path.join(directory, "app-port.yml");
+    overrideFile = path.join(directory, "app-override.yml");
+    const keyFile = path.join(directory, "encryption_secret");
     appPort = await freePort();
     fs.writeFileSync(
-      portOverrideFile,
+      overrideFile,
       [
         "services:",
         "  app:",
         "    ports:",
         `      - "127.0.0.1:${appPort}:3002"`,
+        // As a hardened install runs it (#17341).
+        "    read_only: true",
+        "    secrets:",
+        "      - encryption_secret",
+        "secrets:",
+        "  encryption_secret:",
+        `    file: ${keyFile}`,
         "",
       ].join("\n"),
     );
@@ -297,16 +343,19 @@ describeRuntime("the App image, as Docker Compose starts it", () => {
       })
       .join("\n");
     setupToken = secrets.match(/^ONEUPTIME_SETUP_TOKEN=(.+)$/m)[1];
+    const key = secrets.match(/^ENCRYPTION_SECRET=(.+)$/m)[1];
     fs.writeFileSync(
       configFile,
       [
-        secrets,
+        secrets.replace(/^ENCRYPTION_SECRET=.+$/m, "ENCRYPTION_SECRET="),
+        "ENCRYPTION_SECRET_FILE=/run/secrets/encryption_secret",
         `COMPOSE_PROJECT_NAME=${project}`,
         `APP_TAG=${TAG}`,
         `DATABASE_PUBLISHED_PORT=${await freePort()}`,
         "",
       ].join("\n"),
     );
+    writeKeyFile(keyFile, key);
 
     const up = compose(["up", "-d", "--no-build", "--pull", "missing", "app"]);
     if (up.status !== 0) {
@@ -338,12 +387,18 @@ describeRuntime("the App image, as Docker Compose starts it", () => {
     }
   });
 
-  test("it boots: the migrations ran, and /status/ready answers", () => {
+  test("it boots with a read-only root file system: the migrations ran, and /status/ready answers", () => {
     expect({ ready, logs: ready ? "" : logs.slice(-6000) }).toEqual({
       ready: true,
       logs: "",
     });
     expect(request("GET", "/status/live").status).toBe(200);
+  });
+
+  test("it reads its key from a file that only its user may read, and says so", () => {
+    expect(logs).toContain(
+      "ENCRYPTION_SECRET is read from /run/secrets/encryption_secret, the file ENCRYPTION_SECRET_FILE names.",
+    );
   });
 
   test.each([
@@ -550,7 +605,7 @@ describeRuntime("the App image, as Docker Compose starts it", () => {
     });
   });
 
-  test("the image runs the Rust oneuptime binary as nonroot 65532", () => {
+  test("the image runs the Rust oneuptime binary as nonroot 1000", () => {
     const inspect = docker([
       "image",
       "inspect",
@@ -561,7 +616,7 @@ describeRuntime("the App image, as Docker Compose starts it", () => {
     expect(inspect.status).toBe(0);
     const config = json(inspect.stdout);
     expect(config.Entrypoint).toEqual(["/usr/local/bin/oneuptime"]);
-    expect(config.User).toMatch(/^65532(?::65532)?$/);
+    expect(config.User).toBe("1000:1000");
   });
 
   test("its log names no missing module or panic", () => {

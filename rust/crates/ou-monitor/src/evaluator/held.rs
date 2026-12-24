@@ -415,6 +415,7 @@ impl PgMonitorEvaluator {
                 evaluation,
                 guard,
                 skipped,
+                judged_window: None,
                 attach_incoming_summary: only_check || wrote_latest_request,
             })
             .await?;
@@ -524,6 +525,7 @@ impl PgMonitorEvaluator {
             evaluation,
             guard,
             skipped: None,
+            judged_window: None,
             attach_incoming_summary: true,
         })
         .await
@@ -596,6 +598,7 @@ impl PgMonitorEvaluator {
                 evaluation,
                 guard,
                 skipped: None,
+                judged_window: None,
                 attach_incoming_summary: true,
             })
             .await?;
@@ -669,6 +672,7 @@ impl PgMonitorEvaluator {
             evaluation,
             guard,
             skipped: None,
+            judged_window: None,
             attach_incoming_summary: true,
         })
         .await
@@ -723,6 +727,7 @@ impl PgMonitorEvaluator {
             evaluation,
             guard,
             skipped: None,
+            judged_window: None,
             attach_incoming_summary: true,
         })
         .await
@@ -733,6 +738,7 @@ impl PgMonitorEvaluator {
         monitor_id: Uuid,
         step_id: Option<&str>,
         response: &Value,
+        judged_window: Option<MonitorEvaluationWindow>,
         now: DateTime<Utc>,
         guard: &EvaluationLockGuard,
     ) -> Result<Evaluation, EvaluationError> {
@@ -759,6 +765,7 @@ impl PgMonitorEvaluator {
             evaluation,
             guard,
             skipped: None,
+            judged_window,
             attach_incoming_summary: true,
         })
         .await
@@ -896,6 +903,7 @@ impl PgMonitorEvaluator {
             evaluation,
             guard,
             skipped,
+            judged_window,
             attach_incoming_summary,
         } = req;
         let Some(step) = find_step_to_judge(&monitor.steps, step_id) else {
@@ -923,6 +931,7 @@ impl PgMonitorEvaluator {
             receiving_coverage: self.receiving_coverage.as_ref(),
         };
         let (verdict, mut summary) = judge_step_async(&async_ctx, step, response).await?;
+        summary.judged_window = judged_window;
         if let Some(note) = skipped {
             let mut skipped_events =
                 MonitorEvaluationSummary::describe_skipped_incoming_requests(note, now);
