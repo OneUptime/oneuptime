@@ -170,6 +170,9 @@ pub fn is_redirect_refused_error(err: &reqwest::Error) -> bool {
 /// `NODE_EXTRA_CA_CERTS` (`ou_http_kit::trusting_process_roots`), and the host OS
 /// native CA store / `SSL_CERT_FILE` / `SSL_CERT_DIR` (`rustls_native_certs`),
 /// matching both Go `agents/InfrastructureAgent` and Node `--use-openssl-ca`.
+///
+/// It speaks HTTP/1.1, as Node's agents did. The library offers HTTP/2 as well when another crate
+/// of the same build asks for that, and an agent is the same one however it was built.
 pub(crate) fn agent_http_builder() -> reqwest::ClientBuilder {
     static NATIVE_CERTS: OnceLock<Vec<Vec<u8>>> = OnceLock::new();
     let native = NATIVE_CERTS.get_or_init(|| {
@@ -189,6 +192,7 @@ pub(crate) fn agent_http_builder() -> reqwest::ClientBuilder {
             trusting_process_roots(Client::builder()),
             reqwest::ClientBuilder::add_root_certificate,
         )
+        .http1_only()
 }
 
 /// Builds a pooled `reqwest::Client` configured with `same_server_redirect_policy`,
