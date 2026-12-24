@@ -1,0 +1,225 @@
+{
+  "general": {
+    "welcome": "Welcome to OneUptime MCP Server!",
+    "description": "OneUptime is an open-source monitoring platform. This MCP server lets you manage incidents, monitors, alerts, and more.",
+    "availableTopics": [
+      "resources",
+      "incidents",
+      "monitors",
+      "alerts",
+      "workflows",
+      "examples"
+    ],
+    "quickStart": [
+      "1. Use 'oneuptime_whoami' to see which project your API key belongs to",
+      "2. Use 'oneuptime_list_resources' to see all available resources",
+      "3. Use 'list_*' tools to browse existing data",
+      "4. Use 'oneuptime_describe_resource' to see a resource's fields before filtering or sorting",
+      "5. Use 'acknowledge_incident', 'resolve_incident', 'add_incident_note' for incident response",
+      "6. Use 'list_logs', 'list_metrics', 'list_spans', 'list_change_events' to investigate telemetry (always filter by time range)",
+      "7. Use 'oneuptime_call_read_tool' to invoke any read-only tool discovered via 'oneuptime_list_resources' that is not listed directly in the default core profile",
+      "8. Connect with ?toolsets=core,incidents,monitors,telemetry (or ?toolsets=all) to choose which tool groups appear in tools/list"
+    ]
+  },
+  "incidents": {
+    "description": "Incidents represent service disruptions or issues. They have states (Created, Acknowledged, Resolved) and severities.",
+    "commonOperations": [
+      {
+        "tool": "list_incidents",
+        "description": "List all incidents, optionally filtered by state or severity"
+      },
+      {
+        "tool": "create_incident",
+        "description": "Create a new incident. Requires incidentSeverityId — get one from list_incident_severities first. projectId is inferred from your API key."
+      },
+      {
+        "tool": "acknowledge_incident / resolve_incident",
+        "description": "Move an incident through its lifecycle in one call"
+      },
+      {
+        "tool": "add_incident_note",
+        "description": "Add an internal note (only the people who can see the incident can read it) or a public note (on the status page) to an incident"
+      },
+      {
+        "tool": "count_incidents",
+        "description": "Get count of incidents by state"
+      }
+    ],
+    "example": {
+      "createIncident": {
+        "title": "Database connection failure",
+        "description": "Production database is not responding to queries",
+        "incidentSeverityId": "<uuid from list_incident_severities>"
+      }
+    }
+  },
+  "monitors": {
+    "description": "Monitors check the health and availability of your services (websites, APIs, servers).",
+    "commonOperations": [
+      {
+        "tool": "list_monitors",
+        "description": "List all monitors and their current status"
+      },
+      {
+        "tool": "set_up_website_monitoring",
+        "description": "Monitor a website or API address in one call, with the criteria the website guided setup gives it (signed in with OAuth)"
+      },
+      {
+        "tool": "set_up_service_monitor",
+        "description": "One of the monitors the telemetry guided setup recommends for a service that sends telemetry: errors, slow_requests, exceptions or error_logs (signed in with OAuth)"
+      },
+      {
+        "tool": "who_is_told",
+        "description": "Who is paged and emailed when a monitor goes down, and what would stop them being reached"
+      },
+      {
+        "tool": "create_monitor",
+        "description": "Create a new monitor to watch a service"
+      },
+      {
+        "tool": "update_monitor",
+        "description": "Update monitor configuration or enable/disable"
+      },
+      {
+        "tool": "count_monitors",
+        "description": "Get total number of monitors"
+      }
+    ]
+  },
+  "alerts": {
+    "description": "Alerts are notifications sent when monitors detect issues.",
+    "commonOperations": [
+      {
+        "tool": "list_alerts",
+        "description": "List all alerts and their status"
+      },
+      {
+        "tool": "count_alerts",
+        "description": "Get count of alerts"
+      }
+    ]
+  },
+  "workflows": {
+    "workflows": [
+      {
+        "name": "Monitor a website, page me and show it on a status page",
+        "steps": [
+          "1. Use set_up_website_monitoring with the address",
+          "2. Use set_up_paging in a project that pages nobody yet (who is paged, and how they asked to be reached), or add_to_on_call_policy to add people to a policy it has",
+          "3. Use set_how_to_reach_me for how pages reach the person, such as a text, then a call after five minutes",
+          "4. Use publish_status_page with the monitor, or add_monitors_to_status_page for a page the project has",
+          "5. Use who_is_told with the monitor to check who is told when it goes down"
+        ]
+      },
+      {
+        "name": "Monitor a service that sends telemetry",
+        "steps": [
+          "1. Use set_up_service_monitor once for each recommended monitor: errors, slow_requests, exceptions and error_logs",
+          "2. Each opens an alert for the team: who is told is the project's on-call rules for alerts"
+        ]
+      },
+      {
+        "name": "Bring someone new on call",
+        "steps": [
+          "1. Use invite_people with their email address: OneUptime emails them an invitation",
+          "2. Once they join, use add_to_on_call_policy to add them to a policy"
+        ]
+      },
+      {
+        "name": "Check system status",
+        "steps": [
+          "1. Use count_incidents to see if there are active incidents",
+          "2. Use list_monitors with query to find any monitors with issues",
+          "3. Use list_incidents to get details of any active incidents"
+        ]
+      },
+      {
+        "name": "Respond to an incident",
+        "steps": [
+          "1. Use acknowledge_incident to signal you are on it and list_incident_internal_notes to read existing responder notes",
+          "2. Investigate: list_monitor_logs and list_monitor_status_events for failing monitors, list_change_events for recent deploys, and list_logs / list_exception_instances / list_spans for the affected service (always filter by time range)",
+          "3. Use add_incident_note (visibility: public) to post a status update",
+          "4. Use resolve_incident once fixed"
+        ]
+      },
+      {
+        "name": "Create and manage incident",
+        "steps": [
+          "1. Use list_incident_severities to get a severity ID",
+          "2. Use create_incident with title, description, and incidentSeverityId (projectId is inferred from your API key)",
+          "3. Use acknowledge_incident / resolve_incident as the incident progresses"
+        ]
+      },
+      {
+        "name": "Incident summary report",
+        "steps": [
+          "1. Use count_incidents to get total count",
+          "2. Use list_incidents with sort by createdAt descending",
+          "3. Group and summarize the results"
+        ]
+      }
+    ]
+  },
+  "examples": {
+    "examples": {
+      "listRecentIncidents": {
+        "tool": "list_incidents",
+        "args": {
+          "limit": 10,
+          "sort": {
+            "createdAt": "DESC"
+          }
+        }
+      },
+      "recentErrorLogs": {
+        "tool": "list_logs",
+        "args": {
+          "query": {
+            "time": {
+              "_type": "GreaterThan",
+              "value": "<ISO-8601 timestamp>"
+            },
+            "severityText": "Error"
+          },
+          "limit": 20,
+          "sort": {
+            "time": "DESC"
+          }
+        }
+      },
+      "countActiveIncidents": {
+        "tool": "count_incidents",
+        "args": {
+          "query": {}
+        }
+      },
+      "getSpecificIncident": {
+        "tool": "get_incident",
+        "args": {
+          "id": "<incident-uuid>"
+        }
+      },
+      "updateIncidentTitle": {
+        "tool": "update_incident",
+        "args": {
+          "id": "<incident-uuid>",
+          "title": "Updated title"
+        }
+      },
+      "acknowledgeIncident": {
+        "tool": "acknowledge_incident",
+        "args": {
+          "incidentId": "<incident-uuid>"
+        }
+      },
+      "postPublicUpdate": {
+        "tool": "add_incident_note",
+        "args": {
+          "incidentId": "<incident-uuid>",
+          "note": "We have identified the issue and are working on a fix.",
+          "visibility": "public"
+        }
+      }
+    }
+  }
+}
