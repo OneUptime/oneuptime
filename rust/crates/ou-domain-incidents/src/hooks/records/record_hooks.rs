@@ -350,22 +350,9 @@ impl ModelHooks for RecordHooks {
             add_member_roles(ctx, &record_id, &project_id, create_by).await;
         }
         if let Some(alerts) = carried_alerts {
-            let applied = apply_carried_incident_alerts(
-                ctx,
-                &self.feeds,
-                &record,
-                &created,
-                &create_by.props,
-                &alerts,
-                is_resumed,
-            )
-            .await;
-            if is_resumed {
-                // Nobody waits for the answer any more, and people are still to be paged.
-                or_logged(applied, (), "Linking the alerts of a new incident failed");
-            } else {
-                applied?;
-            }
+            let caller = &create_by.props;
+            apply_carried_incident_alerts(ctx, &self.feeds, &created, caller, &alerts, is_resumed)
+                .await;
         }
         // Told of it as owners added only when OneUptime's own write asks (`notifyOwners`).
         let misc = &create_by.misc_data_props;

@@ -343,292 +343,6 @@ pub(super) async fn validate_incident_alert_links_on_create(
     }))
 }
 
-/// Post-create execution for `alertIdsToLink`, `carryOverAlertOwners`, and `acknowledgeAlertsToLink`.
-/// In a create that goes on after its server stopped (`is_resumed`), what follows from a link that
-/// server had written is done as well.
-pub(super) async fn apply_carried_incident_alerts(
-    ctx: HookContext<'_>,
-    feeds: &RecordFeeds,
-    incident: &WorkspaceRecord,
-    created: &PgRow,
-    caller_props: &InteractionProps,
-    alerts: &CarriedIncidentAlerts,
-    is_resumed: bool,
-) -> Result<(), DbError> {
-    let (incident_id, project_id) = (incident.id.as_str(), incident.project_id.as_str());
-    let root = InteractionProps::root();
-    let link_table = table("IncidentAlert")?;
-
-    // 0. The alerts are told of once, in one "Declared from N alerts" entry, rather than once for
-    //    each link: declaring the incident from them is what made it, so the entry is the first
-    //    line of its feed. The declaring person is OneUptime's own engine's creator, or the
-    //    caller (`getDeclaringUserId`).
-    let declaring_user = if caller_props.is_root {
-        id_of(created, "createdByUserId")
-    } else {
-        caller_props.user_id.clone().unwrap_or_default()
-    };
-    let rule_id = id_of(created, "alertIncidentRuleId");
-    super::lifecycle::write_declared_from_alerts(
-        ctx.service,
-        feeds,
-        incident,
-        &alerts.alert_ids_to_link,
-        (Some(declaring_user.as_str()), caller_props),
-        (
-            alerts.declared_by_rule_name.as_deref(),
-            Some(rule_id.as_str()).filter(|id| !id.is_empty()),
-        ),
-        created.get("createdAt").and_then(moment_of),
-    )
-    .await;
-
-    // 1. Insert IncidentAlert links.
-    for alert_id in &alerts.alert_ids_to_link {
-        let mut link_row = object([
-            ("projectId", json!(project_id)),
-            ("incidentId", json!(incident_id)),
-            ("alertId", json!(alert_id)),
-        ]);
-        let written = find_rows(
-            ctx,
-            "IncidentAlert",
-            link_row.clone(),
-            columns(&["_id"]),
-            None,
-            1,
-        )
-        .await?;
-        let written = written
-            .first()
-            .and_then(|link| Uuid::parse_str(&id_of(link, "_id")).ok());
-        if written.is_some() && !is_resumed {
-            continue;
-        }
-        if !declaring_user.is_empty() {
-            link_row.insert("createdByUserId".to_string(), json!(declaring_user));
-        }
-        let mut link = CreateBy::new(link_row, root.clone());
-        link.misc_data_props.insert(
-            super::lifecycle::DECLARED_WITH_INCIDENT_KEY.to_string(),
-            json!(true),
-        );
-        let linked = match written {
-            Some(link_id) => ctx
-                .service
-                .go_on_with_create(link_table, link_id, link, Value::Null)
-                .await
-                .map(drop),
-            None => ctx.service.create_with(link_table, link).await.map(drop),
-        };
-        linked.map_err(|err| {
-            tracing::error!(
-                incident_id = %incident_id,
-                alert_id = %alert_id,
-                error = %err,
-                "Creating IncidentAlert link failed in IncidentService.onCreateSuccess"
-            );
-            err
-        })?;
-    }
-
-    // 2. Carry over alert owners (users & teams) to the new incident when enabled.
-    if alerts.carry_over_alert_owners {
-        let mut user_ids: HashSet<String> = HashSet::new();
-        let mut team_ids: HashSet<String> = HashSet::new();
-        for alert_id in &alerts.alert_ids_to_link {
-            let alert_users = find_rows(
-                ctx,
-                "AlertOwnerUser",
-                object([
-                    ("projectId", json!(project_id)),
-                    ("alertId", json!(alert_id)),
-                ]),
-                columns(&["userId"]),
-                None,
-                500,
-            )
-            .await?;
-            for row in alert_users {
-                let uid = id_of(&row, "userId");
-                if !uid.is_empty() {
-                    user_ids.insert(uid);
-                }
-            }
-            let alert_teams = find_rows(
-                ctx,
-                "AlertOwnerTeam",
-                object([
-                    ("projectId", json!(project_id)),
-                    ("alertId", json!(alert_id)),
-                ]),
-                columns(&["teamId"]),
-                None,
-                500,
-            )
-            .await?;
-            for row in alert_teams {
-                let tid = id_of(&row, "teamId");
-                if !tid.is_empty() {
-                    team_ids.insert(tid);
-                }
-            }
-        }
-        let owner_user_table = table("IncidentOwnerUser")?;
-        for uid in user_ids {
-            let exists = ctx
-                .service
-                .count_by(
-                    owner_user_table,
-                    object([
-                        ("projectId", json!(project_id)),
-                        ("incidentId", json!(incident_id)),
-                        ("userId", json!(uid)),
-                    ]),
-                    None,
-                    &root,
-                    false,
-                )
-                .await?
-                .count
-                > 0;
-            if !exists {
-                let row = object([
-                    ("projectId", json!(project_id)),
-                    ("incidentId", json!(incident_id)),
-                    ("userId", json!(uid)),
-                    ("isOwnerNotified", json!(true)),
-                ]);
-                ctx.service
-                    .create_with(owner_user_table, CreateBy::new(row, root.clone()))
-                    .await
-                    .map_err(|err| {
-                        tracing::error!(
-                            incident_id = %incident_id,
-                            user_id = %uid,
-                            error = %err,
-                            "Carrying over alert user owner failed in IncidentService.onCreateSuccess"
-                        );
-                        err
-                    })?;
-            }
-        }
-        let owner_team_table = table("IncidentOwnerTeam")?;
-        for tid in team_ids {
-            let exists = ctx
-                .service
-                .count_by(
-                    owner_team_table,
-                    object([
-                        ("projectId", json!(project_id)),
-                        ("incidentId", json!(incident_id)),
-                        ("teamId", json!(tid)),
-                    ]),
-                    None,
-                    &root,
-                    false,
-                )
-                .await?
-                .count
-                > 0;
-            if !exists {
-                let row = object([
-                    ("projectId", json!(project_id)),
-                    ("incidentId", json!(incident_id)),
-                    ("teamId", json!(tid)),
-                    ("isOwnerNotified", json!(true)),
-                ]);
-                ctx.service
-                    .create_with(owner_team_table, CreateBy::new(row, root.clone()))
-                    .await
-                    .map_err(|err| {
-                        tracing::error!(
-                            incident_id = %incident_id,
-                            team_id = %tid,
-                            error = %err,
-                            "Carrying over alert team owner failed in IncidentService.onCreateSuccess"
-                        );
-                        err
-                    })?;
-            }
-        }
-    }
-
-    // 3. Acknowledge unacknowledged alerts when requested.
-    if let Some(ref ack_state_id) = alerts.acknowledged_alert_state_id {
-        if !alerts.alert_ids_to_acknowledge.is_empty() {
-            let alert_states = project_states(ctx, &ALERT, project_id).await?;
-            let is_private = created.get("isPrivate") == Some(&json!(true));
-            let inc_num = created
-                .get("incidentNumberWithPrefix")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string)
-                .unwrap_or_else(|| {
-                    created
-                        .get("incidentNumber")
-                        .and_then(Value::as_i64)
-                        .map(|n| format!("#{n}"))
-                        .unwrap_or_else(|| "#".to_string())
-                });
-            let cause = if is_private {
-                "Acknowledged because a private incident was declared from this alert.".to_string()
-            } else {
-                format!("Acknowledged because Incident {inc_num} was declared from this alert.")
-            };
-            let tl_table = table("AlertStateTimeline")?;
-            let now = now_text();
-
-            for alert_id in &alerts.alert_ids_to_acknowledge {
-                // Re-read current state in case link-time sync already moved it.
-                let latest = find_rows(
-                    ctx,
-                    "Alert",
-                    object([("_id", json!(alert_id)), ("projectId", json!(project_id))]),
-                    columns(&["currentAlertStateId"]),
-                    None,
-                    1,
-                )
-                .await?;
-                let current_state = latest
-                    .first()
-                    .map(|r| id_of(r, "currentAlertStateId"))
-                    .unwrap_or_default();
-                if !current_state.is_empty()
-                    && (is_acknowledged_among(&alert_states, &current_state)
-                        || is_resolved_among(&alert_states, &current_state))
-                {
-                    continue;
-                }
-                let mut tl_row = object([
-                    ("projectId", json!(project_id)),
-                    ("alertId", json!(alert_id)),
-                    ("alertStateId", json!(ack_state_id)),
-                    ("startsAt", json!(now)),
-                    ("rootCause", json!(cause)),
-                ]);
-                if let Some(ref uid) = caller_props.user_id {
-                    tl_row.insert("createdByUserId".to_string(), json!(uid));
-                }
-                ctx.service
-                    .create_with(tl_table, CreateBy::new(tl_row, root.clone()))
-                    .await
-                    .map_err(|err| {
-                        tracing::error!(
-                            incident_id = %incident_id,
-                            alert_id = %alert_id,
-                            error = %err,
-                            "Acknowledging linked alert failed in IncidentService.onCreateSuccess"
-                        );
-                        err
-                    })?;
-            }
-        }
-    }
-
-    Ok(())
-}
-
 /// The incident template a create names, of the project, with what it fills in - read as
 /// OneUptime reads it; `None` when the project has none of that id.
 pub(super) async fn incident_template(
@@ -1511,7 +1225,8 @@ pub(super) fn unique_ids(list: Option<&Value>) -> Vec<String> {
 /// (`miscDataProps.ownerUsers` / `ownerTeams`) for its record `record_id` of `project_id`,
 /// added as `props`: teams first, then people, each not owning the record yet. A person who
 /// is not a member of the project, and a team of another project, is skipped; one who owns it
-/// already, left. Where its owners' rows say whether an owner was told of it, `told` says.
+/// already, left. One that cannot be added is logged and keeps no other from being. Where its
+/// owners' rows say whether an owner was told of it, `told` says.
 pub(in crate::hooks) async fn add_owners(
     ctx: HookContext<'_>,
     picks: OwnerPicks<'_>,
@@ -1547,34 +1262,52 @@ pub(in crate::hooks) async fn add_owners(
         let new_ids = ids.into_iter().filter(|id| !owners.contains(id));
         pending.extend(new_ids.map(|id| (owner_table, owner_column, id)));
     }
+    let mut failure = None;
     for (owner_table, owner_column, owner_id) in pending {
-        if owner_column == "userId" && !is_project_member(ctx, project_id, &owner_id).await? {
-            continue;
-        }
-        let mut owner = object([
+        let owner = object([
             (picks.record_column, json!(record_id)),
             ("projectId", json!(project_id)),
             (owner_column, json!(owner_id)),
         ]);
-        if let Some(told) = told {
-            owner.insert("isOwnerNotified".to_string(), json!(told));
-        }
-        let added = ctx
-            .service
-            .create(table(owner_table)?, owner, props, Vec::new())
-            .await;
-        match added {
-            Ok(added) => {
-                if let Some(told) = told {
-                    told_as_asked(ctx, owner_table, &added.record, told).await?;
-                }
-            }
-            Err(DbError::ValueTaken { .. } | DbError::NameTaken { .. }) => {}
-            Err(DbError::BadData(message)) if message.contains(NOT_IN_PROJECT) => {}
-            Err(error) => return Err(error),
+        if let Err(error) = add_owner(ctx, owner_table, owner, props, told).await {
+            tracing::error!(
+                record_id,
+                project_id,
+                %owner_id,
+                error = %error,
+                "An owner of a new record could not be added; the others are"
+            );
+            failure = Some(error);
         }
     }
-    Ok(())
+    failure.map_or(Ok(()), Err)
+}
+
+/// One of them, unless the person or the team is not the project's, or owns it by now.
+async fn add_owner(
+    ctx: HookContext<'_>,
+    owner_table: &str,
+    mut owner: Map<String, Value>,
+    props: &InteractionProps,
+    told: Option<bool>,
+) -> Result<(), DbError> {
+    let (project_id, user_id) = (id_of(&owner, "projectId"), id_of(&owner, "userId"));
+    if !user_id.is_empty() && !is_project_member(ctx, &project_id, &user_id).await? {
+        return Ok(());
+    }
+    if let Some(told) = told {
+        owner.insert("isOwnerNotified".to_string(), json!(told));
+    }
+    let added = ctx
+        .service
+        .create(table(owner_table)?, owner, props, Vec::new())
+        .await;
+    match (added, told) {
+        (Ok(added), Some(told)) => told_as_asked(ctx, owner_table, &added.record, told).await,
+        (Err(DbError::ValueTaken { .. } | DbError::NameTaken { .. }), _) | (Ok(_), None) => Ok(()),
+        (Err(DbError::BadData(message)), _) if message.contains(NOT_IN_PROJECT) => Ok(()),
+        (Err(error), _) => Err(error),
+    }
 }
 
 /// Whether an owner is told is OneUptime's to say, also on a row added as the person who
