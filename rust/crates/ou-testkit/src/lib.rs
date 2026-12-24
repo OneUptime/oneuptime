@@ -303,6 +303,46 @@ where
     let _ = handle.join();
 }
 
+/// The stack of a server's thread: what Rust gives the threads Tokio answers requests and runs
+/// blocking work on. A test's own thread has more (`.cargo/config.toml`).
+pub const SERVER_STACK_BYTES: usize = 2 * 1024 * 1024;
+
+/// Runs `work` on a thread with the stack of a server's, and hands back what it answers; a panic in
+/// it goes on in the caller.
+///
+/// For input that nests without end: followed a step of the stack for every level, it overflows
+/// here as it would in the server. That ends the whole process, the test's own too, so such a test
+/// fails by the signal that ended it.
+pub fn on_a_server_thread<W, T>(work: W) -> std::io::Result<T>
+where
+    W: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    let thread = std::thread::Builder::new()
+        .stack_size(SERVER_STACK_BYTES)
+        .spawn(work)?;
+    match thread.join() {
+        Ok(answer) => Ok(answer),
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
+}
+
+/// [`on_a_server_thread`] for the future `make` returns, polled there from its start to its end, as
+/// a request's is.
+pub fn block_on_a_server_thread<M, F, T>(make: M) -> std::io::Result<T>
+where
+    M: FnOnce() -> F + Send + 'static,
+    F: std::future::Future<Output = T>,
+    T: Send + 'static,
+{
+    on_a_server_thread(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        Ok(runtime.block_on(make()))
+    })?
+}
+
 /// A ClickHouse server's address and credentials, read from `OU_TEST_CLICKHOUSE_URL`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClickHouseServer {
@@ -735,6 +775,22 @@ mod tests {
         assert_eq!(synth.len(), 2, "{synth:?}");
         assert!(synth[0].contains("demo-a") && synth[0].contains("stray.rs"));
         assert!(synth[1].contains("demo-b") && synth[1].contains("4 top-level"));
+        Ok(())
+    }
+
+    #[test]
+    fn work_on_a_servers_thread_answers_and_its_panic_goes_on() -> std::io::Result<()> {
+        let test_thread = std::thread::current().id();
+        assert_ne!(
+            on_a_server_thread(|| std::thread::current().id())?,
+            test_thread
+        );
+        assert_eq!(block_on_a_server_thread(|| async { 7 })?, 7);
+
+        let panicked = std::panic::catch_unwind(|| {
+            on_a_server_thread(|| assert_eq!(1, 2, "what the work says")).is_ok()
+        });
+        assert!(panicked.is_err());
         Ok(())
     }
 

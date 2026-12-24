@@ -395,6 +395,10 @@ const fn is_email_local_byte(b: u8) -> bool {
         )
 }
 
+/// How deep the images and links in one another are read for their words. Each is a step of the
+/// stack, and a message may nest as many as it has room for.
+const MAX_NESTED_TEXTS: usize = 32;
+
 /// Memoized plain-text extractor for images and links (`PlainText` in Node).
 pub(super) struct PlainText<'a> {
     text: &'a str,
@@ -416,17 +420,25 @@ impl<'a> PlainText<'a> {
     }
 
     pub(super) fn of(&mut self, idx: usize) -> String {
+        self.read(idx, MAX_NESTED_TEXTS)
+    }
+
+    /// The words of the atom at `idx` and of those in it, `levels` deep: nothing for one past them.
+    fn read(&mut self, idx: usize, levels: usize) -> String {
         if let Some(cached) = &self.atoms[idx].plain_text {
             return cached.clone();
         }
+        let Some(levels_inside) = levels.checked_sub(1) else {
+            return String::new();
+        };
         let inner_start = self.atoms[idx].inner_start;
         let inner_end = self.atoms[idx].inner_end;
-        let computed = self.between(inner_start, inner_end);
+        let computed = self.between(inner_start, inner_end, levels_inside);
         self.atoms[idx].plain_text = Some(computed.clone());
         computed
     }
 
-    fn between(&mut self, start: usize, end: usize) -> String {
+    fn between(&mut self, start: usize, end: usize, levels: usize) -> String {
         let mut result = String::new();
         let mut result_utf16 = 0usize;
         let mut pos = start;
@@ -459,7 +471,7 @@ impl<'a> PlainText<'a> {
                         String::new()
                     }
                 }
-                AtomKind::Link | AtomKind::Image => self.of(atom_idx),
+                AtomKind::Link | AtomKind::Image => self.read(atom_idx, levels),
             };
             result_utf16 += crate::fit::utf16_len(&added);
             result.push_str(&added);

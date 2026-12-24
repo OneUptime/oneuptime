@@ -17,14 +17,14 @@ use yrs::block::{
     ItemContent, BLOCK_GC_REF_NUMBER, BLOCK_SKIP_REF_NUMBER, HAS_ORIGIN, HAS_PARENT_SUB,
     HAS_RIGHT_ORIGIN,
 };
-use yrs::encoding::read::Read as _;
+use yrs::branch::{Branch, BranchPtr};
 use yrs::types::text::YChange;
 use yrs::types::{Attrs, Delta, TypeRef};
-use yrs::updates::decoder::{Decode as _, Decoder as _, DecoderV1};
+use yrs::updates::decoder::Decode as _;
 use yrs::{
-    merge_updates_v1, Any, Doc, IdSet, Number as YrsNumber, Out, ReadTxn, StateVector, Text as _,
-    Transact as _, TransactionMut, Update, Xml as _, XmlElementPrelim, XmlElementRef,
-    XmlFragment as _, XmlFragmentRef, XmlOut, XmlTextPrelim, XmlTextRef, ID,
+    merge_updates_v1, Any, Doc, IdSet, Map as _, MapRef, Number as YrsNumber, Out, ReadTxn,
+    StateVector, Text as _, Transact as _, TransactionMut, Update, Xml as _, XmlElementPrelim,
+    XmlElementRef, XmlFragment as _, XmlFragmentRef, XmlOut, XmlTextPrelim, XmlTextRef, ID,
 };
 
 /// The field of the Yjs document the dashboard's editor writes (`COLLABORATIVE_DOCUMENT_FIELD`).
@@ -38,6 +38,11 @@ pub const MAX_HEADING_LEVEL: u8 = 6;
 
 /// Past this many pairs of blocks to compare in LCS diff, the document is written whole.
 pub const MAX_BLOCK_COMPARISONS: usize = 4_000_000;
+
+/// How many elements around a quote or a list of a note it is still one in: past them, what is in
+/// it stands in what is around it. A table in the last list, and what a page adds there, still
+/// fits in `update_reader::MAX_NESTED_ELEMENTS`.
+const MAX_ELEMENTS_AROUND: usize = 180;
 
 /// Length of a hashed mark suffix (`"--AbCdEfGh"` = 10 chars).
 const HASHED_MARK_SUFFIX_LENGTH: usize = 10;
@@ -656,6 +661,7 @@ enum ParseFrame {
 }
 
 struct MarkdownBuilder {
+    /// The document, then every element around what is being read.
     stack: Vec<ParseFrame>,
     marks_stack: Vec<DocumentMark>,
     extra_marks: Vec<DocumentMark>,
@@ -710,6 +716,18 @@ impl MarkdownBuilder {
         ) = self.stack.last_mut()
         {
             blocks.push(block);
+        }
+    }
+
+    /// Whether the quote or list that just ended is in as many elements as a document may nest:
+    /// what is in it goes where it would stand.
+    fn is_nested_too_deeply(&self) -> bool {
+        self.stack.len() > MAX_ELEMENTS_AROUND
+    }
+
+    fn push_blocks(&mut self, blocks: Vec<DocumentNode>) {
+        for block in blocks {
+            self.push_block(block);
         }
     }
 
@@ -1020,6 +1038,9 @@ impl MarkdownBuilder {
             }
             TagEnd::BlockQuote(_) => {
                 if let Some(ParseFrame::Blockquote { blocks }) = self.stack.pop() {
+                    if self.is_nested_too_deeply() {
+                        return self.push_blocks(blocks);
+                    }
                     self.push_block(DocumentNode::with_content(
                         node_type::BLOCKQUOTE,
                         at_least_one_block(blocks),
@@ -1033,6 +1054,18 @@ impl MarkdownBuilder {
                     items,
                 }) = self.stack.pop()
                 {
+                    if self.is_nested_too_deeply() {
+                        for item in items {
+                            self.push_blocks(match item.task {
+                                Some(checked) => with_checkbox_text(
+                                    starting_with_paragraph(item.blocks),
+                                    checked,
+                                ),
+                                None => item.blocks,
+                            });
+                        }
+                        return;
+                    }
                     self.push_block(Self::finish_list(ordered, start, items));
                 }
             }
@@ -1193,12 +1226,14 @@ fn normalize_line_endings(text: &str) -> String {
 }
 
 mod to_markdown;
+mod update_reader;
 mod ydoc_and_mentions;
 
 pub use to_markdown::{
     document_to_markdown, escape_inline_text, escape_line_start, markdown_table_cell, write_inline,
     write_inline_code,
 };
+pub(crate) use update_reader::{check_nesting, check_update};
 pub use ydoc_and_mentions::{
     apply_document_to_y_fragment, apply_markdown_to_ydoc, create_ydoc_from_markdown,
     create_ydoc_from_state, encode_ydoc_state, get_mention_context, get_mentioned_ids,
