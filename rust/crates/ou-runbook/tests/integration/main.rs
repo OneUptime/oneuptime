@@ -59,6 +59,7 @@ mod runner_mcp_proxy_tests;
 mod runner_metrics_tests;
 mod runner_runtime_tests;
 mod runner_ssh_step_tests;
+mod runner_standing_tests;
 mod runner_trust_tests;
 mod runs_at_work_tests;
 mod secret_redaction_tests;
