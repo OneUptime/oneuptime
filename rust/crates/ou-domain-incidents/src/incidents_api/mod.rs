@@ -9,6 +9,7 @@ mod episodes_alerts;
 mod incidents;
 mod postmortem_calls;
 mod who_is_told;
+mod who_is_told_draft;
 mod who_is_told_pg;
 mod who_is_told_serialize;
 mod who_was_told;
@@ -20,6 +21,7 @@ use incidents::*;
 use postmortem_calls::*;
 use who_is_told::*;
 pub(crate) use who_is_told::{monitor_who_is_told, read_monitor_as_caller};
+use who_is_told_draft::{who_is_told_draft, NewMonitor};
 pub(crate) use who_is_told_serialize::find_readable_ids_via_pg;
 use who_was_told::*;
 

@@ -5,6 +5,7 @@
 //! - [`model`]: the shape of a chain and the breaks worked out of it (`Types/Monitor/WhoIsTold`).
 //! - [`context`]: what every monitor of a project shares, read once (`readProjectContext`).
 //! - [`levels`]: who a policy's escalation levels reach right now (`OnCallTestPageService`).
+//! - [`targets`]: what brings a page to somebody, and why a target reaches nobody, in words.
 //! - [`people`]: how a page of a kind and severity reaches one person (`getPersonPreview`, the
 //!   fallback, Readiness).
 //! - [`paging`]: the policies a page runs, and whom each reaches (`resolvePaging`).
@@ -37,3 +38,4 @@ pub mod reader;
 pub mod record_rules;
 pub mod resolve;
 pub mod resources;
+pub mod targets;
