@@ -1,6 +1,7 @@
 //! Integration tests for `oneuptime-cli`.
 
-use std::io::Write;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
@@ -100,6 +101,42 @@ fn run_with_stdin(home: &TempHome, stdin: &[u8], args: &[&str]) -> std::io::Resu
     child.wait_with_output()
 }
 
+/// Reads a request to its end.
+fn read_request(connection: &TcpStream) -> std::io::Result<()> {
+    let mut reader = BufReader::new(connection);
+    let mut length = 0;
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line)?;
+        let line = line.trim_end().to_ascii_lowercase();
+        if line.is_empty() {
+            return reader.read_exact(&mut vec![0; length]);
+        }
+        if let Some(value) = line.strip_prefix("content-length: ") {
+            length = value.parse().unwrap_or(0);
+        }
+    }
+}
+
+/// The address of a server that answers every request with `body`.
+fn server_answering(content_type: &str, body: &str) -> std::io::Result<String> {
+    let server = TcpListener::bind("127.0.0.1:0")?;
+    let url = format!("http://{}", server.local_addr()?);
+    let answer = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    std::thread::spawn(move || -> std::io::Result<()> {
+        for connection in server.incoming() {
+            let mut connection = connection?;
+            read_request(&connection)?;
+            connection.write_all(answer.as_bytes())?;
+        }
+        Ok(())
+    });
+    Ok(url)
+}
+
 const LOGIN_FROM_STDIN: &[&str] = &[
     "login",
     "--api-key-stdin",
@@ -159,6 +196,36 @@ fn login_refuses_stdin_with_no_key() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// REGRESSION (#18515): standard output got one empty line more than a file.
+#[test]
+fn a_csv_on_standard_output_is_the_one_that_file_writes() -> Result<(), Box<dyn std::error::Error>>
+{
+    let csv = "BilledCost,ServiceName\r\n1.50,\"Compute, EU\"\r\n";
+    let home = TempHome::new("csv")?;
+    let url = server_answering("text/csv; charset=utf-8", csv)?;
+    let run = |tokens: &[&str]| {
+        let mut command = cli(&home);
+        command
+            .args(tokens)
+            .args(["--url", &url, "--api-key", "key"]);
+        command.output()
+    };
+    for tokens in [
+        &["cloud-cost", "export"][..],
+        &["cloud-cost", "breakdown", "--csv"],
+    ] {
+        let out = run(tokens)?;
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        assert_eq!(String::from_utf8(out.stdout)?, csv, "{tokens:?}");
+    }
+    let file = home.0.join("costs.csv");
+    let path = file.to_str().ok_or("not UTF-8")?;
+    let out = run(&["cloud-cost", "export", "--file", path])?;
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(std::fs::read_to_string(file)?, csv);
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn oneuptime_cli_binary_measures_terminal_columns_on_a_pty(
@@ -196,9 +263,9 @@ fn oneuptime_cli_binary_measures_terminal_columns_on_a_pty(
 /// How Ctrl-C and SIGTERM end `logs --follow`.
 #[cfg(unix)]
 mod follow_of_logs {
-    use super::{cli, TempHome};
+    use super::{cli, read_request, TempHome};
     use std::io::{BufRead, BufReader, Read, Write};
-    use std::net::{TcpListener, TcpStream};
+    use std::net::TcpListener;
     use std::process::{Child, Command, Stdio};
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
@@ -242,23 +309,6 @@ mod follow_of_logs {
             Ok(())
         });
         Ok((url, searched))
-    }
-
-    /// Reads a request to its end.
-    fn read_request(connection: &TcpStream) -> std::io::Result<()> {
-        let mut reader = BufReader::new(connection);
-        let mut length = 0;
-        loop {
-            let mut line = String::new();
-            reader.read_line(&mut line)?;
-            let line = line.trim_end().to_ascii_lowercase();
-            if line.is_empty() {
-                return reader.read_exact(&mut vec![0; length]);
-            }
-            if let Some(value) = line.strip_prefix("content-length: ") {
-                length = value.parse().unwrap_or(0);
-            }
-        }
     }
 
     /// A follow that runs, and ends with its test at the latest.
