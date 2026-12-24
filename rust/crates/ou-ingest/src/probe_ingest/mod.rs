@@ -1655,7 +1655,7 @@ async fn answer_scheduled_request(
     // HTTP/2 has no Connection header: its connections are not asked.
     let keeps_alive = request.version() <= Version::HTTP_11;
     let (mut response, slot) = while_answering(next.run(request)).await;
-    if let Some(lane) = slot.as_ref().and_then(SchedulingSlot::lane) {
+    if let Some(lane) = slot.as_ref().map(SchedulingSlot::lane) {
         let waiting = state.scheduling_limiter.waiting_count(lane);
         if keeps_alive
             && state

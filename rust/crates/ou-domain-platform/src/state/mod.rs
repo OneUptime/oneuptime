@@ -20,6 +20,7 @@ use crate::status_page_content::{StatusPageGenerations, StatusPageReads};
 use crate::status_page_subscribers::{
     LiveSubscriberNotifier, LiveSubscriberNotifierParts, SubscriberMessageLimits,
 };
+use crate::topology::TopologyReads;
 use crate::PlatformError;
 use chrono::{DateTime, Duration, Utc};
 use ou_base_api::{AuthResolver, SubscriptionPlan};
@@ -653,6 +654,9 @@ pub struct PlatformDomainState {
     /// What this process keeps for some seconds of the status pages it reads, for all their
     /// readers; `None` where no server composed it, which reads a page anew for each.
     pub status_page_reads: Option<StatusPageReads>,
+    /// How many answers of Topology this process reads at a time, and the maps it keeps for a
+    /// minute for all who may see them.
+    pub(crate) topology_reads: Arc<TopologyReads>,
     /// The project's OneUptime AI, for the routes that ask it as the person waits (a check from
     /// a sentence, a security case's exposure write-up); `None` on a server without OneUptime AI,
     /// where they refuse as not served.
@@ -756,6 +760,7 @@ impl PlatformDomainState {
         let rl_store = Arc::new(InMemoryRateLimitStore::new());
         let concurrency = config.calendar_render_concurrency.max(1);
         let receiving_coverage = store.pg_pool().cloned().map(ReceivingCoverage::new);
+        let topology_reads = TopologyReads::over(store.pg_pool());
         let workspace_cache = Arc::new(LocalCacheBackend::new(4096));
         Self {
             config,
@@ -806,6 +811,7 @@ impl PlatformDomainState {
             import_query_converter: None,
             form_automations: Default::default(),
             status_page_reads: None,
+            topology_reads,
             project_llm: None,
             code_tasks: None,
             workspace_user_groups: None,

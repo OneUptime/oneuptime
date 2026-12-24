@@ -785,7 +785,7 @@ async fn a_pending_count_is_kept_and_answers_for_a_busy_work_lane() -> TestResul
     let cache: Arc<dyn ou_cache::CacheBackend> = Arc::new(ou_cache::LocalCacheBackend::new(100));
     let quick = ou_ingest::probe_scheduling::KeyedLimits {
         max_wait: std::time::Duration::from_millis(100),
-        ..ou_ingest::probe_scheduling::KeyedLimits::probe_scheduling(1)
+        ..ou_ingest::probe_scheduling::probe_scheduling_limits(1)
     };
     let state = api
         .state
@@ -795,7 +795,7 @@ async fn a_pending_count_is_kept_and_answers_for_a_busy_work_lane() -> TestResul
             quick,
             quick,
             quick,
-            ou_ingest::probe_scheduling::KeyedLimits::monitor_tests(1),
+            ou_ingest::probe_scheduling::monitor_test_lane_limits(1),
         ));
     let router = probe_ingest::router(state.clone());
     let key = Uuid::new_v4().to_string();
