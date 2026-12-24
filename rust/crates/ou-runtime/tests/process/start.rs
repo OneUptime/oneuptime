@@ -35,9 +35,7 @@ fn a_program_has_chosen_the_cryptography_of_its_tls_and_ends_on_a_panic() -> Tes
         let chosen = CryptoProvider::get_default().ok_or("nothing was chosen")?;
         // Only aws-lc-rs knows it.
         let p521 = SignatureScheme::ECDSA_NISTP521_SHA512;
-        let schemes = chosen
-            .signature_verification_algorithms
-            .supported_schemes();
+        let schemes = chosen.signature_verification_algorithms.supported_schemes();
         println!("takes P-521: {}", schemes.contains(&p521));
         let nothing: Vec<u8> = Vec::new();
         let _ = std::thread::spawn(move || nothing[0]).join();
