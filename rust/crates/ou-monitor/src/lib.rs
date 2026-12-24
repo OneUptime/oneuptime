@@ -61,6 +61,7 @@ pub mod monitor_keys;
 pub mod monitor_log;
 pub mod monitor_metrics;
 mod monitor_sweep;
+mod network_device_addresses;
 pub mod network_device_hydration;
 mod network_device_ping;
 pub mod network_device_stale;

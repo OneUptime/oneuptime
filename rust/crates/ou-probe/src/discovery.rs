@@ -22,8 +22,8 @@ use crate::config::ProbeConfig;
 use crate::monitors::dns_domain::{query_dns_wire, system_dns_servers, DnsWireError};
 use crate::monitors::snmp::{
     parse_snmp_v3_auth_protocol, parse_snmp_v3_priv_protocol, parse_snmp_v3_security_level,
-    poll_snmp_monitor, SnmpPollConfig, SnmpV3AuthProtocol, SnmpV3PollAuth, SnmpV3PrivProtocol,
-    SnmpVersion,
+    poll_snmp_monitor, read_scanned_hardware, ScannedHardware, SnmpPollConfig, SnmpV3AuthProtocol,
+    SnmpV3PollAuth, SnmpV3PrivProtocol, SnmpVersion,
 };
 use crate::unreadable;
 use crate::wire::SnmpSecurityLevel;
@@ -689,14 +689,8 @@ pub struct DiscoveredHost {
     pub snmp_reachable: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snmp_config_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub mac_address: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub serial_number: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub firmware_version: Option<String>,
+    #[serde(flatten)]
+    pub hardware: ScannedHardware,
 }
 
 impl DiscoveredHost {
@@ -715,10 +709,7 @@ impl DiscoveredHost {
             sys_up_time_seconds: None,
             snmp_reachable: false,
             snmp_config_id: None,
-            mac_address: None,
-            model: None,
-            serial_number: None,
-            firmware_version: None,
+            hardware: ScannedHardware::default(),
         }
     }
 
