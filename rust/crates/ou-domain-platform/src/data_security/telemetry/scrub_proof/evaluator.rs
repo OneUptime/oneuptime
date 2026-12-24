@@ -450,6 +450,7 @@ pub(super) fn empty_span(project_id: &str, owner_id: &str) -> SpanItemV3 {
         llm_team: None,
         llm_call_kind: String::new(),
         llm_issues: Vec::new(),
+        llm_failed_without_status: false,
         llm_user_message_preview: String::new(),
         retention_date: String::new(),
     }

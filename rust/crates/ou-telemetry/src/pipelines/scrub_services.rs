@@ -563,8 +563,7 @@ impl TraceScrubRuleService {
             .cloned()
             .unwrap_or_default();
         // The span's own attributes holding its session id or, on an AI call, its conversation
-        // id: what its columns keep (#8924). The conversation id column is read once the span is
-        // scrubbed, from what this keeps, so it is read here as it will be.
+        // id: what its columns keep (#8924).
         let conversation_id = if span.llm_conversation_id.is_empty() {
             llm_conversation_id_of(&span.attributes)
         } else {
@@ -777,6 +776,9 @@ impl TraceScrubRuleService {
 
         for (tok, addr) in recorded_addresses {
             sidecars.record_hashed_address(&span.project_id, &tok, &addr, now);
+        }
+        if span.is_llm_span && !counts.is_empty() {
+            copy_llm_identity(span);
         }
         if let Some(before_users) = user_before {
             if !counts.is_empty() {

@@ -2,8 +2,8 @@
 //! `TelemetrySourceMapService.resolveFramesForService`, #14251).
 //!
 //! Resolves minified JavaScript/TypeScript/symbol-mapped exception stack frames against
-//! uploaded source maps in PostgreSQL (`TelemetrySourceMap` + gzip-compressed
-//! `TelemetrySourceMapContent`), enforcing the per-request byte budget
+//! uploaded source maps in PostgreSQL (`TelemetrySourceMap` + `TelemetrySourceMapContent`,
+//! compressed with Brotli), enforcing the per-request byte budget
 //! (`SOURCE_MAP_MAX_BYTES_PER_RESOLVE`). Shared by the Dashboard's
 //! `POST /telemetry/exceptions/resolve-stack-trace` (`ou-analytics-api`, which also holds the
 //! caller to their `ExceptionItemV3` read scope) and what OneUptime AI and Code are told of an
@@ -11,11 +11,12 @@
 
 use chrono::{DateTime, Utc};
 use ou_config::EnvSource;
-use ou_db_ch::gzip_decompress_bounded;
+use ou_model_hooks::telemetry_source_map::inflate_source_map_brotli;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
+use thiserror::Error;
 use uuid::Uuid;
 
 /// Maximum stack frames accepted in a single resolve-stack-trace request
@@ -50,8 +51,6 @@ pub fn max_bytes_per_resolve_of(value: Option<&str>) -> usize {
         .unwrap_or(DEFAULT_MAX_BYTES_PER_RESOLVE)
 }
 
-/// Maximum source map uncompressed size in bytes (50 MiB).
-pub const MAX_SOURCE_MAP_SIZE_IN_BYTES: usize = 50 * 1024 * 1024;
 /// Lines of context shown on each side of the resolved line (`SNIPPET_CONTEXT_LINES`).
 const SNIPPET_CONTEXT_LINES: usize = 3;
 /// A line of a snippet longer than this is cut, and ends in `…` (`MAX_SNIPPET_LINE_LENGTH`): it
@@ -715,26 +714,49 @@ pub fn resolve_frames_with_maps(
 // PostgreSQL Source Map Loader (`TelemetrySourceMapService.resolveFramesForService`)
 // ============================================================================
 
-struct SourceMapRowMeta {
-    id: Uuid,
-    bundle_path: String,
-    normalized_path: String,
-    content_hash: Option<String>,
-    size_in_bytes: usize,
-    created_at_ms: i64,
+/// A source map as `TelemetrySourceMap` lists it: whose it is, and where its JSON is.
+#[derive(Debug, Clone)]
+pub struct StoredSourceMap {
+    /// Its row.
+    pub id: Uuid,
+    /// Its project.
+    pub project_id: Uuid,
+    /// The service it was uploaded for.
+    pub service_id: Uuid,
+    /// The release it was uploaded for.
+    pub service_version: String,
+    /// The bundle it is of.
+    pub bundle_path: String,
+    /// What its JSON is kept under, once for the service. None for a map uploaded before that,
+    /// whose row holds its JSON.
+    pub content_hash: Option<String>,
 }
 
-async fn load_source_map_content(
-    pool: &PgPool,
-    project_uuid: Uuid,
-    service_uuid: Uuid,
-    row: &SourceMapRowMeta,
-) -> Option<String> {
-    // 1. Content-addressed gzip store (`TelemetrySourceMapContent`, #12293).
-    if let Some(ref hash) = row.content_hash {
-        if !hash.is_empty() {
-            if let Ok(Some(c_row)) = sqlx::query(
-                r#"SELECT "compressedContent"
+/// Why a stored source map could not be read.
+#[derive(Debug, Error)]
+enum SourceMapReadError {
+    #[error(transparent)]
+    Database(#[from] sqlx::Error),
+    #[error(transparent)]
+    Compression(#[from] std::io::Error),
+    #[error("its JSON is not stored")]
+    NotStored,
+}
+
+impl StoredSourceMap {
+    /// The map's JSON. None when it cannot be read, which is logged with the bundle and the
+    /// release: the map was uploaded, and only the log says why its frames stay minified.
+    pub async fn read(&self, pool: &PgPool) -> Option<String> {
+        self.read_json(pool)
+            .await
+            .inspect_err(|err| self.say_it_cannot_be_read(&err.to_string()))
+            .ok()
+    }
+
+    async fn read_json(&self, pool: &PgPool) -> Result<String, SourceMapReadError> {
+        if let Some(hash) = self.content_hash.as_deref().filter(|hash| !hash.is_empty()) {
+            let kept: Option<(Vec<u8>, i32)> = sqlx::query_as(
+                r#"SELECT "compressedContent", "sizeInBytes"
                    FROM "TelemetrySourceMapContent"
                    WHERE "projectId" = $1
                      AND "serviceId" = $2
@@ -742,44 +764,52 @@ async fn load_source_map_content(
                      AND "deletedAt" IS NULL
                    LIMIT 1"#,
             )
-            .bind(project_uuid)
-            .bind(service_uuid)
+            .bind(self.project_id)
+            .bind(self.service_id)
             .bind(hash)
             .fetch_optional(pool)
-            .await
-            {
-                if let Ok(compressed) = c_row.try_get::<Vec<u8>, _>("compressedContent") {
-                    if let Ok(raw) =
-                        gzip_decompress_bounded(&compressed, MAX_SOURCE_MAP_SIZE_IN_BYTES)
-                    {
-                        if let Ok(text) = String::from_utf8(raw) {
-                            return Some(text);
-                        }
-                    }
-                }
+            .await?;
+            if let Some((compressed, size_in_bytes)) = kept {
+                let size = usize::try_from(size_in_bytes).unwrap_or_default();
+                // A map is up to 50 MB of JSON.
+                let inflated = tokio::task::spawn_blocking(move || {
+                    inflate_source_map_brotli(&compressed, size)
+                });
+                return Ok(inflated.await.map_err(std::io::Error::from)??);
             }
         }
+        let own: Option<Option<String>> = sqlx::query_scalar(
+            r#"SELECT content FROM "TelemetrySourceMap"
+               WHERE _id = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
+               LIMIT 1"#,
+        )
+        .bind(self.id)
+        .bind(self.project_id)
+        .fetch_optional(pool)
+        .await?;
+        own.flatten()
+            .filter(|content| !content.is_empty())
+            .ok_or(SourceMapReadError::NotStored)
     }
 
-    // 2. Fallback to inline `TelemetrySourceMap.content` column.
-    if let Ok(Some(inline_row)) = sqlx::query(
-        r#"SELECT content FROM "TelemetrySourceMap"
-           WHERE _id = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
-           LIMIT 1"#,
-    )
-    .bind(row.id)
-    .bind(project_uuid)
-    .fetch_optional(pool)
-    .await
-    {
-        if let Ok(Some(text)) = inline_row.try_get::<Option<String>, _>("content") {
-            if !text.is_empty() {
-                return Some(text);
-            }
-        }
+    fn say_it_cannot_be_read(&self, problem: &str) {
+        tracing::warn!(
+            project_id = %self.project_id,
+            service_id = %self.service_id,
+            service_version = self.service_version,
+            bundle_path = self.bundle_path,
+            error = problem,
+            "a stored source map cannot be read; the stack frames of its bundle stay minified"
+        );
     }
+}
 
-    None
+/// A map a resolve may read, with what it is chosen by.
+struct SourceMapRowMeta {
+    map: StoredSourceMap,
+    normalized_path: String,
+    size_in_bytes: usize,
+    created_at_ms: i64,
 }
 
 /// Resolves `frames` against uploaded source maps in PostgreSQL for
@@ -867,10 +897,15 @@ pub async fn resolve_frames_for_service(
             .map(|dt| dt.timestamp_millis())
             .unwrap_or(0);
         deduped.push(SourceMapRowMeta {
-            id,
-            bundle_path,
+            map: StoredSourceMap {
+                id,
+                project_id: project_uuid,
+                service_id: service_uuid,
+                service_version: service_version.to_string(),
+                bundle_path,
+                content_hash,
+            },
             normalized_path,
-            content_hash,
             size_in_bytes,
             created_at_ms,
         });
@@ -916,25 +951,26 @@ pub async fn resolve_frames_for_service(
 
     let mut parsed_maps: Vec<ParsedSourceMap> = Vec::with_capacity(selected.len());
     let mut by_hash_cache: HashMap<String, String> = HashMap::new();
-    for meta in selected {
-        let content_opt = if let Some(ref h) = meta.content_hash {
-            if let Some(cached) = by_hash_cache.get(h) {
-                Some(cached.clone())
-            } else {
-                let loaded = load_source_map_content(pool, project_uuid, service_uuid, meta).await;
-                if let Some(ref text) = loaded {
-                    by_hash_cache.insert(h.clone(), text.clone());
+    for SourceMapRowMeta { map, .. } in selected {
+        let kept = map
+            .content_hash
+            .as_ref()
+            .and_then(|hash| by_hash_cache.get(hash));
+        let content = match kept {
+            Some(content) => content.clone(),
+            None => {
+                let Some(content) = map.read(pool).await else {
+                    continue;
+                };
+                if let Some(hash) = &map.content_hash {
+                    by_hash_cache.insert(hash.clone(), content.clone());
                 }
-                loaded
+                content
             }
-        } else {
-            load_source_map_content(pool, project_uuid, service_uuid, meta).await
         };
-
-        if let Some(content) = content_opt {
-            if let Some(parsed) = parse_source_map(&meta.bundle_path, &content) {
-                parsed_maps.push(parsed);
-            }
+        match parse_source_map(&map.bundle_path, &content) {
+            Some(parsed) => parsed_maps.push(parsed),
+            None => map.say_it_cannot_be_read("its JSON is not a source map"),
         }
     }
 
@@ -952,9 +988,19 @@ pub async fn resolve_frames_for_service(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flate2::{write::GzEncoder, Compression};
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine as _;
     use serde_json::json;
-    use std::io::Write;
+
+    /// What Node's server stored for [`fixture_map`]: its JSON of 337 bytes, compressed by
+    /// `zlib.brotliCompress` as `SourceMapStorage.compress` asks for it (quality 5, text mode).
+    const STORED_BY_NODE: &str = concat!(
+        "G1ABAGRRt+stQay0yId3Qz95p97NccsdsF9d8L+kLXlMK04iSDThwMosW+fl7A1UL4WtQf6CfoXlAkNh",
+        "wxssITECTgzTms0XJCwBAzcSp4SlBCUHsZpsgCHl0Z9BwVCmdWFp2tMxQ3dcUpq8J0aWUULLwqIAK6lK",
+        "C24QhoPzytKiCq4i0kF5xG6IvjJH6PMDLimGNkgmZCwrZpKTfnl6Ckadb//5b+krmf9lLnP84HsfBJWT",
+        "MHH80pApOagybPCat/i6hCUwxjyB4VRg4kPEb4Fd7yJ2mHg7wR8="
+    );
+    const SIZE_STORED_BY_NODE: i32 = 337;
 
     /// Node's `FIXTURE_MAP`: a bundle `main.abc123.js` whose generated line 1 maps, by 0-based
     /// column, 0 to `greet` (line 1, column 16), 20 to `name` (line 2, column 8), 45 to
@@ -1385,7 +1431,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn resolve_frames_for_service_loads_gzip_and_inline_maps_and_enforces_budget(
+    async fn resolve_frames_for_service_loads_what_node_stored_and_enforces_budget(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let frames = vec![
             frame("https://app.example/assets/main.abc123.js", 1, Some(46)),
@@ -1431,15 +1477,12 @@ mod tests {
         assert_eq!(none_found.source_map_count, 0);
 
         let map_json = serde_json::to_string(&fixture_map())?;
-        let mut enc = GzEncoder::new(Vec::new(), Compression::default());
-        enc.write_all(map_json.as_bytes())?;
-        let gz_bytes = enc.finish()?;
 
         let mut tx = pool.begin().await?;
         sqlx::query("SET LOCAL session_replication_role = replica")
             .execute(&mut *tx)
             .await?;
-        // Content-addressed gzip map for main.abc123.js
+        // Content-addressed map for main.abc123.js
         sqlx::query(
             r#"INSERT INTO "TelemetrySourceMapContent"
                ("_id", "projectId", "serviceId", "contentHash", "compressedContent", "sizeInBytes", "version", "createdAt", "updatedAt")
@@ -1448,8 +1491,8 @@ mod tests {
         .bind(Uuid::new_v4())
         .bind(project_id)
         .bind(service_id)
-        .bind(&gz_bytes)
-        .bind(map_json.len() as i32)
+        .bind(STANDARD.decode(STORED_BY_NODE)?)
+        .bind(SIZE_STORED_BY_NODE)
         .execute(&mut *tx)
         .await?;
 
@@ -1489,7 +1532,7 @@ mod tests {
         .await?;
         tx.commit().await?;
 
-        // Budget allows both maps -> both frames resolve (gzip + inline!).
+        // Budget allows both maps -> both frames resolve (kept by hash + inline!).
         let full = resolve_frames_for_service(
             Some(&pool),
             &project_id.to_string(),
@@ -1501,6 +1544,10 @@ mod tests {
         .await;
         assert_eq!(full.source_map_count, 2);
         assert_eq!(full.resolved_count, 2);
+        assert_eq!(
+            full.frames[0].original_file_name.as_deref(),
+            Some("src/greet.ts")
+        );
         assert_eq!(full.source_maps_skipped_for_size, 0);
 
         // Tight budget skips second map after selecting the best match.

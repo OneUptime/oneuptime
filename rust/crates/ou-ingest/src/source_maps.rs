@@ -26,6 +26,7 @@ use ou_blob::{BlobError, BlobStore};
 use ou_db_pg::Slug;
 use ou_model_hooks::resource_feeds::write_discovered_line_in;
 use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
+use ou_model_hooks::telemetry_source_map::{compress_source_map_brotli, inflate_source_map_brotli};
 use ou_runtime::app_metrics::telemetry_ingest::IngestRoute;
 use ou_runtime::ingest_metrics::{ingest_metrics_middleware, route_ending, IngestRoutes};
 use parking_lot::RwLock;
@@ -33,7 +34,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
-use std::io::{Read as _, Write as _};
 use std::sync::Arc;
 use thiserror::Error;
 use uuid::Uuid;
@@ -109,47 +109,6 @@ pub fn source_map_content_blob_key(
     content_hash: &str,
 ) -> String {
     format!("source-maps/{project_id}/{service_id}/content/{content_hash}.map")
-}
-
-/// Brotli compression quality matching Node's `SOURCE_MAP_BROTLI_QUALITY`.
-pub const SOURCE_MAP_BROTLI_QUALITY: u32 = 5;
-
-/// Compresses source map JSON with Brotli quality 5 (matching Node's `SourceMapStorage.compress`).
-pub fn compress_source_map_brotli(content: &str) -> Result<Vec<u8>, std::io::Error> {
-    let mut out = Vec::with_capacity(content.len() / 4);
-    let mut writer = brotli::CompressorWriter::new(
-        &mut out,
-        4096,
-        SOURCE_MAP_BROTLI_QUALITY,
-        22, // default Brotli window bits (lgwin)
-    );
-    writer.write_all(content.as_bytes())?;
-    writer.flush()?;
-    drop(writer);
-    Ok(out)
-}
-
-/// Inflates Brotli-compressed source map JSON, enforcing the exact stored byte length
-/// (matching Node's `SourceMapStorage.inflate`).
-pub fn inflate_source_map_brotli(
-    compressed: &[u8],
-    expected_size_bytes: usize,
-) -> Result<String, std::io::Error> {
-    let limit = expected_size_bytes.saturating_add(1) as u64;
-    let mut decoder = brotli::Decompressor::new(compressed, 4096).take(limit);
-    let mut out = Vec::with_capacity(expected_size_bytes.min(1024 * 1024));
-    decoder.read_to_end(&mut out)?;
-    if out.len() != expected_size_bytes {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!(
-                "stored source map inflated to {} bytes, not the {} bytes it was stored with",
-                out.len(),
-                expected_size_bytes
-            ),
-        ));
-    }
-    String::from_utf8(out).map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))
 }
 
 /// Error returned by a [`SourceMapsStore`] backend.

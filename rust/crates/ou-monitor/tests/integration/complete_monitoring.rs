@@ -1405,8 +1405,8 @@ async fn telemetry_monitor_evaluator_live_clickhouse_and_worker_job() -> TestRes
         );
         span_ndjson.push('\n');
     }
-    // Add 2 LLM spans: 1 healthy, 1 with hallucination issue -> 50% bad AI answers.
-    for (idx, issues) in [(0u64, json!([])), (1u64, json!(["hallucination"]))] {
+    // Add 2 LLM spans: 1 healthy, 1 refused -> 50% bad AI answers.
+    for (idx, issues) in [(0u64, json!([])), (1u64, json!(["refused"]))] {
         span_ndjson.push_str(
             &json!({
                 "_id": Uuid::now_v7().to_string(),

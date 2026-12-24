@@ -226,7 +226,7 @@ pub(super) fn append_list_having(stmt: &mut Statement, filters: &ListFilters, in
 pub(super) fn build_list_statement(scope: &SpanScope<'_>, filters: &ListFilters) -> Statement {
     let issue_cols: String = ALL_ISSUES
         .iter()
-        .map(|&i| format!("{} AS {}", issue_count_sql(i), i.count_alias()))
+        .map(|&i| format!("{} AS {}", issue_count_sql(i), count_alias(i)))
         .collect::<Vec<_>>()
         .join(", ");
 
@@ -273,7 +273,7 @@ pub(super) fn build_list_statement(scope: &SpanScope<'_>, filters: &ListFilters)
 pub(super) fn build_summary_statement(scope: &SpanScope<'_>, filters: &ListFilters) -> Statement {
     let inner_issue_cols: String = ALL_ISSUES
         .iter()
-        .map(|&i| format!("{} AS inner_{}", issue_count_sql(i), i.count_alias()))
+        .map(|&i| format!("{} AS inner_{}", issue_count_sql(i), count_alias(i)))
         .collect::<Vec<_>>()
         .join(", ");
     let outer_issue_cols: String = ALL_ISSUES
@@ -281,8 +281,8 @@ pub(super) fn build_summary_statement(scope: &SpanScope<'_>, filters: &ListFilte
         .map(|&i| {
             format!(
                 "countIf(inner_{} > 0) AS {}Conversations",
-                i.count_alias(),
-                i.count_alias()
+                count_alias(i),
+                count_alias(i)
             )
         })
         .collect::<Vec<_>>()
@@ -587,7 +587,7 @@ pub(super) fn json_string_array(obj: &Map<String, Value>, key: &str) -> Vec<Stri
 pub(super) fn read_issue_columns(obj: &Map<String, Value>, suffix: &str) -> Map<String, Value> {
     let mut out = Map::new();
     for issue in ALL_ISSUES {
-        let col = format!("{}{suffix}", issue.count_alias());
+        let col = format!("{}{suffix}", count_alias(issue));
         let val = json_i64(obj, &col).max(0);
         out.insert(issue.as_str().to_string(), json!(val));
     }

@@ -15,9 +15,9 @@ testing = []
 [dependencies]
 async-trait.workspace = true
 base64.workspace = true
+brotli.workspace = true
 chrono.workspace = true
 data-encoding.workspace = true
-flate2.workspace = true
 fred.workspace = true
 hex.workspace = true
 ou-cache.workspace = true

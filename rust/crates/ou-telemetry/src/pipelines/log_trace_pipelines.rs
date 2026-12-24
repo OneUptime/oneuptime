@@ -1,6 +1,7 @@
 //! LogPipelineService and TracePipelineService processors.
 
 use super::*;
+use crate::llm_calls::{newest_question_of_row, with_final_status};
 
 // ============================================================================
 // 4. LogPipelineService (5 Processors)
@@ -872,19 +873,14 @@ pub struct TracePipeline {
 pub struct TracePipelineService;
 
 impl TracePipelineService {
-    /// Processes `span` through all trace pipelines sorted by `sort_order` ascending,
-    /// then recomputes `isEntrySpan`, `llmIssues`, and post-scrub `llmUserMessagePreview`.
+    /// Processes `span` through all trace pipelines sorted by `sort_order` ascending, then reads
+    /// off it as it will be stored: whether it is an entry span, and of an AI call whether it
+    /// failed and the preview of the person's question, which carries what scrub rules hid in it.
     pub fn process_span(
         span: &mut SpanItemV3,
         pipelines: &[TracePipeline],
         price_overrides: &[LlmModelPrice],
     ) {
-        // Ensure LLM fields are populated before pipeline filters evaluate when
-        // callers invoke `process_span` without a prior `enrich_span` pass.
-        if !pipelines.is_empty() && !span.is_llm_span && is_llm_span_attributes(&span.attributes) {
-            LlmModelPriceService::enrich_span(span, price_overrides);
-        }
-
         let mut ordered: Vec<&TracePipeline> = pipelines.iter().collect();
         ordered.sort_by_key(|p| p.sort_order);
 
@@ -900,8 +896,14 @@ impl TracePipelineService {
         span.attribute_keys = span.attributes.keys().cloned().collect();
         // Recompute entry span after any SpanKindRemapper change.
         span.is_entry_span = compute_is_entry_span(span.is_root_span, span.kind.as_deref());
-        // Extract/recompute all 17 LLM columns (including final statusCode -> llmIssues & post-scrub preview).
-        LlmModelPriceService::enrich_span(span, price_overrides);
+        if !span.is_llm_span {
+            // A pipeline can give a span the attributes that make it an AI call.
+            LlmModelPriceService::enrich_span(span, price_overrides);
+        }
+        if span.is_llm_span {
+            span.llm_issues = with_final_status(span);
+            span.llm_user_message_preview = newest_question_of_row(span);
+        }
     }
 
     pub(super) fn apply_processor(span: &mut SpanItemV3, proc: &TracePipelineProcessor) {

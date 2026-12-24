@@ -6,18 +6,15 @@
 //!   `serviceId`, enforces per-release source map count ceiling (`MAX_SOURCE_MAPS_PER_RELEASE`),
 //!   computes `sizeInBytes` and SHA-256 hex `contentHash`, and strips inline `content` from the
 //!   `TelemetrySourceMap` insert payload.
-//! - On create success: gzip-compresses `content` and upserts it into `"TelemetrySourceMapContent"`
-//!   (rolling back the created `TelemetrySourceMap` row if content storage fails), then re-attaches
-//!   `content` onto the returned row.
+//! - On create success: compresses `content` with Brotli and upserts it into
+//!   `"TelemetrySourceMapContent"` (rolling back the created `TelemetrySourceMap` row if content
+//!   storage fails), then re-attaches `content` onto the returned row.
 //! - On find success: when `content` was requested and inline `content` is absent/null, loads and
-//!   gunzips `"compressedContent"` from `"TelemetrySourceMapContent"`.
+//!   inflates `"compressedContent"` from `"TelemetrySourceMapContent"`.
 //! - On delete: cleans up unreferenced `"TelemetrySourceMapContent"` rows.
 
 use crate::js;
 use async_trait::async_trait;
-use flate2::read::GzDecoder;
-use flate2::write::GzEncoder;
-use flate2::Compression;
 use ou_db_pg::relation_id::read_consistent;
 use ou_db_pg::{
     CarryForward, CreateBy, DbError, DeleteBy, FindBy, HookContext, InteractionProps, ModelHooks,
@@ -26,7 +23,7 @@ use ou_db_pg::{
 use serde_json::{Map, Value};
 use sqlx::PgPool;
 use std::collections::BTreeSet;
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use uuid::Uuid;
 
 /// Hard size limit per source map matching Node's `MAX_SOURCE_MAP_SIZE_IN_BYTES`
@@ -134,23 +131,46 @@ fn sha256_hex(bytes: &[u8]) -> String {
     ou_crypto::sha256_hex(bytes)
 }
 
-fn gzip_compress(bytes: &[u8]) -> Result<Vec<u8>, DbError> {
-    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
-    encoder
-        .write_all(bytes)
-        .map_err(|e| DbError::Database(format!("Failed to compress source map content: {e}")))?;
-    encoder
-        .finish()
-        .map_err(|e| DbError::Database(format!("Failed to finalize source map gzip stream: {e}")))
+/// Brotli compression quality matching Node's `SOURCE_MAP_BROTLI_QUALITY`.
+const SOURCE_MAP_BROTLI_QUALITY: u32 = 5;
+
+/// Compresses source map JSON as `TelemetrySourceMapContent` keeps it (Node's
+/// `SourceMapStorage.compress`): with Brotli, whoever stores it.
+pub fn compress_source_map_brotli(content: &str) -> Result<Vec<u8>, io::Error> {
+    let mut out = Vec::with_capacity(content.len() / 4);
+    let mut writer = brotli::CompressorWriter::new(
+        &mut out,
+        4096,
+        SOURCE_MAP_BROTLI_QUALITY,
+        22, // default Brotli window bits (lgwin)
+    );
+    writer.write_all(content.as_bytes())?;
+    writer.flush()?;
+    drop(writer);
+    Ok(out)
 }
 
-fn gzip_decompress(compressed: &[u8]) -> Result<String, DbError> {
-    let mut decoder = GzDecoder::new(compressed);
-    let mut output = String::new();
-    decoder
-        .read_to_string(&mut output)
-        .map_err(|e| DbError::Database(format!("Failed to decompress source map content: {e}")))?;
-    Ok(output)
+/// Inflates Brotli-compressed source map JSON, enforcing the exact stored byte length
+/// (matching Node's `SourceMapStorage.inflate`).
+pub fn inflate_source_map_brotli(
+    compressed: &[u8],
+    expected_size_bytes: usize,
+) -> Result<String, io::Error> {
+    let limit = expected_size_bytes.saturating_add(1) as u64;
+    let mut decoder = brotli::Decompressor::new(compressed, 4096).take(limit);
+    let mut out = Vec::with_capacity(expected_size_bytes.min(1024 * 1024));
+    decoder.read_to_end(&mut out)?;
+    if out.len() != expected_size_bytes {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "stored source map inflated to {} bytes, not the {} bytes it was stored with",
+                out.len(),
+                expected_size_bytes
+            ),
+        ));
+    }
+    String::from_utf8(out).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
 }
 
 /// Validates Source Map v3 JSON structure: must be a JSON object with `version == 3` and
@@ -348,7 +368,9 @@ impl ModelHooks for TelemetrySourceMapHooks {
 
         if let Some(pool) = self.postgres.as_ref() {
             let store_result: Result<(), DbError> = async {
-                let compressed = gzip_compress(carry.content.as_bytes())?;
+                let compressed = compress_source_map_brotli(&carry.content).map_err(|e| {
+                    DbError::Database(format!("Failed to compress source map content: {e}"))
+                })?;
                 sqlx::query(
                     r#"
                     INSERT INTO "TelemetrySourceMapContent"
@@ -464,9 +486,9 @@ impl ModelHooks for TelemetrySourceMapHooks {
                             row.get("serviceId").and_then(Value::as_str),
                             row.get("contentHash").and_then(Value::as_str),
                         ) {
-                            let loaded: Option<(Vec<u8>,)> = sqlx::query_as(
+                            let loaded: Option<(Vec<u8>, i32)> = sqlx::query_as(
                                 r#"
-                                SELECT "compressedContent"
+                                SELECT "compressedContent", "sizeInBytes"
                                 FROM "TelemetrySourceMapContent"
                                 WHERE "projectId" = $1::uuid
                                   AND "serviceId" = $2::uuid
@@ -486,8 +508,14 @@ impl ModelHooks for TelemetrySourceMapHooks {
                                 ))
                             })?;
 
-                            if let Some((compressed,)) = loaded {
-                                let content = gzip_decompress(&compressed)?;
+                            if let Some((compressed, size_in_bytes)) = loaded {
+                                let size = usize::try_from(size_in_bytes).unwrap_or_default();
+                                let content = inflate_source_map_brotli(&compressed, size)
+                                    .map_err(|e| {
+                                        DbError::Database(format!(
+                                            "Failed to decompress source map content: {e}"
+                                        ))
+                                    })?;
                                 row.insert("content".to_string(), Value::String(content));
                             }
                         }
@@ -572,7 +600,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn source_map_validation_gzip_and_empty_cleanup_paths_work() -> Result<(), DbError> {
+    async fn source_map_validation_storage_and_empty_cleanup_paths_work() -> io::Result<()> {
         let hooks = TelemetrySourceMapHooks::new(None);
         hooks
             .cleanup_unreferenced_content(&[("p".to_string(), "s".to_string(), "h".to_string())])
@@ -582,12 +610,19 @@ mod tests {
         assert!(validate_source_map_v3("[]").is_err());
         assert!(validate_source_map_v3(r#"{"version":2,"mappings":""}"#).is_err());
         assert!(validate_source_map_v3(r#"{"version":3}"#).is_err());
-        validate_source_map_v3(r#"{"version":3,"mappings":"AAAA"}"#)?;
-        validate_source_map_v3(r#"{"version":3,"sections":[]}"#)?;
+        assert!(validate_source_map_v3(r#"{"version":3,"mappings":"AAAA"}"#).is_ok());
+        assert!(validate_source_map_v3(r#"{"version":3,"sections":[]}"#).is_ok());
 
-        let compressed = gzip_compress(b"hello sourcemap")?;
-        assert_eq!(gzip_decompress(&compressed)?, "hello sourcemap");
-        assert!(gzip_decompress(b"not-valid-gzip").is_err());
+        let content = r#"{"version":3,"mappings":"AAAA"}"#;
+        let compressed = compress_source_map_brotli(content)?;
+        assert_eq!(
+            inflate_source_map_brotli(&compressed, content.len())?,
+            content
+        );
+        for size in [0, content.len() - 1, content.len() + 1] {
+            assert!(inflate_source_map_brotli(&compressed, size).is_err());
+        }
+        assert!(inflate_source_map_brotli(content.as_bytes(), content.len()).is_err());
         assert_eq!(sha256_hex(b"abc").len(), 64);
         Ok(())
     }

@@ -13,6 +13,10 @@ mod parser;
 mod queries_handlers;
 mod transcript;
 
+pub use ou_telemetry::llm_calls::{
+    read_call_content, LlmAnswerIssue, LlmCallContent, LlmCallKind, LlmEvaluationResult,
+    LlmMessage, LlmMessagePart, LlmMessagePartType, LlmToolRun, LLM_MESSAGE_MAX_JSON_LENGTH,
+};
 pub use parser::*;
 pub use queries_handlers::*;
 pub use transcript::*;
@@ -29,6 +33,10 @@ pub(super) use chrono::{DateTime, Duration, SecondsFormat, TimeZone, Utc};
 pub(super) use ou_db_ch::{
     escape_ilike_pattern, format_clickhouse_datetime64, holds_scrub_hash_token,
     parse_datetime_value, ChParamType, ParamOptions, QuerySettings, Statement,
+};
+pub(super) use ou_telemetry::llm_calls::{
+    message_text, newest_question, normalize_messages, scalar_to_string,
+    LLM_COMPLETION_EVENT_NAMES, LLM_INFERENCE_DETAILS_EVENT_NAME, LLM_PROMPT_EVENT_NAMES,
 };
 pub(super) use serde::{Deserialize, Serialize};
 pub(super) use serde_json::{json, Map, Value};
@@ -58,10 +66,6 @@ pub const LLM_CONVERSATION_DEFAULT_LOOKBACK_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 pub const LLM_CONVERSATION_KEY_MAX_LENGTH: usize = 1024;
 /// Title line length for `LlmTranscript.title`.
 pub const LLM_TRANSCRIPT_TITLE_LENGTH: usize = 140;
-/// Preview length for `LlmSpan.toPreview` (used for log-event titles).
-pub const LLM_USER_MESSAGE_PREVIEW_LENGTH: usize = 300;
-/// Longest JSON string parsed by the message parser (4 MiB).
-pub const LLM_MESSAGE_MAX_JSON_LENGTH: usize = 4 * 1024 * 1024;
 /// How much of a message text deduplication fingerprints compare.
 pub(super) const FINGERPRINT_TEXT_LENGTH: usize = 2000;
 
@@ -101,18 +105,7 @@ pub(super) const REQUEST_PREFIX: &str = "t:";
 pub(super) const NANOS_PER_MILLI: u64 = 1_000_000;
 
 pub(super) const LLM_LOG_EVENT_NAME_ATTR: &str = "event.name";
-pub(super) const LLM_INFERENCE_DETAILS_EVENT_NAME: &str =
-    "gen_ai.client.inference.operation.details";
-pub(super) const LLM_EVALUATION_RESULT_EVENT_NAME: &str = "gen_ai.evaluation.result";
-pub(super) const LLM_EVENT_CONTENT_ATTR: &str = "gen_ai.event.content";
 
-pub(super) const LLM_PROMPT_EVENT_NAMES: &[&str] = &[
-    "gen_ai.system.message",
-    "gen_ai.user.message",
-    "gen_ai.assistant.message",
-    "gen_ai.tool.message",
-];
-pub(super) const LLM_COMPLETION_EVENT_NAMES: &[&str] = &["gen_ai.choice"];
 pub(super) const LLM_CONTENT_EVENT_NAMES: &[&str] = &[
     "gen_ai.system.message",
     "gen_ai.user.message",
@@ -127,41 +120,6 @@ pub(super) const LLM_INFERENCE_DETAILS_CONTENT_ATTRS: &[&str] = &[
     "gen_ai.input.messages",
     "gen_ai.output.messages",
     "gen_ai.system_instructions",
-];
-
-pub(super) const LLM_PROMPT_JSON_KEYS: &[&str] = &[
-    "gen_ai.input.messages",
-    "gen_ai.prompt",
-    "ai.prompt.messages",
-    "input.value",
-];
-pub(super) const LLM_COMPLETION_JSON_KEYS: &[&str] = &[
-    "gen_ai.output.messages",
-    "gen_ai.completion",
-    "ai.response.text",
-    "output.value",
-];
-pub(super) const LLM_SYSTEM_INSTRUCTIONS_KEYS: &[&str] = &["gen_ai.system_instructions"];
-pub(super) const LLM_FINISH_REASON_KEYS: &[&str] = &[
-    "gen_ai.response.finish_reasons",
-    "gen_ai.response.finish_reason",
-    "llm.response.finish_reason",
-    "ai.response.finishReason",
-];
-pub(super) const LLM_ERROR_TYPE_KEYS: &[&str] = &["error.type"];
-pub(super) const LLM_RESPONSE_TOOL_CALLS_KEYS: &[&str] = &["ai.response.toolCalls"];
-pub(super) const LLM_TOOL_NAME_KEYS: &[&str] =
-    &["gen_ai.tool.name", "tool.name", "ai.toolCall.name"];
-pub(super) const LLM_TOOL_CALL_ID_KEYS: &[&str] = &["gen_ai.tool.call.id", "ai.toolCall.id"];
-pub(super) const LLM_TOOL_CALL_ARGS_KEYS: &[&str] = &[
-    "gen_ai.tool.call.arguments",
-    "ai.toolCall.args",
-    "input.value",
-];
-pub(super) const LLM_TOOL_CALL_RESULT_KEYS: &[&str] = &[
-    "gen_ai.tool.call.result",
-    "ai.toolCall.result",
-    "output.value",
 ];
 
 // ============================================================================
@@ -233,84 +191,17 @@ pub(super) fn is_trace_id(value: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// Known AI answer issues (`LlmAnswerIssue` in display order).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum LlmAnswerIssue {
-    /// Call ended in error.
-    #[serde(rename = "failed")]
-    Failed,
-    /// Model refused or safety filter blocked.
-    #[serde(rename = "refused")]
-    Refused,
-    /// Hit token limit.
-    #[serde(rename = "cut_off")]
-    CutOff,
-    /// Successful answer with no text, tool call, or media.
-    #[serde(rename = "empty")]
-    Empty,
-    /// Evaluation marked answer bad.
-    #[serde(rename = "flagged")]
-    Flagged,
-}
+/// Every issue of an answer, in the order the page shows them.
+pub(super) const ALL_ISSUES: [LlmAnswerIssue; 5] = LlmAnswerIssue::ALL;
 
-pub(super) const ALL_ISSUES: [LlmAnswerIssue; 5] = [
-    LlmAnswerIssue::Failed,
-    LlmAnswerIssue::Refused,
-    LlmAnswerIssue::CutOff,
-    LlmAnswerIssue::Empty,
-    LlmAnswerIssue::Flagged,
-];
-
-impl LlmAnswerIssue {
-    /// Stored ClickHouse / wire string value.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Failed => "failed",
-            Self::Refused => "refused",
-            Self::CutOff => "cut_off",
-            Self::Empty => "empty",
-            Self::Flagged => "flagged",
-        }
-    }
-
-    /// ClickHouse SELECT alias base (`failedCount`, `refusedCount`, ...).
-    pub(super) const fn count_alias(self) -> &'static str {
-        match self {
-            Self::Failed => "failedCount",
-            Self::Refused => "refusedCount",
-            Self::CutOff => "cutOffCount",
-            Self::Empty => "emptyCount",
-            Self::Flagged => "flaggedCount",
-        }
-    }
-
-    /// Parses one wire value.
-    pub fn from_str_opt(raw: &str) -> Option<Self> {
-        match raw.trim() {
-            "failed" => Some(Self::Failed),
-            "refused" => Some(Self::Refused),
-            "cut_off" => Some(Self::CutOff),
-            "empty" => Some(Self::Empty),
-            "flagged" => Some(Self::Flagged),
-            _ => None,
-        }
-    }
-
-    /// Deduplicates and orders raw issue strings in canonical display order.
-    pub fn from_values(raw: Option<&Value>) -> Vec<Self> {
-        let Some(arr) = raw.and_then(Value::as_array) else {
-            return Vec::new();
-        };
-        let present: HashSet<Self> = arr
-            .iter()
-            .filter_map(Value::as_str)
-            .filter_map(Self::from_str_opt)
-            .collect();
-        ALL_ISSUES
-            .iter()
-            .copied()
-            .filter(|i| present.contains(i))
-            .collect()
+/// The column of a query that counts the calls with `issue`.
+pub(super) const fn count_alias(issue: LlmAnswerIssue) -> &'static str {
+    match issue {
+        LlmAnswerIssue::Failed => "failedCount",
+        LlmAnswerIssue::Refused => "refusedCount",
+        LlmAnswerIssue::CutOff => "cutOffCount",
+        LlmAnswerIssue::Empty => "emptyCount",
+        LlmAnswerIssue::Flagged => "flaggedCount",
     }
 }
 
@@ -353,75 +244,6 @@ impl LlmConversationSort {
     }
 }
 
-/// Classification of one AI span (`LlmCallKind`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum LlmCallKind {
-    /// Model response generation.
-    Answer,
-    /// Agent/chain/workflow wrapper.
-    Agent,
-    /// Tool execution.
-    Tool,
-    /// Embeddings.
-    Embedding,
-    /// Retrieval / rerank / vector search.
-    Retrieval,
-    /// Other GenAI span.
-    Other,
-}
-
-impl LlmCallKind {
-    /// Parses a stored `llmCallKind` column value.
-    pub fn from_stored(raw: &str) -> Option<Self> {
-        match raw.trim() {
-            "answer" => Some(Self::Answer),
-            "agent" => Some(Self::Agent),
-            "tool" => Some(Self::Tool),
-            "embedding" => Some(Self::Embedding),
-            "retrieval" => Some(Self::Retrieval),
-            "other" => Some(Self::Other),
-            _ => None,
-        }
-    }
-
-    /// Infers kind for pre-column rows (`LlmCallKindUtil.getKind`).
-    pub fn infer(operation: &str, model: &str, tool_name: &str, agent_name: &str) -> Self {
-        let op = operation.trim().to_ascii_lowercase();
-        match op.as_str() {
-            "chat" | "text_completion" | "generate_content" | "completion" | "llm"
-            | "completions" | "chat_completion" | "chat.completions" | "generate"
-            | "generation" | "responses" | "response" => return Self::Answer,
-            "execute_tool" | "tool" | "tool_call" | "function" | "function_call" => {
-                return Self::Tool
-            }
-            "invoke_agent" | "create_agent" | "invoke_workflow" | "plan" | "agent" | "chain"
-            | "workflow" | "task" => return Self::Agent,
-            "embeddings" | "embedding" | "embed" => return Self::Embedding,
-            "retrieval" | "search_memory" | "retriever" | "reranker" | "rerank" | "retrieve"
-            | "vector_search" => return Self::Retrieval,
-            _ => {}
-        }
-        if !op.is_empty() {
-            return if !tool_name.trim().is_empty() {
-                Self::Tool
-            } else {
-                Self::Other
-            };
-        }
-        if !tool_name.trim().is_empty() {
-            return Self::Tool;
-        }
-        if !model.trim().is_empty() {
-            return Self::Answer;
-        }
-        if !agent_name.trim().is_empty() {
-            return Self::Agent;
-        }
-        Self::Other
-    }
-}
-
 /// Whether GenAI log events were read for a conversation view (`LlmLogEventsRead`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LlmLogEventsRead {
@@ -437,174 +259,6 @@ pub enum LlmLogEventsRead {
     /// Log read query failed / timed out.
     #[serde(rename = "failed")]
     Failed,
-}
-
-/// One evaluation result attached to an answer span (`LlmEvaluationResult`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LlmEvaluationResult {
-    /// Evaluation name.
-    pub name: String,
-    /// Score label.
-    pub label: String,
-    /// Numeric score, when finite.
-    pub score: Option<f64>,
-    /// Optional explanation.
-    pub explanation: String,
-}
-
-/// Part kind in a normalized message (`LlmMessagePartType`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum LlmMessagePartType {
-    /// Plain text.
-    #[serde(rename = "text")]
-    Text,
-    /// Model reasoning / thinking.
-    #[serde(rename = "reasoning")]
-    Reasoning,
-    /// Tool invocation requested by model.
-    #[serde(rename = "tool_call")]
-    ToolCall,
-    /// Tool execution output returned to model.
-    #[serde(rename = "tool_result")]
-    ToolResult,
-    /// Media attachment (image/audio/video/file).
-    #[serde(rename = "media")]
-    Media,
-    /// Provider refusal content.
-    #[serde(rename = "refusal")]
-    Refusal,
-    /// Unrecognized structured part rendered as JSON.
-    #[serde(rename = "other")]
-    Other,
-}
-
-/// One normalized message part (`LlmMessagePart`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LlmMessagePart {
-    /// Part type discriminator.
-    #[serde(rename = "type")]
-    pub part_type: LlmMessagePartType,
-    /// Text, reasoning, refusal, tool result, or description.
-    pub text: String,
-    /// Tool call identifier.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tool_call_id: Option<String>,
-    /// Tool name.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tool_name: Option<String>,
-    /// Tool call arguments (pretty JSON when structured).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub arguments: Option<String>,
-    /// Media modality (`image`, `audio`, `video`, `file`, ...).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub modality: Option<String>,
-    /// Media MIME type.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub mime_type: Option<String>,
-    /// External URI or provider file id (inline `data:` URIs stripped).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub uri: Option<String>,
-}
-
-impl LlmMessagePart {
-    pub(super) fn text(text: impl Into<String>) -> Self {
-        Self {
-            part_type: LlmMessagePartType::Text,
-            text: text.into(),
-            tool_call_id: None,
-            tool_name: None,
-            arguments: None,
-            modality: None,
-            mime_type: None,
-            uri: None,
-        }
-    }
-
-    pub(super) fn reasoning(text: impl Into<String>) -> Self {
-        Self {
-            part_type: LlmMessagePartType::Reasoning,
-            text: text.into(),
-            tool_call_id: None,
-            tool_name: None,
-            arguments: None,
-            modality: None,
-            mime_type: None,
-            uri: None,
-        }
-    }
-
-    pub(super) fn refusal(text: impl Into<String>) -> Self {
-        Self {
-            part_type: LlmMessagePartType::Refusal,
-            text: text.into(),
-            tool_call_id: None,
-            tool_name: None,
-            arguments: None,
-            modality: None,
-            mime_type: None,
-            uri: None,
-        }
-    }
-
-    pub(super) fn other(text: impl Into<String>) -> Self {
-        Self {
-            part_type: LlmMessagePartType::Other,
-            text: text.into(),
-            tool_call_id: None,
-            tool_name: None,
-            arguments: None,
-            modality: None,
-            mime_type: None,
-            uri: None,
-        }
-    }
-}
-
-/// One normalized prompt/completion message (`LlmMessage`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LlmMessage {
-    /// Normalized role (`system`, `user`, `assistant`, `tool`, ...).
-    pub role: String,
-    /// Optional participant name.
-    pub name: String,
-    /// Ordered parts of this message.
-    pub parts: Vec<LlmMessagePart>,
-    /// Lowercased finish reason, when present.
-    pub finish_reason: String,
-}
-
-/// Structured tool run info on an `execute_tool` span (`LlmToolRun`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LlmToolRun {
-    /// Tool call ID.
-    pub id: String,
-    /// Tool name.
-    pub name: String,
-    /// Tool input arguments.
-    pub arguments: String,
-    /// Tool output result.
-    pub result: String,
-}
-
-/// Parsed prompt, answer, tool, and evaluation content of one LLM call (`LlmCallContent`).
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct LlmCallContent {
-    /// System prompt sent outside chat history.
-    pub system_instructions: String,
-    /// Input messages sent to the model.
-    pub input: Vec<LlmMessage>,
-    /// Output choices returned by the model.
-    pub output: Vec<LlmMessage>,
-    /// Lowercased deduplicated finish reasons.
-    pub finish_reasons: Vec<String>,
-    /// Tool invocation details for `execute_tool` spans.
-    pub tool: Option<LlmToolRun>,
-    /// Evaluation results attached as span events.
-    pub evaluations: Vec<LlmEvaluationResult>,
-    /// `error.type` attribute value.
-    pub error_type: String,
 }
 
 /// Normalized call passed into the transcript builder (`LlmConversationCall`).

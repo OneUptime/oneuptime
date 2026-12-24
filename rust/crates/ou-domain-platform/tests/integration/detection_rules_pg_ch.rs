@@ -38,11 +38,11 @@ async fn fresh_clickhouse() -> TestResult<Option<(TestClickHouseDatabase, ClickH
     Ok(fresh_clickhouse_tables(&["SecurityEventItemV1", "ThreatIntelIndicatorItemV1"]).await?)
 }
 
-struct Seeded {
-    project_id: Uuid,
+pub(crate) struct Seeded {
+    pub(crate) project_id: Uuid,
 }
 
-async fn seed_project(pool: &PgPool) -> TestResult<Seeded> {
+pub(crate) async fn seed_project(pool: &PgPool) -> TestResult<Seeded> {
     let project_id = Uuid::new_v4();
     let p = project_id;
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
@@ -75,7 +75,7 @@ async fn seed_project(pool: &PgPool) -> TestResult<Seeded> {
     Ok(Seeded { project_id })
 }
 
-fn hooked_service(pool: &PgPool) -> TestResult<Arc<PgService>> {
+pub(crate) fn hooked_service(pool: &PgPool) -> TestResult<Arc<PgService>> {
     let mut hooks = PgHookRegistry::new();
     register_model_hooks(
         &mut hooks,

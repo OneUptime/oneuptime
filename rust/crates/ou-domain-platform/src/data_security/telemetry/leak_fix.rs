@@ -39,10 +39,10 @@ use crate::data_security::telemetry_scrub_target::scrub_target;
 use chrono::{DateTime, Duration, Utc};
 use ou_ai::code_task::{CodeTaskApiState, ResolvableRepository};
 use ou_database_agent::js::is_js_uuid;
-use ou_db_ch::{gzip_decompress_bounded, ClickHouseClient};
+use ou_db_ch::ClickHouseClient;
 use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
 use ou_model_hooks::DashboardUrl;
-use ou_telemetry::source_maps::{clean_source_path, MAX_SOURCE_MAP_SIZE_IN_BYTES};
+use ou_telemetry::source_maps::{clean_source_path, StoredSourceMap};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
@@ -488,7 +488,7 @@ async fn read_leaks_of_stores(
 
 async fn read_source_map_files(pool: &PgPool, project_id: Uuid, service_id: Uuid) -> Vec<String> {
     let Ok(listed) = sqlx::query(
-        r#"SELECT "_id", "serviceVersion", "contentHash", "sizeInBytes"
+        r#"SELECT "_id", "serviceVersion", "bundlePath", "contentHash", "sizeInBytes"
            FROM "TelemetrySourceMap"
            WHERE "projectId" = $1 AND "serviceId" = $2 AND "deletedAt" IS NULL
            ORDER BY "createdAt" DESC
@@ -514,7 +514,7 @@ async fn read_source_map_files(pool: &PgPool, project_id: Uuid, service_id: Uuid
             continue;
         }
         let size = row
-            .try_get::<Option<i64>, _>("sizeInBytes")
+            .try_get::<Option<i32>, _>("sizeInBytes")
             .ok()
             .flatten()
             .and_then(|n| usize::try_from(n).ok())
@@ -525,52 +525,19 @@ async fn read_source_map_files(pool: &PgPool, project_id: Uuid, service_id: Uuid
         let Ok(map_id) = row.try_get::<Uuid, _>("_id") else {
             continue;
         };
-        let content_hash: Option<String> = row.try_get("contentHash").ok().flatten();
-
-        let mut content: Option<String> = None;
-        if let Some(hash) = content_hash.as_deref().filter(|s| !s.is_empty()) {
-            if let Ok(Some(c_row)) = sqlx::query(
-                r#"SELECT "compressedContent"
-                   FROM "TelemetrySourceMapContent"
-                   WHERE "projectId" = $1 AND "serviceId" = $2 AND "contentHash" = $3 AND "deletedAt" IS NULL
-                   LIMIT 1"#,
-            )
-            .bind(project_id)
-            .bind(service_id)
-            .bind(hash)
-            .fetch_optional(pool)
-            .await
-            {
-                if let Ok(compressed) = c_row.try_get::<Vec<u8>, _>("compressedContent") {
-                    if let Ok(raw) =
-                        gzip_decompress_bounded(&compressed, MAX_SOURCE_MAP_SIZE_IN_BYTES)
-                    {
-                        content = String::from_utf8(raw).ok();
-                    }
-                }
-            }
-        }
-        if content.is_none() {
-            if let Ok(Some(inline)) = sqlx::query(
-                r#"SELECT "content" FROM "TelemetrySourceMap"
-                   WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL LIMIT 1"#,
-            )
-            .bind(map_id)
-            .bind(project_id)
-            .fetch_optional(pool)
-            .await
-            {
-                content = inline
-                    .try_get::<Option<String>, _>("content")
-                    .ok()
-                    .flatten();
-            }
-        }
+        let map = StoredSourceMap {
+            id: map_id,
+            project_id,
+            service_id,
+            service_version: ver.unwrap_or_default(),
+            bundle_path: row.try_get("bundlePath").unwrap_or_default(),
+            content_hash: row.try_get("contentHash").ok().flatten(),
+        };
 
         bytes = bytes.saturating_add(size);
         read += 1;
-        if let Some(text) = content.as_deref() {
-            for file in read_source_map_sources(text) {
+        if let Some(text) = map.read(pool).await {
+            for file in read_source_map_sources(&text) {
                 if !files.contains(&file) && files.len() < MAX_SOURCE_MAP_FILES {
                     files.push(file);
                 }
@@ -1549,6 +1516,7 @@ pub async fn run_for_issue(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_model_hooks::telemetry_source_map::compress_source_map_brotli;
 
     #[test]
     fn reads_clean_source_map_sources_ignoring_dependencies_and_webpack() {
@@ -1567,5 +1535,60 @@ mod tests {
             files,
             vec!["src/pages/checkout.tsx", "src/lib/telemetry.ts"]
         );
+    }
+
+    /// The files of the newest release, from its newest maps that together are not larger than
+    /// [`MAX_SOURCE_MAP_BYTES_READ`].
+    #[tokio::test]
+    async fn an_applications_files_are_read_from_its_newest_stored_maps(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let (project, service) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut tx = pool.begin().await?;
+        sqlx::query("SET LOCAL session_replication_role = replica")
+            .execute(&mut *tx)
+            .await?;
+        let whole_budget = i32::try_from(MAX_SOURCE_MAP_BYTES_READ)?;
+        for (minutes_ago, release, file, size) in [
+            (1, "2.0.0", "src/pay.ts", None),
+            (2, "2.0.0", "src/too-large.ts", Some(whole_budget)),
+            (3, "2.0.0", "src/cart.ts", None),
+            (4, "1.0.0", "src/old.ts", None),
+        ] {
+            let map = json!({ "version": 3, "sources": [file], "mappings": "" }).to_string();
+            let size_in_bytes = i32::try_from(map.len())?;
+            sqlx::query(
+                r#"INSERT INTO "TelemetrySourceMapContent" ("_id", "version", "projectId",
+                       "serviceId", "contentHash", "sizeInBytes", "compressedContent")
+                   VALUES ($1, 1, $2, $3, $4, $5, $6)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(project)
+            .bind(service)
+            .bind(file)
+            .bind(size_in_bytes)
+            .bind(compress_source_map_brotli(&map)?)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query(
+                r#"INSERT INTO "TelemetrySourceMap" ("_id", "version", "projectId", "serviceId",
+                       "serviceVersion", "bundlePath", "contentHash", "sizeInBytes", "createdAt")
+                   VALUES ($1, 1, $2, $3, $4, $5, $5, $6, now() - make_interval(mins => $7))"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(project)
+            .bind(service)
+            .bind(release)
+            .bind(file)
+            .bind(size.unwrap_or(size_in_bytes))
+            .bind(minutes_ago)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+
+        let files = read_source_map_files(&pool, project, service).await;
+        assert_eq!(files, ["src/pay.ts", "src/cart.ts"]);
+        Ok(())
     }
 }

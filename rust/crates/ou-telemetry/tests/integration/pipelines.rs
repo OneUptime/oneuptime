@@ -133,6 +133,7 @@ pub(crate) fn make_span(name: &str, kind: &str, attrs: &[(&str, &str)]) -> SpanI
         llm_team: None,
         llm_call_kind: String::new(),
         llm_issues: Vec::new(),
+        llm_failed_without_status: false,
         llm_user_message_preview: String::new(),
         retention_date: "2026-01-16 00:00:00".to_string(),
     }
@@ -1098,6 +1099,10 @@ fn llm_model_price_catalog_overrides_and_17_genai_columns() -> TestResult {
     assert_eq!(span.llm_user_id.as_deref(), Some("staff-7"));
     assert_eq!(span.llm_user_email.as_deref(), Some("staff@acme.test"));
     assert_eq!(span.llm_team.as_deref(), Some("platform"));
+    // A chat is an answer, whichever agent and tool it names.
+    assert_eq!(span.llm_call_kind, "answer");
+    // The question is read off the row as it is stored, after scrub rules and pipelines.
+    TracePipelineService::process_span(&mut span, &[], &[]);
     assert_eq!(span.llm_user_message_preview, "How do I configure OTLP?");
 
     // Claude Code traces beta bare usage keys + Claude Opus 4.8 pricing (Telemetry.spec.ts:299).
@@ -1124,7 +1129,7 @@ fn llm_model_price_catalog_overrides_and_17_genai_columns() -> TestResult {
         cc_span.llm_cost
     );
 
-    // Structured gen_ai.input.messages JSON extracts plain first user text into llmUserMessagePreview.
+    // The newest question in the JSON of gen_ai.input.messages is the call's preview.
     let mut conv_span = make_span(
         "chat e2e-model",
         "SPAN_KIND_CLIENT",
@@ -1134,15 +1139,13 @@ fn llm_model_price_catalog_overrides_and_17_genai_columns() -> TestResult {
             ("gen_ai.conversation.id", "e2e-chat-1"),
             (
                 "gen_ai.input.messages",
-                r#"[{"role":"system","parts":[{"type":"text","content":"Be brief."}]},{"role":"user","parts":[{"type":"text","content":"Where should I travel in May?"}]}]"#,
+                r#"[{"role":"system","parts":[{"type":"text","content":"Be brief."}]},{"role":"user","parts":[{"type":"text","content":"Where should I travel in May?"}]},{"role":"assistant","parts":[{"type":"text","content":"To the coast."}]},{"role":"user","parts":[{"type":"text","content":"And in June?"}]}]"#,
             ),
         ],
     );
     LlmModelPriceService::enrich_span(&mut conv_span, &[]);
-    assert_eq!(
-        conv_span.llm_user_message_preview,
-        "Where should I travel in May?"
-    );
+    TracePipelineService::process_span(&mut conv_span, &[], &[]);
+    assert_eq!(conv_span.llm_user_message_preview, "And in June?");
 
     // Span with only downstream `gen_ai.user` / `llm.user` / `end_user_id` must NOT populate `llm_user_id`
     let mut span_no_staff = make_span(
@@ -1612,7 +1615,7 @@ fn pipelines_deep_edge_cases_filters_scrub_grok_kv_metrics_and_llm() -> TestResu
         None
     );
 
-    // Azure endpoint detection, embeddings call kind, truncated finish reason, JSON input.messages >300 chars
+    // Azure endpoint detection, embeddings call kind, a preview of 300 characters
     let long_prompt = "z".repeat(400);
     let input_msgs = json!([
         {"role": "system", "content": "sys"},
@@ -1635,13 +1638,15 @@ fn pipelines_deep_edge_cases_filters_scrub_grok_kv_metrics_and_llm() -> TestResu
     LlmModelPriceService::enrich_span(&mut az_llm, &[]);
     assert_eq!(az_llm.llm_system.as_deref(), Some("azure.ai.openai"));
     assert_eq!(az_llm.llm_call_kind, "embedding");
-    assert!(az_llm.llm_issues.iter().any(|i| i == "truncated"));
+    // An embedding gives no answer that could be cut off.
+    assert!(az_llm.llm_issues.is_empty());
+    TracePipelineService::process_span(&mut az_llm, &[], &[]);
     assert_eq!(az_llm.llm_user_message_preview.len(), 300);
 
     // Bedrock / Vertex provider aliases & tool/agent call kinds
-    for (prov, op, expected_prov) in [
-        ("bedrock", "execute_tool", "aws.bedrock"),
-        ("vertex_ai", "invoke_agent", "gcp.vertex_ai"),
+    for (prov, op, expected_prov, kind) in [
+        ("bedrock", "execute_tool", "aws.bedrock", "tool"),
+        ("vertex_ai", "invoke_agent", "gcp.vertex_ai", "agent"),
     ] {
         let mut s = make_span(
             "ai",
@@ -1654,6 +1659,7 @@ fn pipelines_deep_edge_cases_filters_scrub_grok_kv_metrics_and_llm() -> TestResu
         );
         LlmModelPriceService::enrich_span(&mut s, &[]);
         assert_eq!(s.llm_system.as_deref(), Some(expected_prov));
+        assert_eq!(s.llm_call_kind, kind);
     }
 
     Ok(())
@@ -1884,7 +1890,7 @@ async fn pipelines_cache_debug_error_and_remaining_processor_branches() -> TestR
         "SPAN_KIND_CLIENT",
         &[
             ("gen_ai.system", "azure_openai"),
-            ("gen_ai.operation.name", "retrieve_documents"),
+            ("gen_ai.operation.name", "retrieval"),
             ("gen_ai.usage.cost", "0.42"),
         ],
     );
@@ -1893,16 +1899,19 @@ async fn pipelines_cache_debug_error_and_remaining_processor_branches() -> TestR
     assert_eq!(sp_ret.llm_call_kind, "retrieval");
     assert!((sp_ret.llm_cost - 0.42).abs() < 1e-9);
 
-    let mut sp_other = make_span(
-        "misc",
-        "SPAN_KIND_CLIENT",
-        &[
-            ("gen_ai.system", "custom-ai"),
-            ("gen_ai.operation.name", "ping"),
-        ],
-    );
-    LlmModelPriceService::enrich_span(&mut sp_other, &[]);
-    assert_eq!(sp_other.llm_call_kind, "other");
+    // An operation nobody knows is none of the kinds, whatever it sounds like.
+    for operation in ["ping", "retrieve_documents"] {
+        let mut sp_other = make_span(
+            "misc",
+            "SPAN_KIND_CLIENT",
+            &[
+                ("gen_ai.system", "custom-ai"),
+                ("gen_ai.operation.name", operation),
+            ],
+        );
+        LlmModelPriceService::enrich_span(&mut sp_other, &[]);
+        assert_eq!(sp_other.llm_call_kind, "other");
+    }
 
     Ok(())
 }
@@ -5489,6 +5498,7 @@ fn a4_t4_03_row_field_lookup_exposes_all_log_span_and_llm_fields() {
     span.trace_state = Some("vendor=1".into());
     span.status_code = Some(2);
     LlmModelPriceService::enrich_span(&mut span, &[]);
+    TracePipelineService::process_span(&mut span, &[], &[]);
 
     assert_eq!(span.get_field("projectId"), "proj-42");
     assert_eq!(span.get_field("primaryEntityId"), "svc-ai");

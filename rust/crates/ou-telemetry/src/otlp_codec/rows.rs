@@ -259,6 +259,10 @@ pub struct SpanItemV3 {
     pub llm_call_kind: String,
     /// Answer quality / failure issue tags (`["failed"]`, `["empty"]`, ...).
     pub llm_issues: Vec<String>,
+    /// Whether the call says it failed whatever its status says, which a pipeline can change
+    /// after the call was judged. No column.
+    #[serde(skip)]
+    pub llm_failed_without_status: bool,
     /// Post-scrub user message preview (max 300 chars).
     pub llm_user_message_preview: String,
     /// TTL retention expiration timestamp.
@@ -603,13 +607,17 @@ fn insert_flattened_any_value(
     const MAX_FLATTEN_DEPTH: usize = 8;
     if let AnyValue::KvList(entries) = value {
         // Keep GenAI structured message lists as JSON text so scrub rules & conversation readers reach them.
+        // A map numbered as a list is not one: its messages are read under `gen_ai.prompt.0.role`.
         let bare_key = key
             .strip_prefix("resource.")
             .or_else(|| key.strip_prefix("scope."))
             .unwrap_or(&key);
+        let is_numbered = entries
+            .iter()
+            .all(|entry| entry.key.bytes().all(|byte| byte.is_ascii_digit()));
         if depth < MAX_FLATTEN_DEPTH
             && !entries.is_empty()
-            && !crate::special_logs::is_genai_json_text_attribute(bare_key)
+            && (is_numbered || !crate::special_logs::is_genai_json_text_attribute(bare_key))
         {
             for child in entries {
                 if child.key.is_empty() {
@@ -940,8 +948,19 @@ pub fn span_to_row(
         llm_team: None,
         llm_call_kind: String::new(),
         llm_issues: Vec::new(),
+        llm_failed_without_status: false,
         llm_user_message_preview: String::new(),
         retention_date: format_retention_date(ctx.now, ctx.retention_days),
+    }
+}
+
+/// When a data point was read, in nanoseconds: when it arrived, for a point that does not say
+/// (Node's `safeParseUnixNano`). The row's `time` says the same.
+fn point_time(time_unix_nano: u64, ctx: &RowMaterializeContext) -> u64 {
+    if time_unix_nano > 0 {
+        time_unix_nano
+    } else {
+        ctx.now.timestamp_nanos_opt().unwrap_or(0) as u64
     }
 }
 
@@ -978,7 +997,7 @@ pub fn metric_to_rows(
                     time: format_ch_datetime64(dp.time_unix_nano, ctx.now),
                     start_time: (dp.start_time_unix_nano > 0)
                         .then(|| format_ch_datetime64(dp.start_time_unix_nano, ctx.now)),
-                    time_unix_nano: dp.time_unix_nano,
+                    time_unix_nano: point_time(dp.time_unix_nano, ctx),
                     start_time_unix_nano: (dp.start_time_unix_nano > 0)
                         .then_some(dp.start_time_unix_nano),
                     attributes: attrs,
@@ -1035,7 +1054,7 @@ pub fn metric_to_rows(
                     time: format_ch_datetime64(dp.time_unix_nano, ctx.now),
                     start_time: (dp.start_time_unix_nano > 0)
                         .then(|| format_ch_datetime64(dp.start_time_unix_nano, ctx.now)),
-                    time_unix_nano: dp.time_unix_nano,
+                    time_unix_nano: point_time(dp.time_unix_nano, ctx),
                     start_time_unix_nano: (dp.start_time_unix_nano > 0)
                         .then_some(dp.start_time_unix_nano),
                     attributes: attrs,
@@ -1091,7 +1110,7 @@ pub fn metric_to_rows(
                     time: format_ch_datetime64(dp.time_unix_nano, ctx.now),
                     start_time: (dp.start_time_unix_nano > 0)
                         .then(|| format_ch_datetime64(dp.start_time_unix_nano, ctx.now)),
-                    time_unix_nano: dp.time_unix_nano,
+                    time_unix_nano: point_time(dp.time_unix_nano, ctx),
                     start_time_unix_nano: (dp.start_time_unix_nano > 0)
                         .then_some(dp.start_time_unix_nano),
                     attributes: attrs,
@@ -1152,7 +1171,7 @@ pub fn metric_to_rows(
                     time: format_ch_datetime64(dp.time_unix_nano, ctx.now),
                     start_time: (dp.start_time_unix_nano > 0)
                         .then(|| format_ch_datetime64(dp.start_time_unix_nano, ctx.now)),
-                    time_unix_nano: dp.time_unix_nano,
+                    time_unix_nano: point_time(dp.time_unix_nano, ctx),
                     start_time_unix_nano: (dp.start_time_unix_nano > 0)
                         .then_some(dp.start_time_unix_nano),
                     attributes: attrs,
@@ -1223,17 +1242,22 @@ fn append_summary_metric_rows(
         let mut attrs = flatten_attributes(resource, scope, &dp.attributes);
         merge_resource_stamps(&mut attrs, &ctx.resource_stamps);
         let attr_keys = attrs.keys().cloned().collect();
-        let mut quantiles = Vec::with_capacity(dp.quantile_values.len());
-        let mut values = Vec::with_capacity(if stale { 0 } else { dp.quantile_values.len() });
-        for qv in &dp.quantile_values {
-            if !qv.quantile.is_finite() {
-                continue;
-            }
-            if stale {
-                quantiles.push(qv.quantile);
-            } else if qv.value.is_finite() {
-                quantiles.push(qv.quantile);
-                values.push(qv.value);
+        let of_a_quantile = dp
+            .quantile_values
+            .iter()
+            .filter(|qv| qv.quantile.is_finite());
+        let (mut quantiles, mut values): (Vec<f64>, Vec<f64>) = of_a_quantile
+            .clone()
+            .filter(|qv| qv.value.is_finite())
+            .map(|qv| (qv.quantile, qv.value))
+            .unzip();
+        if stale {
+            // Every quantile names a series the marker ends, whatever its value.
+            values.clear();
+            for qv in of_a_quantile {
+                if !quantiles.contains(&qv.quantile) {
+                    quantiles.push(qv.quantile);
+                }
             }
         }
         rows.push(MetricItemV3 {
@@ -1248,7 +1272,7 @@ fn append_summary_metric_rows(
             time: format_ch_datetime64(dp.time_unix_nano, ctx.now),
             start_time: (dp.start_time_unix_nano > 0)
                 .then(|| format_ch_datetime64(dp.start_time_unix_nano, ctx.now)),
-            time_unix_nano: dp.time_unix_nano,
+            time_unix_nano: point_time(dp.time_unix_nano, ctx),
             start_time_unix_nano: (dp.start_time_unix_nano > 0).then_some(dp.start_time_unix_nano),
             attributes: attrs,
             attribute_keys: attr_keys,

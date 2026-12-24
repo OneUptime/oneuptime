@@ -8,7 +8,7 @@ use axum::http::StatusCode;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_data_classifier::content_fields::FindingSampleRecord;
 use ou_db_ch::statement::{format_clickhouse_datetime, format_clickhouse_datetime64};
-use ou_db_ch::{gzip_compress, ClickHouseClient};
+use ou_db_ch::ClickHouseClient;
 use ou_db_pg::InteractionProps;
 use ou_domain_core::metric_readers::MetricNameReference;
 use ou_domain_platform::data_security::checks::{
@@ -64,6 +64,7 @@ use ou_domain_platform::data_security::telemetry::scrub_proof::{
 use ou_domain_platform::data_security::telemetry_scrub_target::{
     scrub_target, ScrubRuleSignal, ScrubTarget, ScrubbedField, METRIC_NAME_LOCATION,
 };
+use ou_model_hooks::telemetry_source_map::compress_source_map_brotli;
 use ou_model_hooks::DashboardUrl;
 use ou_telemetry::pipelines::{
     MetricFilterCheckOn, MetricFilterCombinator, MetricFilterConditionType,
@@ -2231,8 +2232,7 @@ async fn telemetry_leak_locator_and_leak_fix_cover_service_rum_source_maps_and_c
     .execute(&platform.pool)
     .await?;
 
-    // Upload gzipped + inline TelemetrySourceMap rows
-    let compressed = gzip_compress(sm_json.as_bytes())?;
+    // One map kept by its hash, and one that holds its JSON
     sqlx::query(
         r#"INSERT INTO "TelemetrySourceMapContent" ("_id", "version", "projectId", "serviceId", "contentHash", "sizeInBytes", "compressedContent")
            VALUES ($1, 1, $2, $3, 'hash-sm-1', $4, $5)"#,
@@ -2240,8 +2240,8 @@ async fn telemetry_leak_locator_and_leak_fix_cover_service_rum_source_maps_and_c
     .bind(Uuid::new_v4())
     .bind(project_id)
     .bind(rum_sm_svc)
-    .bind(i64::try_from(compressed.len()).unwrap_or(0))
-    .bind(compressed)
+    .bind(i32::try_from(sm_json.len())?)
+    .bind(compress_source_map_brotli(&sm_json)?)
     .execute(&platform.pool)
     .await?;
     sqlx::query(

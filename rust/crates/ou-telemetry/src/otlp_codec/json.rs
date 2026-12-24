@@ -776,9 +776,12 @@ pub fn decode_metrics_json(bytes: &[u8]) -> Result<OtlpMetricsRequest, CodecErro
                                                             let quantile = json_proto3_f64_opt(
                                                                 qo.get("quantile"),
                                                             )?;
+                                                            // Not a number in a stale marker,
+                                                            // whose quantiles still count.
                                                             let value = json_proto3_f64_opt(
                                                                 qo.get("value"),
-                                                            )?;
+                                                            )
+                                                            .unwrap_or(f64::NAN);
                                                             Some(QuantileValue { quantile, value })
                                                         })
                                                         .collect()
