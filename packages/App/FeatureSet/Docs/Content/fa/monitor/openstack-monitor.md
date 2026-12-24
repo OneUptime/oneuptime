@@ -308,7 +308,10 @@ exporter یک ماشین را با نشانی‌ای که به آن می‌رس�
 | یک router | `openstack router show <router>`, `openstack network agent list --router <router> --long` |
 | یک شبکه | `openstack ip availability show <network>`, `openstack floating ip list --network <network> --long` |
 | یک پروژه | `openstack limits show --absolute --project <project>` |
-| یک node بدون سیستم‌عامل (bare metal) | `openstack baremetal node show <node>`, `openstack baremetal node maintenance unset <node>` وقتی کار تمام شد |
+| یک خوشه Kubernetes | `openstack coe cluster show <cluster>`, `openstack coe service list` |
+| یک node بدون سیستم‌عامل (bare metal) | `openstack baremetal node show <node>` |
+
+وقتی کار روی یک node تمام شد، `openstack baremetal node maintenance unset <node>` آن را از تعمیر و نگهداری خارج می‌کند. این دستور node را تغییر می‌دهد، پس هیچ حادثه‌ای آن را پیشنهاد نمی‌کند.
 
 ## متریک‌های جمع‌آوری‌شده
 

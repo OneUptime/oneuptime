@@ -308,7 +308,10 @@ Un incident ouvert par un modèle indique quoi exécuter pour l'élément qu'il 
 | Un routeur | `openstack router show <router>`, `openstack network agent list --router <router> --long` |
 | Un réseau | `openstack ip availability show <network>`, `openstack floating ip list --network <network> --long` |
 | Un projet | `openstack limits show --absolute --project <project>` |
-| Un nœud bare metal | `openstack baremetal node show <node>`, `openstack baremetal node maintenance unset <node>` une fois la maintenance terminée |
+| Un cluster Kubernetes | `openstack coe cluster show <cluster>`, `openstack coe service list` |
+| Un nœud bare metal | `openstack baremetal node show <node>` |
+
+Quand le travail sur un nœud est terminé, `openstack baremetal node maintenance unset <node>` le sort de la maintenance. Cette commande modifie le nœud, donc aucun incident ne la suggère.
 
 ## Métriques collectées
 
