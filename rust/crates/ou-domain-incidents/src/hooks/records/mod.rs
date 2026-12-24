@@ -60,6 +60,7 @@ use crate::paging_feed::runs::tell_runs_created;
 use crate::paging_feed::PagingFeedDeps;
 use crate::policy_runs::execute_pending::PendingRecordKind;
 use crate::policy_runs::run_starter::RunStarterRelay;
+use crate::record_on_call::created_handled::tell_that_no_one_was_paged;
 use crate::record_on_call::{
     leave_paging_to_episode, on_record_state_changed, schedule_on_call_policies_for_new_record,
     schedule_on_call_policies_for_record, schedule_on_call_policies_of_reopened_episode,
@@ -1179,7 +1180,8 @@ async fn remember_created_record_runs_page_start(
 }
 
 /// What follows once the runs of a record's on-call policies are written: its feed tells of them,
-/// and those that are due page at once. `created` is the new row that had them start.
+/// or that nobody is paged about one that was created already handled, and those that are due page
+/// at once. `created` is the new row that had them start.
 pub(super) async fn start_runs(
     feed: PagingFeedDeps<'_>,
     run_starter: &RunStarterRelay,
@@ -1191,6 +1193,12 @@ pub(super) async fn start_runs(
     remember_created_record_runs_page_start(feed.cache, created, due_now).await;
     let (record, did) = ((project_id, record_id), &scheduled.rules_did);
     tell_on_call_rules(feed.pool, feed.service, kind, record, did).await;
+    // Left to the record's follow-up job when it fails.
+    or_logged(
+        tell_that_no_one_was_paged(feed.pool, feed.service, kind, record, scheduled).await,
+        (),
+        "The feed of a record created already handled could not be told that nobody was paged",
+    );
     tell_runs_created(feed, &scheduled.execution_log_ids).await;
     run_starter.start_in_background(due_now.clone());
 }

@@ -20,6 +20,7 @@ mod channel_topics_pg;
 mod chat_not_connected_pg;
 mod chat_pages_pg;
 mod concurrency_locks_pg;
+mod created_handled_pg;
 mod cut_creates_pg;
 mod dashboard_feeds_notes_deletes_pg;
 mod data_alerts_pg;
