@@ -10,13 +10,13 @@ use ou_frontend_host::api_reference::{
     pascal_case_to_dashes, ApiReferenceEngine, ReferenceCatalog,
 };
 use ou_frontend_host::docs::{
-    add_english_anchor_aliases, apply_french_nbsp_in_html, damerau_levenshtein,
-    docs_language_direction, expand_screen_addresses_in_markdown, get_english_anchor_aliases,
-    is_supported_docs_language, localize_docs_href, match_docs_language_tag,
-    negotiate_docs_language, read_bounded_report_body, read_markdown_headings,
-    render_docs_markdown, resolve_docs_permanent_redirect, scrub_search_query_pii, slugify_heading,
-    strip_leading_h1_line, DocsContentStore, DocsEngine, DocsLocaleStrings, DocsNavGroup,
-    DocsNavLink, DocsPlaceholderContext, DocsScreenManifest, ScreenAsset, SUPPORTED_DOCS_LANGUAGES,
+    add_english_anchor_aliases, apply_french_nbsp_in_html, docs_language_direction,
+    expand_screen_addresses_in_markdown, get_english_anchor_aliases, is_supported_docs_language,
+    localize_docs_href, match_docs_language_tag, negotiate_docs_language, read_bounded_report_body,
+    read_markdown_headings, render_docs_markdown, resolve_docs_permanent_redirect,
+    scrub_search_query_pii, slugify_heading, strip_leading_h1_line, DocsContentStore, DocsEngine,
+    DocsLocaleStrings, DocsNavGroup, DocsNavLink, DocsPlaceholderContext, DocsScreenManifest,
+    ScreenAsset, SUPPORTED_DOCS_LANGUAGES,
 };
 use ou_frontend_host::ingress::{gzip_bytes_level5, EdgeRateLimiter};
 use ou_frontend_host::spa::{
@@ -750,14 +750,12 @@ async fn docs_all_17_locales_markdown_redirects_search_feedback_and_glossary() -
         HashMap::new(),
     ));
 
-    // Search synonyms ("k8s" -> "kubernetes", "pagerduty" -> "on-call"), stopwords, typos
-    assert_eq!(damerau_levenshtein("kuberntees", "kubernetes"), 1);
-    let s_idx = engine.search_index_for("en");
-    assert!(!s_idx
-        .search("how to pagerduty k8s", "en", Some(10))
-        .results
-        .is_empty());
-    assert!(s_idx.search("", "en", Some(5)).results.is_empty());
+    // Search synonyms ("k8s" -> "kubernetes", "pager" -> "on-call"), stopwords, typos
+    for query in ["how to pager k8s", "kuberntees"] {
+        let found = engine.search(query, "en", Some(10)).await?;
+        assert!(!found.results.is_empty(), "{query}");
+    }
+    assert!(engine.search("", "en", Some(5)).await?.results.is_empty());
     let scrubbed = scrub_search_query_pii("Bearer secret1234567890123456 user@corp.io 10.20.30.40");
     assert!(!scrubbed.contains("user@corp.io"));
     assert!(!scrubbed.contains("10.20.30.40"));
