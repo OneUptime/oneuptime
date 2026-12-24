@@ -1147,11 +1147,11 @@ impl AppDatabase {
         ));
         {
             let ch_milestones = Arc::clone(&milestones);
-            datastores.clickhouse.set_insert_observer(Arc::new(
-                move |table: &str, bytes: &[u8]| {
+            datastores
+                .clickhouse
+                .set_received_telemetry_observer(Arc::new(move |table: &str, bytes: &[u8]| {
                     ch_milestones.note_clickhouse_insert(table, bytes);
-                },
-            ));
+                }));
         }
         // WorkflowLog rows are written through a service whose writes start no
         // workflow (preventing any circular reference while keeping hooks and
