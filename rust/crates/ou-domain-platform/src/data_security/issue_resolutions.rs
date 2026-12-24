@@ -14,17 +14,18 @@ use std::collections::HashSet;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_ai::code_fix::fix_production::verifier::FollowedFix;
 use ou_database_agent::js::{js_trim, utf16_prefix};
-use ou_db_pg::{find_table, InteractionProps, PgService};
+use ou_db_pg::{find_table, InteractionProps, PgService, UpdateBy};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::feed::{create_feed_item, FeedItem};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
+use std::sync::Arc;
 use uuid::Uuid;
 
 use super::feed::{
     friendly_time, write_issue_line, IssueLine, DATA_STORE_FEED, GREEN_500, ORANGE_500, RED_500,
 };
-use super::issue_alerts::{resolve_for_closed_issues, settle_proposals, ClosedIssue};
+use super::issue_alerts::{settle_proposals, EndsItsAlert};
 use super::jobs::queue_evaluation;
 use super::reconciler::status;
 use super::resolution::{describe_pull_request, resolved, ResolutionDetails};
@@ -455,7 +456,7 @@ pub async fn write_resolution(
     resolution: &str,
     details: &ResolutionDetails,
     at: DateTime<Utc>,
-    closed_why: &str,
+    closed_why: &'static str,
 ) -> Vec<Uuid> {
     if issue_ids.is_empty() {
         return Vec::new();
@@ -502,10 +503,11 @@ pub async fn write_resolution(
             data.insert("acceptedReason".to_string(), Value::Null);
             data.insert("acceptedUntil".to_string(), Value::Null);
         }
-        match service
-            .update_one_by_id(table, issue_id, data, None, &InteractionProps::root())
-            .await
-        {
+        let mut update_by = UpdateBy::by_id(issue_id, data, InteractionProps::root());
+        update_by
+            .writes
+            .push(Arc::new(EndsItsAlert { why: closed_why }));
+        match service.update_by(table, update_by).await {
             Ok(_) => {
                 written.push(issue_id);
                 if current_status == status::OPEN {
@@ -521,14 +523,6 @@ pub async fn write_resolution(
     }
 
     if !closed.is_empty() {
-        let closed_items: Vec<ClosedIssue> = closed
-            .iter()
-            .map(|&issue_id| ClosedIssue {
-                issue_id,
-                why: closed_why.to_string(),
-            })
-            .collect();
-        resolve_for_closed_issues(service, pool, project_id, &closed_items, true).await;
         settle_proposals(pool, &closed, true, at).await;
     }
 

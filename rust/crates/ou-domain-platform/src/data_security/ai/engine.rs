@@ -1,7 +1,7 @@
 //! The work OneUptime AI does on a Data Security issue when it opens (Node's
 //! `Server/Utils/AI/DataSecurity/DataSecurityAiEngine.ts` at `9d77202ce4e`): one evaluation per
 //! new or reopened issue, queued when the issue opens
-//! ([`crate::data_security::integrations::on_issues_opened`]) and deduplicated by the issue.
+//! ([`crate::data_security::opened_issues`]) and deduplicated by the issue.
 //!
 //! 1. The project's two switches: Enable AI, and "Work on new Data Security issues"
 //!    (`Project.enableAutomaticDataSecurityAi`). Off, nothing runs and nothing is written.

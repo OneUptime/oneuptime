@@ -24,7 +24,7 @@ flowchart TB
     issue --> flows["Arbejdsgange, der<br/>holder øje<br/>med problemer"]
 ```
 
-Hver af disse kører, når en evaluering åbner et problem eller åbner det igen. Hver af dem er best effort: problemet er allerede åbent og står på sin tidslinje, så en integration, der fejler, logges og springes over i stedet for at blive forsøgt igen og give en ekstra sag eller en ekstra tilkaldelse. Det, hver af dem gjorde, skrives på problemets **Tidslinje**, og problemets side linker til den sag, den advarsel og den hændelse, det startede.
+Hver af disse kører, når en evaluering åbner et problem eller åbner det igen, og ingen af dem venter på, at projektets andre datalagre er kontrolleret. Det, et problem starter, skrives sammen med problemet: Hvis databasen ikke svarer, eller serveren genstarter lige dér, prøver OneUptime igen i et kvarter. Sagen, advarslen, hændelsen og e-mailen kommer én gang, hver gang problemet åbnes, og ikke en gang til, fordi nogen i mellemtiden har løst eller slettet en af dem. Advarslen for et problem, der lukkes, løses på samme måde. Det, hver af dem gjorde, og det, der ikke kunne gøres, skrives på problemets **Tidslinje**, og problemets side linker til den sag, den advarsel og den hændelse, det startede.
 
 | Indstilling | Standard | Hvad den gør |
 | --- | --- | --- |
@@ -83,7 +83,7 @@ Datasikkerhed løser aldrig en hændelse, heller ikke når dens problem er løst
 
 Et datalagers ejere er personer og teams, på datalagerets side **Ejere**. Det er dem, et problem er til: de får e-mailen, og **Ingen ejer dette følsomme datalager** fejler på et følsomt datalager, der ikke har nogen.
 
-Med **Underret ejere** slået til sender hver evaluering, der åbner problemer på et datalager, én e-mail til dets ejere - de personer, der ejer det, og medlemmerne af de teams, der gør, op til 50 - med en titel, der siger, hvor mange nye problemer datalageret har, f.eks. "Data Security: 2 new issues on orders-db". Den viser hvert nyt problems alvorlighed og titel og datalagerets følsomhed og linker til datalageret. Den indeholder aldrig en prøve.
+Med **Underret ejere** slået til sender hver evaluering, der åbner problemer på et datalager, én e-mail til dets ejere - de personer, der ejer det, og medlemmerne af de teams, der gør, op til 50 - med en titel, der siger, hvor mange nye problemer datalageret har, f.eks. "Data Security: 2 new issues on orders-db". Den viser hvert nyt problems alvorlighed og titel og datalagerets følsomhed og linker til datalageret. Den indeholder aldrig en prøve. Problemets **Tidslinje** siger, hvor mange af ejerne e-mailen gik til.
 
 Mens OneUptime AI selv arbejder med nye problemer, venter e-mailen på dens analyse i op til 10 minutter og giver hvert analyseret problem to linjer mere: dets vurdering og hvorfor, og den korteste vej til rettet. Hver ejer får de linjer, ejeren må læse: en ejer, der ikke må læse problemet, får ingen, og en linje, der bygger på noget, ejeren ikke må læse, udelades.
 

@@ -9,9 +9,10 @@
 use crate::security_data_hooks::common::{enqueue, worker_job};
 use crate::security_data_hooks::data_security_jobs::queue_data_security_evaluation;
 pub use crate::security_data_hooks::data_security_jobs::DATA_SECURITY_EVALUATE_PROJECT_JOB as EVALUATE_PROJECT_JOB;
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, Utc};
 use ou_database_agent::js::js_trim;
 use ou_database_agent::rows::js_date_parse;
+use ou_jobs::EnqueueJob;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
@@ -37,7 +38,9 @@ const ACCOUNT_IDS_NAMED_IN_READ_KEY_AT_MOST: usize = 3;
 pub const DISCOVER_PROJECT_JOB: &str = "DataSecurity:DiscoverProject";
 /// Assesses the exposure a Critical issue opened a security case for.
 pub const ASSESS_EXPOSURE_JOB: &str = "DataSecurity:AssessExposure";
-/// Emails a store's owners about issues held for OneUptime AI's analysis.
+/// Emails a store's owners about issues that opened, once OneUptime AI's work on them is done.
+pub const EMAIL_OWNERS_JOB: &str = "DataSecurity:EmailOwners";
+/// The same, as a server queues it that does not know [`EMAIL_OWNERS_JOB`].
 pub const NOTIFY_OWNERS_JOB: &str = "DataSecurity:NotifyOwners";
 /// Has OneUptime AI work on one issue that opened, or opened again.
 pub const AI_EVALUATE_ISSUE_JOB: &str = "DataSecurity:AiEvaluateIssue";
@@ -324,52 +327,35 @@ pub async fn queue_exposure_assessment(
     .await
 }
 
-/// `queueDataSecurityAiEvaluation`: has OneUptime AI work on an issue that opened, or opened
-/// again - one job per issue, so an issue that flaps while its job waits is worked on once.
-pub async fn queue_ai_evaluation(pool: &PgPool, project_id: Uuid, issue_id: Uuid) -> bool {
-    queue(
-        pool,
+/// What names the job that has OneUptime AI work on an issue.
+pub(super) fn ai_evaluation_name(issue_id: Uuid) -> String {
+    format!("data-security-ai-{issue_id}")
+}
+
+/// The job that has OneUptime AI work on an issue that opened, or opened again, after `delay` -
+/// one job per issue, so an issue that flaps while its job waits is worked on once.
+pub(super) fn ai_evaluation_job(project_id: Uuid, issue_id: Uuid, delay: Duration) -> EnqueueJob {
+    let payload = json!({
+        "projectId": project_id.to_string(),
+        "dataSecurityIssueId": issue_id.to_string(),
+    });
+    worker_job(
         AI_EVALUATE_ISSUE_JOB,
-        format!("data-security-ai-{issue_id}"),
-        json!({
-            "projectId": project_id.to_string(),
-            "dataSecurityIssueId": issue_id.to_string(),
-        }),
-        Duration::ZERO,
-        &format!("OneUptime AI's work on issue {issue_id}"),
+        payload,
+        delay,
+        Some(ai_evaluation_name(issue_id)),
     )
-    .await
 }
 
-/// `queueDataSecurityOwnerNotice`: the email a store's owners get about issues that opened on
-/// it, held while OneUptime AI works on them - one job per store and batch of issues, and one per
-/// wait. False when it could not be queued: the caller sends the email now instead.
-pub async fn queue_owner_notice(pool: &PgPool, notice: &HeldOwnerNotice) -> bool {
-    let batch = format!(
-        "{}-{}",
-        notice.data_store_id,
-        notice.opened_at.timestamp_millis()
-    );
-    let issue_ids: Vec<String> = notice.issue_ids.iter().map(Uuid::to_string).collect();
-    queue(
-        pool,
-        NOTIFY_OWNERS_JOB,
-        format!("data-security-owner-notice-{batch}-{}", notice.attempt),
-        json!({
-            "projectId": notice.project_id.to_string(),
-            "dataStoreId": notice.data_store_id.to_string(),
-            "issueIds": issue_ids.join(","),
-            "openedAt": notice.opened_at.to_rfc3339_opts(SecondsFormat::Millis, true),
-            "attempt": notice.attempt.to_string(),
-        }),
-        OWNER_NOTICE_WAIT,
-        &format!("the owners' email of store {}", notice.data_store_id),
-    )
-    .await
+/// `queueDataSecurityAiEvaluation`: has OneUptime AI work on an issue again.
+pub async fn queue_ai_evaluation(pool: &PgPool, project_id: Uuid, issue_id: Uuid) -> bool {
+    let job = ai_evaluation_job(project_id, issue_id, Duration::ZERO);
+    let what = format!("DataSecurity: could not queue OneUptime AI's work on issue {issue_id}:");
+    enqueue(Some(pool), &job, &what).await
 }
 
-/// A store's owners' email, held while OneUptime AI works on its new issues
-/// (`HeldOwnerNotice`).
+/// The email to a store's owners about issues that opened on it, held while OneUptime AI works on
+/// them (`HeldOwnerNotice`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeldOwnerNotice {
     /// The project.
@@ -380,12 +366,11 @@ pub struct HeldOwnerNotice {
     pub issue_ids: Vec<Uuid>,
     /// When they opened: what the longest wait is counted from.
     pub opened_at: DateTime<Utc>,
-    /// How many times it waited already.
-    pub attempt: u32,
 }
 
 impl HeldOwnerNotice {
-    /// `readHeldOwnerNotice`: a held notice as its job's payload carries it.
+    /// `readHeldOwnerNotice`: a held notice as its job's payload carries it. The issues are a list,
+    /// or one text of them all, as Node queued it.
     pub fn read(payload: &Value) -> Option<Self> {
         let text = |key: &str| {
             payload
@@ -395,31 +380,22 @@ impl HeldOwnerNotice {
                 .unwrap_or_default()
         };
         let id = |key: &str| Uuid::parse_str(text(key)).ok();
-        let issue_ids: Vec<Uuid> = text("issueIds")
-            .split(',')
+        let issues: Vec<&str> = match payload.get("issueIds") {
+            Some(Value::Array(ids)) => ids.iter().filter_map(Value::as_str).collect(),
+            _ => text("issueIds").split(',').collect(),
+        };
+        let issue_ids: Vec<Uuid> = issues
+            .into_iter()
             .filter_map(|id| Uuid::parse_str(js_trim(id)).ok())
             .collect();
         if issue_ids.is_empty() {
             return None;
         }
-        // `Number(attempt)`, a whole number above zero, else the first.
-        let attempt = text("attempt")
-            .parse::<f64>()
-            .ok()
-            .filter(|attempt| {
-                attempt.fract() == 0.0 && *attempt >= 1.0 && *attempt <= f64::from(u32::MAX)
-            })
-            .map_or(1, |attempt| {
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let attempt = attempt as u32;
-                attempt
-            });
         Some(Self {
             project_id: id("projectId")?,
             data_store_id: id("dataStoreId")?,
             issue_ids,
             opened_at: DateTime::from_timestamp_millis(js_date_parse(text("openedAt"))?)?,
-            attempt,
         })
     }
 }
@@ -429,23 +405,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_held_notice_is_read_as_node_queued_it() {
+    fn a_held_notice_is_read_as_a_list_and_as_node_queued_it() {
         let (project, store) = (Uuid::new_v4(), Uuid::new_v4());
         let issues = [Uuid::new_v4(), Uuid::new_v4()];
-        let payload = json!({
-            "projectId": project.to_string(),
-            "dataStoreId": store.to_string(),
-            "issueIds": format!("{}, {},nope", issues[0], issues[1]),
-            "openedAt": "2026-12-17T08:00:00.000Z",
-            "attempt": "2",
-        });
-        let notice = HeldOwnerNotice::read(&payload);
-        assert_eq!(
-            notice.as_ref().map(|n| (n.project_id, n.data_store_id)),
-            Some((project, store))
-        );
-        assert_eq!(notice.as_ref().map(|n| n.attempt), Some(2));
-        assert_eq!(notice.map(|n| n.issue_ids), Some(issues.to_vec()));
+        for issue_ids in [
+            json!(issues),
+            json!(format!("{}, {},nope", issues[0], issues[1])),
+        ] {
+            let notice = HeldOwnerNotice::read(&json!({
+                "projectId": project.to_string(),
+                "dataStoreId": store.to_string(),
+                "issueIds": issue_ids,
+                "openedAt": "2026-12-17T08:00:00.000Z",
+                "attempt": "2",
+            }));
+            let read = notice.map(|n| (n.project_id, n.data_store_id, n.issue_ids));
+            assert_eq!(read, Some((project, store, issues.to_vec())));
+        }
         assert_eq!(
             HeldOwnerNotice::read(&json!({ "projectId": project.to_string() })),
             None

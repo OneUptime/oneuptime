@@ -179,6 +179,43 @@ impl Harness {
         .await?)
     }
 
+    /// An alert that the issue `issue` raised, linked on it.
+    pub async fn raise_alert(&self, issue: &str) -> TestResult {
+        let (alert, state, severity) = (new_id(), new_id(), new_id());
+        self.exec(
+            r##"INSERT INTO "AlertState" ("_id", "version", "projectId", "name", "color", "order", "isCreatedState") VALUES ($1::uuid, 1, $2::uuid, 'Identified', '#000000', 1, true)"##,
+            &[&state, PROJECT],
+        )
+        .await?;
+        self.exec(
+            r##"INSERT INTO "AlertSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order") VALUES ($1::uuid, 1, $2::uuid, 'Critical', $1, '#000000', 1)"##,
+            &[&severity, PROJECT],
+        )
+        .await?;
+        self.exec(
+            r#"INSERT INTO "Alert" ("_id", "version", "projectId", "title", "alertSeverityId", "currentAlertStateId", "seriesFingerprint") VALUES ($1::uuid, 1, $2::uuid, 'x', $3::uuid, $4::uuid, $5)"#,
+            &[&alert, PROJECT, &severity, &state, &format!("data-security-issue:{issue}")],
+        )
+        .await?;
+        self.exec(
+            r#"UPDATE "DataSecurityIssue" SET "alertId" = $1::uuid WHERE "_id" = $2::uuid"#,
+            &[&alert, issue],
+        )
+        .await
+    }
+
+    /// The issues whose alerts the jobs queued so far resolve, and why.
+    pub async fn ended_alerts(&self) -> TestResult<Vec<(String, String)>> {
+        Ok(sqlx::query_as(
+            r#"SELECT issue->>'issueId', issue->>'why' FROM "ou_jobs",
+                      jsonb_array_elements("payload"->'data'->'issues') issue
+               WHERE "payload"->>'jobName' = 'DataSecurity:IssuesClosed'
+               ORDER BY issue->>'why'"#,
+        )
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
     /// Forgets the jobs queued so far.
     pub async fn clear_jobs(&self) -> TestResult {
         sqlx::query(r#"DELETE FROM "ou_jobs""#)

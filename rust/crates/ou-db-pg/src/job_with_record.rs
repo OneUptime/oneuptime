@@ -212,16 +212,12 @@ impl JobWithRecord {
 
     /// Lets the job run now, if it still waits.
     pub async fn let_go(&self, pool: &PgPool) -> Result<(), sqlx::Error> {
-        sqlx::query(
-            r#"UPDATE "ou_jobs"
-               SET "available_at" = LEAST("available_at", NOW()), "updated_at" = NOW()
-               WHERE "queue" = $1 AND "idempotency_key" = $2 AND "status" = 'queued'"#,
+        let_go(
+            pool,
+            self.queue,
+            std::slice::from_ref(&self.idempotency_key),
         )
-        .bind(self.queue)
-        .bind(&self.idempotency_key)
-        .execute(pool)
         .await
-        .map(|_| ())
     }
 
     /// Takes the job off its queue, if it still waits: what it is for is done.
@@ -236,6 +232,21 @@ impl JobWithRecord {
         .await
         .map(|_| ())
     }
+}
+
+/// Lets the jobs called `names` run now, those of them that still wait in `queue`.
+pub async fn let_go(pool: &PgPool, queue: &str, names: &[String]) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"UPDATE "ou_jobs"
+           SET "available_at" = LEAST("available_at", NOW()), "updated_at" = NOW()
+           WHERE "queue" = $1 AND "status" = 'queued'
+             AND ("idempotency_key" = ANY($2) OR "waiting_dedup_key" = ANY($2))"#,
+    )
+    .bind(queue)
+    .bind(names)
+    .execute(pool)
+    .await
+    .map(|_| ())
 }
 
 /// What a job of `queue` that runs with `payload` is to do: all that it gathered until now, for one

@@ -24,7 +24,7 @@ flowchart TB
     issue --> flows["Les<br/>flux de travail qui<br/>surveillent<br/>les problèmes"]
 ```
 
-Chacune de ces actions s'exécute quand une évaluation ouvre un problème, ou le rouvre. Chacune est faite au mieux : le problème est déjà ouvert et dans sa chronologie, donc une intégration qui échoue est journalisée et ignorée, jamais relancée au risque d'ouvrir un deuxième dossier ou de prévenir l'astreinte une deuxième fois. Ce que chacune a fait est écrit dans la **Chronologie** du problème, et la page du problème renvoie vers le dossier, l'alerte et l'incident qu'il a déclenchés.
+Chacune de ces actions s'exécute quand une évaluation ouvre un problème, ou le rouvre, et aucune n'attend que les autres magasins de données du projet soient contrôlés. Ce qu'un problème déclenche est écrit en même temps que le problème : si la base de données ne répond pas ou si le serveur redémarre à ce moment-là, OneUptime réessaie pendant un quart d'heure. Le dossier, l'alerte, l'incident et l'e-mail arrivent une fois à chaque ouverture du problème, et pas une deuxième fois parce que quelqu'un a résolu ou supprimé l'un d'eux entre-temps. L'alerte d'un problème qui se ferme est résolue de la même manière. Ce que chacune a fait, et ce qui n'a pas pu être fait, est écrit dans la **Chronologie** du problème, et la page du problème renvoie vers le dossier, l'alerte et l'incident qu'il a déclenchés.
 
 | Paramètre | Par défaut | Ce qu'il fait |
 | --- | --- | --- |
@@ -83,7 +83,7 @@ Sécurité des données ne résout jamais un incident, même une fois son probl�
 
 Les propriétaires d'un magasin de données sont des personnes et des équipes, sur la page **Propriétaires** du magasin de données. C'est à eux qu'un problème s'adresse : ils reçoivent l'e-mail, et **Ce magasin de données sensible n'a pas de propriétaire** échoue sur un magasin de données sensible qui n'en a aucun.
 
-Avec **Notifier les propriétaires** activé, chaque évaluation qui ouvre des problèmes sur un magasin de données envoie un seul e-mail à ses propriétaires - les personnes qui le possèdent, et les membres des équipes qui le possèdent, jusqu'à 50 - intitulé avec le nombre de nouveaux problèmes du magasin de données, par exemple « Data Security: 2 new issues on orders-db ». Il liste la gravité et le titre de chaque nouveau problème ainsi que la sensibilité du magasin de données, et renvoie vers le magasin de données. Il ne contient jamais d'échantillon.
+Avec **Notifier les propriétaires** activé, chaque évaluation qui ouvre des problèmes sur un magasin de données envoie un seul e-mail à ses propriétaires - les personnes qui le possèdent, et les membres des équipes qui le possèdent, jusqu'à 50 - intitulé avec le nombre de nouveaux problèmes du magasin de données, par exemple « Data Security: 2 new issues on orders-db ». Il liste la gravité et le titre de chaque nouveau problème ainsi que la sensibilité du magasin de données, et renvoie vers le magasin de données. Il ne contient jamais d'échantillon. La **Chronologie** du problème indique à combien des propriétaires l'e-mail a été envoyé.
 
 Tant qu'OneUptime AI travaille de lui-même sur les nouveaux problèmes, l'e-mail attend son analyse, jusqu'à 10 minutes, et donne à chaque problème analysé deux lignes de plus : son verdict et pourquoi, et le chemin le plus court vers la correction. Chaque propriétaire reçoit les lignes qu'il peut lire : un propriétaire qui ne peut pas lire le problème n'en reçoit aucune, et une ligne qui repose sur quelque chose qu'il ne peut pas lire est omise.
 

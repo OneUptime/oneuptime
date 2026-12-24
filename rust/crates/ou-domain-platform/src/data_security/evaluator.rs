@@ -12,10 +12,11 @@
 //! 5. its summary - open issues, worst severity, risk - for every list.
 //!
 //! Flows and copies are worked out first, because a copy of production data is evidence for a
-//! check. What a store's new issues start elsewhere - cases, alerts, incidents, risk - starts as
-//! soon as that store is through, in a job of its own ([`super::opened_issues`]); their owners'
-//! emails go last. Then every identity the stores' grants name is worked out from them, and the
-//! project's Entity Criticality lists the stores that turned out to be sensitive.
+//! check. What a store's new issues start - alerts, incidents, cases, risk, the owners' email,
+//! OneUptime AI's work - starts as soon as that store is through, in jobs of its own
+//! ([`super::opened_issues`]), as the alert of an issue that closes is resolved in one
+//! ([`super::issue_alerts`]). Then every identity the stores' grants name is worked out from them,
+//! and the project's Entity Criticality lists the stores that turned out to be sensitive.
 
 use super::access::{read_access, AccessRow};
 use super::ai::jobs::queue_telemetry_fixes;
@@ -28,9 +29,8 @@ use super::entity_criticality::list_sensitive_stores;
 use super::flows::{compute_project_flows, flow_kind};
 use super::identities::{build_identities, write_identities, IdentityStore};
 use super::integrations::{
-    on_issues_opened, OpenedOnStore, DATA_SECURITY_DETECTION_SOURCE, DATA_STORE_ENTITY_TYPE,
+    is_automatic_ai_on, DATA_SECURITY_DETECTION_SOURCE, DATA_STORE_ENTITY_TYPE,
 };
-use super::issue_alerts::{resolve_for_closed_issues, ClosedIssue};
 use super::jobs::queue_issue_grouping;
 use super::kinds::{data_store_entity_value, family, kind_info};
 use super::opened_issues;
@@ -168,9 +168,9 @@ pub async fn evaluate_project(
     let residency = read_residency_rules(pool, project_id)
         .await
         .map_err(failed)?;
+    let is_ai_working = is_automatic_ai_on(pool, project_id).await.map_err(failed)?;
 
-    let mut opened: Vec<OpenedOnStore> = Vec::new();
-    let mut closed: Vec<ClosedIssue> = Vec::new();
+    let (mut opened, mut closed) = (0, 0);
     // Each store as this evaluation found it, for the identities that reach it.
     let mut evaluated: HashMap<Uuid, IdentityStore> = HashMap::new();
     for store in &stores {
@@ -184,6 +184,8 @@ pub async fn evaluate_project(
             checks: &checks,
             residency: &residency,
             names: &names,
+            tells_owners: settings.notify_owners,
+            is_ai_working,
             now,
         };
         match evaluation.run(deps).await {
@@ -197,20 +199,8 @@ pub async fn evaluate_project(
                         provider: store.provider.clone(),
                     },
                 );
-                opened.extend(output.opened.into_iter().map(|issue| OpenedOnStore {
-                    issue_id: issue.issue_id,
-                    check_id: issue.check_id,
-                    title: issue.title,
-                    severity: issue.severity,
-                    data_store_id: store.id,
-                    data_store_name: store.name().to_string(),
-                    data_store_key: store.store_key.clone(),
-                    sensitivity,
-                    cloud_resource_id: store.cloud_resource_id,
-                    database_server_id: store.database_server_id,
-                    service_id: store.service_id,
-                }));
-                closed.extend(output.closed);
+                opened += output.opened.len();
+                closed += output.closed;
             }
             Err(error) => {
                 tracing::error!(
@@ -220,11 +210,6 @@ pub async fn evaluate_project(
             }
         }
     }
-    if !opened.is_empty() {
-        on_issues_opened(deps, project_id, &settings, &opened).await;
-    }
-    // An alert ends with its issue: nobody is paged for a closed exposure.
-    resolve_for_closed_issues(&deps.service, pool, project_id, &closed, true).await;
     // Who can reach the stores, one identity at a time.
     let identities = build_identities(&grants, &evaluated, now);
     if let Err(error) = write_identities(pool, project_id, &identities, now).await {
@@ -240,8 +225,8 @@ pub async fn evaluate_project(
     queue_telemetry_fixes(pool, project_id).await;
     Ok(EvaluationResult {
         stores: evaluated.len(),
-        opened: opened.len(),
-        closed: closed.len(),
+        opened,
+        closed,
     })
 }
 
@@ -253,6 +238,8 @@ struct StoreEvaluation<'a> {
     checks: &'a CheckSettings,
     residency: &'a [ResidencyRule],
     names: &'a HashMap<String, String>,
+    tells_owners: bool,
+    is_ai_working: bool,
     now: DateTime<Utc>,
 }
 
@@ -358,10 +345,12 @@ impl StoreEvaluation<'_> {
                 unread: &unread,
                 existing: &facts.issues,
                 contained_check_ids: &contained,
+                tells_owners: self.tells_owners,
+                is_ai_working: self.is_ai_working,
                 now,
             })
             .await;
-        sqlx::query(
+        let written = sqlx::query(
             r#"UPDATE "DataStore"
                SET "sensitivity" = $2, "dataTypeIds" = $3, "dataCategories" = $4,
                    "subjectCountries" = $5, "exposure" = $6, "findingCount" = $7,
@@ -379,11 +368,9 @@ impl StoreEvaluation<'_> {
         .bind(output.highest_severity.map(Severity::as_str))
         .bind(i32::try_from(output.highest_risk_score).unwrap_or(i32::MAX))
         .execute(&deps.pool)
-        .await
-        .map_err(|error| error.to_string())?;
-        if !output.opened.is_empty() {
-            opened_issues::start(&deps.pool, store.id).await;
-        }
+        .await;
+        opened_issues::start(&deps.pool, store.id, &output.opened).await;
+        written.map_err(|error| error.to_string())?;
         Ok((output, sensitivity, computed))
     }
 }

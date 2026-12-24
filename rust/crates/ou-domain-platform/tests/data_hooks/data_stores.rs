@@ -330,35 +330,13 @@ async fn a_deleted_stores_alerts_end_with_it_and_only_who_may_deletes() -> TestR
         return Ok(());
     };
     let store = h.create("DataStore", added("Orders"), &admin()).await?;
-    let (issue, alert, created, resolved) = (new_id(), new_id(), new_id(), new_id());
-    for (id, name, order, is_created) in [
-        (&created, "Identified", "1", true),
-        (&resolved, "Resolved", "3", false),
-    ] {
-        h.exec(
-            &format!(
-                r##"INSERT INTO "AlertState" ("_id", "version", "projectId", "name", "color", "order", "isCreatedState", "isResolvedState") VALUES ($1::uuid, 1, $2::uuid, $3, '#000000', {order}, {is_created}, NOT {is_created})"##
-            ),
-            &[id, PROJECT, name],
-        )
-        .await?;
-    }
-    let severity = new_id();
-    h.exec(
-        r##"INSERT INTO "AlertSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order") VALUES ($1::uuid, 1, $2::uuid, 'Critical', $1, '#000000', 1)"##,
-        &[&severity, PROJECT],
-    )
-    .await?;
+    let issue = new_id();
     h.exec(
         r#"INSERT INTO "DataSecurityIssue" ("_id", "version", "projectId", "dataStoreId", "issueKey", "checkId", "title", "severity", "status") VALUES ($1::uuid, 1, $2::uuid, $3::uuid, 'k', 'public-read', 'Anyone can read it', 'Critical', 'Open')"#,
         &[&issue, PROJECT, &store],
     )
     .await?;
-    h.exec(
-        r#"INSERT INTO "Alert" ("_id", "version", "projectId", "title", "alertSeverityId", "currentAlertStateId", "seriesFingerprint") VALUES ($1::uuid, 1, $2::uuid, 'x', $3::uuid, $4::uuid, $5)"#,
-        &[&alert, PROJECT, &severity, &created, &format!("data-security-issue:{issue}")],
-    )
-    .await?;
+    h.raise_alert(&issue).await?;
     let reader = person(ADA, &["ReadDataStore"]);
     assert!(h.delete("DataStore", &store, &reader).await.is_err());
     assert!(h.exists("DataStore", &store).await?);
@@ -369,11 +347,8 @@ async fn a_deleted_stores_alerts_end_with_it_and_only_who_may_deletes() -> TestR
         1,
         "its project is judged without it"
     );
-    let state: Uuid =
-        sqlx::query_scalar(r#"SELECT "alertStateId" FROM "AlertStateTimeline" WHERE "alertId" = $1::uuid ORDER BY "createdAt" DESC LIMIT 1"#)
-            .bind(&alert)
-            .fetch_one(&h.pool)
-            .await?;
-    assert_eq!(state, Uuid::parse_str(&resolved)?);
+    // The job that resolves the alert is written with the delete.
+    let why = "its store was deleted".to_string();
+    assert_eq!(h.ended_alerts().await?, [(issue, why)]);
     Ok(())
 }
