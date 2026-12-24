@@ -338,7 +338,8 @@ export default class CloudOffHoursSchedule extends BaseModel {
     type: TableColumnType.Date,
     required: false,
     title: "Last Run At",
-    description: "When the schedule last looked at its resources.",
+    description:
+      "When the schedule last looked at its resources. Empty until its first run after it is created, switched on or given other resources to stop.",
   })
   public lastRunAt?: Date = undefined;
 
