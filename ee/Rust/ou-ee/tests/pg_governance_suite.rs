@@ -5009,10 +5009,10 @@ async fn oneuptimes_own_bookkeeping_is_left_out_of_the_audit_log() -> TestResult
 
     let verdict = changed("DataStoreFinding", "suppressedReason", false);
     assert!(recorder.record_update_event(&verdict, now).await?);
-    // A capture's stop, as the route tells it with what it changed, and without.
+    // A capture's stop, as the route tells it: with the column it changed, named.
     let stop = changed("PacketCapture", "stopRequestedAt", true);
     assert!(recorder.record_update_event(&stop, now).await?);
-    assert!(recorder.record_event(&stop.event, now).await?);
+    assert!(!recorder.record_event(&stop.event, now).await?);
 
     store_queued_entries(&pool, &ch).await?;
     let entries = format!("SELECT resourceType, changes FROM {AUDIT_LOG_CH_TABLE} ORDER BY _id");
@@ -5025,7 +5025,6 @@ async fn oneuptimes_own_bookkeeping_is_left_out_of_the_audit_log() -> TestResult
         [
             recorded("Data Store Finding", "suppressedReason"),
             recorded("Packet Capture", "stopRequestedAt"),
-            json!({ "resourceType": "Packet Capture", "changes": "[]" }),
         ]
     );
     Ok(())

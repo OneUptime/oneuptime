@@ -700,42 +700,6 @@ fn sql_mark_access_error(table: &str) -> Option<&'static str> {
     }
 }
 
-fn sql_stamp_reset_at(table: &str) -> Option<&'static str> {
-    match table {
-        "DockerHost" => Some(
-            r#"UPDATE "DockerHost" SET "aiAgentResetAt" = now(), "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        ),
-        "PodmanHost" => Some(
-            r#"UPDATE "PodmanHost" SET "aiAgentResetAt" = now(), "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        ),
-        "DockerSwarmCluster" => Some(
-            r#"UPDATE "DockerSwarmCluster" SET "aiAgentResetAt" = now(), "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        ),
-        "ProxmoxCluster" => Some(
-            r#"UPDATE "ProxmoxCluster" SET "aiAgentResetAt" = now(), "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        ),
-        "VMwareVCenter" => Some(
-            r#"UPDATE "VMwareVCenter" SET "aiAgentResetAt" = now(), "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        ),
-        "CephCluster" => Some(
-            r#"UPDATE "CephCluster" SET "aiAgentResetAt" = now(), "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        ),
-        "DatabaseServer" => Some(
-            r#"UPDATE "DatabaseServer" SET "aiAgentResetAt" = now(), "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        ),
-        "Host" => Some(
-            r#"UPDATE "Host" SET "aiAgentResetAt" = now(), "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        ),
-        "OpenStackCloud" => Some(
-            r#"UPDATE "OpenStackCloud" SET "aiAgentResetAt" = now(), "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        ),
-        "XcpNgPool" => Some(
-            r#"UPDATE "XcpNgPool" SET "aiAgentResetAt" = now(), "updatedAt" = now() WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        ),
-        _ => None,
-    }
-}
-
 async fn record_access_verification(
     pool: &PgPool,
     table: &str,
@@ -765,21 +729,36 @@ async fn record_access_verification(
     }
 }
 
-pub(super) async fn emit_audit_update(
+/// Stamps the resource an AI agent works for with when the agent was reset, told in the resource's
+/// audit log by whoever reset it (`AiAgentResetAuditLog.record`): the agent's own row is what the
+/// agent reports, which the log leaves out. The agent is reset by then: a stamp that fails is
+/// logged.
+async fn stamp_agent_reset(
     state: &CoreDomainState,
     pool: &PgPool,
     table_name: &str,
-    record_id: Uuid,
-    project_id: Uuid,
+    (record_id, project_id): (Uuid, Uuid),
     props: &InteractionProps,
 ) {
     let Some(table) = find_table(table_name) else {
         return;
     };
-    let service = pg_service_for(state, pool);
-    service
-        .record_update_in_audit_log(table, record_id, project_id, props)
+    let reset_at = json!(iso_ms(Utc::now()));
+    let stamped = pg_service_for(state, pool)
+        .update_columns_as_change_by(
+            table,
+            (record_id, project_id),
+            Map::from_iter([("aiAgentResetAt".to_string(), reset_at)]),
+            &["aiAgentResetAt"],
+            props,
+        )
         .await;
+    if let Err(error) = stamped {
+        tracing::error!(
+            %project_id,
+            "AI agent reset: could not stamp the reset on {table_name} {record_id}: {error}"
+        );
+    }
 }
 
 /// `POST /kubernetes-cluster/ai-access/status`
@@ -1127,18 +1106,7 @@ pub(super) async fn k8s_ai_access_reset_agent(
 
         invalidate_k8s_agent_auth_cache(&state, &agent_id.to_string()).await;
 
-        sqlx::query(
-            r#"UPDATE "KubernetesCluster"
-               SET "aiAgentResetAt" = now(), "updatedAt" = now()
-               WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-        )
-        .bind(cid)
-        .bind(pid)
-        .execute(pool)
-        .await
-        .map_err(|e| DomainError::Internal(e.to_string()))?;
-
-        emit_audit_update(&state, pool, "KubernetesCluster", cid, pid, &props).await;
+        stamp_agent_reset(&state, pool, "KubernetesCluster", (cid, pid), &props).await;
 
         let status = build_k8s_ai_access_status_pg(pool, pid, cid, state.config.billing_enabled)
             .await?
@@ -1575,7 +1543,6 @@ pub(super) async fn resource_ai_reset_agent(
             sqlx::query(
                 r#"UPDATE "CloudAccount"
                    SET "aiAgentKeys" = $3,
-                       "aiAgentResetAt" = now(),
                        "version" = "version" + 1,
                        "updatedAt" = now()
                    WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
@@ -1606,17 +1573,7 @@ pub(super) async fn resource_ai_reset_agent(
 
         invalidate_resource_agent_auth_cache(&state, &agent_id.to_string()).await;
 
-        let table = kind.table_name();
-        if let Some(sql) = sql_stamp_reset_at(table) {
-            sqlx::query(sql)
-                .bind(rid)
-                .bind(pid)
-                .execute(pool)
-                .await
-                .map_err(|e| DomainError::Internal(e.to_string()))?;
-        }
-
-        emit_audit_update(&state, pool, table, rid, pid, &props).await;
+        stamp_agent_reset(&state, pool, kind.table_name(), (rid, pid), &props).await;
 
         let status =
             build_resource_ai_access_status_pg(pool, kind, pid, rid, state.config.billing_enabled)

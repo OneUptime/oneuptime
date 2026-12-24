@@ -55,6 +55,7 @@ mod in_memory;
 mod list_entries;
 mod media_and_files;
 mod read;
+mod round_writes;
 mod slug_and_errors;
 #[cfg(test)]
 mod tests;
@@ -79,6 +80,7 @@ pub use executor::{
 };
 #[cfg(any(test, feature = "testkit"))]
 pub use in_memory::InMemoryPgExecutor;
+pub use round_writes::RecordChange;
 pub use slug_and_errors::{
     compute_move_in_list, parse_list_changes, ListChange, ListChanges, MoveInListResult, MovedRow,
     PgDriverErrorInfo, PostgresErrorTranslator, Slug, SLUG_SUFFIX_LENGTH,

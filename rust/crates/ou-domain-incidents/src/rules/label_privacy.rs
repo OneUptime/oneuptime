@@ -119,7 +119,8 @@ pub async fn apply_label_rules(
 }
 
 /// [`apply_label_rules`], of the rules `rules` names: whether one matched, and how many labels the
-/// record gained.
+/// record gained. The audit log is told of its labels before and after, as a change of whoever ran
+/// the rule, or as OneUptime's own.
 pub(crate) async fn apply_chosen_label_rules(
     pool: &PgPool,
     service: &PgService,
@@ -351,23 +352,31 @@ pub(crate) async fn apply_chosen_label_rules(
 
     let insert_sql = format!(
         r#"INSERT INTO "{join}" ("{fk}", "labelId")
-           VALUES ($1, $2)
-           ON CONFLICT DO NOTHING"#,
+           SELECT $1::uuid, label FROM UNNEST($2::uuid[]) AS label
+           ON CONFLICT DO NOTHING
+           RETURNING "labelId""#,
         join = spec.record_label_join,
         fk = spec.record_fk,
     );
     labels_to_add.retain(|label| valid_labels.contains(label));
-    let mut added: Vec<Uuid> = Vec::new();
-    for lid in labels_to_add {
-        let res = sqlx::query(sqlx::AssertSqlSafe(insert_sql.as_str()))
-            .bind(record_id)
-            .bind(lid)
-            .execute(pool)
-            .await
-            .map_err(|e| pg_failed(spec.record_label_join, e))?;
-        if res.rows_affected() > 0 {
-            added.push(lid);
-        }
+    let added: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(insert_sql))
+        .bind(record_id)
+        .bind(&labels_to_add)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| pg_failed(spec.record_label_join, e))?;
+    if let Some(table) = find_table(kind.record_table()).filter(|_| !added.is_empty()) {
+        let had: BTreeSet<Uuid> = subject.label_ids.iter().copied().collect();
+        let now: BTreeSet<Uuid> = had.iter().chain(&added).copied().collect();
+        let list = |labels: &BTreeSet<Uuid>| {
+            let labels = labels.iter().map(|id| json!(id.to_string())).collect();
+            Map::from_iter([("labels".to_string(), Value::Array(labels))])
+        };
+        let change = RecordChange::new(record_id, Some(project_id), Some(list(&had)), list(&now));
+        let by = rules.written_as.clone();
+        service
+            .record_update_in_audit_log(table, change, &by.unwrap_or_else(InteractionProps::root))
+            .await;
     }
     outcome.added = added.len();
     let record = (project_id, record_id);

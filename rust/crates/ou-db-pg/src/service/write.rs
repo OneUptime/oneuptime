@@ -1159,7 +1159,7 @@ impl PgService {
         // In the audit log at once, so that nothing that comes after can leave rows gone that it
         // never saw go (Node's `recordDeleteInAuditLog`).
         if !hard_delete {
-            boxed(|| self.record_deletes_in_audit_log(table, &ids, props, &snapshots, told)).await;
+            boxed(|| self.record_each_delete(table, &ids, props, &snapshots, told)).await;
         }
 
         // Clean up unheld attached / custom-field files and unpublish images no

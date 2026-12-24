@@ -14,7 +14,8 @@ use ou_base_api::{
 };
 use ou_cache::{CacheBackend, LocalCacheBackend, ValkeyCacheBackend};
 use ou_db_pg::{
-    PermissionScope, PlanType, RecordingAuditEmitter, UserGlobalAccessPermission, UserPermission,
+    AuditEvent, InMemoryPgExecutor, PermissionScope, PgExecutor, PgService, PgServiceConfig,
+    PlanType, RecordingAuditEmitter, SqlxPgExecutor, UserGlobalAccessPermission, UserPermission,
     UserTenantAccessPermission,
 };
 use ou_domain_incidents::schedule_math::{
@@ -51,6 +52,9 @@ const DAVE: &str = "d4d4d4d4-d4d4-4d4d-8d4d-d4d4d4d4d4d4";
 const STRANGER: &str = "e5e5e5e5-e5e5-4e5e-8e5e-e5e5e5e5e5e5";
 const LABEL: &str = "77777777-7777-4777-8777-777777777777";
 const READ_ONLY_MCP: &str = "read-only-mcp-delegation";
+/// The project's API key "Terraform": what it sends, and its ID.
+const TERRAFORM_KEY: &str = "88888888-8888-4888-8888-888888888888";
+const TERRAFORM_KEY_ID: &str = "99999999-9999-4999-8999-999999999999";
 
 /// What a schedule that is not there is answered with (`${singularName} not found.`).
 const NOT_FOUND: &str = "On-Call Schedule not found.";
@@ -88,6 +92,8 @@ enum Who {
     MasterAdmin,
     /// The owner, through an MCP client that may not write.
     ReadOnlyMcp,
+    /// The project's API key "Terraform", which may do what an owner may.
+    ApiKey,
 }
 
 struct World {
@@ -260,6 +266,17 @@ async fn world() -> Result<World, Box<dyn std::error::Error>> {
             can_write: false,
         },
     );
+    auth.add_project_api_key(
+        TERRAFORM_KEY.parse()?,
+        PROJ,
+        TERRAFORM_KEY_ID,
+        "Terraform",
+        UserTenantAccessPermission {
+            permissions: vec![allow("ProjectOwner")],
+            is_sso_sign_in_awaited: false,
+        },
+        false,
+    );
     let (state, incidents, store, _dispatcher, _transcripts, clock, members) =
         ou_domain_incidents::testing::bundle(auth.clone(), "enc-secret");
     clock.set(
@@ -340,6 +357,27 @@ fn schedule() -> OnCallScheduleRecord {
     }
 }
 
+/// The layers of [`schedule`] and their people as Node's tables hold them.
+fn layer_rows() -> Vec<(&'static str, Value)> {
+    let mut rows = Vec::new();
+    for layer in schedule().layers {
+        for person in &layer.layer_users {
+            let row = json!({
+                "_id": person.id, "projectId": PROJ, "onCallDutyPolicyScheduleId": SCHEDULE,
+                "onCallDutyPolicyScheduleLayerId": layer.id, "userId": person.user_id,
+                "order": person.order,
+            });
+            rows.push(("OnCallDutyPolicyScheduleLayerUser", row));
+        }
+        let row = json!({
+            "_id": layer.id, "projectId": PROJ, "onCallDutyPolicyScheduleId": SCHEDULE,
+            "name": layer.name, "order": layer.order,
+        });
+        rows.push(("OnCallDutyPolicyScheduleLayer", row));
+    }
+    rows
+}
+
 /// A person of a save: someone in the layer by their row, or someone added.
 fn person(row: Option<&str>, user: &str) -> Value {
     match row {
@@ -406,6 +444,11 @@ impl World {
                     .header(HEADER_MCP_DELEGATION, READ_ONLY_MCP)
                     .header(HEADER_PROJECT_ID, PROJ)
             }
+            Who::ApiKey => {
+                builder = builder
+                    .header("apikey", TERRAFORM_KEY)
+                    .header(HEADER_PROJECT_ID, PROJ)
+            }
             Who::OwnerWithoutProject => {
                 let jwt = self.sessions.get(&who).ok_or("no session")?;
                 builder = builder.header("authorization", format!("Bearer {jwt}"));
@@ -440,6 +483,31 @@ impl World {
 
     async fn post(&self, uri: &str, who: Who, body: Value) -> Answer {
         self.send(Method::POST, uri, who, Some(body)).await
+    }
+
+    /// Has the server keep an audit log: over the run's database, or over rows like the
+    /// in-memory store's.
+    fn audited(&self) -> Result<Arc<RecordingAuditEmitter>, Box<dyn std::error::Error>> {
+        let audit = Arc::new(RecordingAuditEmitter::default());
+        let rows: Arc<dyn PgExecutor> = match ou_domain_incidents::testing::pool() {
+            Some(pool) => Arc::new(SqlxPgExecutor::new(pool, None)),
+            None => {
+                let rows = InMemoryPgExecutor::new();
+                for (table, row) in layer_rows() {
+                    let row = row.as_object().cloned().ok_or("not a row")?;
+                    rows.seed_row(table, row);
+                }
+                Arc::new(rows)
+            }
+        };
+        let config = PgServiceConfig {
+            audit_emitter: Some(audit.clone()),
+            ..PgServiceConfig::default()
+        };
+        self.state
+            .set_record_service(Arc::new(PgService::new(rows, config)));
+        self.state.set_audit_emitter(audit.clone());
+        Ok(audit)
     }
 
     /// The version the schedule's layers are at.
@@ -925,8 +993,7 @@ async fn save_layers_enforces_plan_runs_after_save_steps_and_handles_racing_save
     let w = world().await?;
     let cache = Arc::new(LocalCacheBackend::new(256));
     w.state.set_cache(cache.clone(), cache.clone());
-    let audit = Arc::new(RecordingAuditEmitter::default());
-    w.state.set_audit_emitter(audit.clone());
+    let audit = w.audited()?;
     let feed_key = format!("on-call-calendar-feed-schedule-{SCHEDULE}");
     cache
         .set(
@@ -997,9 +1064,10 @@ async fn save_layers_enforces_plan_runs_after_save_steps_and_handles_racing_save
 
     // 3. After-save steps ran: audit events recorded, roster refreshed, shiftConfigVersion bumped,
     // and calendar feed cache purged.
-    let audited = audit.events();
+    let audited = audit.updates();
     assert!(
-        audited.iter().any(|event| event
+        audited.iter().any(|update| update
+            .event
             .table_name
             .starts_with("OnCallDutyPolicyScheduleLayer")),
         "expected the layers' audit events after save, got {audited:?}"
@@ -1022,6 +1090,78 @@ async fn save_layers_enforces_plan_runs_after_save_steps_and_handles_racing_save
         cache.get(&feed_key).await?.is_none(),
         "expected calendar feed cache key to be purged"
     );
+    Ok(())
+}
+
+/// Whoever is taken off a rotation is not paged any more, so the audit log says who that was, of
+/// which schedule and by whom - an API key by its name (#17283): a person taken out and a layer
+/// deleted with what the row held, a person moved with their place before and after, a person added.
+async fn a_save_tells_the_audit_log_who_was_taken_off_and_who_moved() -> TestResult {
+    let w = world().await?;
+    let audit = w.audited()?;
+    let version = w.version().await?;
+    // Alice off the first layer, Bob first in it and Dave after him; Carol's layer deleted.
+    let changed = save(
+        &version,
+        &[(LAYER_1, vec![person(Some(ROW_2), BOB), person(None, DAVE)])],
+        &[LAYER_2],
+    );
+    let (status, body) = w.post(SAVE, Who::ApiKey, changed).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let by_the_key = |event: &AuditEvent| {
+        assert_eq!(event.tenant_id.as_deref(), Some(PROJ), "{event:?}");
+        assert_eq!(event.actor_type, "ApiKey", "{event:?}");
+        assert_eq!(event.actor_id.as_deref(), Some(TERRAFORM_KEY_ID));
+        assert_eq!(event.api_key_name.as_deref(), Some("Terraform"));
+        (event.table_name.clone(), event.record_id.clone())
+    };
+    let mut deleted = Vec::new();
+    for (event, row) in audit.deletes() {
+        assert_eq!(row["onCallDutyPolicyScheduleId"], SCHEDULE, "{event:?}");
+        let held =
+            ["userId", "name", "order"].map(|column| row.get(column).cloned().unwrap_or_default());
+        deleted.push((by_the_key(&event), held));
+    }
+    let of = |table: &str, id: &str| {
+        (
+            format!("OnCallDutyPolicyScheduleLayer{table}"),
+            id.to_string(),
+        )
+    };
+    assert_eq!(
+        deleted,
+        [
+            (of("User", ROW_1), [json!(ALICE), Value::Null, json!(1)]),
+            (of("", LAYER_2), [Value::Null, json!("Layer 2"), json!(2)]),
+        ]
+    );
+
+    let moved: Vec<_> = audit
+        .updates()
+        .into_iter()
+        .map(|update| {
+            let change = (Value::Object(update.before), Value::Object(update.after));
+            (by_the_key(&update.event), change)
+        })
+        .collect();
+    let first_now = (json!({ "order": 2 }), json!({ "order": 1 }));
+    assert_eq!(moved, [(of("User", ROW_2), first_now)]);
+
+    let schedule = w.store.get_schedule(SCHEDULE).await?.ok_or("no schedule")?;
+    let dave = schedule
+        .layers
+        .iter()
+        .flat_map(|layer| &layer.layer_users)
+        .find(|row| row.user_id == DAVE)
+        .ok_or("Dave was not added")?;
+    let events = audit.events();
+    let added: Vec<_> = events
+        .iter()
+        .filter(|event| event.operation == "create")
+        .map(by_the_key)
+        .collect();
+    assert_eq!(added, [of("User", &dave.id)]);
     Ok(())
 }
 
@@ -1140,8 +1280,7 @@ async fn a_save_purges_the_feeds_every_replica_reads_and_writes_the_servers_audi
     let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
     w.state.set_cache(valkey.clone(), valkey);
     assert!(w.state.wiring().contains(&("cache_in_valkey", true)));
-    let audit = Arc::new(RecordingAuditEmitter::default());
-    w.state.set_audit_emitter(audit.clone());
+    let audit = w.audited()?;
     assert!(w.state.wiring().contains(&("has_audit_emitter", true)));
 
     // Another replica cached the schedule's feed.
@@ -1178,9 +1317,10 @@ async fn a_save_purges_the_feeds_every_replica_reads_and_writes_the_servers_audi
         Some(cached.as_str()),
         "the feed another replica cached is still served"
     );
-    let audited = audit.events();
+    let audited = audit.updates();
     assert!(
-        audited.iter().any(|event| event
+        audited.iter().any(|update| update
+            .event
             .table_name
             .starts_with("OnCallDutyPolicyScheduleLayer")),
         "expected the layers' audit events after save, got {audited:?}"
@@ -1199,4 +1339,5 @@ ou_domain_incidents::twin_tests!(
     a_grant_limited_to_some_schedules_changes_no_layer_of_another,
     a_save_is_refused_before_anything_is_written,
     save_layers_enforces_plan_runs_after_save_steps_and_handles_racing_saves,
+    a_save_tells_the_audit_log_who_was_taken_off_and_who_moved,
 );
