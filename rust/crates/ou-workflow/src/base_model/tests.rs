@@ -968,23 +968,26 @@ async fn create_reads_related_records_as_records_of_their_own() {
         let created = outcome.pointer("/values/model/createdByUser").cloned();
         assert_eq!(created, Some(model), "{related}");
     }
-    // Many records: each of a list, or a lone one as a list of one.
-    let (outcome, _) = run_on(
-        &store,
-        "Incident",
-        "create-one",
-        json!({ "json": {
-            "title": "t",
-            "labels": [{ "id": uid(50), "foo": 1 }, "x"],
-            "monitors": { "id": uid(51) },
-            "onCallDutyPolicies": []
-        } }),
-    )
-    .await;
+    // Many records: each of a list that has an ID, or a lone one as a list of one.
+    let incident = json!({
+        "title": "t",
+        "labels": [{ "id": uid(50), "foo": 1 }, "x"],
+        "monitors": { "id": uid(51) },
+        "hosts": [uid(52), { "name": "web-1" }, { "_id": null }],
+        "onCallDutyPolicies": []
+    });
+    let left_out = [
+        "hosts: 3 entries name no record by their ID and were left out. Name each record as {\"_id\": \"...\"}.",
+        "labels: 1 entry names no record by its ID and was left out. Name each record as {\"_id\": \"...\"}.",
+    ];
+    let args = json!({ "json": incident });
+    let (outcome, logs) = run_on(&store, "Incident", "create-one", args).await;
+    assert_eq!(logs, left_out);
     assert_eq!(
         outcome.pointer("/values/model/labels"),
-        Some(&json!([{ "_id": uid(50) }, {}]))
+        Some(&json!([{ "_id": uid(50) }]))
     );
+    assert_eq!(outcome.pointer("/values/model/hosts"), Some(&json!([])));
     assert_eq!(
         outcome.pointer("/values/model/monitors"),
         Some(&json!([{ "_id": uid(51) }]))
@@ -993,6 +996,10 @@ async fn create_reads_related_records_as_records_of_their_own() {
         outcome.pointer("/values/model/onCallDutyPolicies"),
         Some(&json!([]))
     );
+    let args = json!({ "json-array": [{ "title": "u" }, incident] });
+    let (outcome, logs) = run_on(&store, "Incident", "create-many", args).await;
+    assert_eq!(logs, left_out.map(|line| format!("Item 2: {line}")));
+    assert_eq!(outcome["port"], "success", "{outcome}");
 }
 
 #[tokio::test]
