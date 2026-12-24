@@ -9,9 +9,9 @@
 //!   values themselves. A copy runs from production to non-production when environments differ,
 //!   and from the older store to the newer otherwise.
 //!
-//! Flows not seen again for [`FLOW_RETENTION_IN_DAYS`] days are dropped. Each Uses flow also
-//! makes its service one of the store's access entries ([`super::access`]), after a read of the
-//! service map that worked.
+//! Flows not seen again for [`FLOW_RETENTION_IN_DAYS`] days are dropped, unless their source could
+//! not be read. Each Uses flow also makes its service one of the store's access entries
+//! ([`super::access`]), after a read of the service map that came to its end.
 
 use super::access::{sync_traced_access, TracedUse};
 use super::kinds::{environment, kind, telemetry_store_key, traced_database_store_key};
@@ -24,7 +24,8 @@ use ou_db_ch::{
 };
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::btree_map::{BTreeMap, Entry};
+use std::collections::HashMap;
 use uuid::Uuid;
 
 /// How long a flow is kept after it was last seen.
@@ -39,8 +40,8 @@ const FINGERPRINT_SLOTS: usize = 128;
 const CHANCE_AGREEMENT: f64 = 1.0 / 65_536.0;
 /// How far back AI providers' calls are read.
 const AI_WINDOW_IN_DAYS: i64 = 7;
-/// The most rows of the service map one read takes.
-const MAX_MAP_ROWS: i64 = 5000;
+/// The rows of the service map one read takes. It is read to its end.
+const MAP_PAGE_ROWS: i64 = 1000;
 /// The most data types one flow names.
 const MAX_FLOW_DATA_TYPES: usize = 50;
 
@@ -168,60 +169,126 @@ pub fn copy_flows(stores: &[Store]) -> Vec<FlowDraft> {
     drafts
 }
 
+/// A page of the calls services make to databases and to hosts outside, each with the items at
+/// its two ends, after the call the page before ended with. An item's key says its kind too, so a
+/// call has one item at each end.
+const CALLS_PAGE: &str = r#"SELECT link."fromEntityKey", link."toEntityKey",
+          link."relationshipType", link."callCount", link."lastSeenAt",
+          service."displayName", service."resourceType", service."resourceId",
+          target."entityType", target."identifyingAttributes"
+   FROM "InventoryItemRelationship" AS link
+   JOIN "InventoryItem" AS service ON service."projectId" = link."projectId"
+    AND service."entityType" = 'service' AND service."entityKey" = link."fromEntityKey"
+    AND service."deletedAt" IS NULL
+   JOIN "InventoryItem" AS target ON target."projectId" = link."projectId"
+    AND target."entityType" IN ('database', 'remote.service')
+    AND target."entityKey" = link."toEntityKey" AND target."deletedAt" IS NULL
+   WHERE link."projectId" = $1 AND link."deletedAt" IS NULL
+     AND (link."fromEntityKey", link."toEntityKey", link."relationshipType") > ($2, $3, $4)
+   ORDER BY link."fromEntityKey", link."toEntityKey", link."relationshipType"
+   LIMIT $5"#;
+
+/// A service's call to a database or to a host outside, as the service map has it.
 #[derive(Debug)]
-struct Edge {
+struct Call {
     from: String,
     to: String,
+    relationship_type: String,
     call_count: Option<i32>,
     last_seen_at: Option<DateTime<Utc>>,
+    service_name: Option<String>,
+    resource_type: Option<String>,
+    resource_id: Option<Uuid>,
+    target_type: String,
+    target_attributes: Option<Value>,
 }
 
-impl<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> for Edge {
+impl<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> for Call {
     fn from_row(row: &'r sqlx::postgres::PgRow) -> Result<Self, sqlx::Error> {
         use sqlx::Row as _;
         Ok(Self {
             from: row.try_get("fromEntityKey")?,
             to: row.try_get("toEntityKey")?,
+            relationship_type: row.try_get("relationshipType")?,
             call_count: row.try_get("callCount")?,
             last_seen_at: row.try_get("lastSeenAt")?,
-        })
-    }
-}
-
-#[derive(Debug)]
-struct Item {
-    entity_key: String,
-    entity_type: String,
-    display_name: Option<String>,
-    identifying_attributes: Option<Value>,
-    resource_type: Option<String>,
-    resource_id: Option<Uuid>,
-}
-
-impl<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> for Item {
-    fn from_row(row: &'r sqlx::postgres::PgRow) -> Result<Self, sqlx::Error> {
-        use sqlx::Row as _;
-        Ok(Self {
-            entity_key: row.try_get("entityKey")?,
-            entity_type: row.try_get("entityType")?,
-            display_name: row.try_get("displayName")?,
-            identifying_attributes: row.try_get("identifyingAttributes")?,
+            service_name: row.try_get("displayName")?,
             resource_type: row.try_get("resourceType")?,
             resource_id: row.try_get("resourceId")?,
+            target_type: row.try_get("entityType")?,
+            target_attributes: row.try_get("identifyingAttributes")?,
         })
     }
 }
 
-fn attribute(item: &Item, key: &str) -> String {
-    item.identifying_attributes
-        .as_ref()
-        .and_then(|attributes| attributes.get(key))
-        .map(|value| match value {
-            Value::String(text) => text.clone(),
-            Value::Null => String::new(),
-            other => other.to_string(),
+impl Call {
+    /// What `key` says of the database or the host.
+    fn target(&self, key: &str) -> String {
+        self.target_attributes
+            .as_ref()
+            .and_then(|attributes| attributes.get(key))
+            .map(|value| match value {
+                Value::String(text) => text.clone(),
+                Value::Null => String::new(),
+                other => other.to_string(),
+            })
+            .unwrap_or_default()
+    }
+
+    /// The flow it makes: a store's use, or data sent to a host. None for a database that is no
+    /// store of the project, and for a host without an address.
+    fn flow(
+        &self,
+        by_store_key: &HashMap<&str, &Store>,
+        by_address: &HashMap<String, &Store>,
+    ) -> Option<FlowDraft> {
+        let service_id = self
+            .resource_id
+            .filter(|_| self.resource_type.as_deref() == Some("Service"));
+        let address = self.target("server.address").trim().to_lowercase();
+        let call_count = i64::from(self.call_count.unwrap_or(0));
+        if self.target_type != "database" {
+            return (!address.is_empty()).then(|| FlowDraft {
+                flow_key: format!("external:{}:{address}", self.from),
+                kind: flow_kind::EXTERNAL_HOST,
+                source: None,
+                service_id,
+                destination_store: None,
+                destination: Some(address),
+                data_type_ids: Vec::new(),
+                sensitivity: Sensitivity::Public,
+                is_confirmed: false,
+                overlap_percent: 0,
+                call_count,
+                seen_at: None,
+            });
+        }
+        let namespace = self.target("db.namespace");
+        let key = traced_database_store_key(
+            &self.target("db.system.name"),
+            &address,
+            (!namespace.is_empty()).then_some(namespace.as_str()),
+        );
+        let store = by_store_key.get(key.as_str()).or_else(|| {
+            (!address.is_empty())
+                .then(|| by_address.get(&address))
+                .flatten()
+        })?;
+        Some(FlowDraft {
+            flow_key: format!("uses:{}:{}", store.id, self.from),
+            kind: flow_kind::USES,
+            source: Some(store.id),
+            service_id,
+            destination_store: None,
+            destination: self.service_name.clone().filter(|name| !name.is_empty()),
+            data_type_ids: store.first_data_types(MAX_FLOW_DATA_TYPES),
+            sensitivity: store.held_sensitivity(),
+            is_confirmed: false,
+            overlap_percent: 0,
+            call_count,
+            seen_at: self.last_seen_at,
         })
-        .unwrap_or_default()
+    }
 }
 
 /// `storesByAddress`: database stores by the addresses services reach them at - a monitored
@@ -297,114 +364,55 @@ fn without_port(endpoint: &str) -> &str {
     }
 }
 
-/// `serviceMapFlows`: which service calls which store, and which host outside.
+/// `serviceMapFlows`: which service calls which store, and which host outside. Every call of the
+/// map, or an error: never the flows of a part of it.
 async fn service_map_flows(
     pool: &PgPool,
     project_id: Uuid,
     stores: &[Store],
 ) -> Result<Vec<FlowDraft>, sqlx::Error> {
-    let edges: Vec<Edge> = sqlx::query_as(
-        r#"SELECT "fromEntityKey", "toEntityKey", "callCount", "lastSeenAt"
-           FROM "InventoryItemRelationship"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL
-           ORDER BY "createdAt" DESC LIMIT $2"#,
-    )
-    .bind(project_id)
-    .bind(MAX_MAP_ROWS)
-    .fetch_all(pool)
-    .await?;
-    if edges.is_empty() {
-        return Ok(Vec::new());
-    }
-    let keys: Vec<&str> = edges
-        .iter()
-        .flat_map(|edge| [edge.from.as_str(), edge.to.as_str()])
-        .collect::<HashSet<&str>>()
-        .into_iter()
-        .take(usize::try_from(MAX_MAP_ROWS).unwrap_or(usize::MAX))
-        .collect();
-    let items: Vec<Item> = sqlx::query_as(
-        r#"SELECT "entityKey", "entityType", "displayName", "identifyingAttributes",
-                  "resourceType", "resourceId"
-           FROM "InventoryItem"
-           WHERE "projectId" = $1 AND "entityKey" = ANY($2) AND "deletedAt" IS NULL
-           LIMIT $3"#,
-    )
-    .bind(project_id)
-    .bind(&keys)
-    .bind(MAX_MAP_ROWS)
-    .fetch_all(pool)
-    .await?;
-    let by_key: HashMap<&str, &Item> = items
-        .iter()
-        .map(|item| (item.entity_key.as_str(), item))
-        .collect();
     let by_address = stores_by_address(pool, project_id, stores).await?;
     let by_store_key: HashMap<&str, &Store> = stores
         .iter()
         .map(|store| (store.store_key.as_str(), store))
         .collect();
-    let mut drafts = Vec::new();
-    for edge in &edges {
-        let (Some(from), Some(to)) = (by_key.get(edge.from.as_str()), by_key.get(edge.to.as_str()))
-        else {
-            continue;
+    let mut flows: BTreeMap<String, FlowDraft> = BTreeMap::new();
+    let mut after = <[String; 3]>::default();
+    loop {
+        let [from, to, relationship_type] = &after;
+        let page: Vec<Call> = sqlx::query_as(CALLS_PAGE)
+            .bind(project_id)
+            .bind(from)
+            .bind(to)
+            .bind(relationship_type)
+            .bind(MAP_PAGE_ROWS)
+            .fetch_all(pool)
+            .await?;
+        let Some(last) = page.last() else {
+            return Ok(flows.into_values().collect());
         };
-        if from.entity_type != "service" {
-            continue;
-        }
-        let service_id = from
-            .resource_id
-            .filter(|_| from.resource_type.as_deref() == Some("Service"));
-        let address = attribute(to, "server.address").trim().to_lowercase();
-        let call_count = i64::from(edge.call_count.unwrap_or(0));
-        if to.entity_type == "database" {
-            let namespace = attribute(to, "db.namespace");
-            let key = traced_database_store_key(
-                &attribute(to, "db.system.name"),
-                &address,
-                (!namespace.is_empty()).then_some(namespace.as_str()),
-            );
-            let store = by_store_key.get(key.as_str()).or_else(|| {
-                (!address.is_empty())
-                    .then(|| by_address.get(&address))
-                    .flatten()
-            });
-            let Some(store) = store else {
-                continue;
-            };
-            drafts.push(FlowDraft {
-                flow_key: format!("uses:{}:{}", store.id, edge.from),
-                kind: flow_kind::USES,
-                source: Some(store.id),
-                service_id,
-                destination_store: None,
-                destination: from.display_name.clone().filter(|name| !name.is_empty()),
-                data_type_ids: store.first_data_types(MAX_FLOW_DATA_TYPES),
-                sensitivity: store.held_sensitivity(),
-                is_confirmed: false,
-                overlap_percent: 0,
-                call_count,
-                seen_at: edge.last_seen_at,
-            });
-        } else if to.entity_type == "remote.service" && !address.is_empty() {
-            drafts.push(FlowDraft {
-                flow_key: format!("external:{}:{address}", edge.from),
-                kind: flow_kind::EXTERNAL_HOST,
-                source: None,
-                service_id,
-                destination_store: None,
-                destination: Some(address),
-                data_type_ids: Vec::new(),
-                sensitivity: Sensitivity::Public,
-                is_confirmed: false,
-                overlap_percent: 0,
-                call_count,
-                seen_at: None,
-            });
+        after = [
+            last.from.clone(),
+            last.to.clone(),
+            last.relationship_type.clone(),
+        ];
+        for flow in page
+            .iter()
+            .filter_map(|call| call.flow(&by_store_key, &by_address))
+        {
+            match flows.entry(flow.flow_key.clone()) {
+                // The service calls the store in more than one of its databases.
+                Entry::Occupied(mut known) => {
+                    let known = known.get_mut();
+                    known.call_count = known.call_count.saturating_add(flow.call_count);
+                    known.seen_at = known.seen_at.max(flow.seen_at);
+                }
+                Entry::Vacant(place) => {
+                    place.insert(flow);
+                }
+            }
         }
     }
-    Ok(drafts)
 }
 
 /// `aiProviderFlows`: the model providers each service's LLM calls went to this week.
@@ -488,33 +496,34 @@ pub async fn compute_project_flows(
             drafts.insert(draft.flow_key.clone(), draft);
         }
     };
+    let mut not_read: Vec<&str> = Vec::new();
     add(copy_flows(stores));
-    let service_map_read = match service_map_flows(pool, project_id, stores).await {
-        Ok(found) => {
-            add(found);
-            true
-        }
+    match service_map_flows(pool, project_id, stores).await {
+        Ok(found) => add(found),
         Err(error) => {
             tracing::error!(
                 "DataSecurity: could not read the service map of project {project_id}: {error}"
             );
-            false
+            not_read.extend([flow_kind::USES, flow_kind::EXTERNAL_HOST]);
         }
-    };
+    }
     let ai = match clickhouse {
         Some(clickhouse) => ai_provider_flows(clickhouse, project_id, stores, now).await,
         None => Err("the telemetry database is not reachable from this process".to_string()),
     };
     match ai {
         Ok(found) => add(found),
-        Err(error) => tracing::error!(
-            "DataSecurity: could not read AI provider calls of project {project_id}: {error}"
-        ),
+        Err(error) => {
+            tracing::error!(
+                "DataSecurity: could not read AI provider calls of project {project_id}: {error}"
+            );
+            not_read.push(flow_kind::AI_PROVIDER);
+        }
     }
     let drafts: Vec<FlowDraft> = drafts.into_values().collect();
-    write(pool, project_id, &drafts, now).await?;
+    write(pool, project_id, &drafts, &not_read, now).await?;
     // The services seen using each store, as who can reach it.
-    if service_map_read {
+    if !not_read.contains(&flow_kind::USES) {
         let uses = traced_uses(&drafts, now);
         if let Err(error) = sync_traced_access(pool, project_id, &uses, now).await {
             tracing::error!("DataSecurity: could not record the services using the stores of project {project_id}: {error}");
@@ -546,6 +555,7 @@ async fn write(
     pool: &PgPool,
     project_id: Uuid,
     drafts: &[FlowDraft],
+    not_read: &[&str],
     now: DateTime<Utc>,
 ) -> Result<(), sqlx::Error> {
     for draft in drafts {
@@ -589,12 +599,17 @@ async fn write(
             );
         }
     }
-    // Flows nobody has seen for a month are gone - not the ones seen just now.
-    sqlx::query(r#"DELETE FROM "DataSecurityFlow" WHERE "projectId" = $1 AND "lastSeenAt" < $2"#)
-        .bind(project_id)
-        .bind(now - Duration::days(FLOW_RETENTION_IN_DAYS))
-        .execute(pool)
-        .await?;
+    // Flows nobody has seen for a month are gone - not the ones seen just now, nor those of a
+    // source that could not be read.
+    sqlx::query(
+        r#"DELETE FROM "DataSecurityFlow"
+           WHERE "projectId" = $1 AND "lastSeenAt" < $2 AND "kind" <> ALL($3)"#,
+    )
+    .bind(project_id)
+    .bind(now - Duration::days(FLOW_RETENTION_IN_DAYS))
+    .bind(not_read)
+    .execute(pool)
+    .await?;
     Ok(())
 }
 

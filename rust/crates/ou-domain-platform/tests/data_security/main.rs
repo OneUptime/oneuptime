@@ -8,6 +8,7 @@ mod cloud_responses;
 mod discovery;
 mod entity_criticality;
 mod evaluation;
+mod flows;
 mod group_naming;
 mod grouping;
 mod owners;
