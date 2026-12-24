@@ -613,7 +613,7 @@ pub(crate) async fn apply_owner_rules_again(
     service: &PgService,
     kind: RuleRecordKind,
     record: (Uuid, Uuid),
-    what_changed: Option<&'static str>,
+    what_changed: &'static str,
 ) -> Result<usize, DomainError> {
     let rules = RuleApplication {
         occasion: RuleOccasion::Changed(what_changed),
