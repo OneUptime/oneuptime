@@ -567,7 +567,7 @@ async fn a_metric_is_read_as_one_number_or_one_series_for_each_attribute_value()
         arguments
     };
 
-    // A number for each minute, the caller's own project's alone.
+    // A number for each minute, the newest first, the caller's own project's alone.
     let read = mcp
         .read(
             &mcp.keys.member_a,
@@ -578,8 +578,8 @@ async fn a_metric_is_read_as_one_number_or_one_series_for_each_attribute_value()
     assert_eq!(
         lines(&read),
         [
-            format!("timestamp={} | value=3", iso(at(1))),
             format!("timestamp={} | value=9", iso(at(2))),
+            format!("timestamp={} | value=3", iso(at(1))),
         ],
         "{read}"
     );
@@ -601,7 +601,9 @@ async fn a_metric_is_read_as_one_number_or_one_series_for_each_attribute_value()
         let read = mcp
             .read(&mcp.keys.member_a, "query_metrics", window(arguments))
             .await?;
-        assert!(lines(&read)[0].ends_with(wanted), "{filter}: {read}");
+        let rows = lines(&read);
+        let oldest = rows.last().ok_or("a row")?;
+        assert!(oldest.ends_with(wanted), "{filter}: {read}");
     }
 
     // One series for each value of an attribute, the highest peak first.
