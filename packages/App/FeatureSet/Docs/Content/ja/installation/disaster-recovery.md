@@ -7,12 +7,12 @@
 - [バックアップで失われうる量](#バックアップで失われうる量): バックアップの方法ごとの復旧時点と、目安の復旧時間。
 - [復元のリハーサル](#復元のリハーサル): 何も置き換えない場所にバックアップを復元し、確認して、時間を計ります。
 - [サーバーの外に保管するもの](#サーバーの外に保管するもの): バックアップ、キー、ライセンス。
-- [VALKEY_APPEND_ONLY をオンにするとき](#valkey_append_only-をオンにするとき): めったにありません。Valkey が再起動しても、キュー内の処理は失われません。
+- [VALKEY_APPEND_ONLY をオンにするとき](#valkey_append_only-をオンにするとき): めったに必要なく、Valkey が動いている場合だけです。Valkey が再起動しても、キュー内の処理は失われません。
 :::
 
 ## 各ボリュームが保持するもの
 
-OneUptime は三つのデータストアにデータを保持します。PostgreSQL は設定したものすべてを保持し、バックアップなしで失うと何もない状態からやり直すことになります。ClickHouse はテレメトリを保持し、OneUptime はそれがなくても動けます。Valkey が保持するのはキャッシュ、カウンター、ロックで、OneUptime が作り直します。
+OneUptime は二つのデータストアにデータを保持します。PostgreSQL は設定したものすべてを保持し、バックアップなしで失うと何もない状態からやり直すことになります。ClickHouse はテレメトリを保持し、OneUptime はそれがなくても動けます。Kubernetes のように Valkey も動いている場合、Valkey が保持するのはキャッシュ、カウンター、ロックで、OneUptime が作り直します。
 
 ### Docker Compose のボリューム
 
@@ -23,10 +23,13 @@ Docker Compose は、各データストアをプロジェクトにちなんだ�
 | `oneuptime_postgres` | 設定したものすべて。プロジェクト、モニター、インシデント、オンコールポリシー、ステータスページ、ユーザー、アップロードしたファイル、サーバー自身の設定です。 | すべて。OneUptime はアカウントのない新しいサーバーとして起動し直します。 | `npm run restore` で最後のバックアップを復元するか ( [バックアップと復元](/docs/installation/docker-compose#バックアップと復元) を参照)、Enterprise Edition のバックアップを復元します ( [バックアップを復元する](/docs/installation/backups#バックアップを復元する) を参照)。 | いいえ。新しいサーバーと同じようにサインアップのページが表示されます。PostgreSQL が応答しない間は、 **OneUptime のヘルス** に **PostgreSQL** (`postgres`) が表示されます。 |
 | `oneuptime_postgres-17` | `npm run upgrade-postgres` が `oneuptime_postgres` の保持していたものをすべて移した後の、PostgreSQL 17 のデータ。そのとき `config.env` には `POSTGRES_VOLUME=postgres-17` と書かれています。 | すべて。移行前に `oneuptime_postgres` を失った場合と同じです。`oneuptime_postgres` を削除するまでは、それが移行前のデータを、その後に書き込まれたものを除いて保持しています。 | `oneuptime_postgres` と同じく、`npm run restore` で最後のバックアップを復元します。 | いいえ。`oneuptime_postgres` と同じです。 |
 | `oneuptime_clickhouse` | ログ、メトリクス、トレース、例外、モニターのログ、そして ClickHouse がテーブルに書き込むために必要な、ClickHouse Keeper のテーブルの記録。 | テレメトリの履歴。OneUptime は起動時に空のテーブルを作り、それ以降の新しいテレメトリを保持します。 | ClickHouse のバックアップを復元するか ( [新しいサーバーで ClickHouse を復元する](/docs/installation/move#新しいサーバーで-clickhouse-を復元する) を参照)、空のテーブルで始めます。 | いいえ。ClickHouse が応答しない間は **ClickHouse** (`clickhouse`)。ディスクがいっぱいになると **ClickHouseディスク** (`clickhouse-disk`)。 |
-| `oneuptime_valkey` | 何も保持しません。ただし `VALKEY_APPEND_ONLY=yes` の場合は、OneUptime のキャッシュを保持します。 | 失われるのは、まだ誰も回答していないワークフローの承認だけです。実行を待つジョブは PostgreSQL にあります。 | 復元するものはありません。OneUptime がキャッシュを再び作ります。 | いいえ。Valkey が応答しない間は **Valkey** (`valkey`)。ボリュームに書き込めないときは **Valkey 永続化** (`valkey-persistence-failed`)。 |
+| `oneuptime_valkey` | 何も保持しません。ただし、`COMPOSE_PROFILES` に `ha` があって Valkey が動き、`VALKEY_APPEND_ONLY=yes` の場合は、OneUptime のキャッシュを保持します。 | 失われるのは、まだ誰も回答していないワークフローの承認だけです。実行を待つジョブは PostgreSQL にあります。 | 復元するものはありません。OneUptime がキャッシュを再び作ります。 | いいえ。Valkey が応答しない間は **Valkey** (`valkey`)。ボリュームに書き込めないときは **Valkey 永続化** (`valkey-persistence-failed`)。 |
 | `oneuptime_clamav` | `COMPOSE_PROFILES=clamav` で ClamAV を動かしているときの、ClamAV のマルウェアのシグネチャ。 | シグネチャの再ダウンロード。ClamAV が応答するまで、アップロードは拒否されます。 | 復元するものはありません。ClamAV は起動時にシグネチャをダウンロードします。 | いいえ。 |
 | `oneuptime_sip-voice-gateway-voices` | `COMPOSE_PROFILES=sip-voice-gateway` で SIP Voice Gateway を動かしているときに、そのために置いた Piper の音声。 | それらの音声。置き直すまで、ゲートウェイはイメージに含まれる eSpeak-NG で通話を読み上げます。 | Piper の `.onnx` ファイルと対応する `.onnx.json` ファイルを置き直します（[エアギャップ環境のSMSと通話](/docs/self-hosted/air-gapped-sms-and-calls) を参照）。 | いいえ。 |
 | `oneuptime_telemetry-wal` | The logs, metrics and traces the app accepted and has not yet written to ClickHouse, each app container's in a folder of its own. It is empty but for the time ClickHouse is away or busy. | That telemetry, though its senders were told it was received. While ClickHouse answers, nothing: the app writes what it accepts to ClickHouse within seconds. | Nothing to restore: Docker makes the volume again at the next `npm start`. A container that starts writes to ClickHouse what the containers that stopped left in it. | No. While ClickHouse does not answer: **ClickHouse** (`clickhouse`). |
+| `oneuptime_browser-runner-key` | `probe-1` と `browser-runner` が互いを確認するキー。起動のたびに新しく作られます。 | 何も失いません。 | 復元するものはありません。 | いいえ。 |
+
+Valkey がない場合、`app` は Valkey が保持するはずのものを自分のメモリーに保持します。停止するときにそれを PostgreSQL に書き込むので、OneUptime を再起動しても更新しても何も失われません。強制終了されたりサーバーが故障したりしても、呼び出そうとしていた人は全員呼び出されます。失われるのは一部の集計の最後の数秒だけで、その瞬間にサインインしていた人は最初からやり直します。後から OneUptime に Valkey を用意すると、次の起動時に、保持していたものがそこへ移されます。
 
 `oneuptime` フォルダーの中の二つのものも、同じくらい重要です:
 
@@ -170,7 +173,7 @@ An Enterprise installation's `instanceId` lives in PostgreSQL (`GlobalConfig`), 
 
 ## VALKEY_APPEND_ONLY をオンにするとき
 
-めったに必要ありません。Valkey が保持するのは、OneUptime のキャッシュと、短時間だけ使うカウンターやロックです。既定ではディスクに何も残さないため、サーバーの再起動、イメージの更新、クラッシュによって再起動すると空になり、OneUptime が動作しながら再び埋めていきます。実行を待つジョブは PostgreSQL にあるため、失われることはありません。
+めったに必要なく、Valkey が動いている場合だけです。つまり Kubernetes か、`COMPOSE_PROFILES` に `ha` がある Docker Compose です。Valkey がなければ、この設定は何もしません。Valkey が保持するのは、OneUptime のキャッシュと、短時間だけ使うカウンターやロックです。既定ではディスクに何も残さないため、サーバーの再起動、イメージの更新、クラッシュによって再起動すると空になり、OneUptime が動作しながら再び埋めていきます。実行を待つジョブは PostgreSQL にあるため、失われることはありません。
 
 まだ誰も回答していないワークフローの承認や、レート制限のカウンターなどを再起動後も残したい場合にオンにします。Docker Compose では `config.env` に設定してから、`npm start` を実行します。
 

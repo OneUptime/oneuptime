@@ -23,7 +23,7 @@ Hver flytning tager de samme trin i denne rækkefølge:
 6. **Start, og tjek.** OneUptime starter kun, når `ENCRYPTION_SECRET` er den nøgle, dens data blev krypteret med. Log ind, find dine monitorer, og åbn **OneUptime-tilstand** i Admin-dashboardet: den viser intet, der skal rettes.
 7. **Skift DNS, og peg dine sonder mod den nye installation.** Hold den gamle stoppet: to installationer med de samme data tilkalder begge dit team.
 
-Valkey indeholder cacher, tællere, låse og de godkendelser i arbejdsgange, som ingen har svaret på endnu: intet i den flyttes. Behold den gamle installation, dens volumes og dens backups, indtil den nye har kørt, som du forventer, i nogle dage.
+Hvor en Valkey kører, som på Kubernetes, indeholder den cacher, tællere, låse og de godkendelser i arbejdsgange, som ingen har svaret på endnu, og intet i den flyttes: få de godkendelser besvaret først. Uden en, som på Docker Compose, er godkendelserne i PostgreSQL og flytter med den. Behold den gamle installation, dens volumes og dens backups, indtil den nye har kørt, som du forventer, i nogle dage.
 
 På Enterprise Edition kan de backups, Admin-dashboardet tager, gendannes på den nye installation, på Docker Compose eller på Kubernetes, så de flytter også en installation fra Docker Compose til Helm-chartet: se [Flyt til en ny server](/docs/installation/backups#flyt-til-en-ny-server). Dens første trin er denne sides første trin: nøglerne.
 
@@ -91,10 +91,10 @@ scp -r Backups/db-<date>T<time>Z-v<version>.backup move-clickhouse you@new-serve
 
 ### Start den nye servers databaser
 
-Start PostgreSQL, ClickHouse og Valkey alene på den nye server. PostgreSQL opretter sin database med adgangskoden i `config.env`, og databasen er tom:
+Start PostgreSQL og ClickHouse alene på den nye server. PostgreSQL opretter sin database med adgangskoden i `config.env`, og databasen er tom:
 
 ```bash
-sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres clickhouse valkey
+sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres clickhouse
 ```
 
 ### Gendan ClickHouse på den nye server
@@ -361,7 +361,7 @@ På Docker Compose skal du bruge den hovedversion, din installation kører, `POS
 @tab Docker Compose
 ```bash
 npm stop
-sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres valkey
+sh Scripts/Install/WithConfig.sh docker compose up -d --wait postgres
 npm run backup
 ```
 @tab Kubernetes
