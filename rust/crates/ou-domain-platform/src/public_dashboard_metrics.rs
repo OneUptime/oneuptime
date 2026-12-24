@@ -3,7 +3,7 @@
 //! - Resource scopes (`PublicDashboardResourceScopes`, `#11258`) & fixed widget attribute filters
 //! - Group-by allowlists (`collectDashboardGroupByAttributeKeys`, `collectDashboardGroupByColumns`)
 //! - Time-window & bucket-count bounds
-//! - Schema-IR ClickHouse `AggregateRequest` compilation and response formatting.
+//! - The answer, worked out by the code that answers the signed-in dashboard.
 
 use crate::public_dashboard::{
     collect_dashboard_variable_attribute_keys, collect_public_dashboard_metrics_used,
@@ -14,10 +14,12 @@ use crate::public_dashboard_lists::{
 };
 use crate::PlatformError;
 use chrono::{DateTime, Duration, Utc};
+use ou_analytics_api::base_api::{answer_aggregate, parse_sort_terms};
+use ou_analytics_api::scope::SnappedWindowCache;
+use ou_analytics_api::AnalyticsApiError;
 use ou_db_ch::{
-    parse_datetime_value, wire_value_to_f64, AggregateRequest, AggregationInterval,
-    AggregationType, ClickHouseClient, ClickHouseError, SortOrder, StatementGenerator,
-    MAX_GROUP_BY_ATTRIBUTE_KEYS,
+    parse_datetime_value, AggregateRequest, AggregationInterval, AggregationType, ClickHouseClient,
+    TopKConfig, MAX_GROUP_BY_ATTRIBUTE_KEYS,
 };
 use ou_schema_ir::find_ch_table;
 use serde_json::{json, Map, Value};
@@ -921,8 +923,8 @@ pub fn build_public_metrics_aggregate_request(
         "time".to_string(),
         json!({
             "_type": "InBetween",
-            "startValue": start_ts.to_rfc3339(),
-            "endValue": end_ts.to_rfc3339(),
+            "startValue": { "_type": "DateTime", "value": start_ts.to_rfc3339() },
+            "endValue": { "_type": "DateTime", "value": end_ts.to_rfc3339() },
         }),
     );
     if !sanitized_attrs.is_empty() {
@@ -934,6 +936,25 @@ pub fn build_public_metrics_aggregate_request(
             json!({ "_type": "Includes", "value": ids }),
         );
     }
+
+    // Only by what the answer holds.
+    let sort = parse_sort_terms(aggregate_by.get("sort"))
+        .map_err(|refused| PlatformError::BadData(refused.to_string()))?;
+    if sort
+        .iter()
+        .any(|(column, _)| column != "time" && column != "value" && !group_by.contains(column))
+    {
+        return Err(PlatformError::BadData(
+            "The points of this dashboard are sorted by time or by value.".to_string(),
+        ));
+    }
+    // The chart's cap on its series, the ones with the highest values first.
+    let top_k = aggregate_by
+        .get("topK")
+        .filter(|v| !v.is_null())
+        .map(|v| serde_json::from_value::<TopKConfig>(v.clone()))
+        .transpose()
+        .map_err(|_| PlatformError::BadData("Invalid topK.".to_string()))?;
 
     let limit = aggregate_by
         .get("limit")
@@ -958,88 +979,40 @@ pub fn build_public_metrics_aggregate_request(
         group_by,
         group_by_attribute_keys,
         include_sample_attributes: false,
-        top_k: None,
-        sort: vec![("time".to_string(), SortOrder::Asc)],
+        top_k,
+        sort,
         limit,
         skip,
     })
 }
 
-/// Executes a validated public dashboard [`AggregateRequest`] against ClickHouse `MetricItemV3`
-/// using Schema-IR `StatementGenerator::to_aggregate_statement`.
+/// Answers a validated public dashboard [`AggregateRequest`] with the code that answers the team's
+/// own dashboard, so a visitor sees the numbers the team sees (`MetricService.aggregateBy`).
 pub async fn execute_public_metrics_aggregate(
     ch: &ClickHouseClient,
+    cache: &SnappedWindowCache,
     dashboard_id: &str,
-    req: &AggregateRequest,
+    project_id: &str,
+    req: AggregateRequest,
 ) -> Result<Value, PlatformError> {
     let metric_table = find_ch_table("MetricItemV3").ok_or_else(|| {
         PlatformError::Internal("MetricItemV3 schema descriptor missing.".to_string())
     })?;
-    let compiled = StatementGenerator::new(metric_table, ch.database())
-        .to_aggregate_statement(req)
-        .map_err(|err| match err {
-            ClickHouseError::BadQuery(msg) => PlatformError::BadData(msg),
+    answer_aggregate(ch, cache, metric_table, Some(project_id), req)
+        .await
+        .map_err(|error| match error {
+            AnalyticsApiError::BadData(message) => PlatformError::BadData(message),
             other => {
                 tracing::warn!(
                     error = %other,
                     dashboard_id = %dashboard_id,
-                    "Failed to compile public metrics aggregate query."
+                    "Failed to query MetricItemV3 from ClickHouse for public dashboard."
                 );
                 PlatformError::Internal(
                     "Failed to query metric data for public dashboard.".to_string(),
                 )
             }
-        })?;
-
-    let rows = ch
-        .query_statement_json_values(&compiled.statement, &compiled.settings)
-        .await
-        .map_err(|err| {
-            tracing::warn!(
-                error = %err,
-                dashboard_id = %dashboard_id,
-                "Failed to query MetricItemV3 from ClickHouse for public dashboard."
-            );
-            PlatformError::Internal("Failed to query metric data for public dashboard.".to_string())
-        })?;
-
-    let mut group_cols = req.group_by.clone();
-    if !req.group_by_attribute_keys.is_empty() && !group_cols.iter().any(|c| c == "attributes") {
-        group_cols.push("attributes".to_string());
-    }
-
-    let mut data_points: Vec<Value> = Vec::with_capacity(rows.len());
-    for row in &rows {
-        let Some(obj) = row.as_object() else {
-            continue;
-        };
-        let Some(ts) = obj
-            .get(&req.aggregation_timestamp_column_name)
-            .and_then(|v| parse_datetime_value(v).ok())
-        else {
-            continue;
-        };
-        let val = obj
-            .get(&req.aggregate_column_name)
-            .and_then(|v| wire_value_to_f64(v, "MetricItemV3.value").ok())
-            .filter(|v| v.is_finite())
-            .unwrap_or(0.0);
-        let mut item = Map::new();
-        item.insert("timestamp".to_string(), Value::String(ts.to_rfc3339()));
-        item.insert("value".to_string(), json!(val));
-        for col in &group_cols {
-            if let Some(v) = obj.get(col) {
-                item.insert(col.clone(), v.clone());
-            }
-        }
-        data_points.push(Value::Object(item));
-    }
-
-    let truncated = rows.len() >= req.limit as usize;
-    Ok(json!({
-        "data": data_points,
-        "truncated": truncated,
-    }))
+        })
 }
 
 #[cfg(test)]

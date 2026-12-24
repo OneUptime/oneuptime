@@ -2,6 +2,7 @@
 //! and resource-list route handlers.
 
 use super::*;
+use ou_analytics_api::scope::SnappedWindowCache;
 
 pub(in super::super) fn telemetry_type_table_and_ts_col(
     raw: Option<&str>,
@@ -215,8 +216,11 @@ pub(in super::super) async fn dashboard_metrics_aggregate(
     )?;
 
     if let Some(ch) = state.store.clickhouse_client() {
-        let response = execute_public_metrics_aggregate(ch, &dash.id, &agg_req).await?;
-        return Ok(Json(response));
+        let cache = SnappedWindowCache::new(Arc::clone(&state.workspace_cache));
+        let answer =
+            execute_public_metrics_aggregate(ch, &cache, &dash.id, &dash.project_id, agg_req)
+                .await?;
+        return Ok(Json(answer));
     }
 
     Ok(Json(json!({
