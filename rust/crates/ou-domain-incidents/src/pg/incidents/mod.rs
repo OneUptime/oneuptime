@@ -10,6 +10,7 @@ pub(super) use super::{
     actor_of, decode, decode_all, failed, fit, id_to_write, ids_to_write, optional_id, uuid_of,
     IN_ORDER, SYSTEM_ACTOR,
 };
+use crate::grouping::episode_in_the_way;
 pub(super) use crate::state::{
     AffectedResourceEntry, CallSummaryStatus, DomainError, EpisodeKind, EpisodeMemberRecord,
     EpisodeRecord, FeedItemRecord, FileRecord, IncidentRecord, IncidentVideoCallRecord,
@@ -452,34 +453,25 @@ impl IncidentsStore for PgIncidentsStore {
         self.get_episode_impl(kind, episode_id).await
     }
 
-    async fn list_episodes(
-        &self,
-        project_id: &str,
-        kind: EpisodeKind,
-    ) -> Result<Vec<EpisodeRecord>, DomainError> {
-        self.list_episodes_impl(project_id, kind).await
-    }
-
     async fn upsert_episode(&self, episode: EpisodeRecord) -> Result<(), DomainError> {
         self.upsert_episode_impl(episode).await
     }
 
-    async fn list_memberships_for_record(
+    async fn episode_in_the_way(
         &self,
+        kind: EpisodeKind,
         project_id: &str,
-        kind: EpisodeKind,
         record_id: &str,
-    ) -> Result<Vec<EpisodeMemberRecord>, DomainError> {
-        self.list_memberships_for_record_impl(project_id, kind, record_id)
-            .await
-    }
-
-    async fn list_members_of_episode(
-        &self,
-        kind: EpisodeKind,
         episode_id: &str,
-    ) -> Result<Vec<EpisodeMemberRecord>, DomainError> {
-        self.list_members_of_episode_impl(kind, episode_id).await
+    ) -> Result<Option<String>, DomainError> {
+        let (Some(project_id), Some(record_id)) = (uuid_of(project_id), uuid_of(record_id)) else {
+            return Ok(None);
+        };
+        let record = (project_id, record_id);
+        episode_in_the_way(&self.pool, kind, record, uuid_of(episode_id))
+            .await
+            .map(|found| found.map(|id| id.to_string()))
+            .map_err(failed)
     }
 
     async fn add_episode_member(&self, member: EpisodeMemberRecord) -> Result<(), DomainError> {

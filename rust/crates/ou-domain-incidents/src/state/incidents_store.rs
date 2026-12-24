@@ -83,28 +83,19 @@ pub trait IncidentsStore: Send + Sync + fmt::Debug {
         kind: EpisodeKind,
         episode_id: &str,
     ) -> Result<Option<EpisodeRecord>, DomainError>;
-    /// Lists episodes of `kind` in `project_id`.
-    async fn list_episodes(
-        &self,
-        project_id: &str,
-        kind: EpisodeKind,
-    ) -> Result<Vec<EpisodeRecord>, DomainError>;
     /// Upserts an episode.
     async fn upsert_episode(&self, episode: EpisodeRecord) -> Result<(), DomainError>;
 
-    /// Lists all episode memberships for a record (across episodes of the same kind).
-    async fn list_memberships_for_record(
+    /// The episode that keeps a record of the project out of this one: this one itself where the
+    /// record is in it already, or else the last one it was added to, in a project that allows one
+    /// for each.
+    async fn episode_in_the_way(
         &self,
+        kind: EpisodeKind,
         project_id: &str,
-        kind: EpisodeKind,
         record_id: &str,
-    ) -> Result<Vec<EpisodeMemberRecord>, DomainError>;
-    /// Lists all members of a given episode.
-    async fn list_members_of_episode(
-        &self,
-        kind: EpisodeKind,
         episode_id: &str,
-    ) -> Result<Vec<EpisodeMemberRecord>, DomainError>;
+    ) -> Result<Option<String>, DomainError>;
     /// Inserts an episode membership row.
     async fn add_episode_member(&self, member: EpisodeMemberRecord) -> Result<(), DomainError>;
 
@@ -504,23 +495,6 @@ impl IncidentsStore for InMemoryIncidentsStore {
             .cloned())
     }
 
-    async fn list_episodes(
-        &self,
-        project_id: &str,
-        kind: EpisodeKind,
-    ) -> Result<Vec<EpisodeRecord>, DomainError> {
-        let pid = project_id.to_lowercase();
-        let mut out: Vec<EpisodeRecord> = self
-            .episodes
-            .read()
-            .iter()
-            .filter(|((k, _), ep)| *k == kind && ep.project_id == pid)
-            .map(|(_, ep)| ep.clone())
-            .collect();
-        out.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(a.id.cmp(&b.id)));
-        Ok(out)
-    }
-
     async fn upsert_episode(&self, mut episode: EpisodeRecord) -> Result<(), DomainError> {
         episode.id = episode.id.to_lowercase();
         episode.project_id = episode.project_id.to_lowercase();
@@ -531,36 +505,30 @@ impl IncidentsStore for InMemoryIncidentsStore {
         Ok(())
     }
 
-    async fn list_memberships_for_record(
+    async fn episode_in_the_way(
         &self,
+        kind: EpisodeKind,
         project_id: &str,
-        kind: EpisodeKind,
         record_id: &str,
-    ) -> Result<Vec<EpisodeMemberRecord>, DomainError> {
-        let pid = project_id.to_lowercase();
-        let rid = record_id.to_lowercase();
-        Ok(self
-            .episode_members
-            .read()
-            .iter()
-            .filter(|m| m.project_id == pid && m.kind == kind && m.record_id == rid)
-            .cloned()
-            .collect())
-    }
-
-    async fn list_members_of_episode(
-        &self,
-        kind: EpisodeKind,
         episode_id: &str,
-    ) -> Result<Vec<EpisodeMemberRecord>, DomainError> {
-        let eid = episode_id.to_lowercase();
-        Ok(self
-            .episode_members
+    ) -> Result<Option<String>, DomainError> {
+        let [project_id, record_id, episode_id] =
+            [project_id, record_id, episode_id].map(str::to_lowercase);
+        let allows_one = self
+            .projects
             .read()
+            .get(&project_id)
+            .is_some_and(|project| match kind {
+                EpisodeKind::Incident => project.limit_incidents_to_one_episode,
+                EpisodeKind::Alert => project.limit_alerts_to_one_episode,
+            });
+        let members = self.episode_members.read();
+        let latest = members
             .iter()
-            .filter(|m| m.kind == kind && m.episode_id == eid)
-            .cloned()
-            .collect())
+            .filter(|m| m.project_id == project_id && m.kind == kind && m.record_id == record_id)
+            .filter(|m| allows_one || m.episode_id == episode_id)
+            .max_by_key(|m| (m.episode_id == episode_id, m.added_at));
+        Ok(latest.map(|m| m.episode_id.clone()))
     }
 
     async fn add_episode_member(&self, mut member: EpisodeMemberRecord) -> Result<(), DomainError> {

@@ -392,8 +392,7 @@ pub struct EpisodeRecord {
 }
 
 /// Episode membership row.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone)]
 pub struct EpisodeMemberRecord {
     /// Member row UUID.
     pub id: String,

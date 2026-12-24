@@ -46,9 +46,6 @@ pub enum DomainError {
     /// HTTP 400 Bad Data / Bad Request.
     #[error("{0}")]
     BadData(String),
-    /// HTTP 400 Bad Data specifically when single-episode membership blocks adding a record.
-    #[error("{0}")]
-    RecordInAnotherEpisode(String),
     /// HTTP 401 Not Authenticated.
     #[error("{0}")]
     NotAuthenticated(String),
@@ -95,7 +92,7 @@ impl DomainError {
     /// Maps this error to OneUptime's exact `ExceptionCode`.
     pub const fn exception_code(&self) -> ExceptionCode {
         match self {
-            Self::BadData(_) | Self::RecordInAnotherEpisode(_) => ExceptionCode::BadDataException,
+            Self::BadData(_) => ExceptionCode::BadDataException,
             Self::NotAuthenticated(_) => ExceptionCode::NotAuthenticatedException,
             Self::PaymentRequired(_) => ExceptionCode::PaymentRequiredException,
             Self::Forbidden(_) => ExceptionCode::ForbiddenException,
@@ -161,7 +158,7 @@ impl From<DbError> for DomainError {
 impl From<DomainError> for DbError {
     fn from(error: DomainError) -> Self {
         match error {
-            DomainError::BadData(m) | DomainError::RecordInAnotherEpisode(m) => Self::BadData(m),
+            DomainError::BadData(m) => Self::BadData(m),
             DomainError::NotAuthenticated(m) => Self::NotAuthenticated(m),
             DomainError::PaymentRequired(m) => Self::PaymentRequired(m),
             DomainError::Forbidden(m) => Self::Forbidden(m),
@@ -181,21 +178,13 @@ impl From<DomainError> for DbError {
 
 impl IntoResponse for DomainError {
     fn into_response(self) -> Response {
-        let mut details = Map::new();
-        match &self {
-            Self::Internal(why) => return answer_unexplained(why, ErrorField::Message),
-            Self::RecordInAnotherEpisode(_) => {
-                details.insert(
-                    "errorCode".to_string(),
-                    Value::String("RecordInAnotherEpisode".to_string()),
-                );
-            }
-            _ => {}
+        if let Self::Internal(why) = &self {
+            return answer_unexplained(why, ErrorField::Message);
         }
         // No domain error carries a retry time, so the answer never has a Retry-After.
         let message = self.to_string();
         let code = self.exception_code();
-        answer_error(code, &message, ErrorField::Message, Some(&details), None)
+        answer_error(code, &message, ErrorField::Message, None, None)
     }
 }
 
@@ -588,8 +577,6 @@ pub struct IncidentsDomainState {
     pub clock: Arc<dyn DomainClock>,
     /// State timeline engine (per-record mutex + monotonicity + privacy + numbering).
     pub timeline_engine: Arc<crate::state_timeline::StateTimelineEngine>,
-    /// Episode grouping engine (priority rules + HMAC + lock + waiting buffer + flapping).
-    pub grouping_engine: Arc<crate::grouping::EpisodeGroupingEngine>,
     /// Escalation execution & merged-page engine.
     pub escalation_engine: Arc<crate::escalation::EscalationEngine>,
     /// The products switched off on this server, by key (`ServerProducts`, read by
@@ -714,15 +701,8 @@ impl IncidentsDomainState {
         clock: Arc<dyn DomainClock>,
         shared: IncidentsSharedParts,
     ) -> Arc<Self> {
-        let secret = encryption_secret.into();
         let timeline_engine = Arc::new(crate::state_timeline::StateTimelineEngine::new(
             Arc::clone(&incidents_store),
-            Arc::clone(&clock),
-        ));
-        let grouping_engine = Arc::new(crate::grouping::EpisodeGroupingEngine::new(
-            Arc::clone(&incidents_store),
-            Arc::clone(&timeline_engine),
-            secret.clone(),
             Arc::clone(&clock),
         ));
         let escalation_engine = Arc::new(
@@ -740,7 +720,7 @@ impl IncidentsDomainState {
             ai_provider,
             transcript_provider,
             notification_dispatcher,
-            encryption_secret: secret,
+            encryption_secret: encryption_secret.into(),
             token_signing_key: OnceLock::new(),
             twilio_accounts: RwLock::new(Arc::new(crate::twilio::InMemoryTwilioAccounts::new())),
             public_base_url: RwLock::new(None),
@@ -748,7 +728,6 @@ impl IncidentsDomainState {
             twilio_callback_health: crate::twilio::TwilioCallbackHealth::new(),
             clock,
             timeline_engine,
-            grouping_engine,
             escalation_engine,
             server_disabled_products: RwLock::new(HashSet::new()),
             server_products: RwLock::new(None),

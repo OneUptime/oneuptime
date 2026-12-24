@@ -396,14 +396,6 @@ pub(super) async fn add_records_to_episode(
         }
     }
 
-    let existing_set: HashSet<String> = state
-        .incidents_store
-        .list_members_of_episode(kind, &episode_id)
-        .await?
-        .into_iter()
-        .map(|m| m.record_id.to_lowercase())
-        .collect();
-
     let mut added = Vec::new();
     let mut already_in_episode = Vec::new();
     let mut not_added = Vec::new();
@@ -415,6 +407,10 @@ pub(super) async fn add_records_to_episode(
     };
     let private_record_reason = format!(
         "This {} is private, and none of the teams of yours that own it may add it to an episode.",
+        members.singular
+    );
+    let failed_reason = format!(
+        "This {} could not be added to the episode.",
         members.singular
     );
 
@@ -463,46 +459,30 @@ pub(super) async fn add_records_to_episode(
             }
             Err(other) => return Err(other),
         }
-        if existing_set.contains(&rec_id) {
-            already_in_episode.push(rec_id);
-            continue;
-        }
-        let membership = state
-            .grouping_engine
-            .assert_single_membership(&project_id, kind, &rec_id, &episode_id)
-            .await;
-        if matches!(membership, Err(DomainError::RecordInAnotherEpisode(_))) {
-            not_added.push(json!({ "id": rec_id, "reason": members.in_another_episode_reason }));
-            continue;
-        }
-        membership?;
-
-        if let (Some(service), Some(m_table)) = (record_service.as_deref(), member_table) {
-            match insert_episode_member_via_pg(
-                service,
-                m_table,
-                PgEpisodeMemberInsert {
-                    project_id: &project_id,
-                    episode_id: &episode_id,
-                    rec_id: &rec_id,
-                    ep_col,
-                    rec_col,
-                    added_by_str,
-                    now,
-                    is_private: rec_privacy.is_private,
-                    rec_privacy_kind,
-                    private_record_reason: &private_record_reason,
-                    in_another_episode_reason: members.in_another_episode_reason,
-                },
-                &props,
-            )
-            .await?
-            {
-                EpisodeMemberInsertOutcome::Added => added.push(rec_id),
-                EpisodeMemberInsertOutcome::AlreadyInEpisode => already_in_episode.push(rec_id),
-                EpisodeMemberInsertOutcome::NotAdded(reason) => {
-                    not_added.push(json!({ "id": rec_id, "reason": reason }));
+        let of = (kind, members);
+        let add = (project_id.as_str(), rec_id.as_str(), episode_id.as_str());
+        let outcome = if let Some(outcome) = kept_out(&state, of, add).await? {
+            outcome
+        } else if let (Some(service), Some(m_table)) = (record_service.as_deref(), member_table) {
+            let insert = PgEpisodeMemberInsert {
+                project_id: &project_id,
+                episode_id: &episode_id,
+                rec_id: &rec_id,
+                ep_col,
+                rec_col,
+                added_by_str,
+                now,
+                is_private: rec_privacy.is_private,
+                rec_privacy_kind,
+                private_record_reason: &private_record_reason,
+                failed_reason: &failed_reason,
+            };
+            match insert_episode_member_via_pg(service, m_table, insert, &props).await? {
+                // Another add of the record may have come first.
+                refused @ EpisodeMemberInsertOutcome::NotAdded(_) => {
+                    kept_out(&state, of, add).await?.unwrap_or(refused)
                 }
+                outcome => outcome,
             }
         } else {
             state
@@ -516,7 +496,14 @@ pub(super) async fn add_records_to_episode(
                     added_at: now,
                 })
                 .await?;
-            added.push(rec_id);
+            EpisodeMemberInsertOutcome::Added
+        };
+        match outcome {
+            EpisodeMemberInsertOutcome::Added => added.push(rec_id),
+            EpisodeMemberInsertOutcome::AlreadyInEpisode => already_in_episode.push(rec_id),
+            EpisodeMemberInsertOutcome::NotAdded(reason) => {
+                not_added.push(json!({ "id": rec_id, "reason": reason }));
+            }
         }
     }
 
@@ -556,13 +543,33 @@ struct PgEpisodeMemberInsert<'a> {
     is_private: bool,
     rec_privacy_kind: ou_db_pg::record_privacy::PrivateRecordKind,
     private_record_reason: &'a str,
-    in_another_episode_reason: &'a str,
+    /// What is said of an add that failed without words for people.
+    failed_reason: &'a str,
 }
 
 enum EpisodeMemberInsertOutcome {
     Added,
     AlreadyInEpisode,
     NotAdded(String),
+}
+
+/// What the episode that is in the way of a record makes of its add to `episode_id`, if one is.
+async fn kept_out(
+    state: &IncidentsDomainState,
+    (kind, members): (EpisodeKind, &EpisodeMembers),
+    (project_id, rec_id, episode_id): (&str, &str, &str),
+) -> Result<Option<EpisodeMemberInsertOutcome>, DomainError> {
+    let holder = state
+        .incidents_store
+        .episode_in_the_way(kind, project_id, rec_id, episode_id)
+        .await?;
+    Ok(holder.map(|holder| {
+        if holder == episode_id {
+            EpisodeMemberInsertOutcome::AlreadyInEpisode
+        } else {
+            EpisodeMemberInsertOutcome::NotAdded(members.in_another_episode_reason.to_string())
+        }
+    }))
 }
 
 async fn insert_episode_member_via_pg(
@@ -614,38 +621,34 @@ async fn insert_episode_member_via_pg(
         row.insert("createdByUserId".to_string(), Value::String(uid.clone()));
     }
 
-    if !props.is_root {
-        if let Err(err) = service
-            .check_create_scope_of(m_table, &row, props, None)
-            .await
-        {
-            return Ok(EpisodeMemberInsertOutcome::NotAdded(err.to_string()));
+    let added = async {
+        if !props.is_root {
+            service
+                .check_create_scope_of(m_table, &row, props, None)
+                .await?;
         }
+        let mut create_by = CreateBy::new(row, actor_root_props(input.project_id, props));
+        create_by
+            .misc_data_props
+            .insert(EPISODE_MEMBERS_ADDED_TOGETHER.to_string(), json!(true));
+        service.create_with(m_table, create_by).await
+    };
+    let Err(err) = added.await else {
+        return Ok(EpisodeMemberInsertOutcome::Added);
+    };
+    if !err.is_refusal() {
+        tracing::error!(
+            project_id = %input.project_id,
+            episode_id = %input.episode_id,
+            record_id = %input.rec_id,
+            error = %err,
+            "Could not add record to episode via PgService"
+        );
     }
-
-    let mut create_by = CreateBy::new(row, actor_root_props(input.project_id, props));
-    create_by
-        .misc_data_props
-        .insert(EPISODE_MEMBERS_ADDED_TOGETHER.to_string(), json!(true));
-    match service.create_with(m_table, create_by).await {
-        Ok(_) => Ok(EpisodeMemberInsertOutcome::Added),
-        Err(DbError::BadData(msg)) if msg.contains("already a member of this episode") => {
-            Ok(EpisodeMemberInsertOutcome::AlreadyInEpisode)
-        }
-        Err(DbError::BadData(msg)) if msg.contains("already in another episode") => Ok(
-            EpisodeMemberInsertOutcome::NotAdded(input.in_another_episode_reason.to_string()),
-        ),
-        Err(err) => {
-            tracing::error!(
-                project_id = %input.project_id,
-                episode_id = %input.episode_id,
-                record_id = %input.rec_id,
-                error = %err,
-                "Could not add record to episode via PgService"
-            );
-            Ok(EpisodeMemberInsertOutcome::NotAdded(err.to_string()))
-        }
-    }
+    Ok(EpisodeMemberInsertOutcome::NotAdded(match err {
+        DbError::Database(_) => input.failed_reason.to_string(),
+        err => err.to_string(),
+    }))
 }
 
 struct EpisodeMemberBatch<'a> {

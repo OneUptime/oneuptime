@@ -157,25 +157,17 @@ fn dead_pg_pool() -> TestResult<PgPool> {
         .connect_lazy("postgres://postgres:postgres@127.0.0.1:1/postgres")?)
 }
 
-/// Hook rejecting creates/updates with mode-selectable error message.
-struct RejectModeHook {
-    /// 0 = generic BadData, 1 = "already a member of this episode", 2 = "already in another episode"
-    mode: Arc<AtomicU8>,
-}
+/// Hook rejecting creates/updates.
+struct RejectHook;
 
 #[async_trait]
-impl ModelHooks for RejectModeHook {
+impl ModelHooks for RejectHook {
     async fn on_before_create(
         &self,
         _ctx: HookContext<'_>,
         _create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
-        let msg = match self.mode.load(Ordering::SeqCst) {
-            1 => "This incident is already a member of this episode.",
-            2 => "This incident is already in another episode.",
-            _ => "forced write error",
-        };
-        Err(DbError::BadData(msg.to_string()))
+        Err(DbError::BadData("forced write error".to_string()))
     }
 
     async fn on_before_update(
@@ -729,7 +721,7 @@ async fn wave14_hooks_helpers_carry_over_ack_episode_delete_and_record_cancel_pg
     assert_eq!(carried_users, 1);
     assert_eq!(carried_teams, 1);
 
-    // (c) Trigger error logging branches in helpers.rs (L412-421, L494-503, L533-544, L605-615) via RejectModeHook!
+    // (c) Trigger error logging branches in helpers.rs (L412-421, L494-503, L533-544, L605-615) via RejectHook!
     for reject_tbl in [
         "IncidentAlert",
         "IncidentOwnerUser",
@@ -773,12 +765,7 @@ async fn wave14_hooks_helpers_carry_over_ack_episode_delete_and_record_cancel_pg
             &mut reg,
             &IncidentsHookDeps::default().with_postgres(pool.clone()),
         )?;
-        reg.register_additional(
-            reject_tbl,
-            Arc::new(RejectModeHook {
-                mode: Arc::new(AtomicU8::new(0)),
-            }),
-        )?;
+        reg.register_additional(reject_tbl, Arc::new(RejectHook))?;
         let partial_reject = Arc::new(PgService::new(
             Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
             PgServiceConfig {
@@ -882,7 +869,7 @@ async fn wave14_hooks_helpers_carry_over_ack_episode_delete_and_record_cancel_pg
     // Delete IncidentEpisodeMember itself -> hits hooks/feeds.rs:863-880!
     svc.delete_one_by_id(mem_tbl, mem_id, false, &root).await?;
 
-    // 4. hooks/lifecycle/mod.rs:444-545: IncidentStateTimeline on LIVE pool with RejectModeHook on
+    // 4. hooks/lifecycle/mod.rs:444-545: IncidentStateTimeline on LIVE pool with RejectHook on
     //    AlertStateTimeline, IncidentMember, and MonitorStatusTimeline -> hits cascade, commander, and monitor-release Err handlers!
     let prim_role_id = Uuid::new_v4();
     sqlx::query(
@@ -948,12 +935,7 @@ async fn wave14_hooks_helpers_carry_over_ack_episode_delete_and_record_cancel_pg
         "IncidentMember",
         "MonitorStatusTimeline",
     ] {
-        life_reg.register_additional(
-            tbl,
-            Arc::new(RejectModeHook {
-                mode: Arc::new(AtomicU8::new(0)),
-            }),
-        )?;
+        life_reg.register_additional(tbl, Arc::new(RejectHook))?;
     }
     let life_svc = Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
@@ -1464,15 +1446,9 @@ async fn wave14_custom_channel_actions_who_is_told_and_incidents_api_pg() -> Tes
         .await?;
     assert_eq!(r_priv_inc.status(), StatusCode::OK);
 
-    // (c) RejectModeHook on IncidentEpisodeMember for all 3 error arms (L473-488)!
-    let mode = Arc::new(AtomicU8::new(1));
+    // (c) RejectHook on IncidentEpisodeMember: its words are the reason given!
     let mut r_reg = PgHookRegistry::new();
-    r_reg.register(
-        "IncidentEpisodeMember",
-        Arc::new(RejectModeHook {
-            mode: Arc::clone(&mode),
-        }),
-    )?;
+    r_reg.register("IncidentEpisodeMember", Arc::new(RejectHook))?;
     let reject_svc = Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig {
@@ -1493,25 +1469,29 @@ async fn wave14_custom_channel_actions_who_is_told_and_incidents_api_pg() -> Tes
         IncidentsSharedParts::in_process(),
     );
     state_rej.set_record_service(reject_svc);
-    let app_rej = ou_domain_incidents::build_router(state_rej);
-    for m in [1u8, 2u8, 0u8] {
-        mode.store(m, Ordering::SeqCst);
-        let resp = app_rej
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/incident-episode-member/add-incidents")
-                    .header(HEADER_PROJECT_ID, s.project_id.to_string())
-                    .header("authorization", format!("Bearer {u1_tok}"))
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        json!({ "incidentEpisodeId": pub_ep, "incidentIds": [inc_id] }).to_string(),
-                    ))?,
-            )
-            .await?;
-        assert_eq!(resp.status(), StatusCode::OK);
-    }
+    let resp = ou_domain_incidents::build_router(state_rej)
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/incident-episode-member/add-incidents")
+                .header(HEADER_PROJECT_ID, s.project_id.to_string())
+                .header("authorization", format!("Bearer {u1_tok}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({ "incidentEpisodeId": pub_ep, "incidentIds": [inc_id] }).to_string(),
+                ))?,
+        )
+        .await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let answer: Value = serde_json::from_slice(&to_bytes(resp.into_body(), 65536).await?)?;
+    assert_eq!(
+        answer,
+        json!({
+            "added": [],
+            "alreadyInEpisode": [],
+            "notAdded": [{ "id": inc_id, "reason": "forced write error" }],
+        })
+    );
 
     // (d) Fallback no-record_service PG path -> hits episodes_alerts.rs:587-645 & hooks/feeds.rs:1136-1145 (severity raise)!
     let app_no_svc = ou_domain_incidents::build_router(Arc::clone(&state_no_svc));
@@ -2030,7 +2010,7 @@ async fn wave14_domain_jobs_rule_run_owner_reminders_monitor_pause_and_page_agai
     let _ = send_unresolved_reminders(&race_exec, &deadline, ReminderRecordKind::Incident).await;
     on_their_way::finish().await;
 
-    // 3. domain_jobs.rs (L558, L767-774, L893-899, L1115, L1344, L1757-1763) + rule_run.rs (L477-490) with RejectModeHook!
+    // 3. domain_jobs.rs (L558, L767-774, L893-899, L1115, L1344, L1757-1763) + rule_run.rs (L477-490) with RejectHook!
     let mut rej_reg = PgHookRegistry::new();
     for tbl in [
         "Incident",
@@ -2042,12 +2022,7 @@ async fn wave14_domain_jobs_rule_run_owner_reminders_monitor_pause_and_page_agai
         "IncidentPublicNote",
         "ScheduledMaintenance",
     ] {
-        rej_reg.register(
-            tbl,
-            Arc::new(RejectModeHook {
-                mode: Arc::new(AtomicU8::new(0)),
-            }),
-        )?;
+        rej_reg.register(tbl, Arc::new(RejectHook))?;
     }
     let rej_svc = Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
@@ -2170,7 +2145,7 @@ async fn wave14_domain_jobs_rule_run_owner_reminders_monitor_pause_and_page_agai
     let _ = send_sla_note_reminders(&rej_exec, &deadline).await;
     let _ = schedule_recurring_maintenance_events(&rej_exec, &deadline).await;
 
-    // 4. rule_run.rs:477-490 (`run_pass` MarkPrivate hitting RejectModeHook -> resources_failed += 1!)
+    // 4. rule_run.rs:477-490 (`run_pass` MarkPrivate hitting RejectHook -> resources_failed += 1!)
     let priv_rule_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "IncidentPrivacyRule" ("_id", "version", "projectId", "name", "isEnabled", "createdByActorType", "createdAt", "updatedAt")
