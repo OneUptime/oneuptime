@@ -120,27 +120,30 @@ fn timezone_of(rule: &PgRow) -> Option<&str> {
     rule.get(TIMEZONE).and_then(Value::as_str)
 }
 
-/// Hours held to the days their windows name on a zone's clock, as they are to be stored. In no
-/// zone OneUptime knows they are on no clock to hold them to, and are left as they are: a rule
-/// that waits for them is refused for its zone.
+/// Hours held to the days their windows name on a zone's clock, as they are to be stored: their
+/// type under its one name, whichever spelling a write gave it, or read from the hours when it
+/// gave none. In no zone OneUptime knows they are on no clock to hold them to: a rule that waits
+/// for them is refused for its zone.
 fn hold_hours(
     hours: &Value,
     timezone: Option<&str>,
     held_before: &[Value],
 ) -> Result<Value, DbError> {
-    if known_zone(timezone).is_none() {
-        return Ok(hours.clone());
-    }
-    hold_value_to_its_days(
-        hours,
-        &WrittenWindowsCheck {
-            timezone,
-            held_before,
-            field: HOURS,
-            timezone_owner: "the rule's",
-            days_rule: "A window of working hours is on the days it names",
-        },
-    )
+    let held = if known_zone(timezone).is_none() {
+        hours.clone()
+    } else {
+        hold_value_to_its_days(
+            hours,
+            &WrittenWindowsCheck {
+                timezone,
+                held_before,
+                field: HOURS,
+                timezone_owner: "the rule's",
+                days_rule: "A window of working hours is on the days it names",
+            },
+        )?
+    };
+    Ok(RestrictionTimes::read(Some(&held)).map_or(held, |hours| hours.to_json()))
 }
 
 /// The hours a write names, but for null.
