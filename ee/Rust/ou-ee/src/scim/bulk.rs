@@ -150,11 +150,11 @@ pub(crate) fn scim_unauthorized(detail: &str) -> Response {
     response
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct TokenRefusal {
-    status: StatusCode,
+    pub(crate) status: StatusCode,
     error: &'static str,
-    description: &'static str,
+    pub(crate) description: &'static str,
 }
 
 /// A request that is not one (`400`).
@@ -416,6 +416,7 @@ pub(crate) enum BulkAction<'a> {
 pub(crate) struct BulkOperation<'a> {
     /// Its method, in upper case, as its result names it.
     pub(crate) method: &'static str,
+    pub(crate) path: &'a str,
     pub(crate) resource_type: &'a str,
     pub(crate) action: BulkAction<'a>,
     pub(crate) bulk_id: Option<&'a serde_json::Value>,
@@ -513,6 +514,7 @@ fn read_bulk_operation(
     };
     Ok(BulkOperation {
         method: name,
+        path,
         resource_type,
         action,
         bulk_id: operation.get("bulkId"),
