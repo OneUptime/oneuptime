@@ -3,6 +3,7 @@
 use super::*;
 use ou_jobs::{runbook_execution_job, PgJobQueue};
 use ou_model_hooks::runbook_execution::record_run_started;
+use ou_model_hooks::runbook_run_steps::new_step_executions;
 
 // ============================================================================
 // 2. Owner Rule Engine
@@ -981,138 +982,6 @@ pub async fn apply_runbook_rules(
 const RUNBOOK_LOST_QUEUE_MINUTES: i64 = 5;
 const RUNBOOK_RUN_NOT_QUEUED_REASON: &str =
     "OneUptime could not queue this run, so none of its steps ran. Run the runbook again.";
-const APPROVAL_AFTER_LAST_STEP_ID_SUFFIX: &str = "-approval";
-const APPROVAL_AFTER_LAST_STEP_FALLBACK_ID: &str = "approval-after-last-step";
-const APPROVAL_AFTER_LAST_STEP_TITLE: &str = "Approve the result";
-const APPROVAL_AFTER_LAST_STEP_DESCRIPTION: &str =
-    "Review the previous step's result before finishing this run.";
-
-fn step_order_of(step: &Value, index: usize) -> i64 {
-    step.get("order")
-        .and_then(|v| {
-            v.as_i64()
-                .or_else(|| v.as_f64().map(|f| f as i64))
-                .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
-        })
-        .unwrap_or(i64::try_from(index).unwrap_or(0))
-}
-
-fn step_is_manual(step: &Value) -> bool {
-    step.get("type")
-        .or_else(|| step.get("stepType"))
-        .and_then(Value::as_str)
-        .is_some_and(|s| s.eq_ignore_ascii_case("Manual"))
-}
-
-/// Normalizes runbook steps (rewriting legacy post-step `requireApproval` flags into pre-step
-/// `requireApprovalBeforeRunning` on the next non-Manual step or appending a trailing Manual
-/// approval step, matching Node's `RunbookStarterClass.getStepExecutions` / `moveApprovalsBeforeTheirSteps`)
-/// and snapshots them into pending `RunbookExecution.stepExecutions` entries.
-pub(crate) fn build_runbook_step_executions_json(steps: Option<&Value>) -> Option<Value> {
-    let Value::Array(items) = steps? else {
-        return None;
-    };
-    if items.is_empty() {
-        return None;
-    }
-    let mut run_order: Vec<usize> = (0..items.len()).collect();
-    run_order.sort_by(|&a, &b| {
-        step_order_of(&items[a], a)
-            .cmp(&step_order_of(&items[b], b))
-            .then_with(|| a.cmp(&b))
-    });
-
-    let mut approved_before: HashSet<usize> = HashSet::new();
-    let mut approved_after_last = false;
-    for (pos, &idx) in run_order.iter().enumerate() {
-        let has_post_approval = items[idx]
-            .get("requireApproval")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-            && !step_is_manual(&items[idx]);
-        if !has_post_approval {
-            continue;
-        }
-        if let Some(&next_idx) = run_order.get(pos + 1) {
-            if !step_is_manual(&items[next_idx]) {
-                approved_before.insert(next_idx);
-            }
-        } else {
-            approved_after_last = true;
-        }
-    }
-
-    let mut normalized: Vec<Value> =
-        Vec::with_capacity(items.len() + usize::from(approved_after_last));
-    for &idx in &run_order {
-        let mut step = items[idx].clone();
-        if let Some(obj) = step.as_object_mut() {
-            obj.remove("requireApproval");
-            if approved_before.contains(&idx) {
-                obj.insert(
-                    "requireApprovalBeforeRunning".to_string(),
-                    Value::Bool(true),
-                );
-            }
-        }
-        normalized.push(step);
-    }
-
-    if approved_after_last {
-        if let Some(&last_idx) = run_order.last() {
-            let taken: HashSet<String> = items
-                .iter()
-                .filter_map(|s| s.get("id").and_then(Value::as_str).map(str::to_string))
-                .collect();
-            let base_id = items[last_idx]
-                .get("id")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|s| format!("{s}{APPROVAL_AFTER_LAST_STEP_ID_SUFFIX}"))
-                .unwrap_or_else(|| APPROVAL_AFTER_LAST_STEP_FALLBACK_ID.to_string());
-            let mut id = base_id.clone();
-            let mut suffix = 2u32;
-            while taken.contains(&id) {
-                id = format!("{base_id}-{suffix}");
-                suffix += 1;
-            }
-            let highest = items
-                .iter()
-                .enumerate()
-                .map(|(i, s)| step_order_of(s, i))
-                .max()
-                .unwrap_or(-1);
-            let next_order = (highest + 1).max(i64::try_from(items.len()).unwrap_or(0));
-            normalized.push(json!({
-                "id": id,
-                "title": APPROVAL_AFTER_LAST_STEP_TITLE,
-                "type": "Manual",
-                "description": APPROVAL_AFTER_LAST_STEP_DESCRIPTION,
-                "order": next_order,
-                "requireApprovalBeforeRunning": false,
-            }));
-        }
-    }
-
-    let step_execs: Vec<Value> = normalized
-        .into_iter()
-        .map(|step| {
-            json!({
-                "step": step,
-                "status": "Pending",
-                "runnerJobId": Value::Null,
-                "output": Value::Null,
-                "errorMessage": Value::Null,
-                "exitCode": Value::Null,
-                "note": Value::Null,
-                "startedAt": Value::Null,
-                "completedAt": Value::Null,
-            })
-        })
-        .collect();
-    Some(Value::Array(step_execs))
-}
 
 pub(super) async fn finish_runbook_rule_starts(
     pool: &PgPool,
@@ -1178,9 +1047,10 @@ pub(super) async fn finish_runbook_rule_starts(
         if !is_enabled {
             continue;
         }
-        let Some(step_executions_json) = build_runbook_step_executions_json(steps.as_ref()) else {
+        let step_executions = new_step_executions(steps.as_ref());
+        if step_executions.is_empty() {
             continue;
-        };
+        }
         let exec_id = Uuid::new_v4();
         let snapshot_name: String = if runbook_name.trim().is_empty() {
             "Runbook".to_string()
@@ -1199,7 +1069,7 @@ pub(super) async fn finish_runbook_rule_starts(
         .bind(project_id)
         .bind(runbook_id)
         .bind(&snapshot_name)
-        .bind(&step_executions_json)
+        .bind(Value::Array(step_executions))
         .bind(stuck_after)
         .bind(inc_id)
         .bind(alert_id)

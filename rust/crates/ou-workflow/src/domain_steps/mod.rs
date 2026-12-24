@@ -13,6 +13,7 @@ use std::fmt::Debug;
 use std::ops::RangeInclusive;
 
 use async_trait::async_trait;
+use ou_model_hooks::runbook_run_steps::new_step_executions;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
@@ -757,129 +758,6 @@ pub async fn run_runbook_step(
 
 const RUNBOOK_LOST_QUEUE_MINUTES: i64 = 5;
 
-fn snapshot_runbook_step_executions(steps: Option<&Value>) -> Option<Value> {
-    let Value::Array(items) = steps? else {
-        return None;
-    };
-    if items.is_empty() {
-        return None;
-    }
-    let step_order = |step: &Value, index: usize| -> i64 {
-        step.get("order")
-            .and_then(|v| {
-                v.as_i64()
-                    .or_else(|| v.as_f64().map(|f| f as i64))
-                    .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
-            })
-            .unwrap_or(i64::try_from(index).unwrap_or(0))
-    };
-    let is_manual = |step: &Value| -> bool {
-        step.get("type")
-            .or_else(|| step.get("stepType"))
-            .and_then(Value::as_str)
-            .is_some_and(|s| s.eq_ignore_ascii_case("Manual"))
-    };
-
-    let mut run_order: Vec<usize> = (0..items.len()).collect();
-    run_order.sort_by(|&a, &b| {
-        step_order(&items[a], a)
-            .cmp(&step_order(&items[b], b))
-            .then_with(|| a.cmp(&b))
-    });
-
-    let mut approved_before = std::collections::HashSet::new();
-    let mut approved_after_last = false;
-    for (pos, &idx) in run_order.iter().enumerate() {
-        let has_post = items[idx]
-            .get("requireApproval")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-            && !is_manual(&items[idx]);
-        if !has_post {
-            continue;
-        }
-        if let Some(&next_idx) = run_order.get(pos + 1) {
-            if !is_manual(&items[next_idx]) {
-                approved_before.insert(next_idx);
-            }
-        } else {
-            approved_after_last = true;
-        }
-    }
-
-    let mut normalized: Vec<Value> =
-        Vec::with_capacity(items.len() + usize::from(approved_after_last));
-    for &idx in &run_order {
-        let mut step = items[idx].clone();
-        if let Some(obj) = step.as_object_mut() {
-            obj.remove("requireApproval");
-            if approved_before.contains(&idx) {
-                obj.insert(
-                    "requireApprovalBeforeRunning".to_string(),
-                    Value::Bool(true),
-                );
-            }
-        }
-        normalized.push(step);
-    }
-
-    if approved_after_last {
-        if let Some(&last_idx) = run_order.last() {
-            let taken: std::collections::HashSet<String> = items
-                .iter()
-                .filter_map(|s| s.get("id").and_then(Value::as_str).map(str::to_string))
-                .collect();
-            let base_id = items[last_idx]
-                .get("id")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|s| format!("{s}-approval"))
-                .unwrap_or_else(|| "approval-after-last-step".to_string());
-            let mut id = base_id.clone();
-            let mut suffix = 2u32;
-            while taken.contains(&id) {
-                id = format!("{base_id}-{suffix}");
-                suffix += 1;
-            }
-            let highest = items
-                .iter()
-                .enumerate()
-                .map(|(i, s)| step_order(s, i))
-                .max()
-                .unwrap_or(-1);
-            let next_order = (highest + 1).max(i64::try_from(items.len()).unwrap_or(0));
-            normalized.push(json!({
-                "id": id,
-                "title": "Approve the result",
-                "type": "Manual",
-                "description": "Review the previous step's result before finishing this run.",
-                "order": next_order,
-                "requireApprovalBeforeRunning": false,
-            }));
-        }
-    }
-
-    Some(Value::Array(
-        normalized
-            .into_iter()
-            .map(|step| {
-                json!({
-                    "step": step,
-                    "status": "Pending",
-                    "runnerJobId": Value::Null,
-                    "output": Value::Null,
-                    "errorMessage": Value::Null,
-                    "exitCode": Value::Null,
-                    "note": Value::Null,
-                    "startedAt": Value::Null,
-                    "completedAt": Value::Null,
-                })
-            })
-            .collect(),
-    ))
-}
-
 async fn start_runbook_with_model_store(
     req: RunbookStartRequest,
     ctx: &ComponentRunContext<'_>,
@@ -906,7 +784,8 @@ async fn start_runbook_with_model_store(
             error: Some(format!("The runbook \"{}\" is turned off. Turn it on, or pick another runbook on the playbook.", req.runbook_id)),
         });
     }
-    let Some(step_executions) = snapshot_runbook_step_executions(runbook.get("steps")) else {
+    let step_executions = new_step_executions(runbook.get("steps"));
+    if step_executions.is_empty() {
         return Ok(RunbookStartResult {
             started: false,
             execution_id: String::new(),
@@ -916,7 +795,7 @@ async fn start_runbook_with_model_store(
                 req.runbook_id
             )),
         });
-    };
+    }
     let name_snapshot: String = runbook
         .get("name")
         .and_then(Value::as_str)
@@ -933,7 +812,7 @@ async fn start_runbook_with_model_store(
         Value::String(name_snapshot),
     );
     data.insert("status".to_string(), Value::String("Scheduled".to_string()));
-    data.insert("stepExecutions".to_string(), step_executions);
+    data.insert("stepExecutions".to_string(), Value::Array(step_executions));
     data.insert(
         "stuckAfter".to_string(),
         Value::String(

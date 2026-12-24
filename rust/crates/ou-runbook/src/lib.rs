@@ -96,18 +96,16 @@ pub use code_task_outcome::{
     CodeTaskOutcomeReport,
 };
 pub use engine::{
-    can_step_type_require_approval, clamp_claim_timeout_ms, get_approval_after_last_step_id,
-    get_runbook_step_wait, has_approval_after_step, is_approval_needed_before_running,
-    move_approvals_before_their_steps, read_runbook_steps, step_requires_approval_before_running,
-    truncate_step_output, AiStepExecutionContext, AuthoredStepType, DefaultWorkerStepExecutor,
-    EngineError, HttpStepExecutionContext, InMemoryRunbookQueue, ManualStepAction,
-    PgRunbookQueueDispatcher, QueuedRunbookJob, Runbook, RunbookExecution, RunbookExecutionEngine,
-    RunbookExecutionStatus, RunbookQueueDispatcher, RunbookStep, RunbookStepExecutionState,
-    RunbookStepExecutionStatus, RunbookStepWait, RunbookTriggerType, RunnerConnectionStatus,
-    StartRunbookRequest, SweeperSummary, WorkerStepExecutor, APPROVAL_AFTER_LAST_STEP_DESCRIPTION,
-    APPROVAL_AFTER_LAST_STEP_FALLBACK_ID, APPROVAL_AFTER_LAST_STEP_ID_SUFFIX,
-    APPROVAL_AFTER_LAST_STEP_TITLE, DEFAULT_CLAIM_TIMEOUT_MS, MAX_CLAIM_TIMEOUT_MS,
-    MIN_CLAIM_TIMEOUT_MS, RUNNER_ALIVE_WINDOW_MS,
+    can_step_type_require_approval, clamp_claim_timeout_ms, get_runbook_step_wait,
+    has_approval_after_step, is_approval_needed_before_running, read_runbook_steps,
+    step_requires_approval_before_running, truncate_step_output, AiStepExecutionContext,
+    AuthoredStepType, DefaultWorkerStepExecutor, EngineError, HttpStepExecutionContext,
+    InMemoryRunbookQueue, ManualStepAction, PgRunbookQueueDispatcher, QueuedRunbookJob, Runbook,
+    RunbookExecution, RunbookExecutionEngine, RunbookExecutionStatus, RunbookQueueDispatcher,
+    RunbookStep, RunbookStepExecutionState, RunbookStepExecutionStatus, RunbookStepWait,
+    RunbookTriggerType, RunnerConnectionStatus, StartRunbookRequest, SweeperSummary,
+    WorkerStepExecutor, DEFAULT_CLAIM_TIMEOUT_MS, MAX_CLAIM_TIMEOUT_MS, MIN_CLAIM_TIMEOUT_MS,
+    RUNNER_ALIVE_WINDOW_MS,
 };
 pub use governance::{
     build_runbook_input_env, evaluate_kubectl_argv, generate_webhook_secret_key, glob_match,
