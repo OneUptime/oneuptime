@@ -244,20 +244,13 @@ fn classify_walk_exchange_error(cause: &str, is_timeout: bool) -> (&'static str,
     if !is_non_retryable_snmp_error(cause) {
         return ("unreachable", None);
     }
-    let reason = if cause.contains("usmStatsUnknownUserNames") {
-        Some("unknownUser".to_string())
-    } else if cause.contains("usmStatsWrongDigests") || cause.contains("HMAC verification failed") {
-        Some("wrongDigest".to_string())
-    } else if cause.contains("usmStatsDecryptionErrors") || cause.contains("decryption failed") {
-        Some("decryptionError".to_string())
-    } else if cause.contains("usmStatsUnsupportedSecLevels") {
-        Some("unsupportedSecurityLevel".to_string())
-    } else if cause.contains("usmStatsNotInTimeWindows") {
-        Some("notInTimeWindow".to_string())
-    } else {
-        None
+    let reason = match USM_OBJECTIONS.iter().find(|(_, words, _)| *words == cause) {
+        Some((.., reason)) => Some(*reason),
+        None if cause.contains("HMAC verification failed") => Some("wrongDigest"),
+        None if cause.contains("decryption failed") => Some("decryption"),
+        None => None,
     };
-    ("authentication", reason)
+    ("authentication", reason.map(str::to_string))
 }
 
 /// Walks an arbitrary OID subtree with bounded OID count, time budget, and cursor resumption.
