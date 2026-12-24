@@ -40,13 +40,15 @@ use crate::policy_runs::execute_pending::{
     read_record_lifecycle_state, PendingRecordKind, RecordLifecycleState,
 };
 use crate::policy_runs::page_endings::{page_ended_message, ENDS_ONLY_BY_ANSWER_SQL};
-use crate::rules::{load_state_definitions, AskedRecord, MonitorRuleInfo};
+use crate::rule_entries::{tell_policies_paged, RuleOccasion, RulesThatRan};
+use crate::rules::{load_state_definitions, AskedRecord, MonitorRuleInfo, RuleRecordKind};
 use crate::state::{
     is_acknowledged_among, is_resolved_among, DomainClock, DomainError, ManualClock,
     NotificationDispatcher, OnCallRuleKind, OnCallRuleRecord, OnCallStore,
     RecordingNotificationDispatcher, SystemClock,
 };
 use chrono::{DateTime, Utc};
+use ou_db_pg::PgService;
 use ou_runtime::app_metrics::notification::TriggerType;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
@@ -92,6 +94,72 @@ pub struct ScheduledRecordPolicies {
     pub immediate_execution_log_ids: Vec<Uuid>,
     /// How many of the policies are still to be started: their runs could not be written.
     pub not_started: usize,
+    /// What the record's on-call rules did, for its feed ([`tell_on_call_rules`]).
+    pub rules_did: OnCallRulesDid,
+}
+
+/// What a record's on-call rules did to it (`createRuleExecutedFeedItem` of Node's engines).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OnCallRulesDid {
+    /// The rules that did it, newest first: each that names a policy no newer one does.
+    rule_names: Vec<String>,
+    /// The policies they put on the record.
+    attached_policy_ids: Vec<Uuid>,
+    /// The policies they page as observers, which are not on the record.
+    observer_policy_ids: Vec<Uuid>,
+}
+
+/// Of the rules `matched`, newest first, the names of those that did something about the policies
+/// that `are_paged` now: each that names one of them and no newer one does.
+fn rules_that_did<'a>(
+    matched: impl IntoIterator<Item = &'a LoadedOnCallRule>,
+    are_paged: impl Fn(&Uuid) -> bool,
+) -> Vec<String> {
+    let mut named: HashSet<Uuid> = HashSet::new();
+    let mut rule_names: Vec<String> = Vec::new();
+    for rule in matched {
+        let named_before = named.len();
+        named.extend(rule.policy_ids.iter().filter(|id| are_paged(id)));
+        if named.len() > named_before {
+            rule_names.push(rule.name.clone());
+        }
+    }
+    rule_names
+}
+
+/// Says in a record's feed what its on-call rules did, before its runs say that they started.
+pub(crate) async fn tell_on_call_rules(
+    pool: &PgPool,
+    service: &PgService,
+    kind: TriggeredRecordKind,
+    record: (Uuid, Uuid),
+    did: &OnCallRulesDid,
+) {
+    tell_rules_of(pool, service, kind, record, RuleOccasion::Asked, did).await;
+}
+
+async fn tell_rules_of(
+    pool: &PgPool,
+    service: &PgService,
+    kind: TriggeredRecordKind,
+    record: (Uuid, Uuid),
+    occasion: RuleOccasion,
+    did: &OnCallRulesDid,
+) {
+    let kind = match kind {
+        TriggeredRecordKind::Incident => RuleRecordKind::Incident,
+        TriggeredRecordKind::Alert => RuleRecordKind::Alert,
+        TriggeredRecordKind::IncidentEpisode => RuleRecordKind::IncidentEpisode,
+        TriggeredRecordKind::AlertEpisode => RuleRecordKind::AlertEpisode,
+        TriggeredRecordKind::TestPage => return,
+    };
+    let oldest_first = did.rule_names.iter().rev().cloned().collect();
+    let ran = RulesThatRan::new(kind, record, occasion, oldest_first);
+    let policies = (
+        did.attached_policy_ids.as_slice(),
+        did.observer_policy_ids.as_slice(),
+    );
+    tell_policies_paged(pool, service, &ran, policies).await;
 }
 
 /// The kind of record a policy run pages about, as `notification.trigger.type` names it. A test
@@ -363,7 +431,8 @@ struct RecordScheduleContext<'a> {
 }
 
 struct CollectedRecordPolicies {
-    matched_rule_ids: Vec<Uuid>,
+    /// The rules that match it, newest first.
+    matched_rules: Vec<LoadedOnCallRule>,
     /// Those of the responder policies that only a rule adds, not on the record yet.
     rule_added_responders: Vec<Uuid>,
     responder_policy_ids: Vec<Uuid>,
@@ -387,8 +456,10 @@ async fn collect_policies_for_record(
     }
 
     // 2. Evaluate enabled project on-call rules and collect matching responder/observer policies.
-    let loaded_rules = load_enabled_on_call_rules(ctx.pool, ctx.spec, ctx.project_id).await?;
-    let rule_records_by_id: HashMap<Uuid, OnCallRuleRecord> = if loaded_rules.is_empty() {
+    let mut matched_rules = load_enabled_on_call_rules(ctx.pool, ctx.spec, ctx.project_id).await?;
+    matched_rules
+        .retain(|rule| !rule.policy_ids.is_empty() && rule_matches_record(rule, ctx.snapshot));
+    let rule_records_by_id: HashMap<Uuid, OnCallRuleRecord> = if matched_rules.is_empty() {
         HashMap::new()
     } else {
         ctx.oncall_store
@@ -399,20 +470,11 @@ async fn collect_policies_for_record(
             .collect()
     };
 
-    let mut matched_rule_ids: Vec<Uuid> = Vec::new();
     let mut rule_added_responders: Vec<Uuid> = Vec::new();
     let mut observer_seen: HashSet<Uuid> = HashSet::new();
     let mut observer_policy_ids: Vec<Uuid> = Vec::new();
 
-    for rule in &loaded_rules {
-        if rule.policy_ids.is_empty() {
-            continue;
-        }
-        if !rule_matches_record(rule, ctx.snapshot) {
-            continue;
-        }
-        matched_rule_ids.push(rule.id);
-
+    for rule in &matched_rules {
         let working_hours_hold = match rule_records_by_id.get(&rule.id) {
             Some(rule_rec) => {
                 ctx.engine
@@ -501,7 +563,7 @@ async fn collect_policies_for_record(
     observer_policy_ids.retain(|pid| !responder_seen.contains(pid));
 
     Ok(CollectedRecordPolicies {
-        matched_rule_ids,
+        matched_rules,
         rule_added_responders,
         responder_policy_ids,
         observer_policy_ids,
@@ -683,10 +745,11 @@ async fn schedule_on_call_policies_with_clock(
         engine: &engine,
     };
     let collected = collect_policies_for_record(&ctx).await?;
+    let matched_rule_ids = collected.matched_rules.iter().map(|rule| rule.id).collect();
 
     if collected.responder_policy_ids.is_empty() && collected.observer_policy_ids.is_empty() {
         return Ok(ScheduledRecordPolicies {
-            matched_rule_ids: collected.matched_rule_ids,
+            matched_rule_ids,
             ..ScheduledRecordPolicies::default()
         });
     }
@@ -707,7 +770,7 @@ async fn schedule_on_call_policies_with_clock(
             .await;
         return Ok(ScheduledRecordPolicies {
             claimed_start,
-            matched_rule_ids: collected.matched_rule_ids,
+            matched_rule_ids,
             responder_policy_ids: collected.responder_policy_ids,
             observer_policy_ids: collected.observer_policy_ids,
             ..ScheduledRecordPolicies::default()
@@ -716,7 +779,6 @@ async fn schedule_on_call_policies_with_clock(
 
     // 5. Deduplicate per policy against existing execution logs for this record.
     let already_started = load_already_started_policy_ids(pool, spec, record_id).await?;
-
     let mut execution_log_ids: Vec<Uuid> = Vec::new();
     let mut immediate_execution_log_ids: Vec<Uuid> = Vec::new();
     let mut not_started: Vec<Uuid> = Vec::new();
@@ -757,16 +819,31 @@ async fn schedule_on_call_policies_with_clock(
     // a policy of the record's own, which pages right away.
     let mut with_run = collected.rule_added_responders;
     with_run.retain(|pid| !not_started.contains(pid));
-    attach_rule_responder_policies(pool, spec, record_id, &with_run).await;
+    let attached_policy_ids =
+        attach_rule_responder_policies(pool, spec, record_id, &with_run).await;
+
+    // The feed was told of what had started before, and is told of the rest once it starts.
+    let has_started_now =
+        |policy: &Uuid| !already_started.contains(policy) && !not_started.contains(policy);
+    let rule_names = rules_that_did(&collected.matched_rules, |policy| {
+        has_started_now(policy) || attached_policy_ids.contains(policy)
+    });
+    let observers = collected.observer_policy_ids.iter().copied();
+    let rules_did = OnCallRulesDid {
+        rule_names,
+        attached_policy_ids,
+        observer_policy_ids: observers.filter(has_started_now).collect(),
+    };
 
     Ok(ScheduledRecordPolicies {
         claimed_start,
-        matched_rule_ids: collected.matched_rule_ids,
+        matched_rule_ids,
         responder_policy_ids: collected.responder_policy_ids,
         observer_policy_ids: collected.observer_policy_ids,
         execution_log_ids,
         immediate_execution_log_ids,
         not_started: not_started.len(),
+        rules_did,
     })
 }
 
@@ -1250,22 +1327,25 @@ async fn tell_runs_ended(feed: Option<PagingFeedDeps<'_>>, ended: &[Uuid]) {
 ///   paged as observers);
 /// - schedules observer execution logs for newly matching observer policies not already paged;
 /// - treats `"After OneUptime AI"` rules as paging right away (AI first responder applies to new
-///   incidents only, matching `IncidentRulesOnChange.ts:33-34`).
-pub async fn apply_incident_on_call_rules_on_change(
+///   incidents only, matching `IncidentRulesOnChange.ts:33-34`);
+/// - says in the incident's feed which rules did, and that it matches them now because of
+///   `what_changed`.
+pub(crate) async fn apply_incident_on_call_rules_on_change(
     pool: &PgPool,
     feed: Option<PagingFeedDeps<'_>>,
     project_id: Uuid,
     incident_id: Uuid,
+    what_changed: Option<&'static str>,
     now: DateTime<Utc>,
 ) -> Result<Vec<Uuid>, DomainError> {
     let Some(spec) = RecordOnCallSpec::for_kind(TriggeredRecordKind::Incident) else {
         return Ok(Vec::new());
     };
-    let mut rules = load_enabled_on_call_rules(pool, spec, project_id).await?;
-    rules.reverse();
-    let ran = run_rules_on_change(pool, spec, (project_id, incident_id), &rules, now).await?;
-    if let Some(feed) = feed.filter(|_| !ran.execution_log_ids.is_empty()) {
-        tell_runs_created(feed, &ran.execution_log_ids).await;
+    let rules = load_enabled_on_call_rules(pool, spec, project_id).await?;
+    let incident = (project_id, incident_id);
+    let ran = run_rules_on_change(pool, spec, incident, &rules, now).await?;
+    if let Some(feed) = feed {
+        ran.tell(feed, spec.kind, incident, what_changed).await;
     }
     Ok(ran.execution_log_ids)
 }
@@ -1273,14 +1353,27 @@ pub async fn apply_incident_on_call_rules_on_change(
 /// What a record's on-call rules did when they ran again, because it changed.
 #[derive(Debug, Default)]
 struct RanOnChange {
-    /// The rules that did it, newest first: each that names one of these policies no newer one does.
-    rule_names: Vec<String>,
-    /// The policies this run put on the record, which page.
-    attached_policy_ids: Vec<Uuid>,
-    /// The policies that page as observers now, which are not on the record.
-    observer_policy_ids: Vec<Uuid>,
-    /// The runs of both.
+    did: OnCallRulesDid,
+    /// The runs of the policies that page now.
     execution_log_ids: Vec<Uuid>,
+}
+
+impl RanOnChange {
+    /// Says in the record's feed which rules did something, and that it matches them now because of
+    /// `what_changed`, then that their runs started.
+    async fn tell(
+        &self,
+        feed: PagingFeedDeps<'_>,
+        kind: TriggeredRecordKind,
+        record: (Uuid, Uuid),
+        what_changed: Option<&'static str>,
+    ) {
+        let occasion = RuleOccasion::Changed(what_changed);
+        tell_rules_of(feed.pool, feed.service, kind, record, occasion, &self.did).await;
+        if !self.execution_log_ids.is_empty() {
+            tell_runs_created(feed, &self.execution_log_ids).await;
+        }
+    }
 }
 
 /// Runs `rules`, newest first, on a record that changed and is not resolved. The responder policies
@@ -1372,27 +1465,17 @@ async fn run_rules_on_change(
         }
     }
 
-    // Only the project's own policies page. Responders take precedence over observers, and who was
-    // paged about the record before knows about it.
-    let candidates: Vec<Uuid> = new_responder_ids
-        .iter()
-        .chain(&observer_ids)
-        .copied()
-        .collect();
-    let policy_archived_map = load_policy_archive_flags(pool, project_id, &candidates).await?;
+    // Responders take precedence over observers, and who was paged about the record before knows
+    // about it.
     let already_started = load_already_started_policy_ids(pool, spec, record_id).await?;
-    new_responder_ids.retain(|pid| policy_archived_map.contains_key(pid));
-    observer_ids.retain(|pid| {
-        policy_archived_map.contains_key(pid)
-            && !new_responder_seen.contains(pid)
-            && !already_started.contains(pid)
-    });
-
+    observer_ids.retain(|pid| !new_responder_seen.contains(pid) && !already_started.contains(pid));
     // One that another run put on the record meanwhile is that run's to page.
     let attached = attach_rule_responder_policies(pool, spec, record_id, &new_responder_ids).await;
     if attached.is_empty() && observer_ids.is_empty() {
         return Ok(RanOnChange::default());
     }
+    let candidates: Vec<Uuid> = attached.iter().chain(&observer_ids).copied().collect();
+    let policy_archived_map = load_policy_archive_flags(pool, project_id, &candidates).await?;
     let already_responder_paged: HashSet<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"SELECT DISTINCT "onCallDutyPolicyId"
                FROM "OnCallDutyPolicyExecutionLog"
@@ -1443,26 +1526,14 @@ async fn run_rules_on_change(
 
     let page_now: HashSet<Uuid> = attached.iter().chain(&observer_ids).copied().collect();
     Ok(RanOnChange {
-        rule_names: names_of_rules_that_did(&matched, &page_now),
-        attached_policy_ids: attached,
-        observer_policy_ids: observer_ids,
+        did: OnCallRulesDid {
+            // One that matched before did nothing now.
+            rule_names: rules_that_did(matched, |policy| page_now.contains(policy)),
+            attached_policy_ids: attached,
+            observer_policy_ids: observer_ids,
+        },
         execution_log_ids,
     })
-}
-
-/// Of the rules `matched`, newest first, the names a record's feed gives: of each that names one of
-/// the policies that `page_now` no newer one does. One that matched before did nothing now.
-fn names_of_rules_that_did(matched: &[&LoadedOnCallRule], page_now: &HashSet<Uuid>) -> Vec<String> {
-    let mut named: HashSet<Uuid> = HashSet::new();
-    let mut names = Vec::new();
-    for rule in matched {
-        let named_before = named.len();
-        named.extend(rule.policy_ids.iter().filter(|id| page_now.contains(id)));
-        if named.len() > named_before {
-            names.push(rule.name.clone());
-        }
-    }
-    names
 }
 
 /// Releases active AI first-responder holds (`status = 'Waiting' AND aiHoldOutcome = 'Holding'`)
