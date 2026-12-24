@@ -1207,7 +1207,7 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(ack_resp, json!({ "acknowledged": 0 }));
 
-    // 6. Readiness + setup reminder (second call within 24h -> 429).
+    // 6. Readiness, and a setup reminder of somebody who is ready: they get none.
     let (st, rp) = send_json(
         &app,
         Method::GET,
@@ -1237,24 +1237,16 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
     assert_eq!(st, StatusCode::OK, "{user_rp}");
     assert_eq!(user_rp["status"], "Ready");
     assert_eq!(user_rp["userEmail"], "alice@example.com");
-    let (st, _) = send_json(
+    let (st, reminded) = send_json(
         &app,
         Method::POST,
         "/on-call-readiness/send-setup-reminder",
         admin,
-        Some(json!({ "userId": USER_A })),
+        Some(json!({ "userIds": [USER_A] })),
     )
     .await?;
-    assert_eq!(st, StatusCode::OK);
-    let (st, _) = send_json(
-        &app,
-        Method::POST,
-        "/on-call-readiness/send-setup-reminder",
-        admin,
-        Some(json!({ "userId": USER_A })),
-    )
-    .await?;
-    assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(st, StatusCode::OK, "{reminded}");
+    assert_eq!(reminded["results"][0]["outcome"], "SkippedNothingMissing");
 
     // 7. Schedule timeline (project-wide legacy parity: ?from=&to=[&teamId=]).
     let (st, tl) = send_json(
