@@ -309,25 +309,36 @@ async fn in_memory_oncall_store_exercises_all_crud_cas_and_query_methods() {
         .set_execution_log_timeline_status(&tl_id, "Notification Sent", "Done")
         .await
         .is_ok());
+    // A line that says what became of its page keeps it.
     assert!(store
-        .upsert_user_on_call_log(UserOnCallLogRecord {
-            id: ulog_id.clone(),
-            project_id: proj.clone(),
-            execution_log_id: exec_id.clone(),
-            escalation_rule_id: None,
-            user_id: user_id.clone(),
-            record_kind: TriggeredRecordKind::Incident,
-            record_id: inc_id.clone(),
-            status: UserNotificationExecutionStatus::Executing,
-            status_message: None,
-            merged_into_user_on_call_log_id: None,
-            acknowledged_at: None,
-            seen_at: None,
-            created_at: now,
-            updated_at: now,
-        })
+        .set_execution_log_timeline_status(&tl_id, "Error", "Too late")
         .await
         .is_ok());
+    let lines = store
+        .list_execution_log_timelines(&exec_id)
+        .await
+        .unwrap_or_default();
+    assert_eq!(
+        lines.last().map(|line| line.status.as_str()),
+        Some("Notification Sent")
+    );
+    let page = UserOnCallLogRecord {
+        id: ulog_id.clone(),
+        project_id: proj.clone(),
+        execution_log_id: exec_id.clone(),
+        escalation_rule_id: None,
+        user_id: user_id.clone(),
+        record_kind: TriggeredRecordKind::Incident,
+        record_id: inc_id.clone(),
+        status: UserNotificationExecutionStatus::Executing,
+        status_message: None,
+        merged_into_user_on_call_log_id: None,
+        acknowledged_at: None,
+        seen_at: None,
+        created_at: now,
+        updated_at: now,
+    };
+    assert!(store.upsert_user_on_call_log(page.clone()).await.is_ok());
     assert!(store
         .get_user_on_call_log(&ulog_id)
         .await
@@ -352,10 +363,31 @@ async fn in_memory_oncall_store_exercises_all_crud_cas_and_query_methods() {
         .get_user_on_call_log_timeline(&utl_id)
         .await
         .is_ok_and(|t| t.is_some()));
+    // Passed on, and then answered all the same: the answer stands.
+    for (is_answered, status) in [
+        (false, "Passed On"),
+        (true, "Successfully Acknowledged"),
+        (false, "Successfully Acknowledged"),
+    ] {
+        let written = if is_answered {
+            store.answer_line_of_page(&ulog_id, "Answered", now).await
+        } else {
+            store
+                .pass_pages_on(vec![page.clone()], Some(&utl_id), now)
+                .await
+        };
+        assert!(written.is_ok());
+        let lines = store
+            .list_execution_log_timelines(&exec_id)
+            .await
+            .unwrap_or_default();
+        assert_eq!(lines.last().map(|line| line.status.as_str()), Some(status));
+    }
     assert!(store
-        .transition_user_on_call_log_timelines_status(&ulog_id, &["Sent"], "Passed On", "Escalated")
+        .get_user_on_call_log(&ulog_id)
         .await
-        .is_ok_and(|n| n == 1));
+        .is_ok_and(|page| page
+            .is_some_and(|page| page.status == UserNotificationExecutionStatus::PassedOn)));
     assert!(store
         .claim_user_on_call_log_timeline_acknowledge(&utl_id, &["Passed On"], now, "Acked")
         .await
