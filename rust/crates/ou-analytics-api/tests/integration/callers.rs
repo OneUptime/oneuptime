@@ -6,7 +6,9 @@ use axum::http::{Method, StatusCode};
 use axum::Router;
 use ou_analytics_api::caller::AuthenticatedCallers;
 use ou_analytics_api::read_scope::PgResourceScopeStore;
-use ou_analytics_api::reads::{function_focus, function_list, profile_types, read_rows, RowsAsk};
+use ou_analytics_api::reads::{
+    function_focus, function_list, profile_types, read_rows, stream_rows_as, RowsAsk,
+};
 use ou_analytics_api::{analytics_router, AnalyticsApiError, AnalyticsApiState};
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig, SortOrder};
@@ -419,9 +421,9 @@ async fn rows_read_for_a_person_are_the_rows_they_would_read_themselves() -> Tes
     let client = ClickHouseClient::new(ClickHouseConfig::new(mock.url.clone()))?;
     let callers = Arc::new(AuthenticatedCallers::new(
         resolver(),
-        Arc::new(PgResourceScopeStore::new(pool)),
+        Arc::new(PgResourceScopeStore::new(pool.clone())),
     ));
-    let state = AnalyticsApiState::new(client, callers);
+    let state = AnalyticsApiState::new(client.clone(), callers);
     let person = |rows: Vec<UserPermission>| {
         let mut props = InteractionProps::for_user(USER, Some(TEST_TENANT_ID));
         props
@@ -446,7 +448,15 @@ async fn rows_read_for_a_person_are_the_rows_they_would_read_themselves() -> Tes
         rows,
         vec![json!({"spanId": "a1", "durationUnixNano": 5_000_000})]
     );
+    // Read one by one as ClickHouse sends them, they are the same rows of the same read.
     let sent = mock.last_request().ok_or("the read reached ClickHouse")?;
+    let mut one_by_one = stream_rows_as(&client, &pool, &labelled, ask()).await?;
+    assert_eq!(
+        one_by_one.next_row().await?,
+        Some(json!({"spanId": "a1", "durationUnixNano": "5000000"}))
+    );
+    assert_eq!(one_by_one.next_row().await?, None);
+    assert_eq!(mock.last_request().as_ref(), Some(&sent));
     // The first label's host, as the person's own Traces page reads it - and not the first
     // label's service, which sends what a company's people wrote to its AI tool: those
     // conversations are read by owners and admins only.
@@ -462,6 +472,11 @@ async fn rows_read_for_a_person_are_the_rows_they_would_read_themselves() -> Tes
     let asked = mock.request_count();
     let stranger = person(vec![labelled_grant("ReadTelemetryServiceLog", &[LABEL_1])]);
     let refused = read_rows(&state, &stranger, ask()).await;
+    assert!(
+        matches!(refused, Err(AnalyticsApiError::NotAuthorized(_))),
+        "{refused:?}"
+    );
+    let refused = stream_rows_as(&client, &pool, &stranger, ask()).await;
     assert!(
         matches!(refused, Err(AnalyticsApiError::NotAuthorized(_))),
         "{refused:?}"

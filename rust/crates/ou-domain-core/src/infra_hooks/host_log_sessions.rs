@@ -9,15 +9,17 @@
 
 use super::android_redactor;
 use async_trait::async_trait;
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{Duration as ChronoDuration, Utc};
 use ou_db_pg::relation_id;
 use ou_db_pg::{
     find_table, CreateBy, DbError, HookContext, InteractionProps, ModelHooks, OnCreate, OnUpdate,
     PgRow, UpdateBy,
 };
+use ou_model_hooks::host_log_sessions::{
+    active_sessions, settle_stale_sessions, stale_change, ACTIVE_STATUSES, CANCELLED, REQUESTED,
+};
 use ou_model_hooks::js;
 use serde_json::{json, Map, Value};
-use uuid::Uuid;
 
 /// `NOT_AN_ANDROID_DEVICE_MESSAGE`.
 pub const NOT_AN_ANDROID_DEVICE_MESSAGE: &str = "Log sessions are for Android devices that run the OneUptime Android agent. This host is not one.";
@@ -41,12 +43,6 @@ pub const NOTE_TOO_LONG_MESSAGE: &str =
 /// `CANCELLED_MESSAGE`: why a person's cancel ended a session.
 pub const CANCELLED_MESSAGE: &str = "Cancelled in OneUptime.";
 
-const DEVICE_SILENT_WHILE_REQUESTED_MESSAGE: &str =
-    "The device did not fetch it before it expired. It may be switched off or offline.";
-const NOBODY_ALLOWED_MESSAGE: &str = "Nobody at the device allowed it in time.";
-const DEVICE_SILENT_WHILE_COLLECTING_MESSAGE: &str =
-    "The device stopped reporting before the session ended.";
-
 /// `HOST_LOG_SESSION_DURATIONS`: how long a session may send for, in minutes.
 const DURATIONS: &[f64] = &[15.0, 30.0, 60.0, 120.0, 240.0];
 /// `HOST_LOG_SESSION_DEFAULT_DURATION_MINUTES`.
@@ -55,32 +51,10 @@ const DEFAULT_DURATION_MINUTES: i64 = 30;
 const LEVELS: &[&str] = &["info", "debug", "verbose"];
 /// `HOST_LOG_SESSION_REQUEST_VALID_MINUTES`: how long a request waits for someone to allow it.
 const REQUEST_VALID_MINUTES: i64 = 60;
-/// `HOST_LOG_SESSION_SILENT_END_GRACE_MINUTES`.
-const SILENT_END_GRACE_MINUTES: i64 = 10;
 /// `HOST_LOG_SESSION_NOTE_MAX_LENGTH`, in characters as a person counts them.
 const NOTE_MAX_LENGTH: usize = 200;
 /// `MAX_KEPT_NOTE_LENGTH`: the note's column, which redaction stays within.
 const MAX_KEPT_NOTE_LENGTH: usize = 500;
-/// The most sessions of a device read at once (`MAX_SESSIONS_FOR_DEVICE`).
-const MAX_SESSIONS_FOR_DEVICE: u32 = 10;
-
-const REQUESTED: &str = "Requested";
-const AWAITING_APPROVAL: &str = "AwaitingApproval";
-const STARTING: &str = "Starting";
-const COLLECTING: &str = "Collecting";
-const CANCELLED: &str = "Cancelled";
-const EXPIRED: &str = "Expired";
-const ENDED: &str = "Ended";
-/// `HOST_LOG_SESSION_ACTIVE_STATUSES`: waiting or running.
-const ACTIVE_STATUSES: &[&str] = &[REQUESTED, AWAITING_APPROVAL, STARTING, COLLECTING];
-
-fn timestamp(row: &PgRow, key: &str) -> Option<DateTime<Utc>> {
-    row.get(key)
-        .and_then(Value::as_str)
-        .and_then(|text| DateTime::parse_from_rfc3339(text).ok())
-        .map(|time| time.with_timezone(&Utc))
-}
-
 /// `HostLogSessionNote.clean`: one line of plain text - line breaks, tabs and runs of spaces
 /// become one space; control characters and the characters that reorder text around them go.
 fn clean_note(value: &str) -> String {
@@ -133,101 +107,6 @@ pub fn prepare_note(value: Option<&Value>) -> Result<Option<String>, &'static st
     }
     let redacted = android_redactor::redact(&cleaned);
     Ok(Some(redacted.chars().take(MAX_KEPT_NOTE_LENGTH).collect()))
-}
-
-/// What the clock ends of a session its device stopped telling OneUptime about
-/// (`AndroidAgentLogSessions.staleChange`): a request nobody allowed well after it expired, a
-/// session well past its end.
-fn stale_change(session: &PgRow, now: DateTime<Utc>) -> Option<(&'static str, &'static str)> {
-    let grace = ChronoDuration::minutes(SILENT_END_GRACE_MINUTES);
-    let status = session.get("status").and_then(Value::as_str)?;
-    match status {
-        REQUESTED | AWAITING_APPROVAL => {
-            let expires = timestamp(session, "expiresAt")?;
-            (now >= expires + grace).then_some((
-                EXPIRED,
-                if status == REQUESTED {
-                    DEVICE_SILENT_WHILE_REQUESTED_MESSAGE
-                } else {
-                    NOBODY_ALLOWED_MESSAGE
-                },
-            ))
-        }
-        STARTING | COLLECTING => {
-            let duration = ChronoDuration::minutes(
-                session
-                    .get("durationMinutes")
-                    .and_then(Value::as_i64)
-                    .unwrap_or(0),
-            );
-            let ends = timestamp(session, "endsAt")
-                .or_else(|| timestamp(session, "expiresAt").map(|expires| expires + duration))?;
-            (now >= ends + grace).then_some((ENDED, DEVICE_SILENT_WHILE_COLLECTING_MESSAGE))
-        }
-        _ => None,
-    }
-}
-
-/// The device's sessions OneUptime still has as waiting or running, the newest first.
-async fn active_sessions(ctx: HookContext<'_>, host: &str) -> Result<Vec<PgRow>, DbError> {
-    let query =
-        json!({ "hostId": host, "status": { "_type": "Includes", "value": ACTIVE_STATUSES } });
-    let select: Map<String, Value> = [
-        "_id",
-        "status",
-        "createdAt",
-        "expiresAt",
-        "startedAt",
-        "endsAt",
-        "durationMinutes",
-    ]
-    .iter()
-    .map(|column| ((*column).to_string(), Value::Bool(true)))
-    .collect();
-    let sort = Map::from_iter([("createdAt".to_string(), Value::String("DESC".to_string()))]);
-    let found = ctx
-        .service
-        .find_by(
-            ctx.table,
-            query.as_object().cloned().unwrap_or_default(),
-            Some(&select),
-            Some(&sort),
-            0,
-            MAX_SESSIONS_FOR_DEVICE,
-            &InteractionProps::root_no_hooks(),
-            false,
-        )
-        .await?;
-    Ok(found.rows)
-}
-
-/// `settleStaleSessions`: ends what the device stopped telling OneUptime about.
-async fn settle_stale_sessions(ctx: HookContext<'_>, host: &str) -> Result<(), DbError> {
-    let now = Utc::now();
-    for session in active_sessions(ctx, host).await? {
-        let (Some((status, message)), Some(id)) = (
-            stale_change(&session, now),
-            session
-                .get("_id")
-                .and_then(relation_id::read)
-                .and_then(|id| Uuid::parse_str(&id).ok()),
-        ) else {
-            continue;
-        };
-        let data =
-            json!({ "status": status, "statusMessage": message, "endedAt": now.to_rfc3339() });
-        ctx.service
-            .update_by(
-                ctx.table,
-                UpdateBy::by_id(
-                    id,
-                    data.as_object().cloned().unwrap_or_default(),
-                    InteractionProps::root(),
-                ),
-            )
-            .await?;
-    }
-    Ok(())
 }
 
 /// The hooks of `HostLogSession`.
@@ -306,7 +185,7 @@ impl ModelHooks for HostLogSessionHooks {
         // A session the device stopped telling OneUptime about does not hold the device: only
         // read here, and ended once the new session is saved.
         let now = Utc::now();
-        let open = active_sessions(ctx, &host)
+        let open = active_sessions(ctx.service, &host)
             .await?
             .into_iter()
             .any(|session| stale_change(&session, now).is_none());
@@ -357,7 +236,7 @@ impl ModelHooks for HostLogSessionHooks {
         created: PgRow,
     ) -> Result<PgRow, DbError> {
         if let Some(host) = created.get("hostId").and_then(relation_id::read) {
-            if let Err(error) = settle_stale_sessions(ctx, &host).await {
+            if let Err(error) = settle_stale_sessions(ctx.service, &host, Utc::now()).await {
                 tracing::error!(%error, "Could not end a device's stale log sessions.");
             }
         }
@@ -423,7 +302,9 @@ impl ModelHooks for HostLogSessionHooks {
 mod coverage_push_tests {
     use super::*;
     use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+    use ou_model_hooks::host_log_sessions::COLLECTING;
     use std::sync::Arc;
+    use uuid::Uuid;
 
     #[tokio::test]
     async fn host_log_sessions_hooks_and_note_cleaning_pg_coverage_push(
@@ -443,66 +324,7 @@ mod coverage_push_tests {
             Err(NOTE_TOO_LONG_MESSAGE)
         );
 
-        // 2. stale_change all statuses
-        let now = Utc::now();
-        let old = (now - ChronoDuration::minutes(30)).to_rfc3339();
-        let fresh = (now + ChronoDuration::minutes(30)).to_rfc3339();
-        assert_eq!(
-            stale_change(
-                &Map::from_iter([
-                    ("status".into(), json!(REQUESTED)),
-                    ("expiresAt".into(), json!(&old)),
-                ]),
-                now
-            )
-            .map(|(s, _)| s),
-            Some(EXPIRED)
-        );
-        assert_eq!(
-            stale_change(
-                &Map::from_iter([
-                    ("status".into(), json!(AWAITING_APPROVAL)),
-                    ("expiresAt".into(), json!(&old)),
-                ]),
-                now
-            )
-            .map(|(s, _)| s),
-            Some(EXPIRED)
-        );
-        assert_eq!(
-            stale_change(
-                &Map::from_iter([
-                    ("status".into(), json!(COLLECTING)),
-                    ("endsAt".into(), json!(&old)),
-                ]),
-                now
-            )
-            .map(|(s, _)| s),
-            Some(ENDED)
-        );
-        assert_eq!(
-            stale_change(
-                &Map::from_iter([
-                    ("status".into(), json!(STARTING)),
-                    ("expiresAt".into(), json!(&old)),
-                    ("durationMinutes".into(), json!(5)),
-                ]),
-                now
-            )
-            .map(|(s, _)| s),
-            Some(ENDED)
-        );
-        assert!(stale_change(
-            &Map::from_iter([
-                ("status".into(), json!(REQUESTED)),
-                ("expiresAt".into(), json!(&fresh)),
-            ]),
-            now
-        )
-        .is_none());
-        assert!(stale_change(&Map::from_iter([("status".into(), json!(ENDED))]), now).is_none());
-
-        // 3. PG lifecycle via PgService with HostLogSessionHooks registered
+        // 2. PG lifecycle via PgService with HostLogSessionHooks registered
         let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(());
         };
