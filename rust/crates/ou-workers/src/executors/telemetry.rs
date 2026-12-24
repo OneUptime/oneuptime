@@ -3,6 +3,7 @@
 //! domain crates ([`crate::catalog::RUN_BY_A_DOMAIN_CRATE`]), such as the reads of AI
 //! connections, which `ou_ai` runs with its connectors.
 
+mod assigned_exceptions;
 mod pinned_sessions;
 mod product_analytics_and_rum;
 mod recording_rule_window;
@@ -11,6 +12,7 @@ mod recording_rules;
 mod tests;
 mod waiting_sessions;
 
+use assigned_exceptions::send_assigned_exception_notifications;
 use pinned_sessions::*;
 pub use product_analytics_and_rum::*;
 pub use recording_rules::*;
@@ -21,7 +23,6 @@ use crate::catalog::{
 use crate::cron::{HandlerError, WorkerJobContext};
 use crate::execution::JobDeadline;
 use crate::executors::support::{failed, ExecutorDeps};
-use crate::user_notifications::{ExceptionAssignmentNotice, UserNotificationService};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_ch::{quote_clickhouse_string, ChParamType, QuerySettings, Statement};
@@ -115,7 +116,8 @@ impl DomainJobExecutor for TelemetryExecutor {
                 retire_former_fingerprints(&self.deps, &ctx.deadline).await?
             }
             "TelemetryException:SendAssignedNotification" => {
-                send_assigned_exception_notifications(&self.deps, &ctx.deadline).await?
+                send_assigned_exception_notifications(&self.deps, &ctx.deadline, &ctx.report)
+                    .await?
             }
             "Logs:ComputeRecordingRules" => {
                 self.compute_rules(RecordingRuleSource::Logs, ctx).await?
@@ -516,165 +518,4 @@ pub(super) async fn retire_former_fingerprints(
     }
 
     Ok(total_retired)
-}
-
-/// Dispatches multi-channel exception assignment notifications via
-/// [`UserNotificationService::send_exception_assigned_notification`] for pending
-/// `Assigned` entries on `"TelemetryExceptionActivity"`, claiming
-/// `"isAssigneeNotified" = TRUE` atomically before sending (`#14422` Finding 3).
-pub(super) async fn send_assigned_exception_notifications(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let rows = sqlx::query(
-        r#"SELECT a."_id", a."projectId", a."telemetryExceptionId",
-                  a."userId" AS "actorUserId", a."createdByUserId",
-                  a."assigneeUserId", a."assigneeTeamId",
-                  e."exceptionType", e."message", e."primaryEntityId",
-                  s."name" AS "serviceName"
-           FROM "TelemetryExceptionActivity" a
-           INNER JOIN "TelemetryException" e
-             ON e."_id" = a."telemetryExceptionId" AND e."deletedAt" IS NULL
-           LEFT JOIN "Service" s
-             ON s."_id" = e."primaryEntityId" AND s."deletedAt" IS NULL
-           WHERE a."deletedAt" IS NULL
-             AND a."activityType" = 'Assigned'
-             AND COALESCE(a."isAssigneeNotified", FALSE) = FALSE
-             AND (a."assigneeUserId" IS NOT NULL OR a."assigneeTeamId" IS NOT NULL)
-           ORDER BY a."createdAt" ASC
-           LIMIT $1"#,
-    )
-    .bind(BATCH_LIMIT)
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(failed)?;
-
-    let notif_service = UserNotificationService::from_executor_deps(deps);
-    let mut notified = 0u64;
-
-    for row in rows {
-        if deadline.has_passed() {
-            break;
-        }
-        let act_id: Uuid = row.try_get("_id").map_err(failed)?;
-        let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
-        let exc_id: Uuid = row.try_get("telemetryExceptionId").map_err(failed)?;
-        let actor_user_id: Option<Uuid> = row
-            .try_get::<Option<Uuid>, _>("actorUserId")
-            .ok()
-            .flatten()
-            .or_else(|| {
-                row.try_get::<Option<Uuid>, _>("createdByUserId")
-                    .ok()
-                    .flatten()
-            });
-        let user_id: Option<Uuid> = row.try_get("assigneeUserId").ok().flatten();
-        let team_id: Option<Uuid> = row.try_get("assigneeTeamId").ok().flatten();
-        let exc_type: String = row
-            .try_get::<Option<String>, _>("exceptionType")
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| "Exception".to_string());
-        let exc_msg: String = row
-            .try_get::<Option<String>, _>("message")
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        let service_name: Option<String> = row
-            .try_get::<Option<String>, _>("serviceName")
-            .ok()
-            .flatten()
-            .filter(|s| !s.trim().is_empty());
-
-        // Mark notified atomically before sending to prevent duplicate notifications.
-        let claimed = sqlx::query(
-            r#"UPDATE "TelemetryExceptionActivity"
-               SET "isAssigneeNotified" = TRUE, "updatedAt" = NOW()
-               WHERE "_id" = $1 AND COALESCE("isAssigneeNotified", FALSE) = FALSE AND "deletedAt" IS NULL"#,
-        )
-        .bind(act_id)
-        .execute(&deps.pool)
-        .await
-        .map_err(failed)?;
-        if claimed.rows_affected() == 0 {
-            continue;
-        }
-
-        let assigned_by_name = if let Some(aid) = actor_user_id {
-            sqlx::query_as::<_, (Option<String>, Option<String>)>(
-                r#"SELECT "name", "email" FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(aid)
-            .fetch_optional(&deps.pool)
-            .await
-            .ok()
-            .flatten()
-            .and_then(|(n, e)| {
-                n.filter(|s| !s.trim().is_empty())
-                    .or_else(|| e.filter(|s| !s.trim().is_empty()))
-            })
-        } else {
-            None
-        };
-
-        let mut recipient_ids: Vec<Uuid> = Vec::new();
-        let mut seen_ids: HashSet<Uuid> = HashSet::new();
-        if let Some(uid) = user_id {
-            if seen_ids.insert(uid) {
-                recipient_ids.push(uid);
-            }
-        }
-        if let Some(tid) = team_id {
-            let team_users: Vec<Uuid> = sqlx::query_scalar(
-                r#"SELECT tm."userId"
-                   FROM "TeamMember" tm
-                   INNER JOIN "User" u ON u."_id" = tm."userId" AND u."deletedAt" IS NULL
-                   WHERE tm."teamId" = $1
-                     AND tm."projectId" = $2
-                     AND tm."hasAcceptedInvitation" = TRUE
-                     AND tm."deletedAt" IS NULL
-                   LIMIT 100"#,
-            )
-            .bind(tid)
-            .bind(project_id)
-            .fetch_all(&deps.pool)
-            .await
-            .unwrap_or_default();
-            for uid in team_users {
-                if seen_ids.insert(uid) {
-                    recipient_ids.push(uid);
-                }
-            }
-        }
-
-        for uid in recipient_ids {
-            let notice = ExceptionAssignmentNotice {
-                project_id,
-                exception_id: exc_id,
-                recipient_user_id: uid,
-                assigned_by_user_id: actor_user_id,
-                assigned_by_name: assigned_by_name.as_deref(),
-                exception_type: &exc_type,
-                exception_message: &exc_msg,
-                service_name: service_name.as_deref(),
-            };
-            if let Err(err) = notif_service
-                .send_exception_assigned_notification(&notice)
-                .await
-            {
-                tracing::warn!(
-                    project_id = %project_id,
-                    exception_id = %exc_id,
-                    user_id = %uid,
-                    error = %err,
-                    "Failed to send exception assignment notification"
-                );
-            }
-        }
-        notified += 1;
-    }
-    Ok(notified)
 }

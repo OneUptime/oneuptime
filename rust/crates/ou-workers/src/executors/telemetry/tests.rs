@@ -23,6 +23,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
+mod assigned_exceptions;
 mod rule_minutes;
 mod waiting_sessions;
 

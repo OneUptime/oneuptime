@@ -21,7 +21,7 @@ use ou_notifications::telephony_config::{
     fit_notification_sms_for_sending, record_or_defer_owner_email, EmailRollupDecision,
 };
 use ou_notifications::voice_sms::TwimlStep;
-use serde_json::{Map, Value};
+use serde_json::Value;
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashMap};
 use uuid::Uuid;
@@ -796,133 +796,6 @@ impl UserNotificationService {
         .await?;
         Ok(())
     }
-
-    /// Dispatches an exception-assigned notification respecting the recipient's
-    /// `EVENT_EXCEPTION_ASSIGNED` channel preferences (`#14422` Finding 3):
-    /// - Skips self-assignment (`assigned_by_user_id == Some(recipient_user_id)`).
-    /// - Verifies the recipient is an active `TeamMember` of `project_id`.
-    /// - Builds the valid dashboard link `{base_url}/dashboard/{project_id}/exceptions/{exception_id}`.
-    /// - Ensures a default email setting exists if the user has not customized one yet.
-    pub async fn send_exception_assigned_notification(
-        &self,
-        notice: &ExceptionAssignmentNotice<'_>,
-    ) -> Result<SendUserNotificationSummary, sqlx::Error> {
-        if notice.assigned_by_user_id == Some(notice.recipient_user_id) {
-            return Ok(SendUserNotificationSummary::default());
-        }
-        let pool = self.dispatcher.pool();
-        Self::ensure_default_email_notification_setting(
-            pool,
-            notice.project_id,
-            notice.recipient_user_id,
-            EVENT_EXCEPTION_ASSIGNED,
-        )
-        .await?;
-
-        let base = self.dispatcher.public_base_url().trim_end_matches('/');
-        let exception_link = format!(
-            "{base}/dashboard/{}/exceptions/{}",
-            notice.project_id, notice.exception_id
-        );
-        let title = if notice.exception_type.trim().is_empty() {
-            "Exception"
-        } else {
-            notice.exception_type.trim()
-        };
-        let message = notice.exception_message.trim();
-        let service_name = notice.service_name.unwrap_or("Unknown service").trim();
-        let assigned_by = notice.assigned_by_name.unwrap_or("A team member").trim();
-        let subject = format!("[OneUptime] Exception assigned to you: {title}");
-        let summary_line = if message.is_empty() {
-            format!("{assigned_by} assigned exception \"{title}\" ({service_name}) to you.")
-        } else {
-            format!(
-                "{assigned_by} assigned exception \"{title}: {message}\" ({service_name}) to you."
-            )
-        };
-
-        let mut vars = Map::new();
-        vars.insert("subject".to_owned(), Value::String(subject.clone()));
-        vars.insert("title".to_owned(), Value::String(title.to_owned()));
-        let email_markdown = format!("{summary_line}\n\n[View Exception]({exception_link})");
-        vars.insert(
-            "message".to_owned(),
-            Value::String(ou_markdown::email::render_email_markdown(&email_markdown)),
-        );
-        vars.insert(
-            "serviceName".to_owned(),
-            Value::String(service_name.to_owned()),
-        );
-        vars.insert("exceptionType".to_owned(), Value::String(title.to_owned()));
-        vars.insert(
-            "exceptionMessage".to_owned(),
-            Value::String(message.to_owned()),
-        );
-        vars.insert(
-            "assignedBy".to_owned(),
-            Value::String(assigned_by.to_owned()),
-        );
-        vars.insert(
-            "exceptionViewLink".to_owned(),
-            Value::String(exception_link.clone()),
-        );
-        vars.insert("ctaUrl".to_owned(), Value::String(exception_link.clone()));
-        vars.insert(
-            "ctaText".to_owned(),
-            Value::String("View Exception".to_owned()),
-        );
-        vars.insert(
-            "pushEntityType".to_owned(),
-            Value::String("ExceptionInstance".to_owned()),
-        );
-        vars.insert(
-            "pushEntityId".to_owned(),
-            Value::String(notice.exception_id.to_string()),
-        );
-
-        let sms_message = format!("OneUptime: {summary_line} {exception_link}");
-        let req = SendUserNotificationRequest {
-            project_id: notice.project_id,
-            user_id: notice.recipient_user_id,
-            event_type: EVENT_EXCEPTION_ASSIGNED.to_owned(),
-            channels: NotificationChannelsScope::All,
-            email_envelope: EmailEnvelope {
-                subject,
-                is_subject_literal: true,
-                template_type: Some("SimpleMessage.hbs".to_owned()),
-                vars,
-                body: None,
-                language: None,
-            },
-            sms_message: sms_message.clone(),
-            call_message: summary_line.clone(),
-            push_title: format!("Exception assigned: {title}"),
-            push_body: summary_line,
-            push_url: Some(exception_link),
-            whatsapp: None,
-            telegram_html: None,
-            workspace_markdown: None,
-            about: NotificationAbout {
-                project_id: Some(notice.project_id),
-                user_id: Some(notice.recipient_user_id),
-                ..NotificationAbout::default()
-            },
-        };
-        self.send_user_notification(&req).await
-    }
-}
-
-/// Parameters for [`UserNotificationService::send_exception_assigned_notification`] (`#14422` Finding 3).
-#[derive(Debug, Clone)]
-pub struct ExceptionAssignmentNotice<'a> {
-    pub project_id: Uuid,
-    pub exception_id: Uuid,
-    pub recipient_user_id: Uuid,
-    pub assigned_by_user_id: Option<Uuid>,
-    pub assigned_by_name: Option<&'a str>,
-    pub exception_type: &'a str,
-    pub exception_message: &'a str,
-    pub service_name: Option<&'a str>,
 }
 
 /// Derives push notification navigation metadata (`entityType`, `entityId`, `projectId`)
@@ -1175,7 +1048,7 @@ async fn load_personal_webhook_record(
 #[cfg(test)]
 mod unit_tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{json, Map};
 
     #[test]
     fn derive_push_entity_data_covers_own_vars_explicit_vars_and_all_about_entities() {
