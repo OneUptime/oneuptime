@@ -1,0 +1,2221 @@
+{
+  "providers": [
+    {
+      "providerType": "Twilio",
+      "defaultUse": "Calls and SMS",
+      "refusals": {
+        "Calls and SMS": null,
+        "SMS only": null,
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "AWS End User Messaging",
+      "defaultUse": "Calls and SMS",
+      "refusals": {
+        "Calls and SMS": null,
+        "SMS only": null,
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "Amazon SNS",
+      "defaultUse": "SMS only",
+      "refusals": {
+        "Calls and SMS": "Amazon SNS supports SMS only and cannot be configured for \"Calls and SMS\".",
+        "SMS only": null,
+        "Calls only": "Amazon SNS supports SMS only and cannot be configured for \"Calls only\"."
+      }
+    },
+    {
+      "providerType": "Telnyx",
+      "defaultUse": "Calls and SMS",
+      "refusals": {
+        "Calls and SMS": null,
+        "SMS only": null,
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "Vonage",
+      "defaultUse": "Calls and SMS",
+      "refusals": {
+        "Calls and SMS": null,
+        "SMS only": null,
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "Plivo",
+      "defaultUse": "Calls and SMS",
+      "refusals": {
+        "Calls and SMS": null,
+        "SMS only": null,
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "Azure Communication Services",
+      "defaultUse": "Calls and SMS",
+      "refusals": {
+        "Calls and SMS": null,
+        "SMS only": null,
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "Sinch",
+      "defaultUse": "Calls and SMS",
+      "refusals": {
+        "Calls and SMS": null,
+        "SMS only": null,
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "Gateway",
+      "defaultUse": "Calls and SMS",
+      "refusals": {
+        "Calls and SMS": null,
+        "SMS only": null,
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "HTTP Template",
+      "defaultUse": "SMS only",
+      "refusals": {
+        "Calls and SMS": null,
+        "SMS only": null,
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "SMPP",
+      "defaultUse": "SMS only",
+      "refusals": {
+        "Calls and SMS": "SMPP supports SMS only and cannot be configured for \"Calls and SMS\".",
+        "SMS only": null,
+        "Calls only": "SMPP supports SMS only and cannot be configured for \"Calls only\"."
+      }
+    },
+    {
+      "providerType": "SNPP",
+      "defaultUse": "SMS only",
+      "refusals": {
+        "Calls and SMS": "SNPP (Pager) supports SMS only and cannot be configured for \"Calls and SMS\".",
+        "SMS only": null,
+        "Calls only": "SNPP (Pager) supports SMS only and cannot be configured for \"Calls only\"."
+      }
+    },
+    {
+      "providerType": "SIP Voice Gateway",
+      "defaultUse": "Calls only",
+      "refusals": {
+        "Calls and SMS": "SIP Voice Gateway supports voice calls only and cannot be configured for \"Calls and SMS\".",
+        "SMS only": "SIP Voice Gateway supports voice calls only and cannot be configured for \"SMS only\".",
+        "Calls only": null
+      }
+    }
+  ],
+  "settings": [
+    {
+      "providerType": "Gateway",
+      "config": {
+        "url": "https://gateway.example.com/oneuptime"
+      },
+      "secrets": {
+        "secret": "signing-secret"
+      },
+      "refusals": {
+        "SMS only": null,
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "Gateway",
+      "config": {},
+      "secrets": {
+        "secret": "signing-secret"
+      },
+      "refusals": {
+        "SMS only": "Gateway URL is required.",
+        "Calls only": "Gateway URL is required."
+      }
+    },
+    {
+      "providerType": "Gateway",
+      "config": {
+        "url": "https://gateway.example.com/oneuptime"
+      },
+      "secrets": {},
+      "refusals": {
+        "SMS only": null,
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "Gateway",
+      "config": {
+        "url": "gateway.example.com"
+      },
+      "secrets": {
+        "secret": "signing-secret"
+      },
+      "refusals": {
+        "SMS only": "Gateway URL must be a valid http:// or https:// URL.",
+        "Calls only": "Gateway URL must be a valid http:// or https:// URL."
+      }
+    },
+    {
+      "providerType": "Gateway",
+      "config": {
+        "url": "ftp://gateway.example.com"
+      },
+      "secrets": {
+        "secret": "signing-secret"
+      },
+      "refusals": {
+        "SMS only": "Gateway URL must be a valid http:// or https:// URL.",
+        "Calls only": "Gateway URL must be a valid http:// or https:// URL."
+      }
+    },
+    {
+      "providerType": "Gateway",
+      "config": {
+        "url": " https://gateway.example.com "
+      },
+      "secrets": {
+        "secret": "signing-secret"
+      },
+      "refusals": {
+        "SMS only": null,
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "HTTP Template",
+      "config": {
+        "url": "https://sms.example.com/messages",
+        "callUrl": "https://sms.example.com/calls",
+        "method": "POST",
+        "contentType": "application/json",
+        "authType": "Bearer",
+        "tokenAuthMode": "oauth2-client-credentials",
+        "tokenUrl": "https://login.example.com/token",
+        "tokenMethod": "POST",
+        "tokenContentType": "application/x-www-form-urlencoded",
+        "tokenHeaderName": "Authorization",
+        "oauth2ClientId": "oneuptime-sms"
+      },
+      "secrets": {
+        "authToken": "token",
+        "oauth2ClientSecret": "client-secret"
+      },
+      "refusals": {
+        "SMS only": null,
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "HTTP Template",
+      "config": {
+        "callUrl": "https://sms.example.com/calls",
+        "method": "POST",
+        "contentType": "application/json",
+        "authType": "Bearer",
+        "tokenAuthMode": "oauth2-client-credentials",
+        "tokenUrl": "https://login.example.com/token",
+        "tokenMethod": "POST",
+        "tokenContentType": "application/x-www-form-urlencoded",
+        "tokenHeaderName": "Authorization",
+        "oauth2ClientId": "oneuptime-sms"
+      },
+      "secrets": {
+        "authToken": "token",
+        "oauth2ClientSecret": "client-secret"
+      },
+      "refusals": {
+        "SMS only": "HTTP Template (SMSEagle / Teltonika / Custom): Endpoint URL is required.",
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "HTTP Template",
+      "config": {
+        "url": "https://sms.example.com/messages",
+        "method": "POST",
+        "contentType": "application/json",
+        "authType": "Bearer",
+        "tokenAuthMode": "oauth2-client-credentials",
+        "tokenUrl": "https://login.example.com/token",
+        "tokenMethod": "POST",
+        "tokenContentType": "application/x-www-form-urlencoded",
+        "tokenHeaderName": "Authorization",
+        "oauth2ClientId": "oneuptime-sms"
+      },
+      "secrets": {
+        "authToken": "token",
+        "oauth2ClientSecret": "client-secret"
+      },
+      "refusals": {
+        "SMS only": null,
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "HTTP Template",
+      "config": {
+        "url": "https://sms.example.com/messages",
+        "callUrl": "https://sms.example.com/calls",
+        "contentType": "application/json",
+        "authType": "Bearer",
+        "tokenAuthMode": "oauth2-client-credentials",
+        "tokenUrl": "https://login.example.com/token",
+        "tokenMethod": "POST",
+        "tokenContentType": "application/x-www-form-urlencoded",
+        "tokenHeaderName": "Authorization",
+        "oauth2ClientId": "oneuptime-sms"
+      },
+      "secrets": {
+        "authToken": "token",
+        "oauth2ClientSecret": "client-secret"
+      },
+      "refusals": {
+        "SMS only": null,
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "HTTP Template",
+      "config": {
+        "url": "https://sms.example.com/messages",
+        "callUrl": "https://sms.example.com/calls",
+        "method": "POST",
+        "authType": "Bearer",
+        "tokenAuthMode": "oauth2-client-credentials",
+        "tokenUrl": "https://login.example.com/token",
+        "tokenMethod": "POST",
+        "tokenContentType": "application/x-www-form-urlencoded",
+        "tokenHeaderName": "Authorization",
+        "oauth2ClientId": "oneuptime-sms"
+      },
+      "secrets": {
+        "authToken": "token",
+        "oauth2ClientSecret": "client-secret"
+      },
+      "refusals": {
+        "SMS only": null,
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "HTTP Template",
+      "config": {
+        "url": "https://sms.example.com/messages",
+        "callUrl": "https://sms.example.com/calls",
+        "method": "POST",
+        "contentType": "application/json",
+        "tokenAuthMode": "oauth2-client-credentials",
+        "tokenUrl": "https://login.example.com/token",
+        "tokenMethod": "POST",
+        "tokenContentType": "application/x-www-form-urlencoded",
+        "tokenHeaderName": "Authorization",
+        "oauth2ClientId": "oneuptime-sms"
+      },
+      "secrets": {
+        "authToken": "token",
+        "oauth2ClientSecret": "client-secret"
+      },
+      "refusals": {
+        "SMS only": null,
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "HTTP Template",
+      "config": {
+        "url": "https://sms.example.com/messages",
+        "callUrl": "https://sms.example.com/calls",
+        "method": "POST",
+        "contentType": "application/json",
+        "authType": "Bearer",
+        "tokenUrl": "https://login.example.com/token",
+        "tokenMethod": "POST",
+        "tokenContentType": "application/x-www-form-urlencoded",
+        "tokenHeaderName": "Authorization",
+        "oauth2ClientId": "oneuptime-sms"
+      },
+      "secrets": {
+        "authToken": "token",
+        "oauth2ClientSecret": "client-secret"
+      },
+      "refusals": {
+        "SMS only": null,
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "HTTP Template",
+      "config": {
+        "url": "https://sms.example.com/messages",
+        "callUrl": "https://sms.example.com/calls",
+        "method": "POST",
+        "contentType": "application/json",
+        "authType": "Bearer",
+        "tokenAuthMode": "oauth2-client-credentials",
+        "tokenMethod": "POST",
+        "tokenContentType": "application/x-www-form-urlencoded",
+        "tokenHeaderName": "Authorization",
+        "oauth2ClientId": "oneuptime-sms"
+      },
+      "secrets": {
+        "authToken": "token",
+        "oauth2ClientSecret": "client-secret"
+      },
+      "refusals": {
+        "SMS only": "HTTP Template (SMSEagle / Teltonika / Custom): Token Endpoint URL is required when Token Auth Mode is enabled.",
+        "Calls only": "HTTP Template (SMSEagle / Teltonika / Custom): Token Endpoint URL is required when Token Auth Mode is enabled."
+      }
+    },
+    {
+      "providerType": "HTTP Template",
+      "config": {
+        "url": "https://sms.example.com/messages",
+        "callUrl": "https://sms.example.com/calls",
+        "method": "POST",
+        "contentType": "application/json",
+        "authType": "Bearer",
+        "tokenAuthMode": "oauth2-client-credentials",
+        "tokenUrl": "https://login.example.com/token",
+        "tokenContentType": "application/x-www-form-urlencoded",
+        "tokenHeaderName": "Authorization",
+        "oauth2ClientId": "oneuptime-sms"
+      },
+      "secrets": {
+        "authToken": "token",
+        "oauth2ClientSecret": "client-secret"
+      },
+      "refusals": {
+        "SMS only": null,
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "HTTP Template",
+      "config": {
+        "url": "https://sms.example.com/messages",
+        "callUrl": "https://sms.example.com/calls",
+        "method": "POST",
+        "contentType": "application/json",
+        "authType": "Bearer",
+        "tokenAuthMode": "oauth2-client-credentials",
+        "tokenUrl": "https://login.example.com/token",
+        "tokenMethod": "POST",
+        "tokenHeaderName": "Authorization",
+        "oauth2ClientId": "oneuptime-sms"
+      },
+      "secrets": {
+        "authToken": "token",
+        "oauth2ClientSecret": "client-secret"
+      },
+      "refusals": {
+        "SMS only": null,
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "HTTP Template",
+      "config": {
+        "url": "https://sms.example.com/messages",
+        "callUrl": "https://sms.example.com/calls",
+        "method": "POST",
+        "contentType": "application/json",
+        "authType": "Bearer",
+        "tokenAuthMode": "oauth2-client-credentials",
+        "tokenUrl": "https://login.example.com/token",
+        "tokenMethod": "POST",
+        "tokenContentType": "application/x-www-form-urlencoded",
+        "oauth2ClientId": "oneuptime-sms"
+      },
+      "secrets": {
+        "authToken": "token",
+        "oauth2ClientSecret": "client-secret"
+      },
+      "refusals": {
+        "SMS only": null,
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "HTTP Template",
+      "config": {
+        "url": "https://sms.example.com/messages",
+        "callUrl": "https://sms.example.com/calls",
+        "method": "POST",
+        "contentType": "application/json",
+        "authType": "Bearer",
+        "tokenAuthMode": "oauth2-client-credentials",
+        "tokenUrl": "https://login.example.com/token",
+        "tokenMethod": "POST",
+        "tokenContentType": "application/x-www-form-urlencoded",
+        "tokenHeaderName": "Authorization"
+      },
+      "secrets": {
+        "authToken": "token",
+        "oauth2ClientSecret": "client-secret"
+      },
+      "refusals": {
+        "SMS only": "HTTP Template (SMSEagle / Teltonika / Custom): OAuth2 Client ID and Client Secret are required for oauth2-client-credentials authentication.",
+        "Calls only": "HTTP Template (SMSEagle / Teltonika / Custom): OAuth2 Client ID and Client Secret are required for oauth2-client-credentials authentication."
+      }
+    },
+    {
+      "providerType": "HTTP Template",
+      "config": {
+        "url": "https://sms.example.com/messages",
+        "callUrl": "https://sms.example.com/calls",
+        "method": "POST",
+        "contentType": "application/json",
+        "authType": "Bearer",
+        "tokenAuthMode": "oauth2-client-credentials",
+        "tokenUrl": "https://login.example.com/token",
+        "tokenMethod": "POST",
+        "tokenContentType": "application/x-www-form-urlencoded",
+        "tokenHeaderName": "Authorization",
+        "oauth2ClientId": "oneuptime-sms"
+      },
+      "secrets": {
+        "oauth2ClientSecret": "client-secret"
+      },
+      "refusals": {
+        "SMS only": "HTTP Template (SMSEagle / Teltonika / Custom): Bearer Token is required when Auth Type is Bearer.",
+        "Calls only": "HTTP Template (SMSEagle / Teltonika / Custom): Bearer Token is required when Auth Type is Bearer."
+      }
+    },
+    {
+      "providerType": "HTTP Template",
+      "config": {
+        "url": "https://sms.example.com/messages",
+        "callUrl": "https://sms.example.com/calls",
+        "method": "POST",
+        "contentType": "application/json",
+        "authType": "Bearer",
+        "tokenAuthMode": "oauth2-client-credentials",
+        "tokenUrl": "https://login.example.com/token",
+        "tokenMethod": "POST",
+        "tokenContentType": "application/x-www-form-urlencoded",
+        "tokenHeaderName": "Authorization",
+        "oauth2ClientId": "oneuptime-sms"
+      },
+      "secrets": {
+        "authToken": "token"
+      },
+      "refusals": {
+        "SMS only": "HTTP Template (SMSEagle / Teltonika / Custom): OAuth2 Client ID and Client Secret are required for oauth2-client-credentials authentication.",
+        "Calls only": "HTTP Template (SMSEagle / Teltonika / Custom): OAuth2 Client ID and Client Secret are required for oauth2-client-credentials authentication."
+      }
+    },
+    {
+      "providerType": "HTTP Template",
+      "config": {
+        "url": "sms.example.com",
+        "callUrl": "https://sms.example.com/calls",
+        "method": "POST",
+        "contentType": "application/json",
+        "authType": "Bearer",
+        "tokenAuthMode": "oauth2-client-credentials",
+        "tokenUrl": "https://login.example.com/token",
+        "tokenMethod": "POST",
+        "tokenContentType": "application/x-www-form-urlencoded",
+        "tokenHeaderName": "Authorization",
+        "oauth2ClientId": "oneuptime-sms"
+      },
+      "secrets": {
+        "authToken": "token",
+        "oauth2ClientSecret": "client-secret"
+      },
+      "refusals": {
+        "SMS only": "HTTP Template (SMSEagle / Teltonika / Custom): Endpoint URL must be a valid http:// or https:// URL.",
+        "Calls only": "HTTP Template (SMSEagle / Teltonika / Custom): Endpoint URL must be a valid http:// or https:// URL."
+      }
+    },
+    {
+      "providerType": "HTTP Template",
+      "config": {
+        "url": "https://sms.example.com/messages",
+        "callUrl": "ftp://sms.example.com",
+        "method": "POST",
+        "contentType": "application/json",
+        "authType": "Bearer",
+        "tokenAuthMode": "oauth2-client-credentials",
+        "tokenUrl": "https://login.example.com/token",
+        "tokenMethod": "POST",
+        "tokenContentType": "application/x-www-form-urlencoded",
+        "tokenHeaderName": "Authorization",
+        "oauth2ClientId": "oneuptime-sms"
+      },
+      "secrets": {
+        "authToken": "token",
+        "oauth2ClientSecret": "client-secret"
+      },
+      "refusals": {
+        "SMS only": "HTTP Template (SMSEagle / Teltonika / Custom): Call Endpoint URL must be a valid http:// or https:// URL.",
+        "Calls only": "HTTP Template (SMSEagle / Teltonika / Custom): Call Endpoint URL must be a valid http:// or https:// URL."
+      }
+    },
+    {
+      "providerType": "HTTP Template",
+      "config": {
+        "url": "https://sms.example.com/messages",
+        "callUrl": "https://sms.example.com/calls",
+        "method": "PATCH",
+        "contentType": "application/json",
+        "authType": "Bearer",
+        "tokenAuthMode": "oauth2-client-credentials",
+        "tokenUrl": "https://login.example.com/token",
+        "tokenMethod": "POST",
+        "tokenContentType": "application/x-www-form-urlencoded",
+        "tokenHeaderName": "Authorization",
+        "oauth2ClientId": "oneuptime-sms"
+      },
+      "secrets": {
+        "authToken": "token",
+        "oauth2ClientSecret": "client-secret"
+      },
+      "refusals": {
+        "SMS only": "HTTP Template (SMSEagle / Teltonika / Custom): HTTP Method must be POST, GET, or PUT.",
+        "Calls only": "HTTP Template (SMSEagle / Teltonika / Custom): HTTP Method must be POST, GET, or PUT."
+      }
+    },
+    {
+      "providerType": "HTTP Template",
+      "config": {
+        "url": "https://sms.example.com/messages",
+        "callUrl": "https://sms.example.com/calls",
+        "method": "POST",
+        "contentType": "application/json",
+        "authType": "Digest",
+        "tokenAuthMode": "oauth2-client-credentials",
+        "tokenUrl": "https://login.example.com/token",
+        "tokenMethod": "POST",
+        "tokenContentType": "application/x-www-form-urlencoded",
+        "tokenHeaderName": "Authorization",
+        "oauth2ClientId": "oneuptime-sms"
+      },
+      "secrets": {
+        "authToken": "token",
+        "oauth2ClientSecret": "client-secret"
+      },
+      "refusals": {
+        "SMS only": "HTTP Template (SMSEagle / Teltonika / Custom): Auth Type must be None, Bearer, Basic, or CustomHeader.",
+        "Calls only": "HTTP Template (SMSEagle / Teltonika / Custom): Auth Type must be None, Bearer, Basic, or CustomHeader."
+      }
+    },
+    {
+      "providerType": "HTTP Template",
+      "config": {
+        "url": "https://sms.example.com/messages",
+        "callUrl": "https://sms.example.com/calls",
+        "method": "POST",
+        "contentType": "application/json",
+        "tokenAuthMode": "oauth2-client-credentials",
+        "tokenUrl": "https://login.example.com/token",
+        "tokenMethod": "POST",
+        "tokenContentType": "application/x-www-form-urlencoded",
+        "tokenHeaderName": "Authorization",
+        "oauth2ClientId": "oneuptime-sms"
+      },
+      "secrets": {
+        "oauth2ClientSecret": "client-secret"
+      },
+      "refusals": {
+        "SMS only": null,
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "HTTP Template",
+      "config": {
+        "url": "https://sms.example.com/messages",
+        "callUrl": "https://sms.example.com/calls",
+        "method": "POST",
+        "contentType": "application/json",
+        "authType": "Basic",
+        "tokenAuthMode": "oauth2-client-credentials",
+        "tokenUrl": "https://login.example.com/token",
+        "tokenMethod": "POST",
+        "tokenContentType": "application/x-www-form-urlencoded",
+        "tokenHeaderName": "Authorization",
+        "oauth2ClientId": "oneuptime-sms"
+      },
+      "secrets": {
+        "authToken": "token",
+        "oauth2ClientSecret": "client-secret"
+      },
+      "refusals": {
+        "SMS only": "HTTP Template (SMSEagle / Teltonika / Custom): Username and Password are required when Auth Type is Basic.",
+        "Calls only": "HTTP Template (SMSEagle / Teltonika / Custom): Username and Password are required when Auth Type is Basic."
+      }
+    },
+    {
+      "providerType": "HTTP Template",
+      "config": {
+        "url": "https://sms.example.com/messages",
+        "callUrl": "https://sms.example.com/calls",
+        "method": "POST",
+        "contentType": "application/json",
+        "authType": "Basic",
+        "tokenAuthMode": "oauth2-client-credentials",
+        "tokenUrl": "https://login.example.com/token",
+        "tokenMethod": "POST",
+        "tokenContentType": "application/x-www-form-urlencoded",
+        "tokenHeaderName": "Authorization",
+        "oauth2ClientId": "oneuptime-sms",
+        "authUsername": "user"
+      },
+      "secrets": {
+        "authToken": "token",
+        "oauth2ClientSecret": "client-secret"
+      },
+      "refusals": {
+        "SMS only": "HTTP Template (SMSEagle / Teltonika / Custom): Username and Password are required when Auth Type is Basic.",
+        "Calls only": "HTTP Template (SMSEagle / Teltonika / Custom): Username and Password are required when Auth Type is Basic."
+      }
+    },
+    {
+      "providerType": "HTTP Template",
+      "config": {
+        "url": "https://sms.example.com/messages",
+        "callUrl": "https://sms.example.com/calls",
+        "method": "POST",
+        "contentType": "application/json",
+        "authType": "Basic",
+        "tokenAuthMode": "oauth2-client-credentials",
+        "tokenUrl": "https://login.example.com/token",
+        "tokenMethod": "POST",
+        "tokenContentType": "application/x-www-form-urlencoded",
+        "tokenHeaderName": "Authorization",
+        "oauth2ClientId": "oneuptime-sms",
+        "authUsername": "user"
+      },
+      "secrets": {
+        "authToken": "token",
+        "oauth2ClientSecret": "client-secret",
+        "authPassword": "password"
+      },
+      "refusals": {
+        "SMS only": null,
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "HTTP Template",
+      "config": {
+        "url": "https://sms.example.com/messages",
+        "callUrl": "https://sms.example.com/calls",
+        "method": "POST",
+        "contentType": "application/json",
+        "authType": "CustomHeader",
+        "tokenAuthMode": "oauth2-client-credentials",
+        "tokenUrl": "https://login.example.com/token",
+        "tokenMethod": "POST",
+        "tokenContentType": "application/x-www-form-urlencoded",
+        "tokenHeaderName": "Authorization",
+        "oauth2ClientId": "oneuptime-sms"
+      },
+      "secrets": {
+        "authToken": "token",
+        "oauth2ClientSecret": "client-secret"
+      },
+      "refusals": {
+        "SMS only": "HTTP Template (SMSEagle / Teltonika / Custom): Header Name and Token are required when Auth Type is CustomHeader.",
+        "Calls only": "HTTP Template (SMSEagle / Teltonika / Custom): Header Name and Token are required when Auth Type is CustomHeader."
+      }
+    },
+    {
+      "providerType": "HTTP Template",
+      "config": {
+        "url": "https://sms.example.com/messages",
+        "callUrl": "https://sms.example.com/calls",
+        "method": "POST",
+        "contentType": "application/json",
+        "authType": "CustomHeader",
+        "tokenAuthMode": "oauth2-client-credentials",
+        "tokenUrl": "https://login.example.com/token",
+        "tokenMethod": "POST",
+        "tokenContentType": "application/x-www-form-urlencoded",
+        "tokenHeaderName": "Authorization",
+        "oauth2ClientId": "oneuptime-sms",
+        "authHeaderName": "access-token"
+      },
+      "secrets": {
+        "authToken": "token",
+        "oauth2ClientSecret": "client-secret"
+      },
+      "refusals": {
+        "SMS only": null,
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "HTTP Template",
+      "config": {
+        "url": "https://sms.example.com/messages",
+        "callUrl": "https://sms.example.com/calls",
+        "method": "POST",
+        "contentType": "application/xml",
+        "authType": "Bearer",
+        "tokenAuthMode": "oauth2-client-credentials",
+        "tokenUrl": "https://login.example.com/token",
+        "tokenMethod": "POST",
+        "tokenContentType": "application/x-www-form-urlencoded",
+        "tokenHeaderName": "Authorization",
+        "oauth2ClientId": "oneuptime-sms"
+      },
+      "secrets": {
+        "authToken": "token",
+        "oauth2ClientSecret": "client-secret"
+      },
+      "refusals": {
+        "SMS only": "HTTP Template (SMSEagle / Teltonika / Custom): Content-Type must be application/json, application/x-www-form-urlencoded, or text/plain.",
+        "Calls only": "HTTP Template (SMSEagle / Teltonika / Custom): Content-Type must be application/json, application/x-www-form-urlencoded, or text/plain."
+      }
+    },
+    {
+      "providerType": "HTTP Template",
+      "config": {
+        "url": "https://sms.example.com/messages",
+        "callUrl": "https://sms.example.com/calls",
+        "method": "POST",
+        "contentType": "text/plain",
+        "authType": "Bearer",
+        "tokenAuthMode": "oauth2-client-credentials",
+        "tokenUrl": "https://login.example.com/token",
+        "tokenMethod": "POST",
+        "tokenContentType": "application/x-www-form-urlencoded",
+        "tokenHeaderName": "Authorization",
+        "oauth2ClientId": "oneuptime-sms"
+      },
+      "secrets": {
+        "authToken": "token",
+        "oauth2ClientSecret": "client-secret"
+      },
+      "refusals": {
+        "SMS only": null,
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "HTTP Template",
+      "config": {
+        "url": "https://sms.example.com/messages",
+        "callUrl": "https://sms.example.com/calls",
+        "method": "POST",
+        "contentType": "application/json",
+        "authType": "Bearer",
+        "tokenAuthMode": "jwt",
+        "tokenUrl": "https://login.example.com/token",
+        "tokenMethod": "POST",
+        "tokenContentType": "application/x-www-form-urlencoded",
+        "tokenHeaderName": "Authorization",
+        "oauth2ClientId": "oneuptime-sms"
+      },
+      "secrets": {
+        "authToken": "token",
+        "oauth2ClientSecret": "client-secret"
+      },
+      "refusals": {
+        "SMS only": "HTTP Template (SMSEagle / Teltonika / Custom): Token Auth Mode must be none, oauth2-client-credentials, or custom-login.",
+        "Calls only": "HTTP Template (SMSEagle / Teltonika / Custom): Token Auth Mode must be none, oauth2-client-credentials, or custom-login."
+      }
+    },
+    {
+      "providerType": "HTTP Template",
+      "config": {
+        "url": "https://sms.example.com/messages",
+        "callUrl": "https://sms.example.com/calls",
+        "method": "POST",
+        "contentType": "application/json",
+        "authType": "Bearer",
+        "tokenAuthMode": "none",
+        "tokenMethod": "POST",
+        "tokenContentType": "application/x-www-form-urlencoded",
+        "tokenHeaderName": "Authorization",
+        "oauth2ClientId": "oneuptime-sms"
+      },
+      "secrets": {
+        "authToken": "token",
+        "oauth2ClientSecret": "client-secret"
+      },
+      "refusals": {
+        "SMS only": null,
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "HTTP Template",
+      "config": {
+        "url": "https://sms.example.com/messages",
+        "callUrl": "https://sms.example.com/calls",
+        "method": "POST",
+        "contentType": "application/json",
+        "authType": "Bearer",
+        "tokenAuthMode": "custom-login",
+        "tokenUrl": "https://login.example.com/token",
+        "tokenMethod": "POST",
+        "tokenContentType": "application/x-www-form-urlencoded",
+        "tokenHeaderName": "Authorization"
+      },
+      "secrets": {
+        "authToken": "token",
+        "oauth2ClientSecret": "client-secret"
+      },
+      "refusals": {
+        "SMS only": null,
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "HTTP Template",
+      "config": {
+        "url": "https://sms.example.com/messages",
+        "callUrl": "https://sms.example.com/calls",
+        "method": "POST",
+        "contentType": "application/json",
+        "authType": "Bearer",
+        "tokenAuthMode": "oauth2-client-credentials",
+        "tokenUrl": "login.example.com",
+        "tokenMethod": "POST",
+        "tokenContentType": "application/x-www-form-urlencoded",
+        "tokenHeaderName": "Authorization",
+        "oauth2ClientId": "oneuptime-sms"
+      },
+      "secrets": {
+        "authToken": "token",
+        "oauth2ClientSecret": "client-secret"
+      },
+      "refusals": {
+        "SMS only": "HTTP Template (SMSEagle / Teltonika / Custom): Token Endpoint URL must be a valid http:// or https:// URL.",
+        "Calls only": "HTTP Template (SMSEagle / Teltonika / Custom): Token Endpoint URL must be a valid http:// or https:// URL."
+      }
+    },
+    {
+      "providerType": "HTTP Template",
+      "config": {
+        "url": "https://sms.example.com/messages",
+        "callUrl": "https://sms.example.com/calls",
+        "method": "POST",
+        "contentType": "application/json",
+        "authType": "Bearer",
+        "tokenAuthMode": "oauth2-client-credentials",
+        "tokenUrl": "https://login.example.com/token",
+        "tokenMethod": "patch",
+        "tokenContentType": "application/x-www-form-urlencoded",
+        "tokenHeaderName": "Authorization",
+        "oauth2ClientId": "oneuptime-sms"
+      },
+      "secrets": {
+        "authToken": "token",
+        "oauth2ClientSecret": "client-secret"
+      },
+      "refusals": {
+        "SMS only": "HTTP Template (SMSEagle / Teltonika / Custom): Token HTTP Method must be POST, GET, or PUT.",
+        "Calls only": "HTTP Template (SMSEagle / Teltonika / Custom): Token HTTP Method must be POST, GET, or PUT."
+      }
+    },
+    {
+      "providerType": "HTTP Template",
+      "config": {
+        "url": "https://sms.example.com/messages",
+        "callUrl": "https://sms.example.com/calls",
+        "method": "POST",
+        "contentType": "application/json",
+        "authType": "Bearer",
+        "tokenAuthMode": "oauth2-client-credentials",
+        "tokenUrl": "https://login.example.com/token",
+        "tokenMethod": "put",
+        "tokenContentType": "application/x-www-form-urlencoded",
+        "tokenHeaderName": "Authorization",
+        "oauth2ClientId": "oneuptime-sms"
+      },
+      "secrets": {
+        "authToken": "token",
+        "oauth2ClientSecret": "client-secret"
+      },
+      "refusals": {
+        "SMS only": null,
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "HTTP Template",
+      "config": {
+        "url": "https://sms.example.com/messages",
+        "callUrl": "https://sms.example.com/calls",
+        "method": "POST",
+        "contentType": "application/json",
+        "authType": "Bearer",
+        "tokenAuthMode": "oauth2-client-credentials",
+        "tokenUrl": "https://login.example.com/token",
+        "tokenMethod": "POST",
+        "tokenContentType": "text/plain",
+        "tokenHeaderName": "Authorization",
+        "oauth2ClientId": "oneuptime-sms"
+      },
+      "secrets": {
+        "authToken": "token",
+        "oauth2ClientSecret": "client-secret"
+      },
+      "refusals": {
+        "SMS only": "HTTP Template (SMSEagle / Teltonika / Custom): Token Content-Type must be application/x-www-form-urlencoded or application/json.",
+        "Calls only": "HTTP Template (SMSEagle / Teltonika / Custom): Token Content-Type must be application/x-www-form-urlencoded or application/json."
+      }
+    },
+    {
+      "providerType": "HTTP Template",
+      "config": {
+        "url": "https://sms.example.com/messages",
+        "callUrl": "https://sms.example.com/calls",
+        "method": "POST",
+        "contentType": "application/json",
+        "authType": "Bearer",
+        "tokenAuthMode": "oauth2-client-credentials",
+        "tokenUrl": "https://login.example.com/token",
+        "tokenMethod": "POST",
+        "tokenContentType": "application/x-www-form-urlencoded",
+        "tokenHeaderName": "Access Token",
+        "oauth2ClientId": "oneuptime-sms"
+      },
+      "secrets": {
+        "authToken": "token",
+        "oauth2ClientSecret": "client-secret"
+      },
+      "refusals": {
+        "SMS only": "HTTP Template (SMSEagle / Teltonika / Custom): Token Header Name \"Access Token\" is not a valid HTTP header name.",
+        "Calls only": "HTTP Template (SMSEagle / Teltonika / Custom): Token Header Name \"Access Token\" is not a valid HTTP header name."
+      }
+    },
+    {
+      "providerType": "SMPP",
+      "config": {
+        "host": "smsc.example.com",
+        "port": 2775,
+        "systemId": "oneuptime",
+        "bindMode": "transceiver"
+      },
+      "secrets": {
+        "password": "password"
+      },
+      "refusals": {
+        "SMS only": null
+      }
+    },
+    {
+      "providerType": "SMPP",
+      "config": {
+        "port": 2775,
+        "systemId": "oneuptime",
+        "bindMode": "transceiver"
+      },
+      "secrets": {
+        "password": "password"
+      },
+      "refusals": {
+        "SMS only": "SMPP: Host is required."
+      }
+    },
+    {
+      "providerType": "SMPP",
+      "config": {
+        "host": "smsc.example.com",
+        "systemId": "oneuptime",
+        "bindMode": "transceiver"
+      },
+      "secrets": {
+        "password": "password"
+      },
+      "refusals": {
+        "SMS only": null
+      }
+    },
+    {
+      "providerType": "SMPP",
+      "config": {
+        "host": "smsc.example.com",
+        "port": 2775,
+        "bindMode": "transceiver"
+      },
+      "secrets": {
+        "password": "password"
+      },
+      "refusals": {
+        "SMS only": "SMPP: System ID is required."
+      }
+    },
+    {
+      "providerType": "SMPP",
+      "config": {
+        "host": "smsc.example.com",
+        "port": 2775,
+        "systemId": "oneuptime"
+      },
+      "secrets": {
+        "password": "password"
+      },
+      "refusals": {
+        "SMS only": null
+      }
+    },
+    {
+      "providerType": "SMPP",
+      "config": {
+        "host": "smsc.example.com",
+        "port": 2775,
+        "systemId": "oneuptime",
+        "bindMode": "transceiver"
+      },
+      "secrets": {},
+      "refusals": {
+        "SMS only": "SMPP: Password is required."
+      }
+    },
+    {
+      "providerType": "SMPP",
+      "config": {
+        "host": "  ",
+        "port": 2775,
+        "systemId": "oneuptime",
+        "bindMode": "transceiver"
+      },
+      "secrets": {
+        "password": "password"
+      },
+      "refusals": {
+        "SMS only": "SMPP: Host is required."
+      }
+    },
+    {
+      "providerType": "SMPP",
+      "config": {
+        "host": "smsc.example.com",
+        "port": 0,
+        "systemId": "oneuptime",
+        "bindMode": "transceiver"
+      },
+      "secrets": {
+        "password": "password"
+      },
+      "refusals": {
+        "SMS only": "SMPP: Port must be an integer between 1 and 65535."
+      }
+    },
+    {
+      "providerType": "SMPP",
+      "config": {
+        "host": "smsc.example.com",
+        "port": 65536,
+        "systemId": "oneuptime",
+        "bindMode": "transceiver"
+      },
+      "secrets": {
+        "password": "password"
+      },
+      "refusals": {
+        "SMS only": "SMPP: Port must be an integer between 1 and 65535."
+      }
+    },
+    {
+      "providerType": "SMPP",
+      "config": {
+        "host": "smsc.example.com",
+        "port": 2775.5,
+        "systemId": "oneuptime",
+        "bindMode": "transceiver"
+      },
+      "secrets": {
+        "password": "password"
+      },
+      "refusals": {
+        "SMS only": "SMPP: Port must be an integer between 1 and 65535."
+      }
+    },
+    {
+      "providerType": "SMPP",
+      "config": {
+        "host": "smsc.example.com",
+        "port": "2776",
+        "systemId": "oneuptime",
+        "bindMode": "transceiver"
+      },
+      "secrets": {
+        "password": "password"
+      },
+      "refusals": {
+        "SMS only": null
+      }
+    },
+    {
+      "providerType": "SMPP",
+      "config": {
+        "host": "smsc.example.com",
+        "port": "70000",
+        "systemId": "oneuptime",
+        "bindMode": "transceiver"
+      },
+      "secrets": {
+        "password": "password"
+      },
+      "refusals": {
+        "SMS only": "SMPP: Port must be an integer between 1 and 65535."
+      }
+    },
+    {
+      "providerType": "SMPP",
+      "config": {
+        "host": "smsc.example.com",
+        "port": "the usual",
+        "systemId": "oneuptime",
+        "bindMode": "transceiver"
+      },
+      "secrets": {
+        "password": "password"
+      },
+      "refusals": {
+        "SMS only": null
+      }
+    },
+    {
+      "providerType": "SMPP",
+      "config": {
+        "host": "smsc.example.com",
+        "port": 2775,
+        "systemId": "oneuptime",
+        "bindMode": "receiver"
+      },
+      "secrets": {
+        "password": "password"
+      },
+      "refusals": {
+        "SMS only": "SMPP: Bind Mode must be \"transceiver\" or \"transmitter\"."
+      }
+    },
+    {
+      "providerType": "SMPP",
+      "config": {
+        "host": "smsc.example.com",
+        "port": 2775,
+        "systemId": "oneuptime",
+        "bindMode": "transmitter"
+      },
+      "secrets": {
+        "password": "password"
+      },
+      "refusals": {
+        "SMS only": null
+      }
+    },
+    {
+      "providerType": "SMPP",
+      "config": {
+        "host": "smsc.example.com",
+        "port": 2775,
+        "systemId": "oneuptime",
+        "bindMode": "transceiver"
+      },
+      "secrets": {
+        "password": " "
+      },
+      "refusals": {
+        "SMS only": "SMPP: Password is required."
+      }
+    },
+    {
+      "providerType": "SNPP",
+      "config": {
+        "host": "pager.example.com",
+        "port": 444
+      },
+      "secrets": {
+        "password": "password"
+      },
+      "refusals": {
+        "SMS only": null
+      }
+    },
+    {
+      "providerType": "SNPP",
+      "config": {
+        "port": 444
+      },
+      "secrets": {
+        "password": "password"
+      },
+      "refusals": {
+        "SMS only": "SNPP: Host is required."
+      }
+    },
+    {
+      "providerType": "SNPP",
+      "config": {
+        "host": "pager.example.com"
+      },
+      "secrets": {
+        "password": "password"
+      },
+      "refusals": {
+        "SMS only": null
+      }
+    },
+    {
+      "providerType": "SNPP",
+      "config": {
+        "host": "pager.example.com",
+        "port": 444
+      },
+      "secrets": {},
+      "refusals": {
+        "SMS only": null
+      }
+    },
+    {
+      "providerType": "SNPP",
+      "config": {
+        "host": "pager.example.com",
+        "port": -1
+      },
+      "secrets": {
+        "password": "password"
+      },
+      "refusals": {
+        "SMS only": "SNPP: Port must be an integer between 1 and 65535."
+      }
+    },
+    {
+      "providerType": "SNPP",
+      "config": {
+        "host": "pager.example.com",
+        "port": "444"
+      },
+      "secrets": {
+        "password": "password"
+      },
+      "refusals": {
+        "SMS only": null
+      }
+    },
+    {
+      "providerType": "AWS End User Messaging",
+      "config": {
+        "region": "us-east-1",
+        "accessKeyId": "AKIAIOSFODNN7EXAMPLE",
+        "originationIdentity": "+14155550100"
+      },
+      "secrets": {
+        "secretAccessKey": "aws-secret"
+      },
+      "refusals": {
+        "SMS only": null,
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "AWS End User Messaging",
+      "config": {
+        "accessKeyId": "AKIAIOSFODNN7EXAMPLE",
+        "originationIdentity": "+14155550100"
+      },
+      "secrets": {
+        "secretAccessKey": "aws-secret"
+      },
+      "refusals": {
+        "SMS only": "AWS End User Messaging: AWS Region is required.",
+        "Calls only": "AWS End User Messaging: AWS Region is required."
+      }
+    },
+    {
+      "providerType": "AWS End User Messaging",
+      "config": {
+        "region": "us-east-1",
+        "originationIdentity": "+14155550100"
+      },
+      "secrets": {
+        "secretAccessKey": "aws-secret"
+      },
+      "refusals": {
+        "SMS only": "AWS End User Messaging: AWS Access Key ID is required when using Access Key authentication.",
+        "Calls only": "AWS End User Messaging: AWS Access Key ID is required when using Access Key authentication."
+      }
+    },
+    {
+      "providerType": "AWS End User Messaging",
+      "config": {
+        "region": "us-east-1",
+        "accessKeyId": "AKIAIOSFODNN7EXAMPLE"
+      },
+      "secrets": {
+        "secretAccessKey": "aws-secret"
+      },
+      "refusals": {
+        "SMS only": null,
+        "Calls only": "AWS End User Messaging: Origination Identity (phone number ARN or pool ID) is required for voice calls."
+      }
+    },
+    {
+      "providerType": "AWS End User Messaging",
+      "config": {
+        "region": "us-east-1",
+        "accessKeyId": "AKIAIOSFODNN7EXAMPLE",
+        "originationIdentity": "+14155550100"
+      },
+      "secrets": {},
+      "refusals": {
+        "SMS only": "AWS End User Messaging: AWS Secret Access Key is required when using Access Key authentication.",
+        "Calls only": "AWS End User Messaging: AWS Secret Access Key is required when using Access Key authentication."
+      }
+    },
+    {
+      "providerType": "AWS End User Messaging",
+      "config": {
+        "region": "us-east",
+        "accessKeyId": "AKIAIOSFODNN7EXAMPLE",
+        "originationIdentity": "+14155550100"
+      },
+      "secrets": {
+        "secretAccessKey": "aws-secret"
+      },
+      "refusals": {
+        "SMS only": "AWS End User Messaging: \"us-east\" is not a valid AWS Region code (for example us-east-1 or us-gov-west-1).",
+        "Calls only": "AWS End User Messaging: \"us-east\" is not a valid AWS Region code (for example us-east-1 or us-gov-west-1)."
+      }
+    },
+    {
+      "providerType": "AWS End User Messaging",
+      "config": {
+        "region": "US-GOV-WEST-1",
+        "accessKeyId": "AKIAIOSFODNN7EXAMPLE",
+        "originationIdentity": "+14155550100"
+      },
+      "secrets": {
+        "secretAccessKey": "aws-secret"
+      },
+      "refusals": {
+        "SMS only": null,
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "AWS End User Messaging",
+      "config": {
+        "region": "us-east-1",
+        "accessKeyId": "AKIAIOSFODNN7EXAMPLE",
+        "voiceOriginationIdentity": "pool-1"
+      },
+      "secrets": {
+        "secretAccessKey": "aws-secret"
+      },
+      "refusals": {
+        "SMS only": null,
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "AWS End User Messaging",
+      "config": {
+        "region": "us-east-1",
+        "accessKeyId": "AKIAIOSFODNN7EXAMPLE",
+        "originationIdentity": "+14155550100",
+        "authenticationType": "Server IAM Role"
+      },
+      "secrets": {
+        "secretAccessKey": "aws-secret"
+      },
+      "refusals": {
+        "SMS only": "AWS End User Messaging: Project configs cannot use \"Server IAM Role\". Use \"Access Key\" or \"IAM Role\" with a Role ARN.",
+        "Calls only": "AWS End User Messaging: Project configs cannot use \"Server IAM Role\". Use \"Access Key\" or \"IAM Role\" with a Role ARN."
+      }
+    },
+    {
+      "providerType": "AWS End User Messaging",
+      "config": {
+        "region": "us-east-1",
+        "accessKeyId": "AKIAIOSFODNN7EXAMPLE",
+        "originationIdentity": "+14155550100",
+        "authenticationType": "Password"
+      },
+      "secrets": {
+        "secretAccessKey": "aws-secret"
+      },
+      "refusals": {
+        "SMS only": "AWS End User Messaging: Authentication Type must be \"Access Key\" or \"IAM Role\".",
+        "Calls only": "AWS End User Messaging: Authentication Type must be \"Access Key\" or \"IAM Role\"."
+      }
+    },
+    {
+      "providerType": "AWS End User Messaging",
+      "config": {
+        "region": "us-east-1",
+        "accessKeyId": "AKIAIOSFODNN7EXAMPLE",
+        "originationIdentity": "+14155550100",
+        "authenticationType": "IAM Role"
+      },
+      "secrets": {
+        "secretAccessKey": "aws-secret"
+      },
+      "refusals": {
+        "SMS only": "AWS End User Messaging: IAM Role ARN is required when using IAM Role authentication.",
+        "Calls only": "AWS End User Messaging: IAM Role ARN is required when using IAM Role authentication."
+      }
+    },
+    {
+      "providerType": "AWS End User Messaging",
+      "config": {
+        "region": "us-east-1",
+        "accessKeyId": "AKIAIOSFODNN7EXAMPLE",
+        "originationIdentity": "+14155550100",
+        "authenticationType": "IAM Role",
+        "roleArn": "OneUptimeSms"
+      },
+      "secrets": {
+        "secretAccessKey": "aws-secret"
+      },
+      "refusals": {
+        "SMS only": "AWS End User Messaging: IAM Role ARN is not valid (expected arn:aws:iam::<account>:role/<name>).",
+        "Calls only": "AWS End User Messaging: IAM Role ARN is not valid (expected arn:aws:iam::<account>:role/<name>)."
+      }
+    },
+    {
+      "providerType": "AWS End User Messaging",
+      "config": {
+        "region": "us-east-1",
+        "originationIdentity": "+14155550100",
+        "authenticationType": "IAM Role",
+        "roleArn": "arn:aws:iam::123456789012:role/OneUptimeSms"
+      },
+      "secrets": {},
+      "refusals": {
+        "SMS only": null,
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "Amazon SNS",
+      "config": {
+        "region": "eu-west-1",
+        "accessKeyId": "AKIAIOSFODNN7EXAMPLE",
+        "authenticationType": "Access Key"
+      },
+      "secrets": {
+        "secretAccessKey": "aws-secret"
+      },
+      "refusals": {
+        "SMS only": null
+      }
+    },
+    {
+      "providerType": "Amazon SNS",
+      "config": {
+        "accessKeyId": "AKIAIOSFODNN7EXAMPLE",
+        "authenticationType": "Access Key"
+      },
+      "secrets": {
+        "secretAccessKey": "aws-secret"
+      },
+      "refusals": {
+        "SMS only": "Amazon SNS: AWS Region is required."
+      }
+    },
+    {
+      "providerType": "Amazon SNS",
+      "config": {
+        "region": "eu-west-1",
+        "authenticationType": "Access Key"
+      },
+      "secrets": {
+        "secretAccessKey": "aws-secret"
+      },
+      "refusals": {
+        "SMS only": "Amazon SNS: AWS Access Key ID is required when using Access Key authentication."
+      }
+    },
+    {
+      "providerType": "Amazon SNS",
+      "config": {
+        "region": "eu-west-1",
+        "accessKeyId": "AKIAIOSFODNN7EXAMPLE"
+      },
+      "secrets": {
+        "secretAccessKey": "aws-secret"
+      },
+      "refusals": {
+        "SMS only": null
+      }
+    },
+    {
+      "providerType": "Amazon SNS",
+      "config": {
+        "region": "eu-west-1",
+        "accessKeyId": "AKIAIOSFODNN7EXAMPLE",
+        "authenticationType": "Access Key"
+      },
+      "secrets": {},
+      "refusals": {
+        "SMS only": "Amazon SNS: AWS Secret Access Key is required when using Access Key authentication."
+      }
+    },
+    {
+      "providerType": "Amazon SNS",
+      "config": {
+        "region": "eu-west-1",
+        "accessKeyId": "AKIAIOSFODNN7EXAMPLE",
+        "authenticationType": "Server IAM Role"
+      },
+      "secrets": {
+        "secretAccessKey": "aws-secret"
+      },
+      "refusals": {
+        "SMS only": "Amazon SNS: Project configs cannot use \"Server IAM Role\". Use \"Access Key\" or \"IAM Role\" with a Role ARN."
+      }
+    },
+    {
+      "providerType": "Amazon SNS",
+      "config": {
+        "region": "eu-west-1",
+        "authenticationType": "IAM Role",
+        "roleArn": "arn:aws:iam::123456789012:role/OneUptimeSns"
+      },
+      "secrets": {},
+      "refusals": {
+        "SMS only": null
+      }
+    },
+    {
+      "providerType": "Telnyx",
+      "config": {
+        "fromNumber": "+14155550100",
+        "connectionId": "1494404757140276705"
+      },
+      "secrets": {
+        "apiKey": "KEY123"
+      },
+      "refusals": {
+        "SMS only": null,
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "Telnyx",
+      "config": {
+        "connectionId": "1494404757140276705"
+      },
+      "secrets": {
+        "apiKey": "KEY123"
+      },
+      "refusals": {
+        "SMS only": "Telnyx: From Phone Number or Messaging Profile ID is required for SMS.",
+        "Calls only": "Telnyx: From Phone Number is required for voice calls."
+      }
+    },
+    {
+      "providerType": "Telnyx",
+      "config": {
+        "fromNumber": "+14155550100"
+      },
+      "secrets": {
+        "apiKey": "KEY123"
+      },
+      "refusals": {
+        "SMS only": null,
+        "Calls only": "Telnyx: TeXML Application ID (or Connection ID) is required for voice calls."
+      }
+    },
+    {
+      "providerType": "Telnyx",
+      "config": {
+        "fromNumber": "+14155550100",
+        "connectionId": "1494404757140276705"
+      },
+      "secrets": {},
+      "refusals": {
+        "SMS only": "Telnyx: API Key is required.",
+        "Calls only": "Telnyx: API Key is required."
+      }
+    },
+    {
+      "providerType": "Telnyx",
+      "config": {
+        "connectionId": "1494404757140276705",
+        "smsPhoneNumbers": "+14155550100"
+      },
+      "secrets": {
+        "apiKey": "KEY123"
+      },
+      "refusals": {
+        "SMS only": null,
+        "Calls only": "Telnyx: From Phone Number is required for voice calls."
+      }
+    },
+    {
+      "providerType": "Telnyx",
+      "config": {
+        "connectionId": "1494404757140276705",
+        "messagingProfileId": "profile-1"
+      },
+      "secrets": {
+        "apiKey": "KEY123"
+      },
+      "refusals": {
+        "SMS only": null,
+        "Calls only": "Telnyx: From Phone Number is required for voice calls."
+      }
+    },
+    {
+      "providerType": "Telnyx",
+      "config": {
+        "fromNumber": "+14155550100",
+        "texmlApplicationId": "app-1"
+      },
+      "secrets": {
+        "apiKey": "KEY123"
+      },
+      "refusals": {
+        "SMS only": null,
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "Vonage",
+      "config": {
+        "apiKey": "abcd1234",
+        "applicationId": "app-1",
+        "fromNumber": "+14155550100"
+      },
+      "secrets": {
+        "apiSecret": "api-secret",
+        "privateKey": "-----BEGIN PRIVATE KEY-----"
+      },
+      "refusals": {
+        "SMS only": null,
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "Vonage",
+      "config": {
+        "applicationId": "app-1",
+        "fromNumber": "+14155550100"
+      },
+      "secrets": {
+        "apiSecret": "api-secret",
+        "privateKey": "-----BEGIN PRIVATE KEY-----"
+      },
+      "refusals": {
+        "SMS only": null,
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "Vonage",
+      "config": {
+        "apiKey": "abcd1234",
+        "fromNumber": "+14155550100"
+      },
+      "secrets": {
+        "apiSecret": "api-secret",
+        "privateKey": "-----BEGIN PRIVATE KEY-----"
+      },
+      "refusals": {
+        "SMS only": null,
+        "Calls only": "Vonage: Application ID and Private Key are required for voice calls."
+      }
+    },
+    {
+      "providerType": "Vonage",
+      "config": {
+        "apiKey": "abcd1234",
+        "applicationId": "app-1"
+      },
+      "secrets": {
+        "apiSecret": "api-secret",
+        "privateKey": "-----BEGIN PRIVATE KEY-----"
+      },
+      "refusals": {
+        "SMS only": "Vonage: From Number or Sender ID is required for SMS.",
+        "Calls only": "Vonage: From Phone Number is required for voice calls."
+      }
+    },
+    {
+      "providerType": "Vonage",
+      "config": {
+        "apiKey": "abcd1234",
+        "applicationId": "app-1",
+        "fromNumber": "+14155550100"
+      },
+      "secrets": {
+        "privateKey": "-----BEGIN PRIVATE KEY-----"
+      },
+      "refusals": {
+        "SMS only": null,
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "Vonage",
+      "config": {
+        "apiKey": "abcd1234",
+        "applicationId": "app-1",
+        "fromNumber": "+14155550100"
+      },
+      "secrets": {
+        "apiSecret": "api-secret"
+      },
+      "refusals": {
+        "SMS only": null,
+        "Calls only": "Vonage: Application ID and Private Key are required for voice calls."
+      }
+    },
+    {
+      "providerType": "Vonage",
+      "config": {
+        "apiKey": "abcd1234",
+        "applicationId": "app-1",
+        "fromNumber": "+14155550100"
+      },
+      "secrets": {
+        "apiSecret": "api-secret",
+        "privateKeyPem": "-----BEGIN PRIVATE KEY-----"
+      },
+      "refusals": {
+        "SMS only": null,
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "Vonage",
+      "config": {
+        "applicationId": "app-1",
+        "fromNumber": "+14155550100"
+      },
+      "secrets": {
+        "privateKeyPem": "-----BEGIN PRIVATE KEY-----"
+      },
+      "refusals": {
+        "SMS only": null,
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "Vonage",
+      "config": {
+        "fromNumber": "+14155550100"
+      },
+      "secrets": {
+        "apiSecret": "api-secret",
+        "privateKey": "-----BEGIN PRIVATE KEY-----"
+      },
+      "refusals": {
+        "SMS only": "Vonage: API Key & API Secret (or Application ID & Private Key) are required for SMS.",
+        "Calls only": "Vonage: Application ID and Private Key are required for voice calls."
+      }
+    },
+    {
+      "providerType": "Vonage",
+      "config": {
+        "apiKey": "abcd1234",
+        "applicationId": "app-1",
+        "smsFrom": "OneUptime"
+      },
+      "secrets": {
+        "apiSecret": "api-secret",
+        "privateKey": "-----BEGIN PRIVATE KEY-----"
+      },
+      "refusals": {
+        "SMS only": null,
+        "Calls only": "Vonage: From Phone Number is required for voice calls."
+      }
+    },
+    {
+      "providerType": "Plivo",
+      "config": {
+        "authId": "MA123",
+        "fromNumber": "+14155550100"
+      },
+      "secrets": {
+        "authToken": "token"
+      },
+      "refusals": {
+        "SMS only": null,
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "Plivo",
+      "config": {
+        "fromNumber": "+14155550100"
+      },
+      "secrets": {
+        "authToken": "token"
+      },
+      "refusals": {
+        "SMS only": "Plivo: Auth ID is required.",
+        "Calls only": "Plivo: Auth ID is required."
+      }
+    },
+    {
+      "providerType": "Plivo",
+      "config": {
+        "authId": "MA123"
+      },
+      "secrets": {
+        "authToken": "token"
+      },
+      "refusals": {
+        "SMS only": "Plivo: From Phone Number is required for SMS.",
+        "Calls only": "Plivo: From Phone Number is required for voice calls."
+      }
+    },
+    {
+      "providerType": "Plivo",
+      "config": {
+        "authId": "MA123",
+        "fromNumber": "+14155550100"
+      },
+      "secrets": {},
+      "refusals": {
+        "SMS only": "Plivo: Auth Token is required.",
+        "Calls only": "Plivo: Auth Token is required."
+      }
+    },
+    {
+      "providerType": "Plivo",
+      "config": {
+        "authId": "MA123",
+        "smsPhoneNumbers": "+14155550100"
+      },
+      "secrets": {
+        "authToken": "token"
+      },
+      "refusals": {
+        "SMS only": null,
+        "Calls only": "Plivo: From Phone Number is required for voice calls."
+      }
+    },
+    {
+      "providerType": "Azure Communication Services",
+      "config": {
+        "endpoint": "https://acme.communication.azure.com",
+        "fromNumber": "+14155550100"
+      },
+      "secrets": {
+        "accessKey": "azure-key"
+      },
+      "refusals": {
+        "SMS only": null,
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "Azure Communication Services",
+      "config": {
+        "fromNumber": "+14155550100"
+      },
+      "secrets": {
+        "accessKey": "azure-key"
+      },
+      "refusals": {
+        "SMS only": "Azure Communication Services: Endpoint URL is required.",
+        "Calls only": "Azure Communication Services: Endpoint URL is required."
+      }
+    },
+    {
+      "providerType": "Azure Communication Services",
+      "config": {
+        "endpoint": "https://acme.communication.azure.com"
+      },
+      "secrets": {
+        "accessKey": "azure-key"
+      },
+      "refusals": {
+        "SMS only": "Azure Communication Services: From Phone Number is required.",
+        "Calls only": "Azure Communication Services: From Phone Number is required."
+      }
+    },
+    {
+      "providerType": "Azure Communication Services",
+      "config": {
+        "endpoint": "https://acme.communication.azure.com",
+        "fromNumber": "+14155550100"
+      },
+      "secrets": {},
+      "refusals": {
+        "SMS only": "Azure Communication Services: Access Key is required.",
+        "Calls only": "Azure Communication Services: Access Key is required."
+      }
+    },
+    {
+      "providerType": "Azure Communication Services",
+      "config": {
+        "endpoint": "acme.communication.azure.com",
+        "fromNumber": "+14155550100"
+      },
+      "secrets": {
+        "accessKey": "azure-key"
+      },
+      "refusals": {
+        "SMS only": "Azure Communication Services: Endpoint must be a valid https:// URL.",
+        "Calls only": "Azure Communication Services: Endpoint must be a valid https:// URL."
+      }
+    },
+    {
+      "providerType": "Azure Communication Services",
+      "config": {
+        "endpoint": "https://acme.communication.azure.com",
+        "smsPhoneNumbers": "+14155550100"
+      },
+      "secrets": {
+        "accessKey": "azure-key"
+      },
+      "refusals": {
+        "SMS only": null,
+        "Calls only": "Azure Communication Services: From Phone Number is required."
+      }
+    },
+    {
+      "providerType": "Sinch",
+      "config": {
+        "region": "eu",
+        "servicePlanId": "plan-1",
+        "applicationKey": "app-key",
+        "fromNumber": "+14155550100"
+      },
+      "secrets": {
+        "apiToken": "token",
+        "applicationSecret": "app-secret"
+      },
+      "refusals": {
+        "SMS only": null,
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "Sinch",
+      "config": {
+        "servicePlanId": "plan-1",
+        "applicationKey": "app-key",
+        "fromNumber": "+14155550100"
+      },
+      "secrets": {
+        "apiToken": "token",
+        "applicationSecret": "app-secret"
+      },
+      "refusals": {
+        "SMS only": null,
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "Sinch",
+      "config": {
+        "region": "eu",
+        "applicationKey": "app-key",
+        "fromNumber": "+14155550100"
+      },
+      "secrets": {
+        "apiToken": "token",
+        "applicationSecret": "app-secret"
+      },
+      "refusals": {
+        "SMS only": "Sinch: Service Plan ID and API Token are required for SMS.",
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "Sinch",
+      "config": {
+        "region": "eu",
+        "servicePlanId": "plan-1",
+        "fromNumber": "+14155550100"
+      },
+      "secrets": {
+        "apiToken": "token",
+        "applicationSecret": "app-secret"
+      },
+      "refusals": {
+        "SMS only": null,
+        "Calls only": "Sinch: Application Key and Application Secret are required for voice calls."
+      }
+    },
+    {
+      "providerType": "Sinch",
+      "config": {
+        "region": "eu",
+        "servicePlanId": "plan-1",
+        "applicationKey": "app-key"
+      },
+      "secrets": {
+        "apiToken": "token",
+        "applicationSecret": "app-secret"
+      },
+      "refusals": {
+        "SMS only": "Sinch: From Number or Sender ID is required for SMS.",
+        "Calls only": "Sinch: From Phone Number (CLI) is required for voice calls."
+      }
+    },
+    {
+      "providerType": "Sinch",
+      "config": {
+        "region": "eu",
+        "servicePlanId": "plan-1",
+        "applicationKey": "app-key",
+        "fromNumber": "+14155550100"
+      },
+      "secrets": {
+        "applicationSecret": "app-secret"
+      },
+      "refusals": {
+        "SMS only": "Sinch: Service Plan ID and API Token are required for SMS.",
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "Sinch",
+      "config": {
+        "region": "eu",
+        "servicePlanId": "plan-1",
+        "applicationKey": "app-key",
+        "fromNumber": "+14155550100"
+      },
+      "secrets": {
+        "apiToken": "token"
+      },
+      "refusals": {
+        "SMS only": null,
+        "Calls only": "Sinch: Application Key and Application Secret are required for voice calls."
+      }
+    },
+    {
+      "providerType": "Sinch",
+      "config": {
+        "region": "jp",
+        "servicePlanId": "plan-1",
+        "applicationKey": "app-key",
+        "fromNumber": "+14155550100"
+      },
+      "secrets": {
+        "apiToken": "token",
+        "applicationSecret": "app-secret"
+      },
+      "refusals": {
+        "SMS only": "Sinch: Region must be one of us, eu, au, br, ca.",
+        "Calls only": "Sinch: Region must be one of us, eu, au, br, ca."
+      }
+    },
+    {
+      "providerType": "Sinch",
+      "config": {
+        "servicePlanId": "plan-1",
+        "applicationKey": "app-key",
+        "fromNumber": "+14155550100"
+      },
+      "secrets": {
+        "apiToken": "token",
+        "applicationSecret": "app-secret"
+      },
+      "refusals": {
+        "SMS only": null,
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "Sinch",
+      "config": {
+        "region": "eu",
+        "servicePlanId": "plan-1",
+        "applicationKey": "app-key",
+        "smsFrom": "OneUptime"
+      },
+      "secrets": {
+        "apiToken": "token",
+        "applicationSecret": "app-secret"
+      },
+      "refusals": {
+        "SMS only": null,
+        "Calls only": "Sinch: From Phone Number (CLI) is required for voice calls."
+      }
+    },
+    {
+      "providerType": "SIP Voice Gateway",
+      "config": {
+        "gatewayUrl": "https://sip.example.com:8443",
+        "sipPbxPort": 5060
+      },
+      "secrets": {
+        "gatewaySecret": "gateway-secret"
+      },
+      "refusals": {
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "SIP Voice Gateway",
+      "config": {
+        "sipPbxPort": 5060
+      },
+      "secrets": {
+        "gatewaySecret": "gateway-secret"
+      },
+      "refusals": {
+        "Calls only": "SIP Voice Gateway: Gateway URL is required."
+      }
+    },
+    {
+      "providerType": "SIP Voice Gateway",
+      "config": {
+        "gatewayUrl": "https://sip.example.com:8443"
+      },
+      "secrets": {
+        "gatewaySecret": "gateway-secret"
+      },
+      "refusals": {
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "SIP Voice Gateway",
+      "config": {
+        "gatewayUrl": "https://sip.example.com:8443",
+        "sipPbxPort": 5060
+      },
+      "secrets": {},
+      "refusals": {
+        "Calls only": null
+      }
+    },
+    {
+      "providerType": "SIP Voice Gateway",
+      "config": {
+        "gatewayUrl": "sip.example.com",
+        "sipPbxPort": 5060
+      },
+      "secrets": {
+        "gatewaySecret": "gateway-secret"
+      },
+      "refusals": {
+        "Calls only": "SIP Voice Gateway: Gateway URL must be a valid http:// or https:// URL."
+      }
+    },
+    {
+      "providerType": "SIP Voice Gateway",
+      "config": {
+        "gatewayUrl": "https://sip.example.com:8443",
+        "sipPbxPort": 70000
+      },
+      "secrets": {
+        "gatewaySecret": "gateway-secret"
+      },
+      "refusals": {
+        "Calls only": "SIP Voice Gateway: SIP PBX Port must be an integer between 1 and 65535."
+      }
+    }
+  ]
+}

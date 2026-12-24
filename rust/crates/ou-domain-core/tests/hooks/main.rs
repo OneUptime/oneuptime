@@ -6,6 +6,7 @@
 mod alert_policies;
 mod api;
 mod baseline_alerts;
+mod call_sms_settings;
 mod connection_tests;
 mod hosts;
 mod infra;
