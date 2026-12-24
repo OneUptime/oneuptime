@@ -6,9 +6,13 @@
 //! signed in. Two places say a signed-in user was there:
 //!
 //! - the user ids the project's app records on its requests: a server span's, or a log line's,
-//!   `enduser.id` (or `user.id`), with the client address it came from;
+//!   `enduser.id` (or `user.id`), with every address it came from (see [`requests`]);
 //! - its identity provider's sign-ins, as Security Events stores them: a successful
-//!   authentication (OCSF class 3002) naming a user, from the address.
+//!   authentication (OCSF class 3002) naming a user, from the address (see [`sign_ins`]).
+//!
+//! A sign-in that ends a run of failed ones is not one of a user who works from there. So a
+//! detection of failed sign-ins asks who used the address before they began, and of what came
+//! after says only what it can tell ([`SignedInReader::check_attacked`]).
 //!
 //! A Hash scrub rule writes an address as its project's keyed token, which this check works out
 //! for the address itself and looks for beside it - so hashing hides nobody. Nothing else can be
@@ -18,16 +22,27 @@
 //! case - and whenever a read fails - the answer is `CannotTell`, with why: the caller leaves the
 //! address for a person.
 
+mod requests;
+mod sign_ins;
+
+pub(crate) use self::requests::{addresses_in, addresses_of, has_any_of, values_of};
+use self::requests::{by_address, read_seen, HeaderLook, LookUntil, Seen};
+use self::sign_ins::{counted_statement, failures_from, read_counted, users_statement, SignIn};
+use super::markdown::join_names;
 use super::repeat_offenders::list_addresses;
 use crate::security_data_hooks::network_address_block::{is_single_address, AddressFamily};
 use crate::security_data_hooks::security_block_rules::read_value;
 use crate::security_value_match::ip_in_any_range;
-use chrono::{DateTime, NaiveDateTime, TimeZone, Utc};
+use chrono::{DateTime, Duration, NaiveDateTime, TimeZone, Utc};
 use ou_analytics_api::hashed_address::scrub_hash_token_of_ip;
 use ou_db_ch::{
     format_clickhouse_datetime64, ChParamType, ClickHouseClient, QuerySettings, Statement,
     TimeoutOverflowMode,
 };
+use ou_security::log_parsers::client_address_trust::{
+    span_address_attributes, AddressAttributes, TrustedProxies,
+};
+use ou_security::log_parsers::web_attack::log_address_attributes;
 use ou_telemetry::pipelines::ScrubRuleKeyMatcher;
 use ou_telemetry::scrub_hash_token;
 use ou_telemetry::scrub_rules::read_scrub_rule_keys;
@@ -56,17 +71,6 @@ const SUCCESS_STATUS_NAME: &str = "Success";
 /// Where a signed-in user's id is recorded on a request (`SIGNED_IN_USER_ATTRIBUTES`).
 pub const SIGNED_IN_USER_ATTRIBUTES: [&str; 2] = ["enduser.id", "user.id"];
 
-/// The span attributes a visitor's address is read from (`SPAN_CLIENT_ADDRESS_ATTRIBUTES`).
-pub const SPAN_CLIENT_ADDRESS_ATTRIBUTES: [&str; 2] = ["client.address", "http.client_ip"];
-
-/// The log attributes a visitor's address is read from (`LOG_CLIENT_ADDRESS_ATTRIBUTES`).
-pub const LOG_CLIENT_ADDRESS_ATTRIBUTES: [&str; 4] = [
-    "client.address",
-    "http.client_ip",
-    "remote_addr",
-    "client_ip",
-];
-
 /// The most rows of a project one read of its scrub rules takes (`LIMIT_PER_PROJECT`).
 const LIMIT_PER_PROJECT: i64 = 10_000;
 
@@ -87,10 +91,19 @@ impl Signal {
         }
     }
 
-    fn address_attributes(self) -> &'static [&'static str] {
+    /// The names it holds the addresses of a request under: those an event's address is read from.
+    fn address_attributes(self) -> AddressAttributes {
         match self {
-            Self::Log => &LOG_CLIENT_ADDRESS_ATTRIBUTES,
-            Self::Trace => &SPAN_CLIENT_ADDRESS_ATTRIBUTES,
+            Self::Log => log_address_attributes(),
+            Self::Trace => span_address_attributes(),
+        }
+    }
+
+    /// The table that keeps it, and the column of its time.
+    fn table(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Log => ("LogItemV3", "time"),
+            Self::Trace => ("SpanItemV3", "startTime"),
         }
     }
 }
@@ -126,13 +139,47 @@ pub enum SignedInCheck {
     CannotTell(String),
 }
 
-/// What [`check_many`] found (`SecuritySignedInManyCheck`).
+/// What [`SignedInReader::check_many`] found (`SecuritySignedInManyCheck`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SignedInManyCheck {
+    /// The addresses a signed-in user used since their moments, with who.
+    pub users: BTreeMap<String, Vec<SignedInUser>>,
+    /// Those of which OneUptime cannot tell, with why.
+    pub unsure: BTreeMap<String, String>,
+    /// Why OneUptime cannot tell of the others; when it can, no signed-in user used them.
+    pub unknown_reason: Option<String>,
+}
+
+impl SignedInManyCheck {
+    /// OneUptime cannot tell of any address.
+    pub fn unknown(reason: String) -> Self {
+        Self {
+            unknown_reason: Some(reason),
+            ..Self::default()
+        }
+    }
+}
+
+/// From when, and to when.
+pub(super) type Window = (DateTime<Utc>, DateTime<Utc>);
+
+/// The failed sign-ins a detection is about.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SignedInManyCheck {
-    /// The addresses a signed-in user used since their moments, with who; others are left out.
-    SignedIn(BTreeMap<String, Vec<SignedInUser>>),
-    /// OneUptime could not tell for any of them, and why.
-    CannotTell(String),
+pub struct FailedSignIns {
+    /// When they began.
+    pub began_at: DateTime<Utc>,
+    /// When a policy acted on the address for others before them: from the first of those until
+    /// its block ended.
+    pub earlier: Vec<Window>,
+}
+
+/// What [`SignedInReader::check_attacked`] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttackedCheck {
+    /// Whether a signed-in user used the address before its failed sign-ins began.
+    pub check: SignedInCheck,
+    /// Whose sign-in from it ended them, as a guessed password does.
+    pub guessed: Vec<SignedInUser>,
 }
 
 /// `SECURITY_SIGNED_IN_MESSAGES.notAnAddress`.
@@ -169,8 +216,39 @@ pub fn sign_ins_hidden_message(value: &str) -> String {
     format!("Some sign-ins in your logs have their address hidden by a scrub rule, so OneUptime cannot tell whether a signed-in user used {value}. It is left for a person.")
 }
 
+/// The newest requests of signed-in users hold no address.
+pub fn no_addresses_message(value: &str) -> String {
+    format!("The requests of your app's signed-in users hold no client address, so OneUptime cannot tell whether one of them used {value}. It is left for a person. Record the connection's own address, network.peer.address, on your app's server spans, and behind a proxy the X-Forwarded-For header too.")
+}
+
+/// Requests that name several addresses in a header could not all be read.
+pub fn headers_unread_message(value: &str) -> String {
+    format!("OneUptime could not read every request of the last 30 days whose X-Forwarded-For names several addresses, so it cannot tell whether a signed-in user used {value}. It is left for a person. It can tell once your app's server spans record the visitor's address as client.address.")
+}
+
+/// Requests of signed-in users name an address in a header, and came from another.
+pub fn only_named_message(value: &str, users: &[SignedInUser]) -> String {
+    format!("Requests of a signed-in user name {value} in a forwarding header, but not as the address they came from ({}), so OneUptime cannot tell whether that user is there. It is left for a person.", names_of(users))
+}
+
+/// Signed-in users were seen from an address only once its failed sign-ins had begun.
+pub fn only_since_message(value: &str, users: &[SignedInUser]) -> String {
+    format!("A signed-in user was seen from {value} only after the failed sign-ins from it began ({}), so OneUptime cannot tell whether they work from there. It is left for a person.", names_of(users))
+}
+
+fn names_of(users: &[SignedInUser]) -> String {
+    let mut names: Vec<String> = Vec::new();
+    for user in users {
+        if names.len() < MAX_USERS && !names.contains(&user.name) {
+            names.push(user.name.clone());
+        }
+    }
+    join_names(&names)
+}
+
 /// An address's spellings as sources write it: as blocks write it, an IPv4 one also as IPv6
-/// maps it, an IPv6 one also expanded and in capitals (`getSecurityAddressSpellings`).
+/// maps it, an IPv6 one also in full, with and without the zeros its groups begin with (Java
+/// leaves them out), and in capitals (`getSecurityAddressSpellings`).
 pub fn address_spellings(address: &str) -> Vec<String> {
     let Some(read) = read_value(address) else {
         return Vec::new();
@@ -187,15 +265,12 @@ pub fn address_spellings(address: &str) -> Vec<String> {
     if block.family == AddressFamily::V4 {
         add(format!("::ffff:{}", read.value));
     } else {
-        let expanded = block
-            .groups
-            .iter()
-            .map(|group| format!("{group:04x}"))
-            .collect::<Vec<_>>()
-            .join(":");
-        add(expanded.clone());
-        add(read.value.to_uppercase());
-        add(expanded.to_uppercase());
+        let groups = block.groups.iter();
+        let padded: Vec<String> = groups.clone().map(|group| format!("{group:04x}")).collect();
+        let plain: Vec<String> = groups.map(|group| format!("{group:x}")).collect();
+        let written = [read.value.clone(), padded.join(":"), plain.join(":")];
+        let capitals = written.each_ref().map(|spelling| spelling.to_uppercase());
+        written.into_iter().chain(capitals).for_each(&mut add);
     }
     spellings
 }
@@ -274,14 +349,6 @@ pub fn match_of(
     }
 }
 
-/// A record's attribute.
-fn attribute(name: &str) -> Statement {
-    let mut stmt = Statement::from_sql("attributes[");
-    stmt.push_param(ChParamType::String, name);
-    stmt.push_sql("]");
-    stmt
-}
-
 /// A column, or one attribute, holding an address the match names; the list kept out of the
 /// query's plan (`appendAddressCondition`).
 fn push_address_condition(stmt: &mut Statement, expression: &Statement, matching: &SignedInMatch) {
@@ -303,115 +370,12 @@ fn push_window(stmt: &mut Statement, column: &str, since: DateTime<Utc>, until: 
     stmt.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(until));
 }
 
-/// The users an app's requests from the addresses named over the window, the latest first:
-/// server spans or log lines, by the attributes each records its client address under. By
-/// address, each row also names the address columns it was read from
-/// (`buildSignedInRequestsStatement`).
-pub fn requests_statement(
-    database: &str,
-    project_id: Uuid,
-    matching: &SignedInMatch,
-    (since, until): (DateTime<Utc>, DateTime<Utc>),
-    signal: Signal,
-    by_address: bool,
-) -> Statement {
-    let is_trace = signal == Signal::Trace;
-    let time_column = if is_trace { "startTime" } else { "time" };
-    let address_attributes = signal.address_attributes();
-    let mut stmt = Statement::from_sql("SELECT if(");
-    stmt.append(&attribute(SIGNED_IN_USER_ATTRIBUTES[0]));
-    stmt.push_sql(" != '', ");
-    stmt.append(&attribute(SIGNED_IN_USER_ATTRIBUTES[0]));
-    stmt.push_sql(", ");
-    stmt.append(&attribute(SIGNED_IN_USER_ATTRIBUTES[1]));
-    stmt.push_sql(&format!(") AS user, max({time_column}) AS lastSeen"));
-    if by_address {
-        for (index, name) in address_attributes.iter().enumerate() {
-            stmt.push_sql(", ");
-            stmt.append(&attribute(name));
-            stmt.push_sql(&format!(" AS address{index}"));
-        }
-    }
-    stmt.push_sql(" FROM ");
-    stmt.push_identifier(database);
-    stmt.push_sql(if is_trace {
-        ".SpanItemV3"
-    } else {
-        ".LogItemV3"
-    });
-    stmt.push_sql(" WHERE projectId = ");
-    stmt.push_param(ChParamType::String, project_id.to_string());
-    push_window(&mut stmt, time_column, since, until);
-    if is_trace {
-        stmt.push_sql(" AND kind = ");
-        stmt.push_param(ChParamType::String, "SPAN_KIND_SERVER");
-    }
-    stmt.push_sql(" AND (");
-    for (index, name) in SIGNED_IN_USER_ATTRIBUTES.iter().enumerate() {
-        if index > 0 {
-            stmt.push_sql(" OR ");
-        }
-        stmt.append(&attribute(name));
-        stmt.push_sql(" != ''");
-    }
-    stmt.push_sql(") AND (");
-    for (index, name) in address_attributes.iter().enumerate() {
-        if index > 0 {
-            stmt.push_sql(" OR ");
-        }
-        push_address_condition(&mut stmt, &attribute(name), matching);
-    }
-    stmt.push_sql(") GROUP BY user");
-    if by_address {
-        for index in 0..address_attributes.len() {
-            stmt.push_sql(&format!(", address{index}"));
-        }
-    }
-    stmt.push_sql(&format!(
-        " ORDER BY lastSeen DESC LIMIT {}",
-        if by_address { MAX_ROWS } else { MAX_USERS }
-    ));
-    stmt
-}
-
-/// The users who signed in to the identity provider from the addresses over the window, the
-/// latest first (`buildSignedInSignInsStatement`).
-pub fn sign_ins_statement(
-    database: &str,
-    project_id: Uuid,
-    matching: &SignedInMatch,
-    (since, until): (DateTime<Utc>, DateTime<Utc>),
-    by_address: bool,
-) -> Statement {
-    let mut stmt = Statement::from_sql("SELECT principalUser AS user, max(time) AS lastSeen");
-    if by_address {
-        stmt.push_sql(", principalIp AS address0");
-    }
-    stmt.push_sql(" FROM ");
-    stmt.push_identifier(database);
-    stmt.push_sql(".SecurityEventItemV1 WHERE projectId = ");
-    stmt.push_param(ChParamType::String, project_id.to_string());
-    push_window(&mut stmt, "time", since, until);
-    stmt.push_sql(" AND classUid = ");
-    stmt.push_param(ChParamType::Int64, AUTHENTICATION_CLASS_UID.to_string());
-    stmt.push_sql(" AND statusName = ");
-    stmt.push_param(ChParamType::String, SUCCESS_STATUS_NAME);
-    stmt.push_sql(" AND principalUser != '' AND ");
-    push_address_condition(&mut stmt, &Statement::from_sql("principalIp"), matching);
-    stmt.push_sql(&if by_address {
-        format!(" GROUP BY user, address0 ORDER BY lastSeen DESC LIMIT {MAX_ROWS}")
-    } else {
-        format!(" GROUP BY user ORDER BY lastSeen DESC LIMIT {MAX_USERS}")
-    });
-    stmt
-}
-
 /// How many sign-ins of the window kept no address: what a scrub rule hid in logs
 /// (`buildHiddenSignInsStatement`).
 pub fn hidden_sign_ins_statement(
     database: &str,
     project_id: Uuid,
-    (since, until): (DateTime<Utc>, DateTime<Utc>),
+    (since, until): Window,
 ) -> Statement {
     let mut stmt = Statement::from_sql("SELECT count() AS hidden FROM ");
     stmt.push_identifier(database);
@@ -452,40 +416,6 @@ pub fn read_users(rows: &[Value], source: SignedInSource) -> Vec<SignedInUser> {
             })
         })
         .collect()
-}
-
-/// The users rows name, by the address each row's address columns point back at: a row read
-/// from several columns counts for each address it names (`readSignedInUsersByAddress`).
-pub fn read_users_by_address(
-    rows: &[Value],
-    source: SignedInSource,
-    matching: &SignedInMatch,
-) -> BTreeMap<String, Vec<SignedInUser>> {
-    let mut by_address: BTreeMap<String, Vec<SignedInUser>> = BTreeMap::new();
-    for row in rows {
-        let Some(user) = read_users(std::slice::from_ref(row), source)
-            .into_iter()
-            .next()
-        else {
-            continue;
-        };
-        let Some(record) = row.as_object() else {
-            continue;
-        };
-        let addresses: BTreeSet<&String> = record
-            .iter()
-            .filter(|(key, _)| key.starts_with("address"))
-            .filter_map(|(_, value)| value.as_str())
-            .filter_map(|value| matching.address_of.get(value.trim()))
-            .collect();
-        for address in addresses {
-            by_address
-                .entry(address.clone())
-                .or_default()
-                .push(user.clone());
-        }
-    }
-    by_address
 }
 
 /// Each user once, of each source, the latest first (`dedupeSignedInUsers`).
@@ -580,16 +510,13 @@ pub fn find_named_address_rules(
     signal: Signal,
 ) -> NamedAddressRules {
     let mut found = NamedAddressRules::default();
+    let read = signal.address_attributes().all();
     for (rule, attribute_keys) in rules {
         if rule.pattern_type != "namedKeys" {
             continue;
         }
         let matcher = ScrubRuleKeyMatcher::new(&read_scrub_rule_keys(attribute_keys.as_ref()));
-        if !signal
-            .address_attributes()
-            .iter()
-            .any(|attribute| matcher.matches(attribute))
-        {
+        if !read.iter().any(|attribute| matcher.matches(attribute)) {
             continue;
         }
         if is_hashing_action(&rule.scrub_action) {
@@ -645,21 +572,34 @@ pub struct SignedInReader<'a> {
     pub clickhouse: &'a ClickHouseClient,
     /// What keys a project's scrub tokens.
     pub encryption_secret: &'a str,
+    /// The proxies the project trusts, as its events are read with.
+    pub proxies: &'a TrustedProxies,
 }
 
-/// How long one read may take (`ADDRESS_REQUESTS_READ_LIMIT`): 30 seconds, then it fails.
-fn read_settings() -> QuerySettings {
-    QuerySettings {
-        max_execution_time_secs: Some(30),
-        timeout_overflow_mode: Some(TimeoutOverflowMode::Throw),
-        ..QuerySettings::default()
-    }
-}
+/// How long one read may take (`ADDRESS_REQUESTS_READ_LIMIT`), in seconds; then it fails.
+const READ_LIMIT_IN_SECONDS: u32 = 30;
+
+/// How long before failed sign-ins others from the address are of the same guessing: a detection
+/// keeps the events of its rule's window, which may follow others.
+const SAME_GUESSING_HOURS: i64 = 24;
+
+/// How much of the last minutes Undo on doubt looks through for headers that name several
+/// addresses: it asks every minute.
+const DOUBT_HEADERS_MINUTES: i64 = 60;
 
 impl SignedInReader<'_> {
     async fn rows(&self, statement: &Statement) -> Result<Vec<Value>, String> {
+        self.rows_within(statement, READ_LIMIT_IN_SECONDS).await
+    }
+
+    async fn rows_within(&self, statement: &Statement, seconds: u32) -> Result<Vec<Value>, String> {
+        let settings = QuerySettings {
+            max_execution_time_secs: Some(seconds),
+            timeout_overflow_mode: Some(TimeoutOverflowMode::Throw),
+            ..QuerySettings::default()
+        };
         self.clickhouse
-            .query_readonly_statement_json_values(statement, &read_settings())
+            .query_readonly_statement_json_values(statement, &settings)
             .await
             .map_err(|error| error.to_string())
     }
@@ -841,79 +781,131 @@ impl SignedInReader<'_> {
         })
     }
 
-    /// [`Self::check`] of an address as [`read_value`] reads it.
-    ///
-    /// # Errors
-    ///
-    /// When the requests and sign-ins could not be read.
-    pub(super) async fn read_check(
+    /// The users an index finds with the addresses over the window: on requests that hold one as
+    /// a value of its own, and signing in.
+    async fn seen(
+        &self,
+        project_id: Uuid,
+        matching: &SignedInMatch,
+        window: Window,
+    ) -> Result<Vec<Seen>, String> {
+        let mut seen = self.requests_by_value(project_id, matching, window).await?;
+        seen.extend(self.sign_ins(project_id, matching, window, &[]).await?);
+        Ok(seen)
+    }
+
+    async fn sign_ins(
+        &self,
+        project_id: Uuid,
+        matching: &SignedInMatch,
+        window: Window,
+        left_out: &[Window],
+    ) -> Result<Vec<Seen>, String> {
+        let database = self.clickhouse.database();
+        let rows = self
+            .rows(&users_statement(
+                database, project_id, matching, window, left_out,
+            ))
+            .await?;
+        let source = SignedInSource::IdentityProvider;
+        Ok(read_seen(&rows, source, matching, self.proxies))
+    }
+
+    /// The sign-ins that worked in the windows, each with whether it ended a run of failed ones.
+    async fn counted_sign_ins(
+        &self,
+        project_id: Uuid,
+        matching: &SignedInMatch,
+        windows: &[Window],
+    ) -> Result<Vec<SignIn>, String> {
+        let database = self.clickhouse.database();
+        let Some(statement) = counted_statement(database, project_id, matching, windows) else {
+            return Ok(Vec::new());
+        };
+        Ok(read_counted(&self.rows(&statement).await?, matching))
+    }
+
+    async fn has_hidden_sign_ins(&self, project_id: Uuid, window: Window) -> Result<bool, String> {
+        let database = self.clickhouse.database();
+        let rows = self
+            .rows(&hidden_sign_ins_statement(database, project_id, window))
+            .await?;
+        let hidden = rows.first().and_then(|row| row.get("hidden"));
+        Ok(hidden.is_some_and(|hidden| {
+            let count = hidden.as_u64();
+            count.or_else(|| hidden.as_str()?.parse().ok()) > Some(0)
+        }))
+    }
+
+    /// Why nobody found does not mean that no signed-in user used `value`, when it does not.
+    async fn why_unsure(
         &self,
         project_id: Uuid,
         value: &str,
-        (since, now): (DateTime<Utc>, DateTime<Utc>),
+        window: Window,
+        (scrub, look): (&ScrubState, &HeaderLook),
+        named: &[SignedInUser],
+    ) -> Result<Option<String>, String> {
+        if scrub.hides_in_logs && self.has_hidden_sign_ins(project_id, window).await? {
+            return Ok(Some(sign_ins_hidden_message(value)));
+        }
+        if !named.is_empty() {
+            return Ok(Some(only_named_message(value, named)));
+        }
+        let sample = self.sample_requests(project_id, window).await?;
+        Ok(sample.why_unsure(look).map(|message| message(value)))
+    }
+
+    async fn read_check(
+        &self,
+        project_id: Uuid,
+        value: &str,
+        window: Window,
+        is_decision: bool,
     ) -> Result<SignedInCheck, String> {
-        let scrub = self.scrub_state(project_id, since).await?;
+        let scrub = self.scrub_state(project_id, window.0).await?;
+        let matching = match self.matching_of(project_id, value, &scrub) {
+            Ok(matching) => matching,
+            Err(reason) => return Ok(SignedInCheck::CannotTell(reason)),
+        };
+        let mut seen = self.seen(project_id, &matching, window).await?;
+        let mut look = HeaderLook::default();
+        if !seen.iter().any(|seen| seen.is_own) {
+            look = if is_decision {
+                self.kept_look_through_headers(project_id, value, scrub.is_hashing, window)
+                    .await
+            } else {
+                self.look_through_headers(project_id, &matching, window, LookUntil::Used)
+                    .await
+            };
+            seen.extend(look.seen_of(&matching));
+        }
+        let (used, named): (Vec<Seen>, Vec<Seen>) = seen.into_iter().partition(|seen| seen.is_own);
+        if !used.is_empty() {
+            return Ok(SignedInCheck::SignedIn(users_of(used)));
+        }
+        let named = users_of(named);
+        let why = self
+            .why_unsure(project_id, value, window, (&scrub, &look), &named)
+            .await?;
+        Ok(why.map_or(SignedInCheck::None, SignedInCheck::CannotTell))
+    }
+
+    /// What a record holding `value` holds, or why it cannot be told.
+    fn matching_of(
+        &self,
+        project_id: Uuid,
+        value: &str,
+        scrub: &ScrubState,
+    ) -> Result<SignedInMatch, String> {
         if let Some(reason) = scrub.cannot_tell.as_ref() {
-            return Ok(SignedInCheck::CannotTell(reason.message(value)));
+            return Err(reason.message(value));
         }
         let matching = match_of(self.encryption_secret, project_id, value, scrub.is_hashing);
         if matching.range.is_some() && scrub.is_hashing {
-            return Ok(SignedInCheck::CannotTell(range_too_wide_to_hash_message(
-                value,
-            )));
+            return Err(range_too_wide_to_hash_message(value));
         }
-        let database = self.clickhouse.database();
-        let window = (since, now);
-        let spans = self
-            .rows(&requests_statement(
-                database,
-                project_id,
-                &matching,
-                window,
-                Signal::Trace,
-                false,
-            ))
-            .await?;
-        let logs = self
-            .rows(&requests_statement(
-                database,
-                project_id,
-                &matching,
-                window,
-                Signal::Log,
-                false,
-            ))
-            .await?;
-        let sign_ins = self
-            .rows(&sign_ins_statement(
-                database, project_id, &matching, window, false,
-            ))
-            .await?;
-        let hidden = if scrub.hides_in_logs {
-            self.rows(&hidden_sign_ins_statement(database, project_id, window))
-                .await?
-                .first()
-                .and_then(|row| row.get("hidden"))
-                .and_then(|hidden| {
-                    hidden
-                        .as_u64()
-                        .or_else(|| hidden.as_str().and_then(|text| text.parse().ok()))
-                })
-                .unwrap_or(0)
-        } else {
-            0
-        };
-        let mut users = read_users(&spans, SignedInSource::Requests);
-        users.extend(read_users(&logs, SignedInSource::Requests));
-        users.extend(read_users(&sign_ins, SignedInSource::IdentityProvider));
-        let users = dedupe_users(users);
-        if !users.is_empty() {
-            return Ok(SignedInCheck::SignedIn(users));
-        }
-        if hidden > 0 {
-            return Ok(SignedInCheck::CannotTell(sign_ins_hidden_message(value)));
-        }
-        Ok(SignedInCheck::None)
+        Ok(matching)
     }
 
     /// Whether a signed-in user used the address, or an address of the range, since `since`, and
@@ -928,124 +920,395 @@ impl SignedInReader<'_> {
         let Some(read) = read_value(value) else {
             return SignedInCheck::CannotTell(not_an_address_message(value));
         };
-        match self.read_check(project_id, &read.value, (since, now)).await {
-            Ok(check) => check,
-            Err(error) => {
-                tracing::warn!(%project_id, value = %read.value, %error, "SecuritySignedInAddresses: could not tell who used the address");
-                SignedInCheck::CannotTell(read_failed_message(&read.value))
+        let check = self.read_check(project_id, &read.value, (since, now), false);
+        check.await.unwrap_or_else(|error| {
+            tracing::warn!(%project_id, value = %read.value, %error, "SecuritySignedInAddresses: could not tell who used the address");
+            SignedInCheck::CannotTell(read_failed_message(&read.value))
+        })
+    }
+
+    /// Whether a signed-in user used one address a policy decides about, as [`read_value`] reads
+    /// it. A project's decisions share one look through the forwarding headers.
+    ///
+    /// # Errors
+    ///
+    /// When the requests and sign-ins could not be read.
+    pub(super) async fn check_for_decision(
+        &self,
+        project_id: Uuid,
+        value: &str,
+        window: Window,
+    ) -> Result<SignedInCheck, String> {
+        self.read_check(project_id, value, window, true).await
+    }
+
+    /// Whether a signed-in user used an address before the failed sign-ins from it began, and
+    /// whose sign-in ended them. Of what came since, a sign-in that ended a run of failed ones,
+    /// and what followed it, says nothing of who works there; for anybody else OneUptime cannot
+    /// tell.
+    ///
+    /// # Errors
+    ///
+    /// When the requests and sign-ins could not be read.
+    pub(super) async fn check_attacked(
+        &self,
+        project_id: Uuid,
+        value: &str,
+        (since, now): Window,
+        failed: &FailedSignIns,
+    ) -> Result<AttackedCheck, String> {
+        let scrub = self.scrub_state(project_id, since).await?;
+        let secret = self.encryption_secret;
+        let matching = match_of(secret, project_id, value, scrub.is_hashing);
+        let before = failed.began_at - Duration::milliseconds(1);
+        let mut earlier = failed.earlier.clone();
+        earlier.push((
+            failed.began_at - Duration::hours(SAME_GUESSING_HOURS),
+            before,
+        ));
+        let mut windows: Vec<Window> = earlier
+            .iter()
+            .map(|(from, to)| (failures_from(*from), *to))
+            .collect();
+        windows.push((failures_from(failed.began_at), now));
+        let counted = self.counted_sign_ins(project_id, &matching, &windows);
+        let run = RunOfSignIns::of(counted.await?, failed.began_at, &earlier);
+        let check = match self.matching_of(project_id, value, &scrub) {
+            Ok(matching) => {
+                let sign_ins = self
+                    .sign_ins(project_id, &matching, (since, before), &earlier)
+                    .await?;
+                self.read_attacked(
+                    project_id,
+                    value,
+                    (since, now),
+                    (&matching, &scrub),
+                    (&run, sign_ins),
+                )
+                .await?
+            }
+            Err(reason) => SignedInCheck::CannotTell(reason),
+        };
+        Ok(AttackedCheck {
+            check,
+            guessed: run.guessed,
+        })
+    }
+
+    async fn read_attacked(
+        &self,
+        project_id: Uuid,
+        value: &str,
+        (since, now): Window,
+        (matching, scrub): (&SignedInMatch, &ScrubState),
+        (run, sign_ins): (&RunOfSignIns, Vec<Seen>),
+    ) -> Result<SignedInCheck, String> {
+        let is_guessed = !run.guessed.is_empty();
+        let mut used: Vec<Seen> = Vec::new();
+        let mut unsure: Vec<SignedInUser> = Vec::new();
+        let mut named: Vec<SignedInUser> = Vec::new();
+        for seen in sign_ins.into_iter().chain(run.clean_before(value)) {
+            if !run.may_be_guesser(&seen) {
+                used.push(seen);
+            } else if !is_guessed {
+                unsure.push(seen.user);
             }
         }
+        for seen in run.clean_since(value) {
+            if !is_guessed || !run.may_be_guesser(&seen) {
+                unsure.push(seen.user);
+            }
+        }
+        // Requests count until a password was guessed: from then on they may be its guesser's.
+        let until = run.first_guess_at.unwrap_or(run.began_at);
+        let until = until.min(run.began_at);
+        let before = (since, until - Duration::milliseconds(1));
+        let mut requests = self.requests_by_value(project_id, matching, before).await?;
+        let mut look = HeaderLook::default();
+        if used.is_empty() && !requests.iter().any(|seen| seen.is_own) {
+            let after = self.requests_by_value(project_id, matching, (until, now));
+            requests.extend(after.await?);
+            look = self
+                .kept_look_through_headers(project_id, value, scrub.is_hashing, (since, now))
+                .await;
+            requests.extend(look.seen_of(matching));
+        }
+        for seen in requests {
+            let at = seen.first_seen_at.unwrap_or(now);
+            if !seen.is_own {
+                named.push(seen.user);
+            } else if at < until {
+                used.push(seen);
+            } else if !is_guessed || run.first_guess_at.is_none_or(|guess| at < guess) {
+                unsure.push(seen.user);
+            }
+        }
+        if !used.is_empty() {
+            return Ok(SignedInCheck::SignedIn(users_of(used)));
+        }
+        let named = dedupe_users(named);
+        let why = self
+            .why_unsure(project_id, value, (since, now), (scrub, &look), &named)
+            .await?;
+        if let Some(why) = why {
+            return Ok(SignedInCheck::CannotTell(why));
+        }
+        if unsure.is_empty() {
+            return Ok(SignedInCheck::None);
+        }
+        let why = only_since_message(value, &dedupe_users(unsure));
+        Ok(SignedInCheck::CannotTell(why))
     }
 
     async fn read_many(
         &self,
         project_id: Uuid,
         since_of: &BTreeMap<String, DateTime<Utc>>,
-        (since, now): (DateTime<Utc>, DateTime<Utc>),
+        window: Window,
         named: &str,
     ) -> Result<SignedInManyCheck, String> {
-        let scrub = self.scrub_state(project_id, since).await?;
+        let scrub = self.scrub_state(project_id, window.0).await?;
         if let Some(reason) = scrub.cannot_tell.as_ref() {
-            return Ok(SignedInManyCheck::CannotTell(reason.message(named)));
+            return Ok(SignedInManyCheck::unknown(reason.message(named)));
         }
-        let addresses: Vec<String> = since_of.keys().cloned().collect();
-        let matching = match_of_addresses(
-            self.encryption_secret,
-            project_id,
-            &addresses,
-            scrub.is_hashing,
-        );
-        let database = self.clickhouse.database();
-        let window = (since, now);
-        let spans = self
-            .rows(&requests_statement(
-                database,
-                project_id,
-                &matching,
-                window,
-                Signal::Trace,
-                true,
-            ))
-            .await?;
-        let logs = self
-            .rows(&requests_statement(
-                database,
-                project_id,
-                &matching,
-                window,
-                Signal::Log,
-                true,
-            ))
-            .await?;
-        let sign_ins = self
-            .rows(&sign_ins_statement(
-                database, project_id, &matching, window, true,
-            ))
-            .await?;
-        let mut users_by_address: BTreeMap<String, Vec<SignedInUser>> = BTreeMap::new();
-        for (rows, source) in [
-            (&spans, SignedInSource::Requests),
-            (&logs, SignedInSource::Requests),
-            (&sign_ins, SignedInSource::IdentityProvider),
-        ] {
-            for (address, users) in read_users_by_address(rows, source, &matching) {
-                let address_since = since_of.get(&address);
-                let recent: Vec<SignedInUser> = users
-                    .into_iter()
-                    .filter(|user| {
-                        address_since
-                            .zip(user.last_seen_at)
-                            .is_some_and(|(since, seen)| seen >= *since)
-                    })
-                    .collect();
-                if !recent.is_empty() {
-                    let mut known = users_by_address.remove(&address).unwrap_or_default();
-                    known.extend(recent);
-                    users_by_address.insert(address, dedupe_users(known));
-                }
+        let matching_of = |addresses: &[String]| {
+            let secret = self.encryption_secret;
+            match_of_addresses(secret, project_id, addresses, scrub.is_hashing)
+        };
+        let asked: Vec<String> = since_of.keys().cloned().collect();
+        let mut seen = self.seen(project_id, &matching_of(&asked), window).await?;
+        seen.retain(|seen| is_since(seen, since_of));
+        let mut found = SignedInManyCheck::default();
+        let used: BTreeSet<&String> = own_addresses(&seen);
+        let left: Vec<String> = asked
+            .iter()
+            .filter(|address| !used.contains(address))
+            .cloned()
+            .collect();
+        if !left.is_empty() {
+            let look = self
+                .look_through_headers(project_id, &matching_of(&left), window, LookUntil::Used)
+                .await;
+            let since = look.seen.iter().filter(|seen| is_since(seen, since_of));
+            seen.extend(since.cloned());
+            found.unknown_reason = self
+                .why_unsure(project_id, named, window, (&scrub, &look), &[])
+                .await?;
+        }
+        let (used, only_named): (Vec<Seen>, Vec<Seen>) =
+            seen.into_iter().partition(|seen| seen.is_own);
+        found.users = by_address(used);
+        for (address, users) in by_address(only_named) {
+            if !found.users.contains_key(&address) {
+                let why = only_named_message(&address, &users);
+                found.unsure.insert(address, why);
             }
         }
-        Ok(SignedInManyCheck::SignedIn(users_by_address))
+        Ok(found)
     }
 
     /// Who used each of many addresses since its own moment, with one read per source: the
-    /// addresses no signed-in user used are left out of the answer. `CannotTell` for all of them
-    /// when a rule or a read keeps OneUptime from telling. At most 1000 addresses; ranges are
-    /// asked of [`Self::check`] (`SecuritySignedInAddresses.checkMany`). Never fails.
+    /// addresses no signed-in user used are left out of the answer, those of which it cannot
+    /// tell are named with why, and `unknown_reason` says when a rule or a read keeps OneUptime
+    /// from telling at all. At most 1000 addresses; ranges are asked of [`Self::check`]
+    /// (`SecuritySignedInAddresses.checkMany`). Never fails.
     pub async fn check_many(
         &self,
         project_id: Uuid,
         addresses: &[(String, DateTime<Utc>)],
         now: DateTime<Utc>,
     ) -> SignedInManyCheck {
-        let mut since_of: BTreeMap<String, DateTime<Utc>> = BTreeMap::new();
-        for (value, since) in addresses.iter().take(MAX_ADDRESSES) {
-            let Some(read) = read_value(value) else {
-                continue;
-            };
-            if !read.block.as_ref().is_some_and(is_single_address) {
-                continue;
-            }
-            let known = since_of.entry(read.value).or_insert(*since);
-            if *since < *known {
-                *known = *since;
-            }
-        }
+        let since_of = moments_of(addresses);
         let Some(since) = since_of.values().min().copied() else {
-            return SignedInManyCheck::SignedIn(BTreeMap::new());
+            return SignedInManyCheck::default();
         };
         let named = since_of.keys().cloned().collect::<Vec<_>>().join(", ");
-        match self
-            .read_many(project_id, &since_of, (since, now), &named)
-            .await
-        {
-            Ok(check) => check,
-            Err(error) => {
-                tracing::warn!(%project_id, %error, "SecuritySignedInAddresses: could not tell who used the addresses");
-                SignedInManyCheck::CannotTell(read_failed_message(&named))
+        let read = self.read_many(project_id, &since_of, (since, now), &named);
+        read.await.unwrap_or_else(|error| {
+            tracing::warn!(%project_id, %error, "SecuritySignedInAddresses: could not tell who used the addresses");
+            SignedInManyCheck::unknown(read_failed_message(&named))
+        })
+    }
+
+    /// Who was seen from each of many addresses since its own moment, of those it can tell of;
+    /// asked every minute.
+    ///
+    /// # Errors
+    ///
+    /// What keeps OneUptime from telling: a scrub rule, or a read that failed.
+    pub async fn seen_since(
+        &self,
+        project_id: Uuid,
+        addresses: &[(String, DateTime<Utc>)],
+        now: DateTime<Utc>,
+    ) -> Result<BTreeMap<String, Vec<SignedInUser>>, String> {
+        let since_of = moments_of(addresses);
+        let Some(since) = since_of.values().min().copied() else {
+            return Ok(BTreeMap::new());
+        };
+        let asked: Vec<String> = since_of.keys().cloned().collect();
+        let scrub = self.scrub_state(project_id, since).await?;
+        if let Some(reason) = scrub.cannot_tell.as_ref() {
+            return Err(reason.message(&asked.join(", ")));
+        }
+        let secret = self.encryption_secret;
+        let matching = match_of_addresses(secret, project_id, &asked, scrub.is_hashing);
+        let mut seen = self.seen(project_id, &matching, (since, now)).await?;
+        let lately = (now - Duration::minutes(DOUBT_HEADERS_MINUTES)).max(since);
+        let look = self
+            .look_through_headers(project_id, &matching, (lately, now), LookUntil::Used)
+            .await;
+        seen.extend(look.seen);
+        seen.retain(|seen| seen.is_own && is_since(seen, &since_of));
+        Ok(by_address(seen))
+    }
+
+    /// Of the users seen from an address since `since`, those who work from there for all
+    /// OneUptime can tell. Once a sign-in ended a run of failed ones from it - those that began at
+    /// `from`, or others of the day before - every request, and that user's own sign-ins, may be
+    /// whoever guessed the password.
+    ///
+    /// # Errors
+    ///
+    /// The sign-ins could not be read.
+    pub async fn without_guessed(
+        &self,
+        project_id: Uuid,
+        address: &str,
+        (from, since, now): (DateTime<Utc>, DateTime<Utc>, DateTime<Utc>),
+        seen: Vec<SignedInUser>,
+    ) -> Result<Vec<SignedInUser>, String> {
+        let from = from - Duration::hours(SAME_GUESSING_HOURS);
+        let scrub = self.scrub_state(project_id, from).await?;
+        let secret = self.encryption_secret;
+        let matching = match_of(secret, project_id, address, scrub.is_hashing);
+        let counted = self
+            .counted_sign_ins(project_id, &matching, &[(failures_from(from), now)])
+            .await?;
+        let run = RunOfSignIns::of(counted, from, &[]);
+        if run.guessed.is_empty() {
+            return Ok(seen);
+        }
+        let clean = run.clean_since(address).into_iter().filter(|seen| {
+            seen.user.last_seen_at.is_some_and(|at| at >= since) && !run.may_be_guesser(seen)
+        });
+        Ok(users_of(clean.collect()))
+    }
+}
+
+/// The sign-ins around the failed ones a detection is about.
+struct RunOfSignIns {
+    /// When the detection's failed ones began.
+    began_at: DateTime<Utc>,
+    /// Those that ended no run of failed ones, before the detection's began and since.
+    clean: (Vec<SignIn>, Vec<SignIn>),
+    /// Whose sign-in ended the detection's run.
+    guessed: Vec<SignedInUser>,
+    /// When a sign-in first ended this run, or an earlier one a policy acted on.
+    first_guess_at: Option<DateTime<Utc>>,
+    guessers: BTreeSet<String>,
+}
+
+impl RunOfSignIns {
+    fn of(counted: Vec<SignIn>, began_at: DateTime<Utc>, earlier: &[Window]) -> Self {
+        let mut run = Self {
+            began_at,
+            clean: (Vec::new(), Vec::new()),
+            guessed: Vec::new(),
+            first_guess_at: None,
+            guessers: BTreeSet::new(),
+        };
+        for sign_in in counted {
+            let Some(at) = sign_in.first_seen_at else {
+                continue;
+            };
+            let is_since = at >= began_at;
+            let is_earlier = earlier.iter().any(|(from, to)| *from <= at && at <= *to);
+            if !is_since && !is_earlier {
+                continue;
+            }
+            if sign_in.is_guessed {
+                run.first_guess_at = Some(run.first_guess_at.map_or(at, |first| first.min(at)));
+                run.guessers.insert(sign_in.user.name.to_lowercase());
+                if is_since {
+                    run.guessed.push(sign_in.user);
+                }
+            } else if is_since {
+                run.clean.1.push(sign_in);
+            } else {
+                run.clean.0.push(sign_in);
             }
         }
+        run.guessed = dedupe_users(run.guessed);
+        run
     }
+
+    fn clean_before(&self, address: &str) -> Vec<Seen> {
+        seen_signing_in(&self.clean.0, address)
+    }
+
+    fn clean_since(&self, address: &str) -> Vec<Seen> {
+        seen_signing_in(&self.clean.1, address)
+    }
+
+    /// Whether a sign-in may be of whoever guessed its password before.
+    fn may_be_guesser(&self, seen: &Seen) -> bool {
+        self.guessers.contains(&seen.user.name.to_lowercase())
+            && self
+                .first_guess_at
+                .zip(seen.first_seen_at)
+                .is_none_or(|(guess, at)| at >= guess)
+    }
+}
+
+fn seen_signing_in(sign_ins: &[SignIn], address: &str) -> Vec<Seen> {
+    let seen = sign_ins.iter().map(|sign_in| Seen {
+        address: address.to_string(),
+        user: sign_in.user.clone(),
+        first_seen_at: sign_in.first_seen_at,
+        is_own: true,
+    });
+    seen.collect()
+}
+
+/// Who was seen, the latest first, at most five of each source.
+fn users_of(seen: Vec<Seen>) -> Vec<SignedInUser> {
+    let mut named: BTreeMap<SignedInSource, usize> = BTreeMap::new();
+    let mut users = dedupe_users(seen.into_iter().map(|seen| seen.user).collect());
+    users.retain(|user| {
+        let count = named.entry(user.source).or_default();
+        *count += 1;
+        *count <= MAX_USERS
+    });
+    users
+}
+
+/// Each address, as blocks are written, with the moment it is asked about.
+fn moments_of(addresses: &[(String, DateTime<Utc>)]) -> BTreeMap<String, DateTime<Utc>> {
+    let mut since_of: BTreeMap<String, DateTime<Utc>> = BTreeMap::new();
+    for (value, since) in addresses.iter().take(MAX_ADDRESSES) {
+        let Some(read) = read_value(value) else {
+            continue;
+        };
+        if !read.block.as_ref().is_some_and(is_single_address) {
+            continue;
+        }
+        let known = since_of.entry(read.value).or_insert(*since);
+        *known = (*known).min(*since);
+    }
+    since_of
+}
+
+fn is_since(seen: &Seen, since_of: &BTreeMap<String, DateTime<Utc>>) -> bool {
+    since_of
+        .get(&seen.address)
+        .zip(seen.user.last_seen_at)
+        .is_some_and(|(since, at)| at >= *since)
+}
+
+fn own_addresses(seen: &[Seen]) -> BTreeSet<&String> {
+    let own = seen.iter().filter(|seen| seen.is_own);
+    own.map(|seen| &seen.address).collect()
 }
 
 #[cfg(test)]
@@ -1064,8 +1327,10 @@ mod tests {
             [
                 "2001:db8::1",
                 "2001:0db8:0000:0000:0000:0000:0000:0001",
+                "2001:db8:0:0:0:0:0:1",
                 "2001:DB8::1",
                 "2001:0DB8:0000:0000:0000:0000:0000:0001",
+                "2001:DB8:0:0:0:0:0:1",
             ]
         );
         assert!(address_spellings("35.205.11.0/24").is_empty());
@@ -1117,11 +1382,11 @@ mod tests {
     }
 
     #[test]
-    fn users_are_named_once_each_the_latest_first_and_by_the_address_they_came_from() {
+    fn users_are_named_once_each_the_latest_first() {
         let rows = vec![
-            json!({ "user": "jane@example.com", "lastSeen": "2026-12-18 10:00:00.000000000", "address0": "35.205.11.131", "address1": "" }),
-            json!({ "user": "JANE@example.com", "lastSeen": "2026-12-19 10:00:00.000000000", "address0": "::ffff:35.205.11.131" }),
-            json!({ "user": "bob", "lastSeen": "2026-12-17T10:00:00Z", "address0": "198.51.100.1" }),
+            json!({ "user": "jane@example.com", "lastSeen": "2026-12-18 10:00:00.000000000" }),
+            json!({ "user": "JANE@example.com", "lastSeen": "2026-12-19 10:00:00.000000000" }),
+            json!({ "user": "bob", "lastSeen": "2026-12-17T10:00:00Z" }),
             json!({ "user": "  ", "lastSeen": "2026-12-19 10:00:00" }),
         ];
         let users = dedupe_users(read_users(&rows, SignedInSource::Requests));
@@ -1132,10 +1397,5 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["JANE@example.com", "bob"]
         );
-        let matching =
-            match_of_addresses("secret", Uuid::nil(), &["35.205.11.131".to_string()], false);
-        let by_address = read_users_by_address(&rows, SignedInSource::Requests, &matching);
-        assert_eq!(by_address.len(), 1);
-        assert_eq!(by_address.get("35.205.11.131").map(Vec::len), Some(2));
     }
 }

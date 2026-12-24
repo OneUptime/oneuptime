@@ -113,6 +113,7 @@ mod security_protected_indicators_pg;
 mod security_routes_pg;
 mod security_sec11_platform_edges;
 mod security_setup_routes_pg_ch;
+mod security_signed_in_addresses_pg_ch;
 mod security_telemetry_scan_pg_ch;
 mod security_trusted_proxies_automatic_pg;
 mod security_user_erasure_pg_ch;

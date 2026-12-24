@@ -10,8 +10,8 @@
 //!   the last 30 days.
 
 use crate::security_automatic_response::signed_in::{
-    address_spellings, read_clickhouse_time, SignedInManyCheck, SignedInReader, SignedInSource,
-    SignedInUser,
+    address_spellings, read_clickhouse_time, SignedInCheck, SignedInManyCheck, SignedInReader,
+    SignedInSource, SignedInUser,
 };
 use crate::security_data_hooks::network_address_block::parse as parse_address_block;
 use crate::security_data_hooks::security_block::{find_covering_block_row, may_go_past_limits};
@@ -515,6 +515,57 @@ impl std::fmt::Debug for CampaignCheckDeps<'_> {
     }
 }
 
+const NO_EVENT_STORAGE_MESSAGE: &str = "Security event storage is not reachable from this server.";
+
+impl CampaignCheckDeps<'_> {
+    /// Which of the addresses a signed-in user used in the last 30 days, as far as OneUptime can
+    /// tell.
+    pub(crate) async fn signed_in_users(
+        &self,
+        project_id: Uuid,
+        addresses: &[String],
+        now: DateTime<Utc>,
+    ) -> SignedInManyCheck {
+        let Some(clickhouse) = self.clickhouse else {
+            return SignedInManyCheck::unknown(NO_EVENT_STORAGE_MESSAGE.to_string());
+        };
+        let proxies = self.protected.trusted_proxies(project_id).await;
+        let since = now - Duration::days(SIGNED_IN_LOOKBACK_DAYS);
+        let addresses: Vec<(String, DateTime<Utc>)> = addresses
+            .iter()
+            .map(|address| (address.clone(), since))
+            .collect();
+        let reader = SignedInReader {
+            pool: self.pool,
+            clickhouse,
+            encryption_secret: self.encryption_secret,
+            proxies: &proxies,
+        };
+        reader.check_many(project_id, &addresses, now).await
+    }
+
+    /// Whether a signed-in user used an address of the network in the last 30 days.
+    pub(crate) async fn signed_in_users_of_network(
+        &self,
+        project_id: Uuid,
+        network: &str,
+        now: DateTime<Utc>,
+    ) -> SignedInCheck {
+        let Some(clickhouse) = self.clickhouse else {
+            return SignedInCheck::CannotTell(NO_EVENT_STORAGE_MESSAGE.to_string());
+        };
+        let proxies = self.protected.trusted_proxies(project_id).await;
+        let since = now - Duration::days(SIGNED_IN_LOOKBACK_DAYS);
+        let reader = SignedInReader {
+            pool: self.pool,
+            clickhouse,
+            encryption_secret: self.encryption_secret,
+            proxies: &proxies,
+        };
+        reader.check(project_id, network, now, since).await
+    }
+}
+
 /// Checks each address against active blocks, protected/own addresses, and 30-day signed-in
 /// users (`SecurityCampaignContainment.checkAddresses`).
 ///
@@ -529,22 +580,7 @@ pub async fn check_addresses(
     now: DateTime<Utc>,
 ) -> Result<CampaignAddressesCheck, String> {
     let values = &values[..values.len().min(SECURITY_CAMPAIGN_BLOCK_MAX_ADDRESSES)];
-    let since = now - Duration::days(SIGNED_IN_LOOKBACK_DAYS);
-    let signed_in = match deps.clickhouse {
-        Some(clickhouse) => {
-            let reader = SignedInReader {
-                pool: deps.pool,
-                clickhouse,
-                encryption_secret: deps.encryption_secret,
-            };
-            let pairs: Vec<(String, DateTime<Utc>)> =
-                values.iter().map(|v| (v.clone(), since)).collect();
-            reader.check_many(project_id, &pairs, now).await
-        }
-        None => SignedInManyCheck::CannotTell(
-            "Security event storage is not reachable from this server.".to_string(),
-        ),
-    };
+    let signed_in = deps.signed_in_users(project_id, values, now).await;
 
     let project_str = project_id.to_string();
     let may_past_limits = may_go_past_limits(props, &project_str);
@@ -565,14 +601,9 @@ pub async fn check_addresses(
         addresses.push(check);
     }
 
-    let signed_in_unknown_reason = match signed_in {
-        SignedInManyCheck::CannotTell(reason) => Some(reason),
-        SignedInManyCheck::SignedIn(_) => None,
-    };
-
     Ok(CampaignAddressesCheck {
         addresses,
-        signed_in_unknown_reason,
+        signed_in_unknown_reason: signed_in.unknown_reason,
     })
 }
 
@@ -679,30 +710,42 @@ async fn check_one_address(
         });
     }
 
-    if let SignedInManyCheck::SignedIn(by_address) = signed_in {
-        if let Some(users) = by_address.get(&read.value).filter(|u| !u.is_empty()) {
-            let first_name = &users[0].name;
-            let problem = format!(
-                "{first_name} signed in from {} in the last 30 days, so OneUptime left it out.",
-                read.value
-            );
-            return Ok(CampaignAddressCheck {
-                typed: typed.to_string(),
-                value: Some(read.value),
-                standing: CampaignAddressStanding::SignedIn,
-                covered_by: None,
-                protection: None,
-                users: Some(
-                    users
-                        .iter()
-                        .map(CampaignSignedInUser::from_signed_in)
-                        .collect(),
-                ),
-                problem: Some(problem),
-                request_count: None,
-                shared_target_count: None,
-            });
-        }
+    if let Some(users) = signed_in.users.get(&read.value).filter(|u| !u.is_empty()) {
+        let first_name = &users[0].name;
+        let problem = format!(
+            "{first_name} signed in from {} in the last 30 days, so OneUptime left it out.",
+            read.value
+        );
+        return Ok(CampaignAddressCheck {
+            typed: typed.to_string(),
+            value: Some(read.value),
+            standing: CampaignAddressStanding::SignedIn,
+            covered_by: None,
+            protection: None,
+            users: Some(
+                users
+                    .iter()
+                    .map(CampaignSignedInUser::from_signed_in)
+                    .collect(),
+            ),
+            problem: Some(problem),
+            request_count: None,
+            shared_target_count: None,
+        });
+    }
+
+    if let Some(reason) = signed_in.unsure.get(&read.value) {
+        return Ok(CampaignAddressCheck {
+            typed: typed.to_string(),
+            value: Some(read.value),
+            standing: CampaignAddressStanding::CannotTell,
+            covered_by: None,
+            protection: None,
+            users: None,
+            problem: Some(reason.clone()),
+            request_count: None,
+            shared_target_count: None,
+        });
     }
 
     Ok(CampaignAddressCheck {

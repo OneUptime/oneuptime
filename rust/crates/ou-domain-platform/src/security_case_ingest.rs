@@ -26,7 +26,7 @@
 //! playbooks and OneUptime AI's triage. None of them waits for the other signals, and none is
 //! lost when the server stops or the database fails right then.
 
-use crate::security_automatic_response::decide::RecordedDetection;
+use crate::security_automatic_response::decide::{first_event_at, RecordedDetection};
 use crate::security_case_follow_ups::{let_go, queue_on, RecordedAs, WhatFollows};
 use crate::security_case_values::CaseValues;
 use crate::security_data_hooks::common::{id_of, table};
@@ -642,6 +642,7 @@ fn recorded_detection(
         detection_rule_id: signal.detection_rule_id,
         mitre_techniques: normalize_mitre_ids(&signal.mitre_techniques, MitreIdKind::Technique),
         group_value: signal.group_value.clone(),
+        first_event_at: first_event_at(signal.matched_events.as_ref()),
         is_setup_test: signal.is_setup_test,
     }
 }

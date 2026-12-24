@@ -2,9 +2,9 @@
 
 use super::*;
 use crate::security_data_hooks::network_address_block::{canonical_address, NetworkAddressBlock};
-use crate::security_trusted_proxies::{cloudflare_ranges, is_behind_cloudflare};
+use crate::security_trusted_proxies::{cloudflare_ranges, is_behind_cloudflare, read_sources};
 use ou_http_kit::ssrf::SsrfPolicy;
-use ou_security::log_parsers::client_address_trust::to_trusted_proxies;
+use ou_security::log_parsers::client_address_trust::{to_trusted_proxies, TrustedProxies};
 use parking_lot::Mutex;
 use serde_json::Value;
 use sqlx::postgres::PgRow;
@@ -73,6 +73,12 @@ impl ProtectedAddresses {
             dns: DnsCache::default(),
             feeds: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// The proxies the project trusts, as the addresses of its events are read with.
+    pub async fn trusted_proxies(&self, project_id: Uuid) -> TrustedProxies {
+        let (sources, _) = read_sources(&self.pool, &self.policy, project_id).await;
+        sources.proxies()
     }
 
     /// The same, knowing OneUptime's own host `host` (`HOST`) and the host status pages point

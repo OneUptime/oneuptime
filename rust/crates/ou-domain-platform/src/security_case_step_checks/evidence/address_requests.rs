@@ -1,7 +1,9 @@
 //! App requests from an address across ClickHouse `SpanItemV3` & `LogItemV3` with quarter-hour
 //! Valkey bucket caching (`AddressRequestBuckets.ts` + `AddressRequests.ts`).
 
-use crate::security_automatic_response::signed_in::{address_spellings, read_clickhouse_time};
+use crate::security_automatic_response::signed_in::{
+    address_spellings, addresses_in, addresses_of, has_any_of, read_clickhouse_time, values_of,
+};
 use crate::security_case_step_checks::helpers::{get_proxy_of_addresses, ProxyKind};
 use crate::security_case_step_checks::types::{
     AddressCoverage, AddressCoverageReading, AddressRequestsReading, EvidenceReadError,
@@ -13,7 +15,10 @@ use ou_db_ch::{
     format_clickhouse_datetime64, ChParamType, ClickHouseClient, ParamOptions, QuerySettings,
     Statement, TimeoutOverflowMode,
 };
-use ou_security::log_parsers::client_address_trust::canonical_address;
+use ou_security::log_parsers::client_address_trust::{
+    canonical_address, span_address_attributes, AddressAttributes,
+};
+use ou_security::log_parsers::web_attack::log_address_attributes;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -35,8 +40,9 @@ pub const ADDRESS_REQUESTS_MAX_BUCKETS: i64 = 7 * 24 * 4;
 pub const ADDRESS_REQUESTS_CATCH_UP_BUDGET_MS: u64 = 20_000;
 /// Bucket cache TTL in seconds (4 days; `ADDRESS_REQUESTS_BUCKET_EXPIRES_IN_SECONDS`).
 pub const ADDRESS_REQUESTS_BUCKET_EXPIRES_IN_SECONDS: u64 = 4 * 24 * 60 * 60;
-/// GlobalCache namespace matching Node (`ADDRESS_REQUESTS_BUCKET_CACHE_NAMESPACE`).
-pub const ADDRESS_REQUESTS_BUCKET_CACHE_NAMESPACE: &str = "security-case-address-requests-v1";
+/// GlobalCache namespace (`ADDRESS_REQUESTS_BUCKET_CACHE_NAMESPACE`): another one when what is
+/// counted changes, as the kept counts are days old.
+pub const ADDRESS_REQUESTS_BUCKET_CACHE_NAMESPACE: &str = "security-case-address-requests-v2";
 /// Maximum through trace IDs retained (`ADDRESS_REQUESTS_MAX_TRACES`).
 pub const ADDRESS_REQUESTS_MAX_TRACES: usize = 20;
 /// Top client addresses reported by coverage (`COVERAGE_TOP_ADDRESSES`).
@@ -44,22 +50,6 @@ pub const COVERAGE_TOP_ADDRESSES: usize = 5;
 /// ClickHouse query timeout in seconds (`ADDRESS_REQUESTS_READ_LIMIT`).
 pub const ADDRESS_REQUESTS_READ_TIMEOUT_SECS: u32 = 30;
 
-const SPAN_CLIENT_ADDRESS_ATTRIBUTES: &[&str] = &["client.address", "http.client_ip"];
-const LOG_CLIENT_ADDRESS_ATTRIBUTES: &[&str] = &[
-    "client.address",
-    "http.client_ip",
-    "remote_addr",
-    "client_ip",
-];
-const LOG_JSON_CLIENT_FIELDS: &[&str] = &[
-    "remote_addr",
-    "client_ip",
-    "clientIp",
-    "remoteAddr",
-    "remote_ip",
-    "client.address",
-    "ip",
-];
 const SPAN_STATUS: &str = "toUInt16OrZero(if(attributes['http.response.status_code'] != '', attributes['http.response.status_code'], attributes['http.status_code']))";
 const LOG_STATUS: &str = r#"toUInt16OrZero(multiIf(attributes['http.response.status_code'] != '', attributes['http.response.status_code'], attributes['http.status_code'] != '', attributes['http.status_code'], extract(body, '" ([1-5][0-9][0-9]) ') != '', extract(body, '" ([1-5][0-9][0-9]) '), extract(body, '"(?:status|status_code)"\\s*:\\s*"?([1-5][0-9][0-9])')))"#;
 
@@ -78,6 +68,14 @@ impl AddressRequestsSource {
         match self {
             Self::Spans => "spans",
             Self::Logs => "logs",
+        }
+    }
+
+    /// The names it holds the addresses of a request under: those an event's address is read from.
+    fn address_attributes(self) -> AddressAttributes {
+        match self {
+            Self::Spans => span_address_attributes(),
+            Self::Logs => log_address_attributes(),
         }
     }
 }
@@ -538,7 +536,8 @@ pub fn get_address_request_spellings(address: &str) -> Vec<String> {
 
 /// JSON body needles for an access log line (`getLogJsonClientNeedles`).
 pub fn get_log_json_client_needles(address: &str) -> Vec<String> {
-    LOG_JSON_CLIENT_FIELDS
+    log_address_attributes()
+        .single()
         .iter()
         .flat_map(|field| {
             [
@@ -675,6 +674,52 @@ fn ch_query_settings() -> QuerySettings {
     }
 }
 
+/// The requests that hold the address under one of the names an event's address is read from, or
+/// among those a forwarding header names: a count cannot ask of each header who wrote it.
+fn push_is_from(stmt: &mut Statement, source: AddressRequestsSource, address: &str) {
+    let spellings = get_address_request_spellings(address);
+    let names = source.address_attributes();
+    // A span holds one address where one belongs. A log line's field may add its port.
+    let (whole, several) = match source {
+        AddressRequestsSource::Spans => (names.single(), names.headers()),
+        AddressRequestsSource::Logs => (Vec::new(), names.all()),
+    };
+    stmt.push_sql(" AND (");
+    if !whole.is_empty() {
+        stmt.push_sql("hasAny(");
+        stmt.push_text_array_param(&spellings, ParamOptions::keep_out_of_plan());
+        stmt.push_sql(&format!(", {}) OR ", values_of(&whole)));
+    }
+    stmt.push_sql(&format!("({} AND hasAny(", has_any_of(&several)));
+    stmt.push_text_array_param(&spellings, ParamOptions::keep_out_of_plan());
+    stmt.push_sql(&format!(", {}))", addresses_of(&several)));
+    if source == AddressRequestsSource::Logs {
+        let in_header = addresses_in(&format!(
+            "arrayStringConcat(extractAll(body, '{}'), ' ')",
+            json_header_pattern(&names.headers())
+        ));
+        for spelling in &spellings {
+            stmt.push_sql(" OR (position(body, ");
+            stmt.push_text_param(spelling, ParamOptions::keep_out_of_plan());
+            stmt.push_sql(") > 0 AND (startsWith(body, ");
+            stmt.push_text_param(&format!("{spelling} "), ParamOptions::keep_out_of_plan());
+            stmt.push_sql(") OR multiSearchAny(body, ");
+            let needles = get_log_json_client_needles(spelling);
+            stmt.push_text_array_param(&needles, ParamOptions::keep_out_of_plan());
+            stmt.push_sql(&format!(") OR has({in_header}, "));
+            stmt.push_text_param(spelling, ParamOptions::keep_out_of_plan());
+            stmt.push_sql(")))");
+        }
+    }
+    stmt.push_sql(")");
+}
+
+/// What the headers of a JSON access log line hold, as a pattern in a ClickHouse literal.
+fn json_header_pattern(names: &[&'static str]) -> String {
+    let names: Vec<String> = names.iter().map(|name| name.replace('.', "[.]")).collect();
+    format!(r#""(?:{})"\\s*:\\s*"([^"]*)""#, names.join("|"))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_requests_statement(
     database: &str,
@@ -767,49 +812,11 @@ fn build_requests_statement(
         }
     }
 
-    let spellings = get_address_request_spellings(address);
-    match source {
-        AddressRequestsSource::Spans => {
-            stmt.push_sql(" AND kind = ");
-            stmt.push_param(ChParamType::String, "SPAN_KIND_SERVER");
-            stmt.push_sql(" AND (");
-            for (idx, attr) in SPAN_CLIENT_ADDRESS_ATTRIBUTES.iter().enumerate() {
-                if idx > 0 {
-                    stmt.push_sql(" OR ");
-                }
-                stmt.push_sql("has(");
-                stmt.push_text_array_param(&spellings, ParamOptions::keep_out_of_plan());
-                stmt.push_sql(", attributes[");
-                stmt.push_param(ChParamType::String, *attr);
-                stmt.push_sql("])");
-            }
-            stmt.push_sql(")");
-        }
-        AddressRequestsSource::Logs => {
-            stmt.push_sql(" AND (");
-            for (idx, attr) in LOG_CLIENT_ADDRESS_ATTRIBUTES.iter().enumerate() {
-                if idx > 0 {
-                    stmt.push_sql(" OR ");
-                }
-                stmt.push_sql("has(");
-                stmt.push_text_array_param(&spellings, ParamOptions::keep_out_of_plan());
-                stmt.push_sql(", attributes[");
-                stmt.push_param(ChParamType::String, *attr);
-                stmt.push_sql("])");
-            }
-            for spelling in &spellings {
-                stmt.push_sql(" OR (position(body, ");
-                stmt.push_text_param(spelling, ParamOptions::keep_out_of_plan());
-                stmt.push_sql(") > 0 AND (startsWith(body, ");
-                stmt.push_text_param(&format!("{spelling} "), ParamOptions::keep_out_of_plan());
-                stmt.push_sql(") OR multiSearchAny(body, ");
-                let needles = get_log_json_client_needles(spelling);
-                stmt.push_text_array_param(&needles, ParamOptions::keep_out_of_plan());
-                stmt.push_sql(")))");
-            }
-            stmt.push_sql(")");
-        }
+    if source == AddressRequestsSource::Spans {
+        stmt.push_sql(" AND kind = ");
+        stmt.push_param(ChParamType::String, "SPAN_KIND_SERVER");
     }
+    push_is_from(&mut stmt, source, address);
 
     if is_by_bucket {
         stmt.push_sql(" GROUP BY requestBucket");
@@ -1116,8 +1123,14 @@ pub async fn read_address_coverage(
     let since_str = format_clickhouse_datetime64(since);
     let db = ch.database();
 
-    let client_expr =
-        "if(attributes['client.address'] != '', attributes['client.address'], attributes['http.client_ip'])";
+    // The client's address as the app reports it, the first a header names, or the connection's.
+    let names = span_address_attributes();
+    let client_expr = format!(
+        "arrayFirst(value -> value != '', arrayConcat({}, [arrayElement({}, 1)], {}))",
+        values_of(&names.forwarded_client),
+        addresses_of(&names.headers()),
+        values_of(&names.peer)
+    );
     let mut span_stmt = Statement::new();
     span_stmt.push_sql(&format!(
         "SELECT count() AS serverSpans, countIf({client_expr} != '') AS withAddress, uniqIf({client_expr}, {client_expr} != '') AS addressCount, topKIf({COVERAGE_TOP_ADDRESSES})({client_expr}, {client_expr} != '') AS topAddresses FROM {db}.SpanItemV3 WHERE projectId = "

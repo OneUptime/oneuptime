@@ -15,8 +15,8 @@ use serde_json::{Map, Value};
 use super::access_log_format::{read_access_log_fields, variables, AccessLogFormat};
 use super::client_address_trust::{
     is_trusted_proxy, mark_client_address_trust, read_address_text, read_client_address_evidence,
-    resolve_client_address, ClientAddressEvidence, ClientAddressReading, ClientAddressTrust,
-    TrustedProxies,
+    resolve_client_address, span_address_attributes, AddressAttributes, ClientAddressEvidence,
+    ClientAddressReading, ClientAddressTrust, TrustedProxies,
 };
 use super::format::SecurityLogFormat;
 use super::haproxy::{
@@ -699,6 +699,40 @@ pub const JSON_FORWARDED_FIELDS: [&str; 7] = [
     "headers.forwarded",
     "request_Forwarded",
 ];
+
+/// Where a log line holds the addresses of its request: what an app records of it, as a span does,
+/// and the fields a JSON access log names them by.
+pub fn log_address_attributes() -> AddressAttributes {
+    let recorded = span_address_attributes();
+    let once = |names: Vec<&'static str>| {
+        let mut kept: Vec<&'static str> = Vec::with_capacity(names.len());
+        for name in names {
+            if !kept.contains(&name) {
+                kept.push(name);
+            }
+        }
+        kept
+    };
+    let mut peer = [
+        recorded.peer.as_slice(),
+        &["source.address"],
+        &JSON_CLIENT_FIELDS,
+    ]
+    .concat();
+    peer.retain(|name| !recorded.forwarded_client.contains(name));
+    AddressAttributes {
+        peer: once(peer),
+        forwarded_client: recorded.forwarded_client,
+        forwarded_for: once(
+            [
+                recorded.forwarded_for.as_slice(),
+                &JSON_FORWARDED_FOR_FIELDS,
+            ]
+            .concat(),
+        ),
+        forwarded: once([recorded.forwarded.as_slice(), &JSON_FORWARDED_FIELDS].concat()),
+    }
+}
 
 const JSON_METHOD_FIELDS: [&str; 4] = [
     "method",

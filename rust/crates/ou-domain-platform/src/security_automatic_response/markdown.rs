@@ -7,6 +7,7 @@
 //! after its first request."
 
 use super::policy::{BlockDuration, ACTION_CHALLENGE};
+use super::signed_in::SignedInUser;
 use crate::security_data_hooks::security_block_rules::describe_length;
 use chrono::{DateTime, Duration, Utc};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
@@ -196,6 +197,31 @@ fn ladder_line(lead: &str, prior_block_count: i64) -> MarkdownText {
     } else {
         empty()
     }
+}
+
+/// That a password was guessed from an address, which its block does not wait for what OneUptime
+/// cannot tell of it.
+pub fn guessed_markdown(
+    address: &str,
+    policy_name: &str,
+    guessed: &[SignedInUser],
+) -> MarkdownText {
+    let names: Vec<String> = guessed.iter().map(|user| user.name.clone()).collect();
+    let names = describe_signed_in_user_names(&names);
+    let address = FeedMarkdown::code(address);
+    md(
+        &[
+            "⚠️ A sign-in from ",
+            " worked after failed ones: ",
+            ". The ",
+            " policy acts on the address, though OneUptime could not tell whether a signed-in user used it before. Ask the account's owner whether the sign-in was theirs.",
+        ],
+        &[
+            MarkdownArg::Markdown(&address),
+            MarkdownArg::Text(&names),
+            MarkdownArg::Text(policy_name),
+        ],
+    )
 }
 
 /// What a policy in its trial run would have done: recorded, and nothing done
