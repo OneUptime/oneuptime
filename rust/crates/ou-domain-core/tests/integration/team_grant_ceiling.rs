@@ -798,8 +798,8 @@ async fn a_permissions_labels_changed_by_their_entries_are_weighed_like_the_whol
     let watchers = role(world, "Watchers", &[]).await?;
     let key = Uuid::new_v4().to_string();
     sqlx::query(
-        r#"INSERT INTO "ApiKey" ("_id", "version", "projectId", "name", "description", "slug", "expiresAt", "apiKey")
-        VALUES ($1::uuid, 1, $2::uuid, 'Exports', '', $1, now() + interval '1 day', gen_random_uuid())"#,
+        r#"INSERT INTO "ApiKey" ("_id", "version", "projectId", "name", "slug", "expiresAt", "apiKey", "isEnabled")
+        VALUES ($1::uuid, 1, $2::uuid, 'Exports', $1, now() + interval '1 year', $1, true)"#,
     )
     .bind(&key)
     .bind(&world.project)
