@@ -383,3 +383,21 @@ async fn no_rule_is_saved_with_conditions_that_are_none() -> TestResult {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     Ok(())
 }
+
+/// What a project may send is divided inside it: neither its admins nor an ingestion key get more
+/// than there is (#17538).
+#[tokio::test]
+async fn no_budget_inside_a_project_is_more_than_the_projects() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let given = object(json!({ "totalDailyIngestionBudgetInGB": 1000 }));
+    let share = object(json!({ "projectLogsDailyIngestionBudgetInGB": 2000 }));
+    let answer = world.update("Project", &given, share).await?;
+    let refusal = "This project's daily logs budget (2,000 GB) is more than the project's total daily budget (1,000 GB).";
+    assert!(answer.starts_with(refusal), "{answer}");
+
+    let of_a_key = object(json!({ "logsDailyIngestionBudgetInGB": 2000 }));
+    let answer = world.create("TelemetryIngestionKey", of_a_key).await?;
+    let refusal = "This key's daily logs budget (2,000 GB) is more than the project's (1,000 GB).";
+    assert!(answer.starts_with(refusal), "{answer}");
+    Ok(())
+}
