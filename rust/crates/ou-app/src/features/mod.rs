@@ -145,6 +145,8 @@ const PROCESS_STOP_RECORD_BUDGET: Duration = Duration::from_millis(1500);
 /// How long the last warnings and errors of a stop may take to reach Valkey, though the drain
 /// used up its budget.
 const LAST_LOG_LINES_BUDGET: Duration = Duration::from_millis(500);
+/// The most of it that ending the MQTT connections may take.
+const MQTT_CLOSE_BUDGET: Duration = Duration::from_secs(2);
 
 /// Reserve kept from the overall shutdown budget for flushing OTLP WAL batches
 /// to ClickHouse after queue workers finish draining (`#14396`).
@@ -792,8 +794,10 @@ impl Routes {
     /// Awaits the background worker driver (allowing in-flight jobs to finish)
     /// and then signals and awaits OTLP WAL flushing within `budget` (`#14396`).
     /// First, that this process stops cleanly is written down before it
-    /// exits (#14998), so a restart is never read as a crash.
+    /// exits (#14998), so a restart is never read as a crash. Then the MQTT
+    /// connections end, while what their devices sent can still be stored.
     pub async fn drain_background_tasks(&self, budget: Duration) -> BackgroundDrainReport {
+        let shutdown_budget = GracefulShutdownBudget::start(budget);
         if let Some(registry) = process_registry::running() {
             let said = budget.min(PROCESS_STOP_RECORD_BUDGET);
             if tokio::time::timeout(said, registry.record_stopped())
@@ -803,7 +807,13 @@ impl Routes {
                 tracing::debug!("Could not record that this process stops in time");
             }
         }
-        let report = drain_handles(&self.background, budget).await;
+        if let Some(broker) = self.mqtt_broker() {
+            let limit = shutdown_budget.tier_budget(Duration::ZERO, Some(MQTT_CLOSE_BUDGET));
+            if tokio::time::timeout(limit, broker.close()).await.is_err() {
+                tracing::warn!("graceful shutdown: not every MQTT connection ended in time");
+            }
+        }
+        let report = drain_handles(&self.background, shutdown_budget.remaining()).await;
         // What the drain warned of.
         fleet_logs::send_the_last(LAST_LOG_LINES_BUDGET).await;
         report
