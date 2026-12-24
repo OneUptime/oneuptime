@@ -221,7 +221,7 @@ async fn webhook_eight_step_security_order_and_secret_rotation(
         Method::POST,
         &format!("/runbook/webhook/{rb_id}/{secret}"),
         &[("x-forwarded-for", "10.1.1.3")],
-        vec![b'a'; RUNBOOK_INPUTS_MAX_BYTES + 1],
+        serde_json::to_vec(&json!({ "log": "a".repeat(RUNBOOK_INPUTS_MAX_BYTES) }))?,
     )
     .await?;
     assert_eq!(st_big, StatusCode::PAYLOAD_TOO_LARGE);
@@ -230,7 +230,10 @@ async fn webhook_eight_step_security_order_and_secret_rotation(
         &app,
         Method::POST,
         &format!("/runbook/webhook/{rb_id}/{secret}"),
-        &[("x-forwarded-for", "10.1.1.3")],
+        &[
+            ("x-forwarded-for", "10.1.1.3"),
+            ("content-type", "application/json"),
+        ],
         b"[1,2,3]".to_vec(),
     )
     .await?;

@@ -18,6 +18,7 @@ use chrono::Utc;
 use flate2::read::MultiGzDecoder;
 use ou_base_api::router::route_error_answer;
 use ou_base_api::{resolve_user_middleware, AuthRequestInput};
+use ou_config::js_json;
 use ou_crypto::timing_safe_equal;
 use ou_db_pg::props::{DbError, InteractionProps, UserType};
 use ou_db_pg::{AuditEvent, AuditUpdate};
@@ -28,7 +29,9 @@ use ou_model_hooks::runbook_access::{
     RUNBOOK_RUN_REFUSED_MESSAGE,
 };
 use ou_security::http_guards::count_json_values;
+use ou_security::request_body::{media_type_of, read_body};
 use ou_security::{RateLimitGranularity, RequestBodyLimit};
+use serde::de::IgnoredAny;
 use serde_json::{json, Map, Value};
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -943,10 +946,39 @@ pub(super) async fn handle_webhook_get_refused() -> Response {
     resp
 }
 
-/// `POST /runbook/webhook/{runbookId}/{secretKey}` enforcing the exact 8-step security order:
 /// Exact `ProjectBlockedException` message (`ExceptionMessages.ProjectBlocked`).
 const PROJECT_BLOCKED_MESSAGE: &str =
     "This project has been blocked. Please contact your administrator.";
+
+/// The inputs a webhook call's body gives its run: a JSON object's values, whatever the
+/// `Content-Type` says it is, or a form's fields. A body of another type that is no JSON object
+/// (text, XML, a file) is not read, as on Node: the run starts without inputs.
+fn webhook_inputs(headers: &HeaderMap, body: &[u8]) -> Result<Value, Response> {
+    let text = std::str::from_utf8(body).unwrap_or_default();
+    if body.len() > RUNBOOK_INPUTS_MAX_BYTES {
+        let is_read = match media_type_of(headers).as_str() {
+            "application/json" | "application/x-www-form-urlencoded" => true,
+            _ => is_json_object(text),
+        };
+        return if is_read {
+            Err(map_inputs_refusal(RunbookInputsRefusal::TooLarge))
+        } else {
+            Ok(json!({}))
+        };
+    }
+    match js_json::from_str::<Value>(text) {
+        Ok(object) if object.is_object() => Ok(object),
+        _ => read_body(headers, body, RequestBodyLimit::large())
+            .map(Value::from)
+            .map_err(IntoResponse::into_response),
+    }
+}
+
+/// Whether `text` is a JSON object, found without keeping what it holds.
+fn is_json_object(text: &str) -> bool {
+    let json = text.trim_start_matches('\u{feff}').trim_start();
+    json.starts_with('{') && serde_json::from_str::<IgnoredAny>(json).is_ok()
+}
 
 /// `POST /runbook/webhook/{runbookId}/{secretKey}` enforcing the exact 8-step security order:
 /// 1. IP rate-limit
@@ -961,6 +993,7 @@ pub(super) async fn handle_webhook_post(
     State(state): State<Arc<RunbookServerState>>,
     client: ClientAddress,
     Path((runbook_id_str, secret_key)): Path<(String, String)>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
     let now = Utc::now();
@@ -1036,18 +1069,11 @@ pub(super) async fn handle_webhook_post(
     }
 
     // Step 5: 64 KiB / JSON object / depth-32 / zero-NUL input validation.
-    if body.len() > RUNBOOK_INPUTS_MAX_BYTES {
-        return map_inputs_refusal(RunbookInputsRefusal::TooLarge);
-    }
-    let parsed_inputs = if body.is_empty() {
-        None
-    } else {
-        match serde_json::from_slice::<Value>(&body) {
-            Ok(v) => Some(v),
-            Err(_) => return map_inputs_refusal(RunbookInputsRefusal::NotAnObject),
-        }
+    let inputs = match webhook_inputs(&headers, &body) {
+        Ok(inputs) => inputs,
+        Err(refusal) => return refusal,
     };
-    if let Err(refusal) = validate_runbook_inputs(parsed_inputs.as_ref(), Some(body.len())) {
+    if let Err(refusal) = validate_runbook_inputs(Some(&inputs), None) {
         return map_inputs_refusal(refusal);
     }
 
@@ -1093,8 +1119,8 @@ pub(super) async fn handle_webhook_post(
                     .0
                     .as_ref()
                     .map(|ip| Map::from_iter([("callerIp".to_string(), json!(ip))])),
-                inputs_body: parsed_inputs,
-                raw_body_len: Some(body.len()),
+                inputs_body: Some(inputs),
+                raw_body_len: None,
                 incident_id: None,
                 alert_id: None,
                 scheduled_maintenance_id: None,
