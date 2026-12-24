@@ -1,0 +1,455 @@
+//! Pages that none of their person's notification rules is for (#17006): they go to the methods
+//! the person verified, or nowhere. The run's line, the person's page and the record's feed say
+//! which, and why; the policy's owners and the person are told by email, once in a day.
+
+use crate::on_call_world::{
+    run_sql, without_links, Kind, OnCallWorld, Severity, TestResult, ADA, BOB, CAT, DAN, EVE, FAY,
+    PROJECT,
+};
+use axum::http::{Method, StatusCode};
+use ou_domain_incidents::on_their_way;
+use serde_json::json;
+use uuid::Uuid;
+
+const NO_RULES: &str = "No notification rules found for this user. User should add the rules in User Settings > How to Reach Me.";
+const BOB_HAS_NO_METHOD: &str = "Bob Kahn has no verified notification method, so this page could not be delivered. Ask them to add one in User Settings > Notification Methods.";
+const BY_THE_FALLBACK: &str =
+    "No notification rule configured for Critical; notified via fallback (Email).";
+
+/// Ada has rules for every page. Bob has none and verified no method; Cat has rules for records
+/// of the low severity only; Dan has none, and an address he verified; Fay chose not to be paged
+/// about critical records.
+async fn world() -> TestResult<Option<OnCallWorld>> {
+    let Some(w) = OnCallWorld::new().await? else {
+        return Ok(None);
+    };
+    let critical = format!(
+        r#"("incidentSeverityId" = '{}' OR "alertSeverityId" = '{}')"#,
+        Kind::Incident.severity(Severity::Critical),
+        Kind::Alert.severity(Severity::Critical)
+    );
+    run_sql(
+        &w.pool,
+        format!(
+            r#"DELETE FROM "UserNotificationRule" WHERE "userId" IN ('{BOB}', '{DAN}');
+               DELETE FROM "UserNotificationRule" WHERE "userId" = '{CAT}' AND {critical};
+               UPDATE "UserEmail" SET "isVerified" = false WHERE "userId" = '{BOB}';
+               UPDATE "UserNotificationRule" SET "isOptOut" = true, "userEmailId" = NULL
+               WHERE "userId" = '{FAY}' AND {critical};"#
+        ),
+    )
+    .await?;
+    Ok(Some(w))
+}
+
+/// Has the project fall back on the methods people verified, or not.
+async fn set_fallback(w: &OnCallWorld, is_on: bool) -> TestResult {
+    run_sql(
+        &w.pool,
+        format!(
+            r#"UPDATE "Project" SET "disableOnCallNotificationFallback" = {} WHERE "_id" = '{PROJECT}'"#,
+            !is_on
+        ),
+    )
+    .await
+}
+
+/// Opens a critical record that names `policy`, and waits until all of its pages and of the
+/// emails about them went out.
+async fn open(w: &OnCallWorld, kind: Kind, policy: Uuid) -> TestResult<Uuid> {
+    let record = w.open(kind, Severity::Critical, &[policy]).await?;
+    w.levels_paged().await?;
+    w.settle().await;
+    Ok(record)
+}
+
+/// What a record's kind is called in the middle of a sentence.
+const fn noun(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Incident => "incident",
+        Kind::Alert => "alert",
+        Kind::IncidentEpisode => "incident episode",
+        Kind::AlertEpisode => "alert episode",
+    }
+}
+
+/// Whom each line of the record's runs names, where it stands and what it says.
+async fn lines(w: &OnCallWorld, kind: Kind, record: Uuid) -> TestResult<Vec<[String; 3]>> {
+    let mut lines: Vec<_> = w
+        .lines(kind, record)
+        .await?
+        .into_iter()
+        .map(|line| [line.person.unwrap_or_default(), line.status, line.message])
+        .collect();
+    lines.sort();
+    Ok(lines)
+}
+
+/// Whom each page about the record is for, where it stands and what it says.
+async fn pages(w: &OnCallWorld, kind: Kind, record: Uuid) -> TestResult<Vec<[String; 3]>> {
+    let mut pages: Vec<_> = w
+        .pages(kind, record)
+        .await?
+        .into_iter()
+        .map(|page| [page.person, page.status, page.message])
+        .collect();
+    pages.sort();
+    Ok(pages)
+}
+
+fn say<const N: usize>(rows: [[&str; 3]; N]) -> [[String; 3]; N] {
+    rows.map(|row| row.map(str::to_string))
+}
+
+/// The emails that tell of missing rules, whom each went to and its subject, since the first
+/// `after` emails. Pages go to other addresses.
+fn told(w: &OnCallWorld, after: usize) -> Vec<(String, String)> {
+    let mut told: Vec<_> = w
+        .mail
+        .letters()
+        .into_iter()
+        .skip(after)
+        .filter_map(|mail| {
+            let person = mail.to.strip_suffix("@example.com")?.to_string();
+            Some((person, mail.subject))
+        })
+        .collect();
+    told.sort();
+    told
+}
+
+fn emails<const N: usize>(rows: [(&str, &str); N]) -> [(String, String); N] {
+    rows.map(|(person, subject)| (person.to_string(), subject.to_string()))
+}
+
+/// The line that paged somebody, their page and the feed say the same of each: that they were
+/// reached without a rule and how, that they could not be, or that they chose not to be.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_without_a_rule_says_where_it_went_or_why_nowhere() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    let policy = w
+        .policy("Payments", &[(&[ADA, BOB, CAT, DAN, FAY], 30)])
+        .await?;
+    for kind in Kind::ALL {
+        let noun = noun(kind);
+        let opted_out = format!("You have opted out of notifications for Critical {noun}s.");
+
+        let record = open(&w, kind, policy).await?;
+        let mut notified = w.people_notified(kind, record).await?;
+        notified.sort();
+        assert_eq!(notified, ["Ada", "Cat", "Dan"], "{noun}");
+        assert_eq!(
+            lines(&w, kind, record).await?,
+            say([
+                ["Ada", "Notification Sent", "Alert Sent"],
+                ["Bob", "Error", BOB_HAS_NO_METHOD],
+                ["Cat", "Notification Sent", BY_THE_FALLBACK],
+                ["Dan", "Notification Sent", BY_THE_FALLBACK],
+                ["Fay", "Skipped", &opted_out],
+            ]),
+            "{noun}"
+        );
+        let of_pages = pages(&w, kind, record).await?;
+        let [ada, others @ ..] = of_pages.as_slice() else {
+            return Err("no page".into());
+        };
+        assert_eq!(ada[..2], ["Ada", "Completed"], "{noun}");
+        assert_eq!(
+            others,
+            say([
+                ["Bob", "Error", BOB_HAS_NO_METHOD],
+                ["Cat", "Completed", BY_THE_FALLBACK],
+                ["Dan", "Completed", BY_THE_FALLBACK],
+                ["Fay", "Completed", &opted_out],
+            ]),
+            "{noun}"
+        );
+        let feed = w.feed(kind, record).await?;
+        let feed: Vec<_> = feed.iter().map(|entry| without_links(entry)).collect();
+        for entry in [
+            format!("On-call policy **Payments** could not page **Bob Kahn** at **Level 1 of 1**.\n\n{BOB_HAS_NO_METHOD}"),
+            format!("On-call policy **Payments** is paging **Cat Stevens** via email at **Level 1 of 1**.\n\n{BY_THE_FALLBACK}"),
+            format!("On-call policy **Payments** is paging **Dan Rather** via email at **Level 1 of 1**.\n\n{BY_THE_FALLBACK}"),
+            format!("On-call policy **Payments** did not page **Fay Wray** at **Level 1 of 1**.\n\n{opted_out}"),
+        ] {
+            let times = feed.iter().filter(|said| **said == entry).count();
+            assert_eq!(times, 1, "{noun}: {entry}\n{feed:#?}");
+        }
+
+        // Without the fallback, only their own rules page people.
+        set_fallback(&w, false).await?;
+        let record = open(&w, kind, policy).await?;
+        set_fallback(&w, true).await?;
+        assert_eq!(w.people_notified(kind, record).await?, ["Ada"], "{noun}");
+        let expected = say([
+            ["Bob", "Error", NO_RULES],
+            ["Cat", "Error", NO_RULES],
+            ["Dan", "Error", NO_RULES],
+        ]);
+        assert_eq!(lines(&w, kind, record).await?[1..4], expected, "{noun}");
+        assert_eq!(pages(&w, kind, record).await?[1..4], expected, "{noun}");
+        let feed = w.feed(kind, record).await?.join("\n");
+        assert!(
+            without_links(&feed).contains(&format!(
+                "could not page **Dan Rather** at **Level 1 of 1**.\n\n{NO_RULES}"
+            )),
+            "{noun}: {feed}"
+        );
+    }
+    Ok(())
+}
+
+/// The job that goes on with a page whose start was cut off writes the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_the_job_starts_says_the_same() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    let policy = w.policy("Payments", &[(&[BOB, DAN, FAY], 30)]).await?;
+    let opted_out = "You have opted out of notifications for Critical incidents.";
+    for (is_on, of_bob, of_dan) in [
+        (true, BOB_HAS_NO_METHOD, BY_THE_FALLBACK),
+        (false, NO_RULES, NO_RULES),
+    ] {
+        set_fallback(&w, is_on).await?;
+        let record = open(&w, Kind::Incident, policy).await?;
+        run_sql(
+            &w.pool,
+            format!(
+                r#"UPDATE "UserOnCallLog" SET "status" = 'Executing', "statusMessage" = 'cut off',
+                          "executedNotificationRules" = NULL
+                   WHERE "triggeredByIncidentId" = '{record}';
+                   UPDATE "OnCallDutyPolicyExecutionLogTimeline"
+                   SET "status" = 'Executing', "statusMessage" = 'cut off'
+                   WHERE "triggeredByIncidentId" = '{record}';"#
+            ),
+        )
+        .await?;
+        w.person_page_job(1).await?;
+        let of_dans_line = if is_on { "Notification Sent" } else { "Error" };
+        let of_dans_page = if is_on { "Completed" } else { "Error" };
+        assert_eq!(
+            lines(&w, Kind::Incident, record).await?,
+            say([
+                ["Bob", "Error", of_bob],
+                ["Dan", of_dans_line, of_dan],
+                ["Fay", "Skipped", opted_out],
+            ])
+        );
+        assert_eq!(
+            pages(&w, Kind::Incident, record).await?,
+            say([
+                ["Bob", "Error", of_bob],
+                ["Dan", of_dans_page, of_dan],
+                ["Fay", "Completed", opted_out],
+            ])
+        );
+    }
+    Ok(())
+}
+
+/// A level that reaches nobody, because each of its people opted out or has no way to be
+/// reached, is passed at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_level_of_people_who_cannot_be_reached_is_passed_at_once() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    let policy = w
+        .policy("Payments", &[(&[FAY, BOB], 30), (&[ADA], 30)])
+        .await?;
+    let record = open(&w, Kind::Incident, policy).await?;
+    assert_eq!(w.people_notified(Kind::Incident, record).await?, ["Ada"]);
+    Ok(())
+}
+
+/// Somebody who opted out and has a rule for the same page all the same gets it: a page is not
+/// lost over settings that contradict each other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rule_beside_an_opt_out_pages() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    w.notify(FAY, 0).await?;
+    let policy = w.policy("Payments", &[(&[FAY], 30)]).await?;
+    for kind in Kind::ALL {
+        let record = open(&w, kind, policy).await?;
+        assert_eq!(w.people_notified(kind, record).await?, ["Fay"], "{kind:?}");
+        assert_eq!(
+            lines(&w, kind, record).await?,
+            say([["Fay", "Notification Sent", "Alert Sent"]]),
+            "{kind:?}"
+        );
+    }
+    Ok(())
+}
+
+/// The owners of the policy are told of each person once in a day for each kind of record, and
+/// so is the person; nobody of a person who opted out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn owners_and_the_person_are_told_once_of_a_page_without_a_rule() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    // Whoever may do everything in the project owns it.
+    let leads = w.team("Leads", &[ADA]).await?;
+    // Of the owners of a policy, Eve is no member and Fay has not joined their team.
+    let night = w.team("Night", &[CAT]).await?;
+    w.add_to_team(night, FAY, false).await?;
+    let owned = w
+        .policy("Pay & <b>Go</b>", &[(&[BOB, DAN, FAY], 30)])
+        .await?;
+    let nobodys = w.policy("Nobody's", &[(&[BOB, DAN, FAY], 30)]).await?;
+    run_sql(
+        &w.pool,
+        format!(
+            r#"INSERT INTO "TeamPermission" ("version", "projectId", "teamId", "permission")
+               VALUES (1, '{PROJECT}', '{leads}', 'ProjectOwner');
+               INSERT INTO "OnCallDutyPolicyOwnerTeam" ("version", "projectId", "onCallDutyPolicyId", "teamId")
+               VALUES (1, '{PROJECT}', '{owned}', '{night}');
+               INSERT INTO "OnCallDutyPolicyOwnerUser" ("version", "projectId", "onCallDutyPolicyId", "userId")
+               VALUES (1, '{PROJECT}', '{owned}', '{DAN}'), (1, '{PROJECT}', '{owned}', '{EVE}');"#
+        ),
+    )
+    .await?;
+    const USED: &str = "On-call fallback used in Acme";
+    const NOBODY: &str = "A page in Acme reached nobody";
+    const NO_RULE: &str = "You were paged in Acme without a notification rule";
+    const NOT_REACHED: &str = "A page in Acme could not reach you";
+
+    for (kind, policy, owners) in [
+        (Kind::Incident, owned, &["cat", "dan"][..]),
+        (Kind::Alert, nobodys, &["ada"][..]),
+    ] {
+        let before = w.mail.letters().len();
+        open(&w, kind, policy).await?;
+        let mut expected = emails([("bob", NOT_REACHED), ("dan", NO_RULE)]).to_vec();
+        for owner in owners {
+            expected.extend(emails([(*owner, USED), (*owner, NOBODY)]));
+        }
+        expected.sort();
+        assert_eq!(told(&w, before), expected, "{kind:?}");
+
+        // Not again: neither of another record nor by another policy.
+        let before = w.mail.letters().len();
+        for policy in [owned, nobodys] {
+            open(&w, kind, policy).await?;
+        }
+        assert_eq!(told(&w, before), emails([]), "{kind:?}");
+    }
+
+    // An episode's rules are others than a record's.
+    let before = w.mail.letters().len();
+    open(&w, Kind::AlertEpisode, nobodys).await?;
+    assert_eq!(told(&w, before).len(), 4);
+    Ok(())
+}
+
+/// What the emails say, and where they lead. Names are shown as they are and not as HTML.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_email_about_a_missing_rule_says_who_was_paged_for_what() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    let policy = w.policy("Pay & <b>Go</b>", &[(&[BOB, DAN], 30)]).await?;
+    run_sql(
+        &w.pool,
+        format!(
+            r#"INSERT INTO "OnCallDutyPolicyOwnerUser" ("version", "projectId", "onCallDutyPolicyId", "userId")
+               VALUES (1, '{PROJECT}', '{policy}', '{ADA}')"#
+        ),
+    )
+    .await?;
+    open(&w, Kind::AlertEpisode, policy).await?;
+    let site = format!("https://oneuptime.example.com/dashboard/{PROJECT}");
+    let rules = format!("{site}/user-settings/on-call-rules?type=alert-episodes");
+    let of_policy = format!(
+        r#"On-call policy: <a href="{site}/on-call-duty/policies/{policy}">Pay &amp; &lt;b&gt;Go&lt;/b&gt;</a>"#
+    );
+    let to_do = "Ask them to add a rule for Critical alert episode in User Settings &gt; How to Reach Me, or remove them from the escalation level if they are not meant to be paged for it.";
+    for (person, subject, said) in [
+        (
+            "ada",
+            "On-call fallback used in Acme",
+            &[
+                "Dan Rather (dan@example.com) was paged for a Critical alert episode in Acme, but has no notification rule configured for it.",
+                "The page was delivered on their verified Email as a fallback, so nobody was dropped this time.",
+                &of_policy,
+                to_do,
+            ][..],
+        ),
+        (
+            "ada",
+            "A page in Acme reached nobody",
+            &[
+                "Bob Kahn (bob@example.com) was paged for a Critical alert episode in Acme and the page could not be delivered.",
+                "They have no notification rule for it and no verified notification method to fall back on, so this page reached them on no channel at all.",
+                &of_policy,
+                to_do,
+            ][..],
+        ),
+        (
+            "dan",
+            "You were paged in Acme without a notification rule",
+            &[
+                "You were paged for a Critical alert episode in Acme, but you have no notification rule configured for it. We reached you on your verified Email instead.",
+                &rules,
+            ][..],
+        ),
+        (
+            "bob",
+            "A page in Acme could not reach you",
+            &[
+                "You were paged for a Critical alert episode in Acme and we could not deliver it. You have no notification rule for it and no verified notification method to fall back on, so nothing was sent anywhere.",
+                &rules,
+            ][..],
+        ),
+    ] {
+        let address = format!("{person}@example.com");
+        let letters: Vec<_> = w
+            .mail
+            .letters()
+            .into_iter()
+            .filter(|mail| mail.to == address && mail.subject == subject)
+            .collect();
+        assert_eq!(letters.len(), 1, "{person}: {subject}");
+        for sentence in said {
+            assert!(
+                letters[0].html.contains(sentence),
+                "{person}: {subject}: {sentence}\n{}",
+                letters[0].html
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Whoever sends a test page reads what became of it: nobody is told by email, and its line and
+/// page give the reason.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_test_page_without_a_rule_tells_nobody_by_email() -> TestResult {
+    let w = ou_testkit::or_skip!(world().await?);
+    for (person, name, status, message) in [
+        (DAN, "Dan", "Notification Sent", BY_THE_FALLBACK),
+        (BOB, "Bob", "Error", BOB_HAS_NO_METHOD),
+    ] {
+        let (code, answer) = w
+            .send(
+                person,
+                Method::POST,
+                "/on-call-test-page/page-person",
+                Some(&json!({
+                    "recordKind": "Incident",
+                    "severityId": Kind::Incident.severity(Severity::Critical),
+                })),
+            )
+            .await?;
+        assert_eq!(code, StatusCode::OK, "{name}: {answer}");
+        on_their_way::finish().await;
+        let line: (String, String) = sqlx::query_as(
+            r#"SELECT "status", "statusMessage" FROM "OnCallDutyPolicyExecutionLogTimeline"
+               WHERE "alertSentToUserId" = $1"#,
+        )
+        .bind(person)
+        .fetch_one(&w.pool)
+        .await?;
+        assert_eq!(line, (status.to_string(), message.to_string()), "{name}");
+    }
+    assert_eq!(told(&w, 0), emails([]));
+
+    // A page that is none is still told of afterwards.
+    let policy = w.policy("Payments", &[(&[DAN], 30)]).await?;
+    open(&w, Kind::Incident, policy).await?;
+    assert_eq!(told(&w, 0).len(), 1);
+    Ok(())
+}
