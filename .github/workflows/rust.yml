@@ -213,14 +213,17 @@ jobs:
 
       # The databases of a project that the crates of these two parts read.
       # A test that needs one runs against both
-      # (rust/crates/ou-testkit/src/mysql_database.rs).
+      # (rust/crates/ou-testkit/src/mysql_database.rs). Neither is in UTC: a
+      # person's query counts hours and days in the server's own time zone.
       - name: Start MySQL and MariaDB
         if: matrix.part == 'domain-platform' || matrix.part == 'others'
         run: |
           docker run -d --name ou-test-mysql -p 127.0.0.1:3306:3306 \
-            -e MYSQL_ROOT_PASSWORD=mysql mirror.gcr.io/library/mysql:8.4
+            -e MYSQL_ROOT_PASSWORD=mysql mirror.gcr.io/library/mysql:8.4 \
+            --default-time-zone=+05:30
           docker run -d --name ou-test-mariadb -p 127.0.0.1:3307:3306 \
-            -e MARIADB_ROOT_PASSWORD=mysql mirror.gcr.io/library/mariadb:11.8
+            -e MARIADB_ROOT_PASSWORD=mysql mirror.gcr.io/library/mariadb:11.8 \
+            --default-time-zone=-05:00
           echo "OU_TEST_MYSQL_URLS=mysql://root:mysql@127.0.0.1:3306 mysql://root:mysql@127.0.0.1:3307" >> "$GITHUB_ENV"
 
       # pg_dump, pg_restore and psql, which ou-ops' tests run oneuptime

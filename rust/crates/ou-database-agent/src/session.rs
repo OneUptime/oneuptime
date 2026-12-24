@@ -9,7 +9,11 @@
 //! - MySQL and MariaDB: a read-only session with `lock_wait_timeout` and `MAX_EXECUTION_TIME`
 //!   (MariaDB's `max_statement_time`), and each statement in `START TRANSACTION READ ONLY` ...
 //!   `ROLLBACK`, once the server has taken it for one statement ([`one_mysql_statement`]).
+//!
+//! A person's query counts hours and days as the database's own client does with this login: a
+//! session has the time zone and the other settings that the database gives it.
 
+use crate::check_types::is_query_check_type;
 use crate::rows::{Cell, Row};
 use crate::work::DatabaseAgentEngine;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
@@ -54,6 +58,15 @@ pub enum Param {
     Text(String),
 }
 
+/// Who wrote a statement. On MySQL and MariaDB OneUptime's own run in UTC, which its times are
+/// read as. A person's runs in the time zone the server gives this login, and its times are what
+/// the server writes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Author {
+    OneUptime,
+    Person,
+}
+
 enum Connected {
     Postgres(PgConnection),
     Mysql(MySqlConnection),
@@ -94,13 +107,19 @@ fn whole_seconds(duration: Duration) -> u64 {
     duration.as_secs().max(1)
 }
 
-/// Connects to a MySQL or MariaDB server. One whose TLS cannot be used is reached without it
-/// where nobody asked for TLS, as MySQL's own clients do.
+/// Connects to a MySQL or MariaDB server, as MySQL's own clients do: the session has the time
+/// zone and the SQL mode the server gives this login, and a server whose TLS cannot be used is
+/// reached without it where nobody asked for TLS.
 pub async fn connect_mysql(options: &MySqlConnectOptions) -> Result<MySqlConnection, sqlx::Error> {
+    // The driver would set UTC, and that `||` joins texts.
+    let options = options
+        .clone()
+        .timezone(None)
+        .pipes_as_concat(false)
+        .no_engine_substitution(false);
     match options.connect().await {
         Err(sqlx::Error::Tls(_)) if matches!(options.get_ssl_mode(), MySqlSslMode::Preferred) => {
-            let options = options.clone().ssl_mode(MySqlSslMode::Disabled);
-            options.connect().await
+            options.ssl_mode(MySqlSslMode::Disabled).connect().await
         }
         connected => connected,
     }
@@ -246,6 +265,12 @@ impl ReadOnlySession {
                     "SET SESSION information_schema_stats_expiry = 0",
                 ))
                 .await;
+            // A TIMESTAMP reads as the time of the session's zone, and says nothing of it.
+            connection
+                .execute(sqlx::raw_sql(
+                    "SET @oneuptime_time_zone = @@session.time_zone, time_zone = '+00:00'",
+                ))
+                .await?;
             Ok::<(), sqlx::Error>(())
         };
         if let Err(error) = within(STATEMENT_TIMEOUT, "Setting up the session", setup).await {
@@ -263,8 +288,33 @@ impl ReadOnlySession {
         self.engine
     }
 
-    /// The rows of one statement, run in a read-only transaction of its own.
+    /// The rows of one statement of OneUptime's own, run in a read-only transaction of its own.
     pub async fn rows(&mut self, sql: &str, params: &[Param]) -> Result<Vec<Row>, SessionError> {
+        self.read(Author::OneUptime, sql, params).await
+    }
+
+    /// The rows of a check of this type. A query that a person wrote counts hours and days as the
+    /// database's own client does with this login.
+    pub async fn rows_of_check(
+        &mut self,
+        check_type: &str,
+        sql: &str,
+        params: &[Param],
+    ) -> Result<Vec<Row>, SessionError> {
+        let author = if is_query_check_type(check_type) {
+            Author::Person
+        } else {
+            Author::OneUptime
+        };
+        self.read(author, sql, params).await
+    }
+
+    async fn read(
+        &mut self,
+        author: Author,
+        sql: &str,
+        params: &[Param],
+    ) -> Result<Vec<Row>, SessionError> {
         let Some(connected) = self.connection.as_mut() else {
             return Err(SessionError(
                 "The connection was closed after a statement ran past its time limit.".to_string(),
@@ -277,7 +327,7 @@ impl ReadOnlySession {
                 tokio::time::timeout(limit, postgres_rows(connection, sql, params)).await
             }
             Connected::Mysql(connection) => {
-                tokio::time::timeout(limit, mysql_rows(connection, sql, params)).await
+                tokio::time::timeout(limit, mysql_rows(connection, author, sql, params)).await
             }
         };
         match result {
@@ -342,9 +392,15 @@ async fn postgres_rows(
 
 async fn mysql_rows(
     connection: &mut MySqlConnection,
+    author: Author,
     sql: &str,
     params: &[Param],
 ) -> Result<Vec<Row>, SessionError> {
+    if author == Author::Person {
+        connection
+            .execute(sqlx::raw_sql("SET time_zone = @oneuptime_time_zone"))
+            .await?;
+    }
     connection
         .execute(sqlx::raw_sql("START TRANSACTION READ ONLY"))
         .await?;
@@ -364,7 +420,15 @@ async fn mysql_rows(
     }
     .await;
     let _ = connection.execute(sqlx::raw_sql("ROLLBACK")).await;
-    Ok(read?.iter().map(mysql_row).collect())
+    if author == Author::Person {
+        let in_utc = connection
+            .execute(sqlx::raw_sql("SET time_zone = '+00:00'"))
+            .await;
+        if read.is_ok() {
+            in_utc?;
+        }
+    }
+    Ok(read?.iter().map(|row| mysql_row(row, author)).collect())
 }
 
 /// Converts a `sqlx` PostgreSQL wire row into a Database Agent [`Row`].
@@ -484,17 +548,22 @@ pub fn pg_numeric_text(bytes: &[u8]) -> Option<String> {
     Some(text)
 }
 
-fn mysql_row(row: &MySqlRow) -> Row {
+fn mysql_row(row: &MySqlRow, author: Author) -> Row {
     Row {
         cells: row
             .columns()
             .iter()
             .enumerate()
             .map(|(index, column)| {
-                (
-                    column.name().to_string(),
-                    mysql_cell(row, index, column.type_info().name()),
-                )
+                let cell = match column.type_info().name() {
+                    "DATE" | "DATETIME" | "TIMESTAMP" if author == Author::Person => row
+                        .try_get_unchecked::<Option<String>, _>(index)
+                        .ok()
+                        .flatten()
+                        .map_or(Cell::Null, Cell::Text),
+                    type_name => mysql_cell(row, index, type_name),
+                };
+                (column.name().to_string(), cell)
             })
             .collect(),
     }
@@ -914,6 +983,8 @@ pub(crate) mod fake_mysql {
 mod tests {
     use super::fake_mysql::*;
     use super::*;
+    use crate::check_types::{CUSTOM_SQL, FAILING_ROWS, ROW_COUNT};
+    use crate::rows::read_freshness_age;
     use crate::statements::READ_AS_MYSQL;
     use ou_testkit::TestMySqlDatabase;
     use std::str::FromStr;
@@ -1107,6 +1178,14 @@ mod tests {
             assert_eq!(r.get("bin_col"), &Cell::Bytes(vec![0xff, 0xfe]));
             assert_eq!(r.get("nil_col"), &Cell::Null);
         }
+        // A person reads a time as the server writes it.
+        let sql = "SELECT /* SELECT_ALL_TYPES */ 1";
+        let rows = session.rows_of_check(FAILING_ROWS, sql, &[]).await?;
+        let written = |name: &str| rows[0].get(name).as_text().unwrap_or_default();
+        assert_eq!(written("dt_col"), "2026-06-15 10:20:30");
+        assert_eq!(written("d_col"), "2026-06-15");
+        assert_eq!(rows[0].get("f32_col"), &Cell::Float(1.5));
+        assert_eq!(rows[0].get("nil_col"), &Cell::Null);
         session.close().await;
 
         // Setup failure closes connection cleanly and returns SessionError.
@@ -1159,14 +1238,15 @@ mod tests {
         })
         .await?;
         let mut session = session_at(port).await?;
-        let mut sent_for = async |sql: &str| {
+        let mut sent_for_check = async |check_type: &str, sql: &str| {
             if let Ok(mut seen) = seen.lock() {
                 seen.clear();
             }
-            let rows = session.rows(sql, &[]).await;
+            let rows = session.rows_of_check(check_type, sql, &[]).await;
             let sent = seen.lock().map_or_else(|_| Vec::new(), |seen| seen.clone());
             (rows.map(|rows| rows.len()).map_err(|error| error.0), sent)
         };
+        let mut sent_for = async |sql: &str| sent_for_check(ROW_COUNT, sql).await;
         let begin = "START TRANSACTION READ ONLY";
 
         // The server reads the text as a statement to prepare, and then runs the same text.
@@ -1211,6 +1291,18 @@ mod tests {
             Err("not supported yet".to_string())
         );
         assert_eq!(sent_for("SHOW WARNINGS").await.1.len(), 4);
+        // A person's query has the time zone the server gives the login. What comes after it has
+        // UTC again, however it went.
+        for (check_type, sql, runs) in [
+            (CUSTOM_SQL, one, vec![one, one]),
+            (FAILING_ROWS, one, vec![one, one]),
+            (CUSTOM_SQL, two, vec![two]),
+        ] {
+            let begun = ["SET time_zone = @oneuptime_time_zone", begin];
+            let ended = ["ROLLBACK", "SET time_zone = '+00:00'"];
+            let expected = [&begun[..], &runs, &ended].concat();
+            assert_eq!(sent_for_check(check_type, sql).await.1, expected, "{sql}");
+        }
         session.close().await;
         Ok(())
     }
@@ -1277,6 +1369,38 @@ mod tests {
             }
             session.close().await;
             assert_eq!(database.number("SELECT COUNT(*) FROM orders").await?, 2);
+        }
+        Ok(())
+    }
+
+    /// On a server with a time zone of its own a person's query reads what MySQL's own client
+    /// does with the login, and OneUptime's own statements read a moment as the one it was.
+    #[tokio::test]
+    async fn a_real_server_counts_minutes_in_its_own_time_zone() -> TestResult {
+        for database in TestMySqlDatabase::on_each_server().await? {
+            database.cancel_orders().await?;
+            let options = MySqlConnectOptions::from_str(database.url())?;
+            let mut session =
+                ReadOnlySession::open_mysql(options, None, SessionError::from).await?;
+            let mut read = async |check_type: &str, sql: &str| {
+                let rows = session.rows_of_check(check_type, sql, &[]).await?;
+                let first = rows.first().and_then(|row| row.cells.first());
+                Ok::<_, SessionError>(first.map_or(Cell::Null, |(_, cell)| cell.clone()))
+            };
+            let cancelled = TestMySqlDatabase::CANCELLED_ORDERS;
+            assert_eq!(database.number(cancelled).await?, 1);
+            assert_eq!(read(CUSTOM_SQL, cancelled).await?, Cell::Int(1));
+            // `||` is "or" as long as the server's SQL mode does not say that it joins texts.
+            assert_eq!(read(CUSTOM_SQL, "SELECT 1 || 0").await?, Cell::Int(1));
+
+            let newest = "SELECT MAX(noted_at) AS value FROM orders";
+            let moment = read(ROW_COUNT, newest).await?;
+            let age = read_freshness_age(&moment, Utc::now()).ok_or("no moment")?;
+            assert!((60..600).contains(&age), "{age}");
+            let text = "SELECT CAST(MAX(noted_at) AS CHAR) AS value FROM orders";
+            let as_written = read(CUSTOM_SQL, text).await?;
+            assert_eq!(read(CUSTOM_SQL, newest).await?, as_written);
+            session.close().await;
         }
         Ok(())
     }

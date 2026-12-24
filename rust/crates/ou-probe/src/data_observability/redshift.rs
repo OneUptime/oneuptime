@@ -2,6 +2,7 @@
 
 use super::egress::resolve_and_pin_host;
 use super::*;
+use ou_database_agent::statements::REDSHIFT_BEGIN_IN_UTC;
 use ou_http_kit::SsrfPolicy;
 
 // ============================================================================
@@ -11,14 +12,35 @@ use ou_http_kit::SsrfPolicy;
 pub(super) const REDSHIFT_SCHEMA_FILTER: &str =
     "NOT IN ('pg_catalog', 'information_schema', 'pg_internal', 'pg_automv', 'catalog_history')";
 
+/// The rows of a statement of OneUptime's own.
 pub(super) async fn redshift_rows(
+    conn: &mut PgConnection,
+    sql: &str,
+    params: &[Param],
+) -> Result<Vec<Row>, SessionError> {
+    rows_after(REDSHIFT_BEGIN_IN_UTC, conn, sql, params).await
+}
+
+/// The rows of a check. A person's query counts hours and days as the database's own client does
+/// with this login.
+pub(super) async fn redshift_rows_of_check(
+    conn: &mut PgConnection,
+    sql: &str,
+    params: &[String],
+) -> Result<Vec<Row>, SessionError> {
+    let params: Vec<Param> = params.iter().cloned().map(Param::Text).collect();
+    rows_after("BEGIN READ ONLY", conn, sql, &params).await
+}
+
+async fn rows_after(
+    begin: &'static str,
     conn: &mut PgConnection,
     sql: &str,
     params: &[Param],
 ) -> Result<Vec<Row>, SessionError> {
     let limit = STATEMENT_TIMEOUT + Duration::from_secs(5);
     let fut = async {
-        conn.execute(sqlx::raw_sql("BEGIN READ ONLY")).await?;
+        conn.execute(sqlx::raw_sql(begin)).await?;
         let mut query = sqlx::query(AssertSqlSafe(sql.to_string())).persistent(false);
         for param in params {
             query = match param {
@@ -365,8 +387,7 @@ async fn run_redshift_checks_and_freshness(
     let mut extra_warnings = Vec::new();
     let mut check_results = Vec::new();
     for check in &work.checks {
-        let params: Vec<Param> = check.params.iter().cloned().map(Param::Text).collect();
-        match redshift_rows(conn, &check.sql, &params).await {
+        match redshift_rows_of_check(conn, &check.sql, &check.params).await {
             Ok(rows) => {
                 let values: Vec<DataCheckSegmentValue> =
                     read_check_rows(&check.check_type, check.is_segmented, &rows)
@@ -377,9 +398,7 @@ async fn run_redshift_checks_and_freshness(
                     None => None,
                     Some(sample) => {
                         if values.iter().any(|v| v.value > 0.0) {
-                            let s_params: Vec<Param> =
-                                sample.params.iter().cloned().map(Param::Text).collect();
-                            match redshift_rows(conn, &sample.sql, &s_params).await {
+                            match redshift_rows_of_check(conn, &sample.sql, &sample.params).await {
                                 Ok(sample_rows) => {
                                     Some(mask_failing_rows(&sample_rows, &sample.masked_columns))
                                 }
