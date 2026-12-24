@@ -29,6 +29,7 @@ use ou_model_hooks::resource_feeds::write_discovered_line_in;
 use ou_model_hooks::resource_rules::{
     apply_rules_to_discovered_resource, queue_rules_of_discovered_resource,
 };
+use ou_model_hooks::runbook_step_ids::write_step_ids_of_a_run;
 use ou_model_hooks::runner::is_kubernetes_agent_runner_row;
 use ou_model_hooks::DashboardUrl;
 use ou_security::RateLimitStore;
@@ -700,6 +701,7 @@ impl PgRunbookStore {
             Some(Value::Array(mut states)) => {
                 // What was no object in the runbook was no step there, nor is it one here.
                 states.retain(|state| state.get("step").is_some_and(Value::is_object));
+                write_step_ids_of_a_run(&mut states);
                 serde_json::from_value(Value::Array(states)).map_err(|err| {
                     tracing::error!(
                         execution_id = %exec_id,
