@@ -83,6 +83,8 @@ pub enum SloStatus {
     /// Error budget exhausted (`<= 0%`).
     #[serde(rename = "Budget Exhausted")]
     BudgetExhausted,
+    /// Set up right, and not measured yet: nothing has checked its monitors so far.
+    Waiting,
     /// Missing configuration or monitors.
     Misconfigured,
     /// Evaluation paused.

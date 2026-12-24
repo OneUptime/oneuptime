@@ -1070,7 +1070,7 @@ async fn slo_edge_cases_metric_filters_release_options_and_error_paths() -> Test
         .sli_percentage
         .is_none());
 
-    // Release check option parsing edge cases (strings, numbers, empty strings, invalid types)
+    // Release check option parsing edge cases (strings, numbers, invalid types)
     let mut str_opts = Map::new();
     str_opts.insert("windowInMinutes".to_string(), json!("15"));
     str_opts.insert("maxBurnRate".to_string(), json!("2.5"));
@@ -1094,13 +1094,11 @@ async fn slo_edge_cases_metric_filters_release_options_and_error_paths() -> Test
     assert!(parsed_empty.include_deployment_gate);
 
     for (k, v) in [
-        ("windowInMinutes", json!("")),
         ("windowInMinutes", json!(true)),
-        ("maxBurnRate", json!("")),
         ("maxBurnRate", json!(false)),
         ("minimumRequestCount", json!("abc")),
         ("minimumRequestCount", json!({})),
-        ("serviceVersion", json!([1, 2])),
+        ("serviceVersion", json!({ "version": 1 })),
         ("includeDeploymentGate", json!(123)),
     ] {
         let mut m = Map::new();

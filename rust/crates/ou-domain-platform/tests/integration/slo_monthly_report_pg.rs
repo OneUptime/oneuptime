@@ -26,6 +26,26 @@ const NOW: &str = "2046-03-15T12:00:00Z";
 
 /// Leaves an SLO as it was made.
 const KEEP: &str = r#"UPDATE "ServiceLevelObjective" SET "version" = 1 WHERE "_id" = $1"#;
+/// Gives an SLO its first monitor, which nothing has checked yet.
+const FIRST_MONITOR: &str = r#"
+    WITH slo AS (
+        UPDATE "ServiceLevelObjective" SET "sloStatus" = 'Waiting' WHERE "_id" = $1
+        RETURNING "_id", "projectId"
+    ), status AS (
+        INSERT INTO "MonitorStatus" (
+            "version", "projectId", "name", "slug", "color", "isOperationalState", "priority"
+        )
+        SELECT 1, "projectId", 'Operational', 'operational', '#22c55e', true, 1 FROM slo
+        RETURNING "_id", "projectId"
+    ), monitor AS (
+        INSERT INTO "Monitor" (
+            "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId"
+        )
+        SELECT 1, "projectId", 'Checkout page', 'checkout-page', 'Website', "_id" FROM status
+        RETURNING "_id"
+    )
+    INSERT INTO "ServiceLevelObjectiveMonitor" ("serviceLevelObjectiveId", "monitorId")
+    SELECT slo."_id", monitor."_id" FROM slo, monitor"#;
 /// A target OneUptime has not taken since it checks them.
 const TARGET_100: &str =
     r#"UPDATE "ServiceLevelObjective" SET "targetPercentage" = 100 WHERE "_id" = $1"#;
@@ -333,35 +353,46 @@ async fn a_report_whose_counts_cannot_be_read_is_refused() -> TestResult {
 async fn an_slo_with_nothing_to_report_on_says_why() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let desk = Desk::open(pool, away()?).await?;
-    // Its SLI type, whether it has a service, what else is set, the unit, and what is said.
+    // Its SLI type, whether it has a service, what else is set, the unit, and what is said: by
+    // the report, and by a release check of the same SLO.
     let cases = [
         ("Monitor Uptime", false, KEEP, "Seconds", "NoMonitors",
-            "No monitors are attached to this SLO, so there is nothing to report. Attach monitors, or add a monitor rule, first."),
+            "No monitors are attached to this SLO, so there is nothing to report. Attach monitors, or add a monitor rule, first.",
+            "No monitors are attached to this SLO, so there is nothing to check. Attach monitors, or add a monitor rule, first."),
         ("Request Success", false, KEEP, "Requests", "NoServices",
-            "This SLO measures requests, but no services are chosen, so there is nothing to report. Choose the services whose requests it measures first."),
+            "This SLO measures requests, but no services are chosen, so there is nothing to report. Choose the services whose requests it measures first.",
+            "This SLO measures requests, but no services are chosen, so there are no requests to check. Choose the services whose requests it measures first."),
         ("Request Latency", false, KEEP, "Requests", "NoServices",
-            "This SLO measures requests, but no services are chosen, so there is nothing to report. Choose the services whose requests it measures first."),
+            "This SLO measures requests, but no services are chosen, so there is nothing to report. Choose the services whose requests it measures first.",
+            "This SLO measures requests, but no services are chosen, so there are no requests to check. Choose the services whose requests it measures first."),
         ("Metric", false, KEEP, "Events", "NoServicesForMetric",
-            "This SLO measures a metric, but no services are chosen, so there is nothing to report. Choose the services whose metric it measures first."),
+            "This SLO measures a metric, but no services are chosen, so there is nothing to report. Choose the services whose metric it measures first.",
+            "This SLO measures a metric, but no services are chosen, so there are no events to check. Choose the services whose metric it measures first."),
         ("Metric", true, KEEP, "Events", "NoMetric",
-            "This Metric SLO has no metric it can count, so there is nothing to report. Choose its metric, and how its good events are told apart, first."),
+            "This Metric SLO has no metric it can count, so there is nothing to report. Choose its metric, and how its good events are told apart, first.",
+            "Choose the metric this SLO counts, such as http.server.request.duration."),
         ("Metric", true,
             r#"UPDATE "ServiceLevelObjective"
                SET "metricQueryConfig" = '{"metricName": "http.server.requests", "kind": "Counter"}'
                WHERE "_id" = $1"#,
             "Events", "NoMetric",
-            "This Metric SLO has no metric it can count, so there is nothing to report. Choose its metric, and how its good events are told apart, first."),
+            "This Metric SLO has no metric it can count, so there is nothing to report. Choose its metric, and how its good events are told apart, first.",
+            "Say which of the counter's events are good, such as @http.response.status_code:<500."),
         ("Request Latency", true, KEEP, "Requests", "NoLatencyThreshold",
-            "This Request Latency SLO has no latency threshold, so no request can be counted as fast enough. Set its latency threshold first."),
+            "This Request Latency SLO has no latency threshold, so no request can be counted as fast enough. Set its latency threshold first.",
+            "This Request Latency SLO has no latency threshold, so no request can be checked as fast enough. Set its latency threshold first."),
         ("Queue Depth", true, KEEP, "Seconds", "NotMeasured",
-            "OneUptime does not measure this SLO's SLI type, so there is nothing to report. Choose Monitor Uptime, Request Success, Request Latency or Metric."),
+            "OneUptime does not measure this SLO's SLI type, so there is nothing to report. Choose Monitor Uptime, Request Success, Request Latency or Metric.",
+            "This SLO's SLI type is not one OneUptime measures, so there is nothing to check. Choose Monitor Uptime, Request Success, Request Latency or Metric."),
         ("Request Success", true, TARGET_100, "Requests", "TargetOutOfRange",
-            "This SLO's target is outside the valid range - it must be greater than 0 and below 100 - so no month can be judged against it. Set a target such as 99.9 first."),
+            "This SLO's target is outside the valid range - it must be greater than 0 and below 100 - so no month can be judged against it. Set a target such as 99.9 first.",
+            "This SLO's target is outside the valid range - it must be greater than 0 and below 100 - so its burn rate cannot be measured. Set a target such as 99.9 first."),
         // The first thing missing is the one said.
         ("Request Success", false, TARGET_100, "Requests", "NoServices",
-            "This SLO measures requests, but no services are chosen, so there is nothing to report. Choose the services whose requests it measures first."),
+            "This SLO measures requests, but no services are chosen, so there is nothing to report. Choose the services whose requests it measures first.",
+            "This SLO measures requests, but no services are chosen, so there are no requests to check. Choose the services whose requests it measures first."),
     ];
-    for (sli_type, has_service, setup, unit, reason, message) in cases {
+    for (sli_type, has_service, setup, unit, reason, message, refusal) in cases {
         let slo = desk.slo(sli_type).await?;
         if has_service {
             desk.add_service(slo).await?;
@@ -381,14 +412,34 @@ async fn an_slo_with_nothing_to_report_on_says_why() -> TestResult {
             "unavailableReason": reason,
             "unavailableMessage": message,
         });
-        if setup == TARGET_100 {
-            // No month can be judged against it. A release check of the same SLO is refused.
-            let refused = desk.ask(slo, "release-check").await?;
-            assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{sli_type}");
-        } else {
+        // No month can be judged against a target that is not one.
+        if setup != TARGET_100 {
             expected["targetPercentage"] = json!(99.0);
         }
         assert_eq!(desk.report(slo).await?, expected, "{sli_type}");
+
+        let refused = desk.ask(slo, "release-check").await?;
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{sli_type}");
+        assert_eq!(refused.json()?["message"], refusal);
     }
+    Ok(())
+}
+
+/// An SLO is waiting, and not healthy, until something has checked its first monitor.
+#[tokio::test]
+async fn a_release_check_says_that_an_slo_waits_for_its_first_check() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let desk = Desk::open(pool, away()?).await?;
+    let slo = desk.slo("Monitor Uptime").await?;
+    desk.run(FIRST_MONITOR, slo).await?;
+    let answer = desk.ask(slo, "release-check").await?;
+    assert_eq!(answer.status, StatusCode::OK);
+    let answer = answer.json()?;
+    assert_eq!(answer["sloStatus"], "Waiting");
+    assert_eq!(answer["verdict"], "NotEnoughData");
+    assert_eq!(
+        answer["reason"],
+        "This SLO's monitors recorded no status in the last 10 minutes, so there is nothing to judge."
+    );
     Ok(())
 }
