@@ -6,7 +6,7 @@
 use super::{CreateBy, DbError, HookContext, ModelHooks, OnCreate, OnUpdate, PgRow, UpdateBy};
 use crate::insights_api::LLM_CONNECTION_PROVIDER_REFUSED_MESSAGE;
 use crate::llm_connections::{
-    merge_secrets, validate_settings, with_defaults, Settings, TestedProvider,
+    changed_settings, validate_settings, with_defaults, Settings, TestedProvider,
 };
 use async_trait::async_trait;
 use ou_model_hooks::connections::{find_caller_owned_connection_for_update, name_connection};
@@ -62,16 +62,16 @@ fn changed_connection(stored: &PgRow, sent: &PgRow) -> Result<(Settings, bool), 
     let stored_config = read(stored, "config", "Settings")?;
     let stored_secrets = read(stored, "secrets", "Credentials")?;
     let config = match sent.get("config") {
-        Some(_) => read(sent, "config", "Settings")?,
-        None => stored_config.clone(),
+        Some(_) => Some(read(sent, "config", "Settings")?),
+        None => None,
     };
-    let secrets = merge_secrets(
+    let given = read(sent, "secrets", "Credentials")?;
+    let settings = changed_settings(
         provider,
-        &stored_secrets,
-        &read(sent, "secrets", "Credentials")?,
+        (&stored_config, &stored_secrets),
+        (config, &given),
     )
     .map_err(DbError::BadData)?;
-    let settings = validate_settings(provider, config, secrets, true).map_err(DbError::BadData)?;
     let is_another = with_defaults(provider, stored_config) != settings.config
         || stored_secrets != settings.secrets;
     Ok((settings, is_another))

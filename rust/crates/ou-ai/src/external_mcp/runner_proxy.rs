@@ -25,7 +25,7 @@ use super::tool::{read_mcp_tool_description, read_text, McpToolList};
 
 /// Where a server's Runner proxy settings are kept, beside its headers
 /// (`MCP_RUNNER_PROXY_METADATA_KEY`).
-pub const RUNNER_PROXY_METADATA_KEY: &str = "_oneuptimeRunnerProxy";
+pub const RUNNER_PROXY_METADATA_KEY: &str = ou_model_hooks::saved_credentials::RUNNER_PROXY_KEY;
 /// The proxy protocol's version (`MCP_PROXY_PROTOCOL_VERSION`).
 const MCP_PROXY_PROTOCOL_VERSION: f64 = 1.0;
 /// A proxied operation's timeout: its default and range (`*_MCP_PROXY_TIMEOUT_MS`).
