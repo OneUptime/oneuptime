@@ -663,7 +663,8 @@ async fn request_approval(
                     "decided-at": iso_string(step.now),
                     "plan-fingerprint": "",
                     "notified-channels": [],
-                }),
+                })
+                .into(),
                 execute_port: "rejected".to_string(),
                 execute_port_reason: Some(message),
                 suspend_for_ms: None,
@@ -712,7 +713,8 @@ async fn decide(
                 "decided-at": iso_string(step.now),
                 "plan-fingerprint": "",
                 "notified-channels": [],
-            }),
+            })
+            .into(),
             execute_port: "timed-out".to_string(),
             execute_port_reason: Some(GONE_ON_RESUME_REASON.to_string()),
             suspend_for_ms: None,
@@ -747,7 +749,7 @@ fn route(
     let decided = |port: &str, reason: String, logs: &mut Vec<String>| {
         logs.push(reason.clone());
         ComponentRunOutcome {
-            return_values: return_values(record),
+            return_values: return_values(record).into(),
             execute_port: port.to_string(),
             execute_port_reason: Some(reason),
             suspend_for_ms: None,
@@ -789,7 +791,7 @@ fn route(
                 remaining_ms.div_ceil(1_000)
             ));
             ComponentRunOutcome {
-                return_values: return_values(record),
+                return_values: return_values(record).into(),
                 // Node takes no port while it waits.
                 execute_port: String::new(),
                 execute_port_reason: None,
@@ -1000,7 +1002,7 @@ async fn make_request(
         .await
         .map_err(|error| error.to_string())?;
 
-    if let Some(raw) = args.get("notify-channels").filter(|raw| js::is_truthy(raw)) {
+    if let Some(raw) = args.get("notify-channels").filter(js::is_truthy) {
         notify(raw, &mut record, step, logs).await?;
     }
 
@@ -1012,7 +1014,7 @@ async fn make_request(
         record.plan_fingerprint
     ));
     Ok(ComponentRunOutcome {
-        return_values: return_values(&record),
+        return_values: return_values(&record).into(),
         execute_port: String::new(),
         execute_port_reason: None,
         suspend_for_ms: Some(timeout_ms.max(1_000.0) as u64),
@@ -1770,7 +1772,7 @@ mod tests {
             let store = ApprovalStore::default();
             let (outcome, _) = run_node(&settings(json!({})), node_id, &store, &notifier, 0).await;
             let approval_id = format!("{LOG}:{approval_id}");
-            assert_eq!(outcome.return_values["approval-id"], approval_id);
+            assert_eq!(outcome.return_values["approval-id"], approval_id.as_str());
             assert_eq!(outcome.return_values["plan-fingerprint"], fingerprint);
             let record = store.get(PROJECT, &approval_id).await.ok().flatten();
             assert_eq!(

@@ -987,7 +987,7 @@ async fn run_workflow_once(
         .execute(ExecuteWorkflowRequest {
             workflow_id: wf_id.to_string(),
             workflow_log_id: None,
-            data: json!({}),
+            data: json!({}).into(),
             is_test_run: false,
             is_dry_run: false,
             call_chain: Vec::new(),
@@ -1527,7 +1527,7 @@ async fn base_model_triggers_find_and_incident_template_load_relations_with_rbac
         .execute(ExecuteWorkflowRequest {
             workflow_id: trig_wf_id,
             workflow_log_id: None,
-            data: json!({ "_id": inc_id }),
+            data: json!({ "_id": inc_id }).into(),
             is_test_run: false,
             is_dry_run: false,
             call_chain: Vec::new(),

@@ -251,7 +251,7 @@ fn waiting_with(state: Value) -> WorkflowLogRecord {
         workflow_status: WorkflowStatus::Waiting,
         logs: "Before the wait.".to_string(),
         step_trace: Vec::new(),
-        trigger_values: json!({}),
+        trigger_values: json!({}).into(),
         resume_data: Some(state),
         resume_at: Some(now),
         created_at: now,
@@ -428,7 +428,7 @@ async fn a_failure_before_the_wait_still_ends_the_run_as_failed() -> TestResult 
     // What this server saves is what Node saved.
     let (engine, _) = after_a_wait();
     let mut run = wake(WORKFLOW, RUN)?;
-    run.data = json!({ "who": "Ada" });
+    run.data = json!({ "who": "Ada" }).into();
     let waiting = engine.execute(run).await?;
     let mut saved = waiting.resume_data.ok_or("nothing to go on with")?;
     let mut executed: Vec<String> = serde_json::from_value(saved["executedComponents"].take())?;

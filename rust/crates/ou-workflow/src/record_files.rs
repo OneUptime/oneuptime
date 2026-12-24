@@ -210,7 +210,7 @@ pub(crate) async fn run_get_attachments_from_record(
 
 fn error_outcome(reason: String) -> ComponentRunOutcome {
     ComponentRunOutcome {
-        return_values: json!({ "error": reason }),
+        return_values: json!({ "error": reason }).into(),
         execute_port: "error".to_string(),
         execute_port_reason: Some(reason),
         suspend_for_ms: None,

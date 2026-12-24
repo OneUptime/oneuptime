@@ -27,7 +27,7 @@ async fn eval_with_args(code: &str, args: Value) -> SandboxResult {
         .run_code(
             code,
             SandboxOptions {
-                args,
+                args: args.into(),
                 script_timeout_ms: 5_000,
                 ..SandboxOptions::default()
             },

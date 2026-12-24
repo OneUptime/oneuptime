@@ -37,6 +37,7 @@ use base64::Engine as _;
 use chrono::{Duration as ChronoDuration, TimeZone, Utc};
 use http_body_util::BodyExt;
 use ou_cache::LocalCacheBackend;
+use ou_config::js_json::{JsObject, JsValue};
 use ou_config::EnvSource;
 use ou_http_kit::SsrfPolicy;
 use ou_jobs::EnqueueJob;
@@ -108,7 +109,7 @@ fn exec_req(workflow_id: String) -> ExecuteWorkflowRequest {
     ExecuteWorkflowRequest {
         workflow_id,
         workflow_log_id: None,
-        data: json!({}),
+        data: json!({}).into(),
         is_test_run: false,
         is_dry_run: false,
         call_chain: Vec::new(),
@@ -138,7 +139,7 @@ fn log_record(
         workflow_status: status,
         logs: String::new(),
         step_trace: Vec::new(),
-        trigger_values: json!({}),
+        trigger_values: json!({}).into(),
         resume_data: resume_at.map(|_| json!({})),
         resume_at,
         created_at,
@@ -646,7 +647,7 @@ async fn every_static_component_in_registry_is_implemented_by_live_backend() -> 
     struct NoChild;
     #[async_trait]
     impl ou_workflow::ChildWorkflowInvoker for NoChild {
-        async fn invoke_child(&self, _: &str, _: Value) -> Result<(), WorkflowError> {
+        async fn invoke_child(&self, _: &str, _: JsValue) -> Result<(), WorkflowError> {
             Ok(())
         }
     }
@@ -679,13 +680,13 @@ async fn every_static_component_in_registry_is_implemented_by_live_backend() -> 
             child_invoker: Arc::new(NoChild),
             logs: &mut logs,
         };
-        let result = registry.execute(&desc.id, &Map::new(), &mut ctx).await;
+        let result = registry.execute(&desc.id, &JsObject::new(), &mut ctx).await;
         match result {
             Ok(outcome) => {
                 let err_text = outcome
                     .return_values
                     .get("error")
-                    .and_then(Value::as_str)
+                    .and_then(JsValue::as_str)
                     .unwrap_or("");
                 assert!(
                     !err_text.contains("is not supported by LiveIntegrationBackend"),

@@ -3380,6 +3380,7 @@ dependencies = [
 name = "ou-config"
 version = "18.8.0"
 dependencies = [
+ "indexmap",
  "serde",
  "serde_json",
  "thiserror",
@@ -4858,6 +4859,7 @@ dependencies = [
  "ou-schema-ir",
  "ou-security",
  "ou-sqlx",
+ "ou-wire",
  "ou-workers",
  "parking_lot",
  "percent-encoding",

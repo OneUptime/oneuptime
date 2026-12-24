@@ -103,7 +103,7 @@ fn started_by_hand() -> ExecuteWorkflowRequest {
     ExecuteWorkflowRequest {
         workflow_id: "wf-outbound".to_string(),
         workflow_log_id: None,
-        data: json!({}),
+        data: json!({}).into(),
         is_test_run: false,
         is_dry_run: false,
         call_chain: vec![],
