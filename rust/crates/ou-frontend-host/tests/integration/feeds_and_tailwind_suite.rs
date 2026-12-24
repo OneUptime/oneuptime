@@ -1589,29 +1589,36 @@ async fn pg_resolver_end_to_end_rss_maintenance_ics_and_llms_txt() -> TestResult
             .await?;
     }
 
-    // Episode grouping inc_grouped
-    let ep_id = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "IncidentEpisode" ("_id", "version", "projectId", "title", "description",
-             "currentIncidentStateId", "isVisibleOnStatusPage", "isPrivate", "declaredAt")
-           VALUES ($1, 1, $2, 'Database Cluster Degradation', 'Investigating cluster load', $3, true, false, $4)"#,
-    )
-    .bind(ep_id)
-    .bind(project_id)
-    .bind(inc_state_open)
-    .bind(now - Duration::hours(2))
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "IncidentEpisodeMember" ("_id", "version", "projectId", "incidentEpisodeId", "incidentId")
-           VALUES ($1, 1, $2, $3, $4)"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project_id)
-    .bind(ep_id)
-    .bind(inc_grouped)
-    .execute(&pool)
-    .await?;
+    // One episode for each of these; the feed names those with an incident that the page shows.
+    for (title, incident) in [
+        ("Database Cluster Degradation", inc_grouped),
+        ("Blips Of The Day", inc_hidden),
+        ("Private incident on Core API", inc_private),
+    ] {
+        let ep_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "IncidentEpisode" ("_id", "version", "projectId", "title", "description",
+                 "currentIncidentStateId", "isVisibleOnStatusPage", "isPrivate", "declaredAt")
+               VALUES ($1, 1, $2, $5, 'Investigating cluster load', $3, true, false, $4)"#,
+        )
+        .bind(ep_id)
+        .bind(project_id)
+        .bind(inc_state_open)
+        .bind(now - Duration::hours(2))
+        .bind(title)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "IncidentEpisodeMember" ("_id", "version", "projectId", "incidentEpisodeId", "incidentId")
+               VALUES ($1, 1, $2, $3, $4)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(ep_id)
+        .bind(incident)
+        .execute(&pool)
+        .await?;
+    }
 
     // Announcements: 1 published now, 1 scheduled for tomorrow (must be excluded!).
     let ann_live = Uuid::new_v4();
@@ -1815,6 +1822,8 @@ async fn pg_resolver_end_to_end_rss_maintenance_ics_and_llms_txt() -> TestResult
     assert!(!rss_xml.contains("<title>Incident: Primary DB Spike</title>"));
     assert!(!rss_xml.contains("Hidden Internal Blip"));
     assert!(!rss_xml.contains("Private Security Review"));
+    assert!(!rss_xml.contains("Blips Of The Day"));
+    assert!(!rss_xml.contains("Private incident on Core API"));
     assert!(rss_xml.contains("Announcement: Scheduled Security Audit"));
     assert!(!rss_xml.contains("Embargoed Future Announcement"));
     assert!(rss_xml.contains("Scheduled Maintenance: Upcoming Storage Maintenance"));

@@ -443,7 +443,7 @@ async fn a_record_opens_an_episode_that_later_ones_join_inside_the_window() -> T
     Ok(())
 }
 
-async fn a_private_record_opens_an_episode_named_by_its_number() -> TestResult {
+async fn a_private_record_opens_an_episode_that_says_none_of_its_words() -> TestResult {
     let (domain, store, ..) = seeded(false).await?;
     let t0 = at(2026, 5, 1, 9, 0)?;
     let mut private = record(A1, "Secret thing 1", t0);
@@ -457,13 +457,39 @@ async fn a_private_record_opens_an_episode_named_by_its_number() -> TestResult {
         .get_episode(EpisodeKind::Alert, &created_episode(&outcome)?)
         .await?
         .ok_or("episode")?;
-    assert_eq!(ep.title, "Episode AE-1");
+    // Named after its rule, as the record has no monitor.
+    assert_eq!((ep.title.as_str(), ep.description), ("Rule 1", None));
     assert_eq!(
         ep.grouping_key,
         Some(format!(
             "rule:{R}|{}",
             Key::get_hashed_title_part(SECRET, PROJ, "Secret thing 1")
         ))
+    );
+    Ok(())
+}
+
+#[test]
+fn a_template_says_of_a_private_record_only_that_it_is_private() -> TestResult {
+    let mut private = record(I1, "Secret thing 1", at(2026, 5, 1, 9, 0)?);
+    private.is_private = true;
+    private.description = Some("Between us".to_string());
+    private.severity_name = Some("Critical".to_string());
+    private.monitor_name = Some("API Health".to_string());
+    assert_eq!(
+        EpisodeTemplateVariables::prepare_template(
+            "[{{incidentSeverity}}] {{monitorName}}: {{incidentTitle}} - {{incidentDescription}}",
+            &private,
+        ),
+        "[Critical] API Health: Private incident - Private incident"
+    );
+    private.kind = EpisodeKind::Alert;
+    assert_eq!(
+        EpisodeTemplateVariables::prepare_template(
+            "{{alertTitle}} - {{alertDescription}} ({{alertCount}})",
+            &private,
+        ),
+        "Private alert - Private alert ({{alertCount}})"
     );
     Ok(())
 }
@@ -916,7 +942,7 @@ fn episode_template_variables_interpolate_literally_and_truncate_to_500_chars() 
 ou_domain_incidents::twin_tests!(
     a_record_no_rule_matches_is_left_alone,
     a_record_opens_an_episode_that_later_ones_join_inside_the_window,
-    a_private_record_opens_an_episode_named_by_its_number,
+    a_private_record_opens_an_episode_that_says_none_of_its_words,
     a_private_title_is_hashed_under_the_project_id_as_stored,
     a_record_waits_until_enough_like_it_arrive_inside_the_window,
     a_group_none_of_whose_records_waits_any_longer_is_let_go,

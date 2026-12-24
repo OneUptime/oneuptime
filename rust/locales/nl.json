@@ -472,6 +472,8 @@
   "Preserve the evidence": "Preserve the evidence",
   "Press {{acknowledgeKey}} to acknowledge, or {{escalateKey}} to escalate.": "Druk op {{acknowledgeKey}} om te bevestigen, of op {{escalateKey}} om te escaleren.",
   "Press {{acknowledgeKey}} to acknowledge, {{escalateKey}} to escalate, or {{resolveKey}} to resolve.": "Druk op {{acknowledgeKey}} om te bevestigen, op {{escalateKey}} om te escaleren, of op {{resolveKey}} om op te lossen.",
+  "Private alert": "Privéwaarschuwing",
+  "Private incident": "Privé-incident",
   "Probe behind: {{behindProbeNames}}": "Sonde loopt achter: {{behindProbeNames}}",
   "Probe disconnected: {{disconnectedProbeNames}}": "Sonde losgekoppeld: {{disconnectedProbeNames}}",
   "Quarantine the container in NeuVector": "Container in quarantaine plaatsen in NeuVector",

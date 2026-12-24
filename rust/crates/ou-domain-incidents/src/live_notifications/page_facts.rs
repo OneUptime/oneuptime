@@ -374,15 +374,17 @@ impl LiveNotificationDispatcher {
         } else {
             r#"SELECT record."monitorId""#
         };
-        let rows: Vec<(Uuid, String, Option<String>, Option<String>)> =
+        let rows: Vec<(Uuid, String, String, bool, String)> =
             sqlx::query_as(sqlx::AssertSqlSafe(format!(
                 r#"SELECT record."_id",
                           COALESCE(NULLIF(BTRIM(record."{kind}NumberWithPrefix"), ''),
                                    '#' || record."{kind}Number"::text, ''),
-                          record."title",
-                          (SELECT string_agg(monitor."name", ', ' ORDER BY monitor."name")
-                           FROM "Monitor" monitor
-                           WHERE monitor."deletedAt" IS NULL AND monitor."_id" IN ({monitors}))
+                          COALESCE(record."title", ''), COALESCE(record."isPrivate", FALSE),
+                          COALESCE(
+                              (SELECT string_agg(monitor."name", ', ' ORDER BY monitor."name")
+                               FROM "Monitor" monitor
+                               WHERE monitor."deletedAt" IS NULL AND monitor."_id" IN ({monitors})),
+                              '')
                    FROM "{table}" record WHERE record."_id" = ANY($1)
                    ORDER BY array_position($1, record."_id")"#
             )))
@@ -396,11 +398,12 @@ impl LiveNotificationDispatcher {
         );
         let members = rows
             .into_iter()
-            .map(|(id, number, title, monitors)| EpisodeMember {
+            .map(|(id, number, title, is_private, monitors)| EpisodeMember {
                 number,
-                title: title.unwrap_or_default(),
+                title,
+                is_private,
                 link: format!("{dashboard}/{id}"),
-                monitors: monitors.unwrap_or_default(),
+                monitors,
             });
         Ok(members.collect())
     }

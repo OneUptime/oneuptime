@@ -472,6 +472,8 @@
   "Preserve the evidence": "Preserve the evidence",
   "Press {{acknowledgeKey}} to acknowledge, or {{escalateKey}} to escalate.": "Press {{acknowledgeKey}} to acknowledge, or {{escalateKey}} to escalate.",
   "Press {{acknowledgeKey}} to acknowledge, {{escalateKey}} to escalate, or {{resolveKey}} to resolve.": "Press {{acknowledgeKey}} to acknowledge, {{escalateKey}} to escalate, or {{resolveKey}} to resolve.",
+  "Private alert": "Private alert",
+  "Private incident": "Private incident",
   "Probe behind: {{behindProbeNames}}": "Probe behind: {{behindProbeNames}}",
   "Probe disconnected: {{disconnectedProbeNames}}": "Probe disconnected: {{disconnectedProbeNames}}",
   "Quarantine the container in NeuVector": "Quarantine the container in NeuVector",

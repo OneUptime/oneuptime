@@ -636,10 +636,11 @@ async fn attach_candidate_and_eval_flapping_in_tx(
     Ok((added, flapping))
 }
 
+/// The records an episode opens with, and the first of them, which it is named after.
 struct PgGroupingBatch {
     records: Vec<Uuid>,
     severities: Vec<Option<Uuid>>,
-    any_private: bool,
+    is_first_private: bool,
     first_title: String,
     first_desc: Option<String>,
 }
@@ -973,7 +974,7 @@ async fn collect_pg_waiting_buffer_in_tx(
         return Ok(PgWaitingBufferResult::Ready(PgGroupingBatch {
             records: vec![record_id],
             severities: vec![rec_extra.severity_id],
-            any_private: rec_extra.is_private,
+            is_first_private: rec_extra.is_private,
             first_title: subject.title.clone(),
             first_desc: rec_extra.description.clone(),
         }));
@@ -1060,15 +1061,15 @@ async fn collect_pg_waiting_buffer_in_tx(
 
     let mut records = Vec::with_capacity(count);
     let mut severities = Vec::with_capacity(count);
-    let mut any_private = rec_extra.is_private;
+    let mut is_first_private = rec_extra.is_private;
     let mut first_title = subject.title.clone();
     let mut first_desc = rec_extra.description.clone();
     for (idx, (id, title, description, severity_id, is_private, _)) in
         waiting_rows.into_iter().rev().enumerate()
     {
-        any_private = any_private || is_private;
         if idx == 0 {
-            first_title = title.unwrap_or_else(|| subject.title.clone());
+            is_first_private = is_private;
+            first_title = title.unwrap_or_default();
             first_desc = description;
         }
         records.push(id);
@@ -1080,7 +1081,7 @@ async fn collect_pg_waiting_buffer_in_tx(
     Ok(PgWaitingBufferResult::Ready(PgGroupingBatch {
         records,
         severities,
-        any_private,
+        is_first_private,
         first_title,
         first_desc,
     }))
@@ -1165,7 +1166,7 @@ async fn create_pg_episode_in_tx(
         kind,
         title: batch.first_title.clone(),
         description: batch.first_desc.clone(),
-        is_private: batch.any_private,
+        is_private: batch.is_first_private,
         monitor_id: subject.monitors.first().map(|m| m.id.to_string()),
         monitor_name: rec_extra.monitor_name.clone(),
         severity_id: rec_extra.severity_id.map(|u| u.to_string()),
@@ -1178,77 +1179,48 @@ async fn create_pg_episode_in_tx(
     };
 
     let member_count = batch.records.len();
-    let (title_template, ep_title) = if batch.any_private {
-        (None, format!("Episode {ep_num_with_prefix}"))
-    } else if let Some(raw_tpl) = rule
-        .episode_title_template
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let prepared = EpisodeTemplateVariables::prepare_template(raw_tpl, &template_rec);
-        let rendered = EpisodeTemplateVariables::render_with_count(&prepared, kind, member_count);
-        let final_title = if rendered.is_empty() {
-            EpisodeTemplateVariables::fit_episode_title(&batch.first_title)
-        } else {
-            EpisodeTemplateVariables::fit_episode_title(&rendered)
-        };
-        (Some(prepared), final_title)
-    } else {
-        (
-            None,
-            EpisodeTemplateVariables::fit_episode_title(&batch.first_title),
-        )
-    };
-
-    let (desc_template, ep_desc) = if batch.any_private {
-        (None, None)
-    } else if let Some(raw_tpl) = rule
-        .episode_description_template
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let prepared = EpisodeTemplateVariables::prepare_template(raw_tpl, &template_rec);
-        let rendered = EpisodeTemplateVariables::render_with_count(&prepared, kind, member_count);
-        (Some(prepared), Some(rendered))
-    } else {
-        (None, batch.first_desc.clone())
-    };
+    let (title_template, ep_title) = EpisodeTemplateVariables::title_of_new(
+        rule.episode_title_template.as_deref(),
+        rule.name.as_deref(),
+        &template_rec,
+        member_count,
+    );
+    let (desc_template, ep_desc) = EpisodeTemplateVariables::description_of_new(
+        rule.episode_description_template.as_deref(),
+        &template_rec,
+        member_count,
+    );
 
     let new_episode_id = Uuid::new_v4();
     let count_i32 = i32::try_from(member_count).unwrap_or(1);
     let handed_over = RuleHandOver::read(tx, project_id, rule).await?;
-    let privacy = if batch.any_private {
-        // Private already, it asks none.
-        PrivacyOfNew::Rules(Vec::new())
-    } else {
-        let episode = RuleSubject {
-            project_id,
-            record_id: new_episode_id,
-            title: ep_title.clone(),
-            description: ep_desc.clone().unwrap_or_default(),
-            severity_id: highest_sev,
-            created_by_user_id: None,
-            creator_team_ids: HashSet::new(),
-            owning_team_ids: HashSet::new(),
-            label_ids: handed_over.label_ids.iter().copied().collect(),
-            monitors: Vec::new(),
-            host_ids: Vec::new(),
-            k8s_cluster_ids: Vec::new(),
-            docker_host_ids: Vec::new(),
-            podman_host_ids: Vec::new(),
-            service_ids: Vec::new(),
-        };
-        let matching = |rules: Option<PrivacyRules>| rules.map(|rules| rules.matching(&episode));
-        let names = privacy_rules.map(|rules| matching(rules).unwrap_or_default());
-        PrivacyOfNew::of(names, project_id)
+    // Private only when a rule of the project makes it so: it gathers all that the grouping rule
+    // matches, and a private record among them does not decide who sees the others.
+    let episode = RuleSubject {
+        project_id,
+        record_id: new_episode_id,
+        title: ep_title.clone(),
+        description: ep_desc.clone().unwrap_or_default(),
+        severity_id: highest_sev,
+        created_by_user_id: None,
+        creator_team_ids: HashSet::new(),
+        owning_team_ids: HashSet::new(),
+        label_ids: handed_over.label_ids.iter().copied().collect(),
+        monitors: Vec::new(),
+        host_ids: Vec::new(),
+        k8s_cluster_ids: Vec::new(),
+        docker_host_ids: Vec::new(),
+        podman_host_ids: Vec::new(),
+        service_ids: Vec::new(),
     };
-    let is_private = batch.any_private || privacy.is_private();
+    let matching = |rules: Option<PrivacyRules>| rules.map(|rules| rules.matching(&episode));
+    let names = privacy_rules.map(|rules| matching(rules).unwrap_or_default());
+    let privacy = PrivacyOfNew::of(names, project_id);
+    let is_private = privacy.is_private();
 
     match kind {
         EpisodeKind::Incident => {
-            let visible = rule.show_episode_on_status_page && !batch.any_private;
+            let visible = rule.show_episode_on_status_page;
             let notif_status = if visible { "Pending" } else { "Skipped" };
             sqlx::query(
                 r#"INSERT INTO "IncidentEpisode"
