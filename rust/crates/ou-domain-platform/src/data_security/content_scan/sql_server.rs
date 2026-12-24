@@ -7,6 +7,7 @@
 
 use super::sampler::{Column, Table, MAX_VALUE_LENGTH};
 use crate::data_observability::collection::ApprovedHosts;
+use ou_http_kit::{AnswerSize, CountedAnswers};
 use std::collections::HashMap;
 use std::time::Duration;
 use tiberius::{AuthMethod, Client, Config, EncryptionLevel, Row};
@@ -188,7 +189,7 @@ const SQL_SERVER_SESSION_CLOSED: &str =
 
 /// A connection to one SQL Server database.
 pub(super) struct SqlServerSession {
-    client: Option<Client<Compat<TcpStream>>>,
+    client: Option<Client<Compat<CountedAnswers<TcpStream>>>>,
 }
 
 fn quote(name: &str) -> Result<String, String> {
@@ -244,6 +245,7 @@ impl SqlServerSession {
                     .await
                     .map_err(|error| error.to_string())?;
                 let _ = tcp.set_nodelay(true);
+                let tcp = CountedAnswers::new(tcp, AnswerSize::of_an_answer());
                 Client::connect(config, tcp.compat_write())
                     .await
                     .map_err(|error| error.to_string())

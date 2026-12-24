@@ -10,7 +10,7 @@ use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use futures::TryStreamExt as _;
 use ou_database_agent::statements::SqlReadOnlyDialect;
 use ou_http_kit::client::{send_pinned_request, RetryConfig};
-use ou_http_kit::connect_to_one_of;
+use ou_http_kit::{behind_a_port, connect_to_one_of, AnswerSize, CountedAnswers};
 use serde_json::{Map, Value};
 use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlRow, MySqlSslMode};
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgRow};
@@ -28,6 +28,9 @@ use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt as _};
 // ============================================================================
 // External Connectors: Prometheus, Loki, Elasticsearch, REST API, ClickHouse, Postgres
 // ============================================================================
+
+/// A connection to a project's Microsoft SQL Server.
+type SqlServerClient = Client<Compat<CountedAnswers<TcpStream>>>;
 
 pub(super) struct PinnedHttpRequest<'a> {
     pub(super) method: Method,
@@ -772,7 +775,7 @@ impl LiveDataSourceExecutor {
     pub(super) async fn connect_mysql(
         &self,
         source: &DataSourceRecord,
-    ) -> Result<MySqlConnection, String> {
+    ) -> Result<(MySqlConnection, AnswerSize), String> {
         let host = source
             .database_host
             .as_deref()
@@ -810,16 +813,23 @@ impl LiveDataSourceExecutor {
             reject_unauthorized,
         );
         let timeout = self.connect_timeout;
-        first_answering(&ips, |ip| {
-            let opts = base_opts.clone().host(&ip.to_string());
+        let size = AnswerSize::of_a_row();
+        let connected = first_answering(&ips, |ip| {
+            let (opts, size) = (base_opts.clone(), size.clone());
             async move {
-                tokio::time::timeout(timeout, opts.connect())
+                let connect = async {
+                    let server = TcpStream::connect((ip, port)).await?;
+                    let _ = server.set_nodelay(true);
+                    let port = behind_a_port(server, size).await?;
+                    opts.host("127.0.0.1").port(port).connect().await
+                };
+                tokio::time::timeout(timeout, connect)
                     .await
                     .map_err(|_| sqlx::Error::PoolTimedOut)?
             }
         })
-        .await
-        .map_err(|err| {
+        .await;
+        let connection = connected.map_err(|err| {
             if matches!(err, sqlx::Error::PoolTimedOut) {
                 "Connection to MySQL timed out.".to_string()
             } else {
@@ -828,11 +838,12 @@ impl LiveDataSourceExecutor {
                     sanitize_sql_error(&err.to_string(), source)
                 )
             }
-        })
+        })?;
+        Ok((connection, size))
     }
 
     pub(super) async fn test_mysql(&self, source: &DataSourceRecord) -> Result<(), String> {
-        let mut conn = self.connect_mysql(source).await?;
+        let (mut conn, _) = self.connect_mysql(source).await?;
         let res =
             tokio::time::timeout(self.query_timeout, conn.execute(sqlx::raw_sql("SELECT 1"))).await;
         let _ = tokio::time::timeout(SQL_TEARDOWN_TIMEOUT, conn.close()).await;
@@ -862,7 +873,7 @@ impl LiveDataSourceExecutor {
         };
         let fetch_limit = max_rows + 1;
 
-        let mut conn = self.connect_mysql(source).await?;
+        let (mut conn, size) = self.connect_mysql(source).await?;
         let timeout_ms = self.query_timeout.as_millis();
 
         let query_res: Result<(RowsRead, bool), String> = async {
@@ -909,6 +920,7 @@ impl LiveDataSourceExecutor {
                 let mut stream = conn.fetch(sqlx::raw_sql(sqlx::AssertSqlSafe(final_sql)));
                 let mut rows = RowsRead::up_to(fetch_limit);
                 while let Some(row) = stream.try_next().await? {
+                    size.row_is_read();
                     if !rows.keep(mysql_row_to_json(&row)) {
                         return Ok::<_, sqlx::Error>((rows, true));
                     }
@@ -917,10 +929,12 @@ impl LiveDataSourceExecutor {
             };
             match tokio::time::timeout(self.query_timeout, read_fut).await {
                 Ok(Ok(pair)) => Ok(pair),
-                Ok(Err(err)) => Err(format!(
-                    "MySQL query failed: {}",
-                    sanitize_sql_error(&err.to_string(), source)
-                )),
+                Ok(Err(err)) => Err(size.refusal().unwrap_or_else(|| {
+                    format!(
+                        "MySQL query failed: {}",
+                        sanitize_sql_error(&err.to_string(), source)
+                    )
+                })),
                 Err(_) => Err("MySQL query timed out.".to_string()),
             }
         }
@@ -961,7 +975,7 @@ impl LiveDataSourceExecutor {
     pub(super) async fn connect_sql_server(
         &self,
         source: &DataSourceRecord,
-    ) -> Result<Client<Compat<TcpStream>>, String> {
+    ) -> Result<(SqlServerClient, AnswerSize), String> {
         let host = source
             .database_host
             .as_deref()
@@ -1012,20 +1026,22 @@ impl LiveDataSourceExecutor {
             tds.trust_cert();
         }
 
+        let size = AnswerSize::of_a_row();
         let open_fut = async {
             let tcp = connect_to_one_of(&addresses)
                 .await
                 .map_err(|err| format!("Could not reach Microsoft SQL Server: {err}"))?;
             let _ = tcp.set_nodelay(true);
-            Client::connect(tds, tcp.compat_write())
+            Client::connect(tds, CountedAnswers::new(tcp, size.clone()).compat_write())
                 .await
                 .map_err(|err| format!("Could not connect to Microsoft SQL Server: {err}"))
         };
 
-        tokio::time::timeout(self.connect_timeout, open_fut)
+        let client = tokio::time::timeout(self.connect_timeout, open_fut)
             .await
             .map_err(|_| "Connection to Microsoft SQL Server timed out.".to_string())?
-            .map_err(|msg| sanitize_sql_error(&msg, source))
+            .map_err(|msg| sanitize_sql_error(&msg, source))?;
+        Ok((client, size))
     }
 
     pub(super) async fn execute_sql_server_readonly(
@@ -1034,7 +1050,7 @@ impl LiveDataSourceExecutor {
         sql: &str,
         row_fetch_limit: usize,
     ) -> Result<Vec<Value>, String> {
-        let mut client = self.connect_sql_server(source).await?;
+        let (mut client, size) = self.connect_sql_server(source).await?;
         let mut txn_begun = false;
 
         let res: Result<Vec<Value>, String> = async {
@@ -1078,6 +1094,7 @@ impl LiveDataSourceExecutor {
                 let mut stream = client.simple_query(sql).await?.into_row_stream();
                 let mut rows = RowsRead::up_to(row_fetch_limit);
                 while let Some(row) = stream.try_next().await? {
+                    size.row_is_read();
                     // The rows of the first result. What comes after it is only read to its end.
                     if row.result_index() == 0 && !rows.keep(mssql_row_to_json(&row)) {
                         break;
@@ -1088,10 +1105,12 @@ impl LiveDataSourceExecutor {
             .await
             .map_err(|_| "Microsoft SQL Server query timed out.".to_string())?
             .map_err(|err| {
-                format!(
-                    "Microsoft SQL Server query failed: {}",
-                    sanitize_sql_error(&err.to_string(), source)
-                )
+                size.refusal().unwrap_or_else(|| {
+                    format!(
+                        "Microsoft SQL Server query failed: {}",
+                        sanitize_sql_error(&err.to_string(), source)
+                    )
+                })
             })?;
 
             rows.into_rows()

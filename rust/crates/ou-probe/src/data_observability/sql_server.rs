@@ -3,7 +3,7 @@
 use super::egress::resolve_and_pin_host;
 use super::*;
 use ou_data_source_reader::sql_server::tiberius_row;
-use ou_http_kit::{connect_to_one_of, SsrfPolicy};
+use ou_http_kit::{connect_to_one_of, AnswerSize, CountedAnswers, SsrfPolicy};
 use std::net::SocketAddr;
 
 // ============================================================================
@@ -238,7 +238,7 @@ pub(super) fn rewrite_mssql_params_to_tiberius(sql: &str, param_count: usize) ->
 }
 
 pub(super) async fn tiberius_run(
-    client: &mut TdsClient<tokio_util::compat::Compat<TcpStream>>,
+    client: &mut TdsClient<tokio_util::compat::Compat<CountedAnswers<TcpStream>>>,
     sql: &str,
     params: &[Param],
 ) -> Result<Vec<Row>, String> {
@@ -316,6 +316,7 @@ pub(super) async fn collect_sql_server(
             .await
             .map_err(|e| e.to_string())?;
         tcp.set_nodelay(true).ok();
+        let tcp = CountedAnswers::new(tcp, AnswerSize::of_an_answer());
         TdsClient::connect(cfg, tcp.compat_write())
             .await
             .map_err(|e| e.to_string())
@@ -526,7 +527,7 @@ pub(super) async fn collect_sql_server(
 }
 
 async fn read_sql_server_lineage(
-    client: &mut TdsClient<tokio_util::compat::Compat<TcpStream>>,
+    client: &mut TdsClient<tokio_util::compat::Compat<CountedAnswers<TcpStream>>>,
     work: &DataObservabilityProbeStoreWork,
 ) -> Option<LineageRead> {
     if work.query_history_lookback_in_seconds == 0 {
@@ -571,7 +572,7 @@ async fn read_sql_server_lineage(
 }
 
 async fn run_sql_server_checks_and_freshness(
-    client: &mut TdsClient<tokio_util::compat::Compat<TcpStream>>,
+    client: &mut TdsClient<tokio_util::compat::Compat<CountedAnswers<TcpStream>>>,
     work: &DataObservabilityProbeStoreWork,
     secrets: &[String],
     collected_at: DateTime<Utc>,

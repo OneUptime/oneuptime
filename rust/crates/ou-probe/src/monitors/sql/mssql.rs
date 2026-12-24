@@ -15,6 +15,7 @@ use crate::monitors::sql::{
 use crate::trusted_ca::NODE_EXTRA_CA_CERTS;
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use futures::TryStreamExt;
+use ou_http_kit::{AnswerSize, CountedAnswers};
 #[cfg(ou_mssql_integrated_auth)]
 use ou_runtime::faults;
 use parking_lot::Mutex;
@@ -321,7 +322,8 @@ impl Visit for ErrorToken<'_> {
 
 /// An open connection.
 pub(crate) struct MsSqlSession {
-    client: Client<Compat<PreloginInspectingStream>>,
+    client: Client<Compat<CountedAnswers<PreloginInspectingStream>>>,
+    size: AnswerSize,
     /// mssql's `requestTimeout`: the statement timeout, for every request.
     request_timeout: Duration,
     /// The statement timeout as the step gave it, in milliseconds.
@@ -427,6 +429,7 @@ async fn connect_with_options(
     let host = config.host.as_str();
     let prelogin_error = Arc::new(Mutex::new(None::<DbError>));
     let said = Arc::new(Mutex::new(Vec::new()));
+    let size = AnswerSize::of_a_row();
     let open = async {
         let tcp = connect_tcp_pinned(host, port, config.pinned_ips.as_deref())
             .await
@@ -438,10 +441,10 @@ async fn connect_with_options(
             })?;
         let inspected =
             PreloginInspectingStream::new(tcp, config.use_ssl, Arc::clone(&prelogin_error));
+        let counted = CountedAnswers::new(inspected, size.clone());
         let sign_in = SERVER_ERRORS.scope(
             Arc::clone(&said),
-            Client::connect(tds, inspected.compat_write())
-                .with_subscriber(SERVER_ERROR_LOG.clone()),
+            Client::connect(tds, counted.compat_write()).with_subscriber(SERVER_ERROR_LOG.clone()),
         );
         #[cfg(ou_mssql_integrated_auth)]
         let sign_in = on_a_blocking_thread(sign_in, config);
@@ -473,6 +476,7 @@ async fn connect_with_options(
         })??;
     Ok(MsSqlSession {
         client,
+        size,
         request_timeout: config.statement_timeout(),
         request_timeout_ms: config.statement_timeout_ms,
     })
@@ -490,10 +494,11 @@ impl MsSqlSession {
     }
 
     async fn fetch_into(&mut self, sql: &str, mut rows: RowsRead) -> Result<Vec<JsRow>, DbError> {
-        let client = &mut self.client;
+        let (client, size) = (&mut self.client, &self.size);
         let run = async {
             let mut stream = client.simple_query(sql).await?.into_row_stream();
             while let Some(row) = stream.try_next().await? {
+                size.row_is_read();
                 // An error may come after the rows of a later result, so they are read too.
                 if row.result_index() > 0 {
                     continue;
@@ -511,7 +516,10 @@ impl MsSqlSession {
         );
         match tokio::time::timeout(self.request_timeout, run).await {
             Ok(Ok(read)) => read.map(|()| rows.into_rows()),
-            Ok(Err(error)) => Err(request_error(mssql_error(error), said.lock().split_off(0))),
+            Ok(Err(error)) => Err(match size.refusal() {
+                Some(refusal) => DbError::new(refusal),
+                None => request_error(mssql_error(error), said.lock().split_off(0)),
+            }),
             Err(_) => Err(DbError::coded(
                 format!(
                     "Timeout: Request failed to complete in {}ms",
