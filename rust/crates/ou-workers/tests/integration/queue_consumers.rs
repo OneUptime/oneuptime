@@ -1250,7 +1250,8 @@ async fn ai_investigation_consumer_claims_enforces_subject_lane_and_hands_back_o
     assert!(hand_back_ai_run(&pool, handback_run_id, 1, "Investigation").await?);
 
     let handed = sqlx::query(
-        r#"SELECT "status", "handedBackCount", "attemptCount" FROM "AIRun" WHERE "_id" = $1"#,
+        r#"SELECT "status", "handedBackCount", "attemptCount", "errorMessage"
+             FROM "AIRun" WHERE "_id" = $1"#,
     )
     .bind(handback_run_id)
     .fetch_one(&pool)
@@ -1258,6 +1259,33 @@ async fn ai_investigation_consumer_claims_enforces_subject_lane_and_hands_back_o
     assert_eq!(handed.try_get::<String, _>("status")?, "Queued");
     assert_eq!(handed.try_get::<i32, _>("handedBackCount")?, 1);
     assert_eq!(handed.try_get::<i32, _>("attemptCount")?, 1);
+    assert_eq!(
+        handed.try_get::<String, _>("errorMessage")?,
+        "Attempt 1 was handed back to the queue because the server running it shut down."
+    );
+
+    // 5. Three times at most: then it stays, for the round that settles silent runs.
+    for (handed_back, is_handed_back) in [(2, true), (3, false)] {
+        sqlx::query(
+            r#"UPDATE "AIRun" SET "status" = 'Running', "attemptCount" = 4, "handedBackCount" = $2
+                WHERE "_id" = $1"#,
+        )
+        .bind(handback_run_id)
+        .bind(handed_back)
+        .execute(&pool)
+        .await?;
+        assert_eq!(
+            hand_back_ai_run(&pool, handback_run_id, 4, "Investigation").await?,
+            is_handed_back
+        );
+        let (status, count): (String, i32) =
+            sqlx::query_as(r#"SELECT "status", "handedBackCount" FROM "AIRun" WHERE "_id" = $1"#)
+                .bind(handback_run_id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(status, if is_handed_back { "Queued" } else { "Running" });
+        assert_eq!(count, 3);
+    }
     Ok(())
 }
 

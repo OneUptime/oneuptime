@@ -14,6 +14,7 @@ use ou_ai::code_fix::pull_request_sync::PullRequestSync;
 use ou_ai::governance::MAX_AI_RUN_TIME_LIMIT_IN_MINUTES;
 use ou_ai::llm_connections::chat_import::ChatSpanImporter;
 use ou_ai::llm_connections::read::LLM_CONNECTION_PULL_DUE_JOB;
+use ou_ai::run_queue::begin_elsewhere;
 use ou_ai::security_case_runs::SecurityCaseRun;
 use ou_ai::{execute_queued_ai_run, ProjectLlm};
 use ou_db_ch::ClickHouseClient;
@@ -579,18 +580,47 @@ impl LiveAiInvestigationConsumer {
     /// up, so its last steps go on beside this (its report is posted, the rules that waited for it
     /// are asked), for as long as the shutdown waits for the jobs that run. Nor does it for one
     /// that is not handed back.
-    async fn handed_back_on_shutdown(&self, run_id: Uuid, attempt: i32, run_type: &str) {
+    async fn handed_back_on_shutdown(&self, run: &ClaimedRun) {
         let mut shutdown_begun = self.shutdown_begun.clone();
         let _ = shutdown_begun.wait_for(|has_begun| *has_begun).await;
-        match hand_back_ai_run(&self.pool, run_id, attempt, run_type).await {
+        match hand_back_ai_run(&self.pool, run.id, run.attempt, &run.run_type).await {
             Ok(true) => return,
             Ok(false) => {}
             Err(error) => {
-                tracing::error!(%run_id, "AI: could not hand a run back as the server shuts down: {error}");
+                tracing::error!(run_id = %run.id, "AI: could not hand a run back as the server shuts down: {error}");
             }
         }
         std::future::pending().await
     }
+
+    /// Hands back a run of which nothing is at work here.
+    async fn hand_back_idle(&self, run: &ClaimedRun) -> Result<(), HandlerError> {
+        if hand_back_ai_run(&self.pool, run.id, run.attempt, &run.run_type).await? {
+            self.begin_elsewhere(run).await;
+        }
+        Ok(())
+    }
+
+    /// Lets another server take up a run that was handed back.
+    async fn begin_elsewhere(&self, run: &ClaimedRun) {
+        begin_elsewhere(
+            &self.pool,
+            run.id,
+            run.project_id,
+            &run.run_type,
+            run.attempt,
+        )
+        .await;
+    }
+}
+
+/// A run this server claimed.
+struct ClaimedRun {
+    id: Uuid,
+    project_id: Uuid,
+    run_type: String,
+    /// Which claim of it this is.
+    attempt: i32,
 }
 
 impl std::fmt::Debug for LiveAiInvestigationConsumer {
@@ -747,19 +777,16 @@ impl WorkerJobHandler for LiveAiInvestigationConsumer {
             let Some(claimed) = claimed else {
                 return Ok(());
             };
-            let attempt: i32 = claimed
-                .try_get("attemptCount")
-                .map_err(|e| HandlerError::Failed(e.to_string()))?;
-            let run_type: String = claimed
-                .try_get("runType")
-                .map_err(|e| HandlerError::Failed(e.to_string()))?;
-            let project_id: Uuid = claimed
-                .try_get("projectId")
-                .map_err(|e| HandlerError::Failed(e.to_string()))?;
+            let failed = |error: sqlx::Error| HandlerError::Failed(error.to_string());
+            let run = ClaimedRun {
+                id: rid,
+                project_id: claimed.try_get("projectId").map_err(failed)?,
+                run_type: claimed.try_get("runType").map_err(failed)?,
+                attempt: claimed.try_get("attemptCount").map_err(failed)?,
+            };
 
             if *self.shutdown_begun.borrow() {
-                let _ = hand_back_ai_run(&self.pool, rid, attempt, &run_type).await?;
-                return Ok(());
+                return self.hand_back_idle(&run).await;
             }
 
             // Preserve cooperative pause point for graceful shutdown hand-back tests.
@@ -774,14 +801,13 @@ impl WorkerJobHandler for LiveAiInvestigationConsumer {
                        VALUES ($1, 1, $2, $3, 'RunStarted')"#,
                 )
                 .bind(Uuid::new_v4())
-                .bind(project_id)
+                .bind(run.project_id)
                 .bind(rid)
                 .execute(&self.pool)
                 .await;
                 let mut rx = self.shutdown_begun.clone();
                 let _ = rx.wait_for(|shutting_down| *shutting_down).await;
-                let _ = hand_back_ai_run(&self.pool, rid, attempt, &run_type).await?;
-                return Ok(());
+                return self.hand_back_idle(&run).await;
             }
 
             let work = async {
@@ -796,7 +822,8 @@ impl WorkerJobHandler for LiveAiInvestigationConsumer {
             };
             tokio::select! {
                 () = work => {}
-                () = self.handed_back_on_shutdown(rid, attempt, &run_type) => {}
+                // The attempt is dropped before this goes on: it writes nothing more.
+                () = self.handed_back_on_shutdown(&run) => self.begin_elsewhere(&run).await,
             }
         }
         Ok(())
