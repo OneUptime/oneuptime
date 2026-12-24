@@ -1,5 +1,6 @@
 //! Consolidated integration tests for `ou-workflow` (#15509).
 
+mod affected_resources;
 mod approval_store;
 mod coverage_live_pg_and_runtime;
 mod coverage_steps_and_integrations;
