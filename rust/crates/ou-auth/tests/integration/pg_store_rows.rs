@@ -18,8 +18,9 @@ use ou_auth::account_links::hash_link_token;
 use ou_auth::crypto_tokens::PasswordHash;
 use ou_auth::pg_store::PgIdentityStore;
 use ou_auth::router::{
-    EmailVerificationTokenRecord, IdentityStore, PrivateResourceConfig, PrivateResourceKind,
-    PrivateUserRecord, SessionRenewal, UserRecord,
+    EmailVerificationTokenRecord, IdentityStore, OidcProviderConfig, PrivateResourceConfig,
+    PrivateResourceKind, PrivateSsoBinding, PrivateSsoMethod, PrivateUserRecord,
+    SamlProviderConfig, SessionRenewal, UserRecord,
 };
 use ou_auth::{AuthConfig, AuthError, HttpProtocol};
 use ou_db_pg::{AccessChange, AccessChangeAnnouncer};
@@ -714,6 +715,60 @@ async fn private_password_row(
     ))
 }
 
+/// The three kinds of resources that have private users, and where those are.
+const PRIVATE_USERS: [(PrivateResourceKind, &str); 3] = [
+    (PrivateResourceKind::StatusPage, "StatusPagePrivateUser"),
+    (PrivateResourceKind::Dashboard, "DashboardPrivateUser"),
+    (PrivateResourceKind::Form, "FormPrivateUser"),
+];
+
+/// A private resource of `kind`, and its id.
+async fn private_resource(
+    store: &PgIdentityStore,
+    kind: PrivateResourceKind,
+) -> Result<String, AuthError> {
+    let resource = Uuid::new_v4().to_string();
+    store
+        .seed_private_resource(&PrivateResourceConfig {
+            kind,
+            resource_id: resource.clone(),
+            project_id: resource.clone(),
+            require_sign_in: true,
+            allow_password_sign_in: true,
+            public_url: String::new(),
+            name: "Private Page".to_string(),
+            allow_magic_link_sign_in: false,
+        })
+        .await?;
+    Ok(resource)
+}
+
+/// Somebody who may sign in to `resource`, with the password of [`NODE_BARE_HASH`].
+async fn private_user(
+    store: &PgIdentityStore,
+    kind: PrivateResourceKind,
+    resource: &str,
+    email: &str,
+) -> Result<Uuid, AuthError> {
+    let visitor = Uuid::new_v4();
+    store
+        .upsert_private_user(PrivateUserRecord {
+            id: visitor.to_string(),
+            kind,
+            resource_id: resource.to_string(),
+            project_id: resource.to_string(),
+            email: email.to_string(),
+            password_hash: NODE_BARE_HASH.to_string(),
+            password_salt: None,
+            reset_password_token: None,
+            reset_password_expires_at: None,
+            magic_link_token: None,
+            magic_link_expires_at: None,
+        })
+        .await?;
+    Ok(visitor)
+}
+
 /// A private user's password is stored again as Node's
 /// `verifyHashedColumnValue` stores the password of a status page's, a
 /// dashboard's or a form's private user (each `hashSaltColumn:
@@ -726,41 +781,9 @@ async fn a_private_users_password_is_stored_again_as_node_stores_it() -> TestRes
     };
     let store = store(&pool);
     let written_at = DateTime::parse_from_rfc3339("2026-01-02T03:04:05.678Z")?.with_timezone(&Utc);
-    let tables = [
-        (PrivateResourceKind::StatusPage, "StatusPagePrivateUser"),
-        (PrivateResourceKind::Dashboard, "DashboardPrivateUser"),
-        (PrivateResourceKind::Form, "FormPrivateUser"),
-    ];
-    for (kind, table) in tables {
-        let resource = Uuid::new_v4().to_string();
-        store
-            .seed_private_resource(&PrivateResourceConfig {
-                kind,
-                resource_id: resource.clone(),
-                project_id: resource.clone(),
-                require_sign_in: true,
-                allow_password_sign_in: true,
-                public_url: String::new(),
-                name: "Private Page".to_string(),
-                allow_magic_link_sign_in: false,
-            })
-            .await?;
-        let visitor = Uuid::new_v4();
-        store
-            .upsert_private_user(PrivateUserRecord {
-                id: visitor.to_string(),
-                kind,
-                resource_id: resource.clone(),
-                project_id: resource,
-                email: "ada@example.com".to_string(),
-                password_hash: NODE_BARE_HASH.to_string(),
-                password_salt: None,
-                reset_password_token: None,
-                reset_password_expires_at: None,
-                magic_link_token: None,
-                magic_link_expires_at: None,
-            })
-            .await?;
+    for (kind, table) in PRIVATE_USERS {
+        let resource = private_resource(&store, kind).await?;
+        let visitor = private_user(&store, kind, &resource, "ada@example.com").await?;
         let sql =
             format!(r#"UPDATE "{table}" SET "version" = 3, "updatedAt" = $2 WHERE "_id" = $1"#);
         sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
@@ -900,5 +923,108 @@ async fn whoever_waits_for_a_member_hears_of_those_single_sign_on_brings() -> Te
         .fetch_one(&pool)
         .await?;
     assert_eq!(told.created("TeamMember"), [joined.to_string()]);
+    Ok(())
+}
+
+/// A provider that signs people in to `resource` by `method`.
+async fn provider_of(
+    store: &PgIdentityStore,
+    method: PrivateSsoMethod,
+    resource: &str,
+) -> Result<PrivateSsoBinding, AuthError> {
+    let id = Uuid::new_v4().to_string();
+    let owner_id = Some(resource.to_string());
+    match method {
+        PrivateSsoMethod::Saml => {
+            let provider = SamlProviderConfig {
+                id: id.clone(),
+                owner_id,
+                name: "Example SAML".to_string(),
+                description: "Signs people in".to_string(),
+                is_enabled: true,
+                sign_on_url: "https://idp.example.com/sso".to_string(),
+                sign_out_url: None,
+                sign_out_of_identity_provider: false,
+                issuer_url: "https://idp.example.com".to_string(),
+                public_certificate_pem: "certificate".to_string(),
+                default_team_ids: Vec::new(),
+                disable_sign_up_with_sso: false,
+                global_attachments: Vec::new(),
+            };
+            store.seed_saml_provider(&provider).await?;
+        }
+        PrivateSsoMethod::Oidc => {
+            let provider = OidcProviderConfig {
+                id: id.clone(),
+                owner_id,
+                name: "Example OIDC".to_string(),
+                description: "Signs people in".to_string(),
+                is_enabled: true,
+                discovery_url: "https://idp.example.com/.well-known/openid-configuration"
+                    .to_string(),
+                issuer_url: "https://idp.example.com".to_string(),
+                authorization_endpoint: "https://idp.example.com/authorize".to_string(),
+                client_id: "client".to_string(),
+                client_secret: "secret".to_string(),
+                scopes: "openid email".to_string(),
+                email_claim: "email".to_string(),
+                default_team_ids: Vec::new(),
+                disable_sign_up_with_sso: false,
+                global_attachments: Vec::new(),
+                sign_out_of_identity_provider: false,
+            };
+            store.seed_oidc_provider(&provider).await?;
+        }
+    }
+    Ok(PrivateSsoBinding {
+        method,
+        provider_id: id,
+    })
+}
+
+/// A private user's sign-in says when they were last there, whatever signed them in and whatever
+/// they signed in to: somebody without a password is "Signed up" by that date alone. The sign-in
+/// goes on when it cannot be written.
+#[tokio::test]
+async fn a_private_users_sign_in_says_when_they_were_last_there() -> TestResult {
+    let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let store = store(&pool);
+    for (kind, table) in PRIVATE_USERS {
+        let resource = private_resource(&store, kind).await?;
+        let visitor = private_user(&store, kind, &resource, "ada@example.com").await?;
+        // Somebody else who may sign in there, and never did.
+        private_user(&store, kind, &resource, "grace@example.com").await?;
+        let ways = [
+            // A password, or the link of an email.
+            None,
+            Some(provider_of(&store, PrivateSsoMethod::Saml, &resource).await?),
+            Some(provider_of(&store, PrivateSsoMethod::Oidc, &resource).await?),
+        ];
+        for way in ways {
+            let named = format!("{table}, {way:?}");
+            store
+                .create_private_session_with_sso(kind, &resource, &visitor.to_string(), way)
+                .await?;
+            let sql = format!(
+                r#"WITH "were" AS (SELECT "_id" FROM "{table}"
+                                   WHERE "lastActive" > now() - interval '1 minute')
+                   UPDATE "{table}" u SET "lastActive" = NULL FROM "were"
+                   WHERE u."_id" = "were"."_id" RETURNING u."_id""#
+            );
+            let were: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+                .fetch_all(&pool)
+                .await?;
+            assert_eq!(were, [visitor], "{named}");
+        }
+        let refuse = format!(r#"ALTER TABLE "{table}" ADD CHECK ("lastActive" IS NULL)"#);
+        sqlx::query(sqlx::AssertSqlSafe(refuse))
+            .execute(&pool)
+            .await?;
+        store
+            .create_private_session(kind, &resource, &visitor.to_string())
+            .await?;
+    }
     Ok(())
 }
