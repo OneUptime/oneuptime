@@ -185,7 +185,7 @@ pub async fn send_pinned_request(
         resolved_ips,
         headers,
         body,
-        certificate_check: CertificateCheck::Required,
+        certificate_check: CertificateCheck::of_process(),
         tls_options: TlsOptions::default(),
     };
     send_pinned(
@@ -221,7 +221,7 @@ pub async fn send_pinned_request_direct(
         resolved_ips,
         headers,
         body,
-        certificate_check: CertificateCheck::Required,
+        certificate_check: CertificateCheck::of_process(),
         tls_options: TlsOptions::default(),
     };
     send_pinned(policy, retry, request, Route::Direct, Tls::Reqwest, None)

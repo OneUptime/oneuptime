@@ -4,6 +4,7 @@
 use super::*;
 use crate::monitors::sql::tls_tests::{over_tls, ENGINES, LET_IN};
 use crate::test_support::{localhost_policy, BoxError};
+use ou_http_kit::testing::run_again;
 use ou_tls::testing::{cases, Certificate, Key, Server, Speaks, Wanted};
 use std::process::Command;
 
@@ -23,6 +24,20 @@ fn step_of(kind: &str, url: &str) -> Value {
         "Custom JavaScript Code" => json!({ "customCode": format!("await axios.get('{url}');") }),
         _ => json!({ "monitorDestination": url, "useHeadRequest": false }),
     }
+}
+
+/// The step of a SQL monitor that asks the `engine` at `port` of this machine over TLS.
+fn sql_step(engine: &str, port: u16) -> Value {
+    json!({ "sqlMonitor": {
+        "databaseType": engine,
+        "host": "localhost",
+        "port": port,
+        "databaseName": "app",
+        "username": "monitor",
+        "password": "open sesame",
+        "useSsl": true,
+        "query": "SELECT 1",
+    } })
 }
 
 /// A server that speaks as `speaks` says, shows `certificate` and answers as a status page does.
@@ -169,6 +184,39 @@ async fn an_unchecked_certificate_may_be_of_any_form() -> TestResult {
     Ok(())
 }
 
+/// With `NODE_TLS_REJECT_UNAUTHORIZED=0` a site with any certificate is up. An SSL Certificate
+/// monitor still says what is wrong with it, and a database's is still checked (#17957).
+#[tokio::test]
+async fn where_no_certificate_is_checked_a_site_is_up_with_any() -> TestResult {
+    const SETTING: &str = "NODE_TLS_REJECT_UNAUTHORIZED";
+    if std::env::var_os(SETTING).is_none() {
+        let test =
+            "monitors::tests::older_servers::where_no_certificate_is_checked_a_site_is_up_with_any";
+        run_again(test, &[(SETTING, "0".into())], &[]).await?;
+        return Ok(());
+    }
+    let exec = of_this_machine("")?;
+    let certificate = Certificate::self_signed(Wanted::authority("Nobody's Root"))?.sign(local())?;
+    let (_server, url) = site(Speaks::Tls13, &certificate, "localhost").await?;
+    for kind in CHECKS {
+        let res = run_step(&exec, kind, step_of(kind, &url)).await?;
+        if kind == CERTIFICATE_CHECK {
+            let read = res.ssl_response.ok_or("no certificate")?;
+            assert_eq!(read.is_valid_certificate, Some(false));
+            continue;
+        }
+        assert_eq!(res.is_online, Some(true), "{kind}: {}", res.failure_cause);
+    }
+    for engine in ENGINES {
+        let context = Speaks::Tls12("ALL").server(&certificate, None)?;
+        let database = over_tls(engine, context).await?;
+        let step = sql_step(engine, database.address.port());
+        let res = run_step(&exec, "SQL Query", step).await?;
+        assert_ne!(res.failure_cause, LET_IN, "{engine}");
+    }
+    Ok(())
+}
+
 /// The variable that names, for the child of the test below, the two authorities.
 const CHILD: &str = "OU_PROBE_TEST_AUTHORITIES";
 
@@ -216,16 +264,7 @@ async fn every_check_trusts_the_system_s_certificates_and_your_own() -> TestResu
         for engine in ENGINES {
             let context = Speaks::Tls12("ALL").server(&certificate, None)?;
             let database = over_tls(engine, context).await?;
-            let step = json!({ "sqlMonitor": {
-                "databaseType": engine,
-                "host": "localhost",
-                "port": database.address.port(),
-                "databaseName": "app",
-                "username": "monitor",
-                "password": "open sesame",
-                "useSsl": true,
-                "query": "SELECT 1",
-            } });
+            let step = sql_step(engine, database.address.port());
             let res = run_step(&exec, "SQL Query", step).await?;
             assert_eq!(res.failure_cause, LET_IN, "{engine}, {name}");
         }

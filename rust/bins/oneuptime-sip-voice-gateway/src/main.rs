@@ -74,6 +74,7 @@ async fn run_command(args: &[String], env: &EnvSource) -> ExitCode {
         .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
         .with_writer(|| Printer(LogStream::Stderr))
         .try_init();
+    ou_http_kit::warn_if_nothing_is_checked();
 
     match ou_sip_gateway::run(env).await {
         Ok(()) => {

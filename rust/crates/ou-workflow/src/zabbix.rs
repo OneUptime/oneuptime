@@ -279,7 +279,7 @@ async fn call_zabbix_rpc(
         resolved_ips: ips.to_vec(),
         headers,
         body: Some(Bytes::from(body)),
-        certificate_check: CertificateCheck::Required,
+        certificate_check: CertificateCheck::of_process(),
         tls_options: TlsOptions::default(),
     };
     let answer = match request.send(ssrf_policy, &retry).await {

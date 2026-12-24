@@ -347,6 +347,7 @@ async fn run_home_cli(
     let mut warnings = config.warnings.clone();
     let home_cfg = build_home_config(&config, env, &cli, &mut warnings);
     let jobs_cfg = build_jobs_config(env, &cli, &mut warnings);
+    ou_http_kit::warn_if_nothing_is_checked();
     // Each setting that fell back to its default is said once at boot, as StartServer.ts does.
     for warning in &warnings {
         tracing::warn!("{}: {}", warning.key, warning.message);

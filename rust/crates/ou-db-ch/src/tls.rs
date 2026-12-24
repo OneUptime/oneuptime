@@ -3,13 +3,14 @@
 //! the server's certificate is checked against that CA alone, as Node's `ca`
 //! option replaces the public CAs and `NODE_EXTRA_CA_CERTS`'s; without one,
 //! against this process's roots, those two. With a certificate and key as
-//! well, they are presented to the server.
+//! well, they are presented to the server. With `NODE_TLS_REJECT_UNAUTHORIZED=0`
+//! any certificate is taken (#17957).
 
 use crate::{ClickHouseConfig, ClickHouseError};
 #[cfg(not(feature = "openssl"))]
-use ou_http_kit::with_process_roots;
+use ou_http_kit::{with_process_roots, CertificateCheck};
 #[cfg(feature = "openssl")]
-use ou_tls::{Connector, Identity, Options, Roots, TlsError};
+use ou_tls::{Check, Connector, Identity, Options, Roots, TlsError};
 use reqwest::ClientBuilder;
 #[cfg(not(feature = "openssl"))]
 use reqwest::{Certificate, Identity};
@@ -24,7 +25,10 @@ pub(crate) fn with_tls(
     config: &ClickHouseConfig,
 ) -> Result<ClientBuilder, ClickHouseError> {
     let mut roots = Roots::of_process();
-    let mut options = Options::default();
+    let mut options = Options {
+        check: Check::of_process(),
+        ..Options::default()
+    };
     if let Some(ca) = &config.tls_ca_pem {
         roots = Roots::of_pem(ca.as_bytes());
         if roots.is_empty() {
@@ -80,8 +84,11 @@ pub(crate) fn with_tls(
             "CLICKHOUSE_TLS_CA holds no PEM certificate".to_string(),
         ));
     }
+    let checks = CertificateCheck::of_process() == CertificateCheck::Required;
     let builder = authorities.into_iter().fold(
-        builder.tls_built_in_root_certs(false),
+        builder
+            .danger_accept_invalid_certs(!checks)
+            .tls_built_in_root_certs(false),
         ClientBuilder::add_root_certificate,
     );
     match &config.tls_client_pem {
@@ -323,7 +330,18 @@ mod tests {
         run_again(test, &[url(tls.serve_once(false).await?), gone], &[]).await?;
         // A CA of the client's own is the only one it trusts.
         let own = (CHILD_CA, OsString::from(&other.ca_pem));
-        run_again(test, &[url(tls.serve_once(false).await?), own, extra], &[]).await?;
+        let set = [url(tls.serve_once(false).await?), own.clone(), extra];
+        run_again(test, &set, &[]).await?;
+        // Where no certificate is checked, neither of them counts (#17957).
+        for of_its_own in [None, Some(own)] {
+            let mut set = vec![
+                url(tls.serve_once(false).await?),
+                (CHILD_TRUSTED, OsString::from("1")),
+                ("NODE_TLS_REJECT_UNAUTHORIZED", OsString::from("0")),
+            ];
+            set.extend(of_its_own);
+            run_again(test, &set, &unset).await?;
+        }
         Ok(())
     }
 
