@@ -1,4 +1,3 @@
-use super::monitor_parents::NewParents;
 use super::*;
 
 // ---------------------------------------------------------------------------------------------
@@ -203,10 +202,7 @@ pub(super) async fn check_monitor_update(
             .await?;
         }
     }
-    let parents = NewParents::of_update(ctx, update_by).await?;
-    parents.check_not_itself()?;
-    MONITOR_LISTS_CHECK.check_update(ctx, update_by).await?;
-    parents.check_no_circle(ctx.service).await
+    MONITOR_LISTS_CHECK.check_update(ctx, update_by).await
 }
 
 // ---------------------------------------------------------------------------------------------

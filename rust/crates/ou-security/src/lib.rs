@@ -25,6 +25,7 @@ pub mod sigma;
 pub mod subscriber_messages;
 pub mod telemetry_signals;
 mod valkey_counters;
+pub mod watchlist;
 pub mod wrong_key_limit;
 
 pub use auth_middleware::{

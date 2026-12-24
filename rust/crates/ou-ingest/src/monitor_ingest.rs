@@ -25,7 +25,7 @@ use axum::{Json, Router};
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_cache::{CacheBackend, DistributedLock};
 use ou_config::js_json;
-use ou_http_kit::{header_texts, CLUSTER_KEY_HEADER};
+use ou_http_kit::CLUSTER_KEY_HEADER;
 use ou_monitor::edge::EdgeKeys;
 use ou_monitor::incoming_request::queued_body;
 use ou_monitor::incoming_request_stores::{
@@ -930,7 +930,12 @@ pub fn sanitize_incoming_headers(headers: &HeaderMap) -> SanitizedIncomingHeader
     let mut presented_hashes = Vec::new();
     let mut seen_hashes = HashSet::new();
 
-    for (lower, value) in header_texts(headers) {
+    for (name, value) in headers {
+        let Ok(val_str) = value.to_str() else {
+            continue;
+        };
+        let lower = name.as_str().to_ascii_lowercase();
+
         // Never forward internal cluster key headers into monitor payloads
         if lower == "x-oneuptime-cluster-key" || lower == CLUSTER_KEY_HEADER {
             continue;
@@ -938,7 +943,7 @@ pub fn sanitize_incoming_headers(headers: &HeaderMap) -> SanitizedIncomingHeader
 
         // Hash X-OneUptime-Secret (and comma-joined proxy duplicates) and strip header
         if lower == "x-oneuptime-secret" {
-            record_secret_candidates(&value, &mut presented_hashes, &mut seen_hashes);
+            record_secret_candidates(val_str, &mut presented_hashes, &mut seen_hashes);
             continue;
         }
 
@@ -949,7 +954,7 @@ pub fn sanitize_incoming_headers(headers: &HeaderMap) -> SanitizedIncomingHeader
 
         // Extract Bearer token candidate from Authorization (keep header for criteria; worker masks if matched)
         if lower == "authorization" {
-            if let Some(token) = incoming_bearer_token(&value) {
+            if let Some(token) = incoming_bearer_token(val_str) {
                 present_secret(token, &mut presented_hashes, &mut seen_hashes);
             }
         }
@@ -963,7 +968,7 @@ pub fn sanitize_incoming_headers(headers: &HeaderMap) -> SanitizedIncomingHeader
             continue;
         }
 
-        safe_headers.insert(lower, value);
+        safe_headers.insert(lower, val_str.to_string());
     }
 
     SanitizedIncomingHeaders {

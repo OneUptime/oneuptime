@@ -43,8 +43,8 @@ use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use ou_http_kit::tls::is_certificate_pem;
 use ou_http_kit::{
-    header_texts, BoundedResponse, PinnedRequest, RetryConfig, StepCertificateCheck, StepFailure,
-    StepRequest, TlsOptions,
+    BoundedResponse, PinnedRequest, RetryConfig, StepCertificateCheck, StepFailure, StepRequest,
+    TlsOptions,
 };
 use ou_runtime::job_places::WaitsOutside;
 use serde_json::{json, Map, Value};
@@ -83,6 +83,29 @@ const NO_HOST: &str = "Webhook URL must include a host.";
 const NOT_A_TUPLE: &str = "Each query pair must be an iterable [name, value] tuple";
 const NOT_SENDABLE: &str =
     "Data after transformation must be a string, an ArrayBuffer, a Buffer, or a Stream";
+
+/// Headers of which Node's HTTP client keeps the first value it gets and
+/// drops the rest (`matchKnownFields`).
+const FIRST_VALUE_ONLY: [&str; 18] = [
+    "age",
+    "authorization",
+    "content-length",
+    "content-type",
+    "etag",
+    "expires",
+    "from",
+    "host",
+    "if-modified-since",
+    "if-unmodified-since",
+    "last-modified",
+    "location",
+    "max-forwards",
+    "proxy-authorization",
+    "referer",
+    "retry-after",
+    "server",
+    "user-agent",
+];
 
 /// Runs one of the six API steps.
 pub(crate) async fn run_api_step(
@@ -792,9 +815,7 @@ fn outcome(sent: Result<BoundedResponse, String>) -> ComponentRunOutcome {
     };
     let status = answer.status.as_u16();
     let body = read_answer(&answer.body);
-    let headers: Map<String, Value> = header_texts(&answer.headers)
-        .map(|(name, value)| (name, Value::String(value)))
-        .collect();
+    let headers = Value::Object(answer_headers(&answer.headers));
     if answer.status.is_success() {
         return ComponentRunOutcome::ok(
             "success",
@@ -821,6 +842,33 @@ fn outcome(sent: Result<BoundedResponse, String>) -> ComponentRunOutcome {
             "error": error,
         }),
     )
+}
+
+/// The answer's headers as Node and axios hand them on: names in lower
+/// case, values read as Latin-1, a repeated header's values joined (a
+/// cookie's with "; ") or, for the headers Node keeps one of, the first.
+fn answer_headers(headers: &HeaderMap) -> Map<String, Value> {
+    headers
+        .keys()
+        .map(|name| {
+            let mut values = headers.get_all(name).iter().map(|value| {
+                value
+                    .as_bytes()
+                    .iter()
+                    .copied()
+                    .map(char::from)
+                    .collect::<String>()
+            });
+            let value = match name.as_str() {
+                first_only if FIRST_VALUE_ONLY.contains(&first_only) => {
+                    values.next().unwrap_or_default()
+                }
+                "cookie" => values.collect::<Vec<_>>().join("; "),
+                _ => values.collect::<Vec<_>>().join(", "),
+            };
+            (name.as_str().to_string(), Value::String(value))
+        })
+        .collect()
 }
 
 /// The answer's body as `HTTPResponse` reads it. axios reads the text, a

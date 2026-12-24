@@ -26,8 +26,8 @@ use http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use md5::{Digest as Md5Digest, Md5};
 use ou_config::js_json;
 use ou_http_kit::{
-    classify_ip, header_texts, is_forbidden_hostname, is_private_hostname, pinned_client_direct,
-    AddressTier, SsrfError, SsrfPolicy,
+    classify_ip, is_forbidden_hostname, is_private_hostname, pinned_client_direct, AddressTier,
+    SsrfError, SsrfPolicy,
 };
 use parking_lot::Mutex;
 use reqwest::{redirect, Client};
@@ -1043,6 +1043,26 @@ fn remaining_attempt_budget(deadline: Instant) -> Result<Duration, AttemptFailur
     }
 }
 
+fn collect_response_headers(
+    resp_headers: &HeaderMap,
+    totp: &TotpCodeIssuer,
+) -> BTreeMap<String, String> {
+    let mut header_map: BTreeMap<String, String> = BTreeMap::new();
+    for (name, value) in resp_headers {
+        if let Ok(v) = value.to_str() {
+            let redacted = totp.redact_str(v);
+            header_map
+                .entry(name.as_str().to_ascii_lowercase())
+                .and_modify(|existing| {
+                    existing.push_str(", ");
+                    existing.push_str(&redacted);
+                })
+                .or_insert(redacted);
+        }
+    }
+    header_map
+}
+
 struct RedirectStepState {
     url: String,
     method: Method,
@@ -1050,20 +1070,6 @@ struct RedirectStepState {
     body: Option<Bytes>,
     redirects_followed: usize,
     include_client_identity: bool,
-}
-
-/// The address a `Location` header names, with each byte outside plain ASCII escaped as it was
-/// sent. Browsers open such an address the same way.
-fn redirect_address(location: &HeaderValue) -> String {
-    let mut address = String::with_capacity(location.len());
-    for &byte in location.as_bytes() {
-        if byte.is_ascii() {
-            address.push(char::from(byte));
-        } else {
-            let _ = write!(address, "%{byte:02X}");
-        }
-    }
-    address
 }
 
 /// Evaluates whether a 3xx response should redirect and updates `state` with per-hop SSRF
@@ -1090,8 +1096,7 @@ fn apply_http_redirect(
     }
     let Some(loc) = resp_headers
         .get(header::LOCATION)
-        .filter(|location| !location.is_empty())
-        .map(redirect_address)
+        .and_then(|v| v.to_str().ok())
     else {
         return Ok(false);
     };
@@ -1107,7 +1112,7 @@ fn apply_http_redirect(
             refusal: None,
         });
     }
-    let next_url = validated_url.join(&loc).map_err(|e| {
+    let next_url = validated_url.join(loc).map_err(|e| {
         let msg = format!("invalid redirect Location '{loc}': {e}");
         AttemptFailure {
             phase: RequestFailedPhase::ServerResponse,
@@ -1351,9 +1356,7 @@ async fn run_single_http_attempt(
         // response timing has been recorded, matching HttpMonitorRequest.assertCertificatesNotRevoked.
         check_hop_certificate_revocation(config, &answered_hop_certs, attempt_deadline).await?;
 
-        let header_map = header_texts(&resp_headers)
-            .map(|(name, value)| (name, totp.redact_str(&value)))
-            .collect();
+        let header_map = collect_response_headers(&resp_headers, totp);
 
         let response_body =
             reported_body(&raw_body, config.is_api_monitor).map(|body| totp.redact_str(&body));

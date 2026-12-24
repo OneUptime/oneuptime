@@ -537,24 +537,6 @@ impl MonitorStore for TwinStore {
             .collect())
     }
 
-    async fn list_monitors_by_name(
-        &self,
-        project_id: &str,
-        monitor_types: &[&str],
-    ) -> Result<Vec<MonitorRecord>, DomainError> {
-        let Some(pg) = self.pg().await? else {
-            let memory = &self.memory;
-            return memory
-                .list_monitors_by_name(project_id, monitor_types)
-                .await;
-        };
-        let monitors = pg.list_monitors_by_name(project_id, monitor_types).await?;
-        Ok(monitors
-            .into_iter()
-            .map(|m| self.overlay_monitor(m))
-            .collect())
-    }
-
     async fn count_active_monitors(&self, project_id: &str) -> Result<u64, DomainError> {
         let Some(pg) = self.pg().await? else {
             return self.memory.count_active_monitors(project_id).await;

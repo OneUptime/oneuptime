@@ -37,7 +37,6 @@ pub(super) use serde_json::{json, Map, Value};
 pub(super) use std::collections::{HashMap, HashSet};
 pub(super) use std::sync::Arc;
 
-mod monitor_parents;
 mod scoped_services;
 mod service_checks;
 #[cfg(test)]
@@ -649,17 +648,6 @@ fn lookup_props() -> InteractionProps {
     props
 }
 
-/// A select of `columns` and of the ids each of `lists` holds.
-fn select_of(columns: &[&str], lists: &[&str]) -> Map<String, Value> {
-    let columns = columns
-        .iter()
-        .map(|column| ((*column).to_string(), Value::Bool(true)));
-    let lists = lists
-        .iter()
-        .map(|list| ((*list).to_string(), json!({ "_id": true })));
-    columns.chain(lists).collect()
-}
-
 /// The rows of `target` `query` names, read with `columns` as `props` reads them.
 async fn find_rows(
     service: &PgService,
@@ -671,7 +659,10 @@ async fn find_rows(
 ) -> Result<Vec<PgRow>, DbError> {
     let target = table_named(target)?;
     let query = query.as_object().cloned().unwrap_or_default();
-    let select = select_of(columns, &[]);
+    let select: Map<String, Value> = columns
+        .iter()
+        .map(|column| ((*column).to_string(), Value::Bool(true)))
+        .collect();
     let found = service
         .find_by(target, query, Some(&select), None, 0, limit, props, false)
         .await?;
@@ -731,8 +722,13 @@ pub(crate) async fn rows_of_update(
     columns: &[&str],
     lists: &[&str],
 ) -> Result<Vec<PgRow>, DbError> {
-    let columns = [&["_id", "projectId"][..], columns].concat();
-    let select = select_of(&columns, lists);
+    let mut select = Map::new();
+    for column in ["_id", "projectId"].iter().chain(columns) {
+        select.insert((*column).to_string(), Value::Bool(true));
+    }
+    for list in lists {
+        select.insert((*list).to_string(), json!({ "_id": true }));
+    }
     ctx.service
         .find_rows_and_hold_update_to_them(ctx.table, update_by, &select)
         .await

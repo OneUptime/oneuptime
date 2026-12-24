@@ -8,6 +8,6 @@ mod node_parity;
 mod r2_nothing_secret_is_printed;
 mod rate_limit_refusals_counted;
 mod security_suite;
-mod sigma;
+mod sigma_and_watchlist;
 mod valkey_counters;
 mod wrong_component_keys;

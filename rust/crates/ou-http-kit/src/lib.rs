@@ -7,7 +7,6 @@ pub mod cluster_key;
 pub mod content_negotiation;
 pub mod egress;
 pub mod guarded;
-mod header_texts;
 pub mod metrics;
 pub mod proxy;
 pub mod request_host;
@@ -34,7 +33,6 @@ pub use cluster_key::{
     CLUSTER_KEY_HEADER, SHIPPED_SECRET_FALLBACK, SHIPPED_SECRET_PLACEHOLDER_MARK,
 };
 pub use guarded::{GuardedClient, NoAnswer};
-pub use header_texts::header_texts;
 pub use metrics::MeasuredRequestExt;
 pub use proxy::ProxyConfig;
 pub use request_host::{normalize_request_host, request_host};

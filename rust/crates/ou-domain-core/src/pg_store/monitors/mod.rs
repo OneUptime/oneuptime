@@ -49,23 +49,6 @@ impl MonitorStore for PgCoreStore {
         self.monitors_from(rows).await
     }
 
-    async fn list_monitors_by_name(
-        &self,
-        project_id: &str,
-        monitor_types: &[&str],
-    ) -> Result<Vec<MonitorRecord>, DomainError> {
-        let rows = sqlx::query(monitors_where!(
-            r#""projectId" = $1 AND "monitorType" = ANY($2)"#,
-            r#""name", "_id""#
-        ))
-        .bind(id_of(project_id))
-        .bind(monitor_types)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(failed)?;
-        self.monitors_from(rows).await
-    }
-
     async fn count_active_monitors(&self, project_id: &str) -> Result<u64, DomainError> {
         // `ActiveMonitorLimit.COUNT_STATEMENT`.
         let count: i32 = sqlx::query_scalar(

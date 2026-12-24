@@ -21,11 +21,6 @@ import { MemoryRouter } from "react-router-dom";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 import { PROJECT_ID, goTo } from "./SideMenuHarness";
 import { serveCoverageFrom } from "./MonitorCoverageServer";
-import {
-  RecommendedMonitor,
-  readRecommendedMonitors,
-  stepsAsSent,
-} from "../../Types/Monitor/Recommendation/RustRecommendedMonitors";
 
 const getItemMock: MockFunction = getJestMockFunction();
 const getListMock: MockFunction = getJestMockFunction();
@@ -86,14 +81,12 @@ import TelemetryIngestionKey from "../../../Models/DatabaseModels/TelemetryInges
 import HostCollectorConfig from "../../../Models/DatabaseModels/HostCollectorConfig";
 import { CloudProvider } from "../../../Types/Cloud/CloudPlatform";
 import { CloudResourceKind } from "../../../Types/Cloud/CloudResourceKind";
-import { JSONObject } from "../../../Types/JSON";
 import MetricQueryConfigData from "../../../Types/Metrics/MetricQueryConfigData";
 import MonitorStep from "../../../Types/Monitor/MonitorStep";
 import FleetAlertPolicyBuilder from "../../../Types/Monitor/Recommendation/FleetAlertPolicyBuilder";
 import { getBaselineRecommendations } from "../../../Types/Monitor/Recommendation/FleetBaselineRecommendations";
 // What the catalog offers a host: the tab hands its list the type's entry (#12734).
 import hostRecommendations from "../../../Types/Monitor/Recommendation/Catalog/HostRecommendations";
-import { MonitorRecommendationCoverageQuestion } from "../../../Types/Monitor/Recommendation/MonitorRecommendationCoverageQuestions";
 import { MonitorRecommendationCreatePlanItem } from "../../../Types/Monitor/Recommendation/MonitorRecommendationCreateUtil";
 import {
   MonitorRecommendation,
@@ -317,68 +310,6 @@ describe("FleetBaselineAlertsPanel (1-click baseline alerts inside Connect modal
       screen.getByTestId("fleet-baseline-alerts-active"),
     ).toHaveTextContent("Baseline alerts active (4 fleet rules)");
     expect(onEnabled).toHaveBeenCalledWith(4);
-  });
-
-  /*
-   * What Rust's server is tested with: its test creates these monitors and
-   * is asked these questions (ou-domain-core, baseline_alerts.rs, #17463).
-   */
-  test("creates and asks about the monitors Rust's server is tested with, and creates none again", async () => {
-    const asked: ReturnType<typeof serveCoverageFrom> = serveCoverageFrom(
-      () => {
-        return savedMonitors;
-      },
-    );
-    const panel: React.ReactElement = (
-      <MemoryRouter>
-        <FleetBaselineAlertsPanel
-          resourceType={MonitorRecommendationResourceType.Host}
-        />
-      </MemoryRouter>
-    );
-
-    const { unmount } = render(panel);
-    const enableButton: HTMLElement = await screen.findByTestId(
-      "fleet-baseline-enable-button",
-    );
-    await act(async () => {
-      fireEvent.click(enableButton);
-    });
-    await screen.findByTestId("fleet-baseline-alerts-active");
-
-    const rules: Array<RecommendedMonitor> =
-      readRecommendedMonitors().recommended.filter(
-        (rule: RecommendedMonitor): boolean => {
-          return rule.key.startsWith("fleet Host:");
-        },
-      );
-    expect(savedMonitors.map(stepsAsSent)).toEqual(
-      rules.map((rule: RecommendedMonitor): JSONObject => {
-        return rule.monitorSteps;
-      }),
-    );
-
-    unmount();
-    render(panel);
-
-    expect(
-      await screen.findByTestId("fleet-baseline-alerts-active"),
-    ).toHaveTextContent("Baseline alerts active (4 fleet rules)");
-    expect(asked).toHaveBeenLastCalledWith(
-      rules.map(
-        (rule: RecommendedMonitor): MonitorRecommendationCoverageQuestion => {
-          return {
-            key: rule.key.replace("fleet ", ""),
-            monitorType: rule.monitorType,
-            fingerprints: rule.fingerprints,
-          };
-        },
-      ),
-    );
-    expect(
-      screen.queryByTestId("fleet-baseline-enable-button"),
-    ).not.toBeInTheDocument();
-    expect(createOrUpdateMock).toHaveBeenCalledTimes(4);
   });
 
   test("idempotency: creates only the missing fleet baseline rules when some already exist", async () => {

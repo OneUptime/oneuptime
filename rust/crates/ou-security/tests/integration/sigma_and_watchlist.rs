@@ -1,8 +1,14 @@
-//! Behavioral coverage for `sigma` rule sets.
+//! Behavioral coverage for `sigma` rule sets and `watchlist` matching.
 
 use ou_security::sigma::{
     parse_definition, DetectionRuleDefinition, SigmaComparisonOperator, SigmaCorrelationType,
     SigmaLevel,
+};
+use ou_security::watchlist::{
+    ip_in_cidr, is_file_hash_entity_type, is_ip_entity_type, matches_watchlist_pattern,
+    normalize_watchlist_value, parse_cidr, watchlist_entry_matches, OBSERVABLE_FILE_HASH_MD5,
+    OBSERVABLE_FILE_HASH_SHA1, OBSERVABLE_FILE_HASH_SHA256, WATCHLIST_ENTITY_DOMAIN,
+    WATCHLIST_ENTITY_FILE_HASH, WATCHLIST_ENTITY_IP_ADDRESS, WATCHLIST_ENTITY_USER,
 };
 
 #[test]
@@ -187,4 +193,78 @@ detection:
     assert!(parse_definition(&missing_ref, Some(&resolver)).is_err());
     // Without resolver, unresolved reference still parses cleanly
     assert!(parse_definition(&missing_ref, None).is_ok());
+}
+
+#[test]
+fn watchlist_cidrs_wildcards_hashes_and_normalization() {
+    assert_eq!(normalize_watchlist_value(" \"foo\" "), "foo");
+    assert_eq!(normalize_watchlist_value("'bar'"), "bar");
+    assert_eq!(normalize_watchlist_value(" baz "), "baz");
+
+    assert!(is_ip_entity_type(WATCHLIST_ENTITY_IP_ADDRESS));
+    assert!(is_ip_entity_type("CIDR"));
+    assert!(!is_ip_entity_type(WATCHLIST_ENTITY_USER));
+    assert!(is_file_hash_entity_type(WATCHLIST_ENTITY_FILE_HASH));
+    assert!(is_file_hash_entity_type("hash"));
+    assert!(!is_file_hash_entity_type(WATCHLIST_ENTITY_DOMAIN));
+
+    assert!(parse_cidr("192.0.2.0/33").is_none());
+    assert!(parse_cidr("2001:db8::/129").is_none());
+    assert!(parse_cidr("not-a-cidr").is_none());
+    assert!(ip_in_cidr("198.51.100.7", "0.0.0.0/0"));
+    assert!(ip_in_cidr("2001:db8::1", "::/0"));
+    assert!(ip_in_cidr("::ffff:198.51.100.7", "198.51.100.0/24"));
+    assert!(!ip_in_cidr("2001:db8::1", "198.51.100.0/24"));
+    assert!(!ip_in_cidr("not-an-ip", "198.51.100.0/24"));
+    assert!(!ip_in_cidr("198.51.100.7", "bad"));
+
+    assert!(!matches_watchlist_pattern("", "abc"));
+    assert!(!matches_watchlist_pattern("abc", ""));
+    assert!(matches_watchlist_pattern("exact", "EXACT"));
+    assert!(matches_watchlist_pattern(
+        "*.evil.example",
+        "a.b.evil.example"
+    ));
+    assert!(matches_watchlist_pattern("a**b*c", "axxxbyyyc"));
+    assert!(!matches_watchlist_pattern(
+        "prefix*mid*end",
+        "wrongprefixmidend"
+    ));
+    assert!(!matches_watchlist_pattern(
+        "prefix*missing*end",
+        "prefixend"
+    ));
+    assert!(!matches_watchlist_pattern("ab*ba", "aba"));
+
+    assert!(!watchlist_entry_matches(WATCHLIST_ENTITY_USER, "", "alice"));
+    assert!(watchlist_entry_matches(
+        WATCHLIST_ENTITY_IP_ADDRESS,
+        "198.51.100.7",
+        "::ffff:198.51.100.7"
+    ));
+    assert!(watchlist_entry_matches(
+        WATCHLIST_ENTITY_IP_ADDRESS,
+        "198.51.100.0/24",
+        "198.51.100.55"
+    ));
+    assert!(watchlist_entry_matches(
+        WATCHLIST_ENTITY_FILE_HASH,
+        "deadbeef",
+        &format!("{OBSERVABLE_FILE_HASH_SHA256}DEADBEEF")
+    ));
+    assert!(watchlist_entry_matches(
+        WATCHLIST_ENTITY_FILE_HASH,
+        "deadbeef",
+        &format!("{OBSERVABLE_FILE_HASH_SHA1}deadbeef")
+    ));
+    assert!(watchlist_entry_matches(
+        WATCHLIST_ENTITY_FILE_HASH,
+        "deadbeef",
+        &format!("{OBSERVABLE_FILE_HASH_MD5}deadbeef")
+    ));
+    assert!(watchlist_entry_matches(
+        WATCHLIST_ENTITY_DOMAIN,
+        "*.bad.example",
+        "sub.bad.example"
+    ));
 }

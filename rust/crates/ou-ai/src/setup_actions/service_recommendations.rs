@@ -12,7 +12,6 @@
 
 use std::sync::LazyLock;
 
-use ou_model_hooks::monitor_fingerprint::{monitor_steps, step_fingerprint};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
@@ -227,6 +226,458 @@ pub fn build_service_monitor(
     made.as_object().cloned().unwrap_or_default()
 }
 
+/// What JavaScript's `String(value)` writes of a JSON value.
+fn js_string(value: &Value) -> String {
+    match value {
+        Value::Null => "null".to_string(),
+        Value::Bool(flag) => flag.to_string(),
+        Value::Number(number) => number
+            .as_f64()
+            .map(super::monitor_records::js_number_text)
+            .unwrap_or_else(|| number.to_string()),
+        Value::String(text) => text.clone(),
+        Value::Array(items) => items
+            .iter()
+            .map(|item| match item {
+                Value::Null => String::new(),
+                other => js_string(other),
+            })
+            .collect::<Vec<_>>()
+            .join(","),
+        Value::Object(_) => "[object Object]".to_string(),
+    }
+}
+
+/// `String(value ?? "")`.
+fn js_string_or_empty(value: Option<&Value>) -> String {
+    match value {
+        None | Some(Value::Null) => String::new(),
+        Some(value) => js_string(value),
+    }
+}
+
+/// A record as a stable string (`getStableRecordKey`): its keys sorted, each `key=value`.
+fn stable_record_key(record: Option<&Value>) -> String {
+    let Some(record) = record.and_then(Value::as_object) else {
+        return String::new();
+    };
+    let mut keys: Vec<&String> = record.keys().collect();
+    keys.sort();
+    keys.iter()
+        .map(|key| format!("{key}={}", js_string(&record[key.as_str()])))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// A list's strings, as `String` writes each, sorted and joined with commas.
+fn sorted_joined(list: Option<&Value>, as_written: bool) -> String {
+    let mut items: Vec<String> = list
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter(|item| as_written || item.is_string())
+                .map(js_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    items.sort();
+    items.join(",")
+}
+
+/// A list of strings, trimmed, the empty and repeated left out (`normalizeEnvironments`).
+fn normalized_strings(value: Option<&Value>) -> Vec<String> {
+    let values: Vec<&Value> = match value {
+        Some(Value::Array(items)) => items.iter().collect(),
+        Some(text @ Value::String(_)) => vec![text],
+        _ => Vec::new(),
+    };
+    let mut normalized: Vec<String> = Vec::new();
+    for value in values {
+        let Some(text) = value.as_str().map(str::trim) else {
+            continue;
+        };
+        if !text.is_empty() && !normalized.iter().any(|seen| seen == text) {
+            normalized.push(text.to_string());
+        }
+    }
+    normalized
+}
+
+/// A trace or log step's group-by keys (`getGroupByAttributes`): trimmed strings of at most 200
+/// characters, each once.
+fn group_by_attributes(value: Option<&Value>) -> Vec<String> {
+    let Some(items) = value.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut keys: Vec<String> = Vec::new();
+    for item in items {
+        let Some(key) = item.as_str().map(str::trim) else {
+            continue;
+        };
+        if key.is_empty()
+            || key.encode_utf16().count() > MAX_GROUP_BY_ATTRIBUTE_LENGTH
+            || key == "__proto__"
+            || keys.iter().any(|seen| seen == key)
+        {
+            continue;
+        }
+        keys.push(key.to_string());
+    }
+    keys
+}
+
+/// The longest group-by key a step keeps (`MAX_LOG_MONITOR_GROUP_BY_ATTRIBUTE_LENGTH`).
+const MAX_GROUP_BY_ATTRIBUTE_LENGTH: usize = 200;
+
+/// The recommendation-capable configs a step may carry, the first present its kind
+/// (`getRecommendationConfigKind`).
+const CONFIG_KINDS: [&str; 16] = [
+    "kubernetesMonitor",
+    "hostMonitor",
+    "dockerMonitor",
+    "dockerSwarmMonitor",
+    "podmanMonitor",
+    "proxmoxMonitor",
+    "openstackMonitor",
+    "vmwareMonitor",
+    "xcpNgMonitor",
+    "cephMonitor",
+    "storageArrayMonitor",
+    "iotMonitor",
+    "metricMonitor",
+    "traceMonitor",
+    "exceptionMonitor",
+    "logMonitor",
+];
+
+/// The identifier fields a config names its resource with, the first set its resource.
+const IDENTIFIER_FIELDS: [&str; 7] = [
+    "clusterIdentifier",
+    "cloudIdentifier",
+    "vcenterIdentifier",
+    "hostIdentifier",
+    "fleetIdentifier",
+    "arrayIdentifier",
+    "poolIdentifier",
+];
+
+/// Whether a JSON value is one JavaScript reads as true.
+fn is_truthy(value: Option<&Value>) -> bool {
+    match value {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(flag)) => *flag,
+        Some(Value::Number(number)) => number.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
+        Some(Value::String(text)) => !text.is_empty(),
+        Some(_) => true,
+    }
+}
+
+/// What a step watches, as the Recommendations tab tells a monitor that covers a
+/// recommendation (`getFingerprintFromMonitorStep`, `serializeFingerprint`), for the configs of
+/// the Service catalog's monitors - metric, trace, exception and log - and none for a step of
+/// another config, which no Service recommendation can match.
+pub fn step_fingerprint(step: &Value) -> Option<String> {
+    let data = step
+        .get("value")
+        .filter(|_| step.get("_type").is_some())
+        .unwrap_or(step);
+    let config_kind = CONFIG_KINDS
+        .iter()
+        .find(|kind| is_truthy(data.get(**kind)))?;
+    if !matches!(
+        *config_kind,
+        "metricMonitor" | "traceMonitor" | "exceptionMonitor" | "logMonitor"
+    ) {
+        return None;
+    }
+    let config = data.get(*config_kind)?;
+    let identifier = IDENTIFIER_FIELDS
+        .iter()
+        .find_map(|field| {
+            config
+                .get(*field)
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+        })
+        .map(str::to_string);
+    let telemetry = {
+        let mut ids: Vec<String> = config
+            .get("telemetryServiceIds")
+            .and_then(Value::as_array)
+            .map(|ids| {
+                ids.iter()
+                    .filter_map(|id| match id {
+                        Value::String(text) => Some(text.clone()),
+                        Value::Object(map) => {
+                            map.get("value").and_then(Value::as_str).map(str::to_string)
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        ids.sort();
+        ids.join(",")
+    };
+    let resource_identifier = identifier.filter(|id| !id.is_empty()).unwrap_or(telemetry);
+    let query_configs: Vec<&Value> = config
+        .pointer("/metricViewConfig/queryConfigs")
+        .and_then(Value::as_array)
+        .map(|configs| configs.iter().collect())
+        .unwrap_or_default();
+    let mut metric_names: Vec<String> = Vec::new();
+    let mut metric_aliases: Vec<String> = Vec::new();
+    let mut query_attributes: Vec<String> = Vec::new();
+    for query in &query_configs {
+        if let Some(name) = query
+            .pointer("/metricQueryData/filterData/metricName")
+            .and_then(Value::as_str)
+            .filter(|name| !name.is_empty())
+        {
+            metric_names.push(name.to_string());
+        }
+        if let Some(alias) = query
+            .pointer("/metricAliasData/metricVariable")
+            .and_then(Value::as_str)
+            .filter(|alias| !alias.is_empty())
+        {
+            metric_aliases.push(alias.to_string());
+        }
+        let attributes = query.pointer("/metricQueryData/filterData/attributes");
+        query_attributes.push(match attributes.and_then(Value::as_object) {
+            Some(record) if !record.is_empty() => stable_record_key(attributes),
+            _ => String::new(),
+        });
+    }
+    let mut formulas: Vec<String> = config
+        .pointer("/metricViewConfig/formulaConfigs")
+        .and_then(Value::as_array)
+        .map(|configs| {
+            configs
+                .iter()
+                .filter_map(|formula| {
+                    formula
+                        .pointer("/metricFormulaData/metricFormula")
+                        .and_then(Value::as_str)
+                        .filter(|formula| !formula.is_empty())
+                        .map(str::to_string)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut criteria_filters: Vec<String> = Vec::new();
+    let instances = data
+        .get("monitorCriteria")
+        .map(|criteria| criteria.get("value").unwrap_or(criteria))
+        .and_then(|criteria| criteria.get("monitorCriteriaInstanceArray"))
+        .and_then(Value::as_array);
+    for instance in instances.into_iter().flatten() {
+        let instance = instance.get("value").unwrap_or(instance);
+        for filter in instance
+            .get("filters")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            criteria_filters.push(
+                [
+                    js_string_or_empty(filter.get("checkOn")),
+                    js_string_or_empty(filter.get("filterType")),
+                    js_string_or_empty(filter.get("value")),
+                    js_string_or_empty(filter.pointer("/metricMonitorOptions/metricAlias")),
+                ]
+                .join("|"),
+            );
+        }
+    }
+    let mut config_values = config_values(config_kind, config, &resource_identifier);
+    metric_names.sort();
+    formulas.sort();
+    metric_aliases.sort();
+    query_attributes.sort();
+    criteria_filters.sort();
+    config_values.sort();
+    serde_json::to_string(&json!([
+        resource_identifier,
+        config_kind,
+        metric_names,
+        formulas,
+        metric_aliases,
+        query_attributes,
+        criteria_filters,
+        config_values,
+    ]))
+    .ok()
+}
+
+/// A step's inputs outside its metric view (`getConfigValues`), for the Service catalog's
+/// configs.
+fn config_values(config_kind: &str, config: &Value, resource_identifier: &str) -> Vec<String> {
+    let mut values: Vec<String> = Vec::new();
+    if is_truthy(config.get("metricViewConfig")) {
+        values.push(format!(
+            "rollingTime={}",
+            js_string_or_empty(config.get("rollingTime"))
+        ));
+        if config.get("aggregatesWholeWindow") == Some(&Value::Bool(true)) {
+            values.push("aggregatesWholeWindow=true".to_string());
+        }
+        if config.get("judgeLatestReading") == Some(&Value::Bool(true)) {
+            values.push("judgeLatestReading=true".to_string());
+        }
+        if resource_identifier.is_empty() {
+            let mut keys: Vec<String> = Vec::new();
+            for query in config
+                .pointer("/metricViewConfig/queryConfigs")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                for key in query
+                    .pointer("/metricQueryData/groupByAttributeKeys")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|key| !key.is_empty())
+                {
+                    if !keys.iter().any(|seen| seen == key) {
+                        keys.push(key.to_string());
+                    }
+                }
+            }
+            if !keys.is_empty() {
+                keys.sort();
+                values.push(format!("fleetGroupBy={}", keys.join(",")));
+            }
+        }
+    }
+    match config_kind {
+        "traceMonitor" => {
+            values.push(format!(
+                "attributes={}",
+                stable_record_key(config.get("attributes"))
+            ));
+            values.push(format!(
+                "spanStatuses={}",
+                sorted_joined(config.get("spanStatuses"), true)
+            ));
+            values.push(format!(
+                "spanName={}",
+                config
+                    .get("spanName")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+            ));
+            values.push(format!(
+                "entityKeys={}",
+                sorted_joined(config.get("entityKeys"), true)
+            ));
+            values.push(format!(
+                "lastXSecondsOfSpans={}",
+                js_string_or_empty(config.get("lastXSecondsOfSpans"))
+            ));
+            let mut group_by = group_by_attributes(config.get("groupByAttributes"));
+            if !group_by.is_empty() {
+                group_by.sort();
+                values.push(format!("groupByAttributes={}", group_by.join(",")));
+            }
+        }
+        "exceptionMonitor" => {
+            values.push(format!(
+                "exceptionTypes={}",
+                sorted_joined(config.get("exceptionTypes"), true)
+            ));
+            let mut environments = normalized_strings(config.get("environments"));
+            environments.sort();
+            values.push(format!("environments={}", environments.join(",")));
+            values.push(format!(
+                "message={}",
+                config
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+            ));
+            values.push(format!(
+                "entityKeys={}",
+                sorted_joined(config.get("entityKeys"), true)
+            ));
+            values.push(format!(
+                "includeResolved={}",
+                is_truthy(config.get("includeResolved"))
+            ));
+            values.push(format!(
+                "includeArchived={}",
+                is_truthy(config.get("includeArchived"))
+            ));
+            values.push(format!(
+                "lastXSecondsOfExceptions={}",
+                js_string_or_empty(config.get("lastXSecondsOfExceptions"))
+            ));
+            let mut excluded = normalized_strings(config.get("excludedExceptionTypes"));
+            if !excluded.is_empty() {
+                excluded.sort();
+                values.push(format!("excludedExceptionTypes={}", excluded.join(",")));
+            }
+            let unhandled_only = match config.get("unhandledOnly") {
+                Some(Value::Bool(true)) => true,
+                Some(Value::String(text)) => text.trim().eq_ignore_ascii_case("true"),
+                _ => false,
+            };
+            if unhandled_only {
+                values.push("unhandledOnly=true".to_string());
+            }
+        }
+        "logMonitor" => {
+            values.push(format!(
+                "attributes={}",
+                stable_record_key(config.get("attributes"))
+            ));
+            values.push(format!(
+                "severityTexts={}",
+                sorted_joined(config.get("severityTexts"), true)
+            ));
+            values.push(format!(
+                "body={}",
+                config
+                    .get("body")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+            ));
+            values.push(format!(
+                "entityKeys={}",
+                sorted_joined(config.get("entityKeys"), true)
+            ));
+            values.push(format!(
+                "lastXSecondsOfLogs={}",
+                js_string_or_empty(config.get("lastXSecondsOfLogs"))
+            ));
+            values.push(format!(
+                "groupByAttributes={}",
+                sorted_joined(config.get("groupByAttributes"), true)
+            ));
+            values.push(format!(
+                "resolvedByAttributes={}",
+                stable_record_key(config.get("resolvedByAttributes"))
+            ));
+        }
+        _ => {}
+    }
+    values
+}
+
+/// The steps of a monitor, as its row keeps them.
+pub fn monitor_steps(monitor_steps: Option<&Value>) -> Vec<Value> {
+    monitor_steps
+        .map(|steps| steps.get("value").unwrap_or(steps))
+        .and_then(|steps| steps.get("monitorStepsInstanceArray"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+}
+
 /// What a recommendation watches for a service: its own step's fingerprint
 /// (`getSerializedFingerprintsForRecommendation`; the Service catalog's have no other).
 pub fn recommendation_fingerprints(
@@ -238,7 +689,7 @@ pub fn recommendation_fingerprints(
     let monitor = build_service_monitor(recommendation, service_id, service_name, defaults);
     let mut fingerprints: Vec<String> = Vec::new();
     for step in monitor_steps(monitor.get("monitorSteps")) {
-        if let Some(fingerprint) = step_fingerprint(step) {
+        if let Some(fingerprint) = step_fingerprint(&step) {
             if !fingerprints.contains(&fingerprint) {
                 fingerprints.push(fingerprint);
             }
@@ -385,8 +836,10 @@ mod tests {
         let other =
             recommendation_fingerprints(recommendation, Uuid::new_v4(), "checkout", &defaults);
         assert_ne!(mine, other);
-        let host = step_fingerprint(&json!({ "hostMonitor": { "hostIdentifier": "h" } }));
-        assert!(host.is_some_and(|host| !mine.contains(&host)));
+        assert_eq!(
+            step_fingerprint(&json!({ "hostMonitor": { "hostIdentifier": "h" } })),
+            None
+        );
         assert_eq!(step_fingerprint(&json!({ "requestType": "GET" })), None);
         Ok(())
     }

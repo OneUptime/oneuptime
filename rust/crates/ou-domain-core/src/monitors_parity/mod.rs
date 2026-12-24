@@ -23,13 +23,11 @@ pub(super) use std::sync::Arc;
 pub(super) use uuid::Uuid;
 
 mod lifecycle;
-mod recommendation_coverage;
 mod template_sync;
 #[cfg(test)]
 mod tests;
 
 pub use lifecycle::*;
-pub use recommendation_coverage::*;
 pub use template_sync::*;
 
 /// Default template fields synced when `fields` is omitted (Node omits `customFields` by default).
@@ -134,6 +132,192 @@ const ALL_MONITOR_TYPES_WITH_SYNC_FIELDS: &[&str] = &[
     "Exceptions",
     "Profiles",
 ];
+
+/// Validated recommendation coverage question.
+#[derive(Debug, Clone)]
+pub struct RecommendationQuestion {
+    pub key: String,
+    pub monitor_type: String,
+    pub fingerprints: Vec<String>,
+}
+
+/// Validates `{ questions: [...] }` for `POST /monitor/recommendation-coverage`
+/// with Node's exact 400 error messages (`MonitorRecommendationCoverageQuestions.ts`).
+pub fn parse_recommendation_questions(
+    payload: &Map<String, Value>,
+) -> Result<Vec<RecommendationQuestion>, DomainError> {
+    let Some(raw_questions) = payload.get("questions").and_then(Value::as_array) else {
+        return Err(DomainError::BadData(
+            "Send questions as a list of the recommendations you are asking about.".to_string(),
+        ));
+    };
+    if raw_questions.len() > 500 {
+        return Err(DomainError::BadData(
+            "Ask about at most 500 recommendations at once.".to_string(),
+        ));
+    }
+
+    let mut out = Vec::with_capacity(raw_questions.len());
+    for item in raw_questions {
+        let Some(obj) = item.as_object() else {
+            return Err(DomainError::BadData(
+                "Each recommendation asked about needs a key of at most 512 characters."
+                    .to_string(),
+            ));
+        };
+        let key = obj
+            .get("key")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 512)
+            .ok_or_else(|| {
+                DomainError::BadData(
+                    "Each recommendation asked about needs a key of at most 512 characters."
+                        .to_string(),
+                )
+            })?
+            .to_string();
+
+        let monitor_type = obj
+            .get("monitorType")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                DomainError::BadData(
+                    "Each recommendation asked about needs the type of monitor that would cover it."
+                        .to_string(),
+                )
+            })?
+            .to_string();
+
+        let Some(fps_raw) = obj.get("fingerprints").and_then(Value::as_array) else {
+            return Err(DomainError::BadData(
+                "Each recommendation asked about needs between 1 and 10 fingerprints, as MonitorRecommendationUtil writes them."
+                    .to_string(),
+            ));
+        };
+        if fps_raw.is_empty() || fps_raw.len() > 10 {
+            return Err(DomainError::BadData(
+                "Each recommendation asked about needs between 1 and 10 fingerprints, as MonitorRecommendationUtil writes them."
+                    .to_string(),
+            ));
+        }
+
+        let mut fingerprints = Vec::with_capacity(fps_raw.len());
+        for fp_val in fps_raw {
+            let Some(fp_str) = fp_val.as_str() else {
+                return Err(DomainError::BadData(
+                    "Each recommendation asked about needs between 1 and 10 fingerprints, as MonitorRecommendationUtil writes them."
+                        .to_string(),
+                ));
+            };
+            if fp_str.is_empty() || fp_str.len() > 20_000 {
+                return Err(DomainError::BadData(
+                    "Each recommendation asked about needs between 1 and 10 fingerprints, as MonitorRecommendationUtil writes them."
+                        .to_string(),
+                ));
+            }
+            let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(fp_str) else {
+                return Err(DomainError::BadData(
+                    "Each recommendation asked about needs between 1 and 10 fingerprints, as MonitorRecommendationUtil writes them."
+                        .to_string(),
+                ));
+            };
+            if arr.len() != 8 {
+                return Err(DomainError::BadData(
+                    "Each recommendation asked about needs between 1 and 10 fingerprints, as MonitorRecommendationUtil writes them."
+                        .to_string(),
+                ));
+            }
+            fingerprints.push(fp_str.to_string());
+        }
+
+        out.push(RecommendationQuestion {
+            key,
+            monitor_type,
+            fingerprints,
+        });
+    }
+    Ok(out)
+}
+
+/// Extracts non-empty search tokens from an 8-element recommendation fingerprint JSON array.
+fn fingerprint_tokens(fp: &str) -> Vec<String> {
+    let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(fp) else {
+        return Vec::new();
+    };
+    let mut tokens = Vec::new();
+    for elem in arr {
+        collect_tokens(&elem, &mut tokens);
+    }
+    tokens
+}
+
+fn collect_tokens(v: &Value, out: &mut Vec<String>) {
+    match v {
+        Value::String(s) => {
+            let t = s.trim();
+            if !t.is_empty() {
+                out.push(t.to_ascii_lowercase());
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                collect_tokens(item, out);
+            }
+        }
+        Value::Object(map) => {
+            for val in map.values() {
+                collect_tokens(val, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Evaluates which recommendation questions are covered by `monitors` (already caller-scoped
+/// and sorted `name ASC, id ASC`), returning `{ key -> monitorId }`.
+pub fn compute_recommendation_coverage(
+    questions: &[RecommendationQuestion],
+    monitors: &[MonitorRecord],
+) -> Map<String, Value> {
+    let mut sorted: Vec<&MonitorRecord> = monitors.iter().collect();
+    sorted.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+
+    let monitor_haystacks: Vec<(&MonitorRecord, String)> = sorted
+        .into_iter()
+        .map(|m| {
+            let steps_str = m
+                .monitor_steps
+                .as_ref()
+                .map(|v| v.to_string().to_ascii_lowercase())
+                .unwrap_or_default();
+            (m, steps_str)
+        })
+        .collect();
+
+    let mut covered = Map::new();
+    for q in questions {
+        for (mon, haystack) in &monitor_haystacks {
+            if !mon.monitor_type.eq_ignore_ascii_case(&q.monitor_type) {
+                continue;
+            }
+            if haystack.is_empty() {
+                continue;
+            }
+            let matched = q.fingerprints.iter().any(|fp| {
+                let tokens = fingerprint_tokens(fp);
+                !tokens.is_empty() && tokens.iter().all(|tok| haystack.contains(tok))
+            });
+            if matched {
+                covered.insert(q.key.clone(), Value::String(mon.id.clone()));
+                break;
+            }
+        }
+    }
+    covered
+}
 
 /// Parses an IANA time zone name (defaulting to `"UTC"` when absent/blank),
 /// matching Node's `MonitorUptimeSummaryUtil.parseTimezone`.
@@ -644,7 +828,70 @@ mod coverage_push_tests {
     }
 
     #[test]
-    fn template_sync_fields_time_zones_and_uptime_summaries_are_read() {
+    fn coverage_push_parse_recommendation_questions_and_coverage() {
+        // Missing questions array & >500 questions
+        assert!(parse_recommendation_questions(&obj(json!({}))).is_err());
+        let too_many = vec![json!({}); 501];
+        assert!(parse_recommendation_questions(&obj(json!({"questions": too_many}))).is_err());
+
+        // Non-object item, missing/long key, missing monitorType, missing/empty/over-10/non-str/empty-str/bad-json/wrong-len fingerprints
+        let fp8 = json!(["a", ["b", {"k": "c"}], "", null, 1, "d", "e", "f"]).to_string();
+        for bad in [
+            json!([123]),
+            json!([{"key": "", "monitorType": "Website", "fingerprints": [fp8]}]),
+            json!([{"key": "x".repeat(513), "monitorType": "Website", "fingerprints": [fp8]}]),
+            json!([{"key": "k1", "monitorType": "  ", "fingerprints": [fp8]}]),
+            json!([{"key": "k1", "monitorType": "Website"}]),
+            json!([{"key": "k1", "monitorType": "Website", "fingerprints": []}]),
+            json!([{"key": "k1", "monitorType": "Website", "fingerprints": vec![fp8.clone(); 11]}]),
+            json!([{"key": "k1", "monitorType": "Website", "fingerprints": [42]}]),
+            json!([{"key": "k1", "monitorType": "Website", "fingerprints": [""]}]),
+            json!([{"key": "k1", "monitorType": "Website", "fingerprints": ["not-json"]}]),
+            json!([{"key": "k1", "monitorType": "Website", "fingerprints": ["[1,2,3]"]}]),
+        ] {
+            assert!(parse_recommendation_questions(&obj(json!({"questions": bad}))).is_err());
+        }
+
+        // Valid question + compute_recommendation_coverage + collect_tokens recursion
+        let qs = parse_recommendation_questions(&obj(json!({
+            "questions": [{
+                "key": "rec-1",
+                "monitorType": "Website",
+                "fingerprints": [fp8]
+            }]
+        })));
+        assert!(qs.is_ok());
+        if let Ok(questions) = qs {
+            let monitors = vec![
+                MonitorRecord {
+                    id: "m-wrong-type".to_string(),
+                    project_id: "p1".to_string(),
+                    name: "A".to_string(),
+                    monitor_type: "Ping".to_string(),
+                    monitor_steps: Some(json!({"x": "a b c d e f"})),
+                    ..MonitorRecord::default()
+                },
+                MonitorRecord {
+                    id: "m-empty-steps".to_string(),
+                    project_id: "p1".to_string(),
+                    name: "B".to_string(),
+                    monitor_type: "Website".to_string(),
+                    monitor_steps: None,
+                    ..MonitorRecord::default()
+                },
+                MonitorRecord {
+                    id: "m-match".to_string(),
+                    project_id: "p1".to_string(),
+                    name: "C".to_string(),
+                    monitor_type: "Website".to_string(),
+                    monitor_steps: Some(json!({"url": "https://a.b.c.d.e.f.test"})),
+                    ..MonitorRecord::default()
+                },
+            ];
+            let covered = compute_recommendation_coverage(&questions, &monitors);
+            assert_eq!(covered.get("rec-1"), Some(&json!("m-match")));
+        }
+
         // parse_template_sync_fields: absent, null, empty, non-array, non-string item, unknown field, valid
         assert!(!parse_template_sync_fields(&obj(json!({})))
             .unwrap_or_default()
