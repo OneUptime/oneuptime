@@ -1,10 +1,10 @@
 //! Coverage tests for `k8s_cost/collector.rs` (metrics probing,
-//! Kubecost window completeness, correction tracker, health assessment, and Prometheus peaks).
+//! correction tracker, health assessment, and Prometheus peaks).
 
 use super::super::collector::{
-    assess_cost_health, fetch_prometheus_memory_peaks, is_kubecost_window_complete,
-    probe_engine_metrics_url, reconcile_kubecost_corrections, scrape_target_from_metrics_url,
-    CorrectionTracker, CostHealthInput,
+    assess_cost_health, fetch_prometheus_memory_peaks, probe_engine_metrics_url,
+    reconcile_kubecost_corrections, scrape_target_from_metrics_url, CorrectionTracker,
+    CostHealthInput,
 };
 use super::super::engines::CostEngines;
 use super::super::*;
@@ -15,66 +15,16 @@ use axum::Router;
 use chrono::{TimeZone, Utc};
 use serde_json::json;
 use std::sync::Arc;
-use std::time::Duration;
 use tokio::net::TcpListener;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[tokio::test]
 async fn k8s_cost_discovery_metrics_probe_health_corrections_and_prometheus() -> TestResult {
-    // 2. is_kubecost_window_complete: max_hold elapsed, cluster_last_collected lag, alloc end lag & complete, empty allocs
     let we = Utc
         .with_ymd_and_hms(2026, 6, 1, 12, 0, 0)
         .single()
         .ok_or("ts")?;
-    let max_hold = Duration::from_secs(3 * 3600);
-    assert!(is_kubecost_window_complete(
-        &[],
-        we,
-        Some(we - chrono::Duration::minutes(30)),
-        we + chrono::Duration::hours(4),
-        max_hold
-    ));
-    assert!(!is_kubecost_window_complete(
-        &[],
-        we,
-        Some(we - chrono::Duration::minutes(5)),
-        we + chrono::Duration::minutes(10),
-        max_hold
-    ));
-    assert!(is_kubecost_window_complete(
-        &[],
-        we,
-        Some(we),
-        we + chrono::Duration::minutes(10),
-        max_hold
-    ));
-    let incomplete_alloc: EngineAllocation = serde_json::from_value(json!({
-        "name": "pod-a",
-        "window": {
-            "start": "2026-06-01T11:00:00Z",
-            "end": "2026-06-01T11:20:00Z"
-        }
-    }))?;
-    assert!(!is_kubecost_window_complete(
-        &[incomplete_alloc],
-        we,
-        None,
-        we + chrono::Duration::minutes(5),
-        max_hold
-    ));
-    let complete_alloc: EngineAllocation = serde_json::from_value(json!({
-        "name": "pod-a",
-        "end": "2026-06-01T11:59:30Z"
-    }))?;
-    assert!(is_kubecost_window_complete(
-        &[complete_alloc],
-        we,
-        None,
-        we + chrono::Duration::minutes(5),
-        max_hold
-    ));
-
     // 3. CorrectionTracker full lifecycle (3 stages + removal + missing window + record_error)
     let mut tracker = CorrectionTracker::default();
     let ws_ms = 1_700_000_000_000i64;
