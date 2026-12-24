@@ -14,6 +14,7 @@ use ou_security::{
     ClientIp, ClientIpResolver, RateLimitDecision, VerificationCodeRateLimit,
     VerificationCodeRateLimitBucket,
 };
+use std::net::IpAddr;
 use std::sync::Arc;
 
 /// The tables whose create sends a first code: those of Node's five APIs that count an add.
@@ -54,6 +55,7 @@ impl CreateGate for NotificationMethodAddLimit {
         table: &'static PgTableDescriptor,
         props: &InteractionProps,
         headers: &HeaderMap,
+        peer: Option<IpAddr>,
     ) -> Result<(), CreateRefusal> {
         if !TABLES_WHOSE_ADDS_ARE_COUNTED.contains(&table.table_name) {
             return Ok(());
@@ -69,7 +71,7 @@ impl CreateGate for NotificationMethodAddLimit {
             props.tenant_id.as_deref(),
         );
         let user_key = VerificationCodeRateLimit::resolve_user_key(Some(user_id));
-        let client = ClientIp(self.client_ip.resolve(headers, None));
+        let client = ClientIp(self.client_ip.resolve(headers, peer));
         let client_key = client.as_rate_limit_key();
         match self
             .limit
