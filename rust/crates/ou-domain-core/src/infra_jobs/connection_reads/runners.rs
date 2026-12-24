@@ -1060,11 +1060,7 @@ impl DomainJobExecutor for ConnectionReadsExecutor {
                     connector: &connector,
                     importer,
                     admission: &admission,
-                    cache: self
-                        .deps
-                        .valkey
-                        .as_deref()
-                        .map(|valkey| valkey as &dyn ou_cache::CacheBackend),
+                    cache: self.deps.cache.as_ref(),
                     encryption_secret: enc_secret,
                     previous_encryption_secret: previous_secret.as_deref(),
                 };

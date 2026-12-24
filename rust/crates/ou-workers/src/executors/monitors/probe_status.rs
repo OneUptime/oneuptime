@@ -32,7 +32,7 @@ const MONITOR_FLAGS_COMPARED_EVERY: StdDuration = StdDuration::from_secs(60 * 60
 /// The cache key that says they were, within that time.
 const MONITOR_FLAGS_COMPARED_KEY: &str = "monitor-probe-flags-compared";
 
-/// Checks the shared Redis/Valkey post-downtime grace window for `Probe:UpdateConnectionStatus`
+/// Whether the grace after OneUptime's own downtime has passed for `Probe:UpdateConnectionStatus`
 /// (`ProbeConnectionDowntimeGrace.canMarkProbesDisconnected`). Fails open on cache error.
 pub async fn can_mark_probes_disconnected_in_cache(
     cache: &dyn CacheBackend,
@@ -474,16 +474,11 @@ pub(super) async fn update_probe_connection_status(
     let now = Utc::now();
     let stale_cutoff = read_probe_stale_cutoff(&deps.pool, now).await;
 
-    // Only enforce the Valkey post-downtime grace window when a shared Valkey backend is
-    // configured (matching Node's Redis-backed ProbeConnectionDowntimeGrace; fails open otherwise).
-    let can_disconnect = if let Some(valkey) = &deps.valkey {
-        let grace_secs = u64::try_from(PROBE_OFFLINE_AFTER_MINUTES.max(1))
-            .unwrap_or(3)
-            .saturating_mul(60);
-        can_mark_probes_disconnected_in_cache(valkey.as_ref(), grace_secs).await
-    } else {
-        true
-    };
+    let grace_secs = u64::try_from(PROBE_OFFLINE_AFTER_MINUTES.max(1))
+        .unwrap_or(3)
+        .saturating_mul(60);
+    let can_disconnect =
+        can_mark_probes_disconnected_in_cache(deps.cache.as_ref(), grace_secs).await;
 
     let to_disconnect: Vec<ProbeFlipCandidate> = if can_disconnect {
         sqlx::query(

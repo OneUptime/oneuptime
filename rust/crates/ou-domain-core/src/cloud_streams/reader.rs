@@ -9,13 +9,13 @@
 //!    Event Hubs keeps the events for when it may;
 //! 2. finds the connection's namespaces, kept five minutes once there are some;
 //! 3. reads each from where the last read stopped - Postgres's `streamState`, or the newer
-//!    offsets the shared cache holds of a read that stopped before it wrote them - within
+//!    offsets the server's cache holds of a read that stopped before it wrote them - within
 //!    [`CLOUD_STREAM_EVENT_HUB_MAX_BYTES_PER_READ`] and [`CLOUD_STREAM_READ_DEADLINE`];
 //! 4. decodes each fetch's events against the connection's telemetry service, its resources as
 //!    its reads wrote them and the metric definitions its reads keep, hands them to the
 //!    telemetry ingest - drop filters, scrub rules, pipelines, retention and billing apply as
 //!    to any other telemetry - and only once they are taken moves the partition's offset: in
-//!    the shared cache at once, so a read that stops half way never ingests an event twice,
+//!    the server's cache at once, so a read that stops half way never ingests an event twice,
 //!    and in Postgres when it is done;
 //! 5. notes on the connection what came from where, that it read, or why it could not.
 //!
@@ -62,8 +62,8 @@ const MAX_CACHED_CONNECTIONS: usize = 1000;
 /// How many of a connection's archived resources events are linked to, the last archived first;
 /// its live ones all are.
 const MAX_ARCHIVED_RESOURCES: i64 = 10_000;
-/// Where the shared cache keeps the offsets a read reached before it wrote them.
-const CACHED_OFFSET_PREFIX: &str = "cloudstream:eventhub:";
+/// Where the server's cache keeps the offsets a read reached before it wrote them.
+pub const REACHED_OFFSETS_NAMESPACE: &str = "cloudstream:eventhub";
 const CACHED_OFFSET_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// Datapoints in one ingest at most (`MAX_DATAPOINTS_PER_JOB`).
 pub const MAX_DATAPOINTS_PER_JOB: usize = 10_000;
@@ -135,8 +135,8 @@ pub struct StreamReadDeps<'a> {
     pub importer: &'a dyn TelemetryImporter,
     /// The admission every ingest path holds to.
     pub admission: &'a dyn StreamAdmission,
-    /// The shared cache, where there is one.
-    pub cache: Option<&'a dyn CacheBackend>,
+    /// The server's cache.
+    pub cache: &'a dyn CacheBackend,
     /// The key a connection's secrets are encrypted with.
     pub encryption_secret: &'a str,
     /// The one before it, while secrets are moved to the new one.
@@ -145,9 +145,7 @@ pub struct StreamReadDeps<'a> {
 
 impl std::fmt::Debug for StreamReadDeps<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("StreamReadDeps")
-            .field("has_cache", &self.cache.is_some())
-            .finish_non_exhaustive()
+        f.debug_struct("StreamReadDeps").finish_non_exhaustive()
     }
 }
 
@@ -297,13 +295,13 @@ async fn resources_of(
 }
 
 fn cached_offset_key(connection_id: Uuid, namespace: &str, partition: i32) -> String {
-    format!("{CACHED_OFFSET_PREFIX}{connection_id}:{namespace}:{partition}")
+    format!("{REACHED_OFFSETS_NAMESPACE}:{connection_id}:{namespace}:{partition}")
 }
 
-/// The offsets to read from: Postgres's, or the shared cache's where a read moved them on and
-/// stopped before it wrote them to Postgres (`withRedisOffsets`).
+/// The offsets to read from: Postgres's, or the cache's where a read moved them on and stopped
+/// before it wrote them to Postgres (`withRedisOffsets`).
 async fn with_cached_offsets(
-    cache: Option<&dyn CacheBackend>,
+    cache: &dyn CacheBackend,
     connection_id: Uuid,
     namespaces: &[EventHubNamespace],
     stored: &StreamOffsets,
@@ -317,9 +315,6 @@ async fn with_cached_offsets(
             )
         })
         .collect();
-    let Some(cache) = cache else {
-        return offsets;
-    };
     for namespace in namespaces {
         let keys: Vec<String> = (0..AZURE_CLOUD_STREAM_MAX_PARTITIONS)
             .map(|partition| cached_offset_key(connection_id, &namespace.name, partition))
@@ -364,7 +359,7 @@ fn chunk(resources: &[DeliveredResource], limit: usize) -> Vec<Vec<Value>> {
     chunks
 }
 
-/// Each fetch's events, decoded and ingested; each partition's offset kept in the shared cache
+/// Each fetch's events, decoded and ingested; each partition's offset kept in the server's cache
 /// once its events are (`AzureEventHubsIngestService.deliver` and the reader's `onOffset`).
 struct Delivery<'a> {
     deps: &'a StreamReadDeps<'a>,
@@ -409,16 +404,13 @@ impl EventHubsDelivery for Delivery<'_> {
     }
 
     async fn on_offset(&self, namespace: &str, partition: i32, offset: i64) {
-        if let Some(cache) = self.deps.cache {
-            // Postgres has them at the end of the read.
-            let _ = cache
-                .set(
-                    &cached_offset_key(self.connection_id, namespace, partition),
-                    offset.to_string(),
-                    CACHED_OFFSET_TTL,
-                )
-                .await;
-        }
+        // Postgres has them at the end of the read.
+        let key = cached_offset_key(self.connection_id, namespace, partition);
+        let kept = self
+            .deps
+            .cache
+            .set(&key, offset.to_string(), CACHED_OFFSET_TTL);
+        let _ = kept.await;
     }
 }
 
@@ -455,7 +447,7 @@ pub async fn read_azure(
         Ok(outcome) => outcome,
         Err(Failure::Delivery(message)) => {
             // The ingest could not take what was read: OneUptime's trouble, not the
-            // connection's. Nothing is said on it; what the shared cache holds of the fetches
+            // connection's. Nothing is said on it; what the cache holds of the fetches
             // that were taken stays, and the rest is read again.
             tracing::warn!(
                 %connection_id,
@@ -748,7 +740,7 @@ mod tests {
         })));
         assert_eq!(defs.len(), 1);
 
-        // with_cached_offsets: None cache & LocalCacheBackend with higher/lower/invalid values
+        // with_cached_offsets: nothing kept, then higher/lower/invalid values
         let cid = Uuid::new_v4();
         let ns = EventHubNamespace {
             name: "ns1".into(),
@@ -757,10 +749,10 @@ mod tests {
         };
         let mut stored = StreamOffsets::new();
         stored.insert("ns1".into(), BTreeMap::from([(0, 10), (1, 50)]));
-        let no_cache = with_cached_offsets(None, cid, std::slice::from_ref(&ns), &stored).await;
-        assert_eq!(no_cache["ns1"][&0], 10);
-
         let cache = ou_cache::LocalCacheBackend::new(100);
+        let none_kept = with_cached_offsets(&cache, cid, std::slice::from_ref(&ns), &stored).await;
+        assert_eq!(none_kept["ns1"][&0], 10);
+
         cache
             .set(
                 &cached_offset_key(cid, "ns1", 0),
@@ -782,8 +774,7 @@ mod tests {
                 CACHED_OFFSET_TTL,
             )
             .await?;
-        let merged =
-            with_cached_offsets(Some(&cache), cid, std::slice::from_ref(&ns), &stored).await;
+        let merged = with_cached_offsets(&cache, cid, std::slice::from_ref(&ns), &stored).await;
         assert_eq!(merged["ns1"][&0], 25);
         assert_eq!(merged["ns1"][&1], 50);
         assert!(!merged["ns1"].contains_key(&2));
@@ -908,7 +899,7 @@ mod tests {
             connector: &conn_stub,
             importer: &ok_imp,
             admission: &adm_yes,
-            cache: Some(&cache),
+            cache: &cache,
             encryption_secret: "",
             previous_encryption_secret: None,
         };
