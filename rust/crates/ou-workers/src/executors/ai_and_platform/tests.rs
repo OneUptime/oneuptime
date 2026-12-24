@@ -13,6 +13,7 @@ mod overdue_jobs;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 mod failed_runs;
+mod scheduled_runs;
 
 fn test_deps(pool: &sqlx::PgPool) -> ExecutorDeps {
     let service = PgService::new(
@@ -654,23 +655,29 @@ async fn live_runbooks_workflows_presented_keys_and_domain_crate_refusals() -> T
     assert!(
         !start_scheduled_runbook_execution(
             &deps,
-            project_id,
-            rb_due,
-            "DueRB",
-            None,
-            json!({ "isCatchUp": true }),
-            now,
+            pool.begin().await?,
+            ScheduledRun {
+                project_id,
+                runbook_id: rb_due,
+                runbook_name: "DueRB",
+                steps: None,
+                trigger_details: json!({ "isCatchUp": true }),
+                now,
+            },
         )
         .await?
     );
     let enq_ok = start_scheduled_runbook_execution(
         &deps,
-        project_id,
-        rb_due,
-        "DueRB",
-        Some(&steps_json),
-        json!({ "isCatchUp": true }),
-        now,
+        pool.begin().await?,
+        ScheduledRun {
+            project_id,
+            runbook_id: rb_due,
+            runbook_name: "DueRB",
+            steps: Some(&steps_json),
+            trigger_details: json!({ "isCatchUp": true }),
+            now,
+        },
     )
     .await?;
     assert!(!enq_ok);
@@ -910,12 +917,15 @@ async fn presented_keys_rotation_db_errors_and_runbook_stuck_lease_recovery() ->
     assert!(
         !start_scheduled_runbook_execution(
             &test_deps(&pool),
-            blocked_project,
-            Uuid::new_v4(),
-            "BlockedRB",
-            Some(&steps),
-            json!({}),
-            now,
+            pool.begin().await?,
+            ScheduledRun {
+                project_id: blocked_project,
+                runbook_id: Uuid::new_v4(),
+                runbook_name: "BlockedRB",
+                steps: Some(&steps),
+                trigger_details: json!({}),
+                now,
+            },
         )
         .await?
     );
@@ -1122,7 +1132,7 @@ async fn presented_keys_rotation_db_errors_and_runbook_stuck_lease_recovery() ->
     //    (a) BEFORE UPDATE trigger on TelemetryIngestionKey causes protect_target_in_place and
     //        repair_target_lookup_hashes to hit update-failure paths and refuse to stamp markers;
     //    (b) BEFORE INSERT trigger on RunbookExecution causes start_scheduled_runbooks to fail
-    //        before creating an execution and restore `scheduleNextRunAt` via CAS rollback;
+    //        before creating an execution and leave `scheduleNextRunAt` as it was;
     //    (c) BEFORE UPDATE trigger on RunnerJob causes timeout_stuck_runbook_executions to log
     //        cancel error without failing the whole sweep.
     async {
@@ -1235,7 +1245,7 @@ async fn presented_keys_rotation_db_errors_and_runbook_stuck_lease_recovery() ->
         assert_eq!(
             restored_due.map(|t| t.timestamp()),
             Some(cas_due.timestamp()),
-            "start_scheduled_runbooks must restore scheduleNextRunAt on insert failure"
+            "start_scheduled_runbooks must leave scheduleNextRunAt due on insert failure"
         );
         sqlx::query(r#"DROP TRIGGER trig_fail_rbe_insert ON "RunbookExecution""#)
             .execute(&pool)
@@ -1300,12 +1310,15 @@ async fn presented_keys_rotation_db_errors_and_runbook_stuck_lease_recovery() ->
         assert!(
             !start_scheduled_runbook_execution(
                 &deps,
-                project_id,
-                rb_cas,
-                "CasRollbackRB",
-                Some(&steps),
-                json!({}),
-                now,
+                pool.begin().await?,
+                ScheduledRun {
+                    project_id,
+                    runbook_id: rb_cas,
+                    runbook_name: "CasRollbackRB",
+                    steps: Some(&steps),
+                    trigger_details: json!({}),
+                    now,
+                },
             )
             .await?
         );
