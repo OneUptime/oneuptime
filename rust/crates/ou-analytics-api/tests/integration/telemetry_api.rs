@@ -1,3 +1,4 @@
+use crate::audit_p0_security::{seed_labeled_project_resources, APP_A};
 use crate::common::{
     ndjson, owner_headers, send_json, send_json_with_headers, HeaderCallers, MockClickHouse,
     TEST_TENANT_ID,
@@ -379,7 +380,7 @@ async fn telemetry_api_all_routes_succeed_with_parameterized_clickhouse_queries(
         "Profile not found"
     );
 
-    // 8. RUM Session Replay (8 routes answered without PostgreSQL)
+    // 8. RUM Session Replay (7 routes answered without PostgreSQL)
     let replay_window = json!({
         "rumApplicationId": "00000000-0000-0000-0000-000000000099",
         "startTime": "2026-05-01T10:00:00Z",
@@ -401,10 +402,6 @@ async fn telemetry_api_all_routes_succeed_with_parameterized_clickhouse_queries(
             replay_window.clone(),
         ),
         (
-            "/telemetry/rum/session-replay/manifest",
-            json!({"sessionId": "sess-1"}),
-        ),
-        (
             "/telemetry/rum/session-replay/chunks",
             json!({"sessionId": "sess-1", "tabId": "t1", "chunkIndexes": [0]}),
         ),
@@ -416,6 +413,19 @@ async fn telemetry_api_all_routes_succeed_with_parameterized_clickhouse_queries(
         let (st, body) = send_json(&router, Method::POST, path, &hdrs, Some(payload)).await?;
         assert_eq!(st, StatusCode::OK, "{path} failed: {body}");
     }
+    // The access log is in PostgreSQL: with none, no recording is played.
+    let asked = mock.request_count();
+    let (st, body) = send_json(
+        &router,
+        Method::POST,
+        "/telemetry/rum/session-replay/manifest",
+        &hdrs,
+        Some(json!({"sessionId": "sess-1"})),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    // Whose session it is was asked, and nothing of the recording.
+    assert_eq!(mock.request_count(), asked + 1);
 
     // 9. RUM Product Analytics (11 routes — require valid rumApplicationId)
     let pa_app_id = "00000000-0000-0000-0000-000000000099";
@@ -1271,7 +1281,9 @@ async fn session_replay_views_targets_and_hashed_address_searches_enforce_guards
 #[tokio::test]
 async fn session_replay_full_endpoints_parity_for_issue_14441(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let app_id = "11111111-1111-1111-1111-111111111111";
+    let (_pg_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed_labeled_project_resources(&pool, TEST_TENANT_ID).await?;
+    let app_id = APP_A;
     let payload_chunk_0 = r#"[{"type":2,"data":{"node":{"type":0}},"timestamp":1777629600000}]"#;
     let payload_chunk_1 = r#"[{"type":3,"data":{"source":2},"timestamp":1777629605000}]"#;
 
@@ -1502,7 +1514,8 @@ async fn session_replay_full_endpoints_parity_for_issue_14441(
     })
     .await?;
 
-    let router = mock.router()?;
+    let state = (*mock.state()?).clone().with_pg_pool(pool);
+    let router = analytics_router(Arc::new(state));
     let hdrs = owner_headers();
 
     // 1. /list with filters (urlPrefix, hasError, sortBy)

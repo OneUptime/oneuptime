@@ -55,6 +55,7 @@ use kept_lists::KeptLists;
 use ou_db_ch::{
     ClickHouseClient, ClickHouseError, CLICKHOUSE_AWAY_MESSAGE, CLICKHOUSE_AWAY_RETRY_AFTER_SECONDS,
 };
+use ou_security::ClientIpResolver;
 use ou_wire::{
     build_error_response, is_valid_request_id, ErrorField, ExceptionCode, HEADER_REQUEST_ID,
 };
@@ -141,6 +142,8 @@ pub struct AnalyticsApiState {
     is_billing_enabled: bool,
     /// Per-project daily byte budget for RUM session replay (`SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY`).
     session_replay_daily_byte_limit: u64,
+    /// Finds the address a request came from behind the trusted proxies (`TRUSTED_PROXY_HOPS`).
+    client_ip: ClientIpResolver,
     /// The metrics each project's catalogue lists, as PromQL's names are read by.
     stored_metrics: promql_loki::StoredMetricsCache,
     /// The lists people choose from, kept in [`Self::cache`].
@@ -181,6 +184,7 @@ impl AnalyticsApiState {
             realtime_emitter: None,
             is_billing_enabled,
             session_replay_daily_byte_limit,
+            client_ip: ClientIpResolver::from_env(&env),
             stored_metrics: promql_loki::StoredMetricsCache::default(),
             lists: KeptLists::default(),
         }
