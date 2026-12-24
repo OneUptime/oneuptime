@@ -20,5 +20,6 @@ mod inventory_items;
 #[path = "../logged/mod.rs"]
 mod logged;
 mod packet_capture;
+mod resolve_reasons;
 mod site_rollups;
 mod support;
