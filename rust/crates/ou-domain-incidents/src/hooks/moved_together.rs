@@ -5,7 +5,8 @@
 //! opened for it, of it alone; a channel that hears of several of them, of all in one message that
 //! links to what took them along - and not where that was posted, which says how many moved.
 
-use super::state_steps::StateSteps;
+use super::state_steps::FollowersNotice;
+use chrono::{DateTime, Utc};
 use ou_db_pg::workspace_messaging::{
     WorkspaceEventType, WorkspaceMessage, WorkspaceMessageOfMany, WorkspaceMessagesOfMany,
     WorkspaceRecord, WorkspaceUpdateKind,
@@ -25,6 +26,9 @@ pub(super) const INCIDENTS: &[WorkspaceEventType] = &[WorkspaceEventType::Incide
 /// The records an alert episode takes along, and an incident its linked ones.
 pub(super) const ALERTS: &[WorkspaceEventType] = &[WorkspaceEventType::Alert];
 
+/// What a feed entry of an incident that moved is called.
+const STATE_CHANGED: &str = "IncidentStateChanged";
+
 /// A record that moved along with another.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct MovedRecord {
@@ -40,17 +44,10 @@ pub(super) struct MovedRecord {
 pub(super) struct Taken {
     /// The records that moved, whose channels are still to be told ([`tell`]).
     pub(super) moved: Vec<MovedRecord>,
-    /// The incidents among them whose linked alerts are still to follow.
-    pub(super) incidents: Vec<LeadingIncident>,
-}
-
-/// An incident in a state that its linked alerts follow it into.
-#[derive(Debug)]
-pub(super) struct LeadingIncident {
-    /// The incident, as the alerts are taken along by it.
-    pub(super) incident: TakenAlongBy,
-    /// What its own move sets off, which ends with its alerts.
-    pub(super) steps: StateSteps,
+    /// The incidents among them that are in a state their linked alerts follow them into.
+    pub(super) incidents: Vec<TakenAlongBy>,
+    /// The emails to whoever follows the request that a record among them came from.
+    pub(super) followers: Vec<FollowersNotice>,
 }
 
 /// The records moving along in a task.
@@ -96,18 +93,15 @@ pub(super) fn is_along(change: &StateChange<'_>) -> bool {
         .unwrap_or(false)
 }
 
-/// Keeps an incident that moves along with its episode, whose linked alerts follow with those of
-/// the others. Gives back one that moves on its own.
-pub(super) fn keep_incident(incident: LeadingIncident) -> Option<LeadingIncident> {
-    let along = ALONG.try_with(|along| {
-        let is_kept = along.kinds.contains(&WorkspaceEventType::Incident);
-        is_kept.then(|| Arc::clone(&along.taken))
-    });
-    let Ok(Some(taken)) = along else {
-        return Some(incident);
-    };
-    taken.lock().incidents.push(incident);
-    None
+/// Keeps an incident that moved along with its episode: its linked alerts follow with those of the
+/// others, and its feed then says how many of its own did.
+pub(super) fn keep_incident(incident: TakenAlongBy) {
+    let _ = ALONG.try_with(|along| along.taken.lock().incidents.push(incident));
+}
+
+/// Keeps the email about a record that moved along with another until all of them are at their end.
+pub(super) fn keep_notice(notice: FollowersNotice) {
+    let _ = ALONG.try_with(|along| along.taken.lock().followers.push(notice));
 }
 
 /// What took records along into a state.
@@ -119,28 +113,29 @@ pub(super) struct TakenAlongBy {
     pub(super) posted_as: Option<Vec<WorkspaceUpdateKind>>,
 }
 
-/// Writes in an incident's feed how many of its linked alerts moved along into which state, and
-/// posts it as the incident's own move was posted.
+/// Writes in an incident's feed how many of its linked alerts moved along into which state, each
+/// into one of `moved_into`, and posts it as the incident's own move was posted. What the feed says
+/// since `since` already is not said again. Whether the feed says it now.
 pub(super) async fn write_linked_alerts_moved(
     ctx: HookContext<'_>,
     feeds: &RecordFeeds,
     by: &TakenAlongBy,
-    moved: &[MovedRecord],
-) {
-    let Some(first) = moved.first() else {
-        return;
-    };
+    moved_into: &[String],
+    since: DateTime<Utc>,
+) -> bool {
     let written = async {
-        let states = RecordStates::read(ctx.service, &first.record).await?;
-        let mut moved_into: Vec<(usize, &str)> = Vec::new();
-        for one in moved {
-            let known = moved_into.iter_mut().find(|(_, id)| *id == one.state_id);
+        let project = by.record.project_id.as_str();
+        let alert = WorkspaceRecord::new(project, WorkspaceEventType::Alert, "");
+        let states = RecordStates::read(ctx.service, &alert).await?;
+        let mut counts: Vec<(usize, &str)> = Vec::new();
+        for state_id in moved_into {
+            let known = counts.iter_mut().find(|(_, id)| id == state_id);
             match known {
                 Some((count, _)) => *count += 1,
-                None => moved_into.push((1, &one.state_id)),
+                None => counts.push((1, state_id)),
             }
         }
-        let mut counts: Vec<(usize, StateMeaning)> = moved_into
+        let mut counts: Vec<(usize, StateMeaning)> = counts
             .into_iter()
             .filter_map(|(count, id)| Some((count, states.get(id)?)))
             .collect();
@@ -148,25 +143,30 @@ pub(super) async fn write_linked_alerts_moved(
         counts.sort_by_key(|(_, state)| !state.is_complete);
         let incident = feeds.name(ctx.service, &by.record).await?.markdown();
         let Some(said) = linked_alerts_moved(&counts, &incident) else {
-            return Ok::<_, DbError>(());
+            return Ok::<_, DbError>(true);
         };
-        let mut entry = RecordEntry::new("IncidentStateChanged", said);
+        let is_it = |entry: &str| entry == said;
+        let is_said = feeds.has_entry_since(ctx.service, &by.record, STATE_CHANGED, since, is_it);
+        if is_said.await? {
+            return Ok(true);
+        }
+        let mut entry = RecordEntry::new(STATE_CHANGED, said);
         if let Some(color) = counts.first().and_then(|(_, state)| state.color.as_ref()) {
             entry = entry.color(color);
         }
         if let Some(kinds) = &by.posted_as {
             entry = entry.posted().as_updates(kinds.clone());
         }
-        feeds.write(ctx.service, &by.record, entry).await;
-        Ok(())
+        Ok(feeds.write(ctx.service, &by.record, entry).await)
     };
-    if let Err(error) = written.await {
+    written.await.unwrap_or_else(|error| {
         tracing::error!(
             record_id = %by.record.id,
             error = %error,
             "how many linked alerts moved with an incident could not be written in its feed"
         );
-    }
+        false
+    })
 }
 
 /// `✅ **5 linked alerts** moved to **Resolved**, and **2** to **Acknowledged**, with **[Incident
@@ -206,28 +206,20 @@ fn linked_alerts_moved(
     Some(said.into_string())
 }
 
-/// Tells the channels of the records that moved along with another, in the background. Where that
-/// one moved along itself, its own are told with the rest of them.
+/// Tells the channels of the records that moved along with another, in the background.
 pub(super) async fn tell(
     ctx: HookContext<'_>,
     feeds: &RecordFeeds,
-    by: TakenAlongBy,
+    by: &TakenAlongBy,
     mut moved: Vec<MovedRecord>,
 ) {
-    let _ = ALONG.try_with(|along| {
-        let (kept, rest) = moved
-            .drain(..)
-            .partition::<Vec<_>, _>(|one| along.kinds.contains(&one.record.event_type));
-        along.taken.lock().moved.extend(kept);
-        moved = rest;
-    });
     while let Some(first) = moved.first() {
         let key = (first.record.event_type, first.state_id.clone());
         let (together, rest) = moved
             .into_iter()
             .partition::<Vec<_>, _>(|one| (one.record.event_type, one.state_id.clone()) == key);
         moved = rest;
-        match telling(ctx, feeds, &by, &together).await {
+        match telling(ctx, feeds, by, &together).await {
             Ok(Some(telling)) => {
                 let messaging = Arc::clone(&feeds.workspace_messaging);
                 in_background(async move {
@@ -334,7 +326,7 @@ async fn telling(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ou_db_pg::{CreateBy, InteractionProps, OnCreate, PgRow};
+    use ou_db_pg::InteractionProps;
     use ou_model_hooks::entry_words::StateStage;
 
     fn change<'a>(
@@ -403,22 +395,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_alerts_of_an_incident_follow_with_those_of_its_episode_s_others() {
-        let line = OnCreate::new(CreateBy::new(PgRow::new(), InteractionProps::root()));
-        let incident = || LeadingIncident {
-            incident: TakenAlongBy {
-                record: WorkspaceRecord::new("p", WorkspaceEventType::Incident, "i"),
-                posted_as: None,
-            },
-            steps: StateSteps::begin(None, "IncidentStateTimeline", &line, &PgRow::new(), true).0,
+    async fn the_incidents_an_episode_takes_along_are_kept_for_their_alerts() {
+        let incident = |id: &str| TakenAlongBy {
+            record: WorkspaceRecord::new("p", WorkspaceEventType::Incident, id),
+            posted_as: None,
         };
-        let (is_on_its_own, taken) =
-            take_along(INCIDENTS, async { keep_incident(incident()).is_some() }).await;
-        assert!(!is_on_its_own);
-        assert_eq!(taken.incidents.len(), 1);
-        assert!(keep_incident(incident()).is_some());
-        let (is_on_its_own, _) =
-            take_along(ALERTS, async { keep_incident(incident()).is_some() }).await;
-        assert!(is_on_its_own);
+        let ((), taken) = take_along(INCIDENTS, async {
+            keep_incident(incident("a"));
+            keep_incident(incident("b"));
+        })
+        .await;
+        let kept: Vec<&str> = (taken.incidents.iter())
+            .map(|incident| incident.record.id.as_str())
+            .collect();
+        assert_eq!(kept, ["a", "b"]);
     }
 }

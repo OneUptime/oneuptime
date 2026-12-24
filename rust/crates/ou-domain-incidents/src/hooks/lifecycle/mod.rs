@@ -3,7 +3,6 @@
 //! episode state cascading, recurring maintenance template scheduling
 //! (`ScheduledMaintenanceTemplateHooks`), and reminder rule hooks (`#14418`, `#14419`, `#14420`).
 
-pub(super) use super::moved_together::{self, Taken};
 use super::public_notes::{post_note_of_change, refuse_note_on_private_record};
 pub(super) use super::records::add_owners;
 pub(super) use super::role_feed_text::RoleCause;
@@ -11,7 +10,6 @@ pub(super) use super::{
     columns, id_of, is_project_member, moment_of, now_text, object, project_of, refuse, table,
     IncidentsHookDeps,
 };
-use crate::episode_causes::STATE_CHANGED_BY_EPISODE;
 pub(super) use crate::maintenance_phase::EventPhase;
 pub(super) use crate::maintenance_schedule::{
     parse_timezone, MaintenanceTemplateSchedule, RecurringInterval,
@@ -33,7 +31,6 @@ pub(super) use crate::state::{
 };
 pub(super) use crate::state_timeline::{StateTimelineEngine, StateTransitionSideEffects};
 pub(super) use async_trait::async_trait;
-use chrono::TimeDelta;
 pub(super) use chrono::{DateTime, Utc};
 pub(super) use ou_ai::investigation_grading::{start_grading_on_resolve, GradedSubject};
 pub(super) use ou_ai::ProjectLlm;
@@ -59,12 +56,15 @@ pub(super) use std::sync::Arc;
 use std::time::Duration;
 pub(super) use uuid::Uuid;
 
+mod episode_members;
+mod following;
 mod linked_alerts;
 mod model_hooks;
 mod unsaved;
 
+pub(crate) use episode_members::{take_members_along, EpisodeMove, MembersAlong};
+pub(crate) use following::{follow_incident, go_on_with_those_along};
 use linked_alerts::{follow_as_linked, resolve_incidents_of};
-pub(crate) use linked_alerts::{follow_incident, follow_incidents};
 pub(crate) use model_hooks::*;
 pub(crate) use unsaved::{Part, Unsaved};
 
@@ -572,177 +572,6 @@ pub(crate) async fn run_alert_state_change_follow_ups(
     if let Err(error) = reminders.await {
         failed("to stop or restart the reminders", &error);
     }
-}
-
-/// An episode's move into a state that it takes its members along into.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct EpisodeMove {
-    /// Whether it is an episode of incidents, not of alerts.
-    pub(crate) is_incident: bool,
-    pub(crate) project_id: Uuid,
-    pub(crate) episode_id: Uuid,
-    pub(crate) state_id: Uuid,
-    /// Only the members that joined it up to then, when given.
-    pub(crate) members_up_to: Option<DateTime<Utc>>,
-}
-
-/// A record of an episode: its id, its state, and when the last entry of its timeline begins.
-type EpisodeRecordNow = (Uuid, Uuid, Option<DateTime<Utc>>);
-
-/// Cascades an `IncidentEpisode` or `AlertEpisode` state change down to all member
-/// incidents/alerts whose current state order is strictly earlier than the episode's target state:
-/// what moved. OneUptime moves them: their owners are not told of it (`isOwnerNotified`). They
-/// move now, whatever time the episode's change is dated (`IncidentStatesChange`): what a record
-/// went through since then stays before it in its timeline. One that cannot be moved is `left`, and
-/// keeps no other from it.
-pub(crate) async fn cascade_episode_state_to_members(
-    ctx: HookContext<'_>,
-    pool: &PgPool,
-    episode: EpisodeMove,
-    left: &StepsLeft,
-) -> Taken {
-    let EpisodeMove {
-        is_incident,
-        project_id,
-        episode_id,
-        state_id: target_state_id,
-        members_up_to,
-    } = episode;
-    let (
-        state_table,
-        member_table,
-        ep_col,
-        rec_col,
-        rec_table,
-        rec_state_col,
-        tl_table,
-        tl_state_col,
-    ) = if is_incident {
-        (
-            "IncidentState",
-            "IncidentEpisodeMember",
-            "incidentEpisodeId",
-            "incidentId",
-            "Incident",
-            "currentIncidentStateId",
-            "IncidentStateTimeline",
-            "incidentStateId",
-        )
-    } else {
-        (
-            "AlertState",
-            "AlertEpisodeMember",
-            "alertEpisodeId",
-            "alertId",
-            "Alert",
-            "currentAlertStateId",
-            "AlertStateTimeline",
-            "alertStateId",
-        )
-    };
-
-    let states = match load_state_definitions(pool, state_table, project_id).await {
-        Ok(s) => s,
-        Err(err) => {
-            left.leave_unless_refused(&err);
-            tracing::error!(%project_id, %episode_id, error = %err, "Failed loading states for episode cascade");
-            return Taken::default();
-        }
-    };
-    let target_str = target_state_id.to_string();
-    let Some(target_order) = states
-        .iter()
-        .find(|s| s.id.eq_ignore_ascii_case(&target_str))
-        .and_then(|s| s.order)
-    else {
-        return Taken::default();
-    };
-
-    let members: Vec<EpisodeRecordNow> = match sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        r#"SELECT r."_id", r."{rec_state_col}",
-                  (SELECT MAX(entry."startsAt") FROM "{tl_table}" entry
-                   WHERE entry."{rec_col}" = r."_id" AND entry."deletedAt" IS NULL)
-           FROM "{member_table}" m
-           JOIN "{rec_table}" r
-             ON r."_id" = m."{rec_col}" AND r."deletedAt" IS NULL
-           WHERE m."{ep_col}" = $1
-             AND m."projectId" = $2
-             AND m."deletedAt" IS NULL
-             AND ($3::timestamptz IS NULL OR m."createdAt" <= $3)"#
-    )))
-    .bind(episode_id)
-    .bind(project_id)
-    .bind(members_up_to)
-    .fetch_all(pool)
-    .await
-    {
-        Ok(rows) => rows,
-        Err(err) => {
-            left.leave();
-            tracing::error!(
-                episode_id = %episode_id,
-                error = %err,
-                "Failed loading episode members for state cascade"
-            );
-            return Taken::default();
-        }
-    };
-
-    let Ok(tl_tbl) = table(tl_table) else {
-        return Taken::default();
-    };
-    let root = InteractionProps::root();
-
-    let kinds = if is_incident {
-        moved_together::INCIDENTS
-    } else {
-        moved_together::ALERTS
-    };
-    let move_all = async {
-        for (rec_id, current_state_id, last_entry_at) in members {
-            if current_state_id == target_state_id {
-                continue;
-            }
-            let cur_str = current_state_id.to_string();
-            let cur_order = states
-                .iter()
-                .find(|s| s.id.eq_ignore_ascii_case(&cur_str))
-                .and_then(|s| s.order);
-            if cur_order.is_some_and(|ord| ord >= target_order) {
-                continue;
-            }
-            let mut row = object([
-                ("projectId", json!(project_id.to_string())),
-                (rec_col, json!(rec_id.to_string())),
-                (tl_state_col, json!(target_state_id.to_string())),
-                ("rootCause", json!(STATE_CHANGED_BY_EPISODE)),
-                ("isOwnerNotified", json!(true)),
-            ]);
-            // One whose last entry begins later than now moves right after that one.
-            if let Some(last) = last_entry_at.filter(|at| *at > Utc::now()) {
-                let after = last + TimeDelta::milliseconds(1);
-                row.insert("startsAt".to_string(), json!(after.to_rfc3339()));
-            }
-            if is_incident {
-                row.insert(
-                    "shouldStatusPageSubscribersBeNotified".to_string(),
-                    json!(false),
-                );
-                row.insert("subscriberNotificationStatus".to_string(), json!("Skipped"));
-            }
-            if let Err(err) = ctx.service.create(tl_tbl, row, &root, Vec::new()).await {
-                left.leave_unless_refused(&err);
-                tracing::error!(
-                    episode_id = %episode_id,
-                    record_id = %rec_id,
-                    error = %err,
-                    "Failed cascading episode state to member record"
-                );
-            }
-        }
-    };
-    let ((), taken) = moved_together::take_along(kinds, move_all).await;
-    taken
 }
 
 /// A maintenance event's move into the state it is in now.
