@@ -20,6 +20,7 @@ use ou_ingest::wire::{
     write_ch_rows, write_rows_http, ProtoReader, ProtoWriter, WireCodecError,
 };
 use ou_jobs::EnqueueJob;
+use ou_security::http_guards::MAX_GZIP_STREAMS;
 use ou_telemetry::auth::{
     DISABLED_INGESTION_KEY_MESSAGE, EXPIRED_INGESTION_KEY_MESSAGE, INVALID_INGESTION_TOKEN_MESSAGE,
     MISSING_INGESTION_TOKEN_MESSAGE,
@@ -216,6 +217,12 @@ fn a_gzip_body_of_several_streams_is_read_whole_and_held_to_one_limit() -> TestR
         let is_refused = matches!(read, Err(WireCodecError::Decompression(_)));
         assert!(is_refused, "{what}");
     }
+    // It may come in as many as on the other routes.
+    let more = packed("")?.repeat(MAX_GZIP_STREAMS + 1);
+    assert!(matches!(
+        gunzip_bounded(&more, 1024),
+        Err(WireCodecError::TooLarge { max_bytes: 1024 })
+    ));
     Ok(())
 }
 
