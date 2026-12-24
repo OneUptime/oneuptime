@@ -8,8 +8,9 @@ license.workspace = true
 workspace = true
 
 [features]
-# MySQL's driver beside PostgreSQL's.
-mysql = ["sqlx-driver/mysql"]
+# MySQL's driver beside PostgreSQL's. Without TLS, MySQL's default login needs `mysql-rsa`: the
+# driver only encrypts with the server's public key, so RUSTSEC-2023-0071 (private keys) is not ours.
+mysql = ["sqlx-driver/mysql", "sqlx-driver/mysql-rsa"]
 # The driver's TLS by OpenSSL, for the programs that ask for it (ou-tls).
 tls-native-tls = ["sqlx-driver/tls-native-tls"]
 
@@ -24,4 +25,10 @@ tracing.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+# A certificate authority of a test's own.
+ou-http-kit = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
+
+[[test]]
+name = "mysql_sign_in"
+required-features = ["mysql"]
