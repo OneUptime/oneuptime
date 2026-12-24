@@ -240,6 +240,7 @@ impl ModelHooks for ScheduledMaintenanceLifecycleHooks {
                 }
                 if let Err(err) = apply_runbook_rules(
                     pool,
+                    ctx.service,
                     RuleRecordKind::ScheduledMaintenance,
                     proj_uuid,
                     ev_uuid,

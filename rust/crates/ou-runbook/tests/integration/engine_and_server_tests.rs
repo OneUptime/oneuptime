@@ -1,5 +1,6 @@
 //! HTTP & Engine integration tests for `ou_runbook::engine` and `ou_runbook::server_api`.
 
+use crate::run_audit_tests::audit_log_of;
 use axum::{
     body::Body,
     http::{header, Method, Request, StatusCode},
@@ -9,6 +10,7 @@ use axum::{
 use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt as _;
 use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_db_pg::InteractionProps;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_runbook::{
     build_router, clamp_claim_timeout_ms, generate_webhook_secret_key, AiCommandQuotaKind,
@@ -293,7 +295,12 @@ async fn webhook_eight_step_security_order_and_secret_rotation(
     // Cancel active runs so concurrency clears, then hit Step 6 (per-runbook rate limit = 4/min).
     for id in started_ids {
         engine
-            .cancel_execution(id, project_id, Some(user_id), Utc::now())
+            .cancel_execution(
+                id,
+                project_id,
+                &InteractionProps::root_for_person(user_id),
+                Utc::now(),
+            )
             .await?;
     }
     // 2 more succeed (total 4 calls reached per-runbook bucket), next returns 429 + Retry-After.
@@ -586,6 +593,7 @@ async fn non_blocking_runner_parking_cas_rollback_ssrf_http_and_sweepers(
 
     // Queue dispatch failure -> 503, and the run waits for its person again. Its version has
     // grown, as each write of a run has it grow.
+    let audit = audit_log_of(&engine);
     queue.fail_next_enqueue("postgres queue unavailable");
     let (st_rb, _, _) = send_req(
         &app,
@@ -608,7 +616,7 @@ async fn non_blocking_runner_parking_cas_rollback_ssrf_http_and_sweepers(
     let paused_again_version = after_rollback.version;
     assert_eq!(paused_again_version, paused_version + 2);
 
-    // Retry manual complete succeeds & writes AuditLog.
+    // Retry manual complete succeeds, and it alone is in the audit log.
     let (st_done, _, _) = send_req(
         &app,
         Method::POST,
@@ -618,10 +626,10 @@ async fn non_blocking_runner_parking_cas_rollback_ssrf_http_and_sweepers(
     )
     .await?;
     assert_eq!(st_done, StatusCode::OK);
-    assert!(engine
-        .audit_logs()
-        .iter()
-        .any(|a| a.action == "runbook.step.complete"));
+    let entries = audit.updates();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].event.record_id, exec_id.to_string());
+    assert_eq!(entries[0].event.user_id, Some(user_id.to_string()));
 
     // Tick 2: AI step executes, then Bash step PARKS non-blockingly in WaitingOnRunner (#12161)!
     queue.drain();
