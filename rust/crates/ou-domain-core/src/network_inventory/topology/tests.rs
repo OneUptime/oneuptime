@@ -206,3 +206,54 @@ fn a_warning_lists_so_many_sites_and_counts_them_all() {
         warning.map(|warning| (warning.sites.map(|sites| sites.len()), warning.site_count));
     assert_eq!(warned, Some((Some(LISTED_SITES), Some(LISTED_SITES + 1))));
 }
+
+/// Issue #17787: probes used to write a name in hex when it is not plain ASCII, and the ID of a
+/// port is still written so, because it can be an address. A device and a port are found by either,
+/// and a neighbour that is no device of the project keeps the ID that people pinned it under.
+#[test]
+fn a_name_in_hex_is_the_name_it_stands_for() -> TestResult {
+    let now = "2026-12-25T12:00:00Z";
+    let map_of = |neighbor: Value, others: Value| -> serde_json::Result<Value> {
+        let mut edge = json!({ "id": "edge", "name": "Edge", "lastSeenAt": now });
+        if let (Some(edge), Value::Object(neighbor)) = (edge.as_object_mut(), neighbor) {
+            edge.extend(neighbor);
+        }
+        let mut devices = vec![edge];
+        devices.extend(others.as_array().cloned().unwrap_or_default());
+        let sources: Sources = serde_json::from_value(json!({
+            "devices": devices,
+            "interfaces": [
+                { "networkDeviceId": "office", "interfaceIndex": 6, "name": "Pü2" },
+                { "networkDeviceId": "office", "interfaceIndex": 7, "name": "Pü1" },
+            ],
+        }))?;
+        serde_json::to_value(build(&sources, serde_json::from_value(json!(now))?))
+    };
+    let (name, in_hex) = ("Büro-Switch", "42:c3:bc:72:6f:2d:53:77:69:74:63:68");
+    let over_lldp = |name: &str| {
+        let seen = json!({ "remoteSysName": name, "remotePortId": "50:c3:bc:31" });
+        json!({ "lldpNeighbors": [seen] })
+    };
+    for (called, known_as) in [(name, in_hex), (in_hex, name)] {
+        let office = json!([{ "id": "office", "name": "Office", "sysName": called }]);
+        let map = map_of(over_lldp(known_as), office)?;
+        assert_eq!(map["nodes"].as_array().map(Vec::len), Some(2), "{map}");
+        assert_eq!(map["edges"][0]["toNodeId"], "office", "{map}");
+        let port = &map["edges"][0]["toInterface"]["interfaceIndex"];
+        assert_eq!(port, 7, "{map}");
+    }
+
+    let from_controller = json!({
+        "controllerProvider": "meraki",
+        "controllerLinks": [{ "peerName": name, "protocols": ["lldp"] }],
+    });
+    for (neighbor, id) in [
+        (over_lldp(in_hex), format!("unmanaged:{in_hex}")),
+        (over_lldp(name), format!("unmanaged:{in_hex}")),
+        (from_controller, "unmanaged:büro-switch".to_string()),
+    ] {
+        let map = map_of(neighbor, json!([]))?;
+        assert_eq!(map["nodes"][1]["id"], json!(id), "{map}");
+    }
+    Ok(())
+}

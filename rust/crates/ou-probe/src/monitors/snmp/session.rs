@@ -166,7 +166,7 @@ pub fn assemble_snmp_table(
                 rows_by_idx
                     .entry(index.to_string())
                     .or_default()
-                    .insert(col.clone(), vb.value.to_json_scalar());
+                    .insert(col.clone(), vb.polled_value());
             }
         }
     }
@@ -249,7 +249,7 @@ pub async fn poll_snmp_get(
         .map(|vb| SnmpOidResponse {
             oid: vb.oid.clone(),
             name: None,
-            value: vb.value.to_json_scalar(),
+            value: vb.polled_value(),
             data_type: vb.value.data_type(),
         })
         .collect();
@@ -1821,7 +1821,7 @@ fn build_oid_responses(
         .map(|vb| SnmpOidResponse {
             oid: vb.oid.clone(),
             name: name_by_oid.get(&vb.oid).cloned(),
-            value: vb.value.to_json_scalar(),
+            value: vb.polled_value(),
             data_type: vb.value.data_type(),
         })
         .collect()
@@ -1964,7 +1964,7 @@ async fn read_names_by_index(
         };
         for (at, label_oid, oid) in chunk {
             if let Some(name) = read.iter().find(|varbind| varbind.oid == *oid) {
-                let name = name.value.to_json_scalar();
+                let name = name.polled_value();
                 rows[*at].values.insert((*label_oid).clone(), name);
             }
         }

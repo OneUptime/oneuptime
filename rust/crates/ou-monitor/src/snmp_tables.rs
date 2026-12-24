@@ -8,6 +8,7 @@
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_config::js;
 use ou_domain_core::hooks::snmp_oid_validation::validate_single_table;
+use ou_network_events::device_text::readable_name;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -33,6 +34,17 @@ const NAME_SEPARATOR: &str = " / ";
 const PROBE_DID_NOT_WALK_TABLES: &str = "The probe that polls this device answered its last poll \
 without walking its SNMP tables. Probes released before version 14.0.18 do not walk them: update the \
 probe to the latest version.";
+
+/// The name of a row with each part of it written by `write`: a probe wrote each column by itself.
+pub(crate) fn each_part_of_name(name: &str, write: impl Fn(&str) -> String) -> String {
+    let parts: Vec<String> = name.split(NAME_SEPARATOR).map(write).collect();
+    parts.join(NAME_SEPARATOR)
+}
+
+/// The name of a row to be read or compared, whether or not a probe wrote a part of it in hex.
+pub(crate) fn readable_row(name: &str) -> String {
+    each_part_of_name(name, |part| readable_name(part).into_owned())
+}
 
 /// A column of a table. What a device's page is told of it is written with the table's rows; the
 /// rest says how its values are read.

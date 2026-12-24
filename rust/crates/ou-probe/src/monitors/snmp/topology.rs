@@ -1,6 +1,7 @@
 //! IF-MIB interface walking, LLDP/CDP/ARP/FDB topology parsers, and cross-poll SNMP inventory cache.
 
 use super::*;
+use ou_network_events::device_text::plain_ascii_or_hex;
 
 /// Reads the ports of a device, or says why there are none. Without the column that says whether
 /// each is up all ports would be down, so none of the columns may be missing.
@@ -148,6 +149,18 @@ pub(super) fn clean_display_string(val: &SnmpValue) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
+/// The ID a neighbour gives its chassis or its port: a name, or a hardware address. Nothing says
+/// which, so it is text only when it is plain ASCII, and an address does not turn into letters.
+fn id_of_neighbor(val: &SnmpValue) -> Option<String> {
+    match val {
+        SnmpValue::OctetString(octets) => {
+            let id = plain_ascii_or_hex(octets);
+            Some(id.trim().to_string()).filter(|id| !id.is_empty())
+        }
+        other => clean_display_string(other),
+    }
+}
+
 pub(super) fn lldp_join_key(row_index: &str) -> Option<String> {
     let parts: Vec<&str> = row_index.split('.').collect();
     if parts.len() < 3 || parts[1].is_empty() || parts[2].is_empty() {
@@ -213,11 +226,10 @@ pub fn parse_lldp_neighbors(
                 ..LldpNeighbor::default()
             }
         });
-        let text = clean_display_string(&vb.value);
         match col {
-            5 => entry.remote_chassis_id = text,
-            7 => entry.remote_port_id = text,
-            9 => entry.remote_sys_name = text,
+            5 => entry.remote_chassis_id = id_of_neighbor(&vb.value),
+            7 => entry.remote_port_id = id_of_neighbor(&vb.value),
+            9 => entry.remote_sys_name = clean_display_string(&vb.value),
             _ => {}
         }
     }
@@ -262,7 +274,7 @@ pub fn parse_cdp_neighbors(varbinds: &[SnmpVarbind]) -> Vec<CdpNeighbor> {
             3 => row.addr_type = vb.value.as_u64(),
             4 => row.addr_val = Some(vb.value.clone()),
             6 => row.device_id = clean_display_string(&vb.value),
-            7 => row.port_id = clean_display_string(&vb.value),
+            7 => row.port_id = id_of_neighbor(&vb.value),
             8 => row.platform = clean_display_string(&vb.value),
             _ => {}
         }
