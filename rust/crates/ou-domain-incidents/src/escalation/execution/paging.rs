@@ -4,6 +4,7 @@ use super::super::*;
 use super::*;
 use crate::paging_feed::run_text::PAGE_AGAIN_MESSAGE_START;
 use crate::record_locks::{LockName, LockTimes, RecordLock};
+use crate::state::DispatchPageOutcome;
 use futures::future::BoxFuture;
 use std::collections::HashMap;
 
@@ -816,8 +817,9 @@ impl EscalationEngine {
     /// and runs the person's notification rules that are due: each rule claims its run on the
     /// page and writes its own notification. Their open page about the same record from another
     /// run stands for it when it may (`person.may_merge`): both say which run is paging them
-    /// already, and nothing is sent. A page the dispatcher could not send did not go out
-    /// (`isOnCallPageLineReached`): its line and page end in error, saying so.
+    /// already, and nothing is sent. A page that reaches nobody ends in error with its line,
+    /// saying so (`isOnCallPageLineReached`); one whose start failed stays open and is started
+    /// again, so the level is paging the person.
     pub(crate) async fn page_person(
         &self,
         log: &mut ExecutionLogRecord,
@@ -988,45 +990,30 @@ impl EscalationEngine {
         // (`#14414` Finding 5): one unreachable/erroring responder NEVER aborts paging
         // the remaining responders, and a responder whose first rule is delayed
         // (`WaitingForDelayedRules`) counts as reached!
-        let not_sent = match self
+        let outcome = self
             .dispatcher
             .dispatch_page_outcome(&log.project_id, &log.id, uid, &log.trigger_title)
-            .await
-        {
-            Ok(outcome) if outcome.is_reached() => {
-                // Transition the run's timeline row from `"Executing"` -> `"Notification Sent"`
-                // matching Node's `UserOnCallLogService.onCreateSuccess` unless the dispatcher
-                // already wrote a more specific status/message.
-                let already_updated = self
-                    .oncall_store
-                    .list_execution_log_timelines(&log.id)
-                    .await?
-                    .into_iter()
-                    .find(|row| row.id.eq_ignore_ascii_case(line_id))
-                    .is_some_and(|row| row.status != "Executing");
-                if !already_updated {
-                    self.oncall_store
-                        .set_execution_log_timeline_status(
-                            line_id,
-                            "Notification Sent",
-                            ON_CALL_PAGE_SENT_STATUS_MESSAGE,
-                        )
-                        .await?;
+            .await;
+        let is_reached = match outcome {
+            Ok(DispatchPageOutcome::Sent | DispatchPageOutcome::WaitingForDelayedRules) => {
+                // The page went out: a line that cannot say so does not page anybody again.
+                if let Err(error) = self.mark_line_sent(&log.id, line_id).await {
+                    tracing::error!(execution_log_id = %log.id, user_id = %uid, %error, "Could not write that a page went out");
                 }
-                log.user_notification_event_count += 1;
-                return Ok(PersonPaged::Reached);
+                true
             }
-            Ok(_) => format!("The page to this person{on_level} could not go out."),
-            Err(err) => {
-                tracing::error!(
-                    execution_log_id = %log.id,
-                    user_id = %uid,
-                    error = %err,
-                    "Per-person page dispatch failed; recording error and paging the others"
-                );
-                format!("The page to this person{on_level} failed: {err}")
+            Ok(DispatchPageOutcome::StartsLater) => true,
+            Ok(DispatchPageOutcome::NotSent(_)) => false,
+            Err(error) => {
+                tracing::error!(execution_log_id = %log.id, user_id = %uid, %error, "Could not start a person's page; it is started again");
+                true
             }
         };
+        if is_reached {
+            log.user_notification_event_count += 1;
+            return Ok(PersonPaged::Reached);
+        }
+        let not_sent = format!("The page to this person{on_level} could not go out.");
         if let Err(err) = self
             .end_page_not_sent(page_id, line_id, &not_sent, now)
             .await
@@ -1039,6 +1026,32 @@ impl EscalationEngine {
             );
         }
         Ok(PersonPaged::NotSent)
+    }
+
+    /// Marks the run's line that pages somebody as sent, once their page went out, unless the
+    /// dispatcher wrote already what became of it (`UserOnCallLogService.onCreateSuccess`).
+    pub(crate) async fn mark_line_sent(
+        &self,
+        execution_log_id: &str,
+        line_id: &str,
+    ) -> Result<(), DomainError> {
+        let is_written = self
+            .oncall_store
+            .list_execution_log_timelines(execution_log_id)
+            .await?
+            .into_iter()
+            .find(|line| line.id.eq_ignore_ascii_case(line_id))
+            .is_some_and(|line| line.status != "Executing");
+        if !is_written {
+            self.oncall_store
+                .set_execution_log_timeline_status(
+                    line_id,
+                    "Notification Sent",
+                    ON_CALL_PAGE_SENT_STATUS_MESSAGE,
+                )
+                .await?;
+        }
+        Ok(())
     }
 
     /// The person's open page about the run's record from another run that stands for a page of

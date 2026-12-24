@@ -3001,7 +3001,7 @@ async fn wave16_pg_triggers_oncall_pending_page_again_and_record_on_call_pg() ->
                 OR NEW."statusMessage" LIKE '%Covering%'
                 OR NEW."statusMessage" LIKE '%opted out%'
                 OR NEW."statusMessage" LIKE '%No notification rules%'
-                OR NEW."statusMessage" LIKE '%Fallback notification%'
+                OR NEW."statusMessage" LIKE '%notification rules executed%'
                 OR NEW."statusMessage" LIKE '%No verified notification%' THEN
                RAISE EXCEPTION 'forced uocl update failure';
              END IF;
@@ -3046,7 +3046,8 @@ async fn wave16_pg_triggers_oncall_pending_page_again_and_record_on_call_pg() ->
             cache: &cache,
             dispatcher: &live_disp,
         },
-        now,
+        // What failed is tried again a minute later.
+        now + ChronoDuration::minutes(1),
         &|| false,
     )
     .await?;

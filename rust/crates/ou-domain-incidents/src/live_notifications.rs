@@ -21,7 +21,7 @@ use crate::paging_feed::PagingFeed;
 use crate::pg::pg_err;
 use crate::schedule_math::HolidayDates;
 use crate::state::{
-    DispatchPageOutcome, DomainError, HolidayCalendarRecord, NotificationDispatcher,
+    DispatchPageOutcome, DomainError, HolidayCalendarRecord, NotificationDispatcher, WhyNotSent,
     SETUP_REMINDER_NOT_SENT_MESSAGE,
 };
 use crate::twilio::TwilioAccountSource;
@@ -112,6 +112,10 @@ const PAGE_RULE_TYPES: [&str; 4] = [
 /// GlobalConfig singleton row ID (`ObjectID.getZeroObjectID()`).
 const GLOBAL_CONFIG_ID: Uuid = Uuid::nil();
 
+/// What a page says whose person's first rule comes later.
+pub(crate) const WAITING_FOR_LATER_RULES_MESSAGE: &str =
+    "Waiting for scheduled notification rules.";
+
 /// Live [`NotificationDispatcher`] backed by PostgreSQL and `ou-notifications` transports.
 #[derive(Clone)]
 pub struct LiveNotificationDispatcher {
@@ -171,10 +175,15 @@ impl fmt::Debug for LiveNotificationDispatcher {
     }
 }
 
-struct PlannedPageDeliveries<'a> {
-    opted_out: bool,
-    has_delayed_or_repeating_rules: bool,
-    due: Vec<DueRule<'a>>,
+/// What a page sends its person, and when.
+enum PagePlan<'a> {
+    /// Nothing, now or later.
+    Nothing(WhyNotSent),
+    /// What is `due` as the page starts, and later what the rules left say.
+    Send {
+        due: Vec<DueRule<'a>>,
+        has_rules_left: bool,
+    },
 }
 
 /// A rule of the person that is due as their page starts, or their fallback, and the methods it
@@ -361,11 +370,11 @@ impl LiveNotificationDispatcher {
     /// Resolves the effective token signing key matching `ou-app/src/keys.rs`: uses
     /// `self.signing_key` when it is non-empty and not a shipped insecure placeholder; otherwise
     /// reads the persisted installation signing key from `"InstanceTokenSigningKey"` (`#14415`).
-    async fn resolve_signing_key(&self) -> String {
+    async fn resolve_signing_key(&self) -> Result<String, sqlx::Error> {
         if !self.signing_key.is_empty()
             && !ou_crypto::is_encryption_secret_insecure(Some(&self.signing_key))
         {
-            return self.signing_key.clone();
+            return Ok(self.signing_key.clone());
         }
         let stored: Option<String> = sqlx::query_scalar(
             r#"SELECT "signingKey" FROM "InstanceTokenSigningKey"
@@ -373,13 +382,10 @@ impl LiveNotificationDispatcher {
         )
         .bind(GLOBAL_CONFIG_ID)
         .fetch_optional(&self.pool)
-        .await
-        .ok()
-        .flatten();
-        if let Some(key) = stored.filter(|k| !k.trim().is_empty()) {
-            return key;
-        }
-        self.signing_key.clone()
+        .await?;
+        Ok(stored
+            .filter(|key| !key.trim().is_empty())
+            .unwrap_or_else(|| self.signing_key.clone()))
     }
 
     /// Creates a `ShortLink` row pointing to `target_url` and returns `{base}/l/{shortId}`,
@@ -508,7 +514,7 @@ impl LiveNotificationDispatcher {
         project_uuid: Uuid,
         exec_uuid: Uuid,
         user_uuid: Uuid,
-    ) -> Result<Option<(LoadedPageRow, Option<String>)>, DomainError> {
+    ) -> Result<Option<(LoadedPageRow, Option<String>)>, sqlx::Error> {
         let row = sqlx::query(
             r#"SELECT u."_id", u."projectId", u."userId", u."onCallDutyPolicyExecutionLogId",
                       u."onCallDutyPolicyId", u."onCallDutyPolicyExecutionLogTimelineId",
@@ -531,11 +537,9 @@ impl LiveNotificationDispatcher {
         .bind(exec_uuid)
         .bind(user_uuid)
         .fetch_optional(&self.pool)
-        .await
-        .map_err(pg_err("live_notifications"))?;
+        .await?;
         row.map(|row| Ok((page_row_of(&row)?, row.try_get("status")?)))
             .transpose()
-            .map_err(pg_err("live_notifications"))
     }
 
     async fn plan_page_rule_deliveries<'a>(
@@ -544,7 +548,7 @@ impl LiveNotificationDispatcher {
         available_methods: &'a [DispatchTargetMethod],
         eval_policy: UserRuleEvaluationPolicy,
         disable_fallback: bool,
-    ) -> Result<PlannedPageDeliveries<'a>, DomainError> {
+    ) -> Result<PagePlan<'a>, sqlx::Error> {
         let (rule_types, is_incident_sev, severity_id) = self.resolve_rule_scope(page).await?;
         let method_lookup: HashMap<(DispatchChannel, Uuid), &DispatchTargetMethod> =
             available_methods
@@ -574,8 +578,7 @@ impl LiveNotificationDispatcher {
         .bind(page.user_id)
         .bind(&rule_types)
         .fetch_all(&self.pool)
-        .await
-        .map_err(pg_err("live_notifications"))?;
+        .await?;
 
         let mut matched_any_live_rule = false;
         let mut has_delayed_or_repeating_rules = false;
@@ -583,7 +586,7 @@ impl LiveNotificationDispatcher {
         let mut seen: HashSet<(DispatchChannel, Uuid)> = HashSet::new();
 
         for rule in &rules {
-            let rule_id: Uuid = rule.try_get("_id").map_err(pg_err("live_notifications"))?;
+            let rule_id: Uuid = rule.try_get("_id")?;
             let notify_after: i32 = rule.try_get("notifyAfterMinutes").unwrap_or(0);
             let repeat_every: i32 = rule.try_get("repeatEveryMinutes").unwrap_or(0);
             let opt_out: bool = rule.try_get("isOptOut").unwrap_or(false);
@@ -595,11 +598,7 @@ impl LiveNotificationDispatcher {
                 continue;
             }
             if is_opted_out(Some(opt_out)) {
-                return Ok(PlannedPageDeliveries {
-                    opted_out: true,
-                    has_delayed_or_repeating_rules: false,
-                    due: Vec::new(),
-                });
+                return Ok(PagePlan::Nothing(WhyNotSent::OptedOut));
             }
             let candidates = [
                 (
@@ -680,7 +679,10 @@ impl LiveNotificationDispatcher {
         // Zero-rule fallback via Node's `choose_fallback_methods` (#14110).
         // Respects `Project.disableOnCallNotificationFallback` for both live and test pages
         // (`UserOnCallLogService.handleNoMatchingNotificationRule`).
-        if !matched_any_live_rule && !disable_fallback {
+        if !matched_any_live_rule {
+            if disable_fallback {
+                return Ok(PagePlan::Nothing(WhyNotSent::NoRule));
+            }
             let fallback_targets = self
                 .select_zero_rule_fallback(
                     page.project_id,
@@ -689,21 +691,168 @@ impl LiveNotificationDispatcher {
                     eval_policy,
                 )
                 .await?;
-            if !fallback_targets.is_empty() {
-                due.push(DueRule {
-                    claim: FALLBACK_CLAIM_KEY.to_string(),
-                    rule_id: None,
-                    push_level: None,
-                    methods: fallback_targets,
-                });
+            if fallback_targets.is_empty() {
+                return Ok(PagePlan::Nothing(WhyNotSent::NoMethod));
             }
+            due.push(DueRule {
+                claim: FALLBACK_CLAIM_KEY.to_string(),
+                rule_id: None,
+                push_level: None,
+                methods: fallback_targets,
+            });
         }
 
-        Ok(PlannedPageDeliveries {
-            opted_out: false,
-            has_delayed_or_repeating_rules,
+        Ok(PagePlan::Send {
             due,
+            has_rules_left: has_delayed_or_repeating_rules,
         })
+    }
+
+    /// Finds the page of a person in a run, and starts it.
+    async fn start_page_of(
+        &self,
+        project_id: Uuid,
+        execution_log_id: Uuid,
+        user_id: Uuid,
+        message: &str,
+    ) -> Result<DispatchPageOutcome, sqlx::Error> {
+        let Some((page, status)) = self
+            .load_page_row(project_id, execution_log_id, user_id)
+            .await?
+        else {
+            return Ok(DispatchPageOutcome::NotSent(WhyNotSent::NotDelivered));
+        };
+        // A page that starts now (`startUserNotificationRulesExecution`), not one promoted
+        // from another policy's page, whose person was added as that one paged them.
+        if status.as_deref() == Some(UserOnCallPageStatus::Scheduled.as_str()) {
+            self.add_to_record_channels(&page).await;
+        }
+        self.start_page(&page, message).await
+    }
+
+    /// Starts `page`: runs the person's rules that are due as it starts, or their fallback.
+    /// After an error nothing of it went out, and it can be started again: a rule that ran
+    /// does not run twice.
+    pub(crate) async fn start_page(
+        &self,
+        page: &LoadedPageRow,
+        message: &str,
+    ) -> Result<DispatchPageOutcome, sqlx::Error> {
+        let eval_policy = self.rule_evaluation_policy().await?;
+        let disable_fallback: bool = sqlx::query_scalar(
+            r#"SELECT "disableOnCallNotificationFallback"
+               FROM "Project"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(page.project_id)
+        .fetch_optional(&self.pool)
+        .await?
+        .unwrap_or(false);
+        let available_methods = self
+            .load_user_methods(page.project_id, page.user_id, eval_policy)
+            .await?;
+        let (due, mut has_rules_left) = match self
+            .plan_page_rule_deliveries(page, &available_methods, eval_policy, disable_fallback)
+            .await?
+        {
+            PagePlan::Nothing(why) => return Ok(DispatchPageOutcome::NotSent(why)),
+            PagePlan::Send {
+                due,
+                has_rules_left,
+            } => (due, has_rules_left),
+        };
+        if due.is_empty() {
+            self.note_page(
+                page,
+                UserOnCallPageStatus::Executing,
+                WAITING_FOR_LATER_RULES_MESSAGE,
+            )
+            .await?;
+            return Ok(DispatchPageOutcome::WaitingForDelayedRules);
+        }
+
+        // Each due rule is claimed with its notifications, and they are sent behind the
+        // pager. Matching Node (`UserOnCallLogService.onCreateSuccess` +
+        // `UserNotificationRuleService`): once a responder's notifications are handed over,
+        // `UserOnCallLog` transitions to `Executing`/`Completed` and
+        // `OnCallDutyPolicyExecutionLogTimeline` to `"Notification Sent"`, whatever their
+        // transports answer: `UserOnCallLogTimeline` and `EmailLog` say so.
+        let to_send = self.page_to_send(page, message, true).await?;
+        let mut notifications = Vec::new();
+        let mut failed = None;
+        for rule in due {
+            let of_rule: Vec<NotificationToSend> = rule
+                .methods
+                .into_iter()
+                .map(|method| {
+                    NotificationToSend::new(rule.rule_id, method, rule.push_level.as_deref(), 0)
+                })
+                .collect();
+            match self.write_notifications(page, &rule.claim, &of_rule).await {
+                Ok(true) => notifications.extend(of_rule),
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::error!(
+                        user_on_call_log_id = %page.user_on_call_log_id,
+                        %error,
+                        "Could not run a notification rule of a page; the job that runs every minute does"
+                    );
+                    failed = Some(error);
+                }
+            }
+        }
+        if let Some(error) = failed {
+            if notifications.is_empty() {
+                return Err(error);
+            }
+            has_rules_left = true;
+        }
+        self.send_behind(to_send, notifications).await;
+
+        let (status, message) = if has_rules_left {
+            (
+                UserOnCallPageStatus::Executing,
+                "Immediate notification rules executed; delayed rules pending.",
+            )
+        } else {
+            (
+                UserOnCallPageStatus::Completed,
+                "All notification rules executed.",
+            )
+        };
+        // The page went out: a note of it that cannot be written does not send it again.
+        if let Err(error) = self.note_page(page, status, message).await {
+            tracing::error!(
+                user_on_call_log_id = %page.user_on_call_log_id,
+                %error,
+                "Could not note that a page went out"
+            );
+        }
+        Ok(DispatchPageOutcome::Sent)
+    }
+
+    /// Leaves a page that could not be started to the job that runs every minute: it starts
+    /// what it finds paging (`handStartedLogToTheWorker`).
+    async fn leave_page_to_job(&self, project_id: Uuid, execution_log_id: Uuid, user_id: Uuid) {
+        let left = sqlx::query(
+            r#"UPDATE "UserOnCallLog"
+               SET "status" = 'Executing', "version" = "version" + 1, "updatedAt" = NOW()
+               WHERE "projectId" = $1 AND "onCallDutyPolicyExecutionLogId" = $2 AND "userId" = $3
+                 AND "status" IN ('Scheduled', 'Started') AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .bind(execution_log_id)
+        .bind(user_id)
+        .execute(&self.pool)
+        .await;
+        if let Err(error) = left {
+            tracing::error!(
+                %execution_log_id,
+                %user_id,
+                %error,
+                "Could not leave a page to the job that runs every minute; it finds the page a minute later"
+            );
+        }
     }
 }
 
@@ -729,132 +878,31 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
         user_id: &str,
         message: &str,
     ) -> Result<DispatchPageOutcome, DomainError> {
-        let (Ok(project_uuid), Ok(exec_uuid), Ok(user_uuid)) = (
+        let (Ok(project_id), Ok(execution_log_id), Ok(user_id)) = (
             Uuid::parse_str(project_id.trim()),
             Uuid::parse_str(execution_log_id.trim()),
             Uuid::parse_str(user_id.trim()),
         ) else {
-            return Ok(DispatchPageOutcome::Failed);
+            return Ok(DispatchPageOutcome::NotSent(WhyNotSent::NotDelivered));
         };
-
-        // 1. Load UserOnCallLog + ExecutionLog from PostgreSQL.
-        let Some((page, status)) = self
-            .load_page_row(project_uuid, exec_uuid, user_uuid)
-            .await?
-        else {
-            return Ok(DispatchPageOutcome::Failed);
-        };
-        // A page that starts now (`startUserNotificationRulesExecution`), not one promoted
-        // from another policy's page, whose person was added as that one paged them.
-        if status.as_deref() == Some(UserOnCallPageStatus::Scheduled.as_str()) {
-            self.add_to_record_channels(&page).await;
-        }
-
-        // 2. Read GlobalConfig + Project notification flags.
-        let allow_unverified_admin_phone: bool = sqlx::query_scalar(
-            r#"SELECT "allowUnverifiedAdminPhoneNotifications"
-               FROM "GlobalConfig"
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(GLOBAL_CONFIG_ID)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(pg_err("live_notifications"))?
-        .unwrap_or(false);
-
-        let disable_fallback: bool = sqlx::query_scalar(
-            r#"SELECT "disableOnCallNotificationFallback"
-               FROM "Project"
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(project_uuid)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(pg_err("live_notifications"))?
-        .unwrap_or(false);
-
-        let eval_policy = UserRuleEvaluationPolicy {
-            allow_unverified_admin_added_phone: allow_unverified_admin_phone,
-        };
-
-        // 3. Load all eligible methods and plan rule / zero-rule fallback deliveries.
-        let available_methods = self
-            .load_user_methods(project_uuid, user_uuid, eval_policy)
-            .await?;
-        let plan = self
-            .plan_page_rule_deliveries(&page, &available_methods, eval_policy, disable_fallback)
-            .await?;
-        if plan.opted_out {
-            return Ok(DispatchPageOutcome::Failed);
-        }
-
-        if plan.due.is_empty() {
-            if plan.has_delayed_or_repeating_rules {
-                sqlx::query(
-                    r#"UPDATE "UserOnCallLog"
-                       SET "status" = $2,
-                           "statusMessage" = 'Waiting for scheduled notification rules.',
-                           "updatedAt" = NOW()
-                       WHERE "_id" = $1 AND "status" IN ('Scheduled', 'Started')
-                         AND "deletedAt" IS NULL"#,
-                )
-                .bind(page.user_on_call_log_id)
-                .bind(UserOnCallPageStatus::Executing.as_str())
-                .execute(&self.pool)
-                .await
-                .map_err(pg_err("live_notifications"))?;
-                self.mark_step_sent(page.execution_log_timeline_id).await?;
-                return Ok(DispatchPageOutcome::WaitingForDelayedRules);
-            }
-            return Ok(DispatchPageOutcome::Failed);
-        }
-
-        // 4. Each due rule is claimed with its notifications, and they are sent behind the
-        // pager. Matching Node (`UserOnCallLogService.onCreateSuccess` +
-        // `UserNotificationRuleService`): once a responder's notifications are handed over,
-        // `UserOnCallLog` transitions to `Executing`/`Completed` and
-        // `OnCallDutyPolicyExecutionLogTimeline` to `"Notification Sent"`, whatever their
-        // transports answer: `UserOnCallLogTimeline` and `EmailLog` say so.
-        let to_send = self.page_to_send(&page, message, true).await;
-        let mut has_rules_left = plan.has_delayed_or_repeating_rules;
-        let mut notifications = Vec::new();
-        for rule in plan.due {
-            let of_rule: Vec<NotificationToSend> = rule
-                .methods
-                .into_iter()
-                .map(|method| {
-                    NotificationToSend::new(rule.rule_id, method, rule.push_level.as_deref(), 0)
-                })
-                .collect();
-            match self
-                .write_notifications(&page, Some(&rule.claim), &of_rule)
-                .await
-            {
-                Ok(true) => notifications.extend(of_rule),
-                Ok(false) => {}
-                Err(err) if notifications.is_empty() => return Err(err),
-                // The others go out now, and this one with the job that runs the rules left.
-                Err(err) => {
-                    tracing::error!(
-                        user_on_call_log_id = %page.user_on_call_log_id,
-                        error = %err,
-                        "Could not run a notification rule of a page; the job that runs every minute does"
-                    );
-                    has_rules_left = true;
-                }
+        match self
+            .start_page_of(project_id, execution_log_id, user_id, message)
+            .await
+        {
+            Ok(outcome) => Ok(outcome),
+            Err(error) => {
+                tracing::error!(
+                    %project_id,
+                    %execution_log_id,
+                    %user_id,
+                    %error,
+                    "Could not start a page; the job that runs every minute starts it again"
+                );
+                self.leave_page_to_job(project_id, execution_log_id, user_id)
+                    .await;
+                Ok(DispatchPageOutcome::StartsLater)
             }
         }
-        self.send_behind(to_send, notifications).await;
-
-        // The page went out: a note of it that cannot be written does not send it again.
-        if let Err(err) = self.note_page_sent(&page, has_rules_left).await {
-            tracing::error!(
-                user_on_call_log_id = %page.user_on_call_log_id,
-                error = %err,
-                "Could not note that a page went out"
-            );
-        }
-        Ok(DispatchPageOutcome::Sent)
     }
 
     async fn dispatch_setup_reminder(
