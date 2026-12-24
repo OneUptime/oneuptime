@@ -308,7 +308,10 @@ Een incident dat een sjabloon opent, meldt wat u moet uitvoeren voor het onderde
 | Een router | `openstack router show <router>`, `openstack network agent list --router <router> --long` |
 | Een netwerk | `openstack ip availability show <network>`, `openstack floating ip list --network <network> --long` |
 | Een project | `openstack limits show --absolute --project <project>` |
-| Een bare-metal-node | `openstack baremetal node show <node>`, `openstack baremetal node maintenance unset <node>` zodra het klaar is |
+| Een Kubernetes-cluster | `openstack coe cluster show <cluster>`, `openstack coe service list` |
+| Een bare-metal-node | `openstack baremetal node show <node>` |
+
+Als het werk aan een node klaar is, haalt `openstack baremetal node maintenance unset <node>` hem uit onderhoud. Dat wijzigt de node, dus geen enkel incident stelt het voor.
 
 ## Verzamelde metrieken
 
