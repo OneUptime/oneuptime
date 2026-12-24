@@ -69,6 +69,9 @@ flowchart TB
 | 实例健康 | 发给实例管理员的 Postgres、Valkey 和 ClickHouse 警告 |
 | 状态页面订阅者 | 你的状态页面发给你自己的订阅者的每一封邮件 |
 | SLA 违约 | 您拥有的事件错过了 SLA 响应或解决截止时间 |
+| 安全案例 | Critical 案例、等待您审批的步骤、即将错过或已错过的响应目标 |
+| 公开备注审批 | 等待您审批的公开备注 |
+| 云成本报告 | 发送给您或您所在团队的每份报告及其文件 |
 
 只有邮件受影响。短信、电话、推送通知、WhatsApp、Telegram、Slack、Microsoft Teams、Mattermost 和 Webhook 都会立即送达，与以往完全相同，即使是邮件被暂缓的那些通知也一样。
 

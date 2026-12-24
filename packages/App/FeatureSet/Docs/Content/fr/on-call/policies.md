@@ -152,7 +152,7 @@ flowchart TB
 | **Exécution en cours** | L'exécution alerte. OneUptime la fait avancer chaque minute. Une étape qui échoue un instant, par exemple parce que la base de données était injoignable, est retentée une minute plus tard, puis 2 et 4 minutes plus tard, puis toutes les 5 minutes. |
 | **Exécution terminée** | Quelqu'un a pris en compte, l'incident ou l'alerte a été résolu, chaque règle et chaque répétition ont été utilisées, ou la politique a été archivée. |
 | **Exécution terminée - personne n'a été notifié** | L'exécution a parcouru chaque règle sans alerter personne : en général un planning où personne n'est d'astreinte, ou un niveau sans intervenant. |
-| **Erreur** | L'exécution a échoué : une étape a échoué d'une façon qu'un nouvel essai ne peut pas corriger, comme une règle d'escalade supprimée, ou a échoué 10 essais d'affilée, sur environ 37 minutes. **Voir le message de statut** indique pourquoi. |
+| **Erreur** | L'exécution a échoué : une étape a échoué 10 essais d'affilée, sur environ 37 minutes, quelle qu'en soit la raison. **Voir le message de statut** indique pourquoi. Une règle d'escalade supprimée ne met pas fin à l'exécution : la règle suivante alerte. |
 
 Vous trouvez les journaux d'exécution à trois endroits :
 

@@ -69,6 +69,9 @@ Aldri forsinket og aldri talt med:
 | Instansens tilstand | Advarsler om Postgres, Valkey og ClickHouse til instansens administratorer |
 | Abonnenter på statussider | Hver e-post statussiden din sender til dine egne abonnenter |
 | SLA-brudd | En hendelse du eier som overskrider SLA-fristen for respons eller løsning |
+| Sikkerhetssaker | En sak med Kritisk, et steg som venter på din godkjenning, et responsmål som er i ferd med å overskrides, eller er overskredet |
+| Godkjenning av offentlige notater | Et offentlig notat som venter på din godkjenning |
+| Skykostnadsrapporter | Hver rapport som sendes til deg eller til et team du er med i, med filen |
 
 Bare e-post påvirkes. SMS, telefonsamtaler, push-varslinger, WhatsApp, Telegram, Slack, Microsoft Teams, Mattermost og webhooks leveres med en gang, akkurat som før — også for varslingene der e-posten ble holdt tilbake.
 
