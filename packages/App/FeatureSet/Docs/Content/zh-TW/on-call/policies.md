@@ -36,7 +36,7 @@
 | --- | --- | --- |
 | 記錄本身 | 建立事件或警示時的 **待命策略** 欄位、事件範本，或監測器條件中的 **待命** 收合區 | [宣告事件](/docs/incidents/declaring-incidents) |
 | 待命規則 | **事件 → 規則 → 待命規則** 和 **警示 → 規則 → 待命規則** 會新增每條相符規則的策略 | [事件待命規則](/docs/incidents/settings#事件待命規則) |
-| 分組規則 | 分組規則在開啟片段時執行它自己的策略 | [警示片段與分組規則](/docs/alerts/episodes) |
+| 分組規則 | 分組規則在開啟或重新開啟片段時執行它自己的策略 | [警示片段與分組規則](/docs/alerts/episodes) |
 | 手動 | 動態的 **操作** 選單中，或 Slack、Microsoft Teams 訊息上的 **執行待命策略** | [事件動態](/docs/incidents/notes-owners-and-feed#事件動態) |
 | 聊天和工作流程 | Slack 或 Microsoft Teams 中的 `/oneuptime page` ，以及工作流程的 **Page an On-Call Policy** 步驟 | [Paging](/docs/workflows/components#paging) |
 

@@ -78,6 +78,7 @@ mod readiness_pg;
 mod record_access_and_owner_rule_preview_pg;
 mod record_channels_hooks_pg;
 mod reminder_rule_switch_pg;
+mod reopened_episodes_pg;
 mod roles_of_paged_people_pg;
 mod rule_entries_pg;
 mod rule_patterns_pg;
