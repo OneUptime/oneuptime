@@ -27,6 +27,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use ou_database_agent::connection_string::{postgres_error, postgres_options};
 use ou_database_agent::rows::{Cell, Row};
+use ou_database_agent::statements::REDSHIFT_BEGIN_IN_UTC;
 use sqlx::postgres::{PgConnection, PgRow, PgValueFormat};
 use sqlx::{AssertSqlSafe, Column, Connection, Executor, Row as SqlxRow, TypeInfo, ValueRef};
 use std::collections::HashMap;
@@ -147,6 +148,9 @@ enum PgParam<'a> {
     Text(&'a str),
 }
 
+/// How long a statement is waited for. The database stops it a little earlier.
+const STATEMENT_LIMIT: Duration = STATEMENT_TIMEOUT.saturating_add(Duration::from_secs(5));
+
 const REDSHIFT_CONNECTION_CLOSED: &str =
     "The Redshift connection was closed after a previous statement timed out or failed.";
 
@@ -184,13 +188,15 @@ impl RedshiftCatalog {
         Ok(Self { conn: Some(conn) })
     }
 
+    /// The rows of a statement of OneUptime's own.
     async fn rows(&mut self, sql: &str, params: &[PgParam<'_>]) -> Result<Vec<Row>, EngineError> {
-        self.rows_with_timeout(sql, params, STATEMENT_TIMEOUT + Duration::from_secs(5))
+        self.rows_with_timeout(REDSHIFT_BEGIN_IN_UTC, sql, params, STATEMENT_LIMIT)
             .await
     }
 
     async fn rows_with_timeout(
         &mut self,
+        begin: &'static str,
         sql: &str,
         params: &[PgParam<'_>],
         limit: Duration,
@@ -199,7 +205,7 @@ impl RedshiftCatalog {
             return Err(EngineError::plain(REDSHIFT_CONNECTION_CLOSED));
         };
         let fut = async {
-            if let Err(err) = conn.execute(sqlx::raw_sql("BEGIN READ ONLY")).await {
+            if let Err(err) = conn.execute(sqlx::raw_sql(begin)).await {
                 let poisoned = !matches!(err, sqlx::Error::Database(_));
                 return (Err(err), poisoned);
             }
@@ -458,7 +464,9 @@ impl CatalogSession for RedshiftCatalog {
         _limits: Option<&CheckLimits>,
     ) -> Result<Vec<Row>, EngineError> {
         let bound: Vec<PgParam<'_>> = params.iter().map(|s| PgParam::Text(s.as_str())).collect();
-        self.rows(sql, &bound).await
+        // A person's query counts hours and days as the database's own client does with this login.
+        self.rows_with_timeout("BEGIN READ ONLY", sql, &bound, STATEMENT_LIMIT)
+            .await
     }
 
     async fn close(mut self: Box<Self>) {
@@ -477,6 +485,7 @@ impl std::fmt::Debug for RedshiftCatalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_testkit::{or_skip, CancelledOrders};
 
     #[test]
     fn normalizes_redshift_scheme_and_converts_blocks_to_bytes() {
@@ -552,6 +561,32 @@ mod tests {
         Ok(())
     }
 
+    /// The times of Redshift's log are in UTC, and what asks how long ago they were has to be as
+    /// well, whatever time zone the login has.
+    #[tokio::test]
+    async fn the_log_is_read_in_utc_and_a_check_in_the_time_zone_of_its_login(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let orders = or_skip!(CancelledOrders::create().await?);
+        let addresses = orders.url().socket_addrs(|| None)?;
+        let mut approved = ApprovedHosts::default();
+        approved.approve(
+            orders.url().host_str().ok_or("no host")?,
+            addresses.iter().map(|address| address.ip()).collect(),
+        );
+        let opened = RedshiftCatalog::open(orders.url().as_str(), &approved).await;
+        let mut catalog = opened.map_err(EngineError::into_message)?;
+        let zone = "SELECT current_setting('TimeZone') AS zone";
+        let own = catalog.rows(zone, &[]).await;
+        let own = own.map_err(EngineError::into_message)?;
+        assert_eq!(own[0].get("zone"), &Cell::Text("UTC".to_string()));
+        let of_a_check = catalog.read_aggregate(zone, &[], None).await;
+        let of_a_check = of_a_check.map_err(EngineError::into_message)?;
+        let expected = CancelledOrders::TIME_ZONE.to_string();
+        assert_eq!(of_a_check[0].get("zone"), &Cell::Text(expected));
+        Box::new(catalog).close().await;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn redshift_rows_uses_rollback_recovers_from_sql_error_and_drops_conn_on_timeout() {
         let Ok(pg_url) = std::env::var("OU_TEST_PG_URL") else {
@@ -595,7 +630,12 @@ mod tests {
 
         // 3. Statement timeout drops the poisoned connection; subsequent calls fail fast.
         let timed_out = catalog
-            .rows_with_timeout("SELECT pg_sleep(5)", &[], Duration::from_millis(100))
+            .rows_with_timeout(
+                REDSHIFT_BEGIN_IN_UTC,
+                "SELECT pg_sleep(5)",
+                &[],
+                Duration::from_millis(100),
+            )
             .await
             .err()
             .map(EngineError::into_message);

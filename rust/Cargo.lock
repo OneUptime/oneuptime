@@ -3802,6 +3802,7 @@ dependencies = [
  "ou-db-ch",
  "ou-http-kit",
  "ou-kubectl-policy",
+ "ou-postgres-relay",
  "ou-resource-policy",
  "ou-runtime",
  "ou-sqlx",
@@ -5469,6 +5470,7 @@ dependencies = [
  "ou-tls",
  "rcgen",
  "rustls",
+ "tempfile",
  "tokio",
  "tokio-rustls",
 ]

@@ -3,7 +3,7 @@
 use ou_http_kit::testing::{SilentAddress, TestCa};
 use ou_postgres_relay::testing::serve;
 use ou_postgres_relay::{connect, connect_at};
-use ou_testkit::block_on_a_server_thread;
+use ou_testkit::{block_on_a_server_thread, or_skip, CancelledOrders};
 #[cfg(feature = "openssl")]
 use ou_testkit::{DatabaseProtocol, TlsDatabase};
 use ou_tls::testing::{
@@ -16,9 +16,11 @@ use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::server::WebPkiClientVerifier;
 use rustls::RootCertStore;
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgSslMode, PgTypeInfo, PgTypeKind};
+use sqlx::types::chrono::{DateTime, Utc};
 use sqlx::{Column, Connection, Executor, SqlSafeStr, Statement, TypeInfo};
 use std::io::Error;
 use std::net::{IpAddr, Ipv4Addr};
+use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -329,6 +331,70 @@ async fn a_server_is_reached_without_tls_where_that_is_only_preferred() -> TestR
     assert!(refused.contains(TlsDatabase::REFUSAL), "{refused}");
     let refused = refusal(&broken, PgSslMode::Require).await;
     assert!(refused.contains("TLS connection"), "{refused}");
+    Ok(())
+}
+
+/// The names of the settings that the client of a session asked for.
+const ASKED_FOR: &str =
+    "SELECT array_agg(name::text ORDER BY name) FROM pg_settings WHERE source = 'client'";
+
+/// A login's time zone and dates are the server's to give, and a query counts minutes by them. A
+/// time that names its zone is the same instant in each.
+async fn counts_as_the_server_says(options: &PgConnectOptions) -> Result<(), sqlx::Error> {
+    let mut connection = connect(&options.clone().application_name("reader")).await?;
+    let settings: (String, String) =
+        sqlx::query_as("SELECT current_setting('TimeZone'), current_setting('DateStyle')")
+            .fetch_one(&mut connection)
+            .await?;
+    let expected = (CancelledOrders::TIME_ZONE, CancelledOrders::DATE_STYLE);
+    assert_eq!((settings.0.as_str(), settings.1.as_str()), expected);
+    let asked_for: Vec<String> = sqlx::query_scalar(ASKED_FOR)
+        .fetch_one(&mut connection)
+        .await?;
+    assert_eq!(asked_for, ["application_name", "client_encoding"]);
+    let cancelled: i64 = sqlx::query_scalar(CancelledOrders::QUERY)
+        .fetch_one(&mut connection)
+        .await?;
+    assert_eq!(cancelled, 1);
+    let instant: DateTime<Utc> = sqlx::query_scalar("SELECT '2026-12-25 12:00+00'::timestamptz")
+        .fetch_one(&mut connection)
+        .await?;
+    assert_eq!(instant.to_rfc3339(), "2026-12-25T12:00:00+00:00");
+    connection.close().await
+}
+
+#[tokio::test]
+async fn a_session_has_the_settings_the_server_gives_its_login() -> TestResult {
+    let orders = or_skip!(CancelledOrders::create().await?);
+    let options = PgConnectOptions::from_str(orders.url().as_str())?;
+    counts_as_the_server_says(&options).await?;
+    Ok(())
+}
+
+/// A server of the same machine is named by the folder of its socket, which has no TLS.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_server_is_reached_by_the_folder_of_its_socket() -> TestResult {
+    let orders = or_skip!(CancelledOrders::create().await?);
+    let options = PgConnectOptions::from_str(orders.url().as_str())?;
+    let folder = tempfile::tempdir()?;
+    let socket = format!(".s.PGSQL.{}", options.get_port());
+    let listener = tokio::net::UnixListener::bind(folder.path().join(socket))?;
+    let server = orders.url().socket_addrs(|| None)?;
+    tokio::spawn(async move {
+        while let Ok((mut client, _)) = listener.accept().await {
+            let mut server = TcpStream::connect(server.as_slice()).await?;
+            tokio::io::copy_bidirectional(&mut client, &mut server).await?;
+        }
+        Ok::<_, Error>(())
+    });
+    let by_folder = options.host(&folder.path().display().to_string());
+    for mode in [PgSslMode::Disable, PgSslMode::Prefer, PgSslMode::VerifyFull] {
+        counts_as_the_server_says(&by_folder.clone().ssl_mode(mode)).await?;
+    }
+    // Whoever may connect to certain addresses alone is not taken there.
+    let refused = connect_at(&by_folder, &[]).await;
+    assert!(matches!(refused, Err(sqlx::Error::Io(_))), "{refused:?}");
     Ok(())
 }
 

@@ -26,9 +26,10 @@ use super::types::DbError;
 use super::value::{iso_text, Obj, Val};
 use async_trait::async_trait;
 use chrono::{NaiveDate, NaiveDateTime};
+use ou_database_agent::session::connect_mysql;
 use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlRow, MySqlSslMode};
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgRow, PgSslMode};
-use sqlx::{AssertSqlSafe, Column, ConnectOptions, Connection, Row as _, TypeInfo, ValueRef};
+use sqlx::{AssertSqlSafe, Column, Connection, Row as _, TypeInfo, ValueRef};
 use std::net::IpAddr;
 use std::time::Duration;
 
@@ -325,8 +326,7 @@ impl SqlConnection for PostgresSql {
 
 // ---- MySQL / MariaDB ----------------------------------------------------------------------------
 
-/// The connection options: nothing set in the session a mysql2 connection would not have set
-/// (no sql_mode, no time zone), utf8mb4, TLS as the switches say.
+/// The connection options: utf8mb4, TLS as the switches say.
 pub fn mysql_connect_options(options: &DatabaseConnectOptions) -> MySqlConnectOptions {
     let mut mysql = MySqlConnectOptions::new()
         .host(&options.host)
@@ -335,9 +335,6 @@ pub fn mysql_connect_options(options: &DatabaseConnectOptions) -> MySqlConnectOp
         .password(&options.password)
         .charset("utf8mb4")
         .statement_cache_capacity(0)
-        .pipes_as_concat(false)
-        .no_engine_substitution(false)
-        .timezone(None::<String>)
         .set_names(false)
         .ssl_mode(match (options.tls.mode, &options.tls.ca) {
             (DatabaseTlsMode::Off, _) => MySqlSslMode::Disabled,
@@ -561,7 +558,7 @@ impl DatabaseDrivers for NativeDrivers {
         let endpoint = super::settings::format_database_endpoint(&options.host, options.port);
         let pg = postgres_connect_options(options);
         let connection = within_connect_timeout(options, async {
-            pg.connect()
+            ou_postgres_relay::connect(&pg)
                 .await
                 .map_err(|err| sql_error(err, &endpoint, false))
         })
@@ -579,8 +576,7 @@ impl DatabaseDrivers for NativeDrivers {
         let endpoint = super::settings::format_database_endpoint(&options.host, options.port);
         let mysql = mysql_connect_options(options);
         let connection = within_connect_timeout(options, async {
-            mysql
-                .connect()
+            connect_mysql(&mysql)
                 .await
                 .map_err(|err| sql_error(err, &endpoint, true))
         })
@@ -625,7 +621,40 @@ impl DatabaseDrivers for NativeDrivers {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ou_testkit::{FreshMySql, MySqlLogin};
+    use ou_testkit::{or_skip, CancelledOrders, FreshMySql, MySqlLogin};
+
+    /// What OneUptime AI asks counts minutes as the database's own client does with the login of
+    /// the agent. A time that names its zone is the same moment in each.
+    #[tokio::test]
+    async fn a_postgresql_session_has_the_time_zone_of_its_login(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let orders = or_skip!(CancelledOrders::create().await?);
+        let url = orders.url();
+        let options = DatabaseConnectOptions {
+            host: url.host_str().unwrap_or_default().into(),
+            port: url.port().ok_or("no port")?,
+            username: url.username().into(),
+            password: url.password().unwrap_or_default().into(),
+            database: url.path().trim_start_matches('/').into(),
+            tls: DatabaseTlsOptions {
+                mode: DatabaseTlsMode::Off,
+                ca: None,
+            },
+            connect_timeout: Duration::from_secs(15),
+            application_name: "oneuptime-database-ai-agent".into(),
+        };
+        let mut connection = NativeDrivers.connect_postgres(&options).await?;
+        let rows = connection.query(CancelledOrders::QUERY, &[]).await?;
+        assert_eq!(rows[0].at("cancelled"), Val::Str("1".into()));
+        let moment = "SELECT '2026-12-25 12:00+00'::timestamptz AS moment";
+        let rows = connection.query(moment, &[]).await?;
+        assert_eq!(
+            rows[0].at("moment"),
+            Val::Str("2026-12-25T12:00:00.000Z".into())
+        );
+        connection.close().await;
+        Ok(())
+    }
 
     /// It remembers nobody's login yet, and speaks no TLS.
     #[tokio::test]
