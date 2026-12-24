@@ -3,7 +3,9 @@ name: Probe SQL Server Kerberos Test
 # A SQL Server monitor set to Windows Integrated Authentication, signing in to
 # a real SQL Server 2022 that trusts a Samba domain, with the keytab of one of
 # the domain's accounts (#14533). Scripts/GHA/test_sql_server_kerberos.sh
-# starts both and runs the probe's test against them.
+# starts both and runs the probe's test against them, and the one that has
+# SQL Server say how it reads a monitor's query (#18613): no other job starts
+# a SQL Server.
 #
 # The probe's image alone is built with Kerberos (rust/Dockerfile.probe, with
 # --cfg ou_mssql_integrated_auth), so no other Rust job compiles this sign-in:
@@ -22,6 +24,7 @@ on:
     paths:
       - "rust/crates/ou-probe/Cargo.toml"
       - "rust/crates/ou-probe/src/monitors/sql/**"
+      - "rust/crates/ou-database-agent/src/statements.rs"
       - "rust/Cargo.toml"
       - "rust/Dockerfile.probe"
       - "Scripts/GHA/test_sql_server_kerberos.sh"

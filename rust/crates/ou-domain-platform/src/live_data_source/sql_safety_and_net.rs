@@ -11,7 +11,8 @@ use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use ou_analytics_api::promql_check::{fill_grafana_interval_macros, GrafanaIntervalValues};
 use ou_database_agent::statements::{
-    has_balanced_parens, strip_sql_comments_and_literals_for_dialect, SqlReadOnlyDialect,
+    beyond_one_select, has_balanced_parens, strip_sql_comments_and_literals_for_dialect,
+    SqlReadOnlyDialect,
 };
 use ou_db_pg::sql_guard::{
     strip_postgres_comments_and_string_literals, strip_postgres_literals_and_comments,
@@ -67,10 +68,19 @@ const FORBIDDEN_SQL_CALL_FUNCTIONS: &[&str] = &[
     "executable",
 ];
 
+const NOT_SINGLE_STATEMENT: &str = "Only a single SQL statement is allowed per query.";
+
 /// Validates that `sql` is a single read-only SQL statement under the conservative
 /// dialect-agnostic mode ([`SqlReadOnlyDialect::Generic`]).
 pub fn validate_read_only_sql(sql: &str) -> Result<(), String> {
     validate_read_only_sql_for_dialect(sql, SqlReadOnlyDialect::Generic).map(|_| ())
+}
+
+fn keyword_refusal(word: &str) -> String {
+    format!(
+        "Query contains a keyword that is not allowed in read-only data source queries: {}. Quote it if it is a column or table name.",
+        word.to_ascii_uppercase()
+    )
 }
 
 /// Validates that `sql` is a single read-only SQL statement under `dialect` using
@@ -90,7 +100,7 @@ pub fn validate_read_only_sql_for_dialect(
         .strip_suffix(';')
         .unwrap_or(without_trailing_semi);
     if without_trailing_semi.contains(';') {
-        return Err("Only a single SQL statement is allowed per query.".to_string());
+        return Err(NOT_SINGLE_STATEMENT.to_string());
     }
     if !has_balanced_parens(without_trailing_semi) {
         return Err("SQL query has unbalanced parentheses.".to_string());
@@ -101,19 +111,22 @@ pub fn validate_read_only_sql_for_dialect(
         .first()
         .map(|(_, _, w)| w.to_ascii_uppercase())
         .unwrap_or_default();
-    if !ALLOWED_SQL_HEAD_KEYWORDS.contains(&first.as_str()) {
+    let heads: &[&str] = match dialect {
+        // It has no `SHOW`, `DESCRIBE` or `EXPLAIN`.
+        SqlReadOnlyDialect::MsSql => &["SELECT", "WITH"],
+        _ => ALLOWED_SQL_HEAD_KEYWORDS,
+    };
+    if !heads.contains(&first.as_str()) {
         return Err(format!(
             "Only read-only queries are allowed (must start with {}).",
-            ALLOWED_SQL_HEAD_KEYWORDS.join(", ")
+            heads.join(", ")
         ));
     }
 
     for (idx, &(_, end, word)) in words.iter().enumerate() {
         let upper = word.to_ascii_uppercase();
         if FORBIDDEN_SQL_KEYWORDS.contains(&upper.as_str()) {
-            return Err(format!(
-                "Query contains a keyword that is not allowed in read-only data source queries: {upper}. Quote it if it is a column or table name."
-            ));
+            return Err(keyword_refusal(word));
         }
         // Reject PostgreSQL row-locking clauses `FOR SHARE` / `FOR KEY SHARE`
         // without blocking legitimate column identifiers named `share`.
@@ -151,6 +164,14 @@ pub fn validate_read_only_sql_for_dialect(
         }
     }
 
+    if let Some(word) = beyond_one_select(without_trailing_semi, dialect) {
+        return Err(if word.eq_ignore_ascii_case("select") {
+            NOT_SINGLE_STATEMENT.to_string()
+        } else {
+            keyword_refusal(word)
+        });
+    }
+
     // For PostgreSQL (and conservative Generic mode), also verify with the shared
     // PostgreSQL lexical scanner in `ou_db_pg::sql_guard`:
     // 1. Re-check single-statement integrity under PostgreSQL `E'...'` backslash
@@ -166,7 +187,7 @@ pub fn validate_read_only_sql_for_dialect(
         let pg_trimmed = pg_stripped.trim_end();
         let pg_trimmed = pg_trimmed.strip_suffix(';').unwrap_or(pg_trimmed);
         if pg_trimmed.contains(';') {
-            return Err("Only a single SQL statement is allowed per query.".to_string());
+            return Err(NOT_SINGLE_STATEMENT.to_string());
         }
         let pg_without_strings = strip_postgres_comments_and_string_literals(sql)?;
         for &(_, end, word) in &extract_sql_words_with_spans(&pg_without_strings) {

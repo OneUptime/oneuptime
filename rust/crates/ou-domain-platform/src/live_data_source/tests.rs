@@ -91,7 +91,6 @@ fn sql_query_guard_allows_safe_queries_and_blocks_writes_and_smuggling() {
         "SELECT /*!50000 DROP TABLE x */ 1",
         "SELECT xp_cmdshell('whoami')",
         "SELECT sp_configure('show advanced options', 1)",
-        "SELECT $$DROP TABLE x$$",
     ] {
         assert!(
             validate_read_only_sql(bad).is_err(),
@@ -102,6 +101,11 @@ fn sql_query_guard_allows_safe_queries_and_blocks_writes_and_smuggling() {
             "expected Postgres SqlQueryGuard to reject: {bad}"
         );
     }
+
+    // PostgreSQL alone reads this as a text.
+    let quoted = "SELECT $$DROP TABLE x$$";
+    assert!(validate_read_only_sql(quoted).is_err());
+    assert!(validate_read_only_sql_for_dialect(quoted, SqlReadOnlyDialect::Postgres).is_ok());
 }
 
 #[test]
@@ -240,6 +244,33 @@ fn sql_query_guard_blocks_dialect_bypasses_and_dangerous_functions() {
         SqlReadOnlyDialect::MsSql
     )
     .is_err());
+}
+
+/// The other databases themselves take one statement alone.
+#[test]
+fn a_query_of_sql_server_is_one_select() {
+    for (query, reason) in [
+        ("SELECT 1 AS a SELECT 2 AS b", "Only a single SQL statement"),
+        (
+            "SELECT a FROM t PRINT 'a'",
+            "is not allowed in read-only data source queries: PRINT.",
+        ),
+        ("SELECT NEXT VALUE FOR numbers", "queries: NEXT VALUE FOR."),
+        ("SHOW tables", "(must start with SELECT, WITH)"),
+    ] {
+        let read = validate_read_only_sql_for_dialect(query, SqlReadOnlyDialect::MsSql);
+        let refusal = read.err().unwrap_or_default();
+        assert!(refusal.contains(reason), "{query}: {refusal}");
+        let read = validate_read_only_sql_for_dialect(query, SqlReadOnlyDialect::MySql);
+        assert!(read.is_ok(), "{query}: {read:?}");
+    }
+    for query in [
+        "WITH t AS (SELECT 1 AS a) SELECT a FROM t UNION ALL SELECT 2 OPTION (RECOMPILE)",
+        "SELECT [open] FROM (SELECT 5AS [open]) AS t -- it's",
+    ] {
+        let read = validate_read_only_sql_for_dialect(query, SqlReadOnlyDialect::MsSql);
+        assert!(read.is_ok(), "{query}: {read:?}");
+    }
 }
 
 #[test]
