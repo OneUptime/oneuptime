@@ -134,8 +134,7 @@ pub struct ChSelectQuery {
     /// ClickHouse table queried after `FROM `.
     pub table: &'static str,
     /// Optional table name used to look up `telemetry_scopes` when it differs from `table`
-    /// (for example, `MetricBaselineHourly` is authorized under `MetricItemV3`, and
-    /// `ProfileSampleItemV3` is authorized under `ProfileItemV3`).
+    /// (for example, `MetricBaselineHourly` is authorized under `MetricItemV3`).
     pub scope_table: Option<&'static str>,
     /// Additional `WHERE` predicates (AND-ed after `projectId`, telemetry scopes, and company AI
     /// chat exclusions). Any predicate containing `OR` is parenthesized automatically.

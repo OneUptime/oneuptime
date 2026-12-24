@@ -1,7 +1,7 @@
 //! Routes served with the shipped caller resolver: a caller is who its
 //! credentials say, never who its headers claim to be, and reads what its
 //! grants reach in Postgres.
-use crate::common::{ndjson, send_json, MockClickHouse, TEST_TENANT_ID};
+use crate::common::{ndjson, profile_window, send_json, MockClickHouse, TEST_TENANT_ID};
 use axum::http::{Method, StatusCode};
 use axum::Router;
 use ou_analytics_api::caller::AuthenticatedCallers;
@@ -490,7 +490,10 @@ async fn a_profile_read_for_a_person_is_held_to_what_their_profiler_reads() -> T
     let Some((_db, pool)) = seeded_database().await? else {
         return Ok(());
     };
-    let mock = MockClickHouse::start(|_| (200, ndjson(&[]))).await?;
+    let mock = MockClickHouse::start(|statement| {
+        profile_window(statement, &[], 0).unwrap_or_else(|| (200, ndjson(&[])))
+    })
+    .await?;
     let client = ClickHouseClient::new(ClickHouseConfig::new(mock.url.clone()))?;
     let callers = Arc::new(AuthenticatedCallers::new(
         resolver(),

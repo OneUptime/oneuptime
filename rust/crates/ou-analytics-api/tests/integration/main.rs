@@ -25,6 +25,7 @@ mod metric_names;
 mod nested_input;
 mod network_traffic;
 mod network_traffic_usage;
+mod profile_windows;
 mod promql_check;
 mod promql_loki;
 mod promql_metrics;
