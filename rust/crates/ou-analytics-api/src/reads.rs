@@ -3,19 +3,25 @@
 //! what their role does not read, and held to the services their labels and what they own let
 //! them read. A profile's kinds, its functions and one of them are read the same way, as the
 //! Profiler's routes answer them ([`profile_types`], [`function_list`], [`function_focus`]), and
-//! rows are counted the same way, as the count route counts them ([`count_rows_as`]).
+//! rows are counted the same way, as the count route counts them ([`count_rows_as`]). The points of
+//! a chart that nobody's role allows, but a public dashboard shows, are read by [`aggregate`].
 
 use std::sync::Arc;
 
+use ou_cache::CacheBackend;
 use ou_db_ch::{
-    count_in_answer, ClickHouseClient, CountRequest, FindRequest, SortOrder, StatementGenerator,
+    count_in_answer, AggregateRequest, ClickHouseClient, CountRequest, FindRequest, SortOrder,
+    StatementGenerator,
 };
 use ou_db_pg::InteractionProps;
 use ou_schema_ir::find_ch_table;
 use serde_json::{Map, Value};
 use sqlx::PgPool;
 
-use crate::base_api::{bind_post_auth_read_query, compile_count, serialize_analytics_row_for_wire};
+use crate::base_api::{
+    aggregate_rows, bind_post_auth_read_query, compile_count, schema_table,
+    serialize_analytics_row_for_wire,
+};
 use crate::caller::caller_of;
 use crate::profile_trees::READABLE_FRAMES;
 use crate::profiles_api::{function_focus_of, function_list_of, profile_types_of};
@@ -175,6 +181,18 @@ pub async fn count_rows_as(
         Err(error) => return Err(error.into()),
     };
     Ok(count_in_answer(&rows).unwrap_or(0))
+}
+
+/// The points of a chart over `table`, as `POST /<table>/aggregate` answers them. Whoever asks has
+/// checked `req` and held it to its project: nothing is checked here, for a visitor of a public
+/// dashboard has no role to check.
+pub async fn aggregate(
+    client: &ClickHouseClient,
+    cache: &dyn CacheBackend,
+    table: &str,
+    req: &AggregateRequest,
+) -> Result<Value, AnalyticsApiError> {
+    aggregate_rows(client, cache, schema_table(table)?, req).await
 }
 
 /// The project and the profiles' read scope `props` reads `table` with, as the Profiler's

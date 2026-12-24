@@ -3,7 +3,9 @@
 //! - Resource scopes (`PublicDashboardResourceScopes`, `#11258`) & fixed widget attribute filters
 //! - Group-by allowlists (`collectDashboardGroupByAttributeKeys`, `collectDashboardGroupByColumns`)
 //! - Time-window & bucket-count bounds
-//! - Schema-IR ClickHouse `AggregateRequest` compilation and response formatting.
+//!
+//! The numbers are read by the code that answers the team's own charts
+//! ([`ou_analytics_api::reads::aggregate`]).
 
 use crate::public_dashboard::{
     collect_dashboard_variable_attribute_keys, collect_public_dashboard_metrics_used,
@@ -14,14 +16,15 @@ use crate::public_dashboard_lists::{
 };
 use crate::PlatformError;
 use chrono::{DateTime, Duration, Utc};
+use ou_analytics_api::reads::aggregate;
+use ou_analytics_api::AnalyticsApiError;
+use ou_cache::CacheBackend;
 use ou_db_ch::{
-    parse_datetime_value, wire_value_to_f64, AggregateRequest, AggregationInterval,
-    AggregationType, ClickHouseClient, ClickHouseError, SortOrder, StatementGenerator,
-    MAX_GROUP_BY_ATTRIBUTE_KEYS,
+    parse_datetime_value, AggregateRequest, AggregationInterval, AggregationType, ClickHouseClient,
+    SortOrder, TopKConfig, CLICKHOUSE_AWAY_RETRY_AFTER_SECONDS, MAX_GROUP_BY_ATTRIBUTE_KEYS,
 };
-use ou_schema_ir::find_ch_table;
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Refusal message when `/metrics-aggregate` requests services that match no saved query of the metric.
 pub const PUBLIC_DASHBOARD_SERVICES_REFUSED_MESSAGE: &str =
@@ -832,6 +835,17 @@ pub fn build_public_metrics_aggregate_request(
         }
     }
 
+    // The series a chart keeps, and the order it asks for, as the signed-in route takes them.
+    let top_k: Option<TopKConfig> =
+        serde_json::from_value(aggregate_by.get("topK").cloned().unwrap_or_default())
+            .map_err(|_| PlatformError::BadData("Invalid topK.".to_string()))?;
+    let sort: Option<BTreeMap<String, SortOrder>> = serde_json::from_value(
+        aggregate_by.get("sort").cloned().unwrap_or_default(),
+    )
+    .map_err(|_| {
+        PlatformError::BadData("Invalid sort. Sort a column \"ASC\" or \"DESC\".".to_string())
+    })?;
+
     // Time window & bucket bounds.
     let start_ts = match aggregate_by.get("startTimestamp").filter(|v| !v.is_null()) {
         Some(v) => parse_datetime_value(v).map_err(|_| {
@@ -958,88 +972,44 @@ pub fn build_public_metrics_aggregate_request(
         group_by,
         group_by_attribute_keys,
         include_sample_attributes: false,
-        top_k: None,
-        sort: vec![("time".to_string(), SortOrder::Asc)],
+        top_k,
+        sort: sort.unwrap_or_default().into_iter().collect(),
         limit,
         skip,
     })
 }
 
-/// Executes a validated public dashboard [`AggregateRequest`] against ClickHouse `MetricItemV3`
-/// using Schema-IR `StatementGenerator::to_aggregate_statement`.
+/// The points of a chart of the public page, `req` being checked: the ones the signed-in dashboard
+/// draws for the same request (`MetricService.aggregateBy` for both).
 pub async fn execute_public_metrics_aggregate(
     ch: &ClickHouseClient,
+    cache: &dyn CacheBackend,
     dashboard_id: &str,
     req: &AggregateRequest,
 ) -> Result<Value, PlatformError> {
-    let metric_table = find_ch_table("MetricItemV3").ok_or_else(|| {
-        PlatformError::Internal("MetricItemV3 schema descriptor missing.".to_string())
-    })?;
-    let compiled = StatementGenerator::new(metric_table, ch.database())
-        .to_aggregate_statement(req)
+    aggregate(ch, cache, "MetricItemV3", req)
+        .await
         .map_err(|err| match err {
-            ClickHouseError::BadQuery(msg) => PlatformError::BadData(msg),
-            other => {
+            AnalyticsApiError::Internal(detail) => {
                 tracing::warn!(
-                    error = %other,
+                    error = %detail,
                     dashboard_id = %dashboard_id,
-                    "Failed to compile public metrics aggregate query."
+                    "Failed to query MetricItemV3 from ClickHouse for public dashboard."
                 );
                 PlatformError::Internal(
                     "Failed to query metric data for public dashboard.".to_string(),
                 )
             }
-        })?;
-
-    let rows = ch
-        .query_statement_json_values(&compiled.statement, &compiled.settings)
-        .await
-        .map_err(|err| {
-            tracing::warn!(
-                error = %err,
-                dashboard_id = %dashboard_id,
-                "Failed to query MetricItemV3 from ClickHouse for public dashboard."
-            );
-            PlatformError::Internal("Failed to query metric data for public dashboard.".to_string())
-        })?;
-
-    let mut group_cols = req.group_by.clone();
-    if !req.group_by_attribute_keys.is_empty() && !group_cols.iter().any(|c| c == "attributes") {
-        group_cols.push("attributes".to_string());
-    }
-
-    let mut data_points: Vec<Value> = Vec::with_capacity(rows.len());
-    for row in &rows {
-        let Some(obj) = row.as_object() else {
-            continue;
-        };
-        let Some(ts) = obj
-            .get(&req.aggregation_timestamp_column_name)
-            .and_then(|v| parse_datetime_value(v).ok())
-        else {
-            continue;
-        };
-        let val = obj
-            .get(&req.aggregate_column_name)
-            .and_then(|v| wire_value_to_f64(v, "MetricItemV3.value").ok())
-            .filter(|v| v.is_finite())
-            .unwrap_or(0.0);
-        let mut item = Map::new();
-        item.insert("timestamp".to_string(), Value::String(ts.to_rfc3339()));
-        item.insert("value".to_string(), json!(val));
-        for col in &group_cols {
-            if let Some(v) = obj.get(col) {
-                item.insert(col.clone(), v.clone());
-            }
-        }
-        data_points.push(Value::Object(item));
-    }
-
-    let truncated = rows.len() >= req.limit as usize;
-    Ok(json!({
-        "data": data_points,
-        "truncated": truncated,
-    }))
+            AnalyticsApiError::Unavailable(message) => PlatformError::ServiceUnavailable {
+                message,
+                retry_after_secs: Some(u64::from(CLICKHOUSE_AWAY_RETRY_AFTER_SECONDS)),
+            },
+            AnalyticsApiError::BadData(message) => PlatformError::BadData(message),
+            other => PlatformError::Thrown {
+                code: other.exception_code(),
+                message: other.to_string(),
+            },
+        })
 }
 
 #[cfg(test)]
@@ -1506,6 +1476,21 @@ mod tests {
             "timezone": "UTC"
         }))
         .is_err());
+        for (field, value) in [
+            ("topK", json!("all")),
+            ("topK", json!({ "count": 0.5, "rankBy": "max" })),
+            ("sort", json!({ "time": "upwards" })),
+        ] {
+            let mut body = json!({
+                "query": { "name": "cpu.usage", "attributes": { "region": "us-east" } }
+            });
+            body[field] = value;
+            let refused = run_req(body);
+            assert!(
+                matches!(&refused, Err(PlatformError::BadData(why)) if why.contains(field)),
+                "{field}: {refused:?}"
+            );
+        }
         let ok_req = run_req(json!({
             "query": {
                 "name": "cpu.usage",
@@ -1513,6 +1498,8 @@ mod tests {
             },
             "groupBy": { "serviceId": true },
             "groupByAttributeKeys": ["env"],
+            "topK": { "count": 5, "rankBy": "max" },
+            "sort": { "time": "ASC" },
             "timezone": "UTC",
             "limit": 50,
             "skip": 5
@@ -1520,6 +1507,8 @@ mod tests {
         assert_eq!(ok_req.group_by, vec!["serviceId".to_string()]);
         assert_eq!(ok_req.group_by_attribute_keys, vec!["env".to_string()]);
         assert_eq!(ok_req.timezone.as_deref(), Some("UTC"));
+        assert_eq!(ok_req.top_k.map(|top| top.count), Some(5));
+        assert_eq!(ok_req.sort, vec![("time".to_string(), SortOrder::Asc)]);
 
         Ok(())
     }

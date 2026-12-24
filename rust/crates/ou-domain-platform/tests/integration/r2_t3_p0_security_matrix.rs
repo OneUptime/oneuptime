@@ -55,7 +55,7 @@ impl Drop for EnvVarGuard {
     }
 }
 
-fn pg_state_with_executor(
+pub(crate) fn pg_state_with_executor(
     pool: sqlx::PgPool,
     ch: Option<ou_db_ch::ClickHouseClient>,
     executor: Arc<dyn DataSourceExecutor>,

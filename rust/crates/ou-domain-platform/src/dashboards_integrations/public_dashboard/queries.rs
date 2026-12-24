@@ -215,7 +215,13 @@ pub(in super::super) async fn dashboard_metrics_aggregate(
     )?;
 
     if let Some(ch) = state.store.clickhouse_client() {
-        let response = execute_public_metrics_aggregate(ch, &dash.id, &agg_req).await?;
+        let response = execute_public_metrics_aggregate(
+            ch,
+            state.workspace_cache.as_ref(),
+            &dash.id,
+            &agg_req,
+        )
+        .await?;
         return Ok(Json(response));
     }
 

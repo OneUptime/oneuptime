@@ -159,8 +159,9 @@ pub(crate) async fn find_as_caller(
 const DISTRIBUTIONS_REMEMBERED: Duration = Duration::from_secs(300);
 
 /// What the router has to know of a metric chart's rows before it picks a table.
-pub(super) async fn resolve_metric_routing_hints(
-    state: &AnalyticsApiState,
+async fn resolve_metric_routing_hints(
+    client: &ClickHouseClient,
+    cache: &dyn CacheBackend,
     table: &'static ChTableDescriptor,
     req: &AggregateRequest,
 ) -> MetricRoutingHints {
@@ -174,7 +175,7 @@ pub(super) async fn resolve_metric_routing_hints(
     let holds_distributions = !names_mutable_metric
         && req.aggregate_column_name == "value"
         && req.aggregation_type.percentile_level().is_none()
-        && reads_distributions(state, table, req).await;
+        && reads_distributions(client, cache, table, req).await;
     MetricRoutingHints {
         holds_distributions,
         is_mutable_metric: names_mutable_metric,
@@ -187,7 +188,8 @@ pub(super) async fn resolve_metric_routing_hints(
 /// point. When it fails the chart weighs every row by its own type: that is slower than a
 /// rollup, and right for plain numbers as well.
 async fn reads_distributions(
-    state: &AnalyticsApiState,
+    client: &ClickHouseClient,
+    cache: &dyn CacheBackend,
     table: &'static ChTableDescriptor,
     req: &AggregateRequest,
 ) -> bool {
@@ -204,7 +206,7 @@ async fn reads_distributions(
         &json!([project, name]),
         SnappedWindowBucket::for_window(None, None),
     );
-    if matches!(state.cache.backend().get(&key).await, Ok(Some(_))) {
+    if matches!(cache.get(&key).await, Ok(Some(_))) {
         return true;
     }
 
@@ -216,12 +218,10 @@ async fn reads_distributions(
         "metricPointType".to_string(),
         json!({ "_type": "Includes", "value": DISTRIBUTION_POINT_TYPES }),
     );
-    let found = match StatementGenerator::new(table, state.client.database())
-        .to_exists_statement(&points)
+    let found = match StatementGenerator::new(table, client.database()).to_exists_statement(&points)
     {
         Ok(lookup) => {
-            state
-                .client
+            client
                 .query_statement_json_values(&lookup.statement, &lookup.settings)
                 .await
         }
@@ -231,9 +231,7 @@ async fn reads_distributions(
         Ok(rows) if rows.is_empty() => false,
         Ok(_) => {
             // Kept only to save a read: without it the next chart asks again.
-            let _ = state
-                .cache
-                .backend()
+            let _ = cache
                 .set(&key, "1".to_string(), DISTRIBUTIONS_REMEMBERED)
                 .await;
             true
@@ -249,7 +247,7 @@ async fn reads_distributions(
     }
 }
 
-pub(super) fn compile_table_aggregate(
+fn compile_table_aggregate(
     table: &'static ChTableDescriptor,
     database: &str,
     req: &AggregateRequest,
@@ -267,6 +265,86 @@ pub(super) fn compile_table_aggregate(
             .compiled),
         _ => Ok(StatementGenerator::new(table, database).to_aggregate_statement(req)?),
     }
+}
+
+/// What `POST /<table>/aggregate` answers `req` with, once it is read, checked and held to its
+/// reader: the points, how many series there are when it keeps the top ones, and whether something
+/// is left out. The public page of a dashboard takes its charts from here as well, so it shows a
+/// visitor the numbers the team sees.
+pub(crate) async fn aggregate_rows(
+    client: &ClickHouseClient,
+    cache: &dyn CacheBackend,
+    table: &'static ChTableDescriptor,
+    req: &AggregateRequest,
+) -> Result<Value, AnalyticsApiError> {
+    let metric_hints = if table.table_name == "MetricItemV3" {
+        resolve_metric_routing_hints(client, cache, table, req).await
+    } else {
+        MetricRoutingHints::default()
+    };
+
+    let compiled = compile_table_aggregate(table, client.database(), req, &metric_hints)?;
+    let rows = client
+        .query_statement_json_values(&compiled.statement, &compiled.settings)
+        .await?;
+
+    let total_groups: Option<u64> =
+        rows.first()
+            .and_then(|r| r.get("__total_groups"))
+            .and_then(|v| {
+                v.as_u64()
+                    .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
+            });
+
+    let mut group_cols = req.group_by.clone();
+    if !req.group_by_attribute_keys.is_empty() && !group_cols.iter().any(|c| c == "attributes") {
+        group_cols.push("attributes".to_string());
+    }
+
+    let mut data: Vec<Value> = Vec::with_capacity(rows.len());
+    for obj in rows.iter().filter_map(Value::as_object) {
+        let Some(ts_val) = obj.get(&req.aggregation_timestamp_column_name) else {
+            continue;
+        };
+        let raw_val = obj
+            .get(&req.aggregate_column_name)
+            .cloned()
+            .unwrap_or(Value::Null);
+        let num_val = match raw_val {
+            Value::String(s) => s
+                .parse::<f64>()
+                .ok()
+                .and_then(serde_json::Number::from_f64)
+                .map(Value::Number)
+                .unwrap_or(Value::Null),
+            other => other,
+        };
+        let mut item = Map::new();
+        item.insert("timestamp".to_string(), format_aggregate_timestamp(ts_val));
+        item.insert("value".to_string(), num_val);
+        item.extend(
+            group_cols
+                .iter()
+                .filter_map(|g| obj.get(g).map(|v| (g.clone(), v.clone()))),
+        );
+        data.push(Value::Object(item));
+    }
+
+    let applied_limit = if req.limit == 0 { 1000 } else { req.limit } as usize;
+    let mut truncated = rows.len() >= applied_limit;
+    if let (Some(tk), Some(tg)) = (req.top_k, total_groups) {
+        if tg > u64::from(tk.count) {
+            truncated = true;
+        }
+    }
+
+    let mut response_obj = Map::new();
+    response_obj.insert("data".to_string(), Value::Array(data));
+    if let Some(tg) = total_groups {
+        response_obj.insert("totalGroups".to_string(), json!(tg));
+    }
+    response_obj.insert("truncated".to_string(), Value::Bool(truncated));
+    Ok(Value::Object(response_obj))
 }
 
 pub(super) fn parse_bool_key_list(val: Option<&Value>) -> Vec<String> {

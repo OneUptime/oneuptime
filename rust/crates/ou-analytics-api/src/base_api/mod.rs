@@ -10,7 +10,7 @@ mod tests;
 pub(crate) use handlers::compile_count;
 use handlers::*;
 use helpers::*;
-pub(crate) use helpers::{bind_post_auth_read_query, find_as_caller, schema_table};
+pub(crate) use helpers::{aggregate_rows, bind_post_auth_read_query, find_as_caller, schema_table};
 pub use helpers::{
     escape_csv_field, format_aggregate_timestamp, rows_to_csv, serialize_analytics_row_for_wire,
 };
@@ -38,12 +38,13 @@ pub(super) use axum::response::{IntoResponse, Response};
 pub(super) use axum::routing::{get, post, put};
 pub(super) use axum::{Json, Router};
 pub(super) use chrono::{Duration as ChronoDuration, NaiveDateTime, SecondsFormat, Utc};
+pub(super) use ou_cache::CacheBackend;
 pub(super) use ou_db_ch::{
     count_in_answer, format_clickhouse_datetime, is_mutable_metric_name, parse_datetime_value,
-    wire_value_to_string, AggregateRequest, AggregationInterval, AggregationType, ClickHouseError,
-    CompiledQuery, CountRequest, FindRequest, LogProjectionRouter, MetricRollupRouter,
-    MetricRoutingHints, QuerySettings, SortOrder, SpanProjectionRouter, StatementGenerator,
-    TopKConfig, DISTRIBUTION_POINT_TYPES,
+    wire_value_to_string, AggregateRequest, AggregationInterval, AggregationType, ClickHouseClient,
+    ClickHouseError, CompiledQuery, CountRequest, FindRequest, LogProjectionRouter,
+    MetricRollupRouter, MetricRoutingHints, QuerySettings, SortOrder, SpanProjectionRouter,
+    StatementGenerator, TopKConfig, DISTRIBUTION_POINT_TYPES,
 };
 pub(super) use ou_db_pg::InteractionProps;
 pub(super) use ou_schema_ir::{ch_tables, find_ch_table, ChTableDescriptor};

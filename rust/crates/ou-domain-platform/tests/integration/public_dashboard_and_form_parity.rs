@@ -1785,7 +1785,7 @@ async fn public_dashboard_retention_attribute_allowlist_error_propagation_and_ta
         .cloned()
         .ok_or("agg data array")?;
     assert_eq!(agg_data.len(), 1);
-    assert_eq!(agg_data[0]["value"], json!(42.0));
+    assert_eq!(agg_data[0]["value"].as_f64(), Some(42.0));
 
     // 2. Unpermitted attribute filter probe is rejected with 400 BadData.
     let agg_probe = send_json(

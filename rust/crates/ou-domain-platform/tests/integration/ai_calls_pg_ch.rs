@@ -865,7 +865,8 @@ async fn answer_of(router: &Router, path: &str, mut about: Value) -> TestResult<
     Ok(body)
 }
 
-fn router_of(ch: ClickHouseClient, project: Uuid) -> Router {
+/// The routes of ou-analytics-api, asked by the owner of `project`.
+pub(crate) fn router_of(ch: ClickHouseClient, project: Uuid) -> Router {
     analytics_router(Arc::new(AnalyticsApiState::new(
         ch,
         Arc::new(Owner(project)),
