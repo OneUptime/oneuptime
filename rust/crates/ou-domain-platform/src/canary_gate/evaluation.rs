@@ -6,22 +6,21 @@
 use super::analyzer::{Metric, Samples};
 use super::payload::GateRequest;
 use super::statistics::Rate;
+use crate::service_window::{count, number, push_request_figures, read_settings, ServiceWindow};
 use crate::slo::RELEASE_CHECK_MAX_VERSION_LENGTH;
 use crate::slo_feed::js_round;
 use crate::slo_metric_counting::SLO_RELEASE_CHECK_VERSION_ATTRIBUTE;
 use chrono::{DateTime, Utc};
 use futures::future::try_join_all;
-use ou_config::js::{number_to_string, parse_float, utf16_len, value_to_string};
+use ou_config::js::{number_to_string, utf16_len, value_to_string};
 use ou_db_ch::statement::ParamOptions;
 use ou_db_ch::{
-    format_clickhouse_datetime64, ChParamType, ClickHouseClient, ClickHouseError, QuerySettings,
-    Statement, TimeoutOverflowMode, METRIC_ROW_HAS_RECORDED_VALUE_SQL,
+    ChParamType, ClickHouseClient, ClickHouseError, Statement, METRIC_ROW_HAS_RECORDED_VALUE_SQL,
 };
+use ou_workflow::{ComparedVersions, ReleaseTraffic};
 use serde_json::Value;
 use uuid::Uuid;
 
-/// How long each of a gate's reads may take (`CANARY_QUERY_TIME_LIMIT_SECONDS`).
-pub(super) const READ_TIME_LIMIT_SECONDS: u32 = 30;
 /// The narrowest and widest bucket a request may ask for (`MIN_…`, `MAX_CANARY_BUCKET_SIZE_SECONDS`).
 const BUCKET_SECONDS: std::ops::RangeInclusive<f64> = 5.0..=3600.0;
 /// The widest bucket the gate picks itself (`MAX_DEFAULT_BUCKET_SIZE_SECONDS`).
@@ -30,8 +29,6 @@ const WIDEST_PICKED_BUCKET_SECONDS: f64 = 300.0;
 const TARGET_BUCKETS: f64 = 30.0;
 /// The longest name of the attribute that holds the version (`MAX_CANARY_ATTRIBUTE_KEY_LENGTH`).
 const LONGEST_ATTRIBUTE_KEY: usize = 200;
-/// The status code of a span that failed (OTel's `STATUS_CODE_ERROR`).
-const FAILED_SPAN_STATUS: i32 = 2;
 
 /// How full a service's machines are, weighed when a request asks for it
 /// (`DEFAULT_SATURATION_METRIC_SPECS`).
@@ -61,13 +58,9 @@ const SATURATION_METRICS: [SaturationMetric; 2] = [
 /// Two versions of a service, and the window they are compared in (`CanaryCohortTelemetryQuery`).
 #[derive(Debug, Clone)]
 pub(super) struct Comparison {
-    pub(super) project_id: Uuid,
-    /// The service's own id, as its telemetry names it.
-    pub(super) service_id: Uuid,
-    pub(super) baseline_version: String,
-    pub(super) canary_version: String,
-    pub(super) start: DateTime<Utc>,
-    pub(super) end: DateTime<Utc>,
+    window: ServiceWindow,
+    baseline_version: String,
+    canary_version: String,
     version_attribute: String,
     pub(super) bucket_seconds: f64,
     includes_saturation: bool,
@@ -79,16 +72,6 @@ pub(super) struct Reads {
     pub(super) exceptions: Statement,
     /// One for each of [`SATURATION_METRICS`], none unless the request asks for them.
     pub(super) saturation: Vec<Statement>,
-}
-
-/// How each of the reads runs: one that takes too long is an error, never part of an answer.
-pub(super) fn read_settings() -> QuerySettings {
-    QuerySettings {
-        max_execution_time_secs: Some(READ_TIME_LIMIT_SECONDS),
-        timeout_overflow_mode: Some(TimeoutOverflowMode::Throw),
-        bound_scan_memory: true,
-        ..QuerySettings::default()
-    }
 }
 
 /// What a comparison's reads answered, as ClickHouse gives its rows.
@@ -107,27 +90,11 @@ fn is_attribute_key(key: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"._:/-".contains(&byte))
 }
 
-/// How wide a window's buckets are (`resolveBucketSizeInSeconds`), or why they cannot be as wide
-/// as asked.
-fn bucket_seconds_of(
-    start: DateTime<Utc>,
-    end: DateTime<Utc>,
-    asked: Option<f64>,
-) -> Result<f64, String> {
-    if let Some(asked) = asked {
-        return if BUCKET_SECONDS.contains(&asked) {
-            Ok(asked)
-        } else {
-            Err(format!(
-                "Send bucketSizeInSeconds as a whole number from {} to {}.",
-                BUCKET_SECONDS.start(),
-                BUCKET_SECONDS.end()
-            ))
-        };
-    }
+/// How wide a window's buckets are when nobody says (`resolveBucketSizeInSeconds`).
+fn picked_bucket_seconds(start: DateTime<Utc>, end: DateTime<Utc>) -> f64 {
     let window_seconds = ((end - start).num_milliseconds() as f64 / 1000.0).max(1.0);
-    Ok(js_round(window_seconds / TARGET_BUCKETS)
-        .clamp(*BUCKET_SECONDS.start(), WIDEST_PICKED_BUCKET_SECONDS))
+    js_round(window_seconds / TARGET_BUCKETS)
+        .clamp(*BUCKET_SECONDS.start(), WIDEST_PICKED_BUCKET_SECONDS)
 }
 
 impl Comparison {
@@ -157,17 +124,41 @@ impl Comparison {
                 "Send versionAttributeKey as an attribute key of at most {LONGEST_ATTRIBUTE_KEY} letters, digits, dots, underscores, colons, slashes and hyphens."
             ));
         }
+        let bucket_seconds = request
+            .bucket_seconds
+            .unwrap_or_else(|| picked_bucket_seconds(request.start, request.end));
+        if !BUCKET_SECONDS.contains(&bucket_seconds) {
+            return Err(format!(
+                "Send bucketSizeInSeconds as a whole number from {} to {}.",
+                BUCKET_SECONDS.start(),
+                BUCKET_SECONDS.end()
+            ));
+        }
         Ok(Self {
-            project_id,
-            service_id,
+            window: ServiceWindow {
+                project_id,
+                service_id,
+                start: request.start,
+                end: request.end,
+            },
             baseline_version: request.baseline_version.clone(),
             canary_version: request.canary_version.clone(),
-            start: request.start,
-            end: request.end,
             version_attribute: version_attribute.to_string(),
-            bucket_seconds: bucket_seconds_of(request.start, request.end, request.bucket_seconds)?,
+            bucket_seconds,
             includes_saturation: request.includes_saturation,
         })
+    }
+
+    /// The comparison of `versions` in `window` as the gate makes it when a request says no more.
+    pub(super) fn between(window: ServiceWindow, versions: &ComparedVersions) -> Self {
+        Self {
+            baseline_version: versions.baseline.clone(),
+            canary_version: versions.canary.clone(),
+            version_attribute: SLO_RELEASE_CHECK_VERSION_ATTRIBUTE.to_string(),
+            bucket_seconds: picked_bucket_seconds(window.start, window.end),
+            includes_saturation: false,
+            window,
+        }
     }
 
     /// `attributes[<the version's attribute>]`.
@@ -194,34 +185,6 @@ impl Comparison {
         statement.push_param(ChParamType::Int32, width);
     }
 
-    /// The table, the project, the service and `more` of its rows, in the window and not past
-    /// their retention.
-    fn push_rows(&self, statement: &mut Statement, from: (&str, &str), time: &str, more: &str) {
-        let (database, table) = from;
-        statement.push_sql(" FROM ");
-        statement.push_identifier(database);
-        statement.push_sql(".");
-        statement.push_identifier(table);
-        statement.push_sql(" WHERE projectId = ");
-        statement.push_param(ChParamType::String, self.project_id.to_string());
-        statement.push_sql(" AND primaryEntityId = ");
-        statement.push_param(ChParamType::String, self.service_id.to_string());
-        if !more.is_empty() {
-            statement.push_sql(" AND name = ");
-            statement.push_text_param(more, ParamOptions::plain());
-        }
-        statement.push_sql(&format!(" AND {time} >= "));
-        statement.push_param(
-            ChParamType::DateTime64,
-            format_clickhouse_datetime64(self.start),
-        );
-        statement.push_sql(&format!(" AND {time} < "));
-        statement.push_param(
-            ChParamType::DateTime64,
-            format_clickhouse_datetime64(self.end),
-        );
-    }
-
     /// Each version's requests, and their latency, by bucket (`buildSpanCohortStatement`): the
     /// spans a service was entered by, and those of them that failed.
     fn spans_statement(&self, database: &str) -> Statement {
@@ -229,15 +192,10 @@ impl Comparison {
         self.push_version(&mut statement);
         statement.push_sql(" AS cohortVersion, ");
         self.push_bucket(&mut statement, "startTime");
-        statement.push_sql(" AS bucketEpoch, count() AS spanCount, countIf(statusCode = ");
-        statement.push_param(ChParamType::Int32, FAILED_SPAN_STATUS.to_string());
-        statement.push_sql(
-            ") AS errorSpanCount, \
-             quantile(0.50)(toFloat64(durationUnixNano) / 1000000.0) AS p50Ms, \
-             quantile(0.95)(toFloat64(durationUnixNano) / 1000000.0) AS p95Ms, \
-             quantile(0.99)(toFloat64(durationUnixNano) / 1000000.0) AS p99Ms",
-        );
-        self.push_rows(&mut statement, (database, "SpanItemV3"), "startTime", "");
+        statement.push_sql(" AS bucketEpoch, ");
+        push_request_figures(&mut statement);
+        self.window
+            .push_rows(&mut statement, (database, "SpanItemV3"), "startTime", None);
         statement.push_sql(" AND isEntrySpan = 1 AND retentionDate >= now() AND ");
         self.push_version(&mut statement);
         self.push_in_versions(&mut statement);
@@ -259,7 +217,8 @@ impl Comparison {
             self.push_version(&mut statement);
         }
         statement.push_sql(" AS cohortVersion, count() AS exceptionCount");
-        self.push_rows(&mut statement, (database, "ExceptionItemV3"), "time", "");
+        self.window
+            .push_rows(&mut statement, (database, "ExceptionItemV3"), "time", None);
         statement.push_sql(" AND retentionDate >= now() AND ");
         if reads_release {
             statement.push_sql("(ifNull(release, '')");
@@ -287,11 +246,11 @@ impl Comparison {
              if(ifNull(count, 0) > 0, toFloat64(ifNull(sum, 0)) / toFloat64(ifNull(count, 1)), NULL))) \
              AS metricPointValue",
         );
-        self.push_rows(
+        self.window.push_rows(
             &mut statement,
             (database, "MetricItemV3"),
             "time",
-            metric_name,
+            Some(metric_name),
         );
         statement.push_sql(" AND retentionDate >= now() AND ");
         self.push_version(&mut statement);
@@ -412,6 +371,19 @@ impl Comparison {
         metrics
     }
 
+    /// What each version had to do in the window (`cohortTraffic`).
+    pub(super) fn traffic(&self, telemetry: &Telemetry) -> [ReleaseTraffic; 2] {
+        let [baseline, canary] = self.requests(&telemetry.spans);
+        let [baseline_exceptions, canary_exceptions] = self.exceptions(&telemetry.exceptions);
+        [(baseline, baseline_exceptions), (canary, canary_exceptions)].map(
+            |(requests, exceptions)| ReleaseTraffic {
+                requests: requests.failed.total as u64,
+                failed: requests.failed.events as u64,
+                exceptions: exceptions as u64,
+            },
+        )
+    }
+
     /// Which of the two versions a row is of: 0 for the baseline, 1 for the canary.
     fn cohort(&self, row: &Value) -> Option<usize> {
         let version = row
@@ -481,21 +453,4 @@ struct Requests {
     failed: Rate,
     /// Their median, 95th and 99th percentile latency by bucket, in milliseconds.
     latencies: [Vec<f64>; 3],
-}
-
-/// A number of a row, which ClickHouse writes as a text when it is a large integer
-/// (`toFiniteNumberOrNull`).
-fn number(value: Option<&Value>) -> Option<f64> {
-    let value = value.filter(|value| !value.is_null())?;
-    value
-        .as_f64()
-        .or_else(|| Some(parse_float(&value_to_string(value))))
-        .filter(|number| number.is_finite())
-}
-
-/// A count of a row: whole, and never below 0 (`toNonNegativeCount`).
-fn count(value: Option<&Value>) -> f64 {
-    number(value)
-        .filter(|number| *number > 0.0)
-        .map_or(0.0, js_round)
 }

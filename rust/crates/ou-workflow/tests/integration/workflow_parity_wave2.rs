@@ -38,6 +38,7 @@ use chrono::{Duration as ChronoDuration, TimeZone, Utc};
 use http_body_util::BodyExt;
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
+use ou_db_pg::InteractionProps;
 use ou_http_kit::SsrfPolicy;
 use ou_jobs::EnqueueJob;
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
@@ -61,7 +62,8 @@ use ou_workflow::live_integration::{
 };
 use ou_workflow::principal::{RunAsKind, RunPrincipal};
 use ou_workflow::production_verify::{
-    CohortMetrics, ProductionHealthQuery, ProductionHealthReader, ProductionHealthSnapshot,
+    ObservedRequests, ProductionHealthQuery, ProductionHealthReader, ProductionHealthSnapshot,
+    ServiceRequests,
 };
 use ou_workflow::run_as::grant_from_workflow_run_as;
 use ou_workflow::scheduler::{
@@ -1146,18 +1148,21 @@ async fn live_integration_backend_executes_paging_ai_verify_files_and_external_t
     impl ProductionHealthReader for StubHealth {
         async fn read_health(
             &self,
-            _query: &ProductionHealthQuery,
-        ) -> Result<ProductionHealthSnapshot, WorkflowError> {
-            Ok(ProductionHealthSnapshot {
-                service_name: Some("payments".to_string()),
-                service: Some(CohortMetrics {
-                    span_count: 1000,
-                    error_rate_percent: 0.2,
-                    p99_latency_ms: 85.0,
-                    exception_rate_percent: 0.0,
+            query: &ProductionHealthQuery,
+            _caller: &InteractionProps,
+        ) -> Result<Option<ProductionHealthSnapshot>, WorkflowError> {
+            Ok(Some(ProductionHealthSnapshot {
+                service_id: query.service_id,
+                service_name: "payments".to_string(),
+                requests: ObservedRequests::OfService(ServiceRequests {
+                    total: 1000,
+                    failed: 2,
+                    p99_ms: Some(85.0),
+                    ..ServiceRequests::default()
                 }),
-                ..Default::default()
-            })
+                slos: Vec::new(),
+                monitors: Vec::new(),
+            }))
         }
     }
 

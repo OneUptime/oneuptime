@@ -108,8 +108,9 @@ pub use openstack_fix::{
 };
 pub use principal::RunPrincipal;
 pub use production_verify::{
-    CohortMetrics, MonitorObservation, ProductionHealthQuery, ProductionHealthReader,
-    ProductionHealthSnapshot, SloObservation,
+    ComparedVersions, MonitorObservation, ObservedRequests, ProductionHealthQuery,
+    ProductionHealthReader, ProductionHealthSnapshot, ReleaseComparison, ReleaseTraffic,
+    ReleaseVerdict, ServiceRequests, SloObservation, WorseMetric,
 };
 pub use record_events::PgWorkflowTriggerEmitter;
 pub use redaction::{

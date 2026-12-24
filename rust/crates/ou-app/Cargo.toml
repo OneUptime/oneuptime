@@ -56,7 +56,6 @@ parking_lot.workspace = true
 percent-encoding.workspace = true
 # OneUptime's own metrics are sent over OTLP (`own_telemetry`).
 reqwest.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 sqlx.workspace = true
@@ -82,6 +81,7 @@ ou-testkit.workspace = true
 # The approval inbox tests build a workflow engine with in-memory parts.
 ou-workflow = { version = "18.8.0", path = "../ou-workflow", features = ["testing"] }
 reqwest.workspace = true
+serde.workspace = true
 tempfile.workspace = true
 tokio-rustls.workspace = true
 url.workspace = true

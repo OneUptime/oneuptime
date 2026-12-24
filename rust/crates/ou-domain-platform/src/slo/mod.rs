@@ -4,6 +4,7 @@
 mod recommended_policy;
 mod routes;
 
+pub(crate) use routes::measure_until_now;
 pub use routes::routes;
 
 use crate::slo_metric_counting::parse_slo_metric_search;
