@@ -80,6 +80,7 @@ pub mod executors {
     pub mod monitor_status_follow_up;
     pub mod monitor_status_timelines;
     pub mod monitors;
+    pub(crate) mod new_resource_rules;
     pub mod on_call;
     pub mod owner_added;
     pub mod owner_event_words;
@@ -142,6 +143,7 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
     executors::status_pages::register(registry, deps);
     executors::monitors::register(registry, deps);
     executors::telemetry::register(registry, deps);
+    executors::new_resource_rules::register(registry, deps);
     executors::ai_and_platform::register(registry, deps);
     executors::owner_notifications::register(registry, deps);
     executors::domain_sweeps::register(registry, deps);
