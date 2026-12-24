@@ -12,6 +12,7 @@ use crate::llm::{
 };
 use crate::redaction::{RedactionOptions, ToolResultSerializer};
 use crate::run_limits::AiRunLimitsSource;
+use crate::tool_frame::without_citation;
 use async_trait::async_trait;
 use ou_runtime::app_metrics::automation;
 use serde::{Deserialize, Serialize};
@@ -1180,7 +1181,7 @@ impl StepRun<'_> {
                     round.push(AgentLoopToolCall {
                         name: call.name.clone(),
                         arguments: Value::Object(call.arguments.clone()),
-                        output: answered.0.clone(),
+                        output: without_citation(&answered.0).to_string(),
                         is_error: answered.1,
                     });
                     self.messages
