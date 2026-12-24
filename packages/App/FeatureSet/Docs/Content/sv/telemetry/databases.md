@@ -651,7 +651,7 @@ En databas **Översikt** säger samma sak: dess hälsa i sidhuvudet (_Hälsa ok�
 
 ## Larm för en databas
 
-En databas flikar **Larm** och **Incidenter** visar vad de monitorer som namnger den har öppnat. Medan databasen är i ett pågående fönster för schemalagt underhåll öppnar de monitorerna inga nya incidenter eller larm, om de inte också namnger en resurs som är utanför fönstret. Deras status uppdateras ändå, och det som de öppnade före fönstret löses ändå. Databaser kan också kopplas till incidenter, larm och schemalagt underhåll för hand, som alla andra resurser: när du skapar en från databasens egen flik **Incidenter**, **Larm** eller **Schemalagt underhåll** är databasen redan vald.
+En databas flikar **Larm** och **Incidenter** visar vad de monitorer som namnger den har öppnat. Medan databasen är i ett pågående fönster för schemalagt underhåll öppnar de monitorerna inga nya incidenter eller larm, om de inte också övervakar något som är utanför fönstret. Deras status uppdateras ändå, och det som de öppnade före fönstret löses ändå. Databaser kan också kopplas till incidenter, larm och schemalagt underhåll för hand, som alla andra resurser: när du skapar en från databasens egen flik **Incidenter**, **Larm** eller **Schemalagt underhåll** är databasen redan vald.
 
 ### Rekommenderade monitorer
 

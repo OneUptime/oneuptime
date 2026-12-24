@@ -34,7 +34,9 @@ use ou_monitor::records::{
     RecordKind, RecordsError, Resolving, StateRow,
 };
 use ou_runtime::app_metrics::notification::ON_CALL_POLICY_START_FAILURE_COUNT;
-use ou_workers::monitor_resources::{resolve_many_series, series_resources, ResourceKind};
+use ou_workers::monitor_resources::{
+    resolve_many_series, series_resources, ResolvedResources, ResourceKind,
+};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::postgres::PgPoolOptions;
@@ -2421,8 +2423,7 @@ async fn host_table_scans(pool: &PgPool) -> Result<i64, Box<dyn Error>> {
 }
 
 #[tokio::test]
-async fn grouped_monitor_resolves_many_series_together_with_per_series_fallback_and_bounded_reads(
-) -> TestResult {
+async fn grouped_monitor_resolves_many_series_together_and_reads_each_table_once() -> TestResult {
     let (pg, pool) = ou_testkit::or_skip!(fresh_pool().await?);
     let node = Node::load()?;
     let scenario = node.scenario("offline-opens")?;
@@ -2493,9 +2494,9 @@ async fn grouped_monitor_resolves_many_series_together_with_per_series_fallback_
     .execute(&pool)
     .await?;
 
-    // 1. Parity check: resolve_many_series gives EVERY valid series the exact same resource IDs
-    //    (in the exact same order) as series_resources alone, while returning None ONLY for
-    //    series with non-UUID ids or NUL-byte names (never blocking the valid series).
+    // 1. Read together, each series names the same resources, in the same order, as read alone.
+    //    An id that is none and a name with a NUL byte are of no row, and keep nothing from the
+    //    other series.
     let (h1_name, h1_id) = &host_ids[0];
     let (_h2_name, h2_id) = &host_ids[1];
     let s_by_braced_id: Map<String, Value> = json!({
@@ -2541,38 +2542,20 @@ async fn grouped_monitor_resolves_many_series_together_with_per_series_fallback_
         .connect(pg.url())
         .await?;
 
-    let batch = resolve_many_series(
-        &single_conn_pool,
-        project_id,
-        &[
-            &s_by_braced_id,
-            &s_by_id_and_name,
-            &s_foreign,
-            &s_bad_uuid,
-            &s_nul_name,
-        ],
-        "Metrics",
-    )
-    .await?;
-    assert_eq!(batch.len(), 5);
-    assert!(batch[3].is_none(), "invalid UUID must fall back per-series");
-    assert!(
-        batch[4].is_none(),
-        "NUL byte name must fall back per-series"
-    );
-
-    for (idx, labels) in [&s_by_braced_id, &s_by_id_and_name, &s_foreign]
-        .into_iter()
-        .enumerate()
-    {
-        let single = series_resources(&single_conn_pool, project_id, labels, "Metrics").await?;
-        assert_eq!(
-            batch[idx].as_ref(),
-            Some(&single),
-            "batch result for series {idx} must match per-series read exactly"
-        );
+    let series = [
+        &s_by_braced_id,
+        &s_by_id_and_name,
+        &s_foreign,
+        &s_bad_uuid,
+        &s_nul_name,
+    ];
+    let batch = resolve_many_series(&single_conn_pool, project_id, &series, "Metrics").await?;
+    assert_eq!(batch.len(), series.len());
+    for (together, labels) in batch.iter().zip(series) {
+        let alone = series_resources(&single_conn_pool, project_id, labels, "Metrics").await?;
+        assert_eq!(together, &alone, "{labels:?}");
     }
-    let resolved_multi = batch[0].as_ref().ok_or("series 0 resolved")?;
+    let resolved_multi = &batch[0];
     assert_eq!(resolved_multi.ids(ResourceKind::Host), &[h1_id.to_string()]);
     assert_eq!(
         resolved_multi.ids(ResourceKind::KubernetesCluster),
@@ -2583,22 +2566,16 @@ async fn grouped_monitor_resolves_many_series_together_with_per_series_fallback_
         &[service_id.to_string()]
     );
     // id rows come before name rows (h2 by id, then h1 by name).
-    let resolved_order = batch[1].as_ref().ok_or("series 1 resolved")?;
     assert_eq!(
-        resolved_order.ids(ResourceKind::Host),
+        batch[1].ids(ResourceKind::Host),
         &[h2_id.to_string(), h1_id.to_string()]
     );
-    // Cross-project host is never resolved.
-    assert!(batch[2]
-        .as_ref()
-        .ok_or("series 2 resolved")?
-        .ids(ResourceKind::Host)
-        .is_empty());
+    // A host of another project, an id that is none and a name that no row can have name nothing.
+    assert!(batch[2..].iter().all(ResolvedResources::is_empty));
 
-    // 2. Real grouped evaluation pass: 12 breaching host series (+ 1 bad-UUID series) open BOTH
-    //    an Incident and an Alert (24 valid records + 2 fallback records). Verify every record
-    //    gets its exact Host link AND PostgreSQL scans `"Host"` at most twice for all 12 valid
-    //    series (1 batch read instead of 24 per-record reads)!
+    // 2. A grouped evaluation: 12 breaching host series and one whose id is none open both an
+    //    incident and an alert. Every record gets its own host, and PostgreSQL looks through
+    //    `"Host"` once for all of them, not once for each record.
     let stand_ins = StandIns::new(&pool);
     let records = records_on(&pool, &stand_ins, &EnvSource::new())?;
     let criteria = node.criteria_named("cOff")?;
@@ -2644,13 +2621,6 @@ async fn grouped_monitor_resolves_many_series_together_with_per_series_fallback_
     assert_eq!(
         batch_host_scans, 1,
         "12 host series must batch into exactly 1 Host table scan, got {batch_host_scans}"
-    );
-    for labels in &fleet_labels {
-        assert!(resources.is_series_resolved(labels));
-    }
-    assert!(
-        !resources.is_series_resolved(&s_bad_uuid),
-        "bad-UUID series must stay uncached for isolated per-series fallback"
     );
 
     // Rename every host's `hostIdentifier` after batch resolution (preserving `_id` and
@@ -2717,8 +2687,8 @@ async fn grouped_monitor_resolves_many_series_together_with_per_series_fallback_
         );
     }
 
-    // Also verify the bad-UUID series falls back safely without failing record creation.
-    let fallback_opened = records
+    // The series whose id is none opens its record too.
+    let of_no_host = records
         .open_for_criteria_with_series(
             RecordKind::Incident,
             opening,
@@ -2729,9 +2699,11 @@ async fn grouped_monitor_resolves_many_series_together_with_per_series_fallback_
             None,
         )
         .await;
-    assert!(
-        !fallback_opened.is_empty(),
-        "a series whose per-series lookup fails still opens its record"
+    assert_eq!(of_no_host.len(), 1);
+    let handed = stand_ins.handed("Incident");
+    assert_eq!(
+        handed.last().ok_or("incident handed")?.data.get("hosts"),
+        None
     );
 
     // Verify `would_open_for_criteria` skips an already-open series so no unneeded batch read runs.

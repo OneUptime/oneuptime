@@ -651,7 +651,7 @@ La **Vue d'ensemble** d'une base de données dit la même chose : sa santé dans
 
 ## Alertes sur une base de données
 
-Les onglets **Alertes** et **Incidents** d'une base de données montrent ce qu'ont ouvert les moniteurs qui la nomment. Tant que la base est dans une fenêtre de maintenance planifiée en cours, ces moniteurs n'ouvrent aucun nouvel incident ni aucune nouvelle alerte, sauf s'ils nomment aussi une ressource située hors de la fenêtre. Leur état continue d'être mis à jour, et ce qu'ils ont ouvert avant la fenêtre se résout toujours. Les bases de données peuvent aussi être rattachées à la main à des incidents, alertes et maintenances planifiées, comme toute autre ressource : en créer un depuis l'onglet **Incidents**, **Alertes** ou **Maintenance planifiée** de la base de données elle-même démarre avec la base déjà sélectionnée.
+Les onglets **Alertes** et **Incidents** d'une base de données montrent ce qu'ont ouvert les moniteurs qui la nomment. Tant que la base est dans une fenêtre de maintenance planifiée en cours, ces moniteurs n'ouvrent aucun nouvel incident ni aucune nouvelle alerte, sauf s'ils surveillent aussi quelque chose qui est hors de la fenêtre. Leur état continue d'être mis à jour, et ce qu'ils ont ouvert avant la fenêtre se résout toujours. Les bases de données peuvent aussi être rattachées à la main à des incidents, alertes et maintenances planifiées, comme toute autre ressource : en créer un depuis l'onglet **Incidents**, **Alertes** ou **Maintenance planifiée** de la base de données elle-même démarre avec la base déjà sélectionnée.
 
 ### Moniteurs recommandés
 

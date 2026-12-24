@@ -651,7 +651,7 @@ Die **Übersicht** einer Datenbank sagt dasselbe: ihre Integrität im Kopfbereic
 
 ## Warnungen zu einer Datenbank
 
-Die Tabs **Warnungen** und **Vorfälle** einer Datenbank zeigen, was die Monitore geöffnet haben, die sie nennen. Solange sich die Datenbank in einem laufenden Fenster einer geplanten Wartung befindet, öffnen diese Monitore keine neuen Vorfälle oder Warnungen, es sei denn, sie nennen auch eine Ressource außerhalb des Fensters. Ihr Status wird trotzdem aktualisiert, und was sie vor dem Fenster geöffnet haben, wird weiterhin aufgelöst. Datenbanken lassen sich wie jede andere Ressource auch von Hand mit Vorfällen, Warnungen und geplanten Wartungen verknüpfen: Wenn Sie eine solche im eigenen Tab **Vorfälle**, **Warnungen** oder **Geplante Wartung** der Datenbank anlegen, ist die Datenbank bereits ausgewählt.
+Die Tabs **Warnungen** und **Vorfälle** einer Datenbank zeigen, was die Monitore geöffnet haben, die sie nennen. Solange sich die Datenbank in einem laufenden Fenster einer geplanten Wartung befindet, öffnen diese Monitore keine neuen Vorfälle oder Warnungen, es sei denn, sie überwachen auch etwas außerhalb des Fensters. Ihr Status wird trotzdem aktualisiert, und was sie vor dem Fenster geöffnet haben, wird weiterhin aufgelöst. Datenbanken lassen sich wie jede andere Ressource auch von Hand mit Vorfällen, Warnungen und geplanten Wartungen verknüpfen: Wenn Sie eine solche im eigenen Tab **Vorfälle**, **Warnungen** oder **Geplante Wartung** der Datenbank anlegen, ist die Datenbank bereits ausgewählt.
 
 ### Empfohlene Monitore
 

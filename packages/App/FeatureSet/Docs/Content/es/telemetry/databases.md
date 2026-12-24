@@ -651,7 +651,7 @@ La **Vista general** de una base de datos dice lo mismo: su salud en su cabecera
 
 ## Alertas sobre una base de datos
 
-Las pestañas **Alertas** e **Incidentes** de una base de datos muestran lo que abrieron los monitores que la nombran. Mientras la base de datos está en una ventana de mantenimiento programado en curso, esos monitores no abren incidentes ni alertas nuevos, salvo que también nombren un recurso que está fuera de la ventana. Su estado se sigue actualizando, y lo que abrieron antes de la ventana se sigue resolviendo. Las bases de datos también se pueden vincular a mano a incidentes, alertas y mantenimientos programados, como cualquier otro recurso: crear uno desde la propia pestaña **Incidentes**, **Alertas** o **Mantenimiento programado** de la base de datos empieza con la base de datos ya seleccionada.
+Las pestañas **Alertas** e **Incidentes** de una base de datos muestran lo que abrieron los monitores que la nombran. Mientras la base de datos está en una ventana de mantenimiento programado en curso, esos monitores no abren incidentes ni alertas nuevos, salvo que también vigilen algo que está fuera de la ventana. Su estado se sigue actualizando, y lo que abrieron antes de la ventana se sigue resolviendo. Las bases de datos también se pueden vincular a mano a incidentes, alertas y mantenimientos programados, como cualquier otro recurso: crear uno desde la propia pestaña **Incidentes**, **Alertas** o **Mantenimiento programado** de la base de datos empieza con la base de datos ya seleccionada.
 
 ### Monitores recomendados
 

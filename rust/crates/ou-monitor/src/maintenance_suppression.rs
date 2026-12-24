@@ -10,9 +10,9 @@
 //!    availability zone, VMwareVCenter, XcpNgPool, CephCluster, StorageArray,
 //!    DockerSwarmCluster, IoTFleet, Service, or DatabaseServer) is inside an ongoing
 //!    Scheduled Maintenance window, while peer resources outside the window keep alerting.
-//! 2. **Whole-monitor suppression** (ungrouped monitors whose configuration names one or more
-//!    DatabaseServer, CloudResource, or Data Observability DataStore): silences creation when
-//!    every resource named by the monitor's configuration is under an ongoing maintenance window.
+//! 2. **Whole-monitor suppression** (monitors whose configuration names one or more
+//!    DatabaseServer, CloudResource, or Data Observability DataStore): silences creation while
+//!    everything that the monitor watches is under an ongoing maintenance window (`watched.rs`).
 //!    Status timelines still update normally (except OpenStack per-series monitors whose every
 //!    breaching series is under maintenance) and open records still auto-resolve. The monitors of
 //!    reconciliations and data products have rules of their own (`compared_data.rs`).
@@ -28,7 +28,7 @@ use crate::json::truthy;
 use ou_cache::CacheBackend;
 use ou_domain_core::openstack_reach::{hosts_of_zone, machine_of_host};
 use ou_workers::monitor_resources::refs::series_refs;
-use ou_workers::monitor_resources::steps::{step_refs, steps_of};
+use ou_workers::monitor_resources::steps::steps_of;
 use ou_workers::monitor_resources::{ResolvedResources, ResourceKind};
 use parking_lot::Mutex;
 use serde_json::{Map, Value};
@@ -39,6 +39,7 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 mod compared_data;
+mod watched;
 
 use compared_data::ComparedData;
 
@@ -54,12 +55,6 @@ pub const MAX_CACHED_PROJECTS: usize = 10_000;
 
 /// Maximum rows loaded per project (`LIMIT_PER_PROJECT`).
 const LIMIT_PER_PROJECT: i64 = 10_000;
-
-/// Metric filter attribute for Data Observability data stores (`DataObservabilityAttribute.DataStoreId`).
-const DATA_STORE_ID_ATTR: &str = "oneuptime.data.store.id";
-
-/// Metric filter attribute for Data Observability checks (`DataCheckAttribute.CheckId`).
-const DATA_CHECK_ID_ATTR: &str = "oneuptime.data.check.id";
 
 /// OpenStack series labels naming a host/hypervisor (`OPENSTACK_SERIES_HOST_LABELS`).
 const OPENSTACK_SERIES_HOST_LABELS: [&str; 4] = [
@@ -131,7 +126,7 @@ pub struct MaintainedResourceKeys {
     pub docker_swarm_clusters: ResourceKeySet,
     pub iot_fleets: ResourceKeySet,
     pub services: ResourceKeySet,
-    pub data_store_ids: HashSet<String>,
+    pub data_store_ids: HashSet<Uuid>,
     pub database_servers: ResourceKeySet,
     pub cloud_resources: ResourceKeySet,
 }
@@ -177,6 +172,14 @@ impl MaintainedResourceKeys {
             ResourceKind::CloudResource => Some(&self.cloud_resources),
             ResourceKind::NetworkDevice => None,
         }
+    }
+
+    /// Whether each of these resources is under maintenance.
+    fn holds_all(&self, resources: &ResolvedResources) -> bool {
+        resources.non_empty().all(|(kind, ids)| {
+            let maintained = self.key_set_for_kind(kind);
+            maintained.is_some_and(|maintained| ids.iter().all(|id| maintained.ids.contains(id)))
+        })
     }
 }
 
@@ -280,56 +283,6 @@ pub fn in_progress_state_ids(states: &[MaintenanceStateRow]) -> Vec<Uuid> {
         })
         .map(|s| s.id)
         .collect()
-}
-
-/// Pure whole-monitor suppression decision for database and cloud-resource monitors
-/// (`MonitorMaintenanceSuppression.getSuppressingResourceIds`): returns the silencing
-/// database and cloud-resource IDs ONLY when the monitor names at least one of them AND
-/// every resource named by the monitor across all resource kinds is under maintenance.
-pub fn get_suppressing_resource_ids(
-    resolved: &ResolvedResources,
-    maintained: &MaintainedResourceKeys,
-) -> (Vec<String>, Vec<String>) {
-    let db_ids = resolved.ids(ResourceKind::DatabaseServer);
-    let cloud_ids = resolved.ids(ResourceKind::CloudResource);
-    if db_ids.is_empty() && cloud_ids.is_empty() {
-        return (Vec::new(), Vec::new());
-    }
-
-    for kind in ResourceKind::ALL {
-        let Some(key_set) = maintained.key_set_for_kind(kind) else {
-            continue;
-        };
-        for id in resolved.ids(kind) {
-            let lookup = if kind == ResourceKind::CloudResource {
-                id.to_ascii_lowercase()
-            } else {
-                id.clone()
-            };
-            if !key_set.ids.contains(&lookup) && !key_set.ids.contains(id) {
-                return (Vec::new(), Vec::new());
-            }
-        }
-    }
-
-    (db_ids.to_vec(), cloud_ids.to_vec())
-}
-
-/// Pure whole-monitor suppression decision for Data Observability monitors
-/// (`MonitorMaintenanceSuppression.getSuppressingDataStoreIds`).
-pub fn get_suppressing_data_store_ids(
-    stores: &[String],
-    maintained: &MaintainedResourceKeys,
-) -> Vec<String> {
-    if !stores.is_empty()
-        && stores
-            .iter()
-            .all(|id| maintained.data_store_ids.contains(id))
-    {
-        stores.to_vec()
-    } else {
-        Vec::new()
-    }
 }
 
 /// Pure per-series matching step (`MonitorMaintenanceSuppression.getSuppressedFingerprintsForMaintainedResources`).
@@ -594,11 +547,6 @@ impl MaintenanceSuppressionCache {
         }
     }
 
-    /// Drops all in-process cached project snapshots.
-    pub fn clear(&self) {
-        self.entries.lock().clear();
-    }
-
     /// Reads the resources under ongoing maintenance for `project_id`, honoring the shared
     /// Valkey generation key when a [`CacheBackend`] is configured. What could not be read is not
     /// kept, so the next check asks again.
@@ -659,29 +607,20 @@ impl MaintenanceSuppressionCache {
     ///
     /// # Errors
     ///
-    /// When PostgreSQL does not say what is under maintenance.
-    pub async fn evaluate<F, Fut>(
+    /// When PostgreSQL does not say what is under maintenance, or what the monitor watches.
+    pub async fn evaluate(
         &self,
         pool: &PgPool,
         project_id: Uuid,
         monitor_type_str: &str,
         monitor_steps: &Value,
         matches: &[&PerSeriesMatch],
-        resolve_configured: F,
-    ) -> Result<MonitorMaintenanceSuppressionResult, sqlx::Error>
-    where
-        F: FnOnce() -> Fut,
-        Fut: std::future::Future<Output = ResolvedResources>,
-    {
+    ) -> Result<MonitorMaintenanceSuppressionResult, sqlx::Error> {
         let mut result = MonitorMaintenanceSuppressionResult::default();
-        let has_series = !matches.is_empty();
-        let names_held_kind = monitor_names_silenceable_resource(monitor_type_str, monitor_steps);
-        let data_filters = collect_metric_filter_attributes(monitor_steps);
-        let watches_data = data_filters.contains_key(DATA_STORE_ID_ATTR)
-            || data_filters.contains_key(DATA_CHECK_ID_ATTR);
         let compared = ComparedData::of(monitor_type_str, monitor_steps);
-
-        if !has_series && !names_held_kind && !watches_data && compared.is_none() {
+        let can_be_quiet_as_a_whole =
+            watched::names_a_database_or_cloud_resource(monitor_type_str, monitor_steps);
+        if matches.is_empty() && !can_be_quiet_as_a_whole && compared.is_none() {
             return Ok(result);
         }
 
@@ -695,150 +634,35 @@ impl MaintenanceSuppressionCache {
             }
             return Ok(result);
         }
-        if !maintained.has_any() {
-            return Ok(result);
-        }
 
-        if has_series {
+        let is_any_maintained = !maintained.data_store_ids.is_empty()
+            || !maintained.database_servers.is_empty()
+            || !maintained.cloud_resources.is_empty();
+        if can_be_quiet_as_a_whole && is_any_maintained {
+            let steps = (monitor_type_str, monitor_steps);
+            result = watched::kept_quiet_by(pool, project_id, steps, &maintained).await?;
+        }
+        if !matches.is_empty() && maintained.has_any() {
             result.suppressed_series_fingerprints =
                 get_suppressed_fingerprints_for_maintained_resources(
                     matches,
                     monitor_type_str,
                     &maintained,
                 );
-            for fp in get_openstack_suppressed_fingerprints(
+            let of_openstack = get_openstack_suppressed_fingerprints(
                 monitor_type_str,
                 monitor_steps,
                 matches,
                 &maintained,
-            ) {
-                result.suppressed_series_fingerprints.insert(fp);
-            }
+            );
+            result.suppressed_series_fingerprints.extend(of_openstack);
         }
-
-        if watches_data && !maintained.data_store_ids.is_empty() {
-            let stores = read_data_stores_of_monitor(pool, &data_filters).await;
-            result.suppressing_data_store_ids =
-                get_suppressing_data_store_ids(&stores, &maintained);
-        }
-
-        if names_held_kind
-            && (!maintained.database_servers.ids.is_empty()
-                || !maintained.cloud_resources.ids.is_empty())
-        {
-            let resolved = resolve_configured().await;
-            let (db_ids, cloud_ids) = get_suppressing_resource_ids(&resolved, &maintained);
-            result.suppressing_database_server_ids = db_ids;
-            result.suppressing_cloud_resource_ids = cloud_ids;
-        }
-
         Ok(result)
     }
 }
 
 fn intersects(values: &[String], set: &HashSet<String>) -> bool {
     values.iter().any(|v| set.contains(v))
-}
-
-fn monitor_names_silenceable_resource(monitor_type_str: &str, monitor_steps: &Value) -> bool {
-    let refs = step_refs(monitor_type_str, Some(monitor_steps));
-    !refs.ids(ResourceKind::DatabaseServer).is_empty()
-        || !refs.database_endpoints().is_empty()
-        || !refs.ids(ResourceKind::CloudResource).is_empty()
-}
-
-/// Collects plain string metric query filter attributes across every step's metric view
-/// config (`MonitorStepResourceIdentity.getMetricFilterAttributes`).
-pub fn collect_metric_filter_attributes(monitor_steps: &Value) -> HashMap<String, Vec<String>> {
-    const VIEW_KEYS: [&str; 13] = [
-        "metricMonitor",
-        "hostMonitor",
-        "kubernetesMonitor",
-        "dockerMonitor",
-        "podmanMonitor",
-        "proxmoxMonitor",
-        "openstackMonitor",
-        "vmwareMonitor",
-        "xcpNgMonitor",
-        "cephMonitor",
-        "storageArrayMonitor",
-        "dockerSwarmMonitor",
-        "iotMonitor",
-    ];
-    let mut out: HashMap<String, Vec<String>> = HashMap::new();
-    for step in steps_of(Some(monitor_steps)) {
-        for view_key in VIEW_KEYS {
-            let Some(query_configs) = step
-                .get(view_key)
-                .and_then(|v| v.get("metricViewConfig"))
-                .and_then(|v| v.get("queryConfigs"))
-                .and_then(Value::as_array)
-            else {
-                continue;
-            };
-            for qc in query_configs {
-                let Some(attrs) = qc
-                    .pointer("/metricQueryData/filterData/attributes")
-                    .and_then(Value::as_object)
-                else {
-                    continue;
-                };
-                for (k, v) in attrs {
-                    let Some(s) = v.as_str().filter(|s| !s.is_empty()) else {
-                        continue;
-                    };
-                    let list = out.entry(k.clone()).or_default();
-                    if !list.iter().any(|existing| existing == s) {
-                        list.push(s.to_string());
-                    }
-                }
-            }
-        }
-    }
-    out
-}
-
-async fn read_data_stores_of_monitor(
-    pool: &PgPool,
-    filters: &HashMap<String, Vec<String>>,
-) -> Vec<String> {
-    if let Some(stores) = filters
-        .get(DATA_STORE_ID_ATTR)
-        .filter(|list| !list.is_empty())
-    {
-        return stores.clone();
-    }
-    let Some(check_ids) = filters
-        .get(DATA_CHECK_ID_ATTR)
-        .filter(|list| !list.is_empty())
-    else {
-        return Vec::new();
-    };
-    let parsed: Vec<Uuid> = check_ids
-        .iter()
-        .filter_map(|id| Uuid::parse_str(id.trim()).ok())
-        .collect();
-    if parsed.is_empty() {
-        return Vec::new();
-    }
-    match sqlx::query(
-        r#"SELECT DISTINCT "dataStoreId" FROM "DataCheck"
-           WHERE "_id" = ANY($1) AND "deletedAt" IS NULL AND "dataStoreId" IS NOT NULL"#,
-    )
-    .bind(&parsed)
-    .fetch_all(pool)
-    .await
-    {
-        Ok(rows) => rows
-            .into_iter()
-            .filter_map(|row| row.try_get::<Uuid, _>("dataStoreId").ok())
-            .map(|id| id.to_string())
-            .collect(),
-        Err(err) => {
-            tracing::warn!(error = %err, "failed to read DataCheck stores for maintenance suppression");
-            Vec::new()
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -962,11 +786,9 @@ pub async fn load_resources_under_ongoing_maintenance(
         };
         event_ids.push(eid);
         if let Ok(Some(Value::Array(stores))) = row.try_get::<Option<Value>, _>("dataStoreIds") {
-            for item in stores {
-                if let Some(s) = item.as_str().filter(|s| !s.is_empty()) {
-                    maintained.data_store_ids.insert(s.to_string());
-                }
-            }
+            let stores = stores.iter().filter_map(Value::as_str);
+            let stores = stores.filter_map(|id| Uuid::parse_str(id.trim()).ok());
+            maintained.data_store_ids.extend(stores);
         }
         if let Ok(parts_val) = row.try_get::<Option<Value>, _>("openStackParts") {
             let parsed = parse_openstack_parts(parts_val.as_ref());
@@ -1162,7 +984,6 @@ async fn load_data_stores_on_maintained_databases(
     .bind(LIMIT_PER_PROJECT)
     .fetch_all(pool)
     .await?;
-    let stores = stores.iter().map(Uuid::to_string);
     maintained.data_store_ids.extend(stores);
     Ok(())
 }
@@ -1407,38 +1228,5 @@ mod tests {
         };
         assert!(is_quiet("192.0.2.7"));
         assert!(!is_quiet("192.0.2.8"));
-    }
-
-    #[test]
-    fn whole_monitor_suppression_requires_every_named_resource_under_maintenance() {
-        let db1 = Uuid::new_v4().to_string();
-        let db2 = Uuid::new_v4().to_string();
-        let mut resolved = ResolvedResources::default();
-        resolved.merge(ResourceKind::DatabaseServer, &[db1.clone(), db2.clone()]);
-
-        let mut maintained = MaintainedResourceKeys::default();
-        maintained.database_servers.insert_id(db1.clone());
-        // Only one of two named databases is in maintenance -> must NOT silence the monitor!
-        assert_eq!(
-            get_suppressing_resource_ids(&resolved, &maintained),
-            (Vec::new(), Vec::new())
-        );
-
-        // Both named databases in maintenance -> monitor is silenced.
-        maintained.database_servers.insert_id(db2.clone());
-        assert_eq!(
-            get_suppressing_resource_ids(&resolved, &maintained),
-            (vec![db1.clone(), db2.clone()], Vec::new())
-        );
-
-        let res = MonitorMaintenanceSuppressionResult {
-            suppressing_database_server_ids: vec![db1.clone()],
-            ..MonitorMaintenanceSuppressionResult::default()
-        };
-        assert!(res.is_monitor_suppressed());
-        assert_eq!(
-            res.describe_suppressing_resources(),
-            format!("the database {db1} this monitor watches is")
-        );
     }
 }

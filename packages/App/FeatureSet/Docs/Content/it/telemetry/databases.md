@@ -651,7 +651,7 @@ La **Panoramica** di un database dice lo stesso: la sua integrità nell'intestaz
 
 ## Avvisi su un database
 
-Le schede **Avvisi** e **Incidenti** di un database mostrano ciò che hanno aperto i monitor che lo nominano. Mentre il database si trova in una finestra di manutenzione programmata in corso, quei monitor non aprono nuovi incidenti né nuovi avvisi, a meno che non nominino anche una risorsa che è fuori dalla finestra. Il loro stato continua ad aggiornarsi, e ciò che hanno aperto prima della finestra si risolve comunque. I database possono anche essere collegati a mano a incidenti, avvisi e manutenzioni programmate, come qualsiasi altra risorsa: crearne uno dalla scheda **Incidenti**, **Avvisi** o **Manutenzione programmata** del database stesso parte con il database già selezionato.
+Le schede **Avvisi** e **Incidenti** di un database mostrano ciò che hanno aperto i monitor che lo nominano. Mentre il database si trova in una finestra di manutenzione programmata in corso, quei monitor non aprono nuovi incidenti né nuovi avvisi, a meno che non sorveglino anche qualcosa che è fuori dalla finestra. Il loro stato continua ad aggiornarsi, e ciò che hanno aperto prima della finestra si risolve comunque. I database possono anche essere collegati a mano a incidenti, avvisi e manutenzioni programmate, come qualsiasi altra risorsa: crearne uno dalla scheda **Incidenti**, **Avvisi** o **Manutenzione programmata** del database stesso parte con il database già selezionato.
 
 ### Monitor consigliati
 

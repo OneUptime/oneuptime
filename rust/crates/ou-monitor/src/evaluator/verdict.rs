@@ -437,18 +437,6 @@ impl PgMonitorEvaluator {
                     &judged.monitor.identity.monitor_type,
                     &judged.monitor.steps,
                     &opening_matches,
-                    || async {
-                        judged
-                            .resources
-                            .resolve_configured(
-                                &self.pool,
-                                judged.monitor.project_id,
-                                judged.monitor_id,
-                                &judged.monitor.identity.monitor_type,
-                            )
-                            .await
-                            .clone()
-                    },
                 )
                 .await?
         } else {
@@ -620,18 +608,6 @@ impl PgMonitorEvaluator {
                     &judged.monitor.identity.monitor_type,
                     &judged.monitor.steps,
                     &[],
-                    || async {
-                        judged
-                            .resources
-                            .resolve_configured(
-                                &self.pool,
-                                judged.monitor.project_id,
-                                judged.monitor_id,
-                                &judged.monitor.identity.monitor_type,
-                            )
-                            .await
-                            .clone()
-                    },
                 )
                 .await?
         } else {

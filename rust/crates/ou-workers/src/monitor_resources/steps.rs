@@ -339,43 +339,15 @@ fn query_configs(step: &Value) -> Vec<&Value> {
         .collect()
 }
 
-/// The attribute filters of every metric query of a step, merged, each key's texts once in
-/// their order (`collectMetricFilterAttributes`): only a text names anything - a Search or
-/// Includes filter names no one row. A key filtered on two values holds both.
-fn metric_filter_attributes(step: &Value) -> Map<String, Value> {
-    let mut values_by_key: Vec<(String, Vec<String>)> = Vec::new();
-    for query_config in query_configs(step) {
-        let attributes = query_config
-            .get("metricQueryData")
-            .and_then(|data| data.get("filterData"))
-            .and_then(|filter| filter.get("attributes"))
-            .and_then(Value::as_object);
-        for (key, value) in attributes.into_iter().flatten() {
-            let Some(text) = value.as_str().filter(|text| !text.is_empty()) else {
-                continue;
-            };
-            let at = match values_by_key.iter().position(|(held, _)| held == key) {
-                Some(at) => at,
-                None => {
-                    values_by_key.push((key.clone(), Vec::new()));
-                    values_by_key.len() - 1
-                }
-            };
-            let values = &mut values_by_key[at].1;
-            if !values.iter().any(|held| held == text) {
-                values.push(text.to_string());
-            }
-        }
-    }
-    values_by_key
+/// The texts a metric query is filtered by (`collectMetricFilterAttributes`): only a text names
+/// anything - a Search or Includes filter names no one row.
+fn filters_of_query(query_config: &Value) -> Map<String, Value> {
+    let attributes = as_record(query_config.pointer("/metricQueryData/filterData/attributes"));
+    attributes
         .into_iter()
-        .map(|(key, values)| {
-            let value = match values.as_slice() {
-                [one] => Value::String(one.clone()),
-                _ => Value::Array(values.into_iter().map(Value::String).collect()),
-            };
-            (key, value)
-        })
+        .flatten()
+        .filter(|(_, value)| value.as_str().is_some_and(|text| !text.is_empty()))
+        .map(|(key, value)| (key.clone(), value.clone()))
         .collect()
 }
 
@@ -455,43 +427,6 @@ fn probe_database_endpoint(monitor_type: &str, step: &Value) -> Option<String> {
     database_endpoint(host, port.as_deref(), system, None, None)
 }
 
-/// The databases a step names (`collectDatabaseRefs`): the one a Database or SQL Query monitor
-/// connects to, those a metric query's or a trace query's filter names by `server.address` -
-/// per query, as a port and an engine only mean something beside their address - and those a
-/// log query names by the `oneuptime.database.server.id` stamp a database's own lines carry.
-fn collect_database_refs(refs: &mut ResourceRefs, monitor_type: &str, step: &Value) {
-    if let Some(endpoint) = probe_database_endpoint(monitor_type, step) {
-        refs.add_database_endpoints(vec![endpoint]);
-    }
-    for query_config in query_configs(step) {
-        let Some(filter_data) = query_config
-            .get("metricQueryData")
-            .and_then(|data| data.get("filterData"))
-            .and_then(Value::as_object)
-        else {
-            continue;
-        };
-        // A filter of no attributes names no address, so no database.
-        if let Some(attributes) = as_record(filter_data.get("attributes")) {
-            let metric_name = filter_data.get("metricName").and_then(Value::as_str);
-            refs.add_database_endpoints(database_endpoints(attributes, metric_name));
-        }
-    }
-    if let Some(attributes) = as_record(
-        step.get("traceMonitor")
-            .and_then(|trace| trace.get("attributes")),
-    ) {
-        refs.add_database_endpoints(database_endpoints(attributes, None));
-    }
-    if let Some(attributes) =
-        as_record(step.get("logMonitor").and_then(|log| log.get("attributes")))
-    {
-        for id in database_server_ids(attributes) {
-            refs.add_id(ResourceKind::DatabaseServer, id);
-        }
-    }
-}
-
 /// The kinds a Logs monitor's attribute filter names a cluster of
 /// (`collectClustersFromLogFilters`): its services, hosts and databases are read elsewhere.
 const LOG_FILTER_CLUSTER_KINDS: [ResourceKind; 9] = [
@@ -506,19 +441,16 @@ const LOG_FILTER_CLUSTER_KINDS: [ResourceKind; 9] = [
     ResourceKind::IoTFleet,
 ];
 
-/// What one step names (`collectFromStep`), in Node's order:
+/// What a step names itself, whatever its metric queries are filtered by (`collectFromStep`):
 /// 1. the resource its form names for its type;
 /// 2. its telemetry services;
-/// 3. what its metric queries' filters name - a Docker or Podman monitor's host filter names
-///    its own host, never a Host;
-/// 4. its databases;
-/// 5. a Network Device monitor's device;
-/// 6. the clusters a Logs monitor's filter names;
-/// 7. the cloud resource a metric query's event scope names.
-fn collect_from_step(refs: &mut ResourceRefs, monitor_type: &str, step: &Value) {
-    if !step.is_object() {
-        return;
-    }
+/// 3. the database a Database or SQL Query monitor connects to, and those that a trace query's
+///    filter names by `server.address`, or a log query's by the `oneuptime.database.server.id`
+///    stamp that a database's own lines carry;
+/// 4. a Network Device monitor's device;
+/// 5. the clusters a Logs monitor's filter names.
+fn refs_of_step(monitor_type: &str, step: &Value) -> ResourceRefs {
+    let mut refs = ResourceRefs::default();
     if let Some(infrastructure) = infrastructure_type(monitor_type) {
         let identifier = step
             .get(infrastructure.step_key)
@@ -533,15 +465,12 @@ fn collect_from_step(refs: &mut ResourceRefs, monitor_type: &str, step: &Value) 
     for id in telemetry_service_ids(step) {
         refs.add_id(ResourceKind::Service, id);
     }
-    let filters = metric_filter_attributes(step);
-    if !filters.is_empty() {
-        let mut named = attribute_refs(&filters);
-        if matches!(monitor_type, "Docker" | "Podman") {
-            named.clear(ResourceKind::Host);
-        }
-        refs.extend(named);
+    if let Some(endpoint) = probe_database_endpoint(monitor_type, step) {
+        refs.add_database_endpoints(vec![endpoint]);
     }
-    collect_database_refs(refs, monitor_type, step);
+    if let Some(attributes) = as_record(step.pointer("/traceMonitor/attributes")) {
+        refs.add_database_endpoints(database_endpoints(attributes, None));
+    }
     if monitor_type == "Network Device" {
         let device = step
             .get("networkDeviceMonitor")
@@ -553,9 +482,10 @@ fn collect_from_step(refs: &mut ResourceRefs, monitor_type: &str, step: &Value) 
             refs.add_id(ResourceKind::NetworkDevice, device.to_lowercase());
         }
     }
-    if let Some(attributes) =
-        as_record(step.get("logMonitor").and_then(|log| log.get("attributes")))
-    {
+    if let Some(attributes) = as_record(step.pointer("/logMonitor/attributes")) {
+        for id in database_server_ids(attributes) {
+            refs.add_id(ResourceKind::DatabaseServer, id);
+        }
         let texts: Map<String, Value> = attributes
             .iter()
             .filter_map(|(key, value)| {
@@ -563,36 +493,88 @@ fn collect_from_step(refs: &mut ResourceRefs, monitor_type: &str, step: &Value) 
                 (!text.is_empty()).then(|| (key.clone(), Value::String(text.to_string())))
             })
             .collect();
-        if !texts.is_empty() {
-            let named = attribute_refs(&texts);
-            for kind in LOG_FILTER_CLUSTER_KINDS {
-                refs.extend_kind(kind, &named);
-            }
+        let named = attribute_refs(&texts);
+        for kind in LOG_FILTER_CLUSTER_KINDS {
+            refs.extend_kind(kind, &named);
         }
     }
-    for query_config in query_configs(step) {
-        let cloud_resource = as_record(query_config.get("eventScope"))
-            .and_then(|scope| scope.get("cloudResourceId"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|id| is_valid_uuid(id));
-        if let Some(cloud_resource) = cloud_resource {
-            refs.add_id(ResourceKind::CloudResource, cloud_resource.to_lowercase());
-        }
+    refs
+}
+
+/// What a metric query names: what `filters`, its own, do - a Docker or Podman monitor's host
+/// filter names its own host, never a Host -, the databases at the addresses it filters by, whose
+/// port and engine only mean something beside them, and the cloud resource of its event scope.
+fn refs_of_query(
+    monitor_type: &str,
+    query_config: &Value,
+    filters: &Map<String, Value>,
+) -> ResourceRefs {
+    let mut refs = attribute_refs(filters);
+    if matches!(monitor_type, "Docker" | "Podman") {
+        refs.clear(ResourceKind::Host);
     }
+    let filter_data = query_config.pointer("/metricQueryData/filterData");
+    if let Some(attributes) = as_record(filter_data.and_then(|data| data.get("attributes"))) {
+        let metric_name = filter_data
+            .and_then(|data| data.get("metricName"))
+            .and_then(Value::as_str);
+        refs.add_database_endpoints(database_endpoints(attributes, metric_name));
+    }
+    let cloud_resource = query_config
+        .pointer("/eventScope/cloudResourceId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| is_valid_uuid(id));
+    if let Some(cloud_resource) = cloud_resource {
+        refs.add_id(ResourceKind::CloudResource, cloud_resource.to_lowercase());
+    }
+    refs
+}
+
+/// One of the things that a monitor watches: a metric query, or a step that has none.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WatchedPart {
+    /// What it names: what its step does, and what the query does.
+    pub refs: ResourceRefs,
+    /// The texts the query is filtered by.
+    pub filters: Map<String, Value>,
+}
+
+/// Each of the things that a monitor watches, in the order of its steps. None for a monitor with
+/// no type.
+pub fn watched_parts(monitor_type: &str, monitor_steps: Option<&Value>) -> Vec<WatchedPart> {
+    if monitor_type.is_empty() {
+        return Vec::new();
+    }
+    let mut parts = Vec::new();
+    for step in steps_of(monitor_steps) {
+        let of_step = refs_of_step(monitor_type, step);
+        let queries = query_configs(step);
+        if queries.is_empty() {
+            parts.push(WatchedPart {
+                refs: of_step,
+                filters: Map::new(),
+            });
+            continue;
+        }
+        parts.extend(queries.into_iter().map(|query_config| {
+            let filters = filters_of_query(query_config);
+            let mut refs = of_step.clone();
+            refs.extend(refs_of_query(monitor_type, query_config, &filters));
+            WatchedPart { refs, filters }
+        }));
+    }
+    parts
 }
 
 /// Every resource a monitor's steps name, all steps' each once
 /// (`MonitorStepResourceIdentity.extractResourceRefsFromMonitor`): a monitor with three host
 /// steps names three hosts - what opens does not know which step fired. None for a monitor
 /// with no type.
-pub fn step_refs(monitor_type: &str, monitor_steps: Option<&Value>) -> ResourceRefs {
+pub(super) fn step_refs(monitor_type: &str, monitor_steps: Option<&Value>) -> ResourceRefs {
     let mut refs = ResourceRefs::default();
-    if monitor_type.is_empty() {
-        return refs;
-    }
-    for step in steps_of(monitor_steps) {
-        collect_from_step(&mut refs, monitor_type, step);
+    for part in watched_parts(monitor_type, monitor_steps) {
+        refs.extend(part.refs);
     }
     refs.dedupe();
     refs
@@ -888,6 +870,46 @@ mod tests {
         assert_eq!(
             named.names(ResourceKind::Service),
             ["checkout-api", "payments-api"]
+        );
+    }
+
+    #[test]
+    fn each_query_and_each_step_without_one_is_watched_for_itself() {
+        let watched = |monitor_type: &str, data: &[Value]| {
+            let parts = watched_parts(monitor_type, Some(&steps(data)));
+            let parts = parts.into_iter().map(|part| {
+                let clusters = part.refs.names(ResourceKind::KubernetesCluster).join(", ");
+                let databases = part.refs.ids(ResourceKind::DatabaseServer).join(", ");
+                (clusters, databases, Value::Object(part.filters))
+            });
+            parts.collect::<Vec<_>>()
+        };
+        let part = |cluster: &str, database: &str, filters: Value| {
+            (cluster.to_string(), database.to_string(), filters)
+        };
+        let of_database = json!({ "oneuptime.database.server.id": SERVICE_A });
+        let query = |filter: &Value| json!({ "metricQueryData": { "filterData": { "attributes": filter } } });
+        // What the step names is named by each of its queries.
+        let step = json!({ "kubernetesMonitor": {
+            "clusterIdentifier": "prod",
+            "metricViewConfig": { "queryConfigs": [query(&of_database), query(&json!({}))] }
+        } });
+        assert_eq!(
+            watched("Kubernetes", &[step]),
+            [
+                part("prod", SERVICE_A, of_database.clone()),
+                part("prod", "", json!({})),
+            ]
+        );
+        assert_eq!(
+            watched(
+                "Logs",
+                &[
+                    json!({ "logMonitor": { "attributes": of_database } }),
+                    json!({ "logMonitor": {} })
+                ]
+            ),
+            [part("", SERVICE_A, json!({})), part("", "", json!({}))]
         );
     }
 

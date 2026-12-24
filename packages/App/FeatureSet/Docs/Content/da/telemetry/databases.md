@@ -651,7 +651,7 @@ En databases **Oversigt** siger det samme: dens tilstand i sidehovedet (_Tilstan
 
 ## Advarsler på en database
 
-En databases faner **Advarsler** og **Hændelser** viser, hvad de monitorer, der nævner den, har åbnet. Mens databasen er i et igangværende vindue for planlagt vedligeholdelse, åbner de monitorer ingen nye hændelser eller advarsler, medmindre de også nævner en ressource uden for vinduet. Deres status opdateres stadig, og hvad de åbnede før vinduet, løses stadig. Databaser kan også knyttes manuelt til hændelser, advarsler og planlagte vedligeholdelser ligesom alle andre ressourcer: opretter du en fra databasens egen fane **Hændelser**, **Advarsler** eller **Planlagt vedligeholdelse**, er databasen allerede valgt.
+En databases faner **Advarsler** og **Hændelser** viser, hvad de monitorer, der nævner den, har åbnet. Mens databasen er i et igangværende vindue for planlagt vedligeholdelse, åbner de monitorer ingen nye hændelser eller advarsler, medmindre de også overvåger noget uden for vinduet. Deres status opdateres stadig, og hvad de åbnede før vinduet, løses stadig. Databaser kan også knyttes manuelt til hændelser, advarsler og planlagte vedligeholdelser ligesom alle andre ressourcer: opretter du en fra databasens egen fane **Hændelser**, **Advarsler** eller **Planlagt vedligeholdelse**, er databasen allerede valgt.
 
 ### Anbefalede monitorer
 

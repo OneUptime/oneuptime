@@ -44,9 +44,21 @@ pub enum NameMatch {
     CaseInsensitive,
 }
 
+/// The ids that `refs` name of a kind. A text that is none, as somebody typed it into a filter, is
+/// no row's.
+fn ids_of(refs: &ResourceRefs, kind: ResourceKind) -> impl Iterator<Item = Uuid> + '_ {
+    let ids = refs.ids(kind).iter();
+    ids.filter_map(|id| parse_pg_uuid(id))
+}
+
+/// The names that `refs` name of a kind, but for one that Postgres cannot hold, which no row has.
+fn names_of(refs: &ResourceRefs, kind: ResourceKind) -> impl Iterator<Item = &String> {
+    let names = refs.names(kind).iter();
+    names.filter(|name| !name.contains('\0'))
+}
+
 /// The project's rows of one kind with these ids or names, each once, the rows of the ids first
-/// (`resolveResourceIds`): each read newest first, as the services read. An id Postgres does not
-/// read as one, or a name it cannot hold, fails the read, as it fails Node's.
+/// (`resolveResourceIds`): each read newest first, as the services read.
 async fn resolve_kind(
     pool: &PgPool,
     project: Uuid,
@@ -56,11 +68,11 @@ async fn resolve_kind(
 ) -> Result<Vec<String>, sqlx::Error> {
     let mut resolved: Vec<String> = Vec::new();
     let table = kind.table();
-    let ids = refs.ids(kind);
+    let ids: Vec<Uuid> = ids_of(refs, kind).collect();
     if !ids.is_empty() {
         let rows: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             r#"SELECT "_id"::text FROM "{table}"
-               WHERE "projectId" = $1 AND "_id" = ANY($2::text[]::uuid[])
+               WHERE "projectId" = $1 AND "_id" = ANY($2)
                  AND "deletedAt" IS NULL
                ORDER BY "createdAt" DESC
                LIMIT $3"#
@@ -72,17 +84,16 @@ async fn resolve_kind(
         .await?;
         resolved.extend(rows);
     }
-    let names = refs.names(kind);
+    let names: Vec<String> = names_of(refs, kind)
+        .map(|name| match name_match {
+            NameMatch::Exact => name.clone(),
+            NameMatch::CaseInsensitive => name.to_lowercase().trim().to_string(),
+        })
+        .collect();
     if let (Some(column), false) = (kind.name_column(), names.is_empty()) {
-        let (matched, names): (String, Vec<String>) = match name_match {
-            NameMatch::Exact => (format!(r#""{column}""#), names.to_vec()),
-            NameMatch::CaseInsensitive => (
-                format!(r#"LOWER("{column}")"#),
-                names
-                    .iter()
-                    .map(|name| name.to_lowercase().trim().to_string())
-                    .collect(),
-            ),
+        let matched = match name_match {
+            NameMatch::Exact => format!(r#""{column}""#),
+            NameMatch::CaseInsensitive => format!(r#"LOWER("{column}")"#),
         };
         let rows: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             r#"SELECT "_id"::text FROM "{table}"
@@ -137,7 +148,7 @@ async fn database_servers_by_endpoint(
 /// The project's rows the identifiers name, of each kind (`SeriesResourceLinker
 /// .resolveResourceRefs`): one place, so a series' labels and a monitor's configuration can never
 /// resolve one identifier to two rows. A database named both by its id and by an endpoint it owns
-/// is linked once. Any lookup that fails fails it all, as Node's.
+/// is linked once. Any lookup that fails fails it all.
 pub async fn resolve_refs(
     pool: &PgPool,
     project: Uuid,
@@ -215,27 +226,6 @@ pub(crate) fn parse_pg_uuid(raw: &str) -> Option<Uuid> {
     }
     let hex_str = std::str::from_utf8(&hex).ok()?;
     Uuid::parse_str(hex_str).ok()
-}
-
-/// Whether a series' extracted identifiers can be read together with every other series'
-/// (`SeriesResourceLinker.isReadTogether`): every id must be a valid Postgres UUID, no name
-/// may contain a NUL byte (which Postgres refuses in text), and there must be no database
-/// endpoint references. A series that fails this check is omitted from [`resolve_many_series`]
-/// so its record falls back to a per-series [`series_resources`] read and isolates any error to
-/// that series alone.
-pub(crate) fn is_read_together(refs: &ResourceRefs) -> bool {
-    if !refs.database_endpoints().is_empty() {
-        return false;
-    }
-    for kind in ResourceKind::ALL {
-        if refs.ids(kind).iter().any(|id| parse_pg_uuid(id).is_none()) {
-            return false;
-        }
-        if refs.names(kind).iter().any(|name| name.contains('\0')) {
-            return false;
-        }
-    }
-    true
 }
 
 #[derive(Debug, Clone)]
@@ -377,54 +367,31 @@ async fn read_kind_by_name(
 
 /// Resolves the resources of many breaching series together (`SeriesResourceLinker.resolveManySeries`,
 /// #10315, #15517): one read per resource kind by id and one by name (chunked by
-/// `LIMIT_PER_PROJECT`), all kinds concurrently.
-///
-/// Returns a vector aligned 1:1 with `series`:
-/// - `Some(resolved)` holds the exact same database ids in the exact same order as
-///   [`series_resources`] would return for that series alone.
-/// - `None` marks a series whose identifiers failed [`is_read_together`] (non-UUID id, NUL byte
-///   in a name, or database endpoint ref), so the caller falls back to a per-series read and
-///   keeps any error isolated to that series.
+/// `LIMIT_PER_PROJECT`), all kinds concurrently. The resources of each, in the order of `series`:
+/// the same, in the same order, as [`series_resources`] gives for it alone.
 pub async fn resolve_many_series(
     pool: &PgPool,
     project: Uuid,
     series: &[&Map<String, Value>],
     monitor_type: &str,
-) -> Result<Vec<Option<ResolvedResources>>, sqlx::Error> {
+) -> Result<Vec<ResolvedResources>, sqlx::Error> {
     if series.is_empty() {
         return Ok(Vec::new());
     }
 
-    let mut entries: Vec<Option<ResourceRefs>> = Vec::with_capacity(series.len());
+    let named: Vec<ResourceRefs> = series
+        .iter()
+        .map(|labels| series_refs(labels, monitor_type))
+        .collect();
     let mut id_sets: [HashSet<Uuid>; KIND_COUNT] = std::array::from_fn(|_| HashSet::new());
     let mut name_sets: [HashSet<String>; KIND_COUNT] = std::array::from_fn(|_| HashSet::new());
-    let mut any_readable = false;
-
-    for labels in series {
-        let refs = series_refs(labels, monitor_type);
-        if !is_read_together(&refs) {
-            entries.push(None);
-            continue;
-        }
-        any_readable = true;
+    for refs in &named {
         for kind in ResourceKind::ALL {
-            let idx = kind.index();
-            for id in refs.ids(kind) {
-                if let Some(parsed) = parse_pg_uuid(id) {
-                    id_sets[idx].insert(parsed);
-                }
-            }
+            id_sets[kind.index()].extend(ids_of(refs, kind));
             if kind.name_column().is_some() {
-                for name in refs.names(kind) {
-                    name_sets[idx].insert(name.clone());
-                }
+                name_sets[kind.index()].extend(names_of(refs, kind).cloned());
             }
         }
-        entries.push(Some(refs));
-    }
-
-    if !any_readable {
-        return Ok(vec![None; series.len()]);
     }
 
     let ids_by_kind: Vec<Vec<Uuid>> = id_sets
@@ -451,33 +418,18 @@ pub async fn resolve_many_series(
         }))
         .await?;
 
-    let mut results = Vec::with_capacity(entries.len());
-    for entry in entries {
-        let Some(refs) = entry else {
-            results.push(None);
-            continue;
-        };
+    let resolve = |refs: &ResourceRefs| {
         let mut resolved = ResolvedResources::default();
         for kind in ResourceKind::ALL {
             let (by_id, by_name) = &kind_reads[kind.index()];
-            let normalized_ids: Vec<String> = refs
-                .ids(kind)
-                .iter()
-                .filter_map(|id| parse_pg_uuid(id).map(|u| u.hyphenated().to_string()))
-                .collect();
-            let id_rows = by_id.ids_for_keys(normalized_ids.iter().map(String::as_str));
-            if !id_rows.is_empty() {
-                resolved.merge(kind, &id_rows);
-            }
-            let name_rows = by_name.ids_for_keys(refs.names(kind).iter().map(String::as_str));
-            if !name_rows.is_empty() {
-                resolved.merge(kind, &name_rows);
-            }
+            let ids: Vec<String> = ids_of(refs, kind).map(|id| id.to_string()).collect();
+            resolved.merge(kind, &by_id.ids_for_keys(ids.iter().map(String::as_str)));
+            let names = names_of(refs, kind).map(String::as_str);
+            resolved.merge(kind, &by_name.ids_for_keys(names));
         }
-        results.push(Some(resolved));
-    }
-
-    Ok(results)
+        resolved
+    };
+    Ok(named.iter().map(resolve).collect())
 }
 
 /// What a monitor's configuration names (`resolveResourceContextForMonitor`): its steps on their
@@ -653,38 +605,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn is_read_together_excludes_non_uuids_and_nul_names() {
-        let valid = series_refs(
-            &labels(json!({
-                "oneuptime.host.id": "{A1B2C3D4-E5F6-4789-ABCD-0123456789EF}",
-                "host.name": "web-01"
-            })),
-            "Metrics",
-        );
-        assert!(is_read_together(&valid));
-
-        let bad_id = series_refs(
-            &labels(json!({ "oneuptime.host.id": "not-a-uuid" })),
-            "Metrics",
-        );
-        assert!(!is_read_together(&bad_id));
-
-        let nul_name = series_refs(&labels(json!({ "host.name": "web\0bad" })), "Metrics");
-        assert!(!is_read_together(&nul_name));
-
-        // On a Docker monitor, host.name is dropped before the check, so a bad host label does
-        // not force a per-series fallback.
-        let docker_dropped = series_refs(
-            &labels(json!({
-                "host.name": "web\0bad",
-                "oneuptime.docker.host.name": "docker-01"
-            })),
-            "Docker",
-        );
-        assert!(is_read_together(&docker_dropped));
-    }
-
     #[tokio::test]
     async fn live_pg_resolves_configured_series_manual_and_network_device_resources(
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -763,7 +683,8 @@ mod tests {
             .execute(&pool)
             .await?;
 
-        // 1. resolve_many_series with batchable (by-id, by-name) + non-batchable (bad uuid, NUL byte in name)!
+        // 1. Many series at once: by id, by name, and what no row has: an id that is none, and a
+        //    name with a NUL byte. The rest of what such a series names is found all the same.
         let s1 = labels(json!({
             "host.name": "web-01.prod",
             "service.name": "Checkout API",
@@ -778,15 +699,15 @@ mod tests {
         }));
         let many =
             resolve_many_series(&pool, project_id, &[&s1, &s2, &s3, &s_nul], "Metrics").await?;
-        assert_eq!(many.len(), 4);
-        assert!(many[0]
-            .as_ref()
-            .is_some_and(|r| r.ids(ResourceKind::Host).contains(&host_id.to_string())));
-        assert!(many[1]
-            .as_ref()
-            .is_some_and(|r| r.ids(ResourceKind::Service).contains(&svc_id.to_string())));
-        assert!(many[2].is_none());
-        assert!(many[3].is_none());
+        let ids = |kind| many.iter().map(move |one| one.ids(kind).to_vec());
+        let (host, service) = (vec![host_id.to_string()], vec![svc_id.to_string()]);
+        let hosts: Vec<Vec<String>> = ids(ResourceKind::Host).collect();
+        assert_eq!(hosts, [host, vec![], vec![], vec![]]);
+        let services: Vec<Vec<String>> = ids(ResourceKind::Service).collect();
+        assert_eq!(
+            services,
+            [service.clone(), service.clone(), service, vec![]]
+        );
         assert!(resolve_many_series(&pool, project_id, &[], "Metrics")
             .await?
             .is_empty());
