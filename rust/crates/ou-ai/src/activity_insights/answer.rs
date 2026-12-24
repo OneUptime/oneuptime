@@ -467,10 +467,13 @@ pub(super) struct Evidence {
 }
 
 /// A moment as JavaScript's `Date.toISOString` writes it.
-fn iso<S: Serializer>(at: &DateTime<Utc>, serializer: S) -> Result<S::Ok, S::Error> {
+pub(super) fn iso<S: Serializer>(at: &DateTime<Utc>, serializer: S) -> Result<S::Ok, S::Error> {
     serializer.serialize_str(&to_iso_string(*at))
 }
 
-fn iso_if_set<S: Serializer>(at: &Option<DateTime<Utc>>, serializer: S) -> Result<S::Ok, S::Error> {
+pub(super) fn iso_if_set<S: Serializer>(
+    at: &Option<DateTime<Utc>>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
     at.map(to_iso_string).serialize(serializer)
 }

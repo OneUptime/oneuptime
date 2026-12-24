@@ -1,6 +1,7 @@
 //! Consolidated integration tests for `ou-domain-incidents` (#15509).
 
 mod acknowledged_from_page_pg;
+mod ai_activity_pg;
 mod ai_commands_pg;
 mod ai_drafts_pg;
 mod ai_insights_names_pg;
