@@ -141,6 +141,7 @@ pub mod pull_request_notes;
 pub mod read_audience;
 pub mod resource_type;
 pub mod revert_watch;
+mod rollout_undo;
 pub mod round;
 pub mod round_name;
 pub mod round_run;
