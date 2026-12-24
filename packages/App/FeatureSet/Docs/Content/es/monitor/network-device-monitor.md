@@ -891,7 +891,7 @@ Los criterios revisan cada resultado de sondeo y cada trap, y abren incidentes o
 | SNMP Trap Received (Trap OID) | Se cumple cuando llega del dispositivo un trap con el OID indicado. | Lo disparan los traps |
 | SNMP Trap Varbind Value | Los valores que lleva un trap, o una de sus varbinds. | Lo disparan los traps |
 
-En un sondeo sin recorrido, los criterios marcados «No se evalúa» no devuelven veredicto en lugar de uno fallido. Un criterio que abre un incidente cuando el tiempo de respuesta SNMP es demasiado alto no puede dispararse en un dispositivo que solo recibe ping, así que un dispositivo solo con ping vigilado por criterios basados en el recorrido nunca genera falsas alarmas.
+En un sondeo sin recorrido, los criterios marcados «No se evalúa» no devuelven veredicto en lugar de uno fallido. Un criterio que abre un incidente cuando el tiempo de respuesta SNMP es demasiado alto no puede dispararse en un dispositivo que solo recibe ping, así que un dispositivo solo con ping vigilado por criterios basados en el recorrido nunca genera falsas alarmas. Un sondeo que no pudo leer las interfaces o una tabla del dispositivo, o que no obtuvo respuesta por SNMP, tampoco da veredicto sobre ellas: un incidente abierto por una de ellas sigue abierto hasta que un sondeo la vuelve a leer.
 
 Las comprobaciones ICMP leen el ping que cada sondeo ya envía desde la sonda del dispositivo, junto a su recorrido SNMP, así que no necesitan ningún monitor de ping ni actualizar la sonda. Se pueden juzgar sobre un periodo, como las comprobaciones del tiempo de respuesta. Un sondeo de una sonda demasiado antigua para hacer ping no da ningún veredicto sobre ellas.
 

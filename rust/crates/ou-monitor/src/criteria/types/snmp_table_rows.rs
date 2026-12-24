@@ -12,15 +12,19 @@ use serde_json::{Map, Value};
 /// The rows a reason names before it counts the rest.
 const MAX_ROWS_NAMED: usize = 5;
 
-/// The table of a walk with this key. None when the walk did not read it: "no row matches" would
-/// be a claim about a walk that never took place.
-pub(crate) fn walked_table<'a>(walk: Option<&'a Value>, key: &str) -> Option<&'a Value> {
+/// The table of a walk with this key, also one that the walk could not read.
+pub(super) fn table_with_key<'a>(walk: &'a Value, key: &str) -> Option<&'a Value> {
     let key = normalize_table_key(key);
-    let tables = walk?.get("tables")?.as_array()?;
+    let tables = walk.get("tables")?.as_array()?;
     tables
         .iter()
         .find(|table| normalize_table_key(text_of(table, "key")) == key)
-        .filter(|table| text_at(table, "failureCause").is_none())
+}
+
+/// The table of a walk with this key. None when the walk did not read it: "no row matches" would
+/// be a claim about a walk that never took place.
+pub(crate) fn walked_table<'a>(walk: Option<&'a Value>, key: &str) -> Option<&'a Value> {
+    table_with_key(walk?, key).filter(|table| text_at(table, "failureCause").is_none())
 }
 
 /// The column a filter names by its OID or by its name.

@@ -35,7 +35,7 @@ use self::types::{
     device_says_nothing_of, every_series_times, extra_check_on, find_disk_metric,
     interface_matches_scope, interfaces_with_utilization, is_anomaly_filter_type,
     is_metric_backed_monitor_type, is_only_missed, judge_interface_anomaly, monitor_type,
-    normalize_snmp_oid, to_agent_disk_path, unread, walked_table, EVERY_SERIES_TIMES,
+    normalize_snmp_oid, to_agent_disk_path, unread, walked_table, why_not_read, EVERY_SERIES_TIMES,
 };
 use crate::active_hours::is_criteria_active;
 use crate::anomaly::hour_baseline::BaselineWindow;
@@ -1493,7 +1493,9 @@ use async_eval::*;
 pub use async_eval::{judge_step_async, AsyncJudgeContext};
 use over_time::*;
 use per_series::*;
-pub(crate) use per_series::{counts_missing_series_as_zero, RESOURCE_STILL_REPORTS, SILENT_SERIES};
+pub(crate) use per_series::{
+    counts_missing_series_as_zero, sets_a_problem_status, RESOURCE_STILL_REPORTS, SILENT_SERIES,
+};
 use silence::{judge_whether_server_reports, EMAILS, REQUESTS};
 
 #[cfg(test)]
