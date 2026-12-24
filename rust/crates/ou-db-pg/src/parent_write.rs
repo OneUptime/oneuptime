@@ -18,7 +18,7 @@
 //! Root and master admin callers are left alone. A private parent the write does not reach is
 //! refused before this (`PgService::check_private_parent`).
 
-use crate::hooks::UpdateBy;
+use crate::hooks::{CreateBy, UpdateBy};
 use crate::metadata::{find_column, find_relation, find_table, parent_access_rule};
 use crate::metadata::{parent_list_rule, ParentAccessRule, ParentListRule};
 use crate::project_references::{self, refusal_message, resolve_reference_ids};
@@ -172,18 +172,18 @@ fn parents_of_update(named: &[String], held: &[Vec<String>], asked: &[String]) -
 }
 
 impl PgService {
-    /// Node's `CreatePermission.checkParentPermission`, of the parents a create of `table` names
-    /// in `data`. Asked before the hooks (`asked` is `None`), so no hook acts on a parent its
+    /// Node's `CreatePermission.checkParentPermission`, of the parents a create of `table` names.
+    /// Asked before the hooks (`asked` is `None`), so no hook acts on a parent its
     /// caller may not read, and again after them with what the first ask returned: a parent is
     /// looked up then only when a hook named another, and a create that names none is decided. The
     /// parents the create names.
     pub(crate) async fn check_create_parents(
         &self,
         table: &'static PgTableDescriptor,
-        data: &PgRow,
-        props: &InteractionProps,
+        create_by: &CreateBy,
         asked: Option<&[String]>,
     ) -> Result<Vec<String>, DbError> {
+        let CreateBy { data, props, .. } = create_by;
         if props.is_root || props.is_master_admin {
             return Ok(Vec::new());
         }
