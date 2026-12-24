@@ -13,7 +13,7 @@
 {{- $probeExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $val.extraEnv "Root" $) }}
 {{- $probeHpaActive := and (not $val.disableAutoscaler) (eq (include "oneuptime.autoscalingEnabled" (dict "Values" $.Values "Override" $val.autoscaling)) "true") }}
 {{- $probeKedaActive := and (not $val.disableAutoscaler) $.Values.keda.enabled (and $val.keda $val.keda.enabled) }}
-{{- /* Under platform.preset, the preset's in place of the root supervisor's (_security-context.tpl). */}}
+{{- /* Under platform.preset, the preset's in place of the probe's own (_security-context.tpl). */}}
 {{- $probeContainerSecurityContext := ternary (include "oneuptime.securityContext.presetContainer" $ | fromYaml) (deepCopy (default (dict) $.Values.probeContainerSecurityContext)) (ne (include "oneuptime.platformPreset" $) "") }}
 {{- if $.Values.containerSecurityContext }}
 {{- $probeContainerSecurityContext = mergeOverwrite $probeContainerSecurityContext $.Values.containerSecurityContext }}
@@ -91,7 +91,7 @@ spec:
       imagePullSecrets:
         {{- toYaml $.Values.imagePullSecrets | nindent 8 }}
       {{- end }}
-      {{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "Own" $val.podSecurityContext "User" "probe" "Indent" 6) }}
+      {{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "Capabilities" $.Capabilities "Own" $val.podSecurityContext "User" "probe" "Indent" 6) }}
       {{- with $val.serviceAccountName }}
       serviceAccountName: {{ . | quote }}
       {{- end }}

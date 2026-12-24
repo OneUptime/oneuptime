@@ -1234,14 +1234,14 @@ services:
     shm_size: ${GLOBAL_PROBE_1_SHM_SIZE:-512m}
     # As the full install's probe (docker-compose.base.yml): nonroot 65532:65532
     # (synthetic browsers run in browser-runner), with every capability dropped
-    # except NET_RAW for ping/traceroute/packet-capture monitors, and no new
-    # privileges.
+    # except NET_RAW for its pings, traceroutes and packet captures, and
+    # NET_BIND_SERVICE for receivers on ports below 1024.
     cap_drop:
       - ALL
     cap_add:
       - NET_RAW
+      - NET_BIND_SERVICE
     security_opt:
-      - no-new-privileges:true
       - seccomp=./compose.quickstart.seccomp.json
     networks:
       - oneuptime

@@ -8,9 +8,9 @@
  * and it never has the build toolchain its native pieces were built with: a
  * package the walk missed, or a library only the build stage had, would be
  * gone from the image and fail only when the code that needs it runs. So
- * this runs the built image as docker-compose.base.yml runs a probe (root,
- * every capability dropped but the ones it needs, Playwright's seccomp
- * profile, the Chromium sandbox required) and checks:
+ * this runs the built image as docker-compose.base.yml runs a probe (every
+ * capability dropped but the ones it needs, Playwright's seccomp profile, the
+ * Chromium sandbox required), and as the Helm chart does, and checks:
  *
  *   - started with its own command, against a stand-in for the OneUptime
  *     server on this machine, the probe says it is alive with its id and key,
@@ -28,8 +28,11 @@
  *     traceroute, dig and tcpdump), and a packet capture as the dashboard
  *     starts one, with the container's NET_RAW and nothing more;
  *   - and none of the development packages the prune takes away resolves;
- *   - where ports below 1024 are root's, SNMP traps still come in on UDP 162,
- *     and a container without the capability for it reports the closed port.
+ *   - where Linux keeps pings and the ports below 1024 for root, the probe
+ *     pings all the same and takes SNMP traps on UDP 162, and in a container
+ *     without the capabilities for it says what it cannot do and why;
+ *   - what the probe starts to ping, trace a route and capture packets works
+ *     there too, and nothing in the image takes the rights of another user.
  *
  * Needs Docker and the image. The Build workflow builds the probe image on
  * every pull request and runs this suite against it with
@@ -74,9 +77,10 @@ const SECCOMP_PROFILE = path.join(
   "seccomp_profile.json",
 );
 // The capabilities docker-compose.base.yml leaves a probe (checked below).
-// The Rust probe runs as nonroot 65532:65532 and only requires NET_RAW for
-// ping/traceroute/packet-capture monitors (browsers run in browser-runner).
-const CAPABILITIES = ["NET_RAW"];
+// The Rust probe runs as nonroot 65532:65532 and requires NET_RAW for
+// ping/traceroute/packet-capture monitors, and NET_BIND_SERVICE for receivers
+// on ports below 1024 (browsers run in browser-runner).
+const CAPABILITIES = ["NET_BIND_SERVICE", "NET_RAW"];
 
 // How docker-compose.base.yml runs a probe, as `docker run` flags.
 function composeRuntimeFlags() {
@@ -87,13 +91,33 @@ function composeRuntimeFlags() {
       return ["--cap-add", capability];
     }),
     "--security-opt",
-    "no-new-privileges:true",
-    "--security-opt",
     `seccomp=${SECCOMP_PROFILE}`,
     "--shm-size",
     "512m",
     "-e",
     "PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED=true",
+  ];
+}
+
+// How the Helm chart runs one, but for the seccomp profile, which is the
+// container runtime's own.
+function chartRuntimeFlags() {
+  const { allowPrivilegeEscalation, capabilities } = yaml.load(
+    fs.readFileSync(
+      path.join(REPO_ROOT, "HelmChart/Public/oneuptime/values.yaml"),
+      "utf8",
+    ),
+  ).probeContainerSecurityContext;
+  return [
+    ...capabilities.drop.flatMap((capability) => {
+      return ["--cap-drop", capability];
+    }),
+    ...capabilities.add.flatMap((capability) => {
+      return ["--cap-add", capability];
+    }),
+    ...(allowPrivilegeEscalation === false
+      ? ["--security-opt", "no-new-privileges:true"]
+      : []),
   ];
 }
 
@@ -146,10 +170,7 @@ describe("the Build workflow runs these checks, on the probe as Docker Compose r
       });
       expect({ name, securityOpt: probe.security_opt }).toEqual({
         name,
-        securityOpt: [
-          "no-new-privileges:true",
-          "seccomp=./packages/BrowserRunner/seccomp_profile.json",
-        ],
+        securityOpt: ["seccomp=./packages/BrowserRunner/seccomp_profile.json"],
       });
       expect(
         probe.environment.PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED,
@@ -367,12 +388,20 @@ describeRuntime("the probe image, started with its own command", () => {
 });
 
 /*
- * Docker lets everyone open the ports below 1024 of a container with a network
- * of its own. On the host's network, which the dashboard's command for a new
- * probe uses, the host's rule counts: they are root's, and the probe is not.
+ * Docker lets everyone ping from a container with a network of its own, and
+ * open its ports below 1024. On the host's network, which Docker Compose and
+ * the dashboard's command for a new probe use, the host's rules count, and so
+ * does the container runtime's in Kubernetes: these are Linux's own, by which
+ * both are root's, and the probe is not root.
  */
-describeRuntime("the probe image, where ports below 1024 are root's", () => {
-  const ROOTS_PORTS = ["--sysctl", "net.ipv4.ip_unprivileged_port_start=1024"];
+const KEPT_FOR_ROOT = [
+  "--sysctl",
+  "net.ipv4.ping_group_range=1 0",
+  "--sysctl",
+  "net.ipv4.ip_unprivileged_port_start=1024",
+];
+
+describeRuntime("the probe image, where pings and low ports are root's", () => {
   const [{ datagram, value }] = JSON.parse(
     fs.readFileSync(
       path.join(
@@ -408,7 +437,7 @@ describeRuntime("the probe image, where ports below 1024 are root's", () => {
       "-d",
       "--name",
       containerName,
-      ...ROOTS_PORTS,
+      ...KEPT_FOR_ROOT,
       ...flags,
       "-p",
       `127.0.0.1:${trapPort}:162/udp`,
@@ -449,33 +478,56 @@ describeRuntime("the probe image, where ports below 1024 are root's", () => {
     throw new Error(`the probe sent no such ${route}: ${stdout}\n${stderr}`);
   }
 
-  test("it takes SNMP traps on UDP 162", async () => {
-    const trapPort = await startProbe([]);
-    const socket = dgram.createSocket("udp4");
+  // What a heartbeat says of the probe's pings.
+  async function saidOfPings() {
+    const { diagnostics } = await sent("/alive", (body) => {
+      return Boolean(body.diagnostics);
+    });
+    const { icmpCapable, icmpError } = diagnostics;
+    return { icmpCapable, icmpError };
+  }
 
-    try {
-      const { snmpTraps } = await sent(
-        "/probe/snmp-trap/batch",
-        (body) => {
-          return body.snmpTraps?.length > 0;
-        },
+  test.each([
+    ["docker run without flags", []],
+    ["Docker Compose", composeRuntimeFlags()],
+    ["the Helm chart", chartRuntimeFlags()],
+  ])(
+    "as %s runs it, it pings and takes SNMP traps on UDP 162",
+    async (_name, flags) => {
+      const trapPort = await startProbe(flags);
+      const socket = dgram.createSocket("udp4");
+
+      try {
+        const { snmpTraps } = await sent(
+          "/probe/snmp-trap/batch",
+          (body) => {
+            return body.snmpTraps?.length > 0;
+          },
+          () => {
+            socket.send(Buffer.from(datagram, "hex"), trapPort, "127.0.0.1");
+          },
+        );
+        expect(snmpTraps[0].varbinds.at(-1).value).toBe(value);
+      } finally {
+        socket.close();
+      }
+
+      const { snmpTrapReceiver } = await sent(
+        "/probe/snmp-trap/receiver",
         () => {
-          socket.send(Buffer.from(datagram, "hex"), trapPort, "127.0.0.1");
+          return true;
         },
       );
-      expect(snmpTraps[0].varbinds.at(-1).value).toBe(value);
-    } finally {
-      socket.close();
-    }
+      expect(snmpTrapReceiver.port).toBe(162);
+      expect(snmpTrapReceiver.listenError).toBeUndefined();
+      expect(await saidOfPings()).toEqual({
+        icmpCapable: true,
+        icmpError: null,
+      });
+    },
+  );
 
-    const { snmpTrapReceiver } = await sent("/probe/snmp-trap/receiver", () => {
-      return true;
-    });
-    expect(snmpTrapReceiver.port).toBe(162);
-    expect(snmpTrapReceiver.listenError).toBeUndefined();
-  });
-
-  test("without any capability it does its other work, and reports the closed ports", async () => {
+  test("without any capability it does its other work, and says why it does not ping and which ports are closed", async () => {
     await startProbe([
       "--cap-drop",
       "ALL",
@@ -503,10 +555,127 @@ describeRuntime("the probe image, where ports below 1024 are root's", () => {
     await sent("/monitor/list", () => {
       return true;
     });
+    expect(await saidOfPings()).toEqual({
+      icmpCapable: false,
+      icmpError: expect.stringContaining("CAP_NET_RAW"),
+    });
     const { stdout, stderr } = docker(["logs", containerName]);
     expect(`${stdout}${stderr}`).toContain(
       "SNMP trap receiver could not bind UDP port 162 (EACCES).",
     );
+  });
+});
+
+/*
+ * A shell in the place of the probe, started as the image starts the probe,
+ * starts what the probe starts. Started by Docker itself, or by `docker exec`,
+ * a tool has rights that it does not get from the probe.
+ */
+describeRuntime("the probe image, what the probe starts", () => {
+  const TOOLS = {
+    ping: "ping -n -c 1 -W 5 127.0.0.1",
+    fping: "fping -a -q -r 2 127.0.0.1",
+    traceroute: "traceroute -I -n -m 1 127.0.0.1",
+    // With something to capture.
+    tcpdump:
+      "ping -n -c 5 127.0.0.1 >/dev/null & timeout 10 tcpdump -n -i lo -c 1 icmp",
+  };
+  const ALL = Object.keys(TOOLS);
+
+  // The exit codes of the tools, run one after another.
+  function exitCodes(flags, tools) {
+    const inspected = docker([
+      "image",
+      "inspect",
+      "--format",
+      "{{json .Config.Entrypoint}}",
+      IMAGE,
+    ]);
+    expect(inspected.stderr).toBe("");
+    const [first, ...others] = [
+      ...JSON.parse(inspected.stdout).slice(0, -1),
+      "/bin/sh",
+    ];
+    const run = docker(
+      [
+        "run",
+        "--rm",
+        ...KEPT_FOR_ROOT,
+        ...flags,
+        "--entrypoint",
+        first,
+        IMAGE,
+        ...others,
+        "-c",
+        tools
+          .map((tool) => {
+            return `(${TOOLS[tool]}) >&2; echo "${tool} $?"`;
+          })
+          .join("\n"),
+      ],
+      { timeout: 60000 },
+    );
+    const codes = run.stdout.trim().split("\n");
+    const failed = codes.some((code) => {
+      return !code.endsWith(" 0");
+    });
+    return { codes, said: failed ? run.stderr : "" };
+  }
+
+  test.each([
+    ["docker run without flags", [], ALL],
+    ["Docker Compose", composeRuntimeFlags(), ALL],
+    ["the Helm chart", chartRuntimeFlags(), ALL],
+    // Docker 26 and later: older ones give a probe with these flags no rights.
+    [
+      "a Docker Compose file of an earlier release",
+      [
+        "--cap-drop",
+        "ALL",
+        "--cap-add",
+        "NET_RAW",
+        "--security-opt",
+        "no-new-privileges:true",
+      ],
+      ALL,
+    ],
+    // platform.preset: no capability, and both settings open in the pod.
+    [
+      "the Helm chart with a preset",
+      [
+        "--cap-drop",
+        "ALL",
+        "--security-opt",
+        "no-new-privileges:true",
+        "--sysctl",
+        "net.ipv4.ping_group_range=0 2147483647",
+      ],
+      ["ping", "traceroute"],
+    ],
+  ])("as %s runs it, they work", (_name, flags, tools) => {
+    expect(exitCodes(flags, tools)).toEqual({
+      codes: tools.map((tool) => {
+        return `${tool} 0`;
+      }),
+      said: "",
+    });
+  });
+
+  test("nothing in the image takes the rights of another user or group", () => {
+    const found = docker([
+      "run",
+      "--rm",
+      "--user",
+      "0",
+      "--entrypoint",
+      "find",
+      IMAGE,
+      ..."/ -xdev -type f -perm /6000".split(" "),
+    ]);
+    expect({ status: found.status, files: found.stdout }).toEqual({
+      status: 0,
+      files: "",
+    });
   });
 });
 

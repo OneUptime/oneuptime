@@ -51,13 +51,12 @@ Die Person, die die Sonde betreibt, schaltet Mitschnitte dort ein, wo die Sonde 
 | Host-Netzwerk | Lässt die Sonde die eigenen Schnittstellen des Hosts und einen gespiegelten Port sehen. Ohne Host-Netzwerk sieht die Sonde nur das Netzwerk ihres Containers. |
 | Die Capability `NET_RAW` | Erlaubt tcpdump den Mitschnitt. Docker gewährt sie standardmäßig. Der Pod-Security-Standard „restricted“ von Kubernetes entfernt sie, also fügen Sie sie hinzu. |
 
-The official probe image runs as a non-root user (`65532`), whose effective capability set stays empty even when `NET_RAW` is granted. Run a probe that captures as root (`--user root` in Docker, `user: root` in Docker Compose, `securityContext.runAsUser: 0` in Kubernetes) so `tcpdump` inherits `NET_RAW`.
+The official probe image runs as a user other than root (`65532`) and hands `NET_RAW` on to `tcpdump`, so the container needs no root. With a Docker release before 26, leave out `no-new-privileges`: it keeps the capability from any user but root.
 
 :::tabs
 @tab Docker
 ```bash
 docker run --name oneuptime-probe --network host --restart unless-stopped \
-  --user root \
   --cap-add NET_RAW \
   -e PROBE_KEY=<probe-key> \
   -e PROBE_ID=<probe-id> \
@@ -72,7 +71,6 @@ services:
     image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
     container_name: oneuptime-probe
     network_mode: host
-    user: root
     cap_add:
       - NET_RAW
     environment:
@@ -103,7 +101,6 @@ spec:
         - name: oneuptime-probe
           image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
           securityContext:
-            runAsUser: 0
             capabilities:
               add: ["NET_RAW"]
           env:
@@ -215,7 +212,7 @@ Die Sonde läuft ohne `PROBE_PACKET_CAPTURE_ENABLED=true`. Starten Sie sie mit d
 :::details "The probe is not allowed to capture packets on eth0"
 tcpdump konnte die Schnittstelle nicht öffnen. Geben Sie dem Container der Sonde die Capability `NET_RAW`: `--cap-add NET_RAW` mit Docker, `cap_add` mit Docker Compose, `securityContext.capabilities.add` mit Kubernetes.
 
-If the probe runs as the official image's default non-root user (`65532`), `NET_RAW` alone does not reach `tcpdump`'s effective capabilities: run the container as root too (`--user root` with Docker, `user: root` with Docker Compose, `securityContext.runAsUser: 0` with Kubernetes).
+If the container has the capability and the capture still fails, the capability does not reach the probe: its image is older than release 18.8, or `no-new-privileges` keeps it out with a Docker release before 26. Update the image and leave out `no-new-privileges`, or run the container as root too (`--user root` with Docker, `user: root` with Docker Compose, `securityContext.runAsUser: 0` with Kubernetes).
 :::
 
 :::details "The interface does not exist on the probe"

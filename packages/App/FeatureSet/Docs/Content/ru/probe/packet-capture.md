@@ -51,13 +51,12 @@ sequenceDiagram
 | Сеть хоста | Позволяет зонду видеть собственные интерфейсы хоста и зеркальный порт. Без неё зонд видит только сеть своего контейнера. |
 | Возможность `NET_RAW` | Позволяет tcpdump захватывать пакеты. Docker выдаёт её по умолчанию. Стандарт Pod Security «restricted» в Kubernetes её убирает, поэтому добавьте её. |
 
-The official probe image runs as a non-root user (`65532`), whose effective capability set stays empty even when `NET_RAW` is granted. Run a probe that captures as root (`--user root` in Docker, `user: root` in Docker Compose, `securityContext.runAsUser: 0` in Kubernetes) so `tcpdump` inherits `NET_RAW`.
+The official probe image runs as a user other than root (`65532`) and hands `NET_RAW` on to `tcpdump`, so the container needs no root. With a Docker release before 26, leave out `no-new-privileges`: it keeps the capability from any user but root.
 
 :::tabs
 @tab Docker
 ```bash
 docker run --name oneuptime-probe --network host --restart unless-stopped \
-  --user root \
   --cap-add NET_RAW \
   -e PROBE_KEY=<probe-key> \
   -e PROBE_ID=<probe-id> \
@@ -72,7 +71,6 @@ services:
     image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
     container_name: oneuptime-probe
     network_mode: host
-    user: root
     cap_add:
       - NET_RAW
     environment:
@@ -103,7 +101,6 @@ spec:
         - name: oneuptime-probe
           image: oneuptime/probe:{{PROBE_IMAGE_TAG}}
           securityContext:
-            runAsUser: 0
             capabilities:
               add: ["NET_RAW"]
           env:
@@ -215,7 +212,7 @@ spec:
 :::details "The probe is not allowed to capture packets on eth0"
 tcpdump не смог открыть интерфейс. Дайте контейнеру зонда возможность `NET_RAW`: `--cap-add NET_RAW` в Docker, `cap_add` в Docker Compose, `securityContext.capabilities.add` в Kubernetes.
 
-If the probe runs as the official image's default non-root user (`65532`), `NET_RAW` alone does not reach `tcpdump`'s effective capabilities: run the container as root too (`--user root` with Docker, `user: root` with Docker Compose, `securityContext.runAsUser: 0` with Kubernetes).
+If the container has the capability and the capture still fails, the capability does not reach the probe: its image is older than release 18.8, or `no-new-privileges` keeps it out with a Docker release before 26. Update the image and leave out `no-new-privileges`, or run the container as root too (`--user root` with Docker, `user: root` with Docker Compose, `securityContext.runAsUser: 0` with Kubernetes).
 :::
 
 :::details "The interface does not exist on the probe"
