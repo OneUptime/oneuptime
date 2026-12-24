@@ -167,7 +167,7 @@ impl Kind {
         }
     }
 
-    const fn is_of_alerts(self) -> bool {
+    pub(crate) const fn is_of_alerts(self) -> bool {
         matches!(self, Self::Alert | Self::AlertEpisode)
     }
 
@@ -216,6 +216,23 @@ impl Kind {
     }
 
     /// The project's severities of this kind of record.
+    /// The kind of episode its records are put in.
+    pub(crate) const fn episode(self) -> Self {
+        match self {
+            Self::Incident | Self::IncidentEpisode => Self::IncidentEpisode,
+            Self::Alert | Self::AlertEpisode => Self::AlertEpisode,
+        }
+    }
+
+    /// The table that says which episodes a record of its kind is in, and the column that names
+    /// the record.
+    pub(crate) const fn membership(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Incident | Self::IncidentEpisode => ("IncidentEpisodeMember", "incidentId"),
+            Self::Alert | Self::AlertEpisode => ("AlertEpisodeMember", "alertId"),
+        }
+    }
+
     pub(crate) const fn severity(self, severity: Severity) -> Uuid {
         let base = if self.is_of_alerts() {
             0x4444_4444_4444_4444_8444_4444_4444_4410
@@ -672,6 +689,7 @@ impl OnCallWorld {
         };
         let starter = Arc::new(RunStarter::new(
             pool.clone(),
+            Arc::clone(&service),
             Arc::clone(&cache) as Arc<dyn CacheBackend>,
             Arc::clone(&store),
             Arc::clone(&pager) as Arc<dyn NotificationDispatcher>,
@@ -1146,26 +1164,25 @@ impl OnCallWorld {
         .await
     }
 
-    /// Opens an episode of `member`, an incident or an alert, that names `policies`.
+    /// Opens an episode of `records`, incidents or alerts, that names `policies`.
     pub(crate) async fn open_episode_of(
         &self,
         member: Kind,
-        record: Uuid,
+        records: &[Uuid],
         policies: &[Uuid],
     ) -> TestResult<Uuid> {
-        let (kind, table, record_column) = if member.is_of_alerts() {
-            (Kind::AlertEpisode, "AlertEpisodeMember", "alertId")
-        } else {
-            (Kind::IncidentEpisode, "IncidentEpisodeMember", "incidentId")
-        };
+        let (table, record_column) = member.membership();
+        let kind = member.episode();
         let episode = self.open(kind, Severity::Critical, policies).await?;
         let (_, episode_column, _) = kind.state_timeline();
-        let row = json!({
-            "projectId": PROJECT,
-            episode_column: episode,
-            record_column: record,
-        });
-        self.create_row(table, row).await?;
+        for record in records {
+            let row = json!({
+                "projectId": PROJECT,
+                episode_column: episode,
+                record_column: record,
+            });
+            self.create_row(table, row).await?;
+        }
         Ok(episode)
     }
 
