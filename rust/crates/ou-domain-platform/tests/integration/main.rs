@@ -98,6 +98,7 @@ mod slack_settings;
 mod slo_engine;
 mod slo_evaluation_outputs;
 mod slo_recommended_policy_pg;
+mod slo_sweep_pg;
 mod status_page_address;
 mod status_page_badge;
 mod status_page_contents;
