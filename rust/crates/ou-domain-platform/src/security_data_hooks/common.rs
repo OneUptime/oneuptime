@@ -277,14 +277,10 @@ pub(crate) fn holds_any_of(props: &InteractionProps, project_id: &str, accepted:
 
 /// A job for Node's worker queue, as Node's `Queue.addJob(QueueName.Worker, ...)` queues it and
 /// the Rust worker reads it (`WorkerRuntime::enqueue_named_job`'s envelope): `name` with `data`,
-/// due after `delay`, and - Node's `deduplication.id` - never queued twice while one with the
-/// same key waits or runs.
-pub fn worker_job(
-    name: &str,
-    data: Value,
-    delay: Duration,
-    deduplication: Option<String>,
-) -> EnqueueJob {
+/// due after `delay`. Of one `key` one job waits at most and one runs at a time: asked for while
+/// it waits, it adds nothing; asked for while it runs, it runs once more after that, for the one
+/// that runs has read already how things were (`deduplication: { id, keepLastIfActive: true }`).
+pub fn worker_job(name: &str, data: Value, delay: Duration, key: Option<String>) -> EnqueueJob {
     let due_at = chrono::Duration::from_std(delay)
         .ok()
         .and_then(|delay| Utc::now().checked_add_signed(delay))
@@ -300,7 +296,7 @@ pub fn worker_job(
     );
     job.max_attempts = QueueName::Worker.policy().retry.max_attempts;
     job.delay = delay;
-    job.idempotency_key = deduplication;
+    job.waiting_dedup_key = key;
     job
 }
 
@@ -471,7 +467,8 @@ mod tests {
             .and_then(|due| DateTime::parse_from_rfc3339(due).ok())
             .is_some());
         assert_eq!(job.delay, Duration::from_secs(5));
-        assert_eq!(job.idempotency_key.as_deref(), Some("some-job"));
+        assert_eq!(job.waiting_dedup_key.as_deref(), Some("some-job"));
+        assert_eq!(job.idempotency_key, None);
         assert_eq!(
             job.max_attempts,
             QueueName::Worker.policy().retry.max_attempts

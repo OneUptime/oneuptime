@@ -3,8 +3,12 @@
 //! when its check passes, and a person's verdicts are kept.
 
 use crate::support::{at, texts, Harness, TestResult};
+use ou_db_pg::{find_table, InteractionProps};
 use ou_domain_platform::data_security::evaluator::{evaluate_project, EvaluationResult};
+use ou_domain_platform::data_security::jobs::queue_evaluation;
+use ou_jobs::PgJobQueue;
 use serde_json::{json, Value};
+use std::time::Duration;
 use uuid::Uuid;
 
 const ISSUES: &str = r#"SELECT "checkId", "title", "severity", "status", "resolution", "riskScore",
@@ -298,6 +302,54 @@ async fn a_check_turned_off_resolves_its_issue_and_checks_turned_off_leave_every
     let off = evaluate_project(&h.deps, h.project, at("2026-12-17T10:00:00Z")).await?;
     assert_eq!(off, EvaluationResult::default());
     assert_eq!(h.read(ISSUES).await?, issues);
+    Ok(())
+}
+
+/// The run that judges the project has read its checks when somebody turns one off, so the project
+/// is judged once more when that run has ended.
+#[tokio::test]
+async fn a_check_turned_off_while_the_project_is_judged_is_taken_up_right_after() -> TestResult {
+    let Some(h) = Harness::start().await? else {
+        return Ok(());
+    };
+    bucket(&h).await?;
+    evaluate_project(&h.deps, h.project, at("2026-12-17T08:00:00Z")).await?;
+    let queue = PgJobQueue::new(h.pool.clone());
+    let next = async || {
+        queue
+            .claim_next("Worker", "a-worker", Duration::from_secs(600))
+            .await
+    };
+
+    queue_evaluation(&h.pool, h.project).await;
+    let running = next().await?.ok_or("nothing judges the project")?;
+    let check_setting = json!({
+        "projectId": h.project,
+        "checkId": "public-read",
+        "isEnabled": false,
+    });
+    h.deps
+        .service
+        .create(
+            find_table("DataSecurityCheckSetting").ok_or("no such table")?,
+            check_setting.as_object().cloned().ok_or("not an object")?,
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+    assert!(next().await?.is_none(), "two at a time");
+    assert!(queue.ack(running.id, "a-worker").await?);
+
+    let after = next().await?.ok_or("nothing takes the change up")?;
+    assert_eq!(after.payload["jobName"], running.payload["jobName"]);
+    let name = after.payload["jobName"].as_str().ok_or("no name")?;
+    h.job(name, after.payload["data"].clone()).await?;
+    let issues = h.read(ISSUES).await?;
+    let public = issue(&issues, "public-read")?;
+    assert_eq!(
+        (&public["status"], &public["resolution"]),
+        (&json!("Resolved"), &json!("NoLongerChecked"))
+    );
     Ok(())
 }
 

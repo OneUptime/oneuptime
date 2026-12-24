@@ -176,8 +176,9 @@ impl SecurityConnections {
             RUN_JOB,
             json!({ "runId": run_id.to_string() }),
             StdDuration::ZERO,
-            Some(format!("{RUN_JOB}:{run_id}")),
+            None,
         );
+        job.idempotency_key = Some(format!("{RUN_JOB}:{run_id}"));
         job.max_attempts = RUN_JOB_ATTEMPTS;
         if let Err(error) = PgJobQueue::new(self.deps.pool.clone()).enqueue(&job).await {
             tracing::error!(%run_id, error = %error, "Security event connections: a run's job could not be queued");

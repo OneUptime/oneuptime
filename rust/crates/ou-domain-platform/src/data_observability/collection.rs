@@ -36,6 +36,7 @@ use crate::data_observability::table_health::{
 use crate::data_observability::table_health_ingest::{
     record_failure, record_snapshot, IngestContext, TableHealthIngestResult, WatchedTableRoom,
 };
+use crate::security_data_hooks::common::worker_job;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use hickory_resolver::Resolver;
@@ -48,7 +49,6 @@ use ou_http_kit::egress::{check_address, ip_literal};
 use ou_http_kit::SsrfPolicy;
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_security_connectors::ConnectorTransport;
-use ou_workers::queues::QueueName;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::collections::BTreeMap;
@@ -159,24 +159,18 @@ pub async fn claim_due_stores(
 /// The job that collects `store`, deduplicated by the store, keeping the latest asked for
 /// (`queueTableHealthCollection`).
 pub fn collect_store_job(store: &DueStoreCollection) -> EnqueueJob {
-    let mut job = EnqueueJob::new(
-        QueueName::Worker.as_str(),
+    worker_job(
+        COLLECT_STORE_JOB,
         json!({
-            "jobName": COLLECT_STORE_JOB,
-            "isScheduledRun": false,
-            "dueAt": Utc::now().to_rfc3339(),
-            "data": {
-                "projectId": store.project_id.to_string(),
-                "dataStoreId": store.data_store_id.to_string(),
-            },
+            "projectId": store.project_id.to_string(),
+            "dataStoreId": store.data_store_id.to_string(),
         }),
-    );
-    job.max_attempts = QueueName::Worker.policy().retry.max_attempts;
-    job.idempotency_key = Some(format!(
-        "data-observability-collect-{}",
-        store.data_store_id
-    ));
-    job
+        std::time::Duration::ZERO,
+        Some(format!(
+            "data-observability-collect-{}",
+            store.data_store_id
+        )),
+    )
 }
 
 /// `queueTableHealthCollectionForEach`: each due store's collection; how many the queue took.
