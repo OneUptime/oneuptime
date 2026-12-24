@@ -713,7 +713,7 @@ async fn start_fake_cloud() -> Result<(Arc<FakeCloud>, String), AnyError> {
 // ---------------------------------------------------------------------------------------
 
 #[derive(Debug, Default)]
-struct Outbox(Mutex<Vec<EmailMessage>>);
+pub(super) struct Outbox(pub(super) Mutex<Vec<EmailMessage>>);
 
 #[derive(Debug)]
 struct Keeping(Arc<Outbox>);
@@ -768,6 +768,37 @@ fn service_of(pool: &PgPool) -> Arc<PgService> {
     ))
 }
 
+/// A mail service whose emails land in the outbox.
+pub(super) async fn mail_kept(pool: &PgPool) -> Result<(Arc<Outbox>, MailService), AnyError> {
+    sqlx::query(
+        r#"INSERT INTO "GlobalConfig" ("_id", "createdAt", "updatedAt", "version",
+               "emailServerType", "smtpHost", "smtpPort", "smtpFromEmail", "smtpFromName")
+           VALUES ($1, NOW(), NOW(), 1, 'Custom SMTP', 'smtp.example.com', 587,
+                   'alerts@example.com', 'OneUptime')
+           ON CONFLICT ("_id") DO UPDATE SET
+               "emailServerType" = EXCLUDED."emailServerType", "smtpHost" = EXCLUDED."smtpHost",
+               "smtpPort" = EXCLUDED."smtpPort", "smtpFromEmail" = EXCLUDED."smtpFromEmail",
+               "smtpFromName" = EXCLUDED."smtpFromName""#,
+    )
+    .bind(Uuid::nil())
+    .execute(pool)
+    .await?;
+    let outbox = Arc::new(Outbox::default());
+    let mail = MailService::new(
+        Arc::new(PgEmailStore::new(service_of(pool))),
+        Arc::new(Keeping(Arc::clone(&outbox))),
+        ServerEmailEnvironmentReading::default(),
+        EmailRenderSettings {
+            branding: None,
+            is_billing_enabled: false,
+            server_support_email: None,
+            year: None,
+        },
+        "https://oneuptime.example.com/admin".to_string(),
+    );
+    Ok((outbox, mail))
+}
+
 async fn world(pool: PgPool) -> Result<World, AnyError> {
     let (fake, base) = start_fake_cloud().await?;
     let project_id = Uuid::new_v4();
@@ -789,32 +820,7 @@ async fn world(pool: PgPool) -> Result<World, AnyError> {
     .bind(format!("usr-{}", owner_id.simple()))
     .execute(&pool)
     .await?;
-    sqlx::query(
-        r#"INSERT INTO "GlobalConfig" ("_id", "createdAt", "updatedAt", "version",
-               "emailServerType", "smtpHost", "smtpPort", "smtpFromEmail", "smtpFromName")
-           VALUES ($1, NOW(), NOW(), 1, 'Custom SMTP', 'smtp.example.com', 587,
-                   'alerts@example.com', 'OneUptime')
-           ON CONFLICT ("_id") DO UPDATE SET
-               "emailServerType" = EXCLUDED."emailServerType", "smtpHost" = EXCLUDED."smtpHost",
-               "smtpPort" = EXCLUDED."smtpPort", "smtpFromEmail" = EXCLUDED."smtpFromEmail",
-               "smtpFromName" = EXCLUDED."smtpFromName""#,
-    )
-    .bind(Uuid::nil())
-    .execute(&pool)
-    .await?;
-    let outbox = Arc::new(Outbox::default());
-    let mail = MailService::new(
-        Arc::new(PgEmailStore::new(service_of(&pool))),
-        Arc::new(Keeping(Arc::clone(&outbox))),
-        ServerEmailEnvironmentReading::default(),
-        EmailRenderSettings {
-            branding: None,
-            is_billing_enabled: false,
-            server_support_email: None,
-            year: None,
-        },
-        "https://oneuptime.example.com/admin".to_string(),
-    );
+    let (outbox, mail) = mail_kept(&pool).await?;
     let clouds = Clouds::local(
         &base,
         AwsKeys {

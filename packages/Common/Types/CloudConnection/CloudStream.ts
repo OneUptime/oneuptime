@@ -190,10 +190,12 @@ export const GOOGLE_OIDC_CERTS_URL: string =
   "https://www.googleapis.com/oauth2/v3/certs";
 
 /*
- * AZURE EVENT HUBS, READ. Each read of a connection's event hubs takes at
- * most CLOUD_STREAM_EVENT_HUB_MAX_BYTES_PER_READ of events, all its event
- * hubs together, CLOUD_STREAM_EVENT_HUB_MAX_FETCH_BYTES at a time; what is
- * left is read the minute after, and Event Hubs keeps it until then.
+ * AZURE EVENT HUBS, READ. Each read of a connection's event hubs takes a
+ * few of them at once, and of each at most
+ * CLOUD_STREAM_EVENT_HUB_MAX_BYTES_PER_READ of events,
+ * CLOUD_STREAM_EVENT_HUB_MAX_FETCH_BYTES at a time. While one holds more,
+ * the next read follows at once. An event hub lets go of its events after a
+ * while: the connection says when it is behind (CloudStreamSummary).
  */
 export const CLOUD_STREAM_EVENT_HUB_READ_INTERVAL_MS: number = 60 * 1000;
 export const CLOUD_STREAM_EVENT_HUB_MAX_BYTES_PER_READ: number =
@@ -448,6 +450,21 @@ export interface CloudStreamRefusal {
   reason: CloudStreamRefusalReason;
 }
 
+// An Azure region whose event hub holds events that were not read yet.
+export interface CloudStreamBehind {
+  region: string;
+  // When the oldest of them came.
+  since: string;
+}
+
+// Events an Azure region's event hub let go of before they were read.
+export interface CloudStreamLoss {
+  region: string;
+  events: number;
+  // When a read last found some gone.
+  lastAt: string;
+}
+
 /*
  * What a connection's streams delivered (CloudConnection.streamSummary).
  * Written by the ingest endpoint, at most once a minute for each server it
@@ -465,6 +482,10 @@ export interface CloudStreamSummary {
   metricSources: Array<CloudStreamMetricSource>;
   logSources: Array<CloudStreamLogSource>;
   lastRefusal?: CloudStreamRefusal | undefined;
+  // Azure: the regions a read left events in, as the newest read says it.
+  behind?: Array<CloudStreamBehind> | undefined;
+  // Azure: what was lost, by region, for a week after the last loss there.
+  lost?: Array<CloudStreamLoss> | undefined;
 }
 
 function readTime(value: JSONValue | undefined): string | undefined {
@@ -631,6 +652,43 @@ export function readCloudStreamSummary(value: unknown): CloudStreamSummary {
     }
   }
 
+  const behind: Array<CloudStreamBehind> = [];
+
+  for (const item of readObjects(stored["behind"])) {
+    const region: string = readName(item["region"]);
+    const since: string | undefined = readTime(item["since"]);
+
+    if (region && since && behind.length < CLOUD_STREAM_MAX_SOURCES) {
+      behind.push({ region, since });
+    }
+  }
+
+  if (behind.length > 0) {
+    summary.behind = behind;
+  }
+
+  const lost: Array<CloudStreamLoss> = [];
+
+  for (const item of readObjects(stored["lost"])) {
+    const region: string = readName(item["region"]);
+    const lastAt: string | undefined = readTime(item["lastAt"]);
+    const events: number = Number(item["events"]);
+
+    if (
+      region &&
+      lastAt &&
+      events > 0 &&
+      Number.isFinite(events) &&
+      lost.length < CLOUD_STREAM_MAX_SOURCES
+    ) {
+      lost.push({ region, events, lastAt });
+    }
+  }
+
+  if (lost.length > 0) {
+    summary.lost = lost;
+  }
+
   return summary;
 }
 
@@ -710,9 +768,10 @@ function mergeSources<
  * The summary after what one server saw (`seen`) is added to what is
  * stored: each account and Region once, at its newest time, with every
  * namespace and log group either saw - the newest first - and the newer of
- * the two refusals. Sources not seen for a week are dropped. Merging the
- * same sighting twice changes nothing, so a server that writes what it saw
- * again a minute later never counts anything twice.
+ * the two refusals. What is behind or was lost is what was seen, where that
+ * says it. Sources and losses a week old are dropped. Merging the same
+ * sighting twice changes nothing, so a server that writes what it saw again
+ * a minute later never counts anything twice.
  */
 export function mergeCloudStreamSummary(data: {
   stored: CloudStreamSummary;
@@ -740,6 +799,13 @@ export function mergeCloudStreamSummary(data: {
       return Date.parse(b.at) - Date.parse(a.at);
     },
   )[0];
+
+  const behind: Array<CloudStreamBehind> =
+    data.seen.behind || data.stored.behind || [];
+  const lost: Array<CloudStreamLoss> = getCloudStreamLosses({
+    summary: data.seen.lost ? data.seen : data.stored,
+    now: data.now,
+  });
 
   return {
     ...(lastDeliveryAt ? { lastDeliveryAt } : {}),
@@ -819,7 +885,41 @@ export function mergeCloudStreamSummary(data: {
       },
     }),
     ...(lastRefusal ? { lastRefusal } : {}),
+    ...(behind.length > 0 ? { behind } : {}),
+    ...(lost.length > 0 ? { lost } : {}),
   };
+}
+
+// What an Azure connection's event hubs let go of unread in the last week.
+export function getCloudStreamLosses(data: {
+  summary: CloudStreamSummary;
+  now: Date;
+}): Array<CloudStreamLoss> {
+  const oldest: number = data.now.getTime() - CLOUD_STREAM_SOURCE_RETENTION_MS;
+
+  return (data.summary.lost || []).filter((loss: CloudStreamLoss): boolean => {
+    return Date.parse(loss.lastAt) >= oldest;
+  });
+}
+
+/*
+ * The regions whose events wait to be read for longer than
+ * CLOUD_STREAM_BEHIND_AFTER_MS. A busy event hub always holds the events of
+ * the last seconds.
+ */
+export const CLOUD_STREAM_BEHIND_AFTER_MS: number = 10 * 60 * 1000;
+
+export function getCloudStreamBehind(data: {
+  summary: CloudStreamSummary;
+  now: Date;
+}): Array<CloudStreamBehind> {
+  const latest: number = data.now.getTime() - CLOUD_STREAM_BEHIND_AFTER_MS;
+
+  return (data.summary.behind || []).filter(
+    (region: CloudStreamBehind): boolean => {
+      return Date.parse(region.since) <= latest;
+    },
+  );
 }
 
 // "<account>|<region>|<namespace>", lower case: one streamed namespace.
@@ -872,6 +972,8 @@ export function getStreamedMetricKeys(data: {
  *   waiting    a key, and nothing delivered with any key yet;
  *   refused    the newest delivery was refused (why: lastRefusal) - for
  *              Azure, the newest read of its event hubs failed;
+ *   behind     Azure: event hubs hold events that wait to be read for some
+ *              time (getCloudStreamBehind);
  *   receiving  a delivery in the last CLOUD_STREAM_ACTIVE_WINDOW_MS;
  *   quiet      deliveries came, but none lately.
  *
@@ -881,6 +983,7 @@ export type CloudStreamState =
   | "off"
   | "waiting"
   | "refused"
+  | "behind"
   | "receiving"
   | "quiet";
 
@@ -910,6 +1013,10 @@ export function getCloudStreamState(data: {
     data.now.getTime() - lastRefusal <= CLOUD_STREAM_ACTIVE_WINDOW_MS
   ) {
     return "refused";
+  }
+
+  if (getCloudStreamBehind(data).length > 0) {
+    return "behind";
   }
 
   if (!Number.isFinite(lastDelivery)) {

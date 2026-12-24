@@ -10,11 +10,14 @@ import {
   CLOUD_STREAM_PREVIOUS_KEY_GRACE_MS,
   CLOUD_STREAM_SOURCE_RETENTION_MS,
   CLOUD_STREAM_URL_PREFIX,
+  CloudStreamBehind,
   CloudStreamKeyHashes,
+  CloudStreamLoss,
   CloudStreamRefusalReason,
   CloudStreamSummary,
   buildCloudStreamKey,
   canFirehoseDeliverTo,
+  getCloudStreamBehind,
   getCloudStreamEndpoints,
   getCloudStreamState,
   getLiveCloudStreamKeyHashes,
@@ -202,6 +205,34 @@ describe("reading a stored summary", () => {
         lastRefusal: { at: minutesAgo(1), reason: "because" },
       }).lastRefusal,
     ).toBeUndefined();
+  });
+
+  test("keeps what an Azure connection is behind in and what it lost, where each says a region and a time", () => {
+    const behind: CloudStreamBehind = {
+      region: "westeurope",
+      since: minutesAgo(45),
+    };
+    const lost: CloudStreamLoss = {
+      region: "eastus",
+      events: 12,
+      lastAt: minutesAgo(5),
+    };
+    const read: CloudStreamSummary = readCloudStreamSummary({
+      behind: [behind, { region: "", since: minutesAgo(1) }, { region: "x" }],
+      lost: [
+        lost,
+        { region: "westus", events: 0, lastAt: minutesAgo(1) },
+        { region: "westus", events: "some", lastAt: minutesAgo(1) },
+        { region: "westus", events: 3, lastAt: "never" },
+      ],
+    });
+
+    expect(read.behind).toEqual([behind]);
+    expect(read.lost).toEqual([lost]);
+    expect(readCloudStreamSummary({ behind: [], lost: "no" })).toEqual({
+      metricSources: [],
+      logSources: [],
+    });
   });
 
   test("bounds every list, however much is stored", () => {
@@ -611,6 +642,72 @@ describe("the namespaces a connection's reads leave to its streams", () => {
         now: new Date(NOW.getTime() + CLOUD_STREAM_ACTIVE_WINDOW_MS),
       }).size,
     ).toBe(0);
+  });
+});
+
+describe("how far behind an Azure connection's event hubs are read", () => {
+  const behind: Array<CloudStreamBehind> = [
+    { region: "westeurope", since: minutesAgo(45) },
+    { region: "westus", since: minutesAgo(9) },
+  ];
+  const lost: Array<CloudStreamLoss> = [
+    { region: "eastus", events: 12, lastAt: minutesAgo(60 * 24 * 6) },
+    { region: "westus", events: 3, lastAt: minutesAgo(60 * 24 * 8) },
+  ];
+
+  test("is said once events wait for ten minutes, unless the newest read failed", () => {
+    const events: Partial<CloudStreamSummary> = {
+      lastDeliveryAt: minutesAgo(1),
+      behind,
+    };
+
+    expect(
+      getCloudStreamBehind({ summary: summary(events), now: NOW }),
+    ).toEqual([behind[0]]);
+    expect(
+      getCloudStreamState({ hasKey: true, summary: summary(events), now: NOW }),
+    ).toBe("behind");
+    expect(
+      getCloudStreamState({
+        hasKey: true,
+        summary: summary({ ...events, behind: [behind[1]!] }),
+        now: NOW,
+      }),
+    ).toBe("receiving");
+    expect(
+      getCloudStreamState({
+        hasKey: true,
+        summary: summary({
+          ...events,
+          lastDeliveryAt: minutesAgo(3),
+          lastRefusal: {
+            at: minutesAgo(2),
+            reason: CloudStreamRefusalReason.Unreachable,
+          },
+        }),
+        now: NOW,
+      }),
+    ).toBe("refused");
+  });
+
+  test("stays as it was until a read says otherwise, and a loss is said for a week", () => {
+    const kept: CloudStreamSummary = mergeCloudStreamSummary({
+      stored: summary({ behind, lost }),
+      seen: summary({ lastReadAt: minutesAgo(1) }),
+      now: NOW,
+    });
+
+    expect(kept.behind).toEqual(behind);
+    expect(kept.lost).toEqual([lost[0]]);
+
+    const readToTheEnd: CloudStreamSummary = mergeCloudStreamSummary({
+      stored: kept,
+      seen: summary({ behind: [], lost: [{ ...lost[0]!, events: 15 }] }),
+      now: NOW,
+    });
+
+    expect(readToTheEnd.behind).toBeUndefined();
+    expect(readToTheEnd.lost).toEqual([{ ...lost[0]!, events: 15 }]);
   });
 });
 

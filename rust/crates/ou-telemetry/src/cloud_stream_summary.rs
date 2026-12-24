@@ -2,7 +2,8 @@
 //! (Node's `Types/CloudConnection/CloudStream.ts` summary and `CloudStreamActivity`): the
 //! sources each delivery came from - an account and a region, with the namespaces of its metrics
 //! and the log groups of its logs, a week at most - when a delivery last came, when an Azure
-//! connection's event hubs were last read, and the last delivery refused and why.
+//! connection's event hubs were last read, which of them are behind and which let go of events
+//! before they were read, and the last delivery refused and why.
 //!
 //! Shared by the ingest, which notes each delivery a stream pushes, and the worker's read of an
 //! Azure connection's event hubs (#14928), which notes each read.
@@ -61,6 +62,25 @@ pub struct CloudStreamRefusalNote {
     pub reason: String,
 }
 
+/// An event hub of an Azure connection that holds events OneUptime has not read yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudStreamBehind {
+    pub region: String,
+    /// The events that came from then on are still to be read.
+    pub since: String,
+}
+
+/// Events an event hub of an Azure connection let go of before OneUptime read them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudStreamLoss {
+    pub region: String,
+    /// How many in the last week, or since the first of them when that is less.
+    pub events: i64,
+    pub last_at: String,
+}
+
 /// `CloudConnection.streamSummary` (`CloudStreamSummary`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -75,6 +95,12 @@ pub struct CloudStreamSummary {
     pub log_sources: Vec<CloudStreamLogSource>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_refusal: Option<CloudStreamRefusalNote>,
+    /// Every event hub that is behind; `None` when nothing is said of it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub behind: Option<Vec<CloudStreamBehind>>,
+    /// What each event hub let go of unread; `None` when nothing is said of it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lost: Option<Vec<CloudStreamLoss>>,
 }
 
 /// A name as kept: trimmed, at most [`CLOUD_STREAM_MAX_NAME_LENGTH`] characters.
@@ -126,8 +152,9 @@ pub fn merge_unique_names(preferred: &[String], existing: &[String], limit: usiz
     out
 }
 
-/// `seen` merged into `stored` (`mergeCloudStreamSummary`): sources a week old or more are
-/// dropped, the newest of each time kept.
+/// `seen` merged into `stored` (`mergeCloudStreamSummary`): sources and losses a week old or more
+/// are dropped, the newest of each time kept. What `seen` says of the event hubs that are behind,
+/// and of what was lost, takes the place of what is stored.
 pub fn merge_stream_summary(
     stored: &CloudStreamSummary,
     seen: &CloudStreamSummary,
@@ -228,6 +255,11 @@ pub fn merge_stream_summary(
         (None, Some(b)) => Some(b.clone()),
         (None, None) => None,
     };
+    let behind = seen.behind.as_ref().or(stored.behind.as_ref()).cloned();
+    let mut lost = seen.lost.as_ref().or(stored.lost.as_ref()).cloned();
+    if let Some(lost) = &mut lost {
+        lost.retain(|loss| is_fresh(&loss.last_at));
+    }
 
     CloudStreamSummary {
         last_delivery_at: newest_iso(
@@ -238,6 +270,8 @@ pub fn merge_stream_summary(
         metric_sources,
         log_sources,
         last_refusal,
+        behind: behind.filter(|behind| !behind.is_empty()),
+        lost: lost.filter(|lost| !lost.is_empty()),
     }
 }
 
@@ -374,6 +408,7 @@ mod tests {
                 at: older.clone(),
                 reason: "older refusal".to_string(),
             }),
+            ..CloudStreamSummary::default()
         };
 
         let seen = CloudStreamSummary {
@@ -415,6 +450,7 @@ mod tests {
                 at: newer.clone(),
                 reason: "newer refusal".to_string(),
             }),
+            ..CloudStreamSummary::default()
         };
 
         let merged = merge_stream_summary(&stored, &seen, now);
@@ -466,6 +502,47 @@ mod tests {
         assert!(merge_stream_summary(&empty, &empty, now)
             .last_refusal
             .is_none());
+    }
+
+    #[test]
+    fn what_is_behind_and_lost_is_said_until_a_read_says_otherwise() {
+        let now = Utc::now();
+        let said = CloudStreamSummary {
+            behind: Some(vec![CloudStreamBehind {
+                region: "westeurope".to_string(),
+                since: (now - ChronoDuration::hours(3)).to_rfc3339(),
+            }]),
+            lost: Some(vec![
+                CloudStreamLoss {
+                    region: "eastus".to_string(),
+                    events: 12,
+                    last_at: (now - ChronoDuration::hours(5)).to_rfc3339(),
+                },
+                CloudStreamLoss {
+                    region: "westus".to_string(),
+                    events: 7,
+                    last_at: (now - ChronoDuration::days(8)).to_rfc3339(),
+                },
+            ]),
+            ..CloudStreamSummary::default()
+        };
+        // A note of something else leaves both; what was lost more than a week ago goes.
+        let merged = merge_stream_summary(&said, &CloudStreamSummary::default(), now);
+        assert_eq!(merged.behind, said.behind);
+        let regions = |summary: &CloudStreamSummary| -> Vec<String> {
+            let lost = summary.lost.iter().flatten();
+            lost.map(|loss| loss.region.clone()).collect()
+        };
+        assert_eq!(regions(&merged), vec!["eastus"]);
+
+        // A read that found nothing left says so, and nothing is kept of it.
+        let read_to_the_end = CloudStreamSummary {
+            behind: Some(Vec::new()),
+            ..CloudStreamSummary::default()
+        };
+        let merged = merge_stream_summary(&merged, &read_to_the_end, now);
+        assert_eq!(merged.behind, None);
+        assert_eq!(regions(&merged), vec!["eastus"]);
     }
 
     #[tokio::test]

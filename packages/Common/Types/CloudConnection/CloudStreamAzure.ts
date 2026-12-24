@@ -50,10 +50,10 @@ import {
  * setting is a command of its own (getAzureCloudStreamEntraCommand), for
  * whoever is one, run once the event hubs are there.
  *
- * OneUptime then reads each event hub a minute at a time
- * (AzureEventHubsStream), from where it last read, and Event Hubs keeps
- * what was not read yet. It gives OneUptime no other access: metrics and
- * logs only flow out, through Azure's own diagnostic settings.
+ * OneUptime then reads the event hubs every minute (AzureEventHubsStream),
+ * from where it last read, and Event Hubs keeps what was not read yet for
+ * AZURE_CLOUD_STREAM_RETENTION_HOURS. It gives OneUptime no other access:
+ * metrics and logs only flow out, through Azure's own diagnostic settings.
  *
  * The command never calls exit (pasted into Cloud Shell, it would close the
  * shell): it is one function that stops at the first step Azure refuses.
@@ -62,6 +62,11 @@ import {
 
 export const AZURE_CLOUD_STREAM_EVENT_HUB: string = "oneuptime";
 export const AZURE_CLOUD_STREAM_PARTITIONS: number = 2;
+/*
+ * How long an event hub keeps its events: what a throughput unit's price
+ * includes. Azure's own default is an hour.
+ */
+export const AZURE_CLOUD_STREAM_RETENTION_HOURS: number = 24;
 export const AZURE_CLOUD_STREAM_SKU: string = "Standard";
 // The role the connection's app is given, on the resource group alone.
 export const AZURE_EVENT_HUBS_DATA_RECEIVER_ROLE: string =
@@ -630,6 +635,8 @@ export function getAzureCloudStreamCommand(data: {
       ' --output none || { echo "$REGION: the Event Hubs namespace could not be made, so its resources are left out."; continue; }',
     '    az eventhubs eventhub show --subscription "$HOST" --resource-group "$GROUP" --namespace-name "$PREFIX$REGION" --name "$HUB" --output none 2> /dev/null || az eventhubs eventhub create --subscription "$HOST" --resource-group "$GROUP" --namespace-name "$PREFIX$REGION" --name "$HUB" --partition-count ' +
       AZURE_CLOUD_STREAM_PARTITIONS +
+      " --cleanup-policy Delete --retention-time " +
+      AZURE_CLOUD_STREAM_RETENTION_HOURS +
       ' --output none || { echo "$REGION: the event hub could not be made, so its resources are left out."; continue; }',
     '    echo "$REGION: event hub ready."',
     "  done",
