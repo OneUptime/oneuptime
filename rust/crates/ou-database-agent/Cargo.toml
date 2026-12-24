@@ -12,16 +12,26 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# The connection strings people save, which the server and the probe read, and OpenSSL (ou-tls)
+# for the connections they ask for. The agent has settings of its own, and stays on rustls.
+openssl = ["dep:native-tls", "dep:ou-tls", "dep:url", "ou-postgres-relay/openssl"]
+
 [dependencies]
 chrono.workspace = true
+native-tls = { workspace = true, optional = true }
 ou-config.workspace = true
 ou-postgres-relay.workspace = true
+ou-tls = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 sqlx = { workspace = true, features = ["mysql"] }
 thiserror.workspace = true
 tokio.workspace = true
+url = { workspace = true, optional = true }
 
 [dev-dependencies]
 ou-postgres-relay = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
+ou-tls = { workspace = true, features = ["testing"] }
+tempfile.workspace = true

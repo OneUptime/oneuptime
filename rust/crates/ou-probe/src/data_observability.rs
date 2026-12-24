@@ -43,6 +43,9 @@ use ou_database_agent::catalog::{
 use ou_database_agent::check_types::{
     asset_kind, ALL_DATA_CHECK_TYPES, MAX_ACCEPTED_VALUES, MAX_FAILING_ROWS,
 };
+use ou_database_agent::connection_string::{
+    mysql_error, mysql_options, postgres_error, postgres_options,
+};
 use ou_database_agent::js::{
     is_js_uuid, is_js_white_space, js_number, js_string_to_number, js_trim, utf16_len, utf16_prefix,
 };
@@ -63,11 +66,9 @@ use percent_encoding::percent_decode_str;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use sqlx::mysql::MySqlConnectOptions;
-use sqlx::postgres::{PgConnectOptions, PgConnection};
+use sqlx::postgres::PgConnection;
 use sqlx::{AssertSqlSafe, Connection as _, Executor as _};
 use std::collections::{HashMap, HashSet};
-use std::str::FromStr;
 use std::time::Duration;
 use tiberius::{
     AuthMethod, Client as TdsClient, ColumnData, Config as TdsConfig, EncryptionLevel, FromSql,
@@ -1346,16 +1347,6 @@ async fn collect_table_health(
     result.map_err(|err| sanitize_error_message(&err, &secrets))
 }
 
-fn without_mariadb_scheme(value: &str) -> String {
-    let trimmed = value.trim();
-    match trimmed.get(..10) {
-        Some(prefix) if prefix.eq_ignore_ascii_case("mariadb://") => {
-            format!("mysql://{}", &trimmed[10..])
-        }
-        _ => trimmed.to_string(),
-    }
-}
-
 fn without_redshift_scheme(value: &str) -> String {
     let trimmed = value.trim();
     match trimmed.get(..11) {
@@ -1490,25 +1481,25 @@ async fn collect_postgres_or_mysql(
     policy: &SsrfPolicy,
 ) -> Result<TableHealthSnapshot, String> {
     let mut session = if is_postgres {
-        let mut options =
-            PgConnectOptions::from_str(connection_string.trim()).map_err(|e| e.to_string())?;
+        let options = postgres_options(connection_string).await;
+        let mut options = options.map_err(|e| e.to_string())?;
         let pinned_ips =
             resolve_and_pin_host(options.get_host(), options.get_port(), policy).await?;
         if let Some(&ip) = pinned_ips.first() {
             options = options.hostaddr(ip);
         }
-        ReadOnlySession::open_postgres(options)
+        ReadOnlySession::open_postgres(options, postgres_error)
             .await
             .map_err(|e| e.to_string())?
     } else {
-        let normalized = without_mariadb_scheme(connection_string);
-        let mut options = MySqlConnectOptions::from_str(&normalized).map_err(|e| e.to_string())?;
+        let options = mysql_options(connection_string).await;
+        let mut options = options.map_err(|e| e.to_string())?;
         let pinned_ips =
             resolve_and_pin_host(options.get_host(), options.get_port(), policy).await?;
         if let Some(&ip) = pinned_ips.first() {
             options = options.host(&ip.to_string());
         }
-        ReadOnlySession::open_mysql(options)
+        ReadOnlySession::open_mysql(options, mysql_error)
             .await
             .map_err(|e| e.to_string())?
     };

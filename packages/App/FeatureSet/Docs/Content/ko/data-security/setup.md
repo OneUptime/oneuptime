@@ -187,6 +187,8 @@ IAM 작업 덕분에 **접근** 은 자체 정책으로 저장소에 도달하�
 - **OneUptime의 워커에서.** 저장소의 **설정** 에서 **연결 문자열** 을 `postgresql://reader:password@db.internal:5432/app` 처럼, 검색 클러스터라면 `https://reader:password@search.internal:9200` 처럼 읽기만 할 수 있는 연결 문자열로 설정합니다. 연결 문자열은 저장 시 암호화되며 API로 절대 반환되지 않습니다. 읽기만 하고 그 밖에는 아무것도 할 수 없는 사용자를 지정하세요. OneUptime Cloud에서 워커는 인터넷의 주소에만 접근합니다.
 - **네트워크 안의 프로브에서.** **프로브에서 스캔** 항목에서 프로브를 고르고, **프로브 연결 변수** 에 그 프로브에서 연결 문자열을 담고 있는 환경 변수의 이름을 입력합니다. 프로브는 네트워크 안에서 저장소를 읽고 찾은 것만 돌려보내므로, 연결 문자열은 OneUptime에 절대 전달되지 않습니다. 프로브를 실행하려면 [사용자 지정 프로브](/docs/probe/custom-probe)를 참고하세요. 이전 릴리스의 프로브에는 데이터베이스만 맡겨집니다. 검색 클러스터를 스캔하려면 프로브를 업데이트하세요.
 
+A PostgreSQL or MySQL connection string asks for TLS, and says what is checked, as it does for Data Observability: see [TLS to PostgreSQL, Redshift and MySQL](/docs/data-observability/connect#tls-to-postgresql-redshift-and-mysql).
+
 ### 검색 클러스터의 연결 문자열
 
 Elasticsearch와 OpenSearch에는 자체 연결 문자열 형식이 없으므로, OneUptime은 curl이 접근하는 방식대로 클러스터 주소를 받습니다. 주소 안에 읽기 전용 사용자를 넣거나, 주소 뒤에 Elasticsearch API 키를 `id:key` 형식 또는 Elasticsearch가 발급하는 인코딩된 값으로 붙입니다.
