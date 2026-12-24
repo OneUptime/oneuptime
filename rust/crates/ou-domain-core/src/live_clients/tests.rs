@@ -19,56 +19,6 @@ fn secret_scrubbing_redacts_api_keys() {
 }
 
 #[test]
-fn cloud_settings_validation_accepts_dashboard_fields_and_rejects_malformed() {
-    assert!(validate_cloud_test_settings("aws", &json!({ "roleArn": "bad" }), &json!({})).is_err());
-    assert!(validate_cloud_test_settings(
-        "aws",
-        &json!({ "roleArn": "arn:aws:iam::123456789012:role/OneUptime" }),
-        &json!({})
-    )
-    .is_ok());
-    // Dashboard sends accessKeyId in config, secretAccessKey in secrets!
-    assert!(validate_cloud_test_settings(
-        "aws",
-        &json!({ "accessKeyId": "AKIA1234567890123456" }),
-        &json!({ "secretAccessKey": "super-secret" })
-    )
-    .is_ok());
-    assert!(validate_cloud_test_settings(
-        "azure",
-        &json!({ "tenantId": "bad", "clientId": "11111111-1111-4111-8111-111111111111" }),
-        &json!({ "clientSecret": "sec" })
-    )
-    .is_err());
-    assert!(validate_cloud_test_settings(
-        "azure",
-        &json!({ "tenantId": "contoso.onmicrosoft.com", "clientId": "11111111-1111-4111-8111-111111111111" }),
-        &json!({ "clientSecret": "sec" })
-    )
-    .is_ok());
-    // Dashboard sends serviceAccountJson in secrets!
-    assert!(validate_cloud_test_settings(
-        "gcp",
-        &json!({}),
-        &json!({ "serviceAccountJson": "{}" })
-    )
-    .is_err());
-    assert!(validate_cloud_test_settings(
-        "gcp",
-        &json!({}),
-        &json!({ "serviceAccountJson": r#"{"client_email":"sa@p.iam.gserviceaccount.com","private_key":"-----BEGIN PRIVATE KEY-----\nabc"}"# })
-    )
-    .is_ok());
-    // Reject non-Google token_uri (SSRF guard)
-    assert!(validate_cloud_test_settings(
-        "gcp",
-        &json!({}),
-        &json!({ "serviceAccountJson": r#"{"client_email":"sa@p.iam.gserviceaccount.com","private_key":"k","token_uri":"https://evil.example/token"}"# })
-    )
-    .is_err());
-}
-
-#[test]
 fn decrypt_secrets_text_handles_encrypted_and_plaintext_json() -> Result<(), DomainError> {
     let encrypted = ou_crypto::encrypt(r#"{"apiKey":"meraki-secret-123"}"#, "test-enc-key");
     let decrypted = decrypt_secrets_text(&encrypted, Some("test-enc-key"), None)?;

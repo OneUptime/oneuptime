@@ -670,7 +670,7 @@ async fn live_controller_prober_and_cloud_client_probe_http_and_enqueue_pg_jobs(
     let kp = RsaKeyPair::generate(KeySize::Rsa2048).map_err(|_| "rsa keygen failed")?;
     let der = kp.as_der().map_err(|_| "der export failed")?;
     let pem = format!(
-        "-----BEGIN RSA PRIVATE KEY-----\n{}\n-----END RSA PRIVATE KEY-----",
+        "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----",
         BASE64_STD.encode(der.as_ref())
     );
     let sa_json = json!({
