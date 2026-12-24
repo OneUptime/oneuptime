@@ -116,13 +116,16 @@ impl BudgetInner {
         }
     }
 
-    fn remove_waiter(&self, waiter_id: u64) {
+    /// Takes a waiter out of the queue. `false` where its turn has come already.
+    fn remove_waiter(&self, waiter_id: u64) -> bool {
         let mut state = self.state.lock();
-        if let Some(pos) = state.waiters.iter().position(|w| w.id == waiter_id) {
-            state.waiters.remove(pos);
-            // Removing a large head waiter can unblock smaller waiters queued behind it.
-            self.drain_waiters_locked(&mut state);
-        }
+        let Some(pos) = state.waiters.iter().position(|w| w.id == waiter_id) else {
+            return false;
+        };
+        state.waiters.remove(pos);
+        // Removing a large head waiter can unblock smaller waiters queued behind it.
+        self.drain_waiters_locked(&mut state);
+        true
     }
 
     fn release_bytes(&self, bytes: usize) {
@@ -248,6 +251,7 @@ impl BudgetInner {
         let mut guard = WaiterCancelGuard {
             inner: Arc::clone(self),
             waiter_id,
+            bytes: requested_bytes,
             armed: true,
         };
 
@@ -287,10 +291,12 @@ impl BudgetInner {
 }
 
 /// Ensures that cancelling an in-progress `acquire()` future removes the waiter
-/// from the FIFO queue and unblocks smaller waiters queued behind it.
+/// from the FIFO queue and unblocks smaller waiters queued behind it, or gives back the bytes it
+/// was granted if its turn came just before.
 struct WaiterCancelGuard {
     inner: Arc<BudgetInner>,
     waiter_id: u64,
+    bytes: usize,
     armed: bool,
 }
 
@@ -302,8 +308,8 @@ impl WaiterCancelGuard {
 
 impl Drop for WaiterCancelGuard {
     fn drop(&mut self) {
-        if self.armed {
-            self.inner.remove_waiter(self.waiter_id);
+        if self.armed && !self.inner.remove_waiter(self.waiter_id) {
+            self.inner.release_bytes(self.bytes);
         }
     }
 }
@@ -519,6 +525,24 @@ mod tests {
         drop(lease_behind);
         drop(lease1);
         assert_eq!(budget.in_flight_bytes(), 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_request_that_leaves_as_its_turn_comes_keeps_nothing(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let budget = TelemetryDecodeByteBudget::new(100);
+        for timeout in [None, Some(DEFAULT_DECODE_BUDGET_TIMEOUT)] {
+            let others = budget.acquire(100, None).await?;
+            let mut waiting = Box::pin(budget.acquire(60, timeout));
+            let answered = tokio::time::timeout(Duration::from_millis(1), &mut waiting).await;
+            assert!(answered.is_err());
+            // Its turn comes, and it is gone before it hears of that.
+            drop(others);
+            assert_eq!(budget.in_flight_bytes(), 60);
+            drop(waiting);
+            assert_eq!(budget.in_flight_bytes(), 0);
+        }
         Ok(())
     }
 
