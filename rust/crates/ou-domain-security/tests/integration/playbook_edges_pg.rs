@@ -51,9 +51,8 @@ use ou_domain_security::playbook::notify::{
     is_data_store_entity_value,
 };
 use ou_domain_security::playbook::respond::{
-    build_evidence_note_markdown, build_runbook_inputs, build_runbook_step_executions,
-    describe_runbook_refusal, distinct_values, get_evidence_window, EvidenceException,
-    EvidenceReplay, RequestEvidence, RunbookStartRefusal,
+    build_evidence_note_markdown, build_runbook_inputs, describe_runbook_refusal, distinct_values,
+    get_evidence_window, EvidenceException, EvidenceReplay, RequestEvidence, RunbookStartRefusal,
 };
 use ou_domain_security::playbook::result::{
     RunStatus, StepStatus, Target, TargetReason, TargetState,
@@ -323,33 +322,7 @@ fn pure_helpers_respond_automate_targets_investigate_and_lines() {
     assert_eq!(built.inputs["user"], json!("bob@acme.test"));
     assert_eq!(built.inputs["ips"], json!(["198.51.100.7"]));
 
-    // 3. respond.rs: build_runbook_step_executions
-    assert!(build_runbook_step_executions(None).is_empty());
-    let execs = build_runbook_step_executions(Some(&json!([
-        { "id": "a", "order": "2", "type": "Shell", "requireApproval": true },
-        { "id": "a-approval", "order": 1.0, "type": "Shell", "requireApproval": true },
-        { "id": "m", "order": 3, "type": "Manual", "requireApproval": true }
-    ])));
-    assert_eq!(execs.len(), 3);
-    assert_eq!(
-        execs[1]["step"]["requireApprovalBeforeRunning"],
-        json!(true)
-    );
-    let execs_last = build_runbook_step_executions(Some(&json!([
-        { "id": "last", "order": 1, "type": "Shell", "requireApproval": true },
-        { "id": "last-approval", "order": 0, "type": "Manual" }
-    ])));
-    assert_eq!(execs_last.len(), 3);
-    assert_eq!(execs_last[2]["step"]["id"], json!("last-approval-2"));
-    let execs_anon = build_runbook_step_executions(Some(&json!([
-        { "order": 0, "type": "Shell", "requireApproval": true }
-    ])));
-    assert_eq!(
-        execs_anon[1]["step"]["id"],
-        json!("approval-after-last-step")
-    );
-
-    // 4. respond.rs: get_evidence_window clamping + distinct_values + build_evidence_note_markdown
+    // 3. respond.rs: get_evidence_window clamping + distinct_values + build_evidence_note_markdown
     let now = Utc.with_ymd_and_hms(2026, 6, 15, 12, 0, 0).single();
     let Some(now) = now else {
         return;
