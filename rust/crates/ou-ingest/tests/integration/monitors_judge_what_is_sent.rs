@@ -782,18 +782,9 @@ async fn a_device_that_its_probe_takes_and_never_reports_is_offline() -> TestRes
     .await?;
     let of_device = json!({ "networkDeviceMonitor": { "networkDeviceId": device } });
     let is_down = json!([{ "checkOn": "Device Is Reachable (ICMP)", "filterType": "False" }]);
-    let monitor = project
+    project
         .monitor("Network Device", of_device, is_down)
         .await?;
-    sqlx::query(
-        r#"INSERT INTO "MonitorNetworkDevice" ("version", "projectId", "monitorId", "networkDeviceId")
-           VALUES (1, $1, $2, $3)"#,
-    )
-    .bind(project.id)
-    .bind(monitor)
-    .bind(device)
-    .execute(&pool)
-    .await?;
 
     // It answers once.
     let poll = json!({

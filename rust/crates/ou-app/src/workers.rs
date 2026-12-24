@@ -76,7 +76,6 @@ use ou_monitor::incoming_secrets::SecretGate;
 use ou_monitor::ingest_jobs::{IngestJob, ProbeCheckJob};
 use ou_monitor::monitor_keys::{KeySecrets, MonitorKeys};
 use ou_monitor::probe_behind::{register_probe_behind_executor, ProbeBehindExecutor};
-use ou_monitor::receiving_coverage::ReceivingCoverage;
 use ou_monitor::records::MonitorRecords;
 use ou_monitor::telemetry_monitor::{
     register_probe_status_monitor_executor, register_server_monitor_executor,
@@ -217,7 +216,6 @@ struct MonitorStack {
     probe_status_evaluator: Arc<ProbeStatusMonitorEvaluator>,
     server_monitor_executor: Arc<CheckServerOnlineStatusExecutor>,
     incoming_email_online_executor: Arc<IncomingEmailOnlineStatusExecutor>,
-    network_device_stale_executor: Arc<NetworkDeviceStalePollsExecutor>,
     probe_check_job: Arc<dyn IngestJob>,
     incoming_request_job: Arc<dyn IngestJob>,
     incoming_request_pending_job: Arc<dyn IngestJob>,
@@ -302,12 +300,6 @@ async fn build_monitor_stack(inputs: MonitorStackInputs<'_>) -> MonitorStack {
         pool.clone(),
         evaluator.clone(),
     ));
-    let network_device_stale_executor = Arc::new(NetworkDeviceStalePollsExecutor {
-        pool: pool.clone(),
-        evaluator: evaluator.clone(),
-        receiving_coverage: ReceivingCoverage::new(pool.clone()),
-        cache: Some(Arc::clone(&cache)),
-    });
     let known_keys = KnownKeys::new(Arc::clone(&cache));
     let monitor_keys = MonitorKeys::new(pool.clone(), key_secrets.clone());
     let ir_stores = composition.incoming_request_stores().await;
@@ -371,7 +363,6 @@ async fn build_monitor_stack(inputs: MonitorStackInputs<'_>) -> MonitorStack {
         probe_status_evaluator,
         server_monitor_executor,
         incoming_email_online_executor,
-        network_device_stale_executor,
         probe_check_job,
         incoming_request_job,
         incoming_request_pending_job,
@@ -778,7 +769,10 @@ pub(crate) async fn start_with(
     );
     executors.register_job(
         "NetworkDeviceMonitor:CheckStalePolls",
-        monitors.network_device_stale_executor,
+        Arc::new(NetworkDeviceStalePollsExecutor::new(
+            monitors.evaluator.clone(),
+            deps.clone(),
+        )),
     );
     register_telemetry_monitor_executor(&mut executors, Arc::clone(&monitors.telemetry_evaluator));
     executors.register_job(
