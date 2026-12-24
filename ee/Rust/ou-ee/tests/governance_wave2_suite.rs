@@ -7,9 +7,12 @@
 //!   immediate `Project` cache invalidation via `PgAuditProjectHook`, and SSO-aware
 //!   `AuditLog:EndSessionsThatRanOut` with exact `SessionEndReason::revoked_reason()` values.
 
+#[path = "support/audit_queue.rs"]
+mod audit_queue;
 #[path = "support/identity.rs"]
 mod identity;
 
+use audit_queue::store_queued_entries;
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
@@ -677,6 +680,7 @@ async fn audit_log_enrichment_redaction_project_hook_and_sso_session_timeout() -
 
     // Next audit event at the EXACT SAME timestamp `now` MUST record immediately!
     assert!(recorder.record_event(&label_event, now).await?);
+    store_queued_entries(&pool, &ch).await?;
     let rows = captured.lock().clone();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["resourceType"], "Label");
@@ -772,6 +776,7 @@ async fn audit_log_enrichment_redaction_project_hook_and_sso_session_timeout() -
     };
     assert!(recorder.record_event(&tl_event, now).await?);
 
+    store_queued_entries(&pool, &ch).await?;
     let all_rows = captured.lock().clone();
     assert_eq!(all_rows.len(), 4);
     let upd_changes: Vec<Value> =
@@ -842,6 +847,7 @@ async fn audit_log_enrichment_redaction_project_hook_and_sso_session_timeout() -
     });
     let ended = recorder.end_sessions_that_ran_out(lengths, now).await?;
     assert_eq!(ended, 4);
+    store_queued_entries(&pool, &ch).await?;
 
     for (sid, expected_revoked, expected_reason) in [
         (
@@ -954,6 +960,7 @@ async fn audit_log_enrichment_redaction_project_hook_and_sso_session_timeout() -
         ]
     };
     recorder.record_session_events(events()).await;
+    store_queued_entries(&pool, &ch).await?;
     let row = row_about(signed_in).ok_or("no entry about the sign-in")?;
     assert_eq!(row["action"], "SignIn");
     assert_eq!(row["resourceName"], "Chrome 130 on macOS");
