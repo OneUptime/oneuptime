@@ -180,11 +180,15 @@ async fn a_server_that_goes_down_is_noticed_behind_six_hundred_silent_ones() -> 
     let criteria = &mut step["monitorCriteria"]["value"]["monitorCriteriaInstanceArray"][0];
     criteria["value"]["incidents"][0]["onCallPolicyIds"] = json!([policy.to_string()]);
     servers.add(project, 841..=841, &pages).await?;
+    let went_down = Uuid::from_u128(841);
+    let last_report = Utc::now() - ChronoDuration::minutes(4);
     sqlx::query(r#"UPDATE "Monitor" SET "serverMonitorRequestReceivedAt" = $2 WHERE "_id" = $1"#)
-        .bind(Uuid::from_u128(841))
-        .bind(Utc::now() - ChronoDuration::minutes(4))
+        .bind(went_down)
+        .bind(last_report)
         .execute(&servers.pool)
         .await?;
+    let arrivals = servers.evaluator.heartbeat_state().ok_or("arrivals")?;
+    arrivals.record_server_report(went_down, last_report).await;
 
     let queue = Arc::new(PgMonitorIngestQueueSink::new(servers.pool.clone()));
     let job = servers.job().with_sweep_queue(queue);
