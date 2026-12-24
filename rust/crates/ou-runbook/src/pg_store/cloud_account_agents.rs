@@ -3,8 +3,12 @@
 
 use super::agents_and_secrets::save_resource_ai_agent;
 use super::*;
-use crate::cloud_account_agent::{CloudAccount, CloudAgent, Refused, REFUSED_LINE, REFUSED_PREFIX};
+use crate::cloud_account_agent::{
+    CloudAccount, CloudAgent, NewKey, Refused, Saved, REFUSED_LINE, REFUSED_PREFIX,
+};
 use ou_db_pg::announce_update;
+use ou_markdown::MarkdownText;
+use ou_model_hooks::feed::user_markdown;
 use ou_model_hooks::resource_ai_access::agent_keys::{AccountAgentKeys, Connected};
 use ou_model_hooks::resource_ai_access::settings::Place;
 use ou_model_hooks::resource_ai_access::AiResourceType;
@@ -45,10 +49,11 @@ impl PgRunbookStore {
             .collect()
     }
 
-    /// Saves the registration of `agent` for the cloud account `account_id`: false, and nothing
-    /// is saved, when the account no longer lets it in. That is asked again here, with the
-    /// account's row held, because its keys may have been replaced or revoked meanwhile: the key
-    /// with the hash `own_key` must still work, or, without one, no key be required.
+    /// Saves the registration of `agent` for the cloud account `account_id`, unless the account
+    /// no longer lets it in. That is asked again here, with the account's row held, because its
+    /// keys may have been replaced or revoked meanwhile: the key with the hash `own_key` must
+    /// still work, or, without one, no key be required of the agent that came with the project's
+    /// ingestion key `ingestion_key_id`.
     ///
     /// A key that connects for the first time is the agent's from now on, and the account forgets
     /// why its agent could not connect.
@@ -57,8 +62,9 @@ impl PgRunbookStore {
         agent: &RegisteredResourceAiAgent,
         account_id: Uuid,
         own_key: Option<&str>,
+        ingestion_key_id: Option<Uuid>,
         now: DateTime<Utc>,
-    ) -> Result<bool, PgRunbookStoreError> {
+    ) -> Result<Saved, PgRunbookStoreError> {
         let mut tx = self.pool.begin().await?;
         let account = sqlx::query(
             r#"SELECT "aiAgentKeys", "aiAccessLastError" FROM "CloudAccount"
@@ -69,19 +75,31 @@ impl PgRunbookStore {
         .fetch_optional(&mut *tx)
         .await?;
         let Some(account) = account else {
-            return Ok(false);
+            return Ok(Saved::Refused);
         };
+        let last_came_with: Option<Option<Uuid>> = sqlx::query_scalar(
+            r#"SELECT "registeredWithIngestionKeyId" FROM "ResourceAiAgent" WHERE "_id" = $1"#,
+        )
+        .bind(agent.id)
+        .fetch_optional(&mut *tx)
+        .await?;
         let keys: Option<Value> = account.try_get("aiAgentKeys")?;
         let keys = AccountAgentKeys::read(keys.as_ref());
-        let new_keys = match (own_key, keys) {
-            (Some(hash), Some(keys)) => match keys.connect(hash, now) {
-                Some(Connected::WithTheSameKey) => None,
-                Some(Connected::WithANewKey(keys)) => Some(keys.to_stored()),
-                None => return Ok(false),
+        let (new_keys, new_key) = match (own_key, keys) {
+            (Some(hash), Some(before)) => match before.connect(hash, now) {
+                Some(Connected::WithTheSameKey) => (None, None),
+                Some(Connected::WithANewKey {
+                    keys,
+                    made_by_user_id,
+                }) => {
+                    let new_key = NewKey::taken(&before, made_by_user_id, last_came_with);
+                    (Some(keys.to_stored()), new_key)
+                }
+                None => return Ok(Saved::Refused),
             },
-            (Some(_), None) => return Ok(false),
-            (None, Some(keys)) if keys.is_own_key_required() => return Ok(false),
-            (None, _) => None,
+            (Some(_), None) => return Ok(Saved::Refused),
+            (None, Some(keys)) if keys.is_own_key_required() => return Ok(Saved::Refused),
+            (None, _) => (None, None),
         };
         let error: Option<String> = account.try_get("aiAccessLastError")?;
         let was_refused = error.is_some_and(|error| error.starts_with(REFUSED_PREFIX));
@@ -99,12 +117,61 @@ impl PgRunbookStore {
             .execute(&mut *tx)
             .await?;
         }
-        save_resource_ai_agent(&mut tx, agent, account_id).await?;
+        save_resource_ai_agent(&mut tx, agent, account_id, ingestion_key_id).await?;
         tx.commit().await?;
         if was_refused {
             announce_update("CloudAccount", &[account_id], &["aiAccessLastError"]).await;
         }
-        Ok(true)
+        Ok(Saved::Connected(new_key))
+    }
+
+    /// Tells the feed of the cloud account `account_id` that its `agent` connects with `key` from
+    /// now on. Best-effort: the agent is connected by then, and a name that cannot be read is
+    /// left out.
+    pub(crate) async fn tell_new_agent_key(
+        &self,
+        agent: &RegisteredResourceAiAgent,
+        account_id: Uuid,
+        key: NewKey,
+    ) {
+        let Some(kind) = AiResourceType::from_name(&agent.resource_type) else {
+            return;
+        };
+        let unread = |error: &dyn fmt::Display| {
+            tracing::error!(
+                %account_id,
+                %error,
+                "could not read a name for the feed line about the new key of a cloud account's AI agent"
+            );
+        };
+        let made_by = match &key.made_by_user_id {
+            Some(user_id) => {
+                let project_id = agent.project_id.to_string();
+                let project = Some(project_id.as_str());
+                user_markdown(&self.feeds(), &self.dashboard, user_id, project)
+                    .await
+                    .inspect_err(|error| unread(error))
+                    .unwrap_or_default()
+            }
+            None => MarkdownText::default(),
+        };
+        let left_behind = match key.ingestion_key_id {
+            Some(key_id) => sqlx::query_scalar::<_, String>(
+                r#"SELECT BTRIM("name") FROM "TelemetryIngestionKey"
+                   WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
+                     AND BTRIM("name") <> ''"#,
+            )
+            .bind(key_id)
+            .bind(agent.project_id)
+            .fetch_optional(&self.pool)
+            .await
+            .inspect_err(|error| unread(error))
+            .unwrap_or_default(),
+            None => None,
+        };
+        let line = key.line(&made_by, left_behind.as_deref());
+        self.tell_the_feed(Place::Resource(kind), agent.project_id, account_id, line)
+            .await;
     }
 
     /// Keeps on the account `agent` was meant for why it was refused, and says so on its feed:
