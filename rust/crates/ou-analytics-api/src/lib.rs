@@ -25,6 +25,7 @@ pub mod compatible_query_limit;
 pub mod created_row_retention;
 mod created_row_values;
 pub mod created_rows;
+pub mod exception_search_hooks;
 pub mod hashed_address;
 pub mod in_process;
 mod kept_lists;
