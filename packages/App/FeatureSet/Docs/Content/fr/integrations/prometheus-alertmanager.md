@@ -84,7 +84,7 @@ Une installation auto-hébergée a son propre hôte à la place de `oneuptime.co
 `[*]` lit chaque alerte d'une notification, une notification de trois alertes peut donc ouvrir trois incidents, dans la limite de **Incidents max par requête** (`100` sauf si vous le changez). Le `status` propre à chaque alerte décide du sort de son incident : quand une alerte d'une notification est résolue et que deux se déclenchent encore, seul l'incident de l'alerte résolue est fermé. Voir [Recevoir des alertes d'un autre système](/docs/monitor/incoming-request-monitor#recevoir-les-alertes-dun-autre-système) pour ce que fait chaque paramètre.
 
 > [!WARNING]
-> Regroupez selon une valeur qui change d'une alerte à l'autre au sein d'une notification. Le `fingerprint` d'Alertmanager est un hachage de l'ensemble des labels d'une alerte, il change donc toujours. Un label du `group_by` de votre route ne change jamais : c'est lui qui met les alertes dans une seule notification. Regrouper selon `requestBody.alerts[*].labels.alertname` avec la route ci-dessous réunit toutes les alertes d'une notification en un seul incident, qui prend le statut de la première alerte.
+> Regroupez selon une valeur propre à chaque alerte. Le `fingerprint` d'Alertmanager en est une : c'est un hachage de l'ensemble des labels d'une alerte. Les alertes qui partagent une valeur, comme `requestBody.alerts[*].labels.alertname`, partagent un incident. Il reste ouvert tant que l'une d'elles se déclenche encore dans la notification. Mais OneUptime juge chaque notification séparément : avec la route ci-dessous, qui envoie chaque `instance` dans sa propre notification, le rétablissement sur un serveur résout l'incident alors que l'alerte se déclenche encore sur un autre. Ne regroupez selon un tel label que si votre route met toutes les alertes qui le partagent dans une seule notification.
 
 Sur un cloud OpenStack, liez aussi le moniteur au cloud. Les paramètres propres d'un moniteur de requêtes entrantes ne nomment aucun cloud : ses incidents atteindraient donc **Incidents** sans atteindre le cloud. Ouvrez **Vue d'ensemble → Ressources liées** du moniteur et ajoutez le cloud OpenStack : chaque incident figure alors aussi sur la page **Incidents** de ce cloud. [OpenStack par outil de déploiement](/docs/telemetry/openstack-deployment-tools) donne le récepteur de chaque outil qui exécute un Alertmanager, à l'endroit où cet outil le lit.
 
@@ -265,7 +265,6 @@ Quand l'alerte de surveillance n'est pas arrivée depuis dix minutes, le moniteu
 - Vérifiez qu'aucun récepteur ne règle `send_resolved: false` : Alertmanager n'envoie alors jamais de rétablissement.
 - L'incident du critère a besoin de **Résoudre automatiquement l'incident**, sous **Plus de champs**.
 - **Champ qui signale le rétablissement** doit valoir `requestBody.alerts[*].status`, et **Valeur qui signifie rétabli** exactement `resolved`. La comparaison respecte la casse.
-- Les alertes d'une notification au-delà de **Incidents max par requête** ne sont pas lues du tout, leurs rétablissements sont donc perdus aussi.
 - Un rétablissement sauté parce que trop de notifications attendaient (voir ci-dessous) laisse son incident ouvert pour de bon : Alertmanager répète les alertes déclenchées, mais jamais un rétablissement. Résolvez un tel incident à la main.
 :::
 
@@ -282,7 +281,7 @@ Une référence à un champ que la notification n'a pas est laissée telle qu'el
 :::
 
 :::details Trop d'incidents
-Regroupez votre route selon moins de labels, ou augmentez `group_interval`, pour qu'Alertmanager envoie les alertes liées ensemble. Baisser **Incidents max par requête** limite les incidents d'une notification, mais les alertes au-delà de la limite ne sont pas lues, leurs rétablissements sont donc perdus aussi.
+Regroupez votre route selon moins de labels, ou augmentez `group_interval`, pour qu'Alertmanager envoie les alertes liées ensemble. Baisser **Incidents max par requête** limite les incidents d'une notification, mais les alertes déclenchées au-delà de la limite n'en ouvrent aucun, et personne n'en est averti.
 :::
 
 :::details Une rafale de notifications

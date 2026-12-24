@@ -84,7 +84,7 @@ Uma instalação auto-hospedada tem o próprio host no lugar de `oneuptime.com`.
 `[*]` lê cada alerta de uma notificação, então uma notificação de três alertas pode abrir três incidentes, até o limite de **Máximo de incidentes por requisição** (`100`, a menos que você o mude). O `status` de cada alerta decide o que acontece com o incidente dele: quando um alerta de uma notificação é resolvido e dois continuam disparando, só o incidente do alerta resolvido é fechado. Veja [Receber alertas de outro sistema](/docs/monitor/incoming-request-monitor#receber-alertas-de-outro-sistema) para o que cada configuração faz.
 
 > [!WARNING]
-> Agrupe por um valor que muda de um alerta para outro dentro de uma notificação. O `fingerprint` do Alertmanager é um hash do conjunto inteiro de rótulos de um alerta, então ele sempre muda. Um rótulo do `group_by` da sua rota nunca muda: é ele que põe os alertas em uma mesma notificação. Agrupar por `requestBody.alerts[*].labels.alertname` com a rota abaixo junta todos os alertas de uma notificação em um incidente, que assume o status do primeiro alerta.
+> Agrupe por um valor que seja só de cada alerta. O `fingerprint` do Alertmanager é assim: é um hash do conjunto inteiro de rótulos de um alerta. Alertas que compartilham um valor, como `requestBody.alerts[*].labels.alertname`, compartilham um incidente. Ele continua aberto enquanto um deles ainda estiver disparado na notificação. Mas o OneUptime avalia cada notificação sozinha: com a rota abaixo, que envia cada `instance` em uma notificação própria, a recuperação em um servidor resolve o incidente enquanto o alerta ainda está disparado em outro. Agrupe por um rótulo assim só quando a sua rota puser todos os alertas que o compartilham em uma mesma notificação.
 
 Em uma nuvem OpenStack, vincule o monitor também à nuvem. As configurações de um monitor de requisições recebidas não nomeiam nenhuma nuvem, então os incidentes dele chegariam a **Incidentes** e não à nuvem. Abra **Visão geral → Recursos Vinculados** do monitor e adicione a nuvem OpenStack: cada incidente passa a aparecer também na página **Incidentes** dessa nuvem. [OpenStack por ferramenta de implantação](/docs/telemetry/openstack-deployment-tools) traz o receptor de cada ferramenta que executa um Alertmanager, no lugar de onde essa ferramenta o lê.
 
@@ -265,7 +265,6 @@ Quando o alerta watchdog fica dez minutos sem chegar, o monitor watchdog fica of
 - Verifique que nenhum receptor defina `send_resolved: false`: nesse caso o Alertmanager nunca envia uma recuperação.
 - O incidente do critério precisa de **Resolver incidente automaticamente**, em **Mais campos**.
 - **Campo que sinaliza a recuperação** deve ser `requestBody.alerts[*].status`, e **Valor que significa recuperado** exatamente `resolved`. A comparação diferencia maiúsculas de minúsculas.
-- Os alertas de uma notificação acima de **Máximo de incidentes por requisição** nem são lidos, então as recuperações deles também se perdem.
 - Uma recuperação pulada porque notificações demais estavam esperando (veja abaixo) deixa o incidente dela aberto para sempre: o Alertmanager repete os alertas disparados, mas nunca uma recuperação. Resolva esse incidente manualmente.
 :::
 
@@ -282,7 +281,7 @@ Uma referência a um campo que a notificação não tem fica como está escrita,
 :::
 
 :::details Incidentes demais
-Agrupe a sua rota por menos rótulos, ou aumente o `group_interval`, para que o Alertmanager envie juntos os alertas relacionados. Baixar **Máximo de incidentes por requisição** limita os incidentes de uma notificação, mas os alertas acima do limite não são lidos, então as recuperações deles também se perdem.
+Agrupe a sua rota por menos rótulos, ou aumente o `group_interval`, para que o Alertmanager envie juntos os alertas relacionados. Baixar **Máximo de incidentes por requisição** limita os incidentes de uma notificação, mas os alertas disparados acima do limite não abrem nenhum, então ninguém é avisado deles.
 :::
 
 :::details Uma rajada de notificações

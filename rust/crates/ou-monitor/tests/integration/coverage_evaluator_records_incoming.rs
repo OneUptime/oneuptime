@@ -323,7 +323,7 @@ async fn active_hours_schedule_redaction_js_grouping_heartbeat_and_agreement() -
     });
     assert!(matches!(
         decide_for_matched_criteria(&mixed_req, &grp_crit, false),
-        GroupingDecision::PerKeys(ref v) if v.len() == 1
+        GroupingDecision::PerKeys { ref matches, left_out: 0 } if matches.len() == 1
     ));
     let all_rec_req =
         json!({ "requestBody": { "alerts": [{ "name": "cpu-hot", "status": "resolved" }] } });

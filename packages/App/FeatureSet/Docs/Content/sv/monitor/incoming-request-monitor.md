@@ -365,7 +365,7 @@ Grupperingen hör till det kriterium där den är påslagen. Monitorns andra kri
 
 Sökvägar måste börja med det bokstavliga prefixet `requestBody.`. En sökväg utan det — `alerts[*].labels.alertname` — hittar inget värde i någon förfrågan. Omslaget `{{ }}` är valfritt: `requestBody.status` och `{{requestBody.status}}` beter sig likadant.
 
-- `[*]` breder ut sig över en matris — en incident per **distinkt** värde. Två element som ger samma värde slås ihop till en incident, och den incidentens tillstånd (aktivt/löst) tas från det **första** matchande elementet. **Bara den första `[*]` i en sökväg är ett jokertecken**; `requestBody.groups[*].alerts[*].name` matchar ingenting.
+- `[*]` breder ut sig över en matris — en incident per **distinkt** värde. Element med samma värde delar en incident: den öppnas och förblir öppen så länge **något** av dem fortfarande är aktivt, och löses först när **alla** i nyttolasten har återhämtat sig. **Bara den första `[*]` i en sökväg är ett jokertecken**; `requestBody.groups[*].alerts[*].name` matchar ingenting.
 - `[0]` och `[last]` väljer ett enda element och får komma efter en `[*]`.
 - Objekt- och matrisvärden, tomma strängar och null-värden hoppas över. `0` och `false` är giltiga nycklar.
 - Kroppen måste vara ett JSON-objekt; en nyttolast vars översta nivå är en matris grupperas inte.
@@ -391,7 +391,7 @@ Ett larm som du själv lägger till i ett kriterium börjar också med **Lös la
 
 En återhämtning löser bara incidenterna och larmen för det kriterium som läser den: det vars **Fält som signalerar återhämtning** och **Värde som betyder återhämtad** matchar nyttolasten. Ett annat kriteriums incidenter och larm för samma värde förblir öppna, och de för ett kriterium som lämnar fälten tomma löses manuellt.
 
-**Max antal incidenter per förfrågan** begränsar uthämtningen, inte bara skapandet. Nycklar bortom taket är också osynliga för lösningen, så i en nyttolast med fler distinkta nycklar än taket stänger ett larm som rapporterar `resolved` bortom taket inte sin incident.
+**Max antal incidenter per förfrågan** begränsar hur många värden i en nyttolast som kan öppna en incident: de första som är aktiva, i nyttolastens ordning. Ett värde räknas en gång, oavsett hur många element som har det. Värden som har återhämtat sig räknas inte, och deras incidenter löses var de än står i nyttolasten. Är fler värden aktiva öppnas inget nytt för resten, och kortet **Monitor-sammanfattning** säger hur många de är.
 
 > [!NOTE]
 > En monitor med ett kriterium som grupperar efter ett fält i innehållet utvärderar varje förfrågan den tar emot, en i taget och i den ordning de kom, så en skur av larm och återhämtningar öppnar och löser varje värdes incident och larm. Upp till 1 000 förfrågningar, eller 16 MB av dem, väntar på att utvärderas; därutöver hoppas de äldsta väntande över, och kortet **Monitor-sammanfattning** säger hur många. Det anger också vilken gräns som nåddes, och en installation med egen drift kan ändra båda: se [Anteckningar om egen drift](#anteckningar-om-egen-drift). En monitor utan gruppering utvärderar bara den nyaste av förfrågningarna som väntar på den.
