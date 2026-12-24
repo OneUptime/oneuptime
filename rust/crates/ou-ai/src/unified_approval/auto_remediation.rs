@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use super::ApprovalError;
 use super::{
-    row_text, row_time, subject_type, truncate_text, ApprovalContext, ApprovalSource,
+    row_text, row_time, subject_type, truncate_text, ApprovalContext, ApprovalPage, ApprovalSource,
     UnifiedApprovalDecisionAction, UnifiedApprovalDecisionRequest, UnifiedApprovalDecisionResult,
     UnifiedApprovalEngine, UnifiedApprovalItem, UnifiedApprovalRiskLevel, UnifiedApprovalStatus,
     PREVIEW_MAX_LENGTH,
@@ -734,8 +734,8 @@ fn normalize(
     item.subject_name = rule_name;
     item.action_preview = action_preview;
     item.deep_link_path = match (&incident_id, &alert_id) {
-        (Some(incident), _) => Some(format!("/dashboard/{project_id}/incidents/{incident}")),
-        (None, Some(alert)) => Some(format!("/dashboard/{project_id}/alerts/{alert}")),
+        (Some(incident), _) => Some(ApprovalPage::Incident(incident).path(&project_id)),
+        (None, Some(alert)) => Some(ApprovalPage::Alert(alert).path(&project_id)),
         (None, None) => None,
     };
     let mut metadata = Map::new();
