@@ -12,6 +12,8 @@ use ou_ai::external_mcp::toolkit::{
     ExternalMcpAccess, McpPurpose, McpRunToolkit, McpServerAllowance, CALL_MCP_TOOL, LIST_MCP_TOOLS,
 };
 use ou_ai::project_llm_backend::{ProjectLlmBackend, ProjectLlmCallContext};
+use ou_ai::service::PINNED_LLM_PROVIDER_GONE_MESSAGE;
+use ou_ai::store::parse_uuid;
 use ou_ai::toolbox::{build_full_toolbox_definitions, PgClickHouseToolExecutor, ToolCallerContext};
 use ou_config::{EnvSource, FeatureSet};
 use ou_db_pg::{PgService, ReadAudience};
@@ -262,6 +264,27 @@ impl AiBackedRunbookStepExecutor {
         })
     }
 
+    /// The LLM provider the step pins; none when it pins none, and a refusal when the project may
+    /// not use it: an id that is none, a provider that is gone, or another project's.
+    async fn pinned_provider(
+        &self,
+        project_id: Uuid,
+        config: &Value,
+    ) -> Result<Option<Uuid>, String> {
+        let pinned = config.get("llmProviderId").and_then(Value::as_str);
+        // The form writes "" when a person picks the project's provider again.
+        let Some(pinned) = pinned.map(str::trim).filter(|id| !id.is_empty()) else {
+            return Ok(None);
+        };
+        if let Some(id) = parse_uuid(pinned) {
+            let may_use = self.llm.may_use_provider(project_id, id).await;
+            if may_use.map_err(|error| error.to_string())? {
+                return Ok(Some(id));
+            }
+        }
+        Err(PINNED_LLM_PROVIDER_GONE_MESSAGE.to_string())
+    }
+
     async fn run_ai_step_with_trigger(
         &self,
         ctx: &AiStepExecutionContext<'_>,
@@ -283,6 +306,10 @@ impl AiBackedRunbookStepExecutor {
             );
         }
 
+        if let Err(refusal) = self.llm.assert_project_ai_enabled(ctx.project_id).await {
+            return failed_ai_result(refusal.to_string());
+        }
+
         // Validate optional `outputSchema` BEFORE calling the LLM (`AIStepExecutor.ts`).
         let validated_output_schema = match read_raw_output_schema(&step.payload) {
             Some(raw_schema) => match parse_output_json_schema(&raw_schema) {
@@ -294,21 +321,16 @@ impl AiBackedRunbookStepExecutor {
             None => None,
         };
 
-        let include_trigger_context = step
-            .payload
-            .get("includeTriggerContext")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
-        let include_previous_steps = step
-            .payload
-            .get("includePreviousStepContext")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
-        let enable_toolbox = step
-            .payload
-            .get("enableObservabilityToolbox")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        // Asked before anything is read: what a step without its provider would send is not worth
+        // reading.
+        let pinned_provider_id = match self.pinned_provider(ctx.project_id, &step.payload).await {
+            Ok(pinned) => pinned,
+            Err(message) => return failed_ai_result(message),
+        };
+
+        let include_trigger_context = is_switched_on(&step.payload, "includeTriggerContext");
+        let include_previous_steps = is_switched_on(&step.payload, "includePreviousStepContext");
+        let enable_toolbox = is_switched_on(&step.payload, "enableObservabilityToolbox");
 
         let trigger_context = if include_trigger_context {
             Some(
@@ -394,23 +416,6 @@ impl AiBackedRunbookStepExecutor {
             .get("temperature")
             .and_then(Value::as_f64)
             .unwrap_or(0.2);
-        let llm_provider_id = match step
-            .payload
-            .get("llmProviderId")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            Some(raw) => match Uuid::parse_str(raw) {
-                Ok(id) => Some(id),
-                Err(_) => {
-                    return failed_ai_result(format!(
-                        "Invalid LLM provider ID configured on AI step: \"{raw}\"."
-                    ));
-                }
-            },
-            None => None,
-        };
         let explicit_max_steps = step
             .payload
             .get("maxSteps")
@@ -425,7 +430,8 @@ impl AiBackedRunbookStepExecutor {
         call_ctx.user_id = ctx.triggered_by_user_id;
         call_ctx.incident_id = ctx.incident_id;
         call_ctx.alert_id = ctx.alert_id;
-        call_ctx.llm_provider_id = llm_provider_id;
+        call_ctx.llm_provider_id = pinned_provider_id;
+        call_ctx.is_llm_provider_pinned = true;
         // G8: prompts embed trigger context and earlier step outputs — never store previews.
         call_ctx.store_content_previews = false;
 
@@ -513,6 +519,12 @@ impl AiBackedRunbookStepExecutor {
             error_message: None,
         }
     }
+}
+
+/// Whether a switch of the step is on: `true` alone, as the step's page shows it. One that was
+/// left out is off.
+fn is_switched_on(config: &Value, switch: &str) -> bool {
+    config.get(switch) == Some(&Value::Bool(true))
 }
 
 fn failed_ai_result(message: String) -> RunnerJobResult {
@@ -1401,7 +1413,7 @@ mod tests {
         }
     }
 
-    fn ai_step(payload: serde_json::Value) -> RunbookStep {
+    pub(super) fn ai_step(payload: serde_json::Value) -> RunbookStep {
         RunbookStep {
             id: "step-ai".into(),
             name: "Diagnose".into(),
@@ -1516,6 +1528,8 @@ mod tests {
                 &ctx,
                 &ai_step(json!({
                     "prompt": "What should we do?",
+                    "includeTriggerContext": true,
+                    "includePreviousStepContext": true,
                     "systemPrompt": "Be brief.",
                     "maxTokens": 100,
                     "temperature": 0.4,
@@ -2107,7 +2121,7 @@ mod tests {
                 &ctx_pub,
                 Some(&RunbookTriggerType::Schedule),
                 json!({ "scheduledFor": "2026-12-23T06:00:00.000Z" }).as_object(),
-                &ai_step(json!({ "prompt": "Summarize trigger" })),
+                &ai_step(json!({ "prompt": "Summarize trigger", "includeTriggerContext": true })),
                 &Map::new(),
             )
             .await;
@@ -2122,7 +2136,7 @@ mod tests {
         let res_priv = exec
             .execute_ai_step_with_context(
                 &ctx_priv,
-                &ai_step(json!({ "prompt": "Summarize" })),
+                &ai_step(json!({ "prompt": "Summarize", "includeTriggerContext": true })),
                 &Map::new(),
             )
             .await;
@@ -2137,7 +2151,7 @@ mod tests {
         let res_other = exec
             .execute_ai_step_with_context(
                 &ctx_other,
-                &ai_step(json!({ "prompt": "Summarize" })),
+                &ai_step(json!({ "prompt": "Summarize", "includeTriggerContext": true })),
                 &Map::new(),
             )
             .await;
@@ -2214,3 +2228,7 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "runbook_ai_step_tests.rs"]
+mod provider_and_switches_tests;
