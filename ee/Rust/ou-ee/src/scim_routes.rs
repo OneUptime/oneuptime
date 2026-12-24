@@ -3,7 +3,7 @@
 //! identity provider added, changed or took out, and which of its requests failed.
 
 use crate::pg_scim::{
-    pg_gate_and_auth, scim_base_url, PgScimApiState, PgScimConnection, PgScimStore, ScimLogEntry,
+    pg_gate_and_auth, scim_base_url, PgScimApiState, PgScimConnection, PgScimStore,
 };
 use crate::scim::{
     evaluate_below_plan_scim, paginate_scim_list, parse_scim_filter, parse_scim_json_body,
@@ -11,6 +11,7 @@ use crate::scim::{
     BelowPlanDecision, BulkAction, BulkDone, BulkOperation, ScimFailure, ScimFilterTerm,
     SCIM_BULK_RESPONSE_SCHEMA,
 };
+use crate::scim_log::{ScimLogEntry, BELOW_PLAN_STEP};
 use crate::scim_people::{ScimPerson, ScimTeam};
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -18,7 +19,7 @@ use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
 
@@ -66,14 +67,17 @@ pub(crate) fn routes() -> Router<Arc<PgScimApiState>> {
 }
 
 /// What a list is asked with.
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct ListQuery {
+    #[serde(skip_serializing_if = "Option::is_none")]
     filter: Option<String>,
-    #[serde(rename = "startIndex")]
+    #[serde(rename = "startIndex", skip_serializing_if = "Option::is_none")]
     start_index: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     attributes: Option<String>,
-    #[serde(rename = "excludedAttributes")]
+    #[serde(rename = "excludedAttributes", skip_serializing_if = "Option::is_none")]
     excluded_attributes: Option<String>,
 }
 
@@ -123,6 +127,10 @@ struct Call<'a> {
     operation: &'static str,
     method: &'static str,
     path: String,
+    /// The user or the group it names.
+    id: Option<String>,
+    /// The filter and the page of a list.
+    query: Option<Value>,
     /// What it sent: nothing for a read or a delete.
     body: Value,
     /// Where the connection's resources are.
@@ -130,24 +138,34 @@ struct Call<'a> {
 }
 
 /// What a request did: its answer, and what the log says of it.
+#[derive(Default)]
 struct Done {
     status: StatusCode,
-    said: &'static str,
+    said: String,
     body: Option<Value>,
     user: Option<String>,
     group: Option<String>,
+    /// Whether part of it failed.
+    is_partial: bool,
+    counts: Option<Value>,
 }
 
 impl Done {
-    fn ok(said: &'static str, body: Value) -> Self {
+    fn ok(said: &str, body: Value) -> Self {
         Self {
-            status: StatusCode::OK,
-            said,
+            said: said.to_string(),
             body: Some(body),
-            user: None,
-            group: None,
+            ..Self::default()
         }
     }
+}
+
+/// Those of `details` that are known.
+fn known<const N: usize>(details: [(&str, Value); N]) -> Option<Value> {
+    let known = details.into_iter().filter(|(_, value)| !value.is_null());
+    let known = known.map(|(key, value)| (key.to_string(), value));
+    let known: Map<String, Value> = known.collect();
+    (!known.is_empty()).then_some(Value::Object(known))
 }
 
 /// Where a request goes: the connection, and the resource of it, if one.
@@ -184,17 +202,26 @@ impl<'a> Call<'a> {
         } else {
             "scim"
         };
-        let id = id.map(|id| format!("/{id}")).unwrap_or_default();
+        let of_id = id.map(|id| format!("/{id}")).unwrap_or_default();
         Ok(Self {
             state,
             conn,
             is_status_page,
             operation,
             method,
-            path: format!("/{scope}/v2/{scim_id}/{resource}{id}"),
+            path: format!("/{scope}/v2/{scim_id}/{resource}{of_id}"),
+            id: id.map(str::to_string),
+            query: None,
             body,
             base: scim_base_url(state, scim_id, is_status_page),
         })
+    }
+
+    /// The request, with what its list was asked with for the log.
+    fn asked(mut self, query: &ListQuery) -> Self {
+        let sent = serde_json::to_value(query).ok();
+        self.query = sent.filter(|sent| *sent != json!({}));
+        self
     }
 
     fn store(&self) -> &PgScimStore {
@@ -209,39 +236,79 @@ impl<'a> Call<'a> {
         Ok(())
     }
 
+    /// The user, or the group, the request was about, as far as it and its answer say.
+    fn concerned(&self, entry: &ScimLogEntry<'_>) -> (Option<Value>, Option<Value>) {
+        let answered = entry.response_body.unwrap_or(&Value::Null);
+        let id = json!(answered["id"].as_str().or(self.id.as_deref()));
+        if self.operation.ends_with("User") {
+            let user = known([
+                ("userId", id),
+                ("email", json!(entry.affected_user_email)),
+                ("name", answered["displayName"].clone()),
+                ("active", answered["active"].clone()),
+            ]);
+            return (user, None);
+        }
+        if self.operation.ends_with("Group") {
+            let members = answered["members"].as_array().map(Vec::len);
+            let group = known([
+                ("groupId", id),
+                ("displayName", json!(entry.affected_group_name)),
+                ("memberCount", json!(members)),
+            ]);
+            return (None, group);
+        }
+        (None, None)
+    }
+
     /// Writes what came of the request to the connection's log, and answers it.
     async fn answer(self, outcome: Result<Done, ScimFailure>) -> Response {
         let failure = outcome.as_ref().err().map(ScimFailure::body);
-        let (status, said, user, group, answered) = match &outcome {
-            Ok(done) => (
-                done.status,
-                done.said,
-                done.user.clone(),
-                done.group.clone(),
-                done.body.as_ref(),
-            ),
+        let entry = match &outcome {
+            Ok(done) => ScimLogEntry {
+                status: if done.is_partial {
+                    "Warning"
+                } else {
+                    "Success"
+                },
+                status_message: &done.said,
+                http_status_code: done.status,
+                affected_user_email: done.user.as_deref(),
+                affected_group_name: done.group.as_deref(),
+                response_body: done.body.as_ref(),
+                additional_context: done.counts.as_ref(),
+                ..ScimLogEntry::default()
+            },
             Err(refused) => {
-                let named = |key: &str| self.body[key].as_str().map(|name| name.trim().to_string());
-                (
-                    refused.status,
-                    refused.detail.as_str(),
-                    named("userName"),
-                    named("displayName").filter(|_| self.operation.ends_with("Group")),
-                    failure.as_ref(),
-                )
+                // An identity provider asks for somebody to find out whether to add them: that
+                // they are not there is its answer, and no error.
+                let is_answer = refused.status == StatusCode::NOT_FOUND && self.body.is_null();
+                if !is_answer {
+                    self.conn.note(format!("Stopped: {}", refused.detail));
+                }
+                let named = |key: &str| self.body[key].as_str().map(str::trim);
+                ScimLogEntry {
+                    status: if is_answer { "Success" } else { "Error" },
+                    status_message: &refused.detail,
+                    http_status_code: refused.status,
+                    affected_user_email: named("userName"),
+                    affected_group_name: named("displayName")
+                        .filter(|_| self.operation.ends_with("Group")),
+                    response_body: failure.as_ref(),
+                    ..ScimLogEntry::default()
+                }
             }
         };
+        let (user_details, group_details) = self.concerned(&entry);
         let entry = ScimLogEntry {
             operation_type: self.operation,
-            status: if outcome.is_ok() { "Success" } else { "Error" },
-            status_message: said,
             http_method: self.method,
-            request_path: self.path.clone(),
-            http_status_code: i32::from(status.as_u16()),
-            affected_user_email: user,
-            affected_group_name: group,
+            request_path: &self.path,
+            query: self.query.as_ref(),
             request_body: Some(&self.body).filter(|body| !body.is_null()),
-            response_body: answered,
+            user_details,
+            group_details,
+            ..entry
         };
         self.store().record_scim_log(&self.conn, entry).await;
         match outcome {
@@ -312,6 +379,7 @@ async fn list_project_users(
 ) -> Result<Response, Response> {
     let target = users(&scim_id, None, false);
     let call = Call::begin(&state, target, ("ListUsers", "GET"), &headers, None).await?;
+    let call = call.asked(&query);
     let outcome = async {
         let terms = query.terms(|terms| unanswered_user_filter(terms, false))?;
         let people = call.store().list_project_users(&call.conn, &terms).await?;
@@ -427,6 +495,7 @@ async fn list_groups(
 ) -> Result<Response, Response> {
     let target = groups(&scim_id, None);
     let call = Call::begin(&state, target, ("ListGroups", "GET"), &headers, None).await?;
+    let call = call.asked(&query);
     let outcome = async {
         let terms = query.terms(unanswered_group_filter)?;
         let teams = call.store().list_project_groups(&call.conn, &terms).await?;
@@ -542,10 +611,9 @@ async fn delete_group(
     let deleted = call.store().delete_project_group(&call.conn, &id).await;
     let outcome = deleted.map(|team| Done {
         status: StatusCode::NO_CONTENT,
-        said: "Group deleted",
-        body: None,
-        user: None,
+        said: "Group deleted".to_string(),
         group: Some(team.name),
+        ..Done::default()
     });
     Ok(call.answer(outcome).await)
 }
@@ -562,6 +630,7 @@ async fn list_page_users(
 ) -> Result<Response, Response> {
     let target = users(&scim_id, None, true);
     let call = Call::begin(&state, target, ("ListUsers", "GET"), &headers, None).await?;
+    let call = call.asked(&query);
     let outcome = async {
         let terms = query.terms(|terms| unanswered_user_filter(terms, true))?;
         let readers = call
@@ -630,7 +699,10 @@ fn page_user_change(call: &Call<'_>, method: &Method, body: &Value) -> Result<Va
     let below_plan = call.conn.config.below_plan;
     match evaluate_below_plan_scim(below_plan, method, "Users", Some(body)) {
         BelowPlanDecision::Allow => Ok(body.clone()),
-        BelowPlanDecision::AllowDeprovisionOnly(allowed) => Ok(allowed),
+        BelowPlanDecision::AllowDeprovisionOnly(allowed) => {
+            call.conn.note(BELOW_PLAN_STEP);
+            Ok(allowed)
+        }
         BelowPlanDecision::Reject402 => {
             Err(ScimFailure::below_plan(&call.conn.config.stopped_message()))
         }
@@ -689,12 +761,11 @@ async fn delete_page_user(
     let target = users(&scim_id, Some(&id), true);
     let call = Call::begin(&state, target, ("DeleteUser", "DELETE"), &headers, None).await?;
     let deleted = call.store().delete_status_page_user(&call.conn, &id).await;
-    let outcome = deleted.map(|()| Done {
+    let outcome = deleted.map(|email| Done {
         status: StatusCode::NO_CONTENT,
-        said: "User deprovisioned",
-        body: None,
-        user: None,
-        group: None,
+        said: "User deprovisioned".to_string(),
+        user: Some(email),
+        ..Done::default()
     });
     Ok(call.answer(outcome).await)
 }
@@ -751,14 +822,18 @@ async fn run_bulk(call: &Call<'_>) -> Result<Done, ScimFailure> {
     let operations = read_bulk_request(body).map_err(|why| ScimFailure::bad_request(&why))?;
     let fail_on_errors = body["failOnErrors"].as_f64().unwrap_or(0.0);
     let mut results = Vec::with_capacity(operations.len());
-    let mut errors = 0_u32;
-    for operation in &operations {
+    let (mut successes, mut errors) = (0_u32, 0_u32);
+    for (operation, number) in operations.iter().zip(1..) {
+        let (method, path) = (operation.method, operation.path);
+        call.conn
+            .note(format!("Operation {number}: {method} {path}"));
         let mut result = Map::from_iter([("method".to_string(), json!(operation.method))]);
         if let Some(bulk_id) = operation.bulk_id {
             result.insert("bulkId".to_string(), bulk_id.clone());
         }
         match run_bulk_operation(call, operation).await {
             Ok(done) => {
+                successes += 1;
                 result.insert("status".to_string(), json!(done.status));
                 result.insert("location".to_string(), json!(done.location));
                 if let Some(response) = done.response {
@@ -767,6 +842,8 @@ async fn run_bulk(call: &Call<'_>) -> Result<Done, ScimFailure> {
             }
             Err(failure) => {
                 errors += 1;
+                call.conn
+                    .note(format!("Operation {number} failed: {}", failure.detail));
                 let status = failure.status.as_u16().to_string();
                 result.insert("status".to_string(), json!(status));
                 result.insert("response".to_string(), failure.body());
@@ -777,8 +854,27 @@ async fn run_bulk(call: &Call<'_>) -> Result<Done, ScimFailure> {
             break;
         }
     }
+    let left = operations.len() - results.len();
+    if left > 0 {
+        call.conn.note(format!(
+            "Stopped here, as failOnErrors asks. Operations not run: {left}."
+        ));
+    }
+    let said = format!(
+        "Processed {} operations with {errors} errors",
+        results.len()
+    );
     let answer = json!({ "schemas": [SCIM_BULK_RESPONSE_SCHEMA], "Operations": results });
-    Ok(Done::ok("Bulk operations run", answer))
+    Ok(Done {
+        is_partial: errors > 0,
+        counts: known([
+            ("totalOperations", json!(operations.len())),
+            ("successfulOperations", json!(successes)),
+            ("failedOperations", json!(errors)),
+            ("failOnErrors", body["failOnErrors"].clone()),
+        ]),
+        ..Done::ok(&said, answer)
+    })
 }
 
 async fn run_bulk_operation(

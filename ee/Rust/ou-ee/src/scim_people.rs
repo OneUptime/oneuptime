@@ -28,6 +28,10 @@ use crate::scim::{
     ScimUpdateBelowPlan, PROJECT_GROUP_NOT_FOUND, PROJECT_USER_NOT_FOUND, SCIM_GROUP_SCHEMA,
     SCIM_USER_SCHEMA, UNASSIGNED_TEAM_NAME,
 };
+use crate::scim_log::{
+    address_step, changes_step, profile_step, BELOW_PLAN_STEP, GROUPS_DECIDE_STEP,
+    REMOVES_NOBODY_STEP,
+};
 use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
 use ou_auth::crypto_tokens::PasswordHash;
@@ -549,16 +553,19 @@ impl PgScimStore {
         };
         self.give_profile(conn, id, name.as_deref(), phone.as_deref(), None)
             .await?;
+        conn.note(format!("The person signs in to OneUptime with {email}."));
         if is_active {
             let teams = if conn.enable_push_groups || conn.default_team_ids.is_empty() {
+                conn.note(format!("The connection puts nobody into a team itself, so the user waits in \"{UNASSIGNED_TEAM_NAME}\" until they are given one."));
                 vec![self.ensure_unassigned_team(conn.project_id).await?]
             } else {
                 conn.default_team_ids.clone()
             };
-            for team in teams {
-                self.add_to_team(conn.project_id, team, id, name.as_deref())
-                    .await?;
-            }
+            self.add_to_teams(conn, &teams, id, name.as_deref()).await?;
+        } else {
+            conn.note(
+                "The identity provider created the user as inactive, so they are added to no team.",
+            );
         }
         sent.insert("userName".to_string(), json!(user_name));
         self.save_record(conn, id, is_active, &sent, &conflict)
@@ -675,11 +682,12 @@ impl PgScimStore {
     ) -> Result<ScimPerson, ScimFailure> {
         let person = self.get_project_user(conn, user_id).await?;
         let current = person.attributes();
+        let before = Value::Object(current.clone());
         let mut next = merge_scim_user_attributes(&current, body, is_put);
         // The number the identity provider gave before, for when it takes it back. One it only does
         // not mention any more stays with the account.
         let former_phone = (person.record.is_some() && next.contains_key("phoneNumbers"))
-            .then(|| extract_scim_phone_number(&Value::Object(current.clone())))
+            .then(|| extract_scim_phone_number(&before))
             .flatten();
         let asked_active = requested_user_active(body, is_put);
         let is_active = asked_active.unwrap_or(person.is_active());
@@ -693,39 +701,58 @@ impl PgScimStore {
             let takes_access = deactivates && conn.auto_deprovision_users && manages_teams;
             let renames = addresses(&next) != addresses(&current)
                 || extract_scim_account_name(&Value::Object(next.clone()))
-                    != extract_scim_account_name(&Value::Object(current.clone()));
+                    != extract_scim_account_name(&before);
             if gives_access || (renames && !takes_access) {
                 return Err(ScimFailure::below_plan(&conn.config.stopped_message()));
             }
             next = current;
+            conn.note(BELOW_PLAN_STEP);
+        } else {
+            let was_switched = is_active != person.is_active();
+            conn.note(changes_step(&current, &next, was_switched));
         }
 
-        if deactivates && conn.auto_deprovision_users && manages_teams {
-            self.remove_from_teams(conn.project_id, &[person.id], &conn.default_team_ids)
+        if deactivates && !conn.auto_deprovision_users {
+            conn.note(REMOVES_NOBODY_STEP);
+        } else if deactivates && !manages_teams {
+            conn.note(GROUPS_DECIDE_STEP);
+        } else if deactivates {
+            self.take_out_of_teams(conn, person.id, &conn.default_team_ids)
                 .await?;
         }
         let sent = Value::Object(next.clone());
         let name = extract_scim_account_name(&sent);
         if asked_active == Some(true) && manages_teams && !conn.config.below_plan {
-            for team in &conn.default_team_ids {
-                self.add_to_team(conn.project_id, *team, person.id, name.as_deref())
-                    .await?;
-            }
+            self.add_to_teams(conn, &conn.default_team_ids, person.id, name.as_deref())
+                .await?;
         }
         if !conn.config.below_plan {
+            let phone = extract_scim_phone_number(&sent);
             self.give_profile(
                 conn,
                 person.id,
                 name.as_deref(),
-                extract_scim_phone_number(&sent).as_deref(),
+                phone.as_deref(),
                 former_phone.as_deref(),
             )
             .await?;
-            if let Some(address) = extract_scim_account_email(&sent) {
-                self.give_address(conn, &person, &address).await?;
+            let address = extract_scim_account_email(&sent);
+            if let Some(address) = &address {
+                self.give_address(conn, &person, address).await?;
             }
             self.rename_invitations(conn, person.id, name.as_deref())
                 .await?;
+            // Said of everybody alike: whose account took it, and whose did not, tells which
+            // accounts other projects use.
+            if address.is_some() && address != extract_scim_account_email(&before) {
+                conn.note(address_step(self.is_billing_enabled()));
+            }
+            if name.is_some() && name != extract_scim_account_name(&before) {
+                conn.note(profile_step("name"));
+            }
+            if phone.is_some() && phone != extract_scim_phone_number(&before) {
+                conn.note(profile_step("phone number"));
+            }
         }
         let taken =
             || ScimFailure::conflict("Another user of this SCIM connection has the userName.");
@@ -830,13 +857,14 @@ impl PgScimStore {
         if !conn.auto_deprovision_users {
             return Err(ScimFailure::bad_request(PROJECT_AUTO_DEPROVISION_DISABLED));
         }
-        let mut teams = match conn.enable_push_groups {
-            true => Vec::new(),
-            false => conn.default_team_ids.clone(),
+        let mut teams = if conn.enable_push_groups {
+            conn.note(GROUPS_DECIDE_STEP);
+            Vec::new()
+        } else {
+            conn.default_team_ids.clone()
         };
         teams.extend(self.unassigned_team(conn.project_id).await?);
-        self.remove_from_teams(conn.project_id, &[person.id], &teams)
-            .await?;
+        self.take_out_of_teams(conn, person.id, &teams).await?;
         sqlx::query(
             r#"DELETE FROM "ProjectSCIMUser" WHERE "projectScimId" = $1 AND "userId" = $2"#,
         )
@@ -845,12 +873,68 @@ impl PgScimStore {
         .execute(self.pool())
         .await
         .map_err(db_fail)?;
+        conn.note(
+            "The connection has no record of the user any more. Their OneUptime account stays.",
+        );
         Ok(person)
     }
 
     // ------------------------------------------------------------------------------------------
     // Memberships (`ProjectSCIMAccountPolicy.addUserToTeam`, `TeamMemberService`)
     // ------------------------------------------------------------------------------------------
+
+    /// Adds `user` to `teams` ([`Self::add_to_team`]), and notes which of them they are new to:
+    /// not whether as a member or as somebody invited.
+    async fn add_to_teams(
+        &self,
+        conn: &PgScimConnection,
+        teams: &[Uuid],
+        user: Uuid,
+        name: Option<&str>,
+    ) -> Result<(), ScimFailure> {
+        for (team, called) in self.names_of(teams).await? {
+            let is_added = self.add_to_team(conn.project_id, team, user, name).await?;
+            conn.note(if is_added {
+                format!("Added the user to the team \"{called}\".")
+            } else {
+                format!("The user is in the team \"{called}\" already.")
+            });
+        }
+        Ok(())
+    }
+
+    /// Takes `user` out of `teams`, and notes which of them they were in.
+    async fn take_out_of_teams(
+        &self,
+        conn: &PgScimConnection,
+        user: Uuid,
+        teams: &[Uuid],
+    ) -> Result<(), ScimFailure> {
+        let of_user = self.team_ids_of(conn.project_id, user).await?;
+        let mut left = self.names_of(teams).await?;
+        left.retain(|(team, _)| of_user.contains(team));
+        self.remove_from_teams(conn.project_id, &[user], teams)
+            .await?;
+        if left.is_empty() {
+            conn.note("There was no team to take the user out of.");
+        }
+        for (_, called) in left {
+            conn.note(format!("Took the user out of the team \"{called}\"."));
+        }
+        Ok(())
+    }
+
+    /// `teams` with their names, but for those that are deleted.
+    async fn names_of(&self, teams: &[Uuid]) -> Result<Vec<(Uuid, String)>, ScimFailure> {
+        sqlx::query_as(
+            r#"SELECT _id, COALESCE(name, '') FROM "Team"
+               WHERE _id = ANY($1) AND "deletedAt" IS NULL ORDER BY name, _id"#,
+        )
+        .bind(teams)
+        .fetch_all(self.pool())
+        .await
+        .map_err(db_fail)
+    }
 
     /// Adds `user` to `team`, unless they are in it: as a member on a self-hosted install, and on
     /// the hosted service only where they have joined the project already - everybody else is
@@ -905,16 +989,16 @@ impl PgScimStore {
         Ok(true)
     }
 
-    /// Takes `users` out of `teams`. A team that must keep a member keeps its last one: the whole
-    /// request is refused, and says so.
+    /// Takes `users` out of `teams`, and answers how many memberships that ended. A team that must
+    /// keep a member keeps its last one: the whole request is refused, and says so.
     async fn remove_from_teams(
         &self,
         project: Uuid,
         users: &[Uuid],
         teams: &[Uuid],
-    ) -> Result<(), ScimFailure> {
+    ) -> Result<u64, ScimFailure> {
         if users.is_empty() || teams.is_empty() {
-            return Ok(());
+            return Ok(0);
         }
         let memberships = Map::from_iter([
             ("projectId".to_string(), json!(project)),
@@ -925,8 +1009,7 @@ impl PgScimStore {
         self.service()
             .delete_by(table("TeamMember")?, delete)
             .await
-            .map_err(write_fail)?;
-        Ok(())
+            .map_err(write_fail)
     }
 
     /// The project's "Unassigned" team, where people SCIM creates wait for a group.
@@ -1064,7 +1147,12 @@ impl PgScimStore {
     }
 
     /// Renames `team` as the identity provider names it. One OneUptime keeps has its own name.
-    async fn rename_team(&self, team: &ScimTeam, name: &str) -> Result<(), ScimFailure> {
+    async fn rename_team(
+        &self,
+        conn: &PgScimConnection,
+        team: &ScimTeam,
+        name: &str,
+    ) -> Result<(), ScimFailure> {
         if name.is_empty() || name == team.name {
             return Ok(());
         }
@@ -1082,6 +1170,7 @@ impl PgScimStore {
             )
             .await
             .map_err(write_fail)?;
+        conn.note(format!("Renamed the team \"{}\" to \"{name}\".", team.name));
         Ok(())
     }
 
@@ -1109,6 +1198,7 @@ impl PgScimStore {
         members: &[String],
     ) -> Result<(), ScimFailure> {
         let mut added = Vec::new();
+        let mut known = 0;
         for member in members {
             let Some(id) = hyphenated_uuid(member.trim()) else {
                 continue;
@@ -1117,6 +1207,7 @@ impl PgScimStore {
             let Some(person) = found.into_iter().next() else {
                 continue;
             };
+            known += 1;
             let record = person.record.as_ref().map(|_| person.attributes());
             let name = record.and_then(|sent| extract_scim_account_name(&Value::Object(sent)));
             let is_added = self
@@ -1124,19 +1215,36 @@ impl PgScimStore {
                 .await?;
             added.extend(is_added.then_some(id));
         }
-        self.leave_unassigned(conn.project_id, team, &added).await
+        if !members.is_empty() {
+            conn.note(format!(
+                "Members to add: {}. Added: {}, in the team already: {}, left out because the connection has no such user: {}.",
+                members.len(),
+                added.len(),
+                known - added.len(),
+                members.len() - known
+            ));
+        }
+        self.leave_unassigned(conn, team, &added).await
     }
 
     /// Takes `users`, who are in `team` now, out of "Unassigned" - unless that is the team.
     async fn leave_unassigned(
         &self,
-        project: Uuid,
+        conn: &PgScimConnection,
         team: Uuid,
         users: &[Uuid],
     ) -> Result<(), ScimFailure> {
-        let unassigned = self.unassigned_team(project).await?;
+        let unassigned = self.unassigned_team(conn.project_id).await?;
         let unassigned: Vec<Uuid> = unassigned.into_iter().filter(|id| *id != team).collect();
-        self.remove_from_teams(project, users, &unassigned).await
+        let left = self
+            .remove_from_teams(conn.project_id, users, &unassigned)
+            .await?;
+        if left > 0 {
+            conn.note(format!(
+                "Members who do not wait in \"{UNASSIGNED_TEAM_NAME}\" any more: {left}."
+            ));
+        }
+        Ok(())
     }
 
     /// Makes the people `members` names the team's, writing only the difference
@@ -1153,12 +1261,17 @@ impl PgScimStore {
         let (kept, left_out): (Vec<Uuid>, Vec<Uuid>) = current
             .into_iter()
             .partition(|id| listed.contains(&id.to_string()));
-        self.remove_from_teams(conn.project_id, &left_out, &[team])
+        let left = self
+            .remove_from_teams(conn.project_id, &left_out, &[team])
             .await?;
+        conn.note(format!(
+            "Members who stay in the team: {}, taken out of it: {left}.",
+            kept.len()
+        ));
         if !conn.config.below_plan {
             self.add_group_members(conn, team, members).await?;
         }
-        self.leave_unassigned(conn.project_id, team, &kept).await
+        self.leave_unassigned(conn, team, &kept).await
     }
 
     /// Creates the group a `POST` describes, or takes the team whose name reads as the group's
@@ -1179,21 +1292,24 @@ impl PgScimStore {
         let is_made = taken.is_none();
         let id = match taken {
             Some(team) => {
-                self.rename_team(&team, name).await?;
+                conn.note(format!(
+                    "The team \"{}\" has the group's name, so it is the group from now on.",
+                    team.name
+                ));
+                self.rename_team(conn, &team, name).await?;
                 team.id
             }
             None => {
-                self.create(
-                    "Team",
-                    json!({
-                        "projectId": conn.project_id,
-                        "name": name,
-                        "isTeamEditable": true,
-                        "isTeamDeleteable": true,
-                        "shouldHaveAtLeastOneMember": false,
-                    }),
-                )
-                .await?
+                let team = json!({
+                    "projectId": conn.project_id,
+                    "name": name,
+                    "isTeamEditable": true,
+                    "isTeamDeleteable": true,
+                    "shouldHaveAtLeastOneMember": false,
+                });
+                let id = self.create("Team", team).await?;
+                conn.note(format!("Made the team \"{name}\"."));
+                id
             }
         };
         // Read by its id, so noted as held by the identity provider.
@@ -1219,13 +1335,19 @@ impl PgScimStore {
                 return Err(ScimFailure::below_plan(&conn.config.stopped_message()));
             }
             actions = allowed;
+            conn.note(BELOW_PLAN_STEP);
+        }
+        if actions.is_empty() {
+            conn.note("Nothing in the request changes the group's name or its members.");
         }
         for action in &actions {
             match action {
                 ScimGroupPatchAction::RemoveMembers(ids) => {
                     let ids: Vec<Uuid> = ids.iter().filter_map(|id| hyphenated_uuid(id)).collect();
-                    self.remove_from_teams(conn.project_id, &ids, &[team.id])
+                    let left = self
+                        .remove_from_teams(conn.project_id, &ids, &[team.id])
                         .await?;
+                    conn.note(format!("Members taken out of the team: {left}."));
                 }
                 ScimGroupPatchAction::AddMembers(ids) if !conn.config.below_plan => {
                     self.add_group_members(conn, team.id, ids).await?;
@@ -1233,7 +1355,7 @@ impl PgScimStore {
                 ScimGroupPatchAction::ReplaceMembers(ids) => {
                     self.replace_group_members(conn, team.id, ids).await?;
                 }
-                ScimGroupPatchAction::Rename(name) => self.rename_team(&team, name).await?,
+                ScimGroupPatchAction::Rename(name) => self.rename_team(conn, &team, name).await?,
                 _ => {}
             }
         }
@@ -1266,8 +1388,9 @@ impl PgScimStore {
             if verdict == ScimUpdateBelowPlan::Refused {
                 return Err(ScimFailure::below_plan(&conn.config.stopped_message()));
             }
+            conn.note(BELOW_PLAN_STEP);
         } else {
-            self.rename_team(&team, name).await?;
+            self.rename_team(conn, &team, name).await?;
         }
         self.replace_group_members(conn, team.id, &members).await?;
         self.get_project_group(conn, group_id).await
@@ -1288,13 +1411,18 @@ impl PgScimStore {
             .await?
             .into_iter()
             .collect();
-        self.remove_from_teams(conn.project_id, &members, &[team.id])
+        let left = self
+            .remove_from_teams(conn.project_id, &members, &[team.id])
             .await?;
         let delete = DeleteBy::by_id(team.id, InteractionProps::root());
         self.service()
             .delete_by(table("Team")?, delete)
             .await
             .map_err(write_fail)?;
+        conn.note(format!(
+            "Took all members ({left}) out of the team \"{}\", and deleted it.",
+            team.name
+        ));
         Ok(team)
     }
 
