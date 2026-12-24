@@ -5,9 +5,8 @@ use crate::support::{hang_up_server, refused_url, Answer, FakeServer, TestResult
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use ou_markdown::{utf16_len, MAX_SMS_LENGTH, TRUNCATED_TEXT_NOTE_PLAIN};
-use ou_notifications::voice_sms::{
-    AvailableNumberSearch, OwnedPhoneNumber, Tries, TwilioRetryPolicy,
-};
+use ou_notifications::tries::{Failure, Tries, WayOut};
+use ou_notifications::voice_sms::{AvailableNumberSearch, OwnedPhoneNumber, TwilioRetryPolicy};
 use ou_notifications::{TelephonyError, TwilioClient, TwimlStep};
 use serde_json::json;
 use std::sync::atomic::Ordering;
@@ -282,7 +281,7 @@ async fn no_retry_once_the_budget_of_the_first_try_is_spent() -> TestResult {
         tries: Tries {
             first_wait: Duration::from_millis(500),
             begins_within: Duration::from_millis(100),
-            repeats_unanswered: false,
+            ..WayOut::Message.tries()
         },
         ..TwilioRetryPolicy::default()
     };
@@ -585,5 +584,5 @@ fn twilio_is_api_twilio_com_unless_told_otherwise() {
     assert_eq!(client.retry.max_retries_on_too_many_requests, 5);
     assert_eq!(client.retry.max_retry_delay, Duration::from_secs(3));
     assert_eq!(client.retry.tries.first_wait, Duration::from_secs(1));
-    assert!(!client.retry.tries.repeats_unanswered);
+    assert_eq!(client.retry.tries.again_after, Failure::Failed);
 }

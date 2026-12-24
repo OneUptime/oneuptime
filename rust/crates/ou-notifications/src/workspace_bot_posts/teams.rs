@@ -1,5 +1,5 @@
 use super::*;
-use ou_runtime::job_places::WaitsOutside;
+use crate::tries::WayOut;
 
 impl WorkspaceBotPosts {
     // ------------------------------------------------------ Microsoft Teams
@@ -141,12 +141,14 @@ impl WorkspaceBotPosts {
     /// One Microsoft Graph read: its answer, or its refusal.
     pub(crate) async fn graph_get(&self, url: &str, token: &str) -> Result<Value, TeamsError> {
         let response = self
-            .http
-            .get(url)
-            .bearer_auth(token)
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .send()
-            .outside()
+            .teams
+            .tries(WayOut::ChatRequest)
+            .response(|| {
+                self.http
+                    .get(url)
+                    .bearer_auth(token)
+                    .header(reqwest::header::CONTENT_TYPE, "application/json")
+            })
             .await
             .map_err(|err| TeamsError::Transport(err.without_url().to_string()))?;
         let status = response.status();

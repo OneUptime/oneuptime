@@ -234,7 +234,9 @@ impl CallAndSmsGatewayClient {
 
         for attempt in 0..=self.retry_delays.len() {
             if attempt > 0 {
-                tokio::time::sleep(self.retry_delays[attempt - 1]).await;
+                tokio::time::sleep(self.retry_delays[attempt - 1])
+                    .outside()
+                    .await;
             }
             attempts += 1;
             let res = self

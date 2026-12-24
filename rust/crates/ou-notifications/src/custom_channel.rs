@@ -17,7 +17,7 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::another_try::AnotherTry;
-use crate::messaging_push::send_signed_webhook;
+use crate::messaging_push::{send_signed_webhook, OWN_SERVICE_RETRY_DELAYS};
 
 /// Canonical Custom Notification Channel JSON payload contract version (`v1`).
 pub const CUSTOM_CHANNEL_PAYLOAD_VERSION: u32 = 1;
@@ -59,8 +59,6 @@ pub const MQTT_TOPIC_TEMPLATE_TOKENS: &[&str] = &[
     "channel.id",
 ];
 
-const DEFAULT_RETRY_DELAYS: [Duration; 2] =
-    [Duration::from_millis(100), Duration::from_millis(250)];
 const HEALTH_REPEAT_WINDOW_SECS: i64 = 60 * 60;
 
 /// Whether an `ALLOW_PRIVATE_NETWORK_WEBHOOKS` value opens private addresses: only `true`,
@@ -879,9 +877,26 @@ async fn resolve_host_ips(
     Ok(ips)
 }
 
+/// The same, looked up again after each of `delays` while the name is not found: a service that
+/// runs in a container has none while it is down.
+async fn find_host_ips(
+    host: &str,
+    port: u16,
+    delays: [Duration; 2],
+) -> Result<Vec<IpAddr>, (CustomChannelFailure, String)> {
+    for delay in delays {
+        if let Ok(ips) = resolve_host_ips(host, port).await {
+            return Ok(ips);
+        }
+        tokio::time::sleep(delay).await;
+    }
+    resolve_host_ips(host, port).await
+}
+
 /// Dispatches a canonical v1 payload to a [`CustomChannelConfig`] over HTTP or MQTT
 /// with HMAC signing, SSRF validation, 3 attempts, and safe user-facing messages
-/// (never exposing private URLs or broker addresses).
+/// (never exposing private URLs or broker addresses). Only a test names `retry_delays`:
+/// they are [`OWN_SERVICE_RETRY_DELAYS`].
 pub async fn send_custom_channel(
     policy: &SsrfPolicy,
     channel: &CustomChannelConfig,
@@ -889,7 +904,7 @@ pub async fn send_custom_channel(
     payload: &Value,
     retry_delays: Option<[Duration; 2]>,
 ) -> CustomChannelDeliveryOutcome {
-    let delays = retry_delays.unwrap_or(DEFAULT_RETRY_DELAYS);
+    let delays = retry_delays.unwrap_or(OWN_SERVICE_RETRY_DELAYS);
     let is_mqtt = channel.transport.trim().eq_ignore_ascii_case("mqtt");
 
     if is_mqtt {
@@ -945,7 +960,7 @@ pub async fn send_custom_channel(
         );
     };
     let port = parsed.port_or_known_default().unwrap_or(443);
-    let ips = match resolve_host_ips(host, port).await {
+    let ips = match find_host_ips(host, port, delays).outside().await {
         Ok(ips) => ips,
         Err((failure, _)) => {
             return CustomChannelDeliveryOutcome::not_delivered(
