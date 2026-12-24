@@ -46,7 +46,7 @@ const JWT_SECRET: &str = "r3-t2-network-ai-pg-jwt-secret";
 const ENC_SECRET: &str = "r3-t2-network-ai-pg-enc-secret";
 
 #[derive(Default)]
-struct CapturingAuditEmitter {
+pub(super) struct CapturingAuditEmitter {
     events: Mutex<Vec<AuditEvent>>,
     updates: Mutex<Vec<AuditUpdate>>,
 }
@@ -57,7 +57,7 @@ impl CapturingAuditEmitter {
     }
 
     /// What each update of the record changed, by whom.
-    fn updates_of(&self, record_id: Uuid) -> Vec<AuditUpdate> {
+    pub(super) fn updates_of(&self, record_id: Uuid) -> Vec<AuditUpdate> {
         let mut updates = self.updates.lock().clone();
         updates.retain(|update| update.event.record_id == record_id.to_string());
         updates
@@ -79,8 +79,8 @@ impl AuditEmitter for CapturingAuditEmitter {
 pub(super) struct TestHarness {
     pub(super) app: Router,
     pub(super) resolver: Arc<InMemoryAuthResolver>,
-    cache: Arc<dyn CacheBackend>,
-    audit: Arc<CapturingAuditEmitter>,
+    pub(super) cache: Arc<dyn CacheBackend>,
+    pub(super) audit: Arc<CapturingAuditEmitter>,
 }
 
 pub(super) async fn build_harness(pool: PgPool, project_id: Uuid) -> TestResult<TestHarness> {
@@ -787,7 +787,12 @@ async fn a_stream_and_a_discovery_run_are_told_with_who_asked_for_them_pg() -> T
         "_id": scan, "version": 1, "projectId": project, "probeId": probe,
         "cidr": "10.0.0.0/24", "status": "Completed",
     });
+    let its_probe = json!({
+        "_id": probe, "version": 1, "projectId": project, "name": "Berlin", "slug": "berlin",
+        "key": "berlin-key", "probeVersion": "18.8.0", "connectionStatus": "connected",
+    });
     for (table, row) in [
+        ("Probe", its_probe),
         ("CloudConnection", connection(aws, "aws")),
         ("CloudConnection", connection(azure, "azure")),
         ("NetworkDeviceDiscoveryScan", done),
