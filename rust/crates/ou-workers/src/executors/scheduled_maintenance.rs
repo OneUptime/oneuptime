@@ -21,7 +21,8 @@ use crate::executors::support::{
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use serde_json::{json, Map};
+use ou_db_pg::CreateBy;
+use serde_json::{json, Map, Value};
 use sqlx::postgres::PgRow;
 use sqlx::Row;
 use std::collections::{HashMap, HashSet};
@@ -242,12 +243,17 @@ WHERE "projectId" = $1 AND "deletedAt" IS NULL
 ORDER BY "order" ASC, "createdAt" ASC
 LIMIT $2"#;
 
-/// The state of the event's last timeline entry.
-const LAST_TIMELINE_STATE_SQL: &str = r#"SELECT "scheduledMaintenanceStateId"
-FROM "ScheduledMaintenanceStateTimeline"
-WHERE "scheduledMaintenanceId" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
-ORDER BY "createdAt" DESC
-LIMIT 1"#;
+/// The state of an event, and its last timeline entry with the state of that.
+const STATES_OF_EVENT_SQL: &str = r#"SELECT sm."currentScheduledMaintenanceStateId",
+  last."_id", last."scheduledMaintenanceStateId"
+FROM "ScheduledMaintenance" sm
+LEFT JOIN LATERAL (
+  SELECT t."_id", t."scheduledMaintenanceStateId"
+  FROM "ScheduledMaintenanceStateTimeline" t
+  WHERE t."scheduledMaintenanceId" = sm."_id" AND t."projectId" = $2 AND t."deletedAt" IS NULL
+  ORDER BY t."startsAt" DESC NULLS LAST, t."createdAt" DESC
+  LIMIT 1) last ON TRUE
+WHERE sm."_id" = $1"#;
 
 /// The queries for the events in the `phase` in every project at once
 /// (`getEventQueriesOfEveryProject`): the built-in state by its flag, and the
@@ -443,9 +449,10 @@ async fn move_event(
 
 /// `ScheduledMaintenanceService.changeScheduledMaintenanceState`, as the jobs call
 /// it (subscribers not told yet, owners to be told): the project's resources
-/// under maintenance are read again everywhere; then, unless the event's last
-/// timeline entry is in the state already, a timeline entry for the state is
-/// written and the event's current state set.
+/// under maintenance are read again everywhere; then, unless the event is in the
+/// state already, a timeline entry for the state is written and the event's current
+/// state set. An event whose last entry is in the state although it is not itself
+/// goes on with that entry: its change was cut in the middle (#17760).
 async fn change_scheduled_maintenance_state(
     deps: &ExecutorDeps,
     project_id: Uuid,
@@ -462,48 +469,60 @@ async fn change_scheduled_maintenance_state(
     )
     .await;
 
-    let last_state: Option<Uuid> = sqlx::query_scalar(LAST_TIMELINE_STATE_SQL)
+    let states: Option<(Uuid, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(STATES_OF_EVENT_SQL)
         .bind(event_id)
         .bind(project_id)
         .fetch_optional(&deps.pool)
         .await
         .map_err(describe)?;
-    if last_state == Some(state_id) {
+    let Some((state_of_event, last_entry, last_state)) = states else {
+        return Ok(());
+    };
+    if state_of_event == state_id {
         return Ok(());
     }
 
     let now = Utc::now();
-    let mut timeline = Map::new();
-    timeline.insert("scheduledMaintenanceId".into(), json!(event_id.to_string()));
-    timeline.insert(
-        "scheduledMaintenanceStateId".into(),
-        json!(state_id.to_string()),
-    );
-    timeline.insert("projectId".into(), json!(project_id.to_string()));
-    timeline.insert("startsAt".into(), json!(now.to_rfc3339()));
-    timeline.insert("isOwnerNotified".into(), json!(false));
-    timeline.insert("subscriberNotificationStatus".into(), json!("Pending"));
-    timeline.insert(
-        "shouldStatusPageSubscribersBeNotified".into(),
-        json!(notify_subscribers),
-    );
     let timeline_table = table("ScheduledMaintenanceStateTimeline")?;
-    let created = deps
-        .service
-        .create(timeline_table, timeline, &root(), Vec::new())
-        .await
-        .map_err(describe)?;
+    let entry = match last_entry.filter(|_| last_state == Some(state_id)) {
+        Some(entry) => {
+            let go_on = CreateBy::new(Map::new(), root());
+            deps.service
+                .go_on_with_create(timeline_table, entry, go_on, Value::Null)
+                .await
+                .map_err(describe)?;
+            Some(entry)
+        }
+        None => {
+            let mut timeline = Map::new();
+            timeline.insert("scheduledMaintenanceId".into(), json!(event_id.to_string()));
+            timeline.insert(
+                "scheduledMaintenanceStateId".into(),
+                json!(state_id.to_string()),
+            );
+            timeline.insert("projectId".into(), json!(project_id.to_string()));
+            timeline.insert("startsAt".into(), json!(now.to_rfc3339()));
+            timeline.insert("isOwnerNotified".into(), json!(false));
+            timeline.insert("subscriberNotificationStatus".into(), json!("Pending"));
+            timeline.insert(
+                "shouldStatusPageSubscribersBeNotified".into(),
+                json!(notify_subscribers),
+            );
+            let created = deps
+                .service
+                .create(timeline_table, timeline, &root(), Vec::new())
+                .await
+                .map_err(describe)?;
+            let entry = created.record.get("_id").and_then(Value::as_str);
+            entry.and_then(|entry| Uuid::parse_str(entry).ok())
+        }
+    };
 
     // When `ScheduledMaintenanceStateTimelineHooks` is not registered (e.g., standalone
     // `ou-workers` runs/tests), close any earlier still-open timeline row and sync
     // `currentScheduledMaintenanceStateId`. When hooks ARE registered, they already
     // stitched `endsAt` and updated `currentScheduledMaintenanceStateId`, so both become no-ops.
-    if let Some(created_id) = created
-        .record
-        .get("_id")
-        .and_then(|v| v.as_str())
-        .and_then(|s| Uuid::parse_str(s).ok())
-    {
+    if let Some(entry) = entry {
         sqlx::query(
             r#"UPDATE "ScheduledMaintenanceStateTimeline"
                SET "endsAt" = $2, "updatedAt" = NOW(), "version" = "version" + 1
@@ -514,7 +533,7 @@ async fn change_scheduled_maintenance_state(
         )
         .bind(event_id)
         .bind(now)
-        .bind(created_id)
+        .bind(entry)
         .execute(&deps.pool)
         .await
         .map_err(describe)?;

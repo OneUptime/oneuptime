@@ -286,28 +286,34 @@ impl StateWrittenByUpdate {
             if is_in_state {
                 continue;
             }
-            let mut row = object([
-                (self.record_column, json!(record)),
-                (self.timeline_state_column, json!(state)),
-                ("projectId", json!(project)),
-                ("isOwnerNotified", json!(false)),
-            ]);
-            if self.tells_subscribers {
-                row.insert(
-                    "shouldStatusPageSubscribersBeNotified".to_string(),
-                    json!(true),
-                );
-                row.insert("subscriberNotificationStatus".to_string(), json!("Pending"));
-            }
-            if let Some(root_cause) = self.root_cause {
-                row.insert("rootCause".to_string(), json!(root_cause));
-            }
+            let row = self.line_of_update(project, &record, &state);
             ctx.service
                 .create(timelines, row, &props, Vec::new())
                 .await?;
             moved.push(record_uuid);
         }
         Ok(moved)
+    }
+
+    /// The row a state timeline has for a state that an update wrote.
+    pub(super) fn line_of_update(&self, project: &str, record: &str, state: &str) -> PgRow {
+        let mut row = object([
+            (self.record_column, json!(record)),
+            (self.timeline_state_column, json!(state)),
+            ("projectId", json!(project)),
+            ("isOwnerNotified", json!(false)),
+        ]);
+        if self.tells_subscribers {
+            row.insert(
+                "shouldStatusPageSubscribersBeNotified".to_string(),
+                json!(true),
+            );
+            row.insert("subscriberNotificationStatus".to_string(), json!("Pending"));
+        }
+        if let Some(root_cause) = self.root_cause {
+            row.insert("rootCause".to_string(), json!(root_cause));
+        }
+        row
     }
 }
 

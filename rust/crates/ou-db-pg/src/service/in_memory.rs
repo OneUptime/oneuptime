@@ -130,6 +130,125 @@ impl InMemoryPgExecutor {
         Self::take_injected_error(state, table_name)
     }
 
+    fn insert_row(state: &mut InMemoryState, req: &InsertExecRequest) -> Result<(), DbError> {
+        state.executed_sql.push(req.compiled.clone());
+        Self::take_injected_write_error(state, req.table.table_name)?;
+        Self::check_unique(state, req.table.table_name, &req.row, None)?;
+
+        state
+            .tables
+            .entry(req.table.table_name.to_string())
+            .or_default()
+            .push(req.row.clone());
+
+        if let Some(src_id) = req.row.get("_id").and_then(|v| extract_uuid(v).ok()) {
+            for m2m in &req.m2m_writes {
+                let entry = state.m2m.entry(m2m.join_table.clone()).or_default();
+                for &dst in &m2m.target_ids {
+                    if !entry.contains(&(src_id, dst)) {
+                        entry.push((src_id, dst));
+                    }
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    fn update_rows(state: &mut InMemoryState, req: &UpdateExecRequest) -> Result<u64, DbError> {
+        state.executed_sql.push(req.compiled.clone());
+        Self::take_injected_write_error(state, req.table.table_name)?;
+
+        let matching_indices: Vec<usize> = state
+            .tables
+            .get(req.table.table_name)
+            .map(|rows| {
+                rows.iter()
+                    .enumerate()
+                    .filter(|(_, r)| {
+                        eval_branches(state, req.table, r, &req.branches, &req.props, false)
+                    })
+                    .map(|(idx, _)| idx)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if matching_indices.is_empty() {
+            return Ok(0);
+        }
+
+        let now_str = Utc::now().to_rfc3339();
+        let mut updated_ids = Vec::new();
+        for &idx in &matching_indices {
+            if let Some(existing) = state
+                .tables
+                .get(req.table.table_name)
+                .and_then(|rows| rows.get(idx))
+                .cloned()
+            {
+                let mut candidate = existing;
+                for (k, v) in &req.patch {
+                    candidate.insert(k.clone(), v.clone());
+                }
+                let sid = candidate
+                    .get("_id")
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string);
+                Self::check_unique(state, req.table.table_name, &candidate, sid.as_deref())?;
+            }
+        }
+
+        if let Some(rows) = state.tables.get_mut(req.table.table_name) {
+            for &idx in &matching_indices {
+                if let Some(row) = rows.get_mut(idx) {
+                    for (k, v) in &req.patch {
+                        row.insert(k.clone(), v.clone());
+                    }
+                    row.insert("updatedAt".to_string(), Value::String(now_str.clone()));
+                    let next_ver = row.get("version").and_then(Value::as_i64).unwrap_or(1) + 1;
+                    row.insert("version".to_string(), json!(next_ver));
+                    if let Some(u) = row.get("_id").and_then(|v| extract_uuid(v).ok()) {
+                        updated_ids.push(u);
+                    }
+                }
+            }
+        }
+
+        // Whole-list replacements from `data`
+        for rep in &req.m2m_replacements {
+            let entry = state.m2m.entry(rep.join_table.clone()).or_default();
+            entry.retain(|(s, _)| !updated_ids.contains(s));
+            for &src in &updated_ids {
+                for &dst in &rep.target_ids {
+                    if !entry.contains(&(src, dst)) {
+                        entry.push((src, dst));
+                    }
+                }
+            }
+        }
+
+        // Incremental ListChanges (`addToList` / `removeFromList`)
+        if let Some(changes) = &req.list_changes {
+            for (rel_name, change) in changes {
+                if let Some(rel) = find_relation(req.table, rel_name) {
+                    if let Some(jt) = rel.join_table {
+                        let entry = state.m2m.entry(jt.to_string()).or_default();
+                        for &src in &updated_ids {
+                            entry.retain(|(s, d)| !(*s == src && change.remove.contains(d)));
+                            for &dst in &change.add {
+                                if !entry.contains(&(src, dst)) {
+                                    entry.push((src, dst));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(matching_indices.len() as u64)
+    }
+
     fn check_unique(
         state: &InMemoryState,
         table_name: &str,
@@ -1404,125 +1523,26 @@ impl PgExecutor for InMemoryPgExecutor {
         })
     }
 
-    async fn insert(&self, req: &InsertExecRequest) -> Result<PgRow, DbError> {
+    async fn insert(&self, req: &InsertExecRequest) -> Result<InsertExecResult, DbError> {
         let mut state = self.state.lock();
-        state.executed_sql.push(req.compiled.clone());
-        Self::take_injected_write_error(&mut state, req.table.table_name)?;
-        Self::check_unique(&state, req.table.table_name, &req.row, None)?;
-
-        state
-            .tables
-            .entry(req.table.table_name.to_string())
-            .or_default()
-            .push(req.row.clone());
-
-        if let Some(src_id) = req.row.get("_id").and_then(|v| extract_uuid(v).ok()) {
-            for m2m in &req.m2m_writes {
-                let entry = state.m2m.entry(m2m.join_table.clone()).or_default();
-                for &dst in &m2m.target_ids {
-                    if !entry.contains(&(src_id, dst)) {
-                        entry.push((src_id, dst));
-                    }
-                }
-            }
+        let before = (!req.updates.is_empty()).then(|| (state.tables.clone(), state.m2m.clone()));
+        let written = Self::insert_row(&mut state, req).and_then(|()| {
+            let updates = req.updates.iter();
+            updates
+                .map(|update| Self::update_rows(&mut state, update))
+                .collect::<Result<Vec<u64>, DbError>>()
+        });
+        if let (Err(_), Some(before)) = (&written, before) {
+            (state.tables, state.m2m) = before;
         }
-
-        Ok(req.row.clone())
+        Ok(InsertExecResult {
+            row: req.row.clone(),
+            updated: written?,
+        })
     }
 
     async fn update(&self, req: &UpdateExecRequest) -> Result<u64, DbError> {
-        let mut state = self.state.lock();
-        state.executed_sql.push(req.compiled.clone());
-        Self::take_injected_write_error(&mut state, req.table.table_name)?;
-
-        let matching_indices: Vec<usize> = state
-            .tables
-            .get(req.table.table_name)
-            .map(|rows| {
-                rows.iter()
-                    .enumerate()
-                    .filter(|(_, r)| {
-                        eval_branches(&state, req.table, r, &req.branches, &req.props, false)
-                    })
-                    .map(|(idx, _)| idx)
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        if matching_indices.is_empty() {
-            return Ok(0);
-        }
-
-        let now_str = Utc::now().to_rfc3339();
-        let mut updated_ids = Vec::new();
-        for &idx in &matching_indices {
-            if let Some(existing) = state
-                .tables
-                .get(req.table.table_name)
-                .and_then(|rows| rows.get(idx))
-                .cloned()
-            {
-                let mut candidate = existing;
-                for (k, v) in &req.patch {
-                    candidate.insert(k.clone(), v.clone());
-                }
-                let sid = candidate
-                    .get("_id")
-                    .and_then(Value::as_str)
-                    .map(ToString::to_string);
-                Self::check_unique(&state, req.table.table_name, &candidate, sid.as_deref())?;
-            }
-        }
-
-        if let Some(rows) = state.tables.get_mut(req.table.table_name) {
-            for &idx in &matching_indices {
-                if let Some(row) = rows.get_mut(idx) {
-                    for (k, v) in &req.patch {
-                        row.insert(k.clone(), v.clone());
-                    }
-                    row.insert("updatedAt".to_string(), Value::String(now_str.clone()));
-                    let next_ver = row.get("version").and_then(Value::as_i64).unwrap_or(1) + 1;
-                    row.insert("version".to_string(), json!(next_ver));
-                    if let Some(u) = row.get("_id").and_then(|v| extract_uuid(v).ok()) {
-                        updated_ids.push(u);
-                    }
-                }
-            }
-        }
-
-        // Whole-list replacements from `data`
-        for rep in &req.m2m_replacements {
-            let entry = state.m2m.entry(rep.join_table.clone()).or_default();
-            entry.retain(|(s, _)| !updated_ids.contains(s));
-            for &src in &updated_ids {
-                for &dst in &rep.target_ids {
-                    if !entry.contains(&(src, dst)) {
-                        entry.push((src, dst));
-                    }
-                }
-            }
-        }
-
-        // Incremental ListChanges (`addToList` / `removeFromList`)
-        if let Some(changes) = &req.list_changes {
-            for (rel_name, change) in changes {
-                if let Some(rel) = find_relation(req.table, rel_name) {
-                    if let Some(jt) = rel.join_table {
-                        let entry = state.m2m.entry(jt.to_string()).or_default();
-                        for &src in &updated_ids {
-                            entry.retain(|(s, d)| !(*s == src && change.remove.contains(d)));
-                            for &dst in &change.add {
-                                if !entry.contains(&(src, dst)) {
-                                    entry.push((src, dst));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        Ok(matching_indices.len() as u64)
+        Self::update_rows(&mut self.state.lock(), req)
     }
 
     async fn delete(&self, req: &DeleteExecRequest) -> Result<u64, DbError> {

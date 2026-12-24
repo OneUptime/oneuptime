@@ -32,8 +32,8 @@ use ou_db_pg::enterprise_features::EnterpriseFeatures;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::service::{
     CountByGroupExecRequest, CountByGroupResult, CountExecRequest, DeleteExecRequest,
-    FindExecRequest, InsertExecRequest, LockListExecRequest, LockedList, PgExecutor,
-    UpdateExecRequest,
+    FindExecRequest, InsertExecRequest, InsertExecResult, LockListExecRequest, LockedList,
+    PgExecutor, UpdateExecRequest,
 };
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{
@@ -4753,7 +4753,7 @@ impl PgExecutor for NoPrimaryPoolExecutor {
     ) -> Result<CountByGroupResult, DbError> {
         self.0.count_by_group(req).await
     }
-    async fn insert(&self, req: &InsertExecRequest) -> Result<PgRow, DbError> {
+    async fn insert(&self, req: &InsertExecRequest) -> Result<InsertExecResult, DbError> {
         self.0.insert(req).await
     }
     async fn update(&self, req: &UpdateExecRequest) -> Result<u64, DbError> {
