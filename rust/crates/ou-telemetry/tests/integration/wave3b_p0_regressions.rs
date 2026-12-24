@@ -201,7 +201,11 @@ fn special_log_parsers_handle_k8s_events_openshift_proxmox_openstack_metrickit_a
     apply_special_log_parsers(&mut row, false);
     let dedup = K8sSnapshotDedupCache::new();
     assert!(
-        !dedup.should_skip_unchanged(&proj, &row.attributes, row.body.as_deref().unwrap_or("")),
+        !dedup.of_a_request().should_skip_unchanged(
+            &proj,
+            &row.attributes,
+            row.body.as_deref().unwrap_or("")
+        ),
         "K8s events must never be dropped by snapshot dedup"
     );
     assert_eq!(row.severity_number, 13);
@@ -249,9 +253,12 @@ fn special_log_parsers_handle_k8s_events_openshift_proxmox_openstack_metrickit_a
     let trimmed_body = pod_row_1.body.as_deref().unwrap_or("");
     assert!(!trimmed_body.contains("huge-managed-fields"));
     assert!(!trimmed_body.contains("last-applied-configuration"));
-    assert!(!dedup.should_skip_unchanged(&proj, &pod_row_1.attributes, trimmed_body));
+    let mut first = dedup.of_a_request();
+    assert!(!first.should_skip_unchanged(&proj, &pod_row_1.attributes, trimmed_body));
+    first.stored();
     // Second identical snapshot within 1 hour is deduped
-    assert!(dedup.should_skip_unchanged(&proj, &pod_row_1.attributes, trimmed_body));
+    let mut second = dedup.of_a_request();
+    assert!(second.should_skip_unchanged(&proj, &pod_row_1.attributes, trimmed_body));
 
     // 3. OpenStack log parsing + mandatory secret scrubbing
     let scrubbed = scrub_openstack_secrets(
