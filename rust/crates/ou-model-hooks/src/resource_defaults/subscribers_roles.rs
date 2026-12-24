@@ -1,6 +1,7 @@
 //! StatusPageSubscriberHooks and CustomRoleHooks.
 
 use super::*;
+use crate::subscriber_messages::{AddedSubscriber, CountedMessages};
 
 // ============================================================================
 // StatusPageSubscriberHooks (#14445 Finding 3)
@@ -119,9 +120,13 @@ pub(super) fn subscriber_holds_contact(row: &PgRow, now: DateTime<Utc>) -> bool 
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(super) struct SubscriberCreateCarry {
     pub(super) replaced_ids: Vec<String>,
+    /// What the subscriber is reached at: each a column and what is written to it.
+    pub(super) contacts: Vec<(&'static str, String)>,
+    /// The counts of the messages it will be sent, once they are counted.
+    pub(super) counted: CountedMessages,
 }
 
 /// `StatusPageSubscriber` CRUD model hooks (`StatusPageSubscriberService`, `#14445 Finding 3`):
@@ -662,8 +667,54 @@ impl ModelHooks for StatusPageSubscriberHooks {
 
         Ok(OnCreate::with_carry_forward(
             create_by,
-            CarryForward::new(SubscriberCreateCarry { replaced_ids }),
+            CarryForward::new(SubscriberCreateCarry {
+                replaced_ids,
+                contacts,
+                counted: CountedMessages::default(),
+            }),
         ))
+    }
+
+    /// The messages the new subscriber will be sent are counted for each of its contacts, and
+    /// refused before anything is written when one was sent enough of them.
+    async fn on_create_permitted(
+        &self,
+        _ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+    ) -> Result<(), DbError> {
+        let Some(messages) = self.messages.get() else {
+            return Ok(());
+        };
+        let row = &on_create.create_by.data;
+        let is_on = |column: &str| row.get(column).and_then(Value::as_bool) == Some(true);
+        let (is_confirmed, is_told) = (
+            is_on("isSubscriptionConfirmed"),
+            is_on("sendYouHaveSubscribedMessage"),
+        );
+        if let Some(carry) = on_create.carry_forward.get_mut::<SubscriberCreateCarry>() {
+            let subscriber = AddedSubscriber {
+                contacts: &carry.contacts,
+                is_confirmed,
+                is_told,
+            };
+            carry.counted = messages.count_messages(subscriber).await?;
+        }
+        Ok(())
+    }
+
+    /// A create that failed sent nothing: its contacts get their counts back.
+    async fn on_create_error(
+        &self,
+        _ctx: HookContext<'_>,
+        _error: &DbError,
+        on_create: Option<&mut OnCreate>,
+        _statement: FailedStatement,
+    ) {
+        let carry =
+            on_create.and_then(|on_create| on_create.carry_forward.take::<SubscriberCreateCarry>());
+        if let (Some(messages), Some(carry)) = (self.messages.get(), carry) {
+            messages.give_back(carry.counted).await;
+        }
     }
 
     async fn on_create_success(
