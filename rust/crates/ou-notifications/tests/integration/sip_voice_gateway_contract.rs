@@ -17,14 +17,12 @@ use crate::router_support::{keyed_router, TestResult};
 use axum::Router;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
-use ou_notifications::delivery_reports::with_provider_config;
-use ou_notifications::router::alt_callbacks::{
-    alt_provider_status_callback_url, project_call_sms_config_to_alternative_config,
-};
+use ou_notifications::router::alt_callbacks::project_call_sms_config_to_alternative_config;
 use ou_notifications::router::{
     AltProviderCallbackSecrets, NewCallLog, NotificationDataStore, NotificationRouterState,
     PgNotificationDataStore, ProjectCallSmsConfigRecord,
 };
+use ou_notifications::voice_sms::OutgoingMessage;
 use ou_notifications::{AlternativeTelephonyDispatcher, TelephonyError, TelephonyProviderKind};
 use ou_sip_gateway::inbound::{SipInboundServer, SipInboundServerConfig, SipInboundTransportMode};
 use ou_sip_gateway::rtp::{encode_rfc4733_event_packet, Rfc4733Event};
@@ -371,13 +369,15 @@ async fn live_pg_a_call_through_the_rust_gateway_is_answered_and_its_keypad_1_ac
             json!({ "gatewaySecret": SECRET, "sipPassword": "trunk-pass" }).to_string(),
         ),
     };
-    let mut cfg =
-        project_call_sms_config_to_alternative_config(&record, true).ok_or("no provider config")?;
+    let cfg = project_call_sms_config_to_alternative_config(&record)
+        .ok_or("no provider config")?
+        .for_message(OutgoingMessage {
+            is_call: true,
+            public_url: &app_url,
+            log: Some((call_log.clone(), TOKEN)),
+            ..OutgoingMessage::default()
+        });
     assert_eq!(cfg.kind, TelephonyProviderKind::SipVoiceGateway);
-    cfg.status_callback_url =
-        alt_provider_status_callback_url(&app_url, cfg.kind, &call_log, TOKEN, true)
-            .map(|url| with_provider_config(&url, true));
-    cfg.call_id = Some(call_log.clone());
 
     let mut policy = SsrfPolicy::default();
     policy.allowlist.extend(AllowlistEntry::parse("127.0.0.1"));
@@ -535,12 +535,14 @@ async fn live_pg_a_call_whose_pbx_cannot_be_reached_is_reported_failed_to_the_ap
         })),
         provider_secrets: Some(json!({ "gatewaySecret": SECRET }).to_string()),
     };
-    let mut cfg =
-        project_call_sms_config_to_alternative_config(&record, true).ok_or("no provider config")?;
-    cfg.status_callback_url =
-        alt_provider_status_callback_url(&app_url, cfg.kind, &call_log, TOKEN, true)
-            .map(|url| with_provider_config(&url, true));
-    cfg.call_id = Some(call_log.clone());
+    let cfg = project_call_sms_config_to_alternative_config(&record)
+        .ok_or("no provider config")?
+        .for_message(OutgoingMessage {
+            is_call: true,
+            public_url: &app_url,
+            log: Some((call_log.clone(), TOKEN)),
+            ..OutgoingMessage::default()
+        });
     let mut policy = SsrfPolicy::default();
     policy.allowlist.extend(AllowlistEntry::parse("127.0.0.1"));
     let dispatcher = AlternativeTelephonyDispatcher::new().with_ssrf_policy(policy);

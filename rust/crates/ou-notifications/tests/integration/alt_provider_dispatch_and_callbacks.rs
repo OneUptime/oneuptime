@@ -4,6 +4,7 @@
 //! loading from live PostgreSQL).
 use crate::router_support;
 use crate::router_support::{keyed_router, post_json, send, FakeProvider, TestResult};
+use crate::support::{Answer, FakeServer};
 use aws_lc_rs::hmac;
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
@@ -16,13 +17,13 @@ use ou_db_pg::{find_table, InteractionProps, PgRow, PgService, PgServiceConfig, 
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::messaging_push::{TelegramClient, WhatsAppClient};
 use ou_notifications::router::{
-    is_valid_aws_sns_subscribe_url, map_aws_sms_status, map_azure_call_event_status,
-    map_azure_sms_status, map_plivo_call_status, map_plivo_sms_status, map_sinch_dice_outcome,
-    map_sinch_sms_status, map_sip_voice_gateway_outcome, map_telnyx_call_status,
-    map_telnyx_sms_status, map_vonage_call_status, map_vonage_sms_status,
-    parse_telephony_provider_kind, verify_telnyx_webhook_signature, verify_vonage_webhook_jwt,
-    AltProviderCallbackSecrets, NewCallLog, NewSmsLog, NotificationDataStore,
-    NotificationRouterState, PgNotificationDataStore, SinchVoiceAppSecret,
+    is_valid_aws_sns_subscribe_url, map_aws_sms_status, map_azure_sms_status,
+    map_plivo_call_status, map_plivo_sms_status, map_sinch_dice_outcome, map_sinch_sms_status,
+    map_sip_voice_gateway_outcome, map_telnyx_call_status, map_telnyx_sms_status,
+    map_vonage_call_status, map_vonage_sms_status, parse_telephony_provider_kind,
+    verify_telnyx_webhook_signature, verify_vonage_webhook_jwt, AltProviderCallbackSecrets,
+    NewCallLog, NewSmsLog, NotificationDataStore, NotificationRouterState, PgNotificationDataStore,
+    SinchVoiceAppSecret,
 };
 use ou_notifications::slack::SlackClient;
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
@@ -35,14 +36,19 @@ use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use url::Url;
 use uuid::Uuid;
 
-fn allow_loopback_dispatcher() -> Arc<AlternativeTelephonyDispatcher> {
-    let mut policy = SsrfPolicy::default();
-    if let Some(entry) = AllowlistEntry::parse("127.0.0.1") {
-        policy.allowlist.push(entry);
-    }
-    Arc::new(AlternativeTelephonyDispatcher::new().with_ssrf_policy(policy))
+/// The dispatcher that asks `server` instead of every provider.
+fn asking(server: &FakeServer) -> Result<Arc<AlternativeTelephonyDispatcher>, url::ParseError> {
+    let policy = SsrfPolicy {
+        allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
+        ..SsrfPolicy::default()
+    };
+    let dispatcher = AlternativeTelephonyDispatcher::new().with_ssrf_policy(policy);
+    Ok(Arc::new(
+        dispatcher.asking_instead(Url::parse(&server.base)?),
+    ))
 }
 
 fn sign_plivo_v3(
@@ -226,14 +232,6 @@ fn alt_provider_status_mappers_and_validators_match_node_parity() {
 
     assert_eq!(map_azure_sms_status("delivered"), Some("Delivered"));
     assert_eq!(map_azure_sms_status("optedOut"), Some("Undelivered"));
-    assert_eq!(
-        map_azure_call_event_status("Microsoft.Communication.CallDisconnected"),
-        Some("Success")
-    );
-    assert_eq!(
-        map_azure_call_event_status("Microsoft.Communication.CreateCallFailed"),
-        Some("Error")
-    );
 
     assert_eq!(map_sinch_sms_status("Delivered"), Some("Delivered"));
     assert_eq!(map_sinch_dice_outcome("ANSWERED", ""), Some("Success"));
@@ -363,11 +361,12 @@ async fn live_pg_alternative_provider_dispatch_and_all_13_authenticated_callback
     let telnyx_kp = Ed25519KeyPair::from_pkcs8(telnyx_pkcs8.as_ref())?;
     let telnyx_pub_b64 = STANDARD.encode(telnyx_kp.public_key().as_ref());
 
-    // Start fake Telnyx SMS and Plivo Voice endpoints on loopback.
-    let telnyx_api =
-        FakeProvider::start(StatusCode::OK, r#"{"data":{"id":"telnyx-msg-1"}}"#).await?;
-    let plivo_api =
-        FakeProvider::start(StatusCode::CREATED, r#"{"request_uuid":"plivo-call-1"}"#).await?;
+    // Telnyx takes the SMS, then Plivo the call.
+    let providers = FakeServer::start(vec![
+        Answer::json(200, &json!({ "data": { "id": "telnyx-msg-1" } })),
+        Answer::json(201, &json!({ "request_uuid": "plivo-call-1" })),
+    ])
+    .await?;
 
     // Save a project Plivo config in ProjectCallSMSConfig (encrypted providerSecrets!).
     let cfg_table = find_table("ProjectCallSMSConfig").ok_or("ProjectCallSMSConfig missing")?;
@@ -377,11 +376,7 @@ async fn live_pg_alternative_provider_dispatch_and_all_13_authenticated_callback
     plivo_row.insert("providerType".to_owned(), json!("Plivo"));
     plivo_row.insert(
         "providerConfig".to_owned(),
-        json!({
-            "authId": "MAPLIVO123",
-            "fromNumber": "+15550009999",
-            "baseUrl": plivo_api.base_url
-        }),
+        json!({ "authId": "MAPLIVO123", "fromNumber": "+15550009999" }),
     );
     plivo_row.insert(
         "providerSecrets".to_owned(),
@@ -401,7 +396,7 @@ async fn live_pg_alternative_provider_dispatch_and_all_13_authenticated_callback
     let state = Arc::new(
         NotificationRouterState {
             twilio_public_base_url: "https://oneuptime.local".to_owned(),
-            alternative_dispatcher: allow_loopback_dispatcher(),
+            alternative_dispatcher: asking(&providers)?,
             alt_callback_secrets: AltProviderCallbackSecrets {
                 aws_webhook_verify_tokens: vec!["aws-tok-99".to_owned()],
                 telnyx_public_keys: vec![telnyx_pub_b64],
@@ -432,10 +427,7 @@ async fn live_pg_alternative_provider_dispatch_and_all_13_authenticated_callback
             "projectId": project_id_str,
             "customProviderConfig": {
                 "providerType": "Telnyx",
-                "providerConfig": {
-                    "fromNumber": "+15550001111",
-                    "baseUrl": telnyx_api.base_url
-                },
+                "providerConfig": { "fromNumber": "+15550001111" },
                 "providerSecrets": {
                     "apiKey": "KEY_TELNYX"
                 }
@@ -444,8 +436,9 @@ async fn live_pg_alternative_provider_dispatch_and_all_13_authenticated_callback
     )
     .await?;
     assert_eq!(sms_resp.status, StatusCode::OK);
-    let telnyx_req = telnyx_api.single_request()?;
+    let telnyx_req = providers.request(0)?;
     assert_eq!(telnyx_req.path, "/v2/messages");
+    assert_eq!(telnyx_req.header("host"), "api.telnyx.com");
     let telnyx_log = store
         .find_sms_log_by_provider_message_id("telnyx-msg-1")
         .await?
@@ -468,8 +461,10 @@ async fn live_pg_alternative_provider_dispatch_and_all_13_authenticated_callback
     )
     .await?;
     assert_eq!(call_resp.status, StatusCode::OK);
-    let plivo_req = plivo_api.single_request()?;
-    assert!(plivo_req.path.contains("/v1/Account/MAPLIVO123/Call/"));
+    assert_eq!(providers.hits(), 2);
+    let plivo_req = providers.request(1)?;
+    assert_eq!(plivo_req.path, "/v1/Account/MAPLIVO123/Call/");
+    assert_eq!(plivo_req.header("host"), "api.plivo.com");
     let plivo_call_log = store
         .find_call_log_by_provider_call_id("plivo-call-1")
         .await?
@@ -678,14 +673,25 @@ async fn live_pg_alternative_provider_dispatch_and_all_13_authenticated_callback
             ..NewCallLog::default()
         })
         .await?;
-    let az_call_ev = post_json(
-        &app,
-        &format!("/call/azure-acs-events/{az_call_id}/az-call-tok"),
-        &json!([{ "type": "Microsoft.Communication.CallDisconnected" }]),
-    )
-    .await?;
-    assert_eq!(az_call_ev.status, StatusCode::OK);
-    assert_eq!(read_call_status(&pool, &az_call_id).await?, "Success");
+    // That a call was hung up does not say that anybody answered it.
+    for (event, status) in [
+        (
+            json!([{ "type": "Microsoft.Communication.CallDisconnected" }]),
+            "Calling",
+        ),
+        (
+            json!([{
+                "type": "Microsoft.Communication.CreateCallFailed",
+                "data": { "resultInformation": { "code": 480, "message": "No answer" } }
+            }]),
+            "Missed Call",
+        ),
+    ] {
+        let events_url = format!("/call/azure-acs-events/{az_call_id}/az-call-tok");
+        let taken = post_json(&app, &events_url, &event).await?;
+        assert_eq!(taken.status, StatusCode::OK);
+        assert_eq!(read_call_status(&pool, &az_call_id).await?, status);
+    }
 
     // 7. Vonage SMS & Call callbacks with HS256 JWT + payload_hash.
     let von_sms_id = store

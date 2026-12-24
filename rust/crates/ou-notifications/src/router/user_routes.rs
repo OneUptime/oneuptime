@@ -20,8 +20,10 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock};
+use url::Url;
 use uuid::Uuid;
 
+use super::alt_callbacks::provider_label;
 use super::answers;
 use super::auth::{
     require_authenticated_project_member, require_master_admin, ProjectRouteAccess,
@@ -44,8 +46,8 @@ use crate::sending_health::{
     ServerSendingChannel, ServerSendingFailureScope, ServerSendingOutcome,
 };
 use crate::voice_sms::{
-    build_call_and_sms_gateway_payload, telephony_failure_reason, CallAndSmsGatewayClient,
-    CallAndSmsGatewayEvent, GatewayPayloadInput, TwilioClient, TwimlStep,
+    telephony_failure_reason, AlternativeProviderConfig, OutgoingMessage, TelephonyProviderKind,
+    TwilioClient, TwimlStep,
 };
 use chrono::Utc;
 
@@ -539,6 +541,82 @@ fn count_server_test(
     dispatch.end_as_sent(went_out);
 }
 
+/// The server's test SMS, or its call when `is_call`, through a provider other than Twilio.
+async fn send_server_test_through(
+    state: &NotificationRouterState,
+    provider: AlternativeProviderConfig,
+    to: &str,
+    is_call: bool,
+    language: &str,
+) -> Response {
+    let (channel, measured, sending, text) = if is_call {
+        (
+            "Call",
+            DeliveryChannel::Call,
+            ServerSendingChannel::Call,
+            SERVER_TEST_CALL_TEXT,
+        )
+    } else {
+        (
+            "SMS",
+            DeliveryChannel::Sms,
+            ServerSendingChannel::Sms,
+            SERVER_TEST_SMS_TEXT,
+        )
+    };
+    let spoken = [TwimlStep::Say {
+        message: text.to_owned(),
+    }];
+    let provider = provider.for_message(OutgoingMessage {
+        is_call,
+        steps: &spoken,
+        language,
+        ..OutgoingMessage::default()
+    });
+    let dispatch = DeliveryDispatch::start(measured).via(provider.kind.delivery_provider());
+    let sent = state
+        .alternative_dispatcher
+        .dispatch(&provider, to, text, is_call)
+        .await;
+    let error = sent.err();
+    count_server_test(
+        dispatch,
+        error.is_none(),
+        error.as_ref().and_then(telephony_failure_reason),
+    );
+    let refusal = error.map(|error| error.to_string());
+    if let Some(store) = &state.data_store {
+        let outcome = match &refusal {
+            None => ServerSendingOutcome::success(sending),
+            Some(said) => ServerSendingOutcome::failure(sending, said.clone(), None),
+        };
+        let _ = store.record_server_sending_health(&outcome).await;
+    }
+    server_test_answer(
+        channel,
+        if refusal.is_none() {
+            "accepted"
+        } else {
+            "refused"
+        },
+        to,
+        Some(&sent_through(&provider)),
+        refusal.as_deref(),
+    )
+}
+
+/// What takes a message, as an admin knows it (`getCallAndSmsSentThrough`): the provider, or the
+/// host name of a gateway.
+fn sent_through(provider: &AlternativeProviderConfig) -> String {
+    if provider.kind != TelephonyProviderKind::Gateway {
+        return provider_label(provider.kind).to_owned();
+    }
+    Url::parse(&provider.base_url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .unwrap_or_else(|| "your SMS and call gateway".to_owned())
+}
+
 async fn send_server_test_sms(state: &NotificationRouterState, to: &str) -> Response {
     // 1. Check GlobalConfig/env unified server telephony config when data_store is attached.
     let server_cfg = match &state.data_store {
@@ -546,111 +624,11 @@ async fn send_server_test_sms(state: &NotificationRouterState, to: &str) -> Resp
         None => None,
     };
 
-    if let Some(cfg) = server_cfg.as_ref() {
-        if let Some(alt_cfg) = cfg.sms_alt_provider.as_ref() {
-            let provider_name = super::alt_callbacks::provider_kind_db_name(alt_cfg.kind);
-            let dispatch =
-                DeliveryDispatch::start(DeliveryChannel::Sms).via(alt_cfg.kind.delivery_provider());
-            return match state
-                .alternative_dispatcher
-                .dispatch(alt_cfg, to, SERVER_TEST_SMS_TEXT, false)
-                .await
-            {
-                Ok(_) => {
-                    count_server_test(dispatch, true, None);
-                    if let Some(store) = &state.data_store {
-                        let _ = store
-                            .record_server_sending_health(&ServerSendingOutcome::success(
-                                ServerSendingChannel::Sms,
-                            ))
-                            .await;
-                    }
-                    server_test_answer("SMS", "accepted", to, Some(provider_name), None)
-                }
-                Err(err) => {
-                    count_server_test(dispatch, false, telephony_failure_reason(&err));
-                    if let Some(store) = &state.data_store {
-                        let _ = store
-                            .record_server_sending_health(&ServerSendingOutcome::failure(
-                                ServerSendingChannel::Sms,
-                                err.to_string(),
-                                None,
-                            ))
-                            .await;
-                    }
-                    server_test_answer(
-                        "SMS",
-                        "refused",
-                        to,
-                        Some(provider_name),
-                        Some(&err.to_string()),
-                    )
-                }
-            };
-        }
-        if let Some((url, secret)) = cfg.gateway_config() {
-            let gw = CallAndSmsGatewayClient::new(url, secret);
-            let payload = build_call_and_sms_gateway_payload(&GatewayPayloadInput {
-                event: CallAndSmsGatewayEvent::Sms,
-                id: Uuid::new_v4().to_string(),
-                sent_at: Utc::now(),
-                to: Some(to.to_owned()),
-                message: SERVER_TEST_SMS_TEXT.to_owned(),
-                is_sensitive: false,
-                project: None,
-                actions: None,
-                in_language: None,
-                status_callback_url: None,
-            });
-            let dispatch = DeliveryDispatch::start(DeliveryChannel::Sms)
-                .via(DeliveryProvider::SmsAndCallGateway);
-            let outcome = gw.send(CallAndSmsGatewayEvent::Sms, &payload).await;
-            if outcome.delivered {
-                count_server_test(dispatch, true, None);
-                if let Some(store) = &state.data_store {
-                    let _ = store
-                        .record_server_sending_health(&ServerSendingOutcome::success(
-                            ServerSendingChannel::Sms,
-                        ))
-                        .await;
-                }
-                return server_test_answer(
-                    "SMS",
-                    "accepted",
-                    to,
-                    Some("Call and SMS Gateway"),
-                    None,
-                );
-            }
-            count_server_test(
-                dispatch,
-                false,
-                outcome
-                    .status_code
-                    .and_then(ou_delivery_ledger::reason::of_http_status),
-            );
-            let reason = if outcome.message.trim().is_empty() {
-                "Gateway refused the test SMS.".to_owned()
-            } else {
-                outcome.message
-            };
-            if let Some(store) = &state.data_store {
-                let _ = store
-                    .record_server_sending_health(&ServerSendingOutcome::failure(
-                        ServerSendingChannel::Sms,
-                        reason.clone(),
-                        None,
-                    ))
-                    .await;
-            }
-            return server_test_answer(
-                "SMS",
-                "refused",
-                to,
-                Some("Call and SMS Gateway"),
-                Some(&reason),
-            );
-        }
+    let provider = server_cfg
+        .as_ref()
+        .and_then(|server| server.sms_alt_provider.clone());
+    if let Some(provider) = provider {
+        return send_server_test_through(state, provider, to, false, "en").await;
     }
 
     let global_twilio = server_cfg
@@ -743,115 +721,11 @@ async fn send_server_test_call(
         None => None,
     };
 
-    if let Some(cfg) = server_cfg.as_ref() {
-        if let Some(mut alt_cfg) = cfg.call_alt_provider.clone() {
-            if alt_cfg.locale.is_none() {
-                alt_cfg.locale = Some(language.to_owned());
-            }
-            alt_cfg.call_id = Some(Uuid::new_v4().to_string());
-            let provider_name = super::alt_callbacks::provider_kind_db_name(alt_cfg.kind);
-            let dispatch = DeliveryDispatch::start(DeliveryChannel::Call)
-                .via(alt_cfg.kind.delivery_provider());
-            return match state
-                .alternative_dispatcher
-                .dispatch(&alt_cfg, to, SERVER_TEST_CALL_TEXT, true)
-                .await
-            {
-                Ok(_) => {
-                    count_server_test(dispatch, true, None);
-                    if let Some(store) = &state.data_store {
-                        let _ = store
-                            .record_server_sending_health(&ServerSendingOutcome::success(
-                                ServerSendingChannel::Call,
-                            ))
-                            .await;
-                    }
-                    server_test_answer("Call", "accepted", to, Some(provider_name), None)
-                }
-                Err(err) => {
-                    count_server_test(dispatch, false, telephony_failure_reason(&err));
-                    if let Some(store) = &state.data_store {
-                        let _ = store
-                            .record_server_sending_health(&ServerSendingOutcome::failure(
-                                ServerSendingChannel::Call,
-                                err.to_string(),
-                                None,
-                            ))
-                            .await;
-                    }
-                    server_test_answer(
-                        "Call",
-                        "refused",
-                        to,
-                        Some(provider_name),
-                        Some(&err.to_string()),
-                    )
-                }
-            };
-        }
-        if let Some((url, secret)) = cfg.gateway_config() {
-            let gw = CallAndSmsGatewayClient::new(url, secret);
-            let payload = build_call_and_sms_gateway_payload(&GatewayPayloadInput {
-                event: CallAndSmsGatewayEvent::Call,
-                id: Uuid::new_v4().to_string(),
-                sent_at: Utc::now(),
-                to: Some(to.to_owned()),
-                message: SERVER_TEST_CALL_TEXT.to_owned(),
-                is_sensitive: false,
-                project: None,
-                actions: None,
-                in_language: None,
-                status_callback_url: None,
-            });
-            let dispatch = DeliveryDispatch::start(DeliveryChannel::Call)
-                .via(DeliveryProvider::SmsAndCallGateway);
-            let outcome = gw.send(CallAndSmsGatewayEvent::Call, &payload).await;
-            if outcome.delivered {
-                count_server_test(dispatch, true, None);
-                if let Some(store) = &state.data_store {
-                    let _ = store
-                        .record_server_sending_health(&ServerSendingOutcome::success(
-                            ServerSendingChannel::Call,
-                        ))
-                        .await;
-                }
-                return server_test_answer(
-                    "Call",
-                    "accepted",
-                    to,
-                    Some("Call and SMS Gateway"),
-                    None,
-                );
-            }
-            count_server_test(
-                dispatch,
-                false,
-                outcome
-                    .status_code
-                    .and_then(ou_delivery_ledger::reason::of_http_status),
-            );
-            let reason = if outcome.message.trim().is_empty() {
-                "Gateway refused the test call.".to_owned()
-            } else {
-                outcome.message
-            };
-            if let Some(store) = &state.data_store {
-                let _ = store
-                    .record_server_sending_health(&ServerSendingOutcome::failure(
-                        ServerSendingChannel::Call,
-                        reason.clone(),
-                        None,
-                    ))
-                    .await;
-            }
-            return server_test_answer(
-                "Call",
-                "refused",
-                to,
-                Some("Call and SMS Gateway"),
-                Some(&reason),
-            );
-        }
+    let provider = server_cfg
+        .as_ref()
+        .and_then(|server| server.call_alt_provider.clone());
+    if let Some(provider) = provider {
+        return send_server_test_through(state, provider, to, true, language).await;
     }
 
     let global_twilio = server_cfg
