@@ -295,7 +295,7 @@ pub fn column_who_may(operation: &str, permissions: &[&str]) -> String {
 }
 
 /// Refusal when a create or an update (`operation`) gives a value to a column the caller may
-/// not write (`ColumnRefusalMessage.getWriteRefusal`).
+/// not write (`ColumnRefusalMessage.getWriteRefusal`). [`refused_column`] reads it.
 pub fn column_write_refusal(
     operation: &str,
     column: &str,
@@ -306,6 +306,20 @@ pub fn column_write_refusal(
         "User is not allowed to {operation} on {column} column of {model_name}. {}",
         column_who_may(operation, permissions)
     )
+}
+
+/// The column a create or an update was refused for, when `error` is a
+/// [`column_write_refusal`] and no other bad data (Node's `ColumnWriteRefusedException`).
+pub fn refused_column(error: &DbError) -> Option<&str> {
+    let DbError::BadData(refusal) = error else {
+        return None;
+    };
+    let write = refusal.strip_prefix("User is not allowed to ")?;
+    let named = ["create on ", "update on "]
+        .into_iter()
+        .find_map(|operation| write.strip_prefix(operation))?;
+    let (column, _) = named.split_once(" column of ")?;
+    Some(column)
 }
 
 /// Refusal when a select clause asks for a column the caller may not read
@@ -893,6 +907,42 @@ mod tests {
 
     fn labels(ids: &[&str]) -> Vec<String> {
         ids.iter().map(ToString::to_string).collect()
+    }
+
+    /// A write refused for a column is told from any other bad data, by the words every such
+    /// refusal has: an update of a column only OneUptime writes too.
+    #[test]
+    fn the_column_a_write_was_refused_for_is_read_from_its_refusal() -> TestResult {
+        let nobody: &[&str] = &[];
+        for operation in [CREATE, UPDATE] {
+            for permissions in [nobody, &["ProjectOwner", "ProjectAdmin"]] {
+                let refusal =
+                    column_write_refusal(operation.verb(), "title", "Incident", permissions);
+                let refusal = DbError::BadData(refusal);
+                assert_eq!(refused_column(&refusal), Some("title"), "{refusal}");
+            }
+        }
+
+        let incident = find_table("Incident").ok_or("Incident")?;
+        let number = serde_json::Map::from_iter([("incidentNumber".to_string(), 7.into())]);
+        let refused = RbacEngine::new()
+            .check_update_system_columns(incident, &number, &user(vec![allow("ProjectOwner")]))
+            .err()
+            .ok_or("refused")?;
+        assert_eq!(
+            refused.to_string(),
+            "User is not allowed to update on incidentNumber column of Incident. No permission allows it: the column is changed by the server, not by a request."
+        );
+        assert_eq!(refused_column(&refused), Some("incidentNumber"));
+
+        for other in [
+            DbError::BadData("Unknown update column 'titel' on Incident.".to_string()),
+            DbError::BadData("User is not allowed to do this.".to_string()),
+            DbError::NotAuthorized(column_write_refusal("update", "title", "Incident", nobody)),
+        ] {
+            assert_eq!(refused_column(&other), None, "{other}");
+        }
+        Ok(())
     }
 
     fn refusal(result: Result<(), DbError>) -> Result<String, Box<dyn Error>> {
