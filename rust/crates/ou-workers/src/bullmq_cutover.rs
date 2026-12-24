@@ -11,7 +11,8 @@
 //!   reason by `Workflow:TimeoutJobs`.
 //!
 //! Where it does not find the queues, it says so and what to do, here and in OneUptime Health.
-//! While servers of that release still run, the scheduled jobs are theirs ([`NodeWorkers`]).
+//! While servers of that release still run, the scheduled jobs and the workflow runs that sleep are
+//! theirs ([`NodeWorkers`]).
 
 #[cfg(test)]
 mod handover_tests;
