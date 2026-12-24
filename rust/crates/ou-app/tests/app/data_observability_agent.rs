@@ -19,8 +19,9 @@ use uuid::Uuid;
 
 use crate::support::{compose, image, Services, TestResult, LIMIT};
 
-const ENCRYPTION_SECRET: &str = concat!("data-observability-agent-", "encryption-0123456789");
-const CLUSTER_KEY: &str = concat!("data-observability-agent-", "cluster-0123456789");
+pub(crate) const ENCRYPTION_SECRET: &str =
+    concat!("data-observability-agent-", "encryption-0123456789");
+pub(crate) const CLUSTER_KEY: &str = concat!("data-observability-agent-", "cluster-0123456789");
 
 /// Runs `statements` in one session, so the statistics its writes leave are that session's own.
 async fn run_on(pool: &PgPool, statements: &[&str]) -> TestResult {
@@ -43,6 +44,11 @@ async fn project(pool: &PgPool) -> TestResult<(Uuid, String)> {
     .bind(format!("shop-{}", project.simple()))
     .execute(pool)
     .await?;
+    Ok((project, ingestion_key(pool, project).await?))
+}
+
+/// An ingestion key of `project` for its agents, in plain text.
+pub(crate) async fn ingestion_key(pool: &PgPool, project: Uuid) -> TestResult<String> {
     let key = Uuid::new_v4().to_string();
     sqlx::query(
         r#"INSERT INTO "TelemetryIngestionKey"
@@ -58,7 +64,7 @@ async fn project(pool: &PgPool) -> TestResult<(Uuid, String)> {
     ))
     .execute(pool)
     .await?;
-    Ok((project, key))
+    Ok(key)
 }
 
 async fn database_server(pool: &PgPool, project: Uuid) -> TestResult<Uuid> {
@@ -104,7 +110,9 @@ async fn watched_database(
     Ok(id)
 }
 
-async fn serve(router: axum::Router) -> TestResult<(String, tokio::task::JoinHandle<()>)> {
+pub(crate) async fn serve(
+    router: axum::Router,
+) -> TestResult<(String, tokio::task::JoinHandle<()>)> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let base = format!("http://{}", listener.local_addr()?);
     let serving = tokio::spawn(async move {
