@@ -20,17 +20,27 @@ use std::sync::Arc;
 #[test]
 fn promql_parser_duration_sql_and_histogram_quantile() -> Result<(), Box<dyn std::error::Error>> {
     // Duration parsing (single, compound, float seconds, invalid)
-    assert_eq!(parse_duration_ms("500ms")?, 500);
-    assert_eq!(parse_duration_ms("30s")?, 30_000);
-    assert_eq!(parse_duration_ms("5m")?, 300_000);
-    assert_eq!(parse_duration_ms("2h")?, 7_200_000);
-    assert_eq!(parse_duration_ms("1d")?, 86_400_000);
-    assert_eq!(parse_duration_ms("1w")?, 604_800_000);
-    assert_eq!(parse_duration_ms("1y")?, 31_536_000_000);
-    assert_eq!(parse_duration_ms("1h30m")?, 5_400_000);
-    assert_eq!(parse_duration_ms("15")?, 15_000);
-    assert!(parse_duration_ms("").is_err());
-    assert!(parse_duration_ms("10q").is_err());
+    for (text, ms) in [
+        ("500ms", 500),
+        ("30s", 30_000),
+        ("5m", 300_000),
+        ("2h", 7_200_000),
+        ("1d", 86_400_000),
+        ("1w", 604_800_000),
+        ("1y", 31_536_000_000),
+        ("1h30m", 5_400_000),
+        ("1y1w1d1h1m1s1ms", 32_230_861_001),
+        ("15", 15_000),
+        ("0.5", 500),
+        ("1e3", 1_000_000),
+    ] {
+        assert_eq!(parse_duration_ms(text), Some(ms), "{text}");
+    }
+    for text in [
+        "", "10q", "h", "5m1h", "1m1m", "1ms1s", "1.5h", "1h30", "inf", "-5m",
+    ] {
+        assert_eq!(parse_duration_ms(text), None, "{text}");
+    }
 
     // Selectors, matchers, offset, matrix, aggregations, calls, binary/unary
     let e1 = parse_promql(
@@ -909,7 +919,17 @@ async fn prometheus_and_loki_http_routers_all_endpoints_get_and_post(
         ),
         ("start", json!("bad"), "invalid timestamp \"bad\""),
         ("end", json!("bad"), "invalid timestamp \"bad\""),
-        ("step", json!("0s"), "invalid step parameter"),
+        (
+            "step",
+            json!("0s"),
+            "The step must be longer than zero, such as 15s or 60.",
+        ),
+        (
+            "step",
+            json!("1m1h"),
+            "The step parameter \"1m1h\" is not a duration. Send seconds, such as 15, or a \
+             duration, such as 15s or 1m.",
+        ),
         (
             "query",
             json!("sum("),
@@ -1259,8 +1279,8 @@ async fn compatible_reads_run_on_clickhouse_within_the_callers_services(
 fn promql_and_logql_parsers_read_and_refuse_their_edges() -> Result<(), Box<dyn std::error::Error>>
 {
     // A malformed number, and one too long for any unit.
-    assert!(parse_duration_ms("1.2.3").is_err());
-    assert!(parse_duration_ms(&"9".repeat(400)).is_err());
+    assert_eq!(parse_duration_ms("1.2.3"), None);
+    assert_eq!(parse_duration_ms(&"9".repeat(400)), None);
 
     for query in [
         "up )",
