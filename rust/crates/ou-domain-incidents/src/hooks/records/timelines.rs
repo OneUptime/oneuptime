@@ -291,6 +291,7 @@ impl ModelHooks for TimelineHooks {
                         "Failed to update on-call runs on state change"
                     ),
                 }
+                self.run_starter.acknowledge_episodes_in_background(change);
 
                 match self.record {
                     Record::Incident => {

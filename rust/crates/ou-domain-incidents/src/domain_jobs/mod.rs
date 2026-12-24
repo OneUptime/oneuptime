@@ -53,6 +53,7 @@ use uuid::Uuid;
 mod episodes;
 mod recurring_maintenance;
 
+pub(crate) use episodes::acknowledge_episodes_of;
 pub use episodes::{auto_resolve_episodes, resolve_inactive_episodes};
 pub use recurring_maintenance::schedule_recurring_maintenance_events;
 const PAGE_SIZE: i64 = 200;
