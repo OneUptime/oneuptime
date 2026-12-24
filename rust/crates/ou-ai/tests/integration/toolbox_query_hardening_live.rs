@@ -599,6 +599,7 @@ async fn toolbox_propagates_pg_and_clickhouse_errors_instead_of_swallowing() -> 
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
+    crate::shared_reads::install();
     let project_id = Uuid::new_v4();
     let pid = project_id.to_string();
 
@@ -626,7 +627,10 @@ async fn toolbox_propagates_pg_and_clickhouse_errors_instead_of_swallowing() -> 
             "query_telemetry_resources",
             json!({ "resourceType": "Host" }),
         ),
-        ("get_ai_investigation", json!({})),
+        (
+            "get_ai_investigation",
+            json!({ "incidentId": Uuid::new_v4().to_string() }),
+        ),
         ("recent_changes", json!({})),
     ] {
         let res = exec_bad_pg
