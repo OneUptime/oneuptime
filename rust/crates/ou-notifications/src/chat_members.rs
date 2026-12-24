@@ -817,27 +817,7 @@ pub async fn count_readable(
 }
 
 /// The `table_name` rows matching `query` the member may read in their project, with `select`,
-/// in `sort` order, at most `limit`; a read they are refused, or that failed, finds none
-/// (`findReadable`).
-pub async fn find_readable(
-    service: &PgService,
-    member: &ChatMember,
-    table_name: &str,
-    query: Map<String, Value>,
-    select: &Map<String, Value>,
-    sort: &Map<String, Value>,
-    limit: u32,
-) -> Vec<Map<String, Value>> {
-    try_find_readable(service, member, table_name, query, select, sort, limit)
-        .await
-        .unwrap_or_else(|error| {
-            tracing::warn!(error = %error, table = table_name, "Could not list what a chat member may read.");
-            Vec::new()
-        })
-}
-
-/// [`find_readable`], for an answer that must not take a read that failed for one that found
-/// nothing.
+/// in `sort` order, at most `limit`; a read they are refused finds none (`findReadable`).
 pub(crate) async fn try_find_readable(
     service: &PgService,
     member: &ChatMember,
@@ -1107,7 +1087,7 @@ mod tests {
             assert!(res.is_err());
         }
 
-        // count_readable, find_readable, create_as_member, assert_may_create with nonexistent table
+        // Nothing is read from or written to a table there is none of.
         let member = ChatMember {
             user_id,
             project_id,
@@ -1117,7 +1097,7 @@ mod tests {
             count_readable(&svc, &member, "NoSuchTable", Map::new()).await,
             0
         );
-        assert!(find_readable(
+        assert!(try_find_readable(
             &svc,
             &member,
             "NoSuchTable",
@@ -1127,7 +1107,7 @@ mod tests {
             5,
         )
         .await
-        .is_empty());
+        .is_err());
         assert!(
             create_as_member(&svc, &member, "NoSuchTable", Map::new(), Map::new(), "crt")
                 .await

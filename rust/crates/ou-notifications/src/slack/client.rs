@@ -1296,19 +1296,21 @@ impl SlackClient {
         .await
     }
 
-    /// Publishes a Slack App Home tab via `views.publish`.
+    /// Publishes a Slack App Home tab via `views.publish`. With the `hash` of the view it takes
+    /// the place of, Slack refuses it (`hash_conflict`) once another was published since.
     pub async fn views_publish(
         &self,
         auth_token: &str,
         user_id: &str,
         view: &Value,
+        hash: Option<&str>,
     ) -> Result<Value, SlackError> {
-        self.post_json_api(
-            "views.publish",
-            auth_token,
-            &json!({ "user_id": user_id, "view": view }),
-        )
-        .await
+        let mut request = json!({ "user_id": user_id, "view": view });
+        if let Some(hash) = hash {
+            request["hash"] = json!(hash);
+        }
+        self.post_json_api("views.publish", auth_token, &request)
+            .await
     }
 
     /// Updates the membership of a Slack user group via `usergroups.users.update`.

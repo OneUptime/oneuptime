@@ -1,7 +1,7 @@
 //! The form that plans a maintenance event, and what becomes of a sent one (Node's
 //! `MicrosoftTeamsScheduledMaintenanceActions` and `SlackScheduledMaintenanceActions`).
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use ou_markdown::{cut_to_length, FeedMarkdown, MarkdownArg};
 use serde_json::json;
 
@@ -14,6 +14,14 @@ use crate::workspace_message_time::date_and_time;
 
 /// The longest an event's title may be.
 pub(crate) const MAX_TITLE_LENGTH: usize = 100;
+
+/// A start picked for "now" may have gone by while the form was filled in.
+const START_MAY_BE_PAST_BY: TimeDelta = TimeDelta::minutes(5);
+
+/// When an event starts that was picked to start at `picked`. None when that is past.
+pub(crate) fn start_of(picked: DateTime<Utc>, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    (now.signed_duration_since(picked) <= START_MAY_BE_PAST_BY).then(|| picked.max(now))
+}
 
 /// What the form lists, and the title it starts with.
 #[derive(Debug, Clone)]
