@@ -82,7 +82,10 @@ pub struct WorkspaceDirectMessageBlocks {
 /// Extra delivery options for [`UserNotificationService::send_user_notification_with_options`].
 #[derive(Debug, Clone, Default)]
 pub struct UserNotificationDeliveryOptions {
-    /// Never hold emails back for a rollup (`forceImmediate`).
+    /// Never hold emails back for a rollup, nor count them towards one (`forceImmediate`): for a
+    /// message that is urgent although its event type can be rolled up, such as a critical
+    /// security case's. An event type that cannot wait needs no asking
+    /// (`ou_notifications::rollup_category::NEVER_ROLLED_UP_EVENT_TYPES`).
     pub at_once: bool,
     /// File attachments on every sent email.
     pub attachments: Vec<EmailFileAttachment>,
@@ -255,9 +258,7 @@ impl UserNotificationService {
 
     /// [`Self::send_user_notification`], with `attachments` on each of its
     /// emails. An email with an attachment is sent at once, never held back
-    /// for a rollup, whose rows have no room for a file (Node's
-    /// `NEVER_ROLLED_UP_EVENT_TYPES` keeps a cost report, which carries its
-    /// figures as a CSV, out of rollups for that reason).
+    /// for a rollup, whose rows have no room for a file.
     pub async fn send_user_notification_with_attachments(
         &self,
         req: &SendUserNotificationRequest,
@@ -267,24 +268,6 @@ impl UserNotificationService {
             req,
             &UserNotificationDeliveryOptions {
                 attachments: attachments.to_vec(),
-                ..UserNotificationDeliveryOptions::default()
-            },
-        )
-        .await
-    }
-
-    /// [`Self::send_user_notification`], sent at once: its emails are never held back for a
-    /// rollup, nor counted towards one (Node's `forceImmediate`) - for a message that is urgent
-    /// although its event type can be rolled up, such as a critical security case's, or a
-    /// deadline's.
-    pub async fn send_user_notification_at_once(
-        &self,
-        req: &SendUserNotificationRequest,
-    ) -> Result<SendUserNotificationSummary, sqlx::Error> {
-        self.send_user_notification_with_options(
-            req,
-            &UserNotificationDeliveryOptions {
-                at_once: true,
                 ..UserNotificationDeliveryOptions::default()
             },
         )
