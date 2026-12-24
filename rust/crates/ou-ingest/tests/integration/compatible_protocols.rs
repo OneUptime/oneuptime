@@ -1463,6 +1463,119 @@ async fn remote_write_refuses_what_node_refuses_and_keeps_the_rest() -> TestResu
     Ok(())
 }
 
+/// One series of remote write 2.0, `up` of the job `api`.
+fn prom_v2_request(samples: &[(f64, i64)]) -> Vec<u8> {
+    let mut series = ProtoWriter::new();
+    series.write_bytes_field(1, &[1, 2, 3, 4]);
+    for (value, ms) in samples {
+        let mut sample = ProtoWriter::new();
+        sample.write_f64_field(1, *value);
+        sample.write_varint_field(2, *ms as u64);
+        series.write_bytes_field(2, &sample.into_bytes());
+    }
+    let mut request = ProtoWriter::new();
+    for symbol in ["", "__name__", "up", "job", "api"] {
+        request.write_string_field(4, symbol);
+    }
+    request.write_bytes_field(5, &series.into_bytes());
+    request.into_bytes()
+}
+
+/// A sender of remote write 2.0 reads in the specification's headers how much was written, and
+/// takes an answer without them for nothing. One that sends another message is told what is read.
+#[tokio::test]
+async fn remote_write_answers_as_its_specification_asks() -> TestResult {
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server("k1", "proj-1", "prom-key"));
+    let app = compatible::router(state);
+    let t = 1_700_000_000_000;
+    let v1 = prom_request(&[prom_series(&[("__name__", "up")], &[(1.0, t)])]);
+    let v2 = "application/x-protobuf;proto=io.prometheus.write.v2.Request";
+    let reads = "application/x-protobuf;proto=prometheus.WriteRequest, \
+                 application/x-protobuf;proto=io.prometheus.write.v2.Request";
+    let none = ["", "", ""];
+    for (content_type, coding, body, status, written, accepted) in [
+        (
+            v2,
+            "",
+            prom_v2_request(&[(1.0, t), (2.0, t)]),
+            204,
+            ["2", "0", "0"],
+            ["", ""],
+        ),
+        (
+            v2,
+            "",
+            prom_v2_request(&[(1.0, t), (2.0, -1)]),
+            400,
+            ["1", "0", "0"],
+            ["", ""],
+        ),
+        (
+            "application/x-protobuf",
+            "",
+            v1.clone(),
+            204,
+            none,
+            ["", ""],
+        ),
+        (
+            "application/x-protobuf;proto=prometheus.WriteRequest",
+            "",
+            v1.clone(),
+            204,
+            none,
+            ["", ""],
+        ),
+        (
+            "application/x-protobuf;proto=foo.Bar",
+            "",
+            v1.clone(),
+            415,
+            none,
+            [reads, "snappy"],
+        ),
+        (
+            "application/x-protobuf",
+            "lz4",
+            v1,
+            415,
+            none,
+            [reads, "snappy"],
+        ),
+    ] {
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("/prometheus/api/v1/write")
+            .header("authorization", "Bearer prom-key")
+            .header("content-type", content_type)
+            .header("content-encoding", coding)
+            .body(Body::from(body))?;
+        let (answered, headers, _) = send(&app, request).await?;
+        let said = |name: &str| {
+            let value = headers.get(name).and_then(|value| value.to_str().ok());
+            value.unwrap_or("").to_string()
+        };
+        let counts = ["samples", "histograms", "exemplars"]
+            .map(|what| said(&format!("x-prometheus-remote-write-{what}-written")));
+        assert_eq!(
+            (
+                answered.as_u16(),
+                counts,
+                [said("accept"), said("accept-encoding")]
+            ),
+            (
+                status,
+                written.map(str::to_string),
+                accepted.map(str::to_string)
+            ),
+            "{content_type} {coding}"
+        );
+    }
+    assert_eq!(buffer.rows_for_table("MetricItemV3").len(), 5);
+    Ok(())
+}
+
 #[tokio::test]
 async fn loki_pushes_are_read_as_node_reads_them() -> TestResult {
     let (state, store, buffer, _, _) = TelemetryState::in_memory();
