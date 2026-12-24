@@ -115,7 +115,7 @@ pub use stores::{
     UserPushDeviceRecord, WorkspaceAuthTokenRecord,
 };
 pub use twilio_callbacks::{
-    TwilioStatusCallback, TwilioStatusCallbackChecks, TwilioStatusCallbackRequest,
+    TwilioSigner, TwilioStatusCallback, TwilioStatusCallbackChecks, TwilioStatusCallbackRequest,
 };
 pub use workspace_common::{
     add_chat_record_note, assert_may_add_chat_record_note, execute_chat_record_move,
