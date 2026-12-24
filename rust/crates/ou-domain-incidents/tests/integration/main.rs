@@ -115,6 +115,7 @@ mod shift_reminders_pg;
 mod sla_breach_notice_pg;
 mod slack_commands_pg;
 mod slack_conversations_pg;
+mod slack_reaction_notes_pg;
 mod slack_record_forms_pg;
 mod started_by_hand_pg;
 mod state_moves_pg;

@@ -18,6 +18,7 @@ use ou_db_pg::{
     find_table, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
 };
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
+use ou_domain_incidents::public_note_approvals::PublicNoteAsks;
 use ou_model_hooks::{register_model_hooks as register_base_model_hooks, ModelHookDeps};
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
 use ou_notifications::workspace_bot_posts::WorkspaceBotPosts;
@@ -706,6 +707,43 @@ async fn a_megaphone_on_a_private_incident_saves_a_private_note_and_says_so() ->
         "{said:?}"
     );
     assert_ne!(w.alert, w.incident);
+    Ok(())
+}
+
+/// A public note that has to be approved is not on the status page yet: the thread is told so,
+/// and whom it waits for.
+#[tokio::test]
+async fn a_public_note_that_waits_for_approval_says_for_whom_in_microsoft_teams() -> TestResult {
+    let (_db, mut w) = ou_testkit::or_skip!(world().await?);
+    let asks = PublicNoteAsks::from_executor_deps(&w.deps);
+    w.deps = w.deps.with_public_note_approvals(Arc::new(asks));
+    let is_asked = r#"UPDATE "Project" SET "requireApprovalForIncidentPublicNotes" = TRUE"#;
+    sqlx::query(is_asked).execute(&w.pool).await?;
+    let mut step = Map::new();
+    step.insert("projectId".into(), json!(w.project));
+    step.insert("eventType".into(), json!("Incident"));
+    step.insert("name".into(), json!("Legal"));
+    step.insert("approverUsers".into(), json!([{ "_id": w.bob }]));
+    let steps = find_table("PublicNoteApprovalStep").ok_or("the table")?;
+    w.service
+        .create(steps, step, &InteractionProps::root(), Vec::new())
+        .await?;
+    let now = Utc::now();
+    let announced = [reaction("📣", "aad-ada", "Ada", now)];
+    let said = message("100", "<p>We are on it</p>", now, &announced);
+    w.post(INCIDENT_CHANNEL, said);
+
+    assert_eq!(w.run().await?, 1);
+
+    let said = w.said();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(
+        said[0].1,
+        format!(
+            "⏳ Saved as a **public note** on [Incident INC-7](http://localhost/dashboard/{}/incidents/{}) and sent for approval: it is shown on the status page once it is approved. It waits for Legal: Bob.",
+            w.project, w.incident
+        )
+    );
     Ok(())
 }
 

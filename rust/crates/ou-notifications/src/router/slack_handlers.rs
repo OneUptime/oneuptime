@@ -44,6 +44,7 @@ pub(crate) mod form_origin;
 mod home;
 mod page;
 mod questions;
+mod reactions;
 mod record_forms;
 mod which_project;
 
@@ -69,14 +70,13 @@ pub(crate) async fn handle_slack_events(
         return (StatusCode::OK, Json(json!({ "challenge": challenge }))).into_response();
     }
 
-    let Some((pool, service)) = database_of(&state) else {
+    if database_of(&state).is_none() {
         return (StatusCode::OK, Json(json!({ "ok": true }))).into_response();
-    };
+    }
     let req_workspace = parsed
         .as_object()
         .map(workspace_app_outcomes::slack_request_workspace)
         .unwrap_or_default();
-    let workspace = ChatWorkspace::SlackRequest(&req_workspace);
     let Some(event) = parsed.get("event") else {
         return (StatusCode::OK, Json(json!({ "ok": true }))).into_response();
     };
@@ -114,78 +114,7 @@ pub(crate) async fn handle_slack_events(
         }
         "app_home_opened" => home::opened(&state, &req_workspace, event),
         "member_joined_channel" => home::joined_a_channel(&state, &req_workspace, event),
-        "reaction_added" | "pin_added" => {
-            let reaction = event.get("reaction").and_then(Value::as_str).unwrap_or("");
-            let is_pin_event = event_type == "pin_added";
-            let is_internal_rxn = is_pin_event || matches!(reaction, "pushpin" | "round_pushpin");
-            let is_public_rxn = matches!(reaction, "mega" | "loudspeaker");
-            let person = event.get("user").and_then(Value::as_str).unwrap_or("");
-            if is_internal_rxn || is_public_rxn {
-                let channel_id = event
-                    .pointer("/item/channel")
-                    .or_else(|| event.get("channel_id"))
-                    .and_then(Value::as_str);
-                let msg_ts = event
-                    .pointer("/item/ts")
-                    .or_else(|| event.pointer("/item/message/ts"))
-                    .and_then(Value::as_str);
-                if let (Some(ch), Some(ts)) = (channel_id, msg_ts) {
-                    let direct_text = event
-                        .pointer("/item/message/text")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned);
-                    let read_text = |project_id: Uuid| {
-                        let state = Arc::clone(&state);
-                        let slack = slack.clone();
-                        async move {
-                            if direct_text.is_some() {
-                                return direct_text;
-                            }
-                            let bot_token = bot_token_of(&state, project_id, "Slack").await?;
-                            slack
-                                .conversations_history_single(&bot_token, ch, ts)
-                                .await
-                                .ok()
-                                .flatten()
-                                .and_then(|m| {
-                                    m.get("text").and_then(Value::as_str).map(str::to_owned)
-                                })
-                        }
-                    };
-                    let saved = save_reaction_note(
-                        &state,
-                        pool,
-                        service,
-                        ReactionNoteTarget {
-                            workspace,
-                            person,
-                            channel_id: ch,
-                            message_id: ts,
-                            is_public: is_public_rxn,
-                        },
-                        read_text,
-                    )
-                    .await;
-                    // Told to the person who reacted, alone, in the channel.
-                    if let Err(refusal) = saved {
-                        if let Some(bot_token) =
-                            slack_bot_token_for_workspace(pool, &state, workspace).await
-                        {
-                            let _ = slack
-                                .chat_post_ephemeral(
-                                    &bot_token,
-                                    ch,
-                                    person,
-                                    &refusal.text(workspace),
-                                    None,
-                                    None,
-                                )
-                                .await;
-                        }
-                    }
-                }
-            }
-        }
+        "reaction_added" | "pin_added" => reactions::take(&state, &req_workspace, event),
         "app_mention" | "message" => conversations::take(&state, &req_workspace, event),
         _ => {}
     }
