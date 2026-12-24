@@ -1,3 +1,4 @@
+use super::test_round::openstack_dry_run;
 use super::*;
 use ou_testkit::tool_schemas::lists_without_items;
 
@@ -411,39 +412,17 @@ async fn toolkit_full_lifecycle_validation_revocation_gitops_openstack_and_rollb
             );
         }
         if script.contains("dry-run") {
-            if script.contains("11111111-1111-1111-1111-111111111111") {
-                return (
-                    true,
-                    json!({ "kind": "changes", "instanceCount": 2, "incomplete": true, "projects": [] }).to_string(),
-                    None,
-                );
-            }
-            if script.contains("22222222-2222-2222-2222-222222222222") {
-                return (
-                    true,
-                    json!({
-                        "kind": "changes",
-                        "instanceCount": 1,
-                        "targets": [{ "kind": "instance", "id": "22222222-2222-2222-2222-222222222222", "projectId": "protected-proj", "hosts": ["compute-01"] }]
-                    })
-                    .to_string(),
-                    None,
-                );
-            }
             if script.contains("33333333-3333-3333-3333-333333333333") {
                 return (false, String::new(), Some("nova API timeout".to_string()));
             }
-            return (
-                true,
-                json!({
-                    "kind": "changes",
-                    "instanceCount": 1,
-                    "projects": [{ "id": "p-ok", "name": "Prod", "instanceCount": 1 }],
-                    "targets": [{ "target": "instance:44444444-4444-4444-4444-444444444444", "projectId": "p-ok", "hosts": ["compute-02"] }]
-                })
-                .to_string(),
-                None,
-            );
+            let is_incomplete = script.contains("11111111-1111-1111-1111-111111111111");
+            let is_protected = script.contains("22222222-2222-2222-2222-222222222222");
+            let answer = openstack_dry_run(|reach| {
+                reach.is_complete = !is_incomplete;
+                reach.would_be_refused = is_protected
+                    .then(|| "project:protected-proj is one of its protected targets.".to_string());
+            });
+            return (true, answer, None);
         }
         if script.contains("fail-end") {
             return (
@@ -938,45 +917,25 @@ async fn toolkit_full_lifecycle_validation_revocation_gitops_openstack_and_rollb
         gitops_ref
     );
 
-    assert!(
-        !exec_tool
+    // Its agent would refuse the second. What the first and the third touch it could not read,
+    // which it does again before it changes them.
+    for (instance, runs) in [
+        ("11111111-1111-1111-1111-111111111111", true),
+        ("22222222-2222-2222-2222-222222222222", false),
+        ("33333333-3333-3333-3333-333333333333", true),
+    ] {
+        let reboot = exec_tool
             .execute(&obj(json!({
                 "stepType": "ResourceCommand",
                 "resourceType": "OpenStackCloud",
                 "resourceId": os_id.to_string(),
-                "command": "openstack server reboot --soft 11111111-1111-1111-1111-111111111111",
+                "command": format!("openstack server reboot --soft {instance}"),
                 "rationale": "reboot",
                 "expectedEffect": "reboots"
             })))
-            .await
-            .success
-    );
-    assert!(
-        !exec_tool
-            .execute(&obj(json!({
-                "stepType": "ResourceCommand",
-                "resourceType": "OpenStackCloud",
-                "resourceId": os_id.to_string(),
-                "command": "openstack server reboot --soft 22222222-2222-2222-2222-222222222222",
-                "rationale": "reboot",
-                "expectedEffect": "reboots"
-            })))
-            .await
-            .success
-    );
-    assert!(
-        !exec_tool
-            .execute(&obj(json!({
-                "stepType": "ResourceCommand",
-                "resourceType": "OpenStackCloud",
-                "resourceId": os_id.to_string(),
-                "command": "openstack server reboot --soft 33333333-3333-3333-3333-333333333333",
-                "rationale": "reboot",
-                "expectedEffect": "reboots"
-            })))
-            .await
-            .success
-    );
+            .await;
+        assert_eq!(reboot.success, runs, "{reboot:?}");
+    }
     assert!(!exec_tool.execute(&obj(json!({
         "stepType": "ResourceCommand",
         "resourceType": "AwsAccount",
