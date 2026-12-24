@@ -20,6 +20,8 @@ use std::error::Error;
 use std::sync::Arc;
 use uuid::Uuid;
 
+mod started_again;
+
 type TestResult = Result<(), Box<dyn Error>>;
 
 /// The encryption secret the rows are written with (built, not a credential).
@@ -544,7 +546,8 @@ async fn registers_global_probes_as_node_does() -> TestResult {
     // The probe it made holds the key it registered with.
     assert!(fx.store.find_probe_by_key(&made.id, &key).await?.is_some());
 
-    // The same key again: the same probe, renamed and alive.
+    // The same key again: the same probe, renamed and alive. That it is back is told by the job
+    // that looks for it.
     sqlx::query(r#"UPDATE "Probe" SET "connectionStatus" = 'disconnected' WHERE "_id" = $1"#)
         .bind(id)
         .execute(&fx.pool)
@@ -574,7 +577,7 @@ async fn registers_global_probes_as_node_does() -> TestResult {
     assert_eq!(
         row.try_get::<Option<String>, _>("connectionStatus")?
             .as_deref(),
-        Some("connected")
+        Some("disconnected")
     );
 
     // A same-named global probe still holding a shipped key is taken over by a new key;
