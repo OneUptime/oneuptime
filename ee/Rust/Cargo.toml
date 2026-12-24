@@ -96,16 +96,16 @@ ou-testkit = { path = "../../rust/crates/ou-testkit" }
 ou-wire = { path = "../../rust/crates/ou-wire" }
 ou-workers = { path = "../../rust/crates/ou-workers" }
 
+[patch.crates-io]
+# As in rust/Cargo.toml: the TLS of reqwest, sqlx, fred and tiberius.
+native-tls = { path = "../../rust/crates/native-tls" }
+
 # rust/Cargo.toml's release profile, which must stay the same as it is
 # there. A profile is the building workspace's, not the built crate's, and
 # rust/Dockerfile.app builds the Enterprise server into the target
 # directory the Community server was built in: with the same profile it is
 # the same kind of build, and it reuses the artifacts of the crates the
 # two share instead of compiling them again with other flags.
-[patch.crates-io]
-# As in rust/Cargo.toml: the TLS of reqwest, sqlx, fred and tiberius.
-native-tls = { path = "../../rust/crates/native-tls" }
-
 [profile.dev]
 debug = "line-tables-only"
 
