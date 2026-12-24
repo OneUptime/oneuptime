@@ -7,7 +7,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use ou_ai::unified_approval::{
     clean_reason, row_text, row_time, subject_type, truncate_text, ApprovalContext, ApprovalError,
-    ApprovalSource, UnifiedApprovalDecisionAction, UnifiedApprovalDecisionRequest,
+    ApprovalPage, ApprovalSource, UnifiedApprovalDecisionAction, UnifiedApprovalDecisionRequest,
     UnifiedApprovalDecisionResult, UnifiedApprovalEngine, UnifiedApprovalItem,
     UnifiedApprovalRiskLevel, UnifiedApprovalStatus, PREVIEW_MAX_LENGTH,
 };
@@ -234,7 +234,7 @@ fn normalize_run(
     };
     let deep_link_path = security_case_id
         .as_deref()
-        .map(|case_id| format!("/dashboard/{project_id}/security/cases/{case_id}/playbook-runs"));
+        .map(|case_id| ApprovalPage::CasePlaybookRuns(case_id).path(&project_id));
 
     let mut metadata = Map::new();
     metadata.insert("stepIndex".to_string(), json!(waiting.step_index));

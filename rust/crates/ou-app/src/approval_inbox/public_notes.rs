@@ -9,7 +9,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use ou_ai::unified_approval::{
     clean_reason, compute_approval_fingerprint, row_text, row_time, subject_type, truncate_text,
-    ApprovalContext, ApprovalError, ApprovalSource, UnifiedApprovalDecisionAction,
+    ApprovalContext, ApprovalError, ApprovalPage, ApprovalSource, UnifiedApprovalDecisionAction,
     UnifiedApprovalDecisionRequest, UnifiedApprovalDecisionResult, UnifiedApprovalEngine,
     UnifiedApprovalItem, UnifiedApprovalRiskLevel, UnifiedApprovalStatus, PREVIEW_MAX_LENGTH,
 };
@@ -118,15 +118,12 @@ impl PublicNoteHostKind {
 
     fn deep_link_path(self, project_id: &str, parent_id: Option<&str>) -> Option<String> {
         let parent_id = parent_id?;
-        Some(match self {
-            Self::Incident => format!("/dashboard/{project_id}/incidents/{parent_id}/public-notes"),
-            Self::IncidentEpisode => {
-                format!("/dashboard/{project_id}/incidents/episodes/{parent_id}/public-notes")
-            }
-            Self::ScheduledMaintenance => format!(
-                "/dashboard/{project_id}/scheduled-maintenance-events/{parent_id}/public-notes"
-            ),
-        })
+        let page = match self {
+            Self::Incident => ApprovalPage::IncidentPublicNotes(parent_id),
+            Self::IncidentEpisode => ApprovalPage::IncidentEpisodePublicNotes(parent_id),
+            Self::ScheduledMaintenance => ApprovalPage::ScheduledMaintenancePublicNotes(parent_id),
+        };
+        Some(page.path(project_id))
     }
 }
 
