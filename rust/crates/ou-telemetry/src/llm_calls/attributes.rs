@@ -10,6 +10,10 @@ use serde_json::{Map, Value};
 /// How deep a value is looked into for the keys a flattening left in it.
 const MAX_UNPREFIX_DEPTH: usize = 32;
 
+/// How many parts a dotted name is taken apart in: each is a map in a map, written and freed a
+/// step of the stack deeper. What is past them stays one name.
+const MAX_NAME_PARTS: usize = 64;
+
 /// One attribute's value.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum AttributeValue<'a> {
@@ -254,10 +258,15 @@ fn half_of_a_character(text: &str) -> Option<u16> {
     (0xd800..=0xdfff).contains(&unit).then_some(unit)
 }
 
+/// The parts of a dotted name.
+fn name_parts(name: &str) -> impl Iterator<Item = &str> {
+    name.splitn(MAX_NAME_PARTS, '.')
+}
+
 /// Sets the value at a dotted path, making the maps on the way; what is no map there is replaced.
 fn insert_at_path(root: &mut Map<String, Value>, path: &str, value: Value) {
     let mut cursor = root;
-    let mut segments = path.split('.').peekable();
+    let mut segments = name_parts(path).peekable();
     while let Some(segment) = segments.next() {
         if segments.peek().is_none() {
             cursor.insert(segment.to_string(), value);
@@ -299,7 +308,9 @@ pub(super) fn unprefix(value: Value, prefix: &str, depth: usize) -> Value {
                 if field.is_empty() {
                     continue;
                 }
-                let child = unprefix(child, &format!("{dotted}{field}"), depth + 1);
+                // Each part of a name taken apart is a map more.
+                let levels = below.map_or(1, |path| name_parts(path).count());
+                let child = unprefix(child, &format!("{dotted}{field}"), depth + levels);
                 if below.is_some() {
                     insert_at_path(&mut rebuilt, field, child);
                 } else {

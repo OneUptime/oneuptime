@@ -43,6 +43,9 @@ const PREVIEW_MAX_JSON_LENGTH: usize = 512 * 1024;
 const PREVIEW_LENGTH: usize = 300;
 /// How much of an answer the check for a refusal reads.
 const REFUSAL_OPENING_LENGTH: usize = 160;
+/// How deep lists, and JSON texts of lists, are looked into for finish reasons. A text in a list
+/// may be such a text again, so JSON's own limit does not end it.
+const MAX_FINISH_REASON_DEPTH: usize = 16;
 
 /// The fields that hold what a message says.
 const CONTENT_FIELDS: [&str; 3] = ["content", "tool_calls", "refusal"];
@@ -370,17 +373,21 @@ impl<'a> SpanReader<'a> {
         let mut reasons = Vec::new();
         for key in FINISH_REASON_KEYS {
             if let Some(value) = self.attributes.get(key) {
-                add_finish_reasons(&value.to_value(), &mut reasons);
+                add_finish_reasons(&value.to_value(), 0, &mut reasons);
             }
         }
         if let Some(value) = self
             .details()
             .and_then(|details| details.get("gen_ai.response.finish_reasons"))
         {
-            add_finish_reasons(&value.to_value(), &mut reasons);
+            add_finish_reasons(&value.to_value(), 0, &mut reasons);
         }
         for message in output {
-            add_finish_reasons(&Value::String(message.finish_reason.clone()), &mut reasons);
+            add_finish_reasons(
+                &Value::String(message.finish_reason.clone()),
+                0,
+                &mut reasons,
+            );
         }
         reasons
     }
@@ -424,10 +431,13 @@ impl<'a> SpanReader<'a> {
 
 /// Adds the finish reasons a value holds: a text, several joined with commas, a list, or the
 /// JSON text of one.
-fn add_finish_reasons(value: &Value, reasons: &mut Vec<String>) {
+fn add_finish_reasons(value: &Value, depth: usize, reasons: &mut Vec<String>) {
+    if depth > MAX_FINISH_REASON_DEPTH {
+        return;
+    }
     if let Value::Array(items) = value {
         for item in items {
-            add_finish_reasons(item, reasons);
+            add_finish_reasons(item, depth + 1, reasons);
         }
         return;
     }
@@ -435,7 +445,7 @@ fn add_finish_reasons(value: &Value, reasons: &mut Vec<String>) {
     let text = trim(&text);
     if text.starts_with('[') {
         if let Some(list @ Value::Array(_)) = parse_json(text) {
-            add_finish_reasons(&list, reasons);
+            add_finish_reasons(&list, depth + 1, reasons);
             return;
         }
     }
