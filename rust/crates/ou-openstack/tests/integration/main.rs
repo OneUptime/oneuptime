@@ -10,3 +10,4 @@ mod node_refresh_parity;
 mod node_spend_parity;
 mod node_usage_parity;
 mod node_waste_parity;
+mod status_page_plan;
