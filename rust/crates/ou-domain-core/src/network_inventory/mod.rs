@@ -29,12 +29,14 @@ mod overview;
 mod rbac;
 mod reads;
 mod rule_runners;
+mod session_file;
 mod site_hierarchy;
 mod told_change;
 mod topology;
 
 use openstack_cloud::*;
 use openstack_links::*;
+use session_file::log_session_file;
 use told_change::told_to_audit_log;
 
 use crate::app_platforms::app_service_activity::read_app_service_site_activity;
@@ -55,11 +57,10 @@ use crate::network_controller_device_add::{
 use crate::network_import::model::ImportSource;
 use crate::network_import::routes::{assert_can_run_rule, NetworkWork};
 use crate::network_parity::{
-    has_appliance_reported_in_7d, host_log_file_name, parse_delete_empty_site_ids,
-    query_host_log_session_lines_from_clickhouse, query_usage_appliances_from_clickhouse,
-    rank_and_filter_usage_appliances, refile_appliance_traffic_in_clickhouse,
-    validate_appliance_serial, TrafficUsageApplianceRow, DELETE_EMPTY_SITES_REFUSED_MESSAGE,
-    NETWORK_SITE_DELETE_PERMISSIONS,
+    has_appliance_reported_in_7d, parse_delete_empty_site_ids,
+    query_usage_appliances_from_clickhouse, rank_and_filter_usage_appliances,
+    refile_appliance_traffic_in_clickhouse, validate_appliance_serial, TrafficUsageApplianceRow,
+    DELETE_EMPTY_SITES_REFUSED_MESSAGE, NETWORK_SITE_DELETE_PERMISSIONS,
 };
 use crate::openstack_notice_writer::decide as decide_openstack_notices;
 use crate::openstack_notices::{NoticeAddress, NoticeChannel};
@@ -383,8 +384,9 @@ async fn assert_can_see(
 }
 
 /// Whether the caller sees the record `id` of `table_name`, as Node's read of it with the
-/// caller's props finds it: refused without permission to read the table, and not found where
-/// its labels and owners keep it from them. A store with no Postgres asks for the table alone.
+/// caller's props finds it: refused without permission to read the table, which a master admin
+/// needs none for, and not found where its labels and owners keep it from them. A store with no
+/// Postgres asks for the table alone.
 async fn caller_sees(
     state: &CoreDomainState,
     table_name: &str,
@@ -392,7 +394,9 @@ async fn caller_sees(
     project_id: &str,
     props: &InteractionProps,
 ) -> Result<bool, DomainError> {
-    assert_can_read(table_name, props)?;
+    if !props.is_master_admin {
+        assert_can_read(table_name, props)?;
+    }
     let (Some(pool), Some(table)) = (state.store.pg_pool(), find_table(table_name)) else {
         return Ok(true);
     };
