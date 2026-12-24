@@ -40,7 +40,8 @@ use axum::{middleware, Json, Router};
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_ai::ai_context::{read_project_ai_context, with_project_ai_context};
 use ou_ai::code_fix::exception_fix::{read_task_type, ExceptionFixes, ExceptionToFix};
-use ou_ai::code_task::readiness::CodeFixReadiness;
+use ou_ai::code_task::readiness::{CodeFixReadiness, ExceptionTrace};
+use ou_ai::code_task::FileOwners;
 use ou_ai::stack_frame_enricher::{enrich, EnrichInput};
 use ou_ai::telemetry_ai::digest::{
     build_exception_digest_prompt, parse_exception_digest_response, read_exception_ai_digest,
@@ -974,9 +975,10 @@ async fn write_explanation(
         .as_deref()
         .and_then(|user| Uuid::parse_str(user).ok());
     let response = state.llm.execute_with_logging(request).await?;
-    let explanation =
+    let mut explanation =
         parse_exception_explanation_response(&response.content, &evidence.stack_trace)
             .ok_or_else(|| AnalyticsApiError::BadData(AI_NO_EXPLANATION_MESSAGE.to_string()))?;
+    explanation.code_owners = evidence.code_owners;
     let generated_at = Utc::now();
     let kept = explanation.to_json();
     // Kept on the exception, so the next person reads it without paying for it again.
@@ -1072,60 +1074,16 @@ async fn gather_evidence(
     };
     let ((latest, resource_name), changes) = tokio::join!(occurrence, changes);
 
-    let trace_id = latest
-        .as_ref()
-        .map(|latest| latest.trace_id.clone())
-        .unwrap_or_default();
-    let (trace, logs) = if trace_id.is_empty() {
-        for step in [StepId::ReadTrace, StepId::ReadLogs] {
-            progress.report(
-                ProgressStep::new(step, StepStatus::Skipped).with_detail(StepDetail {
-                    has_trace: Some(false),
-                    ..StepDetail::default()
-                }),
-            );
-        }
-        (ExplanationTrace::default(), Vec::new())
-    } else {
-        progress.report(ProgressStep::new(StepId::ReadTrace, StepStatus::Running));
-        progress.report(ProgressStep::new(StepId::ReadLogs, StepStatus::Running));
-        let exception_span_id = latest
-            .as_ref()
-            .map(|latest| latest.span_id.as_str())
-            .unwrap_or_default();
-        let spans = async {
-            let trace = read_spans(
-                state,
-                caller,
-                exception.project_id,
-                &trace_id,
-                exception_span_id,
-            )
-            .await;
-            let error_spans = trace
-                .spans
-                .iter()
-                .filter(|span| span.status_code == Some(2))
-                .count();
-            progress.report(
-                ProgressStep::new(StepId::ReadTrace, StepStatus::Done).with_detail(StepDetail {
-                    error_span_count: (error_spans > 0)
-                        .then(|| u64::try_from(error_spans).unwrap_or(u64::MAX)),
-                    ..StepDetail::count(trace.spans.len())
-                }),
-            );
-            trace
-        };
-        let logs = async {
-            let logs = read_logs(state, caller, exception.project_id, &trace_id).await;
-            progress.report(
-                ProgressStep::new(StepId::ReadLogs, StepStatus::Done)
-                    .with_detail(StepDetail::count(logs.len())),
-            );
-            logs
-        };
-        tokio::join!(spans, logs)
-    };
+    let telemetry = read_trace_and_logs(state, caller, exception, latest.as_ref(), progress);
+    // Beside the trace and its logs, so nobody waits for the code hosts alone.
+    let owners = read_code_owners(
+        state,
+        reader,
+        exception,
+        latest.as_ref().and_then(|latest| latest.release.as_deref()),
+        resource_name.as_deref(),
+    );
+    let ((trace, logs), code_owners) = tokio::join!(telemetry, owners);
 
     let stack_trace = resolved_stack_trace(state, exception, latest.as_ref()).await;
     let ExplanationTrace {
@@ -1158,6 +1116,7 @@ async fn gather_evidence(
         spans,
         logs,
         changes,
+        code_owners,
     }
 }
 
@@ -1204,6 +1163,78 @@ async fn resolved_stack_trace(
         }
     }
     sent.to_string()
+}
+
+/// The trace of the latest occurrence and the logs written in it; neither when it happened in
+/// no trace.
+async fn read_trace_and_logs(
+    state: &TelemetryExceptionAiState,
+    caller: &RequestCaller,
+    exception: &ExplainedException,
+    latest: Option<&LatestOccurrence>,
+    progress: &Progress,
+) -> (ExplanationTrace, Vec<ExplanationLog>) {
+    let Some(latest) = latest.filter(|latest| !latest.trace_id.is_empty()) else {
+        for step in [StepId::ReadTrace, StepId::ReadLogs] {
+            progress.report(
+                ProgressStep::new(step, StepStatus::Skipped).with_detail(StepDetail {
+                    has_trace: Some(false),
+                    ..StepDetail::default()
+                }),
+            );
+        }
+        return (ExplanationTrace::default(), Vec::new());
+    };
+    progress.report(ProgressStep::new(StepId::ReadTrace, StepStatus::Running));
+    progress.report(ProgressStep::new(StepId::ReadLogs, StepStatus::Running));
+    let project_id = exception.project_id;
+    let spans = async {
+        let trace = read_spans(state, caller, project_id, &latest.trace_id, &latest.span_id).await;
+        let error_spans = trace
+            .spans
+            .iter()
+            .filter(|span| span.status_code == Some(2))
+            .count();
+        progress.report(
+            ProgressStep::new(StepId::ReadTrace, StepStatus::Done).with_detail(StepDetail {
+                error_span_count: (error_spans > 0)
+                    .then(|| u64::try_from(error_spans).unwrap_or(u64::MAX)),
+                ..StepDetail::count(trace.spans.len())
+            }),
+        );
+        trace
+    };
+    let logs = async {
+        let logs = read_logs(state, caller, project_id, &latest.trace_id).await;
+        progress.report(
+            ProgressStep::new(StepId::ReadLogs, StepStatus::Done)
+                .with_detail(StepDetail::count(logs.len())),
+        );
+        logs
+    };
+    tokio::join!(spans, logs)
+}
+
+/// Who owns the files the stack trace names (`readCodeOwners`), by the repositories the person
+/// asking may read: in the release of the latest occurrence, else the last one it was seen in.
+async fn read_code_owners(
+    state: &TelemetryExceptionAiState,
+    reader: &CallerContext,
+    exception: &ExplainedException,
+    release: Option<&str>,
+    service_name: Option<&str>,
+) -> Option<FileOwners> {
+    let trace = ExceptionTrace {
+        stack_trace: exception.stack_trace.as_deref(),
+        service_id: Some(exception.primary_entity_id),
+        last_seen_in_release: release.or(exception.last_seen_in_release.as_deref()),
+        first_seen_in_release: exception.first_seen_in_release.as_deref(),
+    };
+    let props = interaction_props_for_caller(reader);
+    state
+        .readiness
+        .owners_of_trace(exception.project_id, trace, service_name, &props)
+        .await
 }
 
 /// One of an explanation's reads of `table`, as the person asking may read it: the reader

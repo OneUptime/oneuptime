@@ -12,8 +12,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ou_code_host::allowance::{
-    is_code_repository_allowed, CodeRepositoryAllowance, EVERY_CODE_REPOSITORY,
+    allows_any_code_repository, is_code_repository_allowed, CodeRepositoryAllowance,
+    EVERY_CODE_REPOSITORY,
 };
+use ou_code_host::code_owners::{code_owners_search_paths, parse_code_owners, CodeOwnersFile};
 use ou_code_host::github::app::code::CodeReader;
 use ou_code_host::github::app::conversation::ConversationRepository;
 use ou_code_host::github::app::GitHubApp;
@@ -169,6 +171,11 @@ impl RepositoryReaders {
         is_code_repository_allowed(Some(&self.allowance), Some(&json!(id.to_string())))
     }
 
+    /// Whether they may read any repository at all.
+    pub(super) fn may_read_any(&self) -> bool {
+        allows_any_code_repository(Some(&self.allowance))
+    }
+
     /// Reads GitHub's repositories through the GitHub App `app`.
     #[must_use]
     pub fn with_github_app(mut self, app: Arc<GitHubApp>) -> Self {
@@ -293,6 +300,28 @@ impl RepositoryReaders {
             .await
             .map_err(|why| format!("{path} of {} was not read: {why}", repository.full_name()))?;
         Ok(read.map(|file| CodeFile::new(file, branch)))
+    }
+
+    /// The code owners file of `repository` on its main branch, with its path: the first its
+    /// host looks for. None where there is none. One that could not be read may be that first,
+    /// so none after it is taken.
+    pub(super) async fn code_owners_file(
+        &self,
+        project_id: Uuid,
+        repository: &CodeToolRepository,
+    ) -> Result<Option<(String, CodeOwnersFile)>, String> {
+        let branch = repository.main_branch_name.as_deref().unwrap_or("main");
+        let mut reader = self.code_tool_reader(project_id, repository).await?;
+        for path in code_owners_search_paths(repository.hosted_at) {
+            let file = reader.file_content(branch, path).await.map_err(|why| {
+                format!("{path} of {} was not read: {why}", repository.full_name())
+            })?;
+            if let Some(file) = file {
+                let owners = parse_code_owners(&file.content);
+                return Ok(Some(((*path).to_string(), owners)));
+            }
+        }
+        Ok(None)
     }
 
     async fn github_reader(
