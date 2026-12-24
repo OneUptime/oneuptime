@@ -200,6 +200,13 @@ pub const NO_POSTGRES_MESSAGE: &str = "Incidents and alerts can't be created: On
 pub(super) const INVALID_INCIDENT_STATE_MESSAGE: &str =
     "Invalid incident state provided. The state does not exist or does not belong to this project.";
 
+/// What a project is told that has no state its incidents, and their episodes, start in.
+pub(crate) const NO_CREATED_INCIDENT_STATE_MESSAGE: &str = "Created incident state not found for this project. Please add created incident state from settings.";
+
+/// The same of its alerts and their episodes.
+pub(crate) const NO_CREATED_ALERT_STATE_MESSAGE: &str =
+    "Created alert state not found for this project. Please add created alert state from settings.";
+
 /// What an open incident declared by hand with no on-call policy is told in a project that
 /// requires one (`INCIDENT_ON_CALL_POLICY_REQUIREMENT_MESSAGES.missingOnCallPolicy`).
 pub const MISSING_ON_CALL_POLICY_MESSAGE: &str = "Select at least one on-call policy to declare this incident. This project requires an on-call policy on every open incident declared by hand.";
@@ -316,7 +323,7 @@ pub(super) const INCIDENT: Names = Names {
     state_keys: ["currentIncidentStateId", "currentIncidentState"],
     state_title: "Incident State",
     state_table: "IncidentState",
-    no_created_state_message: "Created incident state not found for this project. Please add created incident state from settings.",
+    no_created_state_message: NO_CREATED_INCIDENT_STATE_MESSAGE,
     timeline_table: "IncidentStateTimeline",
     record_column: "incidentId",
     timeline_state_keys: ["incidentStateId", "incidentState"],
@@ -340,7 +347,7 @@ pub(super) const ALERT: Names = Names {
     state_keys: ["currentAlertStateId", "currentAlertState"],
     state_title: "Alert State",
     state_table: "AlertState",
-    no_created_state_message: "Created alert state not found for this project. Please add created alert state from settings.",
+    no_created_state_message: NO_CREATED_ALERT_STATE_MESSAGE,
     timeline_table: "AlertStateTimeline",
     record_column: "alertId",
     timeline_state_keys: ["alertStateId", "alertState"],
