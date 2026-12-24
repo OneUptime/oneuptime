@@ -3,6 +3,7 @@
 
 use super::delivery_record::{Channel, DeliveryRecord, Outcome, PageDelivery, PassedOver, Stopped};
 use super::event_on_page::EventOnPage;
+use super::field_pictures::FieldPictures;
 use super::own_email::{own_email, subject};
 use super::own_texts::{own_chat, own_sms};
 use super::pages::{PageMailServer, PageSend, PageTemplate, PreparedPage, PreparedSend};
@@ -19,7 +20,6 @@ use ou_delivery_ledger::{
 };
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_i18n::ServerTranslator;
-use ou_model_hooks::subscriber_templates::{custom_field_key, placeholder_names};
 use ou_notifications::custom_channel::webhook_ssrf_policy;
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::slack::{markdown_to_webhook_text, SlackClient};
@@ -291,6 +291,7 @@ struct Sender<'a> {
     /// One that a visitor added stays on public addresses.
     team_webhook_policy: SsrfPolicy,
     chats: ChatClients,
+    pictures: FieldPictures<'a>,
 }
 
 /// What one page tells its subscribers.
@@ -353,6 +354,7 @@ pub(super) async fn deliver_event_to_subscribers(
         told: prepared.is_once_per_address.then(Mutex::default),
         team_webhook_policy: webhook_ssrf_policy(&deps.env),
         chats,
+        pictures: FieldPictures::of(payload),
     };
     let mut told_before: Vec<String> = payload.already_notified_pages.iter().cloned().collect();
     told_before.sort();
@@ -409,12 +411,7 @@ impl SentFields {
                 continue;
             }
             match template {
-                Some(template) => {
-                    let names =
-                        placeholder_names(&[template.subject.as_deref(), Some(&template.body)]);
-                    let keys = names.iter().filter_map(|name| custom_field_key(name));
-                    self.placed.extend(keys.map(str::to_owned));
-                }
+                Some(template) => self.placed.extend(template.placed_fields()),
                 // OneUptime's own text message is too short for them.
                 None => self.by_own_message |= channel != Channel::Sms,
             }
@@ -609,6 +606,7 @@ impl Sender<'_> {
                 PageMailServer::Own(server) => Some(server.as_ref().clone()),
                 PageMailServer::Unusable(_) => return false,
             };
+            self.show_pictures(send.templates.email.as_ref()).await;
             let sent = self.dispatcher.send_email(address, envelope, about, server);
             sent.await.sent
         };
@@ -616,6 +614,12 @@ impl Sender<'_> {
         let outcome = self.once(Channel::Email, key, sent).await;
         let subject = (outcome != Outcome::AlreadySent).then_some(subject);
         (outcome, subject)
+    }
+
+    /// Has the pictures shown that the next message carries, written with `template` or in
+    /// OneUptime's own words.
+    async fn show_pictures(&self, template: Option<&PageTemplate>) {
+        self.pictures.show(&self.deps.service, template).await;
     }
 
     async fn sms(&self, message: &PageMessage<'_>, reader: &Reader, number: &str) -> Outcome {
@@ -660,6 +664,7 @@ impl Sender<'_> {
         let template = &message.send.templates.slack;
         let text = markdown_to_webhook_text(&message.chat(reader, template));
         let sent = async {
+            self.show_pictures(template.as_ref()).await;
             let posted = self.chats.slack.send_incoming_webhook(url, &text, None);
             posted.await.is_ok()
         };
@@ -673,8 +678,10 @@ impl Sender<'_> {
     }
 
     async fn teams(&self, message: &PageMessage<'_>, reader: &Reader, url: &str) -> Outcome {
-        let markdown = message.chat(reader, &message.send.templates.teams);
+        let template = &message.send.templates.teams;
+        let markdown = message.chat(reader, template);
         let sent = async {
+            self.show_pictures(template.as_ref()).await;
             let posted = self.chats.teams.send_incoming_webhook(url, "", &markdown);
             posted.await.is_ok()
         };
@@ -702,6 +709,7 @@ impl Sender<'_> {
             &public_addresses
         };
         let sent = async {
+            self.show_pictures(None).await;
             let sent = post_to_subscriber_webhook(policy, url, &body).await;
             if let Err(problem) = &sent {
                 tracing::warn!(
