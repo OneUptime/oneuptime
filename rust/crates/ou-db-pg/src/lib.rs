@@ -82,6 +82,7 @@ pub mod typed_values;
 pub mod unique_constraints;
 mod update_scope;
 pub mod workspace_messaging;
+pub mod writes_with_record;
 pub mod written_rows;
 
 pub use access_changes::{AccessChange, AccessChangeAnnouncer, AccessChangeRelay};

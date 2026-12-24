@@ -91,7 +91,7 @@ Kolonner for egendefinerte felt er først skjult: slå dem på fra kolonnevelger
 
 ## Merknader og begrensninger
 
-- Verdier lagres på hvert element under feltets navn. Å gi et felt nytt navn flytter ikke verdiene som allerede er lagret under det gamle navnet. Egendefinerte felt på hendelser er unntaket: gir du et av dem nytt navn, flyttes verdiene med (se [Gi et felt nytt navn](/docs/incidents/settings#gi-et-felt-nytt-navn)).
+- Verdier lagres på hvert element under feltets navn. Gir du et felt nytt navn, flyttes verdiene med til det nye navnet på hvert element (se [Gi et felt nytt navn](/docs/incidents/settings#gi-et-felt-nytt-navn)).
 - Alternativene i en nedtrekksliste kan legges til, få nytt navn, dras i ny rekkefølge og fjernes etter at elementer har verdier. Et alternativ med nytt navn endres på hvert element som har det; et fjernet alternativ blir værende på elementene som har det, vist som ikke lenger et alternativ, med mindre du velger et annet for dem (se [Endre alternativene i en nedtrekksliste](/docs/incidents/settings#endre-alternativene-i-en-nedtrekksliste)).
 - Ingenting gjør en verdi unik. To elementer kan ha samme serienummer, og ingenting stopper deg.
 - Datoer lagres som ISO-8601-tidsstempler i UTC og vises i din egen tidssone.

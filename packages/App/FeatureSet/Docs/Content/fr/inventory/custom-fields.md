@@ -91,7 +91,7 @@ Les colonnes de champs personnalisés sont masquées au départ : activez-les de
 
 ## Remarques et limites
 
-- Les valeurs sont stockées sur chaque élément sous le nom du champ. Renommer un champ ne déplace pas les valeurs déjà stockées sous l'ancien nom. Les champs personnalisés des incidents font exception : en renommer un déplace ses valeurs (voir [Renommer un champ](/docs/incidents/settings#renommer-un-champ)).
+- Les valeurs sont stockées sur chaque élément sous le nom du champ. Renommer un champ déplace ses valeurs vers le nouveau nom sur chaque élément (voir [Renommer un champ](/docs/incidents/settings#renommer-un-champ)).
 - Les options d'une liste déroulante peuvent être ajoutées, renommées, réordonnées par glisser-déposer et retirées après que des éléments ont des valeurs. Renommer une option la met à jour sur chaque élément qui l'a ; une option retirée reste sur les éléments qui l'ont, affichée comme n'étant plus une option, sauf si vous leur en choisissez une autre (voir [Modifier les options d'une liste déroulante](/docs/incidents/settings#modifier-les-options-dune-liste-déroulante)).
 - Rien ne rend une valeur unique. Deux éléments peuvent porter le même numéro de série, et rien ne vous en empêche.
 - Les dates sont stockées sous forme d'horodatages ISO-8601 en UTC et affichées dans votre propre fuseau horaire.
