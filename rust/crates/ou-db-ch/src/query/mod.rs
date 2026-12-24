@@ -456,7 +456,7 @@ pub struct AggregateRequest {
     pub include_sample_attributes: bool,
     /// Optional single-pass Top-K ranking.
     pub top_k: Option<TopKConfig>,
-    /// Sort terms (defaults to `aggregation_timestamp_column_name ASC`).
+    /// Sort terms (without any, the newest bucket first).
     pub sort: Vec<(String, SortOrder)>,
     /// Maximum rows returned (default 1000).
     pub limit: u32,
