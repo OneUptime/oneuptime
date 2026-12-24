@@ -2,17 +2,17 @@
 
 use super::check_report::CheckReport;
 use super::helpers::*;
-use super::readings::{decoded_of_xcp_ng, resources, room_for, without_readings};
+use super::readings::{decoded, only_ends_of_series, reported_pools, room_for, Names};
 use super::*;
 use crate::cron::HandlerError;
 use chrono::{DateTime, Utc};
 use ou_model_hooks::xcp_ng_events::{
     assign_pools_to_connection_pg, find_pool_identifiers_read_by_connection_pg,
-    ingest_probe_events, normalize_pool_identifier, prepare_probe_metrics, prepare_stale_markers,
-    read_reported_pool_ids, read_reported_pools, PgXcpNgPoolEventsStore, PgXcpNgProbeEventsPools,
-    XcpNgEventSource, XcpNgEventsReport, XcpNgPoolMessage, XcpNgPoolState,
+    ingest_probe_events, normalize_pool_identifier, PgXcpNgPoolEventsStore,
+    PgXcpNgProbeEventsPools, XcpNgEventSource, XcpNgEventsReport, XcpNgPoolMessage, XcpNgPoolState,
     XcpNgProbeEventsIngestInput,
 };
+use ou_telemetry::otlp_codec::decode_metrics_json;
 use serde_json::{json, Value};
 use sqlx::Row;
 use uuid::Uuid;
@@ -326,11 +326,16 @@ impl ProbeIngestQueueConsumer {
         };
         let xo_name_opt =
             (connection_source == XcpNgEventSource::XenOrchestra).then_some(connection_name);
-        let sent = resources(collection, "resourceMetrics")?;
+        let (mut metrics, bytes) = decoded(
+            collection,
+            "resourceMetrics",
+            decode_metrics_json,
+            |all, one| all.resource_metrics.extend(one.resource_metrics),
+        )?;
+        let reported_pools = reported_pools(&metrics);
         let source_id = format!("probe-xcp-ng:{connection_id}");
 
         if is_success {
-            let reported_pools = read_reported_pools(Some(&without_readings(&sent)));
             let assignment = assign_pools_to_connection_pg(
                 &self.deps.pool,
                 &self.deps.service,
@@ -353,9 +358,13 @@ impl ProbeIngestQueueConsumer {
                 .map_err(db_err)?;
             }
 
-            let (metrics, bytes) = decoded_of_xcp_ng(&sent, |resource| {
-                prepare_probe_metrics(Some(resource), xo_name_opt, &assignment.pool_ids_to_keep)
-            })?;
+            let names = Names::XcpNgPools {
+                read_by_it: assignment.pool_ids_to_keep.clone(),
+                xen_orchestra: xo_name_opt.map(str::to_string),
+            };
+            metrics
+                .resource_metrics
+                .retain_mut(|readings| names.put_on(&mut readings.resource));
             if !metrics.resource_metrics.is_empty() {
                 let Some(importer) = self.deps.telemetry_importer.as_deref() else {
                     return Err(HandlerError::Failed(
@@ -419,9 +428,12 @@ impl ProbeIngestQueueConsumer {
                 derived_pools = outcome.derived_pool_count,
                 "Processed XCP-ng collection report"
             );
-        } else if is_current && !sent.is_empty() {
-            let reported_ids = read_reported_pool_ids(Some(&without_readings(&sent)));
-            let pool_ids_to_keep = find_pool_identifiers_read_by_connection_pg(
+        } else if is_current && !reported_pools.is_empty() {
+            let reported_ids: Vec<String> = reported_pools
+                .into_iter()
+                .map(|pool| pool.pool_identifier)
+                .collect();
+            let read_by_it = find_pool_identifiers_read_by_connection_pg(
                 &self.deps.pool,
                 project_id,
                 connection_id,
@@ -430,10 +442,14 @@ impl ProbeIngestQueueConsumer {
             .await
             .map_err(HandlerError::Failed)?;
 
-            let (stale, bytes) = decoded_of_xcp_ng(&sent, |resource| {
-                prepare_stale_markers(Some(resource), xo_name_opt, &pool_ids_to_keep)
-            })?;
-            if !stale.resource_metrics.is_empty() {
+            let names = Names::XcpNgPools {
+                read_by_it,
+                xen_orchestra: xo_name_opt.map(str::to_string),
+            };
+            metrics.resource_metrics.retain_mut(|readings| {
+                names.put_on(&mut readings.resource) && only_ends_of_series(readings)
+            });
+            if !metrics.resource_metrics.is_empty() {
                 let Some(importer) = self.deps.telemetry_importer.as_deref() else {
                     return Err(HandlerError::Failed(
                         "XCP-ng stale markers were not queued: telemetry importer is not configured"
@@ -441,7 +457,7 @@ impl ProbeIngestQueueConsumer {
                     ));
                 };
                 importer
-                    .import_decoded_metrics(project_id, &source_id, &stale, bytes)
+                    .import_decoded_metrics(project_id, &source_id, &metrics, bytes)
                     .await
                     .map_err(HandlerError::Failed)?;
             }
