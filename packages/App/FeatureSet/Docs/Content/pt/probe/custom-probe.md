@@ -653,11 +653,11 @@ Assim que a sonda alcança o OneUptime de novo, você pode ler o mesmo na págin
 :::steps
 #### Ler o bloco de ambiente impresso na inicialização
 
-Toda sonda imprime na inicialização um bloco JSON com a URL do OneUptime que está usando, o prazo das requisições dela, as configurações de proxy, os resolvedores de DNS que herdou, a versão do Node/SO e se a verificação de TLS foi desativada. A página dela o mostra em **Configurações de inicialização**. Inclua esse bloco sempre que relatar um problema.
+Toda sonda imprime as configurações dela na inicialização, em uma linha que começa com `Settings of this probe`: a URL do OneUptime que está usando, o prazo das requisições dela, as configurações de proxy, os resolvedores de DNS que herdou, a versão dela e o sistema operacional em que roda. A página dela as mostra em **Configurações de inicialização**. Inclua-as sempre que relatar um problema.
 
 #### Encontrar o relatório de falha
 
-Cada requisição ao OneUptime que falha registra um bloco com `stalledAt` e `whatThisMeans`. `stalledAt` é a fase que a requisição nunca passou:
+Cada requisição ao OneUptime que falha registra uma linha com `stalledAt` e o que isso significa. `stalledAt` é a fase que a requisição nunca passou:
 
 | `stalledAt` | O que significa |
 | --- | --- |
@@ -668,8 +668,6 @@ Cada requisição ao OneUptime que falha registra um bloco com `stalledAt` e `wh
 | `WaitingForServerResponse` | A requisição foi entregue e o servidor não devolveu nada. **A rede da sonda está bem**: verifique o servidor do OneUptime, seu balanceador de carga e seu proxy reverso. |
 | `ResponseBody` | O servidor começou a responder e travou no meio. |
 | `Unknown` | A sonda não conseguiu saber onde a requisição parou. Leia em seguida o autoteste de conectividade, mais abaixo. |
-
-O mesmo bloco também informa `deadlineOverrunInMs`. Se um prazo de 45000ms levou muito mais que 45000ms de tempo real, o próprio processo da sonda estava bloqueado: verifique `probeProcess.eventLoopMaxDriftInMs` no bloco antes de investigar a rede.
 
 #### Ler o autoteste de conectividade
 

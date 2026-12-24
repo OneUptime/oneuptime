@@ -653,11 +653,11 @@ Once the probe reaches OneUptime again, you can read the same on its page, witho
 :::steps
 #### Read the environment block printed at startup
 
-Every probe prints one JSON block at boot with the OneUptime URL it is using, its request deadline, its proxy settings, the DNS resolvers it inherited, the Node/OS version, and whether TLS verification has been disabled. Its page shows it under **Startup Settings**. Include this block whenever you report a problem.
+Every probe prints its settings at boot, in a line that starts with `Settings of this probe`: the OneUptime URL it is using, its request deadline, its proxy settings, the DNS resolvers it inherited, its version and the operating system it runs on. Its page shows them under **Startup Settings**. Include them whenever you report a problem.
 
 #### Find the failure report
 
-Every failed request to OneUptime logs a block containing `stalledAt` and `whatThisMeans`. `stalledAt` is the phase the request never got past:
+Every failed request to OneUptime logs a line with `stalledAt` and what that means. `stalledAt` is the phase the request never got past:
 
 | `stalledAt` | What it means |
 | --- | --- |
@@ -668,8 +668,6 @@ Every failed request to OneUptime logs a block containing `stalledAt` and `whatT
 | `WaitingForServerResponse` | The request was delivered and the server sent nothing back. **The probe's network is fine** — check the OneUptime server, its load balancer and its reverse proxy. |
 | `ResponseBody` | The server started answering and stalled part-way through. |
 | `Unknown` | The probe could not tell where the request stopped. The connectivity self-test below is the next thing to read. |
-
-The same block also reports `deadlineOverrunInMs`. If a 45000ms deadline took much longer than 45000ms of wall clock, the probe process itself was blocked — check `probeProcess.eventLoopMaxDriftInMs` in the block before investigating the network.
 
 #### Read the connectivity self-test
 

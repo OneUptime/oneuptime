@@ -653,11 +653,11 @@ Cuando la sonda vuelva a llegar a OneUptime, podrá leer lo mismo en su página,
 :::steps
 #### Leer el bloque de entorno que se imprime al arrancar
 
-Cada sonda imprime al arrancar un bloque JSON con la URL de OneUptime que usa, el plazo de sus solicitudes, sus ajustes de proxy, los resolvedores DNS que heredó, la versión de Node/SO y si se ha desactivado la verificación TLS. Su página lo muestra en **Ajustes de arranque**. Incluya este bloque siempre que informe de un problema.
+Cada sonda imprime sus ajustes al arrancar, en una línea que empieza por `Settings of this probe`: la URL de OneUptime que usa, el plazo de sus solicitudes, sus ajustes de proxy, los resolvedores DNS que heredó, su versión y el sistema operativo en el que se ejecuta. Su página los muestra en **Ajustes de arranque**. Inclúyalos siempre que informe de un problema.
 
 #### Encontrar el informe de fallo
 
-Cada solicitud fallida a OneUptime registra un bloque con `stalledAt` y `whatThisMeans`. `stalledAt` es la fase que la solicitud nunca superó:
+Cada solicitud fallida a OneUptime registra una línea con `stalledAt` y lo que eso significa. `stalledAt` es la fase que la solicitud nunca superó:
 
 | `stalledAt` | Qué significa |
 | --- | --- |
@@ -668,8 +668,6 @@ Cada solicitud fallida a OneUptime registra un bloque con `stalledAt` y `whatThi
 | `WaitingForServerResponse` | La solicitud se entregó y el servidor no devolvió nada. **La red de la sonda está bien**: revise el servidor de OneUptime, su balanceador de carga y su proxy inverso. |
 | `ResponseBody` | El servidor empezó a responder y se detuvo a mitad. |
 | `Unknown` | La sonda no pudo saber dónde se detuvo la solicitud. Lo siguiente que debe leer es la autoprueba de conectividad, más abajo. |
-
-El mismo bloque también informa de `deadlineOverrunInMs`. Si un plazo de 45000ms tardó mucho más de 45000ms de tiempo real, el propio proceso de la sonda estaba bloqueado: revise `probeProcess.eventLoopMaxDriftInMs` en el bloque antes de investigar la red.
 
 #### Leer la autoprueba de conectividad
 
