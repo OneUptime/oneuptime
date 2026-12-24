@@ -916,7 +916,7 @@ where
     let reader = tokio::spawn(read_answers(input, Arc::clone(&waiting)));
     let writer = tokio::spawn(write_to_runner(raw_output, messages));
     let options = SandboxOptions {
-        args: request.args,
+        args: request.args.into(),
         script_timeout_ms: request.timeout_ms,
         fuel_limit: u64::MAX,
         memory_limit_bytes: request.memory_limit_bytes,

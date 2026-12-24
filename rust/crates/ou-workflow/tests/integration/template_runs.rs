@@ -470,7 +470,7 @@ async fn run(template: &Value) -> Fallible<Run> {
         .execute(ExecuteWorkflowRequest {
             workflow_id: WORKFLOW.to_string(),
             workflow_log_id: None,
-            data: event(id, &trigger),
+            data: event(id, &trigger).into(),
             is_test_run: false,
             is_dry_run: false,
             call_chain: Vec::new(),

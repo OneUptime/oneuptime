@@ -163,7 +163,7 @@ async fn a_return_value_too_deep_to_copy_is_undefined_as_in_node() {
     assert_eq!(as_deep_as_allowed.script_error, None);
     let mut depth = 0;
     let mut cursor = &as_deep_as_allowed.return_value["a"];
-    while let Some(inner) = cursor.get(0) {
+    while let Some([inner]) = cursor.as_array() {
         depth += 1;
         cursor = inner;
     }

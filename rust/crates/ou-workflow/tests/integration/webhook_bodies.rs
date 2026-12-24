@@ -1,5 +1,5 @@
 //! What a webhook is sent reaches the steps of its workflow as it was sent, through the queue and
-//! the run's row (#16973).
+//! the run's row (#16973), its keys in the order they came in (#16974).
 
 use std::sync::Arc;
 
@@ -22,8 +22,11 @@ use crate::workflow_store::{
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-/// The run that a request with `body` starts, of a new workflow of a webhook named `hook` and
-/// `steps` after it, once a worker has taken it and it is over well.
+/// What the sender of a webhook signs its requests with.
+const SIGNING_KEY: &str = "signing-key";
+
+/// The run that a signed request with `body` starts, of a new workflow of a webhook named `hook`
+/// and `steps` after it, once a worker has taken it and it is over well.
 async fn run_of(store: &Store, steps: Vec<Value>, body: &str) -> TestResult<RunRow> {
     let project = seed_project(&store.pool).await?;
     let mut nodes = vec![built_step("hook", "webhook", json!({}))];
@@ -48,6 +51,10 @@ async fn run_of(store: &Store, steps: Vec<Value>, body: &str) -> TestResult<RunR
     ));
     let request = Request::post(format!("/workflow/trigger/{workflow}"))
         .header(header::CONTENT_TYPE, "application/json")
+        .header(
+            "x-signature",
+            ou_crypto::hmac_sha256_hex(SIGNING_KEY.as_bytes(), body.as_bytes()),
+        )
         .body(Body::from(body.to_owned()))?;
     let answer = api.oneshot(request).await?.into_body().collect().await?;
     assert_eq!(
@@ -112,5 +119,51 @@ async fn a_null_character_stops_no_run() -> TestResult {
         json!({ "sent": 3, "answered": 3, "made": "m\u{fffd}n" })
     );
     assert!(row.logs.ends_with("m\u{fffd}n"), "{}", row.logs);
+    Ok(())
+}
+
+/// A script that checks who sent a webhook signs the body it is given: that must be the text that
+/// was sent, its keys in their order.
+#[tokio::test]
+async fn an_objects_keys_keep_the_order_they_were_sent_in() -> TestResult {
+    let Some(store) = start().await? else {
+        return Ok(());
+    };
+    let sent = r#"{"type":"alert.fired","id":"evt_1","alert":{"title":"CPU","severity":"high","host":"db1"},"created":1767323045}"#;
+    let asked = answering(r#"[{"name":"db1","cpu":97,"at":"13:55"}]"#).await?;
+    let steps = vec![
+        built_step("ask", "api-get", json!({ "url": asked })),
+        built_step(
+            "check",
+            "javascript",
+            json!({
+                "arguments": r#"{"body": {{local.components.hook.returnValues.request-body}}, "rows": {{local.components.ask.returnValues.response-body}}, "signature": "{{local.components.hook.returnValues.request-headers.x-signature}}"}"#,
+                "code": "const mine = crypto.createHmac('sha256', 'signing-key').update(JSON.stringify(args.body)).digest('hex');
+                    const parts = Object.entries(args.body.alert).map(([k, v]) => k + '=' + v).join(';');
+                    return { valid: mine === args.signature, parts, columns: Object.keys(args.rows[0]).join() };",
+            }),
+        ),
+        built_step(
+            "text",
+            "json-to-text",
+            json!({ "json": "{{local.components.check.returnValues.returnValue}}" }),
+        ),
+        built_step(
+            "say",
+            "log",
+            json!({ "value": "{{local.components.text.returnValues.text}} {{local.components.hook.returnValues.request-body.alert}}" }),
+        ),
+    ];
+    let row = run_of(&store, steps, sent).await?;
+    let said = r#"{"valid":true,"parts":"title=CPU;severity=high;host=db1","columns":"name,cpu,at"} {
+  "title": "CPU",
+  "severity": "high",
+  "host": "db1"
+}"#;
+    assert!(row.logs.ends_with(said), "{}", row.logs);
+    // What the run is started with once more, too.
+    let kept = row.trigger_values.ok_or("the kept values")?;
+    let kept = ou_crypto::decrypt(&kept, SECRET)?;
+    assert!(kept.contains(&format!("\"request-body\":{sent}")), "{kept}");
     Ok(())
 }
