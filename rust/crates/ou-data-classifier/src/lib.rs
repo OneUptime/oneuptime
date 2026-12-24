@@ -48,6 +48,7 @@ pub mod finding_tally;
 pub mod fingerprint;
 pub mod free_text_field_names;
 pub mod fullwidth_forms;
+pub mod index_mapping;
 pub mod js;
 pub mod json;
 pub mod markup;
