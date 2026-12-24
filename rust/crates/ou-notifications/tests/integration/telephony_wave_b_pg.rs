@@ -313,8 +313,13 @@ async fn incoming_call_pg_schedule_person_on_call_and_missed_call() -> TestResul
     .await?;
     assert_eq!(by_the_server.status, StatusCode::FORBIDDEN);
 
-    // 3. A server that cannot work out who is on call says so, instead of "nobody is".
-    let call = || signed_twilio_form("/incoming-call/voice", project_tw_tok, &voice_params);
+    // 3. A server that cannot work out who is on call says so, instead of "nobody is", once it has
+    //    tried for ten seconds.
+    let call = || {
+        let mut params = voice_params.clone();
+        params.insert("CallSid".to_owned(), vec![Uuid::new_v4().to_string()]);
+        signed_twilio_form("/incoming-call/voice", project_tw_tok, &params)
+    };
     let cannot_say = send(&app, call()?).await?;
     assert_eq!(cannot_say.status, StatusCode::INTERNAL_SERVER_ERROR);
 
@@ -450,22 +455,35 @@ async fn incoming_call_pg_schedule_person_on_call_and_missed_call() -> TestResul
 enum FailPoint {
     FindPolicyByPhone,
     FindCallSmsConfig,
-    CreateCallLog,
+    FindOrCreateCallLog,
+    FindRingingCallLogItem,
     ListEscalationRules,
+    ResolveResponderForRule,
     CreateCallLogItem,
     FindCallLogById,
     FindPolicyById,
     FindPhoneConfigId,
     FindCallLogItemById,
+    UpdateCallLogItem,
+    UpdateCallLog,
 }
 
+/// A store of one call, to a policy with one rule, whose person is rung.
 #[derive(Debug)]
 struct FaultyIncomingCallStore {
-    fail: FailPoint,
+    fail: Option<FailPoint>,
 }
 
 impl FaultyIncomingCallStore {
-    fn sample_policy() -> IncomingCallPolicyRecord {
+    /// `answer`, unless the store fails at `point`.
+    fn answer<T>(&self, point: FailPoint, answer: T) -> Result<T, DbError> {
+        if self.fail == Some(point) {
+            return Err(DbError::Database("db err".to_owned()));
+        }
+        Ok(answer)
+    }
+
+    fn policy() -> IncomingCallPolicyRecord {
         IncomingCallPolicyRecord {
             id: "pol-1".to_owned(),
             project_id: "proj-1".to_owned(),
@@ -480,7 +498,8 @@ impl FaultyIncomingCallStore {
             repeat_policy_if_no_one_answers_times: Some(0),
         }
     }
-    fn sample_log() -> IncomingCallLogRecord {
+
+    fn log() -> IncomingCallLogRecord {
         IncomingCallLogRecord {
             id: "log-1".to_owned(),
             project_id: "proj-1".to_owned(),
@@ -502,38 +521,27 @@ impl IncomingCallStore for FaultyIncomingCallStore {
         &self,
         _: &str,
     ) -> Result<Option<(IncomingCallPolicyRecord, Option<String>)>, DbError> {
-        if self.fail == FailPoint::FindPolicyByPhone {
-            return Err(DbError::Database("db err".to_owned()));
-        }
-        Ok(Some((Self::sample_policy(), Some("cfg-1".to_owned()))))
+        let found = Some((Self::policy(), Some("cfg-1".to_owned())));
+        self.answer(FailPoint::FindPolicyByPhone, found)
     }
     async fn find_policy_by_id(
         &self,
         _: &str,
     ) -> Result<Option<IncomingCallPolicyRecord>, DbError> {
-        if self.fail == FailPoint::FindPolicyById {
-            return Err(DbError::Database("db err".to_owned()));
-        }
-        Ok(Some(Self::sample_policy()))
+        self.answer(FailPoint::FindPolicyById, Some(Self::policy()))
     }
     async fn find_phone_config_id(
         &self,
         _: &str,
         _: Option<&str>,
     ) -> Result<Option<String>, DbError> {
-        if self.fail == FailPoint::FindPhoneConfigId {
-            return Err(DbError::Database("db err".to_owned()));
-        }
-        Ok(Some("cfg-1".to_owned()))
+        self.answer(FailPoint::FindPhoneConfigId, Some("cfg-1".to_owned()))
     }
     async fn find_call_sms_config(
         &self,
         _: &str,
     ) -> Result<Option<ProjectCallSmsConfigRecord>, DbError> {
-        if self.fail == FailPoint::FindCallSmsConfig {
-            return Err(DbError::Database("db err".to_owned()));
-        }
-        Ok(Some(ProjectCallSmsConfigRecord {
+        let config = ProjectCallSmsConfigRecord {
             id: "cfg-1".to_owned(),
             project_id: "proj-1".to_owned(),
             provider_type: Some("Twilio".to_owned()),
@@ -541,77 +549,63 @@ impl IncomingCallStore for FaultyIncomingCallStore {
             twilio_auth_token: Some("tok-ic-test".to_owned()),
             twilio_primary_phone_number: Some("+15550001111".to_owned()),
             ..ProjectCallSmsConfigRecord::default()
-        }))
+        };
+        self.answer(FailPoint::FindCallSmsConfig, Some(config))
     }
     async fn list_escalation_rules(
         &self,
         _: &str,
     ) -> Result<Vec<IncomingCallEscalationRuleRecord>, DbError> {
-        if self.fail == FailPoint::ListEscalationRules {
-            return Err(DbError::Database("db err".to_owned()));
-        }
-        Ok(vec![IncomingCallEscalationRuleRecord {
+        let rule = IncomingCallEscalationRuleRecord {
             id: "rule-1".to_owned(),
             order: 1,
             escalate_after_seconds: Some(30),
             user_id: Some("u-1".to_owned()),
             on_call_duty_policy_schedule_id: None,
-        }])
+        };
+        self.answer(FailPoint::ListEscalationRules, vec![rule])
     }
     async fn resolve_responder_for_rule(
         &self,
         _: &str,
         _: &IncomingCallEscalationRuleRecord,
     ) -> Result<Option<IncomingCallResponder>, DbError> {
-        Ok(Some(IncomingCallResponder {
+        let responder = IncomingCallResponder {
             user_id: "u-1".to_owned(),
             phone_number: "+15552223333".to_owned(),
-        }))
+        };
+        self.answer(FailPoint::ResolveResponderForRule, Some(responder))
     }
-    async fn create_call_log(
+    async fn find_or_create_call_log(
         &self,
         _: &NewIncomingCallLog,
     ) -> Result<IncomingCallLogRecord, DbError> {
-        if self.fail == FailPoint::CreateCallLog {
-            return Err(DbError::Database("db err".to_owned()));
-        }
-        Ok(Self::sample_log())
+        self.answer(FailPoint::FindOrCreateCallLog, Self::log())
     }
     async fn find_call_log_by_id(&self, _: &str) -> Result<Option<IncomingCallLogRecord>, DbError> {
-        if self.fail == FailPoint::FindCallLogById {
-            return Err(DbError::Database("db err".to_owned()));
-        }
-        Ok(Some(Self::sample_log()))
+        self.answer(FailPoint::FindCallLogById, Some(Self::log()))
     }
     async fn update_call_log(&self, _: &str, _: &IncomingCallLogPatch) -> Result<(), DbError> {
-        Ok(())
+        self.answer(FailPoint::UpdateCallLog, ())
     }
     async fn create_call_log_item(
         &self,
         _: &NewIncomingCallLogItem,
-    ) -> Result<IncomingCallLogItemRecord, DbError> {
-        if self.fail == FailPoint::CreateCallLogItem {
-            return Err(DbError::Database("db err".to_owned()));
-        }
-        Ok(IncomingCallLogItemRecord {
-            id: "item-1".to_owned(),
-            project_id: "proj-1".to_owned(),
-            incoming_call_log_id: "log-1".to_owned(),
-            incoming_call_policy_escalation_rule_id: Some("rule-1".to_owned()),
-            user_id: Some("u-1".to_owned()),
-            user_phone_number: Some("+15552223333".to_owned()),
-            status: "Ringing".to_owned(),
-            is_answered: false,
-        })
+        _: &IncomingCallLogPatch,
+    ) -> Result<(), DbError> {
+        self.answer(FailPoint::CreateCallLogItem, ())
+    }
+    async fn find_ringing_call_log_item(
+        &self,
+        _: &str,
+    ) -> Result<Option<IncomingCallLogItemRecord>, DbError> {
+        self.answer(FailPoint::FindRingingCallLogItem, None)
     }
     async fn find_call_log_item_by_id(
         &self,
         _: &str,
     ) -> Result<Option<IncomingCallLogItemRecord>, DbError> {
-        if self.fail == FailPoint::FindCallLogItemById {
-            return Err(DbError::Database("db err".to_owned()));
-        }
-        Ok(Some(IncomingCallLogItemRecord {
+        let item = IncomingCallLogItemRecord {
             id: "item-1".to_owned(),
             project_id: "proj-1".to_owned(),
             incoming_call_log_id: "log-1".to_owned(),
@@ -620,69 +614,72 @@ impl IncomingCallStore for FaultyIncomingCallStore {
             user_phone_number: Some("+15552223333".to_owned()),
             status: "Ringing".to_owned(),
             is_answered: false,
-        }))
+        };
+        self.answer(FailPoint::FindCallLogItemById, Some(item))
     }
     async fn update_call_log_item(
         &self,
         _: &str,
         _: &IncomingCallLogItemPatch,
     ) -> Result<(), DbError> {
-        Ok(())
+        self.answer(FailPoint::UpdateCallLogItem, ())
     }
 }
 
-#[tokio::test]
+/// Whatever the database does not answer, for as long as a caller can wait, is an error: neither
+/// an answer that somebody is rung nor one that nobody is left.
+#[tokio::test(start_paused = true)]
 async fn incoming_call_faulty_store_covers_every_db_error_branch() -> TestResult {
     let voice_params = BTreeMap::from([
         ("To".to_owned(), vec!["+15550001111".to_owned()]),
         ("From".to_owned(), vec!["+15559990000".to_owned()]),
     ]);
     let ds_params = BTreeMap::from([("DialCallStatus".to_owned(), vec!["no-answer".to_owned()])]);
+    let new_call = ("/incoming-call/voice", voice_params);
+    let dialled_call = ("/incoming-call/dial-status/log-1/item-1", ds_params);
 
-    for fp in [
-        FailPoint::FindPolicyByPhone,
-        FailPoint::FindCallSmsConfig,
-        FailPoint::CreateCallLog,
-        FailPoint::ListEscalationRules,
-        FailPoint::CreateCallLogItem,
+    for ((path, params), fail_points) in [
+        (
+            new_call,
+            vec![
+                FailPoint::FindPolicyByPhone,
+                FailPoint::FindCallSmsConfig,
+                FailPoint::FindOrCreateCallLog,
+                FailPoint::FindRingingCallLogItem,
+                FailPoint::ListEscalationRules,
+                FailPoint::ResolveResponderForRule,
+                FailPoint::CreateCallLogItem,
+            ],
+        ),
+        (
+            dialled_call,
+            vec![
+                FailPoint::FindCallLogById,
+                FailPoint::FindPolicyById,
+                FailPoint::FindPhoneConfigId,
+                FailPoint::FindCallSmsConfig,
+                FailPoint::FindCallLogItemById,
+                FailPoint::UpdateCallLogItem,
+                FailPoint::FindRingingCallLogItem,
+                FailPoint::ListEscalationRules,
+                FailPoint::UpdateCallLog,
+            ],
+        ),
     ] {
-        let state = NotificationRouterState {
-            twilio_public_base_url: PUBLIC_BASE.to_owned(),
-            incoming_call_store: Some(Arc::new(FaultyIncomingCallStore { fail: fp })),
-            ..NotificationRouterState::default()
-        };
-        let app = router(state);
-        let req = signed_twilio_form("/incoming-call/voice", "tok-ic-test", &voice_params)?;
-        assert_eq!(
-            send(&app, req).await?.status,
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "expected 500 for voice {fp:?}"
-        );
-    }
-
-    for fp in [
-        FailPoint::FindCallLogById,
-        FailPoint::FindPolicyById,
-        FailPoint::FindPhoneConfigId,
-        FailPoint::FindCallSmsConfig,
-        FailPoint::FindCallLogItemById,
-    ] {
-        let state = NotificationRouterState {
-            twilio_public_base_url: PUBLIC_BASE.to_owned(),
-            incoming_call_store: Some(Arc::new(FaultyIncomingCallStore { fail: fp })),
-            ..NotificationRouterState::default()
-        };
-        let app = router(state);
-        let req = signed_twilio_form(
-            "/incoming-call/dial-status/log-1/item-1",
-            "tok-ic-test",
-            &ds_params,
-        )?;
-        assert_eq!(
-            send(&app, req).await?.status,
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "expected 500 for dial-status {fp:?}"
-        );
+        for fail in fail_points.into_iter().map(Some).chain([None]) {
+            let state = NotificationRouterState {
+                twilio_public_base_url: PUBLIC_BASE.to_owned(),
+                incoming_call_store: Some(Arc::new(FaultyIncomingCallStore { fail })),
+                ..NotificationRouterState::default()
+            };
+            let request = signed_twilio_form(path, "tok-ic-test", &params)?;
+            let expected = match fail {
+                Some(_) => StatusCode::INTERNAL_SERVER_ERROR,
+                None => StatusCode::OK,
+            };
+            let reply = send(&router(state), request).await?;
+            assert_eq!(reply.status, expected, "{path} {fail:?}");
+        }
     }
     Ok(())
 }
