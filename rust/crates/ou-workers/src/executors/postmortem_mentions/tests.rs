@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::execution::DeadlineReason;
+use crate::notices_on_their_way;
 use crate::test_helpers::{capture_mail_service, seed_person, seed_row, test_deps, CapturedEmails};
 use ou_testkit::TestPgDatabase;
 use sqlx::PgPool;
@@ -87,6 +88,7 @@ impl Shop {
 
     /// The names of those who were mailed since this was asked last.
     async fn mailed(&self) -> Vec<String> {
+        notices_on_their_way::finish().await;
         let sent = std::mem::take(&mut *self.mails.lock().await);
         let mut names: Vec<String> = sent
             .into_iter()

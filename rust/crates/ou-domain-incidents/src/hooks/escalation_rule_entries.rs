@@ -18,10 +18,12 @@ use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
 use ou_db_pg::{PgRow, PgService};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::feed::{GRAY_500, RED_500};
+use ou_model_hooks::feed_posts::{entry_message, EntryAuthor};
 use ou_model_hooks::incident_feed::FeedApiKeyActor;
 use ou_model_hooks::js;
 use ou_model_hooks::record_entries::{RecordEntry, RecordFeeds};
 use ou_schema_ir::PgTableDescriptor;
+use ou_workers::notices_on_their_way;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
@@ -343,8 +345,9 @@ fn chat_markdown(
     )
 }
 
-/// Tells the policy's feed and channels of `change` to `target`, made by `author`. A team or a
-/// schedule whose name could not be read is told of nowhere, as Node told of none.
+/// Tells the policy's feed of `change` to `target`, made by `author`, and then its channels behind
+/// whoever made it. A team or a schedule whose name could not be read is told of nowhere, as Node
+/// told of none.
 pub(super) async fn tell(
     feeds: &RecordFeeds,
     service: &PgService,
@@ -358,8 +361,8 @@ pub(super) async fn tell(
     {
         return;
     }
+    let author = author.filter(|author| !author.is_empty());
     let link = target.link(feeds);
-    let policy = chat_text::policy(target.policy_name(change), &link, None);
     let person = if target.kind == RuleTargetKind::User {
         name_in_feed(
             service,
@@ -372,35 +375,60 @@ pub(super) async fn tell(
         MarkdownText::default()
     };
     let (event_type, _, color) = kind_of(target, change);
-    let chat = chat_markdown(target, change, &person, &policy);
-    // A person is named in each workspace's line as that workspace knows them.
-    let by_workspace_type = if target.kind == RuleTargetKind::User {
-        let people = ChatPeople {
-            service,
-            workspaces: feeds.workspace_messaging.as_ref(),
-            dashboard_url: &feeds.dashboard_url,
-        };
-        people
-            .lines_by_workspace(target.project_id, &[target.target_id], |names| {
-                let person = names.first().cloned().unwrap_or_default();
-                chat_markdown(target, change, &person, &policy)
-            })
-            .await
-    } else {
-        Vec::new()
-    };
     let entry = RecordEntry::new(
         event_type,
         feed_markdown(target, change, &person, &link).into_string(),
     )
     .color(color)
-    .made_by_actor(
-        author.filter(|author| !author.is_empty()),
-        FeedApiKeyActor::default(),
-    )
-    .posted_with_author()
-    .said_in_channels_as(chat.into_string(), by_workspace_type);
-    feeds.write(service, &target.record(), entry).await;
+    .made_by_actor(author.clone(), FeedApiKeyActor::default());
+    if feeds.write(service, &target.record(), entry).await {
+        let (feeds, service, target) = (feeds.clone(), service.clone(), target.clone());
+        notices_on_their_way::start_in_turn(target.policy_id, async move {
+            let policy = chat_text::policy(target.policy_name(change), &link, None);
+            post(
+                &feeds,
+                &service,
+                &target,
+                change,
+                (&person, &policy),
+                author,
+            )
+            .await;
+        });
+    }
+}
+
+/// Posts what [`tell`] says to the policy's channels: `person`, whom the row pages, is named in
+/// each workspace's line as that workspace knows them.
+async fn post(
+    feeds: &RecordFeeds,
+    service: &PgService,
+    target: &RuleTarget,
+    change: RuleChange,
+    (person, policy): (&MarkdownText, &MarkdownText),
+    author: Option<String>,
+) {
+    let (event_type, ..) = kind_of(target, change);
+    let chat = chat_markdown(target, change, person, policy);
+    let author = EntryAuthor {
+        user_id: author,
+        ..EntryAuthor::default()
+    };
+    let mut message = entry_message(target.record(), event_type, chat.into_string(), author);
+    if target.kind == RuleTargetKind::User {
+        let people = ChatPeople {
+            service,
+            workspaces: feeds.workspace_messaging.as_ref(),
+            dashboard_url: &feeds.dashboard_url,
+        };
+        message.markdown_by_workspace_type = people
+            .lines_by_workspace(target.project_id, &[target.target_id], |names| {
+                let person = names.first().cloned().unwrap_or_default();
+                chat_markdown(target, change, &person, policy)
+            })
+            .await;
+    }
+    feeds.workspace_messaging.post_message(&message).await;
 }
 
 #[cfg(test)]

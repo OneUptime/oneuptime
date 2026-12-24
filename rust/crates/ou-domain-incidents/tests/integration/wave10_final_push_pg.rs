@@ -1558,6 +1558,7 @@ async fn wave10_policy_runs_shift_reminders_and_record_on_call_pg() -> TestResul
         .execute(&pool)
         .await?;
     let _stats_reclaim_fail = run_shift_reminder_sweep(&sr_deps_fail, now, &|| false).await?;
+    on_their_way::finish().await;
 
     // Now run with a working mail transport -> sends & stamps sentAt!
     let sent_counter = Arc::new(AtomicUsize::new(0));
@@ -1582,6 +1583,7 @@ async fn wave10_policy_runs_shift_reminders_and_record_on_call_pg() -> TestResul
         cache: Some(&cache),
     };
     let _stats_sent = run_shift_reminder_sweep(&sr_deps_ok, now, &|| false).await?;
+    on_their_way::finish().await;
     // Second sweep immediately after hits Claim::AlreadySent!
     let stats_again = run_shift_reminder_sweep(&sr_deps_ok, now, &|| false).await?;
     assert_eq!(stats_again.sent, 0);

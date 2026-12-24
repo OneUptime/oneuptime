@@ -35,6 +35,7 @@ use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
 use ou_workers::executors::support::ExecutorDeps;
+use ou_workers::notices_on_their_way;
 use ou_workers::user_notifications::{
     EVENT_ALERT_REMINDER, EVENT_INCIDENT_REMINDER, EVENT_SCHEDULED_MAINTENANCE_REMINDER,
 };
@@ -144,7 +145,8 @@ fn deps(
     .with_workspace_messaging(workspace)
 }
 
-/// Runs `job` as the server's registry resolves it: how many records it reminded of.
+/// Runs `job` as the server's registry resolves it, until all are told: how many records it
+/// reminded of.
 async fn run(deps: &ExecutorDeps, job: &str) -> TestResult<u64> {
     let mut registry = DomainExecutorRegistry::ported_only();
     ou_workers::register_executors(&mut registry, deps);
@@ -152,11 +154,9 @@ async fn run(deps: &ExecutorDeps, job: &str) -> TestResult<u64> {
     let spec = find_job_spec(job, false).ok_or("the job is in the catalog")?;
     assert!(registry.runs(spec), "{job} runs on the server");
     let ctx = WorkerJobContext::new(job, spec.queue, json!({}), JobDeadline::none());
-    Ok(registry
-        .resolve(spec)
-        .execute(spec, &ctx)
-        .await?
-        .records_processed)
+    let ran = registry.resolve(spec).execute(spec, &ctx).await?;
+    notices_on_their_way::finish().await;
+    Ok(ran.records_processed)
 }
 
 /// A project whose member Ana Owner has her reminders of `event_type` sent by email.
