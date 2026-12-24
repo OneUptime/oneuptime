@@ -19,8 +19,12 @@
 //! so its passes come a day later, and find nothing.
 //!
 //! The webhook logs were masked at the upgrade, which no server of the release before minds: it
-//! only shows them. What it logged meanwhile is masked by the last group's pass over the rows
+//! only shows them. What it logged meanwhile is masked by their group's pass over the rows
 //! logged since.
+//!
+//! One group is no credential: an earlier build of this server kept the email that started a
+//! workflow's run as it came (#18672). Only the runs of workflows that emails start are looked at,
+//! as a server may keep millions of others.
 //!
 //! How a value is encrypted in place:
 //!
@@ -82,6 +86,10 @@ pub struct ColumnToEncrypt {
     pub table: &'static str,
     /// The column: text encrypted whole, or JSON whose fields are.
     pub column: &'static str,
+    /// The rows that are looked at, as a condition in SQL.
+    pub of_rows: &'static str,
+    /// How many of them are read per query.
+    pub page_size: usize,
 }
 
 const fn column(kind: &'static str, table: &'static str, column: &'static str) -> ColumnToEncrypt {
@@ -89,8 +97,17 @@ const fn column(kind: &'static str, table: &'static str, column: &'static str) -
         kind,
         table,
         column,
+        of_rows: "TRUE",
+        page_size: PAGE_SIZE,
     }
 }
+
+/// The emails that runs of workflows started with. One may be a few megabytes.
+const EMAILS_OF_RUNS: ColumnToEncrypt = ColumnToEncrypt {
+    of_rows: r#""workflowId" IN (SELECT "_id" FROM "Workflow" WHERE "incomingEmailSecretKey" IS NOT NULL)"#,
+    page_size: 10,
+    ..column("workflow run", "WorkflowLog", "triggerValues")
+};
 
 /// What a group's pass goes over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -204,6 +221,11 @@ pub const GROUPS: &[CredentialsAtRestGroup] = &[
         migration: "MaskWebhookAddressesInLogs",
         description: "the webhook addresses in the notification logs",
         kept: Kept::WebhookLogs,
+    },
+    CredentialsAtRestGroup {
+        migration: "Repair:EmailsOfWorkflowRunsAreEncrypted",
+        description: "the emails that started the runs of workflows",
+        kept: Kept::Columns(&[EMAILS_OF_RUNS]),
     },
 ];
 
@@ -400,11 +422,18 @@ async fn encrypt_text_column(
     target: &ColumnToEncrypt,
     deadline: &JobDeadline,
 ) -> ColumnPass {
-    let ColumnToEncrypt { table, column, .. } = *target;
+    let ColumnToEncrypt {
+        table,
+        column,
+        of_rows,
+        page_size,
+        ..
+    } = *target;
     let select = format!(
         r#"SELECT "_id", "{column}"::text FROM "{table}"
-           WHERE "{column}" IS NOT NULL AND "{column}" <> '' AND "{column}" NOT LIKE $1
-             AND ($2::uuid IS NULL OR "_id" > $2) ORDER BY "_id" ASC LIMIT {PAGE_SIZE}"#
+           WHERE {of_rows} AND "{column}" IS NOT NULL AND "{column}" <> ''
+             AND "{column}" NOT LIKE $1
+             AND ($2::uuid IS NULL OR "_id" > $2) ORDER BY "_id" ASC LIMIT {page_size}"#
     );
     let update =
         format!(r#"UPDATE "{table}" SET "{column}" = $1 WHERE "_id" = $2 AND "{column}" = $3"#);
@@ -441,7 +470,7 @@ async fn encrypt_text_column(
                 std::slice::from_ref(plaintext),
             );
         }
-        match next_page(&rows, |(id, _)| *id) {
+        match next_page(&rows, page_size, |(id, _)| *id) {
             Some(last) => after = Some(last),
             None => return pass,
         }
@@ -459,10 +488,16 @@ async fn encrypt_json_column(
     fields: &[&str],
     deadline: &JobDeadline,
 ) -> ColumnPass {
-    let ColumnToEncrypt { table, column, .. } = *target;
+    let ColumnToEncrypt {
+        table,
+        column,
+        of_rows,
+        page_size,
+        ..
+    } = *target;
     let select = format!(
-        r#"SELECT "_id", "{column}" FROM "{table}" WHERE "{column}" IS NOT NULL
-             AND ($1::uuid IS NULL OR "_id" > $1) ORDER BY "_id" ASC LIMIT {PAGE_SIZE}"#
+        r#"SELECT "_id", "{column}" FROM "{table}" WHERE {of_rows} AND "{column}" IS NOT NULL
+             AND ($1::uuid IS NULL OR "_id" > $1) ORDER BY "_id" ASC LIMIT {page_size}"#
     );
     let update =
         format!(r#"UPDATE "{table}" SET "{column}" = $1 WHERE "_id" = $2 AND "{column}" = $3"#);
@@ -495,7 +530,7 @@ async fn encrypt_json_column(
                 .await;
             count_write(&mut pass, migration, target, *id, written, &plaintexts);
         }
-        match next_page(&rows, |(id, _)| *id) {
+        match next_page(&rows, page_size, |(id, _)| *id) {
             Some(last) => after = Some(last),
             None => return pass,
         }
@@ -503,8 +538,8 @@ async fn encrypt_json_column(
 }
 
 /// The last row's id of a full page: where the next page starts. `None` after the last page.
-fn next_page<T>(rows: &[T], id_of: impl Fn(&T) -> Uuid) -> Option<Uuid> {
-    (rows.len() >= PAGE_SIZE)
+fn next_page<T>(rows: &[T], page_size: usize, id_of: impl Fn(&T) -> Uuid) -> Option<Uuid> {
+    (rows.len() >= page_size)
         .then(|| rows.last().map(id_of))
         .flatten()
 }
@@ -745,7 +780,7 @@ mod tests {
                 );
             }
         }
-        assert_eq!(columns, 39);
+        assert_eq!(columns, 40);
     }
 
     #[test]

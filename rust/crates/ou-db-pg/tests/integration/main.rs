@@ -15,6 +15,7 @@ mod custom_field_files;
 mod deeply_nested_json;
 mod deleted_resource_limits;
 mod empty_values;
+mod encrypted_columns;
 mod explicit_nulls;
 mod file_references;
 mod insights_by_subject;
