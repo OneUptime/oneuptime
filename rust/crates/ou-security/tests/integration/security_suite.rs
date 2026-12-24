@@ -2919,6 +2919,62 @@ async fn security_edge_cases_boost_coverage() -> Result<(), Box<dyn std::error::
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+/// Splunk's collector answers `OPTIONS` with `200`, and a sender such as Docker's logging driver
+/// starts only on that (#18640). A browser's preflight, and any other path, is answered `204`.
+#[tokio::test]
+async fn a_sender_that_asks_for_splunks_collector_is_answered_200() -> TestResult {
+    let app = Router::new()
+        .fallback(|| async { StatusCode::NOT_FOUND })
+        .layer(from_fn(|req, next| CorsConfig::default().handle(req, next)));
+    let ask = |path: &str, headers: &[(&str, &str)]| {
+        let mut request = Request::builder().method(Method::OPTIONS).uri(path);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        request.body(Body::empty())
+    };
+    let nothing: [(&str, &str); 0] = [];
+    let key = [(
+        "authorization",
+        "Splunk 0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+    )];
+    let preflight = [
+        ("origin", "https://shop.example.com"),
+        ("access-control-request-method", "POST"),
+    ];
+
+    for path in [
+        "/services/collector",
+        "/services/collector/event",
+        "/services/collector/event/1.0",
+        "/services/collector/raw",
+        "/telemetry/services/collector",
+        "/telemetry/services/collector/event/",
+        "/telemetry/services/collector/event/1.0",
+        "/telemetry/services/collector/raw",
+    ] {
+        for headers in [&nothing[..], &key[..]] {
+            let answer = app.clone().oneshot(ask(path, headers)?).await?;
+            assert_eq!(answer.status(), StatusCode::OK, "{path} {headers:?}");
+            let allowed = answer.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN);
+            assert_eq!(allowed.map(HeaderValue::as_bytes), Some(&b"*"[..]));
+        }
+        let answer = app.clone().oneshot(ask(path, &preflight)?).await?;
+        assert_eq!(answer.status(), StatusCode::NO_CONTENT, "{path}");
+    }
+    for path in [
+        "/",
+        "/api/monitor",
+        "/otlp/v1/logs",
+        "/services/collectors",
+        "/telemetry/loki/api/v1/push",
+    ] {
+        let answer = app.clone().oneshot(ask(path, &nothing)?).await?;
+        assert_eq!(answer.status(), StatusCode::NO_CONTENT, "{path}");
+    }
+    Ok(())
+}
+
 /// How many files a form takes, and in how long, is set by two settings, which are read by the names
 /// they had before as well (#17080).
 #[test]
