@@ -1004,9 +1004,16 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
             else {
                 continue;
             };
+            let sent: Vec<KeyValue> = attributes
+                .iter()
+                .map(|(key, value)| KeyValue {
+                    key: key.clone(),
+                    value: AnyValue::String(value.clone()),
+                })
+                .collect();
             let entities =
-                extract_registry_entities(project_id, &attributes, &[], "", "", &BTreeMap::new());
-            reconcile_entities_in_pg(&self.pool, project_id, &entities, &[], chrono::Utc::now())
+                extract_registry_entities(project_id, &attributes, &sent, "", "", &BTreeMap::new());
+            reconcile_entities_in_pg(&self.pool, project_id, &entities, &sent, chrono::Utc::now())
                 .await;
         }
         Ok(())

@@ -23,10 +23,10 @@ impl OtlpIngestService {
         cfg: &ProjectPipelineConfig,
         now: DateTime<Utc>,
     ) -> Result<(RowMaterializeContext, ResolvedPrimaryEntity), IngestProcessError> {
-        let res_map = resource_attr_map(resource);
-        let (mut entity_keys, mut scalar_entity_keys) =
-            extract_resource_entity_keys(project_id, &res_map);
         let attributes = resource.map_or(&[][..], |r| r.attributes.as_slice());
+        let texts = attribute_texts(attributes);
+        let (mut entity_keys, mut scalar_entity_keys) =
+            extract_resource_entity_keys(project_id, &texts);
         let resolved = self
             .service_resolver
             .resolve_primary_entity(project_id, attributes, filing, batch)
@@ -84,7 +84,7 @@ impl OtlpIngestService {
         if let Some(pool) = self.service_resolver.pg_pool() {
             let mut registry_entities = extract_registry_entities(
                 project_id,
-                &res_map,
+                &texts,
                 attributes,
                 resolved.entity.entity_type,
                 &resolved.entity.id,
@@ -92,21 +92,10 @@ impl OtlpIngestService {
             );
             // Nor is the collector's machine minted into the inventory from a database's rows.
             if describes_database {
-                registry_entities.retain(|entity| entity.entity_type != EntityType::Host);
+                registry_entities.retain(|item| item.entity.entity_type != EntityType::Host);
             }
             if !registry_entities.is_empty() {
-                let mut sig_parts: Vec<String> = registry_entities
-                    .iter()
-                    .map(|e| {
-                        if e.link_only {
-                            format!("L:{}:{}", e.entity_type.as_str(), e.entity_key)
-                        } else {
-                            e.entity_key.clone()
-                        }
-                    })
-                    .collect();
-                sig_parts.sort();
-                let sig = sig_parts.join(",");
+                let sig = registry_signature(&registry_entities, attributes);
                 if self
                     .service_resolver
                     .claim_entity_registry_fence(project_id, &sig)
