@@ -5,7 +5,7 @@
 use super::TelemetryMonitorEvaluator;
 use crate::anomaly::hour_baseline::{BaselineWindow, JudgedHour};
 use crate::anomaly::metric_history::{HistoryQuery, MetricHistory};
-use crate::anomaly::payload::QueryBaseline;
+use crate::anomaly::payload::{Normal, QueryBaseline};
 use crate::anomaly::settings::{anomaly_conditions, AnomalySettings};
 use crate::criteria_types::{extra_check_on, query_of_condition};
 use crate::grouping::WHOLE_MONITOR_FINGERPRINT;
@@ -89,8 +89,8 @@ pub(super) fn hours_of(
 
 impl TelemetryMonitorEvaluator {
     /// Adds what is normal for a query in the hours of its data points, the newest hour first.
-    /// An hour whose earlier weeks cannot be read judges nothing, and neither do those before
-    /// it: a history that cannot be read in time would hold up every check.
+    /// After an hour whose earlier weeks cannot be read, those before it are not asked for and
+    /// count as unread too: a history that cannot be read in time would hold up every check.
     pub(super) async fn read_query_baselines(
         &self,
         query: &JudgedQuery<'_>,
@@ -103,34 +103,39 @@ impl TelemetryMonitorEvaluator {
         };
         let in_unit = |value| convert_value_for_legend(value, query.native_unit, query.legend_unit);
         for window in windows {
+            let mut has_failed = false;
             for (hour, series) in query.hours.iter().rev() {
-                let baselines = match reader.read(&query.history, *hour, *window).await {
-                    Ok(baselines) => baselines,
-                    Err(error) => {
+                let baselines = if has_failed {
+                    None
+                } else {
+                    let read = reader.read(&query.history, *hour, *window).await;
+                    read.inspect_err(|error| {
                         tracing::warn!(
                             project_id = %query.history.project_id,
                             metric = query.history.metric_name,
                             %error,
                             "what is normal for a metric could not be read"
                         );
-                        break;
-                    }
+                    })
+                    .ok()
                 };
+                has_failed = baselines.as_ref().is_none_or(|read| read.has_failed);
                 for fingerprint in series {
-                    let Some(normal) = baselines.of_series(fingerprint) else {
-                        continue;
+                    let normal = match &baselines {
+                        Some(baselines) => baselines.of_series(fingerprint),
+                        None => Some(Normal::Unread),
                     };
-                    let baseline = QueryBaseline {
+                    let baseline = normal.map(|normal| QueryBaseline {
                         query: query.place,
                         window: *window,
                         hour: *hour,
-                        normal: normal.in_unit(in_unit),
-                    };
+                        normal: match normal {
+                            Normal::Known(normal) => Normal::Known(normal.in_unit(in_unit)),
+                            Normal::StillLearned | Normal::Unread => normal,
+                        },
+                    });
                     let of_series = found.0.entry(fingerprint.clone()).or_default();
-                    of_series.push(baseline);
-                }
-                if baselines.has_failed {
-                    break;
+                    of_series.extend(baseline);
                 }
             }
         }

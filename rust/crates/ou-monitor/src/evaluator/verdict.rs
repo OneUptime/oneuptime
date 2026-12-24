@@ -229,6 +229,8 @@ impl PgMonitorEvaluator {
             configured_destination,
         })
         .await;
+        self.note_what_is_not_judged(&judged, &verdict.undecided_criteria_ids)
+            .await;
 
         Ok(evaluation)
     }

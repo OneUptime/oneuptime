@@ -3,9 +3,9 @@
 
 use super::TelemetryMonitorEvaluator;
 use crate::anomaly::count_history::{CountHistory, CountedTelemetry};
-use crate::anomaly::count_window::CountBaseline;
-use crate::anomaly::exception_history::{days_of_exceptions, ExceptionBaseline};
+use crate::anomaly::exception_history::days_of_exceptions;
 use crate::anomaly::exception_reads::{CountedExceptions, ExceptionHistory};
+use crate::anomaly::payload::{Normal, NormalCount, NormalExceptions};
 use crate::anomaly::settings::{anomaly_conditions, AnomalySettings};
 use crate::criteria_types::extra_check_on;
 use chrono::{DateTime, Utc};
@@ -20,14 +20,14 @@ pub(super) struct CountedWindow {
 
 impl TelemetryMonitorEvaluator {
     /// What is normal for a count of logs or spans, once for each way the conditions of a step
-    /// on `check_on` look back. One that cannot be read judges nothing.
+    /// on `check_on` look back.
     pub(super) async fn read_count_baselines(
         &self,
         step: &Map<String, Value>,
         check_on: &str,
         counted: &CountedTelemetry,
         window: CountedWindow,
-    ) -> Vec<CountBaseline> {
+    ) -> Vec<NormalCount> {
         let history = CountHistory {
             clickhouse: &self.clickhouse,
             kept: &self.kept_counts,
@@ -45,12 +45,15 @@ impl TelemetryMonitorEvaluator {
             }
             asked.push(settings);
             let read = history.read(counted, window.end, window.seconds, &settings);
-            match read.await {
-                Ok(baseline) => baselines.extend(baseline),
-                Err(error) => {
-                    tracing::warn!(check_on, %error, "what is normal for a count could not be read");
-                }
-            }
+            let normal = read.await.unwrap_or_else(|error| {
+                tracing::warn!(check_on, %error, "what is normal for a count could not be read");
+                Some(Normal::Unread)
+            });
+            baselines.extend(normal.map(|normal| NormalCount {
+                window_days: settings.window_days,
+                min_samples: settings.min_samples,
+                normal,
+            }));
         }
         baselines
     }
@@ -61,7 +64,7 @@ impl TelemetryMonitorEvaluator {
         step: &Map<String, Value>,
         counted: &CountedExceptions<'_>,
         window: CountedWindow,
-    ) -> Vec<ExceptionBaseline> {
+    ) -> Vec<NormalExceptions> {
         let history = ExceptionHistory {
             pool: &self.pool,
             clickhouse: &self.clickhouse,
@@ -76,16 +79,21 @@ impl TelemetryMonitorEvaluator {
             }
             asked.push(days);
             let read = history.read(counted, window.end, window.seconds, days);
-            match read.await {
-                Ok(baseline) => baselines.push(baseline),
+            let normal = match read.await {
+                Ok(baseline) => baseline.map(Normal::Known),
                 Err(error) => {
                     tracing::warn!(
                         project_id = %counted.project_id,
                         %error,
                         "what is normal for a count of exceptions could not be read"
                     );
+                    Some(Normal::Unread)
                 }
-            }
+            };
+            baselines.extend(normal.map(|normal| NormalExceptions {
+                window_days: days,
+                normal,
+            }));
         }
         baselines
     }

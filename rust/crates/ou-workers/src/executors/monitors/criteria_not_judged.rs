@@ -1,0 +1,85 @@
+//! `Monitor:SayWhichCriteriaAreNotJudged`: the owners of a monitor are told once when some of its
+//! criteria could not be judged for an hour (#17765).
+//!
+//! A criteria may compare a check with earlier data that cannot be read. As long as that lasts it
+//! opens and resolves nothing, so nobody would hear of an outage. The evaluation that finds a
+//! monitor like that for an hour queues this job.
+
+use super::owner_notices::{tell_owners, Notice, ToldMonitor};
+use crate::cron::{HandlerError, WorkerJobContext};
+use crate::executors::support::ExecutorDeps;
+use crate::queues::QueueName;
+use ou_config::escape::escape_html;
+use ou_jobs::EnqueueJob;
+use serde_json::{json, Map, Value};
+use uuid::Uuid;
+
+/// The job's name.
+pub const CRITERIA_NOT_JUDGED_JOB_NAME: &str = "Monitor:SayWhichCriteriaAreNotJudged";
+
+/// The job for a monitor whose criteria of these names could not be judged for an hour.
+pub fn criteria_not_judged_job(monitor_id: Uuid, criteria: &[String]) -> EnqueueJob {
+    let mut job = EnqueueJob::new(
+        QueueName::Worker.as_str(),
+        json!({
+            "jobName": CRITERIA_NOT_JUDGED_JOB_NAME,
+            "data": { "monitorId": monitor_id, "criteria": criteria },
+        }),
+    );
+    job.idempotency_key = Some(format!("criteria-not-judged:{monitor_id}"));
+    job
+}
+
+/// Runs the job: how many monitors it told the owners of.
+pub(super) async fn say_which_criteria_are_not_judged(
+    deps: &ExecutorDeps,
+    ctx: &WorkerJobContext,
+) -> Result<u64, HandlerError> {
+    let data = ctx.payload.get("data").unwrap_or(&ctx.payload);
+    let monitor_id = data
+        .get("monitorId")
+        .and_then(Value::as_str)
+        .and_then(|id| Uuid::parse_str(id).ok())
+        .ok_or_else(|| HandlerError::Failed("The job names no monitor.".to_string()))?;
+    let criteria: Vec<&str> = data
+        .get("criteria")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    tell_owners(deps, CRITERIA_NOT_JUDGED_JOB_NAME, monitor_id, |monitor| {
+        notice(monitor, &criteria)
+    })
+    .await;
+    Ok(1)
+}
+
+fn notice(monitor: &ToldMonitor, criteria: &[&str]) -> Notice {
+    let ToldMonitor { name, link, .. } = monitor;
+    let subject = format!("[Monitor Criteria Not Judged] {name}");
+    let named: Vec<String> = criteria.iter().map(|name| format!("\"{name}\"")).collect();
+    let sentence = format!(
+        "For more than an hour OneUptime could not judge the criteria {} of the monitor {name}, \
+         because it could not read the earlier data to compare with. Until it can, the criteria \
+         open no incidents or alerts, and resolve none.",
+        named.join(", ")
+    );
+    let message = format!(
+        "{} <br/> <br/> The logs of the monitor say which condition it is. If this goes on, \
+         narrow down what the condition looks at, or have it look back over a shorter time. \
+         <br/> <br/> <a href=\"{link}\">{link}</a>",
+        escape_html(&sentence)
+    );
+    Notice {
+        email_template: "SimpleMessage.hbs",
+        email_vars: Map::from_iter([
+            ("subject".to_string(), json!(subject)),
+            ("message".to_string(), json!(message)),
+        ]),
+        push_tag: "monitor-criteria-not-judged",
+        whatsapp: None,
+        subject,
+        sentence,
+    }
+}

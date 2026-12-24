@@ -195,13 +195,19 @@ impl Project {
 }
 
 /// `count` times, evenly over the five minutes before `end`.
-fn over_five_minutes(end: DateTime<Utc>, count: i32) -> impl Iterator<Item = DateTime<Utc>> {
+pub(super) fn over_five_minutes(
+    end: DateTime<Utc>,
+    count: i32,
+) -> impl Iterator<Item = DateTime<Utc>> {
     let step = ChronoDuration::minutes(5) / count;
     (1..=count).map(move |number| end - step * number)
 }
 
 /// The hour and a half around the time `weeks` ago, five minutes at a time.
-fn around_weeks_ago(now: DateTime<Utc>, weeks: i64) -> impl Iterator<Item = DateTime<Utc>> {
+pub(super) fn around_weeks_ago(
+    now: DateTime<Utc>,
+    weeks: i64,
+) -> impl Iterator<Item = DateTime<Utc>> {
     let last_end = now - ChronoDuration::weeks(weeks) + ChronoDuration::minutes(45);
     (0..18).map(move |number| last_end - ChronoDuration::minutes(5 * number))
 }
@@ -215,7 +221,7 @@ pub(super) fn unusual(check_on: &str, filter_type: &str) -> Value {
 }
 
 /// A metric step over the five minutes before now.
-fn averages_of(service: Uuid, metric: &str, group_by: &[&str]) -> (&'static str, Value) {
+pub(super) fn averages_of(service: Uuid, metric: &str, group_by: &[&str]) -> (&'static str, Value) {
     let config = json!({
         "rollingTime": "Past 5 Minutes",
         "telemetryServiceIds": [service.to_string()],

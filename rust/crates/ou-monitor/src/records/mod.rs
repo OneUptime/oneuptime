@@ -296,6 +296,14 @@ pub(crate) fn steps_of_row(row: &sqlx::postgres::PgRow) -> Result<Value, sqlx::E
     Ok(steps)
 }
 
+/// The IDs of the steps.
+pub(crate) fn step_ids(steps: &Value) -> HashSet<String> {
+    items(steps.pointer("/value/monitorStepsInstanceArray"))
+        .iter()
+        .filter_map(|step| stored_id(step.pointer("/value/id")))
+        .collect()
+}
+
 /// Every criteria of every step (`MonitorAutoResolveTemplates.getCriteriaInstances`).
 pub fn criteria_of_steps(steps: &Value) -> Vec<&Map<String, Value>> {
     items(steps.pointer("/value/monitorStepsInstanceArray"))

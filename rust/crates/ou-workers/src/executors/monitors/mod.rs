@@ -2,6 +2,7 @@
 //! and `Slo` (1) worker jobs (4 domains, 16 core jobs).
 
 mod affected_monitors;
+mod criteria_not_judged;
 mod no_probe_can_check;
 mod owner_notices;
 mod probe_status;
@@ -13,6 +14,7 @@ mod template_sync;
 #[cfg(test)]
 mod tests;
 
+pub use criteria_not_judged::{criteria_not_judged_job, CRITERIA_NOT_JUDGED_JOB_NAME};
 pub use no_probe_can_check::{
     checked_again_job, no_probe_can_check_job, NO_PROBE_CAN_CHECK_JOB_NAME,
 };
@@ -35,6 +37,7 @@ use crate::executors::support::{failed, ExecutorDeps};
 use crate::queues::QueueName;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use criteria_not_judged::say_which_criteria_are_not_judged;
 use no_probe_can_check::say_whether_a_probe_can_check;
 use ou_db_pg::metadata::find_table;
 use ou_jobs::lock::SharedLock;
@@ -89,15 +92,23 @@ pub(super) const RECEIVING_OPEN_GAP_MAX_TRUST_MS: i64 = 60 * 60 * 1_000;
 pub(super) const RECEIVING_MAX_EXTENSION_MS: i64 = 24 * 60 * 60 * 1_000;
 
 /// The jobs of these domains that Node's catalog does not have.
-static JOBS_NODE_DID_NOT_HAVE: [JobSpec; 1] = [JobSpec {
-    name: NO_PROBE_CAN_CHECK_JOB_NAME,
-    domain: JobDomain::Monitor,
-    kind: JobKind::OneOff,
-    queue: QueueName::Worker,
-    timeout_ms: 300_000,
-    allow_overlap: false,
-    is_enterprise: false,
-}];
+static JOBS_NODE_DID_NOT_HAVE: [JobSpec; 2] = [
+    tells_owners(NO_PROBE_CAN_CHECK_JOB_NAME),
+    tells_owners(CRITERIA_NOT_JUDGED_JOB_NAME),
+];
+
+/// A job that tells the owners of monitors about them, when something queues it.
+const fn tells_owners(name: &'static str) -> JobSpec {
+    JobSpec {
+        name,
+        domain: JobDomain::Monitor,
+        kind: JobKind::OneOff,
+        queue: QueueName::Worker,
+        timeout_ms: 300_000,
+        allow_overlap: false,
+        is_enterprise: false,
+    }
+}
 
 /// Registers executors for [`JobDomain::Monitor`], [`JobDomain::Probe`] and
 /// [`JobDomain::TelemetryMonitor`]. The SLO domain's one job, `Slo:EvaluateSlos`, is
@@ -171,6 +182,9 @@ impl DomainJobExecutor for MonitorsExecutor {
                 monitor_status_follow_up::follow_up_status_changes(&self.deps, ctx).await?
             }
             NO_PROBE_CAN_CHECK_JOB_NAME => say_whether_a_probe_can_check(&self.deps, ctx).await?,
+            CRITERIA_NOT_JUDGED_JOB_NAME => {
+                say_which_criteria_are_not_judged(&self.deps, ctx).await?
+            }
             "Probe:UpdateConnectionStatus" => {
                 update_probe_connection_status(&self.deps, &ctx.deadline).await?
             }
