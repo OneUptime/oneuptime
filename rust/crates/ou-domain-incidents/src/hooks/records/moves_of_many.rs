@@ -10,6 +10,7 @@ use super::*;
 use crate::hooks::state_steps::LineAlong;
 use crate::record_on_call::{end_paging_of_many, MovedInto};
 use chrono::{SubsecRound, TimeDelta};
+use ou_db_pg::data_check_health::refresh_checks_of_alerts;
 use ou_db_pg::{RecordActorType, RecordChange as RowChange};
 use sqlx::PgConnection;
 use std::collections::{BTreeMap, HashMap};
@@ -493,7 +494,8 @@ pub(in crate::hooks) async fn move_alone(
 
 /// Tells whoever listens to changes of records and their timelines, as the audit log, the workflows
 /// and the open pages do, what moving `moved` changed: the state of each, and the end of the line
-/// before. Whoever goes on with a line tells the last two of the line itself.
+/// before. Whoever goes on with a line tells the last two of the line itself. The data checks that
+/// such an alert is of follow it.
 pub(in crate::hooks) async fn announce_moves(
     ctx: HookContext<'_>,
     project_id: Uuid,
@@ -517,6 +519,9 @@ pub(in crate::hooks) async fn announce_moves(
         service
             .announce_update(names.timeline_table, &ended, &["endsAt"])
             .await;
+        if let (Record::Alert, Some(pool)) = (record, service.primary_pool()) {
+            refresh_checks_of_alerts(pool, &records).await;
+        }
         for one in moved {
             let state = |id: Uuid| object([(state_column, json!(id))]);
             let end = |at: Value| object([("endsAt", at)]);
