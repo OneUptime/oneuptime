@@ -1,10 +1,12 @@
 //! Static zero-monomorphization schema descriptors generated from all OneUptime
 //! Postgres (`DatabaseModels`) and ClickHouse (`AnalyticsModels`) definitions.
 
+mod answer_envelope;
 pub mod api_categories;
 pub mod document;
 pub mod validate;
 
+pub use answer_envelope::{answer_envelope, AnswerEnvelope, EnvelopeValue};
 pub use api_categories::{
     api_resource_category, is_valid_openapi_spec_group, table_matches_openapi_groups,
     API_RESOURCE_CATEGORY_ORDER, CORE_OPENAPI_TABLES, OPENAPI_SPEC_GROUPS,
@@ -104,10 +106,15 @@ pub struct PgColumnDescriptor {
     /// Whether a create that leaves it out gets a value (`isDefaultValueColumn`, or a
     /// `defaultValue`), so a create need not give it.
     pub default_on_create: bool,
+    /// The default the API's documentation tells, as JSON (`@TableColumn({ defaultValue })`),
+    /// or `None` where there is none or the value depends on other records.
+    pub documented_default: Option<&'static str>,
     /// Whether OneUptime rewrites this column as the record runs (`@TableColumn({ volatile: true })`).
     pub volatile: bool,
     /// Companion column required when changing this column (`@TableColumn({ changesOnlyWith })`).
     pub changes_only_with: Option<&'static str>,
+    /// A text column's own value for the API's documentation (`@TableColumn({ example })`).
+    pub example: Option<&'static str>,
     /// Whether this column explicitly declared `@ColumnAccessControl` (`true`), as opposed to
     /// omitting the decorator (`false`) so base-model merges apply.
     pub has_declared_access_control: bool,
@@ -471,6 +478,8 @@ pub struct ChColumnDescriptor {
     pub codec: Option<&'static str>,
     /// Optional ClickHouse `DEFAULT` expression.
     pub default_expression: Option<&'static str>,
+    /// What a row that leaves the column out gets, as JSON, if the model gives a default.
+    pub documented_default: Option<&'static str>,
     /// Whether this ClickHouse column explicitly declared `accessControl`.
     pub has_declared_access_control: bool,
     /// The column's title (`AnalyticsTableColumn`'s `title`), if the model gives one.

@@ -3356,6 +3356,7 @@ dependencies = [
  "hex",
  "http",
  "moka",
+ "ou-db-pg",
  "ou-http-kit",
  "ou-mcp",
  "ou-runtime",
