@@ -3,8 +3,9 @@
 //! - `/loki/loki/api/v1/query_range` (range log queries AND range metric queries)
 //! - `/loki/loki/api/v1/status/buildinfo`
 
+use super::super::answers::{instant_answer, json_response, range_answer};
 use super::super::*;
-use super::eval::eval_logql_metric;
+use super::eval::answer_logql_metric;
 use super::labels::{logql_labels_of, matches_all_labels, row_severity_number};
 use super::parser::{parse_logql_ast, LogQLAst, RichLogSelector};
 use super::pipeline::run_rich_pipeline;
@@ -274,21 +275,18 @@ pub(in crate::promql_loki) async fn loki_query(
                 exact_window: Some(json!({ "timeNs": eval_ns.to_string() })),
                 parameters: json!({ "query": query_str }),
             });
-            if let Some(cached) = get_cached_answer(&state.cache, &slot).await {
-                return (StatusCode::OK, Json(cached)).into_response();
+            if let Some(answer) = get_cached_answer(&state.cache, &slot).await {
+                return json_response(answer);
             }
 
-            let val = match eval_logql_metric(source, &metric_ast, &[eval_ms]).await {
-                Ok(v) => v,
-                Err(e) => return loki_eval_error_response(e),
-            };
-            let data = match format_eval_value_instant(val, eval_ms) {
-                Ok(d) => d,
-                Err(e) => return loki_eval_error_response(e),
-            };
-            let envelope = json!({ "status": "success", "data": data });
-            set_cached_answer(&state.cache, &slot, &envelope).await;
-            (StatusCode::OK, Json(envelope)).into_response()
+            let times_ms = vec![eval_ms];
+            match answer_logql_metric(source, metric_ast, times_ms, instant_answer).await {
+                Ok(answer) => {
+                    set_cached_answer(&state.cache, &slot, &answer).await;
+                    json_response(answer)
+                }
+                Err(error) => loki_eval_error_response(error),
+            }
         }
     }
 }
@@ -376,21 +374,17 @@ pub(in crate::promql_loki) async fn loki_query_range(
                 })),
                 parameters: json!({ "query": query_str, "stepMs": step_ms }),
             });
-            if let Some(cached) = get_cached_answer(&state.cache, &slot).await {
-                return (StatusCode::OK, Json(cached)).into_response();
+            if let Some(answer) = get_cached_answer(&state.cache, &slot).await {
+                return json_response(answer);
             }
 
-            let val = match eval_logql_metric(source, &metric_ast, &timestamps).await {
-                Ok(v) => v,
-                Err(e) => return loki_eval_error_response(e),
-            };
-            let data = match format_eval_value_range(val) {
-                Ok(d) => d,
-                Err(e) => return loki_eval_error_response(e),
-            };
-            let envelope = json!({ "status": "success", "data": data });
-            set_cached_answer(&state.cache, &slot, &envelope).await;
-            (StatusCode::OK, Json(envelope)).into_response()
+            match answer_logql_metric(source, metric_ast, timestamps, range_answer).await {
+                Ok(answer) => {
+                    set_cached_answer(&state.cache, &slot, &answer).await;
+                    json_response(answer)
+                }
+                Err(error) => loki_eval_error_response(error),
+            }
         }
     }
 }

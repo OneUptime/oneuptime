@@ -1,5 +1,7 @@
 //! Prometheus HTTP API v1 Axum handlers and router.
 
+use super::answers::{instant_answer, json_response, range_answer};
+use super::metric_sql::MetricSource;
 use super::*;
 use crate::scope::CallerContext;
 
@@ -390,103 +392,27 @@ pub(super) fn prom_eval_error_response(err: PromEvalError) -> Response {
         PromEvalError::Execution(m) => {
             prom_error(StatusCode::UNPROCESSABLE_ENTITY, "execution", &m)
         }
-        PromEvalError::Timeout(m) => prom_error(StatusCode::GATEWAY_TIMEOUT, "timeout", &m),
+        PromEvalError::Timeout(m) => prom_error(StatusCode::SERVICE_UNAVAILABLE, "timeout", &m),
         PromEvalError::Storage(refusal) => refusal.into_response(),
         PromEvalError::Internal(detail) => unexplained_failure(&detail, None),
     }
 }
 
-pub(super) fn format_eval_value_instant(
-    val: EvalValue,
-    eval_ms: i64,
-) -> Result<Value, PromEvalError> {
-    match val {
-        EvalValue::Scalar(pts) => {
-            let pt = pts.first().cloned().unwrap_or(SamplePoint {
-                ts_ms: eval_ms,
-                value: f64::NAN,
-            });
-            Ok(json!({
-                "resultType": "scalar",
-                "result": [pt.ts_ms as f64 / 1000.0, format_prom_value(pt.value)],
-            }))
-        }
-        EvalValue::Vector(series) => {
-            let result: Vec<Value> = series
-                .into_iter()
-                .filter_map(|s| {
-                    let pt = s.samples.first()?;
-                    Some(json!({
-                        "metric": s.labels,
-                        "value": [pt.ts_ms as f64 / 1000.0, format_prom_value(pt.value)],
-                    }))
-                })
-                .collect();
-            Ok(json!({ "resultType": "vector", "result": result }))
-        }
-        EvalValue::Matrix(series) => {
-            let result: Vec<Value> = series
-                .into_iter()
-                .map(|s| {
-                    let values: Vec<Value> = s
-                        .samples
-                        .into_iter()
-                        .map(|p| json!([p.ts_ms as f64 / 1000.0, format_prom_value(p.value)]))
-                        .collect();
-                    json!({ "metric": s.labels, "values": values })
-                })
-                .collect();
-            Ok(json!({ "resultType": "matrix", "result": result }))
-        }
-        EvalValue::String => Err(PromEvalError::BadData(
-            "bare string literal cannot be evaluated as a metric query".to_string(),
-        )),
-    }
-}
-
-/// The series of an answer over a range of time, by their labels.
-pub(super) fn series_of_range(val: EvalValue) -> Result<Vec<EvalSeries>, PromEvalError> {
-    let mut series = match val {
-        EvalValue::Vector(v) => v,
-        EvalValue::Scalar(pts) => {
-            if pts.is_empty() {
-                Vec::new()
-            } else {
-                vec![EvalSeries {
-                    labels: BTreeMap::new(),
-                    samples: pts,
-                }]
-            }
-        }
-        EvalValue::Matrix(_) => {
-            return Err(PromEvalError::BadData(
-                "range vector expressions cannot be evaluated on query_range; wrap them in a range function such as rate() or avg_over_time()".to_string(),
-            ));
-        }
-        EvalValue::String => {
-            return Err(PromEvalError::BadData(
-                "bare string literal cannot be evaluated as a metric query".to_string(),
-            ));
-        }
-    };
-    // By their labels, as Prometheus answers them: `topk` and `sort` order one step alone.
-    series.sort_by(|a, b| a.labels.cmp(&b.labels));
-    Ok(series)
-}
-
-pub(super) fn format_eval_value_range(val: EvalValue) -> Result<Value, PromEvalError> {
-    let result: Vec<Value> = series_of_range(val)?
-        .into_iter()
-        .map(|s| {
-            let values: Vec<Value> = s
-                .samples
-                .into_iter()
-                .map(|p| json!([p.ts_ms as f64 / 1000.0, format_prom_value(p.value)]))
-                .collect();
-            json!({ "metric": s.labels, "values": values })
-        })
-        .collect();
-    Ok(json!({ "resultType": "matrix", "result": result }))
+/// Reads the series of a query that is asked for from the first of `query_ms` to the second, and
+/// answers with what `answer_of` makes of it at `times_ms`.
+async fn answer_promql(
+    source: MetricSource<'_>,
+    expr: RichPromExpr,
+    query_ms: (i64, i64),
+    times_ms: Vec<i64>,
+    answer_of: fn(Evaluation<'_>, &[i64]) -> Result<String, PromEvalError>,
+) -> Result<String, PromEvalError> {
+    let series = SeriesBySelector::read(source, &expr, query_ms).await?;
+    work_out(move |time| {
+        let evaluation = Evaluation::of(&expr, &series, query_ms, time);
+        answer_of(evaluation, &times_ms)
+    })
+    .await
 }
 
 pub(super) async fn prom_query(
@@ -532,22 +458,24 @@ pub(super) async fn prom_query(
         exact_window: None,
         parameters: json!({ "query": query_str }),
     });
-    if let Some(cached) = get_cached_answer(&state.cache, &slot).await {
-        return (StatusCode::OK, Json(cached)).into_response();
+    if let Some(answer) = get_cached_answer(&state.cache, &slot).await {
+        return json_response(answer);
     }
 
-    let ctx = EvalContext::clickhouse(&state, &project_id, &filter, eval_ms, eval_ms);
-    let val = match eval_rich_prom_expr(&ctx, &expr, &[eval_ms]).await {
-        Ok(v) => v,
-        Err(err) => return prom_eval_error_response(err),
+    let source = MetricSource {
+        store: state.as_ref().into(),
+        project_id: &project_id,
+        service_filter: &filter,
+        origins: None,
     };
-    let data = match format_eval_value_instant(val, eval_ms) {
-        Ok(d) => d,
-        Err(err) => return prom_eval_error_response(err),
-    };
-    let envelope = json!({ "status": "success", "data": data });
-    set_cached_answer(&state.cache, &slot, &envelope).await;
-    (StatusCode::OK, Json(envelope)).into_response()
+    let query_ms = (eval_ms, eval_ms);
+    match answer_promql(source, expr, query_ms, vec![eval_ms], instant_answer).await {
+        Ok(answer) => {
+            set_cached_answer(&state.cache, &slot, &answer).await;
+            json_response(answer)
+        }
+        Err(error) => prom_eval_error_response(error),
+    }
 }
 
 pub(super) async fn prom_query_range(
@@ -609,6 +537,9 @@ pub(super) async fn prom_query_range(
         Ok(e) => e,
         Err(e) => return prom_error(StatusCode::BAD_REQUEST, "bad_data", &e),
     };
+    if let Err(refusal) = check_is_charted(&expr) {
+        return prom_eval_error_response(refusal);
+    }
 
     let slot = compatible_answer_slot(&CompatibleAnswerKey {
         api: CompatibleAnswerApi::Prometheus,
@@ -621,22 +552,23 @@ pub(super) async fn prom_query_range(
         exact_window: None,
         parameters: json!({ "query": query_str, "stepMs": step_ms }),
     });
-    if let Some(cached) = get_cached_answer(&state.cache, &slot).await {
-        return (StatusCode::OK, Json(cached)).into_response();
+    if let Some(answer) = get_cached_answer(&state.cache, &slot).await {
+        return json_response(answer);
     }
 
-    let ctx = EvalContext::clickhouse(&state, &project_id, &filter, start_ms, end_ms);
-    let val = match eval_rich_prom_expr(&ctx, &expr, &timestamps).await {
-        Ok(v) => v,
-        Err(err) => return prom_eval_error_response(err),
+    let source = MetricSource {
+        store: state.as_ref().into(),
+        project_id: &project_id,
+        service_filter: &filter,
+        origins: None,
     };
-    let data = match format_eval_value_range(val) {
-        Ok(d) => d,
-        Err(err) => return prom_eval_error_response(err),
-    };
-    let envelope = json!({ "status": "success", "data": data });
-    set_cached_answer(&state.cache, &slot, &envelope).await;
-    (StatusCode::OK, Json(envelope)).into_response()
+    match answer_promql(source, expr, (start_ms, end_ms), timestamps, range_answer).await {
+        Ok(answer) => {
+            set_cached_answer(&state.cache, &slot, &answer).await;
+            json_response(answer)
+        }
+        Err(error) => prom_eval_error_response(error),
+    }
 }
 
 pub(super) async fn prom_query_exemplars(
@@ -754,22 +686,23 @@ mod tests {
         assert!(simple_regex_full_match("err[0-9]+", "err500"));
         assert!(!simple_regex_full_match("err[0-9]+", "errabc"));
 
+        let replaced = |value: &str, pattern: &str, replacement: &str| {
+            let regex = compile_anchored_prom_regex(pattern)?;
+            apply_simple_label_replace(value, &regex, replacement)
+        };
         assert_eq!(
-            apply_simple_label_replace("prod-api-42", "^([a-z]+)-([a-z]+)-([0-9]+)", "$2:$3:$1"),
+            replaced("prod-api-42", "^([a-z]+)-([a-z]+)-([0-9]+)", "$2:$3:$1"),
             Some("api:42:prod".to_string())
         );
         assert_eq!(
-            apply_simple_label_replace(
+            replaced(
                 "prod-checkout",
                 "(?P<env>prod|dev)-(?P<svc>.+)",
                 "${svc}_${env}_$$"
             ),
             Some("checkout_prod_$".to_string())
         );
-        assert_eq!(
-            apply_simple_label_replace("nomatch", "^([0-9]+)$", "$1"),
-            None
-        );
+        assert_eq!(replaced("nomatch", "^([0-9]+)$", "$1"), None);
     }
 
     #[test]

@@ -693,8 +693,36 @@ async fn the_catalogues_metrics_are_read_where_finding_others_takes_too_long() -
         at,
     };
     let (status, answer) = project.ask(pattern, &[]).await?;
-    assert_eq!(status, StatusCode::GATEWAY_TIMEOUT, "{answer}");
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{answer}");
     assert_eq!(answer["errorType"], json!("timeout"));
+    Ok(())
+}
+
+/// The catalogue is in PostgreSQL: while that is busy, a query ends in time, and says why.
+#[tokio::test]
+async fn a_catalogue_that_is_not_read_in_time_is_a_time_out() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mut busy = pool.begin().await?;
+    sqlx::query(r#"LOCK TABLE "MetricType" IN ACCESS EXCLUSIVE MODE"#)
+        .execute(&mut *busy)
+        .await?;
+    let hurried = (*pool.connect_options()).clone();
+    let hurried = PgPool::connect_lazy_with(hurried.options([("statement_timeout", "200ms")]));
+    let mock = MockClickHouse::start(|_| (200, String::new())).await?;
+    let state = (*mock.state()?).clone().with_pg_pool(hurried);
+    let project = Project {
+        router: analytics_router(Arc::new(state)),
+        monitors: None,
+        at: sent_at()?,
+    };
+    let (status, answer) = project.ask("http_requests_total", &[]).await?;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{answer}");
+    let expected = json!({
+        "status": "error",
+        "errorType": "timeout",
+        "error": "Reading the list of this project's metrics took too long. Try again in a minute.",
+    });
+    assert_eq!(answer, expected);
     Ok(())
 }
 
