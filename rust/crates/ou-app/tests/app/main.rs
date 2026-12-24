@@ -31,6 +31,7 @@ mod incoming_emails;
 mod keys;
 mod licensing;
 mod mcp_docs;
+mod network_devices;
 mod not_ported;
 mod owner_channels;
 mod password_rotation;

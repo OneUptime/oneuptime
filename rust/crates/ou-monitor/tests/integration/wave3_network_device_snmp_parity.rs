@@ -707,7 +707,7 @@ async fn snmp_poll_pipeline_trap_routing_stale_sweep_and_flow_syslog_clickhouse(
     let t1 = now - ChronoDuration::seconds(60);
     let poll1 = json!({
         "networkDeviceId": device_id.to_string(),
-        "pingResponse": { "isReachable": true, "avgRoundTripTimeInMs": 2.5, "packetLossPercent": 0.0 },
+        "pingResponse": { "isOnline": true, "avgRttMs": 2.5, "packetLossPercent": 0.0 },
         "snmpResponse": {
             "isOnline": true,
             "responseTimeInMs": 18.0,

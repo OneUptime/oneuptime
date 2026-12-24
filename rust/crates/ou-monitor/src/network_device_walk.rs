@@ -15,6 +15,7 @@
 use crate::criteria::stored_id;
 use crate::evaluator::{EvaluationError, PgMonitorEvaluator};
 use crate::monitor_metrics::{names, serialize_metric_points_ndjson, MonitorMetricPoint};
+use crate::network_device_ping::{failure_cause_of_poll, ping_for_monitors};
 use crate::snmp_rates::{
     attach_interface_rates, attach_oid_rates, build_rate_baseline_walk_log, FIBRE_CHANNEL_COUNTERS,
 };
@@ -201,6 +202,10 @@ pub async fn process_network_device_poll(
         .unwrap_or("snmp")
         .to_ascii_lowercase();
 
+    if let Some(ping) = report.get_mut("pingResponse").filter(|v| v.is_object()) {
+        *ping = ping_for_monitors(ping);
+    }
+
     // 1. Server-side rates, table materialization, and transceiver merge on snmpResponse.
     let mut merged_table_snapshot: Option<Value> = None;
     let mut merged_transceiver_snapshot: Option<Value> = None;
@@ -252,12 +257,7 @@ pub async fn process_network_device_poll(
     // 2. Reachability & top-level `isOnline` / `responseTimeInMs` / `isTimeout`.
     let ping = report.get("pingResponse").filter(|v| v.is_object());
     let snmp = report.get("snmpResponse").filter(|v| v.is_object());
-    let ping_online = ping.and_then(|p| {
-        p.get("isReachable")
-            .and_then(Value::as_bool)
-            .or_else(|| p.get("isOnline").and_then(Value::as_bool))
-            .or_else(|| finite_f64(p.get("packetLossPercent")).map(|l| l < 100.0))
-    });
+    let ping_online = ping.and_then(|p| p.get("isReachable").and_then(Value::as_bool));
     let snmp_online = snmp.and_then(|s| s.get("isOnline").and_then(Value::as_bool));
     let is_online = report
         .get("isOnline")
@@ -734,9 +734,8 @@ async fn fan_out_network_device_monitors(
             if let Some(s) = report.get("snmpResponse") {
                 obj.insert("snmpResponse".to_string(), s.clone());
             }
-            if let Some(fc) = report.get("failureCause") {
-                obj.insert("failureCause".to_string(), fc.clone());
-            }
+            let cause = failure_cause_of_poll(report, is_online);
+            obj.insert("failureCause".to_string(), json!(cause));
         }
         match evaluator
             .evaluate_network_device(&eval_payload, received_at)

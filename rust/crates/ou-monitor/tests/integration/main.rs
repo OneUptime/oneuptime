@@ -36,6 +36,7 @@ mod metric_trends_and_percentiles;
 mod metric_window_coverage;
 mod nested_queries;
 mod nested_templates;
+mod network_device_polls;
 mod openstack_machines;
 mod openstack_parents;
 mod probe_scheduling_views;
