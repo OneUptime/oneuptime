@@ -1264,3 +1264,82 @@ async fn live_pg_team_compliance_branding_and_help_and_support_parity() -> TestR
 
     Ok(())
 }
+
+/// A name, a website, a link and a message are as long as JavaScript counts them, in whatever
+/// alphabet they are written: the limits are of characters, not of bytes. What Node stored is
+/// shown on the pages, in the emails and on the settings page, and stays when another line of
+/// that page is saved (#17391).
+#[tokio::test]
+async fn a_limit_is_of_characters_and_not_of_bytes() -> TestResult {
+    let letters = |count: usize| "Ж".repeat(count);
+    let link = |length: usize| {
+        let start = "https://example.com/";
+        format!("{start}{}", letters(length - start.len()))
+    };
+    assert_eq!(validate_product_name(&letters(50)), Ok(()));
+    assert!(validate_product_name(&letters(51)).is_err());
+    // As in JavaScript, a character beyond the first 65,536 is two.
+    assert_eq!(validate_product_name(&"🚀".repeat(25)), Ok(()));
+    assert!(validate_product_name(&"🚀".repeat(26)).is_err());
+    assert_eq!(validate_website_url(&link(500)), Ok(()));
+    assert!(validate_website_url(&link(501)).is_err());
+    assert_eq!(validate_help_link(Some(&json!(link(2000)))), Ok(link(2000)));
+    assert!(validate_help_link(Some(&json!(link(2001)))).is_err());
+    let message = letters(1000);
+    assert_eq!(
+        validate_invite_message(Some(&json!(message))),
+        Ok(message.clone())
+    );
+    assert!(validate_invite_message(Some(&json!(letters(1001)))).is_err());
+
+    // As Node stored them.
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    sqlx::query(
+        r#"UPDATE "GlobalConfig" SET "brandingProductName" = $1, "helpAndSupport" = $2
+           WHERE _id = '00000000-0000-0000-0000-000000000000'"#,
+    )
+    .bind(letters(50))
+    .bind(json!({ "inviteMessage": { "choice": "text", "value": message } }))
+    .execute(&pool)
+    .await?;
+    let ch = ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
+    let store = Arc::new(PgGovernanceStore::new(pool, ch, None));
+    store.load_branding().await?;
+    let told = store.held_branding().ok_or("nothing is held")?;
+    assert_eq!(told.product_branding().product_name, Some(letters(50)));
+
+    let ids = Identities::new();
+    let admin = ids.master_admin()?;
+    let state = Arc::new(PgGovernanceApiState {
+        is_billing_enabled: false,
+        license: make_license_provider(true)?,
+        internal_service_secret: "secret".to_string(),
+        store,
+    });
+    let names = build_pg_white_label_router(Arc::clone(&state), ids.auth());
+    let (status, page) = send(&names, "GET", "/branding/settings", &[admin], None).await?;
+    assert_eq!(
+        (status, &page["productName"]),
+        (StatusCode::OK, &json!(letters(50)))
+    );
+    for (name, answered) in [
+        (letters(51), StatusCode::BAD_REQUEST),
+        ("Ы".repeat(50), StatusCode::OK),
+    ] {
+        let change = Some(json!({ "productName": name }));
+        let (status, _) = send(&names, "PUT", "/branding/settings", &[admin], change).await?;
+        assert_eq!(status, answered, "{name}");
+    }
+
+    let help = build_pg_help_and_support_router(state, ids.auth());
+    let path = "/global-config/help-and-support";
+    let line = json!({"item": "helpLink", "choice": "link", "value": "https://help.example.com"});
+    let (status, saved) = send(&help, "POST", path, &[admin], Some(line)).await?;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let settings = &saved["settings"];
+    assert_eq!(settings["helpLink"]["value"], "https://help.example.com");
+    assert_eq!(settings["inviteMessage"]["value"], json!(message));
+    Ok(())
+}
