@@ -1428,7 +1428,7 @@ async fn an_mqtt_publish_with_a_key_is_a_use_of_it_until_the_key_is_switched_off
         MQTT_CONNACK_ACCEPTED
     );
     let publish = MqttPacket::Publish {
-        topic: "oneuptime/sensors/gw-1/metrics".to_string(),
+        topic: "oneuptime/sensors/gw-1/telemetry".to_string(),
         qos: 1,
         packet_id: Some(7),
         payload: br#"{"temp_c":23.5}"#.to_vec(),
