@@ -25,7 +25,9 @@
 //! fail-closed erased-token enforcement), IP scrub-rule naming, threat-intel enrichment,
 //! store-once deduplication under per-product locks for shared cloud/Entra records, real-time
 //! detection rule screening, and the cases that the threats of security devices open and the risk
-//! they add to who they name.
+//! they add to who they name. A page is stored only once its threats are in line for their cases
+//! ([`crate::security_threats_waiting`]); a scan that cannot put them there fails, and the next one
+//! reads the page again.
 
 use crate::openstack_audit_join;
 use crate::refused_telemetry::{
@@ -479,15 +481,19 @@ impl<'a> FoundThreats<'a> {
         }
     }
 
-    /// Takes in the threats among the `events` of a page, stored as `rows`.
-    async fn add(&mut self, events: &[NormalizedEvent], rows: &[Value]) {
+    /// Takes in the threats among the `events` of a page, which are about to be stored as `rows`.
+    ///
+    /// # Errors
+    ///
+    /// When they cannot be put in line for their cases: `events` must not be stored then.
+    async fn add(&mut self, events: &[NormalizedEvent], rows: &[Value]) -> Result<(), String> {
         let project_id = self.source.project_id;
         let threats: Vec<&NormalizedEvent> = events
             .iter()
             .filter(|event| is_security_device_threat(event))
             .collect();
         if threats.is_empty() {
-            return;
+            return Ok(());
         }
         let mut stored: BTreeMap<String, &Value> = BTreeMap::new();
         for row in rows {
@@ -503,9 +509,10 @@ impl<'a> FoundThreats<'a> {
             })
             .map(|event| threat_signal(project_id, event, stored.get(&event.event_uid).copied()))
             .collect();
-        self.line.add(signals).await;
+        self.line.add(signals).await?;
         self.risks
             .push(risk_of_alerts(project_id, threats, threat_risk));
+        Ok(())
     }
 
     /// Opens the cases of the most severe, until `until`, and records the risk. Returns how many
@@ -633,7 +640,7 @@ async fn scan_project(
             }
             Err(error) => {
                 done.sources_failed += 1;
-                // The events of the pages before are stored.
+                // The threats it put in line open their cases all the same.
                 done.cases_opened += found.open_cases(until).await;
                 record_failure(deps, source, &error).await;
             }
@@ -749,17 +756,18 @@ async fn stored_and_new(
     Ok((stored, new))
 }
 
-/// Enriches the security events of a page of `source`'s logs, stores both direct and
-/// shared-product records in ClickHouse, and screens them against real-time rules.
+/// Enriches the security events of a page of the source's logs, puts the threats among them in line
+/// for their cases, stores both direct and shared-product records in ClickHouse, and screens them
+/// against real-time rules. Returns those that are stored.
 async fn enrich_and_store_log_events(
-    deps: &ExecutorDeps,
+    found: &mut FoundThreats<'_>,
     clickhouse: &ClickHouseClient,
     cluster: &str,
-    source: &LogSource,
     service: &TelemetryServiceMetadata,
     mut events: Vec<NormalizedEvent>,
     now: DateTime<Utc>,
-) -> Result<(Vec<NormalizedEvent>, Vec<Value>), String> {
+) -> Result<Vec<NormalizedEvent>, String> {
+    let (deps, source) = (found.deps, found.source);
     let project_id = source.project_id;
     // 1. Mark OneUptime's own AWS CloudTrail sessions (#10427).
     let _ = oneuptime_aws_sessions::mark_security_events(
@@ -799,52 +807,52 @@ async fn enrich_and_store_log_events(
     //    Each insert is screened at once: what fails after it leaves its events stored.
     let SplitEvents { shared, rest } = split(events);
     let mut stored_events: Vec<NormalizedEvent> = Vec::new();
-    let mut stored_rows: Vec<Value> = Vec::new();
 
     if !rest.is_empty() {
+        let row_of =
+            |event: &NormalizedEvent| build_security_event_row(event, project_id, service, now);
+        let rest_rows: Vec<Value> = rest.iter().map(row_of).collect();
+        found.add(&rest, &rest_rows).await?;
         let (stored, new) = if source.is_tried_again() {
             stored_and_new(clickhouse, cluster, project_id, rest, now).await?
         } else {
             (Vec::new(), rest)
         };
-        let row_of =
-            |event: &NormalizedEvent| build_security_event_row(event, project_id, service, now);
         let new_rows: Vec<Value> = new.iter().map(row_of).collect();
         insert_security_event_rows(clickhouse, &new_rows).await?;
         real_time::screen(&deps.pool, project_id, &new_rows).await;
-        stored_rows.extend(new_rows);
-        stored_rows.extend(stored.iter().map(row_of));
         stored_events.extend(new);
         stored_events.extend(stored);
     }
 
     for group in shared {
         let mut group_rows_out: Vec<Value> = Vec::new();
+        let (found, rows_out) = (&mut *found, &mut group_rows_out);
         let kept = store_new(
             clickhouse,
             cluster,
             deps.valkey.as_deref(),
             project_id,
             group,
-            |fresh| {
-                let service = service.clone();
+            move |fresh| async move {
                 let group_rows: Vec<Value> = fresh
                     .iter()
-                    .map(|event| build_security_event_row(event, project_id, &service, now))
+                    .map(|event| build_security_event_row(event, project_id, service, now))
                     .collect();
-                group_rows_out = group_rows.clone();
-                async move { insert_security_event_rows_sync(clickhouse, &group_rows).await }
+                found.add(&fresh, &group_rows).await?;
+                insert_security_event_rows_sync(clickhouse, &group_rows).await?;
+                *rows_out = group_rows;
+                Ok(())
             },
         )
         .await?;
         if !kept.is_empty() {
             real_time::screen(&deps.pool, project_id, &group_rows_out).await;
-            stored_rows.extend(group_rows_out);
             stored_events.extend(kept);
         }
     }
 
-    Ok((stored_events, stored_rows))
+    Ok(stored_events)
 }
 
 /// One source's scan: the windows since its cursor read, what they hold stored, its cursor and
@@ -956,10 +964,9 @@ async fn scan_source(
                 let Some(service) = service.as_ref() else {
                     break 'windows;
                 };
-                let (stored_events, stored_rows) = enrich_and_store_log_events(
-                    deps, clickhouse, &cluster, source, service, events, now,
-                )
-                .await?;
+                let stored_events =
+                    enrich_and_store_log_events(found, clickhouse, &cluster, service, events, now)
+                        .await?;
                 for event in &stored_events {
                     let format = format_of(event);
                     *by_format.entry(format.clone()).or_insert(0) += 1;
@@ -968,7 +975,6 @@ async fn scan_source(
                 counts.events_found += stored_events.len() as u64;
                 if !stored_events.is_empty() {
                     last_event_found_at = Some(now);
-                    found.add(&stored_events, &stored_rows).await;
                 }
             }
             processed += rows.len() as u64;

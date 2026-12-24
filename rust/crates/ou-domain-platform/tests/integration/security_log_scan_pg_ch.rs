@@ -7,7 +7,7 @@
 //! it names, and what a scan that is tried again after it failed stores. Node's
 //! `SecurityLogScanner` is the reference.
 
-use crate::common::stored_jobs::StoredJobs;
+use crate::common::stored_jobs::{stop_as_it_opens_cases, StoredJobs};
 use crate::detection_rules_pg_ch::{save_rule, FAILED_SIGN_IN_SIGMA};
 // A security event row has more columns than `json!` expands by default.
 use chrono::{DateTime, Duration, Utc};
@@ -1461,5 +1461,122 @@ async fn the_most_severe_threat_of_a_scan_opens_its_case_first_and_the_others_a_
     let page = result().await?;
     assert_eq!(page.get("waitingForCase"), None, "{page}");
     assert!(page.get("logsRead").is_some(), "{page}");
+    Ok(())
+}
+
+/// A project whose logs hold one threat that opens a case: where its next scan starts, and what
+/// that runs with.
+async fn one_threat(
+    pool: &PgPool,
+    ch: &ClickHouseClient,
+) -> TestResult<(Uuid, String, ExecutorDeps)> {
+    let project = seed_project(pool).await?;
+    let now = Utc::now();
+    let cursor = now - Duration::minutes(10);
+    add_source(pool, project, cursor).await?;
+    let at = now - Duration::minutes(8);
+    let line = "CEF:0|Snort|IDS|2.9|1000001|SQL injection attempt|9|src=198.51.100.23 dst=10.0.0.5";
+    store(ch, "LogItemV3", &[log_row(project, line, at, at)]).await?;
+    let deps = ExecutorDeps::new(
+        pool.clone(),
+        hooked_service(pool)?,
+        Arc::new(LocalCacheBackend::new(1024)),
+    )
+    .with_clickhouse(ch.clone());
+    let cursor = cursor.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    Ok((project, cursor, deps))
+}
+
+/// A scan moves on past what it stored, so a threat is in line for its case first (#18795).
+#[tokio::test]
+async fn a_scan_that_cannot_put_a_threat_in_line_stores_nothing_and_the_next_opens_its_case(
+) -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse().await?);
+    let (project, cursor, deps) = one_threat(&pool, &ch).await?;
+    let scan = || scan_logs_for_security_events(&deps, StdDuration::from_secs(300));
+
+    sqlx::query(
+        r#"ALTER TABLE "ou_threats_waiting" ADD CONSTRAINT "closed" CHECK (false) NOT VALID"#,
+    )
+    .execute(&pool)
+    .await?;
+    let summary = scan().await?;
+    assert_eq!((summary.sources_failed, summary.cases_opened), (1, 0));
+    let source: Value = sqlx::query_scalar(r#"SELECT to_jsonb(s) FROM "SecurityLogSource" s"#)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(source["cursor"], json!(cursor));
+    let error = source["lastError"].as_str().unwrap_or_default();
+    assert!(
+        error.contains("could not be put in line for their security cases"),
+        "{error}"
+    );
+    assert!(events_of(&ch, project).await?.is_empty());
+
+    sqlx::query(r#"ALTER TABLE "ou_threats_waiting" DROP CONSTRAINT "closed""#)
+        .execute(&pool)
+        .await?;
+    let summary = scan().await?;
+    assert_eq!((summary.sources_failed, summary.cases_opened), (0, 1));
+    assert_eq!(events_of(&ch, project).await?.len(), 1);
+    assert_eq!(
+        cases_of(&pool, project).await?,
+        [json!([["Connected Product", 1]])]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_threat_whose_event_cannot_be_stored_opens_its_case_once() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse().await?);
+    let (project, _, deps) = one_threat(&pool, &ch).await?;
+    let events = format!("{}.SecurityEventItemV1", ch.database());
+    ch.execute_on_server(&format!("RENAME TABLE {events} TO {events}Away"))
+        .await?;
+    let summary = scan_logs_for_security_events(&deps, StdDuration::from_secs(300)).await?;
+    assert_eq!((summary.sources_failed, summary.cases_opened), (1, 1));
+
+    // The next scan stores the event, and brings the threat a second time.
+    ch.execute_on_server(&format!("RENAME TABLE {events}Away TO {events}"))
+        .await?;
+    let summary = scan_logs_for_security_events(&deps, StdDuration::from_secs(300)).await?;
+    assert_eq!((summary.sources_failed, summary.cases_opened), (0, 0));
+    assert_eq!(events_of(&ch, project).await?.len(), 1);
+    assert_eq!(
+        cases_of(&pool, project).await?,
+        [json!([["Connected Product", 1]])]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_threat_opens_its_case_after_the_server_stopped_in_the_middle_of_its_scan() -> TestResult
+{
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse().await?);
+    let (project, _, deps) = one_threat(&pool, &ch).await?;
+    let scanning = deps.clone();
+    stop_as_it_opens_cases(&pool, project, async move {
+        scan_logs_for_security_events(&scanning, StdDuration::from_secs(300)).await
+    })
+    .await?;
+    assert_eq!(events_of(&ch, project).await?.len(), 1);
+    assert!(cases_of(&pool, project).await?.is_empty());
+
+    let worker = StoredJobs::new(&deps).await?;
+    let scheduled =
+        json!({ "jobName": OPEN_WAITING_CASES_JOB, "isScheduledRun": true, "data": {} });
+    assert_eq!(
+        worker.run_alone(&scheduled).await?,
+        [Ok(
+            "Opened 1 cases of threats that waited, from 1 sources".to_owned()
+        )]
+    );
+    assert_eq!(
+        cases_of(&pool, project).await?,
+        [json!([["Connected Product", 1]])]
+    );
     Ok(())
 }

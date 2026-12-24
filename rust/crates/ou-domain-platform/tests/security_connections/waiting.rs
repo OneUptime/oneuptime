@@ -19,7 +19,7 @@ use std::iter;
 use uuid::Uuid;
 
 /// A Falcon whose alerts open cases from Medium on.
-async fn connect(server: &Server) -> TestResult<Uuid> {
+pub(super) async fn connect(server: &Server) -> TestResult<Uuid> {
     let connection = server
         .connect(
             "crowdstrike-falcon",
@@ -46,10 +46,9 @@ fn a_critical_alert_behind(count: usize, created: DateTime<Utc>) -> Vec<Value> {
         .collect()
 }
 
-/// Polls `connection`, whose product has `alerts`.
-async fn poll(server: &Server, connection: Uuid, alerts: Vec<Value>) -> TestResult {
-    let connections = server.connections(&falcon(alerts));
-    let run = RunRequest {
+/// A poll of `connection`, as the schedule asks for it.
+pub(super) fn poll_of(server: &Server, connection: Uuid) -> RunRequest {
+    RunRequest {
         project_id: server.project,
         connection_id: connection,
         options: RunOptions {
@@ -59,24 +58,38 @@ async fn poll(server: &Server, connection: Uuid, alerts: Vec<Value>) -> TestResu
         },
         requested_by: None,
         is_scheduled: true,
-    };
-    let run = connections.enqueue(run).await?;
+    }
+}
+
+/// Polls `connection`, whose product has `alerts`: the run's row.
+pub(super) async fn polled(
+    server: &Server,
+    connection: Uuid,
+    alerts: Vec<Value>,
+) -> TestResult<Value> {
+    let connections = server.connections(&falcon(alerts));
+    let run = connections.enqueue(poll_of(server, connection)).await?;
     connections.execute_run(run).await?;
-    let runs = server.runs(connection).await?;
-    let last = runs.last().ok_or("no run")?;
-    assert_eq!(last["status"], json!("success"), "{last}");
+    let last = server.runs(connection).await?.pop();
+    last.ok_or_else(|| "no run".into())
+}
+
+/// The same, for a poll that has to go well.
+pub(super) async fn poll(server: &Server, connection: Uuid, alerts: Vec<Value>) -> TestResult {
+    let run = polled(server, connection, alerts).await?;
+    assert_eq!(run["status"], json!("success"), "{run}");
     Ok(())
 }
 
 /// The minute's job, run by a worker as the queue holds it.
-async fn a_minute_later(server: &Server) -> TestResult<Vec<Ended>> {
+pub(super) async fn a_minute_later(server: &Server) -> TestResult<Vec<Ended>> {
     let worker = StoredJobs::new(&server.deps).await?;
     let scheduled =
         json!({ "jobName": OPEN_WAITING_CASES_JOB, "isScheduledRun": true, "data": {} });
     worker.run_alone(&scheduled).await
 }
 
-fn opened(cases: u64, sources: usize) -> Vec<Ended> {
+pub(super) fn opened(cases: u64, sources: usize) -> Vec<Ended> {
     vec![Ok(format!(
         "Opened {cases} cases of threats that waited, from {sources} sources"
     ))]
@@ -130,7 +143,7 @@ async fn leave(
 }
 
 /// Those that wait, by the severity they have in the line.
-async fn waiting(server: &Server) -> TestResult<Vec<Value>> {
+pub(super) async fn waiting(server: &Server) -> TestResult<Vec<Value>> {
     server
         .rows(
             r#"SELECT jsonb_build_array("severity", COUNT(*), SUM("tries"))
