@@ -585,17 +585,11 @@ impl ModelHooks for StatusPageSubscriberHooks {
             );
         }
 
-        if is_missing_str(create_by.data.get("unsubscribeToken")) {
-            create_by.data.insert(
-                "unsubscribeToken".to_string(),
-                Value::String(generate_password_salt()),
-            );
-        }
-        if is_missing_str(create_by.data.get("subscriptionConfirmationToken")) {
-            create_by.data.insert(
-                "subscriptionConfirmationToken".to_string(),
-                Value::String(generate_password_salt()),
-            );
+        // The secrets in the links of its emails, made here whatever the create carries: one
+        // somebody chose is one somebody else could know.
+        for token in ["unsubscribeToken", "subscriptionConfirmationToken"] {
+            let secret = Value::String(generate_password_salt());
+            create_by.data.insert(token.to_string(), secret);
         }
 
         Ok(OnCreate::with_carry_forward(
