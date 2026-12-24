@@ -1219,6 +1219,13 @@ async fn snmp_walk_traps_stale_hydration_secrets_and_flows_live_pg_ch() -> TestR
     assert!(walk_res.inventory_updated);
     assert!(walk_res.interfaces_upserted >= 2);
     assert!(walk_res.metric_points_written > 0);
+    // No hardware table names the maker, but the object identifier does.
+    let vendor: Option<String> =
+        sqlx::query_scalar(r#"SELECT "vendor" FROM "NetworkDevice" WHERE "_id" = $1"#)
+            .bind(dev_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(vendor.as_deref(), Some("Cisco"));
     // Out-of-order older poll skipped
     let ooo_res = process_network_device_poll(
         &pool,

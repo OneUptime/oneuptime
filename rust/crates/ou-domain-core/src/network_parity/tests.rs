@@ -18,7 +18,6 @@ fn appliance_serial_validation_and_likeness_ranking() {
         ip_address: "10.0.0.1".to_string(),
         site_id: None,
         status: "Up".to_string(),
-        latency_ms: 0.0,
         neighbor_device_ids: Vec::new(),
         serial_number: None,
     };
@@ -96,7 +95,6 @@ fn network_parity_helpers_cover_sites_likeness_logcat_mac_cidr_wildcards_and_sco
         ip_address: ip.to_string(),
         site_id: None,
         status: "Up".to_string(),
-        latency_ms: 0.0,
         neighbor_device_ids: Vec::new(),
         serial_number: serial.map(str::to_string),
     };

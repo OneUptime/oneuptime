@@ -77,7 +77,6 @@ fn device(id: &str, project: &str, name: &str, ip: &str) -> NetworkDeviceRecord 
         ip_address: ip.to_string(),
         site_id: None,
         status: "Up".to_string(),
-        latency_ms: 0.5,
         neighbor_device_ids: Vec::new(),
         ..Default::default()
     }
@@ -101,15 +100,12 @@ fn site(id: &str, project: &str, name: &str) -> NetworkSiteRecord {
 fn seed_network(fx: &Fixture) {
     let mut core = device(DEVICE_CORE, PROJECT, "core-sw-1", "10.0.0.1");
     core.site_id = Some(SITE_HQ.to_string());
-    core.latency_ms = 1.5;
     core.neighbor_device_ids = vec![DEVICE_EDGE.to_string()];
     let mut edge = device(DEVICE_EDGE, PROJECT, "edge-rtr-1", "10.0.1.1");
     edge.site_id = Some(SITE_BRANCH.to_string());
     edge.status = "Down".to_string();
-    edge.latency_ms = 12.25;
     let mut lobby = device(DEVICE_LOBBY, PROJECT, "ap-lobby", "192.168.5.20");
     lobby.status = "Degraded".to_string();
-    lobby.latency_ms = 3.75;
     let mut other = device(DEVICE_ELSEWHERE, OTHER_PROJECT, "other-sw", "10.0.0.9");
     other.site_id = Some(SITE_ELSEWHERE.to_string());
     for record in [core, edge, lobby, other] {
@@ -427,16 +423,20 @@ fn every_route() -> Vec<Route> {
         post_route("/api/network-device/overview", json!({}), false),
         post_route(
             "/api/network-site/children",
-            json!({ "parentSiteId": SITE_HQ }),
+            json!({ "siteId": SITE_HQ }),
             false,
         ),
         post_route("/api/network-site/map", json!({}), false),
         post_route(
             "/api/network-site/search",
-            json!({ "query": "office" }),
+            json!({ "searchText": "office" }),
             false,
         ),
-        post_route("/api/network-site/maintenance-windows", json!({}), false),
+        post_route(
+            "/api/network-site/maintenance-windows",
+            json!({ "siteId": SITE_HQ }),
+            false,
+        ),
         post_route("/api/network-site/summary", json!({}), false),
         post_route("/api/network-site/device-counts", json!({}), false),
         post_route("/api/network-site/empty-sites", json!({}), false),
@@ -1152,96 +1152,35 @@ async fn a_devices_monitors_are_those_watching_it_and_those_tied_to_none() -> Te
     Ok(())
 }
 
-#[tokio::test]
-async fn the_device_views_draw_and_count_the_projects_devices_only() -> TestResult {
-    let fx = Fixture::new()?;
-    seed_network(&fx);
-    let topology = fx
-        .post("/api/network-device/topology")
-        .by_member()
-        .send()
-        .await?;
-    topology.assert_ok();
-    assert_eq!(
-        by("id", &topology.json["nodes"]),
-        [
-            json!({ "id": DEVICE_CORE, "name": "core-sw-1", "status": "Up", "siteId": SITE_HQ }),
-            json!({ "id": DEVICE_EDGE, "name": "edge-rtr-1", "status": "Down", "siteId": SITE_BRANCH }),
-            json!({ "id": DEVICE_LOBBY, "name": "ap-lobby", "status": "Degraded", "siteId": null }),
-        ]
-    );
-    assert_eq!(
-        topology.json["edges"],
-        json!([{ "source": DEVICE_CORE, "target": DEVICE_EDGE }])
-    );
-
-    let matrix = fx
-        .post("/api/network-device/latency-matrix")
-        .by_member()
-        .send()
-        .await?;
-    matrix.assert_ok();
-    assert_eq!(
-        by("id", &matrix.json["monitors"]),
-        [
-            json!({ "id": DEVICE_CORE, "name": "core-sw-1", "latencyMs": 1.5 }),
-            json!({ "id": DEVICE_EDGE, "name": "edge-rtr-1", "latencyMs": 12.25 }),
-            json!({ "id": DEVICE_LOBBY, "name": "ap-lobby", "latencyMs": 3.75 }),
-        ]
-    );
-    assert_eq!(matrix.json["probes"], json!([]));
-    assert_eq!(matrix.json["cells"], json!([]));
-
-    let summary = fx
-        .post("/api/network-device/summary")
-        .by_member()
-        .send()
-        .await?;
-    assert_eq!(
-        summary.json,
-        json!({
-            "devicesUp": 1,
-            "devicesDown": 1,
-            "devicesPending": 1,
-            "interfacesDown": 0,
-            "totalDevices": 3,
-            "devicesWithoutSite": 1,
-            "total": 3,
-            "up": 1,
-            "down": 1,
-        })
-    );
-    let overview = fx
-        .post("/api/network-device/overview")
-        .by_member()
-        .send()
-        .await?;
-    assert_eq!(overview.json["fleet"]["total"], 3);
-    assert_eq!(overview.json["fleet"]["up"], 1);
-    assert_eq!(overview.json["fleet"]["down"], 1);
-    assert_eq!(overview.json["fleet"]["pending"], 1);
-    assert_eq!(overview.json["siteCount"], 3);
-    assert_eq!(
-        overview.json["attentionDevices"].as_array().map(Vec::len),
-        Some(1)
-    );
-    Ok(())
-}
-
+/// Every page has all that the Dashboard reads of it, also when there is nothing to show. What the
+/// pages say of a network is in `network_pages_pg.rs`.
 #[tokio::test]
 async fn a_project_with_no_network_counts_nothing() -> TestResult {
     let fx = Fixture::new()?;
-    for (uri, expected) in [
+    for (uri, body, expected) in [
         (
             "/api/network-device/topology",
-            json!({ "nodes": [], "edges": [] }),
+            json!({}),
+            json!({
+                "nodes": [],
+                "edges": [],
+                "droppedEndpointCount": 0,
+                "adoptedEndpointCount": 0,
+                "suppressedNodeCount": 0,
+                "endpointsTruncated": false,
+                "interfacesTruncated": false,
+                "isTruncated": false,
+                "linkRuleWarnings": [],
+            }),
         ),
         (
             "/api/network-device/latency-matrix",
-            json!({ "monitors": [], "probes": [], "cells": [] }),
+            json!({}),
+            json!({ "monitors": [], "probes": [], "cells": {} }),
         ),
         (
             "/api/network-device/summary",
+            json!({}),
             json!({
                 "devicesUp": 0,
                 "devicesDown": 0,
@@ -1249,13 +1188,11 @@ async fn a_project_with_no_network_counts_nothing() -> TestResult {
                 "interfacesDown": 0,
                 "totalDevices": 0,
                 "devicesWithoutSite": 0,
-                "total": 0,
-                "up": 0,
-                "down": 0,
             }),
         ),
         (
             "/api/network-device/overview",
+            json!({}),
             json!({
                 "fleet": {
                     "total": 0,
@@ -1274,7 +1211,49 @@ async fn a_project_with_no_network_counts_nothing() -> TestResult {
             }),
         ),
         (
+            "/api/network-site/children",
+            json!({}),
+            json!({
+                "breadcrumb": [],
+                "children": [],
+                "links": [],
+                "ownDeviceStats": {
+                    "total": 0,
+                    "down": 0,
+                    "degraded": 0,
+                    "healthy": 0,
+                    "unknown": 0,
+                },
+                "deviceScope": { "attachedDeviceCount": 0, "unattachedDeviceCount": 0 },
+                "childrenTruncated": false,
+                "descendantCountsTruncated": false,
+            }),
+        ),
+        (
+            "/api/network-site/map",
+            json!({}),
+            json!({
+                "mode": "grouped",
+                "siteId": null,
+                "sites": [],
+                "links": [],
+                "unplacedSites": [],
+                "isTruncated": false,
+            }),
+        ),
+        (
+            "/api/network-site/search",
+            json!({ "searchText": "office" }),
+            json!({ "results": [], "isTruncated": false }),
+        ),
+        (
+            "/api/network-site/maintenance-windows",
+            json!({ "siteId": SITE_HQ }),
+            json!({ "windows": [] }),
+        ),
+        (
             "/api/network-site/summary",
+            json!({}),
             json!({
                 "totalSites": 0,
                 "unhealthySites": 0,
@@ -1283,20 +1262,18 @@ async fn a_project_with_no_network_counts_nothing() -> TestResult {
                 "unhealthyStatusIds": [],
             }),
         ),
-        ("/api/network-site/device-counts", json!({ "counts": [] })),
-        ("/api/network-site/empty-sites", json!({ "sites": [] })),
         (
-            "/api/network-site/map",
-            json!({
-                "mode": "sites",
-                "sites": [],
-                "links": [],
-                "unplacedSites": [],
-                "isTruncated": false,
-            }),
+            "/api/network-site/device-counts",
+            json!({}),
+            json!({ "counts": [] }),
+        ),
+        (
+            "/api/network-site/empty-sites",
+            json!({}),
+            json!({ "sites": [] }),
         ),
     ] {
-        let reply = fx.post(uri).by_owner().send().await?;
+        let reply = fx.post(uri).by_owner().json(body).send().await?;
         assert_eq!(reply.json, expected, "{uri}");
     }
     Ok(())
@@ -1306,157 +1283,33 @@ async fn a_project_with_no_network_counts_nothing() -> TestResult {
 // Network sites
 // ---------------------------------------------------------------------------
 
-/// The children of a site are the sites naming it as their parent; with no
-/// parent named, the top-level sites.
+/// The uptime of a site leaves out the work planned on it, so the page has to say which site.
 #[tokio::test]
-async fn a_sites_children_are_the_sites_under_it() -> TestResult {
+async fn the_maintenance_windows_are_those_of_one_site() -> TestResult {
     let fx = Fixture::new()?;
-    seed_network(&fx);
-    let children = fx
-        .post("/api/network-site/children")
-        .by_member()
-        .json(json!({ "siteId": SITE_HQ }))
-        .send()
-        .await?;
-    children.assert_ok();
-    let sorted_children = by("id", &children.json["children"]);
-    let child_ids: Vec<&str> = sorted_children
-        .iter()
-        .filter_map(|c| c["id"].as_str())
-        .collect();
-    assert_eq!(child_ids, [SITE_BRANCH, SITE_CLOSET]);
-    assert_eq!(children.json["ownDeviceStats"]["total"], 1);
-    assert_eq!(children.json["deviceScope"], "site");
-    let top = fx
-        .post("/api/network-site/children")
-        .by_member()
-        .send()
-        .await?;
-    top.assert_ok();
-    assert_eq!(top.json["children"].as_array().map(Vec::len), Some(1));
-    assert_eq!(top.json["children"][0]["id"], SITE_HQ);
-    assert_eq!(top.json["children"][0]["name"], "Headquarters");
-    Ok(())
-}
-
-/// Only a site with both a latitude and a longitude is pinned on the map;
-/// unplaced sites are returned in `unplacedSites`.
-#[tokio::test]
-async fn the_map_pins_the_sites_with_a_position() -> TestResult {
-    let fx = Fixture::new()?;
-    seed_network(&fx);
-    let reply = fx.post("/api/network-site/map").by_member().send().await?;
-    reply.assert_ok();
-    assert_eq!(reply.json["mode"], "sites");
-    assert_eq!(reply.json["sites"].as_array().map(Vec::len), Some(1));
-    assert_eq!(reply.json["sites"][0]["id"], SITE_HQ);
-    assert_eq!(reply.json["sites"][0]["latitude"], 52.52);
-    assert_eq!(reply.json["sites"][0]["longitude"], 13.405);
-    assert_eq!(
-        reply.json["unplacedSites"].as_array().map(Vec::len),
-        Some(2)
-    );
-    Ok(())
-}
-
-/// A search finds the sites whose name holds the words typed, in any case.
-#[tokio::test]
-async fn a_site_search_finds_the_names_holding_the_text() -> TestResult {
-    let fx = Fixture::new()?;
-    seed_network(&fx);
-    for (query, expected_id, expected_name) in [
-        (" OFFICE ", Some(SITE_BRANCH), Some("Branch Office")),
-        ("quarters", Some(SITE_HQ), Some("Headquarters")),
-        ("other", None, None),
+    for (body, refusal) in [
+        (json!({}), "siteId is required"),
+        (json!({ "siteId": "" }), "siteId is required"),
+        (
+            json!({ "siteId": "north" }),
+            "siteId must be the ID of a site.",
+        ),
     ] {
         let reply = fx
-            .post("/api/network-site/search")
+            .post("/api/network-site/maintenance-windows")
             .by_member()
-            .json(json!({ "query": query }))
+            .json(body)
             .send()
             .await?;
-        reply.assert_ok();
-        assert_eq!(reply.json["isTruncated"], false);
-        let results = reply.json["results"].as_array().ok_or("no results array")?;
-        if let (Some(id), Some(name)) = (expected_id, expected_name) {
-            assert_eq!(results.len(), 1, "{query}");
-            assert_eq!(results[0]["id"], id);
-            assert_eq!(results[0]["name"], name);
-        } else {
-            assert!(results.is_empty(), "{query}");
-        }
-    }
-    Ok(())
-}
-
-/// A search with nothing to look for finds nothing, as Node's: an empty
-/// box is no results, not every site of the project.
-#[tokio::test]
-async fn a_site_search_for_nothing_finds_nothing() -> TestResult {
-    let fx = Fixture::new()?;
-    seed_network(&fx);
-    for body in [
-        json!({}),
-        json!({ "query": "" }),
-        json!({ "query": "   " }),
-        json!({ "query": null }),
-    ] {
-        let reply = fx
-            .post("/api/network-site/search")
-            .by_member()
-            .json(body.clone())
-            .send()
-            .await?;
-        reply.assert_ok();
-        assert_eq!(
-            reply.json,
-            json!({ "results": [], "isTruncated": false }),
-            "{body}"
-        );
+        reply.assert_error(StatusCode::BAD_REQUEST, refusal);
     }
     Ok(())
 }
 
 #[tokio::test]
-async fn the_site_counts_cover_the_projects_sites_and_devices() -> TestResult {
+async fn a_machine_can_be_placed_at_any_site_of_the_project() -> TestResult {
     let fx = Fixture::new()?;
     seed_network(&fx);
-    let windows = fx
-        .post("/api/network-site/maintenance-windows")
-        .by_member()
-        .send()
-        .await?;
-    assert_eq!(
-        windows.json,
-        json!({ "maintenanceWindows": [{ "siteId": SITE_BRANCH, "activeWindows": 2 }] })
-    );
-    let summary = fx
-        .post("/api/network-site/summary")
-        .by_member()
-        .send()
-        .await?;
-    assert_eq!(
-        summary.json,
-        json!({
-            "totalSites": 3,
-            "unhealthySites": 0,
-            "sitesWithNoData": 3,
-            "devicesWithoutSite": 1,
-            "unhealthyStatusIds": [],
-        })
-    );
-    let counts = fx
-        .post("/api/network-site/device-counts")
-        .by_member()
-        .send()
-        .await?;
-    assert_eq!(
-        by("siteId", &counts.json["counts"]),
-        [
-            json!({ "siteId": SITE_HQ, "deviceCount": 1 }),
-            json!({ "siteId": SITE_BRANCH, "deviceCount": 1 }),
-        ]
-    );
     let placement = fx
         .post("/api/inventory-item/placement-options")
         .by_member()
