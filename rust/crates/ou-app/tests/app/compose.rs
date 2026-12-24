@@ -837,6 +837,10 @@ async fn the_all_role_mounts_what_has_real_stores_on_its_stack() -> TestResult {
     )
     .await?;
     assert_eq!(mcp_unauth.status, 401, "{}", mcp_unauth.body);
+    // A page that is an MCP client may read where to sign in (#17040).
+    assert!(mcp_unauth
+        .header("access-control-expose-headers")
+        .ends_with(", x-request-id, WWW-Authenticate"));
     // The docs tools read the image's docs, which /docs serves, without credentials (#14465).
     let search_docs = post_json(
         router,
