@@ -2,11 +2,12 @@ use super::*;
 use crate::pg_forms_security::canonical_follow_up_type;
 use crate::pg_store::{failed, id_of, SYSTEM_ACTOR};
 use crate::public_form::{
-    build_public_form, create_form_target_and_submission_with_service, delete_stored_form_files,
-    get_form_questions_for_template, insert_form_branding, pg_load_form_build_inputs,
-    read_form_fields, read_maintenance_window, resolve_hidden_template_answers, sort_form_answers,
-    store_submission_files, validate_form_submission, CreatedFormSubmission,
-    FormTargetSubmissionInput, FormTargetType, SortedFormAnswers, FORM_SUBMISSION_BODY_MESSAGE,
+    build_public_form, check_stored_title_fits, create_form_target_and_submission_with_service,
+    delete_stored_form_files, get_form_questions_for_template, insert_form_branding,
+    neutralize_form_answers, pg_load_form_build_inputs, read_form_fields, read_maintenance_window,
+    resolve_hidden_template_answers, sort_form_answers, store_submission_files,
+    validate_form_submission, CreatedFormSubmission, FormTargetSubmissionInput, FormTargetType,
+    SortedFormAnswers, FORM_SUBMISSION_BODY_MESSAGE,
 };
 use crate::state::{
     FormFollowUpDetail, FormFollowUpRecord, FormFollowerRecord, FormRecord, FormSecuritySettings,
@@ -447,6 +448,7 @@ async fn submit_structured_form(
     for (k, v) in hidden_answers {
         answers.entry(k).or_insert(v);
     }
+    check_stored_title_fits(&built, &answers).map_err(PlatformError::BadData)?;
 
     read_maintenance_window(
         FormTargetType::from_stored(&form.target_type),
@@ -458,6 +460,7 @@ async fn submit_structured_form(
     // Its files, last of all, so that none is kept for a submission that is turned away. From here
     // on its answers name them as they were stored, and hold none of their bytes.
     let (answers, files) = store_submission_files(state, form, &built.all_fields, answers).await?;
+    let answers = neutralize_form_answers(&built, answers);
     let sorted = sort_form_answers(&built, &answers);
 
     let created = match create_form_target_and_submission_with_service(
