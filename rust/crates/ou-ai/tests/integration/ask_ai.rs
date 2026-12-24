@@ -26,6 +26,7 @@ use ou_db_pg::{
     DbError, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
     UserTenantAccessPermission,
 };
+use ou_testkit::tool_schemas::lists_without_items;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
@@ -1039,6 +1040,40 @@ async fn an_answer_reads_the_projects_own_mcp_servers() -> TestResult {
     assert!(read.contains("## kagent\nCould not be reached: "), "{read}");
     // The project's own records were not asked for it.
     assert!(f.tools.seen.lock().is_empty());
+    Ok(())
+}
+
+/// `#17310`: OpenAI and Azure OpenAI refuse a whole question ("array schema missing items") for one
+/// list, in whichever tool it is offered, that does not say what is in it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_question_offers_a_tool_that_openai_refuses() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = fixture_with(pool, ScriptedProjectLlm::new(Vec::new()), None, true).await?;
+    sqlx::query(
+        r#"INSERT INTO "ExternalMcpServer" (version, "projectId", name, url, "authType", "isEnabled")
+           VALUES (1, $1, 'kagent', 'http://127.0.0.1:9/mcp', 'None', TRUE)"#,
+    )
+    .bind(f.project)
+    .execute(&f.pool)
+    .await?;
+    for mode in ["AskForApproval", "AutoRun", "ReadOnly"] {
+        let question = json!({ "content": "Which incidents are open?", "permissionMode": mode });
+        let asked = f.ask(question).await?;
+        assert_eq!(f.finished(asked.run).await?, "Completed", "{mode}");
+    }
+    let calls = f.llm.calls_of(OBSERVABILITY_CHAT_FEATURE);
+    assert_eq!(calls.len(), 3);
+    for tool in calls.iter().flat_map(|call| call.tools.iter().flatten()) {
+        let refused = lists_without_items(&tool.input_schema);
+        assert!(refused.is_empty(), "{}: {refused:?}", tool.name);
+    }
+    let offered = offered_to_model(&f.llm);
+    for name in ["update_workflow", "commit_code_to_branch", CALL_MCP_TOOL] {
+        assert!(
+            offered.iter().any(|tool| tool == name),
+            "{name} was not offered"
+        );
+    }
     Ok(())
 }
 

@@ -73,7 +73,7 @@ const CHECK_DESCRIPTION: &str = "Check a draft before asking the user to approve
 const CREATE_DESCRIPTION: &str = "Create a new workflow from a draft of its steps and connections, as the user describes it. It starts turned off, and you cannot turn it on: the user reads it in the Builder and does that. Find its components with find_workflow_components, and check the draft with check_workflow_draft first. Use this when the user asks you to build, make or set up a workflow or an automation.";
 
 /// What a step of a draft is (`STEPS_ARGUMENT_SCHEMA`).
-fn steps_schema() -> Value {
+pub(crate) fn steps_schema() -> Value {
     json!({
         "type": "array",
         "description": "Every step, the trigger first. id is yours to choose (letters, numbers, - and _), and is how later steps read it: {{local.components.<id>.returnValues.<returnValueId>}}. componentId and the keys of arguments come from find_workflow_components. Leave a password, token or webhook URL out: a person fills those in.",
@@ -90,7 +90,7 @@ fn steps_schema() -> Value {
 }
 
 /// What a connection of a draft is (`CONNECTIONS_ARGUMENT_SCHEMA`).
-fn connections_schema() -> Value {
+pub(crate) fn connections_schema() -> Value {
     json!({
         "type": "array",
         "description": "What leads to what, by step id. fromOutput is the output it leaves by. It can be left out where a step has one output, or for its success output.",

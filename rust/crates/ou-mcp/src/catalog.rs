@@ -842,7 +842,14 @@ fn pg_column_json_type(column_type: Option<&str>, sql_type: &str) -> &'static st
 }
 
 fn pg_column_json_schema(col: &PgColumnDescriptor) -> Value {
-    json!({ "type": pg_column_json_type(col.column_type, col.sql_type) })
+    match pg_column_json_type(col.column_type, col.sql_type) {
+        // A model's provider refuses a list that does not say what is in it: here, records.
+        "array" => json!({
+            "type": "array",
+            "items": { "type": "object", "properties": { "id": { "type": "string" } } }
+        }),
+        kind => json!({ "type": kind }),
+    }
 }
 
 fn is_column_readable(col: &PgColumnDescriptor) -> bool {
@@ -1566,6 +1573,17 @@ pub const CALL_READ_TOOL_NAME: &str = "oneuptime_call_read_tool";
 #[cfg(test)]
 mod column_type_tests {
     use super::*;
+    use ou_testkit::tool_schemas::lists_without_items;
+
+    /// `#17310`: a client hands these schemas to its model, and OpenAI and Azure OpenAI refuse a
+    /// whole request for one list, in whichever tool, that does not say what is in it.
+    #[test]
+    fn every_list_a_tool_takes_says_what_is_in_it() {
+        for tool in McpCatalog::build_from_schema_ir().tools {
+            let refused = lists_without_items(&tool.input_schema);
+            assert!(refused.is_empty(), "{}: {refused:?}", tool.name);
+        }
+    }
 
     #[test]
     fn postgres_columns_are_typed_by_their_table_column_type_value() {
