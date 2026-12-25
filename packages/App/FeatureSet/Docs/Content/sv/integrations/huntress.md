@@ -114,7 +114,7 @@ Utlösaren öppnas på Huntress: dess URL, en bock vid varje konfigurationssteg 
 
 | Värde | Vad det innehåller |
 | --- | --- |
-| **Händelse** | `created`, `comment-added` eller `closed`. En rapport som redan är stängd eller avfärdad är `closed`, oavsett vilken händelse som kom med den. |
+| **Händelse** | `created`, `comment-added` eller `closed`. En kommentar är `comment-added` oavsett rapportens status. Varje annan händelse för en rapport som redan är stängd eller avfärdad är `closed`. |
 | **Rapport-ID** | Rapportens nummer i Huntress. |
 | **Allvarlighetsgrad** | `critical`, `high` eller `low`. |
 | **Status** | Rapportens status i Huntress, till exempel `sent`, `closed` eller `dismissed`. |

@@ -276,7 +276,7 @@ Le liste sono di CrowdSec: puoi usarle nei tuoi strumenti, ma non ridistribuirle
 | **Sign in to the Local API** | `POST /v1/watchers/login` accetta la macchina e la sua password, o il suo certificato client, e indica la macchina con cui ha effettuato l'accesso. |
 | **Read CrowdSec's allowlists** | `GET /v1/allowlists` risponde, e quanti indirizzi e intervalli contengono. Una Local API precedente alla 1.6.8, che non ne ha, supera il controllo. |
 | **Block with CrowdSec** | Solo con **Blocca indirizzi con CrowdSec** attivo: la macchina può rileggere le decisioni di OneUptime, e quante sono in vigore. Il controllo non cambia nulla. |
-| **Background workers**, **Security event storage** | Il lato di OneUptime stesso: un processo prende i job della coda Worker, che salvano ciò che CrowdSec invia, e l'archivio degli eventi di sicurezza risponde. |
+| **Background workers**, **Security event storage** | Il lato di OneUptime stesso: un processo prende i job della coda Worker, che mettono i tuoi blocchi in CrowdSec, e l'archivio degli eventi di sicurezza, dove finiscono gli avvisi di CrowdSec, risponde. |
 | **Alerts received** | Per una connessione salvata: quando è arrivato l'ultimo avviso. Nessuno finora è un avvertimento, con le istruzioni per inviare un avviso di test. |
 
 Un test non banna né rimuove mai nulla. **Copia il rapporto** copia l'elenco dei controlli come JSON, senza la password né i token.
@@ -317,7 +317,7 @@ Passa il mouse sul suo **Applicato su**: nomina un'allowlist che contiene l'indi
 :::
 
 :::details CrowdSec invia i suoi avvisi, ma nessuno viene salvato
-Ciò che CrowdSec invia viene salvato dai worker in background: su un'installazione self-hosted con `DISABLE_QUEUE_WORKERS=true` sull'app e senza un deployment separato dei worker, gli avvisi vengono accolti e mai salvati. **Testa la connessione** lo mostra come un controllo **Background workers** fallito. Impostalo su `false`, oppure esegui il deployment dei worker (Helm: `worker.enabled: true`).
+OneUptime salva ciò che CrowdSec invia all'interno della stessa richiesta che lo porta, che ci siano o no worker in background: nulla viene salvato dopo. Quando non riesce a salvare un avviso, risponde `503` con `Retry-After`, e **Testa la connessione** mostra un controllo **Security event storage** fallito. Su un'installazione self-hosted, controlla che ClickHouse sia in esecuzione e che l'app possa raggiungerlo.
 :::
 
 ## Prossimi passi

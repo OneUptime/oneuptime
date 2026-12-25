@@ -82,7 +82,7 @@ https://oneuptime.com/heartbeat/<secret key>
 Une installation auto-hébergée a son propre hôte à la place de `oneuptime.com`.
 :::
 
-Chaque alerte d'une notification ouvre son propre incident, dans la limite de **Incidents max par requête** (`100` sauf si vous le changez), et le `status` propre à chaque alerte décide du moment où son incident est résolu. Le `fingerprint` de Grafana identifie une alerte par ses labels, c'est donc la valeur selon laquelle regrouper. Voir [Recevoir des alertes d'un autre système](/docs/monitor/incoming-request-monitor#recevoir-les-alertes-dun-autre-système) pour ce que fait chaque paramètre.
+Chaque alerte d'une notification ouvre son propre incident, et le `status` propre à chaque alerte décide du moment où son incident est résolu. Au plus **Incidents max par requête** alertes d'une notification sont lues (`100` sauf si vous le changez). Quand plus de 50 d'entre elles ont besoin d'un nouvel incident en même temps, les 50 premières reçoivent le leur, et un incident de plus s'ouvre pour les autres : sa description les nomme, et il se résout avec la dernière d'entre elles. Le `fingerprint` de Grafana identifie une alerte par ses labels, c'est donc la valeur selon laquelle regrouper. Voir [Recevoir des alertes d'un autre système](/docs/monitor/incoming-request-monitor#recevoir-les-alertes-dun-autre-système) pour ce que fait chaque paramètre.
 
 > [!WARNING]
 > Ne regroupez pas selon un label que toutes les alertes d'une notification partagent. La politique de notification par défaut de Grafana regroupe les alertes par `grafana_folder` et `alertname`, chaque alerte d'une notification a donc le même `alertname` : regrouper selon `requestBody.alerts[*].labels.alertname` réunit toute la notification en un seul incident.

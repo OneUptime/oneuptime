@@ -305,6 +305,7 @@ Diagnostics에서 정확한 시간 구간, 시간 기준, 저장된 **가져올 
 - `Google SecOps alerts fetch returned ...`: Chronicle이 `200`으로 응답했지만, 본문이 읽을 수 있는 탐지 경고 스트림이 아니었습니다. 비어 있거나, JSON이 아니거나, 파서가 알아보지 못하는 형태입니다. 빈 구간으로 세지 않고 보고하는 것은 의도된 것입니다. 읽을 수 없는 본문을 "경고 없음"으로 취급하면 놓친 것을 지나쳐 커서가 나아갈 것이기 때문입니다.
 - `Google SecOps alerts query was rejected by Chronicle on an HTTP 200`: Chronicle이 요청을 받아들여 실행한 뒤, 반환한 본문 안에서 쿼리를 거부했습니다(`validSnapshotQuery` 또는 `validBaselineQuery`가 false이거나 `queryValidationErrors`). 이는 Google의 거부이며, 어디에도 HTTP 상태가 없습니다.
 - `timed out after 60 seconds with no response`: 클라이언트가 포기하기 전에 Google의 OAuth 엔드포인트도 Chronicle도 응답하지 않았습니다(연결 테스트는 요청마다 20초 기한을 쓰며, 그 숫자로 같은 문구를 보고합니다). 아무것도 돌아오지 않았으므로 메시지는 어느 쪽 탓으로도 돌리지 않습니다. 테넌트뿐 아니라 OneUptime 워커의 송신(egress)도 확인하세요.
+- `Google SecOps detections search did not complete: Could not reach data source: ...`, 또는 `token exchange` 같은 다른 단계의 같은 메시지: 요청이 응답을 받지 못했습니다. 확인할 수 없는 이름, OneUptime이 신뢰하지 않는 인증서, 또는 거부된 주소입니다. 탐지는 도착하지 않았습니다. OneUptime 앱과 워커가 사용 중인 프록시를 거쳐 HTTPS로 `oauth2.googleapis.com` 및 `us-chronicle.googleapis.com` 같은 해당 리전의 Chronicle 호스트에 접근할 수 있는지 확인하세요.
 - 위의 어느 것과도 맞지 않는 메시지는 Google에서 온 것이 아닙니다. `Region`, `Instance resource name`, `Service account JSON` 같은 필드 이름으로 시작하는 메시지는 저장된 설정이 검증을 통과하지 못한다는 뜻입니다. 연결을 편집하거나 **자격 증명 업데이트**로 키를 교체하세요. 이전 Google SecOps 커넥터에서 넘어온 연결 중 저장된 설정이 오늘의 규칙을 더 이상 통과하지 못하는 연결은, 편집할 때까지 여기에 해당합니다. 그 밖의 경우 실패는 OneUptime 쪽에서 일어난 것입니다. 대개 탐지는 도착했지만 텔레메트리 저장소에 쓰는 것이 실패한 경우입니다.
 :::
 

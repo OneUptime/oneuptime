@@ -53,17 +53,17 @@ Start fra toppen av tabellen: jo høyere en måte står, jo mindre er det å ved
 | [Huntress](/docs/integrations/huntress) | Innkommende | Varsler vakten om hendelsesrapporter fra Huntress og løser hendelsen når rapporten lukkes. |
 | [Google SecOps](/docs/integrations/google-secops) | Begge | Henter deteksjoner og indikatorer fra Google SecOps inn i Sikkerhetshendelser, og sender dit det OneUptime finner. |
 | [Microsoft Sentinel](/docs/integrations/microsoft-sentinel) | Begge | Henter hendelser fra Microsoft Sentinel inn i Sikkerhetshendelser, og sender dit det OneUptime finner. |
-| [Microsoft Defender XDR](/docs/integrations/microsoft-defender-xdr) | Innkommende | Henter varsler fra Microsoft Defender XDR inn i Sikkerhetshendelser. |
-| [CrowdStrike Falcon](/docs/integrations/crowdstrike-falcon) | Innkommende | Henter varsler fra CrowdStrike Falcon inn i Sikkerhetshendelser. |
+| [Microsoft Defender XDR](/docs/integrations/microsoft-defender-xdr) | Begge | Henter varsler fra Microsoft Defender XDR inn i Sikkerhetshendelser, og blokkerer i Defender domenene, adressene og filene på blokkeringslisten din. |
+| [CrowdStrike Falcon](/docs/integrations/crowdstrike-falcon) | Begge | Henter varsler fra CrowdStrike Falcon inn i Sikkerhetshendelser, og blokkerer i CrowdStrike filene på blokkeringslisten din. |
 | [Splunk Enterprise Security](/docs/integrations/splunk) | Begge | Henter notable events fra Splunk inn i Sikkerhetshendelser, og sender dit det OneUptime finner. |
 | [Elastic Security](/docs/integrations/elastic-security) | Begge | Henter deteksjonsvarsler fra Elastic Security inn i Sikkerhetshendelser, og sender dit det OneUptime finner. |
 | [AWS Security Hub](/docs/integrations/aws-security-hub) | Innkommende | Henter funn fra AWS Security Hub inn i Sikkerhetshendelser. |
-| [Okta System Log](/docs/integrations/okta) | Innkommende | Henter pålogginger, kontoendringer og trusseldeteksjoner fra Okta inn i Sikkerhetshendelser. |
-| [Microsoft Entra ID](/docs/integrations/microsoft-entra-id) | Innkommende | Henter pålogginger og katalogendringer fra Microsoft Entra ID og Microsoft 365-revisjonsloggen inn i Sikkerhetshendelser. |
-| [Google Workspace](/docs/integrations/google-workspace) | Innkommende | Henter pålogginger, administratorendringer og deteksjoner fra Google Workspace inn i Sikkerhetshendelser. |
-| [Cloudflare](/docs/integrations/cloudflare) | Innkommende | Henter det Cloudflares brannmur blokkerte, utfordret og logget, inn i Sikkerhetshendelser, ved siden av det som nådde appen din. |
-| [CrowdSec](/docs/integrations/crowdsec) | Innkommende | Henter varsler fra CrowdSec inn i Sikkerhetshendelser, og utestenger i CrowdSec adressene du blokkerer. |
-| [NeuVector](/docs/integrations/neuvector) | Innkommende | Henter kjøretidsvarsler for containere og CVE-skannerapporter fra NeuVector inn i Sikkerhetshendelser, og setter kompromitterte containere i karantene fra playbooks. |
+| [Okta System Log](/docs/integrations/okta) | Begge | Henter pålogginger, kontoendringer og trusseldeteksjoner fra Okta inn i Sikkerhetshendelser, og suspenderer brukere i Okta fra playbooks. |
+| [Microsoft Entra ID](/docs/integrations/microsoft-entra-id) | Begge | Henter pålogginger og katalogendringer fra Microsoft Entra ID og Microsoft 365-revisjonsloggen inn i Sikkerhetshendelser, og suspenderer brukere i Microsoft Entra ID fra playbooks. |
+| [Google Workspace](/docs/integrations/google-workspace) | Begge | Henter pålogginger, administratorendringer og deteksjoner fra Google Workspace inn i Sikkerhetshendelser, og suspenderer brukere i Google Workspace fra playbooks. |
+| [Cloudflare](/docs/integrations/cloudflare) | Begge | Henter det Cloudflares brannmur blokkerte, utfordret og logget, inn i Sikkerhetshendelser, ved siden av det som nådde appen din, og blokkerer i Cloudflare adressene på blokkeringslisten din. |
+| [CrowdSec](/docs/integrations/crowdsec) | Begge | Henter varsler fra CrowdSec inn i Sikkerhetshendelser, og utestenger i CrowdSec adressene du blokkerer. |
+| [NeuVector](/docs/integrations/neuvector) | Begge | Henter kjøretidsvarsler for containere og CVE-skannerapporter fra NeuVector inn i Sikkerhetshendelser, og setter kompromitterte containere i karantene fra playbooks. |
 
 ### Saksbehandling og IT-tjenestestyring
 

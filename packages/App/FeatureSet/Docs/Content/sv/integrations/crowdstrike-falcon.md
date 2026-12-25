@@ -164,7 +164,7 @@ Anslutningens **Senaste fel**, och varje kontroll som misslyckas, sparar hela fe
 :::details Last Error börjar med `CrowdStrike Falcon alerts`
 - `CrowdStrike Falcon alerts query failed (HTTP 403)`: token godtogs, men API-klienten har inte omfånget **Alerts → Read**. Slå på det för klienten under **API clients and keys** och spara. Det gäller för nästa token, så testa igen efter en minut.
 - `CrowdStrike Falcon alerts query failed (HTTP 401)`: Alerts API avvisade token, vilket nästan alltid betyder att **Falcon-moln** inte är det moln som utfärdade klienten.
-- `CrowdStrike Falcon alerts query failed (HTTP 429)` eller `CrowdStrike Falcon alerts fetch failed (HTTP 429)`: Falcon begränsar den här API-klientens hastighet. OneUptimes HTTP-klient behåller inga svarshuvuden vid ett fel, så meddelandet slutar oftast med `the X-RateLimit-RetryAfter header was not available` i stället för att citera det. Schemalagda avsökningar försöker igen av sig själva. Om det fortsätter ger du OneUptime en egen API-klient i stället för en som delas med andra verktyg.
+- `CrowdStrike Falcon alerts query failed (HTTP 429)` eller `CrowdStrike Falcon alerts fetch failed (HTTP 429)`: Falcon begränsar den här API-klientens hastighet. Meddelandet slutar med `X-RateLimit-RetryAfter: ...`, tidpunkten i sekunder sedan 1970 då Falcon tar emot förfrågningar igen, eller säger att svarshuvudet inte var tillgängligt. Schemalagda avsökningar försöker igen av sig själva. Om det fortsätter ger du OneUptime en egen API-klient i stället för en som delas med andra verktyg.
 - `CrowdStrike Falcon alerts query failed (HTTP 400)`: Falcon avvisade frågan. Anslutningen skickar ett fast FQL-filter på `created_timestamp`, så kopiera rapporten och skicka den till OneUptimes support.
 - `CrowdStrike Falcon alerts query returned ...` eller `CrowdStrike Falcon alerts fetch returned ...`: Falcon svarade `200`, med en kropp som inte är JSON eller som inte har en form som anslutningen känner till. Det rapporteras i stället för att tolkas som ett tomt fönster, så att markören aldrig passerar larm som ingen har läst.
 - `CrowdStrike Falcon alerts fetch failed (HTTP ...)`: larmen listades, men hämtningen av dem misslyckades, av samma skäl som frågan. En `403` här betyder att omfånget togs bort mellan de två anropen.
@@ -175,7 +175,7 @@ Anslutningens **Senaste fel**, och varje kontroll som misslyckas, sparar hela fe
 :::
 
 :::details Last Error namnger ett okänt moln
-`CrowdStrike Falcon cloud "..." is not one of us-1, us-2, eu-1, us-gov-1` betyder att det sparade molnet inte är ett som anslutningen känner till. Redigera anslutningen och välj ett moln i listan.
+`Falcon cloud must be one of: us-1, us-2, eu-1, us-gov-1.` betyder att det sparade molnet inte är ett som anslutningen känner till. Redigera anslutningen och välj ett moln i listan.
 :::
 
 :::details En körning är Partial

@@ -1,6 +1,6 @@
 # Okta System Log
 
-Import the [Okta System Log](https://developer.okta.com/docs/reference/system-log-query/) into OneUptime's Security Events: sign-ins, MFA challenges, account and group changes, and Okta's own threat detections. There you search them beside your logs, traces and metrics, correlate them with every other source, and page on-call for the ones that matter. OneUptime reads them with an API token you create, and changes nothing in Okta.
+Import the [Okta System Log](https://developer.okta.com/docs/reference/system-log-query/) into OneUptime's Security Events: sign-ins, MFA challenges, account and group changes, and Okta's own threat detections. There you search them beside your logs, traces and metrics, correlate them with every other source, and page on-call for the ones that matter. OneUptime reads them with an API token you create, and changes nothing in Okta unless you let your [playbooks](/docs/telemetry/security-cases#containment) suspend users and sign them out there.
 
 :::cards
 - [Set up the connection](#set-up-the-connection): An API token, and the connection's form.
@@ -24,7 +24,7 @@ Every minute, OneUptime polls each enabled connection whose poll interval has pa
 ## Before you begin
 
 - In OneUptime, the Project Owner, Project Admin or Security Admin role. Security Members and Security Viewers can see connections and their run history, but cannot change them.
-- An Okta administrator who can view the System Log, to create the token. A token can do what its administrator can, so use a Read-only Administrator: it reads the System Log and changes nothing. A read-only administrator also sees users, groups, apps and settings, so keep the token as safe as a password.
+- An Okta administrator who can view the System Log, to create the token. A token can do what its administrator can, so use a Read-only Administrator: it reads the System Log and changes nothing. A read-only administrator also sees users, groups, apps and settings, so keep the token as safe as a password. To let playbooks suspend, unsuspend and sign out users (see [Containment](/docs/telemetry/security-cases#containment)), use an administrator who manages those users.
 - Ideally, a service account for that administrator. Okta deactivates a token when its administrator is deactivated, and when it goes 30 days unused. Polling uses it every few minutes, so it stays in use while the connection is enabled.
 - If your org only takes API calls from a network zone, a zone that holds the addresses OneUptime calls from: on OneUptime Cloud, its outbound addresses, and on a self-hosted install, the public address of your app and worker hosts.
 

@@ -164,7 +164,7 @@ IOCای که Falcon رد کند، در فهرست مسدودسازی اعمال�
 :::details Last Error با `CrowdStrike Falcon alerts` شروع می‌شود
 - `CrowdStrike Falcon alerts query failed (HTTP 403)`: توکن پذیرفته شد، اما کلاینت API دامنهٔ **Alerts → Read** را ندارد. آن را برای کلاینت زیر **API clients and keys** روشن کنید، و ذخیره کنید. این روی توکن بعدی اعمال می‌شود، پس پس از یک دقیقه دوباره آزمایش کنید.
 - `CrowdStrike Falcon alerts query failed (HTTP 401)`: Alerts API توکن را رد کرد، که تقریباً همیشه یعنی **ابر Falcon** همان ابری نیست که کلاینت را صادر کرده است.
-- `CrowdStrike Falcon alerts query failed (HTTP 429)` یا `CrowdStrike Falcon alerts fetch failed (HTTP 429)`: Falcon نرخ این کلاینت API را محدود می‌کند. کلاینت HTTP در OneUptime هنگام خطا هیچ سرآیند پاسخی نگه نمی‌دارد، پس پیام معمولاً به جای نقل آن، با `the X-RateLimit-RetryAfter header was not available` تمام می‌شود. نظرسنجی‌های زمان‌بندی‌شده خودشان دوباره تلاش می‌کنند. اگر تکرار شد، به OneUptime یک کلاینت API مخصوص خودش بدهید، به جای کلاینتی که با ابزارهای دیگر مشترک است.
+- `CrowdStrike Falcon alerts query failed (HTTP 429)` یا `CrowdStrike Falcon alerts fetch failed (HTTP 429)`: Falcon نرخ این کلاینت API را محدود می‌کند. پیام با `X-RateLimit-RetryAfter: ...` تمام می‌شود، یعنی زمانی، به ثانیه از سال ۱۹۷۰، که Falcon از آن پس دوباره درخواست می‌پذیرد، یا می‌گوید که این سرآیند در دسترس نبود. نظرسنجی‌های زمان‌بندی‌شده خودشان دوباره تلاش می‌کنند. اگر تکرار شد، به OneUptime یک کلاینت API مخصوص خودش بدهید، به جای کلاینتی که با ابزارهای دیگر مشترک است.
 - `CrowdStrike Falcon alerts query failed (HTTP 400)`: Falcon پرس‌وجو را رد کرد. اتصال یک پالایهٔ FQL ثابت روی `created_timestamp` می‌فرستد، پس گزارش را کپی کنید و برای پشتیبانی OneUptime بفرستید.
 - `CrowdStrike Falcon alerts query returned ...` یا `CrowdStrike Falcon alerts fetch returned ...`: Falcon با `200` پاسخ داد، با بدنه‌ای که JSON نیست، یا شکلی ندارد که اتصال بشناسد. این گزارش می‌شود به جای اینکه یک پنجرهٔ خالی به حساب آید، پس نشانگر هرگز از هشدارهایی که کسی نخوانده جلوتر نمی‌رود.
 - `CrowdStrike Falcon alerts fetch failed (HTTP ...)`: هشدارها فهرست شدند، اما واکشی آن‌ها به همان دلیل‌های پرس‌وجو شکست خورد. یک `403` در اینجا یعنی دامنه میان دو فراخوانی برداشته شده است.
@@ -175,7 +175,7 @@ IOCای که Falcon رد کند، در فهرست مسدودسازی اعمال�
 :::
 
 :::details Last Error یک ابر ناشناخته را نام می‌برد
-`CrowdStrike Falcon cloud "..." is not one of us-1, us-2, eu-1, us-gov-1` یعنی ابر ذخیره‌شده ابری نیست که اتصال بشناسد. اتصال را ویرایش کنید، و ابری را از فهرست برگزینید.
+`Falcon cloud must be one of: us-1, us-2, eu-1, us-gov-1.` یعنی ابر ذخیره‌شده ابری نیست که اتصال بشناسد. اتصال را ویرایش کنید، و ابری را از فهرست برگزینید.
 :::
 
 :::details یک اجرا Partial است

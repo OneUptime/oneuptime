@@ -114,7 +114,7 @@ O gatilho abre no Huntress: a sua URL, uma marca ao lado de cada etapa de config
 
 | Valor | O que contém |
 | --- | --- |
-| **Evento** | `created`, `comment-added` ou `closed`. Um relatório já fechado ou descartado é `closed`, seja qual for o evento que o trouxe. |
+| **Evento** | `created`, `comment-added` ou `closed`. Um comentário é `comment-added`, seja qual for o status do relatório. Qualquer outro evento de um relatório já fechado ou descartado é `closed`. |
 | **ID do relatório** | O número do relatório no Huntress. |
 | **Gravidade** | `critical`, `high` ou `low`. |
 | **Status** | O status do relatório no Huntress, como `sent`, `closed` ou `dismissed`. |

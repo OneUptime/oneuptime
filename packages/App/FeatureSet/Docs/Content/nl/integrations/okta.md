@@ -1,6 +1,6 @@
 # Okta-systeemlogboek
 
-Importeer de [Okta System Log](https://developer.okta.com/docs/reference/system-log-query/) in de beveiligingsgebeurtenissen van OneUptime: aanmeldingen, MFA-uitdagingen, account- en groepswijzigingen en de eigen dreigingsdetecties van Okta. Daar doorzoek je ze naast je logs, traces en metrics, correleer je ze met elke andere bron en roep je de dienstdoende op voor de gebeurtenissen die ertoe doen. OneUptime leest ze met een API-token dat je zelf maakt, en wijzigt niets in Okta.
+Importeer de [Okta System Log](https://developer.okta.com/docs/reference/system-log-query/) in de beveiligingsgebeurtenissen van OneUptime: aanmeldingen, MFA-uitdagingen, account- en groepswijzigingen en de eigen dreigingsdetecties van Okta. Daar doorzoek je ze naast je logs, traces en metrics, correleer je ze met elke andere bron en roep je de dienstdoende op voor de gebeurtenissen die ertoe doen. OneUptime leest ze met een API-token dat je zelf maakt, en wijzigt niets in Okta, tenzij je je [playbooks](/docs/telemetry/security-cases#inperking) daar gebruikers laat opschorten en afmelden.
 
 :::cards
 - [De verbinding instellen](#de-verbinding-instellen): Een API-token en het formulier van de verbinding.
@@ -24,7 +24,7 @@ Elke minuut pollt OneUptime elke ingeschakelde verbinding waarvan het pollinterv
 ## Voordat je begint
 
 - In OneUptime de rol Projecteigenaar, Projectbeheerder of Beveiligingsbeheerder. Beveiligingslid en Beveiligingskijker zien verbindingen en hun runhistorie, maar kunnen ze niet wijzigen.
-- Een Okta-beheerder die de System Log mag bekijken, om het token te maken. Een token kan wat zijn beheerder kan, dus gebruik een Read-only Administrator: die leest de System Log en wijzigt niets. Een alleen-lezenbeheerder ziet ook gebruikers, groepen, apps en instellingen, dus bewaar het token zo veilig als een wachtwoord.
+- Een Okta-beheerder die de System Log mag bekijken, om het token te maken. Een token kan wat zijn beheerder kan, dus gebruik een Read-only Administrator: die leest de System Log en wijzigt niets. Een alleen-lezenbeheerder ziet ook gebruikers, groepen, apps en instellingen, dus bewaar het token zo veilig als een wachtwoord. Om playbooks gebruikers te laten opschorten, de opschorting te laten opheffen en af te laten melden (zie [Inperking](/docs/telemetry/security-cases#inperking)), gebruik je een beheerder die die gebruikers beheert.
 - Bij voorkeur een serviceaccount voor die beheerder. Okta deactiveert een token wanneer zijn beheerder wordt gedeactiveerd, en wanneer het 30 dagen ongebruikt blijft. Het pollen gebruikt het om de paar minuten, dus het blijft in gebruik zolang de verbinding is ingeschakeld.
 - Als je organisatie API-aanroepen alleen vanuit een netwerkzone accepteert, een zone met de adressen waarvandaan OneUptime aanroept: op OneUptime Cloud de uitgaande adressen ervan, en op een zelf gehoste installatie het openbare adres van je app- en workerhosts.
 

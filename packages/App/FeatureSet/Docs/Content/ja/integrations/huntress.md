@@ -114,7 +114,7 @@ Huntress はインシデントレポートごとに 3 つの重大度のいず�
 
 | 値 | 内容 |
 | --- | --- |
-| **イベント** | `created`、`comment-added`、`closed` のいずれか。すでにクローズまたは却下されたレポートは、どのイベントで届いても `closed` です。 |
+| **イベント** | `created`、`comment-added`、`closed` のいずれか。コメントは、レポートのステータスにかかわらず `comment-added` です。すでにクローズまたは却下されたレポートのそれ以外のイベントは `closed` です。 |
 | **レポート ID** | Huntress でのレポートの番号。 |
 | **重大度** | `critical`、`high`、`low` のいずれか。 |
 | **ステータス** | Huntress でのレポートのステータス (`sent`、`closed`、`dismissed` など)。 |

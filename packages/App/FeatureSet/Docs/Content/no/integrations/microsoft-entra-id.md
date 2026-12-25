@@ -1,6 +1,6 @@
 # Microsoft Entra ID
 
-Importer påloggingene, katalogendringene og risikoregistreringene i [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/) til sikkerhetshendelsene i OneUptime og, hvis du vil, påloggingene apper gjør i bakgrunnen og aktiviteten i Exchange, SharePoint, OneDrive og Teams fra [Microsoft 365-revisjonsloggen](https://learn.microsoft.com/en-us/purview/audit-log-activities). Der søker du i dem ved siden av logger, sporinger og målinger, korrelerer dem med alle andre kilder og varsler vakten om dem som betyr noe. OneUptime leser dem med en appregistrering som du oppretter, og endrer ingenting i leieren din.
+Importer påloggingene, katalogendringene og risikoregistreringene i [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/) til sikkerhetshendelsene i OneUptime og, hvis du vil, påloggingene apper gjør i bakgrunnen og aktiviteten i Exchange, SharePoint, OneDrive og Teams fra [Microsoft 365-revisjonsloggen](https://learn.microsoft.com/en-us/purview/audit-log-activities). Der søker du i dem ved siden av logger, sporinger og målinger, korrelerer dem med alle andre kilder og varsler vakten om dem som betyr noe. OneUptime leser dem med en appregistrering som du oppretter, og endrer ingenting i leieren din, med mindre du lar [playbooks](/docs/telemetry/security-cases#inndemming) suspendere brukere og logge dem ut der.
 
 :::cards
 - [Sett opp tilkoblingen](#sett-opp-tilkoblingen): En appregistrering, tillatelsene dens og skjemaet for tilkoblingen.
@@ -92,7 +92,7 @@ Med **Microsoft 365-revisjonslogg** slått på importeres oppføringene et sikke
 | En Exchange-cmdlet, for eksempel `New-InboxRule` eller `Set-Mailbox`, en innboksregel laget i Outlook, eller e-post sendt som en annen person | API Activity (`6003`) | Medium når den videresender e-post, med `microsoft365.forwardsMail` satt til `true` |
 | En tildelt postbokstillatelse, for eksempel `Add-MailboxPermission` | User Access Management (`3005`) | Low |
 | En fil delt i SharePoint eller OneDrive | File Hosting Activity (`6006`) | Low med en gjest eller en lenke som alle kan åpne, med `microsoft365.sharedOutside` satt til `true` |
-| En administrator for en områdesamling lagt til eller fjernet | User Access Management (`3005`) | Low |
+| En administrator for en områdesamling lagt til eller fjernet | User Access Management (`3005`) | Low når en legges til, Informational når en fjernes |
 | E-post med skadevare eller phishing funnet av Microsoft Defender for Office 365 | Detection Finding (`2004`) | High for skadevare, Medium for phishing |
 | Et varsel som Microsoft 365 utløste | Detection Finding (`2004`) | Varselets egen |
 | En app, en bot eller en connector lagt til i et team | Application Lifecycle (`6002`) | Low |

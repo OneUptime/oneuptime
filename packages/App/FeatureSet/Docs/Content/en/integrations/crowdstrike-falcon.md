@@ -164,7 +164,7 @@ The connection's **Last Error**, and every failed check, keep the complete error
 :::details Last Error starts with `CrowdStrike Falcon alerts`
 - `CrowdStrike Falcon alerts query failed (HTTP 403)`: the token was accepted, but the API client has no **Alerts → Read** scope. Turn it on for the client under **API clients and keys**, and save. It applies to the next token, so test again after a minute.
 - `CrowdStrike Falcon alerts query failed (HTTP 401)`: the Alerts API refused the token, which almost always means **Falcon cloud** is not the cloud that issued the client.
-- `CrowdStrike Falcon alerts query failed (HTTP 429)` or `CrowdStrike Falcon alerts fetch failed (HTTP 429)`: Falcon is rate limiting this API client. OneUptime's HTTP client keeps no response headers on an error, so the message usually ends with `the X-RateLimit-RetryAfter header was not available` rather than quoting it. Scheduled polls try again on their own. If it keeps happening, give OneUptime an API client of its own, rather than one shared with other tools.
+- `CrowdStrike Falcon alerts query failed (HTTP 429)` or `CrowdStrike Falcon alerts fetch failed (HTTP 429)`: Falcon is rate limiting this API client. The message ends with `X-RateLimit-RetryAfter: ...`, the time in seconds since 1970 from which Falcon takes requests again, or says that the header was not available. Scheduled polls try again on their own. If it keeps happening, give OneUptime an API client of its own, rather than one shared with other tools.
 - `CrowdStrike Falcon alerts query failed (HTTP 400)`: Falcon refused the query. The connection sends a fixed FQL filter on `created_timestamp`, so copy the report and send it to OneUptime support.
 - `CrowdStrike Falcon alerts query returned ...` or `CrowdStrike Falcon alerts fetch returned ...`: Falcon answered `200`, with a body that is not JSON, or not in a shape the connection knows. This is reported rather than taken as an empty window, so the cursor never moves past alerts nobody read.
 - `CrowdStrike Falcon alerts fetch failed (HTTP ...)`: the alerts were listed, but fetching them failed, for the same reasons as the query. A `403` here means the scope was removed between the two calls.
@@ -175,7 +175,7 @@ The connection's **Last Error**, and every failed check, keep the complete error
 :::
 
 :::details Last Error names an unknown cloud
-`CrowdStrike Falcon cloud "..." is not one of us-1, us-2, eu-1, us-gov-1` means the saved cloud is not one the connection knows. Edit the connection, and pick a cloud from the list.
+`Falcon cloud must be one of: us-1, us-2, eu-1, us-gov-1.` means the saved cloud is not one the connection knows. Edit the connection, and pick a cloud from the list.
 :::
 
 :::details A run is Partial

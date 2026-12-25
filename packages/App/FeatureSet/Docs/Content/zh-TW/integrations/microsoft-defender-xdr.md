@@ -186,7 +186,7 @@ Stopped after 20 alerts requests (the per-run request limit) before reading the 
 - `Microsoft Defender XDR alerts request failed (HTTP ...)`：Graph 拒絕列出警示。訊息會指出 Graph 的錯誤代碼，並給出一條提示：
   - `403` (`Authorization_RequestDenied`)：缺少 `SecurityAlert.Read.All` 或它的管理員同意，或者租用戶沒有 Defender XDR 授權。同意需要幾分鐘才能生效。
   - 權杖頒發後出現 `401` (`InvalidAuthenticationToken`)：通常是 **雲端** 與租用戶不符合。
-  - `429` (`TooManyRequests`)：Graph 正在對應用程式節流，下一次輪詢會再次讀取同一個時間窗。訊息無法引用 Graph 的 `Retry-After`，因為 OneUptime 的 HTTP 用戶端在出錯時不保留回應頭。如果反覆出現，請調大 **輪詢間隔（分鐘）**。
+  - `429` (`TooManyRequests`)：Graph 正在對應用程式節流，下一次輪詢會再次讀取同一個時間窗。如果 Graph 說明了要等待多久，訊息中也會寫明：`it asked to retry after ... seconds`。如果反覆出現，請調大 **輪詢間隔（分鐘）**。
   - `5xx`：Graph 一側的問題。下一次輪詢會重試。
   - `400`：Graph 不肯執行查詢，而查詢是由 OneUptime 建置的，與你的設定無關。請複製訊息提供給 OneUptime 支援人員。
 - `Microsoft Defender XDR alerts request returned ...`：Graph 傳回了 `200`，但連接器無法使用其內容：內文不是 JSON、沒有 `value` 清單，或者 `@odata.nextLink` 不是指向你所在雲端的 Graph 主機的 `https://` 連結。這樣的連結會被拒絕，所以權杖永遠不會被髮送到其他地方。這種情況會被報告出來，而不是被當作空時間窗，所以游標永遠不會越過沒人讀過的警示。

@@ -182,9 +182,9 @@ AWS درخواست را رد کرد. پیام کد خطای AWS را نقل می
 - `HTTP 400`: Security Hub پرس‌وجو را رد کرد، که OneUptime آن را می‌سازد، نه تنظیمات شما. پیام را برای پشتیبانی OneUptime بفرستید.
 :::
 
-:::details Last Error می‌گوید `returned`، `timed out` یا `Could not reach data source`
+:::details Last Error می‌گوید `returned` یا `did not complete`
 - `returned a non-JSON body` یا `returned an unrecognized response shape`: چیزی جز Security Hub پاسخ داد، مانند صفحهٔ ورود یک پراکسی یا دروازه‌ای که پاسخ‌ها را بازنویسی می‌کند. این گزارش می‌شود به جای اینکه یک پنجرهٔ خالی به حساب آید، پس نشانگر هرگز از یافته‌هایی که کسی نخوانده جلوتر نمی‌رود.
-- `timed out after 60 seconds with no response`، یا `failed: Could not reach data source`: درخواست هیچ پاسخی نگرفت. نقطه‌های پایانی Security Hub عمومی‌اند، پس DNS، دیوارهای آتش و پراکسی‌های میان برنامه و کارگرهای OneUptime و `securityhub.<region>.amazonaws.com` را بررسی کنید.
+- `did not complete`: درخواست هیچ پاسخی نگرفت: پایان زمان، نامی که به نشانی تبدیل نمی‌شود، گواهی‌ای که OneUptime به آن اعتماد ندارد، یا نشانی ردشده. نقطه‌های پایانی Security Hub عمومی‌اند، پس DNS، دیوارهای آتش و پراکسی‌های میان برنامه و کارگرهای OneUptime و `securityhub.<region>.amazonaws.com` را بررسی کنید.
 :::
 
 :::details Last Polled برابر Never است و Last Error خالی است

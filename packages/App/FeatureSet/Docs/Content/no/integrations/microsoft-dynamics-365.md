@@ -102,7 +102,7 @@ Malene for varsler gjør den samme jobben for varsler. Det er én færre, fordi 
 | Resolve the alert when its Dynamics 365 case is resolved | Løser varselet når den koblede saken er løst. | De fem Dynamics 365-innstillingene, og en flyt eller webhook for statusendringer på saker |
 | Add Dynamics 365 case notes to the alert as private notes | Kopierer hvert notat en agent legger til på en koblet sak, over på varselet som et privat notat. | De fem Dynamics 365-innstillingene, og en flyt eller webhook for nye notater |
 
-Ingen av malene OneUptime → Dynamics 365 sender en hendelse merket som **Privat hendelse**, eller et varsel merket som **Privat varsel**, til Dynamics 365: verken posten, tilstanden eller notatene, med mindre du slår det på. Se [Endre hva en mal gjør](#endre-hva-en-mal-gjør).
+Ingen av malene OneUptime → Dynamics 365 sender en hendelse merket som **Privat hendelse**, eller et varsel merket som **Privat varsel**, til Dynamics 365: verken posten, tilstanden eller notatene. Se [Begrensninger](#begrensninger).
 
 **Monitorer utløser varsler av seg selv, og det kan bli mange.** **Create a Dynamics 365 case when an alert is created** oppretter en sak for hvert eneste ett. Med mindre hvert varsel fortjener en sak, setter du en **Hvis / Ellers**-blokk mellom triggeren og resten av arbeidsflyten, for eksempel på `{{local.components.alert-on-create-1.returnValues.model.alertSeverity.name}}`, og kobler bare **Ja**-siden videre.
 
@@ -185,7 +185,7 @@ Før du stoler på noen av dem:
 Hver kjørings **Trinn** sier hva malen gjorde, så åpne kjøringen i **Kjøringer** og se hvordan den endte:
 
 - **Utført**: den gjorde jobben sin, og det siste trinnet nevner saken, hendelsen eller varselet.
-- **Utført**, med trinnet **Sjekk med JavaScript** på **Nei**: den hoppet over hendelsen med vilje, og trinnet sier hvorfor: saken er ikke koblet til en post av dette slaget, notatet kom fra den andre siden, posten er privat, eller den nye tilstanden lukker ikke saken.
+- **Utført**, med trinnet **Sjekk med JavaScript** på **Nei**: den hoppet over hendelsen med vilje, og trinnet sier hvorfor: saken er ikke koblet til en post av dette slaget, notatet kom fra den andre siden, eller den nye tilstanden lukker ikke saken.
 - **Feil**: et trinn mislyktes, og oppføringen under **Trinn** sier hvorfor. Ved et Dynamics 365-kall inneholder den svaret fra Dynamics 365.
 - **Feil** ved `link-case-1`: en mal som oppretter en post fra en sak, opprettet den, men Dynamics 365 godtok ikke koblingen, så de andre malene kan ikke finne den ennå. Skriv koblingen inn i sakens kolonne for hånd.
 
@@ -226,7 +226,6 @@ Behold markørene når du redigerer malene. De er konstantene `FROM_ONEUPTIME` o
 
 | Konstant | Mal og blokk | Hva den styrer |
 | --- | --- | --- |
-| `SYNC_PRIVATE_INCIDENTS`, `SYNC_PRIVATE_ALERTS` | Hver mal OneUptime → Dynamics 365 — `prepare-case-1`, `plan-case-1`, `build-note-1` | `false` holder private poster utenfor Dynamics 365: det opprettes ingen sak for dem, saken deres endres ikke, og notatene deres legges ikke til. Sett den til `true` i hver mal som skal sende dem. |
 | `SEVERITY_TO_PRIORITY`, `DEFAULT_PRIORITY` | Opprett en Dynamics 365-sak — `prepare-case-1` | Prosjektets alvorlighetsgrader fordeles over saksprioritetene etter rekkefølge: den høyeste oppretter en High-sak (`1`), den laveste en Low-sak (`3`), og de imellom Normal-saker (`2`). Angi en alvorlighetsgrad etter navn, med små bokstaver, for å velge prioriteten selv, f.eks. `{ 'major incident': 1 }`. `DEFAULT_PRIORITY` (`2`) gjelder for en alvorlighetsgrad prosjektets liste ikke har, eller et prosjekt med bare én. |
 | `CASE_ORIGIN`, `CASE_TYPE` | Opprett en Dynamics 365-sak — `prepare-case-1` | Den nye sakens `caseorigincode` (`3`, Web) og `casetypecode` (`2`, Problem). For å sette en annen kolonne legger du den til i `CASE` i samme skript, under det logiske navnet. |
 | `MAX_TITLE_LENGTH`, `MAX_DESCRIPTION_LENGTH` | Opprett en Dynamics 365-sak — `prepare-case-1` | Tabellen Cases egne grenser, 200 og 2000 tegn. Beskrivelsen beholder lenken tilbake til OneUptime uansett hvor mye som kuttes. Øk dem hvis tabellen Case tillater mer. |
@@ -248,7 +247,7 @@ Tilstands- og statusnavn som brukes som nøkler, må staves nøyaktig slik de he
 - **Poster og saker går aldri bakover.** Å gjenåpne en sak endrer ingenting i OneUptime, og en løst post gjenåpnes aldri. En sak som allerede er løst eller kansellert, gjenåpnes aldri for å bli lukket igjen.
 - **Notater og beskrivelser er ren tekst.** Et notat skrevet i Dynamics 365s redigeringsprogram for formatert tekst kommer inn i OneUptime som teksten det viser, og det samme gjør en saksbeskrivelse som er skrevet i redigeringsprogrammet eller hentet fra en e-post: avsnitt og linjeskift beholdes, mens formatering, bilder og e-postens egne stiler forsvinner. Et OneUptime-notat kommer frem i Dynamics 365 som rå tegn, Markdown og alt. Tekst fra Dynamics 365 — en sakens tittel og beskrivelse, et notat, navnene på statuser, prioriteter, kunder og personer — leses nøyaktig slik den ble skrevet: et bilde, en lenke, HTML, et diagram eller en chatomtale som `<!channel>` skrevet i den, vises som tegnene sine og gjør ingenting, fordi en usynlig word joiner settes etter tegnet som ville startet det. En kopi av teksten beholder word joineren. En arbeidsflyt beholder skriptene den ble opprettet med, så en arbeidsflyt opprettet fra en eldre versjon av en mal skriver tekst slik den versjonen gjorde: opprett den på nytt fra malen for å få dette. Vedlegg blir i Dynamics 365; notatet i OneUptime nevner filen.
 - **Redigerte notater kopieres ikke**, bare nye, med mindre du legger til `'Update'` i `MESSAGES`.
-- **Private hendelser og varsler blir i OneUptime**, men malene Dynamics 365 → OneUptime sjekker ikke dette: notater og statusendringer på en koblet sak når fortsatt en privat post.
+- **Private hendelser og varsler blir i OneUptime.** Ingen arbeidsflyt [starter på en slik post](/docs/workflows/configuration#hva-arbeidsflyttrinn-kan-gjøre), så ingenting av den går til Dynamics 365, og **Kjøringer** viser ingen kjøring for den. Notater og statusendringer på en koblet sak når heller ikke en privat post.
 - **Hver sak får en post.** Med mindre du filtrerer flyten eller setter `ONLY_PRIORITIES`, oppretter malene som oppretter en post fra en sak, en hendelse eller et varsel for hver ny sak de får. I et travelt kundeservicemiljø blir det mange.
 - **Den samme hendelsen kan komme to ganger.** En Dataverse-webhook prøver på nytt én gang når OneUptime svarer `502`, `503` eller `504`. En gjentatt **Create** som kommer etter at den første kjøringen har koblet saken, blir latt være. En som kommer mens den første kjøringen fortsatt pågår, kan opprette en ekstra post.
 

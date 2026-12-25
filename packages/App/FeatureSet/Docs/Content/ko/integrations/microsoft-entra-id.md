@@ -1,6 +1,6 @@
 # Microsoft Entra ID
 
-[Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/)의 로그인, 디렉터리 변경, 위험 탐지를 OneUptime의 보안 이벤트로 가져오고, 원하면 앱이 백그라운드에서 하는 로그인과 [Microsoft 365 감사 로그](https://learn.microsoft.com/en-us/purview/audit-log-activities)의 Exchange, SharePoint, OneDrive, Teams 활동도 가져옵니다. 그곳에서 로그, 트레이스, 메트릭과 나란히 검색하고, 다른 모든 소스와 상관 분석하고, 중요한 것에 대해 온콜을 호출할 수 있습니다. OneUptime은 직접 만든 앱 등록으로 이를 읽으며, 테넌트에서 아무것도 바꾸지 않습니다.
+[Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/)의 로그인, 디렉터리 변경, 위험 탐지를 OneUptime의 보안 이벤트로 가져오고, 원하면 앱이 백그라운드에서 하는 로그인과 [Microsoft 365 감사 로그](https://learn.microsoft.com/en-us/purview/audit-log-activities)의 Exchange, SharePoint, OneDrive, Teams 활동도 가져옵니다. 그곳에서 로그, 트레이스, 메트릭과 나란히 검색하고, 다른 모든 소스와 상관 분석하고, 중요한 것에 대해 온콜을 호출할 수 있습니다. OneUptime은 직접 만든 앱 등록으로 이를 읽으며, [플레이북](/docs/telemetry/security-cases#봉쇄)이 사용자를 정지하고 로그아웃하도록 허용하지 않는 한 테넌트에서 아무것도 바꾸지 않습니다.
 
 :::cards
 - [연결 설정](#연결-설정): 앱 등록, 그 권한, 그리고 연결 양식.
@@ -92,7 +92,7 @@ OneUptime은 1분마다, 폴링 간격이 지난 활성화된 연결을 각각 �
 | `New-InboxRule`이나 `Set-Mailbox` 같은 Exchange cmdlet, Outlook에서 만든 받은 편지함 규칙, 다른 사람 이름으로 보낸 메일 | API Activity (`6003`) | 메일을 전달하면 Medium이며 `microsoft365.forwardsMail`이 `true`로 설정됩니다 |
 | `Add-MailboxPermission` 같은 사서함 권한 부여 | User Access Management (`3005`) | Low |
 | SharePoint 또는 OneDrive에서 공유한 파일 | File Hosting Activity (`6006`) | 게스트나 누구나 열 수 있는 링크와 공유하면 Low이며 `microsoft365.sharedOutside`가 `true`로 설정됩니다 |
-| 추가되거나 제거된 사이트 모음 관리자 | User Access Management (`3005`) | Low |
+| 추가되거나 제거된 사이트 모음 관리자 | User Access Management (`3005`) | 추가되면 Low, 제거되면 Informational |
 | Microsoft Defender for Office 365가 찾은 맬웨어 또는 피싱 메일 | Detection Finding (`2004`) | 맬웨어는 High, 피싱은 Medium |
 | Microsoft 365가 발생시킨 경고 | Detection Finding (`2004`) | 경고 자체의 심각도 |
 | 팀에 추가된 앱, 봇 또는 커넥터 | Application Lifecycle (`6002`) | Low |

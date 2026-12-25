@@ -182,9 +182,9 @@ AWS weigerde het verzoek. De melding citeert de foutcode van AWS, of de eigen wo
 - `HTTP 400`: Security Hub weigerde de query, die OneUptime opbouwt, niet je instellingen. Stuur de melding naar de support van OneUptime.
 :::
 
-:::details Last Error zegt `returned`, `timed out` of `Could not reach data source`
+:::details Last Error zegt `returned` of `did not complete`
 - `returned a non-JSON body` of `returned an unrecognized response shape`: iets anders dan Security Hub antwoordde, zoals de aanmeldpagina van een proxy of een gateway die antwoorden herschrijft. Dit wordt gemeld in plaats van als leeg venster opgevat, zodat de cursor nooit voorbij bevindingen gaat die niemand heeft gelezen.
-- `timed out after 60 seconds with no response`, of `failed: Could not reach data source`: het verzoek kreeg geen antwoord. De endpoints van Security Hub zijn openbaar, dus controleer DNS, firewalls en proxy's tussen de OneUptime-app en -workers en `securityhub.<region>.amazonaws.com`.
+- `did not complete`: het verzoek kreeg geen antwoord: een time-out, een naam die niet wordt omgezet, een certificaat dat OneUptime niet vertrouwt, of een geweigerd adres. De endpoints van Security Hub zijn openbaar, dus controleer DNS, firewalls en proxy's tussen de OneUptime-app en -workers en `securityhub.<region>.amazonaws.com`.
 :::
 
 :::details Last Polled is Never en Last Error is leeg

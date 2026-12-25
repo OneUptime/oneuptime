@@ -359,6 +359,8 @@ flowchart TB
 | Valeur qui signifie rétabli | `resolved` | La valeur exacte qui marque le rétablissement |
 | Incidents max par requête | `100` (par défaut) | Plafond de sécurité, pour qu'un champ à forte cardinalité ne puisse pas ouvrir des incidents sans limite |
 
+**Incidents max par requête** limite le nombre de valeurs lues dans une requête. Quand plus de 50 d'entre elles ont besoin d'un nouvel incident en même temps, les 50 premières reçoivent le leur, et un incident de plus s'ouvre pour les autres : son titre indique pour combien de valeurs il vaut, sa description les nomme, et il se résout quand la dernière d'entre elles est rétablie. Il en va de même pour les alertes.
+
 Le regroupement appartient au critère dans lequel il est activé. Les autres critères du moniteur ne regroupent pas : quand l'un d'eux correspond à une requête, il ouvre son incident et son alerte comme il le ferait sur un moniteur dont aucun critère ne regroupe.
 
 ### Syntaxe des chemins

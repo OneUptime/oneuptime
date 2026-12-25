@@ -53,17 +53,17 @@ flowchart TB
 | [Huntress](/docs/integrations/huntress) | ورودی | برای گزارش‌های حادثه Huntress آنکال را فرا می‌خواند، و با بسته شدن گزارش حادثه را رفع می‌کند. |
 | [Google SecOps](/docs/integrations/google-secops) | هر دو | تشخیص‌ها و شاخص‌های Google SecOps را به رویدادهای امنیتی می‌آورد و آنچه OneUptime پیدا می‌کند را به Google SecOps می‌فرستد. |
 | [Microsoft Sentinel](/docs/integrations/microsoft-sentinel) | هر دو | حادثه‌های Microsoft Sentinel را به رویدادهای امنیتی می‌آورد و آنچه OneUptime پیدا می‌کند را به Microsoft Sentinel می‌فرستد. |
-| [Microsoft Defender XDR](/docs/integrations/microsoft-defender-xdr) | ورودی | هشدارهای Microsoft Defender XDR را به رویدادهای امنیتی می‌آورد. |
-| [CrowdStrike Falcon](/docs/integrations/crowdstrike-falcon) | ورودی | هشدارهای CrowdStrike Falcon را به رویدادهای امنیتی می‌آورد. |
+| [Microsoft Defender XDR](/docs/integrations/microsoft-defender-xdr) | هر دو | هشدارهای Microsoft Defender XDR را به رویدادهای امنیتی می‌آورد و دامنه‌ها، نشانی‌ها و فایل‌های فهرست مسدودسازی شما را در Defender مسدود می‌کند. |
+| [CrowdStrike Falcon](/docs/integrations/crowdstrike-falcon) | هر دو | هشدارهای CrowdStrike Falcon را به رویدادهای امنیتی می‌آورد و فایل‌های فهرست مسدودسازی شما را در CrowdStrike مسدود می‌کند. |
 | [Splunk Enterprise Security](/docs/integrations/splunk) | هر دو | رویدادهای قابل توجه (notable event) Splunk را به رویدادهای امنیتی می‌آورد و آنچه OneUptime پیدا می‌کند را به Splunk می‌فرستد. |
 | [Elastic Security](/docs/integrations/elastic-security) | هر دو | هشدارهای تشخیص Elastic Security را به رویدادهای امنیتی می‌آورد و آنچه OneUptime پیدا می‌کند را به Elastic Security می‌فرستد. |
 | [AWS Security Hub](/docs/integrations/aws-security-hub) | ورودی | یافته‌های AWS Security Hub را به رویدادهای امنیتی می‌آورد. |
-| [Okta System Log](/docs/integrations/okta) | ورودی | ورودهای Okta، تغییرات حساب و تشخیص تهدیدها را به رویدادهای امنیتی می‌آورد. |
-| [Microsoft Entra ID](/docs/integrations/microsoft-entra-id) | ورودی | ورودها و تغییرات دایرکتوری Microsoft Entra ID و لاگ ممیزی Microsoft 365 را به رویدادهای امنیتی می‌آورد. |
-| [Google Workspace](/docs/integrations/google-workspace) | ورودی | ورودها، تغییرات مدیران و تشخیص‌های خود Google در Google Workspace را به رویدادهای امنیتی می‌آورد. |
-| [Cloudflare](/docs/integrations/cloudflare) | ورودی | آنچه فایروال Cloudflare مسدود کرد، به چالش کشید و ثبت کرد را، کنار آنچه به برنامهٔ شما رسید، به رویدادهای امنیتی می‌آورد. |
-| [CrowdSec](/docs/integrations/crowdsec) | ورودی | هشدارهای CrowdSec را به رویدادهای امنیتی می‌آورد و نشانی‌هایی را که مسدود می‌کنید در CrowdSec ممنوع می‌کند. |
-| [NeuVector](/docs/integrations/neuvector) | ورودی | هشدارهای زمان اجرای کانتینر و گزارش‌های اسکن CVE در NeuVector را به رویدادهای امنیتی می‌آورد و کانتینرهای آلوده را از طریق پلی‌بوک‌ها قرنطینه می‌کند. |
+| [Okta System Log](/docs/integrations/okta) | هر دو | ورودهای Okta، تغییرات حساب و تشخیص تهدیدها را به رویدادهای امنیتی می‌آورد و کاربران را از طریق پلی‌بوک‌ها در Okta تعلیق می‌کند. |
+| [Microsoft Entra ID](/docs/integrations/microsoft-entra-id) | هر دو | ورودها و تغییرات دایرکتوری Microsoft Entra ID و لاگ ممیزی Microsoft 365 را به رویدادهای امنیتی می‌آورد و کاربران را از طریق پلی‌بوک‌ها در Microsoft Entra ID تعلیق می‌کند. |
+| [Google Workspace](/docs/integrations/google-workspace) | هر دو | ورودها، تغییرات مدیران و تشخیص‌های خود Google در Google Workspace را به رویدادهای امنیتی می‌آورد و کاربران را از طریق پلی‌بوک‌ها در Google Workspace تعلیق می‌کند. |
+| [Cloudflare](/docs/integrations/cloudflare) | هر دو | آنچه فایروال Cloudflare مسدود کرد، به چالش کشید و ثبت کرد را، کنار آنچه به برنامهٔ شما رسید، به رویدادهای امنیتی می‌آورد و نشانی‌های فهرست مسدودسازی شما را در Cloudflare مسدود می‌کند. |
+| [CrowdSec](/docs/integrations/crowdsec) | هر دو | هشدارهای CrowdSec را به رویدادهای امنیتی می‌آورد و نشانی‌هایی را که مسدود می‌کنید در CrowdSec ممنوع می‌کند. |
+| [NeuVector](/docs/integrations/neuvector) | هر دو | هشدارهای زمان اجرای کانتینر و گزارش‌های اسکن CVE در NeuVector را به رویدادهای امنیتی می‌آورد و کانتینرهای آلوده را از طریق پلی‌بوک‌ها قرنطینه می‌کند. |
 
 ### تیکت و مدیریت خدمات فناوری اطلاعات
 

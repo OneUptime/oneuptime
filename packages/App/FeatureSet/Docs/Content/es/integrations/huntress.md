@@ -114,7 +114,7 @@ El disparador se abre en Huntress: su URL, una marca junto a cada paso de config
 
 | Valor | Qué contiene |
 | --- | --- |
-| **Evento** | `created`, `comment-added` o `closed`. Un informe ya cerrado o descartado es `closed`, sea cual sea el evento que lo trajo. |
+| **Evento** | `created`, `comment-added` o `closed`. Un comentario es `comment-added`, sea cual sea el estado del informe. Cualquier otro evento de un informe ya cerrado o descartado es `closed`. |
 | **ID del informe** | El número del informe en Huntress. |
 | **Gravedad** | `critical`, `high` o `low`. |
 | **Estado** | El estado del informe en Huntress, como `sent`, `closed` o `dismissed`. |

@@ -359,6 +359,8 @@ flowchart TB
 | Value that means recovered         | `resolved`                               | The exact value that marks recovery                                    |
 | Max incidents per request          | `100` (default)                          | Safety cap so a high-cardinality field cannot open unbounded incidents |
 
+**Max incidents per request** limits how many values of one request are read. When more than 50 of them need a new incident at once, the first 50 get their own, and one more incident opens for the rest: its title says how many values it stands for, its description names them, and it resolves when the last of them has recovered. Alerts work the same way.
+
 Grouping belongs to the criteria it is turned on in. The monitor's other criteria do not group: when one of them matches a request, it opens its incident and alert as it would on a monitor where no criteria groups.
 
 ### Path syntax

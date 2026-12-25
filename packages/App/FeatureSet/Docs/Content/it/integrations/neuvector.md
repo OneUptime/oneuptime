@@ -121,7 +121,7 @@ Comportamenti di sicurezza importanti:
 | La quarantena segnala che il workload non può essere messo in quarantena | I pod in rete host (`hostNetwork: true`) e i container di sistema di NeuVector stesso hanno `cap_quarantine: false` in NeuVector e non possono essere messi in quarantena. |
 
 :::details NeuVector invia i suoi avvisi, ma nessuno viene salvato
-Ciò che NeuVector invia viene salvato dai worker in background: su un'installazione self-hosted con `DISABLE_QUEUE_WORKERS=true` sull'app e senza un deployment separato dei worker, gli avvisi vengono accolti e mai salvati. **Testa la connessione** lo mostra come un controllo **Background workers** fallito. Impostalo su `false`, oppure esegui il deployment dei worker (Helm: `worker.enabled: true`).
+OneUptime salva ciò che NeuVector invia all'interno della stessa richiesta che lo porta, che ci siano o no worker in background: nulla viene salvato dopo. Quando non riesce a salvare un avviso, risponde `503` con `Retry-After`, e **Testa la connessione** mostra un controllo **Security event storage** fallito. Su un'installazione self-hosted, controlla che ClickHouse sia in esecuzione e che l'app possa raggiungerlo.
 :::
 
 ## Prossimi passi

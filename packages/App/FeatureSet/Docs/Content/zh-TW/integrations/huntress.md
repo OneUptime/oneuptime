@@ -114,7 +114,7 @@ Huntress 會給每份事件報告三種嚴重性之一。觸發器的 **事件�
 
 | 值 | 內容 |
 | --- | --- |
-| **事件** | `created`、`comment-added` 或 `closed`。已經關閉或駁回的報告，無論由哪個事件帶來，都是 `closed`。 |
+| **事件** | `created`、`comment-added` 或 `closed`。無論報告處於什麼狀態，評論都是 `comment-added`。已經關閉或駁回的報告的其他事件都是 `closed`。 |
 | **報告 ID** | 報告在 Huntress 中的編號。 |
 | **嚴重程度** | `critical`、`high` 或 `low`。 |
 | **狀態** | 報告在 Huntress 中的狀態，例如 `sent`、`closed` 或 `dismissed`。 |

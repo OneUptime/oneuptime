@@ -114,7 +114,7 @@ Huntress 会给每份事件报告三种严重性之一。触发器的 **事件�
 
 | 值 | 内容 |
 | --- | --- |
-| **事件** | `created`、`comment-added` 或 `closed`。已经关闭或驳回的报告，无论由哪个事件带来，都是 `closed`。 |
+| **事件** | `created`、`comment-added` 或 `closed`。无论报告处于什么状态，评论都是 `comment-added`。已经关闭或驳回的报告的其他事件都是 `closed`。 |
 | **报告 ID** | 报告在 Huntress 中的编号。 |
 | **严重程度** | `critical`、`high` 或 `low`。 |
 | **状态** | 报告在 Huntress 中的状态，例如 `sent`、`closed` 或 `dismissed`。 |

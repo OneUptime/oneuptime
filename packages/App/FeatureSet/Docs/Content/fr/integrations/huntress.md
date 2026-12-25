@@ -114,7 +114,7 @@ Le déclencheur s'ouvre sur Huntress : son URL, une coche à côté de chaque é
 
 | Valeur | Ce qu'elle contient |
 | --- | --- |
-| **Événement** | `created`, `comment-added` ou `closed`. Un rapport déjà clos ou rejeté est `closed`, quel que soit l'événement qui l'a apporté. |
+| **Événement** | `created`, `comment-added` ou `closed`. Un commentaire est `comment-added`, quel que soit le statut du rapport. Tout autre événement d'un rapport déjà clos ou rejeté est `closed`. |
 | **ID du rapport** | Le numéro du rapport dans Huntress. |
 | **Gravité** | `critical`, `high` ou `low`. |
 | **Statut** | Le statut du rapport dans Huntress, comme `sent`, `closed` ou `dismissed`. |
