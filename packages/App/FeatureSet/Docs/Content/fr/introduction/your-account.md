@@ -77,7 +77,7 @@ Dépliez **Sécurité** dans le menu latéral de **Profil utilisateur**. La sect
 3. Cliquez sur **Mettre à jour le mot de passe**.
 :::
 
-Un nouveau mot de passe déconnecte tous les appareils de votre compte, et tout lien de réinitialisation ou de connexion déjà envoyé cesse de fonctionner.
+Un nouveau mot de passe déconnecte tous les appareils de votre compte, et tout lien de réinitialisation ou de connexion déjà envoyé cesse de fonctionner. Il annule aussi un changement d'adresse dont le lien n'a pas encore été ouvert : si ce changement venait de vous, refaites-le.
 
 Toutes les pages qui définissent un mot de passe demandent la même chose : l'inscription, le lien de réinitialisation de **Mot de passe oublié ?**, cette page et **Définir le mot de passe** d'un administrateur du serveur. Un mot de passe défini avant cette règle continue de fonctionner jusqu'à ce que vous le changiez.
 

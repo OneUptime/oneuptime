@@ -221,8 +221,8 @@ pub(crate) async fn clear_people(
     Ok(people_cleared)
 }
 
-/// Forgets everything `user` saved, ends their non-SSO sessions explicitly,
-/// and clears their wrong second-step codes with it.
+/// Forgets everything `user` saved, and with it a change of their address that waits for its
+/// link, ends their non-SSO sessions explicitly, and clears their wrong second-step codes.
 async fn forget_saved_settings(
     state: &CoreDomainState,
     mut user: UserRecord,
@@ -230,6 +230,7 @@ async fn forget_saved_settings(
     let user_id = user.id.to_ascii_lowercase();
     let cleared = saved_settings_of(&user, state.now_ms());
     clear_saved_settings(&mut user);
+    state.store.end_waiting_email_change(&user_id).await?;
     state.store.upsert_user(user).await?;
     let sessions_ended = state.store.end_user_sessions_without_sso(&user_id).await?;
     clear_two_factor_wrong_codes(state, &user_id).await;

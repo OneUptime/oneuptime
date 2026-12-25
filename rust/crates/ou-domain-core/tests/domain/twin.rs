@@ -1537,6 +1537,13 @@ impl UserStore for TwinStore {
         seed_sessions(pg.pool(), &id, sessions).await
     }
 
+    async fn end_waiting_email_change(&self, user_id: &str) -> Result<(), DomainError> {
+        match self.pg().await? {
+            Some(pg) => pg.end_waiting_email_change(user_id).await,
+            None => self.memory.end_waiting_email_change(user_id).await,
+        }
+    }
+
     async fn find_totp_authenticator(
         &self,
         authenticator_id: &str,

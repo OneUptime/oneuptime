@@ -147,6 +147,9 @@ impl IdentityStore for InMemoryIdentityStore {
                 magic_link_expires_at,
             );
         }
+        if read.password_hash != changed.password_hash {
+            inner.pending_email_changes.remove(&read.id);
+        }
         Ok(())
     }
 
