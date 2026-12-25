@@ -10,6 +10,7 @@ pub mod bridge_18x;
 pub(crate) mod bridge_custom;
 pub mod create_scope;
 pub mod creator_owner;
+mod criteria_switch;
 pub mod data_check_health;
 pub mod data_store_kinds;
 pub mod disk_full_writes;
@@ -130,6 +131,7 @@ pub use schema_migrations::{
 };
 pub use sql_script::split_statements;
 
+pub use criteria_switch::reminder_rule_is_on_sql;
 pub use metadata::{
     find_column, find_link_table_relation, find_relation, find_table, has_markdown_columns,
     is_count_by_group_column, is_excluded_for_read, is_owner_only_column, is_parent_read_optional,

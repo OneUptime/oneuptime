@@ -58,6 +58,7 @@ mod reaction_notes_pg;
 mod readiness_pg;
 mod record_access_and_owner_rule_preview_pg;
 mod record_channels_hooks_pg;
+mod reminder_rule_switch_pg;
 mod rule_patterns_pg;
 mod schedule_and_escalation;
 mod schedule_handoff_pg;
