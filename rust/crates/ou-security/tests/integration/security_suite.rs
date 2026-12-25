@@ -2919,6 +2919,28 @@ async fn security_edge_cases_boost_coverage() -> Result<(), Box<dyn std::error::
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+/// How many files a form takes, and in how long, is set by two settings, which are read by the names
+/// they had before as well (#17080).
+#[test]
+fn the_files_a_form_takes_in_a_while_are_set_by_name_and_by_older_name() {
+    let limit = |settings: &[(String, &str)]| {
+        let settings = settings.iter().map(|(name, value)| (name.as_str(), *value));
+        let config = FormRateLimitConfig::from_env(&EnvSource::from_pairs(settings));
+        (config.file_limit_bytes, config.file_window_seconds)
+    };
+    let amount =
+        |form: &str| format!("{form}_SUBMIT_FILE_RATE_LIMIT_MEGABYTES_PER_FORM_PER_WINDOW");
+    let window = |form: &str| format!("{form}_SUBMIT_FILE_RATE_LIMIT_WINDOW_SECONDS");
+
+    assert_eq!(limit(&[]), (200 << 20, 3600));
+    for form in ["FORM", "INCIDENT_FORM"] {
+        assert_eq!(limit(&[(amount(form), "50")]), (50 << 20, 3600), "{form}");
+        assert_eq!(limit(&[(window(form), "600")]), (200 << 20, 600), "{form}");
+    }
+    let both = [(amount("INCIDENT_FORM"), "70"), (amount("FORM"), "50")];
+    assert_eq!(limit(&both), (50 << 20, 3600));
+}
+
 fn gzip_limit(bytes: usize) -> RequestBodyLimit {
     RequestBodyLimit {
         bytes,
