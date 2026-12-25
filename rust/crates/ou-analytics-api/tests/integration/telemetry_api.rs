@@ -1,6 +1,6 @@
 use crate::common::{
-    ndjson, owner_headers, send_json, send_json_with_headers, HeaderCallers, MockClickHouse,
-    TEST_TENANT_ID,
+    inlined_statement, ndjson, owner_headers, send_json, send_json_with_headers, HeaderCallers,
+    MockClickHouse, TEST_TENANT_ID,
 };
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
@@ -209,7 +209,7 @@ async fn telemetry_api_all_routes_succeed_with_parameterized_clickhouse_queries(
         ),
         (
             "/telemetry/logs/drop-filter-estimate",
-            json!({"startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z", "severityText": "DEBUG", "bodyContains": "health"}),
+            json!({"startTime": "2026-05-01T10:00:00Z", "endTime": "2026-05-01T11:00:00Z", "severityText": "DEBUG", "bodyContains": "health", "filterQuery": "body LIKE 'ready'"}),
         ),
         (
             "/telemetry/logs/monitor-preview",
@@ -892,11 +892,16 @@ async fn telemetry_reads_take_what_their_bodies_and_rows_hold(
 
     // An answer of no rows reads as zeros (matching Node's exact response shapes).
     mock.set_responder(|_| (200, String::new()));
-    let (st, drop_est) = read(&router, "/telemetry/logs/drop-filter-estimate", json!({})).await?;
+    let (st, drop_est) = read(
+        &router,
+        "/telemetry/logs/drop-filter-estimate",
+        json!({"filterQuery": "severityText = 'Debug'"}),
+    )
+    .await?;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(drop_est["totalLogs"], json!(0));
     assert_eq!(drop_est["matchingLogs"], json!(0));
-    assert_eq!(drop_est["estimatedReductionPercent"], json!(0.0));
+    assert_eq!(drop_est["estimatedReductionPercent"], json!(0));
 
     let (st_missing_svc, _) = read(&router, "/telemetry/traces/health", json!({})).await?;
     assert_eq!(st_missing_svc, StatusCode::BAD_REQUEST);
@@ -3158,7 +3163,8 @@ async fn mutable_metrics_drop_filter_replay_chunks_and_pa_retention_cover_all_br
     .await?;
     assert_eq!(st_mf, StatusCode::OK);
 
-    // 2. Logs drop-filter-estimate covering EVERY filterQuery operator & column alias
+    // 2. A drop filter written with operators ingest does not know takes nothing there, and is
+    // counted as nothing here.
     let (st_df, body_df) = send_json(
         &router,
         Method::POST,
@@ -3172,6 +3178,14 @@ async fn mutable_metrics_drop_filter_replay_chunks_and_pa_retention_cover_all_br
     )
     .await?;
     assert_eq!(st_df, StatusCode::OK, "drop-filter: {body_df}");
+    let asked = mock.requests.lock().clone();
+    let matching: Vec<String> = asked
+        .iter()
+        .map(|request| inlined_statement(request))
+        .filter(|statement| statement.contains("AS matchingLogs"))
+        .collect();
+    assert_eq!(matching.len(), 1, "{asked:?}");
+    assert!(matching[0].contains(" AND 0"), "{matching:?}");
 
     // 3. Session replay chunks with oversized payload triggering omitted-chunks header + multi-app 400 + 404
     let huge_chunk = "x".repeat(5 * 1024 * 1024);
