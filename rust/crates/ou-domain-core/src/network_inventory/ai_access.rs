@@ -161,13 +161,34 @@ struct TestCommandOutcome {
     access_error: Option<String>,
 }
 
+/// The cluster a kubectl test is for.
+struct TestedCluster {
+    id: Uuid,
+    identifier: Option<String>,
+}
+
+impl TestedCluster {
+    /// What a kubectl job carries (`RunnerJobService.enqueueAiKubectlCommand`). The cluster's
+    /// agent, or the Runner in it, runs the words in `args`, and only for the cluster it is in.
+    fn kubectl_payload(&self, command: &str) -> Value {
+        let (_, args) = split_command_argv(command);
+        json!({
+            "args": args,
+            "displayCommand": command,
+            "tier": "Read",
+            "kubernetesClusterId": self.id,
+            "clusterIdentifier": self.identifier,
+        })
+    }
+}
+
 enum EnqueueTarget {
     K8sAiAgent {
-        cluster_id: Uuid,
+        cluster: TestedCluster,
         agent_id: Uuid,
     },
     K8sLegacyRunner {
-        cluster_id: Uuid,
+        cluster: TestedCluster,
         runner_id: Uuid,
     },
     ResourceAiAgent {
@@ -203,17 +224,10 @@ async fn enqueue_and_wait_test_job(
         res_id,
         wake_scope,
     ) = match target {
-        EnqueueTarget::K8sAiAgent {
-            cluster_id,
-            agent_id,
-        } => (
+        EnqueueTarget::K8sAiAgent { cluster, agent_id } => (
             "Kubectl",
-            json!({
-                "command": command,
-                "displayCommand": command,
-                "tier": "Read",
-            }),
-            Some(*cluster_id),
+            cluster.kubectl_payload(command),
+            Some(cluster.id),
             None,
             Some(*agent_id),
             None,
@@ -221,17 +235,10 @@ async fn enqueue_and_wait_test_job(
             None,
             format!("k8s-agent:{agent_id}"),
         ),
-        EnqueueTarget::K8sLegacyRunner {
-            cluster_id,
-            runner_id,
-        } => (
+        EnqueueTarget::K8sLegacyRunner { cluster, runner_id } => (
             "Kubectl",
-            json!({
-                "command": command,
-                "displayCommand": command,
-                "tier": "Read",
-            }),
-            Some(*cluster_id),
+            cluster.kubectl_payload(command),
+            Some(cluster.id),
             Some(*runner_id),
             None,
             None,
@@ -913,6 +920,10 @@ async fn run_k8s_access_test_reserved(
             .await?
             .ok_or_else(|| DomainError::NotFound("Kubernetes cluster not found.".to_string()))?;
 
+    let cluster = TestedCluster {
+        id: cluster_id,
+        identifier: status.cluster_identifier.clone(),
+    };
     let (enqueue_target, target_label) = match (&status.transport_gap, &status.target) {
         (Some((title, next)), _) => {
             return Ok(json!({
@@ -930,7 +941,7 @@ async fn run_k8s_access_test_reserved(
             },
         ) => (
             EnqueueTarget::K8sAiAgent {
-                cluster_id,
+                cluster,
                 agent_id: *id,
             },
             "the Kubernetes AI agent".to_string(),
@@ -944,7 +955,7 @@ async fn run_k8s_access_test_reserved(
             },
         ) => (
             EnqueueTarget::K8sLegacyRunner {
-                cluster_id,
+                cluster,
                 runner_id: *id,
             },
             format!("Runner \"{name}\""),
