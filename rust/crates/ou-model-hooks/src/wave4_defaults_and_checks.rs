@@ -58,10 +58,10 @@ pub use network_device_role::NETWORK_DEVICE_ROLE_ICONS;
 use on_call_rule::{OnCallRuleHooks, OnCallRuleKind};
 use user_notification_rule::UserNotificationRuleHooks;
 #[cfg(test)]
-use validations_and_guards::{validate_totp_secret_value, BlockedEmailDomains};
+use validations_and_guards::validate_totp_secret_value;
 use validations_and_guards::{
-    CodeRepositoryHooks, MonitorSecretTotpHooks, MonitorStepLimitHooks, MonitorTestHooks,
-    ReminderRuleChecks, TeamBuiltInProtectionHooks, TeamOwnerBuiltInGuardHooks,
+    BlockedEmailDomains, CodeRepositoryHooks, MonitorSecretTotpHooks, MonitorStepLimitHooks,
+    MonitorTestHooks, ReminderRuleChecks, TeamBuiltInProtectionHooks, TeamOwnerBuiltInGuardHooks,
     UserEmailChangeHooks, UserNotificationSettingHooks,
 };
 pub(crate) use validations_and_guards::{PENDING_EMAIL, PENDING_EMAIL_EXPIRES};
@@ -315,7 +315,13 @@ pub fn register_wave4_hooks(
     )?;
     registry.register_additional("TeamOwnerUser", Arc::new(TeamOwnerBuiltInGuardHooks))?;
     registry.register_additional("TeamOwnerTeam", Arc::new(TeamOwnerBuiltInGuardHooks))?;
-    registry.register_additional("User", Arc::new(UserEmailChangeHooks::default()))?;
+    registry.register_additional(
+        "User",
+        Arc::new(UserEmailChangeHooks {
+            cache: deps.cache.clone(),
+            blocked_email_domains: BlockedEmailDomains::default(),
+        }),
+    )?;
     Ok(())
 }
 
@@ -1363,6 +1369,7 @@ mod tests {
             table,
         };
         let hooks = UserEmailChangeHooks {
+            cache: None,
             blocked_email_domains: BlockedEmailDomains::Listed(blocked_domains.map(str::to_string)),
         };
         Ok(hooks.on_before_update(ctx, update_by).await.map(|_| ()))
