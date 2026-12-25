@@ -415,6 +415,50 @@ impl ValkeyCacheBackend {
         Ok(())
     }
 
+    /// Adds `members` to the sorted set at `key`, each with the score before it. Of all members,
+    /// those that score less than `from` go, and the lowest while there are more than `keep`; the
+    /// set expires `ttl` after (`ZADD`, `ZREMRANGEBYSCORE`, `ZREMRANGEBYRANK` and `EXPIRE`, at
+    /// once).
+    pub async fn sorted_add_kept(
+        &self,
+        key: &str,
+        members: &[(i64, String)],
+        from: i64,
+        keep: usize,
+        ttl: Duration,
+    ) -> Result<(), CacheError> {
+        self.may_ask(key)?;
+        let ttl = ttl.as_secs().max(1);
+        let mut arguments = vec![from.to_string(), keep.to_string(), ttl.to_string()];
+        for (score, member) in members {
+            arguments.extend([score.to_string(), member.clone()]);
+        }
+        let _: i64 = self
+            .client
+            .eval(ZADD_KEPT_EXPIRE_LUA, vec![key.to_string()], arguments)
+            .await?;
+        Ok(())
+    }
+
+    /// Takes the members that score `up_to` or less out of the sorted set at `key`, the lowest
+    /// first and `most` at most. Each goes to one caller alone, whoever asks at the same moment.
+    pub async fn sorted_take(
+        &self,
+        key: &str,
+        up_to: i64,
+        most: usize,
+    ) -> Result<Vec<String>, CacheError> {
+        self.may_ask(key)?;
+        Ok(self
+            .client
+            .eval(
+                ZTAKE_LUA,
+                vec![key.to_string()],
+                vec![up_to.to_string(), most.to_string()],
+            )
+            .await?)
+    }
+
     /// Sets `key` to `value` unless it holds one, and its expiry to `ttl`
     /// either way (`SET NX EX`, then `EXPIRE`, at once): when something
     /// began, kept while it goes on.
@@ -858,6 +902,23 @@ pub(crate) const LPUSH_TRIM_EXPIRE_LUA: &str = "redis.call('LPUSH', KEYS[1], ARG
 redis.call('LTRIM', KEYS[1], 0, ARGV[2])
 redis.call('EXPIRE', KEYS[1], ARGV[3])
 return 1";
+
+/// `ZADD KEYS[1] ARGV[i] ARGV[i + 1]` for each second `i >= 4`. Then what scores less than
+/// `ARGV[1]` goes, and the lowest past the `ARGV[2]` highest, and `EXPIRE KEYS[1] ARGV[3]`.
+pub(crate) const ZADD_KEPT_EXPIRE_LUA: &str = "for i = 4, #ARGV, 2 do
+  redis.call('ZADD', KEYS[1], ARGV[i], ARGV[i + 1])
+end
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', '(' .. ARGV[1])
+redis.call('ZREMRANGEBYRANK', KEYS[1], 0, -1 - ARGV[2])
+redis.call('EXPIRE', KEYS[1], ARGV[3])
+return 1";
+
+/// The first `ARGV[2]` members of the sorted set at `KEYS[1]` that score `ARGV[1]` or less, taken
+/// out of it.
+pub(crate) const ZTAKE_LUA: &str =
+    "local taken = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', ARGV[1], 'LIMIT', 0, ARGV[2])
+if #taken > 0 then redis.call('ZREM', KEYS[1], unpack(taken)) end
+return taken";
 
 /// `LRANGE KEYS[1] ARGV[1] ARGV[2]`.
 pub(crate) const LRANGE_LUA: &str = "return redis.call('LRANGE', KEYS[1], ARGV[1], ARGV[2])";

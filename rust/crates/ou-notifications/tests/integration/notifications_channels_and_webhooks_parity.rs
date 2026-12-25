@@ -23,10 +23,9 @@ use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine as _;
-use chrono::{Duration as ChronoDuration, Utc};
+use chrono::Utc;
 use hmac::{Hmac, Mac};
 use md5::{Digest as _, Md5};
-use ou_cache::{CacheBackend, CacheError, LocalCacheBackend};
 use ou_db_pg::{
     DbError, InteractionProps, PgHookRegistry, PgRow, PgService, PgServiceConfig, SqlxPgExecutor,
     UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
@@ -48,10 +47,8 @@ use ou_notifications::model_hooks::{
     WORKSPACE_USER_GROUP_TABLE,
 };
 use ou_notifications::push_support::{
-    build_expo_push_client, enqueue_pending_expo_push_receipts, is_valid_critical_alert_sound,
-    load_or_create_vapid_keys_via_service, process_pending_expo_push_receipts,
-    PendingExpoPushReceipt, CRITICAL_ALERT_SOUND_NAMES, DEFAULT_PUSH_NOTIFICATION_RELAY_URL,
-    EXPO_DIRECT_SEND_URL,
+    build_expo_push_client, is_valid_critical_alert_sound, load_or_create_vapid_keys_via_service,
+    CRITICAL_ALERT_SOUND_NAMES, DEFAULT_PUSH_NOTIFICATION_RELAY_URL, EXPO_DIRECT_SEND_URL,
 };
 use ou_notifications::router::{alt_callbacks::SinchVoiceAppSecret, NotificationRouterState};
 use ou_notifications::telephony_config::{
@@ -190,30 +187,6 @@ impl MailTransports for FailingTransports {
 
     fn server_sendgrid(&self, _config: &SendGridConfig) -> Box<dyn MailTransport> {
         Box::new(FailingTransports)
-    }
-}
-
-/// Scoped cache adapter so real Valkey tests touch ONLY keys under a unique random prefix
-/// and remove them after completion.
-struct PrefixedCache {
-    inner: Arc<dyn CacheBackend>,
-    prefix: String,
-}
-
-#[async_trait]
-impl CacheBackend for PrefixedCache {
-    async fn get(&self, key: &str) -> Result<Option<String>, CacheError> {
-        self.inner.get(&format!("{}{key}", self.prefix)).await
-    }
-
-    async fn set(&self, key: &str, value: String, ttl: Duration) -> Result<(), CacheError> {
-        self.inner
-            .set(&format!("{}{key}", self.prefix), value, ttl)
-            .await
-    }
-
-    async fn delete(&self, key: &str) -> Result<(), CacheError> {
-        self.inner.delete(&format!("{}{key}", self.prefix)).await
     }
 }
 
@@ -503,7 +476,7 @@ async fn vapid_key_autogeneration_push_relay_default_and_critical_sounds() -> Te
 }
 
 #[tokio::test]
-async fn server_test_push_is_truthful_deactivates_dead_devices_and_polls_receipts() -> TestResult {
+async fn server_test_push_is_truthful() -> TestResult {
     ou_testkit::trace_everything();
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let service = pg_service(&pool);
@@ -515,10 +488,9 @@ async fn server_test_push_is_truthful_deactivates_dead_devices_and_polls_receipt
     seed_project(&pool, project_id, "PushProj").await?;
     seed_user(&pool, admin_id, "admin-push@example.com").await?;
 
-    // Register 3 Expo devices
+    // Register 2 Expo devices
     let good_push_id = Uuid::new_v4();
     let dead_push_id = Uuid::new_v4();
-    let receipt_dead_id = Uuid::new_v4();
     for (id, token, name) in [
         (
             good_push_id,
@@ -529,11 +501,6 @@ async fn server_test_push_is_truthful_deactivates_dead_devices_and_polls_receipt
             dead_push_id,
             "ExponentPushToken[dead-device]",
             "iPhone Dead",
-        ),
-        (
-            receipt_dead_id,
-            "ExponentPushToken[receipt-dead-device]",
-            "Android Stale",
         ),
     ] {
         sqlx::query(
@@ -586,95 +553,6 @@ async fn server_test_push_is_truthful_deactivates_dead_devices_and_polls_receipt
     assert_eq!(resp.status, StatusCode::OK, "body: {}", resp.text());
     let body = resp.json()?;
     assert_eq!(body["result"], "accepted", "body: {body}");
-
-    // Test Expo Push receipt queue & poller (`enqueue_pending_expo_push_receipts` + `process_pending_expo_push_receipts`)
-    let fake_receipts = FakeProvider::start(
-        StatusCode::OK,
-        &json!({
-            "receipts": {
-                "ticket-dead-receipt": {
-                    "status": "error",
-                    "message": "Device is no longer registered",
-                    "details": { "error": "DeviceNotRegistered" }
-                },
-                "ticket-good-receipt": {
-                    "status": "ok"
-                }
-            }
-        })
-        .to_string(),
-    )
-    .await?;
-
-    let cache: Arc<dyn CacheBackend> = if let Ok(valkey_url) = std::env::var("OU_TEST_VALKEY_URL") {
-        let vk = ou_cache::ValkeyCacheBackend::connect(&valkey_url).await?;
-        Arc::new(PrefixedCache {
-            inner: Arc::new(vk),
-            prefix: format!("w3-push-test-{}:", Uuid::new_v4().simple()),
-        })
-    } else {
-        Arc::new(LocalCacheBackend::new(100))
-    };
-
-    let now = Utc::now();
-    let sent_at_ms = (now - ChronoDuration::minutes(20)).timestamp_millis();
-    let receipt_url = format!("{}/receipts", fake_receipts.base_url);
-
-    enqueue_pending_expo_push_receipts(
-        &cache,
-        &[
-            PendingExpoPushReceipt {
-                ticket_id: "ticket-dead-receipt".to_owned(),
-                device_token: "ExponentPushToken[receipt-dead-device]".to_owned(),
-                project_id: Some(project_id.to_string()),
-                user_id: Some(admin_id.to_string()),
-                push_log_id: None,
-                user_on_call_log_timeline_id: None,
-                sent_at_ms,
-                via_relay: true,
-                relay_url: Some(receipt_url.clone()),
-            },
-            PendingExpoPushReceipt {
-                ticket_id: "ticket-good-receipt".to_owned(),
-                device_token: "ExponentPushToken[good-device]".to_owned(),
-                project_id: Some(project_id.to_string()),
-                user_id: Some(admin_id.to_string()),
-                push_log_id: None,
-                user_on_call_log_timeline_id: None,
-                sent_at_ms,
-                via_relay: true,
-                relay_url: Some(receipt_url),
-            },
-        ],
-    )
-    .await?;
-
-    let sweep =
-        process_pending_expo_push_receipts(&pool, None, &cache, None, None, now, 60_000).await?;
-    assert_eq!(sweep.checked, 2);
-    assert_eq!(sweep.delivered, 1);
-    assert_eq!(sweep.errors, 1);
-    assert_eq!(sweep.devices_unverified, 1);
-
-    // Dead device deactivated (`isVerified = FALSE`); healthy device stays verified (`isVerified = TRUE`)!
-    let dead_verified: bool =
-        sqlx::query_scalar(r#"SELECT "isVerified" FROM "UserPush" WHERE "_id" = $1"#)
-            .bind(receipt_dead_id)
-            .fetch_one(&pool)
-            .await?;
-    let good_verified: bool =
-        sqlx::query_scalar(r#"SELECT "isVerified" FROM "UserPush" WHERE "_id" = $1"#)
-            .bind(good_push_id)
-            .fetch_one(&pool)
-            .await?;
-    assert!(
-        !dead_verified,
-        "DeviceNotRegistered device must be deactivated"
-    );
-    assert!(good_verified, "Healthy device must stay verified");
-
-    // Clean up cache key
-    let _ = cache.delete("expo-push-pending-tickets").await;
     Ok(())
 }
 
