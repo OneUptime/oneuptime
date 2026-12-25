@@ -37,6 +37,7 @@ mod resource_ai_access;
 mod resource_defaults;
 mod resource_feeds;
 mod resource_rules_on_create;
+mod rum_session_erasure;
 mod saved_monitor_steps;
 mod scim_team_locks;
 mod server_providers;
