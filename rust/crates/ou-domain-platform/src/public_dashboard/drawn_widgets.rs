@@ -1,13 +1,7 @@
 //! Drawn public-dashboard view-config sanitization, widget extraction, and PromQL interpolation.
 
 use super::*;
-
-pub(super) fn is_valid_refresh_interval(raw: &str) -> bool {
-    matches!(
-        raw,
-        "Off" | "10s" | "30s" | "1m" | "5m" | "15m" | "30m" | "1h"
-    )
-}
+use ou_model_hooks::dashboard::DASHBOARD_AUTO_REFRESH_INTERVALS;
 
 pub(super) fn is_valid_time_range(val: &Value) -> bool {
     match val {
@@ -188,7 +182,7 @@ pub fn sanitize_public_dashboard_view_config(raw: &Value) -> Option<Value> {
     if let Some(ri) = config_obj
         .get("refreshInterval")
         .and_then(Value::as_str)
-        .filter(|s| is_valid_refresh_interval(s))
+        .filter(|s| DASHBOARD_AUTO_REFRESH_INTERVALS.contains(s))
     {
         out.insert("refreshInterval".to_string(), Value::String(ri.to_string()));
     }
