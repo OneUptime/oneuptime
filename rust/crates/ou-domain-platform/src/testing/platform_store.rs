@@ -464,10 +464,10 @@ impl PlatformStore for TwinStore {
         }
     }
 
-    async fn upsert_follow_up(&self, record: FormFollowUpRecord) -> StoreResult<()> {
+    async fn create_follow_up(&self, record: FormFollowUpRecord) -> StoreResult<()> {
         match &self.postgres {
-            Some(store) => store.upsert_follow_up(record).await,
-            None => self.memory.upsert_follow_up(record).await,
+            Some(store) => store.create_follow_up(record).await,
+            None => self.memory.create_follow_up(record).await,
         }
     }
 
@@ -479,6 +479,21 @@ impl PlatformStore for TwinStore {
         match &self.postgres {
             Some(store) => store.add_follow_up_follower(detail, follower).await,
             None => self.memory.add_follow_up_follower(detail, follower).await,
+        }
+    }
+
+    async fn remove_follow_up_follower(
+        &self,
+        detail: &FormFollowUpDetail,
+        follower: &FormFollowerRecord,
+    ) -> StoreResult<()> {
+        match &self.postgres {
+            Some(store) => store.remove_follow_up_follower(detail, follower).await,
+            None => {
+                self.memory
+                    .remove_follow_up_follower(detail, follower)
+                    .await
+            }
         }
     }
 

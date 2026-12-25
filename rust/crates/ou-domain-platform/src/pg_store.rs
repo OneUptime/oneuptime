@@ -1139,8 +1139,8 @@ impl PlatformStore for PgPlatformStore {
         self.pg_get_follow_up(record_type, record_id).await
     }
 
-    async fn upsert_follow_up(&self, record: FormFollowUpRecord) -> StoreResult<()> {
-        self.pg_upsert_follow_up(record).await
+    async fn create_follow_up(&self, record: FormFollowUpRecord) -> StoreResult<()> {
+        self.pg_create_follow_up(record).await
     }
 
     async fn add_follow_up_follower(
@@ -1149,6 +1149,14 @@ impl PlatformStore for PgPlatformStore {
         follower: &FormFollowerRecord,
     ) -> StoreResult<()> {
         self.pg_add_follow_up_follower(detail, follower).await
+    }
+
+    async fn remove_follow_up_follower(
+        &self,
+        detail: &FormFollowUpDetail,
+        follower: &FormFollowerRecord,
+    ) -> StoreResult<()> {
+        self.pg_remove_follow_up_follower(detail, follower).await
     }
 
     async fn add_follow_up_message(

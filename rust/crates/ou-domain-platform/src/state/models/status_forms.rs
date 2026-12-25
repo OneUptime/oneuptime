@@ -636,8 +636,6 @@ pub struct FormFollowUpRecord {
     pub replies: Vec<Value>,
     /// Follower list (`id` -> email).
     pub followers: BTreeMap<String, String>,
-    /// Whether submitter stopped following.
-    pub stopped_emails: HashSet<String>,
 }
 
 /// Additional form sign-in & follow-up flags stored on `"Form"`.
@@ -718,7 +716,7 @@ pub struct FormFollowerRecord {
 pub struct FormFollowUpDetail {
     /// `FormSubmission._id`.
     pub submission_id: String,
-    /// Underlying follow-up record (compatible with `upsert_follow_up`).
+    /// Underlying follow-up record.
     pub record: FormFollowUpRecord,
     /// Active followers with decrypted server-side access tokens (never sent raw in views).
     pub followers: Vec<FormFollowerRecord>,

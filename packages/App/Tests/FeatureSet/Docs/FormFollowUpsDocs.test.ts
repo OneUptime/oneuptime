@@ -201,7 +201,7 @@ describe("Following Up on a Submission", () => {
 
     expect(pgForms).toContain("fn follow_up_target_table_and_column(");
     expect(pgForms).toContain("pg_get_follow_up");
-    expect(pgForms).toContain("pg_upsert_follow_up");
+    expect(pgForms).toContain("pg_create_follow_up");
   });
 
   it("tells the team a change of state reaches everybody following, as the card does", () => {
