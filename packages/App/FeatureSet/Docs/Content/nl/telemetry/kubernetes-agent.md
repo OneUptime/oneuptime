@@ -780,7 +780,7 @@ oneuptime:
 clusterName: prod
 ```
 
-Labels worden hoofdletterongevoelig vergeleken, dus een bestaand label `Production` dat je met de hand hebt aangemaakt, wordt hergebruikt in plaats van gedupliceerd, en labels die in OneUptime zijn toegevoegd, worden nooit door de agent verwijderd.
+Labels worden hoofdletterongevoelig vergeleken, dus een bestaand label `Production` dat je met de hand hebt aangemaakt, wordt hergebruikt in plaats van gedupliceerd, en labels die in OneUptime zijn toegevoegd, worden nooit door de agent verwijderd. Een cluster levert hooguit 100 labels, en de rest wordt weggelaten.
 
 ## Applicatietraces en HTTP-metrics via eBPF (standaard uit)
 

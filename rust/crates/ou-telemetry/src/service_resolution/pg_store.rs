@@ -472,8 +472,14 @@ impl PgTelemetryServiceStore {
         project_id: &str,
         labels: &[String],
     ) -> Vec<String> {
+        if labels.len() >= MAX_LABELS_OF_A_RESOURCE {
+            tracing::warn!(
+                project_id,
+                "a resource has {MAX_LABELS_OF_A_RESOURCE} labels or more, and no more are kept"
+            );
+        }
         let mut ids = Vec::new();
-        for name in labels {
+        for name in labels.iter().take(MAX_LABELS_OF_A_RESOURCE) {
             let found: Option<String> = sqlx::query_scalar(FIND_LABEL_BY_NAME_SQL)
                 .bind(project_id)
                 .bind(name)

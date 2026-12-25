@@ -780,7 +780,7 @@ oneuptime:
 clusterName: prod
 ```
 
-Las etiquetas se comparan sin distinguir mayúsculas y minúsculas, así que se reutiliza una etiqueta `Production` existente que creaste a mano en lugar de duplicarla, y el agente nunca elimina las etiquetas añadidas en OneUptime.
+Las etiquetas se comparan sin distinguir mayúsculas y minúsculas, así que se reutiliza una etiqueta `Production` existente que creaste a mano en lugar de duplicarla, y el agente nunca elimina las etiquetas añadidas en OneUptime. Un clúster aporta como máximo 100 etiquetas, y las demás se omiten.
 
 ## Trazas de aplicación y métricas HTTP mediante eBPF (desactivadas por defecto)
 
