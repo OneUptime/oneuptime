@@ -903,13 +903,14 @@ pub fn get_due_reminder(
     Some(latest)
 }
 
-/// Computes the idempotent dedup key claiming one reminder stage for one expiry date (`getReminderDedupKey`).
+/// The key a reminder is claimed with, once for its stage and the day the license runs out
+/// (`getReminderDedupKey`). The reminders that Node sent are kept under it.
 pub fn reminder_dedup_key(
     stage: EnterpriseLicenseReminderStage,
     expires_at: DateTime<Utc>,
 ) -> String {
     format!(
-        "{}:{}",
+        "ExpiryReminder:{}:{}",
         stage.as_str(),
         expires_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
     )
