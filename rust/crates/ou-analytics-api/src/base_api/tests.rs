@@ -93,6 +93,122 @@ fn parse_aggregate_request_validates_group_by_against_table_schema() -> TestResu
     Ok(())
 }
 
+/// What `POST /cloud-cost/aggregate` reads in a question for a week's costs with `asked` in it.
+fn costs(asked: Value) -> Result<AggregateRequest, AnalyticsApiError> {
+    let week = json!({
+        "query": { "currency": "USD" },
+        "startTimestamp": "2026-11-01T00:00:00Z",
+        "endTimestamp": "2026-11-08T00:00:00Z",
+        "aggregationType": "Sum",
+        "aggregateColumnName": "cost",
+        "aggregationTimestampColumnName": "day",
+        "aggregationInterval": "Total"
+    });
+    let mut body = Map::new();
+    for part in [week, asked] {
+        if let Value::Object(part) = part {
+            body.extend(part);
+        }
+    }
+    parse_aggregate_request(schema_table("CloudCostV1")?, &body, None)
+}
+
+/// The statement that answers such a question.
+fn costs_statement(asked: Value) -> Result<CompiledQuery, AnalyticsApiError> {
+    compile_table_aggregate(
+        schema_table("CloudCostV1")?,
+        "oneuptime",
+        &costs(asked)?,
+        &MetricRoutingHints::default(),
+    )
+}
+
+#[test]
+fn the_costs_are_broken_down_by_one_tag_at_a_time() -> TestResult {
+    let read = |keys: Value| {
+        costs(json!({ "groupByAttributeKeys": keys }))
+            .map(|request| request.group_by_attribute_keys)
+    };
+    assert_eq!(read(json!([" team "]))?, ["team"]);
+    assert_eq!(read(json!([7, "env"]))?, ["env"]);
+    let longest = "k".repeat(128);
+    assert_eq!(read(json!([longest]))?, [longest.as_str()]);
+    for (keys, refusal) in [
+        (
+            json!(["team", "env"]),
+            "Cloud costs are broken down by one tag at a time.",
+        ),
+        (
+            json!(["k".repeat(129)]),
+            "A tag's key is at most 128 characters.",
+        ),
+    ] {
+        let refused = read(keys).err().ok_or(refusal)?;
+        assert!(
+            matches!(&refused, AnalyticsApiError::BadData(said) if said == refusal),
+            "{refused:?}"
+        );
+    }
+
+    // Without a tag, it is the question that any other table answers.
+    let without = costs_statement(json!({}))?;
+    for none in [json!(null), json!([]), json!(["", "  "])] {
+        assert_eq!(
+            costs_statement(json!({ "groupByAttributeKeys": none }))?,
+            without
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn the_costs_by_a_tag_come_in_the_order_and_the_days_asked() -> TestResult {
+    // The costliest first, unless the question sorts them.
+    let costliest = costs(json!({ "groupByAttributeKeys": ["team"] }))?;
+    assert_eq!(costliest.sort, [("cost".to_string(), SortOrder::Desc)]);
+    let sorted = costs(json!({
+        "groupByAttributeKeys": ["team"], "sort": { "day": "ASC" }, "limit": 7, "skip": 2
+    }))?;
+    assert_eq!(sorted.sort, [("day".to_string(), SortOrder::Asc)]);
+    assert_eq!((sorted.limit, sorted.skip), (7, 2));
+
+    // A tag's key is a parameter, and a sample's other tags are not answered.
+    let key = "team'; DROP TABLE CloudCostV1; --";
+    let total = costs_statement(json!({
+        "groupByAttributeKeys": [key], "includeSampleAttributes": true
+    }))?;
+    let sql = &total.statement.sql;
+    assert!(!sql.contains("DROP TABLE"), "{sql}");
+    assert!(total.statement.params.values().any(|value| value == key));
+    assert!(sql.contains(", tags[{"), "{sql}");
+    assert!(sql.contains(" GROUP BY __attr_grp_0 "), "{sql}");
+    assert!(!sql.contains("__sample"), "{sql}");
+    assert_eq!(total.columns, ["cost", "day", "attributes"]);
+
+    let by_day = costs_statement(json!({
+        "groupByAttributeKeys": ["team"],
+        "groupBy": { "accountId": true, "region": true },
+        "aggregationInterval": "Day",
+        "aggregationType": "P95"
+    }))?;
+    let sql = &by_day.statement.sql;
+    assert!(sql.starts_with("SELECT quantile(0.95)(cost) as "), "{sql}");
+    assert!(sql.contains(" GROUP BY day, "), "{sql}");
+    assert_eq!(
+        by_day.columns,
+        ["cost", "day", "accountId", "region", "attributes"]
+    );
+
+    let refused = costs(json!({
+        "groupByAttributeKeys": ["team"], "groupBy": { "nope": true }
+    }));
+    assert!(
+        matches!(&refused, Err(AnalyticsApiError::BadData(said)) if said == "Invalid groupBy column: nope"),
+        "{refused:?}"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn metric_aggregate_route_rejects_sqli_and_executes_valid_group_by_on_live_clickhouse(
 ) -> TestResult {

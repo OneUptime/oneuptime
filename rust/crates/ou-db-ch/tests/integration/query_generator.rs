@@ -1824,6 +1824,38 @@ fn groups_and_map_operators_at_their_edges() -> Result<(), Box<dyn std::error::E
 }
 
 #[test]
+fn the_cloud_costs_are_grouped_by_their_tags() -> Result<(), Box<dyn std::error::Error>> {
+    let start = Utc
+        .with_ymd_and_hms(2026, 11, 1, 0, 0, 0)
+        .single()
+        .ok_or("start")?;
+    let costs = StatementGenerator::new(find_ch_table("CloudCostV1").ok_or("no costs")?, "db");
+    let by_team = costs.to_aggregate_statement(&AggregateRequest {
+        query: Map::new(),
+        start_timestamp: start,
+        end_timestamp: start + Duration::days(30),
+        aggregation_type: AggregationType::Sum,
+        aggregate_column_name: "cost".to_string(),
+        aggregation_timestamp_column_name: "day".to_string(),
+        aggregation_interval: Some(AggregationInterval::Total),
+        timezone: None,
+        group_by: vec!["region".to_string()],
+        group_by_attribute_keys: vec!["team".to_string()],
+        include_sample_attributes: false,
+        top_k: None,
+        sort: vec![("cost".to_string(), SortOrder::Desc)],
+        limit: 100,
+        skip: 0,
+    })?;
+    let sql = &by_team.statement.sql;
+    assert!(sql.contains(", tags[{"), "{sql}");
+    assert!(sql.contains("}] AS __attr_grp_0 FROM "), "{sql}");
+    assert!(sql.contains(", __attr_grp_0) AS attributes FROM "), "{sql}");
+    assert_eq!(by_team.columns, ["cost", "day", "region", "attributes"]);
+    Ok(())
+}
+
+#[test]
 fn tags_watchlists_json_scopes_and_top_series_at_their_edges(
 ) -> Result<(), Box<dyn std::error::Error>> {
     // A map with no tag, or a tag that is no text, is no tagged value.

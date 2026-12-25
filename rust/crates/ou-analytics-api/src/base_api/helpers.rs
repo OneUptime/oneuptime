@@ -453,7 +453,7 @@ pub(super) fn parse_aggregate_request(
         .unwrap_or(1000);
     let skip = obj.get("skip").and_then(Value::as_u64).unwrap_or(0);
 
-    Ok(AggregateRequest {
+    let request = AggregateRequest {
         query,
         start_timestamp,
         end_timestamp,
@@ -469,7 +469,11 @@ pub(super) fn parse_aggregate_request(
         sort,
         limit,
         skip,
-    })
+    };
+    match table.table_name {
+        "CloudCostV1" => by_one_tag(request),
+        _ => Ok(request),
+    }
 }
 
 /// Converts JSON rows into RFC 4180 CSV text.

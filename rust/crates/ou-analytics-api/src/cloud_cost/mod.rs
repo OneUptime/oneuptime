@@ -6,6 +6,7 @@
 pub mod accounts;
 pub mod allocation;
 pub mod breakdown;
+pub(crate) mod by_tag;
 pub mod csv;
 pub mod days;
 pub mod export;
