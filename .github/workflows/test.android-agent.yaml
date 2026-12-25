@@ -50,8 +50,14 @@ jobs:
       # agent's cycle, the golden OTLP payloads OneUptime's ingest tests read
       # too), lint with warnings as errors, and both builds: the release
       # build is the shrunk one that ships.
+      #
+      # Libraries come from Google's mirror of Maven Central (settings.gradle.kts
+      # falls back to Maven Central itself for what the mirror lacks): the
+      # runners start with no Gradle cache and share their addresses, and Maven
+      # Central answers a busy address with 429. A second try of the command
+      # would also run the tests again, and hide one that fails now and then.
       - name: Test, lint and build
-        run: ./gradlew test lint assembleDebug assembleRelease --no-daemon --stacktrace
+        run: ./gradlew test lint assembleDebug assembleRelease -PuseMavenCentralMirror=true --no-daemon --stacktrace
 
       # The release path: sign the release APK the way release.yml does,
       # with a key made for this run, and check its v1, v2 and v3 signatures.
@@ -107,7 +113,7 @@ jobs:
 
       - name: Build the app and its on-device tests
         working-directory: agents/AndroidAgent
-        run: ./gradlew assembleDebug assembleDebugAndroidTest --no-daemon --stacktrace
+        run: ./gradlew assembleDebug assembleDebugAndroidTest -PuseMavenCentralMirror=true --no-daemon --stacktrace
 
       # READ_LOGS is granted before the tests start: granting it restarts the
       # app's process (Android adds the log group to it), the tests' own
