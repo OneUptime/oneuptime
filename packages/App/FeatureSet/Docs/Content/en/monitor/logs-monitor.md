@@ -20,7 +20,7 @@ flowchart TB
     Check -->|None| Default["Default status"]
 ```
 
-Every minute, OneUptime counts the logs that match the monitor's filters and arrived within its time window. It checks that count against the monitor's criteria from top to bottom, and the first criteria that matches decides what happens. When none matches, the monitor goes back to its default status.
+Every minute, OneUptime counts the logs that match the monitor's filters and were written within its time window. It checks that count against the monitor's criteria from top to bottom, and the first criteria that matches decides what happens. When none matches, the monitor goes back to its default status.
 
 ## Before you begin
 
@@ -97,7 +97,7 @@ A log that sets no severity number takes its severity from its severity text, in
 ## How it is evaluated
 
 - **Every minute.** A Logs monitor is not checked by probes, so it has no interval to set and no **Probes & Interval** page.
-- **One number per evaluation.** The monitor counts the logs that match every filter and arrived within the **Time window** before the evaluation. With **Last 5 minutes**, each evaluation looks back five minutes, so the windows of consecutive evaluations overlap.
+- **One number per evaluation.** The monitor counts the logs that match every filter and were written within the **Time window** before the evaluation. With **Last 5 minutes**, each evaluation looks back five minutes, so the windows of consecutive evaluations overlap.
 - **No logs is a count of 0.** A service that stops logging produces 0, which is what **Logs stop** looks for.
 - **OneUptime's own downtime is not silence.** While the time window holds time OneUptime itself was not receiving data — it was restarting, being upgraded or catching up — the check waits: the status does not change, and no incident or alert is opened or resolved. See [When OneUptime Is Not Receiving Data](/docs/monitor/when-oneuptime-is-not-receiving).
 - **Criteria from top to bottom.** The first criteria that matches decides, so put the most severe one first. A grouped monitor works differently: it checks every criteria for every group — see [Criteria evaluation differs](#criteria-evaluation-differs).

@@ -777,6 +777,8 @@ Um monitor de eventos de segurança conta os eventos que correspondem aos filtro
 
 O formulário dele mostra **Monitor events that include this text**, **Monitor Security Events for (time)**, **Event Severity** e **Classe de evento**. **Filtrar por serviço**, **Filtrar por atributos** e **Filtrar por listas de observação** ficam em **Mais campos**, cujo cabeçalho mostra os que um monitor usa. **Filtrar por listas de observação** mantém os eventos cujo campo está, ou não está, em uma das suas [listas de observação](#listas-de-observação). Os critérios dele verificam **Quantidade de eventos de segurança**.
 
+Um evento conta a partir de quando chega, por todo o tempo da janela, mesmo que tenha ocorrido antes. Um que chega mais de um dia depois de ocorrer não é contado. Uma conexão importa de uma vez os eventos de vários minutos a cada consulta: para alertar sobre uma quantidade de eventos, ou quando nenhum chega, escolha uma janela pelo menos tão longa quanto o intervalo dela.
+
 | | Regra de detecção | Monitor de eventos de segurança |
 | --- | --- | --- |
 | Corresponde a | Uma regra Sigma | Filtros de gravidade, classe, mensagem, serviço, atributos e listas de observação |

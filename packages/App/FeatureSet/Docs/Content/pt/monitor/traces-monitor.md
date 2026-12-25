@@ -94,7 +94,7 @@ Se você quiser que as requisições bem-sucedidas apareçam como OK, adicione u
 ## Como ele é avaliado
 
 - **A cada minuto.** Um monitor de traces não é verificado por sondas, por isso não tem intervalo para configurar nem página **Sondas e intervalo**.
-- **Um número por avaliação.** O monitor conta os spans que correspondem a todos os filtros e começaram dentro da **Janela de tempo** antes da avaliação. Com **Últimos 5 minutos**, cada avaliação olha cinco minutos para trás, então as janelas de avaliações consecutivas se sobrepõem.
+- **Um número por avaliação.** O monitor conta os spans que correspondem a todos os filtros e começaram dentro da **Janela de tempo** antes da avaliação. Com **Últimos 5 minutos**, cada avaliação olha cinco minutos para trás, então as janelas de avaliações consecutivas se sobrepõem. Um span conta por quando começou, mas só chega depois de terminar: escolha uma janela mais longa que as solicitações mais lentas que você quer detectar.
 - **Nenhum span é uma contagem de 0.** Um serviço que para de enviar traces produz 0, que é o que **As requisições param** procura.
 - **A indisponibilidade do próprio OneUptime não é silêncio.** Enquanto a janela de tempo contiver um período em que o próprio OneUptime não estava recebendo dados (estava reiniciando, sendo atualizado ou recuperando um atraso), a verificação espera: o status não muda, e nenhum incidente ou alerta é aberto ou resolvido. Veja [Quando o OneUptime não recebe dados](/docs/monitor/when-oneuptime-is-not-receiving).
 - **Critérios de cima para baixo.** O primeiro critério que corresponde decide, então coloque o mais grave primeiro.

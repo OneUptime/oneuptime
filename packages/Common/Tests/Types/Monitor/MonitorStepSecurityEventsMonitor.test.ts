@@ -53,28 +53,34 @@ describe("MonitorStepSecurityEventsMonitorUtil.getDefault", () => {
 });
 
 describe("MonitorStepSecurityEventsMonitorUtil.toQuery", () => {
-  test("an empty config produces only the time window filter", () => {
-    const query: Query<SecurityEvent> =
-      MonitorStepSecurityEventsMonitorUtil.toQuery(buildConfig());
+  /*
+   * The Rust worker asks the same (events_asked_for in
+   * rust/crates/ou-monitor/src/telemetry_monitor/security_events.rs), so the
+   * preview shows what a check counts.
+   */
+  test.each([60, 300])(
+    "counts what arrived in the last %d seconds, whenever in the day before it happened",
+    (seconds: number) => {
+      const now: Date = new Date("2026-12-24T12:00:30.000Z");
+      const query: Query<SecurityEvent> =
+        MonitorStepSecurityEventsMonitorUtil.toQuery(
+          buildConfig({ lastXSecondsOfEvents: seconds }),
+          now,
+        );
+      const start: number = now.getTime() - seconds * 1000;
 
-    expect(Object.keys(query)).toEqual(["time"]);
-
-    const time: InBetween<Date> = query.time as InBetween<Date>;
-    expect(time).toBeInstanceOf(InBetween);
-    expect(time.endValue.getTime() - time.startValue.getTime()).toBe(60 * 1000);
-  });
-
-  test("lastXSecondsOfEvents drives the InBetween window size", () => {
-    const query: Query<SecurityEvent> =
-      MonitorStepSecurityEventsMonitorUtil.toQuery(
-        buildConfig({ lastXSecondsOfEvents: 300 }),
-      );
-
-    const time: InBetween<Date> = query.time as InBetween<Date>;
-    expect(time.endValue.getTime() - time.startValue.getTime()).toBe(
-      300 * 1000,
-    );
-  });
+      expect(query).toEqual({
+        time: new InBetween<Date>(
+          new Date(start - 24 * 60 * 60 * 1000),
+          new Date(now.getTime() + 61 * 60 * 1000),
+        ),
+        securityEventArrival: {
+          arrivedAfter: new Date(start).toISOString(),
+          arrivedUntil: now.toISOString(),
+        },
+      });
+    },
+  );
 
   test("a zero-second window produces no filters at all", () => {
     const query: Query<SecurityEvent> =

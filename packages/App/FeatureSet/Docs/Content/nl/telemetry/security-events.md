@@ -777,6 +777,8 @@ Een monitor voor beveiligingsgebeurtenissen telt de gebeurtenissen die aan zijn 
 
 Het formulier toont **Monitor events that include this text**, **Monitor Security Events for (time)**, **Event Severity** en **Gebeurtenisklasse**. **Filteren op service**, **Filteren op attributen** en **Filteren op volglijsten** wachten onder **Meer velden**, waarvan de kop toont welke een monitor gebruikt. **Filteren op volglijsten** houdt de gebeurtenissen waarvan het veld wel of niet op een van je [volglijsten](#volglijsten) staat. De criteria controleren **Aantal beveiligingsgebeurtenissen**.
 
+Een gebeurtenis telt vanaf het moment dat ze binnenkomt, zolang het venster duurt, ook als ze eerder plaatsvond. Eén die meer dan een dag later binnenkomt, wordt niet geteld. Een verbinding importeert bij elke bevraging de gebeurtenissen van meerdere minuten tegelijk: kies om te waarschuwen bij een aantal gebeurtenissen, of als er geen binnenkomen, een venster dat minstens zo lang is als haar interval.
+
 | | Detectieregel | Monitor voor beveiligingsgebeurtenissen |
 | --- | --- | --- |
 | Matcht | Een Sigma-regel | Filters op ernst, klasse, bericht, service, attributen en volglijsten |
