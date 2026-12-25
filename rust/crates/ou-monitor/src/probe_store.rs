@@ -1013,11 +1013,12 @@ impl PgProbeStore {
     }
 
     /// Registers a global probe as Node's `POST /register` does: the global
-    /// probe holding this key is the one registering (its name, description,
-    /// heartbeat and status are updated); else a same-named global probe still
-    /// holding a key the repository ships is taken over; else a new global probe
-    /// is made. The caller has checked `REGISTER_PROBE_KEY` and refused a
-    /// missing or shipped probe key.
+    /// probe holding this key is the one registering (its name, description and
+    /// heartbeat are updated); else a same-named global probe still holding a
+    /// key the repository ships is taken over; else a new global probe is made.
+    /// One that was disconnected stays so for `Probe:UpdateConnectionStatus`,
+    /// which tells the owners of its monitors that it is back. The caller has
+    /// checked `REGISTER_PROBE_KEY` and refused a missing or shipped probe key.
     pub async fn register_global_probe(
         &self,
         registration: &GlobalProbeRegistration,
@@ -1037,10 +1038,6 @@ impl PgProbeStore {
                 registration.description.as_deref(),
             ));
             data.insert("lastAlive".to_string(), Value::String(now.clone()));
-            data.insert(
-                "connectionStatus".to_string(),
-                Value::String(CONNECTED.to_string()),
-            );
             self.service
                 .update_one_by_id(table, id, data, None, &props)
                 .await?;
@@ -1069,10 +1066,6 @@ impl PgProbeStore {
                     registration.description.as_deref(),
                 ));
                 data.insert("lastAlive".to_string(), Value::String(now.clone()));
-                data.insert(
-                    "connectionStatus".to_string(),
-                    Value::String(CONNECTED.to_string()),
-                );
                 self.service
                     .update_one_by_id(table, id, data, None, &props)
                     .await?;
