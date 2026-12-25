@@ -35,6 +35,16 @@ import PermissionScope from "./PermissionScope";
  * server scopes both (issue #5602) - and a few permissions it marked, a
  * network site type's among them, were offered labels that narrow nothing.
  *
+ * One pair is the exception a single list cannot say: Create and Edit
+ * Runbook Execution. A run carries no labels, so given to a team, a
+ * custom role or an API key they reach every runbook of the project, or
+ * - scoped to Owned - the ones the team owns, and labels narrow nothing
+ * of them. On a block the labels do count: they take the runbooks
+ * carrying them away (issue #18801). So the two sit in the owners list
+ * below, for what narrows them when given, and again in
+ * NARROWED_BY_LABELS_ONLY_ON_BLOCK, for what narrows a block of them
+ * (issue #18832).
+ *
  * Worked out from the models by the server's own rules, and written down
  * here because the dashboard carries no server code.
  * PermissionScopeNarrowingGuard.test.ts (Tests/Server/Types/Database/
@@ -887,7 +897,6 @@ const NARROWED_BY_LABELS: ReadonlyArray<Permission> = [
   Permission.CreateProjectTraceScrubRule,
   Permission.CreateRecommendationDismissal,
   Permission.CreateRumSessionErasureRequest,
-  Permission.CreateRunbookExecution,
   Permission.CreateRunbookSecret,
   Permission.CreateSecurityCase,
   Permission.CreateStatusPageAnnouncement,
@@ -950,7 +959,6 @@ const NARROWED_BY_LABELS: ReadonlyArray<Permission> = [
   Permission.EditProjectLogScrubRule,
   Permission.EditProjectTraceScrubRule,
   Permission.EditRecommendationDismissal,
-  Permission.EditRunbookExecution,
   Permission.EditRunbookSecret,
   Permission.EditSecurityCase,
   Permission.EditStatusPageAnnouncement,
@@ -1117,6 +1125,7 @@ const NARROWED_BY_OWNERS: ReadonlyArray<Permission> = [
   Permission.CreateNetworkSiteOwnerUser,
   Permission.CreateNetworkSiteStatusTimeline,
   Permission.CreateProjectTeam,
+  Permission.CreateRunbookExecution,
   Permission.CreateSecurityCaseEvidence,
   Permission.CreateSecurityCaseNote,
   Permission.CreateSecurityCaseTask,
@@ -1148,6 +1157,7 @@ const NARROWED_BY_OWNERS: ReadonlyArray<Permission> = [
   Permission.EditNetworkSiteStatusTimeline,
   Permission.EditProjectTeam,
   Permission.EditProjectTeamPermissions,
+  Permission.EditRunbookExecution,
   Permission.EditSecurityCaseEvidence,
   Permission.EditSecurityCaseNote,
   Permission.EditSecurityCaseTask,
@@ -1167,6 +1177,17 @@ const NARROWED_BY_OWNERS: ReadonlyArray<Permission> = [
   Permission.ReadSecurityDetection,
   Permission.ReadSecurityPlaybookRun,
   Permission.RemoveProjectTeamMembers,
+];
+
+/*
+ * Narrowed by labels only on a block: given, labels narrow nothing of
+ * them (a run carries none), but a block with labels takes the runbooks
+ * carrying them away. Both are in the owners list above too, for what
+ * narrows them when given.
+ */
+const NARROWED_BY_LABELS_ONLY_ON_BLOCK: ReadonlyArray<Permission> = [
+  Permission.CreateRunbookExecution,
+  Permission.EditRunbookExecution,
 ];
 
 // The lists above, by permission: what narrows each one.
@@ -1206,6 +1227,9 @@ export default class PermissionScopeNarrowing {
   public static readonly NARROWED_BY_OWNERS: ReadonlyArray<Permission> =
     NARROWED_BY_OWNERS;
 
+  public static readonly NARROWED_BY_LABELS_ONLY_ON_BLOCK: ReadonlyArray<Permission> =
+    NARROWED_BY_LABELS_ONLY_ON_BLOCK;
+
   // What narrows `permission`: labels, owners or both - null for neither.
   public static getNarrowedBy(permission: Permission): NarrowedBy | null {
     return getNarrowedByPermission().get(permission) || null;
@@ -1231,6 +1255,17 @@ export default class PermissionScopeNarrowing {
     );
   }
 
+  /*
+   * Whether labels narrow a block of `permission`: where they narrow it
+   * given, and on the pair a block's labels alone narrow.
+   */
+  public static isNarrowedByLabelsOnBlock(permission: Permission): boolean {
+    return (
+      PermissionScopeNarrowing.isNarrowedByLabels(permission) ||
+      NARROWED_BY_LABELS_ONLY_ON_BLOCK.includes(permission)
+    );
+  }
+
   public static isNarrowedByAnyScope(permission: Permission): boolean {
     return PermissionScopeNarrowing.getNarrowedBy(permission) !== null;
   }
@@ -1238,10 +1273,24 @@ export default class PermissionScopeNarrowing {
   /*
    * The scopes that mean what they say for `permission`, in the order a
    * form offers them: All first, then Owned where owners narrow it, then
-   * Labels where labels do. All alone for one no scope narrows.
+   * Labels where labels do. All alone for one no scope narrows. A block
+   * is never Owned - the server reads a block by its labels alone - and
+   * its labels narrow the runbook pair too, so a block is offered All
+   * and, where labels narrow it, Labels.
    */
-  public static getScopes(permission: Permission): Array<PermissionScope> {
+  public static getScopes(
+    permission: Permission,
+    options?: { isBlock?: boolean | undefined },
+  ): Array<PermissionScope> {
     const scopes: Array<PermissionScope> = [PermissionScope.All];
+
+    if (options?.isBlock) {
+      if (PermissionScopeNarrowing.isNarrowedByLabelsOnBlock(permission)) {
+        scopes.push(PermissionScope.Labels);
+      }
+
+      return scopes;
+    }
 
     if (PermissionScopeNarrowing.isNarrowedByOwners(permission)) {
       scopes.push(PermissionScope.Owned);
