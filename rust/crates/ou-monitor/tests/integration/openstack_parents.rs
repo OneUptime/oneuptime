@@ -106,6 +106,17 @@ async fn write_status(
     Ok(())
 }
 
+async fn depends_on(project: &Project, monitor: Uuid, parent: Uuid) -> TestResult {
+    sqlx::query(
+        r#"INSERT INTO "MonitorDependency" ("monitorId", "dependsOnMonitorId") VALUES ($1, $2)"#,
+    )
+    .bind(monitor)
+    .bind(parent)
+    .execute(&project.pool)
+    .await?;
+    Ok(())
+}
+
 /// The machines whose incidents a check of the workers opened, and what its log says of the
 /// ones it left out.
 async fn judge_workers(
@@ -138,13 +149,7 @@ async fn a_worker_waits_for_the_rabbitmq_of_its_own_region() -> TestResult {
     };
     let rabbitmq = monitor_of(&project, "openstack-rabbitmq-down").await?;
     let workers = monitor_of(&project, "openstack-compute-service-down").await?;
-    sqlx::query(
-        r#"INSERT INTO "MonitorDependency" ("monitorId", "dependsOnMonitorId") VALUES ($1, $2)"#,
-    )
-    .bind(workers)
-    .bind(rabbitmq)
-    .execute(&project.pool)
-    .await?;
+    depends_on(&project, workers, rabbitmq).await?;
 
     // RabbitMQ is gone from the first region and takes its worker with it. The other region has
     // lost a worker too, and that is another failure.
@@ -190,6 +195,33 @@ async fn a_worker_waits_for_the_rabbitmq_of_its_own_region() -> TestResult {
     let late = back + ChronoDuration::minutes(12);
     send(&project, late, [(true, false), (true, true)]).await?;
     let (machines, left_out) = judge_workers(&project, workers, late).await?;
+    assert_eq!(machines, ["compute-1"]);
+    assert_eq!(left_out.len(), 0, "{left_out:?}");
+    Ok(())
+}
+
+/// Monitors that depend on each other in a circle wait for no parent that is just back either:
+/// nobody would be told of what is still down (#17731).
+#[tokio::test]
+async fn a_worker_does_not_wait_for_a_rabbitmq_that_depends_on_it() -> TestResult {
+    let Some(project) = Project::open().await? else {
+        return Ok(());
+    };
+    let rabbitmq = monitor_of(&project, "openstack-rabbitmq-down").await?;
+    let workers = monitor_of(&project, "openstack-compute-service-down").await?;
+    let between = monitor_of(&project, "openstack-rabbitmq-down").await?;
+    for (monitor, parent) in [(workers, rabbitmq), (rabbitmq, between), (between, workers)] {
+        depends_on(&project, monitor, parent).await?;
+    }
+    let down = project.now;
+    let back = down + ChronoDuration::minutes(30);
+    for (at, first_region) in [(down, (false, true)), (back, (true, false))] {
+        send(&project, at, [first_region, (true, true)]).await?;
+        let judged = project.judge(rabbitmq, at).await?;
+        let status = judged.status_changed_to.as_deref();
+        write_status(&project, rabbitmq, status, at).await?;
+    }
+    let (machines, left_out) = judge_workers(&project, workers, back).await?;
     assert_eq!(machines, ["compute-1"]);
     assert_eq!(left_out.len(), 0, "{left_out:?}");
     Ok(())
