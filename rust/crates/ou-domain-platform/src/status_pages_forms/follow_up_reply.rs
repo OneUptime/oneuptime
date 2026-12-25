@@ -5,8 +5,9 @@
 use super::*;
 use crate::pg_store::id_of;
 use crate::public_form::{
-    delete_stored_form_files, pg_create_target_internal_note, read_follow_up_reply,
-    store_form_files, FormFileToStore, StoredFormFile, TargetInternalNoteInput,
+    build_form_follow_up_note, delete_stored_form_files, pg_create_target_internal_note,
+    read_follow_up_reply, store_form_files, FormFileToStore, StoredFormFile,
+    TargetInternalNoteInput,
 };
 use crate::state::{FormFollowUpDetail, FormFollowerRecord, FormRecord};
 use crate::PlatformError;
@@ -102,12 +103,8 @@ pub(super) async fn handle_public_follow_up_reply(
     }
     let author = MessageAuthor::of(&reader);
 
-    // Made inert where it is shown: on the page and in emails.
-    let message = if reply.message.is_empty() {
-        String::new()
-    } else {
-        ou_markdown::FeedMarkdown::written_outside(&reply.message).to_string()
-    };
+    // Made harmless wherever it goes: on the page, in emails and in the team's private note.
+    let message = ou_markdown::neutralize_untrusted_markdown(&reply.message);
     let mut kept = json!({
         "id": Uuid::new_v4().to_string(),
         "author": "Requester",
@@ -129,7 +126,7 @@ pub(super) async fn handle_public_follow_up_reply(
         return Err(error);
     }
 
-    note_message_on_record(state, form, &reader.detail, &author, &reply.message, &files).await;
+    note_message_on_record(state, form, &reader.detail, &author, &message, &files).await;
 
     // The conversation as it is stored now, with what others wrote meanwhile. The message is kept
     // either way, so a store that cannot be read any more does not turn it away.
@@ -224,7 +221,7 @@ async fn note_message_on_record(
     };
     let (table_name, fk_column, join_table, join_fk_column) = spec;
     let note_body =
-        format_follow_up_visitor_note(&form.title, author.name.as_deref(), &author.email, message);
+        build_form_follow_up_note(&form.title, author.name.as_deref(), &author.email, message);
     let attachment_file_ids: Vec<Uuid> = files.iter().map(|file| file.id).collect();
     let input = TargetInternalNoteInput {
         table_name,
@@ -245,34 +242,6 @@ async fn note_message_on_record(
             %error,
             "Could not write a follow-up message on its record. The message is kept."
         );
-    }
-}
-
-fn format_follow_up_visitor_note(
-    form_name: &str,
-    author_name: Option<&str>,
-    author_email: &str,
-    message: &str,
-) -> String {
-    let clean_form = form_name.trim();
-    let form_part = if clean_form.is_empty() {
-        "a form".to_string()
-    } else {
-        format!("the form **{clean_form}**")
-    };
-    let name = author_name.map(str::trim).filter(|s| !s.is_empty());
-    let email = author_email.trim();
-    let sentence = match (name, email.is_empty()) {
-        (Some(n), false) => format!("{n} (<{email}>) wrote on this request through {form_part}:"),
-        (Some(n), true) => format!("{n} wrote on this request through {form_part}:"),
-        (None, false) => format!("<{email}> wrote on this request through {form_part}:"),
-        (None, true) => format!("Somebody following this request wrote through {form_part}:"),
-    };
-    let body = message.trim();
-    if body.is_empty() {
-        format!("{sentence}\n\nThey sent the attached files.")
-    } else {
-        format!("{sentence}\n\n{body}")
     }
 }
 

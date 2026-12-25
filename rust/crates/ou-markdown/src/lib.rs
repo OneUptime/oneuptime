@@ -25,9 +25,9 @@ pub use email::{
 pub use escape::{
     encode_link_address, escape_markdown_inline, escape_markdown_value, markdown_code_span,
     markdown_table_cell, neutralize_ai_written_markdown, neutralize_chat_control_sequences,
-    neutralize_chat_link_sequences, neutralize_untrusted_markdown, safe_html_escape, FeedMarkdown,
-    FeedMarkdownBuilder, MarkdownArg, MarkdownText, NumberedListItem, SafeHtml, ValuePlace,
-    LEXED_TEXT_MAX_LENGTH, WORD_JOINER, WORD_JOINER_STR,
+    neutralize_chat_link_sequences, neutralize_untrusted_markdown, neutralize_untrusted_value,
+    safe_html_escape, FeedMarkdown, FeedMarkdownBuilder, MarkdownArg, MarkdownText,
+    NumberedListItem, SafeHtml, ValuePlace, LEXED_TEXT_MAX_LENGTH, WORD_JOINER, WORD_JOINER_STR,
 };
 pub use feed_lead::lead_with_author;
 pub use fit::{
