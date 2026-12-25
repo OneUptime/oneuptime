@@ -272,27 +272,26 @@ pub fn discover_terraform_models(
 
         let mut attributes = Vec::new();
         let mut has_writable_non_id = false;
-        for (api_name, prop) in all_props {
+        for (api_name, stated) in all_props {
+            // A column every record has is described once, elsewhere, and only OneUptime writes it.
+            let shared = stated
+                .get("$ref")
+                .and_then(|v| v.as_str())
+                .and_then(|r| r.strip_prefix("#/components/schemas/"))
+                .and_then(|name| schemas?.get(name));
+            let prop = shared.unwrap_or(stated);
             let tf_attr_name = if api_name == "_id" {
                 "id".to_string()
             } else {
                 to_snake_case(&api_name)
             };
-            let server_owned = prop
-                .get("x-oneuptime-server-owned")
-                .and_then(|v| v.as_str())
-                .map(ToString::to_string)
-                .or_else(|| {
-                    if prop
-                        .get("$ref")
-                        .and_then(|v| v.as_str())
-                        .is_some_and(|r| r.contains("Base_"))
-                    {
-                        Some("always".to_string())
-                    } else {
-                        None
-                    }
-                });
+            let server_owned = if shared.is_some() {
+                Some("always".to_string())
+            } else {
+                prop.get("x-oneuptime-server-owned")
+                    .and_then(|v| v.as_str())
+                    .map(ToString::to_string)
+            };
             let is_in_create = create_props.is_some_and(|m| m.contains_key(&api_name));
             let is_in_update = update_props.is_some_and(|m| m.contains_key(&api_name));
             let is_project_id = api_name == "projectId";
@@ -388,7 +387,16 @@ pub fn discover_terraform_models(
 }
 
 fn infer_tf_type(prop: &serde_json::Value) -> String {
-    let raw_type = match prop.get("type") {
+    let oneuptime_type = prop.get("x-oneuptime-type").and_then(|v| v.as_str());
+    if matches!(oneuptime_type, Some("JSON" | "MonitorSteps")) {
+        return "json".to_string();
+    }
+    // What the API answers in an envelope is an attribute of the value's own type.
+    let envelope = prop
+        .get("properties")
+        .filter(|_| oneuptime_type.is_some())
+        .and_then(|properties| properties.get("value"));
+    let raw_type = match envelope.unwrap_or(prop).get("type") {
         Some(serde_json::Value::String(s)) => s.as_str(),
         Some(serde_json::Value::Array(arr)) => arr
             .iter()
@@ -845,8 +853,18 @@ mod tests {
                 "/api/widget-log/count": { "post": { "tags": ["WidgetLog"] } }
             },
             "components": { "schemas": {
+                "RecordId": { "type": "string", "format": "uuid", "readOnly": true },
                 "Widget": { "properties": {
-                    "_id": { "$ref": "#/components/schemas/Base__id" },
+                    "_id": { "$ref": "#/components/schemas/RecordId" },
+                    "seenAt": {
+                        "type": "object",
+                        "x-oneuptime-type": "DateTime",
+                        "properties": {
+                            "_type": { "type": "string", "enum": ["DateTime"] },
+                            "value": { "type": "string", "format": "date-time" }
+                        }
+                    },
+                    "settings": { "x-oneuptime-type": "JSON" },
                     "name": { "type": "string" },
                     "tags": { "type": ["array", "null"], "items": { "type": "string" } }
                 }},
@@ -916,6 +934,8 @@ mod tests {
         assert!(size.volatile && size.optional);
         assert_eq!(size.changes_only_with.as_deref(), Some("size_unit"));
         assert_eq!(attr("tags").ok_or("tags")?.tf_type, "set_string");
+        assert_eq!(attr("seen_at").ok_or("seen_at")?.tf_type, "string");
+        assert_eq!(attr("settings").ok_or("settings")?.tf_type, "json");
         assert_eq!(
             attr("owner_id")
                 .ok_or("owner_id")?
