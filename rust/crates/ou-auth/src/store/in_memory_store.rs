@@ -1,6 +1,7 @@
 //! `IdentityStore` trait implementation for [`InMemoryIdentityStore`].
 
 use super::*;
+use crate::account_links::EMAIL_CHANGE_ADDRESS_TAKEN_MESSAGE;
 
 #[async_trait]
 impl IdentityStore for InMemoryIdentityStore {
@@ -247,10 +248,23 @@ impl IdentityStore for InMemoryIdentityStore {
         if !matches {
             return Ok(None);
         }
+        let mut others = inner.users.values().filter(|other| other.id != user_id);
+        if others.any(|other| other.email.eq_ignore_ascii_case(&normalized)) {
+            return Err(AuthError::BadData(
+                EMAIL_CHANGE_ADDRESS_TAKEN_MESSAGE.to_string(),
+            ));
+        }
         let Some(user) = inner.users.get_mut(user_id) else {
             return Ok(None);
         };
         let previous_email = std::mem::replace(&mut user.email, normalized);
+        // A reset or sign-in link ends with the address it was sent to.
+        if !previous_email.eq_ignore_ascii_case(&user.email) {
+            user.reset_password_token = None;
+            user.reset_password_expires_at = None;
+            user.magic_link_token = None;
+            user.magic_link_expires_at = None;
+        }
         user.is_email_verified = true;
         let user = user.clone();
         inner.pending_email_changes.remove(user_id);
