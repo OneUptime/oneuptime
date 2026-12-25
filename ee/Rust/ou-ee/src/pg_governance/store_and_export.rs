@@ -1339,7 +1339,7 @@ impl PgGovernanceStore {
                 // The people who hold Project Owner (Node's `ProjectService.getOwners`).
                 let service = PgService::new(
                     Arc::new(SqlxPgExecutor::new(self.pool.clone(), None)),
-                    PgServiceConfig::default(),
+                    PgServiceConfig::without_key(),
                 );
                 match project_people::owners(&service, project_id).await {
                     Ok(owners) => owners.into_iter().filter_map(|owner| owner.email).collect(),

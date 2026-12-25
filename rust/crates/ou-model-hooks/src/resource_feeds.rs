@@ -309,7 +309,7 @@ pub async fn write_discovered_line(
 pub async fn write_discovered_line_in(pool: &PgPool, table: &str, record_id: &str) {
     let service = PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig::default(),
+        PgServiceConfig::without_key(),
     );
     let env = EnvSource::from_process_env().unwrap_or_else(|_| EnvSource::new());
     write_discovered_line(&service, &DashboardUrl::from_env(&env), table, record_id).await;

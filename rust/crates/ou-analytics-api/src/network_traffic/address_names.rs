@@ -777,7 +777,7 @@ impl NameReader<'_> {
         let table = find_pg_table(table).ok_or_else(|| format!("{table} has no table"))?;
         let service = PgService::new(
             Arc::new(SqlxPgExecutor::new(self.pool.clone(), None)),
-            PgServiceConfig::default(),
+            PgServiceConfig::without_key(),
         );
         let mut query = query.as_object().cloned().unwrap_or_default();
         query.insert("projectId".to_string(), json!(self.project_id));

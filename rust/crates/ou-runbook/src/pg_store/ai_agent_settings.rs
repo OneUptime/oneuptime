@@ -161,7 +161,7 @@ impl PgRunbookStore {
         };
         let service = PgService::new(
             Arc::new(SqlxPgExecutor::new(self.pool.clone(), None)),
-            PgServiceConfig::default(),
+            PgServiceConfig::without_key(),
         );
         let item = FeedItem {
             record_id: place_id.to_string(),

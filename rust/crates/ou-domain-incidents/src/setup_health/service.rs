@@ -375,7 +375,7 @@ async fn read_readable(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig {
             encryption_secret: state.encryption_secret.clone(),
-            ..PgServiceConfig::default()
+            ..PgServiceConfig::without_key()
         },
     );
     let mut readable = Readable::default();

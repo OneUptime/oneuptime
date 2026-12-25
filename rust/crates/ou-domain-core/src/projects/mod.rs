@@ -329,7 +329,7 @@ pub(crate) fn pg_service_for_project_delete(
         hooks: registry,
         rbac: RbacEngine::new().with_billing_enabled(state.config.billing_enabled),
         encryption_secret: state.config.encryption_secret.clone(),
-        ..PgServiceConfig::default()
+        ..PgServiceConfig::without_key()
     };
     Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
@@ -356,7 +356,7 @@ pub(super) fn pg_service_for_team_member(state: &CoreDomainState, pool: &PgPool)
         hooks: registry,
         rbac: RbacEngine::new().with_billing_enabled(state.config.billing_enabled),
         encryption_secret: state.config.encryption_secret.clone(),
-        ..PgServiceConfig::default()
+        ..PgServiceConfig::without_key()
     };
     Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
@@ -591,7 +591,7 @@ pub(super) async fn assert_may_leave_team(
     let leaver_props = authenticate(state, &in_project, HashMap::new(), query, None).await?;
     let service = PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig::default(),
+        PgServiceConfig::without_key(),
     );
     ou_db_pg::grant_ceiling::assert_can_lift_team_blocks(
         &service,

@@ -429,7 +429,7 @@ impl PlanChangeNotices<'_> {
     ) -> Result<(), String> {
         let service = PgService::new(
             Arc::new(SqlxPgExecutor::new(self.pool.clone(), None)),
-            PgServiceConfig::default(),
+            PgServiceConfig::without_key(),
         );
         let owners = ou_db_pg::project_people::owners(&service, project_id)
             .await

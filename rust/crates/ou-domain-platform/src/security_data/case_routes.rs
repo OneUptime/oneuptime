@@ -146,7 +146,7 @@ fn incident_hooked_pg_service(
         previous_encryption_secret: state.config.previous_encryption_secret.clone(),
         rbac: RbacEngine::new().with_billing_enabled(state.config.is_billing_enabled),
         hooks,
-        ..PgServiceConfig::default()
+        ..PgServiceConfig::without_key()
     };
     Ok(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),

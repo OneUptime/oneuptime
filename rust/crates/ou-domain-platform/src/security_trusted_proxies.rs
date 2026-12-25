@@ -317,7 +317,7 @@ pub async fn read_sources(
     }
     let service = PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-        PgServiceConfig::default(),
+        PgServiceConfig::without_key(),
     );
     match get_trusted_blocks(&service, project_id, None).await {
         Ok(own) => {
@@ -408,7 +408,7 @@ pub(crate) async fn post_automatic(
     let service = state.hooked_service.clone().unwrap_or_else(|| {
         Arc::new(PgService::new(
             Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
-            PgServiceConfig::default(),
+            PgServiceConfig::without_key(),
         ))
     });
 

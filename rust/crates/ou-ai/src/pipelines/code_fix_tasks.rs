@@ -1387,12 +1387,7 @@ pub(super) async fn memory_brief_of(state: &AiState, ask: MemoryAsk<'_>) -> Stri
         return String::new();
     };
     let pool = state.pipeline_store.pg_pool();
-    let db = pool.map(|pool| {
-        ou_db_pg::PgService::new(
-            Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
-            ou_db_pg::PgServiceConfig::default(),
-        )
-    });
+    let db = records_of(state.pipeline_store.as_ref());
     let mut input = MemoryBriefInput::new(project_id, repository_id, ask.candidates);
     input.repository_name = ask.repository_name;
     input.service_ids = ask.service_ids;
@@ -1402,7 +1397,7 @@ pub(super) async fn memory_brief_of(state: &AiState, ask: MemoryAsk<'_>) -> Stri
         MemoryStores {
             lessons,
             database: pool
-                .zip(db.as_ref())
+                .zip(db.as_deref())
                 .map(|(pool, db)| MemoryDatabase { db, pool }),
         },
         &input,
@@ -1578,19 +1573,17 @@ pub(super) async fn code_fix_get_code_task_details(
         Uuid::parse_str(&run.id),
         Uuid::parse_str(&repo.id),
     );
-    let (Some(pool), (Ok(project_id), Ok(run_id), Ok(repository_id))) =
-        (state.pipeline_store.pg_pool(), ids)
-    else {
+    let (Some(pool), Some(db), (Ok(project_id), Ok(run_id), Ok(repository_id))) = (
+        state.pipeline_store.pg_pool(),
+        records_of(state.pipeline_store.as_ref()),
+        ids,
+    ) else {
         return Err(AiError::Internal(
             "This server reads the tasks asked in Code from PostgreSQL only, so it cannot tell \
              a Runner this one."
                 .to_string(),
         ));
     };
-    let db = ou_db_pg::PgService::new(
-        Arc::new(ou_db_pg::SqlxPgExecutor::new(pool.clone(), None)),
-        ou_db_pg::PgServiceConfig::default(),
-    );
     crate::code_task::brief::assert_repository_reachable(&db, project_id, run_id, repository_id)
         .await?;
     // The repository's own commands go with it to a project's Runner, never to a global
