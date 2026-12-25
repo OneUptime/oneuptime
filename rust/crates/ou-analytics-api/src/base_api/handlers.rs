@@ -239,8 +239,6 @@ pub(super) async fn handle_aggregate(
         with_audit_log_resource_type_spellings(&mut req.query);
     }
 
-    let raw_query_snapshot = req.query.clone();
-
     let query_cols = extract_query_columns(&req.query);
     let mut select_cols = vec![
         req.aggregate_column_name.clone(),
@@ -285,123 +283,15 @@ pub(super) async fn handle_aggregate(
         }
     }
 
-    // AuditLogV2 and SecurityEventItemV1 answers depend on per-reader permissions
-    // or mutable watchlists and are never shared across readers in cache.
-    let shares_cache = !matches!(table.table_name, "AuditLogV2" | "SecurityEventItemV1");
-    let bucket =
-        SnappedWindowBucket::for_window(Some(req.start_timestamp), Some(req.end_timestamp));
-    let cache_key = if shares_cache {
-        caller.tenant_id.as_deref().map(|tenant| {
-            let key_payload = json!({
-                "rawQuery": raw_query_snapshot,
-                "scopedQuery": req.query,
-                "startTimestamp": { "_type": "DateTime", "value": req.start_timestamp.to_rfc3339() },
-                "endTimestamp": { "_type": "DateTime", "value": req.end_timestamp.to_rfc3339() },
-                "aggregationType": req.aggregation_type,
-                "aggregateColumnName": req.aggregate_column_name,
-                "aggregationTimestampColumnName": req.aggregation_timestamp_column_name,
-                "aggregationInterval": req.aggregation_interval,
-                "timezone": req.timezone,
-                "groupBy": req.group_by,
-                "groupByAttributeKeys": req.group_by_attribute_keys,
-                "includeSampleAttributes": req.include_sample_attributes,
-                "topK": req.top_k,
-                "sort": req.sort,
-                "limit": req.limit,
-                "skip": req.skip,
-            });
-            SnappedWindowCache::build_key(
-                &format!("{}-aggregate", table.class_name),
-                tenant,
-                &key_payload,
-                bucket,
-            )
-        })
-    } else {
-        None
-    };
-
-    if let Some(ref key) = cache_key {
-        if let Some(cached) = state.cache.get_json(key).await {
-            return Ok((StatusCode::OK, Json(cached)).into_response());
-        }
-    }
-
-    let metric_hints = if table.table_name == "MetricItemV3" {
-        resolve_metric_routing_hints(&state, &req).await
-    } else {
-        MetricRoutingHints::default()
-    };
-
-    let compiled = compile_table_aggregate(table, state.client.database(), &req, &metric_hints)?;
-    let rows = state
-        .client
-        .query_statement_json_values(&compiled.statement, &compiled.settings)
-        .await?;
-
-    let total_groups: Option<u64> =
-        rows.first()
-            .and_then(|r| r.get("__total_groups"))
-            .and_then(|v| {
-                v.as_u64()
-                    .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
-            });
-
-    let mut group_cols = req.group_by.clone();
-    if !req.group_by_attribute_keys.is_empty() && !group_cols.iter().any(|c| c == "attributes") {
-        group_cols.push("attributes".to_string());
-    }
-
-    let mut data: Vec<Value> = Vec::with_capacity(rows.len());
-    for obj in rows.iter().filter_map(Value::as_object) {
-        let Some(ts_val) = obj.get(&req.aggregation_timestamp_column_name) else {
-            continue;
-        };
-        let raw_val = obj
-            .get(&req.aggregate_column_name)
-            .cloned()
-            .unwrap_or(Value::Null);
-        let num_val = match raw_val {
-            Value::String(s) => s
-                .parse::<f64>()
-                .ok()
-                .and_then(serde_json::Number::from_f64)
-                .map(Value::Number)
-                .unwrap_or(Value::Null),
-            other => other,
-        };
-        let mut item = Map::new();
-        item.insert("timestamp".to_string(), format_aggregate_timestamp(ts_val));
-        item.insert("value".to_string(), num_val);
-        item.extend(
-            group_cols
-                .iter()
-                .filter_map(|g| obj.get(g).map(|v| (g.clone(), v.clone()))),
-        );
-        data.push(Value::Object(item));
-    }
-
-    let applied_limit = if req.limit == 0 { 1000 } else { req.limit } as usize;
-    let mut truncated = rows.len() >= applied_limit;
-    if let (Some(tk), Some(tg)) = (req.top_k, total_groups) {
-        if tg > u64::from(tk.count) {
-            truncated = true;
-        }
-    }
-
-    let mut response_obj = Map::new();
-    response_obj.insert("data".to_string(), Value::Array(data));
-    if let Some(tg) = total_groups {
-        response_obj.insert("totalGroups".to_string(), json!(tg));
-    }
-    response_obj.insert("truncated".to_string(), Value::Bool(truncated));
-    let response_value = Value::Object(response_obj);
-
-    if let Some(ref key) = cache_key {
-        state.cache.set_json(key, &response_value, bucket).await;
-    }
-
-    Ok((StatusCode::OK, Json(response_value)).into_response())
+    let answer = answer_aggregate(
+        &state.client,
+        &state.cache,
+        table,
+        caller.tenant_id.as_deref(),
+        req,
+    )
+    .await?;
+    Ok((StatusCode::OK, Json(answer)).into_response())
 }
 
 pub(super) async fn handle_count(
