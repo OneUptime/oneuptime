@@ -163,7 +163,7 @@ export const VMWARE_AGENT_COMPOSE_FILE: string = `services:
     # (oneuptime.agent.version): this pin, its last number raised each time
     # the agent's files change on it - this file too - or an installed agent
     # is never told to upgrade; a new pin starts again at its own version.
-    image: otel/opentelemetry-collector-contrib:0.166.0
+    image: otel/opentelemetry-collector-contrib:0.167.0
     # The container's name, from .env: a second vCenter's agent on this
     # machine, in a directory of its own, has names of its own, which
     # install.sh writes there and an upgrade keeps (README.md, "Monitoring
@@ -390,7 +390,7 @@ processors:
       # a newer one is out. The collector image docker-compose.yml pins, its
       # last number raised each time these files change on that collector.
       - key: oneuptime.agent.version
-        value: "0.166.1"
+        value: "0.167.0"
         action: upsert
       # Defensive: the native vcenter receiver does not synthesize
       # service.name / service.instance.id, but OTEL_RESOURCE_ATTRIBUTES

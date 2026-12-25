@@ -20,8 +20,8 @@ import { KUBERNETES_COST_METRICS } from "../../../../Types/Kubernetes/Kubernetes
  * own receiver config adds — copied from each receiver's metadata.yaml at
  * the collector version the chart pins:
  *
- *   https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/v0.166.0/receiver/k8sclusterreceiver/metadata.yaml
- *   https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/v0.166.0/receiver/kubeletstatsreceiver/metadata.yaml
+ *   https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/v0.167.0/receiver/k8sclusterreceiver/metadata.yaml
+ *   https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/v0.167.0/receiver/kubeletstatsreceiver/metadata.yaml
  *
  * They go stale the moment the chart moves to another collector, which is
  * why AGENT_COLLECTOR_IMAGE_TAG is checked against values.yaml: bumping the
@@ -38,8 +38,11 @@ import { KUBERNETES_COST_METRICS } from "../../../../Types/Kubernetes/Kubernetes
  * sums, off, behind two alpha gates that are off too
  * (receiver.kubelet_stats.EmitV1K8sConventions and
  * .DontEmitV0K8sConventions), so the gauges above are what it still sends.
+ * At 0.167.0 (#14681) k8sclusterreceiver's metadata.yaml is unchanged and
+ * kubeletstatsreceiver only promotes receiver.kubeletstats.cpuUsageScrapeBased
+ * from beta to stable, so the enabled metrics are unchanged.
  */
-export const AGENT_COLLECTOR_IMAGE_TAG: string = "0.166.0";
+export const AGENT_COLLECTOR_IMAGE_TAG: string = "0.167.0";
 
 /*
  * k8s_cluster — the agent Deployment's receiver
