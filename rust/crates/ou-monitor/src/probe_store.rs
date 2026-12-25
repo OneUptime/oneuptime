@@ -25,7 +25,7 @@ use crate::probe_step_gate::{
 };
 use crate::schedule::{interval_in_ms, MonitorProbeSchedules};
 use chrono::{DateTime, Duration, Utc};
-use ou_cache::CacheBackend;
+use ou_cache::ServerCache;
 use ou_crypto::timing_safe_equal;
 use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
 use ou_http_kit::is_shipped_secret_value;
@@ -857,10 +857,10 @@ impl PgProbeStore {
         }
     }
 
-    /// Enables Valkey/cache-backed probe auth caching (`ProbeAuthCache`) and
-    /// pending-work hints (`ProbePendingWorkHints`).
-    pub fn with_cache(mut self, cache: Arc<dyn CacheBackend>) -> Self {
-        self.auth_cache = Some(ProbeAuthCache::new(Some(Arc::clone(&cache))));
+    /// Remembers in the server's `cache` which probes were let in (`ProbeAuthCache`) and what
+    /// work waits for them (`ProbePendingWorkHints`).
+    pub fn with_cache(mut self, cache: Arc<dyn ServerCache>) -> Self {
+        self.auth_cache = Some(ProbeAuthCache::new(Arc::clone(&cache)));
         self.pending_work_hints = Some(ProbePendingWorkHints::new(Some(cache)));
         self
     }

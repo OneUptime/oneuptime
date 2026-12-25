@@ -1,8 +1,7 @@
 //! Probe API operational bookkeeping ported from Node:
 //!
-//! - [`ProbeAuthCache`]: SHA-256 probe key-hash cache (`probe-auth-key-hash:<probeId>`,
-//!   120s TTL, `"revoked"` sentinel with write-only-if-unchanged race protection)
-//!   matching `ProbeService.ts`.
+//! - [`ProbeAuthCache`]: which probes were let in with which key (`probe-auth-key-hash:<probeId>`,
+//!   120s TTL, `"revoked"` once the key was reset), matching `ProbeService.ts`.
 //! - [`ProbePendingWorkHints`]: Valkey/CacheBackend-backed per-probe pending-work hints
 //!   (`probe-pending-work:<probeId>`, 5-minute TTL, 5-second L1 cache, 250ms fail-open timeout)
 //!   matching `ProbePendingWorkHints.ts`.
@@ -20,7 +19,7 @@ use crate::probe_refusal_alarm::{
 };
 use crate::probe_store::StoredProbe;
 use chrono::{DateTime, Utc};
-use ou_cache::CacheBackend;
+use ou_cache::{CacheBackend, ServerCache};
 use ou_crypto::timing_safe_equal;
 use ou_domain_core::probe_pending_work as shared_pending_work;
 pub use ou_domain_core::probe_pending_work::{ProbePendingWork, MARK_PENDING_MARGIN_MS};
@@ -122,45 +121,18 @@ pub fn sha256_hex(input: &str) -> String {
     ou_crypto::sha256_hex(input.as_bytes())
 }
 
-/// Probe authentication cache with L1 in-process TTL cache + optional shared
-/// [`CacheBackend`] (Valkey in HA mode), matching Node's `ProbeService` key-hash
-/// cache with `"revoked"` sentinel race protection.
-#[derive(Clone)]
-pub struct ProbeAuthCache {
-    local: Arc<Mutex<HashMap<String, (Instant, LocalAuthState)>>>,
-    shared: Option<Arc<dyn CacheBackend>>,
-    ttl: Duration,
-}
-
+/// Which probes were let in with which key lately (`ProbeService`'s key-hash cache), so that
+/// not every request of a probe reads the database: in the cache all servers share, or a lone
+/// server's own. No server keeps a copy, so once a reset, a move or a deletion of a probe is
+/// noted there, what was let in before counts nowhere any more.
 #[derive(Debug, Clone)]
-enum LocalAuthState {
-    Valid(CachedProbeAuth),
-    Revoked,
-}
-
-impl std::fmt::Debug for ProbeAuthCache {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ProbeAuthCache")
-            .field("has_shared", &self.shared.is_some())
-            .field("ttl_secs", &self.ttl.as_secs())
-            .finish_non_exhaustive()
-    }
-}
-
-impl Default for ProbeAuthCache {
-    fn default() -> Self {
-        Self::new(None)
-    }
+pub struct ProbeAuthCache {
+    cache: Arc<dyn ServerCache>,
 }
 
 impl ProbeAuthCache {
-    /// Creates a new auth cache backed by an optional shared [`CacheBackend`].
-    pub fn new(shared: Option<Arc<dyn CacheBackend>>) -> Self {
-        Self {
-            local: Arc::new(Mutex::new(HashMap::new())),
-            shared,
-            ttl: Duration::from_secs(PROBE_AUTH_KEY_HASH_CACHE_TTL_SECS),
-        }
+    pub fn new(cache: Arc<dyn ServerCache>) -> Self {
+        Self { cache }
     }
 
     /// Cache key for `probe_id` (`probe-auth-key-hash-<lowercaseProbeId>`).
@@ -171,120 +143,42 @@ impl ProbeAuthCache {
         )
     }
 
-    /// Checks whether `probe_id` + `presented_key` matches a cached non-revoked entry.
-    /// Compares SHA-256 digests in constant time; returns `None` on miss, mismatch,
-    /// or revocation sentinel so the caller falls back to PostgreSQL.
+    /// The probe, when it was let in with `presented_key` lately and nothing was noted since.
+    /// `None` when the database is to be asked, also while the cache does not answer.
     pub async fn get_verified(&self, probe_id: &str, presented_key: &str) -> Option<StoredProbe> {
-        let norm_id = probe_id.trim().to_ascii_lowercase();
-        let presented_hash = sha256_hex(presented_key);
-        let now = Instant::now();
-
-        // 1. Check L1 local cache first.
-        {
-            let mut guard = self.local.lock();
-            if let Some((exp, state)) = guard.get(&norm_id) {
-                if *exp > now {
-                    return match state {
-                        LocalAuthState::Valid(entry)
-                            if timing_safe_equal(&entry.key_sha256, &presented_hash) =>
-                        {
-                            Some(entry.clone().into_stored_probe())
-                        }
-                        _ => None,
-                    };
-                }
-                guard.remove(&norm_id);
-            }
-        }
-
-        // 2. Check shared cache (Valkey) with strict timeout, failing open to DB.
-        let shared = self.shared.as_ref()?;
-        let key = Self::cache_key(&norm_id);
-        let raw = tokio::time::timeout(PROBE_CACHE_OP_TIMEOUT, shared.get(&key))
+        let key = Self::cache_key(probe_id);
+        let kept = tokio::time::timeout(PROBE_CACHE_OP_TIMEOUT, self.cache.get(&key))
             .await
             .ok()?
             .ok()??;
-        if raw == PROBE_AUTH_KEY_REVOKED_SENTINEL {
-            self.set_local(&norm_id, LocalAuthState::Revoked, now);
-            return None;
-        }
-        let parsed: CachedProbeAuth = serde_json::from_str(&raw).ok()?;
-        let matched = timing_safe_equal(&parsed.key_sha256, &presented_hash);
-        self.set_local(&norm_id, LocalAuthState::Valid(parsed.clone()), now);
-        matched.then(|| parsed.into_stored_probe())
+        // The note of a reset is no such entry.
+        let entry: CachedProbeAuth = serde_json::from_str(&kept).ok()?;
+        timing_safe_equal(&entry.key_sha256, &sha256_hex(presented_key))
+            .then(|| entry.into_stored_probe())
     }
 
-    /// Stores a verified probe auth entry, skipping the write if a `"revoked"` sentinel
-    /// was written while DB verification was in flight (write-only-if-unchanged race guard).
+    /// Keeps that `probe` was let in with `presented_key`, unless something is noted for it: a
+    /// reset, a move or a deletion that came while the key was checked stays.
     pub async fn put_verified(&self, probe: &StoredProbe, presented_key: &str) {
-        let norm_id = probe.id.trim().to_ascii_lowercase();
         let entry = CachedProbeAuth::from_probe(probe, presented_key);
-        let now = Instant::now();
-
-        // Check if locally revoked in flight.
-        {
-            let guard = self.local.lock();
-            if let Some((exp, LocalAuthState::Revoked)) = guard.get(&norm_id) {
-                if *exp > now {
-                    return;
-                }
-            }
-        }
-
-        if let Some(shared) = &self.shared {
-            let key = Self::cache_key(&norm_id);
-            let current = tokio::time::timeout(PROBE_CACHE_OP_TIMEOUT, shared.get(&key))
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .flatten();
-            if current.as_deref() == Some(PROBE_AUTH_KEY_REVOKED_SENTINEL) {
-                self.set_local(&norm_id, LocalAuthState::Revoked, now);
-                return;
-            }
-            if let Ok(serialized) = serde_json::to_string(&entry) {
-                let _ = tokio::time::timeout(
-                    PROBE_CACHE_OP_TIMEOUT,
-                    shared.set(&key, serialized, self.ttl),
-                )
-                .await;
-            }
-        }
-
-        self.set_local(&norm_id, LocalAuthState::Valid(entry), now);
+        let Ok(entry) = serde_json::to_string(&entry) else {
+            return;
+        };
+        let key = Self::cache_key(&probe.id);
+        let ttl = Duration::from_secs(PROBE_AUTH_KEY_HASH_CACHE_TTL_SECS);
+        let kept = self.cache.set_if_absent(&key, entry, ttl);
+        // When it is not kept, the next request reads the database.
+        let _ = tokio::time::timeout(PROBE_CACHE_OP_TIMEOUT, kept).await;
     }
 
-    /// Invalidates `probe_id` by writing the `"revoked"` sentinel (matching
-    /// `ProbeService.onUpdateSuccess` / `onDeleteSuccess` so in-flight auth checks
-    /// cannot re-cache the rotated/deleted key).
+    /// Notes that what `probe_id` was let in with counts no more
+    /// (`ProbeService.onUpdateSuccess` / `onDeleteSuccess`).
     pub async fn revoke(&self, probe_id: &str) {
-        let norm_id = probe_id.trim().to_ascii_lowercase();
-        let now = Instant::now();
-        self.set_local(&norm_id, LocalAuthState::Revoked, now);
-        if let Some(shared) = &self.shared {
-            let key = Self::cache_key(&norm_id);
-            let _ = tokio::time::timeout(
-                PROBE_CACHE_OP_TIMEOUT,
-                shared.set(&key, PROBE_AUTH_KEY_REVOKED_SENTINEL.to_string(), self.ttl),
-            )
-            .await;
-        }
-    }
-
-    /// Clears the process-local auth cache.
-    pub fn clear_local(&self) {
-        self.local.lock().clear();
-    }
-
-    fn set_local(&self, norm_id: &str, state: LocalAuthState, now: Instant) {
-        let mut guard = self.local.lock();
-        if guard.len() >= MAX_LOCAL_CACHE_ENTRIES && !guard.contains_key(norm_id) {
-            guard.retain(|_, (exp, _)| *exp > now);
-            if guard.len() >= MAX_LOCAL_CACHE_ENTRIES {
-                guard.clear();
-            }
-        }
-        guard.insert(norm_id.to_string(), (now + self.ttl, state));
+        let key = Self::cache_key(probe_id);
+        let ttl = Duration::from_secs(PROBE_AUTH_KEY_HASH_CACHE_TTL_SECS);
+        let note = PROBE_AUTH_KEY_REVOKED_SENTINEL.to_string();
+        let noted = self.cache.set(&key, note, ttl);
+        let _ = tokio::time::timeout(PROBE_CACHE_OP_TIMEOUT, noted).await;
     }
 }
 
@@ -1033,20 +927,56 @@ impl ProbeUpdateEffects {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_cache::testing::{each_server_cache, ValkeyAway};
     use ou_cache::LocalCacheBackend;
+    use uuid::Uuid;
 
-    #[tokio::test]
-    async fn probe_auth_cache_caches_and_revocation_sentinel_wins() {
-        let shared: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(1024));
-        let cache = ProbeAuthCache::new(Some(Arc::clone(&shared)));
-        let probe = StoredProbe {
-            id: "11111111-1111-1111-1111-111111111111".to_string(),
+    fn a_probe() -> StoredProbe {
+        StoredProbe {
+            id: Uuid::new_v4().to_string(),
             project_id: None,
             name: "US-East".to_string(),
             description: None,
             is_global_probe: true,
             last_alive: None,
-        };
+        }
+    }
+
+    #[tokio::test]
+    async fn once_a_reset_is_noted_no_server_goes_by_what_was_let_in_before(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        for cache in each_server_cache().await? {
+            let probe = a_probe();
+            let servers = [(); 2].map(|()| ProbeAuthCache::new(cache.clone()));
+            servers[0].put_verified(&probe, "key-1").await;
+            for server in &servers {
+                let known = server.get_verified(&probe.id, "key-1").await;
+                assert_eq!(known.as_ref(), Some(&probe));
+                assert_eq!(server.get_verified(&probe.id, "key-2").await, None);
+            }
+            servers[1].revoke(&probe.id).await;
+            for server in &servers {
+                assert_eq!(server.get_verified(&probe.id, "key-1").await, None);
+                // A check of the old key that had begun before the reset ends after it.
+                server.put_verified(&probe, "key-1").await;
+                assert_eq!(server.get_verified(&probe.id, "key-1").await, None);
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn while_valkey_is_away_nobody_is_known() {
+        let (server, probe) = (ProbeAuthCache::new(Arc::new(ValkeyAway)), a_probe());
+        server.put_verified(&probe, "key-1").await;
+        assert_eq!(server.get_verified(&probe.id, "key-1").await, None);
+        server.revoke(&probe.id).await;
+    }
+
+    #[tokio::test]
+    async fn probe_auth_cache_caches_and_revocation_sentinel_wins() {
+        let cache = ProbeAuthCache::new(Arc::new(LocalCacheBackend::new(1024)));
+        let probe = a_probe();
         cache.put_verified(&probe, "secret-key-1").await;
         assert!(cache
             .get_verified(&probe.id, "secret-key-1")
@@ -1254,24 +1184,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn local_auth_and_pending_work_caches_evict_expired_and_oversized_entries() {
+    async fn pending_work_hints_evict_expired_and_oversized_entries() {
         let past = Instant::now() - Duration::from_secs(5);
-        let auth = ProbeAuthCache::new(None);
-        {
-            let mut g = auth.local.lock();
-            g.insert("expired-p".to_string(), (past, LocalAuthState::Revoked));
-        }
-        assert!(auth.get_verified("expired-p", "k").await.is_none());
-        {
-            let mut g = auth.local.lock();
-            let future = Instant::now() + Duration::from_secs(60);
-            for i in 0..MAX_LOCAL_CACHE_ENTRIES {
-                g.insert(format!("p-{i}"), (future, LocalAuthState::Revoked));
-            }
-        }
-        auth.set_local("overflow", LocalAuthState::Revoked, Instant::now());
-        assert_eq!(auth.local.lock().len(), 1);
-
         let hints = ProbePendingWorkHints::new(None);
         {
             let mut g = hints.local.lock();

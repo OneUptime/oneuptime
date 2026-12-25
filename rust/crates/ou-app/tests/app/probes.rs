@@ -4,6 +4,7 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use axum::Router;
 use chrono::Utc;
 use ou_app::database::AppDatabase;
 use ou_app::datastores::{clickhouse_client, Datastores};
@@ -12,7 +13,9 @@ use ou_app::telemetry_import::ServerTelemetryImporter;
 use ou_config::{DatastoreConfig, EnvSource};
 use ou_db_ch::schema::{apply_clickhouse_baseline, ClickHouseBaseline, ClusterTarget};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig, IngestBuffer, WalRecord};
+use ou_db_pg::{find_table, InteractionProps};
 use ou_ingest::probe_ingest::WRONG_PROBE_ID_OR_KEY_MESSAGE;
+use ou_monitor::probe_store::PgProbeStore;
 use ou_testkit::TestClickHouseDatabase;
 use ou_workers::consumers::probe_ingest_queues::{ProbeIngestQueueConsumer, ProbeIngestQueueKind};
 use ou_workers::ExecutorDeps;
@@ -170,6 +173,144 @@ async fn probes_register_and_stay_alive_in_nodes_tables() -> TestResult {
     )
     .await?;
     assert_eq!(refused.status, 503, "{}", refused.body);
+    Ok(())
+}
+
+/// The key the probes of the servers below register with.
+const REGISTER_PROBE_KEY: &str = concat!("probe-registration-", "b2c3d4e5f6a7b8c9d0e1");
+
+/// A server: its records, its probes' routes, and the probes as those routes read them.
+struct Server {
+    datastores: Datastores,
+    database: AppDatabase,
+    routes: Router,
+    probes: PgProbeStore,
+}
+
+impl Server {
+    async fn start(env: &EnvSource) -> TestResult<Self> {
+        let datastores = Datastores::connect(env, Duration::from_secs(5)).await?;
+        let database = AppDatabase::new(env, &datastores)?;
+        let routes = probes::router(env, &datastores, &database, "probe-test-key", None);
+        let config = database.config();
+        let probes = PgProbeStore::new(
+            datastores.postgres.clone(),
+            database.service(),
+            config.encryption_secret,
+            config.previous_encryption_secret,
+        )
+        .with_cache(datastores.server_cache());
+        Ok(Self {
+            datastores,
+            database,
+            routes,
+            probes,
+        })
+    }
+}
+
+/// What each of `servers` makes of `probe` when it comes with `key`: the answer to its
+/// heartbeat, and the project whose probe it is.
+async fn let_in(
+    servers: &[Server],
+    probe: Uuid,
+    key: &str,
+) -> TestResult<Vec<(u16, Option<String>)>> {
+    let heartbeat = json!({ "probeId": probe.to_string(), "probeKey": key });
+    let mut taken = Vec::new();
+    for server in servers {
+        let answer = post_json(&server.routes, "/probe-ingest/alive", &heartbeat, &[]).await?;
+        let found = server
+            .probes
+            .find_probe_by_key(&probe.to_string(), key)
+            .await?;
+        let project = found.and_then(|probe| probe.project_id);
+        taken.push((answer.status.as_u16(), project));
+    }
+    Ok(taken)
+}
+
+/// A new probe of the whole installation, which each of `servers` has let in: its id and key.
+async fn a_probe(servers: &[Server]) -> TestResult<(Uuid, String)> {
+    let key = Uuid::new_v4().to_string();
+    let registration = json!({
+        "registerProbeKey": REGISTER_PROBE_KEY,
+        "probeKey": key,
+        "probeName": format!("Probe {key}"),
+    });
+    let routes = &servers.first().ok_or("no server")?.routes;
+    let registered = post_json(routes, "/probe-ingest/register", &registration, &[]).await?;
+    assert_eq!(registered.status, 200, "{}", registered.body);
+    let id = Uuid::parse_str(registered.json()?["_id"].as_str().unwrap_or_default())?;
+    // The second time a server knows it already.
+    for _ in 0..2 {
+        assert_eq!(
+            let_in(servers, id, &key).await?,
+            vec![(200, None); servers.len()]
+        );
+    }
+    Ok((id, key))
+}
+
+/// A key that was reset, and a probe that was deleted, are refused by every server from then on,
+/// and a probe that was given to a project is that project's, with Valkey and without (#17797).
+#[tokio::test]
+async fn what_a_probe_was_let_in_with_counts_no_more_once_it_changed() -> TestResult {
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let table = find_table("Probe").ok_or("no probes")?;
+    let root = InteractionProps::root();
+    let settings = [
+        ("REGISTER_PROBE_KEY", REGISTER_PROBE_KEY),
+        ("VALKEY_HOST", ""),
+    ];
+    // Without a Valkey there is one server.
+    for (settings, count) in [(&settings[..1], 2), (&settings[..], 1)] {
+        let env = services.env(settings);
+        let mut servers = Vec::new();
+        for _ in 0..count {
+            servers.push(Server::start(&env).await?);
+        }
+        let changes = servers.last().ok_or("no server")?;
+        let service = changes.database.service();
+        let project = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Shop', $2)"#,
+        )
+        .bind(project)
+        .bind(format!("shop-{project}"))
+        .execute(&changes.datastores.postgres)
+        .await?;
+        let row = |data: Value| data.as_object().cloned().unwrap_or_default();
+        let refused = vec![(400, None); count];
+
+        let (reset, first) = a_probe(&servers).await?;
+        let second = Uuid::new_v4().to_string();
+        let data = row(json!({ "key": second }));
+        service
+            .update_one_by_id(table, reset, data, None, &root)
+            .await?;
+        assert_eq!(let_in(&servers, reset, &first).await?, refused, "the old");
+        let taken = let_in(&servers, reset, &second).await?;
+        assert_eq!(taken, vec![(200, None); count], "the new");
+        let again = let_in(&servers, reset, &first).await?;
+        assert_eq!(again, refused, "the old, after the new was let in");
+
+        let (moved, key) = a_probe(&servers).await?;
+        let data = row(json!({ "projectId": project.to_string(), "isGlobalProbe": false }));
+        service
+            .update_one_by_id(table, moved, data, None, &root)
+            .await?;
+        let taken = let_in(&servers, moved, &key).await?;
+        assert_eq!(taken, vec![(200, Some(project.to_string())); count]);
+
+        let (deleted, key) = a_probe(&servers).await?;
+        service
+            .delete_one_by_id(table, deleted, false, &root)
+            .await?;
+        assert_eq!(let_in(&servers, deleted, &key).await?, refused, "deleted");
+    }
     Ok(())
 }
 
