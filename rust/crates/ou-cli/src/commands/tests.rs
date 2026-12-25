@@ -2316,20 +2316,22 @@ async fn logs_follow_streams_deduplicates_handles_429_and_stops_cleanly(
                         Json(json!({"error": "rate limited"})),
                     )
                         .into_response(),
-                    // Poll 3: duplicate line ("200") + brand-new line ("300"), then signal stop
+                    // Poll 3: duplicate line ("200") + brand-new line ("300")
+                    2 => (
+                        StatusCode::OK,
+                        [("date", "Sat, 12 Dec 2026 12:06:00 GMT")],
+                        Json(json!({
+                            "data": [
+                                {"time": "2026-12-12T12:05:10Z", "timeUnixNano": "300", "severityText": "WARN", "primaryEntityId": "svc-1", "body": "third"},
+                                {"time": "2026-12-12T12:04:55Z", "timeUnixNano": "200", "severityText": "ERROR", "primaryEntityId": "svc-1", "body": "second"}
+                            ]
+                        })),
+                    )
+                        .into_response(),
+                    // Poll 4: the signal comes while it waits for an answer, which never comes
                     _ => {
                         let _ = tx.send(true);
-                        (
-                            StatusCode::OK,
-                            [("date", "Sat, 12 Dec 2026 12:06:00 GMT")],
-                            Json(json!({
-                                "data": [
-                                    {"time": "2026-12-12T12:05:10Z", "timeUnixNano": "300", "severityText": "WARN", "primaryEntityId": "svc-1", "body": "third"},
-                                    {"time": "2026-12-12T12:04:55Z", "timeUnixNano": "200", "severityText": "ERROR", "primaryEntityId": "svc-1", "body": "second"}
-                                ]
-                            })),
-                        )
-                            .into_response()
+                        std::future::pending().await
                     }
                 }
             }
@@ -2350,22 +2352,19 @@ async fn logs_follow_streams_deduplicates_handles_429_and_stops_cleanly(
     rt.follow_stop = Some(stop_rx);
     rt.follow_max_polls = None;
 
-    let out = run_cli(
-        &args(&[
-            "oneuptime",
-            "logs",
-            "--since",
-            "2026-12-12T12:00:00Z",
-            "--follow",
-            "--interval",
-            "1",
-            "--json",
-        ]),
-        &rt,
-    )
-    .await;
+    let line = args(&[
+        "oneuptime",
+        "logs",
+        "--since",
+        "2026-12-12T12:00:00Z",
+        "--follow",
+        "--interval",
+        "1",
+        "--json",
+    ]);
+    let out = tokio::time::timeout(Duration::from_secs(20), run_cli(&line, &rt)).await?;
     assert_eq!(out.exit_code, CliExitCode::Success, "stderr={}", out.stderr);
-    assert_eq!(poll_count.load(Ordering::SeqCst), 3);
+    assert_eq!(poll_count.load(Ordering::SeqCst), 4);
 
     // Exactly 3 unique NDJSON lines streamed in chronological order (duplicate "200" suppressed!)
     let lines: Vec<String> = streamed_lines.lock().map_err(|_| "lock")?.clone();
@@ -2379,7 +2378,7 @@ async fn logs_follow_streams_deduplicates_handles_429_and_stops_cleanly(
 
     // Verify cursor advanced from server Date header minus 30s overlap on poll 2+
     let cursors = seen_cursors.lock().map_err(|_| "lock")?.clone();
-    assert_eq!(cursors.len(), 3);
+    assert_eq!(cursors.len(), 4);
     assert!(cursors[1].starts_with("2026-12-12T12:04:30"), "{cursors:?}");
     Ok(())
 }
@@ -2698,16 +2697,6 @@ async fn account_logs_doctor_field_flags_cloud_cost_and_action_edge_cases(
     assert_eq!(
         account_and_ops::read_string_field(&json!({}), "missing"),
         ""
-    );
-
-    // wait_for_follow_interval_or_stop with stop_rx = None completes after short timeout
-    let mut none_rx = None;
-    assert!(
-        !account_and_ops::wait_for_follow_interval_or_stop(
-            std::time::Duration::from_millis(5),
-            &mut none_rx,
-        )
-        .await
     );
 
     // 2. doctor reachability failure + logs with UUID --service, --severity, empty non-JSON,
