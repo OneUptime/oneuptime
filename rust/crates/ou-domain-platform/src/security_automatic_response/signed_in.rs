@@ -23,12 +23,13 @@ use crate::security_data_hooks::network_address_block::{is_single_address, Addre
 use crate::security_data_hooks::security_block_rules::read_value;
 use crate::security_value_match::ip_in_any_range;
 use chrono::{DateTime, NaiveDateTime, TimeZone, Utc};
-use ou_analytics_api::hashed_address::{scrub_hash_token_of_ip, scrub_hash_token_of_value};
+use ou_analytics_api::hashed_address::scrub_hash_token_of_ip;
 use ou_db_ch::{
     format_clickhouse_datetime64, ChParamType, ClickHouseClient, QuerySettings, Statement,
     TimeoutOverflowMode,
 };
 use ou_telemetry::pipelines::ScrubRuleKeyMatcher;
+use ou_telemetry::scrub_hash_token;
 use ou_telemetry::scrub_rules::read_scrub_rule_keys;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
@@ -239,7 +240,7 @@ pub fn match_of_addresses(
             // spelling of an address: the token of every spelling.
             for spelling in &spellings {
                 address_of.insert(
-                    scrub_hash_token_of_value(encryption_secret, &project, spelling),
+                    scrub_hash_token(encryption_secret, &project, spelling),
                     read.value.clone(),
                 );
             }
