@@ -72,6 +72,12 @@ tests:
           path: spec.template.spec.containers[0].readinessProbe.httpGet.path
           value: /healthz
         documentIndex: 0
+      # A gateway whose telephone system is away is not ready, but it lives. The
+      # path is one that older gateways know too: they do not look at the query.
+      - equal:
+          path: spec.template.spec.containers[0].livenessProbe.httpGet.path
+          value: /healthz?exclude=registration
+        documentIndex: 0
       - equal:
           path: spec.template.spec.volumes[0].persistentVolumeClaim.claimName
           value: piper-voices-pvc

@@ -200,9 +200,13 @@ spec:
           initialDelaySeconds: 5
           periodSeconds: 10
           failureThreshold: 6
+        # A restart does not bring back a telephone system that is away. The
+        # gateway goes on asking it, with its calls and what it has to report,
+        # so whether it is registered is left out here. An older gateway does
+        # not know the question and answers as to /healthz.
         livenessProbe:
           httpGet:
-            path: /healthz
+            path: /healthz?exclude=registration
             port: http
           initialDelaySeconds: 15
           periodSeconds: 30

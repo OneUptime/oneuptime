@@ -1,7 +1,9 @@
 //! The control API (`Server.ts`), every request of which is signed with
 //! HMAC-SHA256 when `GATEWAY_SECRET` is set:
 //!
-//!   GET  /healthz  liveness and readiness, and the registration's state
+//!   GET  /healthz  whether it runs and is registered, and the registration's
+//!                  state; with ?exclude=registration whether it runs, also
+//!                  while the PBX is away
 //!   GET  /voices   the speech backend and the Piper voices there are
 //!   POST /test     a SIP OPTIONS check of the PBX
 //!   POST /call     an outbound call, its keypad actions and its signed outcome
@@ -382,6 +384,16 @@ async fn inspect(state: &ServerState) -> Result<crate::tts::TtsVoicesInfo, Gatew
         .map_err(|error| GatewayError::Message(error.to_string()))
 }
 
+/// Whether `/healthz` is asked about everything but the registration, in the words of Kubernetes'
+/// own API server. A gateway from before this was here answers as without it.
+fn leaves_out_registration(query: Option<&str>) -> bool {
+    query.is_some_and(|query| {
+        query
+            .split('&')
+            .any(|asked| asked == "exclude=registration")
+    })
+}
+
 async fn route(
     state: &Arc<ServerState>,
     request: Request<Incoming>,
@@ -392,7 +404,7 @@ async fn route(
     if method == Method::GET && pathname == "/healthz" {
         let info = inspect(state).await?;
         let registration = registration_of(state);
-        let degraded = registration.degraded;
+        let degraded = registration.degraded && !leaves_out_registration(request.uri().query());
         let config = &state.config;
         let body = HealthBody {
             ok: !degraded,
