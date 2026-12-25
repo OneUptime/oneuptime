@@ -202,7 +202,10 @@ impl DomainJobExecutor for DomainSweepsExecutor {
     }
 }
 
-fn read_stale_minutes(deps: &ExecutorDeps, env_key: &str, min_minutes: i64) -> i64 {
+/// After how many quiet minutes a sweep deletes a row of an inventory, by the setting `env_key`:
+/// 15 where it is not set, is no number, or is below `min_minutes`, as the row of what still
+/// reports can be nearly that old.
+pub fn read_stale_minutes(deps: &ExecutorDeps, env_key: &str, min_minutes: i64) -> i64 {
     deps.env
         .get_non_empty(env_key)
         .and_then(|raw| raw.trim().parse::<i64>().ok())

@@ -18,6 +18,7 @@ use ou_telemetry::discovery::cloud_app_resource::{
 };
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
+use ou_workers::executors::domain_sweeps::read_stale_minutes;
 use ou_workers::executors::support::failed;
 use ou_workers::ExecutorDeps;
 use sqlx::types::Uuid;
@@ -43,6 +44,10 @@ pub const RUM_CLEANUP_JOB: &str = "Rum:CleanupStaleResources";
 const DEFAULT_COLLECTOR_STALE_MINUTES: i64 = 15;
 const DEFAULT_CLOUD_RESOURCE_DISCONNECT_MINUTES: i64 = 60;
 const DEFAULT_AUTO_ARCHIVE_DAYS: i64 = 7;
+/// The least `CLOUD_INSTANCE_STALE_MINUTES` that counts (`getStaleThresholdMinutes`): that an
+/// instance was seen is written once in five minutes, so the row of one that runs can be older
+/// than that.
+const LEAST_INSTANCE_STALE_MINUTES: i64 = 10;
 /// How many days an app of App Platforms that sends nothing stays listed
 /// (`DEFAULT_CLOUD_APP_RETENTION_DAYS`): a job that runs once a month keeps its row.
 const DEFAULT_APP_RETENTION_DAYS: i64 = 30;
@@ -444,7 +449,11 @@ pub async fn cleanup_stale_cloud_resources(
     // 5. Prune stale CloudResourceInstance rows for STILL `'connected'` environments only.
     let instances = async {
         let mut count = 0u64;
-        let stale_minutes = read_positive_env_i64(deps, "CLOUD_INSTANCE_STALE_MINUTES", 10);
+        let stale_minutes = read_stale_minutes(
+            deps,
+            "CLOUD_INSTANCE_STALE_MINUTES",
+            LEAST_INSTANCE_STALE_MINUTES,
+        );
         let mut after_id: Option<Uuid> = None;
         while !deadline.has_passed() {
             let envs: Vec<(Uuid, DateTime<Utc>)> = sqlx::query_as(
@@ -763,12 +772,12 @@ mod tests {
         let deps_zero = test_deps(
             &pool,
             vec![
-                ("CLOUD_INSTANCE_STALE_MINUTES", "10"),
+                ("CLOUD_APP_RETENTION_DAYS", "10"),
                 ("CLOUD_RESOURCE_AUTO_ARCHIVE_DAYS", "0"),
             ],
         );
         assert_eq!(
-            read_positive_env_i64(&deps_zero, "CLOUD_INSTANCE_STALE_MINUTES", 5),
+            read_positive_env_i64(&deps_zero, "CLOUD_APP_RETENTION_DAYS", 5),
             10
         );
         assert_eq!(
@@ -816,6 +825,74 @@ mod tests {
 
         let _ = prune_unseen_apps(&deps_zero, &JobDeadline::none()).await?;
         let _ = link_apps_to_their_cloud_resources(&deps_zero, &JobDeadline::none()).await?;
+        Ok(())
+    }
+
+    /// An instance stays listed for 15 minutes after it was seen, counted from the last telemetry
+    /// of its environment, or for as long as `CLOUD_INSTANCE_STALE_MINUTES` says; a value below
+    /// ten, or one that is no number, counts as 15 (#18673).
+    #[tokio::test]
+    async fn an_instance_stays_for_the_minutes_the_setting_says(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let project_id = Uuid::new_v4();
+        let env_id = Uuid::new_v4();
+        let last_telemetry = Utc::now() - ChronoDuration::minutes(3);
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Shop', $2)"#,
+        )
+        .bind(project_id)
+        .bind(format!("shop-{}", project_id.simple()))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "CloudResource"
+               ("_id", "projectId", "name", "slug", "resourceIdentifier", "cloudResourceKind",
+                "otelCollectorStatus", "lastSeenAt", "isArchived", "version")
+               VALUES ($1, $2, 'prod-env', $3, 'env-1', 'environment', 'connected', $4, FALSE, 1)"#,
+        )
+        .bind(env_id)
+        .bind(project_id)
+        .bind(format!("env-{}", env_id.simple()))
+        .bind(last_telemetry)
+        .execute(&pool)
+        .await?;
+
+        for (setting, stays) in [
+            (None, vec!["quiet-12"]),
+            (Some("5"), vec!["quiet-12"]),
+            (Some("soon"), vec!["quiet-12"]),
+            (Some("45"), vec!["quiet-12", "quiet-16", "quiet-40"]),
+        ] {
+            sqlx::query(r#"DELETE FROM "CloudResourceInstance" WHERE "projectId" = $1"#)
+                .bind(project_id)
+                .execute(&pool)
+                .await?;
+            for quiet_minutes in [12, 16, 40, 50] {
+                sqlx::query(
+                    r#"INSERT INTO "CloudResourceInstance"
+                       ("projectId", "cloudResourceId", "instanceName", "lastSeenAt", "version")
+                       VALUES ($1, $2, $3, $4, 1)"#,
+                )
+                .bind(project_id)
+                .bind(env_id)
+                .bind(format!("quiet-{quiet_minutes}"))
+                .bind(last_telemetry - ChronoDuration::minutes(quiet_minutes))
+                .execute(&pool)
+                .await?;
+            }
+            let pairs = setting.map(|value| ("CLOUD_INSTANCE_STALE_MINUTES", value));
+            let deps = test_deps(&pool, pairs.into_iter().collect());
+            cleanup_stale_cloud_resources(&deps, &JobDeadline::none()).await?;
+            let left: Vec<String> = sqlx::query_scalar(
+                r#"SELECT "instanceName" FROM "CloudResourceInstance"
+                   WHERE "projectId" = $1 ORDER BY "instanceName""#,
+            )
+            .bind(project_id)
+            .fetch_all(&pool)
+            .await?;
+            assert_eq!(left, stays, "with {setting:?}");
+        }
         Ok(())
     }
 }
