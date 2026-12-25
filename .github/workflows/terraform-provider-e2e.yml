@@ -57,7 +57,9 @@ jobs:
     runs-on: ubuntu-latest
     # Raised from 120 when the OpenTofu pass was added: the suite now runs twice
     # against one stack, so test time roughly doubles while bring-up does not.
-    timeout-minutes: 180
+    # From 180 so that an attempt at the bring-up can reach its limit and
+    # another succeed (Tests/Ops/ServerImageBuildRoom.test.js).
+    timeout-minutes: 240
     env:
       CI_PIPELINE_ID: ${{ github.run_number }}
       APP_TAG: latest

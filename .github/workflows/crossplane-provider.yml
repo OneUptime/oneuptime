@@ -80,9 +80,10 @@ jobs:
     # The amd64 leg keeps the name pull requests wait on.
     name: Crossplane provider${{ matrix.arch == 'arm64' && ' on arm64' || '' }}
     runs-on: ${{ matrix.runner }}
-    # Match terraform-provider-e2e.yml: cold Rust app Docker builds plus
-    # provider generation, kind setup, and Crossplane E2E exceed 120m on 4-core runners.
-    timeout-minutes: 180
+    # An attempt at the bring-up below that reaches its limit and one that then
+    # succeeds, with the 80 minutes that all the rest took on arm64 on
+    # 2026-12-25 (Tests/Ops/ServerImageBuildRoom.test.js).
+    timeout-minutes: 240
     strategy:
       # The nightly arm64 leg's failure says nothing about amd64's.
       fail-fast: false
@@ -91,6 +92,12 @@ jobs:
     env:
       CI_PIPELINE_ID: ${{ github.run_number }}
       CARGO_INCREMENTAL: "0"
+      # A smaller program, linked sooner: nothing here reads debug info.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      # Rust links with LLD by itself on amd64 alone. With GNU ld, its default on
+      # arm64, making the provider took 20 minutes longer there (2026-12-25).
+      # Ubuntu's mold cannot link a program of this size on arm64.
+      RUSTFLAGS: ${{ matrix.arch == 'arm64' && '-C link-arg=-fuse-ld=lld' || '' }}
       APP_TAG: latest
       # Consistent across generator, vet/test, and build-package.sh so Go
       # reuses compiled packages from GOCACHE instead of recompiling from scratch.
@@ -199,11 +206,7 @@ jobs:
         if: ${{ inputs.provider_artifact == '' }}
         run: |
           sudo apt-get update -qq
-          pkgs="pkg-config libssl-dev"
-          if [ "${RUNNER_ARCH}" = "X64" ]; then
-            pkgs="$pkgs mold"
-          fi
-          sudo apt-get install -y -qq $pkgs
+          sudo apt-get install -y -qq pkg-config libssl-dev ${{ matrix.arch == 'arm64' && 'lld' || '' }}
 
       - name: Install Rust toolchain
         if: ${{ inputs.provider_artifact == '' }}
