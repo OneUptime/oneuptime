@@ -38,6 +38,7 @@ const ENTERPRISE_JOBS: &[&str] = &[
     "MeteredPlan:ReportTelemetryMeteredPlan",
     "OnCallDutyPolicy:AddCustomChannelToEveryonesRules",
     "PaymentProvider:CheckSubscriptionStatus",
+    "PaymentProvider:EndSubscriptions",
     "PaymentProvider:PopulatePlanNameInProject",
     "PaymentProvider:SendDailyEmailsToOwnersIfSubscriptionIsOverdue",
     "PaymentProvider:UpdateTeamMembersIfNull",

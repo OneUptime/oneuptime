@@ -1,7 +1,6 @@
 //! PostgreSQL-backed Cloud Marketplace & Vercel HTTP routers.
 
 use super::*;
-use crate::billing::StripeBillingProvider;
 use crate::caller::{sent, thrown, with_callers, Caller, EeAuth};
 use crate::cloud_marketplace_adapters::{
     ActivationRefusal, CloudMarketplaceAdapters, CloudMarketplaceSettings, MarketplacePurchase,
@@ -24,7 +23,7 @@ use crate::marketplace_clients::{
     GOOGLE_OIDC_ISSUERS, GOOGLE_OIDC_JWKS_URL,
 };
 use crate::pg_billing::subscription_plans_from_env;
-use crate::server::{is_billing_enabled, stripe_client};
+use crate::server::is_billing_enabled;
 use axum::body::Bytes;
 use axum::extract::{Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
@@ -97,9 +96,6 @@ pub struct PgCloudMarketplaceState {
     pub adapters: Arc<CloudMarketplaceAdapters>,
     /// The plans a new project can be created on (`SUBSCRIPTION_PLAN_*`).
     pub plans: SubscriptionPlans,
-    /// Stripe, which ends a project's card subscriptions when a marketplace takes over its
-    /// billing.
-    pub stripe: Option<Arc<StripeBillingProvider>>,
     /// Where a purchase is completed one at a time (Valkey's locks on a server that has it).
     pub semaphore: Arc<Semaphore>,
     /// What completes a project made for a purchase, and who hears of it.
@@ -180,7 +176,6 @@ impl PgCloudMarketplaceState {
                 &CloudMarketplaceSettings::from_env(env),
             )),
             plans: subscription_plans_from_env(env),
-            stripe: stripe_client(env),
             semaphore: Arc::new(Semaphore::in_process()),
             cache: None,
         }
@@ -1039,12 +1034,11 @@ async fn complete_purchase(
         facts: &activation.facts,
         now: Utc::now(),
     };
-    let linked = state
+    let project_id = state
         .store
         .link_to_project(link)
         .await
         .map_err(|err| err.into_response(caller))?;
-    let project_id = linked.project_id;
     let notices = state.store.notices();
     notices.subscription_changed(pool, project_id, &[]).await;
     if let Choice::New { .. } = choice {
@@ -1053,27 +1047,7 @@ async fn complete_purchase(
     // A project the move serves again has its probe work made due now (#12697).
     let cache = notices.cache.as_deref();
     resume(pool, cache, &[project_id], served_before.as_ref()).await;
-    end_card_subscriptions(state.stripe.as_deref(), &linked.card_subscriptions).await;
     Ok(project_id)
-}
-
-/// The card subscriptions of a project a marketplace now bills, each ended now and settled on
-/// one final invoice for what it already owes (`BillingService.cancelSubscriptionWithFinalInvoice`).
-/// Lenient, as Node's was: the marketplace already bills the project, so a cancellation that
-/// does not go through is logged for follow-up rather than undoing the move.
-async fn end_card_subscriptions(stripe: Option<&StripeBillingProvider>, subscriptions: &[String]) {
-    for subscription_id in subscriptions {
-        let cancelled = match stripe {
-            Some(stripe) => stripe
-                .cancel_subscription_with_final_invoice(subscription_id)
-                .await
-                .map_err(|err| err.to_string()),
-            None => Err("Stripe is not configured.".to_string()),
-        };
-        if let Err(err) = cancelled {
-            tracing::error!("Could not cancel subscription {subscription_id} with a final invoice after its project moved to marketplace billing: {err}");
-        }
-    }
 }
 
 async fn pg_purchase_dismiss_handler(

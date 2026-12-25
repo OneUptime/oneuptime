@@ -260,6 +260,15 @@ pub trait BillingProvider: Send + Sync + fmt::Debug {
         Err(BillingError::NotEnabled)
     }
 
+    /// Ends a subscription now and settles it on one final invoice (Node's
+    /// `cancelSubscriptionWithFinalInvoice`).
+    async fn cancel_subscription_with_final_invoice(
+        &self,
+        _subscription_id: &str,
+    ) -> Result<(), BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
     /// Full plan change or subscription reactivation preserving paid seats, trial dates,
     /// and replacing finished/canceled flat-fee or metered subscriptions (Node's
     /// `StripeBillingProvider.changePlan`).

@@ -305,8 +305,8 @@ async fn registers_all_21_enterprise_worker_jobs() -> TestResult {
         Arc::new(LocalCacheBackend::new(64)),
     );
     module.register_worker_jobs(&mut executors, &deps, &parts.env, &parts.datastores);
-    assert_eq!(enterprise_job_catalog().len(), 21);
-    assert_eq!(executors.extra_jobs().len(), 21);
+    assert_eq!(enterprise_job_catalog().len(), 22);
+    assert_eq!(executors.extra_jobs().len(), 22);
     // Each is registered, and runs unless the not-ported register says it is
     // not run (#14546): then it is neither scheduled nor taken.
     for spec in enterprise_job_catalog() {
@@ -327,7 +327,7 @@ async fn registers_all_21_enterprise_worker_jobs() -> TestResult {
     assert!(executors
         .job_overrides()
         .contains(&"DataObservability:CountWatchedTables"));
-    assert_eq!(executors.job_overrides().len(), 22);
+    assert_eq!(executors.job_overrides().len(), 23);
     Ok(())
 }
 

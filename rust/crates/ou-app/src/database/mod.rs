@@ -257,6 +257,15 @@ impl BillingProvider for BillingProviderRelay {
         self.provider()?.cancel_subscription(subscription_id).await
     }
 
+    async fn cancel_subscription_with_final_invoice(
+        &self,
+        subscription_id: &str,
+    ) -> Result<(), BillingError> {
+        self.provider()?
+            .cancel_subscription_with_final_invoice(subscription_id)
+            .await
+    }
+
     async fn get_customer_balance(&self, customer_id: &str) -> Result<i64, BillingError> {
         self.provider()?.get_customer_balance(customer_id).await
     }

@@ -20,7 +20,7 @@
 //!   served from `GlobalConfig`, gated by license entitlement for white-label.
 //! - `session_lengths`: [`SessionLengthProvider`] over [`PgSessionLengthStore`].
 //! - `register_model_hooks`: `EnterpriseLicense` lifecycle hooks.
-//! - `register_worker_jobs`: all **21** Enterprise worker jobs registered via
+//! - `register_worker_jobs`: all **22** Enterprise worker jobs registered via
 //!   [`crate::workers::register_enterprise_worker_jobs`].
 
 use std::fmt;
@@ -1090,7 +1090,7 @@ fn public_url_from_env(env: &EnvSource) -> String {
 
 /// Stripe, with `BILLING_PRIVATE_KEY` (Node's `BillingPrivateKey`, empty when
 /// unset), or nothing, said in the log, when its HTTP client cannot be built.
-pub(crate) fn stripe_client(env: &EnvSource) -> Option<Arc<StripeBillingProvider>> {
+fn stripe_client(env: &EnvSource) -> Option<Arc<StripeBillingProvider>> {
     let key = env.get("BILLING_PRIVATE_KEY").unwrap_or_default();
     let provider = or_logged(StripeBillingProvider::new(key, None), STRIPE_NOT_BUILT)?;
     Some(Arc::new(provider))

@@ -1,6 +1,6 @@
 //! Enterprise Edition background worker job catalog and executors (`#13706`, `#13991`).
 //!
-//! Owns all **21** Enterprise worker job specifications (`ENTERPRISE_JOBS`) and
+//! Owns all **22** Enterprise worker job specifications (`ENTERPRISE_JOBS`) and
 //! registers PostgreSQL / ClickHouse / Valkey / Stripe executors for each.
 //! Several still do less than Node's `ee/Server/*/Jobs` did: the Community
 //! server's `ou_workers::not_ported` register names them with what is missing
@@ -18,8 +18,8 @@ use crate::marketplace::{
 use crate::marketplace_api::{marketplace_http_client, MARKETPLACE_HTTP_TIMEOUT};
 use crate::marketplace_clients::HttpSelfHostedUsageTransport;
 use crate::pg_billing::{
-    billing_settings_from_env, subscription_plans_from_env, BillingMailer, MeteredReportTuning,
-    PgBillingStore, PgPayAsYouGoService,
+    billing_settings_from_env, end_subscriptions, subscription_plans_from_env, BillingMailer,
+    MeteredReportTuning, PgBillingStore, PgPayAsYouGoService, END_SUBSCRIPTIONS_JOB,
 };
 use crate::pg_governance::{
     AuditLogExportRunOptions, PgAuditLogRecorder, PgGovernanceStore, AUDIT_LOG_EXPORT_LOCK_TIMEOUT,
@@ -53,7 +53,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use uuid::Uuid;
 
-/// Shared dependencies for all 21 Enterprise worker job executors.
+/// Shared dependencies for all 22 Enterprise worker job executors.
 pub struct EnterpriseJobContext {
     /// PostgreSQL pool.
     pub pool: PgPool,
@@ -260,7 +260,7 @@ impl EnterpriseJobContext {
     }
 }
 
-/// Executor dispatching all 21 Enterprise Edition worker jobs to their
+/// Executor dispatching all 22 Enterprise Edition worker jobs to their
 /// PostgreSQL / ClickHouse / Valkey / Stripe domain stores.
 #[derive(Debug)]
 pub struct EnterpriseJobExecutor {
@@ -716,6 +716,10 @@ impl EnterpriseJobExecutor {
                     )
                 }
             }
+            END_SUBSCRIPTIONS_JOB => {
+                let provider = self.ctx.billing_provider.as_deref();
+                end_subscriptions(&self.ctx.pool, provider, &self.ctx.notices, ctx).await?
+            }
             "PaymentProvider:PopulatePlanNameInProject" => {
                 if !billing_service.is_billing_enabled() {
                     (
@@ -833,6 +837,7 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
             "ActiveMonitoring:ReportUsage"
             | "MeteredPlan:ReportTelemetryMeteredPlan"
             | "PaymentProvider:CheckSubscriptionStatus"
+            | END_SUBSCRIPTIONS_JOB
             | "PaymentProvider:PopulatePlanNameInProject"
             | "PaymentProvider:SendDailyEmailsToOwnersIfSubscriptionIsOverdue"
             | "PaymentProvider:UpdateTeamMembersIfNull"
@@ -853,8 +858,8 @@ impl DomainJobExecutor for EnterpriseJobExecutor {
     }
 }
 
-/// Exact count of Enterprise worker jobs (19 scheduled + 2 billing one-offs).
-pub const ENTERPRISE_TOTAL_JOB_COUNT: usize = 21;
+/// Exact count of Enterprise worker jobs (19 scheduled + 3 billing one-offs).
+pub const ENTERPRISE_TOTAL_JOB_COUNT: usize = 22;
 
 /// Complete Enterprise Edition worker job catalog (owned strictly under `ee/`, #13991).
 pub static ENTERPRISE_JOBS: [JobSpec; ENTERPRISE_TOTAL_JOB_COUNT] = [
@@ -1078,6 +1083,15 @@ pub static ENTERPRISE_JOBS: [JobSpec; ENTERPRISE_TOTAL_JOB_COUNT] = [
         is_enterprise: true,
     },
     JobSpec {
+        name: END_SUBSCRIPTIONS_JOB,
+        domain: JobDomain::EnterpriseBilling,
+        kind: JobKind::OneOff,
+        queue: QueueName::Worker,
+        timeout_ms: 300000,
+        allow_overlap: false,
+        is_enterprise: true,
+    },
+    JobSpec {
         name: "PaymentProvider:PopulatePlanNameInProject",
         domain: JobDomain::EnterpriseBilling,
         kind: JobKind::ScheduledCron {
@@ -1127,12 +1141,12 @@ pub static ENTERPRISE_JOBS: [JobSpec; ENTERPRISE_TOTAL_JOB_COUNT] = [
     },
 ];
 
-/// Returns all **21** Enterprise Edition worker job descriptors (19 scheduled + 2 billing one-offs).
+/// Returns all **22** Enterprise Edition worker job descriptors (19 scheduled + 3 billing one-offs).
 pub fn enterprise_job_catalog() -> &'static [JobSpec] {
     &ENTERPRISE_JOBS
 }
 
-/// Registers all **21** Enterprise Edition worker job specs and executors into `executors`.
+/// Registers all **22** Enterprise Edition worker job specs and executors into `executors`.
 pub fn register_enterprise_worker_jobs(
     executors: &mut DomainExecutorRegistry,
     ctx: Arc<EnterpriseJobContext>,

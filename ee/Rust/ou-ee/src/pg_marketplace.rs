@@ -14,6 +14,7 @@ use crate::marketplace::{
     SelfHostedUsageState, SelfHostedUsageStore, StoredSelfHostedBilling,
     MARKETPLACE_PURCHASE_TTL_HOURS,
 };
+use crate::pg_billing::{EndedBy, SubscriptionsToEnd};
 use crate::plan_change_notices::SubscriptionNotices;
 use async_trait::async_trait;
 use aws_lc_rs::digest;
@@ -108,14 +109,6 @@ pub struct PurchaseLink<'a> {
     /// What the marketplace said while activating it.
     pub facts: &'a MarketplacePurchaseFacts,
     pub now: DateTime<Utc>,
-}
-
-/// A purchase linked: the project it pays for, and the card subscriptions that project had,
-/// to be ended now, each with a final invoice.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LinkedPurchase {
-    pub project_id: Uuid,
-    pub card_subscriptions: Vec<String>,
 }
 
 /// Errors from linking a marketplace purchase to a project.
@@ -609,16 +602,16 @@ impl PgMarketplaceStore {
     /// half of `ProjectService.moveBillingToMarketplace`): a new project is created billed
     /// by the marketplace from the start; an existing one is checked again - still there, and
     /// billed by no marketplace - and moves over. The claim token is spent, the usage clock
-    /// starts at `now`, and the project's card subscriptions are taken off it, to be ended
-    /// with a final invoice. Refused, keeping nothing, when another request linked the
-    /// purchase first.
+    /// starts at `now`, and the project's card subscriptions are taken off it: a job that is
+    /// queued with the move ends each with a final invoice. Refused, keeping nothing, when
+    /// another request linked the purchase first. Answers the project.
     pub async fn link_to_project(
         &self,
         link: PurchaseLink<'_>,
-    ) -> Result<LinkedPurchase, CompleteClaimError> {
+    ) -> Result<Uuid, CompleteClaimError> {
         let mp = marketplace_kind_str(link.marketplace);
         let mut tx = self.pool.begin().await?;
-        let (project_id, card_subscriptions) = match link.target {
+        let (project_id, subscription_ids) = match link.target {
             LinkTarget::Existing(project_id) => {
                 let project: Option<(Option<String>, Option<String>, Option<String>)> =
                     sqlx::query_as(
@@ -716,15 +709,18 @@ impl PgMarketplaceStore {
         .bind(status)
         .execute(&mut *tx)
         .await?;
+        let to_end = SubscriptionsToEnd {
+            project_id,
+            subscription_ids,
+            ended_by: EndedBy::Marketplace,
+        };
+        to_end.queue_on(&mut tx).await?;
         tx.commit().await?;
         tracing::info!(
             "Marketplace purchase {} ({mp}) now bills project {project_id}.",
             link.purchase_id
         );
-        Ok(LinkedPurchase {
-            project_id,
-            card_subscriptions,
-        })
+        Ok(project_id)
     }
 
     /// Clears a pending browser claim token from `MarketplaceSubscription`.
