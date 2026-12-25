@@ -12,6 +12,9 @@ mod wal_flush;
 pub use deserializer::*;
 pub use wal_flush::*;
 
+use crate::read_refusals::{
+    error_at_the_end, exception_of, no_answer, ReadBounds, ReadLimit, EXCEPTION_MARKER,
+};
 use crate::settings::{ClickHouseInsertSettings, InsertCompression, QuerySettings};
 use crate::statement::{bare_identifier, Statement};
 use crate::telemetry_writer::TelemetryWriterClient;
@@ -27,6 +30,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::io::Write;
+use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -60,6 +64,18 @@ pub enum ClickHouseError {
     /// ClickHouse query execution timeout (`TIMEOUT_EXCEEDED`, HTTP 504).
     #[error("ClickHouse query timeout: {0}")]
     Timeout(String),
+    /// ClickHouse refused a read for its size.
+    #[error("{message}")]
+    TooLarge {
+        /// The limit it is over.
+        limit: ReadLimit,
+        /// What to tell whoever asked for the read: how to make it smaller.
+        message: String,
+    },
+    /// ClickHouse did not answer a read: it is stopped, restarting or gone
+    /// from the network.
+    #[error("ClickHouse did not answer: {0}")]
+    Away(String),
     /// Invalid query filter, operator, column, or parameter (HTTP 400).
     #[error("ClickHouse bad query: {0}")]
     BadQuery(String),
@@ -528,13 +544,68 @@ pub fn is_lightweight_delete_refusal(message: &str) -> bool {
         || message.contains("(UNKNOWN_SETTING)")
 }
 
+/// The error of a request that ended in what ClickHouse `said`.
+fn failed(said: String) -> ClickHouseError {
+    if is_clickhouse_timeout_response(200, &said) {
+        ClickHouseError::Timeout(said)
+    } else {
+        ClickHouseError::Http(said)
+    }
+}
+
+/// The error of a read that ClickHouse stopped with `said` once its rows had
+/// begun: those that came are not the whole answer.
+fn broke_off(said: &str) -> ClickHouseError {
+    failed(format!("the answer broke off: {said}"))
+}
+
+/// What came of an answer's body, and how it ended.
+async fn body_of(mut response: reqwest::Response) -> (String, Result<(), reqwest::Error>) {
+    let mut body = Vec::new();
+    let end = loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) => body.extend_from_slice(&chunk),
+            Ok(None) => break Ok(()),
+            Err(error) => break Err(error),
+        }
+    };
+    let text = String::from_utf8(body)
+        .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned());
+    (text, end)
+}
+
+/// The error of a request that ClickHouse refused.
+async fn refusal_in(response: reqwest::Response) -> ClickHouseError {
+    let status = response.status();
+    let (said, _) = body_of(response).await;
+    failed(format!("HTTP {status}: {said}"))
+}
+
+/// The answer to a read: all of it, or an error.
+async fn whole_answer(response: reqwest::Response) -> Result<String, ClickHouseError> {
+    if !response.status().is_success() {
+        return Err(refusal_in(response).await);
+    }
+    let (answer, end) = body_of(response).await;
+    if let Some(said) = error_at_the_end(&answer) {
+        return Err(broke_off(&said));
+    }
+    end.map_err(no_answer)?;
+    Ok(answer)
+}
+
 /// The rows of a `FORMAT JSONEachRow` answer, read as ClickHouse sends
 /// them ([`ClickHouseClient::stream_statement_json_rows`]).
 #[derive(Debug)]
 pub struct JsonRowStream {
     pub(super) response: reqwest::Response,
     pub(super) buffer: Vec<u8>,
+    // Where in the buffer the next line begins, and up to where no line ends.
+    pub(super) unread: usize,
+    pub(super) searched: usize,
     pub(super) is_done: bool,
+    // The limits the read runs under, for the error it may end in.
+    pub(super) bounds: ReadBounds,
     // The client's turn for a request, held while the answer is read.
     pub(super) _turn: OwnedSemaphorePermit,
 }
@@ -545,23 +616,61 @@ impl JsonRowStream {
     /// started, or a line that is no row, is an error: the rows before it
     /// are not the whole answer.
     pub async fn next_row(&mut self) -> Result<Option<Value>, ClickHouseError> {
+        let row = self.read_row().await;
+        row.map_err(|error| self.bounds.told(error))
+    }
+
+    async fn read_row(&mut self) -> Result<Option<Value>, ClickHouseError> {
         loop {
-            if let Some(end) = self.buffer.iter().position(|byte| *byte == b'\n') {
-                let line: Vec<u8> = self.buffer.drain(..=end).collect();
-                if let Some(row) = read_streamed_row(&line)? {
-                    return Ok(Some(row));
+            let Some(line) = self.next_line() else {
+                if self.is_done {
+                    return Ok(None);
                 }
+                self.read_more().await?;
                 continue;
+            };
+            let line = &self.buffer[line];
+            if line.trim_ascii() == EXCEPTION_MARKER.as_bytes() {
+                // The rest says why no more rows come.
+                while !self.is_done && self.read_more().await.is_ok() {}
+                let rest = String::from_utf8_lossy(&self.buffer[self.unread..]);
+                let said = rest.trim().trim_end_matches(EXCEPTION_MARKER);
+                return Err(broke_off(said.trim()));
             }
-            if self.is_done {
-                let rest = std::mem::take(&mut self.buffer);
-                return read_streamed_row(&rest);
-            }
-            match self.response.chunk().await? {
-                Some(chunk) => self.buffer.extend_from_slice(&chunk),
-                None => self.is_done = true,
+            if let Some(row) = read_streamed_row(line)? {
+                return Ok(Some(row));
             }
         }
+    }
+
+    /// Where the next line is in what was read: a whole one, or what is left
+    /// at the end of the answer.
+    fn next_line(&mut self) -> Option<Range<usize>> {
+        let unsearched = &self.buffer[self.searched..];
+        let end = match unsearched.iter().position(|byte| *byte == b'\n') {
+            Some(length) => self.searched + length,
+            None if self.is_done && self.unread < self.buffer.len() => self.buffer.len(),
+            None => {
+                self.searched = self.buffer.len();
+                return None;
+            }
+        };
+        let line = self.unread..end;
+        self.unread = self.buffer.len().min(end + 1);
+        self.searched = self.unread;
+        Some(line)
+    }
+
+    /// Waits for more of the answer, or its end.
+    async fn read_more(&mut self) -> Result<(), ClickHouseError> {
+        self.buffer.drain(..self.unread);
+        self.searched = self.searched.saturating_sub(self.unread);
+        self.unread = 0;
+        match self.response.chunk().await.map_err(no_answer)? {
+            Some(chunk) => self.buffer.extend_from_slice(&chunk),
+            None => self.is_done = true,
+        }
+        Ok(())
     }
 }
 
@@ -573,28 +682,21 @@ pub(super) fn read_streamed_row(line: &[u8]) -> Result<Option<Value>, ClickHouse
     if text.is_empty() {
         return Ok(None);
     }
-    let row: Value = serde_json::from_str(text).map_err(|_| {
-        if is_clickhouse_timeout_response(200, text) {
-            ClickHouseError::Timeout(text.to_string())
-        } else {
-            ClickHouseError::Http(format!("the answer broke off: {text}"))
-        }
-    })?;
-    if let Some(exception) = row
-        .as_object()
-        .filter(|object| object.len() == 1)
-        .and_then(|object| object.get("exception"))
-    {
-        let message = exception
-            .as_str()
-            .map_or_else(|| exception.to_string(), ToString::to_string);
-        return Err(if is_clickhouse_timeout_response(200, &message) {
-            ClickHouseError::Timeout(message)
-        } else {
-            ClickHouseError::Http(format!("the answer broke off: {message}"))
-        });
+    let row: Value = serde_json::from_str(text).map_err(|_| broke_off(text))?;
+    match exception_of(&row) {
+        Some(exception) => Err(broke_off(&exception)),
+        None => Ok(Some(row)),
     }
-    Ok(Some(row))
+}
+
+/// The SQL of `statement` with its `SETTINGS`: those of `settings`, unless it
+/// has its own.
+fn statement_with_settings(statement: &Statement, settings: &QuerySettings) -> String {
+    let mut sql = statement.sql.clone();
+    if !sql.to_ascii_uppercase().contains(" SETTINGS ") {
+        sql.push_str(&settings.to_sql_clause());
+    }
+    sql
 }
 
 /// `request`, sent as `username` with `password`, if it has one.
@@ -721,7 +823,8 @@ pub(super) fn describe_clickhouse_error(err: &ClickHouseError) -> String {
             "TIMEOUT_EXCEEDED".to_string()
         }
         ClickHouseError::Timeout(_) => "RequestTimeout".to_string(),
-        ClickHouseError::Http(_) => "HttpError".to_string(),
+        ClickHouseError::Http(_) | ClickHouseError::Away(_) => "HttpError".to_string(),
+        ClickHouseError::TooLarge { .. } => "TooLarge".to_string(),
         ClickHouseError::Backpressure { .. } => "Backpressure".to_string(),
         ClickHouseError::BadQuery(_) => "BadQuery".to_string(),
         ClickHouseError::Protocol(_) => "ProtocolError".to_string(),
@@ -1142,26 +1245,32 @@ impl ClickHouseClient {
                 .statement_request(statement, settings, Some("JSONEachRow"), &[])
                 .send()
                 .outside()
-                .await?;
-            let status = response.status();
-            if !status.is_success() {
-                let text = response.text().outside().await?;
-                return Err(if is_clickhouse_timeout_response(status.as_u16(), &text) {
-                    ClickHouseError::Timeout(format!("HTTP {status}: {text}"))
-                } else {
-                    ClickHouseError::Http(format!("HTTP {status}: {text}"))
-                });
+                .await
+                .map_err(no_answer)?;
+            if !response.status().is_success() {
+                return Err(refusal_in(response).outside().await);
             }
             Ok(JsonRowStream {
                 response,
                 buffer: Vec::new(),
+                unread: 0,
+                searched: 0,
                 is_done: false,
+                bounds: self.read_bounds(statement, settings),
                 _turn: turn,
             })
         }
         .await;
         record_ch_op(op, started.elapsed(), &result);
-        result
+        result.map_err(|error| self.read_bounds(statement, settings).told(error))
+    }
+
+    /// The limits `statement` runs under.
+    fn read_bounds(&self, statement: &Statement, settings: &QuerySettings) -> ReadBounds {
+        ReadBounds::of(
+            &statement_with_settings(statement, settings),
+            &self.config.read_ceilings,
+        )
     }
 
     /// The request that runs `statement`: its SQL with `settings` and
@@ -1177,10 +1286,7 @@ impl ClickHouseClient {
         format: Option<&str>,
         extra_http_params: &[(&str, &str)],
     ) -> reqwest::RequestBuilder {
-        let mut sql = statement.sql.clone();
-        if !sql.to_ascii_uppercase().contains(" SETTINGS ") {
-            sql.push_str(&settings.to_sql_clause());
-        }
+        let mut sql = statement_with_settings(statement, settings);
         if let Some(fmt) = format {
             sql.push_str(" FORMAT ");
             sql.push_str(fmt);
@@ -1239,24 +1345,13 @@ impl ClickHouseClient {
         let started = Instant::now();
         let result = async {
             let _turn = self.request_turn().await?;
-            let resp = self
-                .statement_request(statement, settings, format, extra_http_params)
-                .send()
-                .outside()
-                .await?;
-            let status = resp.status();
-            let text = resp.text().outside().await?;
-            if status.is_success() {
-                Ok(text)
-            } else if is_clickhouse_timeout_response(status.as_u16(), &text) {
-                Err(ClickHouseError::Timeout(format!("HTTP {status}: {text}")))
-            } else {
-                Err(ClickHouseError::Http(format!("HTTP {status}: {text}")))
-            }
+            let request = self.statement_request(statement, settings, format, extra_http_params);
+            let response = request.send().outside().await.map_err(no_answer)?;
+            whole_answer(response).outside().await
         }
         .await;
         record_ch_op(op, started.elapsed(), &result);
-        result
+        result.map_err(|error| self.read_bounds(statement, settings).told(error))
     }
 
     /// Executes a query with `FORMAT JSONEachRow` and deserializes each returned row.
@@ -1289,7 +1384,7 @@ impl ClickHouseClient {
         let started = Instant::now();
         let text_res = async {
             let _turn = self.request_turn().await?;
-            let resp = self
+            let response = self
                 .statement_post("/", &query)
                 .query(&[
                     ("database", self.config.database.as_str()),
@@ -1300,21 +1395,17 @@ impl ClickHouseClient {
                 .body(query)
                 .send()
                 .outside()
-                .await?;
-            let status = resp.status();
-            let text = resp.text().outside().await?;
-            if !status.is_success() {
-                return if is_clickhouse_timeout_response(status.as_u16(), &text) {
-                    Err(ClickHouseError::Timeout(format!("HTTP {status}: {text}")))
-                } else {
-                    Err(ClickHouseError::Http(format!("HTTP {status}: {text}")))
-                };
-            }
-            Ok(text)
+                .await
+                .map_err(no_answer)?;
+            whole_answer(response).outside().await
         }
         .await;
         record_ch_op(op, started.elapsed(), &text_res);
-        let text = text_res?;
+        let text = text_res.map_err(|error| {
+            let limits = [("max_execution_time", max_execution_time_secs)];
+            let limits = [&limits, self.config.read_ceilings.as_slice()].concat();
+            ReadBounds::of(clean, &limits).told(error)
+        })?;
         let mut rows = Vec::new();
         for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
             let item: T = deserialize_clickhouse_json_row(line)?;

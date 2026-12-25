@@ -41,7 +41,9 @@ pub(super) use crate::compatible_query_limit::{
 };
 pub(super) use crate::scope::TelemetryServiceFilter;
 pub(super) use crate::telemetry_api::authorize_guarded_caller;
-pub(super) use crate::{attach_request_id, unexplained_failure, AnalyticsApiState};
+pub(super) use crate::{
+    attach_request_id, unexplained_failure, AnalyticsApiError, AnalyticsApiState,
+};
 pub(super) use axum::body::Bytes;
 pub(super) use axum::extract::{Path, Query as AxumQuery, RawQuery, State};
 pub(super) use axum::http::{header, StatusCode};

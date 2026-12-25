@@ -51,3 +51,4 @@ ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 tower.workspace = true
+tracing-subscriber.workspace = true

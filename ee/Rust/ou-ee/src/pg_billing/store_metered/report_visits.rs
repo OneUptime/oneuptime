@@ -139,10 +139,7 @@ fn projects_with_rows(
 /// Whether ClickHouse stopped a read because it ran into the rows, the bytes or the answer one
 /// may take (`ClickhouseReadResult.getReadLimit`).
 fn is_read_too_large(error: &ClickHouseError) -> bool {
-    let message = error.to_string();
-    ["TOO_MANY_ROWS", "TOO_MANY_BYTES"]
-        .iter()
-        .any(|name| message.contains(name))
+    matches!(error, ClickHouseError::TooLarge { .. })
 }
 
 impl PgBillingStore {

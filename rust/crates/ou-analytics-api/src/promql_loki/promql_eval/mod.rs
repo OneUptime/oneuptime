@@ -25,6 +25,7 @@ pub(in crate::promql_loki) const DEFAULT_SUBQUERY_STEP_MS: i64 = 60_000;
 /// - `BadData` -> HTTP 400 (`errorType: "bad_data"`)
 /// - `Execution` -> HTTP 422 (`errorType: "execution"`)
 /// - `Timeout` -> HTTP 504 (`errorType: "timeout"`)
+/// - `Storage` -> a read ClickHouse refused or did not answer, as the telemetry routes answer it
 /// - `Internal` -> HTTP 500 unexplained server failure
 #[derive(Debug, thiserror::Error)]
 pub enum PromEvalError {
@@ -35,15 +36,19 @@ pub enum PromEvalError {
     #[error("{0}")]
     Timeout(String),
     #[error("{0}")]
+    Storage(AnalyticsApiError),
+    #[error("{0}")]
     Internal(String),
 }
 
 impl From<ClickHouseError> for PromEvalError {
     fn from(error: ClickHouseError) -> Self {
-        if error.is_timeout() {
-            Self::Timeout(error.to_string())
-        } else {
-            Self::Internal(error.to_string())
+        match error {
+            ClickHouseError::Timeout(message) => Self::Timeout(message),
+            ClickHouseError::TooLarge { .. } | ClickHouseError::Away(_) => {
+                Self::Storage(error.into())
+            }
+            other => Self::Internal(other.to_string()),
         }
     }
 }

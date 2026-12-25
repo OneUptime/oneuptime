@@ -14,6 +14,7 @@ pub mod diagnostics;
 pub mod insert_refusals;
 pub mod mutable_metric;
 pub mod query;
+pub mod read_refusals;
 pub mod rollup;
 pub mod schema;
 pub mod settings;
@@ -63,6 +64,7 @@ pub use query::{
     EXCEPTION_SCOPE_MAX_OCCURRENCES, EXCEPTION_SCOPE_TIME_SLACK_MINUTES,
     MAX_GROUP_BY_ATTRIBUTE_KEYS, MAX_TOP_K_GROUPS, QUERY_OR_GROUPS_KEY,
 };
+pub use read_refusals::{ReadLimit, CLICKHOUSE_AWAY_MESSAGE, CLICKHOUSE_AWAY_RETRY_AFTER_SECONDS};
 pub use rollup::{
     classic_histogram_fanout_expression, compute_entity_key,
     distribution_aware_aggregation_expression, is_classic_histogram_bucket_name,
