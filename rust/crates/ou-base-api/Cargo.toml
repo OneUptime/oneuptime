@@ -43,6 +43,7 @@ uuid.workspace = true
 [dev-dependencies]
 http-body-util.workspace = true
 ou-base-api = { path = ".", features = ["testkit"] }
+ou-cache = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 tower.workspace = true

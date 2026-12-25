@@ -29,7 +29,7 @@ use ou_app::datastores::Datastores;
 use ou_app::enterprise::{EnterpriseContext, EnterpriseModule};
 use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_billing::SubscriptionPlan;
-use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend, ValkeyCacheBackend};
+use ou_cache::{DistributedLock, LocalCacheBackend, ServerCache, ValkeyCacheBackend};
 use ou_config::{AppConfig, AppRole, EnvSource};
 use ou_ee::cloud_marketplace_adapters::{
     AwsMarketplaceAdapter, CloudMarketplaceAdapters, MarketplacePurchaseFacts,
@@ -907,7 +907,7 @@ async fn execute_all_21_enterprise_worker_jobs_and_product_branding() -> TestRes
     // Build real Valkey lock on DB 5 if available, else local fallback.
     type LockAndCache = (
         Option<Arc<dyn DistributedLock>>,
-        Option<Arc<dyn CacheBackend>>,
+        Option<Arc<dyn ServerCache>>,
     );
     let (lock_opt, cache_opt): LockAndCache = match std::env::var("OU_TEST_VALKEY_URL") {
         Ok(url) => {

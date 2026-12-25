@@ -6,7 +6,7 @@ use crate::access::{AccessChange, AccessChangeEnvelope, ACCESS_CHANGES_CHANNEL};
 use crate::rooms::{
     parse_room_id, room_scope, room_tenant_id, ModelEventType, ParsedRoom, PostmortemDocumentEvent,
 };
-use ou_cache::{CacheError, PubSubBackend};
+use ou_cache::{CacheError, PubSubBackend, PubSubEvent};
 use ou_runtime::app_metrics::realtime::{count_events, EventOutcome};
 use ou_runtime::faults::essential;
 use parking_lot::Mutex;
@@ -788,7 +788,9 @@ impl RealtimeBus {
                 REALTIME_BEFORE_WRITE_ANSWERS_CHANNEL => answers_tx.subscribe(),
                 _ => access_tx.subscribe(),
             }),
-            RealtimeBusBackend::PubSub(pubsub) => RawFeed::PubSub(pubsub.subscribe(channel).await?),
+            RealtimeBusBackend::PubSub(pubsub) => {
+                RawFeed::PubSub(pubsub.subscribe_events(channel).await?)
+            }
         })
     }
 
@@ -834,7 +836,8 @@ impl RealtimeBus {
     }
 
     /// Subscribes to `oneuptime:realtime:access-changes` messages from other replicas,
-    /// ignoring self-originated messages and invalid payloads.
+    /// ignoring self-originated messages and invalid payloads. Where messages were missed, it
+    /// says that anything may have changed.
     pub async fn subscribe_access_changes(
         &self,
     ) -> Result<mpsc::Receiver<AccessChange>, CacheError> {
@@ -844,8 +847,12 @@ impl RealtimeBus {
         tokio::spawn(essential(
             "The changes of access other servers tell of",
             async move {
-                while let Some(raw) = feed.next().await {
-                    if let Some(change) = decode_remote_access_change(&raw, &own_node) {
+                while let Some(event) = feed.next_event().await {
+                    let change = match event {
+                        PubSubEvent::Message(raw) => decode_remote_access_change(&raw, &own_node),
+                        PubSubEvent::ResyncRequired => Some(AccessChange::AllAccessChanged),
+                    };
+                    if let Some(change) = change {
                         if tx.send(change).await.is_err() {
                             break;
                         }
@@ -860,7 +867,7 @@ impl RealtimeBus {
 /// Where a subscription's raw messages come from.
 enum RawFeed {
     Broadcast(broadcast::Receiver<String>),
-    PubSub(mpsc::Receiver<String>),
+    PubSub(mpsc::Receiver<PubSubEvent>),
 }
 
 impl RawFeed {
@@ -868,13 +875,21 @@ impl RawFeed {
     /// the in-memory channel's buffer goes on from the oldest message still held, as a slow
     /// Redis subscriber loses what it missed and keeps its subscription.
     async fn next(&mut self) -> Option<String> {
+        loop {
+            if let PubSubEvent::Message(raw) = self.next_event().await? {
+                return Some(raw);
+            }
+        }
+    }
+
+    /// The next message, or word that some were missed: the connection was made again, or the
+    /// subscriber fell behind. `None` once the channel has ended.
+    async fn next_event(&mut self) -> Option<PubSubEvent> {
         match self {
-            Self::Broadcast(rx) => loop {
-                match rx.recv().await {
-                    Ok(raw) => return Some(raw),
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(broadcast::error::RecvError::Closed) => return None,
-                }
+            Self::Broadcast(rx) => match rx.recv().await {
+                Ok(raw) => Some(PubSubEvent::Message(raw)),
+                Err(broadcast::error::RecvError::Lagged(_)) => Some(PubSubEvent::ResyncRequired),
+                Err(broadcast::error::RecvError::Closed) => None,
             },
             Self::PubSub(rx) => rx.recv().await,
         }

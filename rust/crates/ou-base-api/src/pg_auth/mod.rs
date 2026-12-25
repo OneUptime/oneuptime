@@ -11,10 +11,12 @@
 //! changes reaches every server, Node's too, the same way: the write announces it
 //! ([`PgAuthResolver::announce`], with `with_announcements`), or has the permissions it
 //! changes built again (`refresh_permissions_in_project`, `forget_permissions_in_projects`).
+//! What a request read before a change is kept nowhere after it.
 
 mod access;
 mod api_keys;
 mod cache;
+mod marks;
 pub(crate) mod permissions;
 mod sso;
 mod standing;
@@ -25,13 +27,13 @@ use crate::auth::{
 };
 use crate::signing_key::token_signing_key;
 use async_trait::async_trait;
-use cache::{LoadingCache, TtlCache};
+use cache::{LoadingCache, ReadThrough, TtlCache};
 use http::HeaderMap;
 use ou_auth::session_length::SessionLengthSource;
 use ou_cache::generations::{
     effective_shared_read_ttl, is_pubsub_subscribed, parse_bump_message, CACHE_GENERATIONS_CHANNEL,
 };
-use ou_cache::{CacheBackend, CacheError, PubSubBackend};
+use ou_cache::{CacheBackend, CacheError, PubSubBackend, PubSubEvent};
 use ou_db_pg::{
     BillingPlanGateRegistry, CancelOnTimeoutPool, DatabaseRequestType, DbError, PlanType,
     UserGlobalAccessPermission, UserTenantAccessPermission,
@@ -45,6 +47,7 @@ use std::sync::{Arc, Weak};
 use uuid::Uuid;
 
 pub use api_keys::SubscriptionPlan;
+pub use marks::PERMISSION_MARK_KEYS_START;
 pub use ou_db_pg::{AccessChange, AccessChangeAnnouncer};
 pub use permissions::props_of_person_in_project;
 
@@ -55,6 +58,15 @@ pub const ACCESS_CHANGES_CHANNEL: &str = "oneuptime:realtime:access-changes";
 /// wait (`RealtimeAccessChanges.publish` sends and goes on): a Valkey that does not answer
 /// holds a write here no longer than this.
 const ANNOUNCE_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Tells every server on `pubsub`, this one too, that anything may have changed for everybody:
+/// for what replaces the whole database, as a restore does. Each forgets what it keeps of who
+/// may do what.
+pub async fn announce_all_access_changed(pubsub: &dyn PubSubBackend) -> Result<(), CacheError> {
+    let origin = Uuid::new_v4().to_string();
+    let message = access::message(&AccessChange::AllAccessChanged, &origin);
+    pubsub.publish(ACCESS_CHANGES_CHANNEL, message).await
+}
 
 /// What `McpDelegationAuthorization` answers for a delegation token it cannot use.
 const INVALID_DELEGATION_MESSAGE: &str = "The MCP delegation token is invalid or has expired.";
@@ -127,9 +139,9 @@ pub struct PgAuthResolver {
     require_sso: LoadingCache<bool>,
     master_key: LoadingCache<api_keys::MasterKeyConfig>,
     master_admin: LoadingCache<Option<String>>,
-    api_keys: Mutex<TtlCache<Option<api_keys::FoundApiKey>>>,
-    api_key_permissions: Mutex<TtlCache<Vec<ou_db_pg::UserPermission>>>,
-    generations: Mutex<TtlCache<String>>,
+    api_keys: ReadThrough<Option<api_keys::FoundApiKey>>,
+    api_key_permissions: ReadThrough<Vec<ou_db_pg::UserPermission>>,
+    generations: ReadThrough<String>,
     last_seen_generations: Mutex<TtlCache<String>>,
     /// Explicit per-resolver override for shared generation TTL in milliseconds,
     /// when [`Self::with_shared_read_ttl`] was called; otherwise dynamically follows
@@ -144,9 +156,9 @@ pub struct PgAuthResolver {
     keys_stored_as_written: Mutex<Option<(bool, i64)>>,
     /// The plan creating an API key needs (`@TableBillingAccessControl` of `ApiKey`).
     api_key_plan: Option<PlanType>,
-    global_permissions: Mutex<TtlCache<UserGlobalAccessPermission>>,
-    tenant_permissions: Mutex<TtlCache<UserTenantAccessPermission>>,
-    team_ids: Mutex<TtlCache<Vec<String>>>,
+    global_permissions: ReadThrough<UserGlobalAccessPermission>,
+    tenant_permissions: ReadThrough<UserTenantAccessPermission>,
+    team_ids: ReadThrough<Vec<String>>,
     provider_standing: LoadingCache<sso::ProviderStanding>,
     global_trust: LoadingCache<sso::GlobalTrust>,
     global_attachments: LoadingCache<sso::Attachments>,
@@ -204,9 +216,9 @@ impl PgAuthResolver {
             require_sso: LoadingCache::new(1),
             master_key: LoadingCache::new(1),
             master_admin: LoadingCache::new(1),
-            api_keys: Mutex::new(TtlCache::new(10_000)),
-            api_key_permissions: Mutex::new(TtlCache::new(10_000)),
-            generations: Mutex::new(TtlCache::new(10_000)),
+            api_keys: ReadThrough::new(10_000),
+            api_key_permissions: ReadThrough::new(10_000),
+            generations: ReadThrough::new(10_000),
             last_seen_generations: Mutex::new(TtlCache::new(10_000)),
             explicit_shared_read_ttl_ms: None,
             generations_pubsub_subscribed: AtomicBool::new(false),
@@ -216,9 +228,9 @@ impl PgAuthResolver {
             api_key_plan: BillingPlanGateRegistry::default()
                 .get("ApiKey")
                 .and_then(|gate| gate.required_for(DatabaseRequestType::Create)),
-            global_permissions: Mutex::new(TtlCache::new(20_000)),
-            tenant_permissions: Mutex::new(TtlCache::new(20_000)),
-            team_ids: Mutex::new(TtlCache::new(10_000)),
+            global_permissions: ReadThrough::new(20_000),
+            tenant_permissions: ReadThrough::new(20_000),
+            team_ids: ReadThrough::new(10_000),
             provider_standing: LoadingCache::new(10_000),
             global_trust: LoadingCache::new(10_000),
             global_attachments: LoadingCache::new(10_000),
@@ -286,17 +298,26 @@ impl PgAuthResolver {
         self: &Arc<Self>,
         pubsub: &dyn PubSubBackend,
     ) -> Result<tokio::task::JoinHandle<()>, CacheError> {
-        let mut messages = pubsub.subscribe(CACHE_GENERATIONS_CHANNEL).await?;
+        let mut events = pubsub.subscribe_events(CACHE_GENERATIONS_CHANNEL).await?;
         self.clear_remembered_generations();
         self.generations_pubsub_subscribed
             .store(true, Ordering::Release);
         let resolver: Weak<Self> = Arc::downgrade(self);
         Ok(tokio::spawn(async move {
-            while let Some(message) = messages.recv().await {
+            while let Some(event) = events.recv().await {
                 let Some(resolver) = resolver.upgrade() else {
                     return;
                 };
-                let _ = caught(async { resolver.apply_generation_bump(&message) }).await;
+                let _ = caught(async {
+                    match event {
+                        PubSubEvent::Message(message) => {
+                            resolver.apply_generation_bump(&message);
+                        }
+                        // What was told meanwhile is not told again.
+                        PubSubEvent::ResyncRequired => resolver.clear_remembered_generations(),
+                    }
+                })
+                .await;
             }
             if let Some(resolver) = resolver.upgrade() {
                 resolver
@@ -319,19 +340,23 @@ impl PgAuthResolver {
         }
         let now_ms = self.now_ms();
         let ttl_ms = self.effective_generation_read_ttl_ms();
-        let mut gens = self.generations.lock();
         let mut last_seen = self.last_seen_generations.lock();
-        let tracked = gens.get(&key, now_ms).is_some() || last_seen.get(&key, now_ms).is_some();
+        let tracked =
+            self.generations.get(&key, now_ms).is_some() || last_seen.get(&key, now_ms).is_some();
+        // A read under way may find the generation before this one: it is not kept.
+        self.generations.forget(&key);
         if !tracked {
             return false;
         }
-        gens.set(&key, token.clone(), ttl_ms, now_ms);
+        let begun = self.generations.begin();
+        self.generations
+            .keep(begun, &key, token.clone(), ttl_ms, now_ms);
         last_seen.set(&key, token, api_keys::GENERATION_TTL_MS, now_ms);
         true
     }
 
     fn clear_remembered_generations(&self) {
-        *self.generations.lock() = TtlCache::new(10_000);
+        self.generations.clear();
     }
 
     /// The token signing key in use (`TokenSigningKey.get()`).
@@ -349,20 +374,32 @@ impl PgAuthResolver {
     }
 
     /// Hears the access changes every server announces, and forgets here what each makes
-    /// stale, as Node's servers do (`RealtimeAccessChanges.apply`). The task ends with the
-    /// subscription, or once the resolver is gone.
+    /// stale, as Node's servers do (`RealtimeAccessChanges.apply`); everything it keeps, when
+    /// some may have been missed. The task ends with the subscription, or once the resolver is
+    /// gone.
     pub async fn listen_for_access_changes(
         self: &Arc<Self>,
         pubsub: &dyn PubSubBackend,
     ) -> Result<tokio::task::JoinHandle<()>, CacheError> {
-        let mut messages = pubsub.subscribe(ACCESS_CHANGES_CHANNEL).await?;
+        let mut events = pubsub.subscribe_events(ACCESS_CHANGES_CHANNEL).await?;
         let resolver: Weak<Self> = Arc::downgrade(self);
         Ok(tokio::spawn(async move {
-            while let Some(message) = messages.recv().await {
+            while let Some(event) = events.recv().await {
                 let Some(resolver) = resolver.upgrade() else {
                     break;
                 };
-                let _ = caught(async { resolver.apply_access_change(&message) }).await;
+                let _ = caught(async {
+                    match event {
+                        PubSubEvent::Message(message) => {
+                            resolver.apply_access_change(&message);
+                        }
+                        // What was told meanwhile is not told again.
+                        PubSubEvent::ResyncRequired => {
+                            resolver.apply(AccessChange::AllAccessChanged);
+                        }
+                    }
+                })
+                .await;
             }
         }))
     }
@@ -449,6 +486,30 @@ impl PgAuthResolver {
             // the project, which is read again within a minute.
             AccessChange::ProjectUsageChanged { .. } => {}
             AccessChange::MasterApiKeyChanged => self.master_key.clear(),
+            AccessChange::AllAccessChanged => self.forget_everything(),
+        }
+    }
+
+    /// Forgets all that is kept here of who may do what.
+    fn forget_everything(&self) {
+        self.accounts.clear();
+        self.sessions.clear();
+        self.projects.clear();
+        self.require_sso.clear();
+        self.master_key.clear();
+        self.master_admin.clear();
+        self.provider_standing.clear();
+        self.global_trust.clear();
+        self.global_attachments.clear();
+        self.global_permissions.clear();
+        self.tenant_permissions.clear();
+        self.team_ids.clear();
+        self.generations.clear();
+        self.api_keys.clear();
+        self.api_key_permissions.clear();
+        *self.keys_stored_as_written.lock() = None;
+        if let Some(source) = &self.session_lengths {
+            source.forget_user_session_lengths();
         }
     }
 }
@@ -506,6 +567,10 @@ impl AuthResolver for PgAuthResolver {
             return Ok(None);
         }
         Ok(Some(self.current_plan(project_id).await?))
+    }
+
+    fn access_changed(&self, change: &AccessChange) {
+        self.apply(change.clone());
     }
 
     /// The project's plan is read with the project, and kept with it a minute: the project is
@@ -709,6 +774,7 @@ mod tests {
                 "ProjectUsageChanged"
             }
             AccessChange::MasterApiKeyChanged => "MasterApiKeyChanged",
+            AccessChange::AllAccessChanged => "AllAccessChanged",
         };
         out.insert("kind".to_string(), Value::from(kind));
         Value::Object(out)

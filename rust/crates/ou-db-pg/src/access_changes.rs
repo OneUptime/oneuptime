@@ -57,6 +57,10 @@ pub enum AccessChange {
     },
     /// The master API key was made, rotated, hashed, or turned on or off.
     MasterApiKeyChanged,
+    /// Anything may have changed, for everybody: a backup was restored, or a server missed what
+    /// was told meanwhile. A server of an older release does not know it, and catches up as what
+    /// it keeps runs out.
+    AllAccessChanged,
 }
 
 /// What a write that changes access calls once it is done (`RealtimeAccessChanges.announce`):

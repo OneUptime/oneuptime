@@ -251,6 +251,12 @@ impl PermissionRefresher for Failing {
             self.0.lock().push(format!("forget {user} in {project}"));
         }
     }
+
+    async fn forget_permissions_of_everyone_in(&self, project_id: &str) {
+        self.0
+            .lock()
+            .push(format!("forget everybody in {project_id}"));
+    }
 }
 
 /// Says when rows of its table go.
@@ -325,6 +331,60 @@ async fn what_somebody_may_do_goes_first_and_is_dropped_when_it_cannot_be_built(
             clean_up(),
         ]
     );
+    Ok(())
+}
+
+/// What a team's members may do is dropped once the team's permissions change. When it cannot be
+/// read who they are, everybody's in the project is: nobody keeps what the team gave them.
+#[tokio::test]
+async fn everybody_is_asked_about_again_when_a_teams_members_cannot_be_read() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let done = Done::default();
+    let permissions = PermissionRefreshRelay::new();
+    assert!(permissions.relay_to(Arc::new(Failing(done.clone()))));
+    let service = service(
+        &pool,
+        CoreHookDeps {
+            permissions,
+            ..CoreHookDeps::default()
+        },
+        Vec::new(),
+    )?;
+    let (project, team) = project_and_team(&pool).await?;
+    let person = user(&pool).await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId",
+               "hasAcceptedInvitation")
+           VALUES ($1, 1, $2, $3, $4, true)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(team)
+    .bind(person)
+    .execute(&pool)
+    .await?;
+    let permissions = find_table("TeamPermission").ok_or("there is no TeamPermission table")?;
+    let give = |permission: &str| {
+        object(json!({ "projectId": project, "teamId": team, "permission": permission }))
+    };
+    let root = InteractionProps::root();
+
+    sqlx::query(r#"ALTER TABLE "TeamMember" RENAME TO "OutOfReach""#)
+        .execute(&pool)
+        .await?;
+    service
+        .create(permissions, give("ReadIncident"), &root, Vec::new())
+        .await?;
+    let asked = std::mem::take(&mut *done.lock());
+    assert_eq!(asked, [format!("forget everybody in {project}")]);
+
+    sqlx::query(r#"ALTER TABLE "OutOfReach" RENAME TO "TeamMember""#)
+        .execute(&pool)
+        .await?;
+    service
+        .create(permissions, give("ReadMonitor"), &root, Vec::new())
+        .await?;
+    assert_eq!(*done.lock(), [format!("forget {person} in {project}")]);
     Ok(())
 }
 

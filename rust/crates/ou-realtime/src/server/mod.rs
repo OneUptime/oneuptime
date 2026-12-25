@@ -465,6 +465,10 @@ pub struct RealtimeServer {
     session_timers: Mutex<HashMap<String, ScheduledSessionClose>>,
     timer_generation: AtomicU64,
     master_api_key_invalidations: AtomicU64,
+    /// How many changes of access were heard, each counted once nothing from before it is kept
+    /// and before the pages in the rooms are asked about: a page let into a room meanwhile sees
+    /// that it has to be asked about too.
+    access_changes: AtomicU64,
     /// Where the connections it refuses and takes are counted.
     connection_counts: Mutex<Option<Arc<RealtimeConnectionCounts>>>,
 }
@@ -693,6 +697,7 @@ impl RealtimeServer {
             session_timers: Mutex::new(HashMap::new()),
             timer_generation: AtomicU64::new(0),
             master_api_key_invalidations: AtomicU64::new(0),
+            access_changes: AtomicU64::new(0),
             connection_counts: Mutex::new(None),
         });
         // What it holds, read each time the metrics are sent (`registerRealtimeGauges`): the

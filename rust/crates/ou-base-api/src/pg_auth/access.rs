@@ -63,6 +63,7 @@ pub(super) fn change_of(value: Option<&Value>) -> Option<AccessChange> {
             project_id: required_id("projectId")?,
         }),
         "MasterApiKeyChanged" => Some(AccessChange::MasterApiKeyChanged),
+        "AllAccessChanged" => Some(AccessChange::AllAccessChanged),
         _ => None,
     }
 }
@@ -128,6 +129,7 @@ pub(super) fn message(change: &AccessChange, origin: &str) -> String {
             vec![("projectId", Some(id(project_id)))],
         ),
         AccessChange::MasterApiKeyChanged => ("MasterApiKeyChanged", Vec::new()),
+        AccessChange::AllAccessChanged => ("AllAccessChanged", Vec::new()),
     };
     let mut written = format!(r#"{{"kind":"{kind}""#);
     for (name, value) in names {
