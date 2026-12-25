@@ -8,6 +8,7 @@ use crate::query::{
     compile_branches_where, quote_ident, quote_table_ident, CompiledSql, ParamBinder,
     ScopedQueryBranch, SelectPlan,
 };
+use crate::record_memory::RecordMemory;
 use crate::record_privacy::{service_narrowing, ServiceRequest};
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{Map, Value};
@@ -108,6 +109,7 @@ impl PgService {
                 props: props.clone(),
                 include_deleted: false,
                 use_read_replica,
+                memory: RecordMemory::of(props, u32::MAX),
             })
             .await
     }
