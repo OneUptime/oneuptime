@@ -936,7 +936,7 @@ pub struct MerakiSettings {
 
 /// `readMerakiOrganizationId`, as `readNetworkControllerConfig` reads it: letters, digits, `_`
 /// and `-`, else none.
-fn read_organization_id(value: Option<&Value>) -> String {
+pub(super) fn read_organization_id(value: Option<&Value>) -> String {
     let id = match value {
         Some(Value::String(text)) => text.trim().to_string(),
         Some(Value::Number(number)) => number.to_string(),
@@ -954,7 +954,7 @@ fn read_organization_id(value: Option<&Value>) -> String {
 }
 
 /// `readMerakiApiKey`.
-fn read_api_key(value: Option<&Value>) -> Result<String, String> {
+pub(super) fn read_api_key(value: Option<&Value>) -> Result<String, String> {
     let key = value.and_then(Value::as_str).map(str::trim).unwrap_or("");
     if key.is_empty() {
         return Err("Enter the Meraki dashboard API key. Make one in the Meraki dashboard under Organization > API & Webhooks.".to_string());

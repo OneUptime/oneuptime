@@ -367,7 +367,7 @@ async fn a_connection_without_a_name_is_called_after_its_service() -> TestResult
         json!({
             "provider": "meraki",
             "config": { "organizationId": id, "organizationName": "Acme" },
-            "secrets": r#"{"apiKey":"a-meraki-api-key"}"#,
+            "secrets": r#"{"apiKey":"a-meraki-dashboard-api-key"}"#,
         })
     };
     let tenant = |cloud: &str| {
