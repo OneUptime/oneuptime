@@ -7,7 +7,8 @@
 //! asked to read again is copied as soon as it was ([`copy_refreshed_device`]).
 //! An item is written only when its record says something new. Whether it is archived is
 //! never copied: that is what a person decided about the item. The item of a record that is
-//! gone goes with it, or is archived when somebody filled in custom fields on it.
+//! gone goes with it. One on which somebody filled in custom fields is archived instead, once:
+//! it names no record any more, and whether it stays archived is up to people again.
 
 use crate::network_device_facts::{network_device_attributes, RoleNames, DEVICE_VALUES};
 use async_trait::async_trait;
@@ -161,11 +162,11 @@ impl Source {
             .await
     }
 
-    /// A page of the kind's items after the item `after`, and whether each one's record is there.
-    /// An archived record is: its item stays as it is.
+    /// A page of the kind's items after the item `after`, whether each one names a record, and
+    /// whether that is there. An archived record is: its item stays as it is.
     async fn items(&self, pool: &PgPool, after: Uuid) -> Result<Vec<PgRow>, sqlx::Error> {
         let sql = format!(
-            r#"SELECT i."_id", i."customFields", i."isArchived",
+            r#"SELECT i."_id", i."customFields", i."resourceId" IS NOT NULL AS "namesRecord",
                       EXISTS (SELECT 1 FROM "{}" AS r
                               WHERE r."_id" = i."resourceId" AND r."deletedAt" IS NULL) AS "hasRecord"
                FROM "InventoryItem" AS i
@@ -455,9 +456,10 @@ async fn role_names(
 }
 
 /// Takes away those of the items whose record is gone (`writeOrphans`). One with custom fields
-/// is archived: nothing brings back what people wrote there.
+/// is archived, as nothing brings back what people wrote there, and names the record no more. One
+/// that names none was archived for that before: it is left as people want it, in the list or not.
 async fn remove_orphans(pool: &PgPool, rows: &[PgRow]) -> Result<u64, sqlx::Error> {
-    let mut to_archive: Vec<Uuid> = Vec::new();
+    let mut to_let_go: Vec<Uuid> = Vec::new();
     let mut to_delete: Vec<Uuid> = Vec::new();
     for row in rows {
         if row.try_get("hasRecord")? {
@@ -467,18 +469,20 @@ async fn remove_orphans(pool: &PgPool, rows: &[PgRow]) -> Result<u64, sqlx::Erro
         let custom_fields: Option<Value> = row.try_get("customFields")?;
         if !custom_fields.as_ref().is_some_and(has_values) {
             to_delete.push(id);
-        } else if !row.try_get::<bool, _>("isArchived")? {
-            to_archive.push(id);
+        } else if row.try_get("namesRecord")? {
+            to_let_go.push(id);
         }
     }
     let mut changed = 0;
-    if !to_archive.is_empty() {
+    if !to_let_go.is_empty() {
         changed += sqlx::query(
             r#"UPDATE "InventoryItem"
-               SET "isArchived" = TRUE, "archivedAt" = now(), "updatedAt" = now()
+               SET "resourceType" = NULL, "resourceId" = NULL, "isArchived" = TRUE,
+                   "archivedAt" = CASE WHEN "isArchived" THEN "archivedAt" ELSE now() END,
+                   "updatedAt" = now()
                WHERE "_id" = ANY($1) AND "source" = 'inventory'"#,
         )
-        .bind(&to_archive)
+        .bind(&to_let_go)
         .execute(pool)
         .await?
         .rows_affected();
