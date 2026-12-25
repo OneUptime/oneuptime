@@ -1,0 +1,56 @@
+name: Lane Test
+on:
+  push:
+    branches: ["lane-test/**"]
+concurrency:
+  group: xp-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  generate:
+    name: generate on arm64 with ${{ matrix.linker }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - linker: lld
+            flags: "-C link-arg=-fuse-ld=lld"
+          - linker: gnu
+            flags: ""
+    env:
+      CARGO_INCREMENTAL: "0"
+      CGO_ENABLED: "0"
+      GOMEMLIMIT: 10GiB
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      RUSTFLAGS: ${{ matrix.flags }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/free-disk-space
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: 'npm'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+          cache: false
+      - uses: ./.github/actions/npm-install
+      - uses: ./.github/actions/npm-install
+        with:
+          working-directory: packages/Common
+      - uses: ./.github/actions/npm-install
+        with:
+          working-directory: Scripts
+      - name: Install Rust build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq lld pkg-config libssl-dev
+          ld.lld --version; gcc --version | head -1; free -m
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Generate Terraform provider
+        run: time npm run generate-terraform-provider
+      - name: The program it was generated with
+        run: ls -la rust/target/debug/oneuptime; readelf -p .comment rust/target/debug/oneuptime | head -12
