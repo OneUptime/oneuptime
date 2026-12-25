@@ -1413,6 +1413,7 @@ async fn a4_t6_12_github_webhook_fetches_api_repos_and_sets_production_review_an
                 organization_name: "octo-org".to_string(),
                 repository_name: "payments".to_string(),
                 full_name: "octo-org/payments".to_string(),
+                description: None,
                 default_branch: "trunk".to_string(),
                 html_url: "https://github.com/octo-org/payments".to_string(),
             }])

@@ -149,8 +149,24 @@ pub struct GitHubInstallationRepository {
     pub organization_name: String,
     pub repository_name: String,
     pub full_name: String,
+    /// What GitHub says it is, where somebody wrote that down.
+    pub description: Option<String>,
     pub default_branch: String,
     pub html_url: String,
+}
+
+impl GitHubInstallationRepository {
+    /// Its name in a project whose repositories have the names in `taken`, in lower case: its
+    /// own, or with its organization's where that is taken, or numbered where both are (Node's
+    /// `CodeRepositoryService.importRepositoriesFromInstallation`).
+    pub(crate) fn name_beside(&self, taken: &HashSet<String>) -> String {
+        let is_free = |name: &String| !taken.contains(&name.to_lowercase());
+        [self.repository_name.clone(), self.full_name.clone()]
+            .into_iter()
+            .chain((2u32..).map(|number| format!("{} ({number})", self.full_name)))
+            .find(is_free)
+            .unwrap_or_else(|| self.full_name.clone())
+    }
 }
 
 /// Connected `CodeRepository` row a GitHub deployment or release is recorded for.
@@ -280,6 +296,7 @@ impl GitHubClient for InMemoryGitHubClient {
             organization_name: "acme-org".to_string(),
             repository_name: "web-app".to_string(),
             full_name: "acme-org/web-app".to_string(),
+            description: None,
             default_branch: "main".to_string(),
             html_url: "https://github.com/acme-org/web-app".to_string(),
         }])

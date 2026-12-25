@@ -32,6 +32,7 @@ use ou_db_pg::{list_order_spec, InteractionProps};
 use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::Row;
+use std::collections::HashSet;
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -740,6 +741,19 @@ impl SettingsStore for PgCoreStore {
         let Some(pid) = id_of(project_id) else {
             return Ok((0, 0, 0));
         };
+        let names: Vec<Option<String>> = sqlx::query_scalar(
+            r#"SELECT "name" FROM "CodeRepository"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(pid)
+        .fetch_all(self.pool())
+        .await
+        .map_err(failed)?;
+        let mut taken: HashSet<String> = names
+            .into_iter()
+            .flatten()
+            .map(|name| name.to_lowercase())
+            .collect();
         let (mut imported, mut reconnected, mut skipped) = (0u64, 0u64, 0u64);
         for repo in repos {
             let existing = sqlx::query(
@@ -799,18 +813,21 @@ impl SettingsStore for PgCoreStore {
             } else {
                 repo.html_url.trim().to_string()
             };
-            sqlx::query(
+            let name = repo.name_beside(&taken);
+            let written = sqlx::query(
                 r#"INSERT INTO "CodeRepository"
-                   ("_id", "projectId", "name", "slug", "organizationName", "repositoryName",
-                    "repositoryHostedAt", "mainBranchName", "repositoryUrl",
+                   ("_id", "projectId", "name", "description", "slug", "organizationName",
+                    "repositoryName", "repositoryHostedAt", "mainBranchName", "repositoryUrl",
                     "gitHubAppInstallationId", "isGitHubCommandsEnabled",
                     "isProductionReviewEnabled", "createdByActorType", "version",
                     "createdAt", "updatedAt")
-                   VALUES ($1, $2, $3, $4, $5, $6, 'GitHub', $7, $8, $9, true, true, $10, 1, now(), now())"#,
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, 'GitHub', $8, $9, $10, true, true, $11, 1,
+                    now(), now())"#,
             )
             .bind(Uuid::new_v4())
             .bind(pid)
-            .bind(&repo.full_name)
+            .bind(&name)
+            .bind(&repo.description)
             .bind(&slug)
             .bind(&repo.organization_name)
             .bind(&repo.repository_name)
@@ -819,8 +836,14 @@ impl SettingsStore for PgCoreStore {
             .bind(installation_id)
             .bind(SYSTEM_ACTOR)
             .execute(self.pool())
-            .await
-            .map_err(failed)?;
+            .await;
+            // One repository that cannot be written does not keep the others out.
+            if let Err(error) = written {
+                tracing::error!(repository = %repo.full_name, %error, "Failed to import a repository from GitHub");
+                skipped += 1;
+                continue;
+            }
+            taken.insert(name.to_lowercase());
             imported += 1;
         }
         Ok((imported, reconnected, skipped))
@@ -840,8 +863,7 @@ impl SettingsStore for PgCoreStore {
                 continue;
             }
             let res = sqlx::query(
-                r#"UPDATE "CodeRepository"
-                   SET "deletedAt" = now(), "version" = "version" + 1, "updatedAt" = now()
+                r#"DELETE FROM "CodeRepository"
                    WHERE "gitHubAppInstallationId" = $1
                      AND LOWER("organizationName") = LOWER($2)
                      AND LOWER("repositoryName") = LOWER($3)
