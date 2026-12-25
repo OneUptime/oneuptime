@@ -1,6 +1,7 @@
 //! OTLP decoded signal structures.
 
 use super::*;
+use ou_config::js::number_to_string;
 
 // ============================================================================
 // 2. OTLP Decoded Signal Structures
@@ -50,19 +51,43 @@ impl AnyValue {
         }
     }
 
-    /// Converts `AnyValue` to ClickHouse `Map(String, String)` string representation.
+    /// The text a row's `Map(String, String)` stores for it, as the rows of the last Node
+    /// servers have it, so that a filter finds both: a number as JavaScript writes it, a list
+    /// as the text of its JSON.
     pub fn to_attr_string(&self) -> String {
         match self {
             Self::Empty => String::new(),
             Self::String(s) => s.clone(),
             Self::Bool(b) => b.to_string(),
             Self::Int(i) => i.to_string(),
-            Self::Double(d) => d.to_string(),
-            Self::Array(_) | Self::KvList(_) => {
+            Self::Double(d) => number_to_string(*d),
+            Self::Array(_) | Self::KvList(_) => self.plain_list().unwrap_or_else(|| {
                 serde_json::to_string(&self.to_json_value()).unwrap_or_default()
-            }
+            }),
             Self::Bytes(b) => BASE64_STD.encode(b),
         }
+    }
+
+    /// The JSON of a list of texts, numbers and flags, in which Node wrote a whole number as
+    /// the text of its digits; none of a list that holds a map.
+    fn plain_list(&self) -> Option<String> {
+        let Self::Array(items) = self else {
+            return None;
+        };
+        let items: Option<Vec<String>> = items
+            .iter()
+            .map(|item| match item {
+                Self::Empty => Some("null".to_string()),
+                Self::String(text) => serde_json::to_string(text).ok(),
+                Self::Int(number) => Some(format!("\"{number}\"")),
+                Self::Double(number) if number.is_finite() => Some(number_to_string(*number)),
+                Self::Double(_) => Some("null".to_string()),
+                Self::Bool(flag) => Some(flag.to_string()),
+                Self::Array(_) => item.plain_list(),
+                Self::KvList(_) | Self::Bytes(_) => None,
+            })
+            .collect();
+        Some(format!("[{}]", items?.join(",")))
     }
 }
 

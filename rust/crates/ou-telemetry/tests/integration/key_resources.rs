@@ -20,6 +20,7 @@ use ou_telemetry::otlp_grpc::{
     GRPC_PATH_PROFILES, GRPC_PATH_TRACES,
 };
 use ou_telemetry::otlp_http::build_otlp_http_router;
+use ou_telemetry::wal_writer::WalBatchWriter;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -162,9 +163,17 @@ pub(super) async fn post(
 
 /// Every row stored of `project`, with its table.
 pub(super) async fn rows(h: &TestHarness, project: &str) -> TestResult<Vec<(String, Value)>> {
-    h.wal.flush_all_to_wal().await?;
+    rows_in(&h.wal, project).await
+}
+
+/// Every row `wal` holds of `project`, with its table.
+pub(super) async fn rows_in(
+    wal: &WalBatchWriter,
+    project: &str,
+) -> TestResult<Vec<(String, Value)>> {
+    wal.flush_all_to_wal().await?;
     let mut rows = Vec::new();
-    for record in h.wal.wal().read_pending().await? {
+    for record in wal.wal().read_pending().await? {
         for line in record.payload.split(|byte| *byte == b'\n') {
             if line.is_empty() {
                 continue;

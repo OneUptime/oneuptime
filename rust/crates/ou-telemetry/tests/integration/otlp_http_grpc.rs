@@ -103,8 +103,12 @@ impl TelemetryServiceStore for NamedServices {
 }
 
 fn service_resolver() -> Arc<TelemetryServiceResolver> {
+    resolver_over(Arc::new(NamedServices))
+}
+
+fn resolver_over(store: Arc<dyn TelemetryServiceStore>) -> Arc<TelemetryServiceResolver> {
     Arc::new(TelemetryServiceResolver::new(
-        Arc::new(NamedServices),
+        store,
         Arc::new(LocalCacheBackend::new(1_000)),
     ))
 }
@@ -126,15 +130,30 @@ pub(crate) struct TestHarness {
 
 impl TestHarness {
     pub(crate) fn new() -> Result<Self, Box<dyn std::error::Error>> {
-        let dir = tempfile::tempdir()?;
-        let mut wal_cfg = WalBatcherConfig::new(WalConfig::new(dir.path().join("wal")));
-        wal_cfg.max_batch_rows = 1; // flush immediately to WAL so tests can verify durability!
-        let wal = Arc::new(WalBatchWriter::open(wal_cfg)?);
-        Ok(Self::with_wal(dir, wal))
+        Self::with_store(Arc::new(NamedServices))
     }
 
     /// The service over a log of the test's own, kept in `dir`.
     pub(crate) fn with_wal(dir: tempfile::TempDir, wal: Arc<WalBatchWriter>) -> Self {
+        Self::with_wal_and_store(dir, wal, Arc::new(NamedServices))
+    }
+
+    /// The same, filing what it takes under what `store` finds.
+    pub(crate) fn with_store(
+        store: Arc<dyn TelemetryServiceStore>,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let mut wal_cfg = WalBatcherConfig::new(WalConfig::new(dir.path().join("wal")));
+        wal_cfg.max_batch_rows = 1; // flush immediately to WAL so tests can verify durability!
+        let wal = Arc::new(WalBatchWriter::open(wal_cfg)?);
+        Ok(Self::with_wal_and_store(dir, wal, store))
+    }
+
+    fn with_wal_and_store(
+        dir: tempfile::TempDir,
+        wal: Arc<WalBatchWriter>,
+        store: Arc<dyn TelemetryServiceStore>,
+    ) -> Self {
         let switch = Arc::new(TelemetryIngestionSwitch::new(false));
         let keys = Arc::new(InMemoryKeyStore::new());
         let rpm = Arc::new(InMemoryRpmLimiter::new());
@@ -195,7 +214,7 @@ impl TestHarness {
             encryption_secret: "test-secret".into(),
             max_wire_bytes: 1024 * 1024,
             max_decompressed_bytes: 2 * 1024 * 1024,
-            service_resolver: service_resolver(),
+            service_resolver: resolver_over(store),
         });
 
         Self {
