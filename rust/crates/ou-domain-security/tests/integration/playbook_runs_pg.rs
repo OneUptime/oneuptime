@@ -2056,6 +2056,30 @@ impl World {
         Ok(id)
     }
 
+    /// The project's incident severity, and the state a new incident starts in.
+    async fn incident_values(&self) -> TestResult<Uuid> {
+        let severity = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'SEV1', $3, '#ef4444', 1, NOW(), NOW())"#,
+        )
+        .bind(severity)
+        .bind(self.project)
+        .bind(format!("sev1-{}", severity.simple()))
+        .execute(&self.pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isCreatedState", "createdAt", "updatedAt")
+               VALUES ($1, 1, $2, 'Identified', $3, '#ef4444', 1, TRUE, NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(self.project)
+        .bind(format!("identified-{}", Uuid::new_v4().simple()))
+        .execute(&self.pool)
+        .await?;
+        Ok(severity)
+    }
+
     /// The project's alert severities and the state a new alert starts in.
     async fn alert_values(&self) -> TestResult<Uuid> {
         let (minor, major) = (Uuid::new_v4(), Uuid::new_v4());
@@ -2141,25 +2165,7 @@ async fn page_on_call_after_declaring_an_incident_starts_the_policy_about_it() -
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let w = world(&pool).await?;
     let policy = w.on_call_policy("Security on-call").await?;
-    let sev1 = Uuid::new_v4();
-    sqlx::query(
-        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order", "createdAt", "updatedAt")
-           VALUES ($1, 1, $2, 'SEV1', $3, '#ef4444', 1, NOW(), NOW())"#,
-    )
-    .bind(sev1)
-    .bind(w.project)
-    .bind(format!("sev1-{}", sev1.simple()))
-    .execute(&pool)
-    .await?;
-    sqlx::query(
-        r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isCreatedState", "createdAt", "updatedAt")
-           VALUES ($1, 1, $2, 'Identified', $3, '#ef4444', 1, TRUE, NOW(), NOW())"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(w.project)
-    .bind(format!("identified-{}", Uuid::new_v4().simple()))
-    .execute(&pool)
-    .await?;
+    let sev1 = w.incident_values().await?;
     let playbook = w
         .playbook(
             "Escalate",
@@ -2191,8 +2197,54 @@ async fn page_on_call_after_declaring_an_incident_starts_the_policy_about_it() -
     .await?;
     assert_eq!(
         started,
-        [(policy, Some(incident), Some("IncidentCreated".to_string()))]
+        [(policy, Some(incident), Some("Incident Created".to_string()))]
     );
+    Ok(())
+}
+
+/// An archived policy pages no one, whether the case is an incident or not: the step says so, and
+/// neither opens an alert nor starts a run.
+#[tokio::test]
+async fn page_on_call_with_an_archived_policy_fails_and_opens_nothing() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let w = world(&pool).await?;
+    w.alert_values().await?;
+    let severity = w.incident_values().await?;
+    let policy = w.on_call_policy("Night shift").await?;
+    sqlx::query(r#"UPDATE "OnCallDutyPolicy" SET "isArchived" = TRUE WHERE "_id" = $1"#)
+        .bind(policy)
+        .execute(&pool)
+        .await?;
+    let page = step("page", "Page On-Call", json!({ "onCallPolicyId": policy }));
+    let declare = step(
+        "incident",
+        "Declare Incident",
+        json!({ "incidentSeverityId": severity }),
+    );
+    for (name, steps, statuses) in [
+        ("Page", json!([page]), &["Failed"][..]),
+        ("Escalate", json!([declare, page]), &["Succeeded", "Failed"]),
+    ] {
+        let playbook = w.playbook(name, steps).await?;
+        let run = w.start(playbook).await?;
+        assert_eq!(w.run_queued().await?, 1);
+        assert_eq!(w.step_statuses(run).await?, statuses, "{name}");
+        let (_, _, results, _) = w.run_row(run).await?;
+        assert_eq!(
+            results[statuses.len() - 1]["error"],
+            "Nobody was paged. On-call policy Night shift is archived, so it pages no one.",
+            "{name}"
+        );
+        for table in ["Alert", "OnCallDutyPolicyExecutionLog"] {
+            let opened: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                r#"SELECT count(*) FROM "{table}" WHERE "projectId" = $1"#
+            )))
+            .bind(w.project)
+            .fetch_one(&pool)
+            .await?;
+            assert_eq!(opened, 0, "{name}: {table}");
+        }
+    }
     Ok(())
 }
 
