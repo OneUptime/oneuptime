@@ -5,7 +5,7 @@
 
 use ou_db_ch::{
     ChParamType, ClickHouseClient, ClickHouseConfig, ClickHouseError, ParamOptions, QuerySettings,
-    Statement,
+    SettingValue, Statement,
 };
 use ou_testkit::ClickHouseServer;
 use serde_json::json;
@@ -276,6 +276,117 @@ async fn a_query_with_settings_answers_its_own_format() -> TestResult {
     {
         Err(ClickHouseError::Timeout(_)) | Err(ClickHouseError::Http(_)) => {}
         other => return Err(format!("expected a refusal, got {other:?}").into()),
+    }
+    Ok(())
+}
+
+/// What the rows of a stream end in.
+async fn stream_to_its_end(
+    client: &ClickHouseClient,
+    statement: &Statement,
+    settings: &QuerySettings,
+) -> Result<usize, ClickHouseError> {
+    let mut rows = client
+        .stream_statement_json_rows(statement, settings)
+        .await?;
+    let mut count = 0;
+    while rows.next_row().await?.is_some() {
+        count += 1;
+    }
+    Ok(count)
+}
+
+/// A read over a limit says which one and what to change, whether ClickHouse refuses it outright
+/// or stops it after its first rows, and whether it is read whole or row by row. ClickHouse's own
+/// words, which name its settings and its version, are not among them.
+#[tokio::test]
+async fn a_read_over_a_limit_says_what_to_change() -> TestResult {
+    let client = ou_testkit::or_skip!(server_client(Duration::from_secs(30))?);
+    let limited = |limits: &[(&str, u64)]| {
+        limits
+            .iter()
+            .fold(QuerySettings::default(), |settings, (limit, value)| {
+                settings.with_additional(*limit, SettingValue::Int(*value))
+            })
+            .with_additional(
+                "result_overflow_mode",
+                SettingValue::Str("throw".to_string()),
+            )
+            .with_additional(
+                "timeout_overflow_mode",
+                SettingValue::Str("throw".to_string()),
+            )
+    };
+    let narrow = "Try a shorter time range or more specific filters.";
+    for (sql, limits, message) in [
+        (
+            "SELECT count() FROM numbers(3000000)",
+            limited(&[("max_rows_to_read", 2_500_000)]),
+            format!("This query would read more than 2.5 million rows, more than one query may read. {narrow}"),
+        ),
+        (
+            "SELECT sum(length(toString(number))) FROM numbers(1000000)",
+            limited(&[("max_bytes_to_read", 1_536)]),
+            format!("This query would read more than 1.5\u{a0}KiB of data, more than one query may read. {narrow}"),
+        ),
+        (
+            "SELECT number FROM numbers(100000)",
+            limited(&[("max_result_rows", 1_000)]),
+            "This query's answer is larger than one query may return. Ask for fewer rows, or try a shorter time range or more specific filters.".to_string(),
+        ),
+        // Its first rows are sent before its time is up.
+        (
+            "SELECT number, sleepEachRow(0.001) AS slept FROM numbers(5000)",
+            limited(&[("max_execution_time", 1), ("max_block_size", 100)]),
+            format!("This query took longer than 1 second and was stopped before it finished. {narrow}"),
+        ),
+    ] {
+        let statement = Statement::from_sql(sql);
+        let whole = client.query_statement_json_values(&statement, &limits).await;
+        let streamed = stream_to_its_end(&client, &statement, &limits).await;
+        for error in [whole.err(), streamed.err()] {
+            let said = match &error {
+                Some(ClickHouseError::TooLarge { message, .. } | ClickHouseError::Timeout(message)) => message,
+                other => return Err(format!("{sql}: {other:?}").into()),
+            };
+            assert_eq!(*said, message, "{sql}");
+        }
+    }
+    Ok(())
+}
+
+/// A ClickHouse that refuses the connection, and one that hangs up without an answer, is away:
+/// the read may be tried again.
+#[tokio::test]
+async fn a_clickhouse_that_does_not_answer_is_away() -> TestResult {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let client = ClickHouseClient::new(ClickHouseConfig::new(format!("http://{address}")))?;
+    let read = Statement::from_sql("SELECT 1");
+    let hanging_up = tokio::spawn(async move {
+        for _ in 0..2 {
+            drop(listener.accept().await);
+        }
+    });
+    for answer in ["hung up", "refused"] {
+        let whole = client
+            .query_statement_json_values(&read, &QuerySettings::interactive())
+            .await;
+        assert!(
+            matches!(whole, Err(ClickHouseError::Away(_))),
+            "{answer}: {whole:?}"
+        );
+        let streamed = stream_to_its_end(&client, &read, &QuerySettings::interactive()).await;
+        assert!(
+            matches!(streamed, Err(ClickHouseError::Away(_))),
+            "{answer}: {streamed:?}"
+        );
+        if answer == "hung up" {
+            // It is no longer there from here on.
+            while !hanging_up.is_finished() {
+                tokio::task::yield_now().await;
+            }
+        }
     }
     Ok(())
 }

@@ -31,7 +31,7 @@ use axum::routing::post;
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use evaluation::{Comparison, Telemetry, READ_TIME_LIMIT_SECONDS};
-use ou_db_ch::ClickHouseError;
+use ou_db_ch::{ClickHouseError, CLICKHOUSE_AWAY_MESSAGE, CLICKHOUSE_AWAY_RETRY_AFTER_SECONDS};
 use ou_db_pg::{DbError, InteractionProps};
 use ou_wire::{build_error_response, ErrorField, ExceptionCode};
 use payload::{Fields, GateRequest, Rollout};
@@ -56,12 +56,6 @@ const SERVICE_NOT_FOUND: &str = "Service not found. Check the serviceId and veri
 /// What a server without a telemetry database answers.
 const NO_TELEMETRY: &str =
     "This server is not connected to a ClickHouse database, so it cannot read the canary's telemetry.";
-
-/// What the gate answers while its telemetry database does not (`CLICKHOUSE_AWAY_MESSAGE`), and
-/// after how many seconds to ask again.
-const TELEMETRY_AWAY: &str =
-    "Telemetry storage is not answering right now. Try again in a few seconds.";
-const TELEMETRY_AWAY_RETRY_SECONDS: f64 = 10.0;
 
 /// The gate's routes.
 pub(crate) fn routes() -> Router<Arc<PlatformDomainState>> {
@@ -231,23 +225,24 @@ async fn readable_service(call: &Call, id: &str) -> Result<Uuid, DbError> {
 }
 
 /// A read of the telemetry that failed, as Node answers it (`ClickhouseReadResult.toReadError`):
-/// one stopped at its time limit, and one ClickHouse did not answer, say so; anything else is a
-/// failure the server cannot explain, kept in its log.
+/// one stopped at its time limit, one that is too large, and one ClickHouse did not answer, say
+/// so; anything else is a failure the server cannot explain, kept in its log.
 fn unread(error: &ClickHouseError, request_id: Option<&str>) -> Response {
-    let (code, message, retry_after) = if error.is_timeout() {
-        (
+    let (code, message, retry_after) = match error {
+        ClickHouseError::Timeout(_) => (
             ExceptionCode::QueryTimeoutException,
             format!("This query took longer than {READ_TIME_LIMIT_SECONDS} seconds and was stopped before it finished. Try a shorter time range or more specific filters."),
             None,
-        )
-    } else if is_away(error) {
-        (
+        ),
+        ClickHouseError::TooLarge { message, .. } => {
+            (ExceptionCode::BadDataException, message.clone(), None)
+        }
+        ClickHouseError::Away(_) => (
             ExceptionCode::ServiceUnavailableException,
-            TELEMETRY_AWAY.to_string(),
-            Some(TELEMETRY_AWAY_RETRY_SECONDS),
-        )
-    } else {
-        (ExceptionCode::ServerException, String::new(), None)
+            CLICKHOUSE_AWAY_MESSAGE.to_string(),
+            Some(f64::from(CLICKHOUSE_AWAY_RETRY_AFTER_SECONDS)),
+        ),
+        _ => (ExceptionCode::ServerException, String::new(), None),
     };
     tracing::error!(
         request_id = request_id.unwrap_or(""),
@@ -262,10 +257,4 @@ fn unread(error: &ClickHouseError, request_id: Option<&str>) -> Response {
         request_id,
         retry_after,
     ))
-}
-
-/// Whether ClickHouse did not answer at all (`isClickhouseAway`). An error it answered with starts
-/// with its status.
-fn is_away(error: &ClickHouseError) -> bool {
-    matches!(error, ClickHouseError::Http(said) if !said.starts_with("HTTP "))
 }

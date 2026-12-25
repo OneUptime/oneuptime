@@ -15,6 +15,7 @@ use ou_analytics_api::promql_loki::{
     EvalSeries, LabelMap, LabelOrigins, PromEvalError, PromqlExpression, PromqlProblem,
     PromqlTimes, SamplePoint,
 };
+use ou_analytics_api::AnalyticsApiError;
 use ou_config::js::number_to_string;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -141,11 +142,14 @@ async fn in_time<T>(
 /// the next attempt may be answered.
 fn not_answered(error: PromEvalError) -> EvaluationError {
     match error {
-        PromEvalError::BadData(why) | PromEvalError::Execution(why) => NotJudged(format!(
+        PromEvalError::BadData(why)
+        | PromEvalError::Execution(why)
+        | PromEvalError::Storage(AnalyticsApiError::TooLarge(why)) => NotJudged(format!(
             "The PromQL expression could not be evaluated: {why}"
         ))
         .into(),
         PromEvalError::Timeout(_) => NotJudged(TOOK_TOO_LONG.to_string()).into(),
+        PromEvalError::Storage(refusal) => EvaluationError::Telemetry(refusal.to_string()),
         PromEvalError::Internal(why) => EvaluationError::Telemetry(why),
     }
 }

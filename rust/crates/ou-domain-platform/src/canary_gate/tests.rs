@@ -9,7 +9,7 @@ use super::evaluation::read_settings;
 use super::*;
 use axum::http::{header, HeaderMap, HeaderValue};
 use ou_base_api::router::route_error_answer;
-use ou_db_ch::Statement;
+use ou_db_ch::{ReadLimit, Statement};
 use serde_json::json;
 
 type Tested = Result<(), Box<dyn std::error::Error>>;
@@ -282,6 +282,7 @@ fn the_gate_answers_every_question_as_nodes_did() -> Tested {
 #[tokio::test]
 async fn a_read_that_fails_is_no_decision() -> Tested {
     let refused = "HTTP 500 Internal Server Error: Code: 60. DB::Exception: Unknown table";
+    let too_large = "This query would read more rows than one query may read. Try a shorter time range or more specific filters.";
     let cases = [
         (
             ClickHouseError::Timeout(refused.to_string()),
@@ -290,7 +291,16 @@ async fn a_read_that_fails_is_no_decision() -> Tested {
             None,
         ),
         (
-            ClickHouseError::Http("error sending request: Connection refused".to_string()),
+            ClickHouseError::TooLarge {
+                limit: ReadLimit::Rows,
+                message: too_large.to_string(),
+            },
+            400,
+            too_large,
+            None,
+        ),
+        (
+            ClickHouseError::Away("error sending request: Connection refused".to_string()),
             503,
             "Telemetry storage is not answering right now. Try again in a few seconds.",
             Some("10"),

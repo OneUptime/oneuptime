@@ -870,7 +870,9 @@ fn is_wal_storage_refusal(err: &WalWriterError) -> bool {
 
 fn is_storage_refusal(err: &ClickHouseError) -> bool {
     match err {
-        ClickHouseError::Timeout(_) | ClickHouseError::Backpressure { .. } => true,
+        ClickHouseError::Timeout(_)
+        | ClickHouseError::Backpressure { .. }
+        | ClickHouseError::Away(_) => true,
         ClickHouseError::Http(msg) => {
             let upper = msg.to_ascii_uppercase();
             upper.contains("TOO_MANY_PARTS")

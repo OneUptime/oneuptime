@@ -35,6 +35,7 @@ fn loki_eval_error_response(err: PromEvalError) -> Response {
         PromEvalError::Timeout(_) => {
             loki_text_error(StatusCode::GATEWAY_TIMEOUT, "Request timed out")
         }
+        PromEvalError::Storage(refusal) => refusal.into_response(),
         PromEvalError::Internal(detail) => unexplained_failure(&detail, None),
     }
 }
@@ -506,7 +507,7 @@ pub(in crate::promql_loki) async fn loki_labels(
             )
                 .into_response()
         }
-        Err(e) => unexplained_failure(&e, None),
+        Err(e) => loki_eval_error_response(e.into()),
     }
 }
 
@@ -585,7 +586,7 @@ pub(in crate::promql_loki) async fn loki_label_values(
             )
                 .into_response()
         }
-        Err(e) => unexplained_failure(&e, None),
+        Err(e) => loki_eval_error_response(e.into()),
     }
 }
 
@@ -688,7 +689,7 @@ pub(in crate::promql_loki) async fn loki_series(
             )
                 .into_response()
         }
-        Err(e) => unexplained_failure(&e, None),
+        Err(e) => loki_eval_error_response(e.into()),
     }
 }
 
