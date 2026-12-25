@@ -144,13 +144,13 @@ async fn a_frame_is_not_looked_up_in_the_map_of_another_bundle(
 async fn the_maps_of_a_release_are_read_one_at_a_time() -> Result<(), Box<dyn std::error::Error>> {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let owner @ (project, service) = (Uuid::new_v4(), Uuid::new_v4());
-    // Sixteen maps of 4 MB.
+    // Sixty-four maps of 4 MB: 256 MB and more, were they all kept.
     let source = "x".repeat(4_000_000);
     let map = format!(
         r#"{{"version":3,"sources":["src/pay.ts"],"sourcesContent":["{source}"],"names":[],"mappings":"AAAA"}}"#
     );
     let kept = Some((compress_source_map_brotli(&map)?, map.len()));
-    let bundles: Vec<String> = (0..16).map(|part| format!("part-{part}.js")).collect();
+    let bundles: Vec<String> = (0..64).map(|part| format!("part-{part}.js")).collect();
     let mut tx = pool.begin().await?;
     for bundle in &bundles {
         store(&mut tx, owner, bundle, &kept).await?;
@@ -170,7 +170,7 @@ async fn the_maps_of_a_release_are_read_one_at_a_time() -> Result<(), Box<dyn st
     .await;
     let took = ou_testkit::most_memory_kb()? - before;
 
-    assert_eq!(answer.resolved_count, 16);
-    assert!(took < 48_000, "{took} kB");
+    assert_eq!(answer.resolved_count, 64);
+    assert!(took < 120_000, "{took} kB");
     Ok(())
 }
