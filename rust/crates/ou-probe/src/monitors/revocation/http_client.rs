@@ -201,7 +201,7 @@ impl RevocationEgress {
             let response = sent
                 .send()
                 .await
-                .map_err(|error| unreached(hop.failure(error, request.timeout)))?;
+                .map_err(|error| unreached(hop.failure(&error, request.timeout)))?;
             if !is_redirect(response.status()) {
                 return Ok(response);
             }

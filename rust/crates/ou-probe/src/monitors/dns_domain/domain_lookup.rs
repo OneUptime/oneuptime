@@ -1436,7 +1436,7 @@ async fn fetch_rdap_bytes(
             is_retryable: true,
         })?
         .map_err(|err| {
-            let failure = hop.failure(err, remaining);
+            let failure = hop.failure(&err, remaining);
             DomainLookupFailure {
                 message: format!("RDAP request failed: {}", failure.failure_cause),
                 is_timeout: failure.is_timeout,
@@ -1586,16 +1586,10 @@ pub(super) async fn query_whois_raw(
                 is_retryable: true,
             }
         })?
-        .map_err(|errors| {
-            let message = match errors.as_slice() {
-                [only] => format!("WHOIS connect failed: {}", only.error),
-                _ => format!("WHOIS connect failed: {}", describe_attempts(&errors)),
-            };
-            DomainLookupFailure {
-                message,
-                is_timeout: false,
-                is_retryable: true,
-            }
+        .map_err(|errors| DomainLookupFailure {
+            message: format!("WHOIS connect failed: {}", describe_attempts(&errors)),
+            is_timeout: false,
+            is_retryable: true,
         })?;
 
     let query = format!("{}\r\n", normalize_domain(domain_name));

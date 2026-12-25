@@ -57,7 +57,7 @@ pub(crate) async fn connect(
                         break;
                     }
                     Ok(Err(error)) => {
-                        last_err = Some(pg_error(error, &config.host, port));
+                        last_err = Some(pg_error(error, &ip.to_string(), port));
                     }
                     Err(_) => {
                         return Err(DbError::new(
