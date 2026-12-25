@@ -240,6 +240,64 @@ async fn a_lists_answer_is_kept_only_for_a_get_of_a_page_open_to_everyone() -> T
     .await
 }
 
+/// #17121: a page's services, added in another order than the page shows them. The page's list
+/// of announcements names the newest first, as Node's does.
+#[tokio::test]
+async fn a_pages_lists_name_its_services_in_the_order_of_the_page() -> TestResult {
+    postgres(async {
+        let (state, store) = common::twin_platform();
+        let router = common::router(state);
+        let (project, page_id) = (new_id(), new_id());
+        store
+            .seed_status_page(page(&page_id, &project, "Acme Status"))
+            .await?;
+        for (name, order, precision) in [
+            ("Website", 2, "99.9% (One Decimal)"),
+            ("API", 1, "99% (No Decimal)"),
+            ("Database", 3, "99.99% (Two Decimal)"),
+        ] {
+            let resource = json!({
+                "_id": new_id(), "projectId": project, "statusPageId": page_id,
+                "displayName": name, "order": order, "uptimePercentPrecision": precision,
+            });
+            store.seed_row("StatusPageResource", resource).await?;
+        }
+        let as_on_the_page = json!([
+            ["API", 1, "99% (No Decimal)"],
+            ["Website", 2, "99.9% (One Decimal)"],
+            ["Database", 3, "99.99% (Two Decimal)"],
+        ]);
+        let newest_first = json!([
+            ["Database", null, null],
+            ["API", null, null],
+            ["Website", null, null],
+        ]);
+        for (list, expected) in [
+            ("incidents", &as_on_the_page),
+            ("episodes", &as_on_the_page),
+            ("scheduled-maintenance-events", &as_on_the_page),
+            ("announcements", &newest_first),
+        ] {
+            let path = format!("/api/status-page/{list}/{page_id}");
+            let answer = send(&router, Method::POST, &path, &[], None).await?;
+            assert_eq!(answer.status, StatusCode::OK, "{list}");
+            let services: Vec<Value> = answer.json()?["statusPageResources"]
+                .as_array()
+                .ok_or("no list of resources")?
+                .iter()
+                .map(|service| {
+                    ["displayName", "order", "uptimePercentPrecision"]
+                        .map(|key| service[key].clone())
+                        .into()
+                })
+                .collect();
+            assert_eq!(&Value::Array(services), expected, "{list}");
+        }
+        Ok(())
+    })
+    .await
+}
+
 #[tokio::test]
 async fn a_private_pages_contents_are_refused_to_a_reader_it_does_not_let_in() -> TestResult {
     postgres(async {

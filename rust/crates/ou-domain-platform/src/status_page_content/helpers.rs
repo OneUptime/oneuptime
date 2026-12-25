@@ -230,6 +230,18 @@ pub(super) fn without_archived_monitors(rows: Vec<NodeRow>) -> Vec<NodeRow> {
         .collect()
 }
 
+/// The resources a page shows, in its own order (`StatusPageService.getStatusPageResources`).
+pub(super) async fn resources_of_page(
+    state: &PlatformDomainState,
+    page_id: Uuid,
+) -> Result<Vec<NodeRow>, PlatformError> {
+    let of_the_page = vec![Filter::Is("statusPageId", page_id)];
+    let read = ContentRead::of(&AFFECTED_RESOURCE, of_the_page, PLACE_ON_PAGE);
+    Ok(without_archived_monitors(
+        state.store.read_content(&read).await?,
+    ))
+}
+
 /// `MonitorGroupService.getMonitorGroupResourcesByGroupIds`: each group's
 /// members whose monitor is not archived, newest first, by group.
 pub(super) async fn group_members(
