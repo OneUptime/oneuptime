@@ -2183,6 +2183,92 @@ async fn unconfirmed_interactive_delete_is_cancelled_as_json(
     Ok(())
 }
 
+/// REGRESSION (#18747): `end`, `start` and `resolve` sent a record that is past the state they move
+/// it to back to that state, which OneUptime refuses, and exited with 1. Only `acknowledge` left it.
+#[tokio::test]
+async fn a_record_past_the_state_an_action_moves_it_to_is_left_as_it_is(
+) -> Result<(), Box<dyn std::error::Error>> {
+    const ID: &str = "6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11";
+    let dir = tempdir()?;
+    let state = |name: &str, order: u64, flag: &str| {
+        let id = format!("{name}-id");
+        json!({ "_id": id, "name": name, "order": order, flag: true })
+    };
+    let scheduled = || state("Scheduled", 1, "isScheduledState");
+    let ongoing = || state("Ongoing", 2, "isOngoingState");
+    let ended = || state("Ended", 3, "isEndedState");
+    let completed = || state("Completed", 4, "isResolvedState");
+    // Two states of the project's own, on either side of Resolved.
+    let own = |name: &str, order: u64| {
+        let id = format!("{name}-id");
+        json!({ "_id": id, "name": name, "order": order, "isResolvedState": false })
+    };
+    let resolved = || state("Resolved", 4, "isResolvedState");
+    // The command, its records' path, whose states they have, and what the relation calls them.
+    let event = (
+        "scheduled-maintenance-event",
+        "scheduled-maintenance",
+        "scheduled-maintenance",
+        "ScheduledMaintenance",
+    );
+    let incident = ("incident", "incident", "incident", "Incident");
+    let episode = ("alert-episode", "alert-episode", "alert", "Alert");
+    for ((command, path, states, relation), action, target, current, stays) in [
+        (event, "end", ended(), completed(), true),
+        (event, "start", ongoing(), ended(), true),
+        (incident, "resolve", resolved(), own("Closed", 5), true),
+        (episode, "resolve", resolved(), own("Closed", 5), true),
+        (event, "end", ended(), ongoing(), false),
+        (event, "start", ongoing(), scheduled(), false),
+        (incident, "resolve", resolved(), own("Mitigated", 3), false),
+    ] {
+        let list = format!("/api/{states}-state/get-list");
+        let read = format!("/api/{path}/{ID}/get-item");
+        let timeline = format!("/api/{path}-state-timeline");
+        let record = json!({ "_id": ID, format!("current{relation}State"): current });
+        let (base_url, fake) = spawn_fake(vec![
+            (
+                Method::POST,
+                &list,
+                vec![Reply::ok(json!({ "data": [target], "count": 1 }))],
+            ),
+            (Method::POST, &read, vec![Reply::ok(record)]),
+            (
+                Method::POST,
+                &timeline,
+                vec![Reply::ok(json!({ "_id": "row" }))],
+            ),
+        ])
+        .await?;
+        let rt = env_runtime(dir.path(), &base_url)?;
+        let told = printed(&rt, &[command, action, ID, "-o", "json"]).await;
+        let is_in = if stays { &current } else { &target };
+        assert_eq!(
+            serde_json::from_str::<Value>(&told)?,
+            json!({
+                "_id": ID, "action": action, "changed": !stays,
+                "state": { "_id": is_in["_id"], "name": is_in["name"] },
+            }),
+            "{command} {action}"
+        );
+        let moves = fake.bodies(Method::POST, &timeline).await;
+        assert_eq!(
+            moves.len(),
+            usize::from(!stays),
+            "{command} {action} {moves:?}"
+        );
+        if stays && action == "end" {
+            assert_eq!(
+                printed(&rt, &[command, action, ID]).await,
+                format!(
+                    "Maintenance Event {ID} is ended already: it is in Completed. Nothing changed."
+                )
+            );
+        }
+    }
+    Ok(())
+}
+
 /// `resolveRecordId` reads the ID from a list or its `data`, as text or wrapped, and an
 /// answer without one finds nothing. OneUptime answers `{ "data": [{ "_id": "…" }] }`:
 /// these other shapes come only from a stand-in, as older servers wrote them. The refusals
@@ -3046,7 +3132,7 @@ async fn account_logs_doctor_field_flags_cloud_cost_and_action_edge_cases(
         "a_ap_ib"
     );
 
-    // Exercise describe_writes / describe_flag / state_path_plural_name / is_state_acknowledged / LiveStdout::kept
+    // Exercise describe_writes / describe_flag / state_path_plural_name / is_at_or_past / LiveStdout::kept
     let upd_only = crate::resources::DescribedField {
         name: "assignee".to_string(),
         title: "Assignee".to_string(),
@@ -3069,9 +3155,10 @@ async fn account_logs_doctor_field_flags_cloud_cost_and_action_edge_cases(
         super::resources::state_path_plural_name("/no-such-state"),
         "states"
     );
-    assert!(!super::resources::is_state_acknowledged(
+    assert!(!super::resources::is_at_or_past(
         &json!({}),
-        &json!({ "order": 2 })
+        &json!({ "order": 2 }),
+        "isResolvedState"
     ));
     let (live_out, kept_lines) = LiveStdout::kept();
     live_out.print("line-one");
