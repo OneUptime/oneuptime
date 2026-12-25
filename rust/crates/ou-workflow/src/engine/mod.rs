@@ -46,7 +46,7 @@ use crate::components::{
     BaseModelStore, ComponentRegistry, IntegrationBackend,
 };
 use crate::redaction::DEFAULT_MAX_WORKFLOW_LOG_CHARS;
-use crate::template::OAuth2TokenRefresher;
+use crate::template::{OAuth2TokenRefresher, MAX_SETTINGS_MB};
 use crate::types::{
     ExecuteWorkflowRequest, WorkflowError, WorkflowLogRecord, WorkflowStatus,
     DEFAULT_SCRIPT_TIMEOUT_MS, DEFAULT_WORKFLOW_TIMEOUT_MS, WORKFLOW_MAX_RESUME_DATA_BYTES,
@@ -117,6 +117,9 @@ pub struct WorkflowEngineConfig {
     /// How much memory what a run's steps returned and logged may take, in MB (512): the run
     /// keeps it until it ends.
     pub max_values_mb: usize,
+    /// How much the settings of a step may come to once their placeholders are filled in, in MB
+    /// (256).
+    pub max_settings_mb: usize,
     /// SSRF egress policy for API components and JS sandbox.
     pub ssrf_policy: SsrfPolicy,
 }
@@ -194,6 +197,7 @@ impl WorkflowEngineConfig {
             max_log_chars,
             max_resume_data_bytes,
             max_values_mb: 512,
+            max_settings_mb: MAX_SETTINGS_MB,
             ssrf_policy,
         }
     }

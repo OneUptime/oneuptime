@@ -20,7 +20,7 @@ use crate::redaction::{
 use crate::step_trace::{kept_step, redact_stored_step};
 use crate::template::{
     refresh_referenced_oauth_variables, unresolved_references, EmptyValueOptions, StorageMap,
-    TemplateEngine, UnreadableJsonArgument,
+    TemplateEngine, UnreadableJsonArgument, UnusableArgument,
 };
 use crate::types::{
     ExecuteWorkflowRequest, ResumeState, UnhandledStepFailure, WorkflowDefinition, WorkflowError,
@@ -777,6 +777,7 @@ impl<'a> WorkflowRunState<'a> {
         let mut resolved_args = Map::new();
         let mut empty_opts = EmptyValueOptions::default();
         let mut unreadable_argument = None;
+        let room = TextRoom::of_megabytes(self.engine.config.max_settings_mb);
         // What is noticed about the step as its settings are filled in, kept for its
         // trace entry (`currentStepWarnings`).
         let mut step_warnings: Vec<WorkflowStepTraceWarning> = Vec::new();
@@ -792,15 +793,18 @@ impl<'a> WorkflowRunState<'a> {
                 } else {
                     None
                 },
+                &room,
             );
             // `logUnresolvedReferences`: a reference that went in and came out unchanged
             // was left as literal text, which the run says out loud - in its log and on
             // the step - and which fails the step when the run asked for that.
-            let filled = match &rendered {
-                Ok(value) => value.clone(),
-                Err(unreadable) => Value::String(unreadable.text.clone()),
+            let unresolved = match &rendered {
+                Ok(value) => unresolved_references(raw_val, value),
+                Err(UnusableArgument::Unreadable(unreadable)) => {
+                    unresolved_references(raw_val, &Value::String(unreadable.text.clone()))
+                }
+                Err(UnusableArgument::TooLong(_)) => Vec::new(),
             };
-            let unresolved = unresolved_references(raw_val, &filled);
             if !unresolved.is_empty() {
                 let message = unresolved_references_message(&unresolved, arg_id);
                 self.raw_logs.push(format!("Warning: {message}"));
@@ -818,12 +822,18 @@ impl<'a> WorkflowRunState<'a> {
                 Ok(interpolated) => {
                     resolved_args.insert(arg_id.clone(), interpolated);
                 }
-                Err(unreadable) => {
+                Err(UnusableArgument::Unreadable(unreadable)) => {
                     let is_sensitive = desc.sensitive_argument_ids.iter().any(|id| id == arg_id);
                     unreadable_argument = Some(unreadable_argument_message(
                         arg_id,
                         is_sensitive,
                         &unreadable,
+                    ));
+                    break;
+                }
+                Err(UnusableArgument::TooLong(too_long)) => {
+                    unreadable_argument = Some(format!(
+                        "Setting {arg_id} cannot be filled in: with the values they name, the settings of this step come to {too_long}. Name less in them, such as one field in place of a whole record."
                     ));
                     break;
                 }
@@ -1379,7 +1389,10 @@ fn step_warnings_with_empty_values(
     redaction_texts: &[String],
 ) -> Vec<WorkflowStepTraceWarning> {
     let mut all = redact_warnings(warnings, redaction_texts);
-    all.extend(empty_paths.iter().map(|path| {
+    // Each path once, however often a loop came by it.
+    let mut named = HashSet::new();
+    let empty_paths = empty_paths.iter().filter(|path| named.insert(*path));
+    all.extend(empty_paths.map(|path| {
         WorkflowStepTraceWarning::saying(redact_secrets_from_string(
             &format!("Empty value: {path}"),
             redaction_texts,
