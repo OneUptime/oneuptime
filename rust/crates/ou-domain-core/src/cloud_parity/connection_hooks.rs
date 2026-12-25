@@ -5,6 +5,10 @@ use crate::device_management::device::Provider;
 use crate::device_management::gone;
 use crate::device_management::saved_settings::{self, signs_in_with_an_account};
 use crate::network_controller::inventory::forget_readings;
+use crate::network_controller::meraki::substring_utf16;
+use crate::network_controller::saved_settings::{
+    self as controller_settings, assert_organization_not_connected,
+};
 use ou_db_pg::unique_constraints::NUMBERS_TAKEN_NAME_KEY;
 use ou_db_pg::{find_table, PgService};
 use ou_notifications::video_calls;
@@ -13,7 +17,6 @@ use ou_notifications::video_calls;
 // Connection & Credential Model Hooks (`#14467` Findings 3, 4, 6, 7)
 // ============================================================================
 
-pub(super) const MERAKI_VALID_INTERVALS: &[i64] = &[5, 10, 15, 30, 60];
 pub(super) const PROJECT_SMTP_SENDING_COLUMNS: &[&str] = &[
     "username",
     "password",
@@ -800,81 +803,39 @@ impl ModelHooks for CloudConnectionHooks {
 
 pub(super) struct NetworkControllerConnectionHooks;
 
-pub(super) fn validate_meraki_config_and_secrets(
-    cfg: &mut Map<String, Value>,
-    sec: &Map<String, Value>,
-) -> Result<String, DbError> {
-    let region_raw = row_str(cfg, "region").to_string();
-    let Some(region) = meraki_region_spec(&region_raw) else {
-        return Err(DbError::BadData(format!(
-            "Unsupported Meraki dashboard region \"{region_raw}\"."
-        )));
-    };
-    cfg.insert("region".to_string(), json!(region.key));
-
-    let org_id = row_str(cfg, "organizationId").to_string();
-    if org_id.is_empty() {
-        return Err(DbError::BadData(
-            "Meraki organizationId is required.".to_string(),
-        ));
-    }
-
-    if let Some(iv) = cfg.get("readIntervalInMinutes").and_then(Value::as_i64) {
-        if !MERAKI_VALID_INTERVALS.contains(&iv) {
-            return Err(DbError::BadData(
-                "readIntervalInMinutes must be one of 5, 10, 15, 30, or 60.".to_string(),
-            ));
-        }
-    } else {
-        cfg.insert("readIntervalInMinutes".to_string(), json!(15));
-    }
-
-    let api_key = row_str(sec, "apiKey");
-    if api_key.len() < 10
-        || api_key.len() > 512
-        || !api_key.bytes().all(|b| (0x21..=0x7e).contains(&b))
-    {
-        return Err(DbError::BadData(
-            "Meraki API key must be between 10 and 512 visible ASCII characters.".to_string(),
-        ));
-    }
-
-    let org_name = row_str(cfg, "organizationName");
-    let default_name = if org_name.is_empty() {
-        "Cisco Meraki".to_string()
-    } else {
-        org_name.chars().take(50).collect()
-    };
-    Ok(default_name)
-}
-
 #[async_trait]
 impl ModelHooks for NetworkControllerConnectionHooks {
     async fn on_before_create(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
-        let raw_prov = row_str(&create_by.data, "provider").to_string();
-        if !raw_prov.is_empty() && !raw_prov.eq_ignore_ascii_case("meraki") {
+        let provider = row_str(&create_by.data, "provider");
+        if !provider.is_empty() && !provider.eq_ignore_ascii_case("meraki") {
             return Err(DbError::BadData(
-                "Only Cisco Meraki network controller connections are supported.".to_string(),
+                "Controller must be 'meraki': the network controllers OneUptime can read."
+                    .to_string(),
             ));
         }
-        create_by
-            .data
-            .insert("provider".to_string(), json!("meraki"));
-
-        let mut cfg = parse_json_object(create_by.data.get("config"), "config")?;
-        let sec = parse_json_object(create_by.data.get("secrets"), "secrets")?;
-        let default_name = validate_meraki_config_and_secrets(&mut cfg, &sec)?;
+        let given = parse_json_object(create_by.data.get("config"), "Settings")?;
+        let config = controller_settings::new_config(&given).map_err(DbError::BadData)?;
+        let given = parse_json_object(create_by.data.get("secrets"), "Credentials")?;
+        let secrets =
+            controller_settings::credentials(&given, &Map::new()).map_err(DbError::BadData)?;
+        assert_organization_not_connected(ctx, &create_by, &config).await?;
+        let organization = config["organizationName"].as_str().unwrap_or("");
+        let default_name = match substring_utf16(organization, 50) {
+            "" => "Cisco Meraki".to_string(),
+            name => name.to_string(),
+        };
         name_connection(&mut create_by, default_name);
         create_by
             .data
-            .insert("config".to_string(), Value::Object(cfg));
+            .insert("provider".to_string(), json!("meraki"));
+        create_by.data.insert("config".to_string(), config);
         create_by
             .data
-            .insert("secrets".to_string(), row_to_json_string(&sec));
+            .insert("secrets".to_string(), row_to_json_string(&secrets));
         Ok(OnCreate::new(create_by))
     }
 
@@ -900,68 +861,29 @@ impl ModelHooks for NetworkControllerConnectionHooks {
             return Ok(OnUpdate::new(update_by));
         };
 
-        let stored_prov = row_str(&current, "provider").to_string();
-        if touches_prov {
-            let inc_prov = row_str(&update_by.data, "provider");
-            if !inc_prov.eq_ignore_ascii_case(&stored_prov) {
-                return Err(DbError::BadData(
-                    "The provider of a connection cannot be changed. Create a new connection instead."
-                        .to_string(),
-                ));
-            }
+        let provider = |row: &PgRow| row_str(row, "provider").to_ascii_lowercase();
+        if touches_prov && provider(&update_by.data) != provider(&current) {
+            return Err(DbError::BadData(
+                "The controller of a connection cannot be changed. Connect it anew instead."
+                    .to_string(),
+            ));
         }
-
-        let stored_cfg = parse_json_object(current.get("config"), "stored config")?;
-        let stored_sec = parse_json_object(current.get("secrets"), "stored secrets")?;
-
-        let mut merged_cfg = if touches_cfg {
-            let inc = parse_json_object(update_by.data.get("config"), "config")?;
-            let stored_org = row_str(&stored_cfg, "organizationId");
-            let inc_org = row_str(&inc, "organizationId");
-            if !inc_org.is_empty() && !stored_org.is_empty() && inc_org != stored_org {
-                return Err(DbError::BadData(
-                    "A connection reads one Meraki organization. Create a new connection for another organization."
-                        .to_string(),
-                ));
-            }
-            let stored_reg = meraki_region_spec(row_str(&stored_cfg, "region"))
-                .map(|r| r.key)
-                .unwrap_or("global");
-            let inc_reg_raw = row_str(&inc, "region");
-            if !inc_reg_raw.is_empty() {
-                let inc_reg = meraki_region_spec(inc_reg_raw)
-                    .map(|r| r.key)
-                    .ok_or_else(|| {
-                        DbError::BadData(format!(
-                            "Unsupported Meraki dashboard region \"{inc_reg_raw}\"."
-                        ))
-                    })?;
-                if inc_reg != stored_reg {
-                    return Err(DbError::BadData(
-                        "A connection's dashboard region cannot be changed. Create a new connection instead."
-                            .to_string(),
-                    ));
-                }
-            }
-            merge_settings_json(&stored_cfg, &inc)
-        } else {
-            stored_cfg
-        };
-
-        let merged_sec = if touches_sec {
-            let inc = parse_json_object(update_by.data.get("secrets"), "secrets")?;
-            merge_secrets_json(&stored_sec, &inc, Some(&["apiKey"]), "Cisco Meraki")?
-        } else {
-            stored_sec
-        };
-
-        validate_meraki_config_and_secrets(&mut merged_cfg, &merged_sec)?;
-        update_by
-            .data
-            .insert("config".to_string(), Value::Object(merged_cfg));
-        update_by
-            .data
-            .insert("secrets".to_string(), row_to_json_string(&merged_sec));
+        if touches_cfg {
+            let stored = parse_json_object(current.get("config"), "stored config")?;
+            let given = parse_json_object(update_by.data.get("config"), "Settings")?;
+            let config =
+                controller_settings::changed_config(&stored, &given).map_err(DbError::BadData)?;
+            update_by.data.insert("config".to_string(), config);
+        }
+        if touches_sec {
+            let kept = parse_json_object(current.get("secrets"), "stored secrets")?;
+            let given = parse_json_object(update_by.data.get("secrets"), "Credentials")?;
+            let secrets =
+                controller_settings::credentials(&given, &kept).map_err(DbError::BadData)?;
+            update_by
+                .data
+                .insert("secrets".to_string(), row_to_json_string(&secrets));
+        }
         Ok(OnUpdate::new(update_by))
     }
 

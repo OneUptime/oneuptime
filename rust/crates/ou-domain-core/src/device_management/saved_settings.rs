@@ -9,10 +9,9 @@ use super::settings::{
     read_soti_client_secret, read_soti_password, read_soti_username, read_tenant,
     read_workspace_one_api_key, read_workspace_one_client_id, read_workspace_one_client_secret,
     read_workspace_one_password, read_workspace_one_username, DEFAULT_READ_INTERVAL, INTUNE_CLOUDS,
-    READ_INTERVALS,
 };
+use crate::cloud_parity::connection_settings::{is_set, read_interval, refuse_unknown};
 use crate::network_controller::meraki::substring_utf16;
-use ou_model_hooks::js;
 use serde_json::{json, Map, Value};
 
 const READ_INTERVAL: &str = "readIntervalInMinutes";
@@ -76,31 +75,6 @@ fn connection_of(provider: Provider) -> &'static str {
     }
 }
 
-/// Refuses what `connection` does not take: a mistyped name is not a setting left out.
-fn refuse_unknown(
-    label: &str,
-    given: &Map<String, Value>,
-    taken: &[&str],
-    connection: &str,
-) -> Result<(), String> {
-    let Some(unknown) = given.keys().find(|key| !taken.contains(&key.as_str())) else {
-        return Ok(());
-    };
-    let unknown = substring_utf16(unknown, 50);
-    let taken = match taken {
-        [others @ .., last] if !others.is_empty() => format!("{} and {last}", others.join(", ")),
-        _ => taken.concat(),
-    };
-    Err(format!(
-        "{label} has no \"{unknown}\": {connection} takes {taken}."
-    ))
-}
-
-/// Whether a value is set: null and an empty text are not (`isSet`).
-fn is_set(value: &&Value) -> bool {
-    !value.is_null() && value.as_str() != Some("")
-}
-
 /// A setting that is one of `choices`, the first where it is not set.
 fn one_of(title: &str, choices: &[&str], given: Option<&Value>) -> Result<String, String> {
     let chosen = match given.filter(is_set) {
@@ -112,25 +86,11 @@ fn one_of(title: &str, choices: &[&str], given: Option<&Value>) -> Result<String
         .ok_or_else(|| format!("{title} must be one of {}.", choices.join(", ")))
 }
 
-/// How often a connection is read, in minutes.
-fn read_every(given: Option<&Value>) -> Result<i64, String> {
-    let Some(given) = given.filter(is_set) else {
-        return Ok(DEFAULT_READ_INTERVAL);
-    };
-    let minutes = js::to_number(given);
-    let offered = READ_INTERVALS
-        .into_iter()
-        .find(|offered| *offered as f64 == minutes);
-    offered.ok_or_else(|| {
-        let offered = READ_INTERVALS.map(|minutes| minutes.to_string()).join(", ");
-        format!("Read every takes a number of minutes: one of {offered}.")
-    })
-}
-
 /// Settings as they are stored; what the service does not take is left out.
 fn read_config(provider: Provider, given: &Map<String, Value>) -> Result<Value, String> {
     let text = |key: &str| given.get(key).and_then(Value::as_str).unwrap_or("");
-    let interval = read_every(given.get(READ_INTERVAL))?;
+    let interval = read_interval(given.get(READ_INTERVAL), DEFAULT_READ_INTERVAL)
+        .map_err(|offered| format!("Read every takes a number of minutes: one of {offered}."))?;
     let mut config = json!({
         "tenant": read_tenant(provider, text("tenant"))?,
         READ_INTERVAL: interval,

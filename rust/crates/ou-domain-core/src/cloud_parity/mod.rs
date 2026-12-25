@@ -1,9 +1,7 @@
 //! Exact Node parity helpers for Cloud Connection streaming (`#14158`),
 //! Cloud Resource added metrics (`#14159`), and caller-scoped cloud RBAC (`#13942`).
 
-pub(super) use crate::live_clients::{
-    meraki_region_spec, normalize_device_management_provider, WORKER_QUEUE_NAME,
-};
+pub(super) use crate::live_clients::{normalize_device_management_provider, WORKER_QUEUE_NAME};
 pub(super) use crate::openstack_notices::NoticeAddress;
 pub(super) use crate::DomainError;
 pub(super) use async_trait::async_trait;
@@ -30,6 +28,7 @@ pub(super) use uuid::Uuid;
 mod added_metrics;
 mod call_sms_providers;
 mod connection_hooks;
+pub(crate) mod connection_settings;
 mod custom_channels;
 mod notification_hooks;
 #[cfg(test)]
