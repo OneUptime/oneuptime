@@ -310,17 +310,64 @@ fn value_contains_template(value: &Value) -> bool {
     }
 }
 
+/// What the saved queries of a metric say about one attribute.
+#[derive(Default)]
+struct FilterOfQueries<'a> {
+    /// How many of the queries filter by it.
+    queries: usize,
+    /// The values they filter by, each once.
+    values: Vec<&'a Value>,
+    seen: HashSet<String>,
+    /// Whether one of them leaves the value to a variable.
+    is_open: bool,
+}
+
+impl<'a> FilterOfQueries<'a> {
+    fn add(&mut self, value: &'a Value, queries: usize) {
+        self.queries += queries;
+        if self.seen.insert(value.to_string()) {
+            self.is_open |= value_contains_template(value);
+            self.values.push(value);
+        }
+    }
+}
+
+/// The filters of each saved query of `metric_name` in `settings`, wherever it stands there.
+fn collect_filters_of_metric_queries<'a>(
+    settings: &'a Value,
+    metric_name: &str,
+    out: &mut Vec<Option<&'a Map<String, Value>>>,
+) {
+    match settings {
+        Value::Array(items) => {
+            for item in items {
+                collect_filters_of_metric_queries(item, metric_name, out);
+            }
+        }
+        Value::Object(fields) => {
+            if fields.get("metricName").and_then(Value::as_str) == Some(metric_name) {
+                out.push(fields.get("attributes").and_then(Value::as_object));
+            }
+            for (key, value) in fields {
+                if key != "__proto__" {
+                    collect_filters_of_metric_queries(value, metric_name, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 fn collect_fixed_widget_attribute_constraints(
     drawn_config: &Value,
     metric_name: &str,
     variable_attribute_keys: &BTreeSet<String>,
 ) -> FixedWidgetAttributeConstraints {
-    let mut per_query_attrs: Vec<Map<String, Value>> = Vec::new();
+    let mut all_queries = 0;
+    let mut filters: HashMap<&str, FilterOfQueries<'_>> = HashMap::new();
 
-    let Some(components) = drawn_config.get("components").and_then(Value::as_array) else {
-        return FixedWidgetAttributeConstraints::default();
-    };
-    for component in components {
+    let components = drawn_config.get("components").and_then(Value::as_array);
+    for component in components.into_iter().flatten() {
         let comp_type = component
             .get("componentType")
             .and_then(Value::as_str)
@@ -331,91 +378,40 @@ fn collect_fixed_widget_attribute_constraints(
         let Some(args) = component.get("arguments") else {
             continue;
         };
-        let widget_level_filters = args
-            .get("attributeFilters")
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
+        let mut queries = Vec::new();
+        collect_filters_of_metric_queries(args, metric_name, &mut queries);
+        all_queries += queries.len();
 
-        fn find_metric_queries(
-            val: &Value,
-            metric_name: &str,
-            widget_level: &Map<String, Value>,
-            out: &mut Vec<Map<String, Value>>,
-        ) {
-            match val {
-                Value::Array(items) => {
-                    for item in items {
-                        find_metric_queries(item, metric_name, widget_level, out);
-                    }
-                }
-                Value::Object(obj) => {
-                    if obj.get("metricName").and_then(Value::as_str) == Some(metric_name) {
-                        let mut merged = widget_level.clone();
-                        if let Some(attrs) = obj.get("attributes").and_then(Value::as_object) {
-                            for (k, v) in attrs {
-                                if !v.is_null() {
-                                    merged.insert(k.clone(), v.clone());
-                                }
-                            }
-                        }
-                        out.push(merged);
-                    }
-                    for (k, v) in obj {
-                        if k != "__proto__" {
-                            find_metric_queries(v, metric_name, widget_level, out);
-                        }
-                    }
-                }
-                _ => {}
+        // A query's own value stands before the widget's, which the other queries take.
+        let mut own: HashMap<&str, usize> = HashMap::new();
+        for (key, value) in queries.iter().copied().flatten().flatten() {
+            if !value.is_null() {
+                *own.entry(key).or_default() += 1;
+                filters.entry(key).or_default().add(value, 1);
             }
         }
-
-        find_metric_queries(
-            args,
-            metric_name,
-            &widget_level_filters,
-            &mut per_query_attrs,
-        );
-    }
-
-    if per_query_attrs.is_empty() {
-        return FixedWidgetAttributeConstraints::default();
-    }
-
-    let mut all_keys: BTreeSet<String> = BTreeSet::new();
-    for attrs in &per_query_attrs {
-        for key in attrs.keys() {
-            all_keys.insert(key.clone());
-        }
-    }
-
-    let mut fixed_values: HashMap<String, Vec<Value>> = HashMap::new();
-    for key in all_keys {
-        if variable_attribute_keys.contains(&key) {
-            continue;
-        }
-        // Only lock a key if EVERY saved query for this metric constrains it to a non-template literal.
-        let mut allowed: Vec<Value> = Vec::new();
-        let mut all_fixed = true;
-        for attrs in &per_query_attrs {
-            let Some(val) = attrs.get(&key) else {
-                all_fixed = false;
-                break;
-            };
-            if value_contains_template(val) {
-                all_fixed = false;
-                break;
-            }
-            if !allowed.contains(val) {
-                allowed.push(val.clone());
+        let of_the_widget = args.get("attributeFilters").and_then(Value::as_object);
+        for (key, value) in of_the_widget.into_iter().flatten() {
+            let others = queries.len() - own.get(key.as_str()).copied().unwrap_or_default();
+            if others > 0 {
+                filters.entry(key).or_default().add(value, others);
             }
         }
-        if all_fixed && !allowed.is_empty() {
-            fixed_values.insert(key, allowed);
-        }
     }
 
+    // A key is fixed only if every saved query of the metric filters by it, and by no variable.
+    let fixed_values = filters
+        .into_iter()
+        .filter(|(key, filter)| {
+            filter.queries == all_queries
+                && !filter.is_open
+                && !variable_attribute_keys.contains(*key)
+        })
+        .map(|(key, filter)| {
+            let values = filter.values.into_iter().cloned().collect();
+            (key.to_string(), values)
+        })
+        .collect();
     FixedWidgetAttributeConstraints { fixed_values }
 }
 
@@ -1004,6 +1000,63 @@ pub async fn execute_public_metrics_aggregate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A dashboard with one chart: `filters` of the widget, and a query of `latency` for each of
+    /// `queries`, which are the queries' own filters.
+    fn chart(filters: Value, queries: Vec<Value>) -> Value {
+        let query = |attributes| json!({ "metricName": "latency", "attributes": attributes });
+        let queries: Vec<Value> = queries.into_iter().map(query).collect();
+        let arguments = json!({ "attributeFilters": filters, "metricQueryConfigs": queries });
+        json!({ "componentType": "Chart", "arguments": arguments })
+    }
+
+    fn fixed(charts: Vec<Value>) -> std::collections::BTreeMap<String, Vec<Value>> {
+        let dashboard = json!({ "components": charts });
+        let variables = BTreeSet::from(["host".to_string()]);
+        let fixed = collect_fixed_widget_attribute_constraints(&dashboard, "latency", &variables);
+        fixed.fixed_values.into_iter().collect()
+    }
+
+    #[test]
+    fn a_filter_is_fixed_when_every_query_of_the_metric_has_it() {
+        let one = chart(
+            json!({ "env": "prod", "region": "eu", "host": "a", "shard": "$shard" }),
+            vec![
+                json!({}),
+                json!({ "region": "us", "tier": "gold" }),
+                json!({ "region": null }),
+            ],
+        );
+        // The widget's filters hold for each query that has none of its own.
+        let expected = [
+            ("env".to_string(), vec![json!("prod")]),
+            ("region".to_string(), vec![json!("us"), json!("eu")]),
+        ];
+        assert_eq!(fixed(vec![one.clone()]), expected.clone().into());
+
+        // Another widget with a query of the metric has a say too.
+        let same = chart(json!({ "env": "prod" }), vec![json!({ "region": "eu" })]);
+        assert_eq!(fixed(vec![one.clone(), same]), expected.into());
+        let without = chart(json!({}), vec![json!({ "env": "prod" })]);
+        let env = [("env".to_string(), vec![json!("prod")])];
+        assert_eq!(fixed(vec![one.clone(), without]), env.clone().into());
+        let open = chart(json!({}), vec![json!({ "env": "{{env}}" })]);
+        assert!(fixed(vec![one.clone(), open]).is_empty());
+        // One without a query of it has none.
+        let other = chart(json!({ "team": "a" }), Vec::new());
+        assert_eq!(fixed(vec![other.clone()]), [].into());
+        let both = fixed(vec![one, other]);
+        assert_eq!(both.keys().collect::<Vec<_>>(), ["env", "region"]);
+    }
+
+    #[test]
+    fn the_filters_of_a_metric_are_read_in_one_walk() {
+        let filters = (0..20_000).map(|at| (format!("key.{at}"), json!("value")));
+        let filters = Value::Object(filters.collect());
+        let fixed = fixed(vec![chart(filters, vec![json!({}); 20_000])]);
+        assert_eq!(fixed.len(), 20_000);
+        assert_eq!(fixed["key.0"], [json!("value")]);
+    }
     use chrono::TimeZone;
     use uuid::Uuid;
 
