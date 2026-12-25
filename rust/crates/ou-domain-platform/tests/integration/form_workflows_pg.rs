@@ -1,5 +1,5 @@
-//! The workflow a form starts and the webhook it calls once somebody sent it in (#17013), on
-//! PostgreSQL, with the run carried out by a worker as a server's is.
+//! The workflow a form starts and the webhook it calls once somebody sent it in (#17013,
+//! #17473), on PostgreSQL, with the run carried out by a worker as a server's is.
 
 use crate::common::stored_jobs::worker;
 use crate::common::{router, TestResult};
@@ -12,6 +12,7 @@ use ou_base_api::{PgAuthResolver, PgAuthSettings};
 use ou_db_pg::{find_table, InteractionProps};
 use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
 use ou_jobs::PgJobQueue;
+use ou_testkit::CapturedLog;
 use ou_workers::queues::QueueName;
 use ou_workers::PgQueueBackend;
 use ou_workflow::{
@@ -19,10 +20,11 @@ use ou_workflow::{
     WORKFLOW_QUEUE_NAME,
 };
 use serde_json::{json, Value};
-use std::sync::Arc;
-use std::time::Duration;
+use std::io;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use uuid::Uuid;
 
 /// A server whose forms start workflows and may call this machine.
@@ -102,6 +104,31 @@ impl Server {
         self.project.add_form("Desk", target, &[], on_submit).await
     }
 
+    /// Sends in a form whose submissions go to `url`. Returns the form's id and what the
+    /// server's log says of the webhook.
+    async fn send_to(&self, url: &str) -> TestResult<(Uuid, Vec<String>)> {
+        let target = Target::Incident;
+        let form = self.add_form(target, json!({ "webhookUrl": url })).await?;
+        let log = CapturedLog::default();
+        let listening = log.listen();
+        let submitted = form
+            .submit(&self.router, WayIn::Link, &answers(target))
+            .await?;
+        drop(listening);
+        assert_eq!(
+            submitted.status,
+            StatusCode::OK,
+            "{url}: {}",
+            submitted.text()?
+        );
+        self.project.record_of(&form, target).await?;
+        let lines = log.lines().into_iter();
+        let of_the_webhook = lines
+            .filter(|line| line.contains("to its webhook"))
+            .collect();
+        Ok((form.id, of_the_webhook))
+    }
+
     /// The runs of a workflow, read as the server reads them: it keeps what the trigger
     /// returned encrypted.
     async fn runs_of(&self, workflow_id: Uuid) -> TestResult<Vec<Run>> {
@@ -155,6 +182,82 @@ impl Server {
         }
         Ok(())
     }
+}
+
+/// What the system behind a webhook does with a request.
+#[derive(Debug, Clone, Copy)]
+enum Does {
+    Answers(u16),
+    HangsUp,
+    SaysNothing,
+}
+
+/// The body of each request, and when it came.
+type Posts = Arc<Mutex<Vec<(Instant, String)>>>;
+
+/// The system behind a form's webhook.
+struct Desk {
+    url: String,
+    posts: Posts,
+}
+
+impl Desk {
+    /// Does `first` with the first request, and `then` with each one after it.
+    async fn that(first: Does, then: Does) -> TestResult<Self> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let desk = Self {
+            url: format!("http://{}/s3cret", listener.local_addr()?),
+            posts: Posts::default(),
+        };
+        tokio::spawn(take_posts(listener, Arc::clone(&desk.posts), first, then));
+        Ok(desk)
+    }
+
+    fn posts(&self) -> Vec<(Instant, String)> {
+        let posts = self.posts.lock();
+        posts.unwrap_or_else(PoisonError::into_inner).clone()
+    }
+}
+
+async fn take_posts(
+    listener: TcpListener,
+    posts: Posts,
+    mut does: Does,
+    then: Does,
+) -> io::Result<()> {
+    let mut left_waiting = Vec::new();
+    loop {
+        let (mut stream, _) = listener.accept().await?;
+        let post = (Instant::now(), body_sent_over(&mut stream).await?);
+        posts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(post);
+        match does {
+            Does::Answers(status) => answer(&mut stream, status).await?,
+            Does::HangsUp => drop(stream),
+            Does::SaysNothing => left_waiting.push(stream),
+        }
+        does = then;
+    }
+}
+
+/// The body of a request: a JSON object, and the only one in it.
+async fn body_sent_over(stream: &mut TcpStream) -> io::Result<String> {
+    let mut request = Vec::new();
+    while !request.ends_with(b"}") {
+        if stream.read_buf(&mut request).await? == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+    }
+    let request = String::from_utf8_lossy(&request);
+    let body = request.split_once("\r\n\r\n").map(|(_, body)| body);
+    Ok(body.unwrap_or_default().to_string())
+}
+
+async fn answer(stream: &mut TcpStream, status: u16) -> io::Result<()> {
+    let answer = format!("HTTP/1.1 {status} So\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+    stream.write_all(answer.as_bytes()).await
 }
 
 /// What a visitor sends in.
@@ -308,14 +411,7 @@ async fn the_webhook_does_not_hold_the_workflow_back() -> TestResult {
     let submitting = form.submit(&server.router, WayIn::Link, &answers);
     let desk = async {
         let (mut stream, _) = listener.accept().await?;
-        let mut request = String::new();
-        // The body is a JSON object, and the only one in the request.
-        while !request.ends_with('}') {
-            let mut some = [0; 4096];
-            let read = stream.read(&mut some).await?;
-            assert!(read > 0, "the request ended early: {request}");
-            request.push_str(std::str::from_utf8(&some[..read])?);
-        }
+        let body = body_sent_over(&mut stream).await?;
         let mut runs = Vec::new();
         for _ in 0..80 {
             runs = server.runs_of(workflow_id).await?;
@@ -329,11 +425,8 @@ async fn the_webhook_does_not_hold_the_workflow_back() -> TestResult {
             1,
             "the workflow waits for the webhook: {runs:?}"
         );
-        stream
-            .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
-            .await?;
-        let body = request.split_once("\r\n\r\n").ok_or("no body")?.1;
-        let sent: Value = serde_json::from_str(body)?;
+        answer(&mut stream, 200).await?;
+        let sent: Value = serde_json::from_str(&body)?;
         assert_eq!(sent, runs[0].trigger_returned);
         TestResult::Ok(())
     };
@@ -346,5 +439,67 @@ async fn the_webhook_does_not_hold_the_workflow_back() -> TestResult {
     let submitted = form.submit(&server.router, WayIn::Link, &answers).await?;
     assert_eq!(submitted.status, StatusCode::OK, "{}", submitted.text()?);
     assert_eq!(server.runs_of(workflow_id).await?.len(), 2);
+    Ok(())
+}
+
+/// #17473: a system that restarts just then has the submission a moment later.
+#[tokio::test]
+async fn a_webhook_that_is_away_for_a_moment_gets_the_submission_at_the_second_try() -> TestResult {
+    let server = ou_testkit::or_skip!(Server::start().await?);
+    for away in [Does::HangsUp, Does::Answers(503)] {
+        let desk = Desk::that(away, Does::Answers(200)).await?;
+        let (_, warnings) = server.send_to(&desk.url).await?;
+        assert!(warnings.is_empty(), "{away:?}: {warnings:?}");
+        let posts = desk.posts();
+        let [(_, missed), (_, taken)] = posts.as_slice() else {
+            return Err(format!("{away:?}: {posts:?}").into());
+        };
+        assert_eq!(missed, taken, "{away:?}");
+        let taken: Value = serde_json::from_str(taken)?;
+        assert_eq!(taken["title"], "Printer is on fire", "{away:?}");
+    }
+    Ok(())
+}
+
+/// Whoever wonders why nothing arrives finds the form in the server's log. What will not change
+/// is not asked again.
+#[tokio::test]
+async fn a_webhook_that_does_not_take_a_submission_is_in_the_log_with_its_form() -> TestResult {
+    let server = ou_testkit::or_skip!(Server::start().await?);
+    let desk = Desk::that(Does::Answers(400), Does::Answers(200)).await?;
+    for url in [
+        desk.url.as_str(),
+        // In a private network, and a name nobody has.
+        "http://10.0.0.1/s3cret",
+        "http://desk.invalid/s3cret",
+    ] {
+        let (form_id, warnings) = server.send_to(url).await?;
+        let [warning] = warnings.as_slice() else {
+            return Err(format!("{url}: {warnings:?}").into());
+        };
+        assert!(warning.starts_with("WARN "), "{warning}");
+        assert!(warning.contains(&form_id.to_string()), "{warning}");
+        assert!(!warning.contains("s3cret"), "{warning}");
+    }
+    assert_eq!(desk.posts().len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_visitor_waits_fifteen_seconds_at_most_for_a_webhook_that_never_answers() -> TestResult {
+    let server = ou_testkit::or_skip!(Server::start().await?);
+    let desk = Desk::that(Does::SaysNothing, Does::SaysNothing).await?;
+    let (form_id, warnings) = server.send_to(&desk.url).await?;
+    let posts = desk.posts();
+    let [(first, _), _] = posts.as_slice() else {
+        return Err(format!("{posts:?}").into());
+    };
+    let waited = first.elapsed();
+    // What comes after the webhook takes a moment too.
+    assert!(waited < Duration::from_secs(19), "{waited:?}");
+    let [warning] = warnings.as_slice() else {
+        return Err(format!("{warnings:?}").into());
+    };
+    assert!(warning.contains(&form_id.to_string()), "{warning}");
     Ok(())
 }
