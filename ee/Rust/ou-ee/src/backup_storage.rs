@@ -80,7 +80,7 @@ struct Refusal {
 }
 
 /// One request: what it does, and to which file, if it is about one.
-struct Ask<'a> {
+pub(crate) struct Ask<'a> {
     method: Method,
     key: Option<&'a str>,
     query: Vec<(&'static str, String)>,
@@ -93,7 +93,7 @@ struct Ask<'a> {
 }
 
 impl<'a> Ask<'a> {
-    fn new(method: Method, key: Option<&'a str>, operation: &'static str) -> Self {
+    pub(crate) fn new(method: Method, key: Option<&'a str>, operation: &'static str) -> Self {
         Self {
             method,
             key,
@@ -110,12 +110,12 @@ impl<'a> Ask<'a> {
         self
     }
 
-    fn header(mut self, name: &'static str, value: impl Into<String>) -> Self {
+    pub(crate) fn header(mut self, name: &'static str, value: impl Into<String>) -> Self {
         self.headers.push((name, value.into()));
         self
     }
 
-    fn body(mut self, body: impl Into<Bytes>) -> Self {
+    pub(crate) fn body(mut self, body: impl Into<Bytes>) -> Self {
         self.body = body.into();
         self
     }
@@ -127,7 +127,7 @@ impl<'a> Ask<'a> {
 }
 
 /// A bucket behind an S3 API.
-struct S3 {
+pub(crate) struct S3 {
     /// `s3`, `s3-compatible` or `google-cloud-storage`.
     destination_type: String,
     bucket: String,
@@ -139,7 +139,7 @@ struct S3 {
 }
 
 /// A container of an Azure storage account.
-struct Azure {
+pub(crate) struct Azure {
     account: String,
     container: String,
     /// `https://account.blob.core.windows.net`.
@@ -155,7 +155,8 @@ enum AzureCredential {
     SasToken(String),
 }
 
-enum Service {
+/// The storage behind a destination, which signs the requests to it.
+pub(crate) enum Service {
     S3(S3),
     Azure(Azure),
 }
@@ -187,7 +188,7 @@ impl fmt::Debug for BackupStorage {
 }
 
 /// The value of `<tag>` in `xml`, its entities read; empty when there is none.
-fn xml_text(xml: &str, tag: &str) -> String {
+pub(crate) fn xml_text(xml: &str, tag: &str) -> String {
     let value = xml_blocks(xml, tag).next().unwrap_or_default();
     value
         .replace("&lt;", "<")
@@ -494,9 +495,9 @@ impl Answer {
 }
 
 /// A request, signed: where it goes, and every header it has.
-struct Signed {
-    url: Url,
-    headers: HeaderMap,
+pub(crate) struct Signed {
+    pub(crate) url: Url,
+    pub(crate) headers: HeaderMap,
 }
 
 /// `name=value&...`, encoded, in the order both signatures read them in.
@@ -522,7 +523,8 @@ fn host_of(url: &Url) -> String {
     url[Position::BeforeHost..Position::AfterPort].to_string()
 }
 
-fn headers_of<'a>(
+/// The headers of a request; an error for a name or a value that no request can carry.
+pub(crate) fn headers_of<'a>(
     headers: impl IntoIterator<Item = (&'a str, &'a str)>,
 ) -> Result<HeaderMap, String> {
     headers
@@ -538,6 +540,21 @@ fn headers_of<'a>(
 }
 
 impl Service {
+    /// The storage a destination's settings name.
+    pub(crate) fn from_config(
+        destination_type: &str,
+        config: &Map<String, Value>,
+        secrets: &Map<String, Value>,
+    ) -> Result<Self, String> {
+        match destination_type {
+            "s3" | "s3-compatible" | "google-cloud-storage" => {
+                S3::from_config(destination_type, config, secrets).map(Self::S3)
+            }
+            "azure-blob-storage" => Azure::from_config(config, secrets).map(Self::Azure),
+            other => Err(format!("Backups cannot go to the destination {other}.")),
+        }
+    }
+
     /// The path of a file, or of the bucket or container, encoded.
     fn path_of(&self, key: Option<&str>) -> String {
         let (Self::S3(S3 { address, .. }) | Self::Azure(Azure { address, .. })) = self;
@@ -549,7 +566,7 @@ impl Service {
         }
     }
 
-    fn sign(&self, ask: &Ask<'_>) -> Result<Signed, String> {
+    pub(crate) fn sign(&self, ask: &Ask<'_>) -> Result<Signed, String> {
         let path = self.path_of(ask.key);
         let query = encode_query(&ask.query);
         let now = Utc::now();
@@ -744,16 +761,9 @@ impl BackupStorage {
         policy: SsrfPolicy,
         proxies: ProxyConfig,
     ) -> Result<Self, String> {
-        let service = match destination_type {
-            "s3" | "s3-compatible" | "google-cloud-storage" => {
-                Service::S3(S3::from_config(destination_type, config, secrets)?)
-            }
-            "azure-blob-storage" => Service::Azure(Azure::from_config(config, secrets)?),
-            other => return Err(format!("Backups cannot go to the destination {other}.")),
-        };
         Ok(Self {
+            service: Service::from_config(destination_type, config, secrets)?,
             http: GuardedClient::new(policy, proxies, IDLE_TIMEOUT).map_err(said)?,
-            service,
             folder: normalize_backup_folder(cfg_str(config, "folder")),
             retry_pace: Duration::from_secs(1),
             min_part_size: MIN_PART_SIZE,
