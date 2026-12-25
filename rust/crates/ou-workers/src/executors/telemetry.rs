@@ -9,6 +9,7 @@ mod recording_rule_window;
 mod recording_rules;
 #[cfg(test)]
 mod tests;
+mod waiting_sessions;
 
 use pinned_sessions::*;
 pub use product_analytics_and_rum::*;
@@ -77,6 +78,14 @@ impl TelemetryExecutor {
     ) -> Result<u64, HandlerError> {
         compute_recording_rules(&self.deps, source, &ctx.deadline, Utc::now()).await
     }
+
+    async fn finish_sessions(
+        &self,
+        mode: FinalizeMode,
+        ctx: &WorkerJobContext,
+    ) -> Result<u64, HandlerError> {
+        finalize_rum_sessions(&self.deps, mode, &ctx.deadline, &ctx.report).await
+    }
 }
 
 #[async_trait]
@@ -121,14 +130,10 @@ impl DomainJobExecutor for TelemetryExecutor {
             "Rum:EnforceProductAnalyticsRetention" => {
                 enforce_product_analytics_retention(&self.deps, &ctx.deadline, &ctx.report).await?
             }
-            "Rum:FinalizeEndedSessions" => {
-                finalize_rum_sessions(&self.deps, FinalizeMode::Ended, &ctx.deadline).await?
-            }
-            "Rum:FinalizeSessions" => {
-                finalize_rum_sessions(&self.deps, FinalizeMode::IdleTimeout, &ctx.deadline).await?
-            }
+            "Rum:FinalizeEndedSessions" => self.finish_sessions(FinalizeMode::Ended, ctx).await?,
+            "Rum:FinalizeSessions" => self.finish_sessions(FinalizeMode::IdleTimeout, ctx).await?,
             "Rum:SweepNeverFinalizedSessions" => {
-                finalize_rum_sessions(&self.deps, FinalizeMode::OrphanSweep, &ctx.deadline).await?
+                self.finish_sessions(FinalizeMode::OrphanSweep, ctx).await?
             }
             "Rum:MaterializePinnedSessions" => {
                 materialize_pinned_sessions(&self.deps, &ctx.deadline, &ctx.report).await?

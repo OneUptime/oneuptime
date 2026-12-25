@@ -24,6 +24,7 @@ use tokio::net::TcpListener;
 use uuid::Uuid;
 
 mod rule_minutes;
+mod waiting_sessions;
 
 #[test]
 fn recording_rule_expression_evaluates_precedence_parens_unary_and_guards() {
@@ -732,11 +733,16 @@ async fn live_pg_ch_valkey_telemetry_executor_covers_exceptions_recording_rules_
         .format("%Y-%m-%d %H:%M:%S%.3f")
         .to_string();
 
-    for (sid, start_s) in [
-        (ended_sid, &ended_start),
-        (idle_sid, &idle_start),
-        (orphan_sid, &orphan_start),
-        (erased_sid, &idle_start),
+    // The version of a row is when the ingest took it.
+    let minutes_ago = |minutes| {
+        let at = Utc::now() - ChronoDuration::minutes(minutes);
+        at.timestamp_millis()
+    };
+    for (sid, start_s, version) in [
+        (ended_sid, &ended_start, minutes_ago(2)),
+        (idle_sid, &idle_start, minutes_ago(20)),
+        (orphan_sid, &orphan_start, minutes_ago(360)),
+        (erased_sid, &idle_start, minutes_ago(20)),
     ] {
         ch.insert_json_each_row_bytes(
             "RumSessionV1",
@@ -751,7 +757,7 @@ async fn live_pg_ch_valkey_telemetry_executor_covers_exceptions_recording_rules_
                     "sessionId": sid,
                     "startTime": start_s,
                     "endTime": start_s,
-                    "version": 1,
+                    "version": version,
                     "isFinalized": false,
                     "retentionDate": future_ret,
                 })
@@ -772,7 +778,7 @@ async fn live_pg_ch_valkey_telemetry_executor_covers_exceptions_recording_rules_
                 "_id": Uuid::new_v4().to_string(), "createdAt": chunk_created,
                 "projectId": project_id.to_string(), "rumApplicationId": app_3m.to_string(),
                 "primaryEntityId": app_3m.to_string(), "primaryEntityType": "RumApplication",
-                "sessionId": ended_sid, "tabId": "tab-1", "chunkIndex": 0, "version": 1,
+                "sessionId": ended_sid, "tabId": "tab-1", "chunkIndex": 0, "version": minutes_ago(2),
                 "chunkStartOffsetMs": 0, "chunkEndOffsetMs": 4000, "eventCount": 12,
                 "hasFullSnapshot": true, "isFinal": false, "payloadBytes": 512,
                 "errorCount": 1, "clickCount": 3, "rageClickCount": 1,
@@ -784,7 +790,7 @@ async fn live_pg_ch_valkey_telemetry_executor_covers_exceptions_recording_rules_
                 "_id": Uuid::new_v4().to_string(), "createdAt": chunk_created,
                 "projectId": project_id.to_string(), "rumApplicationId": app_3m.to_string(),
                 "primaryEntityId": app_3m.to_string(), "primaryEntityType": "RumApplication",
-                "sessionId": ended_sid, "tabId": "tab-1", "chunkIndex": 2, "version": 1,
+                "sessionId": ended_sid, "tabId": "tab-1", "chunkIndex": 2, "version": minutes_ago(2),
                 "chunkStartOffsetMs": 4000, "chunkEndOffsetMs": 9000, "eventCount": 8,
                 "hasFullSnapshot": false, "isFinal": true, "payloadBytes": 256,
                 "url": "https://app.example/cart", "routes": ["/cart"],
@@ -794,7 +800,7 @@ async fn live_pg_ch_valkey_telemetry_executor_covers_exceptions_recording_rules_
                 "_id": Uuid::new_v4().to_string(), "createdAt": chunk_created,
                 "projectId": project_id.to_string(), "rumApplicationId": app_3m.to_string(),
                 "primaryEntityId": app_3m.to_string(), "primaryEntityType": "RumApplication",
-                "sessionId": idle_sid, "tabId": "tab-1", "chunkIndex": 0, "version": 1,
+                "sessionId": idle_sid, "tabId": "tab-1", "chunkIndex": 0, "version": minutes_ago(20),
                 "chunkStartOffsetMs": 0, "chunkEndOffsetMs": 3000, "eventCount": 5,
                 "hasFullSnapshot": true, "isFinal": false, "payloadBytes": 128,
                 "url": "https://app.example/idle",
@@ -1550,8 +1556,13 @@ async fn finalize_rum_sessions_reads_exclusively_from_clickhouse_primary(
     assert!(ch.reads_elsewhere());
 
     let deps = test_deps(pool).with_clickhouse(ch);
-    let finalized =
-        finalize_rum_sessions(&deps, FinalizeMode::IdleTimeout, &JobDeadline::none()).await?;
+    let finalized = finalize_rum_sessions(
+        &deps,
+        FinalizeMode::IdleTimeout,
+        &JobDeadline::none(),
+        &crate::execution::CronRunReport::new(),
+    )
+    .await?;
     assert_eq!(finalized, 0);
     assert!(
         primary_hits.load(Ordering::SeqCst) >= 1,
