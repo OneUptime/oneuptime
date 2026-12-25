@@ -5,10 +5,13 @@ use super::*;
 use crate::agent_ai_settings::Line;
 use crate::governance::generate_webhook_secret_key;
 use crate::in_cluster_runner::{
-    description, earlier_runner_name, is_runner_of, may_be_made, Admission, Binding, ClusterAccess,
-    Holdings, KnownRunner, Refusal, Registered, Registration, Told,
+    description, earlier_runner_name, is_runner_of, may_be_made, removed_line, Admission, Binding,
+    ClusterAccess, Holdings, KnownRunner, Refusal, Registered, Registration, Told,
+    AGENT_STAYS_AFTER_HOURS, RUNNER_UNUSED_AFTER_DAYS,
 };
 use crate::server_api::is_ai_agent_online;
+use ou_db_pg::{announce_delete, announce_update};
+use ou_model_hooks::feed::BLUE_500;
 use ou_model_hooks::resource_ai_access::settings::{FixesMode, Place};
 use ou_model_hooks::runner::{kubernetes_agent_runner_name, KUBERNETES_AGENT_NAME_PREFIX};
 use sqlx::PgConnection;
@@ -270,6 +273,109 @@ impl PgRunbookStore {
             }
         }
         Ok(None)
+    }
+
+    /// Removes the in-cluster Runner that an older chart ran in the cluster of the Kubernetes AI
+    /// agent `agent_id` once nobody needs it, and says so in the cluster's feed
+    /// (`KubernetesAiAgentService.retireLegacyRunnerIfUnused`). Whether it did.
+    ///
+    /// The agent has been there for a day. The Runner was heard from once, and not for a week. It
+    /// holds nothing that an operator gave it, and no rule for automatic fixes names it: a rule
+    /// for that Runner alone would become one for any.
+    pub async fn remove_unused_in_cluster_runner(
+        &self,
+        agent_id: Uuid,
+        now: DateTime<Utc>,
+    ) -> Result<bool, PgRunbookStoreError> {
+        let agents_place: Option<(Uuid, Uuid, String)> = sqlx::query_as(
+            r#"
+            SELECT a."projectId", c."_id", c."clusterIdentifier"
+            FROM "KubernetesAiAgent" a
+            JOIN "KubernetesCluster" c
+              ON c."_id" = a."kubernetesClusterId" AND c."deletedAt" IS NULL
+            WHERE a."_id" = $1 AND a."deletedAt" IS NULL AND a."createdAt" <= $2
+            "#,
+        )
+        .bind(agent_id)
+        .bind(now - ChronoDuration::hours(AGENT_STAYS_AFTER_HOURS))
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((project_id, cluster_id, cluster)) = agents_place else {
+            return Ok(false);
+        };
+        let Some(runner) = self
+            .find_kubernetes_agent_runner(project_id, &cluster)
+            .await?
+        else {
+            return Ok(false);
+        };
+        // The Runner's row is held meanwhile: one that comes back now is not removed.
+        let mut tx = self.pool.begin().await?;
+        let unused: Option<(String, bool, bool)> = sqlx::query_as(
+            r#"
+            SELECT r."name", r."canRunRunbooks",
+                   EXISTS (
+                     SELECT 1 FROM "AutoRemediationRuleRunner" named
+                     JOIN "AutoRemediationRule" rule
+                       ON rule."_id" = named."autoRemediationRuleId" AND rule."deletedAt" IS NULL
+                     WHERE named."runnerId" = r."_id")
+            FROM "Runner" r
+            WHERE r."_id" = $1 AND r."deletedAt" IS NULL AND r."lastAlive" <= $2
+            FOR UPDATE OF r
+            "#,
+        )
+        .bind(runner.id)
+        .bind(now - ChronoDuration::days(RUNNER_UNUSED_AFTER_DAYS))
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((name, runs_runbooks, is_in_a_rule)) = unused else {
+            return Ok(false);
+        };
+        let held = Holdings {
+            runs_runbooks,
+            ..holdings(&mut tx, project_id, runner.id, cluster_id).await?
+        };
+        if is_in_a_rule || held != Holdings::default() {
+            tracing::info!(
+                runner_id = %runner.id, %cluster_id, is_in_a_rule, ?held,
+                "kept the previous in-cluster Runner of a cluster: somebody gave it more than its defaults, or an AI rule names it"
+            );
+            return Ok(false);
+        }
+        sqlx::query(
+            r#"UPDATE "Runner" SET "deletedAt" = NOW(), "updatedAt" = NOW() WHERE "_id" = $1"#,
+        )
+        .bind(runner.id)
+        .execute(&mut *tx)
+        .await?;
+        // That it was bound once stays known: a Runner that registers later is not bound again.
+        let unbound = sqlx::query(
+            r#"
+            UPDATE "KubernetesCluster" SET "aiAccessRunnerId" = NULL, "updatedAt" = NOW()
+            WHERE "_id" = $1 AND "aiAccessRunnerId" = $2
+            "#,
+        )
+        .bind(cluster_id)
+        .bind(runner.id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        tracing::info!(
+            runner_id = %runner.id, %cluster_id,
+            "removed the previous in-cluster Runner of a cluster: its Kubernetes AI agent replaced it"
+        );
+        announce_delete("Runner", &[runner.id], project_id).await;
+        if unbound.rows_affected() > 0 {
+            announce_update("KubernetesCluster", &[cluster_id], &["aiAccessRunnerId"]).await;
+        }
+        let line = Line {
+            says: removed_line(&name),
+            details: None,
+            colour: BLUE_500,
+        };
+        self.tell_the_feed(Place::KubernetesCluster, project_id, cluster_id, line)
+            .await;
+        Ok(true)
     }
 }
 
