@@ -21,6 +21,7 @@ pub(super) use std::sync::OnceLock;
 pub(super) use uuid::Uuid;
 
 mod plain_text;
+mod styled_tags;
 
 pub use plain_text::*;
 
@@ -34,6 +35,9 @@ pub const MAX_MARKED_EMAIL_MARKDOWN_LENGTH: usize = 1024 * 1024;
 pub const MAX_EMAIL_BYTES: usize = 3 * 1024 * 1024;
 /// Maximum HTML bytes rendered by a single email Markdown field (`256 KiB`).
 pub const MAX_EMAIL_FIELD_HTML_BYTES: usize = 256 * 1024;
+/// Where the rendering of a field ends, its inline images counted: a table cell of two bytes is
+/// some 340 bytes of HTML, and an image can be shown once for each of thousands of references.
+const MAX_RENDERED_FIELD_BYTES: usize = 32 * 1024 * 1024;
 /// Maximum decoded bytes across all content inline images in one email (`2 MiB`).
 pub const MAX_INLINE_IMAGE_BYTES: usize = 2 * 1024 * 1024;
 /// Maximum distinct content inline images per email.
@@ -228,7 +232,8 @@ fn write_image(out: &mut String, image: &ActiveImage, held: &HeldBack) {
     }
 }
 
-fn render_pulldown_email_html(markdown: &str, held: &HeldBack) -> String {
+/// The HTML of `markdown`, and whether that is all of it.
+fn render_pulldown_email_html(markdown: &str, held: &HeldBack) -> (String, bool) {
     let mut options = Options::empty();
     options.insert(Options::ENABLE_TABLES);
     options.insert(Options::ENABLE_STRIKETHROUGH);
@@ -243,8 +248,16 @@ fn render_pulldown_email_html(markdown: &str, held: &HeldBack) -> String {
     let mut in_table_head = false;
     let mut table_alignments: Vec<Alignment> = Vec::new();
     let mut cell_index = 0usize;
+    let mut rows_above = 0usize;
+    let mut is_whole = true;
 
     for event in parser {
+        if out.len() > MAX_RENDERED_FIELD_BYTES {
+            let end_tags = styled_tags::end_tags(&out);
+            out.push_str(&end_tags);
+            is_whole = false;
+            break;
+        }
         if let Some(image) = active_image.as_mut() {
             match event {
                 Event::Text(t) | Event::Code(t) => image.alt.push_str(&t),
@@ -277,10 +290,8 @@ fn render_pulldown_email_html(markdown: &str, held: &HeldBack) -> String {
                     }
                     _ => out.push_str("<pre><code>"),
                 },
-                Tag::List(None) => out.push_str("<ul>"),
-                Tag::List(Some(1)) => out.push_str("<ol>"),
-                Tag::List(Some(start)) => out.push_str(&format!(r#"<ol start="{start}">"#)),
-                Tag::Item => out.push_str("<li>"),
+                Tag::List(start) => out.push_str(&styled_tags::list(start)),
+                Tag::Item => out.push_str(styled_tags::LIST_ITEM),
                 Tag::Emphasis => out.push_str("<em>"),
                 Tag::Strong => out.push_str("<strong>"),
                 Tag::Strikethrough => out.push_str("<del>"),
@@ -318,7 +329,8 @@ fn render_pulldown_email_html(markdown: &str, held: &HeldBack) -> String {
                 }
                 Tag::Table(aligns) => {
                     table_alignments = aligns;
-                    out.push_str("<table>");
+                    rows_above = 0;
+                    out.push_str(styled_tags::TABLE);
                 }
                 Tag::TableHead => {
                     in_table_head = true;
@@ -330,14 +342,11 @@ fn render_pulldown_email_html(markdown: &str, held: &HeldBack) -> String {
                     out.push_str("<tr>");
                 }
                 Tag::TableCell => {
-                    let tag_name = if in_table_head { "th" } else { "td" };
-                    let align_attr = match table_alignments.get(cell_index) {
-                        Some(Alignment::Left) => r#" align="left""#,
-                        Some(Alignment::Center) => r#" align="center""#,
-                        Some(Alignment::Right) => r#" align="right""#,
-                        _ => "",
-                    };
-                    out.push_str(&format!("<{tag_name}{align_attr}>"));
+                    let align = table_alignments
+                        .get(cell_index)
+                        .copied()
+                        .unwrap_or(Alignment::None);
+                    out.push_str(&styled_tags::table_cell(in_table_head, align, rows_above));
                     cell_index += 1;
                 }
                 _ => {}
@@ -351,9 +360,9 @@ fn render_pulldown_email_html(markdown: &str, held: &HeldBack) -> String {
                 TagEnd::BlockQuote(_) => out.push_str("</blockquote>\n"),
                 TagEnd::CodeBlock => out.push_str("</code></pre>\n"),
                 TagEnd::List(ordered) => {
-                    out.push_str(if ordered { "</ol>\n" } else { "</ul>\n" });
+                    out.push_str(if ordered { "</ol>" } else { "</ul>" });
                 }
-                TagEnd::Item => out.push_str("</li>\n"),
+                TagEnd::Item => out.push_str("</li>"),
                 TagEnd::Emphasis => out.push_str("</em>"),
                 TagEnd::Strong => out.push_str("</strong>"),
                 TagEnd::Strikethrough => out.push_str("</del>"),
@@ -362,12 +371,15 @@ fn render_pulldown_email_html(markdown: &str, held: &HeldBack) -> String {
                         out.push_str("</a>");
                     }
                 }
-                TagEnd::Table => out.push_str("</tbody></table>\n"),
+                TagEnd::Table => out.push_str("</tbody></table>"),
                 TagEnd::TableHead => {
                     in_table_head = false;
-                    out.push_str("</tr></thead><tbody>\n");
+                    out.push_str("</tr></thead><tbody>");
                 }
-                TagEnd::TableRow => out.push_str("</tr>\n"),
+                TagEnd::TableRow => {
+                    rows_above += 1;
+                    out.push_str("</tr>");
+                }
                 TagEnd::TableCell => {
                     out.push_str(if in_table_head { "</th>" } else { "</td>" });
                 }
@@ -380,7 +392,7 @@ fn render_pulldown_email_html(markdown: &str, held: &HeldBack) -> String {
             | Event::InlineMath(text)
             | Event::DisplayMath(text) => out.push_str(&safe_html_escape(&text)),
             Event::Code(code) => {
-                out.push_str("<code>");
+                out.push_str(styled_tags::CODE_SPAN);
                 out.push_str(&safe_html_escape(&code));
                 out.push_str("</code>");
             }
@@ -397,7 +409,7 @@ fn render_pulldown_email_html(markdown: &str, held: &HeldBack) -> String {
         }
     }
 
-    held.put_back(&out, true)
+    (held.put_back(&out, true), is_whole)
 }
 
 const fn heading_num(level: HeadingLevel) -> u8 {
@@ -437,6 +449,7 @@ fn write_img_tag(out: &mut String, src: &str, alt: &str, title: &str, width: Opt
 /// - Caps raw Markdown handed to `pulldown-cmark` to `MAX_MARKED_EMAIL_MARKDOWN_LENGTH` (1 MiB).
 /// - Enforces `{http, https, mailto}` link allowlist and `{http, https}` + raster `data:` image allowlist.
 /// - Escapes all raw HTML.
+/// - Gives tables, lists and code the inline styles of Node's email renderer.
 /// - Fits the rendered field HTML (abstracting inline images to `cid:`) within
 ///   `MAX_EMAIL_FIELD_HTML_BYTES` (256 KiB).
 pub fn render_email_markdown(markdown: &str) -> String {
@@ -458,8 +471,8 @@ pub fn render_email_markdown(markdown: &str) -> String {
     let held = held.into_inner();
 
     let bounded = cut_markdown(&step3, MAX_MARKED_EMAIL_MARKDOWN_LENGTH);
-    let mut html = render_pulldown_email_html(bounded, &held);
-    if bounded.len() < step3.len() {
+    let (mut html, is_whole) = render_pulldown_email_html(bounded, &held);
+    if !is_whole || bounded.len() < step3.len() {
         html.push_str(EMAIL_TRUNCATED_TEXT_NOTE_HTML);
     }
 
@@ -471,10 +484,56 @@ pub fn render_email_markdown(markdown: &str) -> String {
                 max_count: Some(0),
             }),
         );
-        return EmailSize::cut_html(&stripped.html, MAX_EMAIL_FIELD_HTML_BYTES);
+        return cut_field(&stripped.html);
     }
 
     html
+}
+
+/// A field's HTML cut to [`MAX_EMAIL_FIELD_HTML_BYTES`], with the end tags of what the cut left
+/// open: a table left open takes the rest of the email into its last cell.
+fn cut_field(html: &str) -> String {
+    if html.len() <= MAX_EMAIL_FIELD_HTML_BYTES {
+        return html.to_owned();
+    }
+    let most = MAX_EMAIL_FIELD_HTML_BYTES - EMAIL_TRUNCATED_TEXT_NOTE_HTML.len();
+    let mut room_for_end_tags = 1024;
+    loop {
+        let kept = html_up_to(html, most.saturating_sub(room_for_end_tags));
+        let end_tags = styled_tags::end_tags(kept);
+        if end_tags.len() <= room_for_end_tags {
+            return format!("{kept}{end_tags}{EMAIL_TRUNCATED_TEXT_NOTE_HTML}");
+        }
+        room_for_end_tags = end_tags.len();
+    }
+}
+
+/// The start of `html`, at most `max_bytes` of it, NEVER splitting a multi-byte UTF-8 character,
+/// an `<...>` HTML tag, or an `&...;` entity (`<= 32` UTF-16 code units).
+fn html_up_to(html: &str, max_bytes: usize) -> &str {
+    let mut cut = floor_char_boundary(html, max_bytes);
+
+    // Never split inside an `<...>` HTML tag.
+    let prefix = &html[..cut];
+    if let Some(last_lt) = prefix.rfind('<') {
+        let last_gt = prefix.rfind('>');
+        if last_gt.is_none_or(|gt| last_lt > gt) {
+            cut = last_lt;
+        }
+    }
+
+    // Never split inside an `&...;` character reference: an `&` with no `;` or `>` after
+    // it, at most 32 UTF-16 code units back, as Node measures it.
+    let prefix = &html[..cut];
+    if let Some(last_amp) = prefix.rfind('&') {
+        let after_semi = prefix.rfind(';').is_none_or(|s| last_amp > s);
+        let after_gt = prefix.rfind('>').is_none_or(|g| last_amp > g);
+        if after_semi && after_gt && prefix[last_amp..].encode_utf16().nth(32).is_none() {
+            cut = last_amp;
+        }
+    }
+
+    &html[..cut]
 }
 
 // ============================================================================
@@ -1201,38 +1260,15 @@ impl EmailSize {
     }
 
     /// Cuts `html` to at most `max_bytes` UTF-8 bytes, appending
-    /// [`EMAIL_TRUNCATED_TEXT_NOTE_HTML`], and NEVER splitting a multi-byte
-    /// UTF-8 character, an `<...>` HTML tag, or an `&...;` entity (`<= 32` UTF-16 code units).
+    /// [`EMAIL_TRUNCATED_TEXT_NOTE_HTML`], and never inside a character, a tag or an entity.
     pub fn cut_html(html: &str, max_bytes: usize) -> String {
         if html.len() <= max_bytes {
             return html.to_owned();
         }
         let budget = max_bytes.saturating_sub(EMAIL_TRUNCATED_TEXT_NOTE_HTML.len());
-        let mut cut = floor_char_boundary(html, budget);
-
-        // Never split inside an `<...>` HTML tag.
-        let prefix = &html[..cut];
-        if let Some(last_lt) = prefix.rfind('<') {
-            let last_gt = prefix.rfind('>');
-            if last_gt.is_none_or(|gt| last_lt > gt) {
-                cut = last_lt;
-            }
-        }
-
-        // Never split inside an `&...;` character reference: an `&` with no `;` or `>` after
-        // it, at most 32 UTF-16 code units back, as Node measures it.
-        let prefix = &html[..cut];
-        if let Some(last_amp) = prefix.rfind('&') {
-            let after_semi = prefix.rfind(';').is_none_or(|s| last_amp > s);
-            let after_gt = prefix.rfind('>').is_none_or(|g| last_amp > g);
-            if after_semi && after_gt && prefix[last_amp..].encode_utf16().nth(32).is_none() {
-                cut = last_amp;
-            }
-        }
-
-        let mut out = String::with_capacity(cut + EMAIL_TRUNCATED_TEXT_NOTE_HTML.len());
-        out.push_str(&html[..cut]);
-        out.push_str(EMAIL_TRUNCATED_TEXT_NOTE_HTML);
-        out
+        format!(
+            "{}{EMAIL_TRUNCATED_TEXT_NOTE_HTML}",
+            html_up_to(html, budget)
+        )
     }
 }
