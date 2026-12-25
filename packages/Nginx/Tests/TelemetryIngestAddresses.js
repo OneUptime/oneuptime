@@ -275,6 +275,23 @@ const TELEMETRY_INGEST_ADDRESSES = [
     ],
   },
   {
+    method: "GET",
+    route: "/ready",
+    addresses: [
+      {
+        // Beside the address it pushes to, where Vector looks whether Loki is
+        // there. Served under /telemetry alone.
+        address: "/telemetry/ready",
+        handedOutBy: [
+          {
+            file: COMPATIBLE_INGEST_DOCS,
+            contains: "Logs from Promtail, Grafana Alloy, Fluent Bit or Vector",
+          },
+        ],
+      },
+    ],
+  },
+  {
     method: "POST",
     route: "/services/collector",
     addresses: [
@@ -346,11 +363,43 @@ const TELEMETRY_INGEST_ADDRESSES = [
     ],
   },
   {
+    method: "POST",
+    route: "/services/collector/raw/1.0",
+    addresses: [
+      {
+        // Clients that write the version add it to the path the page names.
+        address: "/services/collector/raw/1.0",
+        handedOutBy: [
+          {
+            file: COMPATIBLE_INGEST_DOCS,
+            contains: "`/services/collector/raw`",
+          },
+        ],
+      },
+    ],
+  },
+  {
     method: "GET",
     route: "/services/collector/health",
     addresses: [
       {
         address: "/services/collector/health",
+        handedOutBy: [
+          {
+            file: COMPATIBLE_INGEST_DOCS,
+            contains: "`GET /services/collector/health`",
+          },
+        ],
+      },
+    ],
+  },
+  {
+    method: "GET",
+    route: "/services/collector/health/1.0",
+    addresses: [
+      {
+        // Where Vector looks whether the collector is there.
+        address: "/services/collector/health/1.0",
         handedOutBy: [
           {
             file: COMPATIBLE_INGEST_DOCS,
@@ -1096,7 +1145,7 @@ function readTelemetryRoutes() {
   for (const routerFile of RUST_TELEMETRY_ROUTERS) {
     const src = readRepositoryFile(routerFile);
     assert.ok(
-      src.includes('.nest("/telemetry",'),
+      /\.nest\(\s*"\/telemetry",/.test(src),
       `${routerFile} no longer nests its routes under /telemetry`,
     );
     assert.ok(
