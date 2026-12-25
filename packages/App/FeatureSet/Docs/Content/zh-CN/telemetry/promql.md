@@ -73,7 +73,7 @@ OneUptime 以 OpenTelemetry 的方式存储指标。PromQL 按照 Prometheus 自
 | 资源属性 `service.name` | 标签 `resource_service_name`，以及 `job` |
 | 资源属性 `service.instance.id` | 标签 `resource_service_instance_id`，以及 `instance` |
 
-- **指标名称和标签名称中的点和连字符会变成下划线。** 要按存储时的原样指定指标或标签，请像 Prometheus 3 那样给名称加上引号：`{"http.server.request.duration", "http.route"="/checkout"}`。
+- **指标名称和标签名称中的点和连字符会变成下划线。** 要按存储时的原样指定指标或标签，请像 Prometheus 3 那样给名称加上引号：`{"http.requests", "http.route"="/checkout"}`。
 - **单位是名称的一部分**，与 Prometheus 3 和 OpenTelemetry Collector 的写法相同：`s` 加上 `_seconds`，`By` 加上 `_bytes`，`By/s` 加上 `_bytes_per_second`，`%` 加上 `_percent`；单位为 `1` 的仪表以 `_ratio` 结尾，计数器以 `_total` 结尾，而像 `{request}` 这样写在花括号里的单位什么也不加。不带单位的名称同样能找到指标，**添加指标名称** 会列出带单位的每个指标。
 - **Delta 计数器会从查询时间范围的起点开始累加**，因此 `rate()` 和 `increase()` 会像读取其他任何计数器一样读取它们。
 - **指数直方图** 有 `_count` 和 `_sum`，但没有桶。

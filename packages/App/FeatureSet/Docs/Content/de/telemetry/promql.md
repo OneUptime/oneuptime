@@ -73,7 +73,7 @@ OneUptime speichert Metriken im Stil von OpenTelemetry. PromQL liest sie mit den
 | Ein Ressourcenattribut `service.name` | Das Label `resource_service_name` und `job` |
 | Ein Ressourcenattribut `service.instance.id` | Das Label `resource_service_instance_id` und `instance` |
 
-- **Punkte und Bindestriche werden zu Unterstrichen**, in Metrik- wie in Label-Namen. Um den Namen einer Metrik oder eines Labels genau so zu schreiben, wie er gespeichert ist, setzen Sie ihn in Anführungszeichen, wie Prometheus 3 es tut: `{"http.server.request.duration", "http.route"="/checkout"}`.
+- **Punkte und Bindestriche werden zu Unterstrichen**, in Metrik- wie in Label-Namen. Um den Namen einer Metrik oder eines Labels genau so zu schreiben, wie er gespeichert ist, setzen Sie ihn in Anführungszeichen, wie Prometheus 3 es tut: `{"http.requests", "http.route"="/checkout"}`.
 - **Die Einheit gehört zum Namen**, so wie Prometheus 3 und der OpenTelemetry Collector sie schreiben: `s` fügt `_seconds` an, `By` `_bytes`, `By/s` `_bytes_per_second` und `%` `_percent`; ein Gauge in `1` endet auf `_ratio` und ein Zähler auf `_total`, und eine Einheit in geschweiften Klammern wie `{request}` fügt nichts an. Der Name ohne seine Einheit findet die Metrik ebenfalls, und **Metriknamen einfügen** listet jede Metrik mit ihr auf.
 - **Delta-Zähler werden aufaddiert**, ab dem Beginn des Zeitraums der Abfrage, sodass `rate()` und `increase()` sie wie jeden anderen Zähler lesen.
 - **Exponentielle Histogramme** haben `_count` und `_sum`, aber keine Buckets.

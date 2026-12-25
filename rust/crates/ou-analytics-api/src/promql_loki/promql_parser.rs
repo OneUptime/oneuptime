@@ -1,7 +1,8 @@
 //! PromQL AST and recursive-descent parser.
 
 use super::label_matchers::SelectorTest;
-use super::metric_names::METRIC_NAME_LABEL;
+use super::metric_names::{to_promql_label_name, METRIC_NAME_LABEL};
+use super::quoted::{read_quoted, QueryLanguage, QUOTES};
 
 // ============================================================================
 // 1. PromQL AST & Recursive-Descent Parser
@@ -358,7 +359,7 @@ pub fn parse_duration_ms(raw: &str) -> Result<i64, String> {
 /// Parses a PromQL expression string into the full internal `RichPromExpr` AST
 /// (supporting `@` modifiers, subqueries, and negative offsets).
 pub(super) fn parse_promql_rich(input: &str) -> Result<RichPromExpr, String> {
-    let mut parser = PromParser::new(input);
+    let mut parser = PromParser::new(input, QueryLanguage::PromQl);
     let expr = parser.parse_rich_expr()?;
     parser.skip_ws();
     if !parser.is_eof() {
@@ -382,15 +383,16 @@ pub fn parse_promql(input: &str) -> Result<PromExpr, String> {
 /// comes near it.
 pub(super) const MAX_PROMQL_DEPTH: usize = 128;
 
+fn named_twice(first: &str, again: &str) -> String {
+    format!("The metric name is written twice: \"{first}\" and \"{again}\". Keep one.")
+}
+
 /// What follows `keyword`, in any case, at the start of `text`: `None` when `text` starts with
 /// anything else, letters of more than one byte among it.
 pub(super) fn after_keyword<'a>(text: &'a str, keyword: &str) -> Option<&'a str> {
     let (head, after) = text.split_at_checked(keyword.len())?;
     head.eq_ignore_ascii_case(keyword).then_some(after)
 }
-
-/// The refusal of an expression nested deeper than [`MAX_PROMQL_DEPTH`].
-pub(super) const PROMQL_TOO_DEEP: &str = "PromQL expression is nested too deeply";
 
 pub(super) struct PromParser<'a> {
     pub(super) src: &'a str,
@@ -399,25 +401,34 @@ pub(super) struct PromParser<'a> {
     pub(super) depth: usize,
     /// How many levels the expression read last holds, itself included.
     pub(super) height: usize,
-    /// The refusal of an expression nested deeper than [`MAX_PROMQL_DEPTH`].
-    pub(super) too_deep: &'static str,
+    /// Which names are read in quotes, and how a refusal is worded.
+    pub(super) language: QueryLanguage,
 }
 
 impl<'a> PromParser<'a> {
-    pub(super) fn new(src: &'a str) -> Self {
+    pub(super) fn new(src: &'a str, language: QueryLanguage) -> Self {
         Self {
             src,
             pos: 0,
             depth: 0,
             height: 0,
-            too_deep: PROMQL_TOO_DEEP,
+            language,
         }
+    }
+
+    /// The refusal of an expression nested deeper than [`MAX_PROMQL_DEPTH`].
+    fn too_deep(&self) -> String {
+        let written = match self.language {
+            QueryLanguage::PromQl => "PromQL expression",
+            QueryLanguage::LogQl => "LogQL query",
+        };
+        format!("{written} is nested too deeply")
     }
 
     /// Steps into a nested expression, refusing one nested too deeply.
     pub(super) fn descend(&mut self) -> Result<(), String> {
         if self.depth >= MAX_PROMQL_DEPTH {
-            return Err(self.too_deep.to_string());
+            return Err(self.too_deep());
         }
         self.depth += 1;
         Ok(())
@@ -428,7 +439,7 @@ impl<'a> PromParser<'a> {
     pub(super) fn over(&self, lhs_height: usize) -> Result<usize, String> {
         let height = lhs_height.max(self.height) + 1;
         if height > MAX_PROMQL_DEPTH {
-            return Err(self.too_deep.to_string());
+            return Err(self.too_deep());
         }
         Ok(height)
     }
@@ -441,7 +452,7 @@ impl<'a> PromParser<'a> {
             if self.consume_str("-") {
                 negs += 1;
                 if self.depth + negs > MAX_PROMQL_DEPTH {
-                    return Err(self.too_deep.to_string());
+                    return Err(self.too_deep());
                 }
             } else if !self.consume_str("+") {
                 return Ok(negs);
@@ -552,14 +563,33 @@ impl<'a> PromParser<'a> {
         }))
     }
 
-    pub(super) fn parse_label_list(&mut self) -> Result<Vec<String>, String> {
+    /// Whether a name in quotes comes next: a label's or a metric's, with characters that no name
+    /// has without them. LogQL has none.
+    fn at_quoted_name(&mut self) -> bool {
+        self.language == QueryLanguage::PromQl
+            && self.peek_char().is_some_and(|next| QUOTES.contains(&next))
+    }
+
+    /// The labels in brackets after `by`, `without`, `on`, `ignoring`, `group_left` or
+    /// `group_right`.
+    fn parse_label_list(&mut self) -> Result<Vec<String>, String> {
         if !self.consume_str("(") {
             return Err("expected '(' before label list".to_string());
         }
         let mut labels = Vec::new();
         if !self.consume_str(")") {
             loop {
-                labels.push(self.parse_ident()?);
+                if self.at_quoted_name() {
+                    let name = self.parse_quoted_string()?;
+                    // The attribute `http.route` is the label `http_route` of a series.
+                    let label = to_promql_label_name(&name);
+                    if label != name {
+                        labels.push(label);
+                    }
+                    labels.push(name);
+                } else {
+                    labels.push(self.parse_ident()?);
+                }
                 if self.consume_str(",") {
                     if self.consume_str(")") {
                         break;
@@ -759,10 +789,7 @@ impl<'a> PromParser<'a> {
             Vec::new()
         };
         if let Some(again) = matchers.iter().find(|m| m.name == METRIC_NAME_LABEL) {
-            return Err(format!(
-                "The metric name is written twice: \"{ident}\" and \"{}\". Keep one.",
-                again.value
-            ));
+            return Err(named_twice(&ident, &again.value));
         }
         let selector = VectorSelector {
             metric_name: Some(ident),
@@ -1001,25 +1028,7 @@ impl<'a> PromParser<'a> {
             self.pos = saved;
             return Ok(None);
         }
-        if !self.consume_str("(") {
-            return Err(format!("expected '(' after {kw}"));
-        }
-        let mut labels = Vec::new();
-        if !self.consume_str(")") {
-            loop {
-                labels.push(self.parse_ident()?);
-                if self.consume_str(",") {
-                    if self.consume_str(")") {
-                        break;
-                    }
-                    continue;
-                }
-                if self.consume_str(")") {
-                    break;
-                }
-                return Err("expected ',' or ')' in label list".to_string());
-            }
-        }
+        let labels = self.parse_label_list()?;
         Ok(Some(if is_by {
             Grouping::By(labels)
         } else {
@@ -1036,30 +1045,24 @@ impl<'a> PromParser<'a> {
             return Ok(matchers);
         }
         loop {
-            // Prometheus 3 quoted UTF-8 metric name inside `{...}`: `{"http.server.request.duration", code="200"}`
-            if matches!(self.peek_char(), Some('"' | '\'')) {
-                let quoted_metric = self.parse_quoted_string()?;
-                matchers.push(LabelMatcher {
-                    name: "__name__".to_string(),
-                    op: MatchOp::Eq,
-                    value: quoted_metric,
-                });
+            let is_quoted = self.at_quoted_name();
+            let name = if is_quoted {
+                self.parse_quoted_string()?
             } else {
-                let name = self.parse_ident()?;
-                self.skip_ws();
-                let op = if self.consume_str("=~") {
-                    MatchOp::RegexEq
-                } else if self.consume_str("!~") {
-                    MatchOp::RegexNeq
-                } else if self.consume_str("!=") {
-                    MatchOp::Neq
-                } else if self.consume_str("=") {
-                    MatchOp::Eq
-                } else {
-                    return Err(format!("expected label match operator after {name:?}"));
-                };
+                self.parse_ident()?
+            };
+            if let Some(op) = self.consume_match_op() {
                 let value = self.parse_quoted_string()?;
                 matchers.push(LabelMatcher { name, op, value });
+            } else if is_quoted {
+                // `{"http.requests"}`: the metric's name, as Prometheus 3 has it.
+                matchers.push(LabelMatcher {
+                    name: METRIC_NAME_LABEL.to_string(),
+                    op: MatchOp::Eq,
+                    value: name,
+                });
+            } else {
+                return Err(format!("expected label match operator after {name:?}"));
             }
             if self.consume_str(",") {
                 if self.consume_str("}") {
@@ -1075,36 +1078,27 @@ impl<'a> PromParser<'a> {
         Ok(matchers)
     }
 
+    fn consume_match_op(&mut self) -> Option<MatchOp> {
+        [
+            ("=~", MatchOp::RegexEq),
+            ("!~", MatchOp::RegexNeq),
+            ("!=", MatchOp::Neq),
+            ("=", MatchOp::Eq),
+        ]
+        .into_iter()
+        .find_map(|(written, op)| self.consume_str(written).then_some(op))
+    }
+
     pub(super) fn parse_quoted_string(&mut self) -> Result<String, String> {
-        self.skip_ws();
-        let Some(quote) = self.rest().chars().next() else {
+        let Some(quote) = self.peek_char() else {
             return Err("expected quoted string".to_string());
         };
-        if quote != '"' && quote != '\'' && quote != '`' {
+        if !QUOTES.contains(&quote) {
             return Err(format!("expected quote, found {quote:?}"));
         }
-        self.pos += 1;
-        let mut out = String::new();
-        while let Some(ch) = self.rest().chars().next() {
-            self.pos += ch.len_utf8();
-            if ch == quote {
-                return Ok(out);
-            }
-            if ch == '\\' && quote != '`' {
-                if let Some(esc) = self.rest().chars().next() {
-                    self.pos += esc.len_utf8();
-                    match esc {
-                        'n' => out.push('\n'),
-                        't' => out.push('\t'),
-                        'r' => out.push('\r'),
-                        other => out.push(other),
-                    }
-                    continue;
-                }
-            }
-            out.push(ch);
-        }
-        Err("unterminated quoted string".to_string())
+        let (text, end) = read_quoted(self.src, self.pos, self.language)?;
+        self.pos = end;
+        Ok(text)
     }
 
     pub(super) fn parse_ident(&mut self) -> Result<String, String> {
@@ -1160,9 +1154,14 @@ impl VectorSelector {
         }
     }
 
-    /// The selector, refused as Prometheus refuses it when one of its patterns is not a regular
-    /// expression, or when it would select every series of every metric.
+    /// The selector, refused as Prometheus refuses it when it names two metrics, when one of its
+    /// patterns is not a regular expression, or when it would select every series of every metric.
     fn checked(self) -> Result<Self, String> {
+        let is_name = |m: &&LabelMatcher| m.name == METRIC_NAME_LABEL && m.op == MatchOp::Eq;
+        if let (Some(first), Some(again)) = (&self.metric_name, self.matchers.iter().find(is_name))
+        {
+            return Err(named_twice(first, &again.value));
+        }
         if SelectorTest::of(&self)?.accepts_anything() {
             return Err(
                 "A selector needs a metric name or a label matcher that does not match an empty \

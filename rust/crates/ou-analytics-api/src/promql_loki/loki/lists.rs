@@ -92,12 +92,7 @@ impl<'a> Lists<'a> {
         if query.is_empty() {
             return Ok((RichLogSelector::default(), query));
         }
-        match parse_logql_ast(query).map_err(PromEvalError::BadData)? {
-            LogQLAst::Logs(selector) => Ok((selector, query)),
-            LogQLAst::Metric(_) => Err(PromEvalError::BadData(
-                "selector must be a valid LogQL stream selector".to_string(),
-            )),
-        }
+        Ok((selector_of(query)?, query))
     }
 
     /// The list that `statement` answers in its column `column`, or the one kept of it.
@@ -226,15 +221,8 @@ impl<'a> Lists<'a> {
     async fn series(&self) -> Result<FoundList<LabelMap>, PromEvalError> {
         let window = self.window()?.widened(Keep::Values);
         let asked: BTreeSet<&String> = self.params.match_raw().iter().collect();
-        let mut selectors = Vec::with_capacity(asked.len());
-        for raw in &asked {
-            let Ok(LogQLAst::Logs(selector)) = parse_logql_ast(raw) else {
-                return Err(PromEvalError::BadData(
-                    "match[] must be a valid LogQL stream selector".to_string(),
-                ));
-            };
-            selectors.push(selector);
-        }
+        let selectors = asked.iter().map(|query| selector_of(query));
+        let selectors = selectors.collect::<Result<Vec<_>, _>>()?;
         let source = self.source();
         let read = || async {
             let every_log = RichLogSelector::default();
@@ -276,6 +264,16 @@ impl<'a> Lists<'a> {
         let lists = &self.state.lists;
         let list = lists.list(Keep::Values, &self.project_id, &question, read);
         Ok(list.await?)
+    }
+}
+
+/// The logs a list is asked of, such as `{service_name="api"}`.
+fn selector_of(query: &str) -> Result<RichLogSelector, PromEvalError> {
+    match parse_logql_ast(query).map_err(PromEvalError::BadData)? {
+        LogQLAst::Logs(selector) => Ok(selector),
+        LogQLAst::Metric(_) => Err(PromEvalError::BadData(
+            "selector must be a valid LogQL stream selector".to_string(),
+        )),
     }
 }
 
