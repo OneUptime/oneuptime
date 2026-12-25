@@ -1,4 +1,5 @@
 use super::*;
+use crate::transport::open_polling;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 #[tokio::test]
@@ -997,6 +998,58 @@ async fn polling_accepts_large_postmortem_update_and_ws_rejects_oversized_frame(
     Ok(())
 }
 
+/// A session in no room is closed once so many newer ones were opened. One in a room stays.
+#[tokio::test]
+async fn a_session_in_no_room_makes_way_for_newer_ones() -> Result<(), Box<dyn std::error::Error>> {
+    let server = RealtimeServerBuilder::new(
+        MockAuthProvider::new(Arc::new(SystemRealtimeClock)),
+        Arc::new(InMemoryPostmortemDocumentStore::default()),
+        RealtimeBus::in_memory(),
+    )
+    .socket_limits(SocketLimits {
+        max_sessions_without_room: 2,
+        ..SocketLimits::default()
+    })
+    .build();
+    let (port, handle) = spawn_server(server.clone()).await?;
+    let mut ws = connect_ws(
+        port,
+        "EIO=4&transport=websocket",
+        Some("user-token=tok-user-1"),
+        None,
+    )
+    .await?;
+    let in_a_room = handshake_socketio_ws(&mut ws).await?;
+    let join = SocketPacket::Event {
+        namespace: "/".to_string(),
+        ack_id: Some(1),
+        event: client_events::LISTEN_TO_MODEL_EVENT.to_string(),
+        args: vec![json!({
+            "modelName": "Incident",
+            "modelType": "Postgres",
+            "eventType": "Create",
+            "tenantId": TENANT_1
+        })],
+    };
+    ws.send(ClientWsMessage::Text(join.encode_engine_frame().into()))
+        .await?;
+    assert!(recv_text(&mut ws).await?.contains("\"Joined\""));
+
+    let http = reqwest::Client::new();
+    let base = format!("http://127.0.0.1:{port}{REALTIME_SOCKET_PATH}");
+    let mut opened = Vec::new();
+    for _ in 0..3 {
+        opened.push(open_polling(&http, &base).await?);
+    }
+    assert_eq!(server.connected_socket_count(), 3);
+    assert_eq!(server.rooms().socket_room_count(&in_a_room), 1);
+    // Its page is told that the session is unknown, and connects again.
+    let poll = format!("{base}?EIO=4&transport=polling&sid={}", opened[0]);
+    assert_eq!(http.get(poll).send().await?.status(), 400);
+    handle.abort();
+    Ok(())
+}
+
 #[tokio::test]
 async fn per_socket_room_cap_and_outbound_queue_overflow_protect_server(
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -1011,6 +1064,7 @@ async fn per_socket_room_cap_and_outbound_queue_overflow_protect_server(
         max_payload_bytes: DEFAULT_MAX_PAYLOAD_BYTES,
         max_outbound_queue_len: 4,
         max_rooms_per_socket: 2,
+        ..SocketLimits::default()
     })
     .build();
     let (port, handle) = spawn_server(server.clone()).await?;
