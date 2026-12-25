@@ -1,0 +1,261 @@
+//! A request of many small records. Each takes more in memory than it is long, so what they take
+//! is counted before they are read, whichever protocol they come by.
+
+use crate::logged::Logged;
+use crate::shared_texts::{
+    answer, sent, Sent, TestResult, JSON, KEY, KEY_ID, PROJECT, PROTOBUF, SECURITY_EVENTS,
+};
+use axum::http::StatusCode;
+use base64::engine::general_purpose::STANDARD as BASE64_STD;
+use base64::Engine as _;
+use flate2::write::GzEncoder;
+use flate2::Compression;
+use serde_json::json;
+use std::io::Write as _;
+
+/// How many records a request has: objects of a JSON list, lines of text, or protobuf messages.
+struct Records {
+    objects: usize,
+    lines: usize,
+    messages: usize,
+}
+
+impl Records {
+    /// A list of objects without a field.
+    fn list(&self) -> String {
+        format!("[{{}}{}]", ",{}".repeat(self.objects - 1))
+    }
+
+    fn lines(&self, line: &str) -> String {
+        format!("{line}\n").repeat(self.lines)
+    }
+
+    /// Messages without a field, each the field `number` of the one that holds them.
+    fn messages(&self, number: u8) -> Vec<u8> {
+        [number << 3 | 2, 0].repeat(self.messages)
+    }
+}
+
+fn metrics(records: &Records) -> [Sent; 7] {
+    let list = records.list();
+    let json = |uri: &str, body: String| sent(uri, JSON, body.into_bytes(), "MetricItemV3");
+    let protobuf = |uri: &str, content_type, number| {
+        sent(uri, content_type, records.messages(number), "MetricItemV3")
+    };
+    let version_2 = "application/x-protobuf;proto=io.prometheus.write.v2.Request";
+    [
+        protobuf("/prometheus/api/v1/write", PROTOBUF, 1),
+        protobuf("/prometheus/api/v1/write", version_2, 5),
+        json("/datadog/api/v1/series", format!(r#"{{"series":{list}}}"#)),
+        protobuf("/datadog/api/v2/series", PROTOBUF, 1),
+        json(
+            "/datadog/api/beta/sketches",
+            format!(r#"{{"sketches":{list}}}"#),
+        ),
+        protobuf("/datadog/api/beta/sketches", PROTOBUF, 1),
+        json("/datadog/api/v1/check_run", list),
+    ]
+}
+
+fn traces(records: &Records) -> [Sent; 2] {
+    let traces = format!("[{}]", records.list()).into_bytes();
+    let of_the_agent = records.messages(5);
+    [
+        sent("/datadog/v0.3/traces", JSON, traces, "SpanItemV3"),
+        sent(
+            "/datadog/api/v0.2/traces",
+            PROTOBUF,
+            of_the_agent,
+            "SpanItemV3",
+        ),
+    ]
+}
+
+fn logs(records: &Records) -> Vec<Sent> {
+    let list = records.list();
+    let json = |uri: &str, body: String| sent(uri, JSON, body.into_bytes(), "LogItemV3");
+    let lines = |uri: &str, content_type, line: &str| {
+        sent(uri, content_type, records.lines(line).into(), "LogItemV3")
+    };
+    let envelope = format!("{{}}\n{{\"type\":\"log\"}}\n{{\"items\":{list}}}\n");
+    vec![
+        json("/loki/api/v1/push", format!(r#"{{"streams":{list}}}"#)),
+        sent(
+            "/loki/api/v1/push",
+            PROTOBUF,
+            records.messages(1),
+            "LogItemV3",
+        ),
+        json("/datadog/api/v2/logs", list.clone()),
+        json("/services/collector", "{}".repeat(records.objects)),
+        lines("/services/collector/raw", "text/plain", "a"),
+        json(
+            "/sentry/api/1/store/",
+            format!(r#"{{"breadcrumbs":{list}}}"#),
+        ),
+        sent(
+            "/sentry/api/1/envelope/",
+            "application/x-sentry-envelope",
+            envelope.into_bytes(),
+            "LogItemV3",
+        ),
+        json("/fluentd/v1/logs", list.clone()),
+        lines("/fluentd/v1/logs", "application/x-ndjson", r#"{"a":1}"#),
+        lines("/fluentd/v1/logs", "text/plain", "a"),
+        json("/syslog/v1/logs", format!(r#"{{"messages":{list}}}"#)),
+        lines("/syslog/v1/logs", "text/plain", "a"),
+        json("/vercel/v1/logs", list),
+        lines("/vercel/v1/logs", "application/x-ndjson", "{}"),
+    ]
+}
+
+/// The records Firehose delivers are packed each for itself.
+fn firehose(records: &Records) -> std::io::Result<Vec<Sent>> {
+    let list = records.list();
+    let events = format!(r#"{{"messageType":"DATA_MESSAGE","logEvents":{list}}}"#);
+    let lines = records.lines("a");
+    // An export of one resource without a field, after its length.
+    let frames = [2, 1 << 3 | 2, 0].repeat(records.messages);
+    [
+        ("logs", events.as_bytes()),
+        ("logs", lines.as_bytes()),
+        ("metrics", frames.as_slice()),
+    ]
+    .into_iter()
+    .map(|(signal, record)| {
+        let mut packed = GzEncoder::new(Vec::new(), Compression::default());
+        packed.write_all(record)?;
+        let data = BASE64_STD.encode(packed.finish()?);
+        let delivery = json!({ "requestId": "delivery-1", "records": [{ "data": data }] });
+        let uri = format!("/aws-firehose/v1/{signal}");
+        Ok(sent(
+            &uri,
+            JSON,
+            delivery.to_string().into_bytes(),
+            "LogItemV3",
+        ))
+    })
+    .collect()
+}
+
+fn profiles(records: &Records) -> [Sent; 4] {
+    let push = "/pyroscope/push.v1.PusherService/Push";
+    let ingest = "/pyroscope/ingest?name=shop";
+    let profile = |uri: &str, content_type, body| sent(uri, content_type, body, "ProfileItemV3");
+    [
+        profile(
+            push,
+            JSON,
+            format!(r#"{{"series":{}}}"#, records.list()).into_bytes(),
+        ),
+        profile(push, "application/proto", records.messages(1)),
+        // The samples of a profile, and the same as lines of text.
+        profile(ingest, "application/octet-stream", records.messages(2)),
+        profile(
+            ingest,
+            "text/plain",
+            "a 1\n".repeat(records.messages).into_bytes(),
+        ),
+    ]
+}
+
+/// What other services send of themselves, all of it JSON but the lines of a security device.
+fn feeds(records: &Records) -> Vec<Sent> {
+    let list = records.list();
+    let holding = |name: &str| format!(r#"{{"hostName":"phone","{name}":{list}}}"#);
+    let fivetran = format!("/fivetran/v1/webhook/{KEY_ID}");
+    let airbyte = format!("/airbyte/v1/webhook/{KEY}");
+    let lines = records.lines("CEF:0|Acme|Door|1|7|opened|3|");
+    let feeds = [
+        ("/change-events/v1/ingest", list.clone()),
+        ("/openlineage/api/v1/lineage", list.clone()),
+        ("/dbt/v1/artifacts", holding("results")),
+        ("/kubernetes-cost/ingest", holding("allocations")),
+        (fivetran.as_str(), holding("data")),
+        (airbyte.as_str(), holding("data")),
+        ("/dsyms/v1/upload", holding("symbolFiles")),
+        ("/android-agent/v1/log-sessions", holding("sessions")),
+        ("/security-events/v1/ingest", list.clone()),
+        ("/security-events/v1/ingest", lines),
+    ];
+    feeds
+        .into_iter()
+        .map(|(uri, body)| sent(uri, JSON, body.into_bytes(), SECURITY_EVENTS))
+        .collect()
+}
+
+fn requests(records: &Records) -> std::io::Result<Vec<Sent>> {
+    let mut requests = logs(records);
+    requests.extend(metrics(records));
+    requests.extend(traces(records));
+    requests.extend(firehose(records)?);
+    requests.extend(profiles(records));
+    requests.extend(feeds(records));
+    Ok(requests)
+}
+
+/// More records than a request may have.
+const MANY: Records = Records {
+    objects: 1_100_000,
+    lines: 270_000,
+    messages: 2_200_000,
+};
+
+#[tokio::test]
+async fn a_request_of_many_small_records_is_held_to_a_limit() -> TestResult {
+    let few = Records {
+        objects: 3,
+        lines: 3,
+        messages: 3,
+    };
+    // Every protocol that has it wrong is named.
+    let mut wrong = Vec::new();
+    for (records, are_too_many) in [(&few, false), (&MANY, true)] {
+        for request in requests(records)? {
+            let (uri, content_type) = (request.uri.clone(), request.content_type);
+            let (status, answer, rows) = answer(request).await?;
+            let said = if uri.starts_with("/pyroscope/") {
+                "Profile payload is too large once decompressed."
+            } else {
+                " MB once its records are unpacked, more than is accepted at once"
+            };
+            let is_refused = status == StatusCode::PAYLOAD_TOO_LARGE;
+            let is_right = if are_too_many {
+                is_refused && answer.contains(said) && rows == 0
+            } else {
+                !is_refused && !status.is_server_error()
+            };
+            if !is_right {
+                let answer: String = answer.chars().take(200).collect();
+                wrong.push(format!(
+                    "{uri} as {content_type}, too many: {are_too_many}: {status}, {rows} rows stored, {answer}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// A sender that goes on with such requests is one line in the log: whose it is, where it sends
+/// them and what it was told. A cloud's stream is of a project too, as a key is.
+#[tokio::test]
+async fn a_project_whose_requests_are_refused_for_their_size_is_logged_once() -> TestResult {
+    let (logged, _guard) = Logged::start();
+    let requests = firehose(&MANY)?.into_iter().chain(logs(&MANY));
+    for request in requests.take(4) {
+        let uri = request.uri.clone();
+        let (status, answer, _) = answer(request).await?;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{uri}: {answer}");
+    }
+    let lines = logged.with("refused for its size");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    for part in [
+        PROJECT,
+        "/aws-firehose/v1/logs",
+        "Send fewer records in a request",
+    ] {
+        assert!(lines[0].contains(part), "{part} is not in {}", lines[0]);
+    }
+    Ok(())
+}

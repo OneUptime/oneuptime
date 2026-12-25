@@ -20,6 +20,7 @@ use ou_security::log_parsers::json::{parse, JsValue};
 use ou_security::log_parsers::ocsf::OcsfSeverity;
 use ou_security::normalized_event::NormalizedEvent;
 use serde_json::{json, Value};
+use std::convert::Infallible;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -458,7 +459,8 @@ fn keeps_every_field_and_sums_up_its_events_a_key_at_a_time() {
 #[test]
 fn the_plugins_list_is_read_whole_by_the_ingests_normalizer_sniffed_or_named() -> TestResult {
     let event = normalized(&docs_ssh_bf_alert());
-    let sent = SentEvents::read(DOCS_SSH_BF_NOTIFICATION).ok_or("no JSON")?;
+    let read: Result<_, Infallible> = SentEvents::read(DOCS_SSH_BF_NOTIFICATION, |_| Ok(()));
+    let sent = read?.ok_or("no JSON")?;
     let [alert] = sent.events.as_slice() else {
         return Err("not one alert".into());
     };

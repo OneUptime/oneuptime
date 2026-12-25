@@ -2,8 +2,8 @@
 //! buffer abstractions for `ou-ingest`.
 
 use crate::wire::{
-    ct_eq_bytes, header_str, json_error, json_error_with_retry_after, json_refusal, sha256_hex,
-    UNEXPLAINED_SERVER_ERROR_MESSAGE,
+    ct_eq_bytes, header_str, json_error, json_error_with_retry_after, json_refusal, note_project,
+    sha256_hex, UNEXPLAINED_SERVER_ERROR_MESSAGE,
 };
 use async_trait::async_trait;
 use axum::extract::{Request, State};
@@ -1159,6 +1159,7 @@ pub async fn check_telemetry_token(
             }
         }
     }
+    note_project(&policy.project_id);
     Ok(policy)
 }
 

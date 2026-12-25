@@ -28,7 +28,7 @@ use ou_telemetry::otlp_codec::{
 use ou_telemetry::otlp_http::ProjectPipelineConfig;
 use ou_telemetry::retention_edition::RetentionOverrides;
 use ou_telemetry::service_resolution::{resolve_telemetry_retention_days, TelemetryPillar};
-use ou_telemetry::unpacked::Unpacked;
+use ou_telemetry::unpacked::{Unpacked, UnpackedTooLarge};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
@@ -69,6 +69,12 @@ impl From<WireCodecError> for PyroscopeDecodeError {
             WireCodecError::TooLarge { .. } | WireCodecError::UnpackedTooLarge(_) => Self::TooLarge,
             other => Self::Invalid(other.to_string()),
         }
+    }
+}
+
+impl From<UnpackedTooLarge> for PyroscopeDecodeError {
+    fn from(_: UnpackedTooLarge) -> Self {
+        Self::TooLarge
     }
 }
 
@@ -162,7 +168,7 @@ fn parse_pprof_value_type(mut r: ProtoReader<'_>) -> Result<PprofValueType, Wire
     Ok(vt)
 }
 
-fn parse_pprof_full(bytes: &[u8]) -> Result<ParsedPprof, WireCodecError> {
+fn parse_pprof_full(bytes: &[u8], unpacked: &mut Unpacked) -> Result<ParsedPprof, WireCodecError> {
     let mut r = ProtoReader::new(bytes);
     let mut prof = ParsedPprof::default();
 
@@ -274,6 +280,7 @@ fn parse_pprof_full(bytes: &[u8]) -> Result<ParsedPprof, WireCodecError> {
         }
     }
 
+    unpacked.add(r.taken())?;
     Ok(prof)
 }
 
@@ -346,9 +353,11 @@ pub struct PyroscopeDecodeInput<'a> {
 /// per-request decompression budgets. Deducts inflated bytes from `remaining_request_budget`
 /// immediately after decompression (even if subsequent pprof/folded parsing fails) so an
 /// attacker cannot bypass the aggregate budget by sending unparseable zero-filled gzip bombs.
+/// What the profiles of the request take once they are read is counted in `unpacked`.
 pub fn decode_pyroscope_payload_to_otlp_bounded(
     input: &PyroscopeDecodeInput<'_>,
     remaining_request_budget: &mut usize,
+    unpacked: &mut Unpacked,
 ) -> Result<(OtlpProfilesRequest, usize), PyroscopeDecodeError> {
     let PyroscopeDecodeInput {
         service_name,
@@ -383,10 +392,9 @@ pub fn decode_pyroscope_payload_to_otlp_bounded(
 
     let (req, samples) =
         if format_hint.eq_ignore_ascii_case("folded") || looks_like_folded(&inflated) {
-            decode_pyroscope_folded(&inflated, spy_name, profile_id, res_attrs, now_ns)
-                .map_err(PyroscopeDecodeError::Invalid)
+            decode_pyroscope_folded(&inflated, spy_name, profile_id, res_attrs, now_ns, unpacked)
         } else {
-            decode_pyroscope_pprof(&inflated, spy_name, profile_id, res_attrs, now_ns)
+            decode_pyroscope_pprof(&inflated, spy_name, profile_id, res_attrs, now_ns, unpacked)
         }?;
     Ok((req, samples))
 }
@@ -414,6 +422,7 @@ pub fn decode_pyroscope_payload_to_otlp(
             now,
         },
         &mut budget,
+        &mut Unpacked::decoded(),
     )
     .map_err(|err| err.to_string())
 }
@@ -443,6 +452,11 @@ fn wrap_pyroscope_profile(
     }
 }
 
+/// What a line of folded text takes as a sample, and a function as an entry of each table, beside
+/// the three copies of its name.
+const FOLDED_SAMPLE_BYTES: usize = 256;
+const FOLDED_FUNCTION_BYTES: usize = 512;
+
 /// 1. Folded stack text: `root;mid;leaf 42`
 fn decode_pyroscope_folded(
     inflated: &[u8],
@@ -450,8 +464,10 @@ fn decode_pyroscope_folded(
     profile_id: String,
     res_attrs: Vec<KeyValue>,
     now_ns: u64,
-) -> Result<(OtlpProfilesRequest, usize), String> {
-    let text = std::str::from_utf8(inflated).map_err(|_| "invalid utf8 folded stack")?;
+    unpacked: &mut Unpacked,
+) -> Result<(OtlpProfilesRequest, usize), PyroscopeDecodeError> {
+    let text = std::str::from_utf8(inflated)
+        .map_err(|_| PyroscopeDecodeError::Invalid("invalid utf8 folded stack".to_string()))?;
     let mut dict = ProfilesDictionary::default();
     let mut str_map = HashMap::new();
     intern_str(&mut dict.string_table, &mut str_map, "");
@@ -470,6 +486,7 @@ fn decode_pyroscope_folded(
         let Ok(val) = count_str.trim().parse::<i64>() else {
             continue;
         };
+        unpacked.add(FOLDED_SAMPLE_BYTES)?;
         // Folded stacks are root-first; OTLP ProfileStack.location_indices is leaf-first.
         let mut loc_indices = Vec::new();
         for frame in stack_str
@@ -481,6 +498,7 @@ fn decode_pyroscope_folded(
             let loc_idx = if let Some(&existing) = func_loc_map.get(frame) {
                 existing
             } else {
+                unpacked.add(FOLDED_FUNCTION_BYTES + 3 * frame.len())?;
                 let name_idx = intern_str(&mut dict.string_table, &mut str_map, frame);
                 let fn_idx = dict.function_table.len() as i32;
                 dict.function_table.push(ProfileFunction {
@@ -518,7 +536,9 @@ fn decode_pyroscope_folded(
         });
     }
     if samples.is_empty() {
-        return Err("Folded profile contained no valid stack samples.".to_string());
+        return Err(PyroscopeDecodeError::Invalid(
+            "Folded profile contained no valid stack samples.".to_string(),
+        ));
     }
     let type_idx = intern_str(
         &mut dict.string_table,
@@ -555,13 +575,14 @@ fn decode_pyroscope_pprof(
     profile_id: String,
     res_attrs: Vec<KeyValue>,
     now_ns: u64,
+    unpacked: &mut Unpacked,
 ) -> Result<(OtlpProfilesRequest, usize), PyroscopeDecodeError> {
-    let pprof = parse_pprof_full(inflated).map_err(|_| {
-        PyroscopeDecodeError::Invalid(
+    let pprof = parse_pprof_full(inflated, unpacked).map_err(|err| match err {
+        WireCodecError::UnpackedTooLarge(err) => err.into(),
+        _ => PyroscopeDecodeError::Invalid(
             "Payload is neither folded text nor valid pprof protobuf.".to_string(),
-        )
+        ),
     })?;
-    let mut unpacked = Unpacked::default();
     let pprof_str = |idx: i64| -> &str {
         usize::try_from(idx)
             .ok()
@@ -692,8 +713,7 @@ fn decode_pyroscope_pprof(
             }
             let key_idx = intern_str(&mut dict.string_table, &mut str_map, key);
             let val = if lbl.str_idx != 0 {
-                let text = unpacked.copy(pprof_str(lbl.str_idx));
-                AnyValue::String(text.map_err(WireCodecError::from)?)
+                AnyValue::String(unpacked.copy(pprof_str(lbl.str_idx))?)
             } else {
                 AnyValue::Int(lbl.num)
             };

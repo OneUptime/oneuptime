@@ -6,9 +6,15 @@ use crate::support::{attribute, ingested, read};
 use ou_security::event_normalizer::{detect_format, normalize, SecurityEventFormat, SentEvents};
 use ou_security::log_parsers::json::JsObject;
 use serde_json::{json, Value};
+use std::convert::Infallible;
+
+fn read_all(body: &str) -> Option<SentEvents> {
+    let read: Result<_, Infallible> = SentEvents::read(body, |_| Ok(()));
+    read.unwrap_or_default()
+}
 
 fn sent(body: &str) -> Vec<JsObject> {
-    SentEvents::read(body).unwrap_or_default().events
+    read_all(body).unwrap_or_default().events
 }
 
 #[test]
@@ -38,19 +44,19 @@ fn a_body_is_one_event_a_list_of_them_or_a_list_under_its_name() {
         r#""text""#,
     ] {
         assert_eq!(
-            SentEvents::read(nothing).map(|sent| sent.events.len()),
+            read_all(nothing).map(|sent| sent.events.len()),
             Some(0),
             "{nothing}"
         );
     }
     for no_json in ["", "   \n  ", "hello", "{\"message\":", "message=one"] {
-        assert_eq!(SentEvents::read(no_json), None, "{no_json}");
+        assert_eq!(read_all(no_json), None, "{no_json}");
     }
 }
 
 #[test]
 fn a_body_names_its_format_at_its_top() {
-    let named = |body: Value| SentEvents::read(&body.to_string()).map(|sent| sent.format);
+    let named = |body: Value| read_all(&body.to_string()).map(|sent| sent.format);
     assert_eq!(
         named(json!({ "format": "udm", "events": [{ "a": 1 }] })),
         Some("udm".to_string())

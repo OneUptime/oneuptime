@@ -26,8 +26,8 @@ use crate::otlp_bridge::{
 use crate::otlp_fields::severity_from_word;
 use crate::secondary::LARGE_BODY_LIMIT;
 use crate::wire::{
-    capture_request_id, decode_body_http, header_str, snappy_decompress, write_rows_http,
-    ProtoReader, WireCodecError,
+    capture_request_id, decode_body_http, header_str, log_requests_too_large, read_json,
+    snappy_decompress, write_rows_http, BodyRefusal, ProtoReader, WireCodecError,
 };
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
@@ -67,7 +67,6 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::BTreeMap;
-use thiserror::Error;
 use uuid::Uuid;
 
 /// Builds the Axum router mounting all compatible observability protocols
@@ -127,6 +126,7 @@ pub fn router(state: TelemetryState) -> Router {
             state.key_store,
             stamp_key_use,
         ))
+        .layer(axum::middleware::from_fn(log_requests_too_large))
         .layer(axum::middleware::from_fn(capture_request_id))
         .layer(axum::middleware::from_fn_with_state(
             compatible_ingest_route as IngestRoutes,
@@ -412,31 +412,6 @@ fn basic_key(headers: &HeaderMap) -> Option<String> {
     } else {
         password
     })
-}
-
-/// Why a body is refused, in words for the one who sent it.
-#[derive(Debug, PartialEq, Eq, Error)]
-enum BodyRefusal {
-    /// It is not what the endpoint takes.
-    #[error("{0}")]
-    Unreadable(String),
-    #[error(transparent)]
-    TooLarge(#[from] UnpackedTooLarge),
-}
-
-impl From<String> for BodyRefusal {
-    fn from(problem: String) -> Self {
-        Self::Unreadable(problem)
-    }
-}
-
-impl BodyRefusal {
-    fn status(&self) -> StatusCode {
-        match self {
-            Self::Unreadable(_) => StatusCode::BAD_REQUEST,
-            Self::TooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
-        }
-    }
 }
 
 // ============================================================================
@@ -857,8 +832,8 @@ fn decode_loki_json_to_otlp(
     bytes: &[u8],
     now: DateTime<Utc>,
 ) -> Result<OtlpLogsRequest, BodyRefusal> {
-    let val: Value =
-        js_json::from_slice(bytes).map_err(|_| "The body is not valid JSON.".to_string())?;
+    let val = read_json(bytes, &mut Unpacked::default())?
+        .ok_or_else(|| "The body is not valid JSON.".to_string())?;
     let streams = val
         .get("streams")
         .and_then(Value::as_array)
@@ -878,7 +853,7 @@ fn decode_loki_json_to_otlp(
                 }
             }
         } else if let Some(label_str) = stream.get("labels").and_then(Value::as_str) {
-            labels.extend(parse_loki_label_set(label_str)?);
+            labels.extend(parse_loki_label_set(label_str, &mut unpacked)?);
         }
 
         let mut entries = Vec::new();
@@ -976,13 +951,17 @@ fn decode_loki_proto_to_otlp(
     bytes: &[u8],
     now: DateTime<Utc>,
 ) -> Result<OtlpLogsRequest, BodyRefusal> {
-    let streams = read_loki_push_streams(bytes)
-        .map_err(|_| "The body is not a snappy-compressed logproto.PushRequest.".to_string())?;
+    let streams = read_loki_push_streams(bytes).map_err(|err| match err {
+        WireCodecError::UnpackedTooLarge(err) => BodyRefusal::TooLarge(err),
+        _ => BodyRefusal::Unreadable(
+            "The body is not a snappy-compressed logproto.PushRequest.".to_string(),
+        ),
+    })?;
+    let mut unpacked = Unpacked::default();
     let parsed_streams = streams
         .into_iter()
-        .map(|(labels, entries)| Ok((parse_loki_label_set(&labels)?, entries)))
-        .collect::<Result<Vec<_>, String>>()?;
-    let mut unpacked = Unpacked::default();
+        .map(|(labels, entries)| Ok((parse_loki_label_set(&labels, &mut unpacked)?, entries)))
+        .collect::<Result<Vec<_>, BodyRefusal>>()?;
     let mut resource_logs = Vec::new();
     for (labels, entries) in parsed_streams {
         resource_logs.extend(build_loki_resource_logs(
@@ -1077,7 +1056,10 @@ fn read_loki_push_streams(bytes: &[u8]) -> Result<Vec<LokiProtoStream>, WireCode
 /// `LokiPush.parseLabelSet` reads it: `{name="value", ...}`, braces
 /// optional, a value in double or single quotes or backticks, with Go's
 /// escapes outside backticks. A malformed set is refused, not guessed.
-fn parse_loki_label_set(text: &str) -> Result<Vec<(String, String)>, String> {
+fn parse_loki_label_set(
+    text: &str,
+    unpacked: &mut Unpacked,
+) -> Result<Vec<(String, String)>, BodyRefusal> {
     let input = text.trim_matches(js_is_space);
     let fail = || {
         // The first 200 UTF-16 units, as JavaScript's slice(0, 200) takes
@@ -1090,7 +1072,9 @@ fn parse_loki_label_set(text: &str) -> Result<Vec<(String, String)>, String> {
                 units <= 200
             })
             .collect();
-        format!("The stream's labels are not a valid label set: {shown}")
+        BodyRefusal::Unreadable(format!(
+            "The stream's labels are not a valid label set: {shown}"
+        ))
     };
     let mut labels = Vec::new();
     if input.is_empty() || input == "{}" {
@@ -1150,6 +1134,7 @@ fn parse_loki_label_set(text: &str) -> Result<Vec<(String, String)>, String> {
             value.push(c);
             pos += 1;
         }
+        unpacked.add(texts_bytes([&*name, &*value]))?;
         labels.push((name, value));
         skip_space(&mut pos);
         if pos < end {

@@ -70,62 +70,72 @@ pub struct SentEvents {
 
 impl SentEvents {
     /// Reads a body: one event, a list of them, or a list under `events`, `entries` or `logs`; or
-    /// a device's lines. `None` for one that is neither JSON nor such lines.
-    pub fn read(body: &str) -> Option<Self> {
+    /// a device's lines. `None` for one that is neither JSON nor such lines. `count` is given each
+    /// text of such lines before they become events, and may refuse it.
+    pub fn read<E>(
+        body: &str,
+        mut count: impl FnMut(&str) -> Result<(), E>,
+    ) -> Result<Option<Self>, E> {
         let Some(body) = parse(body) else {
-            let events = events_of_lines(body);
-            return (!events.is_empty()).then(|| Self {
+            let events = events_of_lines(body, &mut count)?;
+            return Ok((!events.is_empty()).then(|| Self {
                 events,
                 ..Self::default()
-            });
+            }));
         };
         let format = value_as_string(body.as_object().and_then(|object| object.get("format")));
-        Some(Self {
-            format,
-            events: events_of(body),
-        })
+        let events = events_of(body, &mut count)?;
+        Ok(Some(Self { format, events }))
     }
 }
 
-fn events_of(body: JsValue) -> Vec<JsObject> {
+fn events_of<E>(
+    body: JsValue,
+    count: &mut impl FnMut(&str) -> Result<(), E>,
+) -> Result<Vec<JsObject>, E> {
+    let mut events = Vec::new();
     match body {
-        JsValue::Array(items) => items
-            .into_iter()
-            .flat_map(|item| match item {
-                JsValue::Object(event) => vec![event],
-                JsValue::String(text) => events_of_lines(&text),
-                _ => Vec::new(),
-            })
-            .collect(),
+        JsValue::Array(items) => {
+            for item in items {
+                match item {
+                    JsValue::Object(event) => events.push(event),
+                    JsValue::String(text) => events.extend(events_of_lines(&text, count)?),
+                    _ => {}
+                }
+            }
+        }
         JsValue::Object(mut object) => {
             let list = ["events", "entries", "logs"]
                 .into_iter()
                 .find(|key| matches!(object.get(key), Some(JsValue::Array(_))));
-            match list {
-                Some(key) => object.take(key).map(events_of).unwrap_or_default(),
-                None if object.is_empty() => Vec::new(),
-                None => vec![object],
+            match list.and_then(|key| object.take(key)) {
+                Some(list) => return events_of(list, count),
+                None if object.is_empty() => {}
+                None => events.push(object),
             }
         }
-        JsValue::String(text) => events_of_lines(&text),
-        _ => Vec::new(),
+        JsValue::String(text) => return events_of_lines(&text, count),
+        _ => {}
     }
+    Ok(events)
 }
 
 /// The events of a device's lines, one each; none of a text that does not start with one.
-fn events_of_lines(text: &str) -> Vec<JsObject> {
+fn events_of_lines<E>(
+    text: &str,
+    count: &mut impl FnMut(&str) -> Result<(), E>,
+) -> Result<Vec<JsObject>, E> {
     let mut lines = text.lines().map(js_trim).filter(|line| !line.is_empty());
     let Some(first) = lines.next().filter(|line| record_of(line).is_some()) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
-    std::iter::once(first)
-        .chain(lines)
-        .map(|line| {
-            let mut event = JsObject::new();
-            event.insert("message".to_owned(), JsValue::String(line.to_owned()));
-            event
-        })
-        .collect()
+    count(text)?;
+    let events = std::iter::once(first).chain(lines).map(|line| {
+        let mut event = JsObject::new();
+        event.insert("message".to_owned(), JsValue::String(line.to_owned()));
+        event
+    });
+    Ok(events.collect())
 }
 
 /// The device's line an event carries as its text.

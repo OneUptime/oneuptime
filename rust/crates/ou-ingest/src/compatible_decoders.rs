@@ -319,20 +319,19 @@ fn read_prometheus_v2_wire(
 ) -> Result<(Vec<RawPromSeries>, HashMap<String, PromMetadata>), WireCodecError> {
     let mut reader = ProtoReader::new(proto_bytes);
     let mut symbols: Vec<String> = Vec::new();
-    let mut raw_ts_blobs: Vec<&[u8]> = Vec::new();
+    let mut series = Vec::new();
 
     while reader.has_remaining() {
         let (field, wt) = reader.read_tag()?;
         match (field, wt) {
             (4, 2) => symbols.push(reader.read_string()?),
-            (5, 2) => raw_ts_blobs.push(reader.read_bytes()?),
+            (5, 2) => series.push(reader.read_submessage()?),
             _ => reader.skip_field(wt)?,
         }
     }
 
-    let mut series_list = Vec::with_capacity(raw_ts_blobs.len());
-    for blob in raw_ts_blobs {
-        let mut ts = ProtoReader::new(blob);
+    let mut series_list = Vec::with_capacity(series.len());
+    for mut ts in series {
         let mut s = RawPromSeries::default();
         let mut label_refs: Vec<u32> = Vec::new();
         let mut created_ts_ms: i64 = 0;

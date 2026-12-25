@@ -6,7 +6,8 @@
 //! - Constant-time HMAC-SHA1 / HMAC-SHA256 / SHA-256 helpers
 //! - ClickHouse `JSONEachRow` batch writer helper
 
-use axum::extract::{ConnectInfo, FromRequestParts, Request};
+use axum::body::Body;
+use axum::extract::{ConnectInfo, FromRequestParts, MatchedPath, Request};
 use axum::http::request::Parts;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::Next;
@@ -18,15 +19,19 @@ use brotli::Decompressor as BrotliDecompressor;
 use flate2::read::{GzDecoder, ZlibDecoder};
 use hmac::{Hmac, Mac};
 use http_body_util::BodyExt as _;
+use ou_config::js_json;
 use ou_db_ch::{ClickHouseError, IngestBuffer, WalRecord};
 use ou_security::{is_private_network_address, ClientIpResolver};
 use ou_telemetry::decompress::{decompress_payload_with_limit, ContentEncoding, DecompressError};
-use ou_telemetry::unpacked::UnpackedTooLarge;
+use ou_telemetry::unpacked::{note_request_refused, Unpacked, UnpackedTooLarge};
+use serde::de::IgnoredAny;
 use serde_json::{Map, Value};
 use sha1::Sha1;
+use std::cell::{Cell, OnceCell};
 use std::convert::Infallible;
 use std::io::Read;
 use std::net::{IpAddr, SocketAddr};
+use std::rc::Rc;
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -37,6 +42,8 @@ pub const HEADER_REQUEST_ID: &str = "x-request-id";
 tokio::task_local! {
     // Validated `X-Request-Id` for the request currently being handled.
     static CURRENT_REQUEST_ID: Option<String>;
+    // The project the request being handled belongs to, once its key is taken.
+    static CURRENT_PROJECT: OnceCell<String>;
 }
 
 /// Validates an incoming `X-Request-Id` header matching
@@ -87,6 +94,35 @@ pub fn current_request_id() -> Option<String> {
 pub async fn capture_request_id(request: Request, next: Next) -> Response {
     let req_id = extract_request_id(request.headers());
     CURRENT_REQUEST_ID.scope(req_id, next.run(request)).await
+}
+
+/// Notes the project the request being handled belongs to, for [`log_requests_too_large`].
+pub(crate) fn note_project(project_id: &str) {
+    let _ = CURRENT_PROJECT.try_with(|project| project.set(project_id.to_string()));
+}
+
+/// The layer that logs where a project's request was refused for its size, and what its sender
+/// was told.
+pub(crate) async fn log_requests_too_large(request: Request, next: Next) -> Response {
+    let route = request.extensions().get::<MatchedPath>().cloned();
+    let answered = CURRENT_PROJECT.scope(OnceCell::new(), async {
+        let response = next.run(request).await;
+        let project = CURRENT_PROJECT.with(|project| project.get().cloned());
+        (response, project)
+    });
+    let (response, project) = answered.await;
+    let refused = project.filter(|_| response.status() == StatusCode::PAYLOAD_TOO_LARGE);
+    let Some(project) = refused else {
+        return response;
+    };
+    let (parts, body) = response.into_parts();
+    // An answer of this server's own, which it has whole.
+    let said = body.collect().await.map(|said| said.to_bytes());
+    let said = said.unwrap_or_default();
+    let route = route.as_ref().map_or("", MatchedPath::as_str);
+    let refusal = format!("{route}: {}", String::from_utf8_lossy(&said));
+    note_request_refused(&project, &refusal);
+    Response::from_parts(parts, Body::from(said))
 }
 
 /// Formats Node's unexplained 500 error message and optional 8-hex `"reference"`
@@ -522,12 +558,23 @@ pub async fn read_body_within(
 // 3. Minimal Zero-Unsafe Protobuf Wire Reader & Writer
 // ============================================================================
 
-/// Zero-unsafe bounded Protobuf wire reader.
+/// What a message takes once it is read: about as much as the largest record made of one.
+const MESSAGE_BYTES: usize = 256;
+/// What a text takes beside its letters.
+const TEXT_BYTES: usize = 48;
+/// What a packed list takes beside its numbers, and each of them.
+const LIST_BYTES: usize = 32;
+const NUMBER_BYTES: usize = 8;
+
+/// Zero-unsafe bounded Protobuf wire reader. It counts what is read with it, which takes more in
+/// memory than it is long.
 #[derive(Debug, Clone)]
 pub struct ProtoReader<'a> {
     buf: &'a [u8],
     pos: usize,
     depth: usize,
+    /// What has been read takes, over all messages of the body.
+    taken: Rc<Cell<usize>>,
 }
 
 impl<'a> ProtoReader<'a> {
@@ -537,16 +584,35 @@ impl<'a> ProtoReader<'a> {
             buf,
             pos: 0,
             depth: 0,
+            taken: Rc::default(),
         }
     }
 
-    fn with_depth(buf: &'a [u8], depth: usize) -> Result<Self, WireCodecError> {
+    /// A reader of `buf`, a part of this one's message.
+    fn part(&self, buf: &'a [u8]) -> Result<Self, WireCodecError> {
+        let depth = self.depth + 1;
         if depth > MAX_PROTO_DEPTH {
             return Err(WireCodecError::InvalidProtobuf(
                 "maximum nesting depth exceeded".to_string(),
             ));
         }
-        Ok(Self { buf, pos: 0, depth })
+        Ok(Self {
+            buf,
+            pos: 0,
+            depth,
+            taken: Rc::clone(&self.taken),
+        })
+    }
+
+    /// What has been read takes, over all messages of the body.
+    pub(crate) fn taken(&self) -> usize {
+        self.taken.get()
+    }
+
+    /// Counts `bytes` that what is read takes.
+    fn take(&self, bytes: usize) -> Result<(), WireCodecError> {
+        self.taken.set(self.taken.get().saturating_add(bytes));
+        Ok(Unpacked::decoded().add(self.taken.get())?)
     }
 
     /// Returns true if there are unread bytes remaining.
@@ -603,44 +669,40 @@ impl<'a> ProtoReader<'a> {
         Ok(((n >> 1) as i32) ^ (-((n & 1) as i32)))
     }
 
-    /// Reads a packed repeated varint field (`wire_type == 2`).
-    pub fn read_packed_varints(&mut self) -> Result<Vec<u64>, WireCodecError> {
-        let mut sub = self.read_submessage()?;
+    /// Reads a packed list of numbers (`wire_type == 2`), each with `read`.
+    fn read_packed<T>(
+        &mut self,
+        read: impl Fn(&mut Self) -> Result<T, WireCodecError>,
+    ) -> Result<Vec<T>, WireCodecError> {
+        self.take(LIST_BYTES)?;
+        let bytes = self.read_bytes()?;
+        let mut sub = self.part(bytes)?;
         let mut out = Vec::new();
         while sub.has_remaining() {
-            out.push(sub.read_varint()?);
+            sub.take(NUMBER_BYTES)?;
+            out.push(read(&mut sub)?);
         }
         Ok(out)
+    }
+
+    /// Reads a packed repeated varint field (`wire_type == 2`).
+    pub fn read_packed_varints(&mut self) -> Result<Vec<u64>, WireCodecError> {
+        self.read_packed(Self::read_varint)
     }
 
     /// Reads a packed repeated zigzag `sint64` field (`wire_type == 2`).
     pub fn read_packed_sint64(&mut self) -> Result<Vec<i64>, WireCodecError> {
-        let mut sub = self.read_submessage()?;
-        let mut out = Vec::new();
-        while sub.has_remaining() {
-            out.push(sub.read_sint64()?);
-        }
-        Ok(out)
+        self.read_packed(Self::read_sint64)
     }
 
     /// Reads a packed repeated `sint32` field (`wire_type == 2`).
     pub fn read_packed_sint32(&mut self) -> Result<Vec<i32>, WireCodecError> {
-        let mut sub = self.read_submessage()?;
-        let mut out = Vec::new();
-        while sub.has_remaining() {
-            out.push(sub.read_sint32()?);
-        }
-        Ok(out)
+        self.read_packed(Self::read_sint32)
     }
 
     /// Reads a packed repeated `double` (`f64`) field (`wire_type == 2`).
     pub fn read_packed_f64(&mut self) -> Result<Vec<f64>, WireCodecError> {
-        let mut sub = self.read_submessage()?;
-        let mut out = Vec::new();
-        while sub.has_remaining() {
-            out.push(sub.read_f64()?);
-        }
-        Ok(out)
+        self.read_packed(Self::read_f64)
     }
 
     /// Reads a 32-bit IEEE-754 little-endian float (`wire_type == 5`).
@@ -682,14 +744,16 @@ impl<'a> ProtoReader<'a> {
     /// Reads a UTF-8 string (`wire_type == 2`).
     pub fn read_string(&mut self) -> Result<String, WireCodecError> {
         let bytes = self.read_bytes()?;
+        self.take(TEXT_BYTES + bytes.len())?;
         String::from_utf8(bytes.to_vec())
             .map_err(|e| WireCodecError::InvalidProtobuf(format!("invalid UTF-8 string: {e}")))
     }
 
     /// Reads a length-delimited embedded sub-message with incremented nesting depth.
     pub fn read_submessage(&mut self) -> Result<ProtoReader<'a>, WireCodecError> {
+        self.take(MESSAGE_BYTES)?;
         let bytes = self.read_bytes()?;
-        ProtoReader::with_depth(bytes, self.depth + 1)
+        self.part(bytes)
     }
 
     /// Skips an unknown field according to its wire type.
@@ -1265,6 +1329,62 @@ pub fn map_wire_codec_error(err: WireCodecError) -> Response {
     }
 }
 
+/// Why a body is refused, in words for the one who sent it.
+#[derive(Debug, PartialEq, Eq, Error)]
+pub(crate) enum BodyRefusal {
+    /// It is not what the endpoint takes.
+    #[error("{0}")]
+    Unreadable(String),
+    #[error(transparent)]
+    TooLarge(#[from] UnpackedTooLarge),
+}
+
+impl From<String> for BodyRefusal {
+    fn from(problem: String) -> Self {
+        Self::Unreadable(problem)
+    }
+}
+
+impl BodyRefusal {
+    pub(crate) fn status(&self) -> StatusCode {
+        match self {
+            Self::Unreadable(_) => StatusCode::BAD_REQUEST,
+            Self::TooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
+        }
+    }
+}
+
+/// Counts what `text` takes once it is read as JSON. `false` where it is something else.
+pub(crate) fn count_json(text: &[u8], unpacked: &mut Unpacked) -> Result<bool, UnpackedTooLarge> {
+    if js_json::from_slice::<IgnoredAny>(text).is_err() {
+        return Ok(false);
+    }
+    unpacked.json(text)?;
+    Ok(true)
+}
+
+/// `text` read as JSON, `None` where it is something else. What it takes is counted in `unpacked`
+/// before it is read.
+pub(crate) fn read_json(
+    text: &[u8],
+    unpacked: &mut Unpacked,
+) -> Result<Option<Value>, UnpackedTooLarge> {
+    if !count_json(text, unpacked)? {
+        return Ok(None);
+    }
+    Ok(js_json::from_slice(text).ok())
+}
+
+/// [`read_json`] of a request's body, with the answer to one that takes too much.
+pub(crate) fn read_json_http(body: &[u8]) -> Result<Option<Value>, Response> {
+    read_json(body, &mut Unpacked::default()).map_err(too_large_http)
+}
+
+/// The answer to a request that comes to too much.
+pub(crate) fn too_large_http(err: UnpackedTooLarge) -> Response {
+    map_wire_codec_error(err.into())
+}
+
 /// Decodes an HTTP request body (respecting `Content-Encoding` and max sizes),
 /// mapping codec errors directly to standard HTTP error responses.
 pub fn decode_body_http(
@@ -1301,6 +1421,7 @@ mod tests {
     use super::*;
     use axum::body::Body;
     use axum::http::HeaderValue;
+    use serde_json::json;
 
     #[tokio::test]
     async fn wire_compression_body_limits_protobuf_reader_and_error_responses_cover_edges() {
@@ -1422,5 +1543,53 @@ mod tests {
             map_wire_codec_error(WireCodecError::InvalidProtobuf("bad".to_string())).status(),
             StatusCode::BAD_REQUEST
         );
+    }
+
+    /// A body of many brackets is no JSON for that, and is taken as the text it is.
+    #[test]
+    fn json_is_counted_before_it_is_read() {
+        let read = |text: &str| read_json(text.as_bytes(), &mut Unpacked::default());
+        assert_eq!(read(r#"{"a":1}"#), Ok(Some(json!({ "a": 1 }))));
+
+        let objects = "{},".repeat(1_100_000);
+        assert_eq!(read(&objects), Ok(None));
+        let refusal = read(&format!("[{objects}{{}}]")).map_err(|refusal| refusal.to_string());
+        assert!(refusal.is_err_and(|refusal| refusal.contains("more than 256 MB")));
+    }
+
+    #[test]
+    fn a_reader_of_protobuf_counts_what_it_reads_over_the_whole_body() -> Result<(), WireCodecError>
+    {
+        let mut label = ProtoWriter::new();
+        label.write_string_field(1, "shop");
+        let mut body = ProtoWriter::new();
+        body.write_bytes_field(1, &label.into_bytes());
+        // Three numbers of a byte each.
+        body.write_bytes_field(2, &[1, 2, 3]);
+        let body = body.into_bytes();
+
+        let mut reader = ProtoReader::new(&body);
+        reader.read_tag()?;
+        let mut label = reader.read_submessage()?;
+        label.read_tag()?;
+        assert_eq!(label.read_string()?, "shop");
+        reader.read_tag()?;
+        assert_eq!(reader.read_packed_varints()?, [1, 2, 3]);
+        let read = MESSAGE_BYTES + TEXT_BYTES + "shop".len() + LIST_BYTES + 3 * NUMBER_BYTES;
+        assert_eq!((reader.taken(), label.taken()), (read, read));
+
+        let messages = [0x0a, 0].repeat(2_200_000);
+        let mut reader = ProtoReader::new(&messages);
+        let mut read = 0;
+        let refusal = loop {
+            reader.read_tag()?;
+            match reader.read_submessage() {
+                Ok(_) => read += 1,
+                Err(refusal) => break refusal,
+            }
+        };
+        assert!(matches!(refusal, WireCodecError::UnpackedTooLarge(_)));
+        assert_eq!(read, 512 * 1024 * 1024 / MESSAGE_BYTES);
+        Ok(())
     }
 }

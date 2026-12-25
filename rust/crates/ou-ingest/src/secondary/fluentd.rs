@@ -2,9 +2,10 @@
 
 use super::*;
 use crate::otlp_fields::{names_bytes, normalize_hex_id, push_fields, stated_unix_nano};
+use crate::wire::{read_json, too_large_http, BodyRefusal};
 use chrono::Duration as ChronoDuration;
 use ou_config::{js, js_json};
-use ou_telemetry::unpacked::Unpacked;
+use ou_telemetry::unpacked::{Unpacked, UnpackedTooLarge};
 
 /// The service of the records of a request that names none (`x-oneuptime-service-name`).
 const DEFAULT_SERVICE_NAME: &str = "Fluentd";
@@ -30,6 +31,8 @@ const TIME_FIELDS: [&str; 5] = ["time", "timestamp", "@timestamp", "ts", "fluent
 /// A time before 2000 is a duration, a count or a clock that was never set.
 const EARLIEST_TIME_UNIX_NANO: u64 = 946_684_800_000_000_000;
 
+const INVALID_JSON_MESSAGE: &str =
+    "Invalid JSON body on /fluentd/v1/logs (expected JSON object, array, stream, or NDJSON).";
 /// What a request with nothing to store is answered, in Node's words.
 const NO_RECORDS_MESSAGE: &str = "The request holds no log records OneUptime reads. Send them as JSON, newline-delimited JSON or lines of text: set Fluent Bit's format to json_lines or json.";
 
@@ -63,13 +66,13 @@ pub(super) async fn fluent_ingest(
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
     let records = read_records(&content_type, &String::from_utf8_lossy(&decoded))
-        .map_err(|message| json_refusal(StatusCode::BAD_REQUEST, message))?;
+        .map_err(|refusal| json_refusal(refusal.status(), refusal.to_string()))?;
 
     let mut unpacked = Unpacked::default();
     for record in &records {
         unpacked
             .records(1, names_bytes(record))
-            .map_err(|err| map_wire_codec_error(err.into()))?;
+            .map_err(too_large_http)?;
     }
 
     let now = Utc::now();
@@ -105,63 +108,76 @@ pub(super) async fn fluent_ingest(
 
 /// The records a request holds: JSON, one document or several one after another,
 /// newline-delimited JSON, whose lines that are no JSON are text, or lines of text.
-fn read_records(content_type: &str, text: &str) -> Result<Vec<Map<String, Value>>, &'static str> {
+fn read_records(content_type: &str, text: &str) -> Result<Vec<Map<String, Value>>, BodyRefusal> {
     let mut records = Vec::new();
+    let (mut json, mut lines) = (Unpacked::default(), Unpacked::default());
     if content_type.starts_with("text/") {
-        push_lines(text, &mut records);
+        push_lines(text, &mut records, &mut lines)?;
     } else if content_type.contains("ndjson") || content_type.contains("json-lines") {
         for line in text.lines() {
-            match js_json::from_str(line) {
-                Ok(value) => push_records(value, &mut records),
-                Err(_) => push_lines(line, &mut records),
+            match read_json(line.as_bytes(), &mut json)? {
+                Some(value) => push_records(value, &mut records, &mut lines)?,
+                None => push_lines(line, &mut records, &mut lines)?,
             }
         }
     } else {
+        json.json(text.as_bytes())?;
         let (values, refusal) = js_json::documents(text);
         if refusal.is_some() {
-            return Err("Invalid JSON body on /fluentd/v1/logs (expected JSON object, array, stream, or NDJSON).");
+            return Err(BodyRefusal::Unreadable(INVALID_JSON_MESSAGE.to_string()));
         }
         for value in values {
-            push_records(value, &mut records);
+            push_records(value, &mut records, &mut lines)?;
         }
     }
     if records.is_empty() {
-        return Err(NO_RECORDS_MESSAGE);
+        return Err(BodyRefusal::Unreadable(NO_RECORDS_MESSAGE.to_string()));
     }
     Ok(records)
 }
 
 /// Adds the records `value` holds, as Node's `normalizeLogEntries` found them: a list's items,
 /// what a `json` or an `entries` field wraps, text by its lines, and any other object as it is.
-/// An object without fields says nothing.
-fn push_records(value: Value, records: &mut Vec<Map<String, Value>>) {
+/// An object without fields says nothing. Records made of lines are counted in `lines`.
+fn push_records(
+    value: Value,
+    records: &mut Vec<Map<String, Value>>,
+    lines: &mut Unpacked,
+) -> Result<(), UnpackedTooLarge> {
     match value {
         Value::Null => {}
-        Value::String(text) => push_lines(&text, records),
+        Value::String(text) => push_lines(&text, records, lines)?,
         Value::Array(items) => {
             for item in items {
-                push_records(item, records);
+                push_records(item, records, lines)?;
             }
         }
         Value::Object(mut fields) => {
             if let Some(wrapped) = fields.remove("json").or_else(|| fields.remove("entries")) {
-                push_records(wrapped, records);
+                push_records(wrapped, records, lines)?;
             } else if !fields.is_empty() {
                 records.push(fields);
             }
         }
-        Value::Bool(_) | Value::Number(_) => push_lines(&value.to_string(), records),
+        Value::Bool(_) | Value::Number(_) => push_lines(&value.to_string(), records, lines)?,
     }
+    Ok(())
 }
 
-/// Adds a record for each line of `text` that is not blank.
-fn push_lines(text: &str, records: &mut Vec<Map<String, Value>>) {
+/// Adds a record for each line of `text` that is not blank, counted in `lines` before.
+fn push_lines(
+    text: &str,
+    records: &mut Vec<Map<String, Value>>,
+    lines: &mut Unpacked,
+) -> Result<(), UnpackedTooLarge> {
+    lines.lines(text)?;
     records.extend(
         text.lines()
             .map(js::trim)
             .filter(|line| !line.is_empty())
             .map(|line| Map::from_iter([("message".to_string(), json!(line))])),
     );
+    Ok(())
 }
 
 /// A record as a log. Every field that is not its body, level, trace, span or time becomes the
@@ -289,7 +305,7 @@ mod tests {
                 None => read_records("application/json", &case["json"].to_string()),
             };
             let logs: Vec<Value> = match records {
-                Err(NO_RECORDS_MESSAGE) => Vec::new(),
+                Err(refusal) if refusal.to_string() == NO_RECORDS_MESSAGE => Vec::new(),
                 records => records?
                     .iter()
                     .map(|record| as_node_wrote_it(&record_to_log(record, node_fixtures::now())))
