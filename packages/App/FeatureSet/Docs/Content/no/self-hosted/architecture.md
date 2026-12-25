@@ -100,7 +100,7 @@ OneUptime teller workerne i PostgreSQL, der hver av dem hvert 30. sekund melder 
 
 ### Når en planlagt jobb stopper eller stadig feiler
 
-OneUptime kjører rundt 240 planlagte jobber på disse køene: vakteskaleringer, heartbeat-sjekker, oppbevaring, fornyelse av sertifikater og, på Enterprise Edition, sikkerhetskopier. Hver kjøring registrerer i Valkey, eller uten Valkey i PostgreSQL, når den startet, hvor lang tid den tok og hvordan den endte, enten du sender OneUptimes egen telemetri noe sted eller ikke. **Admin Dashboard > OneUptime-tilstand > Planlagte jobber** viser hver jobb, i alle utgaver, med tidsplanen, den siste kjøringen, hvordan den endte, og hvor mange kjøringer på rad som feilet.
+OneUptime kjører rundt 240 planlagte jobber på disse køene: vakteskaleringer, heartbeat-sjekker, oppbevaring, fornyelse av sertifikater og, på Enterprise Edition, sikkerhetskopier. Hver kjøring registrerer i PostgreSQL når den startet, hvor lang tid den tok og hvordan den endte, enten du sender OneUptimes egen telemetri noe sted eller ikke. **Admin Dashboard > OneUptime-tilstand > Planlagte jobber** viser hver jobb, i alle utgaver, med tidsplanen, den siste kjøringen, hvordan den endte, og hvor mange kjøringer på rad som feilet.
 
 Toppen av **OneUptime-tilstand**, `npm run doctor` og `HelmChart/Public/diagnose.sh` nevner:
 

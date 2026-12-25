@@ -100,7 +100,7 @@ OneUptime counts the workers in PostgreSQL, where each of them says every 30 sec
 
 ### When a scheduled job stops or keeps failing
 
-OneUptime runs some 240 scheduled jobs on these queues: on-call escalations, heartbeat checks, retention, certificate renewal and, on the Enterprise Edition, backups. Each run records when it started, how long it took and how it ended, in Valkey or, without one, in PostgreSQL, whether or not you send OneUptime's own telemetry anywhere. **Admin Dashboard > OneUptime Health > Scheduled Jobs** lists every job, on every edition, with its schedule, its last run, how that ended, and how many runs in a row failed.
+OneUptime runs some 240 scheduled jobs on these queues: on-call escalations, heartbeat checks, retention, certificate renewal and, on the Enterprise Edition, backups. Each run records when it started, how long it took and how it ended, in PostgreSQL, whether or not you send OneUptime's own telemetry anywhere. **Admin Dashboard > OneUptime Health > Scheduled Jobs** lists every job, on every edition, with its schedule, its last run, how that ended, and how many runs in a row failed.
 
 The top of **OneUptime Health**, `npm run doctor` and `HelmChart/Public/diagnose.sh` name:
 

@@ -1669,6 +1669,7 @@
     "workspaceAppTitle.slack": "Slack"
   },
   "sentences": {
+    "clickhouseInsertsKept": "ClickHouse refused inserts into {{tables}}: {{error}}, most recently at {{time}}. OneUptime has kept that telemetry since {{since}}, and saves it once ClickHouse takes it.",
     "clickhouseReadOnlySessionExpired": "{{readOnly}} ({{tables}}) because ClickHouse lost its Keeper session. ClickHouse refuses every insert into a read-only table, so that telemetry is not saved.",
     "clockSkewBehind": "The clock of the OneUptime app that checked is {{amount}} behind {{datastore}}'s. OneUptime compares the times both write, so monitors and probes can look late or offline, and charts and monitors can miss data.",
     "customChannelPagesEveryone": "Custom channel {{name}} pages everyone, and its pages have failed since {{since}} ({{reason}}), so on-call pages may reach nobody.",

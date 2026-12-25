@@ -105,7 +105,7 @@ OneUptime이 텔레메트리를 보관하는 ClickHouse 테이블은 단일 서�
 
 | 발견 사항 | 의미 |
 | --- | --- |
-| **ClickHouse 삽입 거부** | 지난 10분 동안 ClickHouse가 텔레메트리를 거부했으며, 그 이유를 알려 줍니다: `NOT_ENOUGH_SPACE`(디스크가 가득 참), `TABLE_IS_READ_ONLY`, `KEEPER_EXCEPTION` 또는 `NO_ZOOKEEPER`(Keeper), `AUTHENTICATION_FAILED`(OneUptime의 ClickHouse 비밀번호를 더 이상 받지 않음). 그 텔레메트리는 저장되지 않았습니다. |
+| **ClickHouse 삽입 거부** | 지난 10분 동안 ClickHouse가 텔레메트리를 거부했으며, 그 이유를 알려 줍니다: `NOT_ENOUGH_SPACE`(디스크가 가득 참), `TABLE_IS_READ_ONLY`, `KEEPER_EXCEPTION` 또는 `NO_ZOOKEEPER`(Keeper), `AUTHENTICATION_FAILED`(OneUptime의 ClickHouse 비밀번호를 더 이상 받지 않음). OneUptime이 그 텔레메트리를 보관하고 있다가 ClickHouse가 받아들이면 저장하는지, 아니면 저장되지 않았는지도 알려 줍니다. |
 | **ClickHouse 읽기 전용 테이블** | ClickHouse가 읽기 전용으로 둔 테이블의 이름. |
 | **ClickHouse Keeper** | ClickHouse가 Keeper에 연결할 수 없습니다. |
 | **ClickHouse 분산 삽입** | ClickHouse가 샤드로 보내려고 보관했지만 전달하지 못한 텔레메트리와 그 테이블. |

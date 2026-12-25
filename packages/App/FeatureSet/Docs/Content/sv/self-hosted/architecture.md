@@ -100,7 +100,7 @@ OneUptime räknar arbetarna i PostgreSQL, där var och en av dem var 30:e sekund
 
 ### När ett schemalagt jobb stannar eller fortsätter att misslyckas
 
-OneUptime kör ett 240-tal schemalagda jobb på de här köerna: joureskaleringar, heartbeat-kontroller, lagringsrensning, förnyelse av certifikat och, i Enterprise Edition, säkerhetskopior. Varje körning registrerar i Valkey, eller utan Valkey i PostgreSQL, när den startade, hur lång tid den tog och hur den slutade, oavsett om du skickar OneUptimes egen telemetri någonstans. **Admin Dashboard > OneUptime-hälsa > Schemalagda jobb** listar varje jobb, i varje utgåva, med dess schema, dess senaste körning, hur den slutade och hur många körningar i rad som misslyckades.
+OneUptime kör ett 240-tal schemalagda jobb på de här köerna: joureskaleringar, heartbeat-kontroller, lagringsrensning, förnyelse av certifikat och, i Enterprise Edition, säkerhetskopior. Varje körning registrerar i PostgreSQL när den startade, hur lång tid den tog och hur den slutade, oavsett om du skickar OneUptimes egen telemetri någonstans. **Admin Dashboard > OneUptime-hälsa > Schemalagda jobb** listar varje jobb, i varje utgåva, med dess schema, dess senaste körning, hur den slutade och hur många körningar i rad som misslyckades.
 
 Överst på **OneUptime-hälsa**, i `npm run doctor` och i `HelmChart/Public/diagnose.sh` nämns:
 

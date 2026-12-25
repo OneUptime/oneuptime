@@ -9,6 +9,7 @@
 //! leaving stale values behind.
 
 use crate::client::{ClickHouseClient, ClickHouseError};
+use crate::insert_refusals::of_kept_rows;
 use crate::settings::QuerySettings;
 use crate::statement::{
     format_clickhouse_datetime, format_clickhouse_datetime64, ChParamType, ParamOptions, Statement,
@@ -138,9 +139,8 @@ pub async fn insert_mutable_metric_points(
     }
 
     if written > 0 {
-        client
-            .insert_json_each_row_bytes("MutableMetricItem", &payload)
-            .await?;
+        let written = client.insert_json_each_row_bytes("MutableMetricItem", &payload);
+        of_kept_rows(written).await?;
     }
     Ok(written)
 }
@@ -282,9 +282,8 @@ pub async fn replace_entity_mutable_metrics(
     }
 
     if written > 0 {
-        client
-            .insert_json_each_row_bytes("MutableMetricItem", &payload)
-            .await?;
+        let written = client.insert_json_each_row_bytes("MutableMetricItem", &payload);
+        of_kept_rows(written).await?;
     }
     Ok(written)
 }

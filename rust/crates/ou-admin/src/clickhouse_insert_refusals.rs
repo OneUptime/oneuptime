@@ -11,6 +11,10 @@
 //! first, as it turns tables read-only, and a Keeper out of reach does too.
 //! A process whose insert into a table it marked goes through again clears
 //! the table at once.
+//!
+//! The Node release lost the rows of a refused insert, and says so. This one
+//! keeps most: they have a field of their own in the hash, with the time
+//! since when they wait, and a finding that says that they are kept.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -38,6 +42,11 @@ pub const INSERT_REFUSAL_WINDOW: Duration = Duration::from_secs(10 * 60);
 /// A read waits this long for Valkey at most (`READ_TIMEOUT_MS`).
 pub const READ_TIMEOUT: Duration = Duration::from_secs(1);
 
+/// What the field of a table's kept rows ends with, after the table's name.
+/// The name alone is the field of its lost ones, as in the Node release,
+/// which reads no other.
+const OF_KEPT_ROWS: &str = ":kept";
+
 /// An insert ClickHouse last refused into a table, and when
 /// (`ClickhouseInsertRefusal`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,6 +57,9 @@ pub struct InsertRefusal {
     pub code: &'static str,
     /// When.
     pub at: DateTime<Utc>,
+    /// Since when rows of the table wait to be written again. `None` for
+    /// rows that are not saved.
+    pub kept_since: Option<DateTime<Utc>>,
 }
 
 /// The refusals of one kind: the tables, by their titles, and the latest
@@ -59,13 +71,17 @@ pub struct InsertRefusalGroup {
     pub name: &'static str,
     pub tables: Vec<String>,
     pub last_at: DateTime<Utc>,
+    /// Since when the first of the rows wait, or `None` when they are lost.
+    pub kept_since: Option<DateTime<Utc>>,
 }
 
-/// One refusal as a process keeps it.
+/// One refusal as the hash has it.
 #[derive(Debug, Serialize, Deserialize)]
-struct Kept {
+struct Stored {
     code: String,
     at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    since: Option<String>,
 }
 
 /// Each process's refusals, kept in Valkey (`TelemetryInsertRefusals.record`
@@ -94,27 +110,37 @@ impl ValkeyInsertRefusals {
 }
 
 impl InsertRefusalSink for ValkeyInsertRefusals {
-    fn refused(&self, table: &str, code: &'static str, at: DateTime<Utc>) {
+    fn refused(
+        &self,
+        table: &str,
+        code: &'static str,
+        at: DateTime<Utc>,
+        kept_since: Option<DateTime<Utc>>,
+    ) {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
-        let Ok(value) = serde_json::to_string(&Kept {
+        let text = |time: DateTime<Utc>| time.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let Ok(value) = serde_json::to_string(&Stored {
             code: code.to_string(),
-            at: at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            at: text(at),
+            since: kept_since.map(text),
         }) else {
             return;
         };
-        let (valkey, key, table) = (
-            Arc::clone(&self.valkey),
-            self.key.clone(),
-            table.to_string(),
-        );
+        let of_kept_rows = if kept_since.is_some() {
+            OF_KEPT_ROWS
+        } else {
+            ""
+        };
+        let field = format!("{table}{of_kept_rows}");
+        let (valkey, key) = (Arc::clone(&self.valkey), self.key.clone());
         runtime.spawn(async move {
             if let Err(err) = valkey
-                .hash_set_with_expiry(&key, &table, &value, INSERT_REFUSAL_WINDOW)
+                .hash_set_with_expiry(&key, &field, &value, INSERT_REFUSAL_WINDOW)
                 .await
             {
-                tracing::debug!(error = %err, table, "Could not mark ClickHouse refusing inserts into a table.");
+                tracing::debug!(error = %err, field, "Could not mark ClickHouse refusing inserts into a table.");
             }
         });
     }
@@ -123,14 +149,11 @@ impl InsertRefusalSink for ValkeyInsertRefusals {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
-        let (valkey, key, table) = (
-            Arc::clone(&self.valkey),
-            self.key.clone(),
-            table.to_string(),
-        );
+        let (valkey, key) = (Arc::clone(&self.valkey), self.key.clone());
+        let fields = [table.to_string(), format!("{table}{OF_KEPT_ROWS}")];
         runtime.spawn(async move {
-            if let Err(err) = valkey.hash_delete(&key, std::slice::from_ref(&table)).await {
-                tracing::debug!(error = %err, table, "Could not clear ClickHouse's refusals of inserts into a table.");
+            if let Err(err) = valkey.hash_delete(&key, &fields).await {
+                tracing::debug!(error = %err, ?fields, "Could not clear ClickHouse's refusals of inserts into a table.");
             }
         });
     }
@@ -146,14 +169,16 @@ pub fn install_with_key(valkey: Arc<ValkeyCacheBackend>, key: &str) {
     ou_db_ch::insert_refusals::install(Arc::new(ValkeyInsertRefusals::new(valkey, key)));
 }
 
-/// One kept refusal, or `None` when it is not one: a known code, a table's
+/// One stored refusal, or `None` when it is not one: a known code, a table's
 /// name and a time (`parseClickhouseInsertRefusal`).
-fn parse(table: &str, raw: &str) -> Option<InsertRefusal> {
-    let kept: Kept = serde_json::from_str(raw).ok()?;
+fn parse(field: &str, raw: &str) -> Option<InsertRefusal> {
+    let stored: Stored = serde_json::from_str(raw).ok()?;
     let code = INSERT_REFUSAL_CODES
         .iter()
-        .find(|(code, _)| *code == kept.code)
+        .find(|(code, _)| *code == stored.code)
         .map(|(code, _)| *code)?;
+    let of_kept_rows = field.strip_suffix(OF_KEPT_ROWS);
+    let table = of_kept_rows.unwrap_or(field);
     let is_name = !table.is_empty()
         && table.len() <= 200
         && table
@@ -162,13 +187,19 @@ fn parse(table: &str, raw: &str) -> Option<InsertRefusal> {
     if !is_name {
         return None;
     }
-    let at = DateTime::parse_from_rfc3339(&kept.at)
-        .ok()?
-        .with_timezone(&Utc);
+    let time = |text: &str| {
+        let time = DateTime::parse_from_rfc3339(text).ok()?;
+        Some(time.with_timezone(&Utc))
+    };
+    let kept_since = match of_kept_rows {
+        Some(_) => Some(time(stored.since.as_deref()?)?),
+        None => None,
+    };
     Some(InsertRefusal {
         table: table.to_string(),
         code,
-        at,
+        at: time(&stored.at)?,
+        kept_since,
     })
 }
 
@@ -198,17 +229,19 @@ pub async fn read_insert_refusals(
 }
 
 /// The refusals by kind, a full disk first, each with its tables' titles,
-/// by name, and its latest time (`groupClickhouseInsertRefusals`).
+/// by name, and its latest time (`groupClickhouseInsertRefusals`): those
+/// whose rows are lost before those whose rows are kept.
 pub fn group_refusals(refusals: &[InsertRefusal]) -> Vec<InsertRefusalGroup> {
     INSERT_REFUSAL_CODES
         .iter()
-        .filter_map(|(code, name)| {
-            let of_code: Vec<&InsertRefusal> = refusals
+        .flat_map(|(code, name)| [(*code, *name, false), (*code, *name, true)])
+        .filter_map(|(code, name, is_kept)| {
+            let of_kind: Vec<&InsertRefusal> = refusals
                 .iter()
-                .filter(|refusal| refusal.code == *code)
+                .filter(|refusal| refusal.code == code && refusal.kept_since.is_some() == is_kept)
                 .collect();
-            let last_at = of_code.iter().map(|refusal| refusal.at).max()?;
-            let tables: BTreeSet<String> = of_code
+            let last_at = of_kind.iter().map(|refusal| refusal.at).max()?;
+            let tables: BTreeSet<String> = of_kind
                 .iter()
                 .map(|refusal| table_title(&refusal.table))
                 .collect();
@@ -217,6 +250,10 @@ pub fn group_refusals(refusals: &[InsertRefusal]) -> Vec<InsertRefusalGroup> {
                 name,
                 tables: tables.into_iter().collect(),
                 last_at,
+                kept_since: of_kind
+                    .iter()
+                    .filter_map(|refusal| refusal.kept_since)
+                    .min(),
             })
         })
         .collect()
@@ -245,7 +282,8 @@ fn refusal_fix(code: &str, install_kind: InstallKind) -> String {
 
 /// The findings of the refused inserts, a finding a reason, to fix: each
 /// one's id is the finding's and the refusal's code
-/// (`clickhouse-inserts-refused-242`).
+/// (`clickhouse-inserts-refused-242`). Rows that are kept have one of their
+/// own (`clickhouse-inserts-refused-242-kept`), which says since when.
 pub fn insert_refusal_findings(
     refusals: &[InsertRefusal],
     install_kind: InstallKind,
@@ -263,9 +301,16 @@ pub fn insert_refusal_findings(
             .value("tables", group.tables.join(", "))
             .value("error", group.name)
             .time("time", group.last_at)
-            .admin_path(catalogue.admin_path("clickhouse"))
-            .build();
-            found.id = format!("{CLICKHOUSE_INSERTS_REFUSED}-{}", group.code);
+            .admin_path(catalogue.admin_path("clickhouse"));
+            let mut id = format!("{CLICKHOUSE_INSERTS_REFUSED}-{}", group.code);
+            if let Some(since) = group.kept_since {
+                found = found
+                    .words(catalogue.sentence("clickhouseInsertsKept"))
+                    .time("since", since);
+                id.push_str("-kept");
+            }
+            let mut found = found.build();
+            found.id = id;
             found
         })
         .collect()
@@ -282,7 +327,55 @@ mod tests {
             at: DateTime::parse_from_rfc3339(at)
                 .map(|at| at.with_timezone(&Utc))
                 .unwrap_or_default(),
+            kept_since: None,
         }
+    }
+
+    #[test]
+    fn rows_that_are_kept_are_said_to_be_and_since_when() {
+        let refused_at = |at: &str, since: &str| {
+            format!(
+                r#"{{"code":"243","at":"2026-12-18T{at}:00.000Z","since":"2026-12-18T{since}:00.000Z"}}"#
+            )
+        };
+        // Monitor logs of which some are kept and others lost, metrics that all are kept, and an
+        // entry that does not say since when.
+        let stored = [
+            ("MonitorLogV4:kept", refused_at("10:05", "09:58")),
+            ("MetricItemV3:kept", refused_at("10:04", "10:01")),
+            (
+                "MonitorLogV4",
+                r#"{"code":"243","at":"2026-12-18T10:03:00.000Z"}"#.to_string(),
+            ),
+            (
+                "SpanItemV3:kept",
+                r#"{"code":"243","at":"2026-12-18T10:03:00.000Z"}"#.to_string(),
+            ),
+        ];
+        let refusals: Vec<InsertRefusal> = stored
+            .iter()
+            .filter_map(|(field, raw)| parse(field, raw))
+            .collect();
+        let found = insert_refusal_findings(&refusals, InstallKind::Kubernetes);
+        let said: Vec<(&str, &str)> = found
+            .iter()
+            .map(|finding| (finding.id.as_str(), finding.sentence.as_str()))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                (
+                    "clickhouse-inserts-refused-243",
+                    "ClickHouse refused inserts into Monitor Log: NOT_ENOUGH_SPACE, most recently at 2026-12-18 10:03 UTC. That telemetry was not saved.",
+                ),
+                (
+                    "clickhouse-inserts-refused-243-kept",
+                    "ClickHouse refused inserts into Metric, Monitor Log: NOT_ENOUGH_SPACE, most recently at 2026-12-18 10:05 UTC. OneUptime has kept that telemetry since 2026-12-18 09:58 UTC, and saves it once ClickHouse takes it.",
+                ),
+            ]
+        );
+        assert_eq!(found[0].level, found[1].level);
+        assert_eq!(found[0].fix_sentence, found[1].fix_sentence);
     }
 
     #[test]

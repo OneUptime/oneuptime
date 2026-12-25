@@ -6,6 +6,7 @@
 //! row does (`buildSecurityEventDbRow`).
 
 use chrono::Utc;
+use ou_db_ch::insert_refusals::of_kept_rows;
 use ou_db_ch::{ClickHouseClient, ClickHouseInsertSettings};
 use ou_db_pg::Slug;
 use ou_model_hooks::resource_feeds::write_discovered_line_in;
@@ -249,23 +250,28 @@ async fn insert_security_event_rows_with_settings(
             body.push_str(&row.to_string());
             body.push('\n');
         }
-        let result = match settings {
-            Some(settings) => {
-                clickhouse
-                    .insert_json_each_row_bytes_with_settings(
-                        "SecurityEventItemV1",
-                        body.as_bytes(),
-                        settings,
-                    )
-                    .await
+        // Each scan reads what it did not store again.
+        let stored = of_kept_rows(async {
+            match settings {
+                Some(settings) => {
+                    clickhouse
+                        .insert_json_each_row_bytes_with_settings(
+                            "SecurityEventItemV1",
+                            body.as_bytes(),
+                            settings,
+                        )
+                        .await
+                }
+                None => {
+                    clickhouse
+                        .insert_json_each_row_bytes("SecurityEventItemV1", body.as_bytes())
+                        .await
+                }
             }
-            None => {
-                clickhouse
-                    .insert_json_each_row_bytes("SecurityEventItemV1", body.as_bytes())
-                    .await
-            }
-        };
-        result.map_err(|e| format!("The security events could not be stored: {e}"))?;
+        });
+        stored
+            .await
+            .map_err(|e| format!("The security events could not be stored: {e}"))?;
     }
     Ok(())
 }

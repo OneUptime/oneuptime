@@ -6,9 +6,12 @@
 //! the table goes through. In a database and under a Valkey key of this
 //! test's own, taken out after.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::http::{StatusCode, Uri};
+use axum::Router;
 use chrono::Utc;
 use ou_admin::clickhouse_insert_refusals::{install_with_key, read_insert_refusals};
 use ou_admin::health_findings::{InstallationHealthReport, PgInstallationHealthFindings};
@@ -16,7 +19,9 @@ use ou_admin::status_health::InstallationHealthLevel;
 use ou_cache::{CacheBackend, ValkeyCacheBackend};
 use ou_config::setup::InstallKind;
 use ou_db_ch::insert_refusals::refusal_code;
-use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
+use ou_db_ch::{ClickHouseClient, ClickHouseConfig, InsertCompression};
+use parking_lot::Mutex;
+use tokio::net::TcpListener;
 use uuid::Uuid;
 
 use crate::support::TestResult;
@@ -266,4 +271,140 @@ async fn an_insert_with_a_password_clickhouse_does_not_take_is_said_with_how_to_
     let ran = run.await;
     valkey.delete(&key).await?;
     ran
+}
+
+/// A ClickHouse whose disk is full until it is said to have room again.
+struct FillingDisk {
+    url: String,
+    is_full: Arc<AtomicBool>,
+    /// The rows it took.
+    taken: Arc<Mutex<Vec<String>>>,
+}
+
+async fn clickhouse_with_a_full_disk() -> std::io::Result<FillingDisk> {
+    let is_full = Arc::new(AtomicBool::new(true));
+    let taken: Arc<Mutex<Vec<String>>> = Arc::default();
+    let answer = {
+        let (is_full, taken) = (Arc::clone(&is_full), Arc::clone(&taken));
+        move |uri: Uri, rows: String| async move {
+            if uri.path() == "/ping" {
+                return (StatusCode::OK, "Ok.\n");
+            }
+            if is_full.load(Ordering::SeqCst) {
+                let refused = "Code: 243. DB::Exception: Cannot reserve 1.00 MiB, not enough space. (NOT_ENOUGH_SPACE)";
+                return (StatusCode::INTERNAL_SERVER_ERROR, refused);
+            }
+            taken.lock().extend(rows.lines().map(str::to_string));
+            (StatusCode::OK, "")
+        }
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, Router::new().fallback(answer)).await;
+    });
+    Ok(FillingDisk {
+        url,
+        is_full,
+        taken,
+    })
+}
+
+/// The refused inserts Health names: each one's id and sentence.
+type Said = Vec<(String, String)>;
+
+fn names(said: &Said, id: &str) -> bool {
+    said.iter().any(|(named, _)| named == id)
+}
+
+/// What Health says of refused inserts, read again and again until `is_done` holds of it: every
+/// reading.
+async fn said_until(
+    health: &PgInstallationHealthFindings,
+    is_done: impl Fn(&Said) -> bool,
+) -> Result<Vec<Said>, String> {
+    let mut readings: Vec<Said> = Vec::new();
+    for _ in 0..100 {
+        let found = health.evaluate_detailed().await.findings.into_iter();
+        let said: Said = found
+            .filter(|finding| finding.id.starts_with("clickhouse-inserts-refused"))
+            .map(|finding| (finding.id, finding.sentence))
+            .collect();
+        let is_done = is_done(&said);
+        readings.push(said);
+        if is_done {
+            return Ok(readings);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Err(format!("still said: {:?}", readings.last()))
+}
+
+/// #17334: while ClickHouse refuses them, the rows the server keeps are said to be kept, and
+/// since when. Only rows there is no more room for are said not to be saved, and nothing is said
+/// once ClickHouse has taken the others.
+#[tokio::test]
+async fn rows_that_are_kept_while_clickhouse_refuses_them_are_never_said_to_be_lost() -> TestResult
+{
+    const LOST: &str = "clickhouse-inserts-refused-243";
+    const KEPT: &str = "clickhouse-inserts-refused-243-kept";
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some(valkey_url) = ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)? else {
+        return Ok(());
+    };
+    // The one Health reads the rest of its ClickHouse checks from.
+    let Some(readable) = client_on("default")? else {
+        return Ok(());
+    };
+    let valkey = Arc::new(ValkeyCacheBackend::connect(&valkey_url).await?);
+    let key = format!(
+        "ou-admin-test:{}:clickhouse-insert-refusals",
+        Uuid::new_v4()
+    );
+    install_with_key(Arc::clone(&valkey), &key);
+    let health = PgInstallationHealthFindings::new(pool)
+        .with_install_kind(InstallKind::Kubernetes)
+        .with_clickhouse(Arc::new(readable))
+        .with_cache(Arc::clone(&valkey) as Arc<dyn CacheBackend>)
+        .with_insert_refusals_key(&key);
+    let clickhouse = clickhouse_with_a_full_disk().await?;
+    let mut config = ClickHouseConfig::new(clickhouse.url.clone());
+    config.insert_compression = InsertCompression::None;
+    let client = ClickHouseClient::new(config)?.writing_behind();
+    let began = Utc::now();
+    client
+        .insert_behind("MonitorLogV4", b"{\"check\":1}\n".to_vec())
+        .await?;
+    let readings = said_until(&health, |said| names(said, KEPT)).await?;
+    assert!(
+        !readings.iter().any(|said| names(said, LOST)),
+        "{readings:?}"
+    );
+    let kept = read_insert_refusals(&valkey, &key, Utc::now()).await?;
+    let since = kept.first().and_then(|refusal| refusal.kept_since);
+    assert!(since.is_some_and(|since| since >= began), "{kept:?}");
+    let said = readings.last().and_then(|said| said.first());
+    let (_, sentence) = said.ok_or("a finding")?;
+    assert!(
+        sentence.starts_with("ClickHouse refused inserts into Monitor Log: NOT_ENOUGH_SPACE,")
+            && sentence.contains("OneUptime has kept that telemetry since "),
+        "{sentence}"
+    );
+
+    // More than there is room for: these rows are lost, and the others still wait.
+    let too_many = vec![b'1'; 64 * 1024 * 1024];
+    client.insert_behind("MonitorLogV4", too_many).await?;
+    let readings = said_until(&health, |said| names(said, LOST)).await?;
+    let said = readings.last().ok_or("a reading")?;
+    assert!(names(said, KEPT), "{said:?}");
+
+    // The disk has room again: what waited is written, and nothing is said.
+    clickhouse.is_full.store(false, Ordering::SeqCst);
+    tokio::time::timeout(Duration::from_secs(20), client.finish_behind()).await?;
+    said_until(&health, Vec::is_empty).await?;
+    assert_eq!(*clickhouse.taken.lock(), ["{\"check\":1}"]);
+    valkey.delete(&key).await?;
+    Ok(())
 }

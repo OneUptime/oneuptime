@@ -6,6 +6,7 @@
 
 use crate::security_event_rows::time_ordered_id;
 use chrono::{DateTime, Utc};
+use ou_db_ch::insert_refusals::of_kept_rows;
 use ou_db_ch::{
     format_clickhouse_datetime, format_clickhouse_datetime64, ChParamType, ClickHouseClient,
     QuerySettings, Statement,
@@ -89,7 +90,9 @@ pub async fn insert_indicator_rows(ch: &ClickHouseClient, rows: &[Value]) -> Res
             body.push_str(&row.to_string());
             body.push('\n');
         }
-        ch.insert_json_each_row_bytes(INDICATOR_TABLE, body.as_bytes())
+        // The next poll reads the feed again from where the last one stored did.
+        let written = ch.insert_json_each_row_bytes(INDICATOR_TABLE, body.as_bytes());
+        of_kept_rows(written)
             .await
             .map_err(|error| format!("Threat intel indicators could not be written: {error}"))?;
     }

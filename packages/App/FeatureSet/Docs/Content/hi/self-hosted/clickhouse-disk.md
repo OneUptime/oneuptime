@@ -105,7 +105,7 @@ OneUptime जिन ClickHouse टेबल में टेलीमेट्�
 
 | निष्कर्ष | इसका मतलब |
 | --- | --- |
-| **ClickHouse ने इंसर्ट अस्वीकार किए** | पिछले 10 मिनट में ClickHouse ने टेलीमेट्री अस्वीकार की, और बताता है क्यों: `NOT_ENOUGH_SPACE` (भरी हुई डिस्क), `TABLE_IS_READ_ONLY`, `KEEPER_EXCEPTION` या `NO_ZOOKEEPER` (Keeper), `AUTHENTICATION_FAILED` (वह अब OneUptime का ClickHouse पासवर्ड नहीं लेता)। वह टेलीमेट्री सहेजी नहीं गई। |
+| **ClickHouse ने इंसर्ट अस्वीकार किए** | पिछले 10 मिनट में ClickHouse ने टेलीमेट्री अस्वीकार की, और बताता है क्यों: `NOT_ENOUGH_SPACE` (भरी हुई डिस्क), `TABLE_IS_READ_ONLY`, `KEEPER_EXCEPTION` या `NO_ZOOKEEPER` (Keeper), `AUTHENTICATION_FAILED` (वह अब OneUptime का ClickHouse पासवर्ड नहीं लेता)। यह भी बताता है कि OneUptime ने वह टेलीमेट्री अपने पास रखी है और ClickHouse के स्वीकार करते ही उसे सहेज देगा, या वह सहेजी नहीं गई। |
 | **ClickHouse की केवल-पढ़ने योग्य टेबल** | वे टेबल, नाम से, जिन्हें ClickHouse केवल-पढ़ने योग्य रखता है। |
 | **ClickHouse Keeper** | ClickHouse, Keeper तक नहीं पहुँच सकता। |
 | **ClickHouse डिस्ट्रिब्यूटेड इंसर्ट** | वह टेलीमेट्री, टेबल के साथ, जिसे ClickHouse अपने शार्ड के लिए रखता है और आगे नहीं भेज सका। |

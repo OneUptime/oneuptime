@@ -100,7 +100,7 @@ OneUptime conta i worker in PostgreSQL, dove ognuno segnala ogni 30 secondi che 
 
 ### Quando un job pianificato si ferma o continua a fallire
 
-OneUptime esegue circa 240 job pianificati su queste code: escalation di reperibilità, controlli di heartbeat, conservazione dei dati, rinnovo dei certificati e, nell'Enterprise Edition, backup. Ogni esecuzione registra in Valkey o, senza, in PostgreSQL quando è iniziata, quanto è durata e come è finita, che tu invii o meno da qualche parte la telemetria di OneUptime stesso. **Admin Dashboard > Integrità di OneUptime > Job pianificati** elenca ogni job, in ogni edizione, con la sua pianificazione, la sua ultima esecuzione, come è finita e quante esecuzioni di fila sono fallite.
+OneUptime esegue circa 240 job pianificati su queste code: escalation di reperibilità, controlli di heartbeat, conservazione dei dati, rinnovo dei certificati e, nell'Enterprise Edition, backup. Ogni esecuzione registra in PostgreSQL quando è iniziata, quanto è durata e come è finita, che tu invii o meno da qualche parte la telemetria di OneUptime stesso. **Admin Dashboard > Integrità di OneUptime > Job pianificati** elenca ogni job, in ogni edizione, con la sua pianificazione, la sua ultima esecuzione, come è finita e quante esecuzioni di fila sono fallite.
 
 La parte alta di **Integrità di OneUptime**, `npm run doctor` e `HelmChart/Public/diagnose.sh` nominano:
 

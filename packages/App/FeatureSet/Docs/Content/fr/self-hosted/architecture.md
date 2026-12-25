@@ -100,7 +100,7 @@ OneUptime compte les workers dans PostgreSQL, où chacun signale toutes les 30 s
 
 ### Quand une tâche planifiée s'arrête ou échoue sans cesse
 
-OneUptime exécute quelque 240 tâches planifiées sur ces files : escalades d'astreinte, vérifications de heartbeat, rétention, renouvellement des certificats et, sur l'édition Enterprise, sauvegardes. Chaque exécution enregistre dans Valkey ou, sans lui, dans PostgreSQL quand elle a commencé, combien de temps elle a duré et comment elle s'est terminée, que vous envoyiez ou non la propre télémétrie de OneUptime quelque part. **Admin Dashboard > Santé OneUptime > Tâches planifiées** liste chaque tâche, sur chaque édition, avec sa planification, sa dernière exécution, la façon dont elle s'est terminée, et combien d'exécutions d'affilée ont échoué.
+OneUptime exécute quelque 240 tâches planifiées sur ces files : escalades d'astreinte, vérifications de heartbeat, rétention, renouvellement des certificats et, sur l'édition Enterprise, sauvegardes. Chaque exécution enregistre dans PostgreSQL quand elle a commencé, combien de temps elle a duré et comment elle s'est terminée, que vous envoyiez ou non la propre télémétrie de OneUptime quelque part. **Admin Dashboard > Santé OneUptime > Tâches planifiées** liste chaque tâche, sur chaque édition, avec sa planification, sa dernière exécution, la façon dont elle s'est terminée, et combien d'exécutions d'affilée ont échoué.
 
 Le haut de **Santé OneUptime**, `npm run doctor` et `HelmChart/Public/diagnose.sh` nomment :
 

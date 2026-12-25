@@ -19,6 +19,7 @@ use crate::executors::support::ExecutorDeps;
 use crate::queues::QueueName;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_db_ch::insert_refusals::of_kept_rows;
 use ou_db_ch::{
     format_clickhouse_datetime, ChParamType, ClickHouseClient, ClickHouseError, QuerySettings,
     Statement,
@@ -75,11 +76,15 @@ impl WorkerJobHandler for AuditLogWriteConsumer {
                 "AuditLogWrite: ClickHouse client is not configured".to_string(),
             ));
         };
-        store_audit_log_entries(clickhouse, &ctx.payload, ctx.attempt)
-            .await
-            .map_err(|err| {
-                HandlerError::Failed(format!("AuditLogWrite: ClickHouse insert failed: {err}"))
-            })
+        of_kept_rows(store_audit_log_entries(
+            clickhouse,
+            &ctx.payload,
+            ctx.attempt,
+        ))
+        .await
+        .map_err(|err| {
+            HandlerError::Failed(format!("AuditLogWrite: ClickHouse insert failed: {err}"))
+        })
     }
 }
 

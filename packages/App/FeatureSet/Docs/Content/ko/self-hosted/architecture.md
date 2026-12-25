@@ -100,7 +100,7 @@ OneUptime은 워커 수를 PostgreSQL에서 셉니다. 각 워커는 큐의 작�
 
 ### 예약 작업이 멈추거나 계속 실패할 때
 
-OneUptime은 이 큐에서 240개 정도의 예약 작업을 실행합니다. 온콜 에스컬레이션, 하트비트 검사, 보존, 인증서 갱신, 그리고 Enterprise Edition에서는 백업입니다. OneUptime 자체 텔레메트리를 어딘가로 보내든 보내지 않든, 각 실행은 언제 시작했는지, 얼마나 걸렸는지, 어떻게 끝났는지를 Valkey에, Valkey가 없으면 PostgreSQL에 기록합니다. 모든 에디션에서 **Admin Dashboard > OneUptime 상태 > 예약 작업**에 모든 작업이 일정, 마지막 실행, 그 실행이 어떻게 끝났는지, 몇 번 연속으로 실패했는지와 함께 나열됩니다.
+OneUptime은 이 큐에서 240개 정도의 예약 작업을 실행합니다. 온콜 에스컬레이션, 하트비트 검사, 보존, 인증서 갱신, 그리고 Enterprise Edition에서는 백업입니다. OneUptime 자체 텔레메트리를 어딘가로 보내든 보내지 않든, 각 실행은 언제 시작했는지, 얼마나 걸렸는지, 어떻게 끝났는지를 PostgreSQL에 기록합니다. 모든 에디션에서 **Admin Dashboard > OneUptime 상태 > 예약 작업**에 모든 작업이 일정, 마지막 실행, 그 실행이 어떻게 끝났는지, 몇 번 연속으로 실패했는지와 함께 나열됩니다.
 
 **OneUptime 상태** 맨 위, `npm run doctor`, `HelmChart/Public/diagnose.sh`는 다음을 알려 줍니다:
 

@@ -100,7 +100,7 @@ O OneUptime conta os workers no PostgreSQL, onde cada um informa a cada 30 segun
 
 ### Quando uma tarefa agendada para ou continua falhando
 
-O OneUptime roda umas 240 tarefas agendadas nessas filas: os escalonamentos de plantão, as verificações de heartbeat, a retenção, a renovação de certificados e, na Enterprise Edition, os backups. Cada execução registra no Valkey ou, sem ele, no PostgreSQL quando começou, quanto tempo levou e como terminou, quer você envie ou não a telemetria do próprio OneUptime para algum lugar. **Admin Dashboard > Integridade do OneUptime > Tarefas agendadas** lista cada tarefa, em todas as edições, com o agendamento dela, a última execução, como ela terminou e quantas execuções seguidas falharam.
+O OneUptime roda umas 240 tarefas agendadas nessas filas: os escalonamentos de plantão, as verificações de heartbeat, a retenção, a renovação de certificados e, na Enterprise Edition, os backups. Cada execução registra no PostgreSQL quando começou, quanto tempo levou e como terminou, quer você envie ou não a telemetria do próprio OneUptime para algum lugar. **Admin Dashboard > Integridade do OneUptime > Tarefas agendadas** lista cada tarefa, em todas as edições, com o agendamento dela, a última execução, como ela terminou e quantas execuções seguidas falharam.
 
 O topo da **Integridade do OneUptime**, o `npm run doctor` e o `HelmChart/Public/diagnose.sh` nomeiam:
 
