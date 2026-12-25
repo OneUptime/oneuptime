@@ -15,6 +15,7 @@ use clap::Args;
 
 use crate::clickhouse::{export, is_name, native_backup, native_backup_stays_message, ClickHouse};
 use crate::console::Console;
+use crate::doctor::in_container_fallback::APP_SERVICE;
 use crate::dumps::{
     clickhouse_folder, day_of_month, dump_name, have_room, newest_first, prune, reserve_bytes,
     stamp_of,
@@ -175,7 +176,13 @@ async fn backup(
     let refused = have_room(context.runner, folder, reserve, estimate).err();
     let mut status = 0;
     if refused.is_none() {
-        let dumped = context.runner.run(&tools.dump(&target, folder, &partial));
+        let is_running = install
+            .running_services(context.runner)
+            .iter()
+            .any(|service| service == APP_SERVICE);
+        let dumped = context
+            .runner
+            .run(&tools.dump(&target, folder, &partial, is_running));
         console.relay(&dumped.stderr);
         status = dumped.code();
     }
