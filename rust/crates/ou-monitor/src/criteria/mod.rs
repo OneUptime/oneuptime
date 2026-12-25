@@ -53,6 +53,7 @@ use crate::receiving_coverage::{ReceivingCoverage, ReceivingSilence};
 use crate::record_text::REQUEST_BODY_TEXT;
 use chrono::{DateTime, Utc};
 use ou_markdown::escape::{FeedMarkdown, MarkdownArg, MarkdownText};
+use ou_network_events::snmp_trap::noted_trap_interface;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
@@ -1251,12 +1252,11 @@ fn rich_non_request_context(
             {
                 details.push(detail("- SNMP Trap OID: ", trap_oid));
             }
-            if let Some(trap_iface) = response
-                .pointer("/snmpTrapResponse/interfaceName")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-            {
-                details.push(detail("- Trap Interface: ", trap_iface));
+            if let Some(trap) = response.get("snmpTrapResponse") {
+                let interface = noted_trap_interface(trap);
+                if !interface.is_empty() {
+                    details.push(detail("- Trap Interface: ", &interface));
+                }
             }
             joined([
                 section("**Network Device Context**\n", &details),
