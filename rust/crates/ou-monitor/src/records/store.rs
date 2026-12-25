@@ -1,3 +1,4 @@
+use super::data_alerts::DataAlertToOpen;
 use super::series_pass::{after_recoveries, fingerprint_of_a_series, About, AfterRecoveries};
 use super::series_rollup::{new_rollup_fingerprint, resolved_root_cause};
 use super::*;
@@ -726,6 +727,17 @@ impl MonitorRecords {
                 .await?;
             data.insert(relation.to_string(), json!(usable));
         }
+        // What a data monitor's alert is about: its owners own the alert too, and when somebody
+        // was paged for what it is built from, it starts acknowledged.
+        let data_alert = if kind == RecordKind::Alert {
+            let pages = !items(data.get("onCallDutyPolicies")).is_empty();
+            self.data_alert_to_open(opening, series_labels, pages).await
+        } else {
+            DataAlertToOpen::default()
+        };
+        if let Some(state) = &data_alert.starts_in {
+            data.insert(kind.current_state_column().to_string(), json!(state));
+        }
         // What a part of an OpenStack cloud takes with it, and whose that is
         // (`OpenStackAlertContext.describeSeries`), and what the rules on the projects and domains
         // it reaches add (`OpenStackScopedRules`): their labels beside the criteria's, now, so a
@@ -815,6 +827,7 @@ impl MonitorRecords {
             &extra_owner_teams,
             (&open_stack_rules, open_stack_notices),
         );
+        let misc = data_alert.hand_over(misc);
         let is_absence_check = opening.check.get("onlyCheckForIncomingRequestReceivedAt")
             == Some(&Value::Bool(true))
             || opening.check.get("onlyCheckRequestReceivedAt") == Some(&Value::Bool(true))
@@ -834,7 +847,8 @@ impl MonitorRecords {
             .get("_id")
             .and_then(Value::as_str)
             .and_then(|id| Uuid::parse_str(id).ok());
-        if let Some(record_id) = id {
+        // One that starts acknowledged pages nobody.
+        if let Some(record_id) = id.filter(|_| data_alert.starts_in.is_none()) {
             if let Err(err) = self
                 .schedule_on_call_policies_if_unstarted(kind, project_id, record_id)
                 .await

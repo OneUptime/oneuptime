@@ -152,14 +152,30 @@ impl PgMonitorEvaluator {
                 RecordKind::Incident => pass.open_incidents,
                 RecordKind::Alert => pass.open_alerts,
             };
-            let records = self.records.records_to_open(
-                one.kind,
-                one.criteria,
-                open,
-                pass.suppression,
-                &one.series,
-                own_records,
-            );
+            let to_open_for = |series| {
+                self.records.records_to_open(
+                    one.kind,
+                    one.criteria,
+                    open,
+                    pass.suppression,
+                    series,
+                    own_records,
+                )
+            };
+            let mut records = to_open_for(&one.series);
+            // Of tables that are late together, the ones the others are built from come first: the
+            // alerts on the others are then their consequences.
+            if one.kind == RecordKind::Alert && records.len() > 1 {
+                let monitor = judged.monitor;
+                let in_order = self.records.in_order_of_lineage(
+                    monitor.project_id,
+                    &monitor.steps,
+                    &one.series,
+                );
+                if let Some(series) = in_order.await {
+                    records = to_open_for(&series);
+                }
+            }
             if !records.is_empty() {
                 planned.push((one, records));
             }
