@@ -378,6 +378,7 @@ async fn a_field_is_an_attribute_unless_the_pages_offer_the_column() -> TestResu
             json!({ "events": "sale", "links": "shop", "sessionId": "c-4711", "traceState": "on" }),
             json!({ "name": "pay", "kind": "SPAN_KIND_SERVER", "statusCode": 2,
                 "parentSpanId": "s-0", "isRootSpan": true, "isEntrySpan": true,
+                "hasException": true,
                 "sessionId": "replay-1" }),
         ),
         (
@@ -439,6 +440,7 @@ async fn a_field_is_an_attribute_unless_the_pages_offer_the_column() -> TestResu
                 ("statusCode", "2"),
                 ("isRootSpan", "true"),
                 ("isEntrySpan", "true"),
+                ("hasException", "true"),
             ],
         ),
         (
@@ -474,11 +476,12 @@ async fn a_field_is_an_attribute_unless_the_pages_offer_the_column() -> TestResu
             let asked = json!({ "facetKeys": [field] });
             let (status, answer) = ask(&router, facets, &asked).await?;
             assert_eq!(status, StatusCode::OK, "{facets} {field}: {answer}");
-            assert_eq!(
-                answer["facets"][field],
-                json!([{ "value": value, "count": 2 }]),
-                "{facets} {field}"
-            );
+            let mut counts = json!([{ "value": value, "count": 2 }]);
+            if ["isRootSpan", "isEntrySpan", "hasException"].contains(field) {
+                // Those without it are counted too.
+                counts = json!([counts[0], { "value": "false", "count": 0 }]);
+            }
+            assert_eq!(answer["facets"][field], counts, "{facets} {field}");
             if analytics.is_empty() {
                 continue;
             }

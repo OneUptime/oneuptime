@@ -60,8 +60,8 @@ pub use query::{
     is_json_column, is_map_column, is_text_column, rows_with_attribute, to_attribute_operator,
     unwrap_wire_scalar, validate_and_canonicalize_timezone, wire_value_to_f64,
     wire_value_to_string, AggregateRequest, AggregationInterval, AggregationType, CompiledQuery,
-    CountRequest, FindRequest, SortOrder, StatementGenerator, TopKConfig, TopKRankBy,
-    BOUND_WATCHLIST_OP_TYPE, EXCEPTION_SCOPE_DEFAULT_LOOKBACK_DAYS,
+    CountRequest, ExceptionSpanScope, FindRequest, SortOrder, StatementGenerator, TopKConfig,
+    TopKRankBy, BOUND_WATCHLIST_OP_TYPE, EXCEPTION_SCOPE_DEFAULT_LOOKBACK_DAYS,
     EXCEPTION_SCOPE_MAX_OCCURRENCES, EXCEPTION_SCOPE_TIME_SLACK_MINUTES,
     MAX_GROUP_BY_ATTRIBUTE_KEYS, MAX_TOP_K_GROUPS, QUERY_OR_GROUPS_KEY,
 };

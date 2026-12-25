@@ -67,9 +67,10 @@ pub(super) use axum::routing::{get, post};
 pub(super) use axum::{Json, Router};
 pub(super) use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 pub(super) use ou_db_ch::{
-    all_mutable_metric_names, any_kept_out_of_plan, append_attribute_filters, escape_ilike_pattern,
-    format_clickhouse_datetime, format_clickhouse_datetime64, is_mutable_metric_name,
-    parse_datetime_value, rows_with_attribute, validate_and_canonicalize_timezone, ChParamType,
+    all_mutable_metric_names, any_kept_out_of_plan, append_attribute_filters,
+    append_attribute_operator_filter, escape_ilike_pattern, format_clickhouse_datetime,
+    format_clickhouse_datetime64, is_mutable_metric_name, parse_datetime_value,
+    rows_with_attribute, validate_and_canonicalize_timezone, ChParamType, ExceptionSpanScope,
     FindRequest, ParamOptions, QuerySettings, SortOrder, Statement, StatementGenerator,
     MAX_WILDCARD_PATTERNS,
 };
@@ -91,8 +92,8 @@ pub(super) struct SignalSpec {
     pub(super) ts_col: &'static str,
     pub(super) resource_col: &'static str,
     pub(super) has_retention: bool,
-    /// The columns a facet or a chart may name, as Node's services list them. Any other name is
-    /// that of an attribute, though the table may have a column called so too.
+    /// The columns a facet or a chart may name. Any other name is that of an attribute, though
+    /// the table may have a column called so too.
     pub(super) dimensions: &'static [&'static str],
 }
 
@@ -118,6 +119,7 @@ pub(super) const SIG_TRACE: SignalSpec = SignalSpec {
         "statusCode",
         "isRootSpan",
         "isEntrySpan",
+        "hasException",
     ],
 };
 pub(super) const SIG_METRIC: SignalSpec = SignalSpec {
@@ -1159,6 +1161,35 @@ pub(super) fn append_common_where(
     if let Some(attrs) = req.body.get("attributes").and_then(Value::as_object) {
         append_attribute_filters(stmt, attrs, validate_attribute_key)?;
     }
+    if sig.table == SIG_TRACE.table {
+        append_exception_span_scope(stmt, req)?;
+    }
+    Ok(())
+}
+
+/// Keeps the spans that the exception of the request was recorded in, by the filter of the list
+/// of spans that is beside the chart. A request that names no exception properly is refused: it
+/// would count every span under the exception's heading.
+fn append_exception_span_scope(
+    stmt: &mut Statement,
+    req: &ScopedSignalRequest,
+) -> Result<(), AnalyticsApiError> {
+    let Some(asked) = req.body.get("exceptionScope").filter(|v| !v.is_null()) else {
+        return Ok(());
+    };
+    let of_a_service = |scope: &ExceptionSpanScope| {
+        let id = scope.primary_entity_id();
+        id.is_none_or(|id| Uuid::parse_str(id).is_ok())
+    };
+    let scope = ExceptionSpanScope::read(asked)
+        .filter(of_a_service)
+        .ok_or_else(|| {
+            AnalyticsApiError::BadData(
+                "exceptionScope must have a fingerprint and, optionally, a primaryEntityId UUID."
+                    .into(),
+            )
+        })?;
+    scope.append_to(stmt, None, &req.project_id, req.start, req.end);
     Ok(())
 }
 
@@ -1250,17 +1281,12 @@ pub(super) fn append_trace_filters(
             },
         );
     }
-    if let Some(searches) =
-        extract_opt_string_vec(body, "spanNameSearches").filter(|v| !v.is_empty())
-    {
-        stmt.push_sql(" AND (");
-        for (idx, term) in searches.iter().take(10).enumerate() {
-            if idx > 0 {
-                stmt.push_sql(" OR ");
-            }
-            append_ilike_with_hashed(stmt, "name", term, hashed);
-        }
-        stmt.push_sql(")");
+    // A name holds each of these texts. They are searched as they were typed, spaces and all, as
+    // the list of spans searches them.
+    let searches = extract_opt_string_vec(body, "spanNameSearches").unwrap_or_default();
+    for text in searches.iter().take(10).filter(|s| !s.trim().is_empty()) {
+        stmt.push_sql(" AND ");
+        append_ilike_with_hashed(stmt, "name", text, hashed);
     }
     if let Some(s) = body
         .get("nameSearchText")
@@ -1275,8 +1301,7 @@ pub(super) fn append_trace_filters(
     if let Some(s) = body
         .get("statusMessageSearchText")
         .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.trim().is_empty())
     {
         stmt.push_sql(" AND ");
         append_ilike_with_hashed(stmt, "statusMessage", s, hashed);
@@ -1345,16 +1370,16 @@ pub(super) fn append_trace_filters(
         stmt.push_sql(" AND durationUnixNano >= ");
         stmt.push_param(ChParamType::Int64, min_ns.to_string());
     }
+    // What a saved view may still hold: the same as a `Search` among the attributes.
     if let Some(searches) = body.get("attributeSearches").and_then(Value::as_object) {
-        for (k, v) in searches {
-            let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+        for (key, text) in searches {
+            if text.as_str().is_none_or(|text| text.trim().is_empty()) {
                 continue;
-            };
-            validate_attribute_key(k)?;
-            stmt.push_sql(" AND ");
-            stmt.append(&rows_with_attribute(k));
-            stmt.push_sql(" AND ");
-            append_attr_ilike_with_hashed(stmt, k, s, hashed);
+            }
+            validate_attribute_key(key)?;
+            let search = json!({ "_type": "Search", "value": text });
+            let bound = hashed.map(|ctx| ctx.bind_serialized_value(&search));
+            append_attribute_operator_filter(stmt, key, bound.as_ref().unwrap_or(&search))?;
         }
     }
     Ok(())

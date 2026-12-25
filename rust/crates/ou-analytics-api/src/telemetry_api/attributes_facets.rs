@@ -109,6 +109,27 @@ pub(super) fn build_default_facet_keys(prefix: &[&str], suffix: &[&str]) -> Vec<
 /// Maximum facet keys accepted in one parallel `/telemetry/*/facets` request.
 const MAX_FACET_KEYS_PER_REQUEST: usize = 64;
 
+/// The span types, which the pages offer as one choice: root spans, entry spans or all.
+const SPAN_TYPES: [&str; 2] = ["isRootSpan", "isEntrySpan"];
+
+/// Whether `key` is a facet of the spans with something and those without it.
+fn is_span_flag(sig: SignalSpec, key: &str) -> bool {
+    sig.table == SIG_TRACE.table && (key == "hasException" || SPAN_TYPES.contains(&key))
+}
+
+/// The spans with a flag and those without it, each counted also when there is none.
+fn flag_values(counted: &[Value]) -> Vec<Value> {
+    ["true", "false"]
+        .into_iter()
+        .map(|flag| {
+            let found = counted.iter().find(|value| value["value"] == flag);
+            found
+                .cloned()
+                .unwrap_or_else(|| json!({ "value": flag, "count": 0 }))
+        })
+        .collect()
+}
+
 pub(super) async fn run_signal_facets(
     state: Arc<AnalyticsApiState>,
     headers: RequestCaller,
@@ -165,6 +186,12 @@ pub(super) async fn run_signal_facets(
         None => HashMap::new(),
     };
 
+    // How many spans each type has does not depend on the type that is chosen: the page shows the
+    // three numbers side by side.
+    let mut of_every_type = req.body.clone();
+    of_every_type.remove("rootOnly");
+    of_every_type.remove("entryOnly");
+
     let metric_names = extract_opt_string_vec(&req.body, "metricNames").unwrap_or_default();
     let use_mutable_metrics =
         sig.table == SIG_METRIC.table && all_mutable_metric_names(&metric_names);
@@ -179,6 +206,7 @@ pub(super) async fn run_signal_facets(
             continue;
         }
         let is_column = !is_resource && sig.dimensions.contains(&norm_key);
+        let is_flag = is_span_flag(sig, norm_key);
         if !is_resource && !is_column {
             validate_attribute_key(norm_key)?;
         }
@@ -252,7 +280,12 @@ pub(super) async fn run_signal_facets(
             } else if norm_key == "primaryEntityId" {
                 append_primary_entity_type_is_service(&mut stmt, false);
             }
-            append_signal_filters(&mut stmt, sig, &req.body, req.hashed_addresses.as_ref())?;
+            let filters = if is_flag && SPAN_TYPES.contains(&norm_key) {
+                &of_every_type
+            } else {
+                &req.body
+            };
+            append_signal_filters(&mut stmt, sig, filters, req.hashed_addresses.as_ref())?;
             append_originals_only(&mut stmt, sig);
             if !is_resource && !is_column {
                 stmt.push_sql(" AND ");
@@ -264,7 +297,7 @@ pub(super) async fn run_signal_facets(
             // Searched already, by what people call them.
             stmt.push_sql(" AND primaryEntityId IN ");
             stmt.push_text_array_param(&ids_of(resources), ParamOptions::plain());
-        } else if let Some(search) = search_in(raw_key) {
+        } else if let Some(search) = search_in(raw_key).filter(|_| !is_flag) {
             if is_resource {
                 let pat = format!("%{}%", escape_ilike_pattern(search));
                 stmt.push_sql(" AND toString(primaryEntityId) ILIKE ");
@@ -292,8 +325,10 @@ pub(super) async fn run_signal_facets(
             }
         }
 
+        // A flag is not a list to cut short: one of its two counts would read 0.
+        let values = if is_flag { limit.max(2) } else { limit };
         stmt.push_sql(&format!(
-            " GROUP BY value HAVING value != '' ORDER BY count DESC LIMIT {limit}"
+            " GROUP BY value HAVING value != '' ORDER BY count DESC LIMIT {values}"
         ));
         compiled_queries.push((raw_key.clone(), stmt));
     }
@@ -348,6 +383,7 @@ pub(super) async fn run_signal_facets(
         let counted = results_by_key.remove(key).unwrap_or_default();
         let values = match listed.remove(key) {
             Some(resources) => with_counts(resources, &counted),
+            None if is_span_flag(sig, key) && !timed_out.contains(key) => flag_values(&counted),
             None => counted,
         };
         facets.insert(key.clone(), Value::Array(values));
