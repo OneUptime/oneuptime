@@ -6,19 +6,15 @@
 use super::connection::Connection;
 use super::SecurityConnections;
 use crate::security_case_ingest::{record_detections, SecurityDetectionSignal};
-use crate::security_entity_risk::recorder::{EntityRisk, RiskFinding};
+use crate::security_entity_risk::recorder::EntityRisk;
 use crate::security_signals::imported_alerts::{
-    case_minimum_severity, imported_alert_risk, imported_alert_risk_entities,
-    imported_alert_signal, is_at_least_severity, AlertSource, IMPORTED_ALERTS_PER_POLL_LIMIT,
-    IMPORTED_ALERT_CLASS_UIDS,
+    case_minimum_severity, imported_alert_risk, imported_alert_signal, is_at_least_severity,
+    risk_of_alerts, AlertSource, IMPORTED_ALERTS_PER_POLL_LIMIT, IMPORTED_ALERT_CLASS_UIDS,
 };
-use crate::security_signals::ocsf_severity_id;
 use ou_security::normalized_event::NormalizedEvent;
 use ou_security_connectors::ConnectorDefinition;
 use serde_json::Value;
 
-/// The most findings one batch adds risk from, the most severe first (`IMPORTED_ALERT_RISK_LIMIT`).
-const RISK_LIMIT: usize = 200;
 /// The findings that add risk: every finding a connected product reports - vulnerability (2002),
 /// compliance (2003), detection (2004), incident (2005) (`SecurityEntityRiskFindings`'
 /// `IMPORTED_ALERT_CLASS_UIDS`).
@@ -69,8 +65,8 @@ pub async fn record_alerts(
 
 /// Every finding of `events`, at any severity, adds to the risk of the user, host and workload it
 /// names (`recordRisk`, `riskFindingsForImportedAlerts`): the product judged it, and one below the
-/// connection's Open Cases From still says something about who it names. The most severe first,
-/// at most [`RISK_LIMIT`]. Never fails: what cannot be recorded is logged.
+/// connection's Open Cases From still says something about who it names. Never fails: what cannot
+/// be recorded is logged.
 pub async fn record_risk(
     runs: &SecurityConnections,
     connection: &Connection,
@@ -87,27 +83,13 @@ pub async fn record_risk(
         },
         product_name: definition.product_name,
     };
-    let mut findings: Vec<&NormalizedEvent> = events
+    let findings: Vec<&NormalizedEvent> = events
         .iter()
         .filter(|event| RISK_CLASS_UIDS.contains(&event.class_uid))
         .collect();
-    findings.sort_by_key(|event| {
-        std::cmp::Reverse(ocsf_severity_id(&event.severity_name).unwrap_or(0))
+    let findings = risk_of_alerts(source.project_id, findings, |event| {
+        imported_alert_risk(source, event)
     });
-    let findings: Vec<RiskFinding> = findings
-        .into_iter()
-        .take(RISK_LIMIT)
-        .filter_map(|event| {
-            Some(RiskFinding {
-                project_id: source.project_id,
-                entities: imported_alert_risk_entities(event)
-                    .into_iter()
-                    .map(|entity| (entity.entity_type, entity.value))
-                    .collect(),
-                observation: imported_alert_risk(source, event)?,
-            })
-        })
-        .collect();
     // One call, as Node's recordRisk made it: the project's risk under its lock once.
     EntityRisk::new(runs.deps.clone()).record(findings).await;
 }

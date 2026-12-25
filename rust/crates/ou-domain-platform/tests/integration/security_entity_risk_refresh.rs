@@ -2,12 +2,16 @@
 //! as Node's `SecurityEntityRiskRecorder` refreshes a project's risk: a score that falls when its
 //! sources go quiet, its history kept, the entities quiet for a month forgotten, the project's
 //! Entity Criticality list weighing each entity by its most specific entry, and a risk that rises
-//! past the project's threshold opening a case about the entity.
+//! past the project's threshold opening a case about the entity. And what the issues that Data
+//! Security opens add to the risk of their stores.
 
 use crate::common::stored_jobs::StoredJobs;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::{InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_domain_platform::data_security::integrations::{on_issues_opened, OpenedOnStore};
+use ou_domain_platform::data_security::risk::{Sensitivity, Severity};
+use ou_domain_platform::data_security::settings::Settings;
 use ou_domain_platform::security_data_hooks::security_entity_criticality::SECURITY_ENTITY_RISK_RECOMPUTE_JOB;
 use ou_domain_platform::security_data_hooks::{register_model_hooks, SecurityDataHookDeps};
 use ou_domain_platform::security_entity_risk::recorder::{EntityRisk, RiskFinding};
@@ -380,5 +384,134 @@ async fn a_finding_adds_its_points_once_a_firing() -> TestResult {
     let contributions: Value = row[0].try_get("contributions")?;
     assert_eq!(contributions[0]["hits"], 2);
     assert_eq!(contributions[0]["firingKeys"], json!(["f1", "f2"]));
+    Ok(())
+}
+
+/// An issue: `check` failed on the store `key`.
+fn issue(check: &str, severity: Severity, (store, key): (Uuid, &str)) -> OpenedOnStore {
+    OpenedOnStore {
+        issue_id: Uuid::new_v4(),
+        check_id: check.to_string(),
+        title: format!("It fails {check}"),
+        severity,
+        data_store_id: store,
+        data_store_name: "Customers".to_string(),
+        data_store_key: key.to_string(),
+        sensitivity: Sensitivity::Restricted,
+        cloud_resource_id: None,
+        database_server_id: None,
+        service_id: None,
+    }
+}
+
+/// Each case of `project`: the sources of its detections.
+async fn cases_of(pool: &PgPool, project: Uuid) -> TestResult<Vec<Value>> {
+    Ok(sqlx::query_scalar(
+        r#"SELECT jsonb_agg("source" ORDER BY "source") FROM "SecurityDetection"
+           WHERE "projectId" = $1 GROUP BY "securityCaseId""#,
+    )
+    .bind(project)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// (#18120)
+#[tokio::test]
+async fn an_issue_adds_to_the_risk_of_its_store_and_each_check_counts_once_a_week() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let deps = deps(&pool)?;
+    let project = seed_project(&pool, true, 100).await?;
+    let settings = Settings {
+        open_cases_for_critical_issues: true,
+        ..Settings::default()
+    };
+    let customers = (Uuid::new_v4(), "cloud:aws:Customers");
+    let logs = (Uuid::new_v4(), "cloud:aws:logs");
+    let first = [
+        issue("public-read", Severity::Critical, customers),
+        issue("no-backups", Severity::High, customers),
+        issue("old-tls", Severity::Medium, logs),
+    ];
+    // Then the store is without backups again, and after that it fails another check.
+    let again = [issue("no-backups", Severity::High, customers)];
+    let another = [issue("old-tls", Severity::Low, customers)];
+
+    let read = json!(["It fails public-read", "Critical", 75, 1]);
+    let backups = |fired: i64| json!(["It fails no-backups", "High", 50, fired]);
+    let tls = json!(["It fails old-tls", "Low", 10, 1]);
+    for (opened, score, sources) in [
+        (first.as_slice(), 125, json!([read, backups(1)])),
+        (again.as_slice(), 125, json!([read, backups(2)])),
+        (another.as_slice(), 135, json!([read, backups(2), tls])),
+    ] {
+        on_issues_opened(&deps, project, &settings, opened).await;
+        let risks: Vec<Value> = sqlx::query_scalar(
+            r#"SELECT jsonb_build_array(r."entityType", r."entityValue", r."riskScore",
+                      (SELECT jsonb_agg(jsonb_build_array(s->'sourceName', s->'severity', s->'points',
+                                                          s->'hits') ORDER BY (s->>'points')::int DESC)
+                       FROM jsonb_array_elements(r."contributions") s))
+               FROM "SecurityEntityRisk" r WHERE r."projectId" = $1 ORDER BY r."riskScore" DESC"#,
+        )
+        .bind(project)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(
+            risks,
+            [
+                json!([
+                    "Data Store",
+                    "data-store:cloud:aws:Customers",
+                    score,
+                    sources
+                ]),
+                json!([
+                    "Data Store",
+                    "data-store:cloud:aws:logs",
+                    25,
+                    [["It fails old-tls", "Medium", 25, 1]]
+                ]),
+            ]
+        );
+        // The risk reached the threshold at once, and joined the case of the Critical issue.
+        assert_eq!(
+            cases_of(&pool, project).await?,
+            [json!(["Data Security", "Entity Risk"])]
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_first_evaluation_adds_to_every_store_and_opens_one_risk_case_a_store() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let deps = deps(&pool)?;
+    let project = seed_project(&pool, true, 100).await?;
+    // Three stores fail 40 checks each, and 500 others one.
+    let stores: Vec<(Uuid, String)> = (0..503)
+        .map(|index| (Uuid::new_v4(), format!("cloud:aws:bucket-{index}")))
+        .collect();
+    let issues: Vec<OpenedOnStore> = stores
+        .iter()
+        .enumerate()
+        .flat_map(|(index, (store, key))| {
+            let checks = if index < 3 { 40 } else { 1 };
+            (0..checks)
+                .map(move |check| issue(&format!("check-{check}"), Severity::Medium, (*store, key)))
+        })
+        .collect();
+    on_issues_opened(&deps, project, &Settings::default(), &issues).await;
+    let scores: Vec<(i32, i64)> = sqlx::query_as(
+        r#"SELECT "riskScore", COUNT(*) FROM "SecurityEntityRisk" WHERE "projectId" = $1
+           GROUP BY 1 ORDER BY 1"#,
+    )
+    .bind(project)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(scores, [(25, 500), (1000, 3)]);
+    let one = json!(["Entity Risk"]);
+    assert_eq!(
+        cases_of(&pool, project).await?,
+        [one.clone(), one.clone(), one]
+    );
     Ok(())
 }
