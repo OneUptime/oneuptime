@@ -13,8 +13,8 @@ use crate::client::ProbeApiClient;
 use crate::receivers::flow_address_namer::FlowAddressNamer;
 use crate::receivers::waiting::{Forwarder, Forwards, Sent, Waiting};
 use crate::receivers::{
-    forward_with_retries, normalize_source_ip, receive_and_forward, recv_from_any, ForwardFailure,
-    RateLimiter,
+    forward_with_retries, normalize_source_ip, receive_and_forward, recv_from_any, take_one,
+    ForwardFailure, RateLimiter,
 };
 use crate::wire::{NetworkFlowFormat, NetworkFlowRecord};
 use aggregator::FlowAggregator;
@@ -570,7 +570,8 @@ impl NetFlowReceiver {
                     (_, received) = recv_from_any(&sockets, &mut datagram) => {
                         // A failed receive is skipped.
                         if let Ok((length, peer)) = received {
-                            self.ingest_datagram(&datagram[..length], peer);
+                            let take = || self.ingest_datagram(&datagram[..length], peer);
+                            take_one("A flow packet", peer, take).await;
                         }
                     }
                 }

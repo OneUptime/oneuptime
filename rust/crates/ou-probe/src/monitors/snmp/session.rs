@@ -376,6 +376,12 @@ pub(super) async fn exchange_snmp_request_with_security(
     }
 }
 
+impl From<Unreadable> for (String, bool) {
+    fn from(unreadable: Unreadable) -> Self {
+        (unreadable.to_string(), false)
+    }
+}
+
 /// Maps a UDP socket error during `step` (`bind`, `send`, `recv`) to a poll failure.
 pub(super) fn udp_failure(step: &'static str) -> impl FnOnce(std::io::Error) -> (String, bool) {
     move |e| (format!("UDP {step} failed: {e}"), false)
@@ -1149,7 +1155,7 @@ impl SnmpSession {
         }
     }
 
-    pub(super) async fn exchange(
+    async fn ask(
         &mut self,
         pdu_tag: u8,
         non_rep: i64,
@@ -1232,6 +1238,20 @@ impl SnmpSession {
         }
 
         Err(("SNMPv3 exchange failed after retry".to_string(), false))
+    }
+
+    /// Asks for `oids` and waits up to `timeout` for the answer. `Err` carries the failure cause
+    /// and whether it was a timeout.
+    pub(super) async fn exchange(
+        &mut self,
+        pdu_tag: u8,
+        non_rep: i64,
+        max_rep: i64,
+        oids: &[String],
+        timeout: Duration,
+    ) -> Result<SnmpMessage, (String, bool)> {
+        let answer = self.ask(pdu_tag, non_rep, max_rep, oids, timeout);
+        unreadable::attempt("The device", answer).await
     }
 
     pub(crate) async fn get_scalars(
@@ -1449,31 +1469,42 @@ pub async fn poll_snmp_monitor(config: &SnmpPollConfig) -> SnmpMonitorResponse {
         };
     };
 
-    let (sys, has_sys) = read_system_info_and_engine_id(&mut session, config, &varbinds).await;
+    // The device has answered. Whatever of the rest cannot be read is missing from the result.
+    let system = read_system_info_and_engine_id(&mut session, config, &varbinds);
+    let (sys, has_sys) = unreadable::part(system).await.unwrap_or_default();
     let oid_responses = build_oid_responses(config, &varbinds, &name_by_oid);
-    let entity_info = read_cached_entity_info(&mut session, config, &sys, has_sys).await;
+    let entities = read_cached_entity_info(&mut session, config, &sys, has_sys);
+    let entity_info = unreadable::part(entities).await.flatten();
     let sys_object_id = sys.sys_object_id.as_deref();
 
     let (mut interfaces, interface_walk_failure) = if config.monitor_interfaces {
-        walk_if_mib_interfaces(&mut session, config.timeout, config.retries).await
+        let walk = walk_if_mib_interfaces(&mut session, config.timeout, config.retries);
+        unreadable::attempt("The device", async { Ok(walk.await) })
+            .await
+            .unwrap_or_else(|cause| (None, Some(cause)))
     } else {
         (None, None)
     };
     if let Some(ports) = &mut interfaces {
-        add_fibre_channel(&mut session, config, sys_object_id, ports).await;
+        let fibre_channel = add_fibre_channel(&mut session, config, sys_object_id, ports);
+        unreadable::part(fibre_channel).await;
     }
 
     let (lldp_neighbors, cdp_neighbors) = if config.monitor_interfaces {
-        let lldp = walk_lldp_neighbors(&mut session, config.timeout).await;
-        let cdp = walk_cdp_neighbors(&mut session, config.timeout).await;
+        let lldp = walk_lldp_neighbors(&mut session, config.timeout);
+        let lldp = unreadable::attempt("The device", lldp).await;
+        let cdp = walk_cdp_neighbors(&mut session, config.timeout);
+        let cdp = unreadable::attempt("The device", cdp).await;
         (whole("LLDP", lldp), whole("CDP", cdp))
     } else {
         (None, None)
     };
 
     let (arp_entries, fdb_entries) = if config.collect_endpoints {
-        let arp = walk_arp_entries(&mut session, config.timeout).await;
-        let fdb = walk_fdb_entries(&mut session, config.timeout).await;
+        let arp = walk_arp_entries(&mut session, config.timeout);
+        let arp = unreadable::attempt("The device", arp).await;
+        let fdb = walk_fdb_entries(&mut session, config.timeout);
+        let fdb = unreadable::attempt("The device", fdb).await;
         (whole("ARP", arp), whole("FDB", fdb))
     } else {
         (None, None)
@@ -1482,18 +1513,20 @@ pub async fn poll_snmp_monitor(config: &SnmpPollConfig) -> SnmpMonitorResponse {
     // Optics are told by their ports: without these nothing is known of them either.
     let optics = match &interfaces {
         Some(ports) if config.collect_transceivers => {
-            let now = Instant::now();
-            Some(read_optics(&mut session, config, sys_object_id, ports, now).await)
+            let read = read_optics(&mut session, config, sys_object_id, ports, Instant::now());
+            let read = async { read.await.map_err(|cause| cause.to_string()) };
+            Some(unreadable::attempt("The device", read).await)
         }
         _ => None,
     };
     let (transceivers, transceiver_source, transceiver_walk_failure) = match optics {
         Some(Ok((optics, source))) => (Some(optics), source, None),
-        Some(Err(cause)) => (None, None, Some(cause.to_string())),
+        Some(Err(cause)) => (None, None, Some(cause)),
         None => (None, None, None),
     };
 
-    let table_results = walk_configured_tables(&mut session, config).await;
+    let tables = walk_configured_tables(&mut session, config);
+    let table_results = unreadable::part(tables).await.flatten();
 
     let total = u32::try_from(attempts.len()).unwrap_or(u32::MAX);
     SnmpMonitorResponse {
