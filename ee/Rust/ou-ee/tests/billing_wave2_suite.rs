@@ -1545,7 +1545,7 @@ async fn billing_model_hooks_refresh_cache_lock_detach_and_enqueue_jobs() -> Tes
         semaphore: Arc::clone(&semaphore),
         plans: test_plans(),
         notices: SubscriptionNotices {
-            cache: Some(Arc::clone(&cache)),
+            cache: Some(cache.clone()),
             ..SubscriptionNotices::default()
         },
         ..BillingHookRuntime::default()
