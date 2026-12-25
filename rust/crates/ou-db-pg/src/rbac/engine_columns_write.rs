@@ -4,7 +4,7 @@ use super::*;
 
 /// Whether nobody filters or sorts by the column, whoever reads it: a secret, or a value stored
 /// encrypted or hashed, whose stored form says nothing of what it holds.
-fn is_protected(col: &PgColumnDescriptor) -> bool {
+pub(crate) fn is_protected(col: &PgColumnDescriptor) -> bool {
     col.secret || col.hashed || col.encrypted || col.shown_once
 }
 
@@ -1096,12 +1096,9 @@ impl RbacEngine {
                     Self::check_list_write(table, rel, DatabaseRequestType::Create, &held)?;
                 }
                 data.insert(key.clone(), val.clone());
-            } else {
-                return Err(DbError::BadData(format!(
-                    "Unknown column '{key}' on {}.",
-                    table.singular_name
-                )));
             }
+            // Any other field is one the record does not have. It is left out, so that a script
+            // that sends more than OneUptime knows still gets its incident (Node's `_fromJSON`).
         }
 
         if !props.is_master_admin {
