@@ -590,14 +590,13 @@ pub fn log_severity_number_from_text(severity_text: &str) -> i32 {
 /// `Warning`, `Information`, `Debug`, `Trace`, `Unspecified`) and its OTel `severity_number`
 /// (matching `packages/Common/Types/Log/LogSeverity.ts` & `OtelLogsIngestService.ts`).
 ///
-/// An explicit positive `severity_number` always wins over `severity_text`; when
-/// `severity_number <= 0`, `severity_text` is resolved through the full 35+ spelling +
-/// numbered-step + Go `slog` table (`log_severity_number_from_text`).
+/// A `severity_number` of OpenTelemetry's (1 to 24) wins over `severity_text`. Without one, as
+/// where a logger sends a level of its own such as 50, `severity_text` is resolved through the
+/// full 35+ spelling + numbered-step + Go `slog` table (`log_severity_number_from_text`).
 pub fn normalize_severity_text(severity_text: &str, severity_number: i32) -> (String, i32) {
-    let resolved_num = if severity_number > 0 {
-        severity_number
-    } else {
-        log_severity_number_from_text(severity_text)
+    let resolved_num = match severity_number {
+        1..=24 => severity_number,
+        _ => log_severity_number_from_text(severity_text),
     };
     let canonical = canonical_severity_text_for_number(resolved_num);
     (canonical.to_string(), resolved_num)
