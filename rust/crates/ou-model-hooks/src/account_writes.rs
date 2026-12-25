@@ -345,7 +345,7 @@ fn writes_password(data: &Map<String, Value>) -> bool {
 /// (`SsoManagedSignIn.assertMayChangeLocalSignIn`): while the server requires it, or while every
 /// project they are in, an invitation not accepted yet included, requires it and manages
 /// sign-in with it. Never a master admin.
-async fn assert_may_change_local_sign_in(
+pub(crate) async fn assert_may_change_local_sign_in(
     ctx: HookContext<'_>,
     user_id: &str,
 ) -> Result<(), DbError> {

@@ -1,8 +1,9 @@
 //! Hooks for `UserTotpAuth` (Node's `UserTotpAuthService`).
 //!
-//! - On create: requires `props.user_id` and recent reauthentication (`OwnSignIn`) for non-root,
-//!   stamps `userId`, looks up `User.email`, generates a random 20-byte base32 `twoFactorSecret`
-//!   and `otpauth://totp/...` `twoFactorOtpUrl`, and forces `isVerified = false`.
+//! - On create: requires `props.user_id`, a sign-in that single sign-on does not manage and a
+//!   recent reauthentication (`OwnSignIn`) for non-root, stamps `userId`, looks up `User.email`,
+//!   generates a random 20-byte base32 `twoFactorSecret` and `otpauth://totp/...`
+//!   `twoFactorOtpUrl`, and forces `isVerified = false`.
 //! - On read: strips `twoFactorSecret` for every non-root caller, and strips `twoFactorOtpUrl`
 //!   when `isVerified == true`, for API-key callers, or when viewing another user's row.
 //! - On update: rejects non-root direct writes to `twoFactorSecret`, `twoFactorOtpUrl`,
@@ -13,6 +14,7 @@
 //!   `GlobalConfig.requireTwoFactorAuthForMasterAdmins` is enabled, and requires recent
 //!   reauthentication (`OwnSignIn`) whenever any deleted row is verified.
 
+use crate::account_writes::assert_may_change_local_sign_in;
 use crate::deps::HookCache;
 use crate::js;
 use async_trait::async_trait;
@@ -422,6 +424,8 @@ impl ModelHooks for UserTotpAuthHooks {
                     "User ID is required to create an authenticator app.".to_string(),
                 ));
             };
+            // First, so nobody confirms that it's them for an app no sign-in of theirs asks for.
+            assert_may_change_local_sign_in(ctx, &uid).await?;
             self.assert_reauthenticated(&create_by.props, ReauthenticationPurpose::OwnSignIn)
                 .await?;
             create_by.data.remove("user");
