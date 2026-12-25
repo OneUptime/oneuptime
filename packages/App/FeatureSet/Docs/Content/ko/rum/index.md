@@ -52,9 +52,10 @@ flowchart TB
 "앱이 보이지 않는다"는 질문은 대부분 여기서 해결됩니다. **브라우저** 키가 보내는 모든 것은 브라우저 RUM이고, **모바일** 키가 보내는 모든 것은 모바일 RUM이며, 리소스에 무엇이 적혀 있든 마찬가지입니다. 다른 키라면 OneUptime은 텔레메트리 배치가 도착할 때마다 그 배치의 **리소스 속성**으로 판단합니다.
 
 1. 리소스에 `browser.platform`, `browser.language` 또는 비어 있지 않은 `browser.brands`가 있는 배치는 **브라우저** RUM입니다.
-2. 그렇지 않고 `device.id` 또는 `device.model.identifier`가 있는 배치는 **모바일** RUM입니다.
-3. 그렇지 않고 `device.manufacturer`가 있으면서 호스트 식별자(`host.name`, `host.id` 또는 `k8s.node.name`)가 없는 배치도 **모바일** RUM입니다.
-4. 그 밖의 모든 배치는 백엔드 서비스입니다.
+2. 그렇지 않고 `iot.fleet.name`이 있는 배치는 다른 속성이 무엇이든 모바일 앱이 아니라 해당 [IoT 플릿](/docs/telemetry/iot-devices)의 디바이스가 보낸 것입니다.
+3. 그렇지 않고 `device.id` 또는 `device.model.identifier`가 있는 배치는 **모바일** RUM입니다.
+4. 그렇지 않고 `device.manufacturer`가 있으면서 호스트 식별자(`host.name`, `host.id` 또는 `k8s.node.name`)가 없는 배치도 **모바일** RUM입니다.
+5. 그 밖의 모든 배치는 백엔드 서비스입니다.
 
 백엔드 SDK는 `browser.*`, `device.id`, `device.model.identifier`를 설정하지 않으므로 이 속성들은 확실한 신호입니다. 예외는 `device.manufacturer`입니다. 호스트 인벤토리도 이 속성으로 장비의 제조사를 보고하므로, 호스트 식별자가 없는 리소스에서만 판단에 쓰입니다. [인벤토리 속성](/docs/telemetry/host-otel-collector#인벤토리-속성-ip-mac-일련번호-제조사-모델-펌웨어)을 참고하세요.
 

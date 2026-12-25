@@ -52,9 +52,10 @@ flowchart TB
 大多數「我的應用程式沒有出現」的問題都在這裡找到答案。 **瀏覽器** 金鑰傳送的所有內容都是瀏覽器 RUM， **行動裝置** 金鑰傳送的所有內容都是行動裝置 RUM，無論其資源怎麼寫。使用其他任何金鑰時，OneUptime 在每批遙測資料抵達時，根據該批資料的 **資源屬性** 做出判斷：
 
 1. 資源中含有 `browser.platform` 、 `browser.language` 或非空 `browser.brands` 的批次是 **瀏覽器** RUM。
-2. 否則，含有 `device.id` 或 `device.model.identifier` 的批次是 **行動** RUM。
-3. 否則，含有 `device.manufacturer` 且沒有主機識別（ `host.name` 、 `host.id` 或 `k8s.node.name` ）的批次也是 **行動** RUM。
-4. 其他一切都是後端服務。
+2. 否則，含有 `iot.fleet.name` 的批次來自該 [IoT 機群](/docs/telemetry/iot-devices) 中的裝置，而不是行動應用程式，無論它還含有什麼。
+3. 否則，含有 `device.id` 或 `device.model.identifier` 的批次是 **行動** RUM。
+4. 否則，含有 `device.manufacturer` 且沒有主機識別（ `host.name` 、 `host.id` 或 `k8s.node.name` ）的批次也是 **行動** RUM。
+5. 其他一切都是後端服務。
 
 後端 SDK 從不設定 `browser.*` 、 `device.id` 或 `device.model.identifier` ，因此它們是明確的訊號。 `device.manufacturer` 是例外：主機清單也會用它回報機器的製造商，因此只有在資源沒有主機識別時才會採用。請參閱 [清單屬性](/docs/telemetry/host-otel-collector#清單屬性ipmac序號製造商型號韌體) 。
 

@@ -970,6 +970,27 @@ fn rum_clients_are_told_apart_as_node_tells_them() {
             Some(RumClientKind::Mobile),
         ),
         (
+            "a device of an IoT fleet",
+            vec![kv("device.id", "sensor-001"), kv("iot.fleet.name", "yard")],
+            None,
+        ),
+        (
+            "its make",
+            vec![
+                kv("device.manufacturer", "Acme"),
+                kv("iot.fleet.name", "yard"),
+            ],
+            None,
+        ),
+        (
+            "a mobile key's batch that names a fleet",
+            vec![
+                kv("oneuptime.rum.client.kind", "mobile"),
+                kv("iot.fleet.name", "yard"),
+            ],
+            Some(RumClientKind::Mobile),
+        ),
+        (
             "manufacturer alone",
             vec![kv("device.manufacturer", "Apple")],
             Some(RumClientKind::Mobile),
