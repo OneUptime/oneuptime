@@ -64,6 +64,7 @@ mod own_email;
 mod own_texts;
 mod pages;
 mod reports;
+mod rollup_email;
 mod rollups;
 mod skip_reasons;
 #[cfg(test)]
@@ -78,7 +79,7 @@ pub use reports::{
     TestReportRefusal, TestStatusPageReport, STATUS_PAGE_ARCHIVED_SENDS_NOTHING_MESSAGE,
     STATUS_PAGE_GONE_MESSAGE, STATUS_PAGE_OF_BLOCKED_PROJECT_SENDS_NOTHING_MESSAGE,
 };
-pub use rollups::{build_email_rollup_template_vars, flush_due_email_rollups};
+pub use rollups::flush_due_email_rollups;
 
 const BATCH_LIMIT: i64 = 100;
 const SUBSCRIBER_BATCH_SIZE: i64 = 1000;
@@ -100,7 +101,6 @@ const SUBSCRIBER_SEND_WINDOW: Duration = Duration::from_secs(20 * 60);
 const EMAIL_ROLLUP_FLUSH_AFTER_MINUTES: i64 = 5;
 const EMAIL_ROLLUP_EPOCH_MINUTES: i64 = 5;
 const EMAIL_ROLLUP_MAX_ITEMS_PER_BATCH: i64 = 500;
-const EMAIL_ROLLUP_MAX_ROWS_RENDERED: usize = 100;
 const EMAIL_ROLLUP_MAX_BUCKETS_PER_TICK: usize = 50;
 const EMPTY_VALUE_MARK: &str = "\u{2014}";
 const REPORT_GROUP_INDENT_PX: i64 = 16;
