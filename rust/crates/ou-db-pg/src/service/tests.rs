@@ -1651,7 +1651,7 @@ async fn exhaustive_service_in_memory_operators_hooks_errors_and_sqlx_binding(
     assert_eq!(feed_list.rows.len(), 1);
     assert_eq!(feed_list.rows[0]["_id"], feed_row.record["_id"]);
 
-    // Per-record column withholding via PgService::find_by (label-restricted title withheld on L2 row!)
+    // Limited to a label, or to what a team owns: the records those reach, with every column
     let wh_reader = tenant_props(
         P1,
         vec![
@@ -1675,6 +1675,7 @@ async fn exhaustive_service_in_memory_operators_hooks_errors_and_sqlx_binding(
         .await?;
     assert_eq!(wh_rows.rows.len(), 1);
     assert_eq!(wh_rows.rows[0]["_id"], json!(id1.to_string()));
+    assert_eq!(wh_rows.rows[0]["title"], json!("Alpha Service Outage"));
 
     // Read-replica fallback in find_one_by_id + NoopPgHooks + ignore_hooks + hard_delete
     let mut rep_props = owner.clone();
