@@ -636,7 +636,7 @@ Een sonde maakt alleen uitgaande verbindingen, tenzij u een listener inschakelt 
 
 In een container is een poort vanaf andere machines alleen bereikbaar met hostnetwerk of wanneer u hem publiceert.
 
-De syslog-ontvanger stuurt hoogstens `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` berichten per minuut door, standaard `600`. Daarboven stuurt hij nog steeds de berichten door die hij als netwerkgebeurtenis leest, tot nog eens zoveel, laat de rest vallen en logt hoeveel hij heeft laten vallen.
+De syslog-ontvanger stuurt hoogstens `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` berichten per minuut door, standaard `600`. Daarboven stuurt hij nog steeds de berichten door van een apparaat dat er minder dan een tiende van stuurde, tot nog eens zoveel, en de berichten die hij als netwerkgebeurtenis leest, tot nog eens zoveel. De rest laat hij vallen, en hij logt hoeveel hij heeft laten vallen en welk adres de meeste stuurde.
 
 Zolang OneUptime niet bereikbaar is, ook wanneer de sonde eerder start dan OneUptime, bewaart de sonde de SNMP-traps, syslog-berichten en flowrecords die binnenkomen, en stuurt ze door zodra OneUptime antwoordt, de oudste eerst. De sonde bewaart tot 2.000 traps, 5.000 berichten en 15.000 flowrecords, minder als ze groot zijn; daarboven laat ze de oudste vallen en logt ze hoeveel. Ze staan alleen in het geheugen van de sonde en gaan dus verloren wanneer de sonde opnieuw start.
 

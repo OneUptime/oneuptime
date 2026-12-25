@@ -952,7 +952,7 @@ SNMP walk failing 是警示而不是事件，這是刻意的：裝置並沒有�
 
 ## SNMP Trap
 
-輪詢會在下一次輪詢時發現問題；Trap 能在幾秒內發現問題。每個探測器都會執行一個 SNMP Trap 接收器，接收 v1、v2c 和 v3 的 Trap 和 Inform，並把它們轉送給 OneUptime。它會確認每一個 Inform，這樣裝置就不會再重送。
+輪詢會在下一次輪詢時發現問題；Trap 能在幾秒內發現問題。每個探測器都會執行一個 SNMP Trap 接收器，接收 v1、v2c 和 v3 的 Trap 和 Inform，並把它們轉送給 OneUptime。它會確認它接受的每一個 Inform，這樣裝置就不會再重送。
 
 ```mermaid title="從 Trap 到事件"
 flowchart TB
@@ -977,6 +977,8 @@ flowchart TB
 | `PROBE_SNMP_TRAP_RECEIVER_PORT` | 接收器監聽的 UDP 連接埠。 | `162` |
 | `PROBE_SNMP_TRAP_RATE_LIMIT_PER_MINUTE` | 每分鐘轉送的 Trap 數量，超出的部分會被丟棄。 | `300` |
 | `PROBE_SNMP_ENGINE_ID` | 探測器的 SNMPv3 引擎 ID，十六進位（5 到 32 個八位元組）。只有在要保留此探測器所取代的接收器的引擎 ID 時才設定。 | 由探測器的 ID 衍生 |
+
+這個限制由所有裝置共用。用完之後，傳送量不到其十分之一的裝置，其 Trap 仍會被轉送，所有這類裝置合計最多再轉送同樣多的數量，因此一台裝置傳送過多時，其他裝置的 Trap 仍能送達。探測器會丟棄其餘的 Trap，並記錄丟棄了多少則，以及哪個位址傳送得最多。它不會確認被丟棄的 Inform，因此裝置會重新傳送。
 
 使用主機網路時（[自訂探測器](/docs/probe/custom-probe) 頁面上的每種設定都使用它），探測器會在主機自己的位址接收 trap。不使用主機網路時，請發佈 UDP 連接埠，讓 trap 能夠到達探測器：
 

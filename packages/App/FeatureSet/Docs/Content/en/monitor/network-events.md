@@ -258,6 +258,6 @@ If an Events page still shows its set-up steps:
 
 - **Is the probe receiving anything?** The network's Events page lists every address that sent syslog or SNMP traps in the time range under **Sending syslog or SNMP traps, not a device yet**. If the device is there, it sends from an address that is not its hostname: add that address to its **Other Addresses**.
 - **Firewalls and Docker.** Allow port 5140 from the device to the probe, and publish the port if the probe runs in Docker. Many devices send to port 514 unless told otherwise.
-- **The probe's log.** At startup the probe logs the port it listens on, or that it could not open it. When it drops messages over `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE`, it logs how many, once a minute.
+- **The probe's log.** At startup the probe logs the port it listens on, or that it could not open it. When it drops messages over `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE`, it logs how many, and which address sent the most, once a minute.
 - **A global probe.** A device polled by a global probe cannot send syslog to it from a private network. Run a custom probe on the device's network and pick it in the device's settings.
 - **Messages arrive, but no events.** The page says so, and every message is on the device's **Logs** tab. Check that the device sends informational messages, not only errors, and that the product is one of those in [What OneUptime reads](#what-oneuptime-reads); otherwise name its events in a log pipeline.
