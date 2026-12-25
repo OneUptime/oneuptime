@@ -7,6 +7,7 @@
 mod api_keys;
 mod profile_admin;
 mod push_devices;
+mod sign_in_management;
 mod telegram_linking;
 mod test_sends;
 #[cfg(test)]
@@ -16,6 +17,7 @@ mod two_factor_notifications;
 use api_keys::*;
 pub(crate) use profile_admin::*;
 use push_devices::*;
+pub(crate) use sign_in_management::*;
 use telegram_linking::*;
 use test_sends::*;
 pub use two_factor_notifications::*;

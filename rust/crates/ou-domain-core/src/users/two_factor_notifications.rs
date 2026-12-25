@@ -77,52 +77,6 @@ pub(super) async fn validate_totp(
     Ok(Json(json!({ "backupCodes": backup_codes })))
 }
 
-/// Whether single sign-on manages `user`'s sign-in, so their password,
-/// passkeys and two-factor authentication are their identity provider's
-/// (Node's `SsoManagedSignIn.isManagedBySso`): never a master admin's;
-/// everybody else's while the server requires SSO; otherwise while every
-/// project they are in requires SSO and manages sign-in with it.
-pub(crate) async fn sso_manages_sign_in_of(
-    state: &CoreDomainState,
-    user: &UserRecord,
-) -> Result<bool, DomainError> {
-    if user.is_master_admin {
-        return Ok(false);
-    }
-    if state.store.get_global_config().await?.require_sso_for_login {
-        return Ok(true);
-    }
-    let memberships = state.store.list_team_members_for_user(&user.id).await?;
-    let project_ids: HashSet<String> = memberships
-        .into_iter()
-        .map(|membership| membership.project_id.to_ascii_lowercase())
-        .collect();
-    let (mut managing, mut others) = (0usize, 0usize);
-    for project_id in project_ids {
-        let project = state.store.get_project(&project_id).await?;
-        match project.filter(|project| !project.is_deleted) {
-            Some(p) if p.require_sso_for_login && p.manage_sign_in_with_sso => managing += 1,
-            Some(_) => others += 1,
-            None => {}
-        }
-    }
-    Ok(managing > 0 && others == 0)
-}
-
-/// Refuses a change to `user`'s own sign-in while single sign-on manages it
-/// (Node's `SsoManagedSignIn.assertMayChangeLocalSignIn`).
-pub(crate) async fn assert_may_change_local_sign_in(
-    state: &CoreDomainState,
-    user: &UserRecord,
-) -> Result<(), DomainError> {
-    if sso_manages_sign_in_of(state, user).await? {
-        return Err(DomainError::BadData(
-            SSO_MANAGED_SIGN_IN_MESSAGE.to_string(),
-        ));
-    }
-    Ok(())
-}
-
 pub(super) fn assert_backup_code_session(props: &InteractionProps) -> Result<String, DomainError> {
     if props.user_type == UserType::Api
         || props.api_key_id.is_some()

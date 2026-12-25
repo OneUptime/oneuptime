@@ -1,6 +1,7 @@
 //! Token refresh, logout/IdP sign-out, sign-in methods discovery, reseller auth, mobile SSO exchange, and active session management.
 
 use super::*;
+use std::collections::HashSet;
 
 /// Node's `/refresh-token`: the refresh token from its cookie, or else the
 /// body's `refreshToken` (the mobile app's). Every refusal takes away every
@@ -521,15 +522,70 @@ pub(super) async fn collect_project_sso_providers(
     project_sso_providers_in(state.store.as_ref(), project_id, rule).await
 }
 
-/// The names of the providers that sign people in to `project_id`, as its sign-in page
-/// lists them (`SsoSignInMethods.getProjectSignInMethods(..).ssoProviders`): its own that
-/// are on, then the server's that reach it, only the one it requires when it requires one.
-/// None for a project that is not there.
+/// Why somebody's sign-in is managed by single sign-on (Node's `SsoManagedBy`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SsoManagedBy {
+    /// The server requires it of everybody but master admins.
+    Server,
+    /// Projects of theirs do, which require it and manage sign-in with it: their ids.
+    Projects(Vec<String>),
+}
+
+/// The most providers, and projects, somebody's profile names (`MAX_SSO_PROVIDER_NAMES`,
+/// `MAX_LOCAL_SIGN_IN_PROJECT_NAMES`), and the longest it shows a name.
+const MAX_NAMES_ON_A_PROFILE: usize = 10;
+const MAX_NAME_LENGTH_ON_A_PROFILE: usize = 100;
+
+/// Names as somebody's profile lists them (`SignInManagementUtil.readNames`): trimmed and cut
+/// to length, each once whatever its case, none empty, the first ten.
+pub fn names_on_a_profile(names: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    names
+        .into_iter()
+        .map(|name| {
+            let cut = js::trim(&name).chars().take(MAX_NAME_LENGTH_ON_A_PROFILE);
+            cut.collect::<String>()
+        })
+        .filter(|name| !name.is_empty() && seen.insert(name.to_lowercase()))
+        .take(MAX_NAMES_ON_A_PROFILE)
+        .collect()
+}
+
+/// The names of the providers that sign somebody in (`getSignInManagement`'s
+/// `ssoProviderNames`), as their profile lists them: the server's own that are on, or their
+/// projects', from as many projects as it takes to name the most a profile names.
 ///
 /// # Errors
 ///
 /// When `store` cannot read them.
-pub async fn project_sso_provider_names(
+pub async fn managing_sso_provider_names(
+    store: &dyn IdentityStore,
+    managed_by: &SsoManagedBy,
+) -> Result<Vec<String>, AuthError> {
+    let projects = match managed_by {
+        SsoManagedBy::Server => {
+            return Ok(names_on_a_profile(
+                instance_wide_sso_provider_names(store).await?,
+            ))
+        }
+        SsoManagedBy::Projects(projects) => projects,
+    };
+    let mut names = Vec::new();
+    for project in projects.iter().take(MAX_NAMES_ON_A_PROFILE) {
+        names.extend(project_sso_provider_names(store, project).await?);
+        names = names_on_a_profile(names);
+        if names.len() >= MAX_NAMES_ON_A_PROFILE {
+            break;
+        }
+    }
+    Ok(names)
+}
+
+/// The names of the providers that sign people in to `project_id`, as its sign-in page
+/// lists them (`SsoSignInMethods.getProjectSignInMethods(..).ssoProviders`): its own that
+/// are on, then the server's that reach it, only the one it requires when it requires one.
+/// None for a project that is not there.
+async fn project_sso_provider_names(
     store: &dyn IdentityStore,
     project_id: &str,
 ) -> Result<Vec<String>, AuthError> {
@@ -545,11 +601,7 @@ pub async fn project_sso_provider_names(
 
 /// The names of the server's own providers that are on, as the sign-in page lists them
 /// while the server requires single sign-on (`SsoSignInMethods.getInstanceWideProviders`).
-///
-/// # Errors
-///
-/// When `store` cannot read them.
-pub async fn instance_wide_sso_provider_names(
+async fn instance_wide_sso_provider_names(
     store: &dyn IdentityStore,
 ) -> Result<Vec<String>, AuthError> {
     let saml = store.list_global_saml_providers().await?;
