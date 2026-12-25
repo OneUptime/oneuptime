@@ -5,8 +5,8 @@
 //! - `flow_address_namer`: DNS names for the addresses in those flows
 //!
 //! What they share, as the Node probe's receivers did (`packages/Probe/Services/*Receiver.ts`):
-//! - one limit a minute each, the probe's as it is set, whoever sends and on whichever port
-//!   ([`RateLimiter`]);
+//! - one limit a minute each, the probe's as it is set, whoever sends and on whichever port, past
+//!   which a device that sent little still gets through ([`RateLimiter`]);
 //! - they forward beside their receiving, so that a slow OneUptime costs no datagram
 //!   ([`receive_and_forward`]);
 //! - a packet or a line that the probe's own code fails on is lost alone ([`take_one`]);
@@ -35,6 +35,7 @@ use ou_runtime::faults;
 use parking_lot::Mutex;
 use rand::Rng;
 use socket2::Socket;
+use std::collections::HashMap;
 use std::future::Future;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
@@ -80,9 +81,10 @@ pub(crate) async fn take_one<T>(
 
 /// A receiver's limit a minute (`PROBE_NETFLOW_RATE_LIMIT_PER_MINUTE`,
 /// `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE`, `PROBE_SNMP_TRAP_RATE_LIMIT_PER_MINUTE`): the probe's, as
-/// it is set, for every sender and every port, as the Node probe's `consumeRateLimitSlot` kept
-/// it. A minute starts with the first slot asked for after the one before ended. The trap receiver
-/// has a limit a second beside it, for the SNMPv3 messages it judges.
+/// it is set, for every sender and every port. A device that is alone may use all of it. Once it
+/// is spent, a device that had little of it still gets through, so that one noisy device does not
+/// silence the others. A minute starts with the first slot asked for after the one before ended.
+/// The trap receiver has a limit a second beside it, for the SNMPv3 messages it judges.
 #[derive(Debug)]
 pub struct RateLimiter {
     limit: u32,
@@ -94,24 +96,43 @@ pub struct RateLimiter {
 struct RateWindow {
     started_at: Option<std::time::Instant>,
     taken: u32,
+    /// Let past the limit for senders that had little, and for what they say. Each allowance is
+    /// as large as the limit.
+    passed_as_few: u32,
+    passed_as_urgent: u32,
+    /// How many passed from each sender: no more senders than passed.
+    of_senders: HashMap<IpAddr, u32>,
     dropped: u64,
     dropped_total: u64,
-    /// Let past the limit in this window, on the allowance of the same size
-    /// (`eventsKeptPastLimitThisMinute`).
-    kept_past_limit: u32,
 }
 
 /// What a [`RateLimiter`] answered.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Admission {
     /// Whether it may pass.
     pub allowed: bool,
-    /// When it began a new window, how many the window before dropped, else 0: what the
-    /// receiver says in its log, once a minute.
-    pub dropped_before: u64,
-    /// When it began a new window, how many the window before let past its limit (the syslog
-    /// receiver's network events), else 0.
-    pub kept_past_limit_before: u32,
+    /// What the receiver says in its log, once a minute: when this one began a new window, what
+    /// the window before came to, if it dropped any.
+    pub dropped_before: Option<DroppedInAWindow>,
+}
+
+/// What a window came to in which some were dropped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DroppedInAWindow {
+    /// How many were dropped.
+    pub dropped: u64,
+    /// How many passed the limit for what they say (the syslog receiver's network events).
+    pub passed_as_urgent: u32,
+    /// The sender that most of those that passed came from, and how many.
+    pub busiest: (IpAddr, u32),
+}
+
+impl DroppedInAWindow {
+    /// Who took up the limit, for the log.
+    pub fn who_took_most(&self) -> String {
+        let (sender, passed) = self.busiest;
+        format!("{sender} had the largest share of those it took: {passed}.")
+    }
 }
 
 impl RateLimiter {
@@ -138,53 +159,77 @@ impl RateLimiter {
         self.limit
     }
 
-    /// Takes a slot of this window's, if one is left.
-    pub fn take(&self) -> Admission {
-        self.take_at(std::time::Instant::now(), || false)
+    /// Asks for a slot of this window's for `sender`. When none is left there are two allowances,
+    /// each as large as the limit: one for the senders that had less than a tenth of it, and one
+    /// for what `is_urgent`. That is only asked past the limit: under it nothing is inspected.
+    pub fn take_for(&self, sender: IpAddr, is_urgent: impl FnOnce() -> bool) -> Admission {
+        self.take_at(std::time::Instant::now(), sender, is_urgent)
     }
 
-    /// Takes a slot of this window's; when none is left, one of an allowance of the same size
-    /// for a message `may_pass` lets through. `may_pass` is only asked once the limit is spent:
-    /// under it nothing is inspected (Node's syslog receiver, `consumeRateLimitSlot`).
-    pub fn take_or_past_limit(&self, may_pass: impl FnOnce() -> bool) -> Admission {
-        self.take_at(std::time::Instant::now(), may_pass)
-    }
-
-    fn take_at(&self, now: std::time::Instant, may_pass: impl FnOnce() -> bool) -> Admission {
+    fn take_at(
+        &self,
+        now: std::time::Instant,
+        sender: IpAddr,
+        is_urgent: impl FnOnce() -> bool,
+    ) -> Admission {
+        let sender = sender.to_canonical();
         let mut window = self.window.lock();
-        let mut dropped_before = 0;
-        let mut kept_past_limit_before = 0;
         let starts_a_window = window.started_at.is_none_or(|started_at| {
             now.saturating_duration_since(started_at) >= self.window_lasts
         });
+        let mut dropped_before = None;
         if starts_a_window {
-            dropped_before = window.dropped;
-            kept_past_limit_before = window.kept_past_limit;
-            window.started_at = Some(now);
-            window.taken = 0;
-            window.dropped = 0;
-            window.kept_past_limit = 0;
+            let next = RateWindow {
+                started_at: Some(now),
+                dropped_total: window.dropped_total,
+                ..RateWindow::default()
+            };
+            dropped_before = std::mem::replace(&mut *window, next).dropped_some();
         }
-        let mut allowed = window.taken < self.limit;
-        if allowed {
+        let few = (self.limit / 10).max(1);
+        let passed = window.of_senders.get(&sender).copied().unwrap_or(0);
+        let allowed = if window.taken < self.limit {
             window.taken += 1;
-        } else if window.kept_past_limit < self.limit && may_pass() {
-            window.kept_past_limit += 1;
-            allowed = true;
+            true
+        } else if passed < few && window.passed_as_few < self.limit {
+            window.passed_as_few += 1;
+            true
+        } else if window.passed_as_urgent < self.limit && is_urgent() {
+            window.passed_as_urgent += 1;
+            true
         } else {
             window.dropped = window.dropped.saturating_add(1);
             window.dropped_total = window.dropped_total.saturating_add(1);
+            false
+        };
+        if allowed {
+            window.of_senders.insert(sender, passed + 1);
         }
         Admission {
             allowed,
             dropped_before,
-            kept_past_limit_before,
         }
     }
 
     /// Everything dropped since the limiter was made.
     pub fn dropped_total(&self) -> u64 {
         self.window.lock().dropped_total
+    }
+}
+
+impl RateWindow {
+    fn dropped_some(self) -> Option<DroppedInAWindow> {
+        let busiest = self
+            .of_senders
+            .into_iter()
+            .max_by_key(|(_, passed)| *passed);
+        busiest
+            .filter(|_| self.dropped > 0)
+            .map(|busiest| DroppedInAWindow {
+                dropped: self.dropped,
+                passed_as_urgent: self.passed_as_urgent,
+                busiest,
+            })
     }
 }
 
@@ -481,51 +526,84 @@ mod tests {
         assert_eq!(normalize_source_ip(IpAddr::V6(Ipv6Addr::LOCALHOST)), "::1");
     }
 
+    const NOISY: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
+
+    fn quiet(number: u8) -> IpAddr {
+        IpAddr::V4(Ipv4Addr::new(198, 51, 100, number))
+    }
+
     #[test]
-    fn the_limit_is_the_probe_s_whoever_sends() {
+    fn a_device_that_is_alone_may_use_the_whole_limit() {
         let limiter = RateLimiter::per_minute(3);
         let start = std::time::Instant::now();
-        // The old limiter let one sender have half: here one sender may take all of it.
         for _ in 0..3 {
-            assert!(limiter.take_at(start, || false).allowed);
+            assert!(limiter.take_at(start, NOISY, || false).allowed);
         }
-        let past = limiter.take_at(start + Duration::from_secs(1), || false);
+        let past = limiter.take_at(start + Duration::from_secs(1), NOISY, || false);
         assert!(!past.allowed);
-        assert_eq!(past.dropped_before, 0);
+        assert_eq!(past.dropped_before, None);
         assert_eq!(limiter.dropped_total(), 1);
         assert_eq!(limiter.limit(), 3);
+    }
+
+    /// Issue #17779: one switch whose port flapped used up the minute, and the trap of the router
+    /// that went down was dropped.
+    #[test]
+    fn a_noisy_device_does_not_silence_the_others() {
+        let limiter = RateLimiter::per_minute(50);
+        let start = std::time::Instant::now();
+        let passed = |sender, tries: u32| {
+            let passes = |_: &u32| limiter.take_at(start, sender, || false).allowed;
+            (0..tries).filter(passes).count()
+        };
+        assert_eq!(passed(NOISY, 1000), 50);
+        // A tenth of the limit each, whichever address family the socket names it in.
+        assert_eq!(passed(quiet(1), 9), 5);
+        let mapped = Ipv4Addr::new(198, 51, 100, 1).to_ipv6_mapped();
+        assert_eq!(passed(IpAddr::V6(mapped), 9), 0);
+        // And as many again as the limit for all of them.
+        let others: usize = (2..=20).map(|number| passed(quiet(number), 5)).sum();
+        assert_eq!(others, 45);
+        assert_eq!(passed(NOISY, 1), 0);
+
+        let next = limiter.take_at(start + MINUTE, quiet(1), || false);
+        assert!(next.allowed);
+        let dropped = next
+            .dropped_before
+            .map(|before| (before.dropped, before.who_took_most()));
+        let who = "192.0.2.1 had the largest share of those it took: 50.".to_string();
+        assert_eq!(dropped, Some((950 + 4 + 9 + 50 + 1, who)));
     }
 
     #[test]
     fn a_new_minute_says_what_the_minute_before_dropped_once() {
         let limiter = RateLimiter::per_minute(1);
         let start = std::time::Instant::now();
-        assert!(limiter.take_at(start, || false).allowed);
-        assert!(!limiter.take_at(start, || false).allowed);
-        assert!(
-            !limiter
-                .take_at(start + Duration::from_secs(59), || false)
-                .allowed
-        );
+        let take_after = |after| limiter.take_at(start + after, NOISY, || false);
+        let dropped = |admission: &Admission| {
+            let before = admission.dropped_before.as_ref();
+            before.map(|before| before.dropped)
+        };
+        assert!(take_after(Duration::ZERO).allowed);
+        assert!(!take_after(Duration::ZERO).allowed);
+        assert!(!take_after(Duration::from_secs(59)).allowed);
 
-        let next = limiter.take_at(start + MINUTE, || false);
+        let next = take_after(MINUTE);
         assert!(next.allowed);
-        assert_eq!(next.dropped_before, 2);
+        assert_eq!(dropped(&next), Some(2));
         // Said once: the rest of this minute says nothing of the last one.
-        let again = limiter.take_at(start + MINUTE, || false);
+        let again = take_after(MINUTE);
         assert!(!again.allowed);
-        assert_eq!(again.dropped_before, 0);
+        assert_eq!(dropped(&again), None);
 
         // A minute that dropped nothing has nothing to say.
-        let later = limiter.take_at(start + MINUTE * 3, || false);
-        assert_eq!(later.dropped_before, 1);
-        let quiet = limiter.take_at(start + MINUTE * 5, || false);
-        assert_eq!(quiet.dropped_before, 0);
+        assert_eq!(dropped(&take_after(MINUTE * 3)), Some(1));
+        assert_eq!(dropped(&take_after(MINUTE * 5)), None);
         assert_eq!(limiter.dropped_total(), 3);
     }
 
     #[test]
-    fn past_the_limit_what_may_pass_has_an_allowance_of_the_same_size() {
+    fn past_the_limit_what_is_urgent_has_an_allowance_of_the_same_size() {
         let limiter = RateLimiter::per_minute(2);
         let start = std::time::Instant::now();
         let asked = std::cell::Cell::new(0u32);
@@ -533,24 +611,30 @@ mod tests {
             asked.set(asked.get() + 1);
             true
         };
+        let take = |is_urgent: &dyn Fn() -> bool| limiter.take_at(start, NOISY, is_urgent).allowed;
         // Under the limit nothing is inspected.
-        assert!(limiter.take_at(start, event).allowed);
-        assert!(limiter.take_at(start, event).allowed);
+        assert!(take(&event));
+        assert!(take(&event));
         assert_eq!(asked.get(), 0);
-        // Past it, what may pass does, as many times again; anything else is dropped.
-        assert!(!limiter.take_at(start, || false).allowed);
-        assert!(limiter.take_at(start, event).allowed);
-        assert!(limiter.take_at(start, event).allowed);
-        assert!(!limiter.take_at(start, event).allowed);
+        // Past it, what is urgent passes, as many times again; anything else is dropped.
+        assert!(!take(&|| false));
+        assert!(take(&event));
+        assert!(take(&event));
+        assert!(!take(&event));
         // Once the allowance is spent too, nothing more is read either.
         assert_eq!(asked.get(), 2);
         assert_eq!(limiter.dropped_total(), 2);
         // The next minute says what the last one dropped and let past its limit, once.
-        let next = limiter.take_at(start + MINUTE, || false);
+        let next = limiter.take_at(start + MINUTE, NOISY, || false);
         assert!(next.allowed);
-        assert_eq!((next.dropped_before, next.kept_past_limit_before), (2, 2));
-        let again = limiter.take_at(start + MINUTE, || false);
-        assert_eq!((again.dropped_before, again.kept_past_limit_before), (0, 0));
+        let before = DroppedInAWindow {
+            dropped: 2,
+            passed_as_urgent: 2,
+            busiest: (NOISY, 4),
+        };
+        assert_eq!(next.dropped_before, Some(before));
+        let again = limiter.take_at(start + MINUTE, NOISY, || false);
+        assert_eq!(again.dropped_before, None);
     }
 
     #[test]
@@ -559,7 +643,7 @@ mod tests {
         let start = std::time::Instant::now();
         let allowed = |after: u64| {
             let at = start + Duration::from_millis(after);
-            limiter.take_at(at, || false).allowed
+            limiter.take_at(at, NOISY, || false).allowed
         };
         let answers = [0, 10, 20, 999, 1000, 1010, 1020].map(allowed);
         assert_eq!(answers, [true, true, false, false, true, true, false]);
@@ -614,8 +698,8 @@ mod tests {
     #[test]
     fn a_limit_below_one_lets_one_pass() {
         let limiter = RateLimiter::per_minute(0);
-        assert!(limiter.take().allowed);
-        assert!(!limiter.take().allowed);
+        assert!(limiter.take_for(NOISY, || false).allowed);
+        assert!(!limiter.take_for(NOISY, || false).allowed);
     }
 
     fn answered(

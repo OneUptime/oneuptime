@@ -60,7 +60,7 @@ OneUptime が名前を知っているアドレスは、名前で表示され、�
 
 セルフホストの OneUptime が Docker Compose で実行するプローブ `probe-1` では、最初の四つを `config.env` で `GLOBAL_PROBE_1_NETFLOW_RECEIVER_ENABLED`、`GLOBAL_PROBE_1_NETFLOW_RECEIVER_PORT`、`GLOBAL_PROBE_1_IPFIX_RECEIVER_PORT`、`GLOBAL_PROBE_1_SFLOW_RECEIVER_PORT` として設定してから、`npm start` を実行します。
 
-この 1 分あたり 6,000 データグラムは、プローブにエクスポートするすべてのデバイスで共有されます。数百台のデバイスがある場合は、`PROBE_NETFLOW_RATE_LIMIT_PER_MINUTE` を引き上げるか、デバイスを複数のプローブに分散してください。上限を超えたデータグラムは破棄され、その数はプローブのログに出ます（[トラブルシューティング](#トラブルシューティング) を参照）。Meraki の環境にはエクスポートはまったく不要です。[NetFlow を使わない Cisco Meraki](#netflow-を使わない-cisco-meraki) を参照してください。
+この 1 分あたり 6,000 データグラムは、プローブにエクスポートするすべてのデバイスで共有されます。これを使い切った後も、その 10 分の 1 未満しか送っていないデバイスのデータグラムは、そうしたデバイス全体でさらに同じ数まで受け付けます。数百台のデバイスがある場合は、`PROBE_NETFLOW_RATE_LIMIT_PER_MINUTE` を引き上げるか、デバイスを複数のプローブに分散してください。上限を超えたデータグラムは破棄され、その数と最も多く送ったアドレスがプローブのログに出ます（[トラブルシューティング](#トラブルシューティング) を参照）。Meraki の環境にはエクスポートはまったく不要です。[NetFlow を使わない Cisco Meraki](#netflow-を使わない-cisco-meraki) を参照してください。
 
 ### Cisco IOS XE（Flexible NetFlow）
 

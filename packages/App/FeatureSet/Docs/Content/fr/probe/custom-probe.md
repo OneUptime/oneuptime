@@ -636,7 +636,7 @@ Une sonde n'ouvre que des connexions sortantes, sauf si vous activez un écouteu
 
 Dans un conteneur, un port n'est joignable depuis d'autres machines qu'avec le réseau de l'hôte ou si vous le publiez.
 
-Le récepteur syslog transmet au plus `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` messages par minute, `600` par défaut. Au-delà, il transmet encore les messages qu'il lit comme des événements réseau, jusqu'à autant de nouveau, rejette le reste et note dans son journal combien il en a rejeté.
+Le récepteur syslog transmet au plus `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` messages par minute, `600` par défaut. Au-delà, il transmet encore les messages d'un appareil qui en a envoyé moins d'un dixième, jusqu'à autant de nouveau, et ceux qu'il lit comme des événements réseau, jusqu'à autant de nouveau. Il rejette le reste et note dans son journal combien il en a rejeté, et quelle adresse en a envoyé le plus.
 
 Tant que OneUptime est injoignable, y compris quand la sonde démarre avant OneUptime, la sonde garde les traps SNMP, les messages syslog et les enregistrements de flux qui arrivent, et les envoie dès que OneUptime répond, les plus anciens d'abord. Elle garde jusqu'à 2 000 traps, 5 000 messages et 15 000 enregistrements de flux, moins s'ils sont volumineux ; au-delà, elle rejette les plus anciens et note dans son journal combien. Ils ne sont que dans la mémoire de la sonde : ils sont perdus quand la sonde redémarre.
 
