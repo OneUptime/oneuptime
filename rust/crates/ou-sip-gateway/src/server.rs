@@ -601,7 +601,7 @@ async fn route(
             frame_interval_ms: js::number_field(fields.get("frameIntervalMs")),
             on_dtmf: Some(on_dtmf),
         };
-        let client = SipClient::new(sip, Arc::clone(&state.tts));
+        let client = SipClient::new(sip, Arc::clone(&state.tts)).among(&state.calls);
         let secret = state.config.gateway_secret.clone();
 
         if fields.get("sync").is_some_and(js::truthy) {

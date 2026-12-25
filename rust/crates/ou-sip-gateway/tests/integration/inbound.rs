@@ -11,7 +11,9 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use crate::common::{eventually, port_of, recv_from, reply, udp, HttpRecorder, Shared, TestResult};
+use crate::common::{
+    ack, eventually, port_of, recv_from, reply, udp, HttpRecorder, Shared, TestResult,
+};
 use ou_sip_gateway::g711::{encode_alaw, encode_mulaw, generate_sine_tone_pcm16};
 use ou_sip_gateway::inbound::{
     extract_sip_user, SipInboundServer, SipInboundServerConfig, SipInboundTransportMode,
@@ -591,6 +593,7 @@ async fn a_caller_who_hangs_up_over_tcp_while_it_rings_cancels_the_responders_le
         let (messages, remainder) = extract_sip_stream_messages(&buf);
         buf = remainder;
         if let Some(ok) = messages.iter().find(|m| m.is_response && m.code() == 200) {
+            client.write_all(&ack(ok)).await?;
             break ok.header("to").unwrap_or_default().to_string();
         }
     };
@@ -617,7 +620,7 @@ async fn a_caller_who_hangs_up_over_tcp_while_it_rings_cancels_the_responders_le
         .wait_for("/dial-status/cancel-test", Duration::from_secs(3))
         .await
         .ok_or("no dial status")?;
-    assert!(saw_cancel.load(Ordering::SeqCst));
+    assert!(eventually(Duration::from_secs(2), || saw_cancel.load(Ordering::SeqCst)).await);
     // The CANCEL names the INVITE's sequence number.
     assert_eq!(cancel_cseq.get().as_deref(), Some("1 CANCEL"));
     assert_eq!(canceled.json["status"], "canceled");
@@ -692,6 +695,7 @@ async fn a_webhook_that_answers_no_steps_until_the_patience_is_over_hangs_up() -
             let sdp = parse_sdp_answer(&msg.body)?;
             answer =
                 Some(json!({"pt": sdp.codec_payload_type, "te": sdp.telephone_event_payload_type}));
+            caller.send_to(&ack(&msg), ("127.0.0.1", port)).await?;
         }
         if msg.method.as_deref() == Some("BYE") {
             // No Contact: the BYE goes to the From's URI.
