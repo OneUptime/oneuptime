@@ -139,6 +139,126 @@ async fn a_frame_is_not_looked_up_in_the_map_of_another_bundle(
     Ok(())
 }
 
+/// Every map that a release may hold is found: ten thousand, the most that
+/// `SOURCE_MAP_MAX_MAPS_PER_RELEASE` can be set to, the one that was uploaded first among them,
+/// and a bundle that was uploaded twice at the same time takes nobody's place.
+#[tokio::test]
+async fn a_frame_resolves_through_the_first_of_ten_thousand_maps(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let owner @ (project, service) = (Uuid::new_v4(), Uuid::new_v4());
+    let read = Some((compress_source_map_brotli(MAP)?, MAP.len()));
+    let mut tx = pool.begin().await?;
+    store(&mut tx, owner, "route-0.js", &read).await?;
+    // After it, 9,999 other bundles, and 500 of them twice.
+    sqlx::query(
+        r#"INSERT INTO "TelemetrySourceMap" ("version", "projectId", "serviceId",
+               "serviceVersion", "bundlePath", "contentHash", "sizeInBytes", "createdAt")
+           SELECT 1, $1, $2, $3, 'route-' || (1 + route % 9999) || '.js', 'none', 100,
+               NOW() + route * INTERVAL '1 second'
+           FROM generate_series(1, 10499) AS route"#,
+    )
+    .bind(project)
+    .bind(service)
+    .bind(RELEASE)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    let answer = resolve_frames_for_service(
+        Some(&pool),
+        &project.to_string(),
+        &service.to_string(),
+        RELEASE,
+        &[frame_of("route-0.js")],
+        1024 * 1024,
+    )
+    .await;
+
+    assert_eq!(
+        (answer.source_map_count, answer.resolved_count),
+        (10_000, 1)
+    );
+    Ok(())
+}
+
+/// What a resolve may read is spent on the maps that frames resolve through. Another map of the
+/// same file name takes no place, and is not told as one that was too large.
+#[tokio::test]
+async fn only_the_maps_that_frames_resolve_through_count_towards_what_is_read(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let owner @ (project, service) = (Uuid::new_v4(), Uuid::new_v4());
+    let read = Some((compress_source_map_brotli(MAP)?, MAP.len()));
+    let mut tx = pool.begin().await?;
+    // Each is stored with 100 bytes as its size.
+    for bundle in ["shop/static/index.js", "blog/static/index.js", "pay.js"] {
+        store(&mut tx, owner, bundle, &read).await?;
+    }
+    tx.commit().await?;
+
+    let (logged, _guard) = Logged::start();
+    let answer = resolve_frames_for_service(
+        Some(&pool),
+        &project.to_string(),
+        &service.to_string(),
+        RELEASE,
+        &[
+            frame_of("shop/static/index.js"),
+            frame_of("checkout/pay.js"),
+        ],
+        200,
+    )
+    .await;
+
+    assert_eq!(
+        (answer.resolved_count, answer.source_maps_skipped_for_size),
+        (2, 0)
+    );
+    let said = logged.with("SOURCE_MAP_MAX_BYTES_PER_RESOLVE");
+    assert!(said.is_empty(), "{said:?}");
+    Ok(())
+}
+
+/// A frame whose own map is too large to be read stays as it came, and the log says why. A map
+/// whose size is not known counts as the largest that there can be.
+#[tokio::test]
+async fn a_frame_whose_map_is_too_large_is_not_looked_up_in_another(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let read = Some((compress_source_map_brotli(MAP)?, MAP.len()));
+    for size in [None, Some(0_i32), Some(2_000_000)] {
+        let owner @ (project, service) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut tx = pool.begin().await?;
+        store(&mut tx, owner, "shop/pay.js", &read).await?;
+        sqlx::query(r#"UPDATE "TelemetrySourceMap" SET "sizeInBytes" = $1 WHERE "projectId" = $2"#)
+            .bind(size)
+            .bind(project)
+            .execute(&mut *tx)
+            .await?;
+        store(&mut tx, owner, "admin/static/pay.js", &read).await?;
+        tx.commit().await?;
+
+        let (logged, _guard) = Logged::start();
+        let answer = resolve_frames_for_service(
+            Some(&pool),
+            &project.to_string(),
+            &service.to_string(),
+            RELEASE,
+            &[frame_of("shop/pay.js"), frame_of("admin/static/pay.js")],
+            1024 * 1024,
+        )
+        .await;
+
+        let resolved: Vec<bool> = answer.frames.iter().map(|frame| frame.resolved).collect();
+        assert_eq!(resolved, [false, true], "{size:?}");
+        assert_eq!(answer.source_maps_skipped_for_size, 1, "{size:?}");
+        let said = logged.with("SOURCE_MAP_MAX_BYTES_PER_RESOLVE");
+        assert!(said.len() == 1 && said[0].contains(RELEASE), "{said:?}");
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn the_maps_of_a_release_are_read_one_at_a_time() -> Result<(), Box<dyn std::error::Error>> {
