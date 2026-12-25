@@ -144,7 +144,7 @@ Um script bash, executado com `bash -c <script>` em um [agente de runbook](/docs
 | **Tempo limite de execução** | Por quanto tempo o Runner deixa o script rodar antes de matá-lo com `SIGKILL`. Aumente-o para etapas que legitimamente levam minutos. | 30 segundos |
 | **Tempo limite para assumir** | Por quanto tempo o Worker espera o Runner assumir o trabalho. | 2 minutos |
 
-O script roda dentro do contêiner do Runner, com as ferramentas que a imagem traz, como `curl`, `wget` e o cliente `ssh`, e com o acesso de rede do host onde roda. Por exemplo, para verificar um serviço que só a sua rede alcança:
+O script roda dentro do contêiner do Runner, com o acesso de rede do host onde roda. Por exemplo, para verificar um serviço que só a sua rede alcança:
 
 ```bash
 set -euo pipefail
@@ -156,6 +156,8 @@ if [[ "$HTTP_CODE" != "200" ]]; then
   exit 1
 fi
 ```
+
+Uma etapa roda como o usuário `node` (UID 1000) da imagem, cuja pasta pessoal é `/home/node`: monte as chaves e o kubeconfig que suas etapas usam em `/home/node/.ssh` e `/home/node/.kube`, legíveis para esse usuário. A imagem tem os comandos básicos do Debian, além de `bash`, `bzip2`, `curl`, `git`, `kubectl`, `node`, `npm`, `npx`, `openssl`, `pgrep`, `pkill`, `ps`, `scp`, `sftp`, `ssh`, `ssh-keygen`, `ssh-keyscan`, `top`, `unzip`, `wget` e `xz`.
 
 Se o Runner escolhido estiver offline quando a execução chegar a esta etapa, a etapa espera até o **claim timeout** (2 minutos por padrão) e depois falha por tempo esgotado. Adicione um agente em **Runbooks → Agentes de runbook** antes de contar com uma etapa Bash.
 

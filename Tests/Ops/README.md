@@ -2157,9 +2157,12 @@ names no missing module.
 Opt-in (`RUN_RUNNER_IMAGE_RUNTIME_TESTS=1`, `RUNNER_IMAGE=<tag>`): starts the
 built Runner image with its own command, on the host's network, against a
 stand-in for the OneUptime server on a free port, and checks that it
-registers, runs a runbook's JavaScript step in its isolated-vm sandbox and a
-Bash step with the run's inputs, reports both, answers `/status/live` and logs
-no missing module. A package the prune took that the Runner needs fails it.
+registers, runs a runbook's JavaScript step in its sandbox and a Bash step with
+the run's inputs, reports both, and answers `/status/live`. A Bash step also
+writes its SSH keys, git settings and kubeconfig to its home, `/home/node`, as
+user 1000, and runs `node` and `npm`, as steps did on the Node.js Runner; and
+every tool the documentation of the Bash step names is in the image. Without
+the image it holds that list to the packages `rust/Dockerfile.runner` installs.
 
 ### `HostPostgresPortScripts.test.js`
 

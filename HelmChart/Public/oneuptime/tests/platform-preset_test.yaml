@@ -16,6 +16,7 @@ templates:
   - templates/app.yaml
   - templates/critical-worker.yaml
   - templates/home.yaml
+  - templates/global-runner.yaml
   - templates/nginx.yaml
   - templates/probe.yaml
   - templates/postgresql-statefulset.yaml
@@ -119,6 +120,24 @@ tests:
             allowPrivilegeEscalation: false
             capabilities:
               drop: ["ALL"]
+
+  - it: runs the global Runner as the Runner image's user (1000), matching rust/Dockerfile.runner
+    template: templates/global-runner.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      platform.preset: restricted
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            fsGroup: 1000
+            seccompProfile:
+              type: RuntimeDefault
 
   - it: runs nginx as its image's nginx user
     template: templates/nginx.yaml
@@ -457,9 +476,9 @@ tests:
           path: spec.jobTemplate.spec.template.spec.securityContext
           value:
             runAsNonRoot: true
-            runAsUser: 65532
-            runAsGroup: 65532
-            fsGroup: 65532
+            runAsUser: 1000
+            runAsGroup: 1000
+            fsGroup: 1000
             seccompProfile:
               type: RuntimeDefault
       - equal:
@@ -522,9 +541,9 @@ tests:
           path: spec.template.spec.securityContext
           value:
             runAsNonRoot: true
-            runAsUser: 65532
-            runAsGroup: 65532
-            fsGroup: 65532
+            runAsUser: 1000
+            runAsGroup: 1000
+            fsGroup: 1000
             seccompProfile:
               type: RuntimeDefault
       - equal:
@@ -561,9 +580,9 @@ tests:
           path: spec.template.spec.securityContext
           value:
             runAsNonRoot: true
-            runAsUser: 65532
-            runAsGroup: 65532
-            fsGroup: 65532
+            runAsUser: 1000
+            runAsGroup: 1000
+            fsGroup: 1000
             seccompProfile:
               type: RuntimeDefault
       - equal:
