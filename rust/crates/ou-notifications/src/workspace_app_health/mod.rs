@@ -988,7 +988,7 @@ pub fn read_entra_error(
 }
 
 /// The first `AADSTS<digits>` (four digits at least) in `text`.
-fn aadsts_code_in(text: &str) -> Option<String> {
+pub(crate) fn aadsts_code_in(text: &str) -> Option<String> {
     let mut rest = text;
     while let Some(at) = rest.find("AADSTS") {
         let after = &rest[at + "AADSTS".len()..];

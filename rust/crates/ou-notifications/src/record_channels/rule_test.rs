@@ -27,7 +27,9 @@ use crate::workspace_bot_posts::{
     BotPost, BotPostResponse, NewChannel, PostBlock, WorkspaceBotPosts,
 };
 use crate::workspace_connection::ProjectAuth;
-use crate::workspace_refusal::channel_not_found_reason;
+use crate::workspace_refusal::{
+    account_not_connected_line, channel_not_found_reason, project_not_connected_line,
+};
 
 /// What a Notification Logs row says of a test message posted in a channel.
 const POSTED_IN_CHANNEL: &str = "Test message posted to workspace channel";
@@ -432,17 +434,11 @@ pub async fn test_rule(
     } = read_rule(pool, rule_id).await?;
     let workspace_type = rule.workspace_type;
     let Some(account) = connected_account(pool, project_id, tester, workspace_type).await? else {
-        return Err(refused(format!(
-            "This account is not connected to {stored_workspace}. Please go to User Settings and connect the account."
-        )));
+        return Err(refused(account_not_connected_line(&stored_workspace)));
     };
     let auth = match posts.project_auth(project_id, workspace_type).await {
         Ok(Some(auth)) => auth,
-        Ok(None) => {
-            return Err(refused(format!(
-                "This project is not connected to {stored_workspace}. Please go to Project Settings and connect the account."
-            )))
-        }
+        Ok(None) => return Err(refused(project_not_connected_line(&stored_workspace))),
         Err(reason) => {
             tracing::error!(error = %reason, "a project's workspace connection could not be read");
             return Err(RuleTestError::Unavailable(
