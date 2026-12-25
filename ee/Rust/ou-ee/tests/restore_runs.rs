@@ -9,6 +9,8 @@ mod backups;
 mod fake_clickhouse;
 #[path = "support/fake_valkey.rs"]
 mod fake_valkey;
+#[path = "support/logged.rs"]
+mod logged;
 #[path = "support/object_storage.rs"]
 mod object_storage;
 #[path = "support/postgres_tools.rs"]
@@ -20,9 +22,10 @@ use backups::{
 };
 use chrono::{Duration as ChronoDuration, Utc};
 use fake_clickhouse::status;
+use logged::Logged;
 use ou_base_api::{ACCESS_CHANGES_CHANNEL, PERMISSION_MARK_KEYS_START};
 use ou_cache::testing::each_server_cache;
-use ou_cache::{CacheBackend, PubSubBackend};
+use ou_cache::{ServerCache, ValkeyCacheBackend};
 use ou_db_pg::password_file::follow_password_file;
 use ou_ee::backup_postgres::{suffixed_database_name, PostgresDatabases};
 use ou_ee::postgres_tools::{restore_dump, verify_dump, PostgresToolEnvironment};
@@ -33,6 +36,7 @@ use serde_json::{json, Value};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{AssertSqlSafe, PgPool};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -110,10 +114,9 @@ async fn a_restore_puts_the_backups_data_in_place_and_a_backup_is_taken_first() 
     acme.clickhouse.take_statements();
     let signed_in = format!("user-{admin}");
     let kept_for = Duration::from_secs(600);
-    acme.cache
-        .set(&signed_in, "{}".to_string(), kept_for)
-        .await?;
-    let mut told = acme.cache.subscribe(ACCESS_CHANGES_CHANNEL).await?;
+    let cache = acme.store.cache().ok_or("a cache")?;
+    cache.set(&signed_in, "{}".to_string(), kept_for).await?;
+    let mut told = cache.subscribe(ACCESS_CHANGES_CHANNEL).await?;
 
     let id = acme
         .queue(
@@ -192,7 +195,7 @@ async fn a_restore_puts_the_backups_data_in_place_and_a_backup_is_taken_first() 
     ] {
         assert!(upgraded.contains(said), "{upgraded}");
     }
-    assert_eq!(acme.cache.get(&signed_in).await?, None);
+    assert_eq!(cache.get(&signed_in).await?, None);
     // Every server is told to ask again who may do what.
     let told = tokio::time::timeout(Duration::from_secs(5), told.recv()).await?;
     let told: Value = serde_json::from_str(&told.ok_or("nothing told")?)?;
@@ -570,6 +573,42 @@ async fn restore_postgres(acme: &Installation, backup: Uuid, held: &str) -> Fall
         .await?;
     acme.run_next().await?;
     Ok(acme.run(id).await?)
+}
+
+/// What the servers keep for a while holds no restore up: the data is in its place where they
+/// cannot be told to ask again who may do what, and where nothing is kept.
+#[tokio::test]
+async fn a_restore_goes_on_when_the_servers_cannot_be_told_of_it() -> TestResult {
+    // A Valkey that holds no permissions, and takes no message for the servers.
+    let url = fake_valkey::start_with(
+        2,
+        fake_valkey::Info::Answered,
+        fake_valkey::Later::Silent,
+        &[("SCAN", "*2\r\n$1\r\n0\r\n*0\r\n")],
+    )
+    .await?;
+    let valkey = ValkeyCacheBackend::connect(&url).await?;
+    let caches: [Option<Arc<dyn ServerCache>>; 2] = [Some(Arc::new(valkey)), None];
+    for cache in caches {
+        let has_one = cache.is_some();
+        let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let (_backup_db, backup_pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let acme = Installation::new_on(&pool, cache, &[]).await?;
+        acme.set_up_backups(false).await?;
+        let backup = acme.back_up(false).await?;
+        let held = data_of_a_backup(backup_pool, &["Old shop"], None, "").await?;
+        let (logged, _guard) = Logged::start();
+        let run = restore_postgres(&acme, backup.id, &held).await?;
+        assert_eq!(run.status, "succeeded", "{run:?}");
+        assert_eq!(projects(&pool).await?, vec!["Old shop"]);
+        let said = run.says("upgrade-restored-data");
+        let cleared = said.contains("Cleared 0 cached permissions.");
+        assert_eq!(cleared, has_one, "{said}");
+        let untold = logged.with("The servers could not be told of the restored data;");
+        assert_eq!(untold.len(), usize::from(has_one), "{untold:?}");
+        drop_kept(&pool).await?;
+    }
+    Ok(())
 }
 
 #[tokio::test]
@@ -1048,7 +1087,7 @@ async fn the_cached_permissions_go_and_everything_else_in_the_cache_stays() -> T
     // A Valkey that refuses the scan: the restore says so.
     let url =
         fake_valkey::start(2, fake_valkey::Info::Answered, fake_valkey::Later::Silent).await?;
-    let refusing = ou_cache::ValkeyCacheBackend::connect(&url).await?;
+    let refusing = ValkeyCacheBackend::connect(&url).await?;
     assert!(clear_cached_permissions(&refusing, &namespace)
         .await
         .is_err());
