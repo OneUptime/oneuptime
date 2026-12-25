@@ -192,7 +192,7 @@ async fn patch(workload: &Workload<'_>, url: &str, body: String) -> Result<(), S
     // server up itself.
     let proxy = ProxyConfig::from_map(workload.base_env)
         .proxy_for(&url)
-        .and_then(|proxy| url::Url::parse(proxy).ok());
+        .map_err(|problem| problem.to_string())?;
     let dialled_url = proxy.as_ref().unwrap_or(&url);
     let host = dialled_url
         .host_str()
