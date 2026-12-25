@@ -1187,22 +1187,41 @@ impl DocsEngine {
         out
     }
 
-    /// Generates `/docs/sitemap.xml`.
+    /// Generates `/docs/sitemap.xml` with every page that exists on disk in English and each
+    /// language it is genuinely translated into (deduplicating nav keys and skipping missing pages
+    /// and English fallback copies whose canonical is `/docs/en/...`).
     pub fn generate_sitemap_xml(&self) -> String {
         let mut xml = String::from(
             r#"<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">"#,
         );
+        let origin = escape_html(&self.public_origin);
+        let mut seen = HashSet::new();
         for group in &self.nav {
             for link in &group.links {
-                if let Some(key) = link.page_key() {
-                    xml.push_str(&format!(
-                        "<url><loc>{}/docs/en/{key}</loc></url>",
-                        escape_html(&self.public_origin)
-                    ));
+                let Some(key) = link.page_key() else {
+                    continue;
+                };
+                if !seen.insert(key) {
+                    continue;
+                }
+                for lang in self.written_languages(key) {
+                    xml.push_str(&format!("<url><loc>{origin}/docs/{lang}/{key}</loc></url>"));
                 }
             }
         }
         xml.push_str("</urlset>");
+        xml
+    }
+
+    /// Returns the cached `/docs/sitemap.xml` (10-minute TTL, matching Node's `DocsSitemap`).
+    pub async fn get_sitemap_xml(&self) -> String {
+        if let Some(cached) = self.llms_cache.get("sitemap.xml").await {
+            count_cache_lookups(CacheTier::MemoryTtl, CacheOutcome::Hit, 1);
+            return cached;
+        }
+        count_cache_lookups(CacheTier::MemoryTtl, CacheOutcome::Miss, 1);
+        let xml = self.generate_sitemap_xml();
+        self.llms_cache.insert("sitemap.xml", xml.clone()).await;
         xml
     }
 

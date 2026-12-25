@@ -3644,4 +3644,37 @@ mod tests {
         );
         Ok(())
     }
+
+    #[tokio::test]
+    async fn broken_marketing_links_are_fixed_and_redirected(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let state = HomeState::new(HomeServerConfig::default())?;
+        let runtime = RuntimeState::new("home", "OneUptime", "18.7.0", "seo-links");
+        runtime.gate().open();
+        let app = build_home_router(state, runtime);
+
+        for (from, to) in [
+            ("/product/mcp", "/tool/mcp-server"),
+            ("/contact", "/legal/contact"),
+        ] {
+            let (status, headers, _) = get_text(&app, from).await?;
+            assert_eq!(status, StatusCode::MOVED_PERMANENTLY, "{from}");
+            assert_eq!(
+                headers.get(header::LOCATION).and_then(|v| v.to_str().ok()),
+                Some(to),
+                "{from}"
+            );
+        }
+
+        let (compare_status, _, compare_html) = get_text(&app, "/compare/pagerduty").await?;
+        assert_eq!(compare_status, StatusCode::OK);
+        assert!(compare_html.contains(r#"href="/tool/mcp-server""#));
+        assert!(!compare_html.contains(r#"href="/product/mcp""#));
+
+        let (oss_status, _, oss_html) = get_text(&app, "/oss-friends").await?;
+        assert_eq!(oss_status, StatusCode::OK);
+        assert!(oss_html.contains(r#"href="/legal/contact""#));
+        assert!(!oss_html.contains(r#"href="/contact""#));
+        Ok(())
+    }
 }
