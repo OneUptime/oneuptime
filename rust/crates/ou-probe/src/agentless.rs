@@ -283,12 +283,8 @@ impl AgentlessCoordinator {
             Err(err) => return Err(err),
         };
 
-        let scans = extract_array(&body, "scans");
         let mut claimed: Vec<(String, Value)> = Vec::new();
-        for scan in scans {
-            let Some(scan_id) = extract_string_id(&scan, &["_id", "id"]) else {
-                continue;
-            };
+        for (scan_id, scan) in read_discovery_scans(&body) {
             let mut guard = self.running_discovery_scans.lock();
             if guard.len() >= max_concurrent || !guard.insert(scan_id.clone()) {
                 continue;
@@ -1378,6 +1374,27 @@ async fn post_openstack_check_report(
         }
     }
     false
+}
+
+/// The scans of a server's answer with their ids. A server of release 18 calls them `data` alone.
+fn read_discovery_scans(body: &Value) -> Vec<(String, Value)> {
+    let name = if body.get("scans").is_some() {
+        "scans"
+    } else {
+        "data"
+    };
+    let scans: Vec<(String, Value)> = extract_array(body, name)
+        .into_iter()
+        .filter_map(|scan| Some((extract_string_id(&scan, &["_id", "id"])?, scan)))
+        .collect();
+    let handed_out = body.get("count").and_then(Value::as_u64).unwrap_or(0);
+    if scans.is_empty() && handed_out > 0 {
+        tracing::warn!(
+            handed_out,
+            "OneUptime handed out network discovery scans, but this probe found none in its answer, so they do not run. Run the same release of OneUptime and of the probe."
+        );
+    }
+    scans
 }
 
 fn extract_array(body: &Value, key: &str) -> Vec<Value> {
