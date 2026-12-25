@@ -236,11 +236,11 @@ describe("What OneUptime AI may do on a case", () => {
       "Confirm and Turn On",
     );
     expect(SecurityCaseAiLimitsCopy.edgeConfirmDescription).toContain(
-      "OneUptime keeps that you confirmed this, and when.",
+      "OneUptime keeps who confirmed this, and when.",
     );
   });
 
-  test("the page and the guide ask those to confirm it who may set it", () => {
+  test("the page, a case and the guide ask those to confirm it who may set it", () => {
     const roles: Array<string> = (
       new Project().getColumnAccessControlFor("securityCaseAiEdgeMode")
         ?.update || []
@@ -250,6 +250,14 @@ describe("What OneUptime AI may do on a case", () => {
     expect(roles).toEqual(["Project Owner", "Project Admin"]);
     expect(SecurityCaseAiLimitsCopy.edgeNotConfirmed).toContain(
       `until a ${roles.join(" or ")} does`,
+    );
+
+    const whyItAsks: string =
+      SECURITY_CASE_AI_ACTION_REASON_SENTENCES[
+        SecurityCaseAiActionReason.EdgeNotCleared
+      ];
+    expect(whyItAsks).toContain(
+      `no ${roles.join(" or ")} has confirmed it yet`,
     );
 
     const guide: Array<string> = fs
@@ -272,6 +280,7 @@ describe("What OneUptime AI may do on a case", () => {
       SecurityCaseAiLimitsCopy.edgeConfirmDescription,
       SecurityCaseAiLimitsCopy.edgeConfirmedOn,
       SecurityCaseAiLimitsCopy.edgeNotConfirmed,
+      whyItAsks,
       ...guide,
     ]) {
       expect(text).not.toContain("Security Admin");

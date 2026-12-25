@@ -6993,7 +6993,7 @@
   "Block addresses in AWS WAF": "مسدود کردن نشانی‌ها در AWS WAF",
   "Block addresses in Azure WAF": "مسدود کردن نشانی‌ها در Azure WAF",
   "Block addresses in Cloud Armor": "مسدود کردن نشانی‌ها در Cloud Armor",
-  "Block addresses is set to On its own, but no Security Admin has confirmed it yet, so it asks.": "«مسدود کردن نشانی‌ها» روی «خودبه‌خود» تنظیم شده است، اما هنوز هیچ مدیر امنیتی آن را تأیید نکرده است، پس می‌پرسد.",
+  "Block addresses is set to On its own, but no Project Owner or Project Admin has confirmed it yet, so it asks.": "«مسدود کردن نشانی‌ها» روی «خودبه‌خود» تنظیم شده است، اما هنوز هیچ مالک پروژه یا مدیر پروژه‌ای آن را تأیید نکرده است، پس می‌پرسد.",
   "Block addresses with CrowdSec": "مسدود کردن نشانی‌ها با CrowdSec",
   "Block addresses without asking?": "مسدود کردن نشانی‌ها بدون پرسیدن؟",
   "Block an address that attacks your app. Every block expires unless someone keeps it, and your own addresses are never blocked.": "نشانی‌ای را که به برنامه شما حمله می‌کند مسدود کنید. هر مسدودسازی منقضی می‌شود، مگر اینکه کسی آن را نگه دارد، و نشانی‌های خود شما هرگز مسدود نمی‌شوند.",

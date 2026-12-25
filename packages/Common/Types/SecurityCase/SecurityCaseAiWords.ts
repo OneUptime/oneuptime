@@ -151,7 +151,7 @@ export const SECURITY_CASE_AI_ACTION_REASON_SENTENCES: Readonly<
     "This always waits for a person, whatever your settings say.",
   ),
   [SecurityCaseAiActionReason.EdgeNotCleared]: translationKey(
-    "Block addresses is set to On its own, but no Security Admin has confirmed it yet, so it asks.",
+    "Block addresses is set to On its own, but no Project Owner or Project Admin has confirmed it yet, so it asks.",
   ),
   [SecurityCaseAiActionReason.SettingOff]: translationKey(
     "Your settings leave this to a person.",
