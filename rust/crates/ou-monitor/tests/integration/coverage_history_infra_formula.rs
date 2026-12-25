@@ -16,8 +16,7 @@ use ou_monitor::history::{
 use ou_monitor::infra_scoping::{
     aggregation_bucket_seconds, build_scalar_metric_sql, convert_value_for_legend,
     default_metric_lookback_seconds, extract_group_by_keys, extract_lookback_seconds_with_default,
-    fetch_kubernetes_finished_pod_uids, metric_config_for_step, parse_rolling_time_seconds,
-    resolve_infra_scope, string_list,
+    metric_config_for_step, parse_rolling_time_seconds, resolve_infra_scope, string_list,
 };
 use ou_monitor::metric_eval::{
     convert_metric_unit, evaluate_metric_forecast, unit_conversion_factor, MetricForecastInput,
@@ -701,13 +700,13 @@ async fn infra_scoping_promql_monitor_metrics_and_metric_eval_full_coverage() ->
         assert!(!loaded_cie.is_in_effect(&as_obj(json!({"id": "none", "createAlerts": true}))));
     }
 
-    // 6. Live ClickHouse: PromQL range/scalar/agg/binary/unary, finished pods and metric formulas
+    // 6. Live ClickHouse: PromQL range/scalar/agg/binary/unary and metric formulas
     let Some(ch) = TestClickHouse::open().await? else {
         return Ok(());
     };
     let start = now - ChronoDuration::minutes(10);
     let mut rows_ndjson = String::new();
-    // Insert current-window counter & gauge points for two hosts and a finished pod's phase
+    // Insert current-window counter & gauge points for two hosts
     for (idx, val) in [(0, 10.0), (1, 20.0), (2, 5.0), (3, 35.0)] {
         let ts = start + ChronoDuration::minutes(idx * 2 + 1);
         for (host, mult) in [("h1", 1.0), ("h2", 2.0)] {
@@ -729,33 +728,9 @@ async fn infra_scoping_promql_monitor_metrics_and_metric_eval_full_coverage() ->
             rows_ndjson.push_str(&serialize_metric_points_ndjson(&[pt]));
         }
     }
-    // Finished pod UID row
-    rows_ndjson.push_str(&serialize_metric_points_ndjson(&[MonitorMetricPoint {
-        project_id: pid,
-        primary_entity_id: mid,
-        primary_entity_type: "Monitor",
-        name: "k8s.pod.phase".to_string(),
-        point_type: "Gauge",
-        time: now - ChronoDuration::minutes(2),
-        value: 3.0,
-        attributes: BTreeMap::from([
-            (
-                "resource.k8s.pod.uid".to_string(),
-                "pod-uid-done".to_string(),
-            ),
-            ("resource.k8s.cluster.name".to_string(), "cl-1".to_string()),
-        ]),
-        monitor_step_id: None,
-        retention_days: 7,
-    }]));
     ch.client
         .insert_json_each_row_bytes(MONITOR_METRIC_TABLE, rows_ndjson.as_bytes())
         .await?;
-
-    // Finished pods check
-    let finished =
-        fetch_kubernetes_finished_pod_uids(&ch.client, pid, Some("cl-1"), start, now).await;
-    assert_eq!(finished, vec!["pod-uid-done".to_string()]);
 
     // PromQL full expression matrix against live ClickHouse
     let Some(pg) = TestPg::open().await? else {

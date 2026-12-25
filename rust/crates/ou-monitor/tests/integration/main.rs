@@ -24,6 +24,7 @@ mod edge;
 mod evaluator;
 mod exceptions;
 mod expressions;
+mod finished_pods;
 mod grouped_requests;
 mod incoming_jobs;
 mod incoming_request;
