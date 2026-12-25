@@ -44,6 +44,7 @@ mod replay_policy_on_postgres;
 mod replay_routes;
 mod secondary_protocols;
 mod security_events;
+mod shared_texts;
 mod snmp_trap_reports_on_postgres;
 mod snmp_trap_users_on_postgres;
 mod syslog_http_network_device;

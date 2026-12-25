@@ -14,6 +14,7 @@ use ou_telemetry::otlp_codec::{
     OtlpMetricsRequest, OtlpResource, OtlpSpan, OtlpSpanEvent, OtlpTracesRequest, QuantileValue,
     ResourceMetrics, ResourceSpans, ScopeMetrics, ScopeSpans, SummaryDataPoint,
 };
+use ou_telemetry::unpacked::{attributes_bytes, texts_bytes, Unpacked, UnpackedTooLarge};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -67,6 +68,7 @@ pub fn decode_datadog_series_proto(
 ) -> Result<OtlpMetricsRequest, WireCodecError> {
     let mut reader = ProtoReader::new(bytes);
     let mut metrics: Vec<OtlpMetric> = Vec::new();
+    let mut unpacked = Unpacked::default();
     let now_ns = datetime_to_unix_nano(now);
 
     while reader.has_remaining() {
@@ -131,6 +133,7 @@ pub fn decode_datadog_series_proto(
             if !device.is_empty() {
                 attrs.push(kv_str("device.name", device));
             }
+            unpacked.records(points.len(), attributes_bytes(&attrs))?;
             let dps: Vec<NumberDataPoint> = points
                 .into_iter()
                 .filter(|(val, _)| val.is_finite())
@@ -188,6 +191,7 @@ pub fn decode_datadog_sketches_proto(
 ) -> Result<OtlpMetricsRequest, WireCodecError> {
     let mut reader = ProtoReader::new(bytes);
     let mut metrics: Vec<OtlpMetric> = Vec::new();
+    let mut unpacked = Unpacked::default();
     let now_ns = datetime_to_unix_nano(now);
 
     while reader.has_remaining() {
@@ -272,6 +276,7 @@ pub fn decode_datadog_sketches_proto(
             }
             let attrs =
                 datadog_tags_to_key_values(&tags, (!host.is_empty()).then_some(host.as_str()));
+            unpacked.records(summary_points.len(), attributes_bytes(&attrs))?;
             for sp in &mut summary_points {
                 sp.attributes = attrs.clone();
             }
@@ -536,9 +541,9 @@ pub fn decode_datadog_traces_payload(
     is_agent_proto_route: bool,
     is_v05: bool,
     now: DateTime<Utc>,
-) -> OtlpTracesRequest {
+) -> Result<OtlpTracesRequest, UnpackedTooLarge> {
     if body.is_empty() {
-        return OtlpTracesRequest::default();
+        return Ok(OtlpTracesRequest::default());
     }
     let ct = content_type.to_ascii_lowercase();
 
@@ -549,33 +554,33 @@ pub fn decode_datadog_traces_payload(
             && matches!(body.first(), Some(b'{' | b'[')))
     {
         if let Ok(val) = js_json::from_slice::<Value>(body) {
-            return decode_datadog_traces_json(&val, now);
+            return Ok(decode_datadog_traces_json(&val, now));
         }
     }
 
     // 2. Protobuf AgentPayload (Datadog Agent `/api/v0.2/traces`)
     if ct.contains("protobuf") || is_agent_proto_route {
-        if let Ok(spans) = decode_datadog_traces_proto(body) {
-            if !spans.is_empty() {
-                return raw_datadog_spans_to_otlp(spans, now);
-            }
+        match decode_datadog_traces_proto(body) {
+            Ok(spans) if !spans.is_empty() => return Ok(raw_datadog_spans_to_otlp(spans, now)),
+            Err(WireCodecError::UnpackedTooLarge(err)) => return Err(err),
+            _ => {}
         }
     }
 
     // 3. MessagePack (Datadog tracers `/v0.3`, `/v0.4`, `/v0.5`)
     if let Ok(mp) = decode_msgpack(body, MSGPACK_DEFAULT_MAX_ELEMENTS, MSGPACK_MAX_DEPTH) {
-        let spans = decode_datadog_traces_msgpack(&mp, is_v05);
+        let spans = decode_datadog_traces_msgpack(&mp, is_v05)?;
         if !spans.is_empty() {
-            return raw_datadog_spans_to_otlp(spans, now);
+            return Ok(raw_datadog_spans_to_otlp(spans, now));
         }
     }
 
     // Fallback JSON try
     if let Ok(val) = js_json::from_slice::<Value>(body) {
-        return decode_datadog_traces_json(&val, now);
+        return Ok(decode_datadog_traces_json(&val, now));
     }
 
-    OtlpTracesRequest::default()
+    Ok(OtlpTracesRequest::default())
 }
 
 fn decode_datadog_traces_json(val: &Value, now: DateTime<Utc>) -> OtlpTracesRequest {
@@ -689,10 +694,13 @@ fn decode_datadog_traces_json(val: &Value, now: DateTime<Utc>) -> OtlpTracesRequ
     raw_datadog_spans_to_otlp(raw_spans, now)
 }
 
-fn decode_datadog_traces_msgpack(val: &MsgpackValue, is_v05: bool) -> Vec<RawDatadogSpan> {
+fn decode_datadog_traces_msgpack(
+    val: &MsgpackValue,
+    is_v05: bool,
+) -> Result<Vec<RawDatadogSpan>, UnpackedTooLarge> {
     let mut out = Vec::new();
     let Some(root) = val.as_array() else {
-        return out;
+        return Ok(out);
     };
 
     // v0.5 wire shape: [ dictionary: [str, ...], traces: [ [ [12 fields], ... ], ... ] ]
@@ -707,13 +715,14 @@ fn decode_datadog_traces_msgpack(val: &MsgpackValue, is_v05: bool) -> Vec<RawDat
             root.first().and_then(MsgpackValue::as_array),
             root.get(1).and_then(MsgpackValue::as_array),
         ) {
-            let str_at = |v: Option<&MsgpackValue>| -> String {
-                v.and_then(MsgpackValue::as_u64)
+            let mut unpacked = Unpacked::default();
+            let mut str_at = |v: Option<&MsgpackValue>| {
+                let text = v
+                    .and_then(MsgpackValue::as_u64)
                     .and_then(|i| usize::try_from(i).ok())
                     .and_then(|i| dict_arr.get(i))
-                    .and_then(MsgpackValue::as_str)
-                    .unwrap_or("")
-                    .to_string()
+                    .and_then(MsgpackValue::as_str);
+                unpacked.copy(text.unwrap_or(""))
             };
             for trace in traces_arr {
                 let Some(spans) = trace.as_array() else {
@@ -727,22 +736,22 @@ fn decode_datadog_traces_msgpack(val: &MsgpackValue, is_v05: bool) -> Vec<RawDat
                         continue;
                     }
                     let mut raw = RawDatadogSpan {
-                        service: str_at(fields.first()),
-                        name: str_at(fields.get(1)),
-                        resource: str_at(fields.get(2)),
+                        service: str_at(fields.first())?,
+                        name: str_at(fields.get(1))?,
+                        resource: str_at(fields.get(2))?,
                         trace_id_low: fields.get(3).and_then(MsgpackValue::as_u64).unwrap_or(0),
                         span_id: fields.get(4).and_then(MsgpackValue::as_u64).unwrap_or(0),
                         parent_id: fields.get(5).and_then(MsgpackValue::as_u64).unwrap_or(0),
                         start_ns: fields.get(6).and_then(MsgpackValue::as_u64).unwrap_or(0),
                         duration_ns: fields.get(7).and_then(MsgpackValue::as_u64).unwrap_or(0),
                         error: fields.get(8).and_then(MsgpackValue::as_i64).unwrap_or(0) as i32,
-                        span_type: str_at(fields.get(11)),
+                        span_type: str_at(fields.get(11))?,
                         ..RawDatadogSpan::default()
                     };
                     if let Some(meta_entries) = fields.get(9).and_then(MsgpackValue::as_map) {
                         for (k, v) in meta_entries {
-                            let ks = str_at(Some(k));
-                            let vs = str_at(Some(v));
+                            let ks = str_at(Some(k))?;
+                            let vs = str_at(Some(v))?;
                             if !ks.is_empty() {
                                 raw.meta.push((ks, vs));
                             }
@@ -750,7 +759,7 @@ fn decode_datadog_traces_msgpack(val: &MsgpackValue, is_v05: bool) -> Vec<RawDat
                     }
                     if let Some(metric_entries) = fields.get(10).and_then(MsgpackValue::as_map) {
                         for (k, v) in metric_entries {
-                            let ks = str_at(Some(k));
+                            let ks = str_at(Some(k))?;
                             if !ks.is_empty() {
                                 if let Some(n) = v.as_f64() {
                                     raw.metrics.push((ks, n));
@@ -761,7 +770,7 @@ fn decode_datadog_traces_msgpack(val: &MsgpackValue, is_v05: bool) -> Vec<RawDat
                     out.push(raw);
                 }
             }
-            return out;
+            return Ok(out);
         }
     }
 
@@ -842,7 +851,7 @@ fn decode_datadog_traces_msgpack(val: &MsgpackValue, is_v05: bool) -> Vec<RawDat
             out.push(raw);
         }
     }
-    out
+    Ok(out)
 }
 
 fn decode_datadog_traces_proto(bytes: &[u8]) -> Result<Vec<RawDatadogSpan>, WireCodecError> {
@@ -850,6 +859,7 @@ fn decode_datadog_traces_proto(bytes: &[u8]) -> Result<Vec<RawDatadogSpan>, Wire
     let mut agent_host = String::new();
     let mut agent_env = String::new();
     let mut spans = Vec::new();
+    let mut unpacked = Unpacked::default();
 
     while reader.has_remaining() {
         let (field, wt) = reader.read_tag()?;
@@ -886,6 +896,7 @@ fn decode_datadog_traces_proto(bytes: &[u8]) -> Result<Vec<RawDatadogSpan>, Wire
                     while cr.has_remaining() {
                         let (cf, cw) = cr.read_tag()?;
                         if cf == 3 && cw == 2 {
+                            unpacked.records(1, texts_bytes([&*eff_host, &*eff_env]))?;
                             let mut sp = read_datadog_proto_span(cr.read_submessage()?)?;
                             if sp.host.is_empty() {
                                 sp.host = eff_host.clone();
@@ -906,6 +917,7 @@ fn decode_datadog_traces_proto(bytes: &[u8]) -> Result<Vec<RawDatadogSpan>, Wire
                     reader.read_submessage()?,
                     &agent_host,
                     &agent_env,
+                    &mut unpacked,
                 )?;
                 spans.append(&mut idx_spans);
             }
@@ -972,6 +984,7 @@ fn read_datadog_idx_tracer_payload(
     mut r: ProtoReader<'_>,
     agent_host: &str,
     agent_env: &str,
+    unpacked: &mut Unpacked,
 ) -> Result<Vec<RawDatadogSpan>, WireCodecError> {
     let mut strings: Vec<String> = Vec::new();
     let mut env_ref = 0usize;
@@ -989,23 +1002,14 @@ fn read_datadog_idx_tracer_payload(
         }
     }
 
-    let str_at = |idx: usize| -> String { strings.get(idx).cloned().unwrap_or_default() };
-    let tp_env = {
-        let s = str_at(env_ref);
-        if s.is_empty() {
-            agent_env.to_string()
-        } else {
-            s
-        }
+    let text_at = |idx: usize| strings.get(idx).map_or("", String::as_str);
+    let mut copy = |text: &str| unpacked.copy(text);
+    let of_payload = |idx: usize, of_agent: &str| match text_at(idx) {
+        "" => of_agent.to_string(),
+        text => text.to_string(),
     };
-    let tp_host = {
-        let s = str_at(host_ref);
-        if s.is_empty() {
-            agent_host.to_string()
-        } else {
-            s
-        }
-    };
+    let tp_env = of_payload(env_ref, agent_env);
+    let tp_host = of_payload(host_ref, agent_host);
 
     let mut out = Vec::new();
     for chunk_bytes in raw_chunks {
@@ -1028,25 +1032,25 @@ fn read_datadog_idx_tracer_payload(
         for sp_bytes in raw_spans {
             let mut sr = ProtoReader::new(sp_bytes);
             let mut sp = RawDatadogSpan {
-                trace_id_hex: trace_id_hex.clone(),
-                env: tp_env.clone(),
-                host: tp_host.clone(),
+                trace_id_hex: trace_id_hex.as_deref().map(&mut copy).transpose()?,
+                env: copy(&tp_env)?,
+                host: copy(&tp_host)?,
                 ..RawDatadogSpan::default()
             };
             while sr.has_remaining() {
                 let (sf, sw) = sr.read_tag()?;
                 match (sf, sw) {
-                    (1, 0) => sp.service = str_at(sr.read_varint()? as usize),
-                    (2, 0) => sp.name = str_at(sr.read_varint()? as usize),
-                    (3, 0) => sp.resource = str_at(sr.read_varint()? as usize),
+                    (1, 0) => sp.service = copy(text_at(sr.read_varint()? as usize))?,
+                    (2, 0) => sp.name = copy(text_at(sr.read_varint()? as usize))?,
+                    (3, 0) => sp.resource = copy(text_at(sr.read_varint()? as usize))?,
                     (4, 1) => sp.span_id = sr.read_fixed64()?,
                     (5, 0) => sp.parent_id = sr.read_varint()?,
                     (6, 1) => sp.start_ns = sr.read_fixed64()?,
                     (7, 0) => sp.duration_ns = sr.read_varint()?,
                     (8, 0) => sp.error = if sr.read_varint()? != 0 { 1 } else { 0 },
-                    (10, 0) => sp.span_type = str_at(sr.read_varint()? as usize),
+                    (10, 0) => sp.span_type = copy(text_at(sr.read_varint()? as usize))?,
                     (13, 0) => {
-                        let e = str_at(sr.read_varint()? as usize);
+                        let e = copy(text_at(sr.read_varint()? as usize))?;
                         if !e.is_empty() {
                             sp.env = e;
                         }
@@ -1198,10 +1202,11 @@ mod tests {
     }
 
     #[test]
-    fn datadog_traces_json_msgpack_v04_v05_and_proto_v02_idx_cover_all_formats() {
+    fn datadog_traces_json_msgpack_v04_v05_and_proto_v02_idx_cover_all_formats(
+    ) -> Result<(), UnpackedTooLarge> {
         let now = Utc::now();
         assert!(
-            decode_datadog_traces_payload("application/json", b"", false, false, now)
+            decode_datadog_traces_payload("application/json", b"", false, false, now)?
                 .resource_spans
                 .is_empty()
         );
@@ -1256,13 +1261,13 @@ mod tests {
         });
         let json_bytes = serde_json::to_vec(&json_payload).unwrap_or_default();
         let tr_json =
-            decode_datadog_traces_payload("application/json", &json_bytes, false, false, now);
+            decode_datadog_traces_payload("application/json", &json_bytes, false, false, now)?;
         assert!(!tr_json.resource_spans.is_empty());
 
         // Single object JSON fallback (no content-type json)
         let single =
             br#"{"spans":[{"service":"s","name":"op","trace_id":1,"span_id":2,"parent_id":3}]}"#;
-        let tr_single = decode_datadog_traces_payload("text/plain", single, false, false, now);
+        let tr_single = decode_datadog_traces_payload("text/plain", single, false, false, now)?;
         assert!(!tr_single.resource_spans.is_empty());
 
         // 2. MessagePack v0.4 (array of span maps)
@@ -1297,7 +1302,7 @@ mod tests {
         mp4.extend_from_slice(b"type");
         mp4.push(0xa3);
         mp4.extend_from_slice(b"web");
-        let tr_mp4 = decode_datadog_traces_payload("application/msgpack", &mp4, false, false, now);
+        let tr_mp4 = decode_datadog_traces_payload("application/msgpack", &mp4, false, false, now)?;
         assert_eq!(tr_mp4.resource_spans.len(), 1);
 
         // 3. MessagePack v0.5 ([dict, traces])
@@ -1311,7 +1316,7 @@ mod tests {
         mp5.extend_from_slice(&[
             0x91, 0x91, 0x9c, 0, 1, 2, 10, 20, 30, 100, 50, 0, 0x81, 3, 4, 0x81, 5, 2, 6,
         ]);
-        let tr_mp5 = decode_datadog_traces_payload("application/msgpack", &mp5, false, true, now);
+        let tr_mp5 = decode_datadog_traces_payload("application/msgpack", &mp5, false, true, now)?;
         assert_eq!(tr_mp5.resource_spans.len(), 1);
 
         // 4. Protobuf AgentPayload (TracerPayload + IdxTracerPayload)
@@ -1384,7 +1389,7 @@ mod tests {
             true,
             false,
             now,
-        );
+        )?;
         assert_eq!(tr_proto.resource_spans.len(), 2);
 
         // Unparseable body returns empty
@@ -1394,8 +1399,9 @@ mod tests {
             false,
             false,
             now
-        )
+        )?
         .resource_spans
         .is_empty());
+        Ok(())
     }
 }
