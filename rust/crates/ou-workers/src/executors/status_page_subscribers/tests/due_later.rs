@@ -54,14 +54,24 @@ async fn new_oven(shop: &Subscribed, bakery: &(String, String), with: Value) -> 
     Ok(())
 }
 
-/// A webhook of the shop's page that takes a while to answer: the most requests it had at once.
+/// A webhook of the shop's page that keeps its first two requests until a third one comes, or for
+/// two seconds: the most requests it had at once. How long the server takes from one request to
+/// the next depends on the machine.
 async fn slow_webhook(shop: &Subscribed) -> TestResult<Arc<AtomicUsize>> {
     let (now, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let so_far = Arc::new(AtomicUsize::new(0));
     let answer = {
         let most = Arc::clone(&most);
         move || async move {
             most.fetch_max(now.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            if so_far.fetch_add(1, Ordering::SeqCst) < 2 {
+                let a_third = async {
+                    while now.load(Ordering::SeqCst) < 3 {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                };
+                let _ = tokio::time::timeout(Duration::from_secs(2), a_third).await;
+            }
             now.fetch_sub(1, Ordering::SeqCst);
         }
     };
