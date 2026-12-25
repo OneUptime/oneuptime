@@ -9,6 +9,7 @@ mod custom_domain_allowed;
 mod datastore_health;
 mod datastore_versions;
 mod earlier_release_jobs;
+mod enterprise_dashboards;
 mod global_probe_release;
 mod global_probes_behind;
 mod ingress_certificates;
