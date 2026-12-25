@@ -265,7 +265,14 @@ fn covers_all_not_started_reason_codes_sources_and_branded_report_variants() {
     );
 
     // build_branded_report: 0 tools vs 3 tool kinds (telemetry + kubectl + infrastructure) + stop note + model.
-    let empty_report = build_branded_report("Nothing found.", None, &[], 0, None);
+    let empty_report = build_branded_report(
+        "Nothing found.",
+        None,
+        &[],
+        0,
+        InfrastructureCalls::default(),
+        None,
+    );
     assert!(empty_report.contains("read-only, 0 queries run across your own telemetry"));
 
     let citations = vec![
@@ -293,6 +300,10 @@ fn covers_all_not_started_reason_codes_sources_and_branded_report_variants() {
         Some("Stopped after hitting step limit."),
         &citations,
         4,
+        InfrastructureCalls {
+            clusters: 1,
+            others: 1,
+        },
         Some("gpt-4o"),
     );
     assert!(full_report.contains("Stopped after hitting step limit."));
@@ -335,7 +346,14 @@ fn a_covered_alert_is_told_whose_investigation_it_joined() {
 
 #[test]
 fn a_report_s_lead_stands_between_its_heading_and_the_analysis() {
-    let report = build_branded_report("The disk is full.", None, &[], 0, None);
+    let report = build_branded_report(
+        "The disk is full.",
+        None,
+        &[],
+        0,
+        InfrastructureCalls::default(),
+        None,
+    );
     let told = with_lead(&report, &FeedMarkdown::as_markdown("**Covered** by it."));
     assert!(
         told.starts_with(

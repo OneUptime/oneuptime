@@ -16,6 +16,7 @@ use ou_ai::project_llm_backend::{ProjectLlmBackend, ProjectLlmCallContext};
 use ou_ai::service::PINNED_LLM_PROVIDER_GONE_MESSAGE;
 use ou_ai::store::parse_uuid;
 use ou_ai::toolbox::{build_full_toolbox_definitions, PgClickHouseToolExecutor, ToolCallerContext};
+use ou_ai::READ_TOOL_OUTPUT_TOOL_NAME;
 use ou_config::{EnvSource, FeatureSet};
 use ou_db_pg::{PgService, ReadAudience};
 use ou_http_kit::SsrfPolicy;
@@ -550,7 +551,10 @@ fn read_raw_output_schema(payload: &Value) -> Option<Value> {
 fn build_read_only_mcp_extra_tools() -> Vec<ExternalReadOnlyMcpTool> {
     build_full_toolbox_definitions(false, true)
         .into_iter()
-        .filter(|def| def.name == LIST_MCP_TOOLS || def.name == CALL_MCP_TOOL)
+        .filter(|def| {
+            // The tools of the servers, and what reads on in their long answers.
+            [LIST_MCP_TOOLS, CALL_MCP_TOOL, READ_TOOL_OUTPUT_TOOL_NAME].contains(&def.name.as_str())
+        })
         .map(|definition| ExternalReadOnlyMcpTool {
             definition,
             is_read_only: true,

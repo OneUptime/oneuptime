@@ -23,6 +23,7 @@ fn cited(
             label,
             target,
             redaction_count: 0,
+            is_truncated: false,
         }),
         ..outcome
     }

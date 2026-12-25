@@ -709,8 +709,8 @@ async fn acquire_slot_guards_and_record_and_run_cover_breakers_holds_missing_ids
     assert!(!out_brk_res.success);
     assert!(out_brk_res.text.contains("breaker tripped"));
 
-    // 7. Real Bash Runner record_and_run: Succeeded with oversized output (> MAX_LLM_OUTPUT_CHARS)
-    //    AND Failed (Ran::ToItsEnd) with background RunnerJob completion poller!
+    // 7. Real Bash Runner record_and_run: Succeeded with an output of more than a page AND Failed
+    //    (Ran::ToItsEnd) with background RunnerJob completion poller!
     let live_runner_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "Runner" ("_id", "version", "projectId", "name", "slug", "key")
@@ -728,7 +728,7 @@ async fn acquire_slot_guards_and_record_and_run_cover_breakers_holds_missing_ids
 
     let poller_pool = pool.clone();
     let ok_poller = tokio::spawn(async move {
-        let big_output = "line-ok\n".repeat(4_000);
+        let big_output = format!("{}THE-END", "line-ok\n".repeat(6_000));
         for _ in 0..100 {
             let res = sqlx::query(
                 r#"UPDATE "RunnerJob"
@@ -750,7 +750,13 @@ async fn acquire_slot_guards_and_record_and_run_cover_breakers_holds_missing_ids
     let _ = ok_poller.await;
     assert!(out_ok.success, "expected Bash success: {}", out_ok.text);
     assert!(out_ok.text.contains("SUCCEEDED"));
-    assert!(out_ok.text.contains("[truncated]"));
+    // Its first page, and the rest where the model reads on.
+    assert!(out_ok.text.contains("outputId=\"out-1\"") && !out_ok.text.contains("THE-END"));
+    let asked = json!({ "outputId": "out-1", "offset": -20 });
+    let end = toolkit
+        .run_shared()
+        .read_output(asked.as_object().ok_or("an object")?);
+    assert!(end.text.contains("THE-END"), "{}", end.text);
 
     // Failed Bash command (Ran::ToItsEnd, non-zero exit code)
     let mut bash_fail = bash_ok.clone();
@@ -775,9 +781,12 @@ async fn acquire_slot_guards_and_record_and_run_cover_breakers_holds_missing_ids
     });
     let out_fail = toolkit.record_and_run(bash_fail, None).await;
     let _ = fail_poller.await;
-    assert!(!out_fail.success);
-    assert!(out_fail.text.contains("FAILED"));
-    assert!(out_fail.text.contains("non-zero status"));
+    // It ran, and ended with an error: evidence, which did not succeed.
+    assert!(out_fail.success && out_fail.row_count == 0, "{out_fail:?}");
+    assert!(out_fail
+        .text
+        .contains("FAILED (exit code: 2, error: command exited 2)."));
+    assert!(out_fail.text.contains("boom"));
 
     // 8. Pre-enqueue persist_executed_plan failure (dropped AutoRemediationSuggestion -> rolls back in-memory push)
     sqlx::query(r#"DROP TABLE "AutoRemediationSuggestion" CASCADE"#)

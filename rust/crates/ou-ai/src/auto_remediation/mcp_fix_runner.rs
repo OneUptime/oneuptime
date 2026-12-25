@@ -335,6 +335,8 @@ async fn execute_mcp_fix(
         ai_context_rules: rule_ai_context(pool, project_id, fix.auto_remediation_rule_id).await,
         // Why the fix ends without a change, for the Remediation step.
         run_tools: vec![Arc::new(ExplainNoFixTool) as Arc<dyn RunTool>],
+        agent_reads: Vec::new(),
+        run_shared: Arc::default(),
         mcp_call_tool: Some(toolkit.fix_call_tool()),
         mcp: Some(toolkit),
         preferred_provider,

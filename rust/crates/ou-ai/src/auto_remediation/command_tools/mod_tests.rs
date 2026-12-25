@@ -1144,11 +1144,12 @@ async fn toolkit_full_lifecycle_validation_revocation_gitops_openstack_and_rollb
         .into_iter()
         .find(|t| t.definition().name == "execute_remediation_command")
         .ok_or("f_exec")?;
-    for (svc, expected) in [
-        ("fail-end", "non-zero status"),
-        ("fail-never", "NEVER started"),
-        ("fail-inpart", "interrupted"),
-        ("fail-unknown", "UNKNOWN"),
+    // One that ran, or may have, is evidence; one that never started is a failed call.
+    for (svc, is_evidence, expected) in [
+        ("fail-end", true, "FAILED (exit code: 1"),
+        ("fail-never", false, "did NOT run on Runner"),
+        ("fail-inpart", true, "MAY have changed the host"),
+        ("fail-unknown", true, "RESULT UNKNOWN on Runner"),
     ] {
         let out = f_exec
             .execute(&obj(json!({
@@ -1160,10 +1161,13 @@ async fn toolkit_full_lifecycle_validation_revocation_gitops_openstack_and_rollb
             })))
             .await;
         assert!(
-            !out.success && out.text.contains(expected),
+            out.success == is_evidence && out.text.contains(expected),
             "{svc} -> {:?}",
             out
         );
+        assert_eq!(out.row_count, 0, "{svc}: it did not succeed");
+        // The incident's readers read the activity: it repeats nothing of what was printed.
+        assert_eq!(out.error_message.is_some(), !is_evidence, "{svc}");
     }
     let aws_ok = f_exec
         .execute(&obj(json!({

@@ -133,6 +133,7 @@ mod root_cause_post;
 pub mod run_attempts;
 pub mod run_limits;
 pub mod run_queue;
+mod run_shared;
 pub mod run_transcript;
 pub mod service;
 pub mod service_knowledge;
@@ -312,6 +313,7 @@ pub use run_limits::{run_limits_settings_url, AiRunLimitsSource, PgAiRunLimitsRe
 pub use run_queue::{
     process_queued_runs, queued_run_must_wait, settle_stale_runs, QueuedAiRun, QueueingSkip,
 };
+pub use run_shared::RunShared;
 pub use service::{AiLogRequest, AiLogResponse, AiService, ProjectLlm, ProjectLlmRelay};
 #[cfg(any(test, feature = "testkit"))]
 pub use store::InMemoryAiPipelinesStore;

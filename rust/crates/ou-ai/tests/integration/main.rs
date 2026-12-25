@@ -32,6 +32,7 @@ mod code_task_writes_live;
 mod code_webhooks_code_hosts;
 mod code_webhooks_github;
 mod command_switches;
+mod commands_of_a_run;
 mod declared_code_changes_live;
 mod evidence_for_viewer;
 mod find_dashboard_page;

@@ -5,6 +5,7 @@ use crate::agentic::{ObservabilityToolExecutor, ToolExecutionOutcome};
 use crate::ask_ai::carried_records::CarriedRecords;
 use crate::data_security_actions::data_security_action;
 use crate::record_actions::record_action;
+use crate::run_shared::RunShared;
 use crate::setup_actions::SetupAction;
 use crate::shared_tool_reads::{self, SharedRead};
 use crate::telemetry_read_scope::TelemetryScope;
@@ -64,7 +65,7 @@ impl std::fmt::Debug for ToolRecordWriter {
 pub const TOOL_CREATES_NOT_WIRED_MESSAGE: &str =
     "OneUptime AI cannot create records here: this tool was given no service to create them through.";
 
-/// Real production [`ObservabilityToolExecutor`] executing all 113 OneUptime AI tools
+/// Real production [`ObservabilityToolExecutor`] executing all 114 OneUptime AI tools
 /// against PostgreSQL, ClickHouse, and AI agent `RunnerJob` queues with a 45-second
 /// per-tool timeout (`#14463` Finding 4).
 #[derive(Debug, Clone)]
@@ -100,8 +101,8 @@ pub struct PgClickHouseToolExecutor {
     /// through `PgService` under the viewer's `InteractionProps`.
     pub(super) viewer_resource_access:
         Option<(Arc<ou_db_pg::PgService>, ou_db_pg::InteractionProps)>,
-    /// The live reads this run made: commands of its own, counted against its quota.
-    pub(super) live_reads: Arc<std::sync::atomic::AtomicI64>,
+    /// What its tools share with the others of the run.
+    pub(super) run_shared: Arc<RunShared>,
     /// Whether the spans of the company AI tools' services (their people's chats with Claude
     /// Enterprise or Microsoft 365 Copilot) are read too: only for someone who may read them,
     /// a project's owners and admins (`LlmConversationPrivacy`). Left out otherwise, and always
@@ -204,7 +205,7 @@ impl PgClickHouseToolExecutor {
             docs_tool_reader: None,
             code_writer: None,
             viewer_resource_access: None,
-            live_reads: Arc::default(),
+            run_shared: Arc::default(),
             reads_company_ai_chats: false,
             billing_enabled: false,
             products: None,
@@ -212,6 +213,13 @@ impl PgClickHouseToolExecutor {
             plan_limits: crate::setup_actions::plan_limits::PlanLimits::default(),
             enterprise_features: None,
         }
+    }
+
+    /// Its tools share `shared` with the others of the run.
+    #[must_use]
+    pub(crate) fn with_run_shared(mut self, shared: Arc<RunShared>) -> Self {
+        self.run_shared = shared;
+        self
     }
 
     /// Reads the company AI tools' chats too: for someone who may read them
@@ -636,6 +644,7 @@ impl PgClickHouseToolExecutor {
             "list_command_targets" => self.tool_list_command_targets().await,
             "run_kubectl" => self.tool_run_kubectl(args).await,
             "run_infrastructure_command" => self.tool_run_infrastructure_command(args).await,
+            "read_tool_output" => Ok(self.tool_read_tool_output(args)),
             "roll_back_change" => self.tool_roll_back_change(args).await,
             // A run that may use the project's MCP servers has a toolkit for them
             // (`external_mcp::toolkit`), which answers these before they come here.
@@ -883,6 +892,10 @@ impl ObservabilityToolExecutor for PgClickHouseToolExecutor {
                 self.timeout.as_secs()
             )),
         }
+    }
+
+    fn run_shared(&self) -> Option<&Arc<RunShared>> {
+        Some(&self.run_shared)
     }
 }
 

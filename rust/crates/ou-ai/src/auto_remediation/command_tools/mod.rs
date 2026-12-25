@@ -16,6 +16,7 @@
 //!   deterministic `kubectl rollout undo` from a recorded `ChangeEventV1` row.
 
 mod openstack_reach;
+mod outcome;
 mod rollback_rules;
 mod validation_and_exec;
 
@@ -42,6 +43,7 @@ use crate::insight_scan::change_rollback::{
 };
 use crate::investigation_engine::{RunTool, RunToolOutcome};
 use crate::llm::LLMToolDefinition;
+use crate::run_shared::RunShared;
 use crate::toolbox::ClickHouseQueryClient;
 
 use super::agent_job::{self, AgentJob};
@@ -69,8 +71,6 @@ pub(super) use rollback_rules::undo_of_cloud_change;
 
 /// Heartbeat touch interval while waiting for a command job to finish.
 pub(super) const HEARTBEAT_TOUCH_EVERY: Duration = Duration::from_secs(25);
-/// Maximum output chars shown back to the LLM per executed command.
-pub(super) const MAX_LLM_OUTPUT_CHARS: usize = 4_000;
 
 /// Execution mode of the command toolkit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,6 +206,8 @@ fn is_same_change(one: &PlanCommand, other: &PlanCommand) -> bool {
 pub struct RemediationCommandToolkit {
     pub(super) config: Arc<CommandToolkitConfig>,
     pub(super) state: Arc<Mutex<ToolkitState>>,
+    /// What its tools share with the others of the run.
+    run_shared: Arc<RunShared>,
 }
 
 impl RemediationCommandToolkit {
@@ -229,7 +231,22 @@ impl RemediationCommandToolkit {
                 resources,
                 ..ToolkitState::default()
             })),
+            run_shared: Arc::default(),
         }
+    }
+
+    /// What its tools share, for the others of the run.
+    pub(crate) const fn run_shared(&self) -> &Arc<RunShared> {
+        &self.run_shared
+    }
+
+    /// The tools that read on the clusters and the resources of the round, with which the run
+    /// diagnoses, and sees to what a change did.
+    pub(crate) fn agent_reads(&self) -> Vec<&'static str> {
+        let on_clusters = (!self.config.clusters.is_empty()).then_some("run_kubectl");
+        let on_resources =
+            (!self.config.resources.is_empty()).then_some("run_infrastructure_command");
+        on_clusters.into_iter().chain(on_resources).collect()
     }
 
     /// Returns the `RunTool` instances to attach to the fix run.

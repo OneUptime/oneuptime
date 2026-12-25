@@ -24,9 +24,11 @@ use uuid::Uuid;
 
 use crate::agentic::{ObservabilityToolExecutor, ToolExecutionOutcome};
 use crate::ask_ai::tools::{read_permissions_of, reads_whole_table};
+use crate::governance::READ_TOOL_OUTPUT_TOOL_NAME;
 use crate::incidents_tool_reads::{self, no_monitor_named};
 use crate::investigation_card::row_uuid;
 use crate::pipelines::AiState;
+use crate::run_shared::RunShared;
 use crate::telemetry_read_scope::{TelemetryReadScopes, TelemetryScope};
 use crate::toolbox::{
     ClickHouseQueryClient, PgClickHouseToolExecutor, ToolCallerContext, TELEMETRY_NOT_HELD_MESSAGE,
@@ -635,6 +637,8 @@ pub(crate) struct ViewerScopedToolExecutor {
     viewer: InteractionProps,
     project_id: Uuid,
     ai_run_id: Option<Uuid>,
+    /// What the tools of its answer share.
+    run_shared: Arc<RunShared>,
 }
 
 impl std::fmt::Debug for ViewerScopedToolExecutor {
@@ -668,6 +672,7 @@ impl ViewerScopedToolExecutor {
             viewer,
             project_id,
             ai_run_id: None,
+            run_shared: Arc::default(),
         }
     }
 
@@ -691,7 +696,10 @@ impl ViewerScopedToolExecutor {
 fn is_read_only_command_tool(tool_name: &str) -> bool {
     matches!(
         tool_name,
-        "list_command_targets" | "run_kubectl" | "run_infrastructure_command"
+        "list_command_targets"
+            | "run_kubectl"
+            | "run_infrastructure_command"
+            | READ_TOOL_OUTPUT_TOOL_NAME
     )
 }
 
@@ -718,7 +726,8 @@ impl ObservabilityToolExecutor for ViewerScopedToolExecutor {
                     allow_mutations: false,
                     shared_report_of: None,
                 },
-            );
+            )
+            .with_run_shared(Arc::clone(&self.run_shared));
             if !sees_everything(&self.viewer) {
                 let mut scoped_viewer = self.viewer.clone();
                 scoped_viewer.tenant_id = Some(self.project_id.to_string());
@@ -749,6 +758,10 @@ impl ObservabilityToolExecutor for ViewerScopedToolExecutor {
             arguments,
         )
         .await
+    }
+
+    fn run_shared(&self) -> Option<&Arc<RunShared>> {
+        Some(&self.run_shared)
     }
 }
 

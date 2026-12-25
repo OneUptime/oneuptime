@@ -52,6 +52,7 @@ use crate::llm::is_js_white_space;
 use crate::pipelines::AiState;
 use crate::prompt_text::{field, MAX_PROMPT_FIELD_LENGTH};
 use crate::provider_test::READ_ONLY_CREDENTIAL_MESSAGE;
+use crate::run_shared::READ_ON_IN_OUTPUTS;
 use crate::store::provider_for_chat;
 use crate::toolbox::ai_resource_type_table;
 use crate::AiError;
@@ -907,6 +908,7 @@ fn thread_instructions(
     }
 
     if has_cluster_access || has_infrastructure_access {
+        lines.push(READ_ON_IN_OUTPUTS.to_string());
         lines.push(
             "- Commands here are read-only. When the fix is a change on the infrastructure (restart, scale, roll back, …), give the exact command and what it will change, and tell the responders it can be applied from the cluster's AI remediation (or by them) — never claim you changed infrastructure.".to_string(),
         );

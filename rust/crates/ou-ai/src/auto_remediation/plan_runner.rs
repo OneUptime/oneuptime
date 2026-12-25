@@ -358,6 +358,8 @@ pub(crate) async fn execute_plan(
         additional_instructions,
         ai_context_rules: rule_ai_context(pool, project_id, fix.auto_remediation_rule_id).await,
         run_tools: vec![Arc::new(ExplainNoFixTool) as Arc<dyn RunTool>],
+        agent_reads: Vec::new(),
+        run_shared: Arc::default(),
         mcp,
         mcp_call_tool: None,
         preferred_provider,

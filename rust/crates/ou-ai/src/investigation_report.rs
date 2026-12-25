@@ -1296,23 +1296,67 @@ pub struct ReportCitation {
     pub tool_name: String,
     /// What it read.
     pub label: String,
-    /// How many rows it read.
+    /// How many rows it read; of a command that ran, whether it succeeded: 1, or 0.
     pub row_count: u64,
+}
+
+impl ReportCitation {
+    /// What the call came to, in its own terms (`describeClusterCitationOutcome`): the dashboard
+    /// reads these back beside the counts of the report's last line (`InvestigationReport.ts`).
+    fn outcome(&self) -> String {
+        let rows = self.row_count;
+        match self.tool_name.as_str() {
+            RUN_KUBECTL_TOOL_NAME | RUN_INFRASTRUCTURE_COMMAND_TOOL_NAME if rows > 0 => {
+                "succeeded".to_string()
+            }
+            RUN_KUBECTL_TOOL_NAME => "kubectl returned an error".to_string(),
+            RUN_INFRASTRUCTURE_COMMAND_TOOL_NAME => "command returned an error".to_string(),
+            LIST_COMMAND_TARGETS_TOOL_NAME => format!("{rows} resource(s)"),
+            _ => format!("{rows} row(s)"),
+        }
+    }
+}
+
+/// How many calls of a run asked for something on its infrastructure, whatever came of them: no
+/// queries of its telemetry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct InfrastructureCalls {
+    /// On the Kubernetes clusters.
+    pub clusters: u64,
+    /// On anything else.
+    pub others: u64,
+}
+
+impl InfrastructureCalls {
+    /// Counts a call of `tool_name`, when it is one of them.
+    pub(crate) fn count(&mut self, tool_name: &str) {
+        match tool_name {
+            RUN_KUBECTL_TOOL_NAME => self.clusters += 1,
+            RUN_INFRASTRUCTURE_COMMAND_TOOL_NAME | LIST_COMMAND_TARGETS_TOOL_NAME => {
+                self.others += 1;
+            }
+            _ => {}
+        }
+    }
 }
 
 /// The tool that runs kubectl on a cluster (`RUN_KUBECTL_TOOL_NAME`).
 const RUN_KUBECTL_TOOL_NAME: &str = "run_kubectl";
 /// The tool that runs a command on infrastructure (`RUN_INFRASTRUCTURE_COMMAND_TOOL_NAME`).
 const RUN_INFRASTRUCTURE_COMMAND_TOOL_NAME: &str = "run_infrastructure_command";
+/// The tool that lists the clusters and the other infrastructure commands can run on.
+const LIST_COMMAND_TARGETS_TOOL_NAME: &str = "list_command_targets";
 
 /// The report a run posts to its incident or alert (`buildBrandedMarkdown`): the heading,
 /// the model's analysis with nothing in it acting on its own, the note of a limit that
-/// stopped the run, the evidence it checked and how it was investigated.
+/// stopped the run, the evidence it checked and how it was investigated, with
+/// `tool_call_count` calls in all, `on_infrastructure` among them.
 pub fn build_branded_report(
     analysis: &str,
     stop_note_markdown: Option<&str>,
     citations: &[ReportCitation],
     tool_call_count: u64,
+    on_infrastructure: InfrastructureCalls,
     model_name: Option<&str>,
 ) -> String {
     let mut markdown = format!("## 🧠 AI — {AI_ROOT_CAUSE_REPORT_HEADING}");
@@ -1328,8 +1372,10 @@ pub fn build_branded_report(
         markdown.push_str("\n\n**Evidence checked**");
         for citation in citations.iter().take(15) {
             markdown.push_str(&format!(
-                "\n- **[{}]** {} — {} row(s)",
-                citation.id, citation.label, citation.row_count
+                "\n- **[{}]** {} — {}",
+                citation.id,
+                FeedMarkdown::text_with_code(&citation.label),
+                citation.outcome()
             ));
         }
     }
@@ -1341,9 +1387,11 @@ pub fn build_branded_report(
         .iter()
         .filter(|citation| citation.tool_name == RUN_INFRASTRUCTURE_COMMAND_TOOL_NAME)
         .count() as u64;
-    let telemetry = tool_call_count.saturating_sub(kubectl + infrastructure);
+    // Only commands that ran are cited, so only they are "run"; no call for one is a query.
+    let InfrastructureCalls { clusters, others } = on_infrastructure;
+    let telemetry = tool_call_count.saturating_sub(clusters + others);
     let mut counts: Vec<String> = Vec::new();
-    if telemetry > 0 || kubectl + infrastructure == 0 {
+    if telemetry > 0 || clusters + others == 0 {
         counts.push(format!(
             "{telemetry} quer{} run across your own telemetry",
             if telemetry == 1 { "y" } else { "ies" }
@@ -1364,6 +1412,16 @@ pub fn build_branded_report(
                 "commands"
             }
         ));
+    }
+    if counts.is_empty() {
+        counts.push(
+            match (clusters, others) {
+                (_, 0) => "no telemetry queries or kubectl commands run",
+                (0, _) => "no telemetry queries or infrastructure commands run",
+                _ => "no telemetry queries, kubectl commands or infrastructure commands run",
+            }
+            .to_string(),
+        );
     }
     if counts.len() > 2 {
         let last = counts.pop().unwrap_or_default();
@@ -1658,6 +1716,7 @@ mod tests {
                 row_count: 4,
             }],
             1,
+            InfrastructureCalls::default(),
             Some("gpt-4o-mini"),
         );
         assert!(report

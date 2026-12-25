@@ -1174,29 +1174,6 @@ async fn toolbox_backends_http_ch_and_agent_dispatch_live_pg_ch() -> TestResult 
     .await
     .is_err());
 
-    for i in 0..24 {
-        let jid = Uuid::new_v4();
-        sqlx::query(r#"INSERT INTO "RunnerJob" ("_id", "createdAt", "updatedAt", "version", "projectId", "stepId", "runsOnGlobalRunner", "status", "stepType", "origin", "aiRunId", "script", "timeoutInMs", "claimDeadlineAt") VALUES ($1, $2, $2, 1, $3, $4, FALSE, 'Completed', 'Kubectl', 'AiInvestigation', $5, 'kubectl get pods', 60000, $2)"#)
-            .bind(jid).bind(now).bind(project_id).bind(format!("q-{i}")).bind(ai_run_id).execute(&pool).await?;
-    }
-    let quota_err = enqueue_kubectl_job(
-        &pool,
-        EnqueueKubectlJobRequest {
-            project_id,
-            cluster_id,
-            command: "kubectl get pods".to_string(),
-            origin: "AiInvestigation".to_string(),
-            ai_run_id: Some(ai_run_id),
-            suggestion_id: None,
-            timeout_in_ms: None,
-            allow_writes: false,
-        },
-    )
-    .await;
-    assert!(quota_err
-        .err()
-        .unwrap_or_default()
-        .contains("quota exceeded"));
     Ok(())
 }
 

@@ -31,7 +31,9 @@ use crate::ask_ai::tools::all_tools;
 use crate::external_mcp::toolkit::McpRunToolkit;
 use crate::governance::{AI_CONFIDENCE_CLASSIFICATION_FEATURE, AI_INVESTIGATION_TLDR_FEATURE};
 use crate::investigation_recording::{InvestigationRecorder, RecordedToolOutcome};
-use crate::investigation_report::{derive_citation_target, humanize_tool_name, ReportCitation};
+use crate::investigation_report::{
+    derive_citation_target, humanize_tool_name, InfrastructureCalls, ReportCitation,
+};
 use crate::llm::{
     LLMCompletionRequest, LLMCompletionResponse, LLMMessage, LLMToolDefinition, LlmError,
     StopReason, THINKING_ROOM_TOKENS,
@@ -39,6 +41,7 @@ use crate::llm::{
 use crate::prompt_text::{field, PromptOmissions, MAX_PROMPT_FIELD_LENGTH};
 use crate::redaction::{RedactionOptions, ToolResultSerializer};
 use crate::report_text::flatten_summary;
+use crate::run_shared::RunShared;
 use crate::service::{AiLogRequest, ProjectLlm};
 use crate::tool_answers::redact_tool_answer;
 use crate::tool_frame::{fit_to_frame, frame};
@@ -105,7 +108,7 @@ Keep it tight and skimmable. You are read-only: never claim to have changed anyt
 
 /// What is added to the persona when a command can be run on the project's infrastructure
 /// (`ClusterAccessContext.buildPersonaAddendum`, `ResourceAccessContext.buildPersonaAddendum`).
-pub const COMMAND_ACCESS_ADDENDUM: &str = "You can run read-only commands on this project's infrastructure, through the AI agents connected to it. list_command_targets names the Kubernetes clusters and the resources (hosts, container hosts, hypervisors, databases) whose agent is connected. On a cluster, use run_kubectl - get, describe, logs, events, top, rollout status - as an on-call engineer would: look at the pods, events and nodes behind the signal. On any other resource, use run_infrastructure_command. A command that fails or is not answered says so: never report what it would have shown. The commands only read; when the fix is a change, give the exact command in the next steps for the on-call engineer to run.";
+pub const COMMAND_ACCESS_ADDENDUM: &str = "You can run read-only commands on this project's infrastructure, through the AI agents connected to it. list_command_targets names the Kubernetes clusters and the resources (hosts, container hosts, hypervisors, databases) whose agent is connected. On a cluster, use run_kubectl - get, describe, logs, events, top, rollout status - as an on-call engineer would: look at the pods, events and nodes behind the signal. On any other resource, use run_infrastructure_command. A command that fails or is not answered says so: never report what it would have shown. A long output is shown a page at a time: read on with read_tool_output while the part you need may be further down, and never say something was not in an output you did not fully read. The commands only read; when the fix is a change, give the exact command in the next steps for the on-call engineer to run.";
 
 /// The read tools an investigation is offered: those that read this project's real records on
 /// this server ([`crate::ask_ai::tools`]), less the one that reads the run itself
@@ -292,6 +295,7 @@ pub(crate) struct EngineTools {
     /// The run's own tools.
     run_tools: Vec<Arc<dyn RunTool>>,
     citations: Mutex<Vec<ReportCitation>>,
+    on_infrastructure: Mutex<InfrastructureCalls>,
     /// Collects every tool call outcome when this run is sampled for replay (`#14717`).
     recorder: Option<Arc<Mutex<InvestigationRecorder>>>,
 }
@@ -302,12 +306,14 @@ impl EngineTools {
         inner: Arc<dyn ObservabilityToolExecutor>,
         mcp: Option<McpRunToolkit>,
     ) -> Self {
+        let mcp = mcp.map(|mcp| mcp.sharing(inner.run_shared()));
         Self {
             activity,
             inner,
             mcp,
             run_tools: Vec::new(),
             citations: Mutex::new(Vec::new()),
+            on_infrastructure: Mutex::default(),
             recorder: None,
         }
     }
@@ -334,6 +340,11 @@ impl EngineTools {
         self.citations.lock().clone()
     }
 
+    /// The calls so far that asked for something on the infrastructure.
+    pub(crate) fn on_infrastructure(&self) -> InfrastructureCalls {
+        *self.on_infrastructure.lock()
+    }
+
     /// The run's own tools as the loop offers them: beside the read tools, each its own.
     pub(crate) fn run_tool_definitions(&self) -> Vec<ExternalReadOnlyMcpTool> {
         self.run_tools
@@ -349,6 +360,7 @@ impl EngineTools {
 
     /// Writes the start of a call to the activity.
     async fn started(&self, tool_name: &str, tool_arguments: &Value) {
+        self.on_infrastructure.lock().count(tool_name);
         self.activity
             .emit(ActivityEvent {
                 event_type: "ToolCallStarted",
@@ -434,9 +446,9 @@ impl EngineTools {
         // Redacted before it is cut, so a cut never leaves half a secret.
         let redacted = redact_tool_answer(tool_name, &outcome.text);
         let row_count = outcome.row_count.unwrap_or(0);
-        let (label, target) = match outcome.details {
-            Some(details) => (details.label, details.target),
-            None => (humanize_tool_name(tool_name), None),
+        let (label, target, was_cut) = match outcome.details {
+            Some(details) => (details.label, details.target, details.is_truncated),
+            None => (humanize_tool_name(tool_name), None, false),
         };
         let citation_id = {
             let mut citations = self.citations.lock();
@@ -449,7 +461,7 @@ impl EngineTools {
             });
             id
         };
-        let (text, is_truncated) = fit_to_frame(&redacted.text, &citation_id, row_count);
+        let (text, is_cut) = fit_to_frame(tool_name, &redacted.text, &citation_id, row_count);
         let citation_target = target.or_else(|| derive_citation_target(tool_name, arguments));
         let mut summary = json!({
             "rowCount": row_count,
@@ -477,7 +489,7 @@ impl EngineTools {
                 row_count: Some(row_count),
                 citation_label: Some(label),
                 citation_target,
-                is_truncated: Some(is_truncated),
+                is_truncated: Some(is_cut || was_cut),
                 duration_ms: Some(duration_in_ms),
             });
         }
@@ -517,6 +529,12 @@ impl ObservabilityToolExecutor for EngineTools {
         self.ended(tool_name, arguments, &tool_arguments, started, executed)
             .await
     }
+
+    fn run_shared(&self) -> Option<&Arc<RunShared>> {
+        self.inner
+            .run_shared()
+            .or_else(|| self.mcp.as_ref().map(McpRunToolkit::run_shared))
+    }
 }
 
 /// The run's own tools, which the loop calls as it calls any tool offered beside its reads.
@@ -551,6 +569,7 @@ impl ExternalMcpToolExecutor for EngineTools {
                 label,
                 target: None,
                 redaction_count: 0,
+                is_truncated: false,
             }),
         });
         self.ended(name, arguments, &tool_arguments, started, executed)

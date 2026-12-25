@@ -41,6 +41,7 @@ use crate::llm::{LLMMessage, LLMToolCall, LLMToolDefinition};
 use crate::project_llm_backend::{ProjectLlmBackend, ProjectLlmCallContext};
 use crate::prompt_text::omit_embedded_data;
 use crate::report_text::with_ai_context;
+use crate::run_shared::{offer_reader, RunShared};
 use crate::toolbox::{PgClickHouseToolExecutor, ToolCallerContext};
 
 use super::suggestion::Subject;
@@ -69,6 +70,10 @@ pub(crate) struct FixRun {
     pub(crate) ai_context_rules: Vec<AiContextRule>,
     /// Its own tools.
     pub(crate) run_tools: Vec<Arc<dyn RunTool>>,
+    /// The tools that read, through the agents, on the infrastructure it fixes.
+    pub(crate) agent_reads: Vec<&'static str>,
+    /// What its tools share.
+    pub(crate) run_shared: Arc<RunShared>,
     /// The project's MCP servers it may read - and, for a fix through them, change through.
     pub(crate) mcp: Option<McpRunToolkit>,
     /// For a fix through MCP servers: `call_mcp_tool` as it is offered there, any tool of the
@@ -123,6 +128,8 @@ async fn prepare_fix_step_request(
         additional_instructions,
         ai_context_rules,
         run_tools,
+        agent_reads,
+        run_shared,
         mcp,
         mcp_call_tool,
         preferred_provider,
@@ -176,20 +183,23 @@ async fn prepare_fix_step_request(
         .iter()
         .map(|tool| tool.definition().name)
         .collect();
-    let mut offered = offered_tools(services.clickhouse.is_some(), false);
-    offered.retain(|name| !run_tool_names.contains(name));
+    let mut prompt_offered = offered_tools(services.clickhouse.is_some(), false);
+    prompt_offered.extend(agent_reads.into_iter().map(str::to_string));
     if mcp.is_some() {
-        offered.push(LIST_MCP_TOOLS.to_string());
+        prompt_offered.push(LIST_MCP_TOOLS.to_string());
         if mcp_call_tool.is_none() {
-            offered.push(CALL_MCP_TOOL.to_string());
+            prompt_offered.push(CALL_MCP_TOOL.to_string());
         }
     }
-    let mut prompt_offered = offered.clone();
     for name in &run_tool_names {
         if !prompt_offered.contains(name) {
             prompt_offered.push(name.clone());
         }
     }
+    offer_reader(&mut prompt_offered);
+    // Its own tools are not the toolbox's.
+    let mut offered = prompt_offered.clone();
+    offered.retain(|name| !run_tool_names.contains(name));
     let mut system = format!(
         "{}\n\n{}",
         build_run_system_prompt(Utc::now(), &prompt_offered, RunActs::WithItsOwnTools),
@@ -214,7 +224,8 @@ async fn prepare_fix_step_request(
             shared_report_of: Some(subject_id),
         },
     )
-    .with_code_repositories(code_repositories);
+    .with_code_repositories(code_repositories)
+    .with_run_shared(run_shared);
     let tools = Arc::new(
         EngineTools::new(Arc::clone(activity), Arc::new(executor), mcp).with_run_tools(run_tools),
     );
@@ -343,6 +354,7 @@ where
             result.stop_note.as_deref(),
             &citations,
             result.tool_call_count,
+            tools.on_infrastructure(),
             Some(result.model_name.as_str()),
         )
     });

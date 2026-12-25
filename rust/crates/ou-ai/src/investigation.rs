@@ -42,7 +42,9 @@ use crate::investigation_recording::{
     InvestigationRecordedToolDefinition, InvestigationRecorder, InvestigationRecordingInputs,
     InvestigationRecordingRunLimits,
 };
-use crate::investigation_report::{build_branded_report, with_lead, ReportCitation};
+use crate::investigation_report::{
+    build_branded_report, with_lead, InfrastructureCalls, ReportCitation,
+};
 use crate::llm::{LLMMessage, LLMProviderConfig, LlmType};
 use crate::project_llm_backend::{ProjectLlmBackend, ProjectLlmCallContext};
 use crate::prompt_text::{field, MAX_PROMPT_FIELD_LENGTH};
@@ -51,6 +53,7 @@ use crate::root_cause_post::{post_root_cause, RootCauseNews};
 use crate::run_attempts::{fail_or_requeue, FailedAttemptOutcome};
 use crate::run_limits::AiRunLimitsSource;
 use crate::run_queue::{hand_off_settled_investigation, Heartbeat};
+use crate::run_shared::offer_reader;
 use crate::service::ProjectLlm;
 use crate::toolbox::{
     build_full_toolbox_definitions, ClickHouseQueryClient, PgClickHouseToolExecutor,
@@ -505,6 +508,7 @@ async fn brief(
     if mcp.is_some() {
         offered_tools.extend([LIST_MCP_TOOLS.to_string(), CALL_MCP_TOOL.to_string()]);
     }
+    offer_reader(&mut offered_tools);
     let standard_names: HashSet<&str> = all_tools().map(|tool| tool.name).collect();
     let offered_set: HashSet<&str> = offered_tools.iter().map(String::as_str).collect();
     let extra_tools: Vec<InvestigationRecordedToolDefinition> =
@@ -954,6 +958,7 @@ pub async fn run_agentic_investigation(
         &report,
         impact.as_ref(),
         &citations,
+        tools.on_infrastructure(),
         &result,
     )
     .await;
@@ -1052,6 +1057,7 @@ async fn finalize_and_post_investigation_report(
     report: &str,
     impact: Option<&ImpactNumbers>,
     citations: &[ReportCitation],
+    on_infrastructure: InfrastructureCalls,
     result: &AgenticStepRunResult,
 ) -> (Option<String>, Vec<String>) {
     let pool = &services.pool;
@@ -1153,6 +1159,7 @@ async fn finalize_and_post_investigation_report(
         result.stop_note.as_deref(),
         citations,
         result.tool_call_count,
+        on_infrastructure,
         Some(result.model_name.as_str()),
     );
     if let Some(again) = again {
