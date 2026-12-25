@@ -117,8 +117,6 @@ fn keeps_keys_in_javascripts_order() {
     assert!(!is_index_key(""));
 }
 
-/// What a site answers is an object of as many fields as it likes. Compared one by one, these would
-/// take longer than a test may.
 #[test]
 fn an_object_of_many_fields_is_read_in_a_time_in_line_with_their_number() {
     let fields = 300_000;

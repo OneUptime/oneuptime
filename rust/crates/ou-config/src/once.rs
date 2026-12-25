@@ -1,5 +1,4 @@
-//! Lists and objects without repeats. The time it takes is in line with their length, however
-//! long a list comes in from outside.
+//! Lists and objects without repeats, in a time in line with their length.
 
 use std::collections::HashMap;
 use std::hash::Hash;

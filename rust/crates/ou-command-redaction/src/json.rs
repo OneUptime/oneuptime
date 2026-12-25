@@ -359,8 +359,7 @@ mod tests {
         }
     }
 
-    /// A key written twice keeps its first place and its last value. Compared one by one, the many
-    /// would take longer than a test may.
+    /// A key written twice keeps its first place and its last value.
     #[test]
     fn a_record_of_many_members_is_read_in_a_time_in_line_with_their_number() {
         let twice = parse(r#"{"b":1,"a":2,"b":3}"#);
