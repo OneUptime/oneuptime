@@ -9,6 +9,7 @@ use super::{
     unreadable_status_pages_message,
 };
 use crate::hooks::{write_feed_entry, FeedEntryWrite, FeedRecordKind};
+use ou_config::each_once;
 use ou_db_pg::{DbError, HookContext, InteractionProps, PgRow, UpdateBy};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::column_value::to_stored_boolean;
@@ -182,13 +183,7 @@ pub(super) async fn apply_status_page_scope_to_update_with_notifications(
         let hidden =
             hidden_status_pages_for_update(ctx, &held_by_incident, &update_by.props).await?;
 
-        let mut merged = requested;
-        for id in hidden {
-            if !merged.contains(&id) {
-                merged.push(id);
-            }
-        }
-
+        let merged = each_once(requested.into_iter().chain(hidden));
         let added = super::helpers::added_status_page_ids(&held_by_incident, &merged);
         if !added.is_empty() {
             let readable: HashSet<String> = readable_status_pages(ctx, &added, &update_by.props)
@@ -214,6 +209,7 @@ pub(super) async fn apply_status_page_scope_to_update_with_notifications(
         json!(!final_ids.is_empty()),
     );
 
+    let final_set: HashSet<&String> = final_ids.iter().collect();
     let mut carries: HashMap<String, StatusPageScopeCarry> = HashMap::new();
     let mut decisions: Vec<AddedPagesDecision> = Vec::new();
     let explicit_status_written = update_by
@@ -226,14 +222,15 @@ pub(super) async fn apply_status_page_scope_to_update_with_notifications(
             continue;
         }
         let before_pages = status_page_ids(incident.get("statusPages"));
+        let before_set: HashSet<&String> = before_pages.iter().collect();
         let added_pages: Vec<String> = final_ids
             .iter()
-            .filter(|id| !before_pages.contains(id))
+            .filter(|id| !before_set.contains(id))
             .cloned()
             .collect();
         let removed_pages: Vec<String> = before_pages
             .iter()
-            .filter(|id| !final_ids.contains(id))
+            .filter(|id| !final_set.contains(id))
             .cloned()
             .collect();
 
@@ -380,12 +377,11 @@ async fn build_status_page_scope_feed_markdown(
     project_id: &str,
     change: &StatusPageScopeCarry,
 ) -> Option<String> {
-    let mut all_ids: Vec<String> = change.added_status_page_ids.clone();
-    for id in &change.removed_status_page_ids {
-        if !all_ids.contains(id) {
-            all_ids.push(id.clone());
-        }
-    }
+    let changed = [
+        &change.added_status_page_ids,
+        &change.removed_status_page_ids,
+    ];
+    let all_ids = each_once(changed.into_iter().flatten().cloned());
     let pages: Vec<PgRow> = match find_rows(
         ctx,
         "StatusPage",

@@ -19,6 +19,7 @@ use axum::http::HeaderMap;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
+use ou_config::each_once;
 use ou_db_pg::enterprise_features::custom_channels_are_active;
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::InteractionProps;
@@ -199,15 +200,10 @@ fn read_state_user_ids(value: Option<&Value>) -> Vec<String> {
     let Some(items) = value.and_then(Value::as_array) else {
         return Vec::new();
     };
-    let mut ids = Vec::new();
-    for item in items {
-        if let Some(raw) = read_state_string(Some(item)) {
-            let lowered = raw.to_ascii_lowercase();
-            if !ids.contains(&lowered) {
-                ids.push(lowered);
-            }
-        }
-    }
+    let ids = items
+        .iter()
+        .filter_map(|item| read_state_string(Some(item)));
+    let mut ids = each_once(ids.map(|id| id.to_ascii_lowercase()));
     if ids.len() > MAX_HIDDEN_FOR_USER_IDS {
         let drain_count = ids.len() - MAX_HIDDEN_FOR_USER_IDS;
         ids.drain(..drain_count);
@@ -2055,5 +2051,13 @@ mod tests {
         .await;
         assert!(!more_ans.more_steps.is_empty());
         Ok(())
+    }
+
+    #[test]
+    fn many_people_of_a_stored_checklist_are_read_in_a_time_in_line_with_their_number() {
+        let ids = ou_testkit::very_many_ids();
+        let twice = json!([ids.as_slice(), &[ids[10].to_uppercase()]].concat());
+        let read = read_state_user_ids(Some(&twice));
+        assert_eq!(read, ids[ids.len() - MAX_HIDDEN_FOR_USER_IDS..]);
     }
 }

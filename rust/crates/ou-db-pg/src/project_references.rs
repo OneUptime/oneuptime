@@ -22,7 +22,7 @@ use crate::service::PgService;
 use ou_schema_ir::PgTableDescriptor;
 use ou_wire::LIMIT_PER_PROJECT;
 use serde_json::{json, Map, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// A list or a relation of a table that names records of another (Node's
 /// `ProjectReferenceColumn`): each list, and each relation with an ID column that is neither
@@ -319,7 +319,7 @@ async fn unavailable_ids<'a>(
         return Ok(unavailable);
     };
     // Each target's ids, each once with whether any reference to it needs it to exist.
-    let mut by_target: Vec<(&'static PgTableDescriptor, Vec<(String, bool)>)> = Vec::new();
+    let mut by_target: Vec<(&'static PgTableDescriptor, BTreeMap<String, bool>)> = Vec::new();
     for reference in references.filter(|reference| !js_trim(&reference.id).is_empty()) {
         let target = find_table(reference.target).ok_or_else(|| {
             DbError::Database(format!(
@@ -334,16 +334,13 @@ async fn unavailable_ids<'a>(
         {
             Some(index) => index,
             None => {
-                by_target.push((target, Vec::new()));
+                by_target.push((target, BTreeMap::new()));
                 by_target.len() - 1
             }
         };
         let requested = &mut by_target[index].1;
-        let key = normalize_id(&reference.id);
-        match requested.iter_mut().find(|(id, _)| *id == key) {
-            Some((_, must_exist)) => *must_exist |= reference.must_exist,
-            None => requested.push((key, reference.must_exist)),
-        }
+        let must_exist = requested.entry(normalize_id(&reference.id)).or_default();
+        *must_exist |= reference.must_exist;
     }
     for (target, requested) in by_target {
         let ids = unavailable_ids_of(service, target, project_id, &requested).await?;
@@ -369,18 +366,12 @@ async fn unavailable_ids_of(
     service: &PgService,
     target: &'static PgTableDescriptor,
     project_id: &str,
-    requested: &[(String, bool)],
+    requested: &BTreeMap<String, bool>,
 ) -> Result<HashSet<String>, DbError> {
-    let (lookup, invalid): (Vec<&String>, Vec<&String>) = requested
-        .iter()
-        .map(|(id, _)| id)
-        .partition(|id| is_valid_uuid(id));
+    let (lookup, invalid): (Vec<&String>, Vec<&String>) =
+        requested.keys().partition(|id| is_valid_uuid(id));
     let mut unavailable: HashSet<String> = invalid.into_iter().cloned().collect();
-    let must_exist = |id: &String| {
-        requested
-            .iter()
-            .any(|(key, must_exist)| key == id && *must_exist)
-    };
+    let must_exist = |id: &String| requested.get(id).copied().unwrap_or_default();
     if lookup.is_empty() {
         return Ok(unavailable);
     }
@@ -1349,6 +1340,21 @@ mod tests {
             let past_hooks = service.create(monitors, monitor, &quiet, vec![]).await;
             assert_eq!(past_hooks.err(), Some(DbError::BadData(read.to_string())));
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn many_references_are_checked_in_a_time_in_line_with_their_number() -> TestResult {
+        let exec = Arc::new(InMemoryPgExecutor::new());
+        exec.seed_row("Label", data(json!({"_id": LABEL, "projectId": PROJECT})));
+        let service = PgService::new(exec, PgServiceConfig::default());
+        let ids = ou_testkit::very_many_ids();
+        let named = ids.iter().map(String::as_str).chain([LABEL, LABEL]);
+        let references: Vec<ProjectScopedReference> = named
+            .map(|id| ProjectScopedReference::new("Labels", id, "Label"))
+            .collect();
+        let refused = unavailable_references(&service, Some(PROJECT), &references, None).await?;
+        assert_eq!(refused.len(), ids.len());
         Ok(())
     }
 }

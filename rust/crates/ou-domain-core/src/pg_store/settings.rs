@@ -28,6 +28,7 @@ use crate::state::{
 use crate::DomainError;
 use async_trait::async_trait;
 use chrono::Utc;
+use ou_config::each_once;
 use ou_db_pg::{list_order_spec, InteractionProps};
 use serde_json::Value;
 use sqlx::postgres::PgRow;
@@ -227,12 +228,10 @@ fn held_files(custom_fields: &Value, file_fields: &[String]) -> Vec<String> {
             else {
                 continue;
             };
-            if !held.contains(&file) {
-                held.push(file);
-            }
+            held.push(file);
         }
     }
-    held
+    each_once(held)
 }
 
 /// A stored file as its row holds it; whether a record shows it to anyone
@@ -1044,5 +1043,14 @@ mod tests {
             .await?
             .is_some());
         Ok(())
+    }
+
+    #[test]
+    fn many_files_of_a_custom_field_are_read_in_a_time_in_line_with_their_number() {
+        let ids = ou_testkit::very_many_ids();
+        let file = |id: &String| json!({ "fileId": id, "name": "report.pdf" });
+        let files: Vec<Value> = ids.iter().chain(&ids[..1]).map(file).collect();
+        let held = held_files(&json!({ "documents": files }), &["documents".to_string()]);
+        assert_eq!(held.len(), ids.len());
     }
 }

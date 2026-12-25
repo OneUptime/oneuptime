@@ -8,6 +8,7 @@ use super::connection_rules::{
     interval_setting, normalize_dedup_fingerprints, normalize_fingerprint, read_address, refuse,
     text, words_in, AddressFault,
 };
+use ou_config::each_once;
 use ou_db_pg::{DbError, PgRow};
 use ou_model_hooks::js;
 use serde_json::{json, Map, Value};
@@ -126,7 +127,7 @@ pub(super) fn normalize_regions(value: Option<&Value>) -> Result<Vec<String>, Db
         Some(Value::String(text)) => text.split(',').map(Value::from).collect(),
         _ => Vec::new(),
     };
-    let mut regions: Vec<String> = Vec::new();
+    let mut regions: Vec<&str> = Vec::new();
     for item in &items {
         let name = item
             .as_str()
@@ -135,16 +136,17 @@ pub(super) fn normalize_regions(value: Option<&Value>) -> Result<Vec<String>, Db
         if js::length(name) > MAX_REGION_NAME_LENGTH {
             return Err(refuse("That region's name is too long to be one."));
         }
-        if !name.is_empty() && !regions.iter().any(|region| region == name) {
-            regions.push(name.to_string());
+        if !name.is_empty() {
+            regions.push(name);
         }
     }
+    let regions = each_once(regions);
     if regions.len() > MAX_REGIONS {
         return Err(refuse(format!(
             "One cloud can have at most {MAX_REGIONS} regions."
         )));
     }
-    Ok(regions)
+    Ok(regions.into_iter().map(str::to_string).collect())
 }
 
 /// `OpenStackCollectionSettings.normalizeFingerprints`: the trusted certificates a person gave,
@@ -667,5 +669,16 @@ mod tests {
             of("https://k:5000", "p", json!([first, second, third])),
             Some(&second)
         ));
+    }
+
+    #[test]
+    fn many_regions_are_refused_in_a_time_in_line_with_their_number() {
+        assert!(normalize_regions(Some(&json!(ou_testkit::very_many_ids()))).is_err());
+        let names = json!(["RegionOne", " RegionTwo ", "RegionOne", ""]);
+        let kept = normalize_regions(Some(&names)).ok();
+        assert_eq!(
+            kept,
+            Some(vec!["RegionOne".to_string(), "RegionTwo".to_string()])
+        );
     }
 }

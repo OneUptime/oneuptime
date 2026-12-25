@@ -8,7 +8,7 @@
 //! .isRuleMatching`, `NotificationRuleUpdates`, `NotificationRuleInvites` and `SloRuleChanges`,
 //! under `Common/Types/Workspace/NotificationRules`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use ou_db_pg::workspace_messaging::{
     WorkspaceEventType, WorkspaceInviteReason, WorkspaceRecordChannel, WorkspaceType,
@@ -214,20 +214,14 @@ impl ChannelRule {
     }
 
     fn ids(&self, key: &str) -> Vec<String> {
-        let mut ids: Vec<String> = Vec::new();
-        for id in self
-            .json
-            .get(key)
-            .and_then(Value::as_array)
+        let stored = self.json.get(key).and_then(Value::as_array);
+        let mut known: HashSet<String> = HashSet::new();
+        stored
             .into_iter()
             .flatten()
             .filter_map(stored_id)
-        {
-            if !ids.iter().any(|known| known.eq_ignore_ascii_case(&id)) {
-                ids.push(id);
-            }
-        }
-        ids
+            .filter(|id| known.insert(id.to_ascii_lowercase()))
+            .collect()
     }
 
     fn filters(&self) -> &[Value] {
@@ -839,5 +833,13 @@ mod tests {
         );
         assert_eq!(stored_id(&json!(123)), None);
         assert!(filter_value(Some(&json!(true))).is_none());
+    }
+
+    #[test]
+    fn many_people_of_a_rule_are_read_in_a_time_in_line_with_their_number() {
+        let ids = ou_testkit::very_many_ids();
+        let twice = [ids.as_slice(), &[ids[10].to_uppercase()]].concat();
+        let rule = rule_of(Kind::Incident, json!({ "inviteUsers": twice }));
+        assert_eq!(rule.ids("inviteUsers"), ids);
     }
 }

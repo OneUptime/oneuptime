@@ -22,6 +22,7 @@ use crate::data_security::posture::{exposure, exposure_of, Posture};
 use crate::data_security::risk::Sensitivity;
 use crate::data_security::search_connection::read_search_connection;
 use async_trait::async_trait;
+use ou_config::each_once;
 use ou_database_agent::js::{js_trim, utf16_prefix};
 use ou_db_pg::data_store_kinds::collector_engine_of_kind;
 use ou_db_pg::{
@@ -199,14 +200,12 @@ fn read_connection_string(value: &Value, of_kind: Option<&str>) -> Result<Option
 /// `normalizeWatchedPaths`: the paths cleaned up - one per line, each once, with no leading
 /// slash - or nothing when none are left.
 pub(crate) fn normalized_watched_paths(value: &Value) -> Value {
-    let mut paths: Vec<&str> = Vec::new();
-    for line in value.as_str().unwrap_or_default().split('\n') {
+    let lines = value.as_str().unwrap_or_default().split('\n');
+    let paths = lines.map(|line| {
         let path = js_trim(line).trim_start_matches('/');
-        let path = utf16_prefix(path, MAX_WATCHED_PATH_LENGTH);
-        if !path.is_empty() && !paths.contains(&path) {
-            paths.push(path);
-        }
-    }
+        utf16_prefix(path, MAX_WATCHED_PATH_LENGTH)
+    });
+    let mut paths = each_once(paths.filter(|path| !path.is_empty()));
     paths.truncate(MAX_WATCHED_PATHS);
     if paths.is_empty() {
         Value::Null
@@ -239,15 +238,13 @@ fn normalized_watched_tables(value: &Value) -> Result<Value, DbError> {
         .filter(|name| !name.is_empty())
     {
         let table = name.to_lowercase();
-        if !is_dataverse_logical_name(&table) {
-            let said = utf16_prefix(name, 60);
-            if !invalid.contains(&said) {
-                invalid.push(said);
-            }
-        } else if !tables.contains(&table) {
+        if is_dataverse_logical_name(&table) {
             tables.push(table);
+        } else {
+            invalid.push(utf16_prefix(name, 60));
         }
     }
+    let (tables, invalid) = (each_once(tables), each_once(invalid));
     if !invalid.is_empty() {
         let mut named: Vec<String> = invalid
             .iter()
@@ -922,5 +919,21 @@ mod tests {
         );
         assert_eq!(due(json!({ "isArchived": false })), DueColumn::ALL.to_vec());
         assert!(due(json!({ "scanProbeId": null, "isContentScanEnabled": false })).is_empty());
+    }
+
+    #[test]
+    fn many_paths_and_tables_are_read_in_a_time_in_line_with_their_number() {
+        let paths = ou_testkit::very_many_ids();
+        let kept = normalized_watched_paths(&json!(paths.join("\n")));
+        assert_eq!(kept, json!(paths[..MAX_WATCHED_PATHS].join("\n")));
+
+        let tables: Vec<String> = (0..300_000).map(|n| format!("new_table{n}")).collect();
+        let refused = refusal(normalized_watched_tables(&json!(tables)));
+        assert!(refused.starts_with("300000 tables are named"), "{refused}");
+        let refused = refusal(normalized_watched_tables(&json!(paths)));
+        assert!(
+            refused.contains("are not tables' logical names"),
+            "{refused}"
+        );
     }
 }

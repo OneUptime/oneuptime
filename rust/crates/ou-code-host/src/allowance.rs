@@ -11,6 +11,8 @@
 //!
 //! Only the project's own repositories are ever used, whatever a rule names.
 
+use std::collections::HashSet;
+
 use serde_json::Value;
 
 use crate::js;
@@ -65,14 +67,12 @@ pub fn read_code_repository_ids(value: Option<&Value>) -> Vec<String> {
         None | Some(Value::Null) => Vec::new(),
         Some(item) => vec![item],
     };
-    let mut ids: Vec<String> = Vec::new();
-    for item in values {
-        let id = read_id(Some(item));
-        if !id.is_empty() && !ids.contains(&id) {
-            ids.push(id);
-        }
-    }
-    ids
+    let mut known = HashSet::new();
+    values
+        .into_iter()
+        .map(|item| read_id(Some(item)))
+        .filter(|id| !id.is_empty() && known.insert(id.clone()))
+        .collect()
 }
 
 /// Why a rule cannot be saved with this list of repositories, or `None` when it can.
@@ -293,5 +293,12 @@ mod tests {
             keep_allowed_code_repositories(None, repositories.clone(), |_| None),
             repositories
         );
+    }
+
+    #[test]
+    fn many_repositories_of_a_rule_are_read_in_a_time_in_line_with_their_number() {
+        let ids = ou_testkit::very_many_ids();
+        let twice = json!([ids.as_slice(), &[ids[0].clone()]].concat());
+        assert_eq!(read_code_repository_ids(Some(&twice)), ids);
     }
 }
