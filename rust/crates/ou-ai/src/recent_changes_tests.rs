@@ -67,8 +67,12 @@ fn recent_changes_formatting_sources_fields_fill_from_and_impact_cover_all_branc
         app_platform_revision: Some("rev-2".to_string()),
         previous_revision: Some("rev-1".to_string()),
         repository_url: Some("https://github.com/acme/web".to_string()),
+        incident_id: Some("incident-1".to_string()),
+        alert_id: Some("alert-1".to_string()),
+        resource_id: Some("host-1".to_string()),
     };
     full.fill_from(&other);
+    assert_eq!(full, other);
     let line = describe_change_event_fields(&full);
     assert!(line.contains("1.9 \u{2192} 2.0"));
     assert!(line.contains("deployment payments/checkout"));

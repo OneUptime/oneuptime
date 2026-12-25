@@ -46,7 +46,7 @@ pub const MAX_LISTED_CHANGES: usize = 8;
 pub const MAX_CHANGES_READ: u32 = 200;
 
 /// A failed step of a change (`ChangeEventStatus.Failed`).
-const FAILED: &str = "failed";
+pub(crate) const FAILED: &str = "failed";
 
 /// Where each field of a change event may be found in its attributes, best first
 /// (`CHANGE_EVENT_FIELD_KEYS`, and `ChangeEventAttribute` for OneUptime's own).
@@ -110,6 +110,11 @@ const CLOUD_ACTOR_KEYS: &[&str] = &["oneuptime.cloud.actor"];
 const APP_PLATFORM_APP_KEYS: &[&str] = &["oneuptime.app_platform.app"];
 const APP_PLATFORM_REVISION_KEYS: &[&str] = &["oneuptime.app_platform.revision"];
 const PREVIOUS_REVISION_KEYS: &[&str] = &["oneuptime.change.previous_revision"];
+/// The incident or alert a change was made to fix.
+const INCIDENT_ID_KEYS: &[&str] = &["oneuptime.incident.id"];
+const ALERT_ID_KEYS: &[&str] = &["oneuptime.alert.id"];
+/// The host, container host or other resource it was made to.
+const RESOURCE_ID_KEYS: &[&str] = &["oneuptime.resource.id"];
 
 /// What a change event's attributes say, of what grouping and weighing a change read
 /// (`ChangeEventFields`).
@@ -139,6 +144,9 @@ pub struct ChangeFields {
     pub app_platform_revision: Option<String>,
     pub previous_revision: Option<String>,
     pub repository_url: Option<String>,
+    pub incident_id: Option<String>,
+    pub alert_id: Option<String>,
+    pub resource_id: Option<String>,
 }
 
 /// JavaScript's `String.prototype.trim`.
@@ -191,6 +199,9 @@ impl ChangeFields {
             app_platform_revision: read(APP_PLATFORM_REVISION_KEYS),
             previous_revision: read(PREVIOUS_REVISION_KEYS),
             repository_url: read(REPOSITORY_URL_KEYS),
+            incident_id: read(INCIDENT_ID_KEYS),
+            alert_id: read(ALERT_ID_KEYS),
+            resource_id: read(RESOURCE_ID_KEYS),
         }
     }
 
@@ -240,6 +251,9 @@ impl ChangeFields {
         );
         fill(&mut self.previous_revision, &other.previous_revision);
         fill(&mut self.repository_url, &other.repository_url);
+        fill(&mut self.incident_id, &other.incident_id);
+        fill(&mut self.alert_id, &other.alert_id);
+        fill(&mut self.resource_id, &other.resource_id);
     }
 }
 

@@ -887,9 +887,9 @@ pub(super) fn prepare_recent_deploys(
 }
 
 /// ClickHouse + PG [`ChangeTelemetry`] backed by [`ClickHouseQueryClient`].
-pub(super) struct QueryClientChangeTelemetry {
-    pub(super) clickhouse: Arc<dyn ClickHouseQueryClient>,
-    pub(super) pool: Option<PgPool>,
+pub(crate) struct QueryClientChangeTelemetry {
+    pub(crate) clickhouse: Arc<dyn ClickHouseQueryClient>,
+    pub(crate) pool: Option<PgPool>,
 }
 
 #[async_trait]

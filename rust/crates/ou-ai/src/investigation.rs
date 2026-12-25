@@ -26,6 +26,7 @@ use crate::governance::{
 };
 use crate::insight_triage::{insight_summary, keep_triage};
 use crate::investigation_card::SubjectKind;
+use crate::investigation_context::{self, log_stall, RunSubject};
 use crate::investigation_engine::{
     has_command_targets, offered_tools, record_summary, ActivityEvent, Confidence, EngineLlm,
     EngineTools, ReportReader, RunActivity, COMMAND_ACCESS_ADDENDUM, INVESTIGATION_PERSONA,
@@ -495,6 +496,8 @@ async fn brief(
                 input_schema: def.input_schema,
             })
             .collect();
+    // What of its infrastructure an incident's or alert's run can look at directly.
+    let mut linked_access: Vec<String> = Vec::new();
     let (persona, context) = if run.subject_kind == "security_case" {
         let context = load_security_case(&services.pool, run.project_id, run.subject_id)
             .await
@@ -520,7 +523,7 @@ async fn brief(
         )
         .await
         .map_err(|error| format!("Failed to build {} context: {error}", run.subject_kind))?;
-        let Some((context, omissions)) = summary else {
+        let Some((mut context, omissions)) = summary else {
             return Ok(None);
         };
         if omissions.has_omissions() {
@@ -536,6 +539,27 @@ async fn brief(
                 })
                 .await;
         }
+        if let Some(about) =
+            RunSubject::of(run.run_id, run.project_id, run.subject_kind, run.subject_id)
+        {
+            let clickhouse = services.clickhouse.as_ref();
+            let starting = investigation_context::read(&services.pool, clickhouse, about)
+                .await
+                .map_err(|error| {
+                    format!("Failed to build {} context: {error}", run.subject_kind)
+                })?;
+            context.push_str(&starting.text);
+            for note in starting.activity {
+                activity
+                    .emit(ActivityEvent {
+                        event_type: "ProgressLog",
+                        result_summary: Some(note),
+                        ..ActivityEvent::default()
+                    })
+                    .await;
+            }
+            linked_access = starting.instructions;
+        }
         (INVESTIGATION_PERSONA, context)
     };
     let mut system = format!(
@@ -546,6 +570,7 @@ async fn brief(
     if can_run_commands {
         addenda.push(COMMAND_ACCESS_ADDENDUM.to_string());
     }
+    addenda.extend(linked_access);
     // The external MCP servers last: what the run may do with them.
     if let Some(mcp) = mcp {
         addenda.push(mcp.addendum());
@@ -1002,6 +1027,25 @@ async fn finalize_and_post_investigation_report(
         }
         None => (None, None),
     };
+    // An investigation that could not tell the cause for lack of logs says so, before its report
+    // is posted, so that the card reads it beside the report.
+    if matches!(
+        confidence,
+        Some(Confidence::NoEvidence | Confidence::Inconclusive)
+    ) {
+        if let Some(about) = RunSubject::of(run_id, project_id, subject_kind, subject_id) {
+            let clickhouse = services.clickhouse.as_ref();
+            if let Some(stall) = log_stall::check(pool, clickhouse, about, citations).await {
+                activity
+                    .emit(ActivityEvent {
+                        event_type: "InvestigationStalled",
+                        result_summary: Some(stall),
+                        ..ActivityEvent::default()
+                    })
+                    .await;
+            }
+        }
+    }
     // What the card shows above the report, stored before the report is posted.
     let summary = tldr
         .or_else(|| InvestigationTldr::summarize(report).map(|tldr| tldr.summary))

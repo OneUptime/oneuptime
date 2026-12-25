@@ -36,6 +36,7 @@ pub use rollback_and_code_writes::{
     install_code_write_backend, installed_code_write_backend, BranchCommitResult, CodeFileWrite,
     CodeWriteBackend, CommitToBranchRequest, OpenPullRequestRequest, OpenedPullRequestResult,
 };
+pub(crate) use transceivers::format_transceiver_rows;
 
 use crate::llm::LLMToolDefinition;
 use serde::{Deserialize, Serialize};

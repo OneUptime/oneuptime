@@ -23,6 +23,7 @@ mod logs_metrics_incidents_deploys;
 mod tests;
 
 use exceptions_and_traces::*;
+pub(crate) use logs_metrics_incidents_deploys::QueryClientChangeTelemetry;
 use logs_metrics_incidents_deploys::*;
 
 use std::collections::{HashMap, HashSet};

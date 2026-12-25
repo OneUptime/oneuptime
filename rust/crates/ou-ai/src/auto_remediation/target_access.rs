@@ -655,7 +655,7 @@ pub async fn get_clusters_for_subject(
     for steps in &monitor_steps_list {
         for step in extract_monitor_steps(steps) {
             if let Some(ident) = step
-                .pointer("/data/kubernetesMonitor/clusterIdentifier")
+                .pointer("/value/kubernetesMonitor/clusterIdentifier")
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
@@ -1549,7 +1549,7 @@ async fn read_subject_monitor_steps(
 
 fn extract_monitor_steps(steps_json: &Value) -> Vec<&Value> {
     steps_json
-        .pointer("/data/monitorStepsInstanceArray")
+        .pointer("/value/monitorStepsInstanceArray")
         .or_else(|| steps_json.get("monitorStepsInstanceArray"))
         .and_then(Value::as_array)
         .map(|arr| arr.iter().collect())

@@ -36,7 +36,7 @@ const TLDR: &str = "Checkout is down because its connection pool is exhausted.";
 
 /// One scripted reply of the investigation's model.
 #[derive(Debug, Clone)]
-enum Reply {
+pub(crate) enum Reply {
     /// Calls a tool with these arguments.
     Tool(&'static str, Value),
     /// Writes the report.
@@ -49,7 +49,7 @@ enum Reply {
 /// The project's AI service, recording every call. The LLM provider a rule picks is decided as
 /// the server's AI service decides it.
 #[derive(Debug)]
-struct ScriptedProjectLlm {
+pub(crate) struct ScriptedProjectLlm {
     pool: PgPool,
     seen: Mutex<Vec<AiLogRequest>>,
     script: Mutex<VecDeque<Reply>>,
@@ -92,7 +92,7 @@ impl ScriptedProjectLlm {
     }
 
     /// One whose classification answers `verdict`.
-    fn judging(pool: &PgPool, script: Vec<Reply>, verdict: &'static str) -> Arc<Self> {
+    pub(crate) fn judging(pool: &PgPool, script: Vec<Reply>, verdict: &'static str) -> Arc<Self> {
         Arc::new(Self {
             pool: pool.clone(),
             seen: Mutex::default(),
@@ -102,7 +102,7 @@ impl ScriptedProjectLlm {
         })
     }
 
-    fn calls_of(&self, feature: &str) -> Vec<AiLogRequest> {
+    pub(crate) fn calls_of(&self, feature: &str) -> Vec<AiLogRequest> {
         self.seen
             .lock()
             .iter()
