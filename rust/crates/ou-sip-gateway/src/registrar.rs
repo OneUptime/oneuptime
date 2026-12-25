@@ -27,6 +27,10 @@ use crate::sip_message::{serialize_sip_request, SipMessage};
 use crate::transport::{open_sip_transport, wait_for_message, SipEndpointConfig, SipTransport};
 use crate::GatewayError;
 
+/// The longest wait between two tries, unless it is set. A try may take ten seconds, and the
+/// gateway is to be registered again within a minute of the PBX's return.
+const LONGEST_WAIT_MS: f64 = 30_000.0;
+
 /// Where a registration stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum SipRegistrationState {
@@ -76,7 +80,7 @@ impl SipRegistrationStatus {
 }
 
 /// How a registrar is made (`SipRegistrarConfig`); unset numbers take the
-/// Node.js gateway's defaults.
+/// Node.js gateway's defaults, but for the longest wait between two tries.
 #[derive(Debug, Clone, Default)]
 pub struct SipRegistrarConfig {
     pub sip: SipEndpointConfig,
@@ -177,6 +181,15 @@ struct RegistrarInner {
     settled: Notify,
 }
 
+impl RegistrarInner {
+    /// The wait after that many failures in a row.
+    fn wait_ms_after(&self, failures: u64) -> f64 {
+        let exponent = i32::try_from(failures.saturating_sub(1)).unwrap_or(i32::MAX);
+        let doubled = self.initial_backoff_ms * 2_f64.powi(exponent);
+        js::min(self.max_backoff_ms, doubled)
+    }
+}
+
 /// The registration of the gateway's trunk with its PBX (`SipRegistrar`).
 #[derive(Clone)]
 pub struct SipRegistrar {
@@ -229,7 +242,7 @@ impl SipRegistrar {
         let initial_backoff_ms = js::max(50.0, config.initial_backoff_ms.unwrap_or(2000.0));
         let max_backoff_ms = js::max(
             initial_backoff_ms,
-            config.max_backoff_ms.unwrap_or(60_000.0),
+            config.max_backoff_ms.unwrap_or(LONGEST_WAIT_MS),
         );
         let refresh_ratio = js::min(0.95, js::max(0.1, config.refresh_ratio.unwrap_or(0.8)));
         let jitter_ratio = js::min(0.25, js::max(0.0, config.jitter_ratio.unwrap_or(0.05)));
@@ -445,12 +458,7 @@ impl SipRegistrar {
                     st.last_error = Some(self.sanitize_error(&error));
                     st.consecutive_failures
                 };
-                let exponent = i32::try_from(failures - 1).unwrap_or(i32::MAX);
-                let backoff_ms = js::min(
-                    self.inner.max_backoff_ms,
-                    self.inner.initial_backoff_ms * 2_f64.powi(exponent),
-                );
-                self.schedule_next(backoff_ms);
+                self.schedule_next(self.inner.wait_ms_after(failures));
                 false
             }
         };
@@ -681,6 +689,22 @@ mod tests {
         assert_eq!(positive_int("0"), None);
         assert_eq!(positive_int("-5"), None);
         assert_eq!(positive_int(""), None);
+    }
+
+    #[test]
+    fn a_pbx_that_was_away_for_an_hour_is_asked_again_within_a_minute() {
+        let registrar = SipRegistrar::new(SipRegistrarConfig::default()).inner;
+        // The try that its return comes too late for: it connects, and then hears nothing.
+        let one_try_ms = 2.0 * registrar.request_timeout_ms;
+        let (mut away_ms, mut failures) = (0.0, 0);
+        while away_ms < 3_600_000.0 {
+            failures += 1;
+            let until_next_ms = one_try_ms + registrar.wait_ms_after(failures);
+            assert!(until_next_ms < 60_000.0, "{failures}: {until_next_ms}");
+            away_ms += until_next_ms;
+        }
+        assert_eq!(registrar.wait_ms_after(1), 2_000.0);
+        assert_eq!(registrar.wait_ms_after(2), 4_000.0);
     }
 
     #[tokio::test]

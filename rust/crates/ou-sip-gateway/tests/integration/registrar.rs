@@ -596,6 +596,14 @@ async fn persistent_503s_back_off_report_degraded_health_without_the_password_an
     assert_eq!(health["degraded"], true);
     assert_eq!(health["sipRegistration"]["state"], "failed");
 
+    // It runs all the same, and says so to whoever would start it again.
+    let (status, alive) = get_json(&format!("{url}/healthz?exclude=registration")).await?;
+    assert_eq!(status, 200);
+    assert_eq!(alive["ok"], true);
+    assert_eq!(alive["sipRegistration"]["state"], "failed");
+    let (status, _) = get_json(&format!("{url}/healthz?exclude=voices")).await?;
+    assert_eq!(status, 503);
+
     let (status, test) =
         post_json(&format!("{url}/test"), &json!({}), Some(gateway_secret)).await?;
     assert_eq!(status, 200);
