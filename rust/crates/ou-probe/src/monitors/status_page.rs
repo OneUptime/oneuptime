@@ -103,7 +103,7 @@ struct ParsedIncident {
 
 #[derive(Debug, Clone)]
 enum ParsePayloadError {
-    /// Body is not a recognized status page JSON/feed (e.g., plain HTML page):
+    /// Body is not a recognized status page JSON/feed (e.g., a web page or another XML document):
     /// `fetch_status_page` falls back to basic HTTP `"reachable"`.
     NotStatusFeed(String),
     /// XML payload tripped a safety guard (DTD/ENTITY declaration, max element count,
@@ -112,6 +112,10 @@ enum ParsePayloadError {
 }
 
 impl ParsePayloadError {
+    fn no_feed() -> Self {
+        Self::NotStatusFeed("the document is no RSS or Atom feed".to_string())
+    }
+
     fn into_message(self) -> String {
         match self {
             Self::NotStatusFeed(msg) | Self::XmlSafety(msg) => msg,
@@ -153,12 +157,12 @@ fn parse_status_page_payload_classified(
             ParsePayloadError::NotStatusFeed(format!("invalid status page JSON: {e}"))
         })?;
         let contents =
-            parse_json_status_page(&json, hint).map_err(ParsePayloadError::NotStatusFeed)?;
+            parse_json_status_page(&json, &hint).map_err(ParsePayloadError::NotStatusFeed)?;
         return Ok(scope.answer_of_page(contents, response_time_in_ms));
     }
 
     if trimmed.starts_with('<') {
-        let feed = parse_xml_feed(trimmed, hint, now)?;
+        let feed = parse_xml_feed(trimmed, now)?;
         return Ok(scope.answer_of_feed(feed, response_time_in_ms));
     }
 
@@ -167,40 +171,41 @@ fn parse_status_page_payload_classified(
     ))
 }
 
+/// Reads JSON as what the chosen provider's pages answer, else as what it looks like. Other JSON
+/// says nothing of a status.
 fn parse_json_status_page(
     json: &Value,
-    hint: ExternalStatusPageProviderType,
+    chosen: &ExternalStatusPageProviderType,
 ) -> Result<ParsedPageContents, String> {
-    let detected = match hint {
-        ExternalStatusPageProviderType::Auto => detect_json_provider(json),
-        other => other,
+    let has = |field: &str| json.pointer(field).is_some();
+    let has_list = |field: &str| json.pointer(field).is_some_and(Value::is_array);
+    let is_atlassian = json
+        .pointer("/status/indicator")
+        .is_some_and(Value::is_string)
+        || has_list("/components")
+        || has_list("/incidents");
+    let of_the_chosen = match chosen {
+        ExternalStatusPageProviderType::AtlassianStatuspage if is_atlassian => {
+            Some(parse_atlassian(json))
+        }
+        ExternalStatusPageProviderType::IncidentIo => parse_incident_io_checked(json),
+        ExternalStatusPageProviderType::OneUptime => parse_oneuptime_summary_checked(json),
+        _ => None,
     };
-
-    match detected {
-        ExternalStatusPageProviderType::AtlassianStatuspage => Ok(parse_atlassian(json)),
-        ExternalStatusPageProviderType::IncidentIo => Ok(parse_incident_io(json)),
-        ExternalStatusPageProviderType::OneUptime => Ok(parse_oneuptime(json)),
-        _ => Ok(parse_atlassian(json)),
+    if let Some(contents) = of_the_chosen {
+        return Ok(contents);
     }
-}
-
-fn detect_json_provider(json: &Value) -> ExternalStatusPageProviderType {
-    if json.get("ongoing_incidents").is_some()
-        || json
-            .get("summary")
-            .and_then(|s| s.get("ongoing_incidents"))
-            .is_some()
-        || json.get("affected_components").is_some()
+    if has("/ongoing_incidents") || has("/summary/ongoing_incidents") || has("/affected_components")
     {
-        return ExternalStatusPageProviderType::IncidentIo;
+        return Ok(parse_incident_io(json));
     }
-    if json.get("overallStatus").is_some()
-        || json.get("resources").is_some()
-        || json.get("activeIncidents").is_some()
-    {
-        return ExternalStatusPageProviderType::OneUptime;
+    if has("/overallStatus") || has("/resources") || has("/activeIncidents") {
+        return Ok(parse_oneuptime(json));
     }
-    ExternalStatusPageProviderType::AtlassianStatuspage
+    if is_atlassian {
+        return Ok(parse_atlassian(json));
+    }
+    Err("the JSON says nothing of a status page".to_string())
 }
 
 /// Builds the three Atlassian Statuspage v2 API URLs under `status_page_url`
@@ -970,15 +975,9 @@ fn assert_xml_is_safe_to_parse(body: &str) -> Result<(), ParsePayloadError> {
     Ok(())
 }
 
-fn parse_xml_feed(
-    xml: &str,
-    hint: ExternalStatusPageProviderType,
-    now: DateTime<Utc>,
-) -> Result<ParsedFeedContents, ParsePayloadError> {
+fn parse_xml_feed(xml: &str, now: DateTime<Utc>) -> Result<ParsedFeedContents, ParsePayloadError> {
     if starts_with_html_doctype(xml) {
-        return Err(ParsePayloadError::NotStatusFeed(
-            "HTML document is not an RSS or Atom feed".to_string(),
-        ));
+        return Err(ParsePayloadError::no_feed());
     }
     assert_xml_is_safe_to_parse(xml)?;
 
@@ -987,7 +986,7 @@ fn parse_xml_feed(
 
     let mut elements = 0usize;
     let mut depth = 0usize;
-    let mut provider = hint;
+    let mut provider = None;
     let mut in_item = false;
     let mut current_tag = String::new();
     let mut item_title = String::new();
@@ -1021,16 +1020,12 @@ fn parse_xml_feed(
                     ));
                 }
                 let tag = String::from_utf8_lossy(e.local_name().as_ref()).to_ascii_lowercase();
-                if depth == 1 {
-                    if tag == "html" {
-                        return Err(ParsePayloadError::NotStatusFeed(
-                            "HTML document is not an RSS or Atom feed".to_string(),
-                        ));
-                    } else if tag == "rss" {
-                        provider = ExternalStatusPageProviderType::Rss;
-                    } else if tag == "feed" {
-                        provider = ExternalStatusPageProviderType::Atom;
-                    }
+                if depth == 1 && provider.is_none() {
+                    provider = match tag.as_str() {
+                        "rss" => Some(ExternalStatusPageProviderType::Rss),
+                        "feed" => Some(ExternalStatusPageProviderType::Atom),
+                        _ => return Err(ParsePayloadError::no_feed()),
+                    };
                 }
                 if tag == "item" || tag == "entry" {
                     in_item = true;
@@ -1140,12 +1135,8 @@ fn parse_xml_feed(
         buf.clear();
     }
 
-    if provider == ExternalStatusPageProviderType::Auto {
-        provider = ExternalStatusPageProviderType::Rss;
-    }
-
     Ok(ParsedFeedContents {
-        provider,
+        provider: provider.ok_or_else(ParsePayloadError::no_feed)?,
         recent_items,
     })
 }
@@ -1951,11 +1942,11 @@ mod tests {
         )?;
         assert_eq!(r_io.overall_status, "operational");
 
-        // XML edge cases: RFC 2822 date, empty date, stale item, malformed XML, excessive depth, generic root
+        // XML edge cases: RFC 2822 date, empty date, stale item, malformed XML, excessive depth
         let rfc2822_now = now.to_rfc2822();
         let old_date = (now - chrono::Duration::days(5)).to_rfc3339();
         let xml_misc = format!(
-            "<status><item><title>Recent</title><published>{rfc2822_now}</published></item><item><title>Old</title><pubDate>{old_date}</pubDate></item><item><title>NoDate</title></item></status>"
+            "<rss><item><title>Recent</title><published>{rfc2822_now}</published></item><item><title>Old</title><pubDate>{old_date}</pubDate></item><item><title>NoDate</title></item></rss>"
         );
         let r_xml = parse_status_page_payload(
             &xml_misc,
@@ -2003,6 +1994,59 @@ mod tests {
         let res = parse(&body, ExternalStatusPageProviderType::Rss, None, &[])?;
         assert_eq!(res.provider.as_deref(), Some("Atlassian Statuspage"));
         assert_eq!(res.overall_status, "major_outage");
+        Ok(())
+    }
+
+    /// What is no status page says nothing of a status (#17809).
+    #[test]
+    fn xml_that_is_no_feed_and_json_that_is_no_page_have_no_status() {
+        for body in [
+            "<h1>Welcome</h1>",
+            "<?xml version=\"1.0\"?><Error><Code>NoSuchKey</Code></Error>",
+            "<status><item><title>Outage</title></item></status>",
+            "<rss/>",
+            r#"{"error":"not found"}"#,
+            r#"{"ok":true,"status":"up"}"#,
+            r#"{"status":{"indicator":null}}"#,
+            r#"{"components":"none"}"#,
+            "{}",
+        ] {
+            for provider in [
+                AUTO,
+                ExternalStatusPageProviderType::AtlassianStatuspage,
+                ExternalStatusPageProviderType::IncidentIo,
+                ExternalStatusPageProviderType::OneUptime,
+                ExternalStatusPageProviderType::Rss,
+                ExternalStatusPageProviderType::Atom,
+            ] {
+                let read = parse(body, provider, None, &[]);
+                assert!(read.is_err(), "{provider:?} {body}: {read:?}");
+            }
+        }
+    }
+
+    /// The address of a monitor may be that of a page's JSON itself, whatever provider is chosen.
+    #[test]
+    fn the_json_of_a_page_is_read_as_what_it_is() -> Result<(), String> {
+        let atlassian = r#"{"status":{"indicator":"major"},"components":[],"incidents":[]}"#;
+        let incident_io = r#"{"summary":{"components":[],"ongoing_incidents":[{"name":"Down"}]}}"#;
+        let oneuptime = r#"{"resources":[],"activeIncidents":[],"ongoingScheduledMaintenance":[]}"#;
+        for (body, provider, status) in [
+            (atlassian, "Atlassian Statuspage", "major_outage"),
+            (incident_io, "incident.io", "degraded_performance"),
+            (oneuptime, "OneUptime Status Page", "operational"),
+        ] {
+            for chosen in [
+                AUTO,
+                ExternalStatusPageProviderType::AtlassianStatuspage,
+                ExternalStatusPageProviderType::IncidentIo,
+                ExternalStatusPageProviderType::OneUptime,
+            ] {
+                let read = parse(body, chosen, None, &[])?;
+                assert_eq!(read.provider.as_deref(), Some(provider), "{chosen:?}");
+                assert_eq!(read.overall_status, status, "{chosen:?} {body}");
+            }
+        }
         Ok(())
     }
 
@@ -2345,6 +2389,7 @@ mod tests {
                 .ok_or("the check reported nothing")?;
             assert!(checked.is_online, "{page}: {checked:?}");
             assert_eq!(checked.failure_cause, "", "{page}");
+            assert_eq!(checked.overall_status, "reachable", "{page}");
         }
         for (page, is_html) in [
             ("<!DOCTYPE html>", true),
