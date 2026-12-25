@@ -5,6 +5,7 @@
 
 use super::system::{default_port, display_name, family_of, normalize};
 use super::text::{canonical, first_units, read, trim, trim_trailing, Attributes};
+use ou_config::each_once;
 use std::collections::BTreeSet;
 
 /// Where a database is reached.
@@ -19,7 +20,7 @@ pub struct DatabaseEndpoint {
 }
 
 /// One host of an address (`ParsedHostAndPort`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct HostAndPort {
     /// The host, as an address is written once.
     pub host: String,
@@ -444,28 +445,21 @@ fn parse_hosts(raw: &str, strict_port: bool) -> Option<Vec<HostAndPort>> {
             return parse_single_host(host, Some(port), strict_port).map(|host| vec![host]);
         }
     }
-    let mut hosts: Vec<HostAndPort> = Vec::new();
-    for part in parts {
-        if trim(part).is_empty() {
-            continue;
-        }
-        let host = parse_single_host(part, None, strict_port)?;
-        if !hosts.contains(&host) {
-            hosts.push(host);
-        }
-    }
+    let hosts: Option<Vec<HostAndPort>> = parts
+        .into_iter()
+        .filter(|part| !trim(part).is_empty())
+        .map(|part| parse_single_host(part, None, strict_port))
+        .collect();
+    let mut hosts = each_once(hosts?);
     if hosts.is_empty() {
         return None;
     }
-    hosts.sort_by(|a, b| {
-        let key = |host: &HostAndPort| {
-            (
-                host.host.clone(),
-                host.instance.clone().unwrap_or_default(),
-                host.port.unwrap_or(0),
-            )
-        };
-        key(a).cmp(&key(b))
+    hosts.sort_by_cached_key(|host| {
+        (
+            host.host.clone(),
+            host.instance.clone().unwrap_or_default(),
+            host.port.unwrap_or(0),
+        )
     });
     Some(hosts)
 }
@@ -1177,4 +1171,17 @@ pub fn kubernetes_aliases(system: &str, names: &KubernetesNames) -> Vec<String> 
         }
     }
     aliases
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn many_hosts_are_read_in_a_time_in_line_with_their_number() {
+        let host = |n: usize| format!("db-{n}:5432");
+        let address: Vec<String> = (0..300_000).map(host).collect();
+        let first = parse_host_and_port(&address.join(","));
+        assert_eq!(first.map(|first| first.host).as_deref(), Some("db-0"));
+    }
 }

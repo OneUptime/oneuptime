@@ -32,8 +32,9 @@
 use crate::catalog::DATABASE_SYSTEMS;
 use crate::container_command::is_non_server_command;
 use crate::system::{default_port, describe, family_of, is_same_family, more_specific};
+use ou_config::each_once;
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::OnceLock;
 
 /// What a container image is (`ImageClassification`).
@@ -1177,25 +1178,13 @@ const OPERATOR_RULES: [OperatorRule; 10] = [
 
 /// `readPorts`: the declared ports, each once, in order.
 fn read_ports(declared: Option<&Value>) -> Vec<u16> {
-    let mut ports: Vec<u16> = Vec::new();
-    for entry in declared.and_then(Value::as_array).into_iter().flatten() {
-        let Some(port) = entry
-            .as_object()
-            .and_then(|entry| entry.get("containerPort"))
-        else {
-            continue;
-        };
+    let ports = declared.and_then(Value::as_array).into_iter().flatten();
+    each_once(ports.filter_map(|entry| {
         // `Number.isInteger(port) && port >= 1 && port <= 65535`.
-        let port = port
-            .as_f64()
-            .filter(|port| port.fract() == 0.0 && (1.0..=65535.0).contains(port));
-        if let Some(port) = port.and_then(|port| u16::try_from(port as i64).ok()) {
-            if !ports.contains(&port) {
-                ports.push(port);
-            }
-        }
-    }
-    ports
+        let port = entry.as_object()?.get("containerPort")?.as_f64()?;
+        let is_port = port.fract() == 0.0 && (1.0..=65535.0).contains(&port);
+        u16::try_from(port as i64).ok().filter(|_| is_port)
+    }))
 }
 
 /// `readContainers`: name, image, declared ports and what command/args run - never `env`.
@@ -1292,14 +1281,9 @@ fn resolve_owner_workload(
 
 /// `uniqueNonEmpty`: each text once, trimmed, in order.
 fn unique_non_empty<'a>(values: impl IntoIterator<Item = &'a str>) -> Vec<String> {
-    let mut result: Vec<String> = Vec::new();
-    for value in values {
-        let trimmed = js_trim(value);
-        if !trimmed.is_empty() && !result.iter().any(|known| known == trimmed) {
-            result.push(trimmed.to_string());
-        }
-    }
-    result
+    let trimmed = values.into_iter().map(js_trim);
+    let kept = each_once(trimmed.filter(|text| !text.is_empty()));
+    kept.into_iter().map(str::to_string).collect()
 }
 
 /// `toleratesUnknownNeighbour`: a StatefulSet whose database container declares its engine's
@@ -1632,45 +1616,29 @@ pub fn group_kubernetes_database_candidates(
             .copied()
             .unwrap_or(first);
         let pod_names = unique_non_empty(sorted.iter().map(|member| member.pod_name.as_str()));
-        let mut ports: Vec<u16> = Vec::new();
-        for member in &sorted {
-            for port in &member.ports {
-                if !ports.contains(port) {
-                    ports.push(*port);
-                }
-            }
-        }
-        ports.sort_unstable();
+        let ports: BTreeSet<u16> = sorted
+            .iter()
+            .flat_map(|member| member.ports.iter().copied())
+            .collect();
+        let ports: Vec<u16> = ports.into_iter().collect();
         let service_names = unique_non_empty(
             sorted
                 .iter()
                 .flat_map(|member| member.service_names.iter().map(String::as_str)),
         );
-        let mut pod_service_names: Vec<(String, String)> = Vec::new();
-        for member in &sorted {
-            if let Some(service) = &member.headless_service_name {
-                if !pod_service_names
-                    .iter()
-                    .any(|(pod, _)| *pod == member.pod_name)
-                {
-                    pod_service_names.push((member.pod_name.clone(), service.clone()));
-                }
-            }
-        }
-        let mut owner_workloads: Vec<(String, String)> = Vec::new();
-        for member in &sorted {
-            if let (Some(kind), Some(name)) = (&member.owner_kind, &member.owner_name) {
-                if !kind.is_empty()
-                    && !name.is_empty()
-                    && !owner_workloads
-                        .iter()
-                        .any(|(known_kind, known_name)| known_kind == kind && known_name == name)
-                {
-                    owner_workloads.push((kind.clone(), name.clone()));
-                }
-            }
-        }
-        owner_workloads.sort();
+        let mut pods = HashSet::new();
+        let pod_service_names: Vec<(String, String)> = sorted
+            .iter()
+            .filter_map(|member| Some((&member.pod_name, member.headless_service_name.as_ref()?)))
+            .filter(|(pod, _)| pods.insert(*pod))
+            .map(|(pod, service)| (pod.clone(), service.clone()))
+            .collect();
+        let owner_workloads: BTreeSet<(String, String)> = sorted
+            .iter()
+            .filter_map(|member| Some((member.owner_kind.clone()?, member.owner_name.clone()?)))
+            .filter(|(kind, name)| !kind.is_empty() && !name.is_empty())
+            .collect();
+        let owner_workloads: Vec<(String, String)> = owner_workloads.into_iter().collect();
         groups.push(KubernetesDatabaseGroup {
             system,
             namespace: first.namespace.clone(),
