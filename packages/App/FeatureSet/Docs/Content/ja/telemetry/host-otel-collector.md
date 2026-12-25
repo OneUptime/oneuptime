@@ -955,7 +955,7 @@ service:
       processors: [memory_limiter, resourcedetection, resourcedetection/cloud, resource, resource/oneuptime-labels, batch]
 ```
 
-ラベルは大文字と小文字を区別せずに照合されるため、既存の `Production` ラベルは重複して作られずに再利用されます。また、OneUptime で追加したラベルを Collector が削除することはありません。
+ラベルは大文字と小文字を区別せずに照合されるため、既存の `Production` ラベルは重複して作られずに再利用されます。また、OneUptime で追加したラベルを Collector が削除することはありません。1 台のホストから付くラベルは最大 100 個で、それを超える分は省かれます。
 
 ### インベントリ属性 (IP、MAC、シリアル番号、メーカー、モデル、ファームウェア)
 

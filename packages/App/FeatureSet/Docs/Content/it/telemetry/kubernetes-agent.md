@@ -780,7 +780,7 @@ oneuptime:
 clusterName: prod
 ```
 
-Le etichette vengono confrontate senza distinzione tra maiuscole e minuscole, quindi un'etichetta `Production` esistente creata a mano viene riutilizzata invece di essere duplicata, e l'agent non rimuove mai le etichette aggiunte in OneUptime.
+Le etichette vengono confrontate senza distinzione tra maiuscole e minuscole, quindi un'etichetta `Production` esistente creata a mano viene riutilizzata invece di essere duplicata, e l'agent non rimuove mai le etichette aggiunte in OneUptime. Un cluster fornisce al massimo 100 etichette, e le altre vengono tralasciate.
 
 ## Tracce applicative e metriche HTTP tramite eBPF (disattivate per impostazione predefinita)
 
