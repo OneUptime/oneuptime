@@ -5,7 +5,7 @@
 //! adds nothing.
 
 use super::quiet_alerts_pg::{on_a_deep_stack, worker, TestResult, DEEP_HOOKS_STACK_BYTES};
-use chrono::DateTime;
+use chrono::{DateTime, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::metadata::{find_column, find_table};
 use ou_db_pg::{
@@ -374,8 +374,12 @@ impl Acme {
         self.add(pool, "LlmProvider", "A provider", provider)
             .await?;
 
+        // Both are of last week: a server that looks for the creates of the last day that came to no
+        // end leaves them alone, however long a test takes.
+        let last_week = (Utc::now() - chrono::Duration::days(7)).to_rfc3339();
         let alert = json!({
             "title": "Payments fail",
+            "createdAt": last_week,
             "currentAlertStateId": self.id_of("AlertState Created"),
             "alertSeverityId": self.id_of("High"),
         });
@@ -385,6 +389,7 @@ impl Acme {
             .await?;
         let incident = json!({
             "title": "Login is down",
+            "createdAt": last_week,
             "currentIncidentStateId": self.id_of("IncidentState Created"),
             "incidentSeverityId": self.id_of("Major"),
         });
