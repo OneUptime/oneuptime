@@ -1481,7 +1481,10 @@ async fn an_upgrade_ties_the_monitors_saved_on_this_server_to_what_they_watch() 
         "BindInfrastructureMonitorStepsAgain",
         "BindInfrastructureMonitorSteps",
     );
-    // A database that comes from Node.js holds the ids that Node.js kept.
+    // A database that comes from Node.js has no job queue yet, and holds the ids that Node.js kept.
+    sqlx::query(r#"DROP TABLE "ou_jobs""#)
+        .execute(&pool)
+        .await?;
     assert!(leaves_as_run(&pool, upgrade, ties).await?);
     sqlx::query(r#"CREATE TABLE "ou_jobs" ()"#)
         .execute(&pool)
