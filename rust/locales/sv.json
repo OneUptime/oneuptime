@@ -601,6 +601,7 @@
   "There was no level after yours, so the policy started over and is paging the first level again.": "Det fanns ingen nivå efter din, så policyn började om och larmar den första nivån igen.",
   "There was no level after yours, so the policy started over and is paging {{level}} again.": "Det fanns ingen nivå efter din, så policyn började om och larmar {{level}} igen.",
   "This Address Already Has an Account": "Den här adressen har redan ett konto",
+  "This OneUptime runs without Valkey.": "Den här OneUptime körs utan Valkey.",
   "This address already has a {{product}} account": "Den här adressen har redan ett {{product}}-konto",
   "This alert episode in the project {{project}} is still not resolved after it was acknowledged.": "Den här larmepisoden i projektet {{project}} är fortfarande inte löst efter bekräftelsen.",
   "This alert episode in the project {{project}} is still not resolved {{duration}} after it was acknowledged.": "Den här larmepisoden i projektet {{project}} är fortfarande inte löst {{duration}} efter bekräftelsen.",

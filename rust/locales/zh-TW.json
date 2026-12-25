@@ -601,6 +601,7 @@
   "There was no level after yours, so the policy started over and is paging the first level again.": "您的級別已是最後一級，因此策略已重新開始，正在再次通知第一個級別。",
   "There was no level after yours, so the policy started over and is paging {{level}} again.": "您的級別已是最後一級，因此策略已重新開始，正在再次通知 {{level}}。",
   "This Address Already Has an Account": "此地址已有帳戶",
+  "This OneUptime runs without Valkey.": "此 OneUptime 在沒有 Valkey 的情況下執行。",
   "This address already has a {{product}} account": "此地址已有 {{product}} 帳戶",
   "This alert episode in the project {{project}} is still not resolved after it was acknowledged.": "專案 {{project}} 中的此警示片段在確認後仍未解決。",
   "This alert episode in the project {{project}} is still not resolved {{duration}} after it was acknowledged.": "專案 {{project}} 中的此警示片段在確認 {{duration}} 後仍未解決。",

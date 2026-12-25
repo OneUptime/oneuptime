@@ -7008,6 +7008,7 @@
   "Its pool holds {{inUse}} of the {{poolSize}} connections it may open.": "De pool bevat {{inUse}} van de {{poolSize}} verbindingen die hij mag openen.",
   "PostgreSQL's volume is {{percent}} full: {{used}} of {{total}} used, by its databases and WAL.": "Het volume van PostgreSQL is voor {{percent}} vol: {{used}} van {{total}} gebruikt, door de databases en de WAL.",
   "This install does not tell the size of PostgreSQL's volume.": "Deze installatie geeft de grootte van het volume van PostgreSQL niet door.",
+  "This OneUptime runs without Valkey.": "Deze OneUptime draait zonder Valkey.",
   "Critical from {{critical}}: master admins are emailed again.": "Kritiek vanaf {{critical}}: hoofdbeheerders krijgen opnieuw een e-mail.",
   "Give PostgreSQL more disk: raise {{size}} in the Helm values and run {{upgrade}}. Its volume grows in place when its StorageClass allows volume expansion.": "Geef PostgreSQL meer schijfruimte: verhoog {{size}} in de Helm-waarden en voer {{upgrade}} uit. Het volume groeit ter plekke mee als de StorageClass ervan volumevergroting toestaat.",
   "Give PostgreSQL more disk: raise {{size}} in the Helm values and run {{upgrade}}. CloudNativePG grows its volumes in place when their StorageClass allows volume expansion.": "Geef PostgreSQL meer schijfruimte: verhoog {{size}} in de Helm-waarden en voer {{upgrade}} uit. CloudNativePG vergroot zijn volumes ter plekke als hun StorageClass volumevergroting toestaat.",

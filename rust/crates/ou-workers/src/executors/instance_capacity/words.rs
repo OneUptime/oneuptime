@@ -413,6 +413,9 @@ fn capacity_measure(
     if result.check == CapacityCheck::ProbeBacklog && result.state == CapacityState::Healthy {
         return translator.translate_text("No global probe has a monitor to check yet.");
     }
+    if result.check == CapacityCheck::ValkeyMemory && result.is_not_applicable {
+        return translator.translate_text("This OneUptime runs without Valkey.");
+    }
     if result.check == CapacityCheck::PostgresDisk && result.is_not_applicable {
         return translator
             .translate_text("This install does not tell the size of PostgreSQL's volume.");

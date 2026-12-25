@@ -7008,6 +7008,7 @@
   "Its pool holds {{inUse}} of the {{poolSize}} connections it may open.": "풀이 열 수 있는 연결 {{poolSize}}개 중 {{inUse}}개를 사용하고 있습니다.",
   "PostgreSQL's volume is {{percent}} full: {{used}} of {{total}} used, by its databases and WAL.": "PostgreSQL 볼륨이 {{percent}} 찼습니다: 데이터베이스와 WAL이 {{total}} 중 {{used}}을(를) 사용하고 있습니다.",
   "This install does not tell the size of PostgreSQL's volume.": "이 설치에서는 PostgreSQL 볼륨의 크기를 알 수 없습니다.",
+  "This OneUptime runs without Valkey.": "이 OneUptime은 Valkey 없이 실행됩니다.",
   "Critical from {{critical}}: master admins are emailed again.": "{{critical}}부터 심각: 마스터 관리자에게 이메일을 다시 보냅니다.",
   "Give PostgreSQL more disk: raise {{size}} in the Helm values and run {{upgrade}}. Its volume grows in place when its StorageClass allows volume expansion.": "PostgreSQL에 디스크를 더 주세요: Helm values의 {{size}}을(를) 높이고 {{upgrade}}을(를) 실행하세요. StorageClass가 볼륨 확장을 허용하면 볼륨이 그 자리에서 늘어납니다.",
   "Give PostgreSQL more disk: raise {{size}} in the Helm values and run {{upgrade}}. CloudNativePG grows its volumes in place when their StorageClass allows volume expansion.": "PostgreSQL에 디스크를 더 주세요: Helm values의 {{size}}을(를) 높이고 {{upgrade}}을(를) 실행하세요. StorageClass가 볼륨 확장을 허용하면 CloudNativePG가 볼륨을 그 자리에서 늘립니다.",

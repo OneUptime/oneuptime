@@ -8,12 +8,13 @@ use fred::interfaces::ClientLike;
 use ou_admin::instance_capacity::{
     clickhouse_disk_scope, evaluate_clickhouse_disk, evaluate_pgbouncer, evaluate_postgres,
     evaluate_postgres_disk, evaluate_probes, evaluate_queues, evaluate_valkey, is_critical,
-    probe_near_limit_late_monitors, CapacityCheck, CapacityForecast, CapacityResult,
-    CapacitySetting, CapacityState as AdminCapacityState, CapacityValkey, ClickhouseDiskReading,
-    ClickhouseDiskSettings, ForecastBasis, Growth, PostgresDiskReading, PostgresReading,
-    ProbeReading, QueueJobsRunBy, QueueReading, ValkeyReading, CLICKHOUSE_DISK_NEAR_LIMIT_PERCENT,
-    POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT, POSTGRES_DISK_NEAR_LIMIT_PERCENT,
-    PROBE_BACKLOG_NEAR_LIMIT_PERCENT, VALKEY_MEMORY_NEAR_LIMIT_PERCENT,
+    probe_near_limit_late_monitors, without_valkey, CapacityCheck, CapacityForecast,
+    CapacityResult, CapacitySetting, CapacityState as AdminCapacityState, CapacityValkey,
+    ClickhouseDiskReading, ClickhouseDiskSettings, ForecastBasis, Growth, PostgresDiskReading,
+    PostgresReading, ProbeReading, QueueJobsRunBy, QueueReading, ValkeyReading,
+    CLICKHOUSE_DISK_NEAR_LIMIT_PERCENT, POSTGRES_CONNECTIONS_NEAR_LIMIT_PERCENT,
+    POSTGRES_DISK_NEAR_LIMIT_PERCENT, PROBE_BACKLOG_NEAR_LIMIT_PERCENT,
+    VALKEY_MEMORY_NEAR_LIMIT_PERCENT,
 };
 use ou_admin::instance_capacity_read::queue_jobs_run_by;
 use ou_admin::pgbouncer_pools::{
@@ -222,10 +223,7 @@ pub(super) async fn read_valkey_memory_capacity(
 ) -> (CapacityEvaluation, Vec<CapacitySampleReading>) {
     let refuse_percent = settings.telemetry_refused_from_percent as f64;
     let Some(ref valkey) = deps.valkey else {
-        let result = with_install_context(
-            evaluate_valkey(&[], refuse_percent, was_near_limit),
-            settings,
-        );
+        let result = with_install_context(without_valkey(), settings);
         return (evaluation_from_result(result, true, now), Vec::new());
     };
 
