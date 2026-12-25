@@ -307,6 +307,9 @@ pub(super) struct DeliveryRecord {
     /// An earlier run told some pages, and only the others are told again.
     pub(super) goes_on: bool,
     pub(super) is_project_blocked: bool,
+    /// The pages whose subscribers were all told that an incident was created, by this run or
+    /// one before it. No other notification remembers them.
+    pub(super) told_pages: Vec<String>,
     /// The values of the incident's custom fields that went out with it.
     pub(super) custom_fields_sent: MarkdownText,
 }

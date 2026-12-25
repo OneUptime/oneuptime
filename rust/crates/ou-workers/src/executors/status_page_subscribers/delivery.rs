@@ -354,7 +354,10 @@ pub(super) async fn deliver_event_to_subscribers(
         team_webhook_policy: webhook_ssrf_policy(&deps.env),
         chats,
     };
+    let mut told_before: Vec<String> = payload.already_notified_pages.iter().cloned().collect();
+    told_before.sort();
     let mut record = DeliveryRecord {
+        told_pages: told_before,
         left_out: prepared.left_out.clone(),
         is_once_per_address: prepared.is_once_per_address,
         goes_on: !payload.already_notified_pages.is_empty(),
@@ -378,6 +381,7 @@ pub(super) async fn deliver_event_to_subscribers(
                     let page_id = page.id.to_string();
                     checkpoint_incident_notified_page(&deps.pool, payload.incident_id, &page_id)
                         .await;
+                    record.told_pages.push(page_id);
                 }
                 delivery
             }
