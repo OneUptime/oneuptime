@@ -1193,18 +1193,22 @@ fn compile_linked_to(
         }
     }
 
-    if branches.is_empty() {
-        return Ok(if match_mode == "NoneOf" {
-            "TRUE".to_string()
-        } else {
-            "FALSE".to_string()
-        });
+    Ok(any_or_none_of(match_mode, &branches))
+}
+
+/// The records any of `conditions` is true of or, for `NoneOf`, none is. Of an empty column a
+/// comparison is neither true nor false: such a record is among the second, as a list's "is not"
+/// keeps it (Node's `QueryHelper.isNotTrue`).
+fn any_or_none_of(match_mode: &str, conditions: &[String]) -> String {
+    let is_none_of = match_mode == "NoneOf";
+    if conditions.is_empty() {
+        return if is_none_of { "TRUE" } else { "FALSE" }.to_string();
     }
-    let combined = format!("({})", branches.join(" OR "));
-    if match_mode == "NoneOf" {
-        Ok(format!("NOT {combined}"))
+    let any = format!("({})", conditions.join(" OR "));
+    if is_none_of {
+        format!("({any} IS NOT TRUE)")
     } else {
-        Ok(combined)
+        any
     }
 }
 
@@ -1225,14 +1229,6 @@ fn compile_filter_groups(
         .get("groups")
         .and_then(Value::as_array)
         .ok_or_else(|| DbError::BadData("FilterGroups requires a 'groups' array.".to_string()))?;
-    if groups.is_empty() {
-        return Ok(if match_mode == "NoneOf" {
-            "TRUE".to_string()
-        } else {
-            "FALSE".to_string()
-        });
-    }
-
     let scalar_opts = WhereOptions {
         include_deleted: true,
         scalar_only: true,
@@ -1251,13 +1247,7 @@ fn compile_filter_groups(
         let frag = compile_single_branch_where(table, alias, &branch, props, scalar_opts, binder)?;
         group_frags.push(format!("({frag})"));
     }
-
-    let combined = format!("({})", group_frags.join(" OR "));
-    if match_mode == "NoneOf" {
-        Ok(format!("NOT {combined}"))
-    } else {
-        Ok(combined)
-    }
+    Ok(any_or_none_of(match_mode, &group_frags))
 }
 
 fn compile_scalar_column_filter(
