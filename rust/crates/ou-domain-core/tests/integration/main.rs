@@ -84,6 +84,7 @@ mod retired_cloud_metrics_pg_ch;
 mod saas_analytics;
 mod server_alert_destinations_pg;
 mod setup_checklist_pg;
+mod sign_in_management_pg;
 mod sign_in_settings_cleared_pg;
 mod sso_provider_writes;
 mod team_grant_ceiling;

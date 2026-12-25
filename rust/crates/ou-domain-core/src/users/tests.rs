@@ -8,6 +8,7 @@ use crate::{ChannelStore, GlobalConfigStore};
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use http_body_util::BodyExt;
+use ou_auth::store::{InMemoryIdentityStore, SamlProviderConfig};
 use ou_base_api::{
     AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID,
 };
@@ -261,8 +262,24 @@ async fn users_push_channels_api_keys_admin_methods_and_two_factor_routes() -> T
     let mut proj = ProjectRecord::new(pid.clone(), "Acme");
     proj.require_sso_for_login = true;
     proj.manage_sign_in_with_sso = true;
-    proj.sso_providers = vec![json!({ "_id": "sso1", "name": "Okta", "isEnabled": true })];
     store.insert_project(proj);
+    let identities = InMemoryIdentityStore::new();
+    identities.seed_project(&pid, Vec::new(), None);
+    identities.seed_saml_provider(SamlProviderConfig {
+        id: "sso1".to_string(),
+        owner_id: Some(pid.clone()),
+        name: "Okta".to_string(),
+        description: String::new(),
+        is_enabled: true,
+        sign_on_url: "https://idp.example.com/sso".to_string(),
+        sign_out_url: None,
+        sign_out_of_identity_provider: false,
+        issuer_url: "https://idp.example.com".to_string(),
+        public_certificate_pem: String::new(),
+        default_team_ids: Vec::new(),
+        disable_sign_up_with_sso: false,
+        global_attachments: Vec::new(),
+    });
     let mut alice = UserRecord::new(uid.clone(), "alice@acme.io", "Alice");
     alice.totp_authenticators = vec![UserTotpAuthenticator {
         id: Uuid::new_v4().to_string(),
@@ -371,7 +388,7 @@ async fn users_push_channels_api_keys_admin_methods_and_two_factor_routes() -> T
         requires_sso: false,
     });
 
-    let state = Arc::new(CoreDomainState::with_in_memory_providers(
+    let mut state = CoreDomainState::with_in_memory_providers(
         CoreDomainConfig {
             encryption_secret: "users-test-secret".to_string(),
             billing_enabled: false,
@@ -379,8 +396,9 @@ async fn users_push_channels_api_keys_admin_methods_and_two_factor_routes() -> T
         },
         auth,
         store.clone(),
-    ));
-    let app = routes().with_state(state);
+    );
+    state.identities = Some(Arc::new(identities));
+    let app = routes().with_state(Arc::new(state));
 
     // sign-in-management (SSO managed user vs master admin) + two-factor-auth-status
     let (st, sso) = send_req(
