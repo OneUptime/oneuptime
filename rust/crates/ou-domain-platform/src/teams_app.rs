@@ -319,10 +319,7 @@ pub(crate) async fn app_package(state: &PlatformDomainState) -> Response {
     let Some(client_id) = app.client_id.as_deref().filter(|id| is_app_guid(id)) else {
         return json_error_response(StatusCode::BAD_REQUEST, CLIENT_ID_NOT_A_GUID);
     };
-    let product_name = match &state.workspace_user_groups {
-        Some(groups) => groups.product_name().await,
-        None => "OneUptime".to_owned(),
-    };
+    let product_name = crate::dashboards_integrations::product_name(state).await;
     let host = state.config.host.trim().trim_end_matches('/');
     let origin = crate::dashboards_integrations::platform_origin(state);
     let manifest = manifest(

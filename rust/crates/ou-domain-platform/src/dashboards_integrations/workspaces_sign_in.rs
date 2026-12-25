@@ -8,7 +8,7 @@
 
 use super::workspaces::{
     decrypt_platform_secret, extract_project_and_user_from_headers, json_error_response,
-    parse_json_body, parse_mattermost_connection, pinned_json_call, platform_origin,
+    parse_json_body, parse_mattermost_connection, pinned_json_call, platform_origin, product_name,
     workspace_callers,
 };
 use super::MATTERMOST_OF_A_MEMBER;
@@ -21,7 +21,9 @@ use axum::extract::{Query, State};
 use axum::http::{header, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_notifications::custom_channel::webhook_ssrf_policy_from_process_env;
+use ou_notifications::matrix_markdown::matrix_text;
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -123,7 +125,7 @@ async fn send_matrix_direct_message(
     homeserver_url: &str,
     access_token: &str,
     matrix_user_id: &str,
-    message: &str,
+    message: &MarkdownText,
 ) -> Result<(), String> {
     let policy = webhook_ssrf_policy_from_process_env();
     let create_url = format!("{homeserver_url}/_matrix/client/v3/createRoom");
@@ -161,18 +163,13 @@ async fn send_matrix_direct_message(
         "{homeserver_url}/_matrix/client/v3/rooms/{}/send/m.room.message/{txn_id}",
         encode_path_segment(room_id)
     );
-    let send_body = json!({
-        "msgtype": "m.text",
-        "body": message,
-    })
-    .to_string();
     let (send_status, _) = pinned_json_call(
         &policy,
         Method::PUT,
         &send_url,
         Some(access_token),
         Some("application/json"),
-        Some(Bytes::from(send_body)),
+        Some(Bytes::from(matrix_text(message).to_string())),
     )
     .await?;
     if !send_status.is_success() {
@@ -181,6 +178,41 @@ async fn send_matrix_direct_message(
         ));
     }
     Ok(())
+}
+
+/// The message with the link that links a Matrix account (`getSignInLinkMessage`): who asked, and
+/// for which project, by which a person tells it from a trick.
+async fn matrix_invitation(
+    state: &PlatformDomainState,
+    pool: &sqlx::PgPool,
+    project_id: Uuid,
+    user_id: Uuid,
+    link: &str,
+) -> MarkdownText {
+    let names: Result<(Option<String>, Option<String>), sqlx::Error> = sqlx::query_as(
+        r#"SELECT (SELECT COALESCE(NULLIF(BTRIM("name"), ''), "email") FROM "User" WHERE "_id" = $1),
+                  (SELECT NULLIF(BTRIM("name"), '') FROM "Project" WHERE "_id" = $2)"#,
+    )
+    .bind(user_id)
+    .bind(project_id)
+    .fetch_one(pool)
+    .await;
+    let (person, project) = names.unwrap_or_else(|error| {
+        tracing::warn!(%project_id, error = %error, "Could not read who asks to link a Matrix account.");
+        (None, None)
+    });
+    let product = product_name(state).await;
+    let connect = FeedMarkdown::link(MarkdownArg::Text("Connect your Matrix account"), link);
+    FeedMarkdown::builder()
+        .text(person.as_deref().unwrap_or("a team member"))
+        .lit(" asked to link this Matrix account to ")
+        .text(&product)
+        .lit(" for project ")
+        .text(project.as_deref().unwrap_or("your project"))
+        .lit(".\n\n")
+        .markdown(&connect)
+        .lit("\n\nOpen this link in the same browser you requested it from. If you did not request this, you can safely ignore this message.")
+        .build()
 }
 
 /// `POST /api/matrix/sign-in-link`: sends a one-time browser-bound verification link strictly via
@@ -314,13 +346,10 @@ pub(super) async fn matrix_sign_in_link(
         platform_origin(&state),
         encode_path_segment(&created.state)
     );
-    let dm_body = format!(
-        "A OneUptime team member asked to link this Matrix account to OneUptime.\n\n\
-         Connect your Matrix account: {link}\n\n\
-         Open this link in the same browser you requested it from. If you did not request this, you can safely ignore this message."
-    );
+    let invitation = matrix_invitation(&state, pool, project_id, user_id, &link).await;
     if let Err(err) =
-        send_matrix_direct_message(&homeserver_url, &access_token, matrix_user_id, &dm_body).await
+        send_matrix_direct_message(&homeserver_url, &access_token, matrix_user_id, &invitation)
+            .await
     {
         return json_error_response(StatusCode::BAD_REQUEST, err);
     }

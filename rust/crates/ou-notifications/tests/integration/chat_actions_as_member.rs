@@ -494,6 +494,103 @@ async fn a_slack_button_acknowledges_an_incident_as_the_member_who_pressed_it() 
     Ok(())
 }
 
+/// Somebody was faster, or pressed twice: what the incident is already is said in short, also in
+/// a state of the project's own that is placed after it, and nothing is written.
+#[tokio::test]
+async fn a_button_on_an_incident_that_is_there_already_says_so() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let world = world(pool).await?;
+    let slack = FakeProvider::start(StatusCode::OK, r#"{"ok":true}"#).await?;
+    let app = app(&world, &slack, None);
+    let incident = world.incident.to_string();
+    for (name, order) in [("Monitoring", 25), ("Closed", 35)] {
+        exec(
+            &world.pool,
+            &format!(
+                r#"INSERT INTO "IncidentState" ("_id", "projectId", "name", "slug", "color", "order", "createdAt", "updatedAt", "version")
+                   SELECT $1, "projectId", $2, $3, '#000000', {order}, NOW(), NOW(), 1 FROM "Incident" WHERE "_id" = $4"#
+            ),
+            &[
+                s(id()),
+                json!(name),
+                json!(format!("{}-{}", name.to_lowercase(), id().simple())),
+                s(world.incident),
+            ],
+        )
+        .await?;
+    }
+    // The states' places, with room for the project's own between them.
+    exec(
+        &world.pool,
+        r#"UPDATE "IncidentState" SET "order" = "order" * 10 WHERE "order" < 10"#,
+        &[],
+    )
+    .await?;
+
+    for (state, action, said) in [
+        (
+            "Created",
+            "AcknowledgeIncident",
+            "Incident marked as Acknowledged.",
+        ),
+        (
+            "Acknowledged",
+            "AcknowledgeIncident",
+            "Incident is already acknowledged.",
+        ),
+        (
+            "Monitoring",
+            "AcknowledgeIncident",
+            "Incident is already acknowledged.",
+        ),
+        (
+            "Monitoring",
+            "ResolveIncident",
+            "Incident marked as Resolved.",
+        ),
+        (
+            "Resolved",
+            "AcknowledgeIncident",
+            "Incident is already resolved.",
+        ),
+        (
+            "Resolved",
+            "ResolveIncident",
+            "Incident is already resolved.",
+        ),
+        (
+            "Closed",
+            "AcknowledgeIncident",
+            "Incident is already resolved.",
+        ),
+        ("Closed", "ResolveIncident", "Incident is already resolved."),
+    ] {
+        exec(
+            &world.pool,
+            r#"DELETE FROM "IncidentStateTimeline" WHERE "incidentId" = $1"#,
+            &[s(world.incident)],
+        )
+        .await?;
+        exec(
+            &world.pool,
+            r#"UPDATE "Incident" i SET "currentIncidentStateId" = s."_id" FROM "IncidentState" s
+               WHERE i."_id" = $1 AND s."projectId" = i."projectId" AND s."name" = $2"#,
+            &[s(world.incident), json!(state)],
+        )
+        .await?;
+        let answer = press(&app, RESPONDER, action, &incident).await?;
+        assert_eq!(message(&answer), said, "{action} in {state}");
+        assert_eq!(
+            timeline(&world.pool, world.incident).await?.len(),
+            usize::from(said.contains("marked as")),
+            "{action} in {state}"
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_slack_button_changes_nothing_for_anybody_who_may_not_change_the_incident() -> TestResult
 {
