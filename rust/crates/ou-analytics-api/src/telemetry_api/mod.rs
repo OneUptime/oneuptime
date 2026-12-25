@@ -9,11 +9,13 @@
 mod attributes_facets;
 mod logs;
 mod metrics_exceptions_profiles;
+mod resource_facets;
 mod traces_llm;
 
 use attributes_facets::*;
 use logs::*;
 use metrics_exceptions_profiles::*;
+use resource_facets::*;
 pub use traces_llm::*;
 
 pub(super) use crate::base_api::{rows_to_csv, schema_table, serialize_analytics_row_for_wire};
@@ -768,6 +770,7 @@ pub(super) fn append_attr_ilike_with_hashed(
 
 pub(super) struct ScopedSignalRequest {
     pub(super) project_id: String,
+    pub(super) scope: TelemetryReadScope,
     pub(super) service_filter: TelemetryServiceFilter,
     pub(super) resource_scopes: Vec<Value>,
     pub(super) hashed_addresses: Option<HashedAddressContext>,
@@ -866,6 +869,7 @@ pub(super) async fn prepare_signal_request_with_default_hours(
 
     Ok(ScopedSignalRequest {
         project_id,
+        scope,
         service_filter,
         resource_scopes,
         hashed_addresses,
