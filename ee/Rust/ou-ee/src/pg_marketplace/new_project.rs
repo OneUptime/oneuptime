@@ -152,7 +152,7 @@ impl NewProjects {
         Self {
             records: Arc::new(PgService::new(
                 Arc::new(executor),
-                PgServiceConfig::default(),
+                PgServiceConfig::without_key(),
             )),
             permissions: PermissionRefreshRelay::new(),
             operator_slack: OperatorSlackWebhooks::default(),
