@@ -138,7 +138,7 @@ Varje serverprocess i OneUptime (appen, och worker, ingest och telemetry writer 
 Överst på **OneUptime-hälsa**, i `npm run doctor` och i `HelmChart/Public/diagnose.sh` står det när:
 
 - en container eller pod har startat om 3 gånger eller fler på en timme efter körningar som avslutades utan en ren nedstängning, kraschade eller inte kunde starta. Från 10 gånger är det något att åtgärda. En rullande uppgradering, en utskalning och `docker compose restart` räknas inte: de stoppar varje process rent, eller startar nya poddar;
-- en process använde mer än 90 % av sin heap i var och en av sina tre senaste rapporter;
+- en process från en äldre version, som kör Node.js, använde mer än 90 % av sin heap i var och en av sina tre senaste rapporter;
 - händelseloopen i en process var blockerad i en sekund eller mer i var och en av processens tre senaste rapporter;
 - ingen process i en roll har rapporterat på ett tag, och de senaste stoppade inte rent.
 

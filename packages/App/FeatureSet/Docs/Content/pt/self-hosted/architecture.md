@@ -138,7 +138,7 @@ Cada processo de servidor do OneUptime (o app, e o worker, a ingestão e o telem
 O topo da **Integridade do OneUptime**, o `npm run doctor` e o `HelmChart/Public/diagnose.sh` dizem quando:
 
 - um contêiner ou pod reiniciou 3 vezes ou mais em uma hora depois de execuções que terminaram sem um desligamento limpo, travaram ou falharam ao iniciar. A partir de 10 vezes, é algo a corrigir. Uma atualização gradual, um aumento de escala e `docker compose restart` não contam: eles param cada processo de forma limpa, ou iniciam pods novos;
-- um processo usou mais de 90% do heap em cada um dos três últimos relatórios;
+- um processo de uma versão mais antiga, que roda Node.js, usou mais de 90% do heap em cada um dos três últimos relatórios;
 - o event loop de um processo ficou bloqueado por um segundo ou mais em cada um dos três últimos relatórios;
 - nenhum processo de um papel informou nada há algum tempo, e os últimos não pararam de forma limpa.
 

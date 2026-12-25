@@ -106,7 +106,7 @@ OneUptime のバックグラウンドジョブのキューも PostgreSQL にあ�
 | イングレスゲートウェイ | `nginx` | リクエスト量 |
 | テレメトリライター (有効にした場合) | `telemetryWriter` | 負荷では増えません。すべてのテレメトリの挿入を ClickHouse にまとめて送るため、ClickHouse が受け止められる量に合わせてサイジングします |
 
-いずれも Node.js で動き、Node.js はヒープの大きさをコンテナのメモリ上限（`resources.limits.memory`）に合わせます。上限の 75%、最小 256 MB、最大 8096 MB です。上限がない場合、ヒープは 8096 MB まで大きくなれます。上限の残りは、Node.js がヒープの外で使うメモリのためのものです。ヒープを自分で選ぶには、`NODE_OPTIONS` に `--max-old-space-size=` と MB 単位のサイズを、サービスの `extraEnv` で設定します（Docker Compose では、オーバーライドファイルでサービスの `environment` に設定します）。この値は、上限から決まるサイズより優先されます。
+それぞれが使えるメモリは、コンテナのメモリ上限（`resources.limits.memory`）までです。それより多く必要になったものは、Kubernetes が終了させて再起動します。メモリを増やすには、上限を引き上げてください。いずれももう Node.js では動いていないため、大きさを決めるヒープはなく、`NODE_OPTIONS` を設定しても何も変わりません。
 
 チャートには **KEDA** が同梱されており、アプリ、ワーカー、プローブ、グローバル Runner をキューの滞留に応じてスケールできます。`keda.enabled` と、各サービス自身の `keda.enabled` (たとえば `app.keda.enabled`) をあわせて有効にしてください。`scale` プロファイルを使う場合、そのプロファイルが動かすワーカー、クリティカルワーカー、テレメトリライター、取り込み層は `keda.enabled` だけで KEDA に載ります。これらの `keda.enabled` は最初は未設定で、`false` にすると KEDA から外せます。まだ KEDA がないクラスターでも、同じインストールで KEDA も入ります。チャートの [KEDA ガイド](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Keda.md)を参照してください。KEDA が管理しないサービスは、代わりに CPU またはメモリのオートスケーラー (`autoscaling`) を使えます。
 
