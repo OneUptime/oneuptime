@@ -14,7 +14,7 @@ use ou_security::normalized_event::NormalizedEvent;
 use ou_telemetry::billable::estimate_row_bytes;
 use ou_telemetry::security_event_rows::{build_security_event_row, TelemetryServiceMetadata};
 use ou_telemetry::service_resolution::SERVICE_ENTITY_TYPE;
-use ou_telemetry::unpacked::Unpacked;
+use ou_telemetry::unpacked::{texts_bytes, Unpacked};
 
 /// The service of events that name neither one, nor a product, nor a vendor.
 const DEFAULT_SERVICE_NAME: &str = "Security Events";
@@ -155,7 +155,8 @@ fn named_format(
     .and_then(SecurityEventFormat::parse)
 }
 
-/// The events as OneUptime keeps them, each counted.
+/// The events as OneUptime keeps them, each counted with the names of its attributes, which its
+/// row has twice.
 fn normalized(
     events: &[JsObject],
     format: Option<SecurityEventFormat>,
@@ -163,8 +164,9 @@ fn normalized(
     let mut unpacked = Unpacked::default();
     let mut kept = Vec::new();
     for event in events.iter().filter_map(|event| normalize(event, format)) {
+        let names = texts_bytes(event.attributes.keys().map(String::as_str));
         unpacked
-            .records(1, EVENT_ROW_BYTES)
+            .records(1, EVENT_ROW_BYTES + 2 * names)
             .map_err(too_large_http)?;
         kept.push(event);
     }

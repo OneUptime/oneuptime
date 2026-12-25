@@ -7,6 +7,9 @@ use std::ops::Bound;
 use ou_config::js::{number_to_string, trim, utf16_len};
 use serde_json::{Map, Value};
 
+/// The longest name whose fields are listed one by one: each of them has a copy of it.
+const LONGEST_NAME: usize = 512;
+
 /// How deep a value is looked into for the keys a flattening left in it.
 const MAX_UNPREFIX_DEPTH: usize = 32;
 
@@ -197,7 +200,9 @@ fn flatten<'a>(map: &'a Map<String, Value>, prefix: &str, flat: &mut BTreeMap<St
             format!("{prefix}.{key}")
         };
         match value {
-            Value::Object(nested) if prefix.len() < 512 => flatten(nested, &full_key, flat),
+            Value::Object(nested) if full_key.len() <= LONGEST_NAME => {
+                flatten(nested, &full_key, flat)
+            }
             other => {
                 flat.insert(full_key, other);
             }
@@ -376,6 +381,16 @@ mod tests {
         root.insert("a".into(), json!("scalar"));
         insert_at_path(&mut root, "a.b.c", json!(9));
         assert_eq!(root["a"]["b"]["c"], json!(9));
+    }
+
+    #[test]
+    fn what_a_very_long_name_holds_is_kept_as_one_value() {
+        for (length, keys) in [(LONGEST_NAME, 2), (LONGEST_NAME + 1, 1)] {
+            let name = "a".repeat(length);
+            let attributes = json!({ &name: { "b": 1, "c": 2 } });
+            let reader = AttributeReader::of_json(Some(&attributes));
+            assert_eq!(reader.below(&name).len(), keys, "{length}");
+        }
     }
 
     #[test]
