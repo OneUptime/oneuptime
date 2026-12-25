@@ -1,17 +1,20 @@
-//! IP address scrub-hash token computation and query binding (`HashedAddressSearch.ts`,
-//! `ScrubHashToken.ts`, `ScrubIpAddress.ts`, #14250 & #14251).
+//! Searches for IP addresses that a scrub rule hashed (`HashedAddressSearch.ts`, #14250 & #14251).
 //!
 //! When a project has an IP Address Hash scrub rule (`LogScrubRule` or `TraceScrubRule`
 //! with `patternType = 'ipAddress'` and `scrubAction = 'hash'`), searches on scrubbed
 //! fields automatically match both the literal address and the project's keyed
 //! `[HASHED:<16 hex>]` token, and `/telemetry/{logs,traces,exceptions}/hashed-address-search`
 //! reports which addresses in the user's search texts are also matched by token.
+//!
+//! Which addresses a text holds, and the token of each, is what the scrub rules themselves say
+//! (`ou_telemetry`): a search finds whatever ingest hashed.
 
 use ou_db_ch::MAX_WILDCARD_PATTERNS;
+use ou_telemetry::scrub_built_in_patterns::BuiltInFinder;
+use ou_telemetry::{canonicalize_ip, scrub_hash_token};
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::HashSet;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use uuid::Uuid;
 
 /// Signal families that support hashed-address search (`HashedAddressSignal`).
@@ -53,262 +56,25 @@ impl HashedAddressSignal {
 
 /// Maximum number of texts accepted by `/telemetry/*/hashed-address-search`.
 pub const MAX_HASHED_ADDRESS_SEARCH_TEXTS: usize = 100;
-/// Maximum UTF-16/byte length of any single text entry accepted.
+/// Maximum length of one such text, in UTF-16 units, as the Dashboard counts it.
 pub const MAX_HASHED_ADDRESS_SEARCH_TEXT_LENGTH: usize = 2000;
 
-/// Derivation label matching `ScrubHashToken.ts` (`PROJECT_KEY_DERIVATION_LABEL`).
-const PROJECT_KEY_DERIVATION_LABEL: &str = "oneuptime-telemetry-scrub-hash";
-const SCRUB_HASH_TOKEN_HEX_LENGTH: usize = 16;
-
-/// Pure-Rust RFC 2104 HMAC-SHA256 using `ou_crypto::hmac_sha256_bytes`.
-pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
-    ou_crypto::hmac_sha256_bytes(key, data)
-}
-
-/// Selects the first 16-hex chunk of `digest_hex` that is NOT all ASCII digits,
-/// matching `ScrubHashToken.ts::tokenHexOf` (prevents collision with 16-digit PANs).
-fn token_hex_of(digest_hex: &str) -> String {
-    let bytes = digest_hex.as_bytes();
-    let mut offset = 0;
-    while offset + SCRUB_HASH_TOKEN_HEX_LENGTH <= bytes.len() {
-        let chunk = &digest_hex[offset..offset + SCRUB_HASH_TOKEN_HEX_LENGTH];
-        if !chunk.bytes().all(|b| b.is_ascii_digit()) {
-            return chunk.to_string();
-        }
-        offset += SCRUB_HASH_TOKEN_HEX_LENGTH;
-    }
-    let tail_end = SCRUB_HASH_TOKEN_HEX_LENGTH.min(digest_hex.len());
-    if tail_end > 1 {
-        format!("f{}", &digest_hex[1..tail_end])
-    } else {
-        "f000000000000000".to_string()
-    }
-}
-
-/// Computes the keyed `[HASHED:<16 hex>]` token for a raw value in `project_id`
-/// (`ScrubHashToken.ofValue`).
-pub fn scrub_hash_token_of_value(encryption_secret: &str, project_id: &str, value: &str) -> String {
-    let pid = project_id.trim().to_lowercase();
-    let project_key = hmac_sha256(
-        encryption_secret.as_bytes(),
-        format!("{PROJECT_KEY_DERIVATION_LABEL}:{pid}").as_bytes(),
-    );
-    let digest = hmac_sha256(&project_key, value.as_bytes());
-    let digest_hex = hex::encode(digest);
-    let hex_part = token_hex_of(&digest_hex);
-    format!("[HASHED:{hex_part}]")
-}
-
-/// Computes the keyed `[HASHED:<16 hex>]` token for an IP address after canonicalization
+/// The token an IP Address Hash rule leaves in place of `address`, however it is written
 /// (`ScrubHashToken.ofIpAddress`).
 pub fn scrub_hash_token_of_ip(encryption_secret: &str, project_id: &str, address: &str) -> String {
-    let canonical = canonicalize_ip_address(address);
-    scrub_hash_token_of_value(encryption_secret, project_id, &canonical)
+    scrub_hash_token(encryption_secret, project_id, &canonicalize_ip(address))
 }
 
-/// Whether `ip` is a public or RFC 5737 documentation IPv4 address that an IP Address
-/// scrub rule hides (excluding RFC 1918 private, loopback, link-local, unspecified,
-/// CGNAT, benchmarking, multicast, and reserved ranges — matching `ContactDetectors.ts`).
-pub fn is_scrubbed_ipv4(ip: Ipv4Addr) -> bool {
-    let [a, b, c, _d] = ip.octets();
-    // 0.0.0.0/8 (unspecified / current network)
-    if a == 0 {
-        return false;
-    }
-    // 10.0.0.0/8 (RFC 1918 private)
-    if a == 10 {
-        return false;
-    }
-    // 100.64.0.0/10 (RFC 6598 CGNAT)
-    if a == 100 && (64..=127).contains(&b) {
-        return false;
-    }
-    // 127.0.0.0/8 (loopback)
-    if a == 127 {
-        return false;
-    }
-    // 169.254.0.0/16 (link-local / cloud metadata)
-    if a == 169 && b == 254 {
-        return false;
-    }
-    // 172.16.0.0/12 (RFC 1918 private)
-    if a == 172 && (16..=31).contains(&b) {
-        return false;
-    }
-    // 192.0.0.0/24 (IETF protocol assignments, excluding 192.0.2.0/24 TEST-NET-1)
-    if a == 192 && b == 0 && c == 0 {
-        return false;
-    }
-    // 192.168.0.0/16 (RFC 1918 private)
-    if a == 192 && b == 168 {
-        return false;
-    }
-    // 198.18.0.0/15 (benchmarking)
-    if a == 198 && (b == 18 || b == 19) {
-        return false;
-    }
-    // 224.0.0.0/4 (multicast) & 240.0.0.0/4 (reserved/broadcast)
-    if a >= 224 {
-        return false;
-    }
-    true
-}
-
-/// Whether `ip` is a public or RFC 3849 documentation (`2001:db8::/32`) IPv6 address
-/// that an IP Address scrub rule hides. IPv4-mapped IPv6 addresses (`::ffff:a.b.c.d`)
-/// are judged by their mapped IPv4 address.
-pub fn is_scrubbed_ipv6(ip: Ipv6Addr) -> bool {
-    if let Some(v4) = ip.to_ipv4_mapped() {
-        return is_scrubbed_ipv4(v4);
-    }
-    if ip.is_unspecified() || ip.is_loopback() || ip.is_multicast() {
-        return false;
-    }
-    let seg0 = ip.segments()[0];
-    // fc00::/7 (Unique Local Addresses)
-    if (seg0 & 0xfe00) == 0xfc00 {
-        return false;
-    }
-    // fe80::/10 (Link-Local) and fec0::/10 (deprecated Site-Local)
-    if (seg0 & 0xffc0) == 0xfe80 || (seg0 & 0xffc0) == 0xfec0 {
-        return false;
-    }
-    true
-}
-
-/// Canonicalizes an IP address matching `ScrubIpAddress.canonicalize`:
-/// IPv4-mapped IPv6 (`::ffff:203.0.113.7`) becomes its dotted-quad IPv4 (`203.0.113.7`),
-/// and IPv6 uses RFC 5952 compressed lowercase form (`2001:DB8::1` -> `2001:db8::1`).
-pub fn canonicalize_ip_address(address: &str) -> String {
-    let trimmed = address.trim();
-    match trimmed.parse::<IpAddr>() {
-        Ok(IpAddr::V4(v4)) => v4.to_string(),
-        Ok(IpAddr::V6(v6)) => {
-            if let Some(v4) = v6.to_ipv4_mapped() {
-                v4.to_string()
-            } else {
-                v6.to_string()
-            }
-        }
-        Err(_) => address.to_string(),
-    }
-}
-
-fn is_ip_boundary_byte(byte: u8) -> bool {
-    !(byte.is_ascii_alphanumeric() || byte == b'.' || byte == b':' || byte == b'_')
-}
-
-/// Finds non-overlapping byte ranges `[start, end)` of public/documentation IPv4 and
-/// IPv6 addresses in `text` (`ScrubIpAddress.findRanges`).
-pub fn find_ip_address_ranges(text: &str) -> Vec<(usize, usize)> {
-    let bytes = text.as_bytes();
-    let len = bytes.len();
-    let mut ranges: Vec<(usize, usize)> = Vec::new();
-    let mut idx = 0;
-
-    while idx < len {
-        let ch = bytes[idx];
-        let starts_candidate = ch.is_ascii_hexdigit() || ch == b':';
-        if !starts_candidate || (idx > 0 && !is_ip_boundary_byte(bytes[idx - 1])) {
-            idx += 1;
-            continue;
-        }
-
-        // Scan maximal run of IP token characters (hex digits, '.', ':').
-        let mut end = idx;
-        while end < len
-            && (bytes[end].is_ascii_hexdigit() || bytes[end] == b'.' || bytes[end] == b':')
-        {
-            end += 1;
-        }
-
-        // Trim trailing punctuation like sentence-ending '.' or port separator ':8080'.
-        let mut cand_end = end;
-        while cand_end > idx && (bytes[cand_end - 1] == b'.' || bytes[cand_end - 1] == b':') {
-            // Preserve valid IPv6 trailing '::' (e.g. `2001:db8::`).
-            if bytes[cand_end - 1] == b':' && cand_end >= idx + 2 && bytes[cand_end - 2] == b':' {
-                break;
-            }
-            cand_end -= 1;
-        }
-
-        let after_ok = cand_end == len
-            || is_ip_boundary_byte(bytes[cand_end])
-            || bytes[cand_end] == b':'
-            || bytes[cand_end] == b'.';
-
-        let mut matched: Option<(usize, usize)> = None;
-        if after_ok && cand_end > idx {
-            let slice = &text[idx..cand_end];
-            if let Some(m) = try_match_ip_slice(slice) {
-                matched = Some((idx + m.0, idx + m.1));
-            }
-        }
-
-        if let Some((m_start, m_end)) = matched {
-            ranges.push((m_start, m_end));
-            idx = m_end;
-        } else {
-            idx = end.max(idx + 1);
-        }
-    }
-
-    ranges
-}
-
-fn try_match_ip_slice(slice: &str) -> Option<(usize, usize)> {
-    // Try whole slice first (catches IPv6 including ::ffff:203.0.113.7 and bare IPv4).
-    if is_scrubbed_ip_str(slice) {
-        return Some((0, slice.len()));
-    }
-    // Handle IPv4 with trailing `:port` (e.g., `203.0.113.7:443`).
-    if let Some(colon) = slice.find(':') {
-        let before = &slice[..colon];
-        let after = &slice[colon + 1..];
-        if !after.is_empty()
-            && after.bytes().all(|b| b.is_ascii_digit())
-            && before.contains('.')
-            && !before.contains(':')
-            && is_scrubbed_ip_str(before)
-        {
-            return Some((0, colon));
-        }
-    }
-    None
-}
-
-fn is_scrubbed_ip_str(candidate: &str) -> bool {
-    if candidate.contains(':') {
-        // Must have at least 2 colons to be an IPv6 literal.
-        if candidate.bytes().filter(|&b| b == b':').count() < 2 {
-            return false;
-        }
-        return candidate
-            .parse::<Ipv6Addr>()
-            .ok()
-            .is_some_and(is_scrubbed_ipv6);
-    }
-    // IPv4: reject leading zeros on octets (e.g. "01.2.3.4" is not standard dotted-quad).
-    let parts: Vec<&str> = candidate.split('.').collect();
-    if parts.len() != 4 {
-        return false;
-    }
-    if parts.iter().any(|p| p.len() > 1 && p.starts_with('0')) {
-        return false;
-    }
-    candidate
-        .parse::<Ipv4Addr>()
-        .ok()
-        .is_some_and(is_scrubbed_ipv4)
+/// Where `text` holds addresses an IP Address rule hides, as byte ranges, left to right: the
+/// rule's own answer (`ScrubIpAddress.findRanges`).
+fn scrubbed_addresses(text: &str) -> Vec<(usize, usize)> {
+    BuiltInFinder::IpAddress.find(text, false)
 }
 
 /// Replaces every scrubbed IP address in `text` with its project-keyed `[HASHED:<16 hex>]`
 /// token, returning `None` when `text` contains no scrubbed IP address.
 pub fn hashed_form_of(encryption_secret: &str, project_id: &str, text: &str) -> Option<String> {
-    if text.is_empty() {
-        return None;
-    }
-    let ranges = find_ip_address_ranges(text);
+    let ranges = scrubbed_addresses(text);
     if ranges.is_empty() {
         return None;
     }
@@ -337,7 +103,7 @@ pub fn extract_matched_addresses(
     let mut seen: HashSet<String> = HashSet::new();
     let mut addresses: Vec<String> = Vec::new();
     for text in texts {
-        for (start, end) in find_ip_address_ranges(text) {
+        for (start, end) in scrubbed_addresses(text) {
             let addr = &text[start..end];
             let token = scrub_hash_token_of_ip(encryption_secret, project_id, addr);
             if seen.insert(token) {
@@ -350,7 +116,7 @@ pub fn extract_matched_addresses(
 
 /// Returns `true` when `texts` contains at least one scrubbed IP address.
 pub fn holds_any_scrubbed_address(texts: &[String]) -> bool {
-    texts.iter().any(|t| !find_ip_address_ranges(t).is_empty())
+    texts.iter().any(|t| !scrubbed_addresses(t).is_empty())
 }
 
 /// Queries PostgreSQL (`LogScrubRule` and `TraceScrubRule`) to determine whether
@@ -639,7 +405,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hashed_address_detectors_tokens_and_query_binding_cover_all_branches() {
+    fn hashed_addresses_and_query_binding_cover_all_branches() {
         assert_eq!(
             HashedAddressSignal::from_table_name("LogItemV3"),
             Some(HashedAddressSignal::Logs)
@@ -662,36 +428,20 @@ mod tests {
             &["message", "stackTrace"]
         );
 
-        // token_hex_of: normal hex, all-digit chunks falling back to `f...`, short fallback
-        assert_eq!(
-            token_hex_of("0123456789012345abcdef0123456789"),
-            "abcdef0123456789"
-        );
-        assert_eq!(
-            token_hex_of("01234567890123450123456789012345"),
-            "f123456789012345"
-        );
-        assert_eq!(token_hex_of("1"), "f000000000000000");
-
-        // IPv4 & IPv6 scrubbed checks across every RFC range
-        for non_scrubbed in [
-            Ipv4Addr::new(0, 0, 0, 1),
-            Ipv4Addr::new(10, 1, 2, 3),
-            Ipv4Addr::new(100, 64, 0, 1),
-            Ipv4Addr::new(127, 0, 0, 1),
-            Ipv4Addr::new(169, 254, 169, 254),
-            Ipv4Addr::new(172, 16, 0, 1),
-            Ipv4Addr::new(192, 0, 0, 1),
-            Ipv4Addr::new(192, 168, 1, 1),
-            Ipv4Addr::new(198, 18, 0, 1),
-            Ipv4Addr::new(224, 0, 0, 1),
-            Ipv4Addr::new(255, 255, 255, 255),
-        ] {
-            assert!(!is_scrubbed_ipv4(non_scrubbed), "{non_scrubbed}");
-        }
-        assert!(is_scrubbed_ipv4(Ipv4Addr::new(203, 0, 113, 7)));
-
-        for non_v6 in [
+        // A public or a documentation address is hashed, however it is written; one that names
+        // nobody, and what only looks like an address, is not.
+        for in_the_clear in [
+            "0.0.0.1",
+            "10.1.2.3",
+            "100.64.0.1",
+            "127.0.0.1",
+            "169.254.169.254",
+            "172.16.0.1",
+            "192.0.0.1",
+            "192.168.1.1",
+            "198.18.0.1",
+            "224.0.0.1",
+            "255.255.255.255",
             "::",
             "::1",
             "ff02::1",
@@ -699,25 +449,44 @@ mod tests {
             "fe80::1",
             "fec0::1",
             "::ffff:10.0.0.1",
+            "01.2.3.4",
+            "a:b",
+            "[HASHED:3f9a1c0be27d4e5a]",
         ] {
-            if let Ok(ip) = non_v6.parse::<Ipv6Addr>() {
-                assert!(!is_scrubbed_ipv6(ip), "{non_v6}");
-            }
+            assert_eq!(
+                hashed_form_of("sec", "p1", in_the_clear),
+                None,
+                "{in_the_clear}"
+            );
         }
-        if let Ok(ip) = "2001:db8::1".parse::<Ipv6Addr>() {
-            assert!(is_scrubbed_ipv6(ip));
+        let token = |address: &str| scrub_hash_token("sec", "p1", address);
+        for (written, address) in [
+            ("203.0.113.7", "203.0.113.7"),
+            ("::ffff:203.0.113.7", "203.0.113.7"),
+            ("2001:DB8::1", "2001:db8::1"),
+            ("2001%3Adb8%3A%3A1", "2001:db8::1"),
+            ("2001:db8::", "2001:db8::"),
+        ] {
+            assert_eq!(
+                hashed_form_of("sec", "p1", written),
+                Some(token(address)),
+                "{written}"
+            );
+            assert_eq!(scrub_hash_token_of_ip("sec", "p1", written), token(address));
         }
-        if let Ok(ip) = "::ffff:203.0.113.7".parse::<Ipv6Addr>() {
-            assert!(is_scrubbed_ipv6(ip));
-        }
-
-        // Canonicalization + trailing :: + IPv4:port + leading-zero rejection + invalid strings
-        assert_eq!(canonicalize_ip_address("::ffff:203.0.113.7"), "203.0.113.7");
-        assert_eq!(canonicalize_ip_address("2001:DB8::1"), "2001:db8::1");
-        assert_eq!(canonicalize_ip_address("not-an-ip"), "not-an-ip");
-        let ranges =
-            find_ip_address_ranges("src 203.0.113.7:443 and 2001:db8:: and 01.2.3.4 and a:b");
-        assert_eq!(ranges.len(), 2);
+        assert_eq!(
+            hashed_form_of(
+                "sec",
+                "p1",
+                "src 203.0.113.7:443 and ip:2001:db8::7 on x203.0.113.8"
+            ),
+            Some(format!(
+                "src {}:443 and ip:{} on x{}",
+                token("203.0.113.7"),
+                token("2001:db8::7"),
+                token("203.0.113.8")
+            ))
+        );
         assert!(hashed_form_of("sec", "p1", "").is_none());
         assert!(hashed_form_of("sec", "p1", "no ip here").is_none());
         let extracted = extract_matched_addresses(
