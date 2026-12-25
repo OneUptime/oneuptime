@@ -43,6 +43,9 @@ pub const UNCLAIMED_PENDING_MINUTES: i64 = 15;
 pub const DISCOVERY_SCAN_STARTED_MESSAGE: &str =
     "Scan started. Waiting for the first progress update.";
 
+/// The shortest wait between two runs of a recurring scan; a shorter one is this one.
+pub const MINIMUM_RESCAN_INTERVAL_IN_MINUTES: i64 = 15;
+
 /// The longest probe name a diagnosis quotes (`MAX_PROBE_NAME_LENGTH`), so the sentence fits
 /// the 500 characters of `statusMessage` whatever the name.
 const MAX_PROBE_NAME_LENGTH: usize = 60;
