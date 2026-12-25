@@ -46,7 +46,7 @@ pub(super) use crate::session_replay_scrub::{
     scrub_replay_events, scrub_replay_tags, ReplayFormFieldNames, ReplayScrubRules,
 };
 pub(super) use crate::wire::{
-    capture_request_id, gunzip_bounded, header_str, write_ch_rows, WireCodecError,
+    capture_request_id, count_json, gunzip_bounded, header_str, write_ch_rows, WireCodecError,
 };
 pub(super) use axum::body::{Body, Bytes};
 pub(super) use axum::extract::{Path, State};
@@ -80,6 +80,7 @@ pub(super) use ou_telemetry::pipelines::{
     ScrubRulesUnreadableError,
 };
 pub(super) use ou_telemetry::ttl_cache::SystemClock;
+pub(super) use ou_telemetry::unpacked::Unpacked;
 pub(super) use ou_tz::later;
 pub(super) use parking_lot::Mutex;
 pub(super) use serde::{Deserialize, Serialize};
@@ -168,7 +169,8 @@ pub enum SessionReplayEnvelopeError {
     TruncatedPayload,
     /// More than 8 frames in a single request.
     TooManyFrames,
-    /// Single frame payload (wire or decompressed) exceeded cap (HTTP 422).
+    /// Single frame payload (wire or decompressed), or what its events take once they are read,
+    /// exceeded cap (HTTP 422).
     SnapshotTooLarge,
     /// Aggregate decompressed payload across all frames in one request exceeded 32 MiB (HTTP 413).
     PayloadTooLarge,
@@ -559,6 +561,7 @@ impl SessionReplayEnvelopeParser {
                 payload_slice,
                 &mut remaining_decompressed_bytes,
             )?;
+            count_replay_events(decompressed_payload.as_deref().unwrap_or(payload_slice))?;
 
             let envelope = build_replay_chunk_envelope(
                 obj,
@@ -597,6 +600,15 @@ impl SessionReplayEnvelopeParser {
             total_payload_bytes,
         })
     }
+}
+
+/// Refuses a frame whose events take more than is read at once.
+fn count_replay_events(payload: &[u8]) -> Result<(), SessionReplayParseErr> {
+    let counted = count_json(payload, &mut Unpacked::decoded());
+    counted.map(|_| ()).map_err(|_| SessionReplayParseErr {
+        error: SessionReplayEnvelopeError::SnapshotTooLarge,
+        message: "The events of a frame take more than is read at once.".to_string(),
+    })
 }
 
 fn decode_replay_frame_payload(
@@ -1377,6 +1389,31 @@ mod tests {
         out.push(b'\n');
         out.extend_from_slice(payload);
         out
+    }
+
+    /// Its events are read whole, so what they take is counted before they are.
+    #[test]
+    fn a_frame_whose_events_take_too_much_is_refused() -> Result<(), Box<dyn std::error::Error>> {
+        for (events, refused) in [
+            (2, None),
+            (
+                2_100_000,
+                Some(SessionReplayEnvelopeError::SnapshotTooLarge),
+            ),
+        ] {
+            let events = format!("[{{}}{}]", ",{}".repeat(events - 1));
+            assert!(events.len() < MAX_SESSION_REPLAY_DECOMPRESSED_BYTES);
+            let mut packed = GzEncoder::new(Vec::new(), Compression::fast());
+            packed.write_all(events.as_bytes())?;
+            let packed = packed.finish()?;
+            let header = json!({
+                "v": 1, "appIdentifier": "app-1", "sessionId": "s1", "tabId": "t1",
+                "chunkIndex": 0, "payloadEncoding": "gzip", "payloadBytes": packed.len()
+            });
+            let parsed = SessionReplayEnvelopeParser::parse(&frame(header, &packed), "app-1");
+            assert_eq!(parsed.err().map(|err| err.error), refused);
+        }
+        Ok(())
     }
 
     #[test]
