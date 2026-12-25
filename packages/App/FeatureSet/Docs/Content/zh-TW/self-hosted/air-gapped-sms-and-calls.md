@@ -121,6 +121,9 @@ callProvider:
 > [!TIP]
 > 如果您的 SIP PBX 運作在 Kubernetes 叢集外部，且需要不經過 NAT 的直接雙向 UDP RTP 媒體，請設定 `sipVoiceGateway.rtp.hostNetwork: true`，並將 `sipVoiceGateway.sip.localIp` 設為 PBX 可存取的節點 IP。
 
+> [!NOTE]
+> 每通電話會占用音訊連接埠範圍中的兩個連接埠，因此預設範圍（10000 到 10200）可同時支援 101 通電話。同時撥打給更多人時，後面的電話最多會等候一分鐘以取得連接埠。之後它會使用任何其他可用的連接埠，而只放行該範圍的防火牆可能會讓通話沒有聲音。若要擴大範圍，請設定 `sipVoiceGateway.rtp.portMin` 和 `sipVoiceGateway.rtp.portMax`，或在 `config.env` 中設定 `SIP_RTP_PORT_MIN` 和 `SIP_RTP_PORT_MAX`。
+
 ### 安裝離線 Piper 神經語音
 
 容器映像檔內建 **Piper ONNX** 神經 TTS 執行檔（`piper`）與 **eSpeak-NG**，執行期零下載，離線語音通話開箱即用。若要從 eSpeak-NG 切換為自然的多語系神經語音（例如法語 `fr_FR`、德語 `de_DE` 或英語 `en_US`），請將成對的 `.onnx` 與 `.onnx.json` 檔案放入 `/voices`：

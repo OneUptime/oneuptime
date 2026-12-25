@@ -38,6 +38,13 @@ use crate::transport::{open_sip_transport, wait_for_message, SipEndpointConfig, 
 use crate::tts::TtsEngine;
 use crate::GatewayError;
 
+/// How long a call that pages somebody waits for an audio port while every one is taken: about as
+/// long as a call takes.
+const WAITS_FOR_A_PORT: Duration = Duration::from_secs(60);
+
+/// The same for a call that brings a caller, who is on the line already, to somebody.
+const WAITS_WITH_A_CALLER: Duration = Duration::from_secs(5);
+
 /// `z9hG4bK` and 8 random bytes in hex: a Via branch.
 pub(crate) fn random_branch() -> String {
     let mut bytes = [0_u8; 8];
@@ -735,11 +742,18 @@ impl SipClient {
         repeat_count: u64,
     ) -> Result<SipCallResult, GatewayError> {
         let transport = dialog.transport;
+        // The speech is made before the call, so it plays as soon as it is answered, and before
+        // the call takes an audio port, which others may wait for.
+        let pcm_audio = self
+            .tts
+            .synthesize_to_pcm16_mono8k(&input.message, input.language.as_deref())
+            .await;
         let local_rtp_port = rtp
-            .open(
+            .open_in_time(
                 self.endpoint.rtp_bind_ip(),
                 self.endpoint.rtp_port_min,
                 self.endpoint.rtp_port_max,
+                WAITS_FOR_A_PORT,
             )
             .await?;
 
@@ -756,12 +770,6 @@ impl SipClient {
             crypto_attributes: local_offers.clone(),
             ..SdpOfferInput::default()
         });
-
-        // The speech is made before the call, so it plays as soon as it is answered.
-        let pcm_audio = self
-            .tts
-            .synthesize_to_pcm16_mono8k(&input.message, input.language.as_deref())
-            .await;
 
         let mut cseq: u64 = 1;
 
@@ -1001,10 +1009,11 @@ impl SipClient {
     ) -> Result<SipBridgeLegResult, GatewayError> {
         let transport = dialog.transport;
         let local_rtp_port = callee_rtp
-            .open(
+            .open_in_time(
                 self.endpoint.rtp_bind_ip(),
                 self.endpoint.rtp_port_min,
                 self.endpoint.rtp_port_max,
+                WAITS_WITH_A_CALLER,
             )
             .await?;
         let srtp_mode = self.endpoint.srtp();

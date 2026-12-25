@@ -121,6 +121,9 @@ callProvider:
 > [!TIP]
 > Hvis din SIP-PBX kører uden for Kubernetes-klyngen og kræver direkte tovejs UDP RTP-medier uden NAT, skal du sætte `sipVoiceGateway.rtp.hostNetwork: true` og sætte `sipVoiceGateway.sip.localIp` til den node-IP, som PBX'en kan nå.
 
+> [!NOTE]
+> Hvert opkald bruger to porte i lydområdet, så standardområdet (10000 til 10200) rækker til 101 samtidige opkald. Når flere personer ringes op på én gang, venter det næste opkald op til et minut på en port. Derefter bruger det en hvilken som helst anden ledig port, og en firewall, der kun lader området passere, kan gøre opkaldet tavst. Udvid området med `sipVoiceGateway.rtp.portMin` og `sipVoiceGateway.rtp.portMax` eller med `SIP_RTP_PORT_MIN` og `SIP_RTP_PORT_MAX` i `config.env`.
+
 ### Installer offline neurale Piper-stemmer
 
 Containerbilledet indeholder både **Piper ONNX** neurale TTS-binærfilen (`piper`) og **eSpeak-NG** uden downloads under kørsel, så taleopkald fungerer offline med det samme. For at skifte fra eSpeak-NG til naturlige flersprogede neurale stemmer (for eksempel fransk `fr_FR`, tysk `de_DE` eller engelsk `en_US`) skal du klargøre parrede `.onnx`- og `.onnx.json`-stemmefiler i `/voices`:
