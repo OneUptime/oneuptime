@@ -11,7 +11,9 @@
 //! - a connection's read (`CloudStream:ReadEventHubs`, on PostgreSQL) ingests its events as the
 //!   project's metrics and logs, keeps where it got to and says what came from where on the
 //!   connection; the next read carries on from there; a project that may not take telemetry is
-//!   not read, and events the ingest could not take are read again.
+//!   not read, and events the ingest could not take are read again;
+//! - one read of a connection waits or runs at a time, and of two that run all the same only one
+//!   ingests (#18679).
 
 use async_trait::async_trait;
 use axum::body::Bytes;
@@ -32,6 +34,9 @@ use ou_domain_core::cloud_streams::kafka_protocol::{crc32c, KafkaReader, KafkaWr
 use ou_domain_core::cloud_streams::reader::{
     self, read_azure, CloudStreamReadOutcome, StreamAdmission, StreamReadDeps, StreamReadStatus,
 };
+use ou_domain_core::infra_jobs::connection_reads::enqueue_due_azure_event_hubs;
+use ou_domain_core::live_clients::WORKER_QUEUE_NAME;
+use ou_jobs::{ClaimedJob, PgJobQueue};
 use ou_workers::TelemetryImporter;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -39,6 +44,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
+use tokio::sync::Notify;
 use tokio::time::Instant;
 use uuid::Uuid;
 
@@ -384,6 +390,37 @@ impl KafkaConnector for FakeConnector {
     }
 }
 
+/// Opens the stream once `go_on` says so: a read stands still there.
+struct HeldConnector<'a> {
+    connector: &'a FakeConnector,
+    arrived: Notify,
+    go_on: Notify,
+}
+
+impl<'a> HeldConnector<'a> {
+    fn new(connector: &'a FakeConnector) -> Self {
+        Self {
+            connector,
+            arrived: Notify::new(),
+            go_on: Notify::new(),
+        }
+    }
+}
+
+#[async_trait]
+impl KafkaConnector for HeldConnector<'_> {
+    async fn connect(
+        &self,
+        host: &str,
+        port: u16,
+        timeout: Duration,
+    ) -> Result<Box<dyn KafkaStream>, KafkaClientError> {
+        self.arrived.notify_one();
+        self.go_on.notified().await;
+        self.connector.connect(host, port, timeout).await
+    }
+}
+
 /// A partition, and the offset and text of each event handed on from it.
 type Batch = (i32, Vec<(i64, String)>);
 
@@ -701,12 +738,30 @@ const VM: &str = "/subscriptions/11111111-2222-3333-4444-555555555555/resourceGr
 const METRIC_EVENT: &str = r#"{"records":[{"resourceId":"/SUBSCRIPTIONS/11111111-2222-3333-4444-555555555555/RESOURCEGROUPS/WEB/PROVIDERS/MICROSOFT.COMPUTE/VIRTUALMACHINES/WEB-01","metricName":"Percentage CPU","timeGrain":"PT1M","time":"2026-12-18T10:00:00.0000000Z","count":1,"total":42.5,"average":42.5}]}"#;
 const LOG_EVENT: &str = r#"{"records":[{"time":"2026-12-18T10:00:01Z","resourceId":"/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/web/providers/Microsoft.Compute/virtualMachines/web-01","category":"Administrative","operationName":"Microsoft.Compute/virtualMachines/restart/action","resultType":"Success","level":"Informational"}]}"#;
 
-/// What the read handed the ingest; it refuses all while `refuse` is set.
+/// What the read handed the ingest; it refuses all while `refuse` is set, and what is more than
+/// `room`.
 #[derive(Debug, Default)]
 struct RecordingIngest {
     metrics: Mutex<Vec<Value>>,
     logs: Mutex<Vec<Value>>,
     refuse: Mutex<bool>,
+    room: Mutex<Option<usize>>,
+}
+
+impl RecordingIngest {
+    /// How many metrics and logs it took.
+    fn taken(&self) -> (usize, usize) {
+        (self.metrics.lock().len(), self.logs.lock().len())
+    }
+
+    fn may_take(&self) -> Result<(), String> {
+        let (metrics, logs) = self.taken();
+        let is_full = self.room.lock().is_some_and(|room| metrics + logs >= room);
+        if *self.refuse.lock() || is_full {
+            return Err("the telemetry queue is full".to_string());
+        }
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -717,9 +772,7 @@ impl TelemetryImporter for RecordingIngest {
         _source_id: &str,
         payload: &Value,
     ) -> Result<usize, String> {
-        if *self.refuse.lock() {
-            return Err("the telemetry queue is full".to_string());
-        }
+        self.may_take()?;
         self.metrics.lock().push(payload.clone());
         Ok(1)
     }
@@ -730,9 +783,7 @@ impl TelemetryImporter for RecordingIngest {
         _source_id: &str,
         payload: &Value,
     ) -> Result<usize, String> {
-        if *self.refuse.lock() {
-            return Err("the telemetry queue is full".to_string());
-        }
+        self.may_take()?;
         self.logs.lock().push(payload.clone());
         Ok(1)
     }
@@ -764,10 +815,14 @@ struct World {
 
 impl World {
     async fn read(&self) -> CloudStreamReadOutcome {
+        self.read_through(&self.connector).await
+    }
+
+    async fn read_through(&self, connector: &dyn KafkaConnector) -> CloudStreamReadOutcome {
         let deps = StreamReadDeps {
             pool: &self.pool,
             clouds: &self.clouds,
-            connector: &self.connector,
+            connector,
             importer: &self.ingest,
             admission: &self.admission,
             cache: None,
@@ -968,6 +1023,146 @@ async fn a_refused_project_or_ingest_moves_no_offset() -> TestResult {
         (outcome.status, outcome.events),
         (StreamReadStatus::Read, 2)
     );
+    Ok(())
+}
+
+/// An ingest that takes the first events of a read and no more: the next read takes the rest,
+/// also when the server's cache kept nothing (#18679).
+#[tokio::test]
+async fn what_was_taken_before_the_ingest_was_full_is_not_read_again() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mut w = world(pool).await?;
+    w.connector.broker = Arc::new(Broker {
+        partitions: BTreeMap::from([
+            (0, (0, vec![METRIC_EVENT, LOG_EVENT])),
+            (1, (0, vec![LOG_EVENT])),
+        ]),
+        token: HUB_TOKEN,
+        tokens: Mutex::new(Vec::new()),
+    });
+
+    *w.ingest.room.lock() = Some(2);
+    let outcome = w.read().await;
+    assert_eq!(
+        (outcome.status, outcome.reason),
+        (StreamReadStatus::Failed, Some("queue"))
+    );
+    assert_eq!(w.ingest.taken(), (1, 1));
+    let (state, _) = w.stream().await?;
+    assert_eq!(state["offsets"], json!({ NAMESPACE: { "0": 2 } }));
+
+    *w.ingest.room.lock() = None;
+    let outcome = w.read().await;
+    assert_eq!(
+        (outcome.status, outcome.events),
+        (StreamReadStatus::Read, 1)
+    );
+    assert_eq!(w.ingest.taken(), (1, 2));
+    Ok(())
+}
+
+/// While a read of a connection waits or runs, no other one of it is queued, whatever the minute
+/// (#18679).
+#[tokio::test]
+async fn one_read_of_a_connection_is_queued_at_a_time() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let w = world(pool).await?;
+    sqlx::query(
+        r#"INSERT INTO "CloudConnection" ("_id", "version", "projectId", "name", "provider",
+               "config", "secrets", "isEnabled", "streamKeyCreatedAt")
+           SELECT $1, 1, "projectId", 'Staging Azure', "provider", "config", "secrets", TRUE, now()
+           FROM "CloudConnection" WHERE "_id" = $2"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(Uuid::parse_str(CONNECTION)?)
+    .execute(&w.pool)
+    .await?;
+    let queue = PgJobQueue::new(w.pool.clone());
+    let next_job = || queue.claim_next(WORKER_QUEUE_NAME, "worker-1", Duration::from_secs(60));
+    let connection_of = |job: &ClaimedJob| job.payload["data"]["connectionId"].clone();
+
+    // Two minutes go by before a worker takes any.
+    assert_eq!(enqueue_due_azure_event_hubs(&w.pool).await?, 2);
+    assert_eq!(enqueue_due_azure_event_hubs(&w.pool).await?, 0);
+    let first = next_job().await?.ok_or("no read waits")?;
+    let second = next_job().await?.ok_or("only one read waits")?;
+    assert_ne!(connection_of(&first), connection_of(&second));
+    assert!(next_job().await?.is_none());
+
+    // Both run on into the third minute; by the fourth one of them has ended.
+    assert_eq!(enqueue_due_azure_event_hubs(&w.pool).await?, 0);
+    assert!(queue.ack(first.id, "worker-1").await?);
+    assert_eq!(enqueue_due_azure_event_hubs(&w.pool).await?, 1);
+    let next = next_job().await?.ok_or("the next read does not wait")?;
+    assert_eq!(connection_of(&next), connection_of(&first));
+    Ok(())
+}
+
+/// Two reads of a connection that are at it all the same ingest each event once (#18679): the
+/// second reads nothing while the first goes on, and the first, which stood still until its lock
+/// lapsed, ingests nothing of what the next one read.
+#[tokio::test]
+async fn two_reads_of_a_connection_ingest_each_event_once() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let w = world(pool).await?;
+    let held = HeldConnector::new(&w.connector);
+    let others = async {
+        held.arrived.notified().await;
+        let second = w.read().await;
+        assert_eq!(
+            (second.status, second.reason),
+            (StreamReadStatus::Skipped, Some("another read goes on"))
+        );
+        let lapsed = sqlx::query(
+            r#"UPDATE "ou_cron_leases" SET "lease_expires_at" = NOW() - INTERVAL '1 second'
+               WHERE "job_name" = $1"#,
+        )
+        .bind(format!("CloudStream:ReadEventHubs:{CONNECTION}"))
+        .execute(&w.pool)
+        .await?;
+        assert_eq!(lapsed.rows_affected(), 1);
+        let third = w.read().await;
+        assert_eq!((third.status, third.events), (StreamReadStatus::Read, 2));
+        held.go_on.notify_one();
+        Ok::<(), AnyError>(())
+    };
+    let (first, others) = tokio::join!(w.read_through(&held), others);
+    others?;
+    assert_eq!(
+        (first.status, first.reason),
+        (StreamReadStatus::Failed, Some("overtaken"))
+    );
+    assert_eq!(w.ingest.taken(), (1, 1));
+    let (state, _) = w.stream().await?;
+    assert_eq!(state["offsets"], json!({ NAMESPACE: { "0": 2, "1": 0 } }));
+
+    // Nobody holds the lock now.
+    let next = w.read().await;
+    assert_eq!((next.status, next.events), (StreamReadStatus::Read, 0));
+    Ok(())
+}
+
+/// A read that is cut off, as one that takes too long is, gives its lock back (#18679).
+#[tokio::test]
+async fn a_read_that_is_cut_off_does_not_hold_up_the_next_one() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let w = world(pool).await?;
+    let held = HeldConnector::new(&w.connector);
+    tokio::select! {
+        outcome = w.read_through(&held) => {
+            return Err(format!("the read did not stand still: {outcome:?}").into())
+        }
+        () = held.arrived.notified() => {}
+    }
+    let mut next = w.read().await;
+    for _ in 0..100 {
+        if next.status != StreamReadStatus::Skipped {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        next = w.read().await;
+    }
+    assert_eq!((next.status, next.events), (StreamReadStatus::Read, 2));
     Ok(())
 }
 
