@@ -984,8 +984,6 @@ npm run config -- check --kubernetes --namespace oneuptime
 
 | Setting | What it is for | Value | Default | Helm value | A change needs |
 | --- | --- | --- | --- | --- | --- |
-| `DATABASE_MIGRATIONS_HOST` | Where npm run generate-postgres-migration and npm run check-postgres-schema-drift reach PostgreSQL from this machine. | text | `localhost` |  | npm start / helm upgrade |
-| `DATABASE_MIGRATIONS_PORT` |  | a whole number |  |  | npm start / helm upgrade |
 | `E2E_TEST_IS_USER_REGISTERED` | Thse env vars are for E2E tests | true or false |  | `cronJobs.e2e.isUserRegistered` | npm start / helm upgrade |
 | `E2E_TEST_REGISTERED_USER_EMAIL` |  | a secret |  | `cronJobs.e2e.registeredUserEmail` | npm start / helm upgrade |
 | `E2E_TEST_REGISTERED_USER_PASSWORD` |  | a secret |  | `cronJobs.e2e.registeredUserPassword` | npm start / helm upgrade |
@@ -1137,6 +1135,8 @@ Nothing reads these any more, so they do nothing: delete them where you set them
 | `CLICKHOUSE_COMPRESSION_RESPONSE` | OneUptime does not ask ClickHouse to compress its answers, so there is nothing to turn off. |  | 18.7.0 |
 | `CLICKHOUSE_INSERT_JSON_COMPACT` | OneUptime sends rows to ClickHouse as JSONEachRow, the format this setting switched back to, so there is nothing to switch. |  | 18.7.0 |
 | `CRITICAL_WORKER_NODE_MAX_HEAP_MB` | OneUptime's services run no Node.js any more, so there is no heap to size. | `criticalWorker.nodeMaxHeapMb` | 18.7.0 |
+| `DATABASE_MIGRATIONS_HOST` | The commands that wrote a database migration from the models are gone: a migration is an SQL file in the repository. |  | 18.7.0 |
+| `DATABASE_MIGRATIONS_PORT` | The commands that wrote a database migration from the models are gone: a migration is an SQL file in the repository. |  | 18.7.0 |
 | `DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS` | A job waits for a PostgreSQL connection as long as a request does: DATABASE_CONNECTION_TIMEOUT_MS sets both. |  | 18.7.0 |
 | `DISABLE_TELEMETRY_FOR_TEST_SERVER` | The test server sends no telemetry of its own, so there is nothing to turn off. | `testServer.disableTelemetryCollection` | 18.7.0 |
 | `ENABLE_PROFILING_FOR_TEST_SERVER` | The test server has no profiler, so there is nothing to turn on. | `testServer.enableProfiling` | 18.7.0 |

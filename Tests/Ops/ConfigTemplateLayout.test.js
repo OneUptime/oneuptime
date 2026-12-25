@@ -117,10 +117,6 @@ const SCRIPT_READERS = [
  */
 const READ_ELSEWHERE = {
   COMPOSE_PROJECT_NAME: "Docker Compose itself, as the name of the stack",
-  DATABASE_MIGRATIONS_HOST:
-    "npm run generate-postgres-migration and npm run check-postgres-schema-drift, on this machine",
-  DATABASE_MIGRATIONS_PORT:
-    "npm run generate-postgres-migration and npm run check-postgres-schema-drift, on this machine",
   /*
    * Merged with #12848 and #12842, which added these two to the template
    * beside this test: npm start and the npm scripts read them outside the
@@ -507,6 +503,8 @@ describe("a config.env made from an older copy keeps working", () => {
       "AVERAGE_LOG_ROW_SIZE_IN_BYTES",
       "AVERAGE_METRIC_ROW_SIZE_IN_BYTES",
       "AVERAGE_SPAN_ROW_SIZE_IN_BYTES",
+      "DATABASE_MIGRATIONS_HOST",
+      "DATABASE_MIGRATIONS_PORT",
       "DISABLE_TELEMETRY_FOR_TEST_SERVER",
       "ENABLE_PROFILING_FOR_TEST_SERVER",
       "FLUENT_LOGS_CONCURRENCY",

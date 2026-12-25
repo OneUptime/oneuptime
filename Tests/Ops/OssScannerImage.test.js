@@ -912,7 +912,7 @@ describe("the settings the image, its scripts, CI and the Probe image share", ()
   });
 
   test("every setting config.env writes is one something reads", () => {
-    // config.example.env's, config.cloud.example.env's (DATABASE_MIGRATIONS_PORT),
+    // config.example.env's, config.cloud.example.env's,
     // CI's test-setup.sh's, or one the code reads: a name in none of them is
     // a typo, or a setting that was renamed.
     const read = new Set([

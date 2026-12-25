@@ -816,8 +816,6 @@
     {"name":"BILLING_STRIPE_MIN_INTERVAL_MS","type":"duration","group":"cloud","default":"100","min":0,"owner":"oneuptime","description":"Minimum spacing in milliseconds between Stripe metered usage writes during the daily billing report pass; 0 disables pacing.","takes":"a whole number of milliseconds, 0 or more","restart":"process"},
     {"name":"ENTERPRISE_LICENSE_SIGNING_PRIVATE_KEY","type":"secret","group":"cloud","secret":true,"owner":"oneuptime","takes":"a secret","restart":"process"},
     {"name":"TELEGRAM_TEXT_DEFAULT_COST_IN_CENTS","type":"integer","group":"cloud","default":"0","min":0,"isAnyNumberForm":true,"owner":"oneuptime","takes":"a whole number, 0 or more","restart":"process"},
-    {"name":"DATABASE_MIGRATIONS_HOST","type":"string","group":"development","default":"localhost","owner":"oneuptime","takes":"text","restart":"process"},
-    {"name":"DATABASE_MIGRATIONS_PORT","type":"integer","group":"development","owner":"oneuptime","takes":"a whole number","restart":"process"},
     {"name":"E2E_TEST_IS_USER_REGISTERED","type":"boolean","group":"development","isExact":true,"owner":"oneuptime","takes":"true or false","restart":"process","helmValue":"cronJobs.e2e.isUserRegistered"},
     {"name":"E2E_TEST_REGISTERED_USER_EMAIL","type":"string","group":"development","secret":true,"owner":"oneuptime","takes":"a secret","restart":"process","helmValue":"cronJobs.e2e.registeredUserEmail"},
     {"name":"E2E_TEST_REGISTERED_USER_PASSWORD","type":"secret","group":"development","secret":true,"owner":"oneuptime","takes":"a secret","restart":"process","helmValue":"cronJobs.e2e.registeredUserPassword"},
