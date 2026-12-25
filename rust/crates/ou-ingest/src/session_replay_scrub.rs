@@ -18,6 +18,7 @@ use ou_telemetry::pipelines::{
     scrub_replay_number, scrub_replay_tags as scrub_tags_as_log_attributes, scrub_replay_text,
     scrub_replay_value_for_key, CompiledScrubRule,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap};
 
@@ -29,8 +30,11 @@ pub const MAX_REPLAY_SCRUB_DEPTH: usize = 512;
 /// thousands. Past it the chunk is dropped rather than stored partly read.
 pub const MAX_REPLAY_SCRUB_NODES: usize = 250_000;
 
-/// The most form fields of a session remembered (`MAX_REMEMBERED_FORM_FIELDS`).
+/// The most form fields of a page remembered (`MAX_REMEMBERED_FORM_FIELDS`).
 pub const MAX_REMEMBERED_FORM_FIELDS: usize = 10_000;
+
+/// The most bytes the names of a page's form fields take together.
+const MAX_REMEMBERED_NAMES_BYTES: usize = 256 * 1024;
 
 /// The longest name a form field's value is read under (`MAX_NAMING_KEY_LENGTH`), in UTF-16
 /// code units.
@@ -142,37 +146,72 @@ const VALUE_NAMING_ATTRIBUTES: [&str; 4] = ["name", "id", "autocomplete", "type"
 /// The attribute of a form field that holds what was typed or chosen in it.
 const VALUE_ATTRIBUTE: &str = "value";
 
-/// The form fields a session's chunks serialized, by node id, and the names each one's value is
-/// read under (`SessionReplayFormFieldNames`, #11501, #11563): what an input event of a field
-/// another chunk serialized is read under.
-#[derive(Debug, Clone, Default)]
-pub struct ReplayFormFieldNames {
-    names: HashMap<i64, Vec<String>>,
+/// A form field that a piece of a recording serialized.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FormField {
+    /// What its value is read under: its name, id, autocomplete and type.
+    names: Vec<String>,
+    /// Whether the server masks its value, whatever the project's rules hide.
+    is_masked: bool,
 }
 
-impl ReplayFormFieldNames {
+impl FormField {
+    fn names_bytes(&self) -> usize {
+        self.names.iter().map(String::len).sum()
+    }
+}
+
+/// The form fields that the pieces of a page's recording serialized, by node id
+/// (`SessionReplayFormFieldNames`, #11501, #11563). What is typed into a field later names it by
+/// its id alone: the rules read it under these names, and a value of a node that is not in here
+/// is hidden (#17814).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplayFormFields(BTreeMap<i64, FormField>);
+
+impl ReplayFormFields {
     /// The names field `id`'s value is read under, when it was seen.
-    pub fn get(&self, id: i64) -> Option<&[String]> {
-        self.names.get(&id).map(Vec::as_slice)
+    pub fn names(&self, id: i64) -> Option<&[String]> {
+        self.0.get(&id).map(|field| field.names.as_slice())
     }
 
-    /// A field a walk serialized, and the names its value is read under: within
-    /// [`MAX_REMEMBERED_FORM_FIELDS`] for the session, a field seen again always.
-    pub fn remember(&mut self, id: i64, names: Vec<String>) {
-        if self.names.len() >= MAX_REMEMBERED_FORM_FIELDS && !self.names.contains_key(&id) {
-            return;
+    /// Whether the value of node `id` is hidden whatever the project's rules are: the server
+    /// masks it, or has not seen the node.
+    pub fn is_hidden(&self, id: Option<i64>) -> bool {
+        let field = id.and_then(|id| self.0.get(&id));
+        field.is_none_or(|field| field.is_masked)
+    }
+
+    /// Adds what its `attributes` say of field `id`. Like the recorder, the server masks a field
+    /// for good: one that was made to show its password still holds it.
+    pub fn remember(&mut self, id: i64, attributes: &Map<String, Value>, is_masked: bool) {
+        let names = naming_keys_of(attributes);
+        self.add(id, FormField { names, is_masked });
+    }
+
+    fn add(&mut self, id: i64, seen: FormField) {
+        let field = self.0.entry(id).or_default();
+        field.is_masked |= seen.is_masked;
+        for name in seen.names {
+            if !field.names.contains(&name) {
+                field.names.push(name);
+            }
         }
-        self.names.insert(id, names);
     }
 
-    /// How many fields are remembered.
-    pub fn len(&self) -> usize {
-        self.names.len()
-    }
-
-    /// Whether none is.
-    pub fn is_empty(&self) -> bool {
-        self.names.is_empty()
+    /// Adds what is known elsewhere of the same page. Of more fields than are remembered, the
+    /// ones that the page made last stay.
+    pub fn merge(&mut self, other: Self) {
+        for (id, field) in other.0 {
+            self.add(id, field);
+        }
+        let mut bytes: usize = self.0.values().map(FormField::names_bytes).sum();
+        while self.0.len() > MAX_REMEMBERED_FORM_FIELDS || bytes > MAX_REMEMBERED_NAMES_BYTES {
+            let Some((_, oldest)) = self.0.pop_first() else {
+                return;
+            };
+            bytes = bytes.saturating_sub(oldest.names_bytes());
+        }
     }
 }
 
@@ -240,7 +279,7 @@ struct WalkContext {
 
 struct Walk<'r, 'f> {
     rules: ReplayScrubRules<'r>,
-    form_fields: &'f mut ReplayFormFieldNames,
+    form_fields: &'f ReplayFormFields,
     result: ReplayScrubResult,
 }
 
@@ -248,13 +287,12 @@ struct Walk<'r, 'f> {
 /// person may have written read by every rule, a value under a key that looks secret hidden by
 /// the Sensitive Attribute Keys rules, and the recording's own copy of the session's tags as the
 /// session's are (#11458). With no rule there is nothing to do: masking at capture is the
-/// primary control, and most projects add no scrub rule. `form_fields`: the session's form
-/// fields its earlier chunks serialized, which the walk reads input events under and adds the
-/// chunk's own to.
+/// primary control, and most projects add no scrub rule. `form_fields`: those of the page, this
+/// chunk's own among them, which the walk reads input events under.
 pub fn scrub_replay_events(
     events: &mut [Value],
     rules: ReplayScrubRules<'_>,
-    form_fields: &mut ReplayFormFieldNames,
+    form_fields: &ReplayFormFields,
 ) -> ReplayScrubResult {
     if rules.rules.is_empty() {
         return ReplayScrubResult::default();
@@ -541,25 +579,22 @@ impl Walk<'_, '_> {
     }
 
     /// What names the value of a node being walked, when it is a form field's (#11501): a
-    /// serialized input, textarea or select - remembered by its node id for the input events
-    /// after it - or a mutation of one's attributes, by the id it names (`valueKeysOfNode`).
-    fn value_keys_of_node(&mut self, node: &Map<String, Value>) -> Option<Vec<String>> {
+    /// serialized input, textarea or select, or a mutation of one's attributes, by the id it names
+    /// (`valueKeysOfNode`).
+    fn value_keys_of_node(&self, node: &Map<String, Value>) -> Option<Vec<String>> {
         let attributes = node.get("attributes")?.as_object()?;
         let id = node.get("id").and_then(Value::as_i64);
-        let own = naming_keys_of(attributes);
-        if let Some(tag_name) = node.get("tagName").and_then(Value::as_str) {
-            if !FORM_FIELD_TAGS.contains(&tag_name.to_lowercase().as_str()) {
-                return None;
-            }
-            if let Some(id) = id {
-                self.form_fields.remember(id, own.clone());
-            }
-            return Some(own);
+        let known = id.and_then(|id| self.form_fields.names(id));
+        let is_form_field = match node.get("tagName").and_then(Value::as_str) {
+            Some(tag_name) => FORM_FIELD_TAGS.contains(&tag_name.to_lowercase().as_str()),
+            // A mutation of a node's attributes: `{ id, attributes }`, of a field seen before.
+            None => known.is_some(),
+        };
+        if !is_form_field {
+            return None;
         }
-        // A mutation of a node's attributes: `{ id, attributes }`, of a field seen before.
-        let known = self.form_fields.get(id?)?;
-        let mut keys = own;
-        for name in known {
+        let mut keys = naming_keys_of(attributes);
+        for name in known.unwrap_or_default() {
             if !keys.contains(name) {
                 keys.push(name.clone());
             }
@@ -568,13 +603,13 @@ impl Walk<'_, '_> {
     }
 
     /// What names the text of an input event, `{ source: 5, id, text }`: the form field of its
-    /// node id, when the walk saw it (`textKeysOfNode`).
+    /// node id, when it was seen (`textKeysOfNode`).
     fn text_keys_of_node(&self, node: &Map<String, Value>) -> Option<Vec<String>> {
         if node.get("source").and_then(Value::as_i64) != Some(INPUT_EVENT_SOURCE) {
             return None;
         }
         let id = node.get("id").and_then(Value::as_i64)?;
-        self.form_fields.get(id).map(<[String]>::to_vec)
+        self.form_fields.names(id).map(<[String]>::to_vec)
     }
 }
 
@@ -632,7 +667,7 @@ mod tests {
     fn scrubbed(
         events: &mut [Value],
         compiled: &[CompiledScrubRule],
-        fields: &mut ReplayFormFieldNames,
+        fields: &ReplayFormFields,
     ) -> ReplayScrubResult {
         scrub_replay_events(
             events,
@@ -646,19 +681,29 @@ mod tests {
         )
     }
 
+    /// The attributes of a form field called `name`.
+    fn named(name: &str) -> Map<String, Value> {
+        Map::from_iter([("name".to_string(), json!(name))])
+    }
+
     /// A form field a session's earlier chunk serialized is read under its names in a later
     /// chunk's attribute mutation and input event (#11501, #11563): a field named `api_token`
     /// has a value of no shape hidden by the Sensitive Attribute Keys rule wherever it shows.
     #[test]
     fn a_form_fields_value_is_read_under_its_names_in_every_chunk() {
         let compiled = compile_scrub_rules(vec![rule("keys", ScrubPatternType::SensitiveKeys)]);
-        let mut fields = ReplayFormFieldNames::default();
+        let mut fields = ReplayFormFields::default();
+        fields.remember(7, &named("api_token"), false);
+        assert_eq!(fields.names(7), Some(&["api_token".to_string()][..]));
         let mut first = vec![json!({ "type": 2, "data": { "node": {
             "id": 7, "type": 2, "tagName": "INPUT",
-            "attributes": { "name": "api_token", "value": "" }
+            "attributes": { "name": "api_token", "value": "zq81-opaque-0" }
         } } })];
-        assert!(scrubbed(&mut first, &compiled, &mut fields).is_complete);
-        assert_eq!(fields.get(7), Some(&["api_token".to_string()][..]));
+        assert!(scrubbed(&mut first, &compiled, &fields).is_complete);
+        assert_eq!(
+            first[0]["data"]["node"]["attributes"]["value"],
+            "[REDACTED]"
+        );
 
         let mut later = vec![
             json!({ "type": 3, "data": { "source": 0, "attributes": [
@@ -667,7 +712,7 @@ mod tests {
             json!({ "type": 3, "data": { "source": 5, "id": 7, "text": "zq81-opaque-2" } }),
             json!({ "type": 3, "data": { "source": 5, "id": 8, "text": "not a field it saw" } }),
         ];
-        let result = scrubbed(&mut later, &compiled, &mut fields);
+        let result = scrubbed(&mut later, &compiled, &fields);
         assert!(result.is_complete);
         assert_eq!(
             later[0]["data"]["attributes"][0]["attributes"]["value"],
@@ -676,6 +721,57 @@ mod tests {
         assert_eq!(later[1]["data"]["text"], "[REDACTED]");
         assert_eq!(later[2]["data"]["text"], "not a field it saw");
         assert_eq!(result.strings_scrubbed, 2);
+    }
+
+    /// Two servers that each took a piece of a page know of its fields what both saw, and neither
+    /// takes back that a field is masked.
+    #[test]
+    fn what_either_of_two_servers_saw_of_a_field_is_known() -> Result<(), serde_json::Error> {
+        let mut known = ReplayFormFields::default();
+        known.remember(1, &named("phone"), false);
+        let mut other = ReplayFormFields::default();
+        other.remember(1, &named("contact"), true);
+        other.remember(2, &named("city"), false);
+        known.merge(other);
+        known.remember(1, &named("contact"), false);
+
+        assert_eq!(
+            known.names(1),
+            Some(&["phone".to_string(), "contact".to_string()][..])
+        );
+        // The third was seen by none.
+        let hidden = [Some(1), Some(2), Some(3), None].map(|id| known.is_hidden(id));
+        assert_eq!(hidden, [true, false, true, true]);
+
+        let kept = serde_json::to_string(&known)?;
+        assert_eq!(serde_json::from_str::<ReplayFormFields>(&kept)?, known);
+        Ok(())
+    }
+
+    /// Of a page with more fields than are remembered, the oldest are let go, and what is typed
+    /// into them is hidden from then on.
+    #[test]
+    fn a_page_of_too_many_fields_is_known_by_its_last_ones() {
+        let long = "n".repeat(MAX_NAMING_KEY_LENGTH);
+        for (name, most) in [
+            ("city", MAX_REMEMBERED_FORM_FIELDS),
+            (
+                long.as_str(),
+                MAX_REMEMBERED_NAMES_BYTES / MAX_NAMING_KEY_LENGTH,
+            ),
+        ] {
+            let mut page = ReplayFormFields::default();
+            for id in (0..).take(most + 1) {
+                page.remember(id, &named(name), false);
+            }
+            let mut known = ReplayFormFields::default();
+            known.merge(page);
+            assert!(known.is_hidden(Some(0)), "{most}");
+            let kept = (0..)
+                .take(most + 1)
+                .filter(|id| !known.is_hidden(Some(*id)));
+            assert_eq!(kept.count(), most);
+        }
     }
 
     /// A tree deeper than the walk reads is reported incomplete, so its chunk is dropped rather
@@ -688,11 +784,11 @@ mod tests {
             deep = json!({ "childNodes": [deep] });
         }
         let mut events = vec![deep];
-        let result = scrubbed(&mut events, &compiled, &mut ReplayFormFieldNames::default());
+        let result = scrubbed(&mut events, &compiled, &ReplayFormFields::default());
         assert!(!result.is_complete);
         assert!(result.truncated_at_depth);
 
-        let untouched = scrubbed(&mut events, &[], &mut ReplayFormFieldNames::default());
+        let untouched = scrubbed(&mut events, &[], &ReplayFormFields::default());
         assert!(untouched.is_complete);
         assert_eq!(untouched.nodes_visited, 0);
     }
@@ -711,7 +807,7 @@ mod tests {
                 ["data:text/plain,jane@example.com", "css by jane@example.com"]
             ]
         } } })];
-        let result = scrubbed(&mut events, &compiled, &mut ReplayFormFieldNames::default());
+        let result = scrubbed(&mut events, &compiled, &ReplayFormFields::default());
         let node = &events[0]["data"]["node"];
         assert_eq!(node["attributes"]["class"], "jane@example.com");
         assert_eq!(node["attributes"]["aria-label"], "[REDACTED]");
@@ -724,13 +820,8 @@ mod tests {
 
     #[test]
     fn tag_markers_numeric_fields_form_field_names_and_attribute_mutations_scrub() {
-        let mut fields = ReplayFormFieldNames::default();
-        assert!(fields.is_empty());
-        assert_eq!(fields.len(), 0);
-        fields.remember(42, vec!["email".to_string()]);
-        assert!(!fields.is_empty());
-        assert_eq!(fields.len(), 1);
-        assert!(format!("{fields:?}").contains("ReplayFormFieldNames"));
+        let mut fields = ReplayFormFields::default();
+        fields.remember(42, &named("email"), false);
 
         let compiled = compile_scrub_rules(vec![
             rule("email", ScrubPatternType::Email),
@@ -757,7 +848,7 @@ mod tests {
                 }
             }),
         ];
-        let result = scrubbed(&mut events, &compiled, &mut fields);
+        let result = scrubbed(&mut events, &compiled, &fields);
         assert!(result.is_complete);
         assert_eq!(events[0]["data"]["payload"]["tags"]["owner"], "[REDACTED]");
         assert_eq!(events[1]["data"]["payload"]["owner"], "[REDACTED]");

@@ -40,6 +40,7 @@ mod prometheus_remote_write;
 mod pushed_connection_alerts;
 mod replay_and_sourcemaps;
 mod replay_counters;
+mod replay_on_two_servers;
 mod replay_policy;
 mod replay_policy_on_postgres;
 mod replay_routes;
