@@ -492,9 +492,8 @@ pub(super) async fn logs_error_pattern_correlation(
 
     // 4. Samples
     let mut samp_stmt = Statement::from_sql(
-        "SELECT _id AS logId, time, ifNull(body, '') AS body, severityText, \
-         primaryEntityId AS resourceId, coalesce(traceId, '') AS traceId, \
-         coalesce(spanId, '') AS spanId FROM ",
+        "SELECT _id AS logId, time, body, severityText, primaryEntityId AS resourceId, \
+         traceId, spanId FROM ",
     );
     samp_stmt.push_identifier(db);
     samp_stmt.push_sql(".LogItemV3");
