@@ -5,14 +5,14 @@ mod http;
 mod labels;
 mod parser;
 mod pipeline;
+mod source;
+mod windows;
 
-pub use eval::build_logql_where_sql;
 pub use labels::{detect_logql_level, label_name_of_attribute, to_logql_label_name};
 pub use parser::{parse_logql, LogMetricFn, LogPipeline, LogQLExpr};
 pub use pipeline::{apply_log_pipeline_stages, LineFilterOp, LogLineFilter, LogPipelineStage};
+pub use source::build_logql_where_sql;
 
-#[cfg(test)]
-pub(super) use eval::evaluate_sliding_window_buckets;
 pub(super) use http::{
     loki_buildinfo, loki_label_values, loki_labels, loki_query, loki_query_range, loki_series,
     loki_text_error,

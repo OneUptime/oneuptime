@@ -12,6 +12,7 @@ mod charts;
 mod cloud_cost;
 mod created_rows;
 mod exception_ai;
+mod logql_counts;
 mod logql_levels;
 mod nested_input;
 mod network_traffic;

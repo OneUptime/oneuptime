@@ -122,7 +122,7 @@ pub enum LogQLExpr {
 }
 
 /// Full internal LogQL log selector with ordered rich stages.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct RichLogSelector {
     pub(super) matchers: Vec<LabelMatcher>,
     pub(super) stages: Vec<RichLogStage>,
