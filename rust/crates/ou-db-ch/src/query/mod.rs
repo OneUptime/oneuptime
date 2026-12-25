@@ -725,10 +725,12 @@ fn is_query_operator(value: &Value) -> bool {
 }
 
 mod attributes;
+mod exception_spans;
 mod predicates;
 mod statements;
 
 pub use attributes::*;
+pub use exception_spans::ExceptionSpanScope;
 
 /// Complete Schema-IR-driven ClickHouse query compiler for all 35 ClickHouse tables.
 #[derive(Debug, Clone)]
