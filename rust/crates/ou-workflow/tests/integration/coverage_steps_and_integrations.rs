@@ -77,7 +77,7 @@ fn local_ssrf_policy() -> SsrfPolicy {
     }
 }
 
-async fn exec_step(
+pub(crate) async fn exec_step(
     backend: &LiveIntegrationBackend,
     component_id: &str,
     args: Value,

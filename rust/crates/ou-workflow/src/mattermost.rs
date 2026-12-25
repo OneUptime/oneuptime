@@ -4,8 +4,8 @@
 //! Mattermost is usually self-hosted, so its webhook URL cannot be held to one vendor's host as
 //! Slack's and Discord's are. What is held instead: the URL has to be an incoming webhook's,
 //! so the step cannot send a request anywhere at all; its host goes through the checks of the
-//! API steps, and the request goes only to the addresses they approved; no redirect is followed
-//! and no proxy is used, for either would send it where the checks never looked.
+//! API steps, and the request goes only to the addresses they approved, or through the outbound
+//! proxy; no redirect is followed.
 //!
 //! The URL is a secret: whoever has it can post to the channel. No message here quotes it or
 //! any part of it. An answer is told as Mattermost's own reason when it is Mattermost's JSON,
@@ -14,14 +14,16 @@
 use std::time::{Duration, Instant};
 
 use http::StatusCode;
-use ou_http_kit::SsrfPolicy;
+use ou_http_kit::{classify_ip, AddressTier, SsrfPolicy};
 use ou_markdown::{fit_text_to_length, TRUNCATED_TEXT_NOTE};
 use ou_runtime::job_places::WaitsOutside;
 use ou_sandbox::DnsLookup;
 use serde_json::{json, Map, Value};
 use url::Url;
 
-use crate::chat_webhook::{clean_reason, is_not_in_time, seconds, WebhookPost, ANSWER_TOO_LARGE};
+use crate::chat_webhook::{
+    clean_reason, is_not_in_time, seconds, NoAnswer, WebhookPost, ANSWER_TOO_LARGE,
+};
 use crate::components::{ComponentRunContext, ComponentRunOutcome};
 use crate::js;
 use crate::live_integration::MATTERMOST_MAX_MESSAGE_CHARS;
@@ -309,21 +311,26 @@ impl MattermostSender<'_> {
         let Ok(addresses) = looked_up else {
             return Err("Looking up the Mattermost server took all the time the step had, so the message was not sent.".to_string());
         };
+        let addresses = addresses?;
+        // A proxy that leads to the internet does not reach a server on a private network.
+        let is_direct = addresses
+            .iter()
+            .any(|address| classify_ip(*address) != AddressTier::Public);
         let time_left = time.saturating_sub(started.elapsed());
         let post = WebhookPost {
             url: &settings.webhook_url,
-            addresses: addresses?,
+            addresses,
             policy: self.policy,
             user_agent: self.user_agent,
             payload: &settings.message,
             time: time_left,
             max_response_bytes: MAX_RESPONSE_BYTES,
+            is_direct,
         };
-        let answer = post
-            .send()
-            .outside()
-            .await
-            .map_err(|code| describe_failure(&code, time_left))?;
+        let answer = post.send().outside().await.map_err(|none| match none {
+            NoAnswer::NotSent(words) => words,
+            NoAnswer::Failed(code) => describe_failure(&code, time_left),
+        })?;
         if answer.status.is_success() {
             return Ok(());
         }
