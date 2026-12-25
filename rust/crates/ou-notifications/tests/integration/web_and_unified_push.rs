@@ -606,6 +606,30 @@ async fn unified_push_answers_are_read_as_web_pushs() -> TestResult {
     Ok(())
 }
 
+/// Why a push was refused is read to its first megabyte.
+#[tokio::test]
+async fn unified_push_reads_no_more_than_the_first_megabyte_of_an_answer() -> TestResult {
+    let megabyte = 1024 * 1024;
+    let server = FakeServer::start(vec![Answer::new(500, "x".repeat(2 * megabyte))]).await?;
+    let device = UnifiedPushDeviceKeys::generate()?;
+    let subscription = parse_unified_push_subscription(
+        &subscription_json(&format!("{}/up/abc", server.base), &device).to_string(),
+    )?;
+    let refused = send_unified_push(
+        &loopback_unified_push_policy(),
+        &subscription,
+        vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+        b"page: API down",
+        "high",
+    )
+    .await;
+    let Err(MessagingError::Provider { message, .. }) = refused else {
+        return Err("the distributor's refusal was not told".into());
+    };
+    assert_eq!(message.len(), megabyte);
+    Ok(())
+}
+
 #[tokio::test]
 async fn unified_push_enforces_ssrf_and_pins_dns_to_validated_ips() -> TestResult {
     let server = FakeServer::start(vec![

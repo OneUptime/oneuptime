@@ -6,8 +6,8 @@ use super::search_sampler::{
     format_search_http_error, group_indices, is_backing_index, is_search_field_excluded,
     is_search_group_excluded, matches_glob, plaintext_url_of, read_access_control,
     read_data_streams, read_listed_indices, read_mapping_fields, read_search_connection,
-    read_search_engine, read_total_hits, sample_search_store, to_index_pattern,
-    SearchAccessControl,
+    read_search_engine, read_total_hits, sample_search_store, search_get, to_index_pattern,
+    SearchAccessControl, SearchGetError,
 };
 use super::sql_sampler::{
     parse_sql_server_connection, quote_mysql_identifier, quote_postgres_identifier,
@@ -446,6 +446,33 @@ async fn sql_sampler_covers_identifiers_pg_mysql_sqlserver_tablesample_and_caps(
 // ============================================================================
 // 2. Search Sampler (`search_sampler.rs`) & Data Security Work Parsing (`data_security.rs`)
 // ============================================================================
+
+/// Reading stops at the limit.
+#[tokio::test]
+async fn an_answer_of_a_search_cluster_is_read_up_to_a_limit() -> TestResult {
+    let sent = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&sent);
+    let app = Router::new().fallback(move || {
+        let counted = Arc::clone(&counted);
+        async move {
+            let part = move |number| {
+                counted.store(number, Ordering::Relaxed);
+                Ok::<_, std::convert::Infallible>(bytes::Bytes::from_static(&[b' '; 65_536]))
+            };
+            axum::body::Body::from_stream(futures::stream::iter((1..=1_600).map(part)))
+        }
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}/_search", listener.local_addr()?);
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let answer = search_get(&Client::new(), &url, None, Duration::from_secs(30)).await;
+    assert!(matches!(answer, Err(SearchGetError::TooLarge)));
+    let sent = sent.load(Ordering::Relaxed);
+    assert!(sent < 800, "{sent} of 1,600 parts were read");
+    Ok(())
+}
 
 #[tokio::test]
 async fn search_sampler_covers_connection_parsing_grouping_posture_and_live_http_scans(

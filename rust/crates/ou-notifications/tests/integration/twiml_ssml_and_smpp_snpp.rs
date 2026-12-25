@@ -809,6 +809,35 @@ async fn an_snpp_account_s_multi_line_and_timeout_settings_are_honoured() -> Tes
     Ok(())
 }
 
+/// A gateway answers with a short line. A longer one is given up at the limit, not when its time
+/// is over.
+#[tokio::test]
+async fn an_snpp_gateway_s_answer_is_read_up_to_a_limit() -> TestResult {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await?;
+        stream.write_all(&[b'2'; 5_000]).await?;
+        stream.read(&mut [0]).await
+    });
+    let settings = SnppSettings {
+        use_multi_line_data: false,
+        timeout_ms: Some(30_000),
+    };
+    let refused = loopback_dispatcher()
+        .dispatch(&snpp_account(port, settings), "5551234", "Down", false)
+        .await
+        .err()
+        .map(|err| err.to_string())
+        .unwrap_or_default();
+    assert!(
+        refused
+            .contains("SNPP: The server's answer was longer than 4\u{a0}KB, so it was not read."),
+        "{refused}"
+    );
+    Ok(())
+}
+
 /// Over TLS, an SNPP gateway whose certificate a private CA signed is refused, reached when the
 /// account trusts that CA (`customCaPem`), and reached unchecked with `rejectUnauthorized:
 /// false`, as Node's `SnppClient` reached it.

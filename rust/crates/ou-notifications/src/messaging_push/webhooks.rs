@@ -353,7 +353,7 @@ pub async fn send_unified_push(
     } else if code == 404 || code == 410 {
         Ok(PushEndpointOutcome::UnverifySubscription(code))
     } else {
-        let body = resp.text().await.unwrap_or_default();
+        let body = read_bounded_body(resp, WEBHOOK_MAX_RESPONSE_BYTES).await;
         Err(MessagingError::Provider {
             provider: "UnifiedPush".to_owned(),
             status_code: code,

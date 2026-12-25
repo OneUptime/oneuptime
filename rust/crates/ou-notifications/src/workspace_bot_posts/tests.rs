@@ -1,4 +1,5 @@
 use super::*;
+use axum::extract::Path;
 use axum::http::StatusCode;
 use axum::response::Redirect;
 use axum::routing::{get, post};
@@ -293,6 +294,59 @@ async fn mattermost_and_matrix_pin_dns_to_validated_ips_and_block_live_localhost
         1,
         "blocked localhost call must never hit server"
     );
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_answer_of_a_chat_server_is_read_up_to_a_limit() -> Result<(), TestError> {
+    let app = Router::new().route(
+        "/{megabytes}",
+        get(|Path(megabytes): Path<usize>| async move {
+            let text = "x".repeat(megabytes * 1024 * 1024);
+            Json(json!({ "id": "post-1", "message": text }))
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let server_url = format!("http://{}", listener.local_addr()?);
+    let server = tokio::spawn(axum::serve(listener, app).into_future());
+    let policy = SsrfPolicy {
+        allow_private_networks: true,
+        allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
+        ..SsrfPolicy::default()
+    };
+    for (workspace_type, path, expected) in [
+        (WorkspaceType::Mattermost, "/7", Ok("post-1")),
+        (
+            WorkspaceType::Mattermost,
+            "/8",
+            Err("Mattermost's answer was larger than 8\u{a0}MB, so it was not read."),
+        ),
+        (
+            WorkspaceType::Matrix,
+            "/8",
+            Err("Matrix's answer was larger than 8\u{a0}MB, so it was not read."),
+        ),
+    ] {
+        let answered = call_pinned_server(
+            &policy,
+            PinnedServerCall {
+                workspace_type,
+                method: Method::GET,
+                server_url: &server_url,
+                path,
+                token: "bot-token",
+                body: None,
+                resolved_ips: vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+            },
+        )
+        .await;
+        let read = match &answered {
+            Ok(answer) => Ok(answer["id"].as_str().unwrap_or_default()),
+            Err(error) => Err(error.message.as_str()),
+        };
+        assert_eq!(read, expected);
+    }
     server.abort();
     Ok(())
 }
