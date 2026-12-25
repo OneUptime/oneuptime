@@ -1264,8 +1264,9 @@ async fn probe_agreement_evaluates_peer_probes_async_for_js_overtime_and_recover
     Ok(())
 }
 
-/// A4-T7-05: SNMP over-time queries scope ClickHouse reads by `oid`, resolved `interfaceName`,
-/// or `(tableKey, columnOid, rowIndex)`, and refuse unscoped over-time aggregation when unpinned.
+/// A4-T7-05: SNMP over-time queries scope ClickHouse reads by `oid` or resolved `interfaceName`,
+/// and refuse unscoped over-time aggregation when unpinned. A table is judged on this walk alone
+/// (`SnmpMonitorCriteria.ts:586-615`).
 /// A4-T7-11: `Database Is Online` is exempt from `evaluateOverTime` no-data suppression.
 #[tokio::test]
 async fn snmp_overtime_scoping_and_database_is_online_no_data_exemption() -> TestResult {
@@ -1327,7 +1328,7 @@ async fn snmp_overtime_scoping_and_database_is_online_no_data_exemption() -> Tes
         receiving_coverage: None,
     };
 
-    // 1. Pinned OID, Interface (by alias -> canonical name), and Table cell pass scoped extra_attrs.
+    // 1. Pinned OID and Interface (by alias -> canonical name) pass scoped extra_attrs.
     let scoped_step = json!({
         "id": "step-snmp",
         "monitorCriteria": {
@@ -1387,8 +1388,8 @@ async fn snmp_overtime_scoping_and_database_is_online_no_data_exemption() -> Tes
     let recorded = reader.recorded_extra_attrs.lock().clone();
     assert_eq!(
         recorded.len(),
-        3,
-        "expected 3 scoped ClickHouse queries: {recorded:?}"
+        2,
+        "expected 2 scoped ClickHouse queries: {recorded:?}"
     );
     assert_eq!(
         recorded[0].1,
@@ -1400,17 +1401,6 @@ async fn snmp_overtime_scoping_and_database_is_online_no_data_exemption() -> Tes
             "interfaceName".to_string(),
             "GigabitEthernet0/1".to_string()
         )]
-    );
-    assert_eq!(
-        recorded[2].1,
-        vec![
-            ("tableKey".to_string(), "psu".to_string()),
-            (
-                "columnOid".to_string(),
-                "1.3.6.1.4.1.9.9.13.1.5.1.3".to_string()
-            ),
-            ("rowIndex".to_string(), "7".to_string()),
-        ]
     );
 
     // 2. Unscoped wildcard/missing SNMP options must NOT issue unscoped ClickHouse queries.

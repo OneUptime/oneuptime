@@ -16,12 +16,11 @@ use crate::criteria::stored_id;
 use crate::evaluator::{EvaluationError, PgMonitorEvaluator};
 use crate::monitor_metrics::{names, serialize_metric_points_ndjson, MonitorMetricPoint};
 use crate::network_device_ping::{failure_cause_of_poll, ping_for_monitors};
+use crate::probe_step_gate::{is_capability_declared, probe_capability};
 use crate::snmp_rates::{
     attach_interface_rates, attach_oid_rates, build_rate_baseline_walk_log, FIBRE_CHANNEL_COUNTERS,
 };
-use crate::snmp_tables::{
-    materialize_table_snapshots, merge_table_snapshots, resolve_effective_tables,
-};
+use crate::snmp_tables::{table_points, DeviceTables};
 use crate::snmp_transceivers::merge_transceiver_snapshot;
 use crate::snmp_trap_routing::find_monitors_for_network_device;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -64,6 +63,13 @@ fn truncate_str(raw: Option<&str>, max_chars: usize) -> Option<String> {
         return None;
     }
     Some(s.chars().take(max_chars).collect())
+}
+
+fn list_of(stored: Option<Value>) -> Vec<Value> {
+    match stored {
+        Some(Value::Array(entries)) => entries,
+        _ => Vec::new(),
+    }
 }
 
 fn finite_f64(v: Option<&Value>) -> Option<f64> {
@@ -145,7 +151,6 @@ pub async fn process_network_device_poll(
     probe_id: Uuid,
     mut report: Value,
     received_at: DateTime<Utc>,
-    _probe_capabilities: Option<&Value>,
 ) -> Result<NetworkDevicePollResult, EvaluationError> {
     let mut result = NetworkDevicePollResult::default();
     let Some(device_id) = stored_id(
@@ -186,9 +191,12 @@ pub async fn process_network_device_poll(
     let last_polled: Option<DateTime<Utc>> = dev_row.try_get("lastPolledAt")?;
     let refresh_asked: Option<DateTime<Utc>> = dev_row.try_get("refreshRequestedAt")?;
     let monitoring_method: Option<String> = dev_row.try_get("monitoringMethod")?;
-    let device_snmp_tables: Option<Value> = dev_row.try_get("snmpTables")?;
-    let oid_template_id: Option<Uuid> = dev_row.try_get("oidTemplateId")?;
-    let prev_table_snapshot: Option<Value> = dev_row.try_get("snmpTableSnapshot")?;
+    let tables = DeviceTables {
+        project_id,
+        oid_template_id: dev_row.try_get("oidTemplateId")?,
+        own: list_of(dev_row.try_get("snmpTables")?),
+        stored: list_of(dev_row.try_get("snmpTableSnapshot")?),
+    };
     let prev_transceiver_snapshot: Option<Value> = dev_row.try_get("transceiverSnapshot")?;
     let prev_lldp: Option<Value> = dev_row.try_get("lldpNeighbors")?;
     let prev_cdp: Option<Value> = dev_row.try_get("cdpNeighbors")?;
@@ -213,6 +221,7 @@ pub async fn process_network_device_poll(
     let mut merged_transceiver_snapshot: Option<Value> = None;
     let mut new_walk_log: Option<Value> = None;
 
+    let probe_walks_tables = is_capability_declared(&report, probe_capability::SNMP_TABLES);
     if let Some(snmp_val) = report.get_mut("snmpResponse").filter(|v| v.is_object()) {
         attach_interface_rates(snmp_val, prev_walk_log.as_ref(), received_at);
         attach_oid_rates(snmp_val, prev_walk_log.as_ref(), received_at);
@@ -222,22 +231,16 @@ pub async fn process_network_device_poll(
             received_at,
         ));
 
-        let table_defs = resolve_effective_tables(
-            pool,
-            project_id,
-            oid_template_id,
-            device_snmp_tables.as_ref(),
-        )
-        .await;
-        if !table_defs.is_empty() {
-            let snaps = materialize_table_snapshots(&table_defs, snmp_val);
-            if !snaps.is_empty() {
-                let merged = merge_table_snapshots(&snaps, prev_table_snapshot.as_ref());
-                if let Some(obj) = snmp_val.as_object_mut() {
-                    obj.insert("tables".to_string(), Value::Array(snaps));
-                }
-                merged_table_snapshot = Some(merged);
-            }
+        match tables
+            .take_in_walk(pool, snmp_val, probe_walks_tables, received_at)
+            .await
+        {
+            Ok(kept) => merged_table_snapshot = kept,
+            Err(err) => tracing::warn!(
+                device_id = %device_id,
+                error = %err,
+                "could not read which SNMP tables a device has: they stay as the last poll left them"
+            ),
         }
 
         let has_transceivers = snmp_val
@@ -1103,54 +1106,10 @@ pub fn build_walk_metric_points(input: &WalkMetricPointsInput<'_>) -> Vec<Monito
         }
 
         // Numeric table cells (cap 1000).
-        let mut table_emitted = 0usize;
-        if let Some(tables) = snmp.get("tables").and_then(Value::as_array) {
-            for tbl in tables {
-                let tkey = tbl.get("key").and_then(Value::as_str).unwrap_or("");
-                let tname = tbl.get("name").and_then(Value::as_str).unwrap_or(tkey);
-                let mut col_names: HashMap<String, String> = HashMap::new();
-                if let Some(cols) = tbl.get("columns").and_then(Value::as_array) {
-                    for c in cols {
-                        if let Some(oid) = c.get("oid").and_then(Value::as_str) {
-                            let cname = c.get("name").and_then(Value::as_str).unwrap_or(oid);
-                            col_names.insert(oid.to_string(), cname.to_string());
-                        }
-                    }
-                }
-                if let Some(rows) = tbl.get("rows").and_then(Value::as_array) {
-                    for row in rows {
-                        let ridx = row.get("index").and_then(Value::as_str).unwrap_or("");
-                        let rlbl = row.get("label").and_then(Value::as_str).unwrap_or(ridx);
-                        if let Some(cells) = row.get("cells").and_then(Value::as_object) {
-                            for (coid, cell) in cells {
-                                if table_emitted >= MAX_TABLE_METRICS {
-                                    break;
-                                }
-                                if let Some(n) = finite_f64(cell.get("numeric")) {
-                                    let cname = col_names
-                                        .get(coid)
-                                        .cloned()
-                                        .unwrap_or_else(|| coid.clone());
-                                    push_pt(
-                                        &mut points,
-                                        names::SNMP_TABLE_VALUE,
-                                        n,
-                                        &[
-                                            ("tableKey", tkey.to_string()),
-                                            ("tableName", tname.to_string()),
-                                            ("columnName", cname),
-                                            ("columnOid", coid.clone()),
-                                            ("rowLabel", rlbl.to_string()),
-                                            ("rowIndex", ridx.to_string()),
-                                        ],
-                                    );
-                                    table_emitted += 1;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+        let tables = snmp.get("tables").and_then(Value::as_array);
+        let tables = tables.map(Vec::as_slice).unwrap_or_default();
+        for (value, attributes) in table_points(tables).take(MAX_TABLE_METRICS) {
+            push_pt(&mut points, names::SNMP_TABLE_VALUE, value, &attributes);
         }
 
         // Transceiver DOM readings (cap 2048).

@@ -81,7 +81,7 @@ use ou_monitor::records::{
 };
 use ou_monitor::server_process_watch::{find_process, ProcessFilterKind, ProcessPresence};
 use ou_monitor::snmp_rates::{attach_interface_rates, attach_oid_rates};
-use ou_monitor::snmp_tables::{materialize_table_snapshots, merge_table_snapshots};
+use ou_monitor::snmp_tables::{materialize_table_snapshots, merge_table_snapshots, tables_to_walk};
 use ou_monitor::snmp_transceivers::{classify_transceiver_health, merge_transceiver_snapshot};
 use ou_monitor::snmp_trap_routing::{select_trap_devices, DeviceTiers, TrapCandidateDevice};
 use ou_monitor::subscription_confirmation::{
@@ -735,33 +735,25 @@ async fn pure_and_async_tails_active_hours_grouping_coverage_snmp_history_secret
     assert!(ws <= now);
 
     // 4. snmp_tables, snmp_transceivers, snmp_rates pure edge branches
-    let defs = vec![json!({
-        "id": "tbl1",
+    let fans = json!({
         "name": "FanTable",
-        "oidPrefix": "1.3.6.1.4.1.9.1",
         "columns": [
             { "name": "status", "oid": "1.3.6.1.4.1.9.1.1" },
             { "name": "ok", "oid": "1.3.6.1.4.1.9.1.2" },
             { "name": "empty", "oid": "1.3.6.1.4.1.9.1.3" }
         ]
-    })];
-    let snmp_tbl_resp = json!({
-        "tableWalks": [{
-            "tableId": "tbl1",
-            "varbinds": [
-                { "oid": "1.3.6.1.4.1.9.1.1.1", "value": true },
-                { "oid": "1.3.6.1.4.1.9.1.2.1", "value": null },
-                { "oid": "1.3.6.1.4.1.9.1.3.1", "value": [1, 2] }
-            ]
-        }]
     });
-    let snaps = materialize_table_snapshots(&defs, &snmp_tbl_resp);
-    let merged_snap = merge_table_snapshots(
-        &snaps,
-        Some(
-            &json!({ "tables": [{ "id": "tbl1", "rows": [{ "rowIndex": "old", "values": {} }] }] }),
-        ),
-    );
+    let defs = tables_to_walk(&[], &[fans]).tables;
+    let walked = json!({
+        "key": "fantable",
+        "rows": [{ "index": "1", "values": {
+            "1.3.6.1.4.1.9.1.1": true, "1.3.6.1.4.1.9.1.2": null, "1.3.6.1.4.1.9.1.3": [1, 2]
+        } }]
+    });
+    let snaps = materialize_table_snapshots(&defs, &[walked], now);
+    assert_eq!(snaps.len(), 1);
+    let before = json!({ "key": "fantable", "rows": [{ "index": "old", "cells": {} }] });
+    let merged_snap = merge_table_snapshots(&defs, &snaps, &[before]);
     assert!(merged_snap.is_array());
 
     assert_eq!(
@@ -2452,23 +2444,15 @@ async fn live_pg_ch_evaluator_incoming_jobs_email_sweep_traps_syslog_and_probe_s
             "snmpResponse": { "cpuUtilizationPercent": "42.5", "uptimeSeconds": "12345" }
         }),
         now,
-        None,
     )
     .await?;
     assert!(mon_only_res.skipped_monitor_only);
 
     // Missing deviceId -> early return Ok(default); out-of-order older polledAt -> skipped_out_of_order;
     // isTimeout + failureCause + ping packetLossPercent without isOnline
-    let missing_dev_res = process_network_device_poll(
-        &pool,
-        Some(&ch.client),
-        &evaluator,
-        probe1,
-        json!({}),
-        now,
-        None,
-    )
-    .await?;
+    let missing_dev_res =
+        process_network_device_poll(&pool, Some(&ch.client), &evaluator, probe1, json!({}), now)
+            .await?;
     assert!(!missing_dev_res.skipped_monitor_only);
     let _ = process_network_device_poll(
         &pool,
@@ -2482,7 +2466,6 @@ async fn live_pg_ch_evaluator_incoming_jobs_email_sweep_traps_syslog_and_probe_s
             "pingResponse": { "packetLossPercent": 50.0 }
         }),
         now,
-        None,
     )
     .await?;
     let ooo_res = process_network_device_poll(
@@ -2495,7 +2478,6 @@ async fn live_pg_ch_evaluator_incoming_jobs_email_sweep_traps_syslog_and_probe_s
             "pingResponse": { "packetLossPercent": 0.0 }
         }),
         now - ChronoDuration::minutes(5),
-        None,
     )
     .await?;
     assert!(ooo_res.skipped_out_of_order);

@@ -555,7 +555,7 @@ fn covers_each_loops_title_truncation_debug_hints_and_all_storage_map_types() {
     );
     assert_eq!(exc.own("exceptionCount"), Some(Json::Number(3.0)));
 
-    // Network Device: tables (skip empty key, columns, isHealthy=false, status=down), systemInfo overwrite, SNMP traps (rising + falling RMON, interface OID, non-string value)
+    // Network Device: tables (skip empty key), systemInfo overwrite, SNMP traps (rising + falling RMON, interface OID, non-string value)
     let nd = mk(
         "Network Device",
         json!({
@@ -563,10 +563,20 @@ fn covers_each_loops_title_truncation_debug_hints_and_all_storage_map_types() {
             "snmpResponse": {
                 "tables": [
                     {"key": ""},
-                    {"key": "bgp", "rows": [
-                        {"name": "peer1", "key": "10.0.0.1", "status": "down", "columns": {"asn": 65001}},
-                        {"name": "peer2", "isHealthy": false, "status": "ok"}
-                    ]}
+                    {
+                        "key": "vpn",
+                        "name": "VPN Tunnels",
+                        "columns": [{"oid": "1.2.3", "name": "Status"}, {"oid": "1.2.4", "name": "TX Power (dBm)"}, {"oid": "1.2.5", "name": "%"}],
+                        "rows": [
+                            {"index": "1", "label": "Berlin", "cells": {
+                                "1.2.3": {"raw": 1, "display": "up", "numeric": 1, "isHealthy": true},
+                                "1.2.4": {"raw": -20, "display": "-20", "numeric": -20},
+                                "1.2.5": {"raw": null, "display": ""}
+                            }},
+                            {"index": "2", "label": "Paris", "cells": {"1.2.3": {"raw": 0, "display": "down", "numeric": 0, "isHealthy": false}}}
+                        ]
+                    },
+                    {"key": "fans", "name": "Fans", "columns": [], "rows": [], "failureCause": "Request timed out"}
                 ],
                 "systemInfo": {"sysName": "sw-1", "sysLocation": "dc1"}
             },
@@ -581,6 +591,15 @@ fn covers_each_loops_title_truncation_debug_hints_and_all_storage_map_types() {
                 ]
             }
         }),
+    );
+    let title = "{{tables.vpn.unhealthyRowCount}} of {{tables.vpn.rowCount}} in {{tables.vpn.name}}: \
+                 {{tables.vpn.unhealthyRows.0.name}} ({{tables.vpn.unhealthyRows.0.index}}) is \
+                 {{tables.vpn.unhealthyRows.0.values.status}}, {{tables.vpn.rows.0.name}} \
+                 {{tables.vpn.rows.0.values.status}} with {{tables.vpn.rows.0.values.tx_power_dbm}}; \
+                 {{tables.fans.rowCount}} fans: {{tables.fans.failureCause}}";
+    assert_eq!(
+        render_text(Some(title), &nd).text,
+        "1 of 2 in VPN Tunnels: Paris (2) is down, Berlin up with -20; 0 fans: Request timed out"
     );
     assert_eq!(
         nd.own("trapAlarmDirection"),

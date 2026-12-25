@@ -109,16 +109,8 @@ impl Site {
                                 "serialNumber": serial_number },
             },
         });
-        process_network_device_poll(
-            &self.pool,
-            None,
-            &self.evaluator,
-            self.probe,
-            report,
-            at,
-            None,
-        )
-        .await?;
+        process_network_device_poll(&self.pool, None, &self.evaluator, self.probe, report, at)
+            .await?;
         Ok(())
     }
 

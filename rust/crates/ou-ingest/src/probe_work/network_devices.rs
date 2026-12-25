@@ -12,7 +12,7 @@ use ou_monitor::network_device_hydration::{
 };
 use ou_monitor::probe_step_gate::{is_capability_declared, probe_capability};
 use ou_monitor::snmp_oid_list::oids_to_poll;
-use ou_monitor::snmp_tables::{to_walk_requests, MAX_SNMP_TABLES};
+use ou_monitor::snmp_tables::{tables_to_walk, to_walk_requests};
 use serde_json::{json, Value};
 use sqlx::Row;
 use std::collections::{HashMap, HashSet};
@@ -394,6 +394,14 @@ fn device_to_read(
             .unwrap_or_default(),
         &device.tables,
     );
+    if tables.left_out > 0 {
+        tracing::warn!(
+            network_device_id = %device.snmp.id,
+            "{} SNMP table(s) of a network device are not walked: with those of its OID Collection Template it has more than one device may have.",
+            tables.left_out
+        );
+    }
+    let tables = to_walk_requests(&tables.tables);
     if let (false, Some(config)) = (tables.is_empty(), snmp_monitor.as_object_mut()) {
         config.insert("tables".to_string(), Value::Array(tables));
     }
@@ -407,28 +415,4 @@ fn device_to_read(
         "collectTransceivers": device.walk_interfaces,
         "snmpMonitor": snmp_monitor,
     })
-}
-
-/// The tables a probe walks: the template's and the device's own, whose table counts when both
-/// have one of the same key.
-fn tables_to_walk(template: &[Value], own: &[Value]) -> Vec<Value> {
-    let mut tables: Vec<Value> = Vec::new();
-    let mut place_of: HashMap<String, usize> = HashMap::new();
-    for table in template.iter().chain(own) {
-        let Some(key) = table
-            .get("key")
-            .and_then(Value::as_str)
-            .map(|key| key.trim().to_ascii_lowercase())
-            .filter(|key| !key.is_empty())
-        else {
-            continue;
-        };
-        if let Some(place) = place_of.get(&key) {
-            tables[*place] = table.clone();
-        } else if tables.len() < MAX_SNMP_TABLES {
-            place_of.insert(key, tables.len());
-            tables.push(table.clone());
-        }
-    }
-    to_walk_requests(&tables)
 }

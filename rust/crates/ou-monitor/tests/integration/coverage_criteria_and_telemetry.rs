@@ -1401,14 +1401,15 @@ fn criteria_types_server_email_network_device_and_probe_status_exhaustive() {
                 {
                     "key": "psu",
                     "columns": [
-                        { "oid": "1.3.6.1.4.1.9.9.13.1.5.1.3", "healthyValues": ["1"] }
+                        { "oid": "1.3.6.1.4.1.9.9.13.1.5.1.3", "healthyValues": ["1"] },
+                        { "oid": "1.3.6.1.4.1.9.9.13.1.5.1.4" }
                     ],
                     "rows": [
                         {
                             "index": "1",
                             "label": "PSU-1",
                             "cells": {
-                                ".1.3.6.1.4.1.9.9.13.1.5.1.3": { "raw": "1", "display": "normal", "numeric": 1.0, "isHealthy": true },
+                                "1.3.6.1.4.1.9.9.13.1.5.1.3": { "raw": "1", "display": "normal", "numeric": 1.0, "isHealthy": true },
                                 "1.3.6.1.4.1.9.9.13.1.5.1.4": { "raw": "55", "display": "55C", "numeric": 55.0 }
                             }
                         },

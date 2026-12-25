@@ -120,10 +120,19 @@ impl Network {
             self.probe,
             report.clone(),
             at,
-            None,
         )
         .await?;
         assert!(judged.inventory_updated, "{report}");
+        Ok(())
+    }
+
+    /// Gives `device` these SNMP tables of its own.
+    async fn has_tables(&self, device: Uuid, tables: &Value) -> TestResult {
+        sqlx::query(r#"UPDATE "NetworkDevice" SET "snmpTables" = $2 WHERE "_id" = $1"#)
+            .bind(device)
+            .bind(tables)
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 
@@ -385,5 +394,169 @@ async fn an_incident_of_a_device_says_why_it_was_opened() -> TestResult {
     assert!(root_cause.contains(ping_error), "{root_cause}");
     assert!(!root_cause.contains("**Cause**"), "{root_cause}");
     assert_eq!(network.logged_cause(monitor).await?, "");
+    Ok(())
+}
+
+/// Two tunnels, which their second column names.
+fn vpn_tunnels() -> Value {
+    json!({
+        "key": "vpn", "name": "VPN Tunnels", "rowLabelColumnOids": ["1.3.6.1.4.1.99999.1.1.2"],
+        "columns": [
+            { "oid": "1.3.6.1.4.1.99999.1.1.3", "name": "Status", "healthyValues": ["up"] },
+            { "oid": "1.3.6.1.4.1.99999.1.1.4", "name": "Load", "unit": "%" },
+        ],
+    })
+}
+
+/// A poll of a device that answers, with `tables` as its probe walked them.
+fn walked(network: &Network, tables: Value) -> Value {
+    let mut report = network.node["polls"]["SNMP and ping answer"].clone();
+    report["probeCapabilities"] = json!(["snmpTables"]);
+    report["snmpResponse"]["tableResults"] = tables;
+    report
+}
+
+fn tunnels_walked(berlin: &str) -> Value {
+    let tunnel = |index: &str, name: &str, status: &str, load: u32| {
+        json!({ "index": index, "values": {
+            "1.3.6.1.4.1.99999.1.1.2": name,
+            "1.3.6.1.4.1.99999.1.1.3": status,
+            "1.3.6.1.4.1.99999.1.1.4": load,
+        } })
+    };
+    let rows = [
+        tunnel("10", "Berlin", berlin, 90),
+        tunnel("2", "Paris", "up", 12),
+    ];
+    json!([{ "key": "vpn", "rows": rows }])
+}
+
+/// Issue #16967: a criteria finds a row of a table by its name or its index, and an incident names
+/// the row. It is judged on what this poll read, also where a filter came with a window.
+#[tokio::test]
+async fn a_row_of_a_table_is_judged_by_its_name() -> TestResult {
+    let Some(network) = Network::open().await? else {
+        return Ok(());
+    };
+    let device = network.device().await?;
+    network.has_tables(device, &json!([vpn_tunnels()])).await?;
+    let over_time = json!({
+        "evaluateOverTime": true,
+        "evaluateOverTimeOptions": { "timeValueInMinutes": 5, "evaluateOverTimeType": "Average" },
+    });
+    let mut judged = Vec::new();
+    for (check_on, column, row, filter_type, value, more, reason) in [
+        (
+            "SNMP Table Value", "Status", "Berlin", "Not Equal To", json!("up"), None,
+            Some("1 row(s) of SNMP table VPN Tunnels where Status not equal to up: Berlin (Status: down)"),
+        ),
+        ("SNMP Table Value", "Status", "Paris", "Not Equal To", json!("up"), None, None),
+        (
+            "SNMP Table Row Is Unhealthy", "", "index:10", "True", Value::Null, None,
+            Some("1 unhealthy row(s) in SNMP table VPN Tunnels: Berlin (Status: down)"),
+        ),
+        ("SNMP Table Row Is Unhealthy", "", "Paris", "True", Value::Null, None, None),
+        (
+            "SNMP Table Row Count", "", "2", "Greater Than", json!(0), None,
+            Some("SNMP table VPN Tunnels has 1 row(s), which is greater than 0"),
+        ),
+        (
+            "SNMP Table Value", "Load", "Berlin", "Greater Than", json!(80), Some(&over_time),
+            Some("1 row(s) of SNMP table VPN Tunnels where Load greater than 80: Berlin (Load: 90 %)"),
+        ),
+        ("SNMP Table Value", "Load", "Berlin", "Greater Than", json!(95), Some(&over_time), None),
+        ("SNMP Table Value", "Load", "index:2", "Greater Than", json!(80), Some(&over_time), None),
+    ] {
+        let mut filter = json!({
+            "checkOn": check_on, "filterType": filter_type, "value": value,
+            "snmpMonitorOptions": { "tableKey": "vpn", "tableColumnOid": column, "tableRow": row },
+        });
+        if let (Some(filter), Some(Value::Object(more))) = (filter.as_object_mut(), more) {
+            filter.extend(more.clone());
+        }
+        let monitor = network.watched_for(device, filter.clone()).await?;
+        judged.push((monitor, filter, reason));
+    }
+    let report = walked(&network, tunnels_walked("down"));
+    network.reported(device, report, Utc::now()).await?;
+    for (monitor, filter, reason) in &judged {
+        let opened = network.opened(*monitor).await?;
+        assert_eq!(opened.len(), usize::from(reason.is_some()), "{filter}");
+        if let (Some((_, cause)), Some(reason)) = (opened.first(), reason) {
+            assert!(cause.contains(reason), "{filter}: {cause}");
+        }
+    }
+    Ok(())
+}
+
+/// Issue #16967: a table that a poll could not read keeps the rows it had and says why, no
+/// criteria judges those, and a table the device has no more goes.
+#[tokio::test]
+async fn a_table_that_a_poll_did_not_read_is_kept_and_not_judged() -> TestResult {
+    let Some(network) = Network::open().await? else {
+        return Ok(());
+    };
+    let device = network.device().await?;
+    let vpn = json!([vpn_tunnels()]);
+    let answers = walked(&network, tunnels_walked("up"));
+    let failed = json!([{ "key": "vpn", "rows": [], "failureCause": "Request timed out" }]);
+    let failed = walked(&network, failed);
+    let mut no_answer = network.node["polls"]["SNMP does not answer, ping does"].clone();
+    no_answer["probeCapabilities"] = json!(["snmpTables"]);
+    let before_the_table = network.node["polls"]["SNMP and ping answer"].clone();
+    let mut asked_before = before_the_table.clone();
+    asked_before["probeCapabilities"] = json!(["snmpTables"]);
+    let too_old = "The probe that polls this device answered its last poll without walking its \
+                   SNMP tables. Probes released before version 14.0.18 do not walk them: update \
+                   the probe to the latest version.";
+    let (none, both) = (vec![], vec!["Paris", "Berlin"]);
+
+    let mut at = Utc::now() - ChronoDuration::hours(1);
+    for (tables, report, rows, cause, is_judged) in [
+        (&vpn, &before_the_table, Some(&none), Some(too_old), false),
+        (&vpn, &answers, Some(&both), None, true),
+        (&vpn, &failed, Some(&both), Some("Request timed out"), false),
+        (
+            &vpn,
+            &no_answer,
+            Some(&both),
+            Some("Request timed out"),
+            false,
+        ),
+        (
+            &vpn,
+            &asked_before,
+            Some(&both),
+            Some("Request timed out"),
+            false,
+        ),
+        (&vpn, &before_the_table, Some(&both), Some(too_old), false),
+        (&json!([]), &asked_before, None, None, false),
+        (&vpn, &asked_before, None, None, false),
+    ] {
+        network.has_tables(device, tables).await?;
+        let filter = json!({
+            "checkOn": "SNMP Table Row Count", "filterType": "Less Than", "value": 100,
+            "snmpMonitorOptions": { "tableKey": "vpn" },
+        });
+        let monitor = network.watched_for(device, filter).await?;
+        at += ChronoDuration::minutes(5);
+        network.reported(device, report.clone(), at).await?;
+        let kept: Option<Value> = sqlx::query_scalar(
+            r#"SELECT "snmpTableSnapshot" FROM "NetworkDevice" WHERE "_id" = $1"#,
+        )
+        .bind(device)
+        .fetch_one(&network.pool)
+        .await?;
+        let kept = kept.unwrap_or_default();
+        let case = format!("{report} {kept}");
+        let named = kept[0]["rows"].as_array();
+        let named = named.map(|rows| rows.iter().map(|row| row["label"].as_str()).collect());
+        let rows = rows.map(|rows| rows.iter().map(|row| Some(*row)).collect::<Vec<_>>());
+        assert_eq!(named, rows, "{case}");
+        assert_eq!(kept[0]["failureCause"].as_str(), cause, "{case}");
+        let opened = network.opened(monitor).await?.len();
+        assert_eq!(opened, usize::from(is_judged), "{case}");
+    }
     Ok(())
 }

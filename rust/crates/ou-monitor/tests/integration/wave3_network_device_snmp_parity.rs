@@ -760,7 +760,6 @@ async fn snmp_poll_pipeline_trap_routing_stale_sweep_and_flow_syslog_clickhouse(
         env.probe_id,
         poll1,
         t1,
-        None,
     )
     .await?;
     assert!(r1.inventory_updated);
