@@ -87,11 +87,15 @@ struct PgColumn {
     #[serde(default)]
     default_on_create: bool,
     #[serde(default)]
+    documented_default: Option<String>,
+    #[serde(default)]
     volatile: bool,
     #[serde(default)]
     allowed_values: Vec<String>,
     #[serde(default)]
     changes_only_with: Option<String>,
+    #[serde(default)]
+    example: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -180,6 +184,8 @@ struct ChColumn {
     is_low_cardinality: bool,
     codec: Option<String>,
     default_expression: Option<String>,
+    #[serde(default)]
+    documented_default: Option<String>,
     #[serde(default)]
     access_control: Option<AccessControl>,
     #[serde(default)]
@@ -383,7 +389,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let allowed_values_id = str_lists.intern(&col.allowed_values);
             writeln!(
                 pg_columns_out,
-                "    PgColumnDescriptor {{ name: {:?}, sql_type: {:?}, column_type: {}, nullable: {}, primary: {}, unique: {}, length: {}, default_value: {}, required: {}, computed: {}, encrypted: {}, hashed: {}, secret: {}, shown_once: {}, can_read_on_relation_query: {}, relation_readers: {}, server_owned: {}, many_to_one_relation_column: {}, description: {}, title: {}, hide_column_in_documentation: {}, default_on_create: {}, volatile: {}, changes_only_with: {}, has_declared_access_control: {}, allowed_values_id: {}, create_perms_id: {}, read_perms_id: {}, update_perms_id: {} }},",
+                "    PgColumnDescriptor {{ name: {:?}, sql_type: {:?}, column_type: {}, nullable: {}, primary: {}, unique: {}, length: {}, default_value: {}, required: {}, computed: {}, encrypted: {}, hashed: {}, secret: {}, shown_once: {}, can_read_on_relation_query: {}, relation_readers: {}, server_owned: {}, many_to_one_relation_column: {}, description: {}, title: {}, hide_column_in_documentation: {}, default_on_create: {}, documented_default: {}, volatile: {}, changes_only_with: {}, example: {}, has_declared_access_control: {}, allowed_values_id: {}, create_perms_id: {}, read_perms_id: {}, update_perms_id: {} }},",
                 col.name,
                 col.sql_type,
                 opt_str_lit(&col.column_type),
@@ -406,8 +412,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 opt_str_lit(&col.title),
                 col.hide_column_in_documentation,
                 col.default_on_create,
+                opt_str_lit(&col.documented_default),
                 col.volatile,
                 opt_str_lit(&col.changes_only_with),
+                opt_str_lit(&col.example),
                 has_declared_ac,
                 allowed_values_id,
                 create_id,
@@ -621,7 +629,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             writeln!(
                 ch_columns_out,
-                "    ChColumnDescriptor {{ key: {:?}, column_type: {:?}, clickhouse_type: {:?}, required: {}, is_tenant_id: {}, is_low_cardinality: {}, codec: {}, default_expression: {}, has_declared_access_control: {}, title: {}, description: {}, create_perms_id: {}, read_perms_id: {}, update_perms_id: {} }},",
+                "    ChColumnDescriptor {{ key: {:?}, column_type: {:?}, clickhouse_type: {:?}, required: {}, is_tenant_id: {}, is_low_cardinality: {}, codec: {}, default_expression: {}, documented_default: {}, has_declared_access_control: {}, title: {}, description: {}, create_perms_id: {}, read_perms_id: {}, update_perms_id: {} }},",
                 col.key,
                 col.column_type,
                 col.clickhouse_type,
@@ -630,6 +638,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 col.is_low_cardinality,
                 opt_str_lit(&col.codec),
                 opt_str_lit(&col.default_expression),
+                opt_str_lit(&col.documented_default),
                 has_declared_ac,
                 opt_str_lit(&col.title),
                 opt_str_lit(&col.description),

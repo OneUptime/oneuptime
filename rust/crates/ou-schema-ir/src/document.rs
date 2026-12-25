@@ -313,6 +313,12 @@ pub struct SchemaIrPgColumn {
     /// (`@TableColumn({ defaultValue })`), so a create need not give it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub default_on_create: bool,
+    /// The default the API's documentation tells, as JSON (`@TableColumn({ defaultValue })`):
+    /// what every create that leaves the column out gets. `None` where there is none, or where
+    /// the value depends on other records, as a rule's place in its list does: the Terraform
+    /// and Crossplane providers send this value for every record that does not say another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub documented_default: Option<String>,
     /// Whether OneUptime rewrites this column as the record runs (`@TableColumn({ volatile: true })`).
     #[serde(default, skip_serializing_if = "is_false")]
     pub volatile: bool,
@@ -322,6 +328,10 @@ pub struct SchemaIrPgColumn {
     /// Companion column required when changing this column (`@TableColumn({ changesOnlyWith })`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changes_only_with: Option<String>,
+    /// A value of a text column for the API's documentation (`@TableColumn({ example })`), where
+    /// the column has one of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub example: Option<String>,
 }
 
 /// Editable PostgreSQL relation definition in the canonical Schema IR.
@@ -491,6 +501,10 @@ pub struct SchemaIrChColumn {
     pub codec: Option<String>,
     /// ClickHouse `DEFAULT` expression, if any.
     pub default_expression: Option<String>,
+    /// What a row that leaves the column out gets, as JSON (`defaultValue`), if the model gives a
+    /// default: a create need not send the column then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub documented_default: Option<String>,
     /// Skip index name, if declared.
     pub skip_index: Option<String>,
     /// Declared ClickHouse column-level permission lists (`accessControl`), if any.
