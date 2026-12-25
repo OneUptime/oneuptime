@@ -319,6 +319,9 @@ async fn a_resource_a_person_adds_is_told_on_its_feed_as_node_told_it() -> TestR
         if let Some((_, column)) = identifier {
             extra.insert(column.to_string(), json!(format!("{name}-id")));
         }
+        if words.table == "DatabaseServer" {
+            extra.insert("serverAddress".to_string(), json!("orders-db.example.com"));
+        }
         let id = add(
             &service,
             words.table,
@@ -350,20 +353,7 @@ async fn a_resource_a_person_adds_is_told_on_its_feed_as_node_told_it() -> TestR
         }
         more.push("**Description**: Serves *checkout*.".to_string());
         if words.table == "DatabaseServer" {
-            let source: Option<String> = sqlx::query_scalar(
-                r#"SELECT "discoverySource" FROM "DatabaseServer" WHERE "_id" = $1::uuid"#,
-            )
-            .bind(&id)
-            .fetch_one(&pool)
-            .await?;
-            let label = match source.as_deref() {
-                Some("manual") => "Added manually",
-                None => "Unknown",
-                Some(other) => {
-                    return Err(format!("a database added by a person is {other}").into())
-                }
-            };
-            more.push(format!("**Discovered from**: {label}"));
+            more.push("**Discovered from**: Added manually".to_string());
         }
         assert_eq!(
             found,

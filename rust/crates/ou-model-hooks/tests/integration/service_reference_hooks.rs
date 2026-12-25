@@ -745,7 +745,7 @@ async fn each_service_lets_a_create_through_when_its_references_hold() -> TestRe
         ("ProjectSSO", json!({}), &owner, Ok(())),
         ("ProjectOIDC", json!({ "teams": TEAM }), &owner, Ok(())),
         ("TeamComplianceSetting", json!({ "teamId": TEAM, "ruleType": "HasNotificationCallMethod", "incidentSeverities": [INCIDENT_SEVERITY], "alertSeverities": [{ "_id": ALERT_SEVERITY }] }), &owner, Ok(())),
-        ("DatabaseServerEndpoint", json!({ "databaseServerId": DATABASE }), &owner, Ok(())),
+        ("DatabaseServerEndpoint", json!({ "databaseServerId": DATABASE, "endpoint": "orders-db.example.com" }), &owner, Ok(())),
         // An import rule's templates, as the person may read them; OneUptime needs a project.
         ("NetworkDeviceAutoImportRule", json!({ "monitorTemplateId": MONITOR_TEMPLATE, "oidTemplateId": OID_TEMPLATE }), &owner, Ok(())),
         (
@@ -770,7 +770,7 @@ async fn each_service_lets_a_create_through_when_its_references_hold() -> TestRe
             refused("Conflicting host references were provided. hostId and host are names for the same field and must hold the same value: send only one of them, or the same id in each."),
         ),
         // What a write does not name, or names in no project, the service does not check.
-        ("DatabaseServerEndpoint", json!({}), &owner, Ok(())),
+        ("DatabaseServerEndpoint", json!({}), &root, Ok(())),
         ("VMwareHealthRuleOverride", json!({}), &owner, Ok(())),
         ("KubernetesCluster", json!({}), &owner, Ok(())),
         ("NetworkSiteAssignmentRule", json!({}), &owner, Ok(())),

@@ -879,6 +879,116 @@ fn looks_like_user_info(before: &str, after: &str) -> bool {
     })
 }
 
+/// Why an address somebody wrote names no database (`EndpointStringProblem`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Problem {
+    /// Nothing is written.
+    Empty,
+    /// It is no host with a port.
+    Invalid,
+    /// Its port is none.
+    PortOutOfRange,
+    /// Every machine reaches its own.
+    Loopback,
+    /// It names the database's user.
+    UserInfo {
+        /// The user.
+        user: String,
+    },
+    /// It names a cluster for a host of one label, which has a namespace too.
+    ClusterWithoutNamespace {
+        /// The host.
+        host: String,
+        /// The cluster, as it is written.
+        cluster: String,
+    },
+    /// It names a cluster for a host that means the same everywhere.
+    ClusterNotNeeded {
+        /// The host.
+        host: String,
+        /// The cluster, as it is written.
+        cluster: String,
+    },
+}
+
+/// What is known of a database beside its written address.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Beside<'a> {
+    /// Its engine, for the port.
+    pub system: &'a str,
+    /// The port in a field of its own.
+    pub port: Option<u16>,
+    /// The Kubernetes cluster its row names.
+    pub kubernetes_cluster_name: Option<&'a str>,
+    /// The namespace its row names.
+    pub kubernetes_namespace: Option<&'a str>,
+    /// Whether a port that is none makes the whole address none, rather than being left out.
+    pub is_strict_about_port: bool,
+}
+
+/// `interpretDatabaseEndpointString`: an address somebody wrote, `host:port@cluster`.
+pub(crate) fn interpret(value: &str, beside: &Beside<'_>) -> Result<DatabaseEndpoint, Problem> {
+    let value = trim(value);
+    if value.is_empty() {
+        return Err(Problem::Empty);
+    }
+    let (address, written_cluster) = match value.rsplit_once('@') {
+        Some((address, cluster)) if after_url_scheme(value).is_none() => (address, trim(cluster)),
+        _ => (value, ""),
+    };
+    let explicit_cluster = canonical(written_cluster);
+    if !explicit_cluster.is_empty() && looks_like_user_info(trim(address), written_cluster) {
+        return Err(Problem::UserInfo {
+            user: trim(address).to_string(),
+        });
+    }
+    let hosts = parse_hosts(address, beside.is_strict_about_port);
+    let Some(parsed) = hosts.and_then(|hosts| hosts.into_iter().next()) else {
+        let port_alone_is_wrong =
+            beside.is_strict_about_port && parse_host_and_port(address).is_some();
+        return Err(if port_alone_is_wrong {
+            Problem::PortOutOfRange
+        } else {
+            Problem::Invalid
+        });
+    };
+    if is_loopback(&parsed.host) || is_host_relative(&parsed.host) {
+        return Err(Problem::Loopback);
+    }
+    let known_port = beside.port.or(parsed.port);
+    let instance = parsed.instance.filter(|_| known_port.is_none());
+    let port = known_port.or_else(|| {
+        if instance.is_some() {
+            return None;
+        }
+        default_port(beside.system)
+    });
+    let row_cluster = canonical_cluster(beside.kubernetes_cluster_name);
+    let runs_in_kubernetes = !explicit_cluster.is_empty()
+        || !row_cluster.is_empty()
+        || !is_blank(beside.kubernetes_namespace);
+    let host = kubernetes_full_name(parsed.host, beside.kubernetes_namespace, runs_in_kubernetes);
+    let is_scoped = is_cluster_scoped(&host);
+    if !explicit_cluster.is_empty() && !is_scoped {
+        let cluster = written_cluster.to_string();
+        return Err(if is_single_label(&host) {
+            Problem::ClusterWithoutNamespace { host, cluster }
+        } else {
+            Problem::ClusterNotNeeded { host, cluster }
+        });
+    }
+    let cluster = match (is_scoped, explicit_cluster.is_empty()) {
+        (true, false) => explicit_cluster,
+        (true, true) => row_cluster,
+        (false, _) => String::new(),
+    };
+    Ok(endpoint_of(
+        join_host_instance(host, instance.as_deref()),
+        port,
+        &cluster,
+    ))
+}
+
 /// `parseDatabaseEndpointString`: an address somebody wrote (`host:port@cluster`), or that
 /// a row holds.
 pub fn parse_endpoint(
@@ -887,46 +997,13 @@ pub fn parse_endpoint(
     kubernetes_cluster_name: Option<&str>,
     kubernetes_namespace: Option<&str>,
 ) -> Option<DatabaseEndpoint> {
-    let value = trim(value);
-    let (address, explicit_cluster) = match value.rsplit_once('@') {
-        Some((address, cluster)) if after_url_scheme(value).is_none() => {
-            let explicit = canonical(cluster);
-            if !explicit.is_empty() && looks_like_user_info(trim(address), trim(cluster)) {
-                return None;
-            }
-            (address, explicit)
-        }
-        _ => (value, String::new()),
+    let beside = Beside {
+        system,
+        kubernetes_cluster_name,
+        kubernetes_namespace,
+        ..Beside::default()
     };
-    let parsed = parse_host_and_port(address)?;
-    if is_loopback(&parsed.host) || is_host_relative(&parsed.host) {
-        return None;
-    }
-    let instance = parsed.instance.filter(|_| parsed.port.is_none());
-    let port = parsed.port.or_else(|| {
-        if instance.is_some() {
-            return None;
-        }
-        default_port(system)
-    });
-    let row_cluster = canonical_cluster(kubernetes_cluster_name);
-    let runs_in_kubernetes =
-        !explicit_cluster.is_empty() || !row_cluster.is_empty() || !is_blank(kubernetes_namespace);
-    let host = kubernetes_full_name(parsed.host, kubernetes_namespace, runs_in_kubernetes);
-    let is_scoped = is_cluster_scoped(&host);
-    if !explicit_cluster.is_empty() && !is_scoped {
-        return None;
-    }
-    let cluster = match (is_scoped, explicit_cluster.is_empty()) {
-        (true, false) => explicit_cluster,
-        (true, true) => row_cluster,
-        (false, _) => String::new(),
-    };
-    Some(endpoint_of(
-        join_host_instance(host, instance.as_deref()),
-        port,
-        &cluster,
-    ))
+    interpret(value, &beside).ok()
 }
 
 /// `getDatabaseClusterHost`: the cluster a member of a MongoDB Atlas cluster belongs to.

@@ -10,6 +10,7 @@ pub mod endpoint;
 pub mod engine_readings;
 pub mod evidence;
 pub mod health;
+pub mod manual;
 pub mod resolver;
 pub mod system;
 pub mod text;
