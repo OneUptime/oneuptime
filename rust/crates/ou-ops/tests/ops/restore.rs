@@ -497,7 +497,7 @@ async fn the_operator_chooses_what_is_restored_and_how() -> TestResult {
             ("valkey sh -s", failed(1, "Valkey did not answer PING.")),
             ("pg_roles", ok("true||0|true|")),
         ]),
-        &[YES],
+        &[YES, ("VALKEY_HOST", "valkey")],
         "",
     )
     .await;
@@ -508,6 +508,24 @@ async fn the_operator_chooses_what_is_restored_and_how() -> TestResult {
             && restored.said.contains(
                 "  - Only then is it named oneuptimedb: there is no such database now.\n"
             )
+    );
+    // What a new install has: OneUptime itself, and no Valkey.
+    let restored = restore_with(
+        &args(owner.path()),
+        &World::with(&[("valkey sh -s", failed(1, "no such service: valkey"))]),
+        &[YES],
+        "",
+    )
+    .await;
+    assert!(
+        restored
+            .said
+            .contains("OneUptime runs without Valkey here, so the permissions it cached ended")
+            && !restored.said.contains("Valkey did not answer")
+            && !restored.warned.contains("no such service"),
+        "{}{}",
+        restored.said,
+        restored.warned
     );
     let restored = restore_with(
         &args(owner.path()),

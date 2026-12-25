@@ -5303,12 +5303,26 @@ describe("restore.sh restores into a new database and switches to it (#12896)", 
     const down = runScript(RESTORE_PATH, {
       input: "y\n",
       env: { STUB_VALKEY: "fail" },
+      extraConfig: ["VALKEY_HOST=valkey"],
     });
 
     expect(down.status).toBe(0);
     expect(down.stdout).toContain(
       "Valkey did not answer, so the cached permissions were not cleared. They expire on their own within a day.",
     );
+
+    // What a new install has: OneUptime itself, and no Valkey.
+    const without = runScript(RESTORE_PATH, {
+      input: "y\n",
+      env: { STUB_VALKEY: "fail" },
+      extraConfig: ["VALKEY_HOST="],
+    });
+
+    expect(without.status).toBe(0);
+    expect(without.stdout).toContain(
+      "OneUptime runs without Valkey here, so the permissions it cached ended when it stopped.",
+    );
+    expect(without.stdout).not.toContain("Valkey did not answer");
 
     const elsewhere = runScript(RESTORE_PATH, {
       input: "y\n",
