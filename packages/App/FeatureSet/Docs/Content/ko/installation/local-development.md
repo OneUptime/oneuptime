@@ -1,6 +1,6 @@
 # 로컬 개발
 
-소스 코드로 OneUptime을 자신의 컴퓨터에서 실행해 개발 작업을 합니다. 개발 스택은 체크아웃한 코드로 모든 서비스를 빌드하고, 소스 코드를 컨테이너에 마운트하며, 파일을 저장할 때마다 다시 로드합니다.
+소스 코드로 OneUptime을 자신의 컴퓨터에서 실행해 개발 작업을 합니다. 개발 스택은 체크아웃한 코드로 모든 서비스를 빌드합니다. 변경 사항을 보려면 그것이 속한 서비스의 이미지를 다시 빌드하세요.
 
 릴리스된 버전을 실행하려면 [Docker Compose](/docs/installation/docker-compose)를 사용하세요.
 
@@ -12,19 +12,19 @@
 flowchart TB
     Dev["npm run dev"] --> Mode["config.env를 개발 모드로 전환"]
     Mode --> Prep["도구와 Dockerfile 준비"]
-    Prep --> Build["소스에서 이미지 빌드"]
+    Prep --> Build["없는 이미지 빌드"]
     Build --> Run["컨테이너 시작"]
-    Src["내 소스 코드"] -.->|"마운트 대상"| Run
-    Run --> Reload["저장할 때마다 다시 로드"]
+    Src["내 소스 코드"] -.->|"복사 대상"| Build
+    Run --> Change["변경 후 해당 이미지 다시 빌드"]
 ```
 
 | 단계 | 하는 일 |
 | --- | --- |
 | 개발 모드로 전환 | `config.env`에 `ENVIRONMENT=development`를 설정합니다. |
 | 준비 | sudo 비밀번호를 묻고, 없는 도구(Git, curl, Node.js, Docker, gomplate, ts-node)를 설치하고, 현재 브랜치에서 `git pull`을 실행하고, `config.example.env`의 새 설정을 `config.env`에 추가하고, 모든 `Dockerfile.tpl`로 `Dockerfile`을 만듭니다. |
-| 빌드 | 서비스마다 소스에서 이미지를 빌드합니다. 첫 빌드는 시간이 걸립니다. |
-| 실행 | 소스 코드를 마운트한 상태로 컨테이너를 시작합니다. |
-| 다시 로드 | App은 서버 파일이 바뀌면 API를 다시 시작하고, 대시보드를 편집하는 동안 다시 빌드합니다. |
+| 빌드 | 아직 이미지가 없는 서비스마다 소스에서 이미지를 빌드합니다. 첫 빌드는 시간이 걸립니다. |
+| 실행 | 컨테이너를 시작합니다. 각 컨테이너는 이미지를 빌드할 때 쓰인 코드를 실행합니다. |
+| 변경 후 | 저절로 다시 로드되는 것은 없습니다. [코드 작업하기](#코드-작업하기)에서 설명하는 대로 변경한 서비스의 이미지를 다시 빌드하세요. |
 
 저장소에 `ee/` 폴더가 있으면 App은 그곳에서 Enterprise Edition을 불러옵니다. 대신 Community Edition을 실행하려면 `config.env`에 `ONEUPTIME_EDITION=community`를 설정하세요.
 
@@ -71,9 +71,18 @@ App이 시작하면서 로그에 쓰는 가입 링크를 `Create the admin accou
 
 ## 코드 작업하기
 
-`packages/` 아래의 파일을 편집하고 저장하면 컨테이너가 변경 사항을 반영합니다.
+컨테이너는 이미지를 빌드할 때 쓰인 코드를 실행하므로, 파일을 저장하는 것만으로는 아직 아무것도 바뀌지 않습니다. 변경 사항이 속한 이미지를 다시 빌드하고 그 컨테이너를 새로 시작하세요:
 
-풀 리퀘스트를 열기 전에 컨테이너 밖, 즉 내 컴퓨터에서 변경 사항을 확인하세요. 이를 위한 의존성은 한 번만 설치하면 됩니다. 저장소 루트에서 `npm install`을 실행하고(ESLint와 마이그레이션 도구용), 이어서 `npm run install-modules`를 실행합니다. 이 명령은 모든 패키지의 `node_modules`를 지우고 다시 설치하므로 시간이 걸립니다.
+| 변경한 것 | 위치 | 명령 |
+| --- | --- | --- |
+| 서버 | `rust/`, `ee/Rust/` | `npm run build --services=app && npm run dev --services=app` |
+| 대시보드나 상태 페이지 | `packages/App/FeatureSet/`, `packages/Common/` | `npm run build --services=app && npm run dev --services=app` |
+| 이 문서 | `packages/App/FeatureSet/Docs/Content/` | `npm run build --services=app && npm run dev --services=app` |
+| 홈페이지 | `packages/Home/` | `npm run build --services=home && npm run dev --services=home` |
+
+다른 서비스는 `probe-1`처럼 `Scripts/Dev/docker-compose.dev.yml`에 있는 이름으로 지정하세요. 저장하는 즉시 변경 사항을 반영하는 것은 `test-server`뿐입니다. 그 소스 코드가 컨테이너에 마운트되어 있기 때문입니다.
+
+풀 리퀘스트를 열기 전에 컨테이너 밖, 즉 내 컴퓨터에서 변경 사항을 확인하세요. 이를 위한 의존성은 한 번만 설치하면 됩니다. 저장소 루트에서 `npm install`을 실행하고(ESLint용), 이어서 `npm run install-modules`를 실행합니다. 이 명령은 모든 패키지의 `node_modules`를 지우고 다시 설치하므로 시간이 걸립니다.
 
 :::steps
 ### 변경한 부분 컴파일하기
@@ -124,10 +133,12 @@ cargo build -p oneuptime
 
 ### 데이터베이스 마이그레이션
 
+저장소의 [Database migrations](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/Docs/migrations/README.md)에 마이그레이션을 작성하는 방법과, 바로 앞 릴리스가 계속 작동하는 데 필요한 것이 나와 있습니다. 요약하면 다음과 같습니다:
+
 | 데이터베이스 | 마이그레이션 추가 방법 |
 | --- | --- |
-| PostgreSQL | 모델을 변경한 뒤 마이그레이션을 직접 작성하지 말고 `npm run generate-postgres-migration`을 실행하세요. 새 파일을 `packages/Common/Server/Infrastructure/Postgres/SchemaMigrations/Index.ts`에 등록해야 합니다. 등록하기 전에는 실행되지 않습니다. `npm run check-postgres-schema-drift`는 아직 빠진 구문을 출력합니다. |
-| ClickHouse | 기존 마이그레이션을 따라 `packages/App/FeatureSet/Workers/DataMigrations`에 직접 작성합니다. |
+| PostgreSQL | `rust/`에서 `cargo run --bin oneuptime -- generate schema-unpack`을 실행하고, 명령이 써 낸 스키마를 변경합니다. `generate schema-pack`으로 다시 가져온 다음 `generate all`을 실행하며, 둘 다 같은 방법으로 실행합니다. 문을 `rust/crates/ou-db-pg/migrations/<timestamp>-<Name>.sql`에 작성하고, `rust/crates/ou-db-pg/src/release.rs`의 `rust_schema_migrations()`에 파일을 등록하세요. 등록하기 전에는 실행되지 않습니다. |
+| ClickHouse | 기존 항목을 따라 `rust/crates/ou-db-ch/src/schema.rs`의 `BUILTIN_CLICKHOUSE_MIGRATIONS`에 항목을 추가합니다. |
 
 ## 참고 자료
 
@@ -138,7 +149,8 @@ cargo build -p oneuptime
 | 작업 | 명령 |
 | --- | --- |
 | 스택 시작, 또는 `config.env` 변경 적용 | `npm run dev` |
-| 의존성 변경 후 이미지 다시 빌드 | `npm run build` 다음 `npm run dev` |
+| `app` 같은 한 서비스의 변경 사항 보기 | `npm run build --services=app && npm run dev --services=app` |
+| 의존성 변경 후 모든 이미지 다시 빌드 | `npm run build` 다음 `npm run dev` |
 | 이미지를 처음부터 다시 빌드 | `npm run force-build-dev` 다음 `npm run dev` |
 | 실행 중인 컨테이너 목록 보기 | `docker ps` |
 | 한 서비스의 로그 따라가기 | `docker logs -f oneuptime-app-1` |

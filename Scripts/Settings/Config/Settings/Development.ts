@@ -1,7 +1,6 @@
 import {
   SettingDefinition,
   SettingGroupDefinition,
-  SettingReader,
   SettingTemplatePart,
   SettingType,
 } from "../../../../packages/Common/Types/Configuration/Setting";
@@ -12,29 +11,6 @@ const DevelopmentSettings: SettingGroupDefinition = {
   // In config.cloud.example.env: a self-hosted server needs none of them (#12851).
   template: SettingTemplatePart.Cloud,
   settings: [
-    {
-      name: "DATABASE_MIGRATIONS_HOST",
-      type: SettingType.String,
-      readBy: [SettingReader.Scripts],
-      defaultValue: "localhost",
-      template: {
-        value: "localhost",
-        comment: [
-          "Where npm run generate-postgres-migration and npm run",
-          "check-postgres-schema-drift reach PostgreSQL from this machine. An empty",
-          "DATABASE_MIGRATIONS_PORT is DATABASE_PUBLISHED_PORT, where the stack",
-          "publishes it.",
-        ],
-      },
-    },
-    {
-      name: "DATABASE_MIGRATIONS_PORT",
-      type: SettingType.Integer,
-      readBy: [SettingReader.Scripts],
-      template: {
-        value: "",
-      },
-    },
     {
       name: "E2E_TEST_IS_USER_REGISTERED",
       type: SettingType.Boolean,

@@ -1,6 +1,6 @@
 # Lokal utvikling
 
-Kjør OneUptime fra kildekoden på din egen datamaskin for å jobbe med det. Utviklingsstakken bygger hver tjeneste fra din utsjekk, monterer kildekoden din i containerne og laster dem inn på nytt når du lagrer en fil.
+Kjør OneUptime fra kildekoden på din egen datamaskin for å jobbe med det. Utviklingsstakken bygger hver tjeneste fra din utsjekk. For å se en endring bygger du imaget til tjenesten den hører til, på nytt.
 
 Vil du heller kjøre en utgitt versjon, bruker du [Docker Compose](/docs/installation/docker-compose).
 
@@ -12,19 +12,19 @@ Vil du heller kjøre en utgitt versjon, bruker du [Docker Compose](/docs/install
 flowchart TB
     Dev["npm run dev"] --> Mode["Sett config.env til utvikling"]
     Mode --> Prep["Forbered verktøy og Dockerfiles"]
-    Prep --> Build["Bygg images fra kildekoden"]
+    Prep --> Build["Bygg images som mangler"]
     Build --> Run["Start containerne"]
-    Src["Kildekoden din"] -.->|"montert i"| Run
-    Run --> Reload["Last inn på nytt ved hver lagring"]
+    Src["Kildekoden din"] -.->|"kopiert inn i"| Build
+    Run --> Change["Etter en endring: bygg imaget på nytt"]
 ```
 
 | Fase | Hva som skjer |
 | --- | --- |
 | Bytt til utvikling | Setter `ENVIRONMENT=development` i `config.env`. |
 | Forbered | Ber om sudo-passordet ditt, installerer verktøy som mangler (Git, curl, Node.js, Docker, gomplate, ts-node), kjører `git pull` på den gjeldende branchen din, legger til nye innstillinger fra `config.example.env` i `config.env` og lager en `Dockerfile` av hver `Dockerfile.tpl`. |
-| Bygg | Bygger et image for hver tjeneste fra kildekoden. Det første bygget tar en stund. |
-| Kjør | Starter containerne med kildekoden din montert i dem. |
-| Last inn på nytt | Appen starter API-et sitt på nytt når en serverfil endres, og bygger dashbordene på nytt mens du redigerer dem. |
+| Bygg | Bygger et image fra kildekoden for hver tjeneste som ikke har et ennå. Det første bygget tar en stund. |
+| Kjør | Starter containerne. Hver av dem kjører koden imaget ble bygget av. |
+| Etter en endring | Ingenting lastes inn på nytt av seg selv: bygg imaget til tjenesten du endret, på nytt, slik [Jobb med koden](#jobb-med-koden) sier. |
 
 Når repositoriets mappe `ee/` finnes, laster Appen Enterprise Edition derfra. Sett `ONEUPTIME_EDITION=community` i `config.env` for å kjøre Community Edition i stedet.
 
@@ -71,9 +71,18 @@ Den ber om sudo-passordet ditt, bygger så images og starter containerne i bakgr
 
 ## Jobb med koden
 
-Rediger filene under `packages/` og lagre: Containerne fanger opp endringen.
+Containerne kjører koden imagene deres ble bygget av, så det å lagre en fil endrer ingenting ennå. Bygg imaget endringen din hører til, på nytt, og start containeren på nytt:
 
-Før du åpner en pull request, sjekker du endringen på datamaskinen din, utenfor containerne. Installer avhengighetene for det én gang: Kjør `npm install` i roten av repositoriet, for ESLint og migreringsverktøyene, og deretter `npm run install-modules`, som sletter og reinstallerer hver pakkes `node_modules` og tar en stund.
+| Du endret | I | Kommando |
+| --- | --- | --- |
+| Serveren | `rust/`, `ee/Rust/` | `npm run build --services=app && npm run dev --services=app` |
+| Et dashbord eller statussidene | `packages/App/FeatureSet/`, `packages/Common/` | `npm run build --services=app && npm run dev --services=app` |
+| Denne dokumentasjonen | `packages/App/FeatureSet/Docs/Content/` | `npm run build --services=app && npm run dev --services=app` |
+| Hjemmesiden | `packages/Home/` | `npm run build --services=home && npm run dev --services=home` |
+
+Kall enhver annen tjeneste det `Scripts/Dev/docker-compose.dev.yml` kaller den, for eksempel `probe-1`. Bare `test-server` tar til seg en endring når du lagrer den: kildekoden er montert i containeren.
+
+Før du åpner en pull request, sjekker du endringen på datamaskinen din, utenfor containerne. Installer avhengighetene for det én gang: Kjør `npm install` i roten av repositoriet, for ESLint, og deretter `npm run install-modules`, som sletter og reinstallerer hver pakkes `node_modules` og tar en stund.
 
 :::steps
 ### Kompiler det du har endret
@@ -124,10 +133,12 @@ cargo build -p oneuptime
 
 ### Databasemigreringer
 
+[Database migrations](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/Docs/migrations/README.md) i repositoriet sier hvordan du skriver en, og hva utgivelsen før den trenger for å fortsette å virke. Kort sagt:
+
 | Database | Slik legger du til en migrering |
 | --- | --- |
-| PostgreSQL | Endre modellen, og kjør så `npm run generate-postgres-migration` i stedet for å skrive migreringen for hånd. Registrer den nye filen i `packages/Common/Server/Infrastructure/Postgres/SchemaMigrations/Index.ts`: Den kjører ikke før den står der. `npm run check-postgres-schema-drift` skriver ut enhver setning som fortsatt mangler. |
-| ClickHouse | Skriv migreringen for hånd i `packages/App/FeatureSet/Workers/DataMigrations`, etter mønster av de eksisterende. |
+| PostgreSQL | Kjør `cargo run --bin oneuptime -- generate schema-unpack` i `rust/`, og endre skjemaet den skriver ut. Ta det inn igjen med `generate schema-pack`, og kjør deretter `generate all`, begge på samme måte. Skriv setningene i `rust/crates/ou-db-pg/migrations/<timestamp>-<Name>.sql`, og før opp filen i `rust_schema_migrations()` i `rust/crates/ou-db-pg/src/release.rs`: Den kjører ikke før den står der. |
+| ClickHouse | Legg til en oppføring i `BUILTIN_CLICKHOUSE_MIGRATIONS` i `rust/crates/ou-db-ch/src/schema.rs`, etter mønster av de eksisterende. |
 
 ## Referanse
 
@@ -138,7 +149,8 @@ Kjør disse fra roten av repositoriet.
 | Oppgave | Kommando |
 | --- | --- |
 | Start stakken, eller ta i bruk endringer i `config.env` | `npm run dev` |
-| Bygg images på nytt etter en endring i avhengigheter | `npm run build`, deretter `npm run dev` |
+| Se en endring i én tjeneste, for eksempel `app` | `npm run build --services=app && npm run dev --services=app` |
+| Bygg alle images på nytt etter en endring i avhengigheter | `npm run build`, deretter `npm run dev` |
 | Bygg images på nytt fra bunnen av | `npm run force-build-dev`, deretter `npm run dev` |
 | Vis containerne som kjører | `docker ps` |
 | Følg loggene til én tjeneste | `docker logs -f oneuptime-app-1` |

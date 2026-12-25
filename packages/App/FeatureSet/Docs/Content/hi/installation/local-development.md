@@ -1,6 +1,6 @@
 # स्थानीय विकास
 
-OneUptime पर काम करने के लिए उसे अपने कंप्यूटर पर सोर्स कोड से चलाएँ। डेवलपमेंट स्टैक आपके चेकआउट से हर सेवा बनाता है, आपका सोर्स कोड कंटेनरों में माउंट करता है और फ़ाइल सहेजते ही उन्हें फिर से लोड करता है।
+OneUptime पर काम करने के लिए उसे अपने कंप्यूटर पर सोर्स कोड से चलाएँ। डेवलपमेंट स्टैक आपके चेकआउट से हर सेवा बनाता है। कोई बदलाव देखने के लिए उस सेवा की इमेज फिर से बनाएँ जिसका वह बदलाव है।
 
 इसके बजाय कोई जारी किया गया संस्करण चलाने के लिए [Docker Compose](/docs/installation/docker-compose) का उपयोग करें।
 
@@ -12,19 +12,19 @@ OneUptime पर काम करने के लिए उसे अपने 
 flowchart TB
     Dev["npm run dev"] --> Mode["config.env को डेवलपमेंट पर बदलना"]
     Mode --> Prep["टूल और Dockerfile तैयार करना"]
-    Prep --> Build["सोर्स से इमेज बनाना"]
+    Prep --> Build["जो इमेज नहीं हैं उन्हें बनाना"]
     Build --> Run["कंटेनर शुरू करना"]
-    Src["आपका सोर्स कोड"] -.->|"माउंट होता है"| Run
-    Run --> Reload["हर बार सहेजने पर फिर से लोड"]
+    Src["आपका सोर्स कोड"] -.->|"कॉपी होता है"| Build
+    Run --> Change["बदलाव के बाद उसकी इमेज फिर से बनाना"]
 ```
 
 | चरण | क्या होता है |
 | --- | --- |
 | डेवलपमेंट पर बदलना | `config.env` में `ENVIRONMENT=development` सेट करता है। |
 | तैयारी | आपका sudo पासवर्ड माँगता है, जो टूल नहीं हैं उन्हें इंस्टॉल करता है (Git, curl, Node.js, Docker, gomplate, ts-node), आपकी मौजूदा ब्रांच पर `git pull` चलाता है, `config.example.env` की नई सेटिंग्स `config.env` में जोड़ता है और हर `Dockerfile.tpl` से एक `Dockerfile` बनाता है। |
-| बिल्ड | हर सेवा के लिए सोर्स से एक इमेज बनाता है। पहला बिल्ड कुछ समय लेता है। |
-| चलाना | आपके सोर्स कोड को माउंट करके कंटेनर शुरू करता है। |
-| फिर से लोड | सर्वर की कोई फ़ाइल बदलने पर App अपना API फिर से शुरू करता है और आपके संपादन के साथ डैशबोर्ड फिर से बनाता है। |
+| बिल्ड | जिस सेवा की अभी कोई इमेज नहीं है, उसके लिए सोर्स से एक बनाता है। पहला बिल्ड कुछ समय लेता है। |
+| चलाना | कंटेनर शुरू करता है। हर एक वही कोड चलाता है जिससे उसकी इमेज बनी थी। |
+| बदलाव के बाद | कुछ भी अपने आप फिर से लोड नहीं होता: जिस सेवा को आपने बदला है, उसकी इमेज फिर से बनाएँ, जैसा [कोड पर काम करें](#कोड-पर-काम-करें) बताता है। |
 
 जब रिपॉज़िटरी में `ee/` फ़ोल्डर होता है, तो App उससे Enterprise Edition लोड करता है। इसके बजाय Community Edition चलाने के लिए `config.env` में `ONEUPTIME_EDITION=community` सेट करें।
 
@@ -71,9 +71,18 @@ App शुरू होते समय अपने लॉग में जो 
 
 ## कोड पर काम करें
 
-`packages/` के अंदर की फ़ाइलें संपादित करें और सहेजें: कंटेनर बदलाव को ले लेते हैं।
+कंटेनर वही कोड चलाते हैं जिससे उनकी इमेज बनी थीं, इसलिए फ़ाइल सहेजने से अभी कुछ नहीं बदलता। जिस इमेज का आपका बदलाव है उसे फिर से बनाएँ और उसका कंटेनर नए सिरे से शुरू करें:
 
-पुल रिक्वेस्ट खोलने से पहले अपना बदलाव अपने कंप्यूटर पर, कंटेनरों के बाहर जाँचें। इसके लिए डिपेंडेंसी एक बार इंस्टॉल करें: रिपॉज़िटरी के रूट में `npm install` चलाएँ (ESLint और माइग्रेशन टूल के लिए), फिर `npm run install-modules` चलाएँ, जो हर पैकेज के `node_modules` हटाकर फिर से इंस्टॉल करता है और कुछ समय लेता है।
+| आपने बदला | कहाँ | कमांड |
+| --- | --- | --- |
+| सर्वर | `rust/`, `ee/Rust/` | `npm run build --services=app && npm run dev --services=app` |
+| कोई डैशबोर्ड या स्थिति पृष्ठ | `packages/App/FeatureSet/`, `packages/Common/` | `npm run build --services=app && npm run dev --services=app` |
+| यह दस्तावेज़ | `packages/App/FeatureSet/Docs/Content/` | `npm run build --services=app && npm run dev --services=app` |
+| होम पेज | `packages/Home/` | `npm run build --services=home && npm run dev --services=home` |
+
+किसी भी दूसरी सेवा को वही नाम दें जो `Scripts/Dev/docker-compose.dev.yml` में है, जैसे `probe-1`। सिर्फ़ `test-server` सहेजते ही बदलाव ले लेता है: उसका सोर्स कोड उसके कंटेनर में माउंट है।
+
+पुल रिक्वेस्ट खोलने से पहले अपना बदलाव अपने कंप्यूटर पर, कंटेनरों के बाहर जाँचें। इसके लिए डिपेंडेंसी एक बार इंस्टॉल करें: रिपॉज़िटरी के रूट में `npm install` चलाएँ (ESLint के लिए), फिर `npm run install-modules` चलाएँ, जो हर पैकेज के `node_modules` हटाकर फिर से इंस्टॉल करता है और कुछ समय लेता है।
 
 :::steps
 ### जो बदला उसे कंपाइल करें
@@ -124,10 +133,12 @@ cargo build -p oneuptime
 
 ### डेटाबेस माइग्रेशन
 
+रिपॉज़िटरी में [Database migrations](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/Docs/migrations/README.md) बताता है कि माइग्रेशन कैसे लिखें और उससे पहले की रिलीज़ को चलते रहने के लिए क्या चाहिए। संक्षेप में:
+
 | डेटाबेस | माइग्रेशन कैसे जोड़ें |
 | --- | --- |
-| PostgreSQL | मॉडल बदलें, फिर माइग्रेशन हाथ से लिखने के बजाय `npm run generate-postgres-migration` चलाएँ। नई फ़ाइल को `packages/Common/Server/Infrastructure/Postgres/SchemaMigrations/Index.ts` में रजिस्टर करें: वहाँ सूचीबद्ध होने तक यह नहीं चलती। `npm run check-postgres-schema-drift` अब भी गायब हर स्टेटमेंट दिखाता है। |
-| ClickHouse | मौजूदा माइग्रेशन की तरह `packages/App/FeatureSet/Workers/DataMigrations` में माइग्रेशन हाथ से लिखें। |
+| PostgreSQL | `rust/` में `cargo run --bin oneuptime -- generate schema-unpack` चलाएँ और जो स्कीमा वह लिखता है उसे बदलें। उसे `generate schema-pack` से वापस लें, फिर `generate all` चलाएँ, दोनों उसी तरह। स्टेटमेंट `rust/crates/ou-db-pg/migrations/<timestamp>-<Name>.sql` में लिखें, और फ़ाइल को `rust/crates/ou-db-pg/src/release.rs` के `rust_schema_migrations()` में सूचीबद्ध करें: वहाँ सूचीबद्ध होने तक यह नहीं चलता। |
+| ClickHouse | मौजूदा प्रविष्टियों की तरह `rust/crates/ou-db-ch/src/schema.rs` के `BUILTIN_CLICKHOUSE_MIGRATIONS` में एक प्रविष्टि जोड़ें। |
 
 ## संदर्भ
 
@@ -138,7 +149,8 @@ cargo build -p oneuptime
 | काम | कमांड |
 | --- | --- |
 | स्टैक शुरू करना, या `config.env` के बदलाव लागू करना | `npm run dev` |
-| डिपेंडेंसी बदलने के बाद इमेज फिर से बनाना | `npm run build`, फिर `npm run dev` |
+| किसी एक सेवा, जैसे `app`, का बदलाव देखना | `npm run build --services=app && npm run dev --services=app` |
+| डिपेंडेंसी बदलने के बाद हर इमेज फिर से बनाना | `npm run build`, फिर `npm run dev` |
 | इमेज शुरू से फिर से बनाना | `npm run force-build-dev`, फिर `npm run dev` |
 | चल रहे कंटेनरों की सूची देखना | `docker ps` |
 | किसी एक सेवा के लॉग देखते रहना | `docker logs -f oneuptime-app-1` |

@@ -1,6 +1,6 @@
 # Lokal utveckling
 
-Kör OneUptime från källkoden på din egen dator för att arbeta med det. Utvecklingsstacken bygger varje tjänst från din utcheckning, monterar din källkod i containrarna och laddar om dem när du sparar en fil.
+Kör OneUptime från källkoden på din egen dator för att arbeta med det. Utvecklingsstacken bygger varje tjänst från din utcheckning. För att se en ändring bygger du om imagen för den tjänst den hör till.
 
 Vill du i stället köra en publicerad version använder du [Docker Compose](/docs/installation/docker-compose).
 
@@ -12,19 +12,19 @@ Vill du i stället köra en publicerad version använder du [Docker Compose](/do
 flowchart TB
     Dev["npm run dev"] --> Mode["Ställ config.env på utveckling"]
     Mode --> Prep["Förbered verktyg och Dockerfiles"]
-    Prep --> Build["Bygg images från källkoden"]
+    Prep --> Build["Bygg de images som saknas"]
     Build --> Run["Starta containrarna"]
-    Src["Din källkod"] -.->|"monterad i"| Run
-    Run --> Reload["Ladda om vid varje sparning"]
+    Src["Din källkod"] -.->|"kopierad till"| Build
+    Run --> Change["Efter en ändring: bygg om dess image"]
 ```
 
 | Fas | Vad som händer |
 | --- | --- |
 | Byt till utveckling | Sätter `ENVIRONMENT=development` i `config.env`. |
 | Förbered | Frågar efter ditt sudo-lösenord, installerar verktyg som saknas (Git, curl, Node.js, Docker, gomplate, ts-node), kör `git pull` på din aktuella gren, lägger till nya inställningar från `config.example.env` i `config.env` och gör en `Dockerfile` av varje `Dockerfile.tpl`. |
-| Bygg | Bygger en image för varje tjänst från källkoden. Det första bygget tar en stund. |
-| Kör | Startar containrarna med din källkod monterad i dem. |
-| Ladda om | Appen startar om sitt API när en serverfil ändras och bygger om dashboards medan du redigerar dem. |
+| Bygg | Bygger en image från källkoden för varje tjänst som ännu inte har någon. Det första bygget tar en stund. |
+| Kör | Startar containrarna. Var och en kör den kod som dess image byggdes av. |
+| Efter en ändring | Inget laddas om av sig självt: bygg om imagen för tjänsten du ändrade, som [Arbeta med koden](#arbeta-med-koden) säger. |
 
 När repositoryts mapp `ee/` finns läser Appen in Enterprise Edition därifrån. Sätt `ONEUPTIME_EDITION=community` i `config.env` för att i stället köra Community Edition.
 
@@ -71,9 +71,18 @@ Den frågar efter ditt sudo-lösenord, bygger sedan images och startar containra
 
 ## Arbeta med koden
 
-Redigera filerna under `packages/` och spara: containrarna tar upp ändringen.
+Containrarna kör den kod som deras images byggdes av, så att spara en fil ändrar ännu ingenting. Bygg om den image som din ändring hör till och starta dess container på nytt:
 
-Kontrollera din ändring på din dator, utanför containrarna, innan du öppnar en pull request. Installera beroendena för det en gång: kör `npm install` i repositoryts rot, för ESLint och migreringsverktygen, och sedan `npm run install-modules`, som tar bort och installerar om varje pakets `node_modules` och tar en stund.
+| Du ändrade | I | Kommando |
+| --- | --- | --- |
+| Servern | `rust/`, `ee/Rust/` | `npm run build --services=app && npm run dev --services=app` |
+| En dashboard eller statussidorna | `packages/App/FeatureSet/`, `packages/Common/` | `npm run build --services=app && npm run dev --services=app` |
+| Den här dokumentationen | `packages/App/FeatureSet/Docs/Content/` | `npm run build --services=app && npm run dev --services=app` |
+| Hemsidan | `packages/Home/` | `npm run build --services=home && npm run dev --services=home` |
+
+Kalla varje annan tjänst det som `Scripts/Dev/docker-compose.dev.yml` kallar den, till exempel `probe-1`. Bara `test-server` tar till sig en ändring när du sparar den: dess källkod är monterad i dess container.
+
+Kontrollera din ändring på din dator, utanför containrarna, innan du öppnar en pull request. Installera beroendena för det en gång: kör `npm install` i repositoryts rot, för ESLint, och sedan `npm run install-modules`, som tar bort och installerar om varje pakets `node_modules` och tar en stund.
 
 :::steps
 ### Kompilera det du har ändrat
@@ -124,10 +133,12 @@ cargo build -p oneuptime
 
 ### Databasmigreringar
 
+[Database migrations](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/Docs/migrations/README.md) i repositoryt säger hur du skriver en, och vad versionen före den behöver för att fortsätta fungera. Kortfattat:
+
 | Databas | Så lägger du till en migrering |
 | --- | --- |
-| PostgreSQL | Ändra modellen och kör sedan `npm run generate-postgres-migration` i stället för att skriva migreringen för hand. Registrera den nya filen i `packages/Common/Server/Infrastructure/Postgres/SchemaMigrations/Index.ts`: den körs inte förrän den står där. `npm run check-postgres-schema-drift` skriver ut varje sats som fortfarande saknas. |
-| ClickHouse | Skriv migreringen för hand i `packages/App/FeatureSet/Workers/DataMigrations`, efter mönster av de befintliga. |
+| PostgreSQL | Kör `cargo run --bin oneuptime -- generate schema-unpack` i `rust/`, och ändra schemat som den skriver ut. Ta in det igen med `generate schema-pack`, och kör sedan `generate all`, båda på samma sätt. Skriv satserna i `rust/crates/ou-db-pg/migrations/<timestamp>-<Name>.sql`, och ta upp filen i `rust_schema_migrations()` i `rust/crates/ou-db-pg/src/release.rs`: den körs inte förrän den står där. |
+| ClickHouse | Lägg till en post i `BUILTIN_CLICKHOUSE_MIGRATIONS` i `rust/crates/ou-db-ch/src/schema.rs`, efter mönster av de befintliga. |
 
 ## Referens
 
@@ -138,7 +149,8 @@ Kör dem från repositoryts rot.
 | Uppgift | Kommando |
 | --- | --- |
 | Starta stacken, eller tillämpa ändringar i `config.env` | `npm run dev` |
-| Bygg om images efter en ändring av beroenden | `npm run build`, sedan `npm run dev` |
+| Se en ändring av en tjänst, till exempel `app` | `npm run build --services=app && npm run dev --services=app` |
+| Bygg om alla images efter en ändring av beroenden | `npm run build`, sedan `npm run dev` |
 | Bygg om images från grunden | `npm run force-build-dev`, sedan `npm run dev` |
 | Lista containrarna som körs | `docker ps` |
 | Följ loggarna för en tjänst | `docker logs -f oneuptime-app-1` |
