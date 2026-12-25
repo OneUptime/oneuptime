@@ -3041,6 +3041,46 @@ async fn loki_pipeline_stages_all_metric_fns_and_error_branches(
 }
 
 #[tokio::test]
+async fn what_a_loki_query_makes_of_its_lines_has_a_limit() -> Result<(), Box<dyn std::error::Error>>
+{
+    let row = |second: u64| {
+        json!({
+            "timeUnixNano": ((1_699_999_980 + second) * 1_000_000_000).to_string(),
+            "body": "a line",
+            "severityText": "ERROR",
+            "primaryEntityId": "svc-1",
+            "attributes": { "env": "prod", "path": "x".repeat(1_000_000) }
+        })
+    };
+    let rows = ndjson(&[row(20), row(21), row(22), row(23)]);
+    let mock = MockClickHouse::start(move |_| (200, rows.clone())).await?;
+    let router = mock.router()?;
+    let asked = |copies: usize, query: &str| {
+        let line = "{{.path}}".repeat(copies);
+        let query = query.replace(
+            "LINES",
+            &format!(r#"{{env="prod"}} | line_format "{line}""#),
+        );
+        format!(
+            "/loki/loki/api/v1/query_range?query={}&start=1699999980&end=1700000040&step=30s",
+            url_encoded(&query)
+        )
+    };
+    for query in ["LINES", "count_over_time(LINES [5m])"] {
+        for (copies, answered) in [(2, StatusCode::OK), (80, StatusCode::BAD_REQUEST)] {
+            let uri = asked(copies, query);
+            let (status, said) = send_raw(&router, Method::GET, &uri, &owner_headers(), "").await?;
+            assert_eq!(status, answered, "{query} with {copies}: {said:.200}");
+            if answered == StatusCode::BAD_REQUEST {
+                let expected = "This query makes more than 256 MB of text out of its log lines.";
+                assert!(said.starts_with(expected), "{said:.200}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn prom_http_multi_params_label_values_and_error_branches(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mock = MockClickHouse::start(|raw| {

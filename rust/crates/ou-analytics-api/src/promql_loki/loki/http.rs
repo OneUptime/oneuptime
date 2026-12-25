@@ -13,7 +13,7 @@ use super::labels::{
     matches_all_labels, row_severity_number, DETECTED_LEVEL_SQL, LOGQL_DETECTED_LEVEL_LABEL,
 };
 use super::parser::{parse_logql_ast, LogQLAst, RichLogSelector};
-use super::pipeline::run_rich_pipeline;
+use super::pipeline::{room_for_lines, run_rich_pipeline, series_of, too_much_of_lines};
 use super::source::{LogRange, LogSource, LOG_COLUMNS};
 
 const ONE_HOUR_NS: i128 = 3_600_000_000_000;
@@ -154,6 +154,7 @@ async fn run_loki_log_streams(req: &LokiStreamQuery<'_>) -> Result<Response, Pro
     ));
     let mut rows = source.rows(&stmt).await?;
 
+    let room = room_for_lines();
     let mut streams: LogStreamMap = BTreeMap::new();
     let mut kept = 0usize;
     while kept < limit {
@@ -181,16 +182,12 @@ async fn run_loki_log_streams(req: &LokiStreamQuery<'_>) -> Result<Response, Pro
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        let Some((final_body, final_labels)) =
-            run_rich_pipeline(&selector.stages, body, stream_labels)
-        else {
+        let made = run_rich_pipeline(&selector.stages, body, stream_labels, &room);
+        let Some((final_body, final_labels)) = made.map_err(too_much_of_lines)? else {
             continue;
         };
-        let sig = labels_signature(&final_labels);
-        streams
-            .entry(sig)
-            .or_insert_with(|| (final_labels, Vec::new()))
-            .1
+        series_of(&mut streams, final_labels, &room)
+            .map_err(too_much_of_lines)?
             .push([ts_ns, final_body]);
         kept += 1;
     }

@@ -10,7 +10,7 @@ mod windows;
 
 pub use labels::{detect_logql_level, label_name_of_attribute, to_logql_label_name};
 pub use parser::{parse_logql, LogMetricFn, LogPipeline, LogQLExpr};
-pub use pipeline::{apply_log_pipeline_stages, LineFilterOp, LogLineFilter, LogPipelineStage};
+pub use pipeline::{LineFilterOp, LogLineFilter, LogPipelineStage};
 pub use source::build_logql_where_sql;
 
 pub(super) use http::{
@@ -26,8 +26,11 @@ mod tests {
     use crate::promql_loki::loki::labels::logql_labels_of;
     use crate::promql_loki::loki::parser::{parse_logql_ast, LogQLAst};
     use crate::promql_loki::loki::pipeline::{
-        parse_logql_bytes, parse_logql_duration_secs, run_log_unwrap, run_rich_pipeline,
+        parse_logql_bytes, parse_logql_duration_secs, room_for_lines, run_log_unwrap,
+        run_rich_pipeline, series_of,
     };
+    use crate::promql_loki::LabelMap;
+    use ou_config::TextRoom;
     use serde_json::json;
     use std::collections::BTreeMap;
 
@@ -89,6 +92,90 @@ mod tests {
     }
 
     #[test]
+    fn all_lines_of_a_query_share_the_room_for_what_is_made_of_them(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let name = "a".repeat(10_000);
+        let nested = json!({ name: { "x": 1, "y": 2, "z": "of three" } }).to_string();
+        for (stages, line) in [
+            (r#"| line_format "{{.path}}{{.path}}{{.path}}""#, "a line"),
+            ("| json", nested.as_str()),
+            ("| logfmt", "level=info ".repeat(3_000).as_str()),
+        ] {
+            let LogQLAst::Logs(sel) = parse_logql_ast(&format!(r#"{{env="prod"}} {stages}"#))?
+            else {
+                return Err("expected Logs".into());
+            };
+            let labels = BTreeMap::from([("path".to_string(), "p".repeat(10_000))]);
+            let room = TextRoom::of_megabytes(1);
+            let made = |room| {
+                run_rich_pipeline(&sel.stages, line.to_string(), labels.clone(), room)
+                    .map(|line| line.is_some())
+            };
+            // Each line makes some 30,000 bytes.
+            for _ in 0..20 {
+                assert_eq!(made(&room), Ok(true), "{stages}");
+            }
+            assert!((0..30).any(|_| made(&room).is_err()), "{stages}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_labels_a_query_keeps_share_the_room_of_its_lines() {
+        let labels = |series: usize| -> LabelMap {
+            let label = |n| (format!("label{n}"), series.to_string());
+            (0..100).map(label).collect()
+        };
+        let room = TextRoom::of_megabytes(1);
+        let mut kept: BTreeMap<String, (LabelMap, Vec<usize>)> = BTreeMap::new();
+        let mut keep = |series: usize| {
+            series_of(&mut kept, labels(series), &room).map(|logs| logs.push(series))
+        };
+        // The labels of each are some 20,000 bytes in memory. One more log of a series that is
+        // kept takes none.
+        for series in (0..40).chain([7; 100]) {
+            assert_eq!(keep(series), Ok(()), "{series}");
+        }
+        assert!((40..80).any(|series| keep(series).is_err()));
+        let of_seven = kept.values().find(|(kept, _)| *kept == labels(7));
+        assert_eq!(of_seven.map(|(_, logs)| logs.len()), Some(101));
+    }
+
+    #[test]
+    fn a_line_whose_values_do_not_fit_into_memory_is_not_read(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let objects = vec![r#"{"a":1}"#; 400_000].join(",");
+        for (parser, error, line) in [
+            (
+                "json",
+                "JSONParserErr",
+                format!(r#"{{"list":[{objects}]}}"#),
+            ),
+            ("logfmt", "LogfmtParserErr", "a=1 ".repeat(1_600_000)),
+        ] {
+            let LogQLAst::Logs(sel) = parse_logql_ast(&format!(r#"{{env="prod"}} | {parser}"#))?
+            else {
+                return Err("expected Logs".into());
+            };
+            let made = run_rich_pipeline(&sel.stages, line, LabelMap::new(), &room_for_lines())?;
+            let (_, labels) = made.ok_or("the line is left out")?;
+            let expected = [
+                ("__error__", error),
+                (
+                    "__error_details__",
+                    "the values of the line would take over 256 MB of memory",
+                ),
+            ];
+            let labels: Vec<(&str, &str)> = labels
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_str()))
+                .collect();
+            assert_eq!(labels, expected);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn full_logql_parser_and_pipeline_stages_match_node() -> Result<(), Box<dyn std::error::Error>>
     {
         // Duration & bytes parsers
@@ -126,8 +213,8 @@ mod tests {
         };
         let line = "\x1b[31m{\"msg\":\"fatal crash\",\"duration\":\"1.2s\",\"size\":\"2KiB\",\"status\":503,\"extra\":\"x\"}\x1b[0m".to_string();
         let base = BTreeMap::from([("service_name".to_string(), "api".to_string())]);
-        let (out_line, out_labels) =
-            run_rich_pipeline(&sel.stages, line, base).ok_or("expected line to match pipeline")?;
+        let (out_line, out_labels) = run_rich_pipeline(&sel.stages, line, base, &room_for_lines())?
+            .ok_or("expected line to match pipeline")?;
         assert!(!out_line.contains('\x1b'));
         assert!(!out_labels.contains_key("extra"));
         assert_eq!(out_labels.get("status").map(String::as_str), Some("503"));
