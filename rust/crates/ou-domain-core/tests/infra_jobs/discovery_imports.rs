@@ -5,7 +5,11 @@
 
 use crate::support::{deps, keyless, run_job, AnyError, TestResult};
 use ou_config::EnvSource;
-use ou_db_pg::{InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_db_pg::{
+    find_table, CreateBy, InteractionProps, PgHookRegistry, PgRow, PgService, PgServiceConfig,
+    SqlxPgExecutor, UpdateBy,
+};
+use ou_domain_core::hooks::{register_model_hooks_with_deps, CoreHookDeps};
 use ou_domain_core::infra_jobs::discovery_imports::SWEEP_DISCOVERY_IMPORTS;
 use ou_domain_core::network_alert_policy_engine::MonitorPlanCheck;
 use ou_domain_core::network_controller_device_add::{PersonProps, PgPersonProps};
@@ -28,6 +32,7 @@ use uuid::Uuid;
 fn service(pool: &PgPool) -> Result<PgService, AnyError> {
     let mut hooks = PgHookRegistry::new();
     ou_model_hooks::register_model_hooks(&mut hooks, &ModelHookDeps::new())?;
+    register_model_hooks_with_deps(&mut hooks, CoreHookDeps::default())?;
     ou_domain_core::network_parity::register_network_hooks(&mut hooks)?;
     Ok(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
@@ -224,6 +229,14 @@ impl Fleet {
             .await?)
     }
 
+    /// What came of an import, asked for and run.
+    async fn imported(&self, body: &Map<String, Value>) -> Result<Value, AnyError> {
+        let asked = self.asker().import_scan(body).await;
+        let id = asked.map_err(|err| err.message().to_string())?;
+        self.run().await?;
+        self.view(id).await
+    }
+
     async fn import(&self, id: Uuid) -> Result<ImportRow, AnyError> {
         Ok(store::read_import(&self.pool, id, true)
             .await?
@@ -383,6 +396,59 @@ async fn an_import_makes_each_hosts_device_and_monitor_as_the_person_who_asked()
         ),
         (3, 3)
     );
+    Ok(())
+}
+
+/// A monitor that somebody made for one device and then gave another's address is the other's
+/// (#17192): an import gives the first a monitor of its own, and the second no other.
+#[tokio::test]
+async fn an_import_finds_the_monitor_that_was_given_a_devices_address() -> TestResult {
+    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let fleet = fleet(&db, &pool).await?;
+    let hosts = ["10.0.0.1", "10.0.0.2"];
+    let mut devices = fleet.body(&hosts)?;
+    devices.insert("settings".to_string(), json!({ "alerting": "None" }));
+    fleet.imported(&devices).await?;
+
+    let monitors = find_table("Monitor").ok_or("there is a table of monitors")?;
+    let pings = |address: &str| {
+        json!({ "_type": "MonitorSteps", "value": { "monitorStepsInstanceArray": [
+            { "_type": "MonitorStep", "value": {
+                "id": "s1",
+                "monitorDestination": { "_type": "IP", "value": address },
+                "monitorCriteria": { "_type": "MonitorCriteria", "value": { "monitorCriteriaInstanceArray": [] } }
+            } }
+        ] } })
+    };
+    let monitor = [
+        ("projectId", json!(fleet.project)),
+        ("name", json!("Core switch")),
+        ("monitorType", json!("Ping")),
+        ("monitorSteps", pings(hosts[0])),
+    ];
+    let monitor = PgRow::from_iter(monitor.map(|(column, value)| (column.to_string(), value)));
+    let mut create = CreateBy::new(monitor, InteractionProps::root());
+    create
+        .misc_data_props
+        .insert("probes".to_string(), json!([fleet.probe]));
+    let made = fleet.service.create_with(monitors, create).await?.record;
+    let id = made
+        .get("_id")
+        .and_then(Value::as_str)
+        .ok_or("it has an id")?;
+    let steps = PgRow::from_iter([("monitorSteps".to_string(), pings(hosts[1]))]);
+    let edit = UpdateBy::by_id(id.parse()?, steps, InteractionProps::root());
+    assert_eq!(fleet.service.update_by(monitors, edit).await?, 1);
+
+    let view = fleet.imported(&fleet.body(&hosts)?).await?;
+    assert_eq!(
+        outcomes(&view),
+        [
+            outcome("core-1", "AlreadyAdded", "Created"),
+            outcome("core-1 (10.0.0.2)", "AlreadyAdded", "AlreadyThere"),
+        ]
+    );
+    assert_eq!(fleet.count("Monitor").await?, 2);
     Ok(())
 }
 
