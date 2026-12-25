@@ -23,7 +23,7 @@ use crate::escalation::direct_page::{
     has_direct_page_waited_for_acknowledgement, DIRECT_PAGE_STATUSES_STILL_OUT,
 };
 use crate::escalation::{
-    EscalationEngine, LevelWait, OnCallDutyPolicyStatus, PAGING_LEVEL_MESSAGE_START,
+    EscalationEngine, LevelWait, OnCallDutyPolicyStatus, RunPlace, PAGING_LEVEL_MESSAGE_START,
     RUN_WENT_THROUGH_EVERY_RULE_MESSAGE,
 };
 use crate::paging_feed::run_text::{
@@ -758,7 +758,7 @@ async fn advance_waiting_or_scheduled_run(
     } else {
         // Atomically claim Scheduled -> Executing, then advance first level immediately.
         match promote_scheduled_to_executing(deps.pool, run.id).await {
-            Ok(true) => {
+            Ok(Some(taken_at)) => {
                 deps.oncall_store
                     .tell_run_feed(run_id_str, RunFeedNews::ScheduledRunStarted)
                     .await;
@@ -778,14 +778,14 @@ async fn advance_waiting_or_scheduled_run(
                             .await
                     } else {
                         engine
-                            .advance_execution_with_cache(run_id_str, None, true, Some(deps.cache))
+                            .start_first_level(run_id_str, &taken_at, Some(deps.cache))
                             .await
                     }
                 })
                 .await
             }
             // Somebody else pages it, and keeps its markers.
-            Ok(false) => {
+            Ok(None) => {
                 summary.skipped += 1;
                 return;
             }
@@ -1503,21 +1503,26 @@ async fn settle_run_in_pg(
     Ok(res.rows_affected() > 0)
 }
 
-/// Takes a run that is to start. One that waited keeps when it began to page, and one that never
-/// did has no such moment.
-async fn promote_scheduled_to_executing(pool: &PgPool, run_id: Uuid) -> Result<bool, DomainError> {
-    let res = sqlx::query(
+/// Takes a run that is to start, and answers where that leaves it; none when somebody else has
+/// taken it. One that waited keeps when it began to page, and one that never did has no such
+/// moment.
+async fn promote_scheduled_to_executing(
+    pool: &PgPool,
+    run_id: Uuid,
+) -> Result<Option<RunPlace>, DomainError> {
+    let taken = sqlx::query_as(
         r#"UPDATE "OnCallDutyPolicyExecutionLog"
            SET "status" = 'Executing',
                "pagingStartsAt" = CASE WHEN "pagingStartedEarlyReason" IS NOT NULL
                                        THEN "pagingStartsAt" END,
                "version" = "version" + 1,
                "updatedAt" = now()
-           WHERE "_id" = $1 AND "status" = 'Scheduled' AND "deletedAt" IS NULL"#,
+           WHERE "_id" = $1 AND "status" = 'Scheduled' AND "deletedAt" IS NULL
+           RETURNING "lastExecutedEscalationRuleId", "lastEscalationRuleExecutedAt""#,
     )
     .bind(run_id)
-    .execute(pool)
+    .fetch_optional(pool)
     .await
     .map_err(pg_err("execute_pending_runs"))?;
-    Ok(res.rows_affected() > 0)
+    Ok(taken.map(RunPlace::taken))
 }

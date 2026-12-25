@@ -250,7 +250,7 @@ impl EscalationEngine {
                     due_at: now,
                     schedule: SendSchedule::Escalation,
                 },
-                self.advance_execution(&log.id, picked, true),
+                self.advance_from(&log, picked),
             )
             .await?;
             let after_log = self.oncall_store.get_execution_log(&log.id).await?;
