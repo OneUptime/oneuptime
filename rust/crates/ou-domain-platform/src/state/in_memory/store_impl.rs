@@ -643,23 +643,45 @@ impl PlatformStore for InMemoryPlatformStore {
         Ok(None)
     }
 
-    async fn list_form_follow_ups(&self, form_id: &str) -> StoreResult<Vec<FormFollowUpDetail>> {
-        let follow_ups = self.follow_ups.read();
-        let tokens = self.follower_tokens.read();
+    async fn list_requests_of_visitor(
+        &self,
+        form_id: &str,
+        email: &str,
+        all: bool,
+    ) -> StoreResult<Vec<VisitorRequest>> {
         let created_map = self.follow_up_created_at.read();
-        let mut out: Vec<FormFollowUpDetail> = follow_ups
-            .values()
-            .filter(|rec| rec.form_id.eq_ignore_ascii_case(form_id))
-            .map(|rec| {
-                let created_at = created_map
-                    .get(&(rec.record_type.clone(), rec.record_id.clone()))
-                    .copied()
-                    .unwrap_or_else(Utc::now);
-                in_memory_follow_up_detail(rec, &tokens, created_at)
-            })
-            .collect();
-        out.sort_by_key(|a| std::cmp::Reverse(a.created_at));
-        Ok(out)
+        let mut listed = Vec::new();
+        for rec in self.follow_ups.read().values() {
+            let is_following = rec
+                .followers
+                .values()
+                .any(|follower| follower.eq_ignore_ascii_case(email));
+            if !rec.form_id.eq_ignore_ascii_case(form_id) || !(all || is_following) {
+                continue;
+            }
+            let created_at = created_map
+                .get(&(rec.record_type.clone(), rec.record_id.clone()))
+                .copied()
+                .unwrap_or_else(Utc::now);
+            let last_message_at = rec
+                .replies
+                .last()
+                .and_then(|reply| reply.get("createdAt").and_then(Value::as_str))
+                .and_then(|at| at.parse().ok());
+            listed.push(VisitorRequest {
+                submission_id: rec.record_id.clone(),
+                record_type: rec.record_type.clone(),
+                record_id: rec.record_id.clone(),
+                title: None,
+                answers: rec.answers.clone(),
+                created_at,
+                last_activity_at: last_message_at.unwrap_or(created_at),
+                is_following,
+            });
+        }
+        listed.sort_by_key(|request| std::cmp::Reverse(request.created_at));
+        listed.truncate(usize::from(VisitorRequest::LISTED));
+        Ok(listed)
     }
 
     async fn get_form_security_settings(&self, form_id: &str) -> StoreResult<FormSecuritySettings> {

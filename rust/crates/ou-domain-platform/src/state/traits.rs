@@ -460,8 +460,14 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
         form_id: &str,
         follower_id: &str,
     ) -> StoreResult<Option<(FormFollowUpDetail, FormFollowerRecord)>>;
-    /// Lists all follow-up submissions for `form_id`.
-    async fn list_form_follow_ups(&self, form_id: &str) -> StoreResult<Vec<FormFollowUpDetail>>;
+    /// The newest 100 requests sent through `form_id` that the visitor signed in with `email`
+    /// may see: of those they follow, or of everybody's where `all`.
+    async fn list_requests_of_visitor(
+        &self,
+        form_id: &str,
+        email: &str,
+        all: bool,
+    ) -> StoreResult<Vec<VisitorRequest>>;
     /// Reads form sign-in & follow-up security flags.
     async fn get_form_security_settings(&self, form_id: &str) -> StoreResult<FormSecuritySettings>;
     /// Looks up a live, non-revoked, non-expired, non-login-code form private-user

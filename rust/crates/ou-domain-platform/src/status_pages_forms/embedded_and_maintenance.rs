@@ -12,6 +12,7 @@ use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use chrono::{DateTime, Utc};
 use ou_base_api::extract_cookie_value;
 use ou_crypto::{timing_safe_equal, verify_hs256_jwt};
 use ou_security::{FormRateLimit, FormRateLimitBucket, RateLimitDecision, SameOriginRequest};
@@ -55,7 +56,7 @@ pub(super) async fn status_page_list_forms(
     let reader = signed_in_status_page_reader(&state, &headers, &page.id).await?;
     let reader = parse_follow_up_email(reader.as_deref());
     let mut forms = Vec::new();
-    let mut requests: Vec<(String, Value)> = Vec::new();
+    let mut requests: Vec<(DateTime<Utc>, Value)> = Vec::new();
     let mut includes_shared_requests = false;
     for form_id in &page.embedded_form_ids {
         let Some(form) = state.store.get_form(form_id).await? else {
@@ -100,7 +101,7 @@ pub(super) async fn status_page_list_forms(
             }
         }
     }
-    requests.sort_by(|a, b| b.0.cmp(&a.0));
+    requests.sort_by_key(|request| std::cmp::Reverse(request.0));
     let requests: Vec<Value> = requests.into_iter().map(|(_, request)| request).collect();
     let mut answer = Map::from_iter([
         ("forms".to_string(), Value::Array(forms)),
