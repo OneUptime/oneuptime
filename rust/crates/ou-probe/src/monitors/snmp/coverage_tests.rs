@@ -1,5 +1,4 @@
 use super::*;
-use crate::wire::SnmpInterface;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::Arc;
@@ -14,33 +13,8 @@ fn mk_vb(oid: &str, value: SnmpValue) -> SnmpVarbind {
     }
 }
 
-fn mk_iface(idx: u32, name: &str, up: bool, if_type: Option<u32>) -> SnmpInterface {
-    SnmpInterface {
-        interface_index: idx,
-        name: name.to_string(),
-        alias: None,
-        is_operationally_up: up,
-        is_administratively_up: true,
-        mac_address: None,
-        interface_type: if_type,
-        speed_in_bits_per_second: None,
-        in_octets: None,
-        out_octets: None,
-        in_errors: None,
-        out_errors: None,
-        in_discards: None,
-        out_discards: None,
-        fibre_channel: None,
-    }
-}
-
-// ---------------------------------------------------------------------------
-// 1. Chassis ENTITY-MIB, Fibre Channel (Cisco + Brocade/FCMGMT), Optical DOM
-// ---------------------------------------------------------------------------
-
 #[test]
-fn snmp_inventory_parsers_cover_chassis_fc_juniper_cisco_and_rfc_dom() -> TestResult {
-    // Chassis entity info (class=3 chassis + fallback)
+fn a_chassis_says_who_made_it() -> TestResult {
     let ent_vbs = vec![
         mk_vb(
             "1.3.6.1.2.1.47.1.1.1.1.2.1",
@@ -72,341 +46,11 @@ fn snmp_inventory_parsers_cover_chassis_fc_juniper_cisco_and_rfc_dom() -> TestRe
         SnmpValue::OctetString(b"Arista".to_vec())
     ),])
     .is_some());
-
-    // Cisco Fibre Channel ports (all port types 1..11, down reason, all 10 counters incl. 64-bit HC .43 > 32-bit .28)
-    let ifaces = vec![
-        mk_iface(10, "fc1/1", false, Some(FIBRE_CHANNEL_IF_TYPE)),
-        mk_iface(11, "fc1/2", true, Some(FIBRE_CHANNEL_IF_TYPE)),
-        mk_iface(20, "FC port 3/15", false, Some(FIBRE_CHANNEL_IF_TYPE)),
-        mk_iface(21, "port-named", false, Some(FIBRE_CHANNEL_IF_TYPE)),
-        mk_iface(22, "fc22", true, Some(FIBRE_CHANNEL_IF_TYPE)),
-    ];
-    let mut cisco_vbs = vec![
-        mk_vb("1.3.6.1.4.1.9.9.289.1.1.2.1.3.10", SnmpValue::Integer(2)),
-        mk_vb(
-            "1.3.6.1.4.1.9.9.289.1.1.2.1.8.10",
-            SnmpValue::OctetString(b"SFP not present".to_vec()),
-        ),
-        mk_vb("1.3.6.1.4.1.9.9.289.1.2.1.1.1.10", SnmpValue::Counter32(3)),
-        mk_vb("1.3.6.1.4.1.9.9.289.1.2.1.1.2.10", SnmpValue::Counter32(4)),
-        mk_vb("1.3.6.1.4.1.9.9.289.1.2.1.1.3.10", SnmpValue::Counter32(5)),
-        mk_vb("1.3.6.1.4.1.9.9.289.1.2.1.1.5.10", SnmpValue::Counter32(6)),
-        mk_vb("1.3.6.1.4.1.9.9.289.1.2.1.1.6.10", SnmpValue::Counter32(7)),
-        mk_vb("1.3.6.1.4.1.9.9.289.1.2.1.1.26.10", SnmpValue::Counter32(8)),
-        mk_vb("1.3.6.1.4.1.9.9.289.1.2.1.1.28.10", SnmpValue::Counter32(9)),
-        mk_vb(
-            "1.3.6.1.4.1.9.9.289.1.2.1.1.43.10",
-            SnmpValue::Counter64(999),
-        ),
-        mk_vb(
-            "1.3.6.1.4.1.9.9.289.1.2.1.1.35.10",
-            SnmpValue::Counter32(10),
-        ),
-        mk_vb(
-            "1.3.6.1.4.1.9.9.289.1.2.1.1.37.10",
-            SnmpValue::OctetString(vec![0x00, 0x0b]),
-        ),
-    ];
-    for (idx, pt) in [1, 3, 4, 5, 6, 7, 9, 10, 11].into_iter().enumerate() {
-        cisco_vbs.push(mk_vb(
-            &format!("1.3.6.1.4.1.9.9.289.1.1.2.1.3.{}", 100 + idx),
-            SnmpValue::Integer(pt),
-        ));
-    }
-    let cisco_parsed = parse_cisco_fibre_channel_ports(&cisco_vbs, &ifaces);
-    let p10 = cisco_parsed.get(&10).ok_or("missing port 10")?;
-    assert_eq!(p10.port_type.as_deref(), Some("F"));
-    assert_eq!(p10.down_reason.as_deref(), Some("SFP not present"));
-    assert_eq!(
-        p10.counters.as_ref().and_then(|c| c.get("bbCreditZero")),
-        Some(&999)
-    );
-    assert_eq!(
-        p10.counters.as_ref().and_then(|c| c.get("creditLoss")),
-        Some(&11)
-    );
-
-    // Brocade SW-MIB + FCMGMT-MIB (specifier match, name match, ifIndex fallback, all brcd_type & phy_state & op_status!)
-    let mut sw_vbs = vec![
-        mk_vb("1.3.6.1.4.1.1588.2.1.1.1.6.2.1.3.1", SnmpValue::Integer(4)), // No light
-        mk_vb("1.3.6.1.4.1.1588.2.1.1.1.6.2.1.4.1", SnmpValue::Integer(2)), // Offline
-        mk_vb(
-            "1.3.6.1.4.1.1588.2.1.1.1.6.2.1.20.1",
-            SnmpValue::Counter32(10),
-        ),
-        mk_vb(
-            "1.3.6.1.4.1.1588.2.1.1.1.6.2.1.22.1",
-            SnmpValue::Counter32(11),
-        ),
-        mk_vb(
-            "1.3.6.1.4.1.1588.2.1.1.1.6.2.1.26.1",
-            SnmpValue::Counter32(12),
-        ),
-        mk_vb(
-            "1.3.6.1.4.1.1588.2.1.1.1.6.2.1.28.1",
-            SnmpValue::Counter32(13),
-        ),
-        mk_vb(
-            "1.3.6.1.4.1.1588.2.1.1.1.6.2.1.37.1",
-            SnmpValue::OctetString(b"3/15".to_vec()),
-        ),
-        mk_vb("1.3.6.1.4.1.1588.2.1.1.1.6.2.1.39.1", SnmpValue::Integer(4)),
-        // Match by name + op_status fallback
-        mk_vb("1.3.6.1.4.1.1588.2.1.1.1.6.2.1.3.2", SnmpValue::Integer(99)),
-        mk_vb("1.3.6.1.4.1.1588.2.1.1.1.6.2.1.4.2", SnmpValue::Integer(4)), // Faulty
-        mk_vb(
-            "1.3.6.1.4.1.1588.2.1.1.1.6.2.1.36.2",
-            SnmpValue::OctetString(b"port-named".to_vec()),
-        ),
-        mk_vb("1.3.6.1.4.1.1588.2.1.1.1.6.2.1.39.2", SnmpValue::Integer(5)),
-        // Match by ifIndex fallback (22)
-        mk_vb("1.3.6.1.4.1.1588.2.1.1.1.6.2.1.4.22", SnmpValue::Integer(1)),
-        mk_vb(
-            "1.3.6.1.4.1.1588.2.1.1.1.6.2.1.39.22",
-            SnmpValue::Integer(7),
-        ),
-    ];
-    let mut brcd_ifaces = ifaces.clone();
-    for (k, (phy, op, bt)) in [
-        (1, 2, 2),
-        (2, 2, 3),
-        (3, 2, 6),
-        (5, 2, 8),
-        (7, 2, 4),
-        (8, 2, 4),
-        (9, 2, 4),
-        (10, 2, 4),
-        (11, 2, 4),
-        (14, 2, 4),
-        (99, 3, 4),
-        (99, 2, 4),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let idx = 50 + k as u32;
-        brcd_ifaces.push(mk_iface(
-            idx,
-            &format!("fc{idx}"),
-            false,
-            Some(FIBRE_CHANNEL_IF_TYPE),
-        ));
-        sw_vbs.push(mk_vb(
-            &format!("1.3.6.1.4.1.1588.2.1.1.1.6.2.1.3.{idx}"),
-            SnmpValue::Integer(phy),
-        ));
-        sw_vbs.push(mk_vb(
-            &format!("1.3.6.1.4.1.1588.2.1.1.1.6.2.1.4.{idx}"),
-            SnmpValue::Integer(op),
-        ));
-        sw_vbs.push(mk_vb(
-            &format!("1.3.6.1.4.1.1588.2.1.1.1.6.2.1.39.{idx}"),
-            SnmpValue::Integer(bt),
-        ));
-    }
-    let fc_stat_vbs = vec![
-        mk_vb(
-            "1.3.6.1.3.94.4.5.1.8.1.1",
-            SnmpValue::OctetString(vec![0, 0, 0, 0, 0, 0, 0, 42]),
-        ),
-        mk_vb("1.3.6.1.3.94.4.5.1.28.1.1", SnmpValue::Counter64(43)),
-        mk_vb("1.3.6.1.3.94.4.5.1.39.1.1", SnmpValue::Counter64(44)),
-        mk_vb("1.3.6.1.3.94.4.5.1.40.1.1", SnmpValue::Counter64(45)),
-        mk_vb("1.3.6.1.3.94.4.5.1.41.1.1", SnmpValue::Counter64(46)),
-        mk_vb("1.3.6.1.3.94.4.5.1.43.1.1", SnmpValue::Counter64(47)),
-        mk_vb("1.3.6.1.3.94.4.5.1.44.1.1", SnmpValue::Counter64(48)),
-    ];
-    let brcd = parse_brocade_fibre_channel_ports(&sw_vbs, &fc_stat_vbs, &brcd_ifaces);
-    assert_eq!(
-        brcd.get(&20).and_then(|p| p.down_reason.as_deref()),
-        Some("No light")
-    );
-    assert_eq!(
-        brcd.get(&20)
-            .and_then(|p| p.counters.as_ref())
-            .and_then(|c| c.get("bbCreditZero")),
-        Some(&42)
-    );
-    assert_eq!(
-        brcd.get(&21).and_then(|p| p.down_reason.as_deref()),
-        Some("Faulty")
-    );
-    assert_eq!(
-        brcd.get(&22).and_then(|p| p.port_type.as_deref()),
-        Some("EX")
-    );
-
-    // Juniper DOM transceivers
-    let jnx_vbs = vec![
-        mk_vb(
-            "1.3.6.1.4.1.2636.3.60.1.1.1.1.5.10",
-            SnmpValue::Integer(-350),
-        ),
-        mk_vb(
-            "1.3.6.1.4.1.2636.3.60.1.1.1.1.6.10",
-            SnmpValue::Integer(6500),
-        ),
-        mk_vb(
-            "1.3.6.1.4.1.2636.3.60.1.1.1.1.7.10",
-            SnmpValue::Integer(-200),
-        ),
-        mk_vb("1.3.6.1.4.1.2636.3.60.1.1.1.1.8.10", SnmpValue::Integer(34)),
-        mk_vb(
-            "1.3.6.1.4.1.2636.3.60.1.1.1.1.16.10",
-            SnmpValue::Integer(100),
-        ),
-        mk_vb(
-            "1.3.6.1.4.1.2636.3.60.1.1.1.1.17.10",
-            SnmpValue::Integer(-1400),
-        ),
-        mk_vb("1.3.6.1.4.1.2636.3.60.1.1.1.1.18.10", SnmpValue::Integer(0)),
-        mk_vb(
-            "1.3.6.1.4.1.2636.3.60.1.1.1.1.19.10",
-            SnmpValue::Integer(-1000),
-        ),
-        mk_vb(
-            "1.3.6.1.4.1.2636.3.60.1.1.1.1.20.10",
-            SnmpValue::Integer(100),
-        ),
-        mk_vb(
-            "1.3.6.1.4.1.2636.3.60.1.1.1.1.21.10",
-            SnmpValue::Integer(-1200),
-        ),
-        mk_vb("1.3.6.1.4.1.2636.3.60.1.1.1.1.22.10", SnmpValue::Integer(0)),
-        mk_vb(
-            "1.3.6.1.4.1.2636.3.60.1.1.1.1.23.10",
-            SnmpValue::Integer(-800),
-        ),
-    ];
-    let jnx = parse_juniper_dom_transceivers(&jnx_vbs);
-    assert_eq!(jnx.len(), 1);
-    assert_eq!(jnx[0].measurements.len(), 4);
-
-    // Entity-sensor transceivers (all 5 DOM kinds: dBm, watts->dBm, celsius, volts, amps->mA + Cisco thresholds + scales 1..17!)
-    for s in 1..=18 {
-        assert!(entity_sensor_scale_factor(s) > 0.0);
-    }
-    assert!(watts_to_dbm(0.0).is_none());
-    let dom_ent = vec![
-        // Parent transceiver module 100 contained in port 10
-        mk_vb(
-            "1.3.6.1.2.1.47.1.1.1.1.2.100",
-            SnmpValue::OctetString(b"10GBASE-LR SFP+".to_vec()),
-        ),
-        mk_vb("1.3.6.1.2.1.47.1.1.1.1.4.100", SnmpValue::Integer(10)),
-        mk_vb("1.3.6.1.2.1.47.1.1.1.1.5.100", SnmpValue::Integer(9)),
-        mk_vb(
-            "1.3.6.1.2.1.47.1.1.1.1.7.100",
-            SnmpValue::OctetString(b"fc1/1".to_vec()),
-        ),
-        mk_vb(
-            "1.3.6.1.2.1.47.1.1.1.1.11.100",
-            SnmpValue::OctetString(b"SFP-SN-1".to_vec()),
-        ),
-        mk_vb(
-            "1.3.6.1.2.1.47.1.1.1.1.12.100",
-            SnmpValue::OctetString(b"Finisar".to_vec()),
-        ),
-        mk_vb(
-            "1.3.6.1.2.1.47.1.1.1.1.13.100",
-            SnmpValue::OctetString(b"FTLX1475".to_vec()),
-        ),
-        // 5 child sensors under 100
-        mk_vb("1.3.6.1.2.1.47.1.1.1.1.4.101", SnmpValue::Integer(100)),
-        mk_vb(
-            "1.3.6.1.2.1.47.1.1.1.1.7.101",
-            SnmpValue::OctetString(b"Rx Power".to_vec()),
-        ),
-        mk_vb("1.3.6.1.2.1.47.1.1.1.1.4.102", SnmpValue::Integer(100)),
-        mk_vb(
-            "1.3.6.1.2.1.47.1.1.1.1.7.102",
-            SnmpValue::OctetString(b"Tx Power".to_vec()),
-        ),
-        mk_vb("1.3.6.1.2.1.47.1.1.1.1.4.103", SnmpValue::Integer(100)),
-        mk_vb(
-            "1.3.6.1.2.1.47.1.1.1.1.7.103",
-            SnmpValue::OctetString(b"Transceiver Temp".to_vec()),
-        ),
-        mk_vb("1.3.6.1.2.1.47.1.1.1.1.4.104", SnmpValue::Integer(100)),
-        mk_vb(
-            "1.3.6.1.2.1.47.1.1.1.1.7.104",
-            SnmpValue::OctetString(b"Supply Voltage".to_vec()),
-        ),
-        mk_vb("1.3.6.1.2.1.47.1.1.1.1.4.105", SnmpValue::Integer(100)),
-        mk_vb(
-            "1.3.6.1.2.1.47.1.1.1.1.7.105",
-            SnmpValue::OctetString(b"Laser Bias Current".to_vec()),
-        ),
-    ];
-    let alias_vbs = vec![mk_vb(
-        "1.3.6.1.2.1.47.1.3.2.1.2.10.0",
-        SnmpValue::ObjectIdentifier("1.3.6.1.2.1.2.2.1.1.10".into()),
-    )];
-    let sensor_vbs = vec![
-        // 101: dBm (-3.5)
-        mk_vb("1.3.6.1.4.1.9.9.91.1.1.1.1.1.101", SnmpValue::Integer(14)),
-        mk_vb("1.3.6.1.4.1.9.9.91.1.1.1.1.2.101", SnmpValue::Integer(9)),
-        mk_vb("1.3.6.1.4.1.9.9.91.1.1.1.1.3.101", SnmpValue::Integer(1)),
-        mk_vb("1.3.6.1.4.1.9.9.91.1.1.1.1.4.101", SnmpValue::Integer(-35)),
-        mk_vb("1.3.6.1.4.1.9.9.91.1.1.1.1.5.101", SnmpValue::Integer(1)),
-        // 102: watts (0.5 mW -> ~ -3.01 dBm)
-        mk_vb("1.3.6.1.4.1.9.9.91.1.1.1.1.1.102", SnmpValue::Integer(6)),
-        mk_vb("1.3.6.1.4.1.9.9.91.1.1.1.1.2.102", SnmpValue::Integer(7)), // micro
-        mk_vb("1.3.6.1.4.1.9.9.91.1.1.1.1.3.102", SnmpValue::Integer(0)),
-        mk_vb("1.3.6.1.4.1.9.9.91.1.1.1.1.4.102", SnmpValue::Integer(500)),
-        // 103: celsius
-        mk_vb("1.3.6.1.4.1.9.9.91.1.1.1.1.1.103", SnmpValue::Integer(8)),
-        mk_vb("1.3.6.1.4.1.9.9.91.1.1.1.1.4.103", SnmpValue::Integer(38)),
-        // 104: volts
-        mk_vb("1.3.6.1.4.1.9.9.91.1.1.1.1.1.104", SnmpValue::Integer(3)),
-        mk_vb("1.3.6.1.4.1.9.9.91.1.1.1.1.2.104", SnmpValue::Integer(8)),
-        mk_vb("1.3.6.1.4.1.9.9.91.1.1.1.1.4.104", SnmpValue::Integer(3300)),
-        // 105: amps -> mA
-        mk_vb("1.3.6.1.4.1.9.9.91.1.1.1.1.1.105", SnmpValue::Integer(5)),
-        mk_vb("1.3.6.1.4.1.9.9.91.1.1.1.1.2.105", SnmpValue::Integer(8)),
-        mk_vb("1.3.6.1.4.1.9.9.91.1.1.1.1.4.105", SnmpValue::Integer(12)),
-    ];
-    let th_vbs = vec![
-        mk_vb("1.3.6.1.4.1.9.9.91.1.2.1.1.2.101.1", SnmpValue::Integer(30)),
-        mk_vb("1.3.6.1.4.1.9.9.91.1.2.1.1.3.101.1", SnmpValue::Integer(1)),
-        mk_vb(
-            "1.3.6.1.4.1.9.9.91.1.2.1.1.4.101.1",
-            SnmpValue::Integer(-150),
-        ),
-        mk_vb("1.3.6.1.4.1.9.9.91.1.2.1.1.2.101.2", SnmpValue::Integer(10)),
-        mk_vb("1.3.6.1.4.1.9.9.91.1.2.1.1.3.101.2", SnmpValue::Integer(2)),
-        mk_vb(
-            "1.3.6.1.4.1.9.9.91.1.2.1.1.4.101.2",
-            SnmpValue::Integer(-100),
-        ),
-        mk_vb("1.3.6.1.4.1.9.9.91.1.2.1.1.2.101.3", SnmpValue::Integer(10)),
-        mk_vb("1.3.6.1.4.1.9.9.91.1.2.1.1.3.101.3", SnmpValue::Integer(3)),
-        mk_vb("1.3.6.1.4.1.9.9.91.1.2.1.1.4.101.3", SnmpValue::Integer(0)),
-        mk_vb("1.3.6.1.4.1.9.9.91.1.2.1.1.2.101.4", SnmpValue::Integer(20)),
-        mk_vb("1.3.6.1.4.1.9.9.91.1.2.1.1.3.101.4", SnmpValue::Integer(4)),
-        mk_vb("1.3.6.1.4.1.9.9.91.1.2.1.1.4.101.4", SnmpValue::Integer(20)),
-    ];
-    let dom = parse_entity_sensor_transceivers(
-        "CISCO-ENTITY-SENSOR-MIB",
-        &dom_ent,
-        &alias_vbs,
-        &sensor_vbs,
-        &th_vbs,
-        &ifaces,
-    );
-    assert_eq!(dom.len(), 1);
-    assert_eq!(dom[0].measurements.len(), 5);
-    assert_eq!(dom[0].vendor.as_deref(), Some("Finisar"));
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// 2. Live UDP mock agent driving walk_oid_tree, walk_fibre_channel_ports, walk_optical_transceivers
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
-async fn snmp_walk_and_live_fc_dom_walks_cover_udp_branches_and_errors() -> TestResult {
-    // Bind local UDP SNMPv2c/v1 responder backed by a sorted MIB map!
+async fn a_walk_says_where_and_why_it_ended() -> TestResult {
     let mut mib: BTreeMap<String, SnmpValue> = BTreeMap::new();
     mib.insert(
         "1.3.6.1.2.1.1.1.0".into(),
@@ -427,16 +71,6 @@ async fn snmp_walk_and_live_fc_dom_walks_cover_udp_branches_and_errors() -> Test
     mib.insert(
         "1.3.6.1.2.1.1.5.0".into(),
         SnmpValue::OctetString(vec![b'x'; SNMP_WALK_MAX_VALUE_LENGTH + 20]),
-    );
-    // Juniper DOM entries so walk_optical_transceivers hits Juniper path!
-    mib.insert(
-        "1.3.6.1.4.1.2636.3.60.1.1.1.1.5.10".into(),
-        SnmpValue::Integer(-300),
-    );
-    // Cisco FC entry so walk_fibre_channel_ports hits Cisco path!
-    mib.insert(
-        "1.3.6.1.4.1.9.9.289.1.1.2.1.3.10".into(),
-        SnmpValue::Integer(2),
     );
 
     let sock = UdpSocket::bind("127.0.0.1:0").await?;
@@ -610,38 +244,13 @@ async fn snmp_walk_and_live_fc_dom_walks_cover_udp_branches_and_errors() -> Test
         "complete"
     );
 
-    // Live walk_fibre_channel_ports & walk_optical_transceivers over the UDP agent!
-    *mode.lock() = "normal".to_string();
-    let target = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
-    let mut sess = SnmpSession::from_config(target, &cfg).map_err(|e| e.to_string())?;
-    let ifaces = vec![mk_iface(10, "fc1/1", true, Some(FIBRE_CHANNEL_IF_TYPE))];
-    let fc_res = walk_fibre_channel_ports(
-        &mut sess,
-        Some("1.3.6.1.4.1.9.1"),
-        &ifaces,
-        Duration::from_secs(1),
-    )
-    .await;
-    assert!(fc_res.contains_key(&10));
-    let (dom_res, dom_src, _) = walk_optical_transceivers(
-        &mut sess,
-        Some("1.3.6.1.4.1.2636.1"),
-        &ifaces,
-        &[],
-        Duration::from_secs(1),
-    )
-    .await;
-    assert_eq!(dom_src.as_deref(), Some("JUNIPER-DOM-MIB"));
-    assert_eq!(dom_res.map(|v| v.len()), Some(1));
-
     stop.store(true, AtomicOrdering::SeqCst);
     let _ = agent.await;
     Ok(())
 }
 
-#[tokio::test]
-async fn snmp_d4_covers_walk_defaults_rfc_and_fallback_dom_and_usm_error_kinds() -> TestResult {
-    // 1. Serde defaults on SnmpWalkRequest (covers all 5 default_walk_* functions!)
+#[test]
+fn a_walk_has_limits_when_it_names_none() -> TestResult {
     let def_req: SnmpWalkRequest = serde_json::from_value(serde_json::json!({
         "rootOid": "1.3.6.1.2.1.1"
     }))?;
@@ -656,154 +265,6 @@ async fn snmp_d4_covers_walk_defaults_rfc_and_fallback_dom_and_usm_error_kinds()
         def_req.pause_between_requests_in_ms,
         SNMP_WALK_DEFAULT_PAUSE_MS
     );
-
-    // 2. Live walk_optical_transceivers covering RFC ENTITY-SENSOR-MIB (step 4), fallback Juniper DOM (step 5), and empty walk!
-    let sock = UdpSocket::bind("127.0.0.1:0").await?;
-    let port = sock.local_addr()?.port();
-    let stop = Arc::new(AtomicBool::new(false));
-    let mode = Arc::new(parking_lot::Mutex::new("rfc".to_string()));
-    let st_c = Arc::clone(&stop);
-    let m_c = Arc::clone(&mode);
-
-    let agent = tokio::spawn(async move {
-        let mut buf = [0u8; 4096];
-        let mut rfc_mib = vec![
-            mk_vb(
-                "1.3.6.1.2.1.47.1.1.1.1.2.100",
-                SnmpValue::OctetString(b"Ethernet1/1".to_vec()),
-            ),
-            mk_vb(
-                "1.3.6.1.2.1.47.1.1.1.1.2.101",
-                SnmpValue::OctetString(b"Ethernet1/1 Rx Power".to_vec()),
-            ),
-            mk_vb("1.3.6.1.2.1.47.1.1.1.1.4.101", SnmpValue::Integer(100)),
-            mk_vb(
-                "1.3.6.1.2.1.47.1.1.1.1.7.100",
-                SnmpValue::OctetString(b"Ethernet1/1".to_vec()),
-            ),
-            mk_vb(
-                "1.3.6.1.2.1.47.1.1.1.1.7.101",
-                SnmpValue::OctetString(b"Ethernet1/1 Rx Power".to_vec()),
-            ),
-            // ENTITY-SENSOR-MIB (1.3.6.1.2.1.99.1.1.1.{1,2,3,4,5})
-            mk_vb("1.3.6.1.2.1.99.1.1.1.1.101", SnmpValue::Integer(6)), // watts
-            mk_vb("1.3.6.1.2.1.99.1.1.1.2.101", SnmpValue::Integer(6)), // milli
-            mk_vb("1.3.6.1.2.1.99.1.1.1.3.101", SnmpValue::Integer(3)), // precision 3
-            mk_vb("1.3.6.1.2.1.99.1.1.1.4.101", SnmpValue::Integer(500)), // 0.5 mW -> -3.01 dBm
-            mk_vb("1.3.6.1.2.1.99.1.1.1.5.101", SnmpValue::Integer(1)), // ok
-        ];
-        rfc_mib.sort_by(|a, b| compare_oid_str(&a.oid, &b.oid));
-
-        let mut jnx_mib = vec![
-            mk_vb(
-                "1.3.6.1.4.1.2636.3.60.1.1.1.1.5.20",
-                SnmpValue::Integer(-450),
-            ),
-            mk_vb(
-                "1.3.6.1.4.1.2636.3.60.1.1.1.1.7.20",
-                SnmpValue::Integer(-200),
-            ),
-            mk_vb("1.3.6.1.4.1.2636.3.60.1.1.1.1.8.20", SnmpValue::Integer(35)),
-        ];
-        jnx_mib.sort_by(|a, b| compare_oid_str(&a.oid, &b.oid));
-
-        while !st_c.load(AtomicOrdering::SeqCst) {
-            let Ok(Ok((n, peer))) =
-                tokio::time::timeout(Duration::from_millis(40), sock.recv_from(&mut buf)).await
-            else {
-                continue;
-            };
-            let Ok(req) = decode_snmp_message(&buf[..n]) else {
-                continue;
-            };
-            let m = m_c.lock().clone();
-            let table: &[SnmpVarbind] = match m.as_str() {
-                "rfc" => &rfc_mib,
-                "jnx_fallback" => &jnx_mib,
-                _ => &[],
-            };
-            let req_oid = req.varbinds.first().map(|v| v.oid.as_str()).unwrap_or("");
-            let next: Vec<SnmpVarbind> = table
-                .iter()
-                .filter(|e| compare_oid_str(&e.oid, req_oid) == std::cmp::Ordering::Greater)
-                .take(4)
-                .cloned()
-                .collect();
-            let vbs = if next.is_empty() {
-                vec![mk_vb(req_oid, SnmpValue::EndOfMibView)]
-            } else {
-                next
-            };
-            if let Ok(reply) = encode_snmp_v1_v2c_message(
-                req.version,
-                req.community.as_deref().unwrap_or("public"),
-                PDU_GET_RESPONSE,
-                req.request_id,
-                0,
-                0,
-                &vbs,
-            ) {
-                let _ = sock.send_to(&reply, peer).await;
-            }
-        }
-    });
-
-    let cfg = SnmpPollConfig {
-        hostname: "127.0.0.1".into(),
-        port,
-        version: SnmpVersion::V2c,
-        community: "public".into(),
-        v3_auth: None,
-        config_error: None,
-        oids: Vec::new(),
-        tables: Vec::new(),
-        monitor_interfaces: false,
-        collect_transceivers: false,
-        collect_endpoints: false,
-        timeout: Duration::from_secs(1),
-        retries: 0,
-        get_chunk_size: 20,
-        inventory_cache_key: None,
-        read_system_info: false,
-    };
-    let target = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
-    let mut sess = SnmpSession::from_config(target, &cfg).map_err(|e| e.to_string())?;
-    let ifaces = vec![mk_iface(20, "Ethernet1/1", true, Some(6))];
-
-    // Step 4: ENTITY-SENSOR-MIB (non-Juniper sysObjectID)
-    let (rfc_res, rfc_src, _) = walk_optical_transceivers(
-        &mut sess,
-        Some("1.3.6.1.4.1.30065.1"),
-        &ifaces,
-        &[],
-        Duration::from_secs(1),
-    )
-    .await;
-    assert_eq!(rfc_src.as_deref(), Some("ENTITY-SENSOR-MIB"));
-    assert_eq!(rfc_res.map(|v| v.len()), Some(1));
-
-    // Step 5: Fallback Juniper DOM even with non-Juniper sysObjectID!
-    *mode.lock() = "jnx_fallback".to_string();
-    let (fb_res, fb_src, _) = walk_optical_transceivers(
-        &mut sess,
-        Some("1.3.6.1.4.1.99999.1"),
-        &ifaces,
-        &[],
-        Duration::from_secs(1),
-    )
-    .await;
-    assert_eq!(fb_src.as_deref(), Some("JUNIPER-DOM-MIB"));
-    assert_eq!(fb_res.map(|v| v.len()), Some(1));
-
-    // Empty agent -> Some(vec![])
-    *mode.lock() = "empty".to_string();
-    let (empty_res, empty_src, empty_err) =
-        walk_optical_transceivers(&mut sess, None, &ifaces, &[], Duration::from_secs(1)).await;
-    assert_eq!(empty_res.map(|v| v.len()), Some(0));
-    assert!(empty_src.is_none() && empty_err.is_none());
-
-    stop.store(true, AtomicOrdering::SeqCst);
-    let _ = agent.await;
     Ok(())
 }
 
@@ -1253,7 +714,7 @@ async fn snmp_topology_covers_parsers_cache_and_live_walks() -> TestResult {
         sys_location: None,
         snmp_engine_id: None,
     };
-    cache.record("d0", &sys_no_up, None, Vec::new(), t0);
+    cache.record("d0", &sys_no_up, None, t0);
     assert!(cache.get_valid("d0", Some(&sys_no_up), t0).is_none());
     assert!(cache.get_valid("d0", None, t0).is_none());
 
@@ -1261,15 +722,9 @@ async fn snmp_topology_covers_parsers_cache_and_live_walks() -> TestResult {
         sys_up_time_seconds: Some(100),
         ..sys_no_up.clone()
     };
-    cache.record(
-        "d1",
-        &sys1,
-        Some(serde_json::json!({"ok": true})),
-        Vec::new(),
-        t0,
-    );
+    cache.record("d1", &sys1, Some(serde_json::json!({"ok": true})), t0);
     // Evicts d1 when d2 inserted (max_entries=1)
-    cache.record("d2", &sys1, None, Vec::new(), t0);
+    cache.record("d2", &sys1, None, t0);
     assert!(cache.get_valid("d1", Some(&sys1), t0).is_none());
     // Valid hit advancing uptime
     sys1.sys_up_time_seconds = Some(200);
@@ -1383,59 +838,37 @@ async fn snmp_topology_covers_parsers_cache_and_live_walks() -> TestResult {
     let target = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
     let mut sess = SnmpSession::from_config(target, &cfg).map_err(|e| e.to_string())?;
 
-    // All columns fail -> None
-    let (if_none, if_err) =
-        topology::walk_if_mib_interfaces(&mut sess, Duration::from_secs(1)).await;
-    assert!(if_none.is_none() && if_err.is_some());
-    assert!(
-        topology::walk_lldp_neighbors(&mut sess, Duration::from_secs(1))
-            .await
-            .is_none()
-    );
-    assert!(
-        topology::walk_cdp_neighbors(&mut sess, Duration::from_secs(1))
-            .await
-            .is_none()
-    );
-    assert!(
-        topology::walk_arp_entries(&mut sess, Duration::from_secs(1))
-            .await
-            .is_none()
-    );
-    assert!(
-        topology::walk_fdb_entries(&mut sess, Duration::from_secs(1))
-            .await
-            .is_none()
-    );
+    // Refused: there is nothing to send.
+    let timeout = cfg.timeout;
+    let (ports, failure) = topology::walk_if_mib_interfaces(&mut sess, timeout, 0).await;
+    assert!(ports.is_none() && failure.is_some());
+    let neighbors = topology::walk_lldp_neighbors(&mut sess, timeout).await;
+    assert!(neighbors.is_err());
+    let neighbors = topology::walk_cdp_neighbors(&mut sess, timeout).await;
+    assert!(neighbors.is_err());
+    assert!(topology::walk_arp_entries(&mut sess, timeout)
+        .await
+        .is_err());
+    assert!(topology::walk_fdb_entries(&mut sess, timeout)
+        .await
+        .is_err());
 
-    // Empty walks -> Some(vec![])
+    // Answered: there are none.
     *mode.lock() = "empty".to_string();
-    let (if_empty, _) = topology::walk_if_mib_interfaces(&mut sess, Duration::from_secs(1)).await;
-    assert_eq!(if_empty.map(|v| v.len()), Some(0));
-    assert_eq!(
-        topology::walk_lldp_neighbors(&mut sess, Duration::from_secs(1))
-            .await
-            .map(|v| v.len()),
-        Some(0)
-    );
-    assert_eq!(
-        topology::walk_cdp_neighbors(&mut sess, Duration::from_secs(1))
-            .await
-            .map(|v| v.len()),
-        Some(0)
-    );
-    assert_eq!(
-        topology::walk_arp_entries(&mut sess, Duration::from_secs(1))
-            .await
-            .map(|v| v.len()),
-        Some(0)
-    );
+    let (ports, failure) = topology::walk_if_mib_interfaces(&mut sess, timeout, 0).await;
+    assert_eq!((ports, failure), (Some(Vec::new()), None));
+    let neighbors = topology::walk_lldp_neighbors(&mut sess, timeout).await;
+    assert_eq!(neighbors, Ok(Vec::new()));
+    let neighbors = topology::walk_cdp_neighbors(&mut sess, timeout).await;
+    assert_eq!(neighbors, Ok(Vec::new()));
+    let addresses = topology::walk_arp_entries(&mut sess, timeout).await;
+    assert_eq!(addresses, Ok(Vec::new()));
 
     // Q-BRIDGE empty -> falls back to dot1d + base_port_map linking interface_index=Some(101)!
     *mode.lock() = "dot1d".to_string();
-    let fdb_walked = topology::walk_fdb_entries(&mut sess, Duration::from_secs(1))
+    let fdb_walked = topology::walk_fdb_entries(&mut sess, timeout)
         .await
-        .ok_or("expected fdb entries")?;
+        .map_err(|(cause, _)| cause)?;
     assert_eq!(fdb_walked.len(), 1);
     assert_eq!(fdb_walked[0].interface_index, Some(101));
 
