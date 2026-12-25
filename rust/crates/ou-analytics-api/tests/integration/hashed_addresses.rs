@@ -6,11 +6,14 @@ use crate::common::{send_json, HeaderCallers};
 use axum::http::{Method, StatusCode};
 use axum::Router;
 use chrono::{Duration, SecondsFormat, Utc};
-use ou_analytics_api::{analytics_router, AnalyticsApiState};
+use ou_analytics_api::hashed_address::scrub_hash_token_of_ip;
+use ou_analytics_api::{analytics_router, exception_search_hooks, AnalyticsApiState};
 use ou_cache::LocalCacheBackend;
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::{ClickHouseClient, WalConfig};
-use ou_schema_ir::find_ch_table;
+use ou_db_pg::{InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_model_hooks::{register_model_hooks, ModelHookDeps};
+use ou_schema_ir::{find_ch_table, find_pg_table};
 use ou_telemetry::auth::{
     AuthorizedIngest, BatchCount, InMemoryBudgetGate, InMemoryKeyStore, InMemoryQueueShedder,
     InMemoryRpmLimiter, TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType,
@@ -23,7 +26,7 @@ use ou_telemetry::wal_writer::{WalBatchWriter, WalBatcherConfig};
 use ou_telemetry::{
     InMemoryScrubRuleStore, ScrubActionType, ScrubFieldsTarget, ScrubPatternType, ScrubRule,
 };
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -295,5 +298,107 @@ async fn what_a_rule_hashed_is_found_by_the_text_as_it_was_sent() -> TestResult 
     let path = "/telemetry/logs/hashed-address-search";
     let answer = ask(&router, &project, path, json!({ "texts": [long] })).await?;
     assert_eq!(answer, json!({ "addresses": ["203.0.113.7"] }));
+    Ok(())
+}
+
+/// The project's exceptions are rows of PostgreSQL, whose message and stack trace came through the
+/// same rule: the Exceptions page lists and counts them, and counts them by group.
+#[tokio::test]
+async fn an_exception_whose_address_was_hashed_is_listed_and_counted_with_one_that_shows_it(
+) -> TestResult {
+    let (_postgres, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = project_that_hashes_addresses(&pool).await?;
+    let token = scrub_hash_token_of_ip(SECRET, &project, "203.0.113.7");
+    for (fingerprint, address) in [
+        ("as sent", "203.0.113.7"),
+        ("hashed", token.as_str()),
+        ("of another address", "203.0.113.8"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "TelemetryException" ("_id", "version", "projectId", "primaryEntityId",
+                "primaryEntityType", "message", "stackTrace", "fingerprint")
+            VALUES ($1, 1, $2::uuid, $1, 'Service', $3, $4, $5)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(&project)
+        .bind(format!("No route to {address}, port 5432"))
+        .bind(format!(
+            "ConnectError: {address}\n    at connect (net.js:1:1)"
+        ))
+        .bind(fingerprint)
+        .execute(&pool)
+        .await?;
+    }
+
+    let mut hooks = PgHookRegistry::new();
+    let deps = ModelHookDeps::new().with_postgres(pool.clone());
+    register_model_hooks(&mut hooks, &deps)?;
+    exception_search_hooks::register_model_hooks(&mut hooks)?;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: SECRET.to_string(),
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    );
+    let table = find_pg_table("TelemetryException").ok_or("no table of exceptions")?;
+    let object =
+        |value: Value| -> Map<String, Value> { value.as_object().cloned().unwrap_or_default() };
+    let mut reader = InteractionProps::root();
+    reader.tenant_id = Some(project.clone());
+
+    for (rule_hashes, expected) in [(true, vec!["as sent", "hashed"]), (false, vec!["as sent"])] {
+        if !rule_hashes {
+            for table in ["LogScrubRule", "TraceScrubRule"] {
+                sqlx::query(sqlx::AssertSqlSafe(format!(r#"DELETE FROM "{table}""#)))
+                    .execute(&pool)
+                    .await?;
+            }
+        }
+        for searched in ["message", "stackTrace"] {
+            let mut query = json!({ "projectId": project });
+            query[searched] = json!({ "_type": "Search", "value": "203.0.113.7" });
+            let found = service
+                .find_by(
+                    table,
+                    object(query.clone()),
+                    Some(&object(json!({ "fingerprint": true }))),
+                    Some(&object(json!({ "fingerprint": "ASC" }))),
+                    0,
+                    10,
+                    &reader,
+                    false,
+                )
+                .await?;
+            let listed: Vec<&str> = found
+                .rows
+                .iter()
+                .filter_map(|row| row.get("fingerprint")?.as_str())
+                .collect();
+            assert_eq!(listed, expected, "{searched}, hashing: {rule_hashes}");
+
+            let counted = service
+                .count_by(table, object(query.clone()), None, &reader, false)
+                .await?;
+            assert_eq!(
+                usize::try_from(counted.count)?,
+                expected.len(),
+                "{searched}"
+            );
+
+            let grouped = service
+                .count_by_group(
+                    table,
+                    object(query),
+                    &["isResolved".to_string()],
+                    &reader,
+                    false,
+                )
+                .await?;
+            let counted: u64 = grouped.groups.iter().map(|group| group.count).sum();
+            assert_eq!(usize::try_from(counted)?, expected.len(), "{searched}");
+        }
+    }
     Ok(())
 }
