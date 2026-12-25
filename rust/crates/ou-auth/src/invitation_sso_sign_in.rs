@@ -18,7 +18,7 @@ use crate::account_links::{
 };
 use crate::crypto_tokens::TokenSigningKey;
 use crate::oidc::is_valid_email;
-use crate::router::{refresh_all_permissions, IdentityAppState};
+use crate::router::{confirm_proved_address, refresh_all_permissions, IdentityAppState};
 use crate::saml::encode_uri_component;
 use crate::store::{EmailVerificationTokenRecord, IdentityStore, InvitationRecord, UserRecord};
 use crate::{AuthConfig, AuthError};
@@ -325,7 +325,9 @@ pub async fn spend_link(
         return Ok(Outcome::LinkSpentMeanwhile);
     }
     let CheckedInvitationLink {
-        user, project_id, ..
+        mut user,
+        project_id,
+        ..
     } = link;
     let waiting: Vec<InvitationRecord> = store
         .find_pending_invitations(&user.email)
@@ -336,11 +338,7 @@ pub async fn spend_link(
     for invitation in &waiting {
         store.accept_invitation(&invitation.token, &user.id).await?;
     }
-    if !user.is_email_verified {
-        let mut verified = user.clone();
-        verified.is_email_verified = true;
-        store.update_user(&user, &verified).await?;
-    }
+    confirm_proved_address(state, &mut user).await?;
     if waiting.is_empty() {
         return Ok(Outcome::NotJoined);
     }

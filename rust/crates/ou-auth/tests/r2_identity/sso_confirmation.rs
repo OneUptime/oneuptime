@@ -488,7 +488,8 @@ async fn an_accounts_link_is_checked_as_node_checks_it() -> TestResult {
 
 /// An OIDC provider's link confirms the same way, and continues to its own
 /// sign-in; an account already in the project joins no team again, and an
-/// unverified one is verified by the link.
+/// unverified one is verified by the link, which ends a password that was
+/// chosen for it before.
 async fn an_oidc_providers_link_confirms_too() -> TestResult {
     let app = App::new()?;
     app.store
@@ -526,8 +527,14 @@ async fn an_oidc_providers_link_confirms_too() -> TestResult {
     assert_eq!(page["title"], "Single sign-on confirmed.");
     assert_eq!(page["linkUrl"], format!("/identity/oidc/{PROJECT}/{oidc}"));
     let ada = app.account("ada@example.com").await?;
-    assert!(ada.is_email_verified);
+    assert!(ada.is_email_verified && ada.is_password_generated);
     assert!(app.store.has_project_sso_consent(PROJECT, &ada.id).await?);
+    let sent = app.outbox().await?;
+    let told: Vec<_> = sent.iter().map(|mail| (&*mail.to, mail.kind)).collect();
+    assert_eq!(
+        told,
+        [("ada@example.com", AccountMailKind::SignUpPasswordRemoved)]
+    );
     Ok(())
 }
 

@@ -81,6 +81,8 @@ Una nuova password disconnette tutti i dispositivi dal tuo account, e qualsiasi 
 
 Ogni pagina che imposta una password chiede lo stesso: la registrazione, il link di reimpostazione di **Password dimenticata?**, questa pagina e **Imposta password** di un amministratore del server. Una password impostata prima di questa regola continua a funzionare finché non la cambi.
 
+Finché l'indirizzo di un nuovo account non è confermato, nessuno può accedere con la sua password. Se prima accedi in un altro modo, ad esempio con Google, Microsoft, SSO o un link di accesso, questo conferma il tuo indirizzo e rimuove la password, perché potrebbe averla scelta qualcun altro. OneUptime ti avvisa via email quando succede, e con **Password dimenticata?** ne imposti una nuova.
+
 ### Aggiungere una passkey
 
 :::steps

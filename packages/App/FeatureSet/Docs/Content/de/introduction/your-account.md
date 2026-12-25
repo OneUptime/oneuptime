@@ -81,6 +81,8 @@ Ein neues Passwort meldet jedes Gerät von Ihrem Konto ab, und jeder bereits ges
 
 Jede Seite, auf der ein Passwort festgelegt wird, verlangt dasselbe: die Registrierung, der Link zum Zurücksetzen über **Passwort vergessen?**, diese Seite und **Passwort festlegen** eines Serveradministrators. Ein Passwort, das Sie vor dieser Regel festgelegt haben, funktioniert weiter, bis Sie es ändern.
 
+Solange die Adresse eines neuen Kontos nicht bestätigt ist, kann sich niemand mit seinem Passwort anmelden. Melden Sie sich zuerst auf einem anderen Weg an, etwa mit Google, Microsoft, SSO oder einem Anmeldelink, bestätigt das Ihre Adresse und entfernt das Passwort, denn jemand anderes könnte es gewählt haben. OneUptime schreibt Ihnen dann eine E-Mail, und über **Passwort vergessen?** legen Sie ein neues fest.
+
 ### Einen Passkey hinzufügen
 
 :::steps
