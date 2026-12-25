@@ -5,6 +5,7 @@
 
 use async_trait::async_trait;
 use ou_billing::{BillingService, BillingSettings, ProductType};
+use ou_cache::CacheBackend;
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::PgService;
@@ -58,20 +59,30 @@ pub fn watched_table_billing(
 
 /// The server's half of the conversation: the agent's work handed out of the project's
 /// stores, and its reports recorded as a worker's collection is.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct DataObservabilityDesk {
     pool: PgPool,
     service: Arc<PgService>,
+    cache: Arc<dyn CacheBackend>,
     writer: ClickHouseMetricRowsWriter,
     watched_tables: WatchedTableRoomOf,
 }
 
+impl std::fmt::Debug for DataObservabilityDesk {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DataObservabilityDesk")
+            .finish_non_exhaustive()
+    }
+}
+
 impl DataObservabilityDesk {
     /// Answers on `pool`, writing through `service`, metric rows to `clickhouse`, adding new
-    /// tables as `watched_tables` lets a project add them.
+    /// tables as `watched_tables` lets a project add them. Whose turn it is among a database's
+    /// tables is kept in `cache`.
     pub fn new(
         pool: PgPool,
         service: Arc<PgService>,
+        cache: Arc<dyn CacheBackend>,
         clickhouse: ClickHouseClient,
         valkey: Option<Arc<ou_cache::ValkeyCacheBackend>>,
         watched_tables: WatchedTableBilling,
@@ -91,6 +102,7 @@ impl DataObservabilityDesk {
             },
             pool,
             service,
+            cache,
             writer,
         }
     }
@@ -99,6 +111,7 @@ impl DataObservabilityDesk {
         AgentCollectContext {
             pool: &self.pool,
             service: &self.service,
+            cache: self.cache.as_ref(),
             writer: &self.writer,
             watched_tables: &self.watched_tables,
         }

@@ -6,6 +6,7 @@
 mod bi;
 mod collect_engines;
 mod collection;
+mod freshness_columns;
 mod js;
 mod metric_rows;
 mod pipeline;

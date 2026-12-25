@@ -15,21 +15,24 @@ use crate::data_observability::check_sql::{
 };
 use crate::data_observability::failing_rows::MaskedColumns;
 use crate::data_observability::js::decimal_column_value;
-use crate::data_observability::table_health::DataCheckRunResult;
+use crate::data_observability::table_health::{CollectedTable, DataCheckRunResult};
 use crate::data_observability::table_reads::table_sensitivity;
 use chrono::{DateTime, Timelike, Utc};
+use ou_cache::CacheBackend;
 use ou_database_agent::check_types::{is_query_check_type, DBT_TEST};
 use ou_database_agent::work::{DatabaseAgentCheck, DatabaseAgentFreshnessRead};
 use ou_db_pg::{find_table, InteractionProps, PgService};
+use ou_workers::execution::JobDeadline;
+use ou_workers::rotation::{order_for_rotation, read_cursor, RotationRun};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 /// The most checks one collection runs; the rest wait for the next one.
 pub const MAX_CHECKS_PER_COLLECTION: i64 = 50;
-/// The most freshness columns one collection reads.
-pub const MAX_FRESHNESS_READS_PER_COLLECTION: i64 = 50;
+/// The most freshness columns one collection reads; the next goes on with the rest.
+pub const MAX_FRESHNESS_READS_PER_COLLECTION: usize = 50;
 /// How long into an hour a collection still counts as that hour's first.
 const FIRST_COLLECTION_OF_THE_HOUR_IN_MINUTES: u32 = 5;
 /// A gigabyte, in bytes.
@@ -303,10 +306,17 @@ async fn read_due_checks(
 /// A table whose change time comes from a column of its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct FreshnessAsset {
+    id: Uuid,
     project_id: Uuid,
     schema_name: String,
     name: String,
     freshness_column: String,
+}
+
+impl FreshnessAsset {
+    fn table_key(&self) -> String {
+        data_table_key(&self.schema_name, &self.name)
+    }
 }
 
 async fn read_freshness_assets(
@@ -314,22 +324,21 @@ async fn read_freshness_assets(
     data_store_id: Uuid,
 ) -> Result<Vec<FreshnessAsset>, sqlx::Error> {
     let rows = sqlx::query(
-        r#"SELECT "projectId", "schemaName", "name", "freshnessColumn"
+        r#"SELECT "_id", "projectId", "schemaName", "name", "freshnessColumn"
            FROM "DataAsset"
            WHERE "dataStoreId" = $1
              AND "deletedAt" IS NULL
              AND "isDropped" = false
              AND "freshnessColumn" IS NOT NULL
-           ORDER BY "_id" ASC
-           LIMIT $2"#,
+           ORDER BY "_id" ASC"#,
     )
     .bind(data_store_id)
-    .bind(MAX_FRESHNESS_READS_PER_COLLECTION)
     .fetch_all(pool)
     .await?;
     rows.iter()
         .map(|row| {
             Ok(FreshnessAsset {
+                id: row.try_get("_id")?,
                 project_id: row.try_get("projectId")?,
                 schema_name: row
                     .try_get::<Option<String>, _>("schemaName")?
@@ -345,6 +354,61 @@ async fn read_freshness_assets(
                 .filter(|asset| !asset.name.is_empty() && !asset.freshness_column.is_empty())
                 .collect()
         })
+}
+
+/// The tables whose freshness columns this collection reads, and those it leaves to the next:
+/// it goes on after the one the store's last collection ended with.
+async fn share_of_this_collection(
+    cache: &dyn CacheBackend,
+    data_store_id: Uuid,
+    assets: Vec<FreshnessAsset>,
+) -> (Vec<FreshnessAsset>, Vec<FreshnessAsset>) {
+    if assets.len() <= MAX_FRESHNESS_READS_PER_COLLECTION {
+        return (assets, Vec::new());
+    }
+    let job = format!("DataObservability:FreshnessColumns:{data_store_id}");
+    let last = read_cursor(cache, &job).await;
+    let mut read: Vec<FreshnessAsset> =
+        order_for_rotation(assets, |asset| Some(asset.id.to_string()), last.as_deref())
+            .into_iter()
+            .map(|(_, asset)| asset)
+            .collect();
+    let left = read.split_off(MAX_FRESHNESS_READS_PER_COLLECTION);
+    if let Some(last) = read.last() {
+        RotationRun::new(cache, &job)
+            .begin(&last.id.to_string(), &JobDeadline::none())
+            .await;
+    }
+    tracing::info!(
+        "{job}: {} of {} are left for the next collection of their database",
+        left.len(),
+        read.len() + left.len()
+    );
+    (read, left)
+}
+
+/// For what a Database Agent reports of a database with more freshness columns than one
+/// collection reads: the change times of the tables it was not asked about are not known this
+/// time, so the last ones stand.
+pub async fn keep_change_times_not_read(
+    pool: &PgPool,
+    data_store_id: Uuid,
+    tables: &mut [CollectedTable],
+) -> Result<(), sqlx::Error> {
+    let assets = read_freshness_assets(pool, data_store_id).await?;
+    if assets.len() <= MAX_FRESHNESS_READS_PER_COLLECTION {
+        return Ok(());
+    }
+    let keys: HashSet<String> = assets.iter().map(FreshnessAsset::table_key).collect();
+    for table in tables {
+        if !table.is_change_time_from_data
+            && keys.contains(&data_table_key(&table.schema, &table.name))
+        {
+            table.is_change_time_from_data = true;
+            table.seconds_since_change = None;
+        }
+    }
+    Ok(())
 }
 
 /// A check's table.
@@ -437,6 +501,7 @@ fn check_limits(settings: &DataObservabilitySettings, engine: &str) -> Option<u6
 pub async fn plan_due_checks(
     pool: &PgPool,
     service: &PgService,
+    cache: &dyn CacheBackend,
     data_store_id: Uuid,
     engine: &str,
     now: DateTime<Utc>,
@@ -458,24 +523,27 @@ pub async fn plan_due_checks(
     // first collection of each hour.
     let is_read = !ENGINES_BILLED_BY_BYTES.contains(&engine)
         || now.minute() < FIRST_COLLECTION_OF_THE_HOUR_IN_MINUTES;
-    plan.freshness_reads = freshness_assets
-        .iter()
-        .map(|asset| PlannedFreshnessRead {
-            table_key: data_table_key(&asset.schema_name, &asset.name),
-            sql: is_read
-                .then(|| {
-                    build_freshness_statement(
-                        engine,
-                        &asset.schema_name,
-                        &asset.name,
-                        &asset.freshness_column,
-                    )
-                    .ok()
-                })
-                .flatten(),
-            params: Vec::new(),
-        })
-        .collect();
+    let (read, left) = if is_read {
+        share_of_this_collection(cache, data_store_id, freshness_assets).await
+    } else {
+        (Vec::new(), freshness_assets)
+    };
+    let planned = |asset: &FreshnessAsset, sql: Option<String>| PlannedFreshnessRead {
+        table_key: asset.table_key(),
+        sql,
+        params: Vec::new(),
+    };
+    for asset in &read {
+        let sql = build_freshness_statement(
+            engine,
+            &asset.schema_name,
+            &asset.name,
+            &asset.freshness_column,
+        );
+        plan.freshness_reads.push(planned(asset, sql.ok()));
+    }
+    plan.freshness_reads
+        .extend(left.iter().map(|asset| planned(asset, None)));
     if checks.is_empty() {
         return Ok(plan);
     }
@@ -539,6 +607,7 @@ pub async fn plan_due_checks(
 pub async fn plan_due_checks_for_agent(
     pool: &PgPool,
     service: &PgService,
+    cache: &dyn CacheBackend,
     data_store_id: Uuid,
     engine: &str,
     now: DateTime<Utc>,
@@ -555,10 +624,11 @@ pub async fn plan_due_checks_for_agent(
     };
     let settings = data_observability_settings(pool, service, project_id).await?;
     plan.wait_when_busy = settings.wait_when_database_is_busy;
-    plan.freshness_reads = freshness_assets
+    let (read, _) = share_of_this_collection(cache, data_store_id, freshness_assets).await;
+    plan.freshness_reads = read
         .iter()
         .map(|asset| DatabaseAgentFreshnessRead {
-            table_key: data_table_key(&asset.schema_name, &asset.name),
+            table_key: asset.table_key(),
             schema_name: asset.schema_name.clone(),
             table_name: asset.name.clone(),
             column_name: asset.freshness_column.clone(),

@@ -1568,3 +1568,66 @@ async fn a_scheduled_run_says_which_time_it_is_for() -> TestResult {
     );
     Ok(())
 }
+
+/// 250 runbooks whose run waits for a person have a run that waits behind it. 250 others wait
+/// too, not as long, and the run before theirs is over: all of these start, none of the first.
+#[tokio::test]
+async fn a_runbook_that_can_run_starts_whoever_else_waits() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let deps = test_deps(&pool);
+    let project = insert_project(&pool, "Busy", false, false).await?;
+    PgJobQueue::new(pool.clone()).ensure_schema().await?;
+    let steps = json!([{ "id": "one", "title": "Check", "type": "script", "order": 1 }]);
+    // Every one of them waited: the busy ones since long before the others.
+    sqlx::query(
+        r#"INSERT INTO "Runbook" (version, "projectId", name, slug, "isScheduleEnabled",
+                                  "scheduleCron", "scheduleOverlapPolicy", "scheduleNextRunAt",
+                                  "scheduleQueuedRunAt", steps)
+           SELECT 1, $1, kind || ' ' || n, kind || '-' || n, true, '0 0 1 1 *', 'RunAfter',
+                  now() + interval '30 days',
+                  now() - (CASE kind WHEN 'busy' THEN interval '2 days' ELSE interval '1 hour' END),
+                  $2
+           FROM generate_series(1, 250) n, (VALUES ('busy'), ('free')) kinds (kind)"#,
+    )
+    .bind(project)
+    .bind(&steps)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "RunbookExecution" (version, "projectId", "runbookId",
+                                           "runbookNameSnapshot", status)
+           SELECT 1, "projectId", "_id", name,
+                  CASE WHEN name LIKE 'busy%' THEN 'Waiting for Manual Step' ELSE 'Completed' END
+           FROM "Runbook""#,
+    )
+    .execute(&pool)
+    .await?;
+
+    let started = run_spec(&deps, "Runbook:StartScheduledRuns").await?;
+    assert_eq!(started.records_processed, 250);
+    let still_waiting: Vec<(String, i64)> = sqlx::query_as(
+        r#"SELECT split_part(name, ' ', 1), count(*) FROM "Runbook"
+           WHERE "scheduleQueuedRunAt" IS NOT NULL GROUP BY 1"#,
+    )
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(still_waiting, [("busy".to_string(), 250)]);
+    let runs: Vec<(String, i64)> = sqlx::query_as(
+        r#"SELECT split_part("runbookNameSnapshot", ' ', 1), count(*) FROM "RunbookExecution"
+           WHERE "triggerDetails"->>'waitedForPreviousRun' = 'true' GROUP BY 1"#,
+    )
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(runs, [("free".to_string(), 250)]);
+
+    // The run before one of the busy ones ends: it starts with the next minute.
+    sqlx::query(
+        r#"UPDATE "RunbookExecution" SET status = 'Completed'
+           WHERE "runbookNameSnapshot" = 'busy 250'"#,
+    )
+    .execute(&pool)
+    .await?;
+    let started = run_spec(&deps, "Runbook:StartScheduledRuns").await?;
+    assert_eq!(started.records_processed, 1);
+    Ok(())
+}

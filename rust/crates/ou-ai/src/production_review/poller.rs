@@ -13,6 +13,9 @@
 //!
 //! Where a repository's poll got to is kept in the cache. Each poll reads from a little before
 //! it, and after an outage at most a day back; with no cache it starts a few minutes back.
+//!
+//! A minute that has no time for every repository is carried on by the next, from just after
+//! the repository it began with last. So one that cannot be read keeps none waiting.
 
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
@@ -40,8 +43,7 @@ pub const POLL_FIRST_LOOKBACK_SECONDS: i64 = 15 * 60;
 /// (`POLL_MAX_LOOKBACK_SECONDS`).
 pub const POLL_MAX_LOOKBACK_SECONDS: i64 = 24 * 60 * 60;
 
-/// The repositories one tick polls: the least recently polled first
-/// (`POLLED_REPOSITORIES_PER_TICK`).
+/// The repositories one tick polls (`POLLED_REPOSITORIES_PER_TICK`).
 pub const POLLED_REPOSITORIES_PER_TICK: usize = 200;
 
 /// Repositories polled at once (`POLL_CONCURRENCY`).
@@ -56,6 +58,9 @@ pub const AUTHOR_TRUST_CACHE_SECONDS: u64 = 10 * 60;
 
 const CURSOR_NAMESPACE: &str = "production-review-poll";
 const TRUST_NAMESPACE: &str = "production-review-author-trust";
+
+/// Where the id of the repository a tick began with last is kept.
+const LAST_REPOSITORY_KEY: &str = "production-review-poll-last-repository";
 
 /// Why a pull request the poll read was, or was not, asked about
 /// (`ProductionReviewPollOutcome`).
@@ -162,7 +167,7 @@ impl ProductionReviewPoller {
     }
 
     /// `pollAll`: every GitLab, Forgejo and Gitea repository with Production Review on, polled
-    /// a few at a time, the least recently polled first. One repository that cannot be read
+    /// a few at a time, from where the last tick stopped. One repository that cannot be read
     /// does not stop the rest.
     pub async fn poll_all(&self) -> Result<ProductionReviewPollResult, sqlx::Error> {
         if let Some(products) = &self.products {
@@ -175,11 +180,11 @@ impl ProductionReviewPoller {
                FROM "CodeRepository"
                WHERE "repositoryHostedAt" IN ('GitLab', 'Forgejo')
                  AND "isProductionReviewEnabled" = true AND "deletedAt" IS NULL
-               ORDER BY "createdAt" ASC"#,
+               ORDER BY "_id" ASC"#,
         )
         .fetch_all(&self.pool)
         .await?;
-        let repositories: Vec<PolledRepository> = rows
+        let mut repositories: Vec<PolledRepository> = rows
             .iter()
             .filter_map(|row| {
                 Some(PolledRepository {
@@ -199,15 +204,27 @@ impl ProductionReviewPoller {
                 })
             })
             .collect();
-        let ordered = self.least_recently_polled_first(repositories).await;
+        if let Some(last) = self.last_repository().await {
+            let next = repositories.partition_point(|repository| repository.id <= last);
+            repositories.rotate_left(next);
+        }
         let now = Utc::now();
         let started = std::time::Instant::now();
         let mut result = ProductionReviewPollResult::default();
-        for batch in ordered.chunks(POLL_CONCURRENCY) {
+        for batch in repositories.chunks(POLL_CONCURRENCY) {
             if result.repositories >= POLLED_REPOSITORIES_PER_TICK
                 || started.elapsed() >= POLL_TICK_BUDGET
             {
+                tracing::info!(
+                    "AIAgent:FindPullRequestsToReviewInProduction: {} of {} repositories are left for the next minute",
+                    repositories.len() - result.repositories,
+                    repositories.len()
+                );
                 break;
+            }
+            // Before their polls, so that one which ends the worker is passed over by the next.
+            if let Some(last) = batch.last() {
+                self.keep_last_repository(last.id).await;
             }
             let counts = futures::future::join_all(batch.iter().map(|repository| async move {
                 match self.poll_repository(repository, now).await {
@@ -436,34 +453,28 @@ impl ProductionReviewPoller {
         }
     }
 
-    /// `leastRecentlyPolledFirst`: the repositories polled longest ago - or never - first, so a
-    /// tick that reaches its limit leaves the most recently polled for the next one.
-    async fn least_recently_polled_first(
-        &self,
-        repositories: Vec<PolledRepository>,
-    ) -> Vec<PolledRepository> {
-        if repositories.len() <= POLLED_REPOSITORIES_PER_TICK {
-            return repositories;
+    /// The repository a tick began with last. None when that is not known: the tick begins with
+    /// the first.
+    async fn last_repository(&self) -> Option<Uuid> {
+        match self.cache.get(LAST_REPOSITORY_KEY).await {
+            Ok(kept) => Uuid::parse_str(&kept?).ok(),
+            Err(error) => {
+                tracing::debug!("Production review poll: {error}");
+                None
+            }
         }
-        let mut stamped: Vec<(i64, PolledRepository)> = Vec::with_capacity(repositories.len());
-        for repository in repositories {
-            let polled_at = match self
-                .cache
-                .get(&format!("{CURSOR_NAMESPACE}-{}", repository.id))
-                .await
-            {
-                Ok(Some(kept)) => {
-                    DateTime::parse_from_rfc3339(&kept).map_or(0, |at| at.timestamp_millis())
-                }
-                _ => 0,
-            };
-            stamped.push((polled_at, repository));
+    }
+
+    async fn keep_last_repository(&self, repository_id: Uuid) {
+        let kept_for =
+            StdDuration::from_secs(u64::try_from(POLL_MAX_LOOKBACK_SECONDS * 2).unwrap_or(0));
+        let kept = self
+            .cache
+            .set(LAST_REPOSITORY_KEY, repository_id.to_string(), kept_for)
+            .await;
+        if let Err(error) = kept {
+            tracing::debug!("Production review poll: {error}");
         }
-        stamped.sort_by_key(|(polled_at, _)| *polled_at);
-        stamped
-            .into_iter()
-            .map(|(_, repository)| repository)
-            .collect()
     }
 }
 

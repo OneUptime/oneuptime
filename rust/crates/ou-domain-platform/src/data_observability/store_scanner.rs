@@ -199,6 +199,7 @@ pub async fn collect_store_with_deps(
     let ctx = CollectionContext {
         pool: &deps.pool,
         service: &deps.service,
+        cache: deps.cache.as_ref(),
         writer: &writer,
         watched_tables,
         guard: &guard,
@@ -352,6 +353,7 @@ impl DomainJobExecutor for DataStoreScannerExecutor {
                     &self.deps.pool,
                     transport.as_ref(),
                     chrono::Utc::now(),
+                    &ctx.deadline,
                 )
                 .await
                 .map_err(|e| HandlerError::Failed(e.to_string()))?;

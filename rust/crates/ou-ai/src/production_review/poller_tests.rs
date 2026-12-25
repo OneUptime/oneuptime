@@ -12,10 +12,7 @@ use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use uuid::Uuid;
 
-use super::{
-    PolledRepository, ProductionReviewPollOutcome, ProductionReviewPoller,
-    POLLED_REPOSITORIES_PER_TICK,
-};
+use super::{PolledRepository, ProductionReviewPollOutcome, ProductionReviewPoller};
 use crate::production_review::host::{
     AuthorWriteAccess, PolledReviewHost, ProductionReviewHost, ProductionReviewHosts,
     ReviewHostError, ReviewHostErrorKind, UpdatedPullRequests,
@@ -275,35 +272,6 @@ async fn poller_covers_all_consider_outcomes_author_cache_cursors_and_poll_all()
     assert_eq!(poller_off.poll_all().await?.repositories, 0);
     let report = poller.poll_all().await?;
     assert_eq!(report.repositories, 1);
-
-    // least_recently_polled_first with > POLLED_REPOSITORIES_PER_TICK repos sorts never-polled and oldest cursors first
-    let mut many = Vec::new();
-    let recent_repo = Uuid::new_v4();
-    let older_repo = Uuid::new_v4();
-    poller
-        .write_cursor(recent_repo, now - Duration::minutes(1))
-        .await;
-    poller
-        .write_cursor(older_repo, now - Duration::minutes(30))
-        .await;
-    many.push(PolledRepository {
-        id: recent_repo,
-        ..repo.clone()
-    });
-    many.push(PolledRepository {
-        id: older_repo,
-        ..repo.clone()
-    });
-    for _ in 0..POLLED_REPOSITORIES_PER_TICK {
-        many.push(PolledRepository {
-            id: Uuid::new_v4(),
-            ..repo.clone()
-        });
-    }
-    let ordered = poller.least_recently_polled_first(many).await;
-    assert_eq!(ordered.len(), POLLED_REPOSITORIES_PER_TICK + 2);
-    assert_eq!(ordered.last().map(|r| r.id), Some(recent_repo));
-    assert_eq!(ordered[ordered.len() - 2].id, older_repo);
 
     Ok(())
 }
