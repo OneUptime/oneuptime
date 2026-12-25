@@ -4,6 +4,7 @@
 use crate::api::StepSampleRun;
 use crate::engine::{kept_trigger_values, WORKFLOW_TURNED_OFF_MESSAGE};
 use crate::principal::RunAsGrant;
+use crate::run_as::RunAsAction;
 use crate::run_records::RunRecordRead;
 #[cfg(any(test, feature = "testkit"))]
 use crate::template::OAuth2TokenRefresher;
@@ -20,7 +21,6 @@ use ou_schema_ir::PgTableDescriptor;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-#[cfg(any(test, feature = "testkit"))]
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 use std::time::Duration;
@@ -294,17 +294,35 @@ pub trait WorkflowStore: Send + Sync + Debug {
         Ok(crate::run_as::grant_from_workflow_run_as(&workflow.run_as))
     }
 
-    /// Whether the caller `access.props` stands for may start a run of `workflow` by hand - the
-    /// whole of it, again, or one step - past the permission the route asked first
-    /// (`WorkflowRunAccess.assertMayRunWorkflow`, `assertMayRunStep`): they hold what the
-    /// workflow runs as, and the workflow is one their grant reaches. Refused with
-    /// [`WorkflowError::NotAuthorized`]. A store with no database has nothing more to ask.
+    /// Of the workflows `ids` (in lower case) of `project_id`, those the caller `access.props`
+    /// stands for may not run by hand - the whole of it, again, or one step - each with why,
+    /// past the permission that was asked first (`WorkflowRunAccess.assertMayRunWorkflow`,
+    /// `assertMayRunStep`): they hold what a workflow runs as, and it is one their grant
+    /// reaches. A store with no database has nothing more to ask.
+    async fn refused_by_hand(
+        &self,
+        _project_id: &str,
+        _ids: &BTreeSet<String>,
+        _access: &RunByHand<'_>,
+    ) -> Result<BTreeMap<String, String>, WorkflowError> {
+        Ok(BTreeMap::new())
+    }
+
+    /// Refuses, with [`WorkflowError::NotAuthorized`], who may not run `workflow` by hand
+    /// ([`Self::refused_by_hand`]).
     async fn assert_may_run_by_hand(
         &self,
-        _workflow: &WorkflowDefinition,
-        _access: &RunByHand<'_>,
+        workflow: &WorkflowDefinition,
+        access: &RunByHand<'_>,
     ) -> Result<(), WorkflowError> {
-        Ok(())
+        let ids = BTreeSet::from([workflow.id.to_lowercase()]);
+        let refused = self
+            .refused_by_hand(&workflow.project_id, &ids, access)
+            .await?;
+        match refused.into_values().next() {
+            Some(why) => Err(WorkflowError::NotAuthorized(why)),
+            None => Ok(()),
+        }
     }
 
     /// The rows of `table` that `read` asks for - its query in its project, with the caller's
@@ -369,8 +387,8 @@ pub trait WorkflowStore: Send + Sync + Debug {
     }
 }
 
-/// Who starts a run of a workflow by hand, and with which of their grants
-/// ([`WorkflowStore::assert_may_run_by_hand`]).
+/// Who starts a run of a workflow by hand, or decides what a run of it asks for approval, and
+/// with which of their grants ([`WorkflowStore::refused_by_hand`]).
 #[derive(Debug, Clone, Copy)]
 pub struct RunByHand<'a> {
     /// The caller, as the request's session read them.
@@ -383,7 +401,10 @@ pub struct RunByHand<'a> {
     pub run_only_permissions: &'a [&'a str],
     /// One step on its own, which only an editor runs.
     pub one_step: bool,
-    /// What a refusal says (`WORKFLOW_RUN_REFUSED_MESSAGE`, `WORKFLOW_STEP_RUN_REFUSED_MESSAGE`).
+    /// What they do with it, for the refusal of who does not hold what it runs as.
+    pub action: RunAsAction,
+    /// What any other refusal says (`WORKFLOW_RUN_REFUSED_MESSAGE`,
+    /// `WORKFLOW_STEP_RUN_REFUSED_MESSAGE`).
     pub refusal: &'a str,
 }
 
