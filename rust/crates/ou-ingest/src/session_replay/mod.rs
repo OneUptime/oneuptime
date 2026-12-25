@@ -9,6 +9,7 @@
 
 mod routes;
 mod scrub;
+mod session_memory;
 mod storage;
 
 pub(crate) use routes::*;
@@ -43,7 +44,7 @@ pub(super) use crate::rum_metrics::{
     SIGNAL_NAME_ATTRIBUTE, SIGNAL_SESSIONS,
 };
 pub(super) use crate::session_replay_scrub::{
-    scrub_replay_events, scrub_replay_tags, ReplayFormFieldNames, ReplayScrubRules,
+    scrub_replay_events, scrub_replay_tags, ReplayFormFields, ReplayScrubRules,
 };
 pub(super) use crate::wire::{
     capture_request_id, count_json, gunzip_bounded, header_str, write_ch_rows, WireCodecError,
@@ -82,11 +83,10 @@ pub(super) use ou_telemetry::pipelines::{
 pub(super) use ou_telemetry::ttl_cache::SystemClock;
 pub(super) use ou_telemetry::unpacked::Unpacked;
 pub(super) use ou_tz::later;
-pub(super) use parking_lot::Mutex;
 pub(super) use serde::{Deserialize, Serialize};
 pub(super) use serde_json::{json, Map, Value};
 pub(super) use sha2::{Digest, Sha256};
-pub(super) use std::collections::{BTreeMap, HashMap, HashSet};
+pub(super) use std::collections::BTreeMap;
 pub(super) use std::sync::Arc;
 pub(super) use std::time::Instant;
 pub(super) use unicode_normalization::UnicodeNormalization;
@@ -138,10 +138,8 @@ pub(super) const COUNTED_SIGNALS_KEY_PREFIX: &str = "replay:signals:";
 pub(super) const COUNTED_SIGNALS_TTL_SECONDS: u64 = 24 * 60 * 60;
 /// Maximum custom signal names carried on a session.
 pub(super) const MAX_CUSTOM_SIGNAL_NAMES: usize = 32;
-/// Maximum remembered sessions in the in-process header carry & form field caches.
-pub(super) const MAX_IN_PROCESS_SESSIONS: usize = 2_000;
-/// Maximum remembered sensitive form field node IDs per session.
-pub(super) const MAX_FORM_FIELDS_PER_SESSION: usize = 10_000;
+/// The most sessions, and pages of sessions, that a server remembers in its own process.
+pub(super) const MAX_REMEMBERED_IN_PROCESS: u64 = 4_000;
 /// Maximum clock-lateness window before clamping a client-reported session start (4h + 3d).
 pub(super) const MAX_SESSION_START_AGE_MS: i64 = 4 * 60 * 60 * 1000 + 3 * 24 * 60 * 60 * 1000;
 /// Maximum future clock skew allowed on client-reported session start (5 min).
