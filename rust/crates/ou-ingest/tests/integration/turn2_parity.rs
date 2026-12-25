@@ -32,7 +32,7 @@ use ou_ingest::auth::{
 };
 use ou_ingest::compatible;
 use ou_ingest::monitor_ingest::{
-    self, IncomingMonitorAtEdge, LookupError, MonitorIngestState, MonitorKeyLookup,
+    self, IncomingMonitorAtEdge, LookupError, MonitorIngestState, MonitorKeyLookup, ServerAtEdge,
 };
 use ou_ingest::pg_key_store::PgTelemetryKeyStore;
 use ou_ingest::probe_ingest::{self, ProbeIngestState, PROBE_NOT_LOOKED_UP_MESSAGE};
@@ -46,7 +46,6 @@ use ou_monitor::edge::SignatureMemory;
 use ou_monitor::incoming_secrets::SecretDecision;
 use ou_monitor::incoming_signature::{MatchedSignature, SigningSecret};
 use ou_monitor::probe_store::PgProbeStore;
-use ou_monitor::server_process_watch::WatchedProcesses;
 use ou_security::{
     ClientIpResolver, ClusterKeyAuthorization, InMemoryRateLimitStore, WrongClusterKeyLimit,
 };
@@ -1283,12 +1282,10 @@ impl MonitorKeyLookup for FailingMonitorKeyLookup {
     }
     async fn forget_accepted(&self, _remembered: &LockLease) {}
     async fn record_refusal(&self, _monitor: &IncomingMonitorAtEdge, _decision: &SecretDecision) {}
-    async fn find_server(
-        &self,
-        _secret_key: &str,
-    ) -> Result<Option<WatchedProcesses>, LookupError> {
+    async fn find_server(&self, _secret_key: &str) -> Result<Option<ServerAtEdge>, LookupError> {
         Err("pg down".into())
     }
+    async fn record_server_report(&self, _monitor: &ServerAtEdge, _received_at: DateTime<Utc>) {}
 }
 
 #[tokio::test]
