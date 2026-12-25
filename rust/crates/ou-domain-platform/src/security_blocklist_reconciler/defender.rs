@@ -6,6 +6,7 @@ use super::types::{
     format_en_us_number, provider_name, BlockEntry, DestinationAdapter, DestinationCapacity,
     DestinationError, EndMove, HeldItem, SupportVerdict, WriteResult,
 };
+use super::unusable::UnusableDestination;
 use crate::security_data_hooks::network_address_block::AddressFamily;
 use crate::security_data_hooks::security_block_rules::{
     read_value, value_key, Action, IndicatorType,
@@ -745,21 +746,27 @@ pub async fn find_defender_destinations(
                 c
             }
         };
+        let display = if count > 1 && !conn_name.is_empty() {
+            format!("Microsoft Defender ({conn_name})")
+        } else {
+            "Microsoft Defender".to_string()
+        };
         let client = DefenderEndpointClient::new(
             cfg_str("tenantId"),
             cfg_str("clientId"),
             sec_str("clientSecret"),
             &cloud,
             Arc::clone(transport),
-        )?;
-        let display = if count > 1 && !conn_name.is_empty() {
-            format!("Microsoft Defender ({conn_name})")
-        } else {
-            "Microsoft Defender".to_string()
-        };
-        out.push(Box::new(MicrosoftDefenderDestination::new(
-            conn_id, display, client,
-        )));
+        );
+        out.push(match client {
+            Ok(client) => Box::new(MicrosoftDefenderDestination::new(conn_id, display, client)),
+            Err(why) => Box::new(UnusableDestination::new(
+                provider_name::MICROSOFT_DEFENDER,
+                conn_id,
+                display,
+                why,
+            )),
+        });
     }
     Ok(out)
 }

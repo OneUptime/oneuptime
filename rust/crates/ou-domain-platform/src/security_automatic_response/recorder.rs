@@ -396,7 +396,7 @@ async fn read_can_challenge(pool: &PgPool, project_id: Uuid) -> BTreeMap<String,
     let mut by_key: BTreeMap<String, bool> = BTreeMap::new();
     let crowdsec: Vec<(Uuid, Option<Value>)> = sqlx::query_as(
         r#"SELECT "_id", "config" FROM "SecurityEventConnection"
-           WHERE "projectId" = $1 AND "provider" = 'CrowdSec' AND "deletedAt" IS NULL"#,
+           WHERE "projectId" = $1 AND "provider" = 'crowdsec' AND "deletedAt" IS NULL"#,
     )
     .bind(project_id)
     .fetch_all(pool)
@@ -660,5 +660,40 @@ mod tests {
             Some(0)
         );
         assert_eq!(time_to_block_in_seconds(None, first), None);
+    }
+
+    /// CrowdSec bans what it is to challenge unless its connection's captcha is on.
+    #[tokio::test]
+    async fn a_crowdsec_connection_challenges_once_its_captcha_is_on(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let Some((_pg, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+            return Ok(());
+        };
+        let [project, captcha, ban] = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1, 'Shop', 'shop', 1)"#,
+        )
+        .bind(project)
+        .execute(&pool)
+        .await?;
+        for (connection, config) in [
+            (captcha, json!({ "challengeWithCaptcha": true })),
+            (ban, json!({ "blockIndicators": true })),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "SecurityEventConnection"
+                       ("_id", "version", "projectId", "name", "provider", "config", "secrets")
+                   VALUES ($1, 1, $2, 'CrowdSec', 'crowdsec', $3, '{}')"#,
+            )
+            .bind(connection)
+            .bind(project)
+            .bind(config)
+            .execute(&pool)
+            .await?;
+        }
+        let by_key = read_can_challenge(&pool, project).await;
+        assert!(can_challenge_of(&by_key, &format!("CrowdSec:{captcha}")));
+        assert!(!can_challenge_of(&by_key, &format!("CrowdSec:{ban}")));
+        Ok(())
     }
 }
