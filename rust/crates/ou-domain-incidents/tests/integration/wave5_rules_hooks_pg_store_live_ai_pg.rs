@@ -624,7 +624,7 @@ async fn wave5_lifecycle_postmortem_episode_roles_and_maintenance_hooks_pg() -> 
     user_props.user_id = Some(env.user_id.to_string());
     user_props.tenant_id = Some(env.project_id.to_string());
 
-    // 1. Seed primary IncidentRole + create IncidentEpisode with miscDataProps.episodeRoles!
+    // 1. Roles, and an IncidentEpisode, whose create gives none of them (#17060).
     let primary_role_id = Uuid::new_v4();
     let second_role_id = Uuid::new_v4();
     for (rid, name, primary) in [
@@ -658,12 +658,9 @@ async fn wave5_lifecycle_postmortem_episode_roles_and_maintenance_hooks_pg() -> 
         json!(env.inc_created.to_string()),
     );
     ep_data.insert("incidentSeverityId".into(), json!(env.inc_sev1.to_string()));
-    let mut ep_cb = CreateBy::new(ep_data, ep_props);
-    ep_cb.misc_data_props.insert(
-        "episodeRoles".to_string(),
-        json!([{"roleId": second_role_id.to_string(), "userIds": [env.user2_id.to_string()]}]),
-    );
-    let ep_row = service.create_with(ep_table, ep_cb).await?;
+    let ep_row = service
+        .create_with(ep_table, CreateBy::new(ep_data, ep_props))
+        .await?;
     let ep_id = Uuid::parse_str(
         ep_row
             .record
@@ -671,16 +668,13 @@ async fn wave5_lifecycle_postmortem_episode_roles_and_maintenance_hooks_pg() -> 
             .and_then(Value::as_str)
             .unwrap_or_default(),
     )?;
-    let role_members: i64 = sqlx::query_scalar(
+    let roles: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*) FROM "IncidentEpisodeRoleMember" WHERE "incidentEpisodeId" = $1"#,
     )
     .bind(ep_id)
     .fetch_one(&pool)
     .await?;
-    assert!(
-        role_members >= 2,
-        "expected explicit + defaulted primary role, got {role_members}"
-    );
+    assert_eq!(roles, 0);
 
     // 2. Create Incident + linked Alert + IncidentStateTimeline with miscDataProps notes & rootCause -> cascade ack & resolve!
     let Some(inc_table) = find_table("Incident") else {

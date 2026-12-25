@@ -958,23 +958,6 @@ impl ModelHooks for EpisodeHooks {
             &format!("Add owners failed in {}.onCreateSuccess", names.service),
         );
 
-        if self.episode == EpisodeRecord::Incident {
-            let held = if is_resumed {
-                lifecycle::held_episode_roles(ctx, &record_id).await?
-            } else {
-                HashSet::new()
-            };
-            lifecycle::add_incident_episode_roles_on_create(
-                ctx,
-                self.postgres.as_ref(),
-                (&project_id, &record_id),
-                misc,
-                &create_by.props,
-                &held,
-            )
-            .await;
-        }
-
         write_grouping_rule_entry(ctx, self.episode, &project_id, &record_id, create_by).await;
 
         if let (Some(pool), Ok(proj_uuid), Ok(rec_uuid)) = (
