@@ -36,5 +36,6 @@ mod session_replay_reads;
 mod telemetry_api;
 mod telemetry_lists;
 mod trace_metrics;
+mod traces_page;
 mod wave4_turn2;
 mod wave4d_telemetry_and_exceptions;

@@ -285,67 +285,13 @@ impl<'a> StatementGenerator<'a> {
         let project_id = outer_query
             .get("projectId")
             .and_then(|v| wire_value_to_string(v).ok())
-            .unwrap_or_default();
-
-        let Some(scope) = value.as_object() else {
+            .filter(|id| !id.is_empty());
+        let (Some(scope), Some(project_id)) = (ExceptionSpanScope::read(value), project_id) else {
             stmt.push_sql(" AND 0");
             return Ok(());
         };
-        let fingerprint = scope
-            .get("fingerprint")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or("");
-        if fingerprint.is_empty() || project_id.is_empty() {
-            stmt.push_sql(" AND 0");
-            return Ok(());
-        }
-
-        let mut fingerprints = vec![fingerprint.to_string()];
-        if let Some(merged) = scope.get("mergedFingerprints").and_then(Value::as_array) {
-            for fp in merged.iter().filter_map(Value::as_str) {
-                if !fp.is_empty() && !fingerprints.iter().any(|x| x == fp) {
-                    fingerprints.push(fp.to_string());
-                }
-            }
-        }
-        let primary_entity_id = scope
-            .get("primaryEntityId")
-            .and_then(|v| wire_value_to_string(v).ok())
-            .filter(|s| !s.is_empty());
-
-        let (lower, upper) = resolve_exception_scope_time_bounds(outer_query);
-
-        stmt.push_sql(" AND (");
-        stmt.push_column_ref("traceId", table_alias);
-        stmt.push_sql(", ");
-        stmt.push_column_ref("spanId", table_alias);
-        stmt.push_sql(
-            ") GLOBAL IN (SELECT traceId, spanId FROM ExceptionItemV3 WHERE projectId = ",
-        );
-        stmt.push_param(ChParamType::String, project_id);
-
-        if fingerprints.len() > 1 {
-            stmt.push_sql(" AND fingerprint IN (");
-            stmt.push_text_array_param(&fingerprints, ParamOptions::plain());
-            stmt.push_sql(")");
-        } else {
-            stmt.push_sql(" AND fingerprint = ");
-            stmt.push_text_param(fingerprint, ParamOptions::plain());
-        }
-
-        if let Some(peid) = primary_entity_id {
-            stmt.push_sql(" AND primaryEntityId = ");
-            stmt.push_param(ChParamType::String, peid);
-        }
-
-        stmt.push_sql(" AND time >= ");
-        stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(lower));
-        stmt.push_sql(" AND time <= ");
-        stmt.push_param(ChParamType::DateTime, format_clickhouse_datetime(upper));
-        stmt.push_sql(&format!(
-            " AND retentionDate >= now() ORDER BY time DESC LIMIT {EXCEPTION_SCOPE_MAX_OCCURRENCES})"
-        ));
+        let (start, end) = resolve_exception_scope_window(outer_query);
+        scope.append_to(stmt, table_alias, &project_id, start, end);
         Ok(())
     }
 
@@ -1222,14 +1168,15 @@ impl<'a> StatementGenerator<'a> {
     }
 }
 
+/// The time an exception's spans are looked for in: the query's own, or the last
+/// [`EXCEPTION_SCOPE_DEFAULT_LOOKBACK_DAYS`] days when it does not say from when on.
+///
 /// A bound given as a tagged date (`{"_type": "DateTime", ...}`) is read
 /// here. Node's comparison operators keep their value as the JSON it came
 /// in (`GreaterThan.fromJSON`), which `toValidDate` does not read, so Node
 /// falls back to the 7 days before now for such a bound: a scope looked at
 /// with an older time filter finds none of its occurrences there.
-fn resolve_exception_scope_time_bounds(
-    query: &Map<String, Value>,
-) -> (DateTime<Utc>, DateTime<Utc>) {
+fn resolve_exception_scope_window(query: &Map<String, Value>) -> (DateTime<Utc>, DateTime<Utc>) {
     let raw_time = query.get("startTime").or_else(|| query.get("time"));
     let mut lower: Option<DateTime<Utc>> = None;
     let mut upper: Option<DateTime<Utc>> = None;
@@ -1264,14 +1211,10 @@ fn resolve_exception_scope_time_bounds(
         }
     }
 
-    let now = Utc::now();
-    let slack = ChronoDuration::minutes(EXCEPTION_SCOPE_TIME_SLACK_MINUTES);
-    let upper_bound = upper.unwrap_or(now) + slack;
-    let lower_bound = match lower {
-        Some(l) => l - slack,
-        None => upper.unwrap_or(now) - ChronoDuration::days(EXCEPTION_SCOPE_DEFAULT_LOOKBACK_DAYS),
-    };
-    (lower_bound, upper_bound)
+    let end = upper.unwrap_or_else(Utc::now);
+    let start =
+        lower.unwrap_or_else(|| end - ChronoDuration::days(EXCEPTION_SCOPE_DEFAULT_LOOKBACK_DAYS));
+    (start, end)
 }
 
 #[cfg(test)]
