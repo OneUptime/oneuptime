@@ -706,10 +706,7 @@ pub(super) async fn cmd_resource_action(
         .filter(|state| state.is_object())
         .cloned();
 
-    if let Some(current) = current.filter(|current| {
-        current.get(flag).and_then(Value::as_bool) == Some(true)
-            || (action == "acknowledge" && is_state_acknowledged(current, &target))
-    }) {
+    if let Some(current) = current.filter(|current| is_at_or_past(current, &target, flag)) {
         let result = js!({
             "_id": record_id,
             "action": action,
@@ -767,20 +764,17 @@ pub(super) fn state_path_plural_name(state_path: &str) -> String {
         .unwrap_or_else(|| "states".to_string())
 }
 
-/// `AcknowledgedStateUtil.isStateAcknowledged` with the project's acknowledged state as the
-/// only row: a state flagged acknowledged or resolved, or one placed at or after it.
-pub(super) fn is_state_acknowledged(current: &Value, acknowledged: &Value) -> bool {
-    let flagged = |flag: &str| current.get(flag).and_then(Value::as_bool) == Some(true);
-    if flagged("isAcknowledgedState") || flagged("isResolvedState") {
+/// Whether a record in the state `current` is where an action moves it already, or past it: its
+/// state has the action's `flag`, or a place at or after `target` in the order of the project's
+/// states, from where OneUptime lets no record move back to `target`. A resolved record counts as
+/// acknowledged wherever its state stands (`AcknowledgedStateUtil.isStateAcknowledged`).
+pub(super) fn is_at_or_past(current: &Value, target: &Value, flag: &str) -> bool {
+    let has = |flag: &str| current.get(flag).and_then(Value::as_bool) == Some(true);
+    if has(flag) || (flag == "isAcknowledgedState" && has("isResolvedState")) {
         return true;
     }
-    match (
-        current.get("order").and_then(Value::as_f64),
-        acknowledged.get("order").and_then(Value::as_f64),
-    ) {
-        (Some(order), Some(acknowledged_order)) => order >= acknowledged_order,
-        _ => false,
-    }
+    let place = |state: &Value| state.get("order").and_then(Value::as_f64);
+    matches!((place(current), place(target)), (Some(current), Some(target)) if current >= target)
 }
 
 /// What a state change prints, as `registerStateChangeCommand` prints it: `-q` the record's
