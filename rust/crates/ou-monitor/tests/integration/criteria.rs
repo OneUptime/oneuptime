@@ -837,6 +837,7 @@ async fn malformed_criteria_invalid_regex_bad_js_and_corrupted_probe_logs_fail_s
             is_enabled: true,
             connection_status: Some("connected".to_string()),
             last_monitoring_log: None,
+            assigned_at: None,
         },
         AssignedProbeRow {
             probe_id: probe_b,
@@ -845,6 +846,7 @@ async fn malformed_criteria_invalid_regex_bad_js_and_corrupted_probe_logs_fail_s
             connection_status: Some("connected".to_string()),
             // Malformed non-object log entry must be ignored cleanly rather than panicking.
             last_monitoring_log: Some(json!({ "step-1": "corrupted-not-an-object" })),
+            assigned_at: None,
         },
     ];
     let agreement = check_probe_agreement(
@@ -1024,6 +1026,7 @@ async fn probe_agreement_evaluates_peer_probes_async_for_js_overtime_and_recover
             is_enabled: true,
             connection_status: Some("connected".to_string()),
             last_monitoring_log: None,
+            assigned_at: None,
         },
         AssignedProbeRow {
             probe_id: probe_b,
@@ -1031,6 +1034,7 @@ async fn probe_agreement_evaluates_peer_probes_async_for_js_overtime_and_recover
             is_enabled: true,
             connection_status: Some("connected".to_string()),
             last_monitoring_log: Some(json!({ "step-js": { "responseCode": 502 } })),
+            assigned_at: None,
         },
     ];
     let js_agreement = check_probe_agreement(
@@ -1129,6 +1133,7 @@ async fn probe_agreement_evaluates_peer_probes_async_for_js_overtime_and_recover
             is_enabled: true,
             connection_status: Some("connected".to_string()),
             last_monitoring_log: None,
+            assigned_at: None,
         },
         AssignedProbeRow {
             probe_id: probe_b,
@@ -1136,6 +1141,7 @@ async fn probe_agreement_evaluates_peer_probes_async_for_js_overtime_and_recover
             is_enabled: true,
             connection_status: Some("connected".to_string()),
             last_monitoring_log: Some(json!({ "step-ot": { "responseTimeInMs": 850.0 } })),
+            assigned_at: None,
         },
     ];
     let ot_agreement = check_probe_agreement(
@@ -1228,6 +1234,7 @@ async fn probe_agreement_evaluates_peer_probes_async_for_js_overtime_and_recover
             is_enabled: true,
             connection_status: Some("connected".to_string()),
             last_monitoring_log: None,
+            assigned_at: None,
         },
         AssignedProbeRow {
             probe_id: probe_b,
@@ -1235,6 +1242,7 @@ async fn probe_agreement_evaluates_peer_probes_async_for_js_overtime_and_recover
             is_enabled: true,
             connection_status: Some("connected".to_string()),
             last_monitoring_log: Some(json!({ "step-rec": { "responseTimeInMs": 300.0 } })),
+            assigned_at: None,
         },
     ];
     let rec_agreement = check_probe_agreement(

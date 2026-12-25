@@ -2,6 +2,7 @@ use super::*;
 use crate::criteria::date_at;
 use crate::criteria_types::is_only_missed;
 use crate::incoming_request::iso_time;
+use crate::probe_agreement::{left_out_event, take_out_late};
 
 impl PgMonitorEvaluator {
     /// `MonitorEvaluationLock.acquire`: one evaluation of a monitor at a
@@ -64,7 +65,7 @@ impl PgMonitorEvaluator {
         if self.is_project_blocked(monitor.project_id).await? {
             return Ok(evaluation);
         }
-        let probes = read_assigned_probes(&self.pool, monitor_id).await?;
+        let mut probes = read_assigned_probes(&self.pool, monitor_id).await?;
         let Some(reporting_probe_id) = id_in(response, "probeId")
             .filter(|reporting| probes.iter().any(|p| p.probe_id == *reporting))
         else {
@@ -79,6 +80,15 @@ impl PgMonitorEvaluator {
         let effective_step_id = stored_id(step.get("id"))
             .or(reported_step_id)
             .unwrap_or_else(|| "default".to_string());
+        let fence = self.last_log_fence.as_ref();
+        let left_out = take_out_late(
+            &mut probes,
+            reporting_probe_id,
+            &effective_step_id,
+            monitor.monitoring_interval.as_deref(),
+            fence.map_or(Duration::ZERO, ProbeLastLogWriteFence::interval),
+            now,
+        );
 
         // Persist the reporting probe's latest check to MonitorProbe.lastMonitoringLog
         // so peer probes and UI readers observe it — unless the steady-state write fence
@@ -230,6 +240,7 @@ impl PgMonitorEvaluator {
                 .await;
         }
 
+        summary.events.extend(left_out_event(&left_out, now));
         let active_probes_count = probes.iter().filter(|p| p.is_active()).count();
         if active_probes_count > 1 {
             let agreement = check_probe_agreement(

@@ -4,20 +4,22 @@
 //! When a monitor is assigned to multiple probes, each probe's latest result is
 //! stored in `"MonitorProbe"."lastMonitoringLog"` (and cached as a compact
 //! verdict in Valkey under `monitor-probe-verdict-<monitorId>:<stepId>:<probeId>`).
-//! Agreement evaluates all active (enabled & connected) probes and requires
-//! `effective_threshold` probes to agree on the winning criteria (and
-//! independently on the winning status-changing criteria):
+//! Agreement evaluates all active (enabled & connected) probes, but for those whose results are
+//! long overdue ([`take_out_late`]), and requires `effective_threshold` probes to agree on the
+//! winning criteria (and independently on the winning status-changing criteria):
 //!
 //! - `minimumProbeAgreement` unset (`None` or `<= 0`): **all** active probes must agree.
 //! - `minimumProbeAgreement = 1`: **any** active probe suffices.
 //! - `minimumProbeAgreement = k`: **quorum** of `min(k, active_probes.len())` probes.
 
 use crate::criteria::{
-    judge_step_async_read_only, stored_id, AsyncJudgeContext, JudgedMonitor, StepVerdict,
+    date_at, judge_step_async_read_only, stored_id, AsyncJudgeContext, JudgedMonitor, StepVerdict,
 };
+use crate::evaluation_summary::MonitorEvaluationEvent;
 use crate::json::truthy;
+use crate::schedule::resolve_next_ping_at;
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use fred::prelude::{Client, ClientLike, Expiration, KeysInterface};
 use ou_cache::CacheBackend;
 use parking_lot::Mutex;
@@ -36,6 +38,10 @@ const MAX_IN_MEMORY_VERDICTS: usize = 50_000;
 
 /// Valkey GlobalCache namespace matching Node's `MonitorProbeVerdictStore.NAMESPACE`.
 pub const PROBE_VERDICT_NAMESPACE: &str = "monitor-probe-verdict";
+/// How many minutes a probe's result is overdue before the probe takes no part in what the
+/// monitor's probes agree on. It may never have one again: a probe without a browser takes no
+/// synthetic check, and one that cannot ping answers each time that it could not run the check.
+const LEFT_OUT_AFTER_MINUTES: u64 = 15;
 /// 24-hour TTL matching Node's `MonitorProbeVerdictStore.TTL_SECONDS`.
 pub const PROBE_VERDICT_TTL_SECONDS: i64 = 24 * 60 * 60;
 
@@ -399,6 +405,8 @@ pub struct AssignedProbeRow {
     pub connection_status: Option<String>,
     /// `MonitorProbe.lastMonitoringLog` JSONB map (`{ [stepId]: ProbeMonitorResponse }`).
     pub last_monitoring_log: Option<Value>,
+    /// When the probe was given the monitor.
+    pub assigned_at: Option<DateTime<Utc>>,
 }
 
 impl AssignedProbeRow {
@@ -412,6 +420,101 @@ impl AssignedProbeRow {
                 .as_deref()
                 .is_none_or(|status| status.eq_ignore_ascii_case("connected"))
     }
+
+    /// What the probe last found for a step.
+    fn last_result(&self, step_id: &str) -> Option<&Value> {
+        let log = self.last_monitoring_log.as_ref()?;
+        log.get(step_id).or_else(|| log.get("default"))
+    }
+
+    /// When it found that, by OneUptime's own clock.
+    fn last_checked_at(&self, step_id: &str) -> Option<DateTime<Utc>> {
+        date_at(self.last_result(step_id)?.get("monitoredAt"))
+    }
+
+    /// Since when a result of the probe is due: since the check after its last result, or since
+    /// the probe was given the monitor. That it could not run a check is no result, and is not
+    /// kept as one.
+    fn result_due_at(&self, step_id: &str, interval: Option<&str>) -> Option<DateTime<Utc>> {
+        let of_any_step = || {
+            let results = self.last_monitoring_log.as_ref()?.as_object()?.values();
+            let times = results.filter_map(|result| date_at(result.get("monitoredAt")));
+            times.max()
+        };
+        // A step without a result may have been added just now.
+        let Some(last) = self.last_checked_at(step_id).or_else(of_any_step) else {
+            return self.assigned_at;
+        };
+        let in_a_minute = last + ChronoDuration::minutes(1);
+        Some(resolve_next_ping_at(interval, last, in_a_minute).next_ping_at)
+    }
+}
+
+/// Takes the active probes out of `probes` whose results are long overdue, and answers them: the
+/// others agree without them. `probes` was read before the check of `reporting` was kept. When
+/// that probe was late itself, as every probe is after a pause of the monitor, none is taken
+/// out: the first one that is back does not decide alone. A result that stays the same is kept
+/// only once in `kept_every`.
+pub(crate) fn take_out_late(
+    probes: &mut Vec<AssignedProbeRow>,
+    reporting: Uuid,
+    step_id: &str,
+    interval: Option<&str>,
+    kept_every: Duration,
+    now: DateTime<Utc>,
+) -> Vec<AssignedProbeRow> {
+    let most = Duration::from_secs(LEFT_OUT_AFTER_MINUTES * 60).max(kept_every.saturating_mul(2));
+    let is_late = |probe: &AssignedProbeRow| {
+        let overdue = probe.result_due_at(step_id, interval).map(|due| now - due);
+        overdue.is_some_and(|overdue| overdue.to_std().is_ok_and(|overdue| overdue >= most))
+    };
+    let was_late = |probe: &AssignedProbeRow| probe.probe_id == reporting && is_late(probe);
+    if probes.iter().any(was_late) {
+        return Vec::new();
+    }
+    probes
+        .extract_if(.., |probe| {
+            probe.probe_id != reporting && probe.is_active() && is_late(probe)
+        })
+        .collect()
+}
+
+/// What the monitor's log says of the probes [`take_out_late`] took out, when there are any.
+pub(crate) fn left_out_event(
+    left_out: &[AssignedProbeRow],
+    now: DateTime<Utc>,
+) -> Option<MonitorEvaluationEvent> {
+    let (title, takes, has, again) = match left_out.len() {
+        0 => return None,
+        1 => (
+            "Probe left out",
+            "takes",
+            "it has",
+            "It takes part again with its next result.",
+        ),
+        _ => (
+            "Probes left out",
+            "take",
+            "they have",
+            "They take part again with their next result.",
+        ),
+    };
+    let names = left_out.iter().map(|probe| probe.probe_name.as_str());
+    let names = names.collect::<Vec<_>>().join("\", \"");
+    Some(MonitorEvaluationEvent {
+        event_type: "probe-agreement".to_string(),
+        title: title.to_string(),
+        message: Some(format!(
+            "\"{names}\" {takes} no part in what this monitor's probes agree on: {has} not been \
+             able to check it for {LEFT_OUT_AFTER_MINUTES} minutes or longer. {again}"
+        )),
+        at: Some(now),
+        related_status_id: None,
+        related_incident_id: None,
+        related_alert_id: None,
+        series_fingerprint: None,
+        not_evaluated_reason: None,
+    })
 }
 
 /// Reads all `"MonitorProbe"` rows for `monitor_id` joined with `"Probe"`, the probe added last
@@ -424,6 +527,7 @@ pub async fn read_assigned_probes(
         r#"SELECT mp."probeId" AS probe_id,
                   COALESCE(mp."isEnabled", true) AS is_enabled,
                   mp."lastMonitoringLog" AS last_monitoring_log,
+                  mp."createdAt" AS assigned_at,
                   COALESCE(p."name", 'Unknown Probe') AS probe_name,
                   p."connectionStatus" AS connection_status
            FROM "MonitorProbe" mp
@@ -445,6 +549,7 @@ pub async fn read_assigned_probes(
             is_enabled: row.try_get("is_enabled")?,
             connection_status: row.try_get("connection_status")?,
             last_monitoring_log: row.try_get("last_monitoring_log")?,
+            assigned_at: row.try_get("assigned_at")?,
         });
     }
     Ok(out)
@@ -654,15 +759,7 @@ pub async fn check_probe_agreement(
 
         let (cid, rc, scid, src) = if is_current {
             if let Some(ref hash) = criteria_hash {
-                let peer_monitored_ms = probe
-                    .last_monitoring_log
-                    .as_ref()
-                    .and_then(|log| log.get(&step_id).or_else(|| log.get("default")))
-                    .and_then(|v| v.get("monitoredAt"))
-                    .and_then(Value::as_str)
-                    .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-                    .map(|dt| dt.timestamp_millis())
-                    .unwrap_or(0);
+                let checked_before = probe.last_checked_at(&step_id);
                 verdicts_to_cache.push(CompactProbeVerdict {
                     probe_id: probe_id_lower,
                     monitor_id: monitor_id_str.to_ascii_lowercase(),
@@ -673,7 +770,7 @@ pub async fn check_probe_agreement(
                     status_criteria_id: current_status_id.clone(),
                     root_cause: current_root_cause.clone(),
                     status_root_cause: current_status_root_cause.clone(),
-                    checked_at: now.timestamp_millis().max(peer_monitored_ms),
+                    checked_at: checked_before.unwrap_or(now).max(now).timestamp_millis(),
                 });
             }
             (
@@ -683,25 +780,11 @@ pub async fn check_probe_agreement(
                 current_status_root_cause.clone(),
             )
         } else {
-            let peer_log = probe
-                .last_monitoring_log
-                .as_ref()
-                .and_then(|log| log.get(&step_id).or_else(|| log.get("default")));
-
             // Use cached verdict if present and not strictly older than the DB log's monitoredAt.
-            let mut cached = cached_peers.get(&probe_id_lower);
-            if let (Some(cv), Some(log_val)) = (cached, peer_log) {
-                if let Some(monitored_ms) = log_val
-                    .get("monitoredAt")
-                    .and_then(Value::as_str)
-                    .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-                    .map(|dt| dt.timestamp_millis())
-                {
-                    if monitored_ms > cv.checked_at {
-                        cached = None;
-                    }
-                }
-            }
+            let saved_at = probe.last_checked_at(&step_id);
+            let cached = cached_peers.get(&probe_id_lower).filter(|cached| {
+                saved_at.is_none_or(|saved_at| saved_at.timestamp_millis() <= cached.checked_at)
+            });
 
             if let Some(cv) = cached {
                 if !cv.has_result {
@@ -713,7 +796,7 @@ pub async fn check_probe_agreement(
                     cv.status_criteria_id.clone(),
                     cv.status_root_cause.clone(),
                 )
-            } else if let Some(peer_response) = peer_log {
+            } else if let Some(peer_response) = probe.last_result(&step_id) {
                 let empty_steps = Value::Null;
                 let peer_ctx = match async_ctx {
                     Some(mut base) => {

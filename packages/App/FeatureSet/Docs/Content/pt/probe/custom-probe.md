@@ -170,7 +170,7 @@ Uma sonda só verifica os monitores aos quais foi adicionada. Um novo monitor es
 
 - **Intervalo de monitoramento**: com que frequência cada uma das sondas do monitor o verifica. Escolha um intervalo e ele é salvo na hora. Monitores sintéticos, Custom Code e de certificado SSL são oferecidos a cada 5 minutos ou mais; um que já está num intervalo menor, ou num agendamento definido pela API, mantém esse valor e o mostra na lista.
 - **Sondas**: clique em **Adicionar sonda** e escolha sua sonda personalizada. Para que uma sonda pare de verificar este monitor, desative-a com **Editar** no menu da linha, ou exclua a linha.
-- **Concordância de sondas**: quantas sondas do monitor precisam ver o mesmo resultado antes que seu status mude, digitado na frase "Alterar o status deste monitor quando ... sondas concordarem". Deixe a caixa vazia para todas. Só participam as sondas ativadas e conectadas, então um número maior também significa todas. O número é salvo quando você sai da caixa ou pressiona **Enter**.
+- **Concordância de sondas**: quantas sondas do monitor precisam ver o mesmo resultado antes que seu status mude, digitado na frase "Alterar o status deste monitor quando ... sondas concordarem". Deixe a caixa vazia para todas. Só participam as sondas ativadas e conectadas, então um número maior também significa todas. Uma sonda que há 15 minutos ou mais não consegue verificar este monitor, como uma sem navegador com um monitor sintético, não participa até verificar o monitor de novo. O número é salvo quando você sai da caixa ou pressiona **Enter**.
 
 Os monitores que as sondas não verificam (Manual, Requisição recebida, E-mail recebido, Servidor, Dispositivo de rede e os monitores de telemetria) não têm a página Sondas e intervalo.
 :::
