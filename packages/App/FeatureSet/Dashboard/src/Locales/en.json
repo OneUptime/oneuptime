@@ -40980,6 +40980,7 @@
   "Resolved and reopened, severity changes, public notes and the postmortem.": "Resolved and reopened, severity changes, public notes and the postmortem.",
   "Resolved and reopened.": "Resolved and reopened.",
   "Resolved at {{time}}": "Resolved at {{time}}",
+  "Resolved automatically because all linked alerts were resolved.": "Resolved automatically because all linked alerts were resolved.",
   "Resolved because every alert in it is resolved.": "Resolved because every alert in it is resolved.",
   "Resolved because every incident in it is resolved.": "Resolved because every incident in it is resolved.",
   "Resolved because linked Incident was resolved.": "Resolved because linked Incident was resolved.",

@@ -3,7 +3,7 @@
 //! episode state cascading, recurring maintenance template scheduling
 //! (`ScheduledMaintenanceTemplateHooks`), and reminder rule hooks (`#14418`, `#14419`, `#14420`).
 
-pub(super) use super::moved_together::{self, MovedRecord};
+pub(super) use super::moved_together::{self, Taken};
 pub(super) use super::records::add_owners;
 pub(super) use super::role_feed_text::RoleCause;
 pub(super) use super::{
@@ -52,8 +52,11 @@ pub(super) use std::sync::Arc;
 use std::time::Duration;
 pub(super) use uuid::Uuid;
 
+mod linked_alerts;
 mod model_hooks;
 
+use linked_alerts::{follow_as_linked, resolve_incidents_of};
+pub(crate) use linked_alerts::{follow_incident, follow_incidents};
 pub(crate) use model_hooks::*;
 
 /// Root cause marker set on member timeline rows created by an episode state cascade.
@@ -313,9 +316,17 @@ pub(crate) struct ResolveGrading {
 }
 
 impl ResolveGrading {
-    /// Starts the grade, off the change, when it resolves the record: from a state that is not
-    /// resolved, or from none, into one that is. Moving on from one resolved state to another
-    /// is no new resolve.
+    /// Whether the change resolves the record: from a state that is not resolved, or from none,
+    /// into one that is. Moving on from one resolved state to another is no new resolve.
+    fn is_resolving(&self, states: &[StateDefinition], is_resolved: bool) -> bool {
+        let was_resolved = self
+            .state_before
+            .as_deref()
+            .is_some_and(|before| is_resolved_among(states, before));
+        is_resolved && !was_resolved
+    }
+
+    /// Starts the grade, off the change, when it resolves the record.
     fn start_if_resolving(
         &self,
         pool: &PgPool,
@@ -324,11 +335,7 @@ impl ResolveGrading {
         subject: GradedSubject,
         is_resolved: bool,
     ) {
-        let was_resolved = self
-            .state_before
-            .as_deref()
-            .is_some_and(|before| is_resolved_among(states, before));
-        if !is_resolved || was_resolved {
+        if !self.is_resolving(states, is_resolved) {
             return;
         }
         if let Some(llm) = self.project_llm.clone() {
@@ -348,11 +355,12 @@ impl ResolveGrading {
 // ============================================================================
 
 /// Runs all post-lock follow-ups when an `Incident`'s current state changes:
-/// 1. Cascades acknowledge/resolve to linked alerts when project settings enable it.
-/// 2. Auto-assigns Incident Commander (primary `IncidentRole`) to the acting user if none set.
-/// 3. Marks open `IncidentSla` records responded and/or resolved.
-/// 4. Releases held monitors (`holdsMonitors`, pause flag, operational status) on resolve.
-/// 5. Stops its reminders, or starts them again.
+/// 1. Auto-assigns Incident Commander (primary `IncidentRole`) to the acting user if none set.
+/// 2. Marks open `IncidentSla` records responded and/or resolved.
+/// 3. Releases held monitors (`holdsMonitors`, pause flag, operational status) on resolve.
+/// 4. Stops its reminders, or starts them again.
+///
+/// Its linked alerts follow it once its own move is told of ([`follow_incident`]).
 ///
 /// Context for [`run_incident_state_change_follow_ups`].
 pub(crate) struct IncidentStateFollowUp<'a> {
@@ -367,13 +375,19 @@ pub(crate) struct IncidentStateFollowUp<'a> {
     pub(crate) grading: &'a ResolveGrading,
 }
 
-/// Answers with `(moved_alerts, is_resolved)`: the linked alerts that moved along, whose
-/// channels are still to be told, and whether the incident's new state is resolved.
+/// How far along the state is that an incident moved into.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct IncidentStage {
+    /// Resolved counts too.
+    pub(crate) is_acknowledged: bool,
+    pub(crate) is_resolved: bool,
+}
+
 pub(crate) async fn run_incident_state_change_follow_ups(
     ctx: HookContext<'_>,
     pool: &PgPool,
     follow_up: IncidentStateFollowUp<'_>,
-) -> (Vec<MovedRecord>, bool) {
+) -> IncidentStage {
     let IncidentStateFollowUp {
         project_id,
         incident_id,
@@ -388,38 +402,13 @@ pub(crate) async fn run_incident_state_change_follow_ups(
         Ok(s) => s,
         Err(err) => {
             tracing::error!(project_id = %project_id, error = %err, "Failed loading IncidentState list in state follow-up");
-            return (Vec::new(), false);
+            return IncidentStage::default();
         }
     };
-    let mut moved = Vec::new();
     let state_str = new_state_id.to_string();
     let is_resolved = is_resolved_among(&states, &state_str);
-    let is_acknowledged = is_acknowledged_among(&states, &state_str);
 
-    // 1. Cascade to linked alerts when incident moves to acknowledged or resolved.
-    if is_resolved || is_acknowledged {
-        let cascade = cascade_incident_state_to_linked_alerts(
-            ctx,
-            pool,
-            project_id,
-            incident_id,
-            is_acknowledged,
-            is_resolved,
-            starts_at,
-        );
-        let (cascaded, alerts) = moved_together::take_along(moved_together::ALERTS, cascade).await;
-        moved = alerts;
-        if let Err(err) = cascaded {
-            tracing::error!(
-                project_id = %project_id,
-                incident_id = %incident_id,
-                error = %err,
-                "Failed cascading incident state to linked alerts"
-            );
-        }
-    }
-
-    // 2. Auto-assign Incident Commander (primary IncidentRole) when a person moves the state.
+    // 1. Auto-assign Incident Commander (primary IncidentRole) when a person moves the state.
     let state_name = states
         .iter()
         .find(|state| state.id.eq_ignore_ascii_case(&state_str))
@@ -442,7 +431,7 @@ pub(crate) async fn run_incident_state_change_follow_ups(
         }
     }
 
-    // 3. Mark open IncidentSla records responded / resolved.
+    // 2. Mark open IncidentSla records responded / resolved.
     if let Err(err) =
         on_incident_state_changed_sla(pool, project_id, incident_id, new_state_id, starts_at).await
     {
@@ -454,7 +443,7 @@ pub(crate) async fn run_incident_state_change_follow_ups(
         );
     }
 
-    // 4. Release monitors held by this incident when transitioning to a resolved state.
+    // 3. Release monitors held by this incident when transitioning to a resolved state.
     if is_resolved {
         if let Err(err) = release_monitors_on_incident_resolve(
             ctx.service,
@@ -493,10 +482,13 @@ pub(crate) async fn run_incident_state_change_follow_ups(
         is_resolved,
     );
 
-    // 5. Its reminders stop, or start again.
+    // 4. Its reminders stop, or start again.
     let record = (project_id, incident_id);
     stop_or_restart_reminders(pool, ReminderRecordKind::Incident, record).await;
-    (moved, is_resolved)
+    IncidentStage {
+        is_acknowledged: is_acknowledged_among(&states, &state_str),
+        is_resolved,
+    }
 }
 
 /// Whether `incident_id` is currently in a resolved state (`IncidentService.isIncidentResolved`).
@@ -542,8 +534,8 @@ pub(crate) async fn is_incident_resolved(
 }
 
 /// Runs all post-lock follow-ups when an `Alert`'s current state changes:
-/// 1. Auto-resolves linked incidents when `resolveIncidentWhenAllLinkedAlertsResolved` is on
-///    and every linked alert of the incident is now resolved (by state order).
+/// 1. When it is resolved now and was not before, resolves the incidents it was the last
+///    unresolved alert of, where the project wants that.
 /// 2. Stops its reminders, or starts them again.
 pub(crate) async fn run_alert_state_change_follow_ups(
     ctx: HookContext<'_>,
@@ -551,7 +543,6 @@ pub(crate) async fn run_alert_state_change_follow_ups(
     project_id: Uuid,
     alert_id: Uuid,
     new_state_id: Uuid,
-    starts_at: DateTime<Utc>,
     grading: &ResolveGrading,
 ) {
     let alert_states = match load_state_definitions(pool, "AlertState", project_id).await {
@@ -563,11 +554,9 @@ pub(crate) async fn run_alert_state_change_follow_ups(
     };
 
     let is_resolved = is_resolved_among(&alert_states, &new_state_id.to_string());
-    if is_resolved {
-        if let Err(err) =
-            maybe_resolve_linked_incidents_for_alert(ctx, pool, project_id, alert_id, starts_at)
-                .await
-        {
+    if grading.is_resolving(&alert_states, is_resolved) {
+        let alert = (project_id, alert_id);
+        if let Err(err) = resolve_incidents_of(ctx, pool, &alert_states, alert).await {
             tracing::error!(
                 project_id = %project_id,
                 alert_id = %alert_id,
@@ -591,7 +580,7 @@ pub(crate) async fn run_alert_state_change_follow_ups(
 
 /// Cascades an `IncidentEpisode` or `AlertEpisode` state change down to all member
 /// incidents/alerts whose current state order is strictly earlier than the episode's target state:
-/// the records that moved, whose channels are still to be told.
+/// what moved. OneUptime moves them: their owners are not told of it (`isOwnerNotified`).
 pub(crate) async fn cascade_episode_state_to_members(
     ctx: HookContext<'_>,
     pool: &PgPool,
@@ -600,7 +589,7 @@ pub(crate) async fn cascade_episode_state_to_members(
     episode_id: Uuid,
     target_state_id: Uuid,
     starts_at: DateTime<Utc>,
-) -> Vec<MovedRecord> {
+) -> Taken {
     let (
         state_table,
         member_table,
@@ -638,7 +627,7 @@ pub(crate) async fn cascade_episode_state_to_members(
         Ok(s) => s,
         Err(err) => {
             tracing::error!(project_id = %project_id, error = %err, "Failed loading states for episode cascade");
-            return Vec::new();
+            return Taken::default();
         }
     };
     let target_str = target_state_id.to_string();
@@ -647,7 +636,7 @@ pub(crate) async fn cascade_episode_state_to_members(
         .find(|s| s.id.eq_ignore_ascii_case(&target_str))
         .and_then(|s| s.order)
     else {
-        return Vec::new();
+        return Taken::default();
     };
 
     let members: Vec<(Uuid, Uuid)> = match sqlx::query_as(sqlx::AssertSqlSafe(format!(
@@ -671,18 +660,18 @@ pub(crate) async fn cascade_episode_state_to_members(
                 error = %err,
                 "Failed loading episode members for state cascade"
             );
-            return Vec::new();
+            return Taken::default();
         }
     };
 
     let Ok(tl_tbl) = table(tl_table) else {
-        return Vec::new();
+        return Taken::default();
     };
     let root = InteractionProps::root();
     let starts_iso = starts_at.to_rfc3339();
 
     let kinds = if is_incident {
-        moved_together::OF_INCIDENT_EPISODE
+        moved_together::INCIDENTS
     } else {
         moved_together::ALERTS
     };
@@ -705,7 +694,7 @@ pub(crate) async fn cascade_episode_state_to_members(
                 (tl_state_col, json!(target_state_id.to_string())),
                 ("startsAt", json!(&starts_iso)),
                 ("rootCause", json!(STATE_CHANGED_BY_EPISODE)),
-                ("isOwnerNotified", json!(false)),
+                ("isOwnerNotified", json!(true)),
             ]);
             if is_incident {
                 row.insert(
@@ -724,8 +713,8 @@ pub(crate) async fn cascade_episode_state_to_members(
             }
         }
     };
-    let ((), moved) = moved_together::take_along(kinds, move_all).await;
-    moved
+    let ((), taken) = moved_together::take_along(kinds, move_all).await;
+    taken
 }
 
 /// A maintenance event's move into the state it is in now.
@@ -845,224 +834,6 @@ pub(crate) async fn run_maintenance_state_change_follow_ups(
 
     let kind = ReminderRecordKind::ScheduledMaintenance;
     stop_or_restart_reminders(pool, kind, (project_id, event_id)).await;
-}
-
-async fn cascade_incident_state_to_linked_alerts(
-    ctx: HookContext<'_>,
-    pool: &PgPool,
-    project_id: Uuid,
-    incident_id: Uuid,
-    is_acknowledged: bool,
-    is_resolved: bool,
-    starts_at: DateTime<Utc>,
-) -> Result<(), DbError> {
-    let settings: Option<(bool, bool)> = sqlx::query_as(
-        r#"SELECT COALESCE("acknowledgeLinkedAlertsWhenIncidentAcknowledged", TRUE),
-                  COALESCE("resolveLinkedAlertsWhenIncidentResolved", TRUE)
-           FROM "Project"
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| DbError::Database(e.to_string()))?;
-    let (ack_enabled, resolve_enabled) = settings.unwrap_or((true, true));
-
-    let want_resolve = is_resolved && resolve_enabled;
-    let want_ack = !want_resolve && is_acknowledged && ack_enabled;
-    if !want_resolve && !want_ack {
-        return Ok(());
-    }
-
-    let alert_states = load_state_definitions(pool, "AlertState", project_id)
-        .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-    let target_alert_state = if want_resolve {
-        alert_states.iter().find(|s| s.is_resolved_state)
-    } else {
-        alert_states.iter().find(|s| s.is_acknowledged_state)
-    };
-    let Some(target_state) = target_alert_state else {
-        return Ok(());
-    };
-
-    let linked_alerts: Vec<(Uuid, Uuid)> = sqlx::query_as(
-        r#"SELECT a."_id", a."currentAlertStateId"
-           FROM "IncidentAlert" ia
-           JOIN "Alert" a ON a."_id" = ia."alertId" AND a."deletedAt" IS NULL
-           WHERE ia."projectId" = $1
-             AND ia."incidentId" = $2
-             AND ia."deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .bind(incident_id)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| DbError::Database(e.to_string()))?;
-    if linked_alerts.is_empty() {
-        return Ok(());
-    }
-
-    let tl_table = table("AlertStateTimeline")?;
-    let root = InteractionProps::root();
-    let starts_iso = starts_at.to_rfc3339();
-    let cause = if want_resolve {
-        "Alert resolved because its linked incident was resolved."
-    } else {
-        "Alert acknowledged because its linked incident was acknowledged."
-    };
-
-    for (alert_id, cur_state_id) in linked_alerts {
-        let cur_str = cur_state_id.to_string();
-        if want_resolve {
-            if is_resolved_among(&alert_states, &cur_str) {
-                continue;
-            }
-        } else if is_acknowledged_among(&alert_states, &cur_str)
-            || is_resolved_among(&alert_states, &cur_str)
-        {
-            continue;
-        }
-        let row = object([
-            ("projectId", json!(project_id.to_string())),
-            ("alertId", json!(alert_id.to_string())),
-            ("alertStateId", json!(&target_state.id)),
-            ("startsAt", json!(&starts_iso)),
-            ("rootCause", json!(cause)),
-        ]);
-        if let Err(err) = ctx.service.create(tl_table, row, &root, Vec::new()).await {
-            tracing::error!(
-                incident_id = %incident_id,
-                alert_id = %alert_id,
-                error = %err,
-                "Failed transitioning linked alert along with incident"
-            );
-        }
-    }
-    Ok(())
-}
-
-async fn maybe_resolve_linked_incidents_for_alert(
-    ctx: HookContext<'_>,
-    pool: &PgPool,
-    project_id: Uuid,
-    alert_id: Uuid,
-    starts_at: DateTime<Utc>,
-) -> Result<(), DbError> {
-    let auto_resolve: bool = sqlx::query_scalar(
-        r#"SELECT COALESCE("resolveIncidentWhenAllLinkedAlertsResolved", FALSE)
-           FROM "Project"
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| DbError::Database(e.to_string()))?
-    .unwrap_or(false);
-    if !auto_resolve {
-        return Ok(());
-    }
-
-    let linked_incident_ids: Vec<Uuid> = sqlx::query_scalar(
-        r#"SELECT DISTINCT "incidentId"
-           FROM "IncidentAlert"
-           WHERE "projectId" = $1
-             AND "alertId" = $2
-             AND "deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .bind(alert_id)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| DbError::Database(e.to_string()))?;
-
-    for incident_id in linked_incident_ids {
-        maybe_resolve_incident_if_all_linked_alerts_resolved(
-            ctx,
-            pool,
-            project_id,
-            incident_id,
-            starts_at,
-        )
-        .await?;
-    }
-    Ok(())
-}
-
-async fn maybe_resolve_incident_if_all_linked_alerts_resolved(
-    ctx: HookContext<'_>,
-    pool: &PgPool,
-    project_id: Uuid,
-    incident_id: Uuid,
-    starts_at: DateTime<Utc>,
-) -> Result<(), DbError> {
-    let inc_state: Option<Uuid> = sqlx::query_scalar(
-        r#"SELECT "currentIncidentStateId"
-           FROM "Incident"
-           WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
-    )
-    .bind(incident_id)
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| DbError::Database(e.to_string()))?;
-    let Some(cur_inc_state) = inc_state else {
-        return Ok(());
-    };
-
-    let inc_states = load_state_definitions(pool, "IncidentState", project_id)
-        .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-    if is_resolved_among(&inc_states, &cur_inc_state.to_string()) {
-        return Ok(());
-    }
-    let Some(resolved_inc_state) = inc_states.iter().find(|s| s.is_resolved_state) else {
-        return Ok(());
-    };
-
-    let alert_states = load_state_definitions(pool, "AlertState", project_id)
-        .await
-        .map_err(|e| DbError::Database(e.to_string()))?;
-
-    let member_alert_states: Vec<Uuid> = sqlx::query_scalar(
-        r#"SELECT a."currentAlertStateId"
-           FROM "IncidentAlert" ia
-           JOIN "Alert" a ON a."_id" = ia."alertId" AND a."deletedAt" IS NULL
-           WHERE ia."projectId" = $1
-             AND ia."incidentId" = $2
-             AND ia."deletedAt" IS NULL"#,
-    )
-    .bind(project_id)
-    .bind(incident_id)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| DbError::Database(e.to_string()))?;
-
-    if member_alert_states.is_empty() {
-        return Ok(());
-    }
-    let all_resolved = member_alert_states
-        .iter()
-        .all(|st| is_resolved_among(&alert_states, &st.to_string()));
-    if !all_resolved {
-        return Ok(());
-    }
-
-    let tl_table = table("IncidentStateTimeline")?;
-    let row = object([
-        ("projectId", json!(project_id.to_string())),
-        ("incidentId", json!(incident_id.to_string())),
-        ("incidentStateId", json!(&resolved_inc_state.id)),
-        ("startsAt", json!(starts_at.to_rfc3339())),
-        (
-            "rootCause",
-            json!("Incident resolved automatically because all linked alerts were resolved."),
-        ),
-    ]);
-    ctx.service
-        .create(tl_table, row, &InteractionProps::root(), Vec::new())
-        .await?;
-    Ok(())
 }
 
 async fn auto_assign_incident_commander(

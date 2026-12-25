@@ -142,7 +142,7 @@ impl ModelHooks for EpisodeTimelineHooks {
             .as_ref()
             .and_then(|held| held.state_before(names.timeline_state_keys[0]));
         let has_state_after = held.as_ref().is_some_and(|held| held.after.is_some());
-        let mut moved = Vec::new();
+        let mut taken = moved_together::Taken::default();
         let timelines = table(names.timeline_table)?;
         let root = InteractionProps::root();
         let value_of = |column: &str| created.get(column).cloned().unwrap_or(Value::Null);
@@ -258,7 +258,7 @@ impl ModelHooks for EpisodeTimelineHooks {
                     );
                 }
                 if had_before && !is_grouping_reopen {
-                    moved = lifecycle::cascade_episode_state_to_members(
+                    taken = lifecycle::cascade_episode_state_to_members(
                         ctx,
                         pool,
                         self.episode == EpisodeRecord::Incident,
@@ -280,7 +280,8 @@ impl ModelHooks for EpisodeTimelineHooks {
             root_cause: created.get("rootCause").and_then(Value::as_str),
             user_id: created.get("createdByUserId").and_then(Value::as_str),
             props: &on_create.create_by.props,
-            members_moved: moved
+            members_moved: taken
+                .moved
                 .iter()
                 .filter(|member| member.record.event_type == names.member_type)
                 .count(),
@@ -298,7 +299,10 @@ impl ModelHooks for EpisodeTimelineHooks {
             record: change.record,
             posted_as,
         };
-        moved_together::tell(ctx, &self.feeds, by, moved).await;
+        moved_together::tell(ctx, &self.feeds, by.clone(), taken.moved).await;
+        if let Some(pool) = &self.postgres {
+            lifecycle::follow_incidents(ctx, pool, &self.feeds, taken.incidents, by);
+        }
 
         Ok(created)
     }

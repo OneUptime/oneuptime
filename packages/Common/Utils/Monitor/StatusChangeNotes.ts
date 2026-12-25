@@ -461,8 +461,8 @@ const STATE_CHANGED_WITH_RECORD_NOTES: ReadonlyArray<StatusChangeNote> = [
 
 /*
  * An alert an incident was declared from, or one linked to an incident that
- * moved on (IncidentAlertService). The docs quote these as they are
- * (IncidentLinkedAlertsDocs).
+ * moved on, and an incident resolved with the last of its linked alerts. The
+ * docs quote these as they are (incidents/linked-alerts.md).
  */
 const LINKED_ALERT_NOTES: ReadonlyArray<StatusChangeNote> = [
   {
@@ -506,6 +506,11 @@ const LINKED_ALERT_NOTES: ReadonlyArray<StatusChangeNote> = [
   {
     written: translationKey(
       "Acknowledged because linked Incident was acknowledged.",
+    ),
+  },
+  {
+    written: translationKey(
+      "Resolved automatically because all linked alerts were resolved.",
     ),
   },
 ];

@@ -628,6 +628,7 @@ async fn incident_state_change_side_effects_commander_sla_monitors_and_linked_al
     assert_eq!(ic_user, Some(p.user_a));
 
     // Verify linked Alert cascaded to Acknowledged & SLA marked responded.
+    ou_domain_incidents::on_their_way::finish().await;
     let alert_state: Option<Uuid> =
         sqlx::query_scalar(r#"SELECT "currentAlertStateId" FROM "Alert" WHERE "_id" = $1"#)
             .bind(alert_id)
@@ -676,6 +677,7 @@ async fn incident_state_change_side_effects_commander_sla_monitors_and_linked_al
     .await?;
     assert!(!holds);
 
+    ou_domain_incidents::on_their_way::finish().await;
     let alert_state_after: Option<Uuid> =
         sqlx::query_scalar(r#"SELECT "currentAlertStateId" FROM "Alert" WHERE "_id" = $1"#)
             .bind(alert_id)

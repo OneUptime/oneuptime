@@ -40980,6 +40980,7 @@
   "Resolved and reopened, severity changes, public notes and the postmortem.": "Устранение и повторное открытие, изменения серьёзности, публичные заметки и постмортем.",
   "Resolved and reopened.": "Устранение и повторное открытие.",
   "Resolved at {{time}}": "Устранено: {{time}}",
+  "Resolved automatically because all linked alerts were resolved.": "Устранён автоматически, так как все связанные оповещения устранены.",
   "Resolved because every alert in it is resolved.": "Устранён, так как все оповещения в нём устранены.",
   "Resolved because every incident in it is resolved.": "Устранён, так как все инциденты в нём устранены.",
   "Resolved because linked Incident was resolved.": "Устранено, так как связанный инцидент устранён.",
