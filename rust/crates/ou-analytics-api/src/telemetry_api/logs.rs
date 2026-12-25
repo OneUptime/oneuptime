@@ -74,159 +74,40 @@ pub(super) async fn logs_facets(
     run_signal_facets(st, h, b, SIG_LOG, &defaults, 1).await
 }
 
-pub(super) fn push_group_field_expr(
-    stmt: &mut Statement,
-    table_name: &str,
-    field: &str,
-) -> Result<(), AnalyticsApiError> {
-    let norm = normalize_facet_key(field);
-    if resource_facet_service_type(norm).is_some() || norm == "primaryEntityId" {
-        stmt.push_sql("toString(primaryEntityId)");
-        return Ok(());
-    }
-    let table = find_ch_table(table_name);
-    let is_col =
-        table.is_some_and(|t| t.find_column(norm).is_some()) && bare_identifier(norm).is_ok();
-    if is_col {
-        stmt.push_sql(&format!("toString({norm})"));
-    } else {
-        validate_attribute_key(norm)?;
-        stmt.push_sql("attributes[");
-        stmt.push_text_param(norm, ParamOptions::plain());
-        stmt.push_sql("]");
-    }
-    Ok(())
-}
-
-/// Appends dimension-implied `primaryEntityType` predicates for virtual resource
-/// dimensions (`hostId`, `kubernetesClusterId`, ...) and the canonical `primaryEntityId`
-/// Services dimension (`TraceAggregationService.ts:2760`, `LogAggregationService.ts`).
-pub(super) fn append_group_by_dimension_filters(stmt: &mut Statement, fields: &[String]) {
-    for field in fields {
-        let norm = normalize_facet_key(field);
-        if let Some(service_type) = resource_facet_service_type(norm) {
-            append_primary_entity_type_is(stmt, service_type, false);
-        } else if norm == "primaryEntityId" {
-            append_primary_entity_type_is_service(stmt, false);
-        }
-    }
-}
-
 pub(super) async fn logs_analytics(
     State(st): State<Arc<AnalyticsApiState>>,
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
     let req = prepare_signal_request(&st, &h, b, SIG_LOG).await?;
-    let chart_type = req
-        .body
-        .get("chartType")
-        .and_then(Value::as_str)
-        .unwrap_or("timeseries");
-    let aggregation = req
-        .body
-        .get("aggregation")
-        .or_else(|| req.body.get("aggregationType"))
-        .and_then(Value::as_str)
-        .unwrap_or("count")
-        .to_ascii_lowercase();
-    let agg_field = req
-        .body
-        .get("aggregationField")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-
-    let needs_field = matches!(
-        aggregation.as_str(),
-        "sum" | "avg" | "p50" | "p90" | "p95" | "p99" | "min" | "max"
-    );
-    if needs_field && agg_field.is_none() && req.body.get("aggregation").is_some() {
-        return Err(AnalyticsApiError::BadData(format!(
-            "aggregationField is required for {aggregation} aggregation"
-        )));
-    }
-    let group_by = extract_group_by_vec(&req.body);
-    let limit = req
-        .body
-        .get("limit")
-        .and_then(Value::as_u64)
-        .unwrap_or(100)
-        .clamp(1, 1000);
-    let bucket_mins = compute_bucket_minutes(
-        req.start,
-        req.end,
-        req.body.get("bucketSizeInMinutes").and_then(Value::as_u64),
-    );
+    let chart = ChartType::of(&req.body)?;
+    let measure = LogMeasure::of(&req.body)?;
+    let group_by = chart.dimensions(&req.body)?;
+    let limit = chart_rows(&req.body);
+    let bucket_mins = chart_bucket_minutes(&req);
     let tz = bucket_timezone_opt(&req.body, bucket_mins);
+    let append_filters = |stmt: &mut Statement| -> Result<(), AnalyticsApiError> {
+        append_common_where(stmt, SIG_LOG, &req)?;
+        append_resource_dimension_filters(stmt, &group_by);
+        append_log_filters(stmt, &req.body, req.hashed_addresses.as_ref());
+        measure.append_filter(stmt);
+        Ok(())
+    };
 
-    let mut agg_stmt = Statement::new();
-    match aggregation.as_str() {
-        "unique" => {
-            if let Some(f) = agg_field {
-                agg_stmt.push_sql("uniqExact(");
-                push_group_field_expr(&mut agg_stmt, SIG_LOG.table, f)?;
-                agg_stmt.push_sql(")");
-            } else {
-                agg_stmt.push_sql("uniqExact(body)");
-            }
-        }
-        "sum" | "avg" | "min" | "max" | "p50" | "p90" | "p95" | "p99" => {
-            let f = agg_field.unwrap_or("severityNumber");
-            let fn_name = match aggregation.as_str() {
-                "sum" => "sum",
-                "avg" => "avg",
-                "min" => "min",
-                "max" => "max",
-                "p50" => "quantile(0.50)",
-                "p90" => "quantile(0.90)",
-                "p95" => "quantile(0.95)",
-                _ => "quantile(0.99)",
-            };
-            let table = find_ch_table(SIG_LOG.table);
-            let is_numeric_col = matches!(
-                f,
-                "severityNumber"
-                    | "durationUnixNano"
-                    | "statusCode"
-                    | "value"
-                    | "count"
-                    | "sum"
-                    | "min"
-                    | "max"
-            ) && table.is_some_and(|t| t.find_column(f).is_some())
-                && bare_identifier(f).is_ok();
-            if is_numeric_col {
-                agg_stmt.push_sql(&format!("{fn_name}({f})"));
-            } else {
-                agg_stmt.push_sql(&format!("{fn_name}(toFloat64OrZero("));
-                push_group_field_expr(&mut agg_stmt, SIG_LOG.table, f)?;
-                agg_stmt.push_sql("))");
-            }
-        }
-        _ => {
-            agg_stmt.push_sql("count()");
-        }
-    }
-
-    match chart_type {
-        "toplist" => {
-            let field = group_by
-                .first()
-                .map(String::as_str)
-                .unwrap_or("severityText");
+    match chart {
+        ChartType::TopList => {
+            let dimension = &group_by[..1];
             let mut stmt = Statement::from_sql("SELECT ");
-            push_group_field_expr(&mut stmt, SIG_LOG.table, field)?;
+            push_dimension(&mut stmt, SIG_LOG, &dimension[0])?;
             stmt.push_sql(" AS value, ");
-            stmt.append(&agg_stmt);
+            measure.push_to(&mut stmt);
             stmt.push_sql(" AS count FROM ");
             stmt.push_identifier(st.client.database());
             stmt.push_sql(".LogItemV3");
-            append_common_where(&mut stmt, SIG_LOG, &req)?;
-            append_group_by_dimension_filters(&mut stmt, &[field.to_string()]);
-            append_log_filters(&mut stmt, &req.body, req.hashed_addresses.as_ref());
+            append_filters(&mut stmt)?;
+            append_attribute_dimension_filters(&mut stmt, SIG_LOG, dimension);
             stmt.push_sql(&format!(
-                " GROUP BY value ORDER BY count DESC LIMIT {limit}"
+                " GROUP BY value HAVING value != '' ORDER BY count DESC LIMIT {limit}"
             ));
 
             let rows = st
@@ -245,29 +126,25 @@ pub(super) async fn logs_analytics(
                 .collect();
             Ok((StatusCode::OK, Json(json!({ "data": data }))).into_response())
         }
-        "table" => {
+        ChartType::Table => {
             let mut stmt = Statement::from_sql("SELECT ");
-            stmt.append(&agg_stmt);
+            measure.push_to(&mut stmt);
             stmt.push_sql(" AS count");
             for (idx, g) in group_by.iter().enumerate() {
                 stmt.push_sql(", ");
-                push_group_field_expr(&mut stmt, SIG_LOG.table, g)?;
+                push_dimension(&mut stmt, SIG_LOG, g)?;
                 stmt.push_sql(&format!(" AS g_{idx}"));
             }
             stmt.push_sql(" FROM ");
             stmt.push_identifier(st.client.database());
             stmt.push_sql(".LogItemV3");
-            append_common_where(&mut stmt, SIG_LOG, &req)?;
-            append_group_by_dimension_filters(&mut stmt, &group_by);
-            append_log_filters(&mut stmt, &req.body, req.hashed_addresses.as_ref());
-            if !group_by.is_empty() {
-                stmt.push_sql(" GROUP BY ");
-                for idx in 0..group_by.len() {
-                    if idx > 0 {
-                        stmt.push_sql(", ");
-                    }
-                    stmt.push_sql(&format!("g_{idx}"));
+            append_filters(&mut stmt)?;
+            stmt.push_sql(" GROUP BY ");
+            for idx in 0..group_by.len() {
+                if idx > 0 {
+                    stmt.push_sql(", ");
                 }
+                stmt.push_sql(&format!("g_{idx}"));
             }
             stmt.push_sql(&format!(" ORDER BY count DESC LIMIT {limit}"));
 
@@ -297,22 +174,20 @@ pub(super) async fn logs_analytics(
                 .collect();
             Ok((StatusCode::OK, Json(json!({ "data": data }))).into_response())
         }
-        _ => {
+        ChartType::TimeSeries => {
             let bucket_expr = bucket_sql_expr(SIG_LOG.ts_col, bucket_mins, tz.as_deref());
             let mut stmt = Statement::from_sql(format!("SELECT {bucket_expr} AS {BUCKET}, "));
-            stmt.append(&agg_stmt);
+            measure.push_to(&mut stmt);
             stmt.push_sql(" AS count");
             for (idx, g) in group_by.iter().enumerate() {
                 stmt.push_sql(", ");
-                push_group_field_expr(&mut stmt, SIG_LOG.table, g)?;
+                push_dimension(&mut stmt, SIG_LOG, g)?;
                 stmt.push_sql(&format!(" AS g_{idx}"));
             }
             stmt.push_sql(" FROM ");
             stmt.push_identifier(st.client.database());
             stmt.push_sql(".LogItemV3");
-            append_common_where(&mut stmt, SIG_LOG, &req)?;
-            append_group_by_dimension_filters(&mut stmt, &group_by);
-            append_log_filters(&mut stmt, &req.body, req.hashed_addresses.as_ref());
+            append_filters(&mut stmt)?;
             stmt.push_sql(&format!(" GROUP BY {BUCKET}"));
             for idx in 0..group_by.len() {
                 stmt.push_sql(&format!(", g_{idx}"));

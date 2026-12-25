@@ -11,7 +11,7 @@ pub(super) async fn metrics_facets(
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    let defaults = build_default_facet_keys(&["primaryEntityId"], &["name", "metricPointType"]);
+    let defaults = build_default_facet_keys(&["primaryEntityId"], &["name"]);
     run_signal_facets(st, h, b, SIG_METRIC, &defaults, 1).await
 }
 

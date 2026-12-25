@@ -37,7 +37,7 @@ pub(super) fn normalize_facet_key(key: &str) -> &str {
 }
 
 /// Maps a virtual resource facet key to its `primaryEntityType` (`ServiceType`)
-/// discriminator stored in ClickHouse (`ResourceFacetCatalog.ts` + aliases).
+/// discriminator stored in ClickHouse (`ResourceFacetCatalog.ts`).
 pub(super) fn resource_facet_service_type(key: &str) -> Option<&'static str> {
     match key {
         "hostId" => Some("Host"),
@@ -51,14 +51,11 @@ pub(super) fn resource_facet_service_type(key: &str) -> Option<&'static str> {
         "xcpNgPoolId" => Some("XcpNgPool"),
         "cephClusterId" => Some("CephCluster"),
         "storageArrayId" => Some("StorageArray"),
-        "serverlessFunctionId" | "serverlessResourceId" => Some("ServerlessFunction"),
+        "serverlessFunctionId" => Some("ServerlessFunction"),
         "cloudResourceId" => Some("CloudResource"),
         "rumApplicationId" => Some("RealUserMonitor"),
         "iotFleetId" => Some("IoTDevice"),
         "databaseServerId" => Some("DatabaseServer"),
-        "networkDeviceId" => Some("NetworkDevice"),
-        "monitorId" => Some("Monitor"),
-        "messageQueueId" => Some("MessageQueue"),
         _ => None,
     }
 }
@@ -432,15 +429,6 @@ pub(super) async fn run_signal_attribute_values(
 /// Maximum facet keys accepted in one parallel `/telemetry/*/facets` request.
 const MAX_FACET_KEYS_PER_REQUEST: usize = 64;
 
-fn is_hashed_text_column(sig: SignalSpec, col: &str) -> bool {
-    match sig.table {
-        "LogItemV3" => col == "body",
-        "SpanItemV3" => matches!(col, "name" | "statusMessage"),
-        "ExceptionItemV3" => matches!(col, "message" | "stackTrace"),
-        _ => false,
-    }
-}
-
 pub(super) async fn run_signal_facets(
     state: Arc<AnalyticsApiState>,
     headers: RequestCaller,
@@ -501,7 +489,6 @@ pub(super) async fn run_signal_facets(
     let use_mutable_metrics =
         sig.table == SIG_METRIC.table && all_mutable_metric_names(&metric_names);
 
-    let table_desc = find_ch_table(sig.table);
     let mut compiled_queries: Vec<(String, Statement)> = Vec::new();
     for raw_key in &keys {
         let norm_key = normalize_facet_key(raw_key);
@@ -511,9 +498,7 @@ pub(super) async fn run_signal_facets(
         if resources.is_some_and(Vec::is_empty) {
             continue;
         }
-        let is_column = !is_resource
-            && table_desc.is_some_and(|t| t.find_column(norm_key).is_some())
-            && bare_identifier(norm_key).is_ok();
+        let is_column = !is_resource && sig.dimensions.contains(&norm_key);
         if !is_resource && !is_column {
             validate_attribute_key(norm_key)?;
         }
@@ -536,7 +521,6 @@ pub(super) async fn run_signal_facets(
                  argMax(time, version) AS time, \
                  argMax(attributes, version) AS attributes, \
                  argMax(attributeKeys, version) AS attributeKeys, \
-                 argMax(metricPointType, version) AS metricPointType, \
                  argMax(retentionDate, version) AS retentionDate, \
                  argMax(isDeleted, version) AS isDeleted FROM ",
             );
@@ -612,7 +596,8 @@ pub(super) async fn run_signal_facets(
                     &mut stmt,
                     &col_expr,
                     search,
-                    is_hashed_text_column(sig, norm_key)
+                    // A span's name may hold an address.
+                    (norm_key == "name")
                         .then_some(req.hashed_addresses.as_ref())
                         .flatten(),
                 );
