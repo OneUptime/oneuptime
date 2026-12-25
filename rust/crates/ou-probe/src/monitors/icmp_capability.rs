@@ -1,11 +1,11 @@
 //! Whether this probe can ping (`ProbeCapabilityCheck.ts`, its ICMP half, and the ICMP part of
 //! `Register.reportIfOffline`).
 //!
-//! As the probe starts it pings its own loopback address once, and, if that works, the
-//! reference sites. A probe that cannot ping, or whose pings are blocked on their way out
-//! while it still reaches the sites over HTTPS, checks its Ping and IP monitors over TCP
-//! port 80 instead, saying why in each result's `pingFallback`; every ten minutes it checks
-//! again, and pings once it can.
+//! As the probe starts it pings its own loopback address once, before its first checks, and, if
+//! that works, the reference sites while they run. A probe that cannot ping, or whose pings are
+//! blocked on their way out while it still reaches the sites over HTTPS, checks its Ping and IP
+//! monitors over TCP port 80 instead, saying why in each result's `pingFallback`; every ten
+//! minutes it checks again, and pings once it can.
 
 use crate::monitors::online_check::OnlineCheck;
 use crate::monitors::ping::js_prefix;
@@ -267,11 +267,20 @@ impl IcmpCapability {
         self.status()
     }
 
-    /// What the probe decides as it starts (`Register.reportIfOffline`): with no usable ping
-    /// it checks over TCP port 80 if it reaches the reference sites over HTTPS, and so it does
-    /// when it pings itself but not them.
-    pub(crate) async fn decide_at_start(&self, online_check: &OnlineCheck) {
-        let status = self.check().await;
+    /// Pings the loopback address before the first checks run. A probe that cannot ping checks
+    /// over TCP port 80 from then on: a ping would fail at once, and a host that is up would be
+    /// reported offline.
+    pub(crate) async fn ping_itself(&self) {
+        if !self.check().await.icmp_capable {
+            self.known.lock().status.icmp_fallback_active = true;
+        }
+    }
+
+    /// What the probe decides once it has pinged itself (`Register.reportIfOffline`): with no
+    /// usable ping it checks over TCP port 80 if it reaches the reference sites over HTTPS, and
+    /// so it does when it pings itself but not them.
+    async fn ask_the_sites(&self, online_check: &OnlineCheck) {
+        let status = self.status();
         let website = online_check.can_probe_website_monitors().await;
         let ping = status.icmp_capable && online_check.can_probe_ping_monitors().await;
         // A loopback ping that failed always says why.
@@ -291,6 +300,13 @@ impl IcmpCapability {
         } else if ping {
             self.mark_healthy();
         }
+    }
+
+    /// Both, as the probe starts.
+    #[cfg(test)]
+    pub(crate) async fn decide_at_start(&self, online_check: &OnlineCheck) {
+        self.ping_itself().await;
+        self.ask_the_sites(online_check).await;
     }
 
     /// Checks again whether a probe that does not ping can (`recheckIcmpIfDegraded`).
@@ -325,10 +341,10 @@ impl IcmpCapability {
         self.status()
     }
 
-    /// Decides as the probe starts, then checks again every `interval` (`startPeriodicRecheck`),
-    /// a tick that comes while a check runs skipped.
+    /// Decides once the probe has pinged itself, then checks again every `interval`
+    /// (`startPeriodicRecheck`), a tick that comes while a check runs skipped.
     pub(crate) async fn watch(&self, online_check: &OnlineCheck, interval: Duration) {
-        self.decide_at_start(online_check).await;
+        self.ask_the_sites(online_check).await;
         let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
         ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
@@ -758,6 +774,7 @@ mod tests {
         let capability = IcmpCapability::looking_at(vec![candidate.clone()]);
         let online = online_check(true, dir.path()).await?;
         let aside = tempfile::tempdir()?;
+        capability.ping_itself().await;
         let watching = capability.watch(&online, Duration::from_millis(50));
         let ping_appears = async {
             while !capability.is_fallback_active() {
