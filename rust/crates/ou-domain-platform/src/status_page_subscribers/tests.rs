@@ -3,15 +3,14 @@ use super::{
     describe_subscriber_limit, enforce_subscriber_rate_limit, get_subscription,
     get_unsubscribe_link_details, holds_its_contact, is_valid_email, is_valid_phone,
     is_valid_slack_webhook, is_valid_teams_webhook, language_to_store, manage_subscription,
-    normalize_subscriber_language, notice_channel_name, page_template_email,
-    post_subscriber_webhook, read_resource_ids, reader_language_of, resolve_status_page_base_url,
-    resolve_status_page_logo_url, status_page_language, subscribe, subscriber_chat_message,
-    subscriber_language, subscriber_list_tab, subscriber_list_url, subscriber_sms_text,
-    subscriber_webhook_payload, team_unsubscribe_notice_email, unsubscribe_with_link,
-    update_subscription, validate_public_subscriber_webhook, verify_subscriber_token,
-    ConfirmSubscriptionQuery, LiveSubscriberNotifier, NewSubscriberMessages, SubscriberMessageKind,
-    SubscriberMessageLimits, SubscriberRateLimitChannel, SubscriberRateLimitContact,
-    SubscriberRateLimitScope,
+    normalize_subscriber_language, notice_channel_name, page_template_email, read_resource_ids,
+    reader_language_of, resolve_status_page_base_url, resolve_status_page_logo_url,
+    status_page_language, subscribe, subscriber_chat_message, subscriber_language,
+    subscriber_list_tab, subscriber_list_url, subscriber_sms_text, subscriber_webhook_payload,
+    team_unsubscribe_notice_email, unsubscribe_with_link, update_subscription,
+    validate_public_subscriber_webhook, verify_subscriber_token, ConfirmSubscriptionQuery,
+    LiveSubscriberNotifier, NewSubscriberMessages, SubscriberMessageKind, SubscriberMessageLimits,
+    SubscriberRateLimitChannel, SubscriberRateLimitContact, SubscriberRateLimitScope,
 };
 use crate::pg_store::PgPlatformStore;
 use crate::state::{
@@ -44,6 +43,7 @@ use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::notification_records::NotificationRecords;
 use ou_notifications::smtp_egress::HostResolver;
 use ou_security::{CounterRefusal, DistinctRefusal, RateLimitStore, RateLimitStoreError};
+use ou_workers::subscriber_webhook::post_to_subscriber_webhook;
 use parking_lot::Mutex;
 use serde_json::{json, Map};
 use std::net::IpAddr;
@@ -271,7 +271,7 @@ async fn live_subscriber_notifier_renders_all_three_templates_with_branding_and_
     assert!(sent[2].body.contains("https://status.acme.test/manage/2"));
 }
 
-fn phone_message(
+pub(super) fn phone_message(
     kind: SubscriberNotificationKind,
     page_title: &str,
     language: Option<&str>,
@@ -818,6 +818,43 @@ async fn release_and_wait_for(
     sent.lock().clone()
 }
 
+/// #17205: a page whose own mail server cannot be used, here for want of a sender address, sends
+/// no email: OneUptime's own address is not one its subscribers know.
+#[tokio::test]
+async fn no_email_leaves_from_another_server_than_the_page_s_own() {
+    let mut without_sender = Map::new();
+    without_sender.insert("_id".to_string(), json!("smtp-1"));
+    without_sender.insert("hostname".to_string(), json!("smtp.example.com"));
+    without_sender.insert("port".to_string(), json!(587));
+    let transports = Arc::new(CapturingTransports::default());
+    let mail = Arc::new(MailService::new(
+        Arc::new(CapturingStore {
+            smtp_row: Some(without_sender),
+            email_logs: Mutex::new(Vec::new()),
+        }),
+        transports.clone(),
+        ServerEmailEnvironmentReading::default(),
+        EmailRenderSettings::default(),
+        "https://oneuptime.test/admin".to_string(),
+    ));
+    let notifier = LiveSubscriberNotifier::with_mail_service(mail);
+    for kind in [
+        SubscriberNotificationKind::Confirmation,
+        SubscriberNotificationKind::Subscribed,
+        SubscriberNotificationKind::ManageSubscriptionLink,
+    ] {
+        notifier
+            .deliver(SubscriberNotificationMessage {
+                channel: "email".to_string(),
+                destination: "lena@example.com".to_string(),
+                smtp_config_id: Some("smtp-1".to_string()),
+                ..phone_message(kind, "Acme", None)
+            })
+            .await;
+    }
+    assert!(transports.sent.lock().is_empty());
+}
+
 /// #15827: a visitor's sign-up, confirmation and manage link are answered without waiting
 /// for the message to go out, as Node's routes answered: the notifier hands the message to
 /// a task of its own, which sends it once the mail server takes it.
@@ -1120,20 +1157,20 @@ async fn live_subscriber_webhook_and_chat_delivery_cover_http_and_error_paths(
     });
     let hook_url = format!("http://{addr}/hook");
 
-    // Direct post_subscriber_webhook: error cases + loopback allowlisted success
+    // Direct post_to_subscriber_webhook: error cases + loopback allowlisted success
     let default_policy = SsrfPolicy::default();
     assert!(
-        post_subscriber_webhook(&default_policy, "not a url", &json!({}))
+        post_to_subscriber_webhook(&default_policy, "not a url", &json!({}))
             .await
             .is_err()
     );
     assert!(
-        post_subscriber_webhook(&default_policy, "ftp://example.com/x", &json!({}))
+        post_to_subscriber_webhook(&default_policy, "ftp://example.com/x", &json!({}))
             .await
             .is_err()
     );
     assert!(
-        post_subscriber_webhook(&default_policy, &hook_url, &json!({"ok": true}))
+        post_to_subscriber_webhook(&default_policy, &hook_url, &json!({"ok": true}))
             .await
             .is_err()
     );
@@ -1143,7 +1180,7 @@ async fn live_subscriber_webhook_and_chat_delivery_cover_http_and_error_paths(
         allowlist: vec![AllowlistEntry::ExactHost("127.0.0.1".into())],
         ..SsrfPolicy::default()
     };
-    post_subscriber_webhook(&local_policy, &hook_url, &json!({"event": "subscribed"})).await?;
+    post_to_subscriber_webhook(&local_policy, &hook_url, &json!({"event": "subscribed"})).await?;
     assert_eq!(hits.lock().len(), 1);
 
     // send_webhook_message across slack, microsoft-teams, and webhook (error & team-added paths)
@@ -2255,12 +2292,12 @@ async fn subscriber_validation_routes_and_notifier_cover_all_channels_and_unsubs
     }
 
     assert!(
-        post_subscriber_webhook(&SsrfPolicy::default(), "ftp://example.com", &json!({}))
+        post_to_subscriber_webhook(&SsrfPolicy::default(), "ftp://example.com", &json!({}))
             .await
             .is_err()
     );
     assert!(
-        post_subscriber_webhook(&SsrfPolicy::default(), "http://127.0.0.1/x", &json!({}))
+        post_to_subscriber_webhook(&SsrfPolicy::default(), "http://127.0.0.1/x", &json!({}))
             .await
             .is_err()
     );
@@ -2688,23 +2725,23 @@ async fn subscriber_mod_and_notifier_cover_helper_webhook_and_mail_failure_branc
         assert!(subscriber_chat_message(&msg).is_some());
     }
 
-    // post_subscriber_webhook error paths.
+    // post_to_subscriber_webhook error paths.
     let strict = SsrfPolicy::default();
-    assert!(post_subscriber_webhook(&strict, "not a url", &json!({}))
+    assert!(post_to_subscriber_webhook(&strict, "not a url", &json!({}))
         .await
         .is_err());
     assert!(
-        post_subscriber_webhook(&strict, "ftp://example.com/hook", &json!({}))
+        post_to_subscriber_webhook(&strict, "ftp://example.com/hook", &json!({}))
             .await
             .is_err()
     );
     assert!(
-        post_subscriber_webhook(&strict, "http://127.0.0.1/hook", &json!({}))
+        post_to_subscriber_webhook(&strict, "http://127.0.0.1/hook", &json!({}))
             .await
             .is_err()
     );
     assert!(
-        post_subscriber_webhook(&strict, "https://no-such-r2-t3.invalid/hook", &json!({}))
+        post_to_subscriber_webhook(&strict, "https://no-such-r2-t3.invalid/hook", &json!({}))
             .await
             .is_err()
     );

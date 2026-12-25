@@ -27,7 +27,7 @@ use crate::state::{
 use crate::PlatformError;
 use axum::http::{header, HeaderMap};
 use ou_config::{ConfigWarning, EnvSource};
-use ou_i18n::{is_rtl_language, ServerTranslator, DEFAULT_LANGUAGE};
+use ou_i18n::{isolate_value_for_reader, ServerTranslator, DEFAULT_LANGUAGE};
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_security::subscriber_messages::{mailbox_of, phone_line, webhook_address};
 use ou_security::{CounterRefusal, RateLimitStore};
@@ -518,26 +518,6 @@ pub(super) fn manage_subscription_words(message: &SubscriberNotificationMessage)
             ("manageUrl", message.action_url.as_str()),
         ],
     )
-}
-
-/// A value OneUptime places after its own words for a reader of `language`
-/// (`isolateValueForReader`): in a language read from the right, its first line isolated
-/// (FSI ... PDI) unless it is a link, so "API (EU)" keeps its closing bracket at its end; as it
-/// is in every other language.
-pub(super) fn isolate_value_for_reader(language: &str, value: &str) -> String {
-    if !is_rtl_language(language) {
-        return value.to_string();
-    }
-    let end = value.find(['\r', '\n']).unwrap_or(value.len());
-    let (first_line, rest) = value.split_at(end);
-    if first_line.trim().is_empty() {
-        return value.to_string();
-    }
-    let lower = first_line.to_ascii_lowercase();
-    if lower.starts_with("http:") || lower.starts_with("https:") || lower.starts_with("mailto:") {
-        return value.to_string();
-    }
-    format!("\u{2068}{first_line}\u{2069}{rest}")
 }
 
 /// The Slack and Microsoft Teams message a channel gets when it is subscribed, in the message's

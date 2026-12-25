@@ -1,19 +1,15 @@
 //! The email a status page's subscribers get about an incident, written as the job that sends it
-//! writes it (`ou-workers`, `status_page_subscribers/delivery.rs`: `load_page_templates`,
-//! `build_event_template_vars`, `build_localized_default_copy`, `deliver_subscriber_email`).
+//! writes it (`ou-workers`, `status_page_subscribers`: `pages.rs`, `own_email.rs`,
+//! `event_on_page.rs`).
 //!
 //! It is OneUptime's own email, a Handlebars template of `templates/`, or the page's own
-//! template. That one is no Handlebars: each `{{name}}` of a value is replaced by it, escaped
-//! unless it is HTML already, and everything else is sent as it is written.
+//! template, which is no Handlebars: only the names of its event's values are filled in.
 //!
 //! A subscriber gets it in their own language. A preview has no subscriber, so it is in the
 //! page's, and its link to unsubscribe names nobody.
 
 use ou_db_pg::DbError;
 use ou_i18n::ServerTranslator;
-use ou_markdown::email::render_email_markdown;
-use ou_markdown::escape::safe_html_escape;
-use ou_model_hooks::subscriber_templates::{fill_placeholders, is_custom_field_variable};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -23,10 +19,12 @@ use super::custom_fields::server_date;
 use super::database;
 use super::incident::Incident;
 use super::status_page::StatusPage;
-use crate::email_color::{parse_color, shade_paired_text_colors};
+use crate::email_color::template_variables;
+use crate::email_preheader;
 use crate::email_service::{EmailSendError, MailService};
 use crate::email_settings::EmailServer;
 use crate::email_templates::EmailEnvelope;
+use crate::subscriber_messages::{DefaultNames, MessageValue, SubscriberEmail, TemplateValues};
 
 /// The page's own template for an email: the newest of those linked to it.
 const TEMPLATE: &str = r#"SELECT t."templateName", COALESCE(t."emailSubject", ''), t."templateBody"
@@ -42,16 +40,6 @@ const TEMPLATE: &str = r#"SELECT t."templateName", COALESCE(t."emailSubject", ''
       AND t."notificationMethod" = 'Email'
     ORDER BY t."createdAt" DESC
     LIMIT 1"#;
-
-/// The values of a page's own template that are HTML already; so are the custom fields'.
-const HTML_VALUES: &[&str] = &[
-    "resourcesAffected",
-    "incidentDescription",
-    "note",
-    "postedNote",
-    "postedAt",
-    "subscriberEmailNotificationFooterText",
-];
 
 /// Which of the two templates a page's subscribers get, and why
 /// (`SubscriberEmailTemplateChoice`).
@@ -109,38 +97,38 @@ impl Writer<'_> {
         let (template, reason) = self.template_of(page, has_own_server).await?;
         let links = Links::of(self, page).await?;
         let translator = ServerTranslator::for_reader(Some(&page.language));
-        let values = self.values(page, &links, &translator);
-        let subject = self.subject(page, &translator);
 
         let template_name = template.as_ref().map(|template| template.name.clone());
         let is_own = reason == TemplateChoiceReason::CustomTemplate;
+        let email = match self.incident.note {
+            None => SubscriberEmail::IncidentCreated,
+            Some(_) => SubscriberEmail::IncidentNote,
+        };
+        let subject = email.subject(&self.incident.title, None, is_own, &translator);
         let envelope = match template.filter(|_| is_own) {
-            Some(template) => EmailEnvelope {
-                subject: if template.subject.trim().is_empty() {
-                    subject
-                } else {
-                    filled(&template.subject, &values.plain)
-                },
-                is_subject_literal: true,
-                template_type: Some("BlankTemplate.hbs".to_owned()),
-                vars: Map::from_iter([(
-                    "body".to_owned(),
-                    json!(filled_html(&template.body, &values.html)),
-                )]),
-                ..EmailEnvelope::default()
-            },
-            None => {
-                let mut vars = values.html;
-                shade_paired_text_colors(&mut vars);
+            Some(template) => {
+                let values = self.template_values(page, &links, &translator);
+                let body = values.in_email(&template.body, &links.unsubscribe);
                 EmailEnvelope {
-                    subject,
+                    subject: if template.subject.trim().is_empty() {
+                        subject
+                    } else {
+                        values.in_text(&template.subject, &links.unsubscribe)
+                    },
                     is_subject_literal: true,
-                    template_type: Some(self.template_file().to_owned()),
-                    vars,
-                    language: Some(page.language.clone()).filter(|language| language != "en"),
+                    template_type: Some("BlankTemplate.hbs".to_owned()),
+                    vars: Map::from_iter([("body".to_owned(), json!(body))]),
                     ..EmailEnvelope::default()
                 }
             }
+            None => EmailEnvelope {
+                subject,
+                is_subject_literal: true,
+                template_type: Some(self.template_file().to_owned()),
+                vars: self.values(page, &links, &translator),
+                language: Some(page.language.clone()).filter(|language| language != "en"),
+                ..EmailEnvelope::default()
+            },
         };
         Ok(PageEmail {
             envelope,
@@ -195,21 +183,35 @@ impl Writer<'_> {
         }
     }
 
-    /// The subject of OneUptime's own email, and of a page's own that has none.
-    fn subject(&self, page: &StatusPage, translator: &ServerTranslator) -> String {
-        let subject = match self.incident.note {
-            None => "[Incident] {{title}}",
-            Some(_) => "[Incident Update] {{title}}",
-        };
-        let subject = translator.translate_template(subject, &[("title", &self.incident.title)]);
-        format!("{} - {subject}", page.title)
+    /// The incident's severity as a message says it.
+    fn severity(&self, translator: &ServerTranslator) -> String {
+        match self.incident.severity.name.as_str() {
+            "" => " - ".to_owned(),
+            name => DefaultNames::IncidentSeverities.in_language(name, translator),
+        }
     }
 
-    fn values(&self, page: &StatusPage, links: &Links, translator: &ServerTranslator) -> Values {
+    /// What OneUptime's own email is filled with.
+    fn values(
+        &self,
+        page: &StatusPage,
+        links: &Links,
+        translator: &ServerTranslator,
+    ) -> Map<String, Value> {
         let incident = self.incident;
-        let note = incident.note.as_ref();
-        let posted_at = note.map(|note| server_date(note.posted_at, translator.language()));
-        let mut values = Values::default();
+        let severity = self.severity(translator);
+        let (told, markdown) = match &incident.note {
+            None => ("incidentDescription", &incident.description),
+            Some(note) => ("note", &note.text),
+        };
+        let words = MessageValue::of_markdown(markdown);
+        let preheader = email_preheader::build([
+            Some(severity.as_str()),
+            Some(&page.resources.text),
+            Some(&words.text),
+            Some(&page.title),
+        ]);
+        let mut values = Map::new();
         for (name, value) in [
             ("statusPageName", page.title.as_str()),
             ("statusPageUrl", &links.page),
@@ -221,73 +223,59 @@ impl Writer<'_> {
                 if page.is_public { "true" } else { "false" },
             ),
             ("subscriberEmailNotificationFooterText", &page.footer),
-            ("affectedStatusPages", self.affected_status_pages),
-            ("preheader", &incident.title),
-            ("emailTitle", &incident.title),
+            ("preheader", &preheader),
             ("incidentTitle", &incident.title),
-            ("incidentNumber", &incident.number),
-            ("incidentState", &incident.state.name),
-            ("incidentSeverity", &incident.severity.name),
-            ("incidentLabels", &incident.labels.join(", ")),
-            ("postedAt", &posted_at.unwrap_or_default()),
+            ("incidentSeverity", &severity),
+            ("resourcesAffected", &page.resources.html),
+            (told, &words.html),
         ] {
-            values.set(name, value, value);
+            values.insert(name.to_owned(), json!(value));
         }
-        for (name, color) in [
-            ("incidentState", &incident.state.color),
-            ("incidentSeverity", &incident.severity.color),
-        ] {
-            if !color.is_empty() {
-                let text_color = text_color_on(color);
-                values.set(&format!("{name}Color"), color, color);
-                values.set(&format!("{name}TextColor"), text_color, text_color);
-            }
+        for (name, color) in template_variables("incidentSeverity", Some(&incident.severity.color))
+        {
+            values.insert(name, json!(color));
         }
-        let resources = if page.resources.is_empty() {
-            vec![translator.translate_text("None")]
-        } else {
-            page.resources.clone()
-        };
-        let escaped: Vec<String> = resources
-            .iter()
-            .map(|name| safe_html_escape(name))
-            .collect();
-        values.set(
-            "resourcesAffected",
-            &resources.join(", "),
-            &escaped.join(", "),
-        );
-        let note = note.map_or("", |note| &note.text);
-        for (names, markdown) in [
-            (&["note", "postedNote"][..], note),
-            (&["incidentDescription"], &incident.description),
-        ] {
-            let html = if markdown.trim().is_empty() {
-                String::new()
-            } else {
-                render_email_markdown(markdown)
-            };
-            for name in names {
-                values.set(name, markdown, &html);
-            }
-        }
-
         let rows = incident.custom_fields.rows(&page.timezones);
         if !rows.is_empty() {
-            let rows = Value::Array(rows);
-            values.html.insert("customFieldRows".to_owned(), rows);
+            values.insert("customFieldRows".to_owned(), Value::Array(rows));
         }
-        let fields = incident
-            .custom_fields
-            .template_values(&page.timezones, translator);
-        for (values, fields) in [
-            (&mut values.plain, fields.plain),
-            (&mut values.html, fields.html),
+        values
+    }
+
+    /// What a page's own template is filled with: the names this event offers one.
+    fn template_values(
+        &self,
+        page: &StatusPage,
+        links: &Links,
+        translator: &ServerTranslator,
+    ) -> TemplateValues {
+        let incident = self.incident;
+        let mut values = TemplateValues::default();
+        values.set("statusPageUrl", MessageValue::of_address(&links.page));
+        values.set("detailsUrl", MessageValue::of_address(&links.details));
+        values.set("resourcesAffected", page.resources.in_template());
+        for (name, words) in [
+            ("statusPageName", page.title.as_str()),
+            ("incidentTitle", &incident.title),
+            ("incidentSeverity", &self.severity(translator)),
+            ("incidentLabels", &incident.labels.join(", ")),
+            ("affectedStatusPages", self.affected_status_pages),
         ] {
-            let fields = Value::Object(fields);
-            values.insert("incident".to_owned(), json!({ "customFields": fields }));
-            values.insert("customFields".to_owned(), fields);
+            values.set(name, MessageValue::of_words(words));
         }
+        if let Some(note) = &incident.note {
+            let state = DefaultNames::IncidentStates.in_language(&incident.state, translator);
+            values.set("incidentState", MessageValue::of_words(&state));
+            let posted_at = server_date(note.posted_at, translator.language());
+            values.set("postedAt", MessageValue::of_words(&posted_at));
+            values.set("note", MessageValue::of_markdown(&note.text));
+        } else {
+            let description = MessageValue::of_markdown(&incident.description);
+            values.set("incidentDescription", description);
+        }
+        incident
+            .custom_fields
+            .set_in(&mut values, &page.timezones, translator);
         values
     }
 }
@@ -328,142 +316,5 @@ impl Links {
             },
             page: url,
         })
-    }
-}
-
-/// What the names in a template stand for: as text, for a subject, and as an email's body has it.
-#[derive(Debug, Default)]
-struct Values {
-    plain: Map<String, Value>,
-    html: Map<String, Value>,
-}
-
-impl Values {
-    fn set(&mut self, name: &str, plain: &str, html: &str) {
-        self.plain.insert(name.to_owned(), json!(plain));
-        self.html.insert(name.to_owned(), json!(html));
-    }
-}
-
-/// What `name` stands for: a custom field is found by its path, `incident.customFields.<key>`.
-fn value_of<'a>(values: &'a Map<String, Value>, name: &str) -> Option<&'a str> {
-    let value = values.get(name).or_else(|| {
-        let mut path = name.split('.');
-        let first = values.get(path.next()?)?;
-        path.try_fold(first, |value, step| value.get(step))
-    });
-    value?.as_str()
-}
-
-/// A page's own subject with its values in it.
-fn filled(template: &str, values: &Map<String, Value>) -> String {
-    fill_placeholders(template, |name| value_of(values, name).map(str::to_owned))
-}
-
-/// A page's own body with its values in it, those that are text escaped.
-fn filled_html(template: &str, values: &Map<String, Value>) -> String {
-    fill_placeholders(template, |name| {
-        let value = value_of(values, name)?;
-        Some(
-            if HTML_VALUES.contains(&name) || is_custom_field_variable(name) {
-                value.to_owned()
-            } else {
-                safe_html_escape(value)
-            },
-        )
-    })
-}
-
-/// The colour of a text that stands on `color`, as a template of a page's own is given it; black
-/// on a light one, white on any other, and on what is no hex colour.
-fn text_color_on(color: &str) -> &'static str {
-    let digits = color.trim().trim_start_matches('#').len();
-    let is_light = parse_color(color)
-        .filter(|_| matches!(digits, 3 | 6))
-        .is_some_and(|color| {
-            let [red, green, blue] = [color.red, color.green, color.blue].map(f64::from);
-            0.299 * red + 0.587 * green + 0.114 * blue > 186.0
-        });
-    if is_light {
-        "#000000"
-    } else {
-        "#ffffff"
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn values(of: Value) -> Map<String, Value> {
-        of.as_object().cloned().unwrap_or_default()
-    }
-
-    #[test]
-    fn a_pages_own_template_has_placeholders_and_nothing_else_of_handlebars() {
-        let values = values(json!({
-            "incidentTitle": "Checkout <b>down</b> & slow",
-            "incidentDescription": "<p>We are <strong>on it</strong>.</p>",
-            "detailsUrl": "https://status.example.com/?a=1&b=2",
-            "incidentLabels": "",
-            "incident": { "customFields": { "region": "EU<br/>US" } },
-            "customFields": { "region": "EU<br/>US" },
-            "customFieldRows": [{ "title": "Region" }],
-        }));
-        for (template, html) in [
-            (
-                "<h1>{{incidentTitle}}</h1>{{ incidentDescription }}",
-                "<h1>Checkout &lt;b&gt;down&lt;/b&gt; &amp; slow</h1><p>We are <strong>on it</strong>.</p>",
-            ),
-            (
-                r#"<a href="{{detailsUrl}}">Details</a>"#,
-                r#"<a href="https://status.example.com/?a=1&amp;b=2">Details</a>"#,
-            ),
-            (
-                "{{incident.customFields.region}} / {{customFields.region}}",
-                "EU<br/>US / EU<br/>US",
-            ),
-            // One with no value is empty, and what is no name of a value is sent as written:
-            // Handlebars' blocks and comments among them.
-            ("[{{incidentLabels}}]", "[]"),
-            (
-                "{{#if incidentLabels}}Labels{{/if}}{{! note }}{{incidentOwner}}",
-                "{{#if incidentLabels}}Labels{{/if}}{{! note }}{{incidentOwner}}",
-            ),
-            (
-                "{{customFieldRows}}{{incident}}{{incident.customFields.zone}}",
-                "{{customFieldRows}}{{incident}}{{incident.customFields.zone}}",
-            ),
-            // Handlebars takes a name in three braces as HTML; here the third is no part of it.
-            (
-                "{{{incidentTitle}}}",
-                "{Checkout &lt;b&gt;down&lt;/b&gt; &amp; slow}",
-            ),
-        ] {
-            assert_eq!(filled_html(template, &values), html, "{template}");
-        }
-        assert_eq!(
-            filled("{{incidentTitle}} - {{detailsUrl}}", &values),
-            "Checkout <b>down</b> & slow - https://status.example.com/?a=1&b=2"
-        );
-    }
-
-    #[test]
-    fn a_text_stands_out_from_the_colour_behind_it() {
-        for (color, text) in [
-            ("#ffffff", "#000000"),
-            ("#FFF", "#000000"),
-            (" ffd700 ", "#000000"),
-            ("#1e293b", "#ffffff"),
-            ("#bababa", "#ffffff"),
-            ("#bbbbbb", "#000000"),
-            // What is no colour of three or six digits.
-            ("#ffffffff", "#ffffff"),
-            ("#ggg", "#ffffff"),
-            ("white", "#ffffff"),
-            ("#éé", "#ffffff"),
-        ] {
-            assert_eq!(text_color_on(color), text, "{color}");
-        }
     }
 }

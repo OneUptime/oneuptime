@@ -149,20 +149,48 @@ async fn about_episode(pool: &PgPool, id: Option<Uuid>) -> Result<&'static str, 
     })
 }
 
+/// Whether an event is shown on its status pages, and from when.
+type EventOnPages = (Option<bool>, Option<DateTime<Utc>>);
+
+async fn event_on_pages(
+    pool: &PgPool,
+    id: Option<Uuid>,
+) -> Result<Option<EventOnPages>, sqlx::Error> {
+    sqlx::query_as(
+        r#"SELECT "isVisibleOnStatusPage", "publishOnStatusPageAt" FROM "ScheduledMaintenance"
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+}
+
+/// Why nobody is reminded of the event `id`, about which there is nothing to send now.
+pub(super) async fn reason_not_to_remind(
+    pool: &PgPool,
+    id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<&'static str, sqlx::Error> {
+    Ok(match event_on_pages(pool, Some(id)).await? {
+        Some((Some(true), Some(publish_at))) if publish_at > now => {
+            "This scheduled maintenance is not published on its status pages yet, so their subscribers were not reminded."
+        }
+        Some((Some(true), _)) => {
+            "This scheduled maintenance is on no status page, so no subscribers were reminded."
+        }
+        _ => {
+            "This scheduled maintenance is hidden from its status pages, so their subscribers were not reminded."
+        }
+    })
+}
+
 /// `None` when the event is not published on its status pages yet.
 async fn about_event(
     pool: &PgPool,
     id: Option<Uuid>,
     now: DateTime<Utc>,
 ) -> Result<Option<&'static str>, sqlx::Error> {
-    let event: Option<(Option<bool>, Option<DateTime<Utc>>)> = sqlx::query_as(
-        r#"SELECT "isVisibleOnStatusPage", "publishOnStatusPageAt" FROM "ScheduledMaintenance"
-           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-    )
-    .bind(id)
-    .fetch_optional(pool)
-    .await?;
-    Ok(match event {
+    Ok(match event_on_pages(pool, id).await? {
         None => Some("Related scheduled maintenance not found. Skipping notifications."),
         Some((Some(true), Some(publish_at))) if publish_at > now => None,
         Some((Some(true), _)) => Some(

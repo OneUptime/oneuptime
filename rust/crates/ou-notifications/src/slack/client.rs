@@ -1,4 +1,5 @@
 use super::*;
+use crate::chat_tries::{self, may_be_taken_later, Tries};
 use ou_runtime::job_places::WaitsOutside;
 
 // ============================================================================
@@ -169,43 +170,6 @@ pub(super) fn incoming_webhook_sections(text: &str) -> Vec<Value> {
 /// listed about 20 pages a minute.
 const SLACK_CHANNELS_PER_PAGE: &str = "999";
 
-/// Default number of retries for transient 429 / 5xx / transport failures.
-pub(super) const DEFAULT_SLACK_RETRY_MAX_ATTEMPTS: usize = 3;
-
-/// The least Node waits before the first of them, when Slack does not say how long.
-pub(super) const DEFAULT_SLACK_RETRY_BASE_DELAY: Duration = Duration::from_secs(1);
-
-/// Maximum backoff delay honored from `Retry-After` or exponential backoff: Slack counts what a
-/// workspace is asked for by the minute.
-pub(super) const DEFAULT_SLACK_RETRY_MAX_DELAY: Duration = Duration::from_secs(60);
-
-/// The least a `Retry-After` is waited, as "0" would spend every retry at once.
-const SLACK_RETRY_AFTER_MIN: Duration = Duration::from_secs(1);
-
-pub(super) fn is_retryable_slack_status(status: reqwest::StatusCode) -> bool {
-    let code = status.as_u16();
-    code == 408 || code == 425 || code == 429 || (500..=599).contains(&code)
-}
-
-pub(super) fn slack_retry_delay(
-    headers: Option<&reqwest::header::HeaderMap>,
-    attempt: usize,
-    base: Duration,
-    max_delay: Duration,
-) -> Duration {
-    let asked = headers
-        .and_then(|headers| headers.get(reqwest::header::RETRY_AFTER))
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| parse_retry_after(value, Utc::now(), max_delay));
-    if let Some(asked) = asked {
-        return asked.max(SLACK_RETRY_AFTER_MIN).min(max_delay);
-    }
-    let factor = 1u32.checked_shl(attempt.min(10) as u32).unwrap_or(u32::MAX);
-    let least = base.saturating_mul(factor);
-    // Up to twice as long, at random: what failed together is not all sent again together.
-    (least + least.mul_f64(rand::random())).min(max_delay)
-}
-
 /// A message of a channel's history, its attachments' text with it. `None` for one that says
 /// nothing.
 pub(super) fn slack_channel_message(message: &Value) -> Option<ChannelMessage> {
@@ -284,9 +248,9 @@ impl SlackClient {
             enforce_slack_hosts,
             upload_cache_ttl: UPLOAD_CACHE_TTL,
             max_cached_uploads: MAX_CACHED_UPLOADS,
-            retry_max_attempts: DEFAULT_SLACK_RETRY_MAX_ATTEMPTS,
-            retry_base_delay: DEFAULT_SLACK_RETRY_BASE_DELAY,
-            retry_max_delay: DEFAULT_SLACK_RETRY_MAX_DELAY,
+            retry_max_attempts: chat_tries::RETRIES,
+            retry_base_delay: chat_tries::FIRST_WAIT,
+            retry_max_delay: chat_tries::LONGEST_WAIT,
             client,
             upload_cache: Arc::new(Mutex::new(HashMap::new())),
         }
@@ -505,20 +469,12 @@ impl SlackClient {
         attempt: &mut usize,
         headers: Option<&reqwest::header::HeaderMap>,
     ) -> bool {
-        if *attempt >= self.retry_max_attempts {
-            return false;
-        }
-        let delay = slack_retry_delay(
-            headers,
-            *attempt,
-            self.retry_base_delay,
-            self.retry_max_delay,
-        );
-        *attempt += 1;
-        if !delay.is_zero() {
-            tokio::time::sleep(delay).outside().await;
-        }
-        true
+        let tries = Tries {
+            retries: self.retry_max_attempts,
+            first_wait: self.retry_base_delay,
+            longest_wait: self.retry_max_delay,
+        };
+        tries.waits_for_next(attempt, headers).await
     }
 
     pub(super) async fn post_form_api(
@@ -548,7 +504,7 @@ impl SlackClient {
             };
             let status = resp.status();
             if !status.is_success() {
-                if is_retryable_slack_status(status)
+                if may_be_taken_later(status)
                     && self
                         .waits_for_next_try(&mut attempt, Some(resp.headers()))
                         .await
@@ -600,7 +556,7 @@ impl SlackClient {
             // A non-2xx answer is its HTTP status whatever its body (an HTML page
             // from a proxy included), as Node reads an `HTTPErrorResponse`.
             if !status.is_success() {
-                if is_retryable_slack_status(status)
+                if may_be_taken_later(status)
                     && self
                         .waits_for_next_try(&mut attempt, Some(resp.headers()))
                         .await
@@ -854,12 +810,13 @@ impl SlackClient {
                     if self.waits_for_next_try(&mut attempt, None).await {
                         continue;
                     }
-                    return Err(SlackError::Transport(err.to_string()));
+                    // Its address is its password.
+                    return Err(SlackError::Transport(err.without_url().to_string()));
                 }
             };
             let status = resp.status();
             if !status.is_success() {
-                if is_retryable_slack_status(status)
+                if may_be_taken_later(status)
                     && self
                         .waits_for_next_try(&mut attempt, Some(resp.headers()))
                         .await

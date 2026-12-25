@@ -2,6 +2,10 @@
 
 use crate::executors::support::ExecutorDeps;
 use async_trait::async_trait;
+use axum::body::Bytes;
+use axum::http::{HeaderMap, StatusCode, Uri};
+use axum::response::Response;
+use axum::Router;
 use ou_cache::LocalCacheBackend;
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig, ClickHouseError};
 use ou_db_pg::{find_column, find_table, PgService, PgServiceConfig, SqlxPgExecutor};
@@ -13,11 +17,13 @@ use ou_notifications::email_settings::{
 };
 use ou_notifications::email_store::PgEmailStore;
 use ou_notifications::email_templates::EmailRenderSettings;
+use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use tokio::net::TcpListener;
 use tokio::sync::Mutex as TokioMutex;
 use uuid::Uuid;
 
@@ -181,4 +187,79 @@ pub(crate) fn test_deps(pool: PgPool) -> ExecutorDeps {
     ));
     let cache = Arc::new(LocalCacheBackend::new(4096));
     ExecutorDeps::new(pool, service, cache)
+}
+
+/// One request to an [`Endpoint`], and what it was answered.
+#[derive(Debug, Clone)]
+pub(crate) struct Asked {
+    pub(crate) path: String,
+    pub(crate) headers: HeaderMap,
+    pub(crate) body: Value,
+    pub(crate) at: Instant,
+    pub(crate) status: StatusCode,
+}
+
+/// A server of the test's own at `http://127.0.0.1:12345`, which keeps what it is asked.
+#[derive(Debug, Clone)]
+pub(crate) struct Endpoint {
+    pub(crate) url: String,
+    asked: Arc<Mutex<Vec<Asked>>>,
+}
+
+impl Endpoint {
+    /// Answers a request as `answer` says for its path and how many asked for this path before.
+    pub(crate) async fn answering(
+        answer: impl Fn(&str, usize) -> Response + Clone + Send + Sync + 'static,
+    ) -> std::io::Result<Self> {
+        let asked: Arc<Mutex<Vec<Asked>>> = Arc::default();
+        let keep = {
+            let asked = Arc::clone(&asked);
+            move |uri: Uri, headers: HeaderMap, body: Bytes| async move {
+                let path = uri.path().to_string();
+                let mut asked = asked.lock();
+                let before = asked.iter().filter(|request| request.path == path).count();
+                let answered = answer(&path, before);
+                asked.push(Asked {
+                    path,
+                    headers,
+                    body: serde_json::from_slice(&body).unwrap_or_default(),
+                    at: Instant::now(),
+                    status: answered.status(),
+                });
+                answered
+            }
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?);
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, Router::new().fallback(keep)).await;
+        });
+        Ok(Self { url, asked })
+    }
+
+    /// Answers 503 until `away` has gone by, as an endpoint that restarts, and then 200.
+    pub(crate) async fn away_for(away: Duration) -> std::io::Result<Self> {
+        let begun = Instant::now();
+        Self::answering(move |_, _| answered(if begun.elapsed() < away { 503 } else { 200 })).await
+    }
+
+    /// Every request so far, in the order they came.
+    pub(crate) fn asked(&self) -> Vec<Asked> {
+        self.asked.lock().clone()
+    }
+
+    /// What was sent to `path` and taken.
+    pub(crate) fn taken(&self, path: &str) -> Vec<Value> {
+        let taken = self.asked().into_iter();
+        let taken = taken.filter(|asked| asked.path == path && asked.status.is_success());
+        taken.map(|asked| asked.body).collect()
+    }
+}
+
+/// An empty answer.
+pub(crate) fn answered(status: u16) -> Response {
+    let mut response = Response::default();
+    *response.status_mut() =
+        StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    response
 }

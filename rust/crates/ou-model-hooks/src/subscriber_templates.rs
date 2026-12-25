@@ -65,7 +65,7 @@ const STATUS_PAGE_KEYS: [&str; 2] = ["statusPageId", "statusPage"];
 
 /// The key a custom field variable reaches, written either way, or `None` for a name that is no
 /// custom field variable (`getCustomFieldVariableKeyFromTemplateVariableName`).
-fn custom_field_key(name: &str) -> Option<&str> {
+pub fn custom_field_key(name: &str) -> Option<&str> {
     [
         CUSTOM_FIELD_TEMPLATE_VARIABLE_PREFIX,
         LEGACY_CUSTOM_FIELD_TEMPLATE_VARIABLE_PREFIX,
