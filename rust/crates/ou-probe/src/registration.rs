@@ -96,6 +96,7 @@ fn describe_failure(error: &ProbeClientError) -> String {
             said => format!("OneUptime answered HTTP {}: {said}", status.as_u16()),
         },
         ProbeClientError::Transport(text)
+        | ProbeClientError::NotDelivered(text)
         | ProbeClientError::Json(text)
         | ProbeClientError::Config(text) => text.clone(),
         ProbeClientError::Panicked(panicked) => panicked.to_string(),
@@ -124,7 +125,7 @@ pub(crate) fn describe_retry(
 }
 
 /// A wait in the words of the log: "30 seconds", "2 minutes" (`RegistrationRetry.describeWait`).
-fn describe_wait(wait: Duration) -> String {
+pub(crate) fn describe_wait(wait: Duration) -> String {
     let seconds = wait.as_millis().div_ceil(1000).max(1);
     if !seconds.is_multiple_of(60) {
         let unit = if seconds == 1 { "second" } else { "seconds" };

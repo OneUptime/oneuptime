@@ -24,8 +24,9 @@ use crate::secondary_decoders::build_network_flow_rows;
 use crate::wire::{
     capture_request_id, client_address, ct_eq_bytes, current_request_id, declared_body_length,
     decode_http_body, header_str, json_error, json_error_with_retry_after, json_refusal,
-    parse_multipart_form, to_error_reference, unexplained_server_error_parts, write_ch_rows,
-    ClientPeer, WireCodecError, UNEXPLAINED_SERVER_ERROR_MESSAGE,
+    json_refusal_with_retry_after, parse_multipart_form, to_error_reference,
+    unexplained_server_error_parts, write_ch_rows, ClientPeer, WireCodecError,
+    UNEXPLAINED_SERVER_ERROR_MESSAGE,
 };
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Path, Request, State};
@@ -126,6 +127,9 @@ pub fn slow_probe_request_threshold(
 pub const WRONG_PROBE_ID_OR_KEY_MESSAGE: &str = "No probe has this ID and key. Open the probe under Monitors > Settings > Probes, copy its Probe ID and Probe Key, and set them as PROBE_ID and PROBE_KEY where the probe runs, then restart it.";
 /// Error message when a request carries neither probe ID nor probe key.
 pub const MISSING_PROBE_ID_OR_KEY_MESSAGE: &str = "The request did not carry a probe ID and key. Open the probe under Monitors > Settings > Probes, copy its Probe ID and Probe Key, and set them as PROBE_ID and PROBE_KEY where the probe runs.";
+/// The answer while the database that holds the probes cannot be read.
+pub const PROBE_NOT_LOOKED_UP_MESSAGE: &str =
+    "OneUptime cannot look this probe up right now. Retry shortly.";
 /// Node's answer to an address that sent too many different wrong keys for a
 /// probe (`WRONG_PROBE_KEYS_MESSAGE`).
 pub const WRONG_PROBE_KEYS_MESSAGE: &str = ou_security::WRONG_PROBE_KEYS_MESSAGE;
@@ -824,7 +828,7 @@ impl ProbeIngestState {
             store
                 .find_probe_by_key(&probe_id_norm, presented)
                 .await
-                .map_err(|_| unexplained_failure())?
+                .map_err(|error| probe_not_looked_up(&error))?
                 .map(|stored| probe_record(stored, presented))
         } else {
             self.probes.read().get(&probe_id_norm).cloned().filter(|p| {
@@ -1618,6 +1622,17 @@ fn unexplained_failure() -> Response {
     json_refusal(
         StatusCode::INTERNAL_SERVER_ERROR,
         UNEXPLAINED_SERVER_ERROR_MESSAGE,
+    )
+}
+
+/// A probe that cannot be looked up, as while the database restarts: a 503 with `Retry-After`,
+/// so that the probe keeps what this request carried and sends it again.
+fn probe_not_looked_up(error: &ProbeStoreError) -> Response {
+    tracing::error!(%error, "A probe could not be looked up on the database.");
+    json_refusal_with_retry_after(
+        StatusCode::SERVICE_UNAVAILABLE,
+        PROBE_NOT_LOOKED_UP_MESSAGE,
+        PROBE_QUEUE_RETRY_AFTER_SECS,
     )
 }
 

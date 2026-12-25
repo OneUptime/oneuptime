@@ -638,6 +638,8 @@ For the probes a self-hosted OneUptime runs, `PROBE_SEND_RECENT_LOGS` is `GLOBAL
 
 Syslog 수신기는 1분에 최대 `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE`개(기본값 `600`)의 메시지를 전달합니다. 그 한도를 넘어도 네트워크 이벤트로 읽은 메시지는 같은 수만큼 더 전달하고, 나머지는 버리며, 버린 개수를 로그에 남깁니다.
 
+OneUptime에 연결할 수 없는 동안, 그리고 프로브가 OneUptime보다 먼저 시작한 경우에도, 프로브는 들어오는 SNMP 트랩, syslog 메시지, 플로 레코드를 보관했다가 OneUptime이 응답하면 오래된 것부터 보냅니다. 트랩은 2,000개, 메시지는 5,000개, 플로 레코드는 15,000개까지 보관하며, 크기가 크면 더 적게 보관합니다. 그보다 많아지면 가장 오래된 것부터 버리고, 버린 개수를 로그에 남깁니다. 프로브의 메모리에만 있으므로 프로브를 다시 시작하면 사라집니다.
+
 `PROBE_NAME`과 `PROBE_DESCRIPTION`은 `REGISTER_PROBE_KEY`로 스스로를 등록하는 프로브(자체 호스팅 설치가 모든 프로젝트를 위해 실행하는 프로브 등)만 읽습니다. 사용자 지정 프로브는 이름과 설명을 대시보드에서 가져옵니다.
 
 ## 문제 해결

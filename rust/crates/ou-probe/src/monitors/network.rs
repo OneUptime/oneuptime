@@ -1733,24 +1733,14 @@ pub fn parse_traceroute_output(
 mod tests {
     use super::*;
     use crate::test_support::{
-        hanging_script_fifo, joined, read_until_script_exits, write_script, FakeResolver,
-        HANGING_SCRIPT,
+        hanging_script_fifo, joined, read_until_script_exits, saturated_listener, write_script,
+        FakeResolver, HANGING_SCRIPT,
     };
-    use tokio::net::{TcpListener, TcpSocket};
+    use tokio::net::TcpListener;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
-
-    /// A listener whose accept queue (backlog 0) is already full: Linux drops further SYNs,
-    /// so a new connection attempt hangs until the caller gives up. Keep both values alive.
-    async fn saturated_listener() -> std::io::Result<(TcpListener, TcpStream)> {
-        let socket = TcpSocket::new_v4()?;
-        socket.bind(SocketAddr::from(([127, 0, 0, 1], 0)))?;
-        let listener = socket.listen(0)?;
-        let queued = TcpStream::connect(listener.local_addr()?).await?;
-        Ok((listener, queued))
-    }
 
     #[test]
     fn udp_clients_bind_a_wildcard_socket_of_the_peer_family() -> TestResult {

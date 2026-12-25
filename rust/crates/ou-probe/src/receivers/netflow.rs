@@ -1,6 +1,7 @@
 //! The flow collector (`NetFlowReceiver.ts`): takes NetFlow v5 and v9, IPFIX and sFlow v5 on any
 //! of its ports, reads them into flows of one shape, sums those of a conversation that arrive
-//! close together, and sends the sums to `POST /probe/network-flow` in batches.
+//! close together, and sends the sums to `POST /probe/network-flow` in batches. What OneUptime does
+//! not take now waits ([`super::waiting`]).
 
 mod aggregator;
 mod packet_header;
@@ -10,8 +11,10 @@ mod templates;
 
 use crate::client::ProbeApiClient;
 use crate::receivers::flow_address_namer::FlowAddressNamer;
+use crate::receivers::waiting::{Forwarder, Forwards, Sent, Waiting};
 use crate::receivers::{
-    forward_with_retries, normalize_source_ip, receive_and_forward, recv_from_any, RateLimiter,
+    forward_with_retries, normalize_source_ip, receive_and_forward, recv_from_any, ForwardFailure,
+    RateLimiter,
 };
 use crate::wire::{NetworkFlowFormat, NetworkFlowRecord};
 use aggregator::FlowAggregator;
@@ -32,6 +35,9 @@ use tokio::sync::Notify;
 pub const FLOW_FLUSH_BATCH_SIZE: usize = 1500;
 /// Maximum buffered aggregated conversations before shedding oldest.
 pub const MAX_BUFFERED_FLOW_RECORDS: usize = 15_000;
+/// For how long the flows of a conversation are summed while OneUptime takes none. The Traffic page
+/// shows no shorter time, and with one row a minute the flows of a longer time fit in the queue.
+const LONGEST_WINDOW: Duration = Duration::from_secs(60);
 /// A rate past this is not one that anybody set (`MAX_SAMPLING_RATE`).
 const MAX_SAMPLING_RATE: u32 = 16_777_216;
 
@@ -397,12 +403,14 @@ pub struct NetFlowReceiver {
     client: ProbeApiClient,
     limiter: Arc<RateLimiter>,
     decoder: Arc<Mutex<FlowDatagramDecoder>>,
+    /// The conversations heard since the last flush.
     aggregator: Arc<Mutex<FlowAggregator>>,
+    /// Those of earlier flushes that OneUptime does not have yet.
+    waiting: Arc<Mutex<Waiting<NetworkFlowRecord>>>,
     exporters: Arc<Mutex<Exporters>>,
     namer: Arc<FlowAddressNamer>,
     batch_is_full: Arc<Notify>,
-    /// Held while a flush runs: a flush asked for meanwhile has nothing to add (`isFlushing`).
-    flushing: Arc<tokio::sync::Mutex<()>>,
+    forwarder: Arc<Forwarder<NetworkFlowRecord>>,
 }
 
 impl NetFlowReceiver {
@@ -417,16 +425,20 @@ impl NetFlowReceiver {
             limiter: Arc::new(RateLimiter::per_minute(rate_limit_per_minute)),
             decoder: Arc::new(Mutex::new(FlowDatagramDecoder::default())),
             aggregator: Arc::new(Mutex::new(FlowAggregator::new(MAX_BUFFERED_FLOW_RECORDS))),
+            waiting: Arc::new(Mutex::new(Waiting::new(
+                MAX_BUFFERED_FLOW_RECORDS,
+                size_of_val,
+            ))),
             exporters: Arc::new(Mutex::new(Exporters::default())),
             namer,
             batch_is_full: Arc::default(),
-            flushing: Arc::new(tokio::sync::Mutex::new(())),
+            forwarder: Arc::new(Forwarder::new("flow records", false)),
         }
     }
 
-    /// Current number of aggregated conversations buffered.
+    /// Current number of aggregated conversations that wait for OneUptime.
     pub fn buffered_count(&self) -> usize {
-        self.aggregator.lock().len()
+        self.aggregator.lock().len() + self.waiting.lock().len() + self.forwarder.kept_count()
     }
 
     /// Decodes a flow datagram from `peer` and merges its records into the buffer. A datagram
@@ -480,12 +492,21 @@ impl NetFlowReceiver {
         if waiting >= FLOW_FLUSH_BATCH_SIZE {
             self.batch_is_full.notify_one();
         }
-        if shed > 0 {
-            tracing::warn!(
-                "Flow collector holds more than {MAX_BUFFERED_FLOW_RECORDS} conversations waiting to be forwarded; dropped the {shed} oldest (OneUptime may be unreachable)."
-            );
-        }
+        self.say_drops(shed);
         count
+    }
+
+    /// Says once a minute how many conversations were dropped for want of room, the `shed` ones
+    /// among them.
+    fn say_drops(&self, shed: usize) {
+        let drops = {
+            let mut waiting = self.waiting.lock();
+            waiting.count_dropped(shed);
+            waiting.drops_to_say("flow records")
+        };
+        if let Some(drops) = drops {
+            tracing::warn!("Flow collector: {drops}");
+        }
     }
 
     /// Says, once a minute at most, what the collector could not read and from whom.
@@ -496,45 +517,28 @@ impl NetFlowReceiver {
         }
     }
 
-    /// Flushes all aggregated flow conversations to `POST /probe/network-flow`, with the names
-    /// known for their addresses. The busiest addresses without one are looked up meanwhile,
-    /// and named from a later batch on. A batch that is not stored is logged, and the next one
-    /// gets its own tries; the error says the last one lost.
+    /// Sends OneUptime the conversations heard since the last flush (`POST /probe/network-flow`),
+    /// with the names known for their addresses, as [`Forwarder::forward`] does: what it cannot
+    /// take now waits on. The busiest addresses without a name are looked up meanwhile, and named
+    /// from a later batch on.
     pub async fn flush(&self) -> Result<usize, String> {
-        let Ok(_flushing) = self.flushing.try_lock() else {
-            return Ok(0);
-        };
-        let forwarded = self.forward().await;
+        let older_wait = self.waiting.lock().len() + self.forwarder.kept_count() > 0;
+        if !older_wait || self.aggregator.lock().age() >= LONGEST_WINDOW {
+            self.close_window();
+        }
+        let forwarded = self.forwarder.forward(self).await;
         self.namer.pump();
         forwarded
     }
 
-    async fn forward(&self) -> Result<usize, String> {
-        let mut total = 0usize;
-        let mut lost = None;
-        loop {
-            let batch = self.aggregator.lock().drain(FLOW_FLUSH_BATCH_SIZE);
-            if batch.is_empty() {
-                break;
-            }
-            self.namer.note(&batch);
-            let names = self.namer.names_for(&batch);
-            let n = batch.len();
-            match forward_with_retries(|| self.client.send_network_flow_batch(&batch, &names)).await
-            {
-                Ok(()) => total += n,
-                Err(failure) => {
-                    let line =
-                        format!("Flow collector failed to forward a batch of {n} flow record(s): {failure}.");
-                    tracing::error!("{line}");
-                    lost = Some(line);
-                }
-            }
+    /// Puts what was heard since the last flush in the queue.
+    fn close_window(&self) {
+        let heard = self.aggregator.lock().drain(usize::MAX);
+        {
+            let mut waiting = self.waiting.lock();
+            heard.into_iter().for_each(|flow| waiting.push(flow));
         }
-        match lost {
-            Some(line) => Err(line),
-            None => Ok(total),
-        }
+        self.say_drops(0);
     }
 
     /// Runs the UDP collector and periodic flush loop until `shutdown` fires.
@@ -573,11 +577,39 @@ impl NetFlowReceiver {
             }
         };
         receive_and_forward(receive, flush_interval, &self.batch_is_full, || async {
-            // What is lost is logged there.
+            // What goes wrong is logged there.
             let _ = self.flush().await;
             self.report_problems();
+            !self.forwarder.is_away()
         })
         .await;
+        self.close_window();
+        self.forwarder.say_lost_at_the_end(&self);
+    }
+}
+
+impl Forwards for NetFlowReceiver {
+    type Item = NetworkFlowRecord;
+
+    fn next_batch(&self) -> Vec<NetworkFlowRecord> {
+        let batch = self.waiting.lock().take(FLOW_FLUSH_BATCH_SIZE);
+        self.namer.note(&batch);
+        batch
+    }
+
+    async fn send(&self, batch: &[NetworkFlowRecord]) -> Result<Sent, ForwardFailure> {
+        let names = self.namer.names_for(batch);
+        forward_with_retries(|| self.client.send_network_flow_batch(batch, &names)).await?;
+        Ok(Sent::Whole)
+    }
+
+    fn lost(&self, batch: &[NetworkFlowRecord], failure: &ForwardFailure) -> String {
+        let count = batch.len();
+        format!("Flow collector failed to forward a batch of {count} flow record(s): {failure}.")
+    }
+
+    fn last_taken_at(&self) -> Option<tokio::time::Instant> {
+        self.client.last_taken_at()
     }
 }
 
@@ -589,7 +621,7 @@ mod tests {
     use crate::receivers::{bind_udp, ListenAddresses};
     use crate::test_support::{
         decode_json_body, dns_name, dns_question, dns_reply, failing_socket, joined, probe_client,
-        serve, spawn_ingest_collector, wait_until, FakeDns,
+        serve, spawn_changing_collector, spawn_ingest_collector, wait_until, FakeDns,
     };
     use axum::http::StatusCode;
     use chrono::TimeDelta;
@@ -1696,6 +1728,105 @@ mod tests {
             )),
             1
         );
+        Ok(())
+    }
+
+    /// Issue #17705: the traffic of the time while OneUptime is away is on the page once it is back.
+    #[tokio::test]
+    async fn flows_wait_for_a_oneuptime_that_is_away() -> Result<(), Box<dyn std::error::Error>> {
+        let answer = Arc::new(Mutex::new(StatusCode::SERVICE_UNAVAILABLE));
+        let (base_url, taken) =
+            spawn_changing_collector(FLOW_ROUTE, "flowRecords", Arc::clone(&answer)).await?;
+        let receiver = NetFlowReceiver::new(probe_client(&base_url)?, 100, nameless());
+        let hear = |start_ms| {
+            let flow = flow_record("10.0.0.5", start_ms, start_ms, None);
+            receiver.aggregator.lock().add(flow);
+        };
+        hear(1_000);
+        assert!(receiver.flush().await.is_err());
+        hear(2_000);
+        assert_eq!(receiver.buffered_count(), 2);
+
+        *answer.lock() = StatusCode::OK;
+        assert_eq!(receiver.flush().await?, 1);
+        assert_eq!(receiver.flush().await?, 1);
+        assert_eq!(receiver.buffered_count(), 0);
+        let taken: Vec<NetworkFlowRecord> =
+            serde_json::from_value(Value::Array(taken.lock().clone()))?;
+        let started = taken
+            .iter()
+            .map(|flow| flow.flow_start_at.timestamp_millis());
+        assert_eq!(started.collect::<Vec<_>>(), [1_000, 2_000]);
+        Ok(())
+    }
+
+    /// While OneUptime is away, a conversation that goes on is one row a minute: the traffic page
+    /// shows it at the right time, and a long time fits in the queue.
+    #[tokio::test(start_paused = true)]
+    async fn a_conversation_is_one_row_a_minute_while_oneuptime_is_away(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let receiver = NetFlowReceiver::new(probe_client("http://127.0.0.1:1")?, 100, nameless());
+        let start = tokio::time::Instant::now();
+        let elapsed_ms = || i64::try_from(start.elapsed().as_millis()).unwrap_or(i64::MAX);
+        let mut heard = 0;
+        while start.elapsed() < Duration::from_secs(600) {
+            let flow = flow_record("10.0.0.5", elapsed_ms(), elapsed_ms(), None);
+            receiver.aggregator.lock().add(flow);
+            heard += 100;
+            assert!(receiver.flush().await.is_err());
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+        receiver.close_window();
+        let rows = receiver.waiting.lock().take(usize::MAX);
+        assert!((6..=11).contains(&rows.len()), "{}", rows.len());
+        // The first one was sent, and is kept to be sent again.
+        assert_eq!(receiver.buffered_count(), 1);
+        let octets: u64 = rows.iter().map(|row| row.octets).sum();
+        assert_eq!(octets, heard - 100);
+        for row in rows {
+            let lasted = row.flow_end_at - row.flow_start_at;
+            assert!(lasted < TimeDelta::seconds(100), "{lasted}");
+        }
+        Ok(())
+    }
+
+    /// Flows that OneUptime may have are not sent again: they would count twice.
+    #[tokio::test]
+    async fn a_batch_that_oneuptime_may_have_is_not_sent_again(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (base_url, _) =
+            spawn_ingest_collector(FLOW_ROUTE, "flowRecords", StatusCode::GATEWAY_TIMEOUT).await?;
+        let receiver = NetFlowReceiver::new(probe_client(&base_url)?, 100, nameless());
+        let flow = flow_record("10.0.0.5", 1_000, 2_000, None);
+        receiver.aggregator.lock().add(flow);
+        let lost = receiver.flush().await.err();
+        assert_eq!(
+            lost.as_deref(),
+            Some("Flow collector failed to forward a batch of 1 flow record(s): OneUptime answered HTTP 504.")
+        );
+        assert_eq!(receiver.buffered_count(), 0);
+        Ok(())
+    }
+
+    /// More conversations than the probe holds: the oldest go, and the log says so once a minute.
+    #[test]
+    fn the_oldest_conversations_go_once_there_are_too_many(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (logs, _guard) = crate::test_support::capture_logs();
+        let receiver = NetFlowReceiver::new(probe_client("http://127.0.0.1:9")?, 100, nameless());
+        let hear = |number: usize| {
+            let ip = format!("10.1.{}.{}", number / 256, number % 256);
+            let flow = flow_record(&ip, 1_000, 2_000, None);
+            receiver.aggregator.lock().add(flow);
+        };
+        (0..MAX_BUFFERED_FLOW_RECORDS).for_each(hear);
+        receiver.close_window();
+        (0..3).for_each(hear);
+        receiver.close_window();
+        assert_eq!(receiver.buffered_count(), MAX_BUFFERED_FLOW_RECORDS);
+        let oldest = receiver.waiting.lock().take(1);
+        assert_eq!(oldest[0].source_ip_address, "10.1.0.3");
+        assert_eq!(logs.count("Flow collector: too many flow records waited for OneUptime, so the oldest 3 were dropped. This probe holds 15000 at most, fewer when they are large."), 1);
         Ok(())
     }
 

@@ -143,10 +143,13 @@ pub(crate) fn decode_json_body(headers: &axum::http::HeaderMap, body: &[u8]) -> 
     serde_json::from_slice(&raw).unwrap_or(serde_json::Value::Null)
 }
 
+/// What a fake endpoint answers. A test may change it.
+pub(crate) type Answer = Arc<Mutex<axum::http::StatusCode>>;
+
 #[derive(Clone)]
 struct Collector {
     field: &'static str,
-    status: axum::http::StatusCode,
+    answer: Answer,
     items: Collected,
 }
 
@@ -156,28 +159,37 @@ async fn collect(
     body: axum::body::Bytes,
 ) -> axum::http::StatusCode {
     let json = decode_json_body(&headers, &body);
-    let items = json[collector.field]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    collector.items.lock().extend(items);
-    collector.status
+    let answer = *collector.answer.lock();
+    if answer.is_success() {
+        let items = json[collector.field].as_array().cloned();
+        collector.items.lock().extend(items.unwrap_or_default());
+    }
+    answer
 }
 
-/// Starts a fake probe-ingest endpoint at `path` that records every element of
-/// the `field` array of each request body and answers with `status`.
+/// Starts a fake probe-ingest endpoint at `path` that answers with `status`, and records every
+/// element of the `field` array of each request body that it takes.
 /// Returns the base URL to configure as `ONEUPTIME_URL` and the recorded items.
 pub(crate) async fn spawn_ingest_collector(
     path: &str,
     field: &'static str,
     status: axum::http::StatusCode,
 ) -> std::io::Result<(String, Collected)> {
+    spawn_changing_collector(path, field, Arc::new(Mutex::new(status))).await
+}
+
+/// The endpoint of [`spawn_ingest_collector`], with an answer that the test changes.
+pub(crate) async fn spawn_changing_collector(
+    path: &str,
+    field: &'static str,
+    answer: Answer,
+) -> std::io::Result<(String, Collected)> {
     let items = Collected::default();
     let app = axum::Router::new()
         .route(path, axum::routing::post(collect))
         .with_state(Collector {
             field,
-            status,
+            answer,
             items: Arc::clone(&items),
         });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -186,6 +198,17 @@ pub(crate) async fn spawn_ingest_collector(
         listener, app,
     )));
     Ok((base_url, items))
+}
+
+/// A listener whose accept queue (backlog 0) is already full: Linux drops further SYNs,
+/// so a new connection attempt hangs until the caller gives up. Keep both values alive.
+pub(crate) async fn saturated_listener(
+) -> std::io::Result<(tokio::net::TcpListener, tokio::net::TcpStream)> {
+    let socket = tokio::net::TcpSocket::new_v4()?;
+    socket.bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))?;
+    let listener = socket.listen(0)?;
+    let queued = tokio::net::TcpStream::connect(listener.local_addr()?).await?;
+    Ok((listener, queued))
 }
 
 /// A port free for UDP and TCP on 127.0.0.1 and on ::1, for a receiver that listens on both, or
