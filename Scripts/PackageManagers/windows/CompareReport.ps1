@@ -119,10 +119,11 @@ function Compare-Network($Metrics) {
             "no $($adapter.Name)"
             continue
         }
-        # Windows counted on since the report was made.
+        # Windows counted on since the report was made. An adapter can have
+        # received nothing yet, as that of a virtual network with no guest.
         foreach ($counter in @('bytesReceived', $adapter.ReceivedBytes), @('bytesSent', $adapter.SentBytes)) {
             $reported = Get-Value $interface $counter[0]
-            if ($reported -le 0 -or $reported -gt $counter[1]) { "$($adapter.Name) with $reported $($counter[0]); Windows says $($counter[1])" }
+            if ($reported -gt $counter[1] -or ($reported -le 0 -and $counter[1] -gt 0)) { "$($adapter.Name) with $reported $($counter[0]); Windows says $($counter[1])" }
         }
     }
     foreach ($interface in $interfaces) {

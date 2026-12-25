@@ -307,9 +307,9 @@ fn windows_reports_its_network_and_connections() -> TestResult {
 
 #[test]
 fn windows_is_named_as_the_earlier_agent_named_it() -> TestResult {
-    let report = second_report()?;
-    assert_eq!(report.hostname, "production-database-eu-01");
-    let host = report
+    let second = second_report()?;
+    assert_eq!(second.hostname, "production-database-eu-01");
+    let host = second
         .basic_infrastructure_metrics
         .host_metrics
         .ok_or("no host")?;
@@ -356,8 +356,8 @@ fn windows_is_named_as_the_earlier_agent_named_it() -> TestResult {
             }),
             ..Answers::default()
         };
-        let report = report(&WindowsHost::default(), &answers, None, Instant::now());
-        let host = report
+        let found = report(&WindowsHost::default(), &answers, None, Instant::now());
+        let host = found
             .basic_infrastructure_metrics
             .host_metrics
             .ok_or("no host")?;
