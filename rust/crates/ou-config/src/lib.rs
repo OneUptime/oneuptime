@@ -53,6 +53,10 @@ use thiserror::Error;
 /// `VERSION` (`--check` fails a commit or release that drifts).
 pub const BUILD_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Every address a host has, IPv4 and IPv6: where a program listens without a setting, as Node's
+/// `listen(port)` did (`ou_runtime::listen` opens the port).
+pub const EVERY_ADDRESS: &str = "::";
+
 /// PostgreSQL's password: the one setting whose file is read again while OneUptime runs.
 const DATABASE_PASSWORD: &str = "DATABASE_PASSWORD";
 
@@ -1078,7 +1082,7 @@ pub struct AppConfig {
     pub role: AppRole,
     /// Active feature sets (`ENABLED_FEATURES` override, else role defaults).
     pub enabled_features: BTreeSet<FeatureSet>,
-    /// HTTP bind address host (default `"0.0.0.0"`).
+    /// The address the HTTP port is opened on (`BIND_HOST`, default [`EVERY_ADDRESS`]).
     pub bind_host: String,
     /// HTTP listen port (`PORT` / `HOME_PORT` for home role; default `3002` or `1444`).
     pub port: u16,
@@ -1195,7 +1199,7 @@ impl AppConfig {
 
         let bind_host = env
             .get_non_empty("BIND_HOST")
-            .unwrap_or_else(|| "0.0.0.0".to_string());
+            .unwrap_or_else(|| EVERY_ADDRESS.to_string());
         let host = env
             .get_non_empty("HOST")
             .unwrap_or_else(|| "localhost".to_string());

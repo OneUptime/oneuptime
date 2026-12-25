@@ -172,9 +172,9 @@ impl RunnerRuntime {
 
         let started_at = Instant::now();
         let port = self.config.metrics_port;
-        let listener = listen(EVERY_ADDRESS, port)
-            .await
-            .map_err(|e| RunnerRuntimeError::Bind(format!("{}: {e}", address(EVERY_ADDRESS, port))))?;
+        let listener = listen(EVERY_ADDRESS, port).await.map_err(|e| {
+            RunnerRuntimeError::Bind(format!("{}: {e}", address(EVERY_ADDRESS, port)))
+        })?;
 
         let metrics_router = build_metrics_router(self.metrics.clone());
         let mut srv_shutdown = shutdown_rx.clone();

@@ -1,7 +1,7 @@
 //! Configuration loading, collector enumeration, and InfrastructureAgent
 //! `config.json` persistence.
 
-use ou_config::EnvSource;
+use ou_config::{EnvSource, EVERY_ADDRESS};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -611,7 +611,8 @@ pub fn default_health_port_for_collectors(collectors: &[CollectorKind], env: &En
 /// `resource-ai` and `host-ai` default to loopback `127.0.0.1` (matching Node
 /// `ResourceAIAgent/Config.ts` and `agents/HostAIAgent/docker-compose.yml` so
 /// host-networked deployments do not expose `/status` across all interfaces),
-/// while Kubernetes collectors default to `0.0.0.0` so kubelet probes reach them.
+/// while the others default to every address, IPv4 and IPv6, so that the kubelet's
+/// probes reach them on any cluster.
 pub fn default_health_host_for_collectors(collectors: &[CollectorKind]) -> &'static str {
     if !collectors.is_empty()
         && collectors
@@ -620,7 +621,7 @@ pub fn default_health_host_for_collectors(collectors: &[CollectorKind]) -> &'sta
     {
         return "127.0.0.1";
     }
-    "0.0.0.0"
+    EVERY_ADDRESS
 }
 
 /// Returns whether the local health HTTP server should be started by default
@@ -1297,9 +1298,9 @@ mod tests {
         assert_eq!(ai_override.health_port, 3899);
         assert_eq!(ai_override.health_host, "0.0.0.0");
 
-        // Kubernetes collectors continue binding 0.0.0.0 by default for kubelet probes.
-        assert_eq!(k8s_ai_cfg.health_host, "0.0.0.0");
-        assert_eq!(cost_cfg.health_host, "0.0.0.0");
+        // The kubelet asks a pod over IPv4 or IPv6, whichever the cluster has.
+        assert_eq!(k8s_ai_cfg.health_host, EVERY_ADDRESS);
+        assert_eq!(cost_cfg.health_host, EVERY_ADDRESS);
 
         let mut proxy_env = EnvSource::new();
         proxy_env.set("http_proxy", "http://proxy.local:8080");
