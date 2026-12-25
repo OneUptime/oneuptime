@@ -12,6 +12,7 @@ use ou_db_pg::{
 };
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -24,6 +25,25 @@ const T1: &str = "55555555-5555-4555-8555-555555555555";
 const T2: &str = "66666666-6666-4666-8666-666666666666";
 const L1: &str = "77777777-7777-4777-8777-777777777777";
 const L2: &str = "88888888-8888-4888-8888-888888888888";
+
+/// The address a monitor takes email at: read only by who may change monitors.
+const EMAIL_ADDRESS: &str = "incomingEmailCustomLocalPart";
+
+/// Monitors as if they could be read across projects: of the kinds that can be, none has a column
+/// that fewer people read than its records.
+fn monitors_across_projects() -> Result<PgTableDescriptor, &'static str> {
+    let mut monitors = *find_table("Monitor").ok_or("Monitor")?;
+    monitors.is_multi_tenant_query_allowed = true;
+    Ok(monitors)
+}
+
+/// Somebody who reads every monitor of a project, and [`EMAIL_ADDRESS`] of those carrying `label`.
+fn reads_the_address_on(label: &str) -> Vec<UserPermission> {
+    vec![
+        UserPermission::allow("Viewer"),
+        UserPermission::allow("EditProjectMonitor").with_labels([label]),
+    ]
+}
 
 fn branch(v: Value) -> ScopedQueryBranch {
     ScopedQueryBranch {
@@ -391,14 +411,14 @@ fn rbac_security_matrix_covers_all_denial_and_scope_paths() -> Result<(), Box<dy
     mt_wh.user_tenant_access_permission.insert(
         P1.into(),
         UserTenantAccessPermission {
-            permissions: vec![UserPermission::allow("ReadProjectIncident").with_labels([L1])],
+            permissions: reads_the_address_on(L1),
             is_sso_sign_in_awaited: false,
         },
     );
     let mt_wh_res = rbac.check_query_permissions(
-        incident,
+        &monitors_across_projects()?,
         &Map::new(),
-        json!({"title": true}).as_object(),
+        json!({EMAIL_ADDRESS: true}).as_object(),
         None,
         &mt_wh,
         DatabaseRequestType::Read,
@@ -1612,38 +1632,46 @@ fn rbac_query_columns_select_sort_and_without_unreadable_edge_cases(
         U1,
         P1,
         vec![
-            UserPermission::allow("ReadIncidentSeverity"),
-            UserPermission::allow("ReadProjectIncident")
+            UserPermission::allow("Viewer"),
+            UserPermission::allow("EditProjectMonitor")
                 .with_scope(PermissionScope::Owned)
                 .with_team(T1, Some("SRE")),
-            UserPermission::allow("ReadProjectIncident")
+            UserPermission::allow("EditProjectMonitor")
                 .with_scope(PermissionScope::Owned)
                 .with_team("not-a-uuid", None::<&str>),
-            UserPermission::allow("ReadProjectIncident").with_labels(["not-a-uuid", L1]),
-            UserPermission::block("ReadProjectIncident").with_labels(["bad-uuid", L2]),
+            UserPermission::allow("EditProjectMonitor").with_labels(["not-a-uuid", L1]),
+            // Takes the monitors it names from what they may edit, and no column from the rest.
+            UserPermission::block("EditProjectMonitor").with_labels(["bad-uuid", L2]),
         ],
     );
     owned_col_user.user_team_ids = vec![T1.to_string()];
     let held_o = RbacEngine::held_permissions_for(&owned_col_user, Some(P1));
     let wplan = rbac.check_select_permission(
-        incident,
-        json!({"title": true, "unknownCol": true, "incidentSeverity": {"name": true}})
-            .as_object()
-            .ok_or("o")?,
+        find_table("Monitor").ok_or("Monitor")?,
+        &object(json!({
+            "name": true, EMAIL_ADDRESS: true, "unknownCol": true,
+            "currentMonitorStatus": {"name": true}
+        })),
         &owned_col_user,
         &held_o,
     )?;
-    assert!(wplan.columns_kept_to_owners.contains_key("title"));
-    assert!(wplan.columns_kept_to_labels.contains_key("title"));
-    assert!(wplan.columns_blocked_on_labels.contains_key("title"));
+    let (label, team) = (Uuid::parse_str(L1)?, Uuid::parse_str(T1)?);
+    assert_eq!(
+        wplan.columns_kept_to_labels,
+        HashMap::from([(EMAIL_ADDRESS.to_string(), vec![label])])
+    );
+    assert_eq!(
+        wplan.columns_kept_to_owners,
+        HashMap::from([(
+            EMAIL_ADDRESS.to_string(),
+            (Some(Uuid::parse_str(U1)?), vec![team])
+        )])
+    );
 
     // apply_to_row: combined label + owner withholding where team owner matches even when label doesn't!
-    let mut row = json!({"_id": L1, "title": "secret"})
-        .as_object()
-        .cloned()
-        .ok_or("o")?;
-    wplan.apply_to_row(&mut row, &[], &[], &[Uuid::parse_str(T1)?]);
-    assert!(row.contains_key("title")); // kept because team T1 owns it!
+    let mut row = object(json!({"_id": L1, EMAIL_ADDRESS: "checkout"}));
+    wplan.apply_to_row(&mut row, &[], &[], &[team]);
+    assert!(row.contains_key(EMAIL_ADDRESS)); // kept because team T1 owns it!
 
     // An Owned row on a table without labels or owners reaches every record (narrowsRecords)
     let label_tbl = find_table("Label").ok_or("Label")?;
@@ -1667,7 +1695,6 @@ fn rbac_query_columns_select_sort_and_without_unreadable_edge_cases(
 fn rbac_multi_tenant_read_merges_withholding_and_skips_inaccessible_projects(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let rbac = RbacEngine::new();
-    let incident = find_table("Incident").ok_or("Incident")?;
     let p2 = "22222222-2222-4222-8222-222222222222";
     let mut props = InteractionProps::for_user(U1, None::<&str>);
     props.is_multi_tenant_request = true;
@@ -1675,11 +1702,11 @@ fn rbac_multi_tenant_read_merges_withholding_and_skips_inaccessible_projects(
         project_ids: vec![P1.to_string(), p2.to_string()],
         global_permissions: vec!["User".to_string()],
     });
-    // P1: label-scoped (produces withholding); P2: no ReadProjectIncident (skipped)
+    // P1: a column read on one label only (produces withholding); P2: no read of monitors (skipped)
     props.user_tenant_access_permission.insert(
         P1.to_string(),
         UserTenantAccessPermission {
-            permissions: vec![UserPermission::allow("ReadProjectIncident").with_labels([L1])],
+            permissions: reads_the_address_on(L1),
             is_sso_sign_in_awaited: false,
         },
     );
@@ -1691,9 +1718,9 @@ fn rbac_multi_tenant_read_merges_withholding_and_skips_inaccessible_projects(
         },
     );
     let res = rbac.check_query_permissions(
-        incident,
+        &monitors_across_projects()?,
         &Map::new(),
-        json!({"title": true}).as_object(),
+        json!({EMAIL_ADDRESS: true}).as_object(),
         None,
         &props,
         DatabaseRequestType::Read,
