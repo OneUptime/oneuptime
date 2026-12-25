@@ -194,14 +194,14 @@ sipVoiceGateway:
 
 Docker Compose에서는 `config.env`에 `SIP_SRTP_MODE=required`(또는 `optional`)를 설정합니다. 인라인 `a=crypto` 마스터 키는 로그와 오류 메시지에서 자동으로 마스킹됩니다.
 
-## OAuth2 and Token-Exchange Authentication (HTTP Template)
+## OAuth2 및 토큰 교환 인증(HTTP 템플릿)
 
-When an internal SMS or voice gateway forbids static long-lived API keys (for example, gateways fronted by **Keycloak**, **Authentik**, or **Wazo `wazo-auth`**), expand the **Advanced** section of the **HTTP Template** provider and set **Token Authentication** (`tokenAuthMode`) to either:
+내부 SMS 또는 음성 게이트웨이가 오래 유지되는 고정 API 키를 허용하지 않으면(예: **Keycloak**, **Authentik** 또는 **Wazo `wazo-auth`** 뒤에 있는 게이트웨이) **HTTP 템플릿** 공급자의 **고급** 섹션을 펼치고 **토큰 인증**(`tokenAuthMode`)을 다음 중 하나로 설정하세요:
 
-- **OAuth 2.0 Client Credentials** (`oauth2-client-credentials`): exchanges `oauth2ClientId` and encrypted `oauth2ClientSecret` (with optional `oauth2Scope`) at `tokenUrl` via `application/x-www-form-urlencoded` or `application/json`.
-- **Custom Sign-In Endpoint** (`custom-login`): posts a custom JSON or form payload (`tokenBodyTemplate`) or HTTP Basic credentials to `tokenUrl` and extracts the session token from any nested JSON path (`tokenResponseJsonPath`, e.g. `data.token`).
+- **OAuth 2.0 클라이언트 자격 증명**(`oauth2-client-credentials`): `oauth2ClientId`와 암호화된 `oauth2ClientSecret`(선택적으로 `oauth2Scope` 포함)을 `tokenUrl`에서 `application/x-www-form-urlencoded` 또는 `application/json`으로 토큰과 교환합니다.
+- **사용자 지정 로그인 엔드포인트**(`custom-login`): 직접 정한 JSON 또는 폼 내용(`tokenBodyTemplate`)이나 HTTP Basic 자격 증명을 `tokenUrl`로 보내고, 중첩된 어떤 JSON 경로에서든 세션 토큰을 꺼냅니다(`tokenResponseJsonPath`, 예: `data.token`).
 
-Tokens are cached per provider configuration with a 30-second proactive refresh buffer, concurrent alert bursts deduplicate into a single token request, and an HTTP `401` from the SMS/Call endpoint automatically invalidates the cached token and retries once. All token requests honor `customCaPem` and the cluster `ssl.trustedCaBundle`, and both client secrets and minted tokens are scrubbed from logs and error messages.
+토큰은 공급자 구성별로 캐시되고 만료 30초 전에 갱신됩니다. 경고가 한꺼번에 많이 와도 토큰 요청 하나를 함께 쓰며, SMS 또는 통화 엔드포인트가 HTTP `401`로 응답하면 캐시된 토큰을 자동으로 버리고 한 번 다시 시도합니다. 모든 토큰 요청은 `customCaPem`과 클러스터의 `ssl.trustedCaBundle`을 따르며, 클라이언트 비밀과 발급된 토큰은 모두 로그와 오류 메시지에서 제거됩니다.
 
 ```json title="Keycloak OAuth 2.0 client_credentials example (providerConfig)"
 {
