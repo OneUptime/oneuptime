@@ -8,7 +8,7 @@
 //!
 //! Nothing advances until `mark_check_in_answered()` confirms a `2xx` `/alive` answer.
 
-use crate::outbound_proxy::ProbeProxy;
+use crate::outbound_proxy::{FirstHop, ProbeProxy};
 use crate::trusted_ca::TrustedCas;
 use chrono::{DateTime, SecondsFormat, Utc};
 use parking_lot::Mutex;
@@ -654,16 +654,11 @@ pub async fn run_connectivity_self_test(
         };
     };
 
-    let effective_proxy = proxy.proxy_for(&parsed);
-    let through_proxy = effective_proxy.is_some();
-    let dial_url = effective_proxy.unwrap_or(&parsed);
-    let host = dial_url
-        .host_str()
-        .unwrap_or_default()
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .to_string();
-    let port = dial_url.port_or_known_default().unwrap_or(80);
+    let FirstHop {
+        host,
+        port,
+        is_proxy: through_proxy,
+    } = proxy.first_hop(&parsed);
     let is_https = parsed.scheme().eq_ignore_ascii_case("https");
     let stage_timeout = Duration::from_secs(5);
 
@@ -680,7 +675,7 @@ pub async fn run_connectivity_self_test(
         Some(std::net::SocketAddr::new(ip, port))
     } else {
         let t0 = Instant::now();
-        match tokio::time::timeout(stage_timeout, lookup_host((host.as_str(), port))).await {
+        match tokio::time::timeout(stage_timeout, lookup_host((host, port))).await {
             Ok(Ok(mut addrs)) => {
                 let ms = u64::try_from(t0.elapsed().as_millis()).unwrap_or(0);
                 if let Some(sa) = addrs.next() {
@@ -835,7 +830,7 @@ pub async fn run_connectivity_self_test(
             .trusted_by(reqwest::Client::builder())
             .timeout(stage_timeout)
             .no_proxy();
-        if let Some(p) = effective_proxy {
+        if let Some(p) = proxy.oneuptime_proxy_for(&parsed) {
             if let Ok(rp) = reqwest::Proxy::all(p.as_str()) {
                 builder = builder.proxy(rp);
             }
