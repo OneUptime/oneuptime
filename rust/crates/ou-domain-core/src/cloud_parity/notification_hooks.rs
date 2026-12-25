@@ -582,9 +582,10 @@ pub(super) struct SmtpUpdateCarry {
     pub(super) reset_health: bool,
 }
 
-/// The columns of how a config signs in to Amazon SES (`AMAZON_SES_SIGN_IN_COLUMNS`).
-const AMAZON_SES_SIGN_IN_COLUMNS: [&str; 6] = [
+/// The columns of how a config sends and signs in.
+const SMTP_CONFIG_SIGN_IN_COLUMNS: [&str; 7] = [
     "transportType",
+    "authType",
     "amazonSesAuthenticationType",
     "amazonSesRoleArn",
     "amazonSesRegion",
@@ -644,6 +645,54 @@ pub(super) fn apply_amazon_ses_rules(
     Ok(())
 }
 
+/// What a config may sign in with. The way it sends uses one of them at most.
+const SMTP_CONFIG_CREDENTIALS: [&str; 7] = [
+    "password",
+    "clientSecret",
+    "amazonSesSecretAccessKey",
+    "sendgridApiKey",
+    "mailgunApiKey",
+    "postmarkServerToken",
+    "resendApiKey",
+];
+
+/// The credential that a config signs in with, as its form shows it
+/// (`PROJECT_SMTP_CONFIG_CREDENTIAL_IS_KEPT_BY`): the password of a mail server, the client secret
+/// of an OAuth app, or its provider's key. A config with no transport sends over SMTP.
+fn credential_in_use(transport: &str, authentication: &str) -> Option<&'static str> {
+    match (transport, authentication) {
+        ("Amazon SES", _) => Some("amazonSesSecretAccessKey"),
+        ("SendGrid", _) => Some("sendgridApiKey"),
+        ("Mailgun", _) => Some("mailgunApiKey"),
+        ("Postmark", _) => Some("postmarkServerToken"),
+        ("Resend", _) => Some("resendApiKey"),
+        ("Microsoft Graph", _) | (_, "OAuth") => Some("clientSecret"),
+        (_, "None") => None,
+        _ => Some("password"),
+    }
+}
+
+/// Leaves a config that changes how it signs in only the credential it then uses: one that nothing
+/// uses any more is only one more to leak.
+fn keep_only_the_credential_in_use(data: &mut Map<String, Value>, saved: &Map<String, Value>) {
+    let in_use_by = |row: &Map<String, Value>| {
+        let value = |column: &str| {
+            let value = row.get(column).or_else(|| saved.get(column));
+            value.and_then(Value::as_str).unwrap_or_default()
+        };
+        credential_in_use(value("transportType"), value("authType"))
+    };
+    let in_use = in_use_by(data);
+    if in_use == in_use_by(saved) {
+        return;
+    }
+    for credential in SMTP_CONFIG_CREDENTIALS {
+        if Some(credential) != in_use {
+            data.insert(credential.to_string(), Value::Null);
+        }
+    }
+}
+
 /// Refuses a server no email can be sent through: a host name that is none, and a port there is
 /// not. A config may be saved without either; the first email says what is missing.
 fn check_mail_server(data: &mut Map<String, Value>) -> Result<(), DbError> {
@@ -687,11 +736,11 @@ impl ModelHooks for ProjectSMTPConfigHooks {
         let reset_health = PROJECT_SMTP_SENDING_COLUMNS
             .iter()
             .any(|c| update_by.data.contains_key(*c));
-        if AMAZON_SES_SIGN_IN_COLUMNS
+        if SMTP_CONFIG_SIGN_IN_COLUMNS
             .iter()
             .any(|column| update_by.data.contains_key(*column))
         {
-            let select: Map<String, Value> = AMAZON_SES_SIGN_IN_COLUMNS
+            let select: Map<String, Value> = SMTP_CONFIG_SIGN_IN_COLUMNS
                 .iter()
                 .map(|column| ((*column).to_string(), Value::Bool(true)))
                 .collect();
@@ -703,9 +752,10 @@ impl ModelHooks for ProjectSMTPConfigHooks {
             for (at, config) in configs.iter().enumerate() {
                 let mut written = sent.clone();
                 apply_amazon_ses_rules(&mut written, Some(config))?;
+                keep_only_the_credential_in_use(&mut written, config);
                 if at > 0 && written != update_by.data {
                     return Err(DbError::BadData(
-                        "Change how one SMTP config signs in to Amazon SES at a time: these configs sign in in different ways.".to_string(),
+                        "Change how one SMTP config signs in at a time: these configs sign in in different ways.".to_string(),
                     ));
                 }
                 update_by.data = written;
