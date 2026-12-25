@@ -78,6 +78,7 @@ pub mod private_user_invitations;
 pub mod probe_flags;
 pub mod probe_pending_work;
 pub mod project_default_row;
+mod project_records;
 pub mod recommendation;
 pub mod record_entries;
 pub mod record_follow_up;
@@ -133,6 +134,7 @@ pub mod wave4_defaults_and_checks;
 mod webhook_addresses;
 mod weekly_windows;
 pub mod workflow;
+mod workspace_condition_ids;
 pub mod workspace_project_auth_token;
 pub mod xcp_ng_events;
 

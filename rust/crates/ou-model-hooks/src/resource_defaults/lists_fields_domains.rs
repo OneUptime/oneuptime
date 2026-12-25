@@ -11,6 +11,7 @@ use super::workspace_rule_updates::{
     start_on_key_updates,
 };
 use super::*;
+use crate::workspace_condition_ids::{check_records_named, names_records};
 
 // ============================================================================
 // Numbered-list append order hooks + OnCallDutyPolicyScheduleLayer defaults
@@ -322,6 +323,8 @@ impl ModelHooks for IncidentCustomFieldHooks {
 /// `WorkspaceNotificationRule` hooks (`WorkspaceNotificationRuleService`):
 /// - On create and on update: refuses a rule saved to post updates its kind of rule has none
 ///   of, or to post them in a way it cannot (`super::workspace_rule_updates`).
+/// - On create and on update: refuses conditions that name people, teams or policies the project
+///   does not have (`crate::workspace_condition_ids`).
 /// - On create: starts an on-call policy rule on the key updates when it is sent none.
 /// - On update: keeps what on-call policy rules post when the edit leaves it out.
 /// - A rule whose `notificationRule` is written again forgets what its channel
@@ -377,11 +380,16 @@ pub(super) fn assert_may_set_up_security_rules(
     }
 }
 
+/// The conditions a write gives a rule.
+fn filters_of(data: &mut PgRow) -> Option<&mut Value> {
+    data.get_mut("notificationRule")?.get_mut("filters")
+}
+
 #[async_trait]
 impl ModelHooks for WorkspaceNotificationRuleHooks {
     async fn on_before_create(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
         let event_type = extract_str(create_by.data.get("eventType"));
@@ -394,6 +402,14 @@ impl ModelHooks for WorkspaceNotificationRuleHooks {
             extract_str(create_by.data.get("workspaceType")).as_deref(),
         )?;
         start_on_key_updates(&mut create_by.data);
+        if !create_by.props.is_root {
+            if let (Some(project_id), Some(filters)) = (
+                project_id_of(&create_by.data, &create_by.props),
+                filters_of(&mut create_by.data),
+            ) {
+                check_records_named(ctx.service, &project_id, filters, None).await?;
+            }
+        }
         Ok(OnCreate::new(create_by))
     }
 
@@ -408,8 +424,18 @@ impl ModelHooks for WorkspaceNotificationRuleHooks {
         let sent_security_type = extract_str(update_by.data.get("eventType"))
             .filter(|event_type| security_rule_refusal(event_type).is_some());
         let reads_stored_type = !is_root && sent_security_type.is_none();
-        let rules = if reads_stored_type || needs_the_rules_written(&update_by.data) {
-            let select = ["_id", "eventType", "workspaceType", "notificationRule"];
+        let written = update_by.data.get("notificationRule");
+        let names_records = !is_root && names_records(written.and_then(|rule| rule.get("filters")));
+        let reads_rules =
+            reads_stored_type || names_records || needs_the_rules_written(&update_by.data);
+        let rules = if reads_rules {
+            let select = [
+                "_id",
+                "projectId",
+                "eventType",
+                "workspaceType",
+                "notificationRule",
+            ];
             ctx.service
                 .find_rows_and_hold_update_to_them(
                     ctx.table,
@@ -423,6 +449,16 @@ impl ModelHooks for WorkspaceNotificationRuleHooks {
         let security_type = sent_security_type.or_else(|| first_security_rule_type(&rules));
         if let Some(event_type) = security_type.filter(|_| !is_root) {
             assert_may_set_up_security_rules(&update_by.props, &event_type)?;
+        }
+        if let Some(filters) = filters_of(&mut update_by.data).filter(|_| names_records) {
+            for rule in &rules {
+                let before = rule
+                    .get("notificationRule")
+                    .and_then(|rule| rule.get("filters"));
+                if let Some(project_id) = rule.get("projectId").and_then(relation_id::read) {
+                    check_records_named(ctx.service, &project_id, filters, before).await?;
+                }
+            }
         }
         check_updates_written(&update_by.data, &rules)?;
         keep_updates_left_out(&mut update_by.data, &rules)?;
