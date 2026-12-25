@@ -225,7 +225,7 @@ pub(super) async fn prepare_send(
 }
 
 /// Why `page` is sent nothing of this notification. `None` for one whose subscribers get it.
-fn passed_over(
+pub(super) fn passed_over(
     kind: SubscriberNotificationJobKind,
     payload: &EventNotificationPayload,
     page: &LoadedStatusPage,
@@ -262,9 +262,9 @@ impl PageTemplates {
 
 /// The pages an event reaches.
 #[derive(Debug, Default)]
-struct ReachedPages {
+pub(super) struct ReachedPages {
     /// Each with its resources that the event affects.
-    pages: Vec<(LoadedStatusPage, Vec<AffectedResource>)>,
+    pub(super) pages: Vec<(LoadedStatusPage, Vec<AffectedResource>)>,
     left_out: LeftOutPages,
     /// An incident of it is limited to status pages.
     is_scoped: bool,
@@ -280,7 +280,7 @@ struct ReachedPages {
 /// - an incident limited to pages reaches those of them that list one of its monitors: a scope
 ///   never puts it on a page that does not list them, and a scope with no pages left reaches
 ///   nothing.
-async fn pages_of_incidents(
+pub(super) async fn pages_of_incidents(
     pool: &PgPool,
     base_url: &str,
     project_id: Uuid,

@@ -37,6 +37,7 @@ use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::sync::Mutex as TokioMutex;
 
+mod added_pages;
 mod deliveries;
 mod delivery_records;
 mod due_later;
