@@ -101,7 +101,6 @@ pub(crate) async fn insert_marketplace_project(
         ),
         ("createdByUserId", json!(project.owner)),
         ("createdByActorType", json!("User")),
-        ("createdByActorId", json!(project.owner)),
         ("billingMarketplace", json!(project.marketplace)),
         (
             "paymentProviderPlanId",
