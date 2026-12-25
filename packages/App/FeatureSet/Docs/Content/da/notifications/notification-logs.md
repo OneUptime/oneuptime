@@ -1,6 +1,6 @@
 # Notifikationslogs
 
-Notifikationslogs viser hver besked, OneUptime har sendt for dit projekt, med én fane pr. kanal, og hvad der blev af hver: om den gik ud, om den kom frem og, hvis ikke, hvorfor. Åbn dem under **Projektindstillinger → Notifikationer → Notifikationslogs**, eller under **Notifikationslogs** på en hændelse, en advarsel, en vedligeholdelseshændelse, en statusside eller en vagtpolitik, for det, der blev sendt om den.
+Notifikationslogs viser hver besked, OneUptime har sendt for dit projekt, med én fane pr. kanal, og hvad der blev af hver: om den gik ud, om den kom frem og, hvis ikke, hvorfor. Åbn dem under **Projektindstillinger → Notifikationer → Notifikationslogs**, eller under **Notifikationslogs** på en hændelse, en advarsel, en vedligeholdelseshændelse, en statusside eller en vagtpolitik, for det, der blev sendt om den. I beskeden om et tilkald står `[link]` i stedet for de links, der bekræfter og eskalerer det: de er kun til den person, det blev sendt til.
 
 :::cards
 - [Sådan læser du en status](#sådan-læser-du-en-status): Farven viser, hvor beskeden er, og peger du på den, siger den, hvad den betyder.

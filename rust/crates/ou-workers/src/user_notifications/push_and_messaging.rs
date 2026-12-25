@@ -17,7 +17,6 @@ use ou_notifications::push_support::{
     deactivate_gone_push_device, enqueue_pending_expo_push_receipts, push_failure_reason,
     push_provider, send_push_to_device, DevicePushMessage, PendingExpoPushReceipt,
 };
-use ou_notifications::secret_messages::MESSAGE_NOT_LOGGED;
 use ou_notifications::sending_health::{
     record_server_sending_outcome, ServerSendingChannel, ServerSendingOutcome,
 };
@@ -681,11 +680,7 @@ impl ChannelDispatcher {
         let Some(project_id) = about.project_id else {
             return Ok(Uuid::nil());
         };
-        let message_text = if about.is_sensitive {
-            MESSAGE_NOT_LOGGED
-        } else {
-            message_text
-        };
+        let message_text = logged_text(message_text, about);
         let id = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "WhatsAppLog" (
@@ -1052,11 +1047,7 @@ impl ChannelDispatcher {
         let Some(project_id) = about.project_id else {
             return Ok(Uuid::nil());
         };
-        let message_text = if about.is_sensitive {
-            MESSAGE_NOT_LOGGED
-        } else {
-            message_text
-        };
+        let message_text = logged_text(message_text, about);
         let id = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "TelegramLog" (
@@ -1217,8 +1208,12 @@ impl ChannelDispatcher {
                         "Error"
                     },
                     delivery.status_code.map(i32::from),
+                    // An endpoint may answer with what it was sent.
                     delivery.response_body.as_deref().map(|body| {
-                        truncated_for_webhook_log(body, MAX_LOGGED_WEBHOOK_BODY_LENGTH)
+                        truncated_for_webhook_log(
+                            &logged_text(body, about),
+                            MAX_LOGGED_WEBHOOK_BODY_LENGTH,
+                        )
                     }),
                     attempts_i32,
                     message,
@@ -1250,7 +1245,7 @@ impl ChannelDispatcher {
             .bind(project_id)
             .bind(clip_text(&logged_url, 500))
             .bind(truncated_for_webhook_log(
-                &req_body,
+                &logged_text(&req_body, about),
                 MAX_LOGGED_WEBHOOK_BODY_LENGTH,
             ))
             .bind(status_code)
