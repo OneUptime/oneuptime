@@ -7,8 +7,8 @@
 //! (omitting values when `Monitor.keepResponseContent` is `false`).
 
 use crate::evidence_redaction::{is_sensitive_name, redact_json, EVIDENCE_REDACTED};
-use crate::record_text::{deep_find, storage_map, write_text, Json, MonitorIdentity};
-use ou_config::js;
+use crate::record_text::{deep_find, storage_map, value_named, write_text, Json, MonitorIdentity};
+use ou_config::{js, TextRoom, TextTooLong, MAX_FILLED_MB};
 use ou_sandbox::{
     BoundedJsDriver, SandboxOptions, ScriptEngineDriver, DEFAULT_FUEL_LIMIT,
     DEFAULT_SCRIPT_TIMEOUT_MS,
@@ -16,6 +16,7 @@ use ou_sandbox::{
 use serde::Serialize;
 use serde_json::ser::{Formatter, Serializer};
 use serde_json::{json, Map, Value};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io;
 
@@ -198,7 +199,16 @@ pub async fn evaluate_javascript_expression(
     // Substitute `{{path}}` placeholders in a lexically context-aware manner so
     // untrusted response bodies/headers can never break out of string literals,
     // regex literals, comments, or bare expressions to inject JavaScript (`#16105`).
-    let (rendered, bare_placeholders) = render_safe_js_expression(written_expression, &storage);
+    let (rendered, bare_placeholders) =
+        match render_safe_js_expression(written_expression, &storage) {
+            Ok(rendered) => rendered,
+            Err(too_long) => {
+                tracing::warn!(
+                    "A JavaScript expression was not evaluated: with its values it is {too_long}"
+                );
+                return None;
+            }
+        };
 
     // Expose top-level storageMap keys as JS bindings (matching Node's `vm.runInNewContext`
     // sandbox globals) so expressions work both with `{{path}}` placeholders and direct
@@ -420,57 +430,52 @@ fn copy_escaped_pair(expression: &str, i: usize, out: &mut String) -> usize {
     }
 }
 
-fn expand_quoted_placeholder(
-    expression: &str,
-    start: usize,
-    storage: &Json,
-    delimiter: char,
-    out: &mut String,
-) -> Option<usize> {
-    let (inner, end) = find_placeholder_at(expression, start)?;
-    if is_placeholder_reference(inner) {
-        if let Some(found) = deep_find(storage, inner) {
-            let text = write_text(&found);
-            out.push_str(&escape_js_string_fragment(&text, delimiter));
-            return Some(end);
-        }
-    }
-    out.push_str(&expression[start..end]);
-    Some(end)
+/// The values of a check, and the room there is for them in one expression.
+struct Values<'a> {
+    storage: &'a Json,
+    room: TextRoom,
 }
 
-fn expand_regex_placeholder(
+impl<'a> Values<'a> {
+    /// What the placeholder with `inner` inside stands for. None for one that names nothing, and
+    /// for a value there is no room for.
+    fn named(&self, inner: &str) -> Option<Cow<'a, Json>> {
+        is_placeholder_reference(inner)
+            .then(|| value_named(self.storage, inner))
+            .flatten()
+            .filter(|found| found.fits(&self.room))
+    }
+}
+
+/// What the placeholder at `start` becomes, where `escape` writes its value, and where it ends.
+fn expand_placeholder(
     expression: &str,
     start: usize,
-    storage: &Json,
-    in_char_class: bool,
-    out: &mut String,
-) -> Option<usize> {
+    values: &Values<'_>,
+    escape: impl Fn(&str) -> String,
+) -> Option<(String, usize)> {
     let (inner, end) = find_placeholder_at(expression, start)?;
-    if is_placeholder_reference(inner) {
-        if let Some(found) = deep_find(storage, inner) {
-            let text = write_text(&found);
-            out.push_str(&escape_js_regex_fragment(&text, in_char_class));
-            return Some(end);
-        }
-    }
-    out.push_str(&expression[start..end]);
-    Some(end)
+    let text = match values.named(inner) {
+        Some(found) => escape(&write_text(&found)),
+        None => expression[start..end].to_string(),
+    };
+    Some((text, end))
 }
 
 fn expand_bare_placeholder(
     expression: &str,
     start: usize,
-    storage: &Json,
+    values: &Values<'_>,
     bare_values: &mut Vec<Json>,
     bare_indices: &mut HashMap<String, usize>,
     out: &mut String,
 ) -> Option<usize> {
     let (inner, end) = find_placeholder_at(expression, start)?;
-    let found = is_placeholder_reference(inner)
-        .then(|| deep_find(storage, inner))
-        .flatten();
-    let Some(found) = found else {
+    if let Some(index) = bare_indices.get(inner) {
+        out.push_str(&format!("(__ou_placeholders[{index}])"));
+        return Some(end);
+    }
+    let Some(found) = values.named(inner) else {
         out.push_str(&expression[start..end]);
         return Some(end);
     };
@@ -484,14 +489,9 @@ fn expand_bare_placeholder(
         }
         return Some(end);
     }
-    let idx = *bare_indices.entry(inner.to_string()).or_insert_with(|| {
-        let next_idx = bare_values.len();
-        bare_values.push(found);
-        next_idx
-    });
-    out.push_str("(__ou_placeholders[");
-    out.push_str(&idx.to_string());
-    out.push_str("])");
+    out.push_str(&format!("(__ou_placeholders[{}])", bare_values.len()));
+    bare_indices.insert(inner.to_string(), bare_values.len());
+    bare_values.push(found.into_owned());
     Some(end)
 }
 
@@ -529,7 +529,7 @@ fn is_part_of_a_number(before: &str, digits: &str, after: &str) -> bool {
 
 struct JsExprScanner<'a> {
     expression: &'a str,
-    storage: &'a Json,
+    values: Values<'a>,
     out: String,
     bare_values: Vec<Json>,
     bare_indices: HashMap<String, usize>,
@@ -542,7 +542,10 @@ impl<'a> JsExprScanner<'a> {
     fn new(expression: &'a str, storage: &'a Json) -> Self {
         Self {
             expression,
-            storage,
+            values: Values {
+                storage,
+                room: TextRoom::of_megabytes(MAX_FILLED_MB),
+            },
             out: String::with_capacity(expression.len()),
             bare_values: Vec::new(),
             bare_indices: HashMap::new(),
@@ -559,6 +562,18 @@ impl<'a> JsExprScanner<'a> {
         Some(ch)
     }
 
+    /// Writes what the placeholder here stands for, as `escape` writes it. False where there is
+    /// no placeholder.
+    fn expands(&mut self, escape: impl Fn(&str) -> String) -> bool {
+        let expanded = expand_placeholder(self.expression, self.pos, &self.values, escape);
+        let Some((text, end)) = expanded else {
+            return false;
+        };
+        self.out.push_str(&text);
+        self.pos = end;
+        true
+    }
+
     fn step_quoted(&mut self, delim: char) {
         let b = self.expression.as_bytes()[self.pos];
         if b == b'\\' {
@@ -568,15 +583,7 @@ impl<'a> JsExprScanner<'a> {
             self.pos += 1;
             self.stack.pop();
             self.regex_allowed = false;
-        } else if let Some(end) = expand_quoted_placeholder(
-            self.expression,
-            self.pos,
-            self.storage,
-            delim,
-            &mut self.out,
-        ) {
-            self.pos = end;
-        } else {
+        } else if !self.expands(|text| escape_js_string_fragment(text, delim)) {
             let _ = self.advance_char();
         }
     }
@@ -596,11 +603,7 @@ impl<'a> JsExprScanner<'a> {
             self.stack
                 .push(JsScanContext::TemplateExpr { brace_depth: 0 });
             self.regex_allowed = true;
-        } else if let Some(end) =
-            expand_quoted_placeholder(self.expression, self.pos, self.storage, '`', &mut self.out)
-        {
-            self.pos = end;
-        } else {
+        } else if !self.expands(|text| escape_js_string_fragment(text, '`')) {
             let _ = self.advance_char();
         }
     }
@@ -630,19 +633,11 @@ impl<'a> JsExprScanner<'a> {
             self.pos += 1;
             self.stack.pop();
             self.regex_allowed = false;
-        } else if let Some(end) = expand_regex_placeholder(
-            self.expression,
-            self.pos,
-            self.storage,
-            in_char_class,
-            &mut self.out,
-        ) {
-            self.pos = end;
-        } else if let Some(ch) = self.advance_char() {
-            if is_js_line_terminator(ch) {
-                self.stack.pop();
-                self.regex_allowed = true;
-            }
+        } else if !self.expands(|text| escape_js_regex_fragment(text, in_char_class))
+            && self.advance_char().is_some_and(is_js_line_terminator)
+        {
+            self.stack.pop();
+            self.regex_allowed = true;
         }
     }
 
@@ -679,7 +674,7 @@ impl<'a> JsExprScanner<'a> {
         } else if let Some(end) = expand_bare_placeholder(
             self.expression,
             self.pos,
-            self.storage,
+            &self.values,
             &mut self.bare_values,
             &mut self.bare_indices,
             &mut self.out,
@@ -748,7 +743,7 @@ impl<'a> JsExprScanner<'a> {
         }
     }
 
-    fn run(mut self) -> (String, Vec<Json>) {
+    fn run(mut self) -> Result<(String, Vec<Json>), TextTooLong> {
         while self.pos < self.expression.len() {
             let ctx = *self.stack.last().unwrap_or(&JsScanContext::Code);
             match ctx {
@@ -775,7 +770,8 @@ impl<'a> JsExprScanner<'a> {
                 JsScanContext::Code | JsScanContext::TemplateExpr { .. } => self.step_code(),
             }
         }
-        (self.out, self.bare_values)
+        self.values.room.check()?;
+        Ok((self.out, self.bare_values))
     }
 }
 
@@ -789,7 +785,13 @@ impl<'a> JsExprScanner<'a> {
 ///   such, also when the answer has them as texts; any other value is bound in
 ///   `__ou_placeholders[idx]` rather than spliced into source text.
 /// - Missing paths remain literal `{{path}}` (matching Node's documented behavior).
-fn render_safe_js_expression(expression: &str, storage: &Json) -> (String, Vec<Json>) {
+///
+/// # Errors
+/// When the values come to more than [`MAX_FILLED_MB`].
+fn render_safe_js_expression(
+    expression: &str,
+    storage: &Json,
+) -> Result<(String, Vec<Json>), TextTooLong> {
     JsExprScanner::new(expression, storage).run()
 }
 
@@ -994,6 +996,37 @@ mod tests {
             evaluate_javascript_expression("API", &check, "{{responseStatusCode}} === 200", true)
                 .await;
         assert!(falsy.is_none());
+    }
+
+    /// An expression is not evaluated when its values are more text than there is room for.
+    #[tokio::test]
+    async fn an_expression_with_too_much_text_in_it_is_not_evaluated() {
+        let body = "x".repeat(1024 * 1024);
+        let check = json!({"responseCode": 200, "responseBody": body});
+        let of = |times: usize| vec!["\"{{responseBody}}\" !== \"\""; times].join(" && ");
+        let rendered = |expression: &str| {
+            render_safe_js_expression(expression, &Json::from(&check))
+                .map(|(script, _)| script.len() > body.len())
+                .map_err(|too_long| too_long.to_string())
+        };
+
+        assert_eq!(rendered(&of(16)), Ok(true));
+        assert_eq!(
+            rendered(&of(17)),
+            Err("more than 16 MB of text".to_string())
+        );
+        // A value that is not written into the script counts once, however often it is named.
+        assert_eq!(
+            rendered(&vec!["{{responseBody}}"; 100].join("+")),
+            Ok(false)
+        );
+
+        let evaluated = |times: usize| {
+            let (check, expression) = (check.clone(), of(times));
+            async move { evaluate_javascript_expression("API", &check, &expression, false).await }
+        };
+        assert!(evaluated(1).await.is_some());
+        assert_eq!(evaluated(17).await, None);
     }
 
     #[tokio::test]

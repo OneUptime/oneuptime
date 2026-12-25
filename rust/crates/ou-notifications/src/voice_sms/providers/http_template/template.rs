@@ -2,6 +2,7 @@
 //! (Node `HttpTemplateRenderer.ts`).
 
 use ou_config::js::{number_to_string, value_to_string};
+use ou_config::{TextRoom, TextTooLong, MAX_FILLED_MB};
 use serde_json::Value;
 
 use crate::email_providers::encode_uri_component;
@@ -62,7 +63,15 @@ impl Escape {
 
 /// `template` with every `{{name}}` and `{{ name | filter }}` filled in with one of the
 /// `values`. A name or a filter there is none of stays as it is written.
-pub(super) fn render(template: &str, values: &[(&str, impl AsRef<str>)], escape: Escape) -> String {
+///
+/// # Errors
+/// When the values add more to the text than [`MAX_FILLED_MB`].
+pub(super) fn render(
+    template: &str,
+    values: &[(&str, impl AsRef<str>)],
+    escape: Escape,
+) -> Result<String, TextTooLong> {
+    let room = TextRoom::of_megabytes(MAX_FILLED_MB);
     let mut rendered = String::with_capacity(template.len());
     let mut rest = template;
     while let Some(at) = rest.find("{{") {
@@ -74,6 +83,7 @@ pub(super) fn render(template: &str, values: &[(&str, impl AsRef<str>)], escape:
         });
         match filled {
             Some((value, after)) => {
+                room.take(value.len())?;
                 rendered.push_str(&value);
                 rest = after;
             }
@@ -84,7 +94,7 @@ pub(super) fn render(template: &str, values: &[(&str, impl AsRef<str>)], escape:
         }
     }
     rendered.push_str(rest);
-    rendered
+    Ok(rendered)
 }
 
 /// The name and the filter of the placeholder that `text` is the inside of, and what follows it.
@@ -188,11 +198,24 @@ mod tests {
             ("{{{{to}}", "{{+1 & 2"),
         ] {
             assert_eq!(
-                render(template, &values, Escape::Raw),
-                expected,
+                render(template, &values, Escape::Raw).as_deref(),
+                Ok(expected),
                 "{template}"
             );
         }
+    }
+
+    #[test]
+    fn what_the_values_add_to_a_request_has_a_limit() {
+        let long = "x".repeat(1024 * 1024);
+        let values = [("message", long.as_str())];
+        let of = |times: usize| {
+            render(&"{{message}} ".repeat(times), &values, Escape::Raw)
+                .map(|request| request.len())
+                .map_err(|too_long| too_long.to_string())
+        };
+        assert_eq!(of(16), Ok(16 * (long.len() + 1)));
+        assert_eq!(of(17), Err("more than 16 MB of text".to_owned()));
     }
 
     #[test]

@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::OnceCell;
 use url::form_urlencoded;
 
-use super::template::{at_path, render, text_of, Escape};
+use super::template::{at_path, text_of, Escape};
 use super::{basic, http_url, method_named, Gateway};
 use crate::voice_sms::provider_words::scrubbed_provider_text;
 use crate::voice_sms::providers::asker::{credential, Asker, Purpose, Question};
@@ -158,7 +158,11 @@ impl TokenSource {
         if has_body {
             headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
         }
-        let body = has_body.then(|| sign_in.body(gateway, content_type));
+        let body = if has_body {
+            Some(sign_in.body(gateway, content_type)?)
+        } else {
+            None
+        };
         let token_path = saved.setting("tokenResponseJsonPath");
         let expiry_path = saved.setting("tokenExpiresInJsonPath");
         let source = Self {
@@ -324,7 +328,11 @@ impl SignIn {
         is_wanted && !gateway.username.is_empty() && !gateway.password.is_empty()
     }
 
-    fn body<'a>(&'a self, gateway: &'a Gateway<'_>, content_type: &str) -> String {
+    fn body<'a>(
+        &'a self,
+        gateway: &'a Gateway<'_>,
+        content_type: &str,
+    ) -> Result<String, TelephonyError> {
         let (username, password) = (&gateway.username, &gateway.password);
         if let Some(template) = &self.template {
             let either = |one: &'a str, other: &'a str| if one.is_empty() { other } else { one };
@@ -336,7 +344,7 @@ impl SignIn {
                 ("clientSecret", &self.client_secret),
                 ("scope", &self.scope),
             ];
-            return render(template, &values, Escape::of_type(content_type));
+            return gateway.filled(template, &values, Escape::of_type(content_type));
         }
         let fields: Vec<(&str, &str)> = if self.is_oauth {
             vec![
@@ -355,13 +363,13 @@ impl SignIn {
         };
         let filled = fields.into_iter().filter(|(_, value)| !value.is_empty());
         if content_type == FORM {
-            return form_urlencoded::Serializer::new(String::new())
+            return Ok(form_urlencoded::Serializer::new(String::new())
                 .extend_pairs(filled)
-                .finish();
+                .finish());
         }
         let filled: Map<String, Value> = filled
             .map(|(name, value)| (name.to_owned(), value.into()))
             .collect();
-        Value::Object(filled).to_string()
+        Ok(Value::Object(filled).to_string())
     }
 }

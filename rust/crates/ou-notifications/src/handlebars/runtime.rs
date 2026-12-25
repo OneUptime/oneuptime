@@ -1,4 +1,5 @@
 use super::*;
+use ou_config::{TextRoom, MAX_FILLED_MB};
 
 // ============================================================================
 // Templates, helpers, partials
@@ -230,6 +231,9 @@ pub(super) const KNOWN_HELPERS: [&str; 8] = [
 /// stack would (a partial that calls itself without end).
 pub(super) const MAX_DEPTH: usize = 128;
 
+/// What each run of a program, and each item of a loop, counts as beside the text it writes.
+const RUN: usize = 64;
+
 /// One render.
 pub(super) struct Renderer<'a> {
     pub(super) partials: &'a dyn Partials,
@@ -238,6 +242,8 @@ pub(super) struct Renderer<'a> {
     /// `null` or `undefined`.
     pub(super) null_context: Rc<Value>,
     pub(super) depth: Cell<usize>,
+    /// How much text the render may still make.
+    room: TextRoom,
 }
 
 /// What kind of call a head makes.
@@ -250,6 +256,9 @@ pub(super) enum CallKind<'a> {
 
 /// `template` rendered with `context`, as `Handlebars.compile(source)(context)`
 /// renders it with these partials and helpers registered.
+///
+/// # Errors
+/// What Handlebars throws, and an error when the text comes to more than [`MAX_FILLED_MB`].
 pub fn render(
     template: &Template,
     context: &Value,
@@ -261,6 +270,7 @@ pub fn render(
         helpers,
         null_context: Rc::new(Value::Object(serde_json::Map::new())),
         depth: Cell::new(0),
+        room: TextRoom::of_megabytes(MAX_FILLED_MB),
     };
     let root = JsValue::Json(context);
     let data = Rc::new(RefCell::new(DataFrame {
@@ -287,6 +297,13 @@ pub fn render_text(
 }
 
 impl<'a> Renderer<'a> {
+    /// Takes the room for `bytes` of text.
+    fn take(&self, bytes: usize) -> HbResult<()> {
+        self.room.take(bytes).map_err(|too_long| {
+            HandlebarsError::new(format!("With its values, this email is {too_long}"))
+        })
+    }
+
     pub(super) fn run_template(
         &self,
         template: &'a Template,
@@ -314,6 +331,7 @@ impl<'a> Renderer<'a> {
                 "RangeError: Maximum call stack size exceeded",
             ));
         }
+        self.take(RUN)?;
         self.depth.set(depth);
         let result = self.run_body(program, &mut frame);
         self.depth.set(depth - 1);
@@ -338,15 +356,20 @@ impl<'a> Renderer<'a> {
         let mut out = String::new();
         for statement in &program.body {
             match statement {
-                Stmt::Content(content) => out.push_str(&content.value),
+                Stmt::Content(content) => {
+                    self.take(content.value.len())?;
+                    out.push_str(&content.value);
+                }
                 Stmt::Comment(_) => {}
                 Stmt::Mustache(mustache) => {
                     let value = self.eval_call(&mustache.call, frame, CallKind::Mustache)?;
-                    if mustache.escaped {
-                        out.push_str(&escape_expression(&value));
+                    let text = if mustache.escaped {
+                        escape_expression(&value)
                     } else {
-                        out.push_str(&append_text(&value));
-                    }
+                        append_text(&value)
+                    };
+                    self.take(text.len())?;
+                    out.push_str(&text);
                 }
                 Stmt::Block(block) => {
                     if !block.is_decorator {
@@ -417,6 +440,7 @@ impl<'a> Renderer<'a> {
         }
         let lines: Vec<&str> = result.split('\n').collect();
         let count = lines.len();
+        self.take(count.saturating_mul(partial.indent.len()))?;
         let indented: Vec<String> = lines
             .into_iter()
             .enumerate()
@@ -587,7 +611,7 @@ impl<'a> Renderer<'a> {
                 return self.call_known(name, &helper_call);
             }
             if simple && self.helpers.has(&path.original) {
-                return self.helpers.call(&path.original, &helper_call);
+                return self.call_helper(&path.original, &helper_call);
             }
             if self.lookup_path(path, frame, true).is_truthy() {
                 return Err(type_error(&format!("{} is not a function", path.original)));
@@ -596,7 +620,7 @@ impl<'a> Renderer<'a> {
         }
         if let Some(name) = first.filter(|name| eligible && self.helpers.has(name)) {
             let helper_call = self.helper_call(call, frame, block, this)?;
-            return self.helpers.call(name, &helper_call);
+            return self.call_helper(name, &helper_call);
         }
         let mut value = self.lookup_path(path, frame, false);
         if eligible && value.is_nullish() {
@@ -607,6 +631,17 @@ impl<'a> Renderer<'a> {
         }
         let helper_call = self.helper_call(call, frame, block, frame.context.clone())?;
         self.block_helper_missing(value, &helper_call)
+    }
+
+    /// What the helper called `name` makes. A text counts, also where it is not written but
+    /// handed to a partial or to another helper.
+    fn call_helper(&self, name: &str, call: &HelperCall<'a, '_>) -> HbResult<JsValue<'a>> {
+        let made = self.helpers.call(name, call)?;
+        self.take(match &made {
+            JsValue::Safe(text) => text.len(),
+            made => made.as_str().map_or(0, str::len),
+        })?;
+        Ok(made)
     }
 
     fn call_known(&self, name: &str, call: &HelperCall<'a, '_>) -> HbResult<JsValue<'a>> {
@@ -691,6 +726,12 @@ impl<'a> Renderer<'a> {
     /// `each`: the block once for each item of an array or each key of an object, with
     /// `@index`, `@key`, `@first` and `@last`; the inverse when there is none.
     fn each(&self, context: JsValue<'a>, call: &HelperCall<'a, '_>) -> HbResult<JsValue<'a>> {
+        let count = match context.as_json() {
+            Some(Value::Array(items)) => items.len(),
+            Some(Value::Object(fields)) => fields.len(),
+            _ => 0,
+        };
+        self.take(count.saturating_mul(RUN))?;
         let items: Vec<(JsValue<'a>, JsValue<'a>)> = match (&context, context.as_json()) {
             (_, Some(Value::Array(items))) => (0..items.len())
                 .map(|i| (JsValue::number(i as f64), context.lookup(&i.to_string())))

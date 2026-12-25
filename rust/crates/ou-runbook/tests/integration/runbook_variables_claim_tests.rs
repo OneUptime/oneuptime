@@ -19,13 +19,13 @@ use ou_runbook::{
     get_pinned_ssh_host_keys, get_ssh_host_key_problem, is_ssh_private_key,
     parse_single_runbook_variable_reference, prepare_job_variables,
     replace_runbook_variable_references, ssh_host_key_fingerprint, DefaultWorkerStepExecutor,
-    PgRunbookServerState, PgRunbookStore, PreparedJobVariables, RegisteredRunner, Runbook,
-    RunbookExecutionEngine, RunbookServerState, RunbookStep, RunbookStepType, RunbookTriggerType,
-    RunbookVariableAccess, RunbookVariableProblem, RunbookVariableProblemReason,
-    RunbookVariableRecord, RunbookVariableReference, RunbookVariableScope, RunnerCapabilitySet,
-    RunnerConnectionStatus, RunnerJob, RunnerJobOrigin, RunnerJobStatus, ServerSecurityConfig,
-    StartRunbookRequest, KUBECONFIG_CREDENTIAL_TYPE, REMOVED_CREDENTIAL_COMMAND_REFUSAL,
-    SSH_CREDENTIAL_TYPE,
+    HttpStepExecutionContext, PgRunbookServerState, PgRunbookStore, PreparedJobVariables,
+    RegisteredRunner, Runbook, RunbookExecutionEngine, RunbookServerState, RunbookStep,
+    RunbookStepType, RunbookTriggerType, RunbookVariableAccess, RunbookVariableProblem,
+    RunbookVariableProblemReason, RunbookVariableRecord, RunbookVariableReference,
+    RunbookVariableScope, RunnerCapabilitySet, RunnerConnectionStatus, RunnerJob, RunnerJobOrigin,
+    RunnerJobStatus, ServerSecurityConfig, StartRunbookRequest, WorkerStepExecutor,
+    KUBECONFIG_CREDENTIAL_TYPE, REMOVED_CREDENTIAL_COMMAND_REFUSAL, SSH_CREDENTIAL_TYPE,
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -353,6 +353,87 @@ fn prepare_job_variables_builds_ssh_and_kubeconfig_credentials_and_refuses_viola
             return Err(format!("unexpected refusal: {refusal}").into());
         }
     }
+    Ok(())
+}
+
+/// A step is not run when its variables come to more than there is room for, each as often as it
+/// is named.
+#[tokio::test]
+async fn a_step_whose_variables_come_to_too_much_is_not_run() -> TestResult {
+    const REFUSAL: &str = "This step was not run: with the values of its variables it would come to more than 16 MB of text. Name a long value less often, or shorten it.";
+    let (project_id, runbook_id) = (Uuid::new_v4(), Uuid::new_v4());
+    let report = "x".repeat(1024 * 1024);
+    let records = vec![RunbookVariableRecord {
+        id: Uuid::new_v4(),
+        project_id,
+        runbook_id: None,
+        name: "REPORT".to_string(),
+        is_secret: false,
+        value: Some(report.clone()),
+        secret_value: None,
+        is_available_to_global_runners: true,
+        allow_all_project_runners: true,
+        runner_ids: Vec::new(),
+    }];
+    let named = |times: usize| "{{global.variables.REPORT}}".repeat(times);
+
+    let runner_id = Uuid::new_v4();
+    let prepared = |times: usize| {
+        let job = RunnerJob {
+            job_id: Uuid::new_v4(),
+            project_id,
+            runbook_execution_id: Some(Uuid::new_v4()),
+            runner_id: Some(runner_id),
+            kubernetes_ai_agent_id: None,
+            resource_ai_agent_id: None,
+            cluster_identifier: None,
+            resource_identifier: None,
+            origin: RunnerJobOrigin::Runbook,
+            step_id: "bash-1".to_string(),
+            step_type: RunbookStepType::Bash,
+            status: RunnerJobStatus::Claimed,
+            script: named(times),
+            payload: json!({}),
+            secret_variable_names: Vec::new(),
+            inputs: json!({}),
+            trigger: None,
+            timeout_in_ms: 30_000,
+            created_at: Utc::now(),
+            claimed_at: Some(Utc::now()),
+            lease_expires_at: None,
+            resolved_secret_values: Vec::new(),
+            result: None,
+        };
+        let access = RunbookVariableAccess::ProjectRunner { runner_id };
+        match prepare_job_variables(&job, project_id, Some(runbook_id), access, &records) {
+            PreparedJobVariables::Ready { script, .. } => Ok(script.len()),
+            PreparedJobVariables::Refused { refusal } => Err(refusal),
+        }
+    };
+    assert_eq!(prepared(16), Ok(16 * report.len()));
+    assert_eq!(prepared(17), Err(REFUSAL.to_string()));
+
+    let step: RunbookStep = serde_json::from_value(json!({
+        "id": "http-1",
+        "type": "HttpRequest",
+        "title": "Send the report",
+        "order": 1,
+        "config": {
+            "url": "https://reports.invalid/",
+            "method": "POST",
+            "body": named(17),
+        }
+    }))?;
+    let context = HttpStepExecutionContext {
+        project_id,
+        runbook_id,
+        variable_records: records.clone(),
+        variable_load_error: None,
+    };
+    let result = DefaultWorkerStepExecutor::default()
+        .execute_http_step_with_context(&context, &step)
+        .await;
+    assert_eq!(result.error_message.as_deref(), Some(REFUSAL));
     Ok(())
 }
 
