@@ -11,6 +11,7 @@ use super::{clamp_text, long_text, short_text, UPSERT_BATCH_SIZE};
 use crate::container_stats_percent_unit::stored_unit;
 use crate::otlp_codec::{AnyValue, KeyValue, NumberDataPoint, OtlpMetricData, ResourceMetrics};
 use crate::pipelines::trim_js;
+use crate::unpacked::json_in_a_record;
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value};
 use sqlx::{PgPool, Postgres, QueryBuilder};
@@ -128,7 +129,7 @@ pub fn extract_host_resource(
     last_seen_at: DateTime<Utc>,
 ) -> Option<HostResource> {
     let canonical = canonical_kind(kind)?;
-    let Ok(Value::Object(body)) = serde_json::from_str::<Value>(body) else {
+    let Some(Value::Object(body)) = json_in_a_record(body) else {
         return None;
     };
     let data = match body.get("data") {

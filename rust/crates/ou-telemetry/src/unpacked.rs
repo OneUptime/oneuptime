@@ -13,6 +13,7 @@ use crate::otlp_codec::{
 };
 use ou_security::{JsonElementTally, RequestBodyLimit};
 use parking_lot::Mutex;
+use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
 use std::sync::LazyLock;
@@ -151,6 +152,28 @@ impl Unpacked {
         self.add(texts_bytes([text]))?;
         Ok(text.to_string())
     }
+}
+
+/// The most the JSON that a record holds as text may take once it is read: several times what the
+/// largest Kubernetes object does. Many requests are read at the same time, each a text at a time.
+const MAX_JSON_IN_A_RECORD_BYTES: usize = 64 * 1024 * 1024;
+
+/// Whether `text`, which a record holds, takes no more than it may once it is read as JSON.
+pub(crate) fn may_be_read_as_json(text: &str) -> bool {
+    let mut read = Unpacked {
+        bytes: 0,
+        limit: MAX_JSON_IN_A_RECORD_BYTES,
+    };
+    read.json(text.as_bytes()).is_ok()
+}
+
+/// The JSON that a record holds as text. `None` for a text that is something else, or that takes
+/// too much once it is read.
+pub(crate) fn json_in_a_record(text: &str) -> Option<Value> {
+    if !may_be_read_as_json(text) {
+        return None;
+    }
+    serde_json::from_str(text).ok()
 }
 
 /// What a copy of each of `texts` takes.
@@ -492,6 +515,7 @@ mod tests {
     };
     use chrono::Utc;
     use serde::Serialize;
+    use serde_json::json;
     use std::collections::BTreeMap;
 
     const MB: usize = 1024 * 1024;
@@ -685,6 +709,16 @@ mod tests {
             assert_eq!(refused, Err(UnpackedTooLarge { megabytes: 256 }), "{value}");
         }
         Ok(())
+    }
+
+    #[test]
+    fn a_text_of_a_record_is_read_as_json_unless_it_takes_too_much() {
+        let read = json_in_a_record("{\"kind\":\"Pod\"}");
+        assert_eq!(read, Some(json!({ "kind": "Pod" })));
+        assert_eq!(json_in_a_record("{\"kind\""), None);
+        let objects = |count| format!("[{}0]", "{\"a\":0},".repeat(count));
+        assert!(json_in_a_record(&objects(100_000)).is_some());
+        assert_eq!(json_in_a_record(&objects(120_000)), None);
     }
 
     #[test]
