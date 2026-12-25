@@ -624,6 +624,10 @@ pub struct ImportedRotation {
     pub name: String,
     /// When turns start (ISO).
     pub starts_at: String,
+    /// When the first turn hands over (ISO), where that is not one whole turn
+    /// after it starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_hand_off_at: Option<String>,
     /// The length of a turn: "Hour", "Day", "Week", "Month".
     pub interval_type: String,
     /// How many of those a turn lasts.
