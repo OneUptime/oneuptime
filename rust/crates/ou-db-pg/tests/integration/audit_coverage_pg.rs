@@ -6,7 +6,7 @@
 //! - `release.rs` & `baseline.rs`: `applied_rust_migrations`, `apply_pending_bridge_migrations`,
 //!   `apply_bridge_migrations`, and `run_release_migrations`.
 //! - `query_timeout.rs`: `CancelOnTimeoutPool` & `TimedTransaction` edge paths (reaper/close,
-//!   disabled timeout, `cancel_backend`, commit/rollback/poisoned/drop, `Query read timeout`).
+//!   disabled timeout, commit/rollback/poisoned/drop).
 //! - `service/uniqueness.rs`: live PG SQL paths for `@UniqueColumnBy`, `@UniqueColumnsTogether`,
 //!   `@UniqueNameWhenRequired`, archived conflicts, `taken_by` visibility, and `row_write_sql` diff.
 //! - `read_replica.rs`: `MarkingRealtimeEmitter` wrapper and `ReplicaReads` lifecycle.
@@ -28,10 +28,10 @@ use ou_db_pg::release::{
     rust_schema_migrations,
 };
 use ou_db_pg::{
-    is_query_read_timeout, AccessChange, AccessChangeAnnouncer, AccessChangeRelay, Baseline,
-    CancelOnTimeoutPool, DbError, InteractionProps, MigrationOptions, PgPoolWaiters, PgService,
-    PgServiceConfig, RealtimeEvent, RecordingRealtimeEmitter, SendFuture, SqlxPgExecutor, UpdateBy,
-    UserPermission, UserTenantAccessPermission,
+    AccessChange, AccessChangeAnnouncer, AccessChangeRelay, Baseline, CancelOnTimeoutPool, DbError,
+    InteractionProps, MigrationOptions, PgPoolWaiters, PgService, PgServiceConfig, RealtimeEvent,
+    RecordingRealtimeEmitter, SendFuture, SqlxPgExecutor, UpdateBy, UserPermission,
+    UserTenantAccessPermission,
 };
 use ou_runtime::app_metrics::database::DbPoolRole;
 use ou_schema_ir::{find_pg_table, PgTableDescriptor};
@@ -470,11 +470,9 @@ async fn query_timeout_pool_and_timed_transaction_edge_paths() -> TestResult {
         )
         .await?;
 
-    // Disabled timeout executes directly without PID lookup.
     let disabled = CancelOnTimeoutPool::from_process_default(pool.clone())
         .with_waiters(PgPoolWaiters::new(), DbPoolRole::Primary)
-        .with_query_timeout(None)
-        .with_cancel_answer_wait(Duration::from_millis(500));
+        .with_query_timeout(None);
     assert!(format!("{disabled:?}").contains("CancelOnTimeoutPool"));
     assert_eq!(disabled.pool().size(), pool.size());
     let one: i32 = disabled
@@ -483,27 +481,10 @@ async fn query_timeout_pool_and_timed_transaction_edge_paths() -> TestResult {
         })
         .await?;
     assert_eq!(one, 1);
-    assert_eq!(disabled.pid_lookups(), 0);
 
-    // CheckedConnection helpers + clear_idle + cancel_backend(<=0 and idle).
-    let timed = CancelOnTimeoutPool::new(small_pool.clone(), Some(Duration::from_millis(250)))
-        .with_cancel_answer_wait(Duration::from_secs(2));
-    let mut checked = timed.checkout().await?;
-    assert!(checked.backend_pid() > 0);
-    assert!(format!("{checked:?}").contains("CheckedConnection"));
-    let two: i32 = sqlx::query_scalar("SELECT 2")
-        .fetch_one(checked.connection_mut())
-        .await?;
-    assert_eq!(two, 2);
-    timed.checkin(checked);
-    // cancel_backend(0) is a no-op; cancel_backend on an idle conn works and recaches.
-    timed.cancel_backend(0).await;
-    timed.cancel_backend(999_999_999).await;
-    timed.clear_idle();
-
-    // TimedTransaction: Debug, backend_pid, run, commit, rollback, drop-without-finish.
+    // TimedTransaction: Debug, run, commit, rollback, drop-without-finish.
+    let timed = CancelOnTimeoutPool::new(small_pool.clone(), Some(Duration::from_secs(20)));
     let mut tx = timed.begin().await?;
-    assert!(tx.backend_pid().is_some());
     assert!(format!("{tx:?}").contains("TimedTransaction"));
     let v: i32 = tx
         .run(|conn| Box::pin(async move { sqlx::query_scalar("SELECT 3").fetch_one(conn).await }))
@@ -519,9 +500,7 @@ async fn query_timeout_pool_and_timed_transaction_edge_paths() -> TestResult {
     drop(tx_drop);
 
     // Poisoned transaction after statement timeout refuses subsequent run & commit, allows rollback.
-    let short_tx_pool =
-        CancelOnTimeoutPool::new(small_pool.clone(), Some(Duration::from_millis(80)))
-            .with_cancel_answer_wait(Duration::from_secs(2));
+    let short_tx_pool = CancelOnTimeoutPool::new(small_pool.clone(), Some(Duration::from_secs(1)));
     let mut poisoned_tx = short_tx_pool.begin().await?;
     let slow_err = poisoned_tx
         .run(|conn| {
@@ -562,29 +541,8 @@ async fn query_timeout_pool_and_timed_transaction_edge_paths() -> TestResult {
         .is_some_and(|e| e.to_string().contains("was not sent")));
 
     // Closing the underlying pool causes the background reaper to wake and exit cleanly.
-    let checked2 = timed.checkout().await?;
-    timed.checkin(checked2);
+    timed.begin().await?.commit().await?;
     small_pool.close().await;
-
-    // 1ms cancel_answer_wait triggers Query read timeout when cancel answer hasn't arrived yet.
-    let fast_timeout = CancelOnTimeoutPool::new(pool.clone(), Some(Duration::from_millis(30)))
-        .with_cancel_answer_wait(Duration::from_nanos(1));
-    let qrt = fast_timeout
-        .execute_with(|conn| {
-            Box::pin(async move {
-                sqlx::query("SELECT pg_sleep(2)").execute(conn).await?;
-                Ok(())
-            })
-        })
-        .await;
-    if let Err(err) = qrt {
-        // Either Query read timeout or 57014 cancel is valid depending on scheduling speed.
-        assert!(
-            is_query_read_timeout(&err) || err.to_string().contains("canceling statement"),
-            "unexpected timeout error: {err}"
-        );
-    }
-
     Ok(())
 }
 

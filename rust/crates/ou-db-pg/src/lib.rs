@@ -118,9 +118,8 @@ pub use project_references::{
     ProjectScopedReference, ReferenceColumn, ReferenceWriteKind,
 };
 pub use query_timeout::{
-    default_query_timeout, is_query_read_timeout, longest_statement_wait_ms,
-    set_default_query_timeout, CancelOnTimeoutPool, CheckedConnection, PgConnFuture,
-    TimedTransaction, CANCEL_ANSWER_WAIT, CANCEL_ANSWER_WAIT_MS, QUERY_READ_TIMEOUT_MESSAGE,
+    default_query_timeout, is_query_read_timeout, set_default_query_timeout, CancelOnTimeoutPool,
+    PgConnFuture, TimedTransaction,
 };
 pub use release::{
     applied_rust_migrations, apply_pending_bridge_migrations, run_release_migrations,
