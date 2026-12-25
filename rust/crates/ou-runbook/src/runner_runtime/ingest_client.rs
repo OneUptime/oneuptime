@@ -1093,21 +1093,16 @@ impl RunnerIngestClient {
         &'a self,
         allowed_origins: &'a [RunnerJobOrigin],
         step_types: &'a [RunbookStepType],
-        cluster_identifier: Option<&'a str>,
     ) -> BoxedFuture<'a, Result<Option<ClaimedRunnerJob>, RunnerRuntimeError>> {
-        Box::pin(self.send_claim(allowed_origins, step_types, cluster_identifier))
+        Box::pin(self.send_claim(allowed_origins, step_types))
     }
 
     async fn send_claim(
         &self,
         allowed_origins: &[RunnerJobOrigin],
         step_types: &[RunbookStepType],
-        cluster_identifier: Option<&str>,
     ) -> Result<Option<ClaimedRunnerJob>, RunnerRuntimeError> {
-        match self
-            .send_claim_for_loop(allowed_origins, step_types, cluster_identifier)
-            .await
-        {
+        match self.send_claim_for_loop(allowed_origins, step_types).await {
             Ok(job) => Ok(job),
             Err(failure) if failure.non_retryable => {
                 tracing::warn!(error = %failure.message, "claim-next-job refused");
@@ -1121,7 +1116,6 @@ impl RunnerIngestClient {
         &self,
         allowed_origins: &[RunnerJobOrigin],
         step_types: &[RunbookStepType],
-        cluster_identifier: Option<&str>,
     ) -> Result<Option<ClaimedRunnerJob>, ClaimFailure> {
         let url = self.endpoint("/claim-next-job");
         let resp = self
@@ -1131,7 +1125,6 @@ impl RunnerIngestClient {
                 "allowedOrigins": allowed_origins,
                 "stepTypes": step_types,
                 "features": RUNNER_ADVERTISED_FEATURES,
-                "clusterIdentifier": cluster_identifier,
             })))
             .send()
             .await
