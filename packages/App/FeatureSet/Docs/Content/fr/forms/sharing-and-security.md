@@ -265,7 +265,7 @@ C'est voulu : les incidents d'un formulaire sont déclarés masqués, et les év
 :::
 
 :::details Personne n'a été alerté
-L'incident d'un formulaire exécute les politiques d'astreinte que nomment ses paramètres et son modèle, et ce que vos règles d'astreinte ajoutent, comme tout autre incident ; l'alerte d'un formulaire, les politiques que nomment ses paramètres et ce que vos règles d'astreinte des alertes ajoutent. Sans rien de cela, personne n'est alerté. Une alerte qui démarre dans un état ultérieur, comme **Pris en compte**, n'alerte personne, et c'est voulu. Ajoutez une politique d'astreinte sur la page **À la soumission** du formulaire, ou écrivez une règle d'astreinte qui correspond à ses incidents ou à ses alertes — par une étiquette que le formulaire ajoute toujours, par exemple.
+L'incident d'un formulaire exécute les politiques d'astreinte que nomment ses paramètres, ou celles de son modèle quand ils n'en nomment aucune, et ce que vos règles d'astreinte ajoutent, comme tout autre incident ; l'alerte d'un formulaire, les politiques que nomment ses paramètres et ce que vos règles d'astreinte des alertes ajoutent. Sans rien de cela, personne n'est alerté. Une alerte qui démarre dans un état ultérieur, comme **Pris en compte**, n'alerte personne, et c'est voulu. Ajoutez une politique d'astreinte sur la page **À la soumission** du formulaire, ou écrivez une règle d'astreinte qui correspond à ses incidents ou à ses alertes — par une étiquette que le formulaire ajoute toujours, par exemple.
 :::
 
 ## Étapes suivantes

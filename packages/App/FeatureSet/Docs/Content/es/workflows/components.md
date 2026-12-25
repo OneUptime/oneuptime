@@ -109,7 +109,7 @@ Conecta **Éxito** a los bloques que usan la respuesta, y **Error** a una altern
 
 ## Slack
 
-Publica un mensaje en un canal de Slack a través de un webhook entrante.
+Publica un mensaje en un canal de Slack a través de la conexión de Slack de tu proyecto o de un webhook entrante.
 
 | Ajuste                         | Qué hace                                                                                                                                                                                                     |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -119,7 +119,7 @@ Publica un mensaje en un canal de Slack a través de un webhook entrante.
 | **Intentos de reintento** | En **Más campos**, opcional. Número de reintentos si la solicitud falla por un error transitorio (0 a 5). Por defecto es 0. |
 | **Retraso de reintento (ms)** | En **Más campos**, opcional. Retraso inicial en milisegundos antes del primer reintento (se duplica en cada intento). Por defecto es 1000. |
 
-**Éxito** salta cuando Slack aceptó el mensaje y **Error** cuando lo rechazó, con el motivo de Slack en **Error**. Estos bloques publican a través del webhook de sus ajustes, no de la conexión de Slack de tu proyecto.
+**Éxito** salta cuando Slack aceptó el mensaje y **Error** cuando lo rechazó, con el motivo de Slack en **Error**. Con un **Canal de Slack conectado**, el bloque publica a través de la conexión de Slack de tu proyecto; sin él, a través del webhook de sus ajustes.
 
 ## Microsoft Teams
 
@@ -725,7 +725,7 @@ Una consulta siempre se limita al proyecto en el que se ejecuta el flujo de trab
 { "name": "Checkout API", "monitorType": "Website" }
 ```
 
-Una clave que no es una columna se ignora en lugar de rechazarse — el registro de la ejecución nombra las que descartó, así que míralo cuando un campo no llegue. **Campos que pasar**, en los componentes Find y en los disparadores, se elige de una lista; su **Editar como JSON** muestra las mismas claves de columna con valores `true`: `{"_id": true, "name": true}`. Los campos de un registro relacionado van bajo su clave, como en `{"monitor": {"name": true}}`: `{"monitor": true}` solo transmite su ID.
+En los componentes Create, una clave que no es una columna se omite y el registro de la ejecución la nombra, así que míralo cuando un campo no llegue. Un Update con una clave así se rechaza, y el registro de la ejecución nombra la clave. **Campos que pasar**, en los componentes Find y en los disparadores, se elige de una lista; su **Editar como JSON** muestra las mismas claves de columna con valores `true`: `{"_id": true, "name": true}`. Los campos de un registro relacionado van bajo su clave, como en `{"monitor": {"name": true}}`: `{"monitor": true}` solo transmite su ID.
 
 Los **Campos personalizados** son una sola columna, `customFields`, que guarda el valor de cada campo personalizado con el nombre del campo. Los componentes Update solo cambian los campos personalizados que nombras, y todos los demás conservan su valor:
 

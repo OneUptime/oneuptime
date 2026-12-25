@@ -66,7 +66,7 @@ The endpoints follow the page's own settings, in the **What your status page sho
 
 - A list that is switched off refuses its endpoint, for example `Incidents are not enabled on this status page.`
 - Each list reaches back as far as its **Show the last … days** setting (14 by default). The incidents list also includes every incident that is not resolved yet, and the scheduled maintenance list every event that is still to come or in progress.
-- By its ID, an incident, episode, event or announcement is returned however old it is, so a link to an older one keeps working. One the page does not show at all, such as an incident on a monitor that is not on the page, comes back as an empty list, and an episode as `404`.
+- By its ID, an incident, episode, event or announcement is returned however old it is, so a link to an older one keeps working. One the page does not show at all, such as an incident on a monitor that is not on the page, comes back as an empty list, and so does an episode that is private or hidden from status pages. An episode none of whose incidents is on the page answers `404`.
 
 **Which incidents a page returns.** The incidents endpoint returns the incidents on the page's monitors, less the ones limited to other status pages, and less every incident not limited to this page if the page only shows incidents scoped to it (see [One Status Page per Audience](/docs/status-pages/one-status-page-per-audience)). Which pages an incident is limited to is never part of the response.
 
@@ -410,7 +410,7 @@ An error answers with a status code and a JSON body that says why:
 | `400` | The request asks for something the page does not show, such as a list that is switched off, or the uptime range is longer than 90 days or ends before it starts. |
 | `401` | The page is private, and the request has no signed-in session or password for it. A well-formed ID that no status page has is answered `401` too. |
 | `403` | The page's IP allowlist does not include the caller's address. |
-| `404` | The ID is not well formed, no verified custom domain matches, or the page is archived. An episode the page does not show answers `404` too. |
+| `404` | The ID is not well formed, no verified custom domain matches, or the page is archived. An episode none of whose incidents is on the page answers `404` too. |
 
 ## Other ways to read a status page
 

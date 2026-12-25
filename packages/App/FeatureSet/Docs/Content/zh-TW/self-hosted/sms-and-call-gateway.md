@@ -81,6 +81,7 @@ flowchart TB
 | `project` | 專案的 `id` 和 `name`，如果不是由專案傳送則為 `null`。 |
 | `actions` | 對於待命呼叫，是用於處理該呼叫的連結。其他情況下為 `null`。 |
 | `inLanguage` | 對於打給以英語以外的語言使用 OneUptime 的人的電話，為 `language`（該語言的代碼）和 `message`（電話以該語言要說的內容）。其他情況下為 `null`，所有簡訊也是如此，因為簡訊本來就是以對方的語言撰寫的。請參閱 [其他語言的電話](#其他語言的電話)。 |
+| `statusCallbackUrl` | 開啟 **狀態回呼** 時，你的閘道在這裡回報訊息的結果。否則省略。請參閱 [傳遞與重試](#傳遞與重試)。 |
 
 電話以描述而非腳本的形式傳送：`message` 是電話中要說的內容，不含 Twilio 的「按 1 確認」。請以你自己的方式提供這些動作，例如按鍵，並呼叫對應的連結。
 
@@ -133,7 +134,7 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
 
 當你的閘道在 10 秒內以 2xx 狀態回應時，要求即視為已傳遞。閘道沒有回應，或以 408、429 或 5xx 狀態回應的要求，會在 1 秒後以及再過 4 秒後重新傳送：總共嘗試三次。其他任何 4xx 狀態都不會重新傳送。
 
-簡訊或通話日誌，以及待命呼叫中此人的待命日誌，會顯示 `Sent to the SMS and call gateway (HTTP 200).` 或未傳遞的原因，但絕不會顯示 URL。OneUptime 無法得知訊息是否已到達手機，因此只要你的閘道接受了簡訊，該簡訊就會顯示為已傳送，而傳出該簡訊的號碼會留空。
+簡訊或通話日誌，以及待命呼叫中此人的待命日誌，會顯示 `Sent to the SMS and call gateway (HTTP 200).` 或未傳遞的原因，但絕不會顯示 URL。只要你的閘道接受了簡訊，該簡訊就會顯示為已傳送，而傳出該簡訊的號碼會留空。要讓 OneUptime 顯示它是否已到達手機，請在提供者的 **更多欄位** 下開啟 **狀態回呼**（在其 JSON 設定中為 `enableStatusCallback`）。這樣簡訊或通話就會帶有 `statusCallbackUrl`：當你的閘道得知更多情況時，向該網址傳送一個 `POST` 要求，其 JSON 本文例如 `{"status": "delivered"}`，並用簽署密鑰在 `X-OneUptime-Signature` 中簽署，方式與 OneUptime 簽署自己的要求相同。`status` 對簡訊為 `delivered`、`undelivered` 或 `failed`，對通話為 `completed`、`busy`、`no-answer`、`voicemail` 或 `failed`，`statusMessage` 可以說明原因。
 
 ## 測試要求
 

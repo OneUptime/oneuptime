@@ -66,7 +66,7 @@ Die Endpunkte folgen den eigenen Einstellungen der Seite in der Karte **Was Ihre
 
 - Eine ausgeschaltete Liste verweigert ihren Endpunkt, zum Beispiel mit `Incidents are not enabled on this status page.`
 - Jede Liste reicht so weit zurück, wie ihre Einstellung **Die letzten … Tage anzeigen** sagt (standardmäßig 14). Die Vorfallliste enthält außerdem jeden noch nicht behobenen Vorfall, die Liste der geplanten Wartung jedes Ereignis, das noch bevorsteht oder gerade läuft.
-- Über seine ID wird ein Vorfall, eine Episode, ein Ereignis oder eine Ankündigung unabhängig vom Alter geliefert, sodass ein Link auf einen älteren Eintrag weiter funktioniert. Einer, den die Seite überhaupt nicht zeigt, etwa ein Vorfall an einem Monitor, der nicht auf der Seite ist, kommt als leere Liste zurück, eine Episode als `404`.
+- Über seine ID wird ein Vorfall, eine Episode, ein Ereignis oder eine Ankündigung unabhängig vom Alter geliefert, sodass ein Link auf einen älteren Eintrag weiter funktioniert. Einer, den die Seite überhaupt nicht zeigt, etwa ein Vorfall an einem Monitor, der nicht auf der Seite ist, kommt als leere Liste zurück, ebenso eine Episode, die privat oder auf Statusseiten ausgeblendet ist. Eine Episode, von der kein Vorfall auf der Seite ist, wird mit `404` beantwortet.
 
 **Welche Vorfälle eine Seite liefert.** Der Vorfall-Endpunkt liefert die Vorfälle an den Monitoren der Seite, ohne die auf andere Statusseiten beschränkten, und ohne jeden nicht auf diese Seite beschränkten Vorfall, wenn die Seite nur auf sie beschränkte Vorfälle zeigt (siehe [Eine Statusseite pro Zielgruppe](/docs/status-pages/one-status-page-per-audience)). Auf welche Seiten ein Vorfall beschränkt ist, steht nie in der Antwort.
 
@@ -410,7 +410,7 @@ Ein Fehler antwortet mit einem Statuscode und einem JSON-Inhalt, der den Grund n
 | `400` | Die Anfrage fragt nach etwas, das die Seite nicht zeigt, etwa einer ausgeschalteten Liste, oder der Verfügbarkeitszeitraum ist länger als 90 Tage oder endet, bevor er beginnt. |
 | `401` | Die Seite ist privat, und die Anfrage hat weder eine angemeldete Sitzung noch das Passwort dafür. Auch eine gültig geformte ID, zu der es keine Statusseite gibt, wird mit `401` beantwortet. |
 | `403` | Die IP-Freigabeliste der Seite enthält die Adresse des Aufrufers nicht. |
-| `404` | Die ID ist nicht gültig geformt, keine verifizierte eigene Domain passt, oder die Seite ist archiviert. Auch eine Episode, die die Seite nicht zeigt, wird mit `404` beantwortet. |
+| `404` | Die ID ist nicht gültig geformt, keine verifizierte eigene Domain passt, oder die Seite ist archiviert. Auch eine Episode, von der kein Vorfall auf der Seite ist, wird mit `404` beantwortet. |
 
 ## Andere Wege, eine Statusseite zu lesen
 

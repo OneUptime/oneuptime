@@ -141,15 +141,15 @@
 
 ## Cloud, App Platforms или Serverless?
 
-Все три собирают телеметрию и инвентарь от облачных провайдеров. Выбирайте по уровню абстракции, на котором работает ваша нагрузка.
+Все три показывают, что у вас работает у облачных провайдеров. Выбирайте по уровню абстракции, на котором работает ваша нагрузка.
 
 | Раздел | Что отслеживает | Когда использовать |
 | --- | --- | --- |
 | [Cloud](/docs/telemetry/cloud-accounts) | Учётные записи облаков (AWS, GCP, Azure), ресурсы инфраструктуры, состояние IAM и расходы на облако. | Нужен обзор всей учётной записи по ВМ, бакетам, сетям и расходам. |
-| [App Platforms](/docs/telemetry/cloud-environments) | Управляемые платформы развёртывания вроде Vercel, Render, Fly.io, Heroku и Railway. | Ваши приложения работают на PaaS, где сборки, деплои и логи живут на самой платформе. |
+| [App Platforms](/docs/telemetry/cloud-environments) | Управляемые платформы, на которых работают ваши приложения: Amazon ECS и Fargate, Elastic Beanstalk, App Runner, Google Cloud Run, App Engine, Azure Container Apps, Container Instances и App Service. | Ваши приложения работают на PaaS, где сборки, деплои и логи живут на самой платформе. |
 | [Serverless](/docs/telemetry/serverless-functions) | Нагрузки Function-as-a-Service вроде AWS Lambda, Cloud Functions и Azure Functions. | Вы отслеживаете вызовы, холодные старты, длительность и ошибки по каждой функции. |
 
-Подключите облачный аккаунт один раз, и OneUptime заполнит оба раздела: Cloud и Serverless.
+Подключите облачный аккаунт, и Cloud покажет, что в нём есть, включая функции. Приложение на управляемой платформе появляется в App Platforms, а функция в Serverless, когда приходят их первые данные OpenTelemetry.
 
 ## Какой продукт для баз данных выбрать?
 

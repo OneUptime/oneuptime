@@ -29,7 +29,7 @@ Brett ut **Regler**, så får du ni sider til: **Grupperingsregler**, **Vaktregl
 
 ## Hendelsesmaler
 
-En hendelsesmal er et lagret skjelett av en hendelse. I stedet for å skrive den samme tittelen, den samme listen over monitorer og den samme vaktpolicyen på nytt hver gang betalingsklyngen vakler, lagrer du den én gang og erklærer fra den.
+En hendelsesmal er et lagret skjelett av en hendelse. I stedet for å skrive den samme tittelen, den samme listen over monitorer og den samme vaktpolicyen på nytt hver gang betalingsklyngen vakler, lagrer du den én gang og erklærer fra den. På OneUptime Cloud krever hendelsesmaler planen **Growth** eller høyere.
 
 :::steps
 1. Gå til **Hendelser → Innstillinger → Hendelsesmaler** (`/dashboard/{projectId}/incidents/settings/templates`). Kortet heter **Hendelsesmaler**.
@@ -118,7 +118,7 @@ Et felt som ikke står i listen, følger sine egne innstillinger, som med `Defau
 
 ## Notatmaler
 
-Notatmaler gir dem som responderer, ferdig tekst til oppdateringer om hendelsen, slik at en oppdatering på statussiden klokken tre om natten ikke skrives fra bunnen av av noen som er halvveis i søvne.
+Notatmaler gir dem som responderer, ferdig tekst til oppdateringer om hendelsen, slik at en oppdatering på statussiden klokken tre om natten ikke skrives fra bunnen av av noen som er halvveis i søvne. På OneUptime Cloud krever notatmaler planen **Growth** eller høyere.
 
 :::steps
 1. Gå til **Hendelser → Innstillinger → Notatmaler** (`/dashboard/{projectId}/incidents/settings/note-templates`). Kortet heter **Maler for offentlige eller private notater for hendelser** — ett bibliotek dekker begge typer notater.
@@ -186,7 +186,7 @@ Hendelsesskjemaene i Slack og Microsoft Teams spør også: boksen deres starter 
 
 ## Maler for etteranalyse
 
-En mal for etteranalyse er skjelettet til rapporten du lager etter en hendelse — overskriftene, oppfordringene, de faste spørsmålene — slik at hver gjennomgang i prosjektet følger samme form.
+En mal for etteranalyse er skjelettet til rapporten du lager etter en hendelse — overskriftene, oppfordringene, de faste spørsmålene — slik at hver gjennomgang i prosjektet følger samme form. På OneUptime Cloud krever maler for etteranalyse planen **Growth** eller høyere.
 
 :::steps
 1. Gå til **Hendelser → Innstillinger → Postmortem-maler** (`/dashboard/{projectId}/incidents/settings/postmortem-templates`). Kortet heter **Postmortem-maler**.
@@ -198,13 +198,13 @@ Du bruker en fra hendelsen, ikke fra innstillingene. Åpne en hendelse, velg **E
 
 ## Statuser for etteranalyse
 
-Etteranalysen for hver hendelse har en av prosjektets statuser for etteranalyse, slik at **Hendelser → Etteranalyser** kan vise hvilke etteranalyser som fortsatt mangler. Rediger dem under **Hendelser → Innstillinger → Statuser for etteranalyse** (`/dashboard/{projectId}/incidents/settings/postmortem-statuses`): et nytt prosjekt har **Ikke startet**, **Utkast**, **Fullført** og **Ikke nødvendig**, og du legger til dine egne, for eksempel **Til gjennomgang**, med **Opprett Status for etteranalyse**.
+Etteranalysen for hver hendelse har en av prosjektets statuser for etteranalyse, slik at **Hendelser → Etteranalyser** kan vise hvilke etteranalyser som fortsatt mangler. Rediger dem under **Hendelser → Innstillinger → Statuser for etteranalyse** (`/dashboard/{projectId}/incidents/settings/postmortem-statuses`): et nytt prosjekt har **Ikke startet**, **Utkast**, **Fullført** og **Ikke nødvendig**, og du legger til dine egne, for eksempel **Til gjennomgang**, med **Opprett Status for etteranalyse**. På OneUptime Cloud krever det planen **Growth** eller høyere å legge til eller endre en status.
 
 **Ikke startet**, **Utkast** og **Fullført** er innebygde: OneUptime flytter etteranalyser til dem etter hvert som de skrives og publiseres, så de kan gis nytt navn, men ikke slettes eller arkiveres. Hvor en status står, avgjør om en etteranalyse i den fortsatt mangler, vist under **Teller som**. Se [Etteranalyser](/docs/incidents/postmortems#følg-hvor-langt-hver-etteranalyse-har-kommet).
 
 ## Egendefinerte felt
 
-Med egendefinerte felt bærer du dine egne metadata på hver hendelse — navnet på en intern tjeneste, en referanse til en endringssak, et kundenivå — og stiller de samme spørsmålene hver gang en hendelse erklæres, som påvirkningen og når den forventes løst.
+Med egendefinerte felt bærer du dine egne metadata på hver hendelse — navnet på en intern tjeneste, en referanse til en endringssak, et kundenivå — og stiller de samme spørsmålene hver gang en hendelse erklæres, som påvirkningen og når den forventes løst. På OneUptime Cloud krever egendefinerte felt planen **Growth** eller høyere.
 
 :::steps
 1. Gå til **Hendelser → Innstillinger → Egendefinerte felt** (`/dashboard/{projectId}/incidents/settings/custom-fields`). Siden heter **Egendefinerte hendelsesfelt** og viser feltene i **Rekkefølge**, hvert bare med **Feltnavn** og **Felttype**.
@@ -522,7 +522,7 @@ Hendelsesroller er de navngitte oppgavene du tildeler folk under en respons. Def
 
 Et nytt prosjekt starter med én rolle, **Hendelsesleder**, personen som har ansvaret for responsen. OneUptime fyller den ut for deg: erklærer du en hendelse fra dashbordet uten å velge noen til rollen, blir du dens Hendelsesleder, og en hendelse som fortsatt ikke har en, får den første personen som endrer tilstanden, med mindre vedkommende allerede har en annen rolle på den. Hendelsesleder kan få nytt navn, men ikke slettes, og den har alltid én person. **Slett** for den er låst og sier hvorfor.
 
-Legg til de andre rollene teamet ditt bruker, som Responder, Communications Lead eller Scribe, med **Opprett Hendelsesrolle**. Skjemaet er én side: et navn og en beskrivelse, og deretter **Flere felt**, sammenbrettet, med **Tillat flere brukere**, rollens ikon og farge. En ny rolles farge er allerede valgt, en farge rollene i listen ikke bruker ennå, og ikonet er valgfritt, så du åpner bare **Flere felt** for å endre dem. En rolle har én person per hendelse, med mindre du slår på **Tillat flere brukere**. Prosjekter som ble opprettet av tidligere versjoner av OneUptime, startet også med Responder, Communications Lead og Observer. De beholder dem til du sletter dem.
+Legg til de andre rollene teamet ditt bruker, som Responder, Communications Lead eller Scribe, med **Opprett Hendelsesrolle**. Skjemaet er én side: et navn og en beskrivelse, og deretter **Flere felt**, sammenbrettet, med **Tillat flere brukere**, rollens ikon og farge. En ny rolles farge er allerede valgt, en farge rollene i listen ikke bruker ennå, og ikonet er valgfritt, så du åpner bare **Flere felt** for å endre dem. En rolle har én person per hendelse, med mindre du slår på **Tillat flere brukere**. Prosjekter som ble opprettet av tidligere versjoner av OneUptime, startet også med Responder, Communications Lead og Observer. De beholder dem til du sletter dem. På OneUptime Cloud krever det planen **Growth** eller høyere å legge til eller endre en rolle.
 
 Roller er bare definisjoner. Du tildeler folk til dem per hendelse — erklæringsveiviseren spør på trinnet **Vakt og roller**, med et felt **Tildel hendelsesroller**, og hver hendelse har en side **Roller** i sidemenyen. Kriteriene til en monitor og en grupperingsregel for hendelser kan velge folk til dem på forhånd. Hvert av disse skjemaene spør med de samme kortene, ett per rolle: en rolle med merket **Primær** er Hendelsesleder eller en annen primær rolle, og en rolle for én person fjerner velgeren når den har en. På kortet **Roller** for en hendelse tilbyr en rolle for flere personer **Add More**. **Tildel på nytt** gir en rolle fra personen som har den, til noen andre i ett trinn, og krever tillatelse til å endre hendelsens roller (**Edit Incident Member** i en egendefinert rolle); **Fjern** tar noen av en rolle, og krever **Delete Incident Member**. På en hendelse som tillatelsen din ikke når, fordi den er begrenset til noen etiketter eller til hendelsene du eier, er de låst og sier hvorfor.
 

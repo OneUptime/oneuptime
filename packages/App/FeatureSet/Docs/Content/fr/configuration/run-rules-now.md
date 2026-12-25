@@ -71,7 +71,7 @@ Sélectionnez des règles dans le tableau, ouvrez le menu des actions groupées 
 - **La règle est appliquée de la même façon qu'à la création**, y compris les étiquettes et les propriétaires hérités des moniteurs, hôtes et services d'un incident. Quand la ressource a un fil d'activité, le fil indique quelle règle l'a modifiée.
 - **Les règles désactivées ne s'exécutent pas.** Activez d'abord la règle.
 - **Les règles de moniteurs des pages de statut** ajoutent les moniteurs auxquels elles correspondent et retirent ceux qu'elles avaient ajoutés et auxquels elles ne correspondent plus. Les moniteurs ajoutés à la main à la page ne sont jamais touchés.
-- **Une seule exécution couvre jusqu'à 100 000 ressources.** Sur un projet plus grand, l'exécution s'arrête et l'indique ; exécutez de nouveau la règle pour continuer.
+- **Une seule exécution couvre jusqu'à 100 000 ressources.** Sur un projet plus grand, l'exécution s'y arrête et l'indique : choisissez **Continuer** dans la boîte de dialogue pour poursuivre avec le reste. Les règles lancées depuis le menu des actions groupées parcourent tout le projet.
 
 ## Étapes suivantes
 

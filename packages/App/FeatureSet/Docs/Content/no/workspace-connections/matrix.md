@@ -74,7 +74,7 @@ For å kjøre botkommandoer (`!ack`, `!resolve`, `!note`) som deg selv og la One
 
 ### Åpne lenken fra direktemeldingene dine i Matrix
 
-OneUptime oppretter eller gjenbruker et rom for direktemeldinger med deg og sender en bekreftelseslenke. Åpne lenken i samme nettleser innen 15 minutter.
+OneUptime inviterer deg til et rom for direktemeldinger og sender en bekreftelseslenke der, hver lenke i et nytt rom. Åpne lenken i samme nettleser innen 15 minutter.
 :::
 
 Hver bekreftelseslenke kan bare brukes én gang, er bundet til nettleserøkten som ba om den, og utløper etter 15 minutter. Ingen kan knytte en annen persons Matrix-konto uten å kontrollere både OneUptime-økten og Matrix-kontoen.

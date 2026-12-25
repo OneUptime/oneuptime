@@ -29,7 +29,7 @@ Expanda **Regras** e você ganha mais nove páginas: **Regras de agrupamento**, 
 
 ## Modelos de incidentes
 
-Um modelo de incidente é o esqueleto salvo de um incidente. Em vez de digitar de novo o mesmo título, a mesma lista de monitores e a mesma política de plantão toda vez que o cluster de pagamentos oscila, você o salva uma vez e declara a partir dele.
+Um modelo de incidente é o esqueleto salvo de um incidente. Em vez de digitar de novo o mesmo título, a mesma lista de monitores e a mesma política de plantão toda vez que o cluster de pagamentos oscila, você o salva uma vez e declara a partir dele. No OneUptime Cloud, os modelos de incidentes requerem o plano **Growth** ou superior.
 
 :::steps
 1. Vá em **Incidentes → Configurações → Modelos de incidentes** (`/dashboard/{projectId}/incidents/settings/templates`). O cartão se chama **Modelos de incidentes**.
@@ -118,7 +118,7 @@ Um campo que não está listado segue suas próprias configurações, como com `
 
 ## Modelos de notas
 
-Os modelos de notas dão aos respondedores texto pronto para as atualizações do incidente, para que uma atualização da página de status às 3 da manhã não seja escrita do zero por alguém meio dormindo.
+Os modelos de notas dão aos respondedores texto pronto para as atualizações do incidente, para que uma atualização da página de status às 3 da manhã não seja escrita do zero por alguém meio dormindo. No OneUptime Cloud, os modelos de notas requerem o plano **Growth** ou superior.
 
 :::steps
 1. Vá em **Incidentes → Configurações → Modelos de notas** (`/dashboard/{projectId}/incidents/settings/note-templates`). O cartão se chama **Modelos de nota pública ou privada para incidentes** — uma única biblioteca atende aos dois tipos de nota.
@@ -186,7 +186,7 @@ Os formulários de incidente do Slack e do Microsoft Teams também perguntam: a 
 
 ## Modelos de post-mortem
 
-Um modelo de post-mortem é o esqueleto do relatório que você produz depois de um incidente — seus títulos, suas provocações, suas perguntas de sempre — para que toda revisão do projeto siga a mesma forma.
+Um modelo de post-mortem é o esqueleto do relatório que você produz depois de um incidente — seus títulos, suas provocações, suas perguntas de sempre — para que toda revisão do projeto siga a mesma forma. No OneUptime Cloud, os modelos de post-mortem requerem o plano **Growth** ou superior.
 
 :::steps
 1. Vá em **Incidentes → Configurações → Modelos de post-mortem** (`/dashboard/{projectId}/incidents/settings/postmortem-templates`). O cartão se chama **Modelos de post-mortem**.
@@ -198,13 +198,13 @@ Você aplica um a partir do incidente, não das configurações. Abra um inciden
 
 ## Status de post-mortem
 
-O post-mortem de cada incidente está em um dos status de post-mortem do projeto, então **Incidentes → Post-mortems** pode mostrar quais post-mortems ainda estão pendentes. Edite-os em **Incidentes → Configurações → Status de post-mortem** (`/dashboard/{projectId}/incidents/settings/postmortem-statuses`): um projeto novo tem **Não iniciado**, **Rascunho**, **Concluído** e **Não necessário**, e você adiciona os seus, como **Em revisão**, com **Criar: Status do post-mortem**.
+O post-mortem de cada incidente está em um dos status de post-mortem do projeto, então **Incidentes → Post-mortems** pode mostrar quais post-mortems ainda estão pendentes. Edite-os em **Incidentes → Configurações → Status de post-mortem** (`/dashboard/{projectId}/incidents/settings/postmortem-statuses`): um projeto novo tem **Não iniciado**, **Rascunho**, **Concluído** e **Não necessário**, e você adiciona os seus, como **Em revisão**, com **Criar: Status do post-mortem**. No OneUptime Cloud, adicionar ou alterar um status requer o plano **Growth** ou superior.
 
 **Não iniciado**, **Rascunho** e **Concluído** são integrados: o OneUptime move os post-mortems para eles conforme são escritos e publicados, então podem ser renomeados, mas não excluídos nem arquivados. A posição de um status define se um post-mortem nele ainda está pendente, mostrado em **Conta como**. Veja [Post-mortems](/docs/incidents/postmortems#acompanhar-em-que-ponto-está-cada-post-mortem).
 
 ## Campos personalizados
 
-Os campos personalizados deixam você levar seus próprios metadados em todo incidente — o nome de um serviço interno, a referência de um ticket de mudança, um nível de cliente — e fazer as mesmas perguntas toda vez que um incidente é declarado, como o impacto dele e quando se espera resolvê-lo.
+Os campos personalizados deixam você levar seus próprios metadados em todo incidente — o nome de um serviço interno, a referência de um ticket de mudança, um nível de cliente — e fazer as mesmas perguntas toda vez que um incidente é declarado, como o impacto dele e quando se espera resolvê-lo. No OneUptime Cloud, os campos personalizados requerem o plano **Growth** ou superior.
 
 :::steps
 1. Vá em **Incidentes → Configurações → Campos personalizados** (`/dashboard/{projectId}/incidents/settings/custom-fields`). A página se chama **Campos personalizados do incidente** e lista os campos na **Ordem** deles, cada um só com seu **Nome do campo** e seu **Tipo do campo**.
@@ -522,7 +522,7 @@ As funções de incidente são os papéis com nome a que você atribui pessoas d
 
 Um projeto novo começa com uma função, **Comandante do incidente**, a pessoa responsável pela resposta. O OneUptime a preenche para você: quando você declara um incidente pelo painel sem escolher ninguém para a função, você se torna o Comandante do incidente dele, e um incidente que ainda não tem um recebe a primeira pessoa que muda o estado dele, a menos que ela já tenha outra função nele. Comandante do incidente pode ser renomeada, mas não excluída, e é sempre ocupada por uma pessoa. O **Excluir** dela fica bloqueado, e diz por quê.
 
-Adicione as outras funções que sua equipe usa, como Respondedor, Responsável pela comunicação ou Escriba, com **Criar: Função no incidente**. O formulário tem uma página: um nome e uma descrição, e depois **Mais campos**, recolhido, com **Permitir vários usuários**, o ícone da função e a cor dela. A cor de uma função nova já vem escolhida, uma que as funções da lista ainda não usam, e o ícone é opcional, então você só abre **Mais campos** para mudá-los. Uma função é ocupada por uma pessoa por incidente, a menos que você ative **Permitir vários usuários**. Os projetos criados por versões anteriores do OneUptime também começavam com Responder, Communications Lead e Observer. Eles as mantêm até você excluí-las.
+Adicione as outras funções que sua equipe usa, como Respondedor, Responsável pela comunicação ou Escriba, com **Criar: Função no incidente**. O formulário tem uma página: um nome e uma descrição, e depois **Mais campos**, recolhido, com **Permitir vários usuários**, o ícone da função e a cor dela. A cor de uma função nova já vem escolhida, uma que as funções da lista ainda não usam, e o ícone é opcional, então você só abre **Mais campos** para mudá-los. Uma função é ocupada por uma pessoa por incidente, a menos que você ative **Permitir vários usuários**. Os projetos criados por versões anteriores do OneUptime também começavam com Responder, Communications Lead e Observer. Eles as mantêm até você excluí-las. No OneUptime Cloud, adicionar ou alterar uma função requer o plano **Growth** ou superior.
 
 As funções são só definições. Você atribui pessoas a elas incidente por incidente — o assistente de declaração pergunta isso na etapa **Plantão e funções**, com um campo **Atribuir funções do incidente**, e cada incidente tem uma página **Funções** no menu lateral. Os critérios de um monitor e uma regra de agrupamento de incidentes podem escolher pessoas para elas com antecedência. Cada um desses formulários pergunta com os mesmos cartões, um por função: uma função marcada como **Principal** é Comandante do incidente ou outra função principal, e uma função que aceita uma pessoa retira o seletor dela depois que tem uma. No cartão **Funções** de um incidente, uma função que aceita várias pessoas oferece **Add More**. **Reatribuir** passa uma função da pessoa que a tem para outra em um só passo, e exige permissão para alterar as funções do incidente (**Edit Incident Member** em uma função personalizada); **Remover** tira alguém de uma função, e exige **Delete Incident Member**. Em um incidente que a sua permissão não alcança, porque ela está limitada a alguns rótulos ou aos incidentes de que você é proprietário, eles ficam bloqueados e dizem por quê.
 

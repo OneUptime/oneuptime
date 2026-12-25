@@ -189,7 +189,7 @@ Klikk på statusen, på hendelsens side **Etteranalyse** eller i raden dens i li
 
 ### Lag dine egne statuser
 
-Har prosessen din et eget trinn, for eksempel en gjennomgang, legger du til en status for det. Åpne **Hendelser → Innstillinger → Statuser for etteranalyse**, klikk på **Opprett Status for etteranalyse**, og gi den et navn, for eksempel **Til gjennomgang**, en farge og en beskrivelse. En ny status havner rett over **Fullført**; dra en status for å endre plasseringen.
+Har prosessen din et eget trinn, for eksempel en gjennomgang, legger du til en status for det. Åpne **Hendelser → Innstillinger → Statuser for etteranalyse**, klikk på **Opprett Status for etteranalyse**, og gi den et navn, for eksempel **Til gjennomgang**, en farge og en beskrivelse. En ny status havner rett over **Fullført**; dra en status for å endre plasseringen. På OneUptime Cloud krever det planen **Growth** eller høyere å legge til eller endre en status.
 
 Hvor en status står, avgjør hva den teller som, vist under **Teller som**: over **Utkast** som **Ikke startet**, fra **Utkast** og nedover som **Pågår**, fra **Fullført** og nedover som **Ferdig**, og da mangler den ikke lenger. **Til gjennomgang**, mellom dem, mangler fortsatt; **Ikke nødvendig**, under **Fullført**, gjør ikke det.
 

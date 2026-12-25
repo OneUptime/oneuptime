@@ -135,6 +135,9 @@ Du kan inte sätta de tre flaggorna från det här formuläret — de hör till 
 > [!TIP]
 > En vanlig form är ett lindringssteg mellan det bekräftade och det lösta tillståndet — skapa "Mitigated", så hamnar det precis ovanför **Löst**, efter **Bekräftad**, och räknas som bekräftat. För ett triagesteg innan någon har bekräftat incidenten drar du det ovanför **Bekräftad**.
 
+> [!NOTE]
+> På OneUptime Cloud krävs planen **Growth** eller högre för att lägga till eller ändra incidentstatusar och allvarlighetsgrader. Alla planer kan läsa dem, använda dem och ta bort dem som du har lagt till.
+
 ## Ordningen är en verklig begränsning, inte en visningspreferens
 
 Ordningen upprätthålls när en tillståndsändring skrivs, inte bara när listan ritas. En och samma regel gäller för varje tillståndsändring av en incident, ett larm, en incident- eller larmepisod och en underhållshändelse, vem som än gör den — instrumentpanelen, Slack, Microsoft Teams, API:t, Terraform, ett arbetsflöde eller OneUptime själv — och oavsett om den skickas som en rad på postens tillståndstidslinje eller som en uppdatering av dess aktuella tillstånd:
@@ -174,7 +177,7 @@ Rangen spelar roll överallt där OneUptime jämför allvarlighetsgrader: en epi
 
 Två skillnader mot tillstånd:
 
-- **Det finns inget skydd mot borttagning.** Vilken allvarlighetsgrad som helst kan tas bort, även de tre förskapade.
+- **Ingen är inbyggd.** Vilken allvarlighetsgrad som helst kan tas bort, även de tre förskapade, när ingen incident och ingen episod har den längre: se [Arkivera en status eller allvarlighetsgrad](#arkivera-en-status-eller-allvarlighetsgrad).
 - **Det finns inga flaggor att ärva och inget "Räknas som".** En ny allvarlighetsgrad beter sig exakt som de förskapade — den är en etikett med en färg och en rang.
 
 Där allvarlighetsgraden gör mer än att beskriva: under **Incidenter → Regler → Jourregler** är en regels fält **Allvarlighetsgrader för incidenter** ett matchningskriterium. Att ange **Kritisk incident** där är hur "larma databasteamet vid allt kritiskt" uttrycks — jourpolicyn sitter på regeln, inte på allvarlighetsgraden.
@@ -214,7 +217,7 @@ Var och en av dem skriver en tidslinjerad. En tillståndsändring gör också n�
 
 En incident är bekräftad från det ögonblick den går in i ditt bekräftade tillstånd, i ett senare tillstånd — ett tillstånd **Mitigated** eller **Investigating** som du har placerat under **Bekräftad** — eller i ett löst tillstånd, vilket av de fem sätten ovan som än flyttar den. Kolumnen **Räknas som** på inställningssidan för tillstånd visar vilka tillstånd det är. När den är bekräftad:
 
-- **Bekräfta erbjuds inte längre.** Inte i incidentens rubrik, inte i mobilappen (dess knapp och dess svepning), inte i Slack eller Microsoft Teams och inte via `acknowledge_incident` på OneUptime MCP-servern. Att bekräfta den ändå — från en larmsida, Slack eller Teams — avvisas med "Incident is already acknowledged." (eller "Incident is already resolved."), i stället för att flytta den uppåt i listan igen.
+- **Bekräfta erbjuds inte längre.** Inte i incidentens rubrik, inte i mobilappen (dess knapp och dess svepning), inte i Slack eller Microsoft Teams och inte via `acknowledge_incident` på OneUptime MCP-servern. Att bekräfta den ändå — från en larmsida, Slack eller Teams — flyttar den inte uppåt i listan igen: svaret säger vem som kom först och när, till exempel "Incident INC-2 was already acknowledged by Simon Lee at 6:07 PM."
 - **Jouren slutar larma för den.** En jourhavande som bekräftar sitt larm efter att en kollega har bekräftat incidenten, eller flyttat den vidare, får sitt larm bekräftat, och incidenten stannar där den är.
 - **SLA:n markeras som besvarad** vid den första sådana flytten; att gå vidare genom senare tillstånd behåller den tidpunkten.
 - **Tiden till bekräftelse löper till den första flytten** — nyckeltalsrutan på incidentens **Översikt**, mätvärdet **Time to Acknowledge**, en mätning som slutar när **Incidenten bekräftas**, och MTTA i sammanfattningarna i Slack och Microsoft Teams. En incident som gick direkt från **Identifierad** till **Investigating** bekräftades då; en som löstes direkt bekräftades när den löstes.

@@ -135,6 +135,9 @@ No puedes definir los tres indicadores desde este formulario: pertenecen a las f
 > [!TIP]
 > Una forma habitual es un paso de mitigación entre el estado reconocido y el resuelto: crea «Mitigated» y queda justo por encima de **Resuelto**, después de **Reconocido**, contando como reconocido. Para un paso de clasificación antes de que nadie haya reconocido el incidente, arrástralo por encima de **Reconocido**.
 
+> [!NOTE]
+> En OneUptime Cloud, añadir o cambiar estados y gravedades de incidente requiere el plan **Growth** o superior. Cualquier plan puede leerlos, usarlos y eliminar los que hayas añadido.
+
 ## El orden es una restricción real, no una preferencia de visualización
 
 El orden se aplica cuando se escribe un cambio de estado, no solo cuando se dibuja la lista. Una misma regla rige cada cambio de estado de un incidente, una alerta, un episodio de incidentes o de alertas y un evento de mantenimiento, lo haga quien lo haga —el panel, Slack, Microsoft Teams, la API, Terraform, un flujo de trabajo o el propio OneUptime—, y tanto si se envía como una fila de la cronología de estados del registro como si se envía como una actualización de su estado actual:
@@ -174,7 +177,7 @@ El rango importa allí donde OneUptime compara gravedades: un episodio toma la g
 
 Dos diferencias con los estados:
 
-- **No hay protección contra la eliminación.** Cualquier gravedad se puede eliminar, incluidas las tres iniciales.
+- **Ninguna está integrada.** Cualquier gravedad se puede eliminar, incluidas las tres iniciales, cuando ya no la tiene ningún incidente ni ningún episodio: consulta [Archivar un estado o una gravedad](#archivar-un-estado-o-una-gravedad).
 - **No hay indicadores que heredar, ni «Cuenta como».** Una gravedad nueva se comporta exactamente igual que las iniciales: es una etiqueta con un color y un rango.
 
 Donde la gravedad hace algo más que describir: en **Incidentes → Reglas → Reglas de guardia**, el campo **Gravedades de incidente** de una regla es un criterio de coincidencia. Listar ahí **Incidente crítico** es como se expresa «avisar al equipo de base de datos por todo lo crítico»: la política de guardia vive en la regla, no en la gravedad.
@@ -214,7 +217,7 @@ Cada una de estas formas escribe una fila de cronología. Un cambio de estado ta
 
 Un incidente queda reconocido desde el momento en que pasa a tu estado reconocido, a cualquier estado posterior —un estado **Mitigated** o **Investigating** que colocaste por debajo de **Reconocido**— o a un estado resuelto, sea cual sea de las cinco formas anteriores la que lo mueve. La columna **Cuenta como** de la página de ajustes de estados muestra cuáles son esos estados. Una vez reconocido:
 
-- **Ya no se ofrece Reconocer.** Ni en la cabecera del incidente, ni en la aplicación móvil (su botón y su deslizamiento), ni en Slack o Microsoft Teams, ni mediante `acknowledge_incident` del servidor MCP de OneUptime. Reconocerlo de todos modos —desde un aviso de guardia, Slack o Teams— se rechaza con «Incident is already acknowledged.» (o «Incident is already resolved.»), en lugar de devolverlo hacia arriba en su lista.
+- **Ya no se ofrece Reconocer.** Ni en la cabecera del incidente, ni en la aplicación móvil (su botón y su deslizamiento), ni en Slack o Microsoft Teams, ni mediante `acknowledge_incident` del servidor MCP de OneUptime. Reconocerlo de todos modos —desde un aviso de guardia, Slack o Teams— no lo devuelve hacia arriba en su lista: la respuesta dice quién llegó primero y cuándo, como «Incident INC-2 was already acknowledged by Simon Lee at 6:07 PM.»
 - **La guardia deja de avisar por él.** Un respondedor que reconoce su aviso después de que un compañero reconociera el incidente, o lo hiciera avanzar, ve su aviso reconocido y el incidente se queda donde está.
 - **El SLA se marca como respondido**, en el primer movimiento de ese tipo; avanzar luego por estados posteriores conserva esa hora.
 - **El tiempo hasta el reconocimiento corre hasta ese primer movimiento**: el indicador de la **Vista general** del incidente, la métrica **Time to Acknowledge**, una medición que termina cuando **Se reconoce el incidente**, y el MTTA de los resúmenes de Slack y Microsoft Teams. Un incidente que pasó directamente de **Identificado** a **Investigating** quedó reconocido entonces; uno resuelto de inmediato quedó reconocido al resolverse.

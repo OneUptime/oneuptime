@@ -109,7 +109,7 @@ Ligue **Sucesso** aos blocos que usam a resposta, e **Erro** a uma alternativa: 
 
 ## Slack
 
-Publique uma mensagem em um canal do Slack por meio de um webhook de entrada.
+Publique uma mensagem em um canal do Slack por meio da conexão do Slack do seu projeto ou de um webhook de entrada.
 
 | Configuração                   | O que faz                                                                                                                                                                                                    |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -119,7 +119,7 @@ Publique uma mensagem em um canal do Slack por meio de um webhook de entrada.
 | **Novas tentativas** | Em **Mais campos**, opcional. Número de novas tentativas se a solicitação falhar com um erro transitório (0 a 5). O padrão é 0. |
 | **Atraso de nova tentativa (ms)** | Em **Mais campos**, opcional. Atraso inicial em milisegundos antes da primeira nova tentativa (dobra a cada tentativa). O padrão é 1000. |
 
-**Sucesso** dispara quando o Slack aceitou a mensagem e **Erro** quando a recusou, com o motivo do Slack em **Erro**. Esses blocos publicam pelo webhook das configurações deles, não pela conexão do Slack do seu projeto.
+**Sucesso** dispara quando o Slack aceitou a mensagem e **Erro** quando a recusou, com o motivo do Slack em **Erro**. Com um **Canal do Slack conectado**, o bloco publica pela conexão do Slack do seu projeto; sem ele, pelo webhook das configurações do bloco.
 
 ## Microsoft Teams
 
@@ -725,7 +725,7 @@ Uma consulta sempre fica limitada ao projeto em que o workflow roda. Você não 
 { "name": "Checkout API", "monitorType": "Website" }
 ```
 
-Uma chave que não é coluna é ignorada em vez de recusada — o log da execução nomeia as que foram descartadas, então confira lá quando um campo não for gravado. **Campos a repassar**, nos componentes Find e nos gatilhos, é escolhido em uma lista; o **Editar como JSON** dele mostra as mesmas chaves de coluna com valores `true`: `{"_id": true, "name": true}`. Os campos de um registro relacionado ficam sob a chave dele, como em `{"monitor": {"name": true}}`: `{"monitor": true}` repassa apenas o ID dele.
+Nos componentes Create, uma chave que não é coluna fica de fora e o log da execução a nomeia, então confira lá quando um campo não for gravado. Um Update com uma chave assim é recusado, e o log da execução nomeia a chave. **Campos a repassar**, nos componentes Find e nos gatilhos, é escolhido em uma lista; o **Editar como JSON** dele mostra as mesmas chaves de coluna com valores `true`: `{"_id": true, "name": true}`. Os campos de um registro relacionado ficam sob a chave dele, como em `{"monitor": {"name": true}}`: `{"monitor": true}` repassa apenas o ID dele.
 
 Os **Campos personalizados** são uma única coluna, `customFields`, que guarda o valor de cada campo personalizado sob o nome do campo. Os componentes Update só alteram os campos personalizados que você nomeia, e todos os outros mantêm o valor:
 

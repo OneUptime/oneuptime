@@ -142,7 +142,7 @@ De kop biedt **Bevestigen** en **Oplossen** zolang de waarschuwing nog niet is b
 Een waarschuwing is bevestigd vanaf het moment dat ze naar je bevestigde status gaat, of naar een status daarna, een opgeloste meegerekend. Dan:
 
 - **Het oproepen voor haar stopt.** Haar bereikbaarheidsbeleid roept het volgende niveau niet op.
-- **Bevestigen wordt niet meer aangeboden**, niet in de kop en niet in Slack en Microsoft Teams, waar opnieuw bevestigen wordt geweigerd met "Alert is already acknowledged." of "Alert is already resolved." Wie daarna zijn oproep beantwoordt, krijgt de oproep bevestigd, en de waarschuwing blijft waar ze is.
+- **Bevestigen wordt niet meer aangeboden**, niet in de kop en niet in Slack en Microsoft Teams, waar een knop die te laat wordt ingedrukt zegt wie eerder was en wanneer, zoals "Alert ALT-7 was already acknowledged by Simon Lee at 6:07 PM." Wie daarna zijn oproep beantwoordt, krijgt de oproep bevestigd, en de waarschuwing blijft waar ze is.
 - **De tijd tot bevestiging ligt vast**, vanaf de eerste zo'n overgang: de eerste tegel van **Overzicht**, en een meting die eindigt wanneer **De waarschuwing wordt bevestigd**.
 
 ## Wat oplossen doet

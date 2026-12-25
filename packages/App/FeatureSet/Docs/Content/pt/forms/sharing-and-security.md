@@ -265,7 +265,7 @@ A resposta de um modelo só é usada enquanto ainda se encaixa na pergunta: uma 
 :::
 
 :::details Ninguém foi acionado
-O incidente de um formulário executa as políticas de plantão que as configurações e o modelo dele indicam, e o que as suas regras de plantão adicionam, como qualquer outro incidente; o alerta de um formulário, as políticas que as configurações dele indicam e o que as suas regras de plantão de alertas adicionam. Sem nenhuma delas, ninguém é acionado. Um alerta que começa em um estado posterior, como **Confirmado**, não aciona ninguém, de propósito. Adicione uma política de plantão na página **Ao enviar** do formulário, ou escreva uma regra de plantão que corresponda aos incidentes ou alertas dele — por um rótulo que o formulário sempre adiciona, por exemplo.
+O incidente de um formulário executa as políticas de plantão que as configurações dele indicam, ou as do modelo quando elas não indicam nenhuma, e o que as suas regras de plantão adicionam, como qualquer outro incidente; o alerta de um formulário, as políticas que as configurações dele indicam e o que as suas regras de plantão de alertas adicionam. Sem nenhuma delas, ninguém é acionado. Um alerta que começa em um estado posterior, como **Confirmado**, não aciona ninguém, de propósito. Adicione uma política de plantão na página **Ao enviar** do formulário, ou escreva uma regra de plantão que corresponda aos incidentes ou alertas dele — por um rótulo que o formulário sempre adiciona, por exemplo.
 :::
 
 ## Próximos passos

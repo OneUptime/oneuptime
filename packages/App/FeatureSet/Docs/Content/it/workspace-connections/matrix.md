@@ -74,7 +74,7 @@ Apri **Impostazioni utente** > **Area di lavoro** > **Matrix**, fai clic su **Co
 
 ### Apri il link dai tuoi messaggi diretti Matrix
 
-OneUptime crea o riutilizza una stanza di messaggi diretti con te e invia un link di verifica. Aprilo nello stesso browser entro 15 minuti.
+OneUptime ti invita in una stanza di messaggi diretti e vi invia un link di verifica, ogni link in una nuova stanza. Aprilo nello stesso browser entro 15 minuti.
 :::
 
 Ogni link di verifica è monouso, vincolato alla sessione browser che lo ha richiesto e scade dopo 15 minuti. Nessuno può collegare l'account Matrix di un'altra persona senza controllare sia la sessione OneUptime sia l'account Matrix.

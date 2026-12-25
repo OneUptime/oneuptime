@@ -221,7 +221,7 @@ Le bloc **Exécuter du JavaScript personnalisé** ne reçoit pas les variables a
 
 ## Boucler sur des tableaux
 
-Dans un champ de texte, vous pouvez répéter un morceau de texte pour chaque élément d'une liste avec `{{#each path}}…{{/each}}`. À l'intérieur du bloc, `{{property}}` lit dans l'élément courant, `{{@index}}` est sa position à partir de 0, et `{{this}}` est l'élément lui-même pour les listes de valeurs simples. Les noms à l'intérieur d'un bloc `{{#each}}` sont nettoyés de leurs espaces : les espaces parasites y sont donc sans effet — contrairement à partout ailleurs.
+Dans un champ de texte, vous pouvez répéter un morceau de texte pour chaque élément d'une liste avec `{{#each path}}…{{/each}}`. À l'intérieur du bloc, `{{property}}` lit dans l'élément courant, `{{@index}}` est sa position à partir de 0, et `{{this}}` est l'élément lui-même pour les listes de valeurs simples. Les espaces parasites à l'intérieur des accolades y sont sans effet, comme partout ailleurs.
 
 Par exemple, ce **Texte du message** liste chaque alerte envoyée par un webhook :
 
@@ -279,7 +279,7 @@ Envoyez `PUT /api/workflow-variable/<variable-id>` avec un en-tête `ApiKey` et 
 
 Un corps plat sans l'enveloppe `data` est rejeté avec un 400. N'envoyez que les champs que vous voulez réellement modifier ; `name` et `description` peuvent rester hors de la charge utile.
 
-La clé d'API a besoin de **Edit Workflow Variables**. Aucune autorisation de lecture n'est nécessaire — la mise à jour ne relit pas la ligne.
+La clé d'API a besoin de **Edit Workflow Variables**, de **Read Workflow Variables** et d'une autorisation de lire les flux de travail, comme **Read Workflow**, car une variable se lit à travers son flux de travail. Sans elles, la mise à jour est refusée.
 
 Deux points à surveiller :
 
@@ -293,7 +293,7 @@ Deux points à surveiller :
 - **Une référence qui ne se résout pas est laissée telle quelle, pas vidée.** Faire référence à quelque chose qui n'existe pas n'est pas une erreur, et ne donne pas non plus une chaîne vide : les accolades passent telles quelles, si bien que `{{local.components.api-get-1.returnValues.body}}` avec un ID d'étape mal tapé se retrouve mot pour mot dans votre message Slack, votre URL ou le corps de votre requête, et l'exécution indique quand même **Exécuté**. L'onglet **Étapes** de l'exécution affiche sur l'étape un avertissement qui nomme toute référence passée telle quelle, et marque le paramètre où elle se trouvait **Non résolu** ; le journal de l'exécution contient la même ligne d'avertissement. L'exception est un identifiant qu'un composant de données lit ou écrit, comme `_id` dans sa **Requête** : là, l'étape s'arrête avant de lire ou d'écrire quoi que ce soit, prend sa sortie **Erreur** et indique quelle référence ne s'est pas résolue et quoi vérifier.
 - **Un champ sans contenu arrive vide.** Tous les enregistrements n'ont pas tous les champs. Une alerte qu'aucun moniteur n'a déclenchée, par exemple issue d'un SLO ou créée à la main, n'a pas de moniteur, donc `{{local.components.alert-on-create-1.returnValues.model.monitor.name}}` n'a rien à donner : dans un message il n'y a rien à cet endroit, et seul en JSON il vaut `null`. Il en va de même pour une description que personne n'a écrite, un champ personnalisé que l'enregistrement ne contient pas, un **Find One** qui n'a trouvé aucun enregistrement, une liste sans cet élément et un champ que le bloc ne transmet pas, ce qui ajoute aussi sur l'étape un avertissement indiquant quoi ajouter à ses **Champs à transmettre**. Une URL et un bloc qui lit ou écrit des enregistrements font exception, car un vide changerait ce sur quoi le bloc agit : la référence y reste telle quelle, et un ID arrête le bloc. Pour prendre un autre chemin, vérifiez la valeur avec **est vide** dans un **Si / Sinon**. Pour nommer le SLO à l'origine d'une alerte, transmettez son nom et utilisez `{{#each local.components.alert-on-create-1.returnValues.model.serviceLevelObjectives}}{{name}}{{/each}}`.
 - **Le panneau des problèmes ne peut pas vérifier les noms de variables.** Il signale les références de composant qu'il ne peut pas associer — un ID d'étape inconnu, une valeur de retour inconnue, une racine mal formée — avant l'enregistrement. Il ne peut pas savoir si une variable existe. Les paramètres d'un bloc, eux, le peuvent : une référence à une variable manquante y apparaît comme une puce orange. Sinon, une variable renommée n'est repérée que par le journal de l'exécution.
-- **Les espaces à l'intérieur des accolades ne sont pas supprimés.** `{{ local.variables.NAME }}` est une recherche différente de `{{local.variables.NAME}}` et ne se résout jamais. La seule exception est l'intérieur d'un bloc `{{#each}}`, où les noms sont nettoyés.
+- **Les espaces à l'intérieur des accolades sont sans effet.** `{{ local.variables.NAME }}` et `{{local.variables.NAME}}` trouvent la même variable.
 
 ## Étapes suivantes
 

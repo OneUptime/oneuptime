@@ -136,7 +136,7 @@ A custom field that copies its value from a monitor custom field says so on its 
 
 ### Submitter
 
-**Your Name** and **Your Email** ask who is submitting. They are kept with the submission and named on the private note, so your team can follow up, and are never shown on the incident or event itself. OneUptime never emails the submitter. Leave them out, or make them optional, to take anonymous submissions.
+**Your Name** and **Your Email** ask who is submitting. They are kept with the submission and named on the private note, so your team can follow up, and are never shown on the incident or event itself. With **Follow-Ups** on, as they are for every new form, the submitter is emailed a private link to their request, each reply and each change of its state: see [Following Up on a Submission](/docs/forms/follow-ups). With them off, OneUptime never emails the submitter. Leave the two questions out, or make them optional, to take anonymous submissions.
 
 The email must be one ordinary address, such as `ada@example.com` — not a name with the address in angle brackets, and not a list of addresses. Name and email are up to 100 characters each.
 
@@ -233,7 +233,7 @@ The form cannot be saved while a question has one of the last three: **Save Chan
 
 The public page shows the form's logo — the OneUptime logo until you upload yours — then the form's name and description, its templates if it has any, the questions it asks — as the chosen template asks them, or the ones it does not hide when no template is chosen — and **Submit**, and the browser tab shows the form's name and its favicon. It is in the submitter's language when OneUptime has it — the language they last chose in OneUptime on that browser, or else the one their browser asks for — and in English otherwise. Your questions, options and help texts are shown as you wrote them.
 
-After submitting, the page says "Thank you — your response was submitted." and gives the number of what was created — "Your reference number is INC-42." — followed by the form's thank-you message, if you wrote one on the **Share** page. **Submit another response** opens an empty form. The submitter gets no email and no way back to the incident or event.
+After submitting, the page says "Thank you — your response was submitted." and gives the number of what was created — "Your reference number is INC-42." — followed by the form's thank-you message, if you wrote one on the **Share** page. **Submit another response** opens an empty form. With **Follow-Ups** on, it also offers **Open your request**, the private link the submitter is emailed too. With them off, the submitter gets no email and no way back to the incident or event.
 
 ## Size limits
 

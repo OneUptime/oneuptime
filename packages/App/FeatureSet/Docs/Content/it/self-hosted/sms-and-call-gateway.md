@@ -81,6 +81,7 @@ Ogni SMS e ogni chiamata è una richiesta `POST` con un corpo JSON e queste inte
 | `project` | L'`id` e il `name` del progetto, oppure `null` quando nessun progetto l'ha inviato. |
 | `actions` | Per un avviso di reperibilità, i link che agiscono su di esso. `null` negli altri casi. |
 | `inLanguage` | Per una chiamata a chi usa OneUptime in una lingua diversa dall'inglese: `language`, il codice della lingua, e `message`, ciò che la chiamata dice in quella lingua. `null` negli altri casi, e per ogni SMS, che è già nella lingua della persona. Vedi [Chiamate in altre lingue](#chiamate-in-altre-lingue). |
+| `statusCallbackUrl` | Dove il tuo gateway comunica che cosa ne è stato del messaggio, finché **Callback di stato** è attivo. Altrimenti è omesso. Vedi [Consegna e nuovi tentativi](#consegna-e-nuovi-tentativi). |
 
 Una chiamata viene descritta invece che sceneggiata: `message` è ciò che dice, senza il «premi 1 per riconoscere» di Twilio. Offri le azioni a modo tuo, ad esempio con la pressione di tasti, e chiama il link corrispondente.
 
@@ -133,7 +134,7 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
 
 Una richiesta è considerata consegnata quando il tuo gateway risponde con uno stato 2xx entro 10 secondi. Una richiesta a cui non ha risposto, o a cui ha risposto con 408, 429 o uno stato 5xx, viene inviata di nuovo dopo 1 secondo e dopo altri 4 secondi: tre tentativi in tutto. Con qualsiasi altro stato 4xx non viene inviata di nuovo.
 
-Il log degli SMS o delle chiamate, e per un avviso di reperibilità il log di reperibilità della persona, riporta `Sent to the SMS and call gateway (HTTP 200).` o il motivo per cui il messaggio non è stato consegnato, mai l'URL. OneUptime non sa se il messaggio ha raggiunto il telefono, quindi un SMS risulta inviato non appena il tuo gateway lo accetta, e il numero da cui è partito resta vuoto.
+Il log degli SMS o delle chiamate, e per un avviso di reperibilità il log di reperibilità della persona, riporta `Sent to the SMS and call gateway (HTTP 200).` o il motivo per cui il messaggio non è stato consegnato, mai l'URL. Un SMS risulta inviato non appena il tuo gateway lo accetta, e il numero da cui è partito resta vuoto. Perché OneUptime mostri se ha raggiunto il telefono, attiva **Callback di stato** in **Altri campi** del provider (`enableStatusCallback` nella sua configurazione JSON). Un SMS o una chiamata porta allora `statusCallbackUrl`: quando il tuo gateway ne sa di più, invia lì una richiesta `POST` con un corpo JSON come `{"status": "delivered"}`, firmata in `X-OneUptime-Signature` con il segreto di firma, come OneUptime firma le proprie. `status` è `delivered`, `undelivered` o `failed` per un SMS, e `completed`, `busy`, `no-answer`, `voicemail` o `failed` per una chiamata, e `statusMessage` può dire perché.
 
 ## Richieste di test
 

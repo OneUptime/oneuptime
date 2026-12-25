@@ -136,7 +136,7 @@ Ein benutzerdefiniertes Feld, das seinen Wert aus einem benutzerdefinierten Moni
 
 ### Einreichende Person
 
-**Ihr Name** und **Ihre E-Mail-Adresse** fragen, wer einreicht. Sie bleiben bei der Einreichung und werden auf der privaten Notiz genannt, damit Ihr Team nachfassen kann, und erscheinen nie am Vorfall oder Ereignis selbst. OneUptime schreibt der einreichenden Person nie eine E-Mail. Lassen Sie sie weg oder machen Sie sie optional, um anonyme Einreichungen anzunehmen.
+**Ihr Name** und **Ihre E-Mail-Adresse** fragen, wer einreicht. Sie bleiben bei der Einreichung und werden auf der privaten Notiz genannt, damit Ihr Team nachfassen kann, und erscheinen nie am Vorfall oder Ereignis selbst. Ist **Nachverfolgung** eingeschaltet, wie bei jedem neuen Formular, bekommt die einreichende Person einen privaten Link zu ihrer Anfrage, jede Antwort und jede Änderung ihres Stands per E-Mail: siehe [Eine Einreichung nachverfolgen](/docs/forms/follow-ups). Ist sie ausgeschaltet, schreibt OneUptime der Person nie eine E-Mail. Lassen Sie die beiden Fragen weg oder machen Sie sie optional, um anonyme Einreichungen anzunehmen.
 
 Die E-Mail muss eine gewöhnliche Adresse sein, etwa `ada@example.com` — kein Name mit der Adresse in spitzen Klammern und keine Liste von Adressen. Name und E-Mail haben jeweils bis zu 100 Zeichen.
 
@@ -233,7 +233,7 @@ Das Formular kann nicht gespeichert werden, solange eine Frage eines der letzten
 
 Die öffentliche Seite zeigt das Logo des Formulars — das Logo von OneUptime, bis Sie Ihres hochladen —, dann Namen und Beschreibung des Formulars, seine Vorlagen, falls es welche hat, die Fragen, die es stellt — so, wie die gewählte Vorlage sie stellt, oder die nicht ausgeblendeten, wenn keine Vorlage gewählt ist — und **Senden**, und der Browser-Tab zeigt den Namen des Formulars und sein Favicon. Sie ist in der Sprache der einreichenden Person, wenn OneUptime diese hat — der Sprache, die sie zuletzt in OneUptime in diesem Browser gewählt hat, oder sonst der, die ihr Browser anfragt —, und sonst auf Englisch. Ihre Fragen, Optionen und Hilfetexte werden so gezeigt, wie Sie sie geschrieben haben.
 
-Nach dem Einreichen sagt die Seite "Vielen Dank – Ihre Antwort wurde übermittelt." und nennt die Nummer dessen, was erstellt wurde — "Ihre Referenznummer lautet INC-42." —, gefolgt von der Dankesnachricht des Formulars, falls Sie auf der Seite **Teilen** eine geschrieben haben. **Weitere Antwort senden** öffnet ein leeres Formular. Die einreichende Person bekommt keine E-Mail und keinen Weg zurück zum Vorfall oder Ereignis.
+Nach dem Einreichen sagt die Seite "Vielen Dank – Ihre Antwort wurde übermittelt." und nennt die Nummer dessen, was erstellt wurde — "Ihre Referenznummer lautet INC-42." —, gefolgt von der Dankesnachricht des Formulars, falls Sie auf der Seite **Teilen** eine geschrieben haben. **Weitere Antwort senden** öffnet ein leeres Formular. Ist **Nachverfolgung** eingeschaltet, bietet die Seite auch **Ihre Anfrage öffnen** an, den privaten Link, den die einreichende Person auch per E-Mail bekommt. Ist sie ausgeschaltet, bekommt die Person keine E-Mail und keinen Weg zurück zum Vorfall oder Ereignis.
 
 ## Größengrenzen
 

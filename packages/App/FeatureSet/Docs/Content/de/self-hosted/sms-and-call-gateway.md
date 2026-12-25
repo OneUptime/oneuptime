@@ -81,6 +81,7 @@ Jede SMS und jeder Anruf ist eine `POST`-Anfrage mit einem JSON-Body und diesen 
 | `project` | `id` und `name` des Projekts oder `null`, wenn kein Projekt sie gesendet hat. |
 | `actions` | Bei einem Bereitschaftsalarm die Links, die auf ihn reagieren. Sonst `null`. |
 | `inLanguage` | Bei einem Anruf an jemanden, der OneUptime in einer anderen Sprache als Englisch nutzt: `language`, der Code der Sprache, und `message`, das, was der Anruf in ihr sagt. Sonst `null`, ebenso bei jeder SMS, die schon in der Sprache der Person ist. Siehe [Anrufe in anderen Sprachen](#anrufe-in-anderen-sprachen). |
+| `statusCallbackUrl` | Wohin Ihr Gateway meldet, was aus der Nachricht wurde, solange **Status-Rückruf** eingeschaltet ist. Fehlt sonst. Siehe [Zustellung und Wiederholungen](#zustellung-und-wiederholungen). |
 
 Ein Anruf wird beschrieben, nicht als Skript vorgegeben: `message` ist das, was er sagt, ohne Twilios „Drücken Sie 1 zum Bestätigen“. Bieten Sie die Aktionen auf Ihre eigene Weise an, etwa per Tastendruck, und rufen Sie den passenden Link auf.
 
@@ -133,7 +134,7 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
 
 Eine Anfrage gilt als zugestellt, wenn Ihr Gateway innerhalb von 10 Sekunden mit einem 2xx-Status antwortet. Eine Anfrage, auf die es nicht oder mit 408, 429 oder einem 5xx-Status geantwortet hat, wird nach 1 Sekunde und nach weiteren 4 Sekunden erneut gesendet: insgesamt drei Versuche. Bei jedem anderen 4xx-Status wird sie nicht erneut gesendet.
 
-Im SMS- oder Anrufprotokoll und bei einem Bereitschaftsalarm im Bereitschaftsprotokoll der Person steht `Sent to the SMS and call gateway (HTTP 200).` oder der Grund, warum die Nachricht nicht zugestellt wurde, nie die URL. OneUptime erfährt nicht, ob die Nachricht das Telefon erreicht hat. Eine SMS erscheint daher als gesendet, sobald Ihr Gateway sie annimmt, und die Nummer, von der sie ausging, bleibt leer.
+Im SMS- oder Anrufprotokoll und bei einem Bereitschaftsalarm im Bereitschaftsprotokoll der Person steht `Sent to the SMS and call gateway (HTTP 200).` oder der Grund, warum die Nachricht nicht zugestellt wurde, nie die URL. Eine SMS erscheint als gesendet, sobald Ihr Gateway sie annimmt, und die Nummer, von der sie ausging, bleibt leer. Damit OneUptime zeigt, ob sie das Telefon erreicht hat, schalten Sie **Status-Rückruf** unter **Weitere Felder** des Anbieters ein (`enableStatusCallback` in seiner JSON-Konfiguration). Eine SMS oder ein Anruf trägt dann `statusCallbackUrl`: Sobald Ihr Gateway mehr weiß, sendet es dorthin eine `POST`-Anfrage mit einem JSON-Body wie `{"status": "delivered"}`, in `X-OneUptime-Signature` mit dem Signaturgeheimnis signiert, wie OneUptime seine eigenen signiert. `status` ist `delivered`, `undelivered` oder `failed` bei einer SMS und `completed`, `busy`, `no-answer`, `voicemail` oder `failed` bei einem Anruf, und `statusMessage` kann den Grund nennen.
 
 ## Testanfragen
 

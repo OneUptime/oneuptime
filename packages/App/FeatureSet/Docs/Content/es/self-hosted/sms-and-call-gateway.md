@@ -81,6 +81,7 @@ Cada SMS y cada llamada es una solicitud `POST` con un cuerpo JSON y estos encab
 | `project` | El `id` y el `name` del proyecto, o `null` cuando no lo envió ningún proyecto. |
 | `actions` | Para un aviso de guardia, los enlaces que actúan sobre él. `null` en los demás casos. |
 | `inLanguage` | Para una llamada a alguien que usa OneUptime en un idioma distinto del inglés: `language`, el código del idioma, y `message`, lo que dice la llamada en ese idioma. `null` en los demás casos, y en todo SMS, que ya está en el idioma de la persona. Consulta [Llamadas en otros idiomas](#llamadas-en-otros-idiomas). |
+| `statusCallbackUrl` | Adónde informa tu pasarela de qué fue del mensaje, mientras **Devolución de llamada de estado** está activado. Si no, se omite. Consulta [Entrega y reintentos](#entrega-y-reintentos). |
 
 Una llamada se describe en lugar de guionizarse: `message` es lo que dice, sin el «pulse 1 para reconocer» de Twilio. Ofrece las acciones a tu manera, por ejemplo con pulsaciones de teclas, y llama al enlace correspondiente.
 
@@ -133,7 +134,7 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
 
 Una solicitud cuenta como entregada cuando tu pasarela responde con un estado 2xx en 10 segundos. Una solicitud a la que no respondió, o a la que respondió con 408, 429 o un estado 5xx, se envía de nuevo al cabo de 1 segundo y de otros 4 segundos: tres intentos en total. Con cualquier otro estado 4xx no se vuelve a enviar.
 
-El registro de SMS o de llamadas, y para un aviso de guardia el registro de guardia de la persona, dice `Sent to the SMS and call gateway (HTTP 200).` o por qué no se entregó, nunca la URL. OneUptime no sabe si el mensaje llegó al teléfono, así que un SMS aparece como enviado en cuanto tu pasarela lo acepta, y el número desde el que salió queda en blanco.
+El registro de SMS o de llamadas, y para un aviso de guardia el registro de guardia de la persona, dice `Sent to the SMS and call gateway (HTTP 200).` o por qué no se entregó, nunca la URL. Un SMS aparece como enviado en cuanto tu pasarela lo acepta, y el número desde el que salió queda en blanco. Para que OneUptime muestre si llegó al teléfono, activa **Devolución de llamada de estado** en **Más campos** del proveedor (`enableStatusCallback` en su configuración JSON). Un SMS o una llamada lleva entonces `statusCallbackUrl`: cuando tu pasarela sabe más, envía allí una solicitud `POST` con un cuerpo JSON como `{"status": "delivered"}`, firmada en `X-OneUptime-Signature` con el secreto de firma, igual que OneUptime firma las suyas. `status` es `delivered`, `undelivered` o `failed` en un SMS, y `completed`, `busy`, `no-answer`, `voicemail` o `failed` en una llamada, y `statusMessage` puede decir por qué.
 
 ## Solicitudes de prueba
 

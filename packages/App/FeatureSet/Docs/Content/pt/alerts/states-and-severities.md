@@ -142,7 +142,7 @@ O cabeçalho oferece **Confirmar** e **Resolver** enquanto o alerta ainda não f
 Um alerta está confirmado a partir do momento em que passa para o seu estado confirmado, ou para qualquer estado posterior, inclusive um resolvido. Então:
 
 - **O plantão deixa de acionar por ele.** Suas políticas de plantão não acionam o próximo nível.
-- **Confirmar deixa de ser oferecido**, nem no cabeçalho nem no Slack e no Microsoft Teams, onde confirmá-lo de novo é recusado com "Alert is already acknowledged." ou "Alert is already resolved." Quem responder ao seu acionamento depois disso tem o acionamento confirmado, e o alerta fica onde está.
+- **Confirmar deixa de ser oferecido**, nem no cabeçalho nem no Slack e no Microsoft Teams, onde um botão usado tarde demais diz quem foi mais rápido e quando, como "Alert ALT-7 was already acknowledged by Simon Lee at 6:07 PM." Quem responder ao seu acionamento depois disso tem o acionamento confirmado, e o alerta fica onde está.
 - **O tempo até a confirmação é fixado**, a partir da primeira mudança desse tipo: o primeiro bloco da **Visão geral** e uma medição que termina quando **O alerta é confirmado**.
 
 ## O que resolver faz

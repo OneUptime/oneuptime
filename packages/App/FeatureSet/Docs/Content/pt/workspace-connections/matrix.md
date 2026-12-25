@@ -74,7 +74,7 @@ Acesse **Configurações do usuário** > **Espaço de trabalho** > **Matrix**, c
 
 ### Abrir o link nas mensagens diretas do Matrix
 
-O OneUptime cria ou reutiliza uma sala de mensagens diretas com você e envia um link de verificação. Abra-o no mesmo navegador em até 15 minutos.
+O OneUptime convida você para uma sala de mensagens diretas e envia um link de verificação lá, cada link em uma sala nova. Abra-o no mesmo navegador em até 15 minutos.
 :::
 
 Cada link de verificação é de uso único, vinculado à sessão do navegador solicitante e expira em 15 minutos. Ninguém pode vincular a conta Matrix de outra pessoa sem controlar tanto a sessão do OneUptime quanto a conta Matrix.

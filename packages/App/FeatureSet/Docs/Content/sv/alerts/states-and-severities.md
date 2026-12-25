@@ -142,7 +142,7 @@ Sidhuvudet erbjuder **Bekräfta** och **Lös** medan larmet inte är bekräftat 
 Ett larm är bekräftat från det ögonblick det flyttas till ditt bekräftade tillstånd, eller till ett tillstånd efter det, ett löst inräknat. Därefter:
 
 - **Jouren slutar larma för det.** Dess jourpolicyer larmar inte nästa nivå.
-- **Bekräfta erbjuds inte längre**, varken i sidhuvudet eller i Slack och Microsoft Teams, där en ny bekräftelse nekas med "Alert is already acknowledged." eller "Alert is already resolved." Den som svarar på sitt larmanrop efter det får larmanropet bekräftat, och larmet stannar där det är.
+- **Bekräfta erbjuds inte längre**, varken i sidhuvudet eller i Slack och Microsoft Teams, där en knapp som trycks in för sent säger vem som kom först och när, till exempel "Alert ALT-7 was already acknowledged by Simon Lee at 6:07 PM." Den som svarar på sitt larmanrop efter det får larmanropet bekräftat, och larmet stannar där det är.
 - **Tiden till bekräftelse sätts**, från det första sådana bytet: den första rutan i **Översikt**, och en mätning som slutar när **Larmet bekräftas**.
 
 ## Vad lösning gör

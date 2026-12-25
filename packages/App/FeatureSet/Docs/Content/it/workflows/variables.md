@@ -221,7 +221,7 @@ Il blocco **Esegui JavaScript personalizzato** non riceve le variabili automatic
 
 ## Ciclare su un array
 
-In un campo di testo puoi ripetere un pezzo di testo per ogni elemento di una lista con `{{#each path}}…{{/each}}`. All'interno del blocco, `{{property}}` legge dall'elemento corrente, `{{@index}}` è la sua posizione a partire da 0, e `{{this}}` è l'elemento stesso per le liste di valori semplici. I nomi all'interno di un blocco `{{#each}}` vengono ripuliti dagli spazi, quindi gli spazi in più lì non fanno danni, a differenza di ovunque altrove.
+In un campo di testo puoi ripetere un pezzo di testo per ogni elemento di una lista con `{{#each path}}…{{/each}}`. All'interno del blocco, `{{property}}` legge dall'elemento corrente, `{{@index}}` è la sua posizione a partire da 0, e `{{this}}` è l'elemento stesso per le liste di valori semplici. Gli spazi in più dentro le parentesi graffe lì non fanno danni, come ovunque altrove.
 
 Ad esempio, questo **Testo del messaggio** elenca ogni avviso inviato da un webhook:
 
@@ -279,7 +279,7 @@ Invia `PUT /api/workflow-variable/<variable-id>` con un header `ApiKey` e — qu
 
 Un corpo piatto senza il contenitore `data` viene rifiutato con un 400. Invia solo i campi che vuoi davvero modificare; `name` e `description` possono restare fuori dal payload.
 
-La chiave API ha bisogno di **Edit Workflow Variables**. Non serve alcun permesso di lettura: l'aggiornamento non rilegge la riga.
+La chiave API ha bisogno di **Edit Workflow Variables**, di **Read Workflow Variables** e di un permesso di leggere i flussi di lavoro, come **Read Workflow**, perché una variabile si legge attraverso il suo flusso di lavoro. Senza, l'aggiornamento viene rifiutato.
 
 Due cose a cui fare attenzione:
 
@@ -293,7 +293,7 @@ Due cose a cui fare attenzione:
 - **Un riferimento che non si risolve resta così com'è, non viene svuotato.** Fare riferimento a qualcosa che non esiste non è un errore, e non ti dà nemmeno una stringa vuota: le parentesi graffe passano così come sono, quindi `{{local.components.api-get-1.returnValues.body}}` con un ID di passaggio scritto male finisce alla lettera nel tuo messaggio Slack, nell'URL o nel corpo della richiesta, e l'esecuzione riporta comunque **Eseguito**. La scheda **Passaggi** dell'esecuzione mostra sul passaggio un avviso che nomina ogni riferimento sfuggito, e contrassegna l'impostazione in cui si trovava come **Did not resolve**; il log dell'esecuzione riporta la stessa riga di avviso. L'eccezione è un ID che un componente dati legge o scrive, come `_id` nella sua **Query**: lì il passaggio si ferma prima di leggere o scrivere qualcosa, prende la sua uscita **Errore** e dice quale riferimento non si è risolto e cosa controllare.
 - **Un campo senza contenuto arriva vuoto.** Non tutti i record hanno tutti i campi. Un avviso che nessun monitor ha generato, come uno da uno SLO o uno creato a mano, non ha un monitor, quindi `{{local.components.alert-on-create-1.returnValues.model.monitor.name}}` non ha nulla da dare: in un messaggio non c'è nulla, e da solo in JSON è `null`. Lo stesso vale per una descrizione che nessuno ha scritto, un campo personalizzato che il record non contiene, un **Find One** che non ha trovato alcun record, un elenco senza quell'elemento e un campo che il blocco non trasmette, che in più mette sul passaggio un avviso che dice cosa aggiungere ai suoi **Campi da passare**. Un URL e un blocco che legge o scrive record sono le eccezioni, perché un vuoto cambierebbe ciò su cui il blocco agisce: lì il riferimento resta così com'è, e un ID ferma il blocco. Per prendere un altro percorso, controlla il valore con **è vuoto** in un **Se / Altrimenti**. Per nominare lo SLO dietro un avviso, trasmetti il suo nome e usa `{{#each local.components.alert-on-create-1.returnValues.model.serviceLevelObjectives}}{{name}}{{/each}}`.
 - **Il pannello dei problemi non può controllare i nomi delle variabili.** Segnala i riferimenti ai componenti che non riesce ad abbinare — un ID di passaggio sconosciuto, un valore di ritorno sconosciuto, una radice malformata — prima del salvataggio. Non può sapere se una variabile esiste. Le impostazioni di un blocco invece sì: un riferimento a una variabile mancante compare lì come chip ambra. Altrimenti, una variabile rinominata viene scoperta solo dal log dell'esecuzione.
-- **Gli spazi dentro le parentesi graffe non vengono rimossi.** `{{ local.variables.NAME }}` è una ricerca diversa da `{{local.variables.NAME}}` e non si risolve mai. L'unica eccezione è all'interno di un blocco `{{#each}}`, dove i nomi vengono ripuliti.
+- **Gli spazi dentro le parentesi graffe non fanno danni.** `{{ local.variables.NAME }}` e `{{local.variables.NAME}}` trovano la stessa variabile.
 
 ## Prossimi passi
 

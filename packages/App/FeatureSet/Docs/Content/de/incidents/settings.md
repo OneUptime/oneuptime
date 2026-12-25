@@ -29,7 +29,7 @@ Klappen Sie **Regeln** auf, kommen neun weitere Seiten dazu: **Gruppierungsregel
 
 ## Vorfall-Vorlagen
 
-Eine Vorfall-Vorlage ist das gespeicherte Gerüst eines Vorfalls. Statt jedes Mal, wenn der Payments-Cluster wackelt, denselben Titel, dieselbe Monitorliste und dieselbe Bereitschaftsrichtlinie neu einzutippen, speichern Sie das einmal und melden daraus.
+Eine Vorfall-Vorlage ist das gespeicherte Gerüst eines Vorfalls. Statt jedes Mal, wenn der Payments-Cluster wackelt, denselben Titel, dieselbe Monitorliste und dieselbe Bereitschaftsrichtlinie neu einzutippen, speichern Sie das einmal und melden daraus. In OneUptime Cloud brauchen Vorfall-Vorlagen den Plan **Growth** oder höher.
 
 :::steps
 1. Gehen Sie zu **Vorfälle → Einstellungen → Vorfall-Vorlagen** (`/dashboard/{projectId}/incidents/settings/templates`). Die Karte heißt **Vorfall-Vorlagen**.
@@ -118,7 +118,7 @@ Ein nicht aufgeführtes Feld folgt seinen eigenen Einstellungen, wie bei `Defaul
 
 ## Notiz-Vorlagen
 
-Notiz-Vorlagen geben Respondern fertigen Text für Vorfall-Updates an die Hand, damit ein Statusseiten-Update um 3 Uhr nachts nicht von jemandem im Halbschlaf frei formuliert werden muss.
+Notiz-Vorlagen geben Respondern fertigen Text für Vorfall-Updates an die Hand, damit ein Statusseiten-Update um 3 Uhr nachts nicht von jemandem im Halbschlaf frei formuliert werden muss. In OneUptime Cloud brauchen Notiz-Vorlagen den Plan **Growth** oder höher.
 
 :::steps
 1. Gehen Sie zu **Vorfälle → Einstellungen → Notiz-Vorlagen** (`/dashboard/{projectId}/incidents/settings/note-templates`). Die Karte heißt **Vorlagen für öffentliche oder private Notizen für Vorfälle** – eine Bibliothek bedient beide Notiztypen.
@@ -186,7 +186,7 @@ Die Vorfallformulare von Slack und Microsoft Teams fragen ebenfalls: Ihr Kästch
 
 ## Postmortem-Vorlagen
 
-Eine Postmortem-Vorlage ist das Gerüst der Aufarbeitung, die Sie nach einem Vorfall schreiben – Ihre Überschriften, Ihre Denkanstöße, Ihre Standardfragen –, damit jede Nachbetrachtung im Projekt derselben Form folgt.
+Eine Postmortem-Vorlage ist das Gerüst der Aufarbeitung, die Sie nach einem Vorfall schreiben – Ihre Überschriften, Ihre Denkanstöße, Ihre Standardfragen –, damit jede Nachbetrachtung im Projekt derselben Form folgt. In OneUptime Cloud brauchen Postmortem-Vorlagen den Plan **Growth** oder höher.
 
 :::steps
 1. Gehen Sie zu **Vorfälle → Einstellungen → Postmortem-Vorlagen** (`/dashboard/{projectId}/incidents/settings/postmortem-templates`). Die Karte heißt **Postmortem-Vorlagen**.
@@ -198,13 +198,13 @@ Angewendet wird eine Vorlage vom Vorfall aus, nicht aus den Einstellungen. Öffn
 
 ## Postmortem-Status
 
-Das Postmortem jedes Vorfalls hat einen der Postmortem-Status des Projekts, sodass **Vorfälle → Postmortem-Analysen** zeigen kann, welche Postmortems noch ausstehen. Bearbeiten Sie sie unter **Vorfälle → Einstellungen → Postmortem-Status** (`/dashboard/{projectId}/incidents/settings/postmortem-statuses`): Ein neues Projekt hat **Nicht gestartet**, **Entwurf**, **Abgeschlossen** und **Nicht erforderlich**, und eigene, etwa **In Prüfung**, legen Sie mit **Postmortem-Status erstellen** an.
+Das Postmortem jedes Vorfalls hat einen der Postmortem-Status des Projekts, sodass **Vorfälle → Postmortem-Analysen** zeigen kann, welche Postmortems noch ausstehen. Bearbeiten Sie sie unter **Vorfälle → Einstellungen → Postmortem-Status** (`/dashboard/{projectId}/incidents/settings/postmortem-statuses`): Ein neues Projekt hat **Nicht gestartet**, **Entwurf**, **Abgeschlossen** und **Nicht erforderlich**, und eigene, etwa **In Prüfung**, legen Sie mit **Postmortem-Status erstellen** an. In OneUptime Cloud braucht das Hinzufügen oder Ändern eines Status den Plan **Growth** oder höher.
 
 **Nicht gestartet**, **Entwurf** und **Abgeschlossen** sind vordefiniert: OneUptime verschiebt Postmortems in sie, während sie geschrieben und veröffentlicht werden, daher können sie umbenannt, aber nicht gelöscht oder archiviert werden. Die Position eines Status bestimmt, ob ein Postmortem darin noch aussteht, angezeigt unter **Zählt als**. Siehe [Postmortem-Analysen](/docs/incidents/postmortems#verfolgen-wo-jedes-postmortem-steht).
 
 ## Benutzerdefinierte Felder
 
-Mit benutzerdefinierten Feldern führen Sie eigene Metadaten an jedem Vorfall mit – einen internen Dienstnamen, die Referenz auf ein Change-Ticket, eine Kundenstufe – und stellen bei jedem gemeldeten Vorfall dieselben Fragen, etwa nach seiner Auswirkung und wann er voraussichtlich behoben ist.
+Mit benutzerdefinierten Feldern führen Sie eigene Metadaten an jedem Vorfall mit – einen internen Dienstnamen, die Referenz auf ein Change-Ticket, eine Kundenstufe – und stellen bei jedem gemeldeten Vorfall dieselben Fragen, etwa nach seiner Auswirkung und wann er voraussichtlich behoben ist. In OneUptime Cloud brauchen benutzerdefinierte Felder den Plan **Growth** oder höher.
 
 :::steps
 1. Gehen Sie zu **Vorfälle → Einstellungen → Benutzerdefinierte Felder** (`/dashboard/{projectId}/incidents/settings/custom-fields`). Die Seite heißt **Benutzerdefinierte Vorfall-Felder** und listet die Felder in ihrer **Reihenfolge**, jedes nur mit **Feldname** und **Feldtyp**.
@@ -522,7 +522,7 @@ Vorfallsrollen sind die benannten Aufgaben, denen Sie während einer Reaktion Pe
 
 Ein neues Projekt beginnt mit einer Rolle, **Vorfall-Kommandant**, der Person, die die Reaktion leitet. OneUptime besetzt sie für Sie: Melden Sie einen Vorfall aus dem Dashboard, ohne jemanden für die Rolle zu wählen, werden Sie sein Vorfall-Kommandant, und ein Vorfall, der noch keinen hat, bekommt die erste Person, die seinen Status ändert, sofern sie nicht schon eine andere Rolle darin hat. Vorfall-Kommandant lässt sich umbenennen, aber nicht löschen, und wird immer von einer Person besetzt. Sein **Löschen** ist gesperrt und sagt warum.
 
-Fügen Sie mit **Vorfallsrolle erstellen** die anderen Rollen hinzu, die Ihr Team verwendet, etwa Responder, Kommunikationsverantwortlicher oder Protokollführer. Das Formular ist eine Seite: ein Name und eine Beschreibung, dann **Weitere Felder**, eingeklappt, mit **Mehrere Benutzer zulassen**, dem Symbol der Rolle und ihrer Farbe. Die Farbe einer neuen Rolle ist bereits gewählt, eine, die die Rollen der Liste noch nicht verwenden, und das Symbol ist optional; Sie öffnen **Weitere Felder** also nur, um sie zu ändern. Eine Rolle wird pro Vorfall von einer Person besetzt, sofern Sie nicht **Mehrere Benutzer zulassen** einschalten. Projekte, die mit früheren Versionen von OneUptime angelegt wurden, begannen außerdem mit Responder, Communications Lead und Observer. Sie behalten diese, bis Sie sie löschen.
+Fügen Sie mit **Vorfallsrolle erstellen** die anderen Rollen hinzu, die Ihr Team verwendet, etwa Responder, Kommunikationsverantwortlicher oder Protokollführer. Das Formular ist eine Seite: ein Name und eine Beschreibung, dann **Weitere Felder**, eingeklappt, mit **Mehrere Benutzer zulassen**, dem Symbol der Rolle und ihrer Farbe. Die Farbe einer neuen Rolle ist bereits gewählt, eine, die die Rollen der Liste noch nicht verwenden, und das Symbol ist optional; Sie öffnen **Weitere Felder** also nur, um sie zu ändern. Eine Rolle wird pro Vorfall von einer Person besetzt, sofern Sie nicht **Mehrere Benutzer zulassen** einschalten. Projekte, die mit früheren Versionen von OneUptime angelegt wurden, begannen außerdem mit Responder, Communications Lead und Observer. Sie behalten diese, bis Sie sie löschen. In OneUptime Cloud braucht das Hinzufügen oder Ändern einer Rolle den Plan **Growth** oder höher.
 
 Rollen sind nur Definitionen. Personen weisen Sie ihnen pro Vorfall zu – der Meldeassistent fragt im Schritt **Bereitschaft & Rollen** mit einem Feld **Vorfallrollen zuweisen**, und jeder Vorfall hat eine Seite **Rollen** in seinem Seitenmenü. Die Kriterien eines Monitors und eine Gruppierungsregel für Vorfälle können vorab Personen dafür wählen. Jedes dieser Formulare fragt mit denselben Karten, eine pro Rolle: Eine als **Primär** markierte Rolle ist Vorfall-Kommandant oder eine andere primäre Rolle, und eine Rolle für eine Person blendet ihre Auswahl aus, sobald sie eine hat. Auf der Karte **Rollen** eines Vorfalls bietet eine Rolle für mehrere Personen **Weitere hinzufügen** an. **Neu zuweisen** übergibt eine Rolle in einem Schritt von der Person, die sie innehat, an jemand anderen und braucht die Berechtigung, die Rollen des Vorfalls zu ändern (**Edit Incident Member** in einer benutzerdefinierten Rolle); **Entfernen** nimmt jemandem eine Rolle ab und braucht **Delete Incident Member**. Auf einem Vorfall, den Ihre Berechtigung nicht erreicht, weil sie auf einige Beschriftungen oder auf Ihre eigenen Vorfälle beschränkt ist, sind sie gesperrt und sagen, warum.
 

@@ -81,6 +81,7 @@ flowchart TB
 | `project` | 项目的 `id` 和 `name`，如果不是由项目发送的则为 `null`。 |
 | `actions` | 对于值班呼叫，是用于处理该呼叫的链接。其他情况下为 `null`。 |
 | `inLanguage` | 对于打给以英语以外的语言使用 OneUptime 的人的电话，为 `language`（该语言的代码）和 `message`（电话用该语言要说的内容）。其他情况下为 `null`，所有短信也是如此，因为短信本来就是用对方的语言写的。请参阅 [其他语言的电话](#其他语言的电话)。 |
+| `statusCallbackUrl` | 开启 **状态回调** 时，你的网关在这里报告消息的结果。否则省略。参见 [投递与重试](#投递与重试)。 |
 
 电话以描述而非脚本的形式发送：`message` 是电话中要说的内容，不包含 Twilio 的“按 1 确认”。请用你自己的方式提供这些操作，例如按键，并调用对应的链接。
 
@@ -133,7 +134,7 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
 
 当你的网关在 10 秒内以 2xx 状态响应时，请求即视为已投递。网关没有响应，或以 408、429 或 5xx 状态响应的请求，会在 1 秒后以及再过 4 秒后重新发送：总共尝试三次。其他任何 4xx 状态都不会重新发送。
 
-短信或通话日志，以及值班呼叫中此人的值班日志，会显示 `Sent to the SMS and call gateway (HTTP 200).` 或未投递的原因，但绝不会显示 URL。OneUptime 无法得知消息是否已到达手机，因此只要你的网关接受了短信，该短信就会显示为已发送，而发出该短信的号码会留空。
+短信或通话日志，以及值班呼叫中此人的值班日志，会显示 `Sent to the SMS and call gateway (HTTP 200).` 或未投递的原因，但绝不会显示 URL。只要你的网关接受了短信，该短信就会显示为已发送，而发出该短信的号码会留空。要让 OneUptime 显示它是否已到达手机，请在提供商的 **更多字段** 下打开 **状态回调**（在其 JSON 配置中为 `enableStatusCallback`）。这样短信或呼叫就会带有 `statusCallbackUrl`：当你的网关了解到更多情况时，向该地址发送一个 `POST` 请求，其 JSON 正文例如 `{"status": "delivered"}`，并用签名密钥在 `X-OneUptime-Signature` 中签名，方式与 OneUptime 签署自己的请求相同。`status` 对短信为 `delivered`、`undelivered` 或 `failed`，对呼叫为 `completed`、`busy`、`no-answer`、`voicemail` 或 `failed`，`statusMessage` 可以说明原因。
 
 ## 测试请求
 

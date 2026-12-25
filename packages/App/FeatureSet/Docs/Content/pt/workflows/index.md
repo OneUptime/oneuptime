@@ -169,7 +169,7 @@ Um painel **Execução do Fluxo de Trabalho** se abre e acompanha a execução. 
 Ative **Habilitado** no topo do **Construtor**.
 :::
 
-A partir de agora, cada novo incidente do projeto inicia uma execução. Você encontra todas nas [Execuções](/docs/workflows/runs-and-logs) do workflow.
+A partir de agora, cada novo incidente do projeto inicia uma execução, a não ser que seja privado. Você encontra todas nas [Execuções](/docs/workflows/runs-and-logs) do workflow.
 
 > [!NOTE]
 > A requisição sai do OneUptime. No OneUptime Cloud, a URL precisa ser acessível pela internet. Uma instalação self-hosted recusa endereços de rede privada, a menos que um administrador os permita — veja [Acesso de rede para fora](/docs/workflows/configuration#acesso-de-rede-para-fora).
@@ -178,7 +178,7 @@ A partir de agora, cada novo incidente do projeto inicia uma execução. Você e
 
 - Os **monitores** detectam o problema. Os **incidentes** e os **alertas** o registram. Os **workflows** reagem a ele.
 - Os **runbooks** são procedimentos de resposta que a sua equipe segue em um incidente, um alerta ou um evento de manutenção: passos manuais, aprovações e scripts, com pessoas envolvidas. Os workflows rodam sem supervisão. Use um [runbook](/docs/runbooks/index) quando uma pessoa precisa tomar decisões pelo caminho, e um workflow quando todos os passos são automáticos.
-- As **conexões de workspace** ligam um projeto ao Slack e ao Microsoft Teams para canais de incidente e notificações. Os blocos de Slack e Microsoft Teams dos workflows não as usam: cada bloco publica por uma URL de webhook de entrada própria.
+- As **conexões de workspace** ligam um projeto ao Slack e ao Microsoft Teams para canais de incidente e notificações. Os blocos de Slack e Microsoft Teams dos workflows também publicam por elas quando você escolhe um canal conectado e, caso contrário, por uma URL de webhook de entrada própria.
 
 ## Próximos passos
 

@@ -141,15 +141,15 @@ De fem første hjelper deg å drive OneUptime; AI / LLM Observability overvåker
 
 ## Cloud, App Platforms eller Serverless?
 
-Alle tre henter telemetri og inventar fra skyleverandører. Velg etter abstraksjonslaget arbeidsmengden din kjører på.
+Alle tre viser hva du kjører hos skyleverandører. Velg etter abstraksjonslaget arbeidsmengden din kjører på.
 
 | Visning | Hva den sporer | Bruk den når |
 | --- | --- | --- |
 | [Cloud](/docs/telemetry/cloud-accounts) | Skykontoer (AWS, GCP, Azure), infrastrukturressurser, IAM-status og skykostnader. | Du vil ha kontooversikt over VM-er, bøtter, nettverk og fakturering. |
-| [App Platforms](/docs/telemetry/cloud-environments) | Administrerte utrullingsplattformer som Vercel, Render, Fly.io, Heroku og Railway. | Appene dine kjører på en PaaS der bygg, utrullinger og logger bor på plattformen. |
+| [App Platforms](/docs/telemetry/cloud-environments) | De administrerte plattformene appene dine kjører på: Amazon ECS og Fargate, Elastic Beanstalk, App Runner, Google Cloud Run, App Engine, Azure Container Apps, Container Instances og App Service. | Appene dine kjører på en PaaS der bygg, utrullinger og logger bor på plattformen. |
 | [Serverless](/docs/telemetry/serverless-functions) | Function-as-a-Service-arbeidsmengder som AWS Lambda, Cloud Functions og Azure Functions. | Du sporer kall, kalde starter, varighet og feil per funksjon. |
 
-Koble til en skykonto én gang, så fyller OneUptime både Cloud og Serverless.
+Koble til en skykonto, så viser Cloud hva som er i den, også funksjonene. En app på en administrert plattform dukker opp i App Platforms, og en funksjon i Serverless, når de første OpenTelemetry-dataene kommer.
 
 ## Hvilket databaseprodukt bør jeg bruke?
 

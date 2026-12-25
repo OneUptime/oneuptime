@@ -189,7 +189,7 @@ Click the status, on the incident's **Postmortem** page or on its row of the pos
 
 ### Make the statuses your own
 
-If your process has a step of its own, such as a review, add a status for it. Open **Incidents → Settings → Postmortem Statuses**, click **Create Postmortem Status**, and give it a name, such as **In Review**, a color and a description. A new status goes just above **Completed**; drag a status to change where it sits.
+If your process has a step of its own, such as a review, add a status for it. Open **Incidents → Settings → Postmortem Statuses**, click **Create Postmortem Status**, and give it a name, such as **In Review**, a color and a description. A new status goes just above **Completed**; drag a status to change where it sits. On OneUptime Cloud, adding or changing a status takes the **Growth** plan or above.
 
 Where a status sits decides what it counts as, shown under **Counts as**: above **Draft**, **Not started**; from **Draft** down, **In progress**; from **Completed** down, **Done**, and no longer owed. **In Review**, between them, is still owed; **Not Needed**, below **Completed**, is not.
 

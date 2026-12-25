@@ -66,7 +66,7 @@ Les points de terminaison suivent les réglages propres à la page, dans la cart
 
 - Une liste désactivée refuse son point de terminaison, par exemple avec `Incidents are not enabled on this status page.`
 - Chaque liste remonte aussi loin que son réglage **Afficher … jours d'historique** (14 par défaut). La liste des incidents comprend aussi chaque incident qui n'est pas encore résolu, et celle de la maintenance planifiée chaque événement à venir ou en cours.
-- Par son ID, un incident, un épisode, un événement ou une annonce est renvoyé quel que soit son âge : un lien vers un élément plus ancien continue donc de fonctionner. Un élément que la page ne montre pas du tout, comme un incident sur un moniteur absent de la page, revient sous forme de liste vide, et un épisode sous forme de `404`.
+- Par son ID, un incident, un épisode, un événement ou une annonce est renvoyé quel que soit son âge : un lien vers un élément plus ancien continue donc de fonctionner. Un élément que la page ne montre pas du tout, comme un incident sur un moniteur absent de la page, revient sous forme de liste vide, tout comme un épisode privé ou masqué des pages de statut. Un épisode dont aucun incident n'est sur la page reçoit `404`.
 
 **Quels incidents une page renvoie.** Le point de terminaison des incidents renvoie les incidents sur les moniteurs de la page, moins ceux limités à d'autres pages de statut, et moins chaque incident non limité à cette page si la page ne montre que les incidents qui lui sont réservés (voir [Une page de statut par public](/docs/status-pages/one-status-page-per-audience)). Les pages auxquelles un incident est limité ne figurent jamais dans la réponse.
 
@@ -410,7 +410,7 @@ Une erreur répond avec un code de statut et un corps JSON qui en donne la raiso
 | `400` | La requête demande quelque chose que la page ne montre pas, comme une liste désactivée, ou la période de disponibilité dépasse 90 jours ou se termine avant de commencer. |
 | `401` | La page est privée, et la requête n'a ni session connectée ni mot de passe pour elle. Un ID bien formé qui n'appartient à aucune page de statut reçoit aussi `401`. |
 | `403` | La liste d'IP autorisées de la page ne contient pas l'adresse de l'appelant. |
-| `404` | L'ID est mal formé, aucun domaine personnalisé vérifié ne correspond, ou la page est archivée. Un épisode que la page ne montre pas reçoit aussi `404`. |
+| `404` | L'ID est mal formé, aucun domaine personnalisé vérifié ne correspond, ou la page est archivée. Un épisode dont aucun incident n'est sur la page reçoit aussi `404`. |
 
 ## Autres façons de lire une page de statut
 

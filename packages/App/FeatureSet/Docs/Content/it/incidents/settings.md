@@ -29,7 +29,7 @@ Espandete **Regole** e trovate altre nove pagine: **Regole di raggruppamento**, 
 
 ## Modelli di incidenti
 
-Un modello di incidente è lo scheletro salvato di un incidente. Invece di riscrivere lo stesso titolo, lo stesso elenco di monitor e la stessa policy di reperibilità ogni volta che il cluster dei pagamenti vacilla, lo salvate una volta e dichiarate da esso.
+Un modello di incidente è lo scheletro salvato di un incidente. Invece di riscrivere lo stesso titolo, lo stesso elenco di monitor e la stessa policy di reperibilità ogni volta che il cluster dei pagamenti vacilla, lo salvate una volta e dichiarate da esso. Su OneUptime Cloud, i modelli di incidenti richiedono il piano **Growth** o superiore.
 
 :::steps
 1. Andate in **Incidenti → Impostazioni → Modelli di incidenti** (`/dashboard/{projectId}/incidents/settings/templates`). La scheda si intitola **Modelli di incidenti**.
@@ -118,7 +118,7 @@ Un campo non elencato segue le proprie impostazioni, come con `Default`. Una ric
 
 ## Modelli di note
 
-I modelli di note danno ai responder testo pronto per gli aggiornamenti degli incidenti, così un aggiornamento della pagina di stato alle 3 del mattino non viene scritto da zero da qualcuno mezzo addormentato.
+I modelli di note danno ai responder testo pronto per gli aggiornamenti degli incidenti, così un aggiornamento della pagina di stato alle 3 del mattino non viene scritto da zero da qualcuno mezzo addormentato. Su OneUptime Cloud, i modelli di note richiedono il piano **Growth** o superiore.
 
 :::steps
 1. Andate in **Incidenti → Impostazioni → Modelli di note** (`/dashboard/{projectId}/incidents/settings/note-templates`). La scheda si intitola **Modelli di nota pubblica o privata per gli incidenti** — un'unica libreria serve entrambi i tipi di nota.
@@ -186,7 +186,7 @@ Anche i moduli di incidente di Slack e Microsoft Teams lo chiedono: la loro case
 
 ## Modelli post-mortem
 
-Un modello di post-mortem è lo scheletro del resoconto che producete dopo un incidente — i vostri titoli, i vostri spunti, le vostre domande fisse — così ogni revisione del progetto segue la stessa forma.
+Un modello di post-mortem è lo scheletro del resoconto che producete dopo un incidente — i vostri titoli, i vostri spunti, le vostre domande fisse — così ogni revisione del progetto segue la stessa forma. Su OneUptime Cloud, i modelli post-mortem richiedono il piano **Growth** o superiore.
 
 :::steps
 1. Andate in **Incidenti → Impostazioni → Modelli post-mortem** (`/dashboard/{projectId}/incidents/settings/postmortem-templates`). La scheda si intitola **Modelli post-mortem**.
@@ -198,13 +198,13 @@ Ne applicate uno dall'incidente, non dalle impostazioni. Aprite un incidente, sc
 
 ## Stati del post-mortem
 
-Il post-mortem di ogni incidente è in uno degli stati di post-mortem del progetto, così **Incidenti → Post-mortem** può mostrare quali post-mortem sono ancora da fare. Modificateli in **Incidenti → Impostazioni → Stati del post-mortem** (`/dashboard/{projectId}/incidents/settings/postmortem-statuses`): un nuovo progetto ha **Non iniziato**, **Bozza**, **Completato** e **Non necessario**, e aggiungete i vostri, come **In revisione**, con **Crea: Stato del post-mortem**.
+Il post-mortem di ogni incidente è in uno degli stati di post-mortem del progetto, così **Incidenti → Post-mortem** può mostrare quali post-mortem sono ancora da fare. Modificateli in **Incidenti → Impostazioni → Stati del post-mortem** (`/dashboard/{projectId}/incidents/settings/postmortem-statuses`): un nuovo progetto ha **Non iniziato**, **Bozza**, **Completato** e **Non necessario**, e aggiungete i vostri, come **In revisione**, con **Crea: Stato del post-mortem**. Su OneUptime Cloud, aggiungere o modificare uno stato richiede il piano **Growth** o superiore.
 
 **Non iniziato**, **Bozza** e **Completato** sono integrati: OneUptime vi sposta i post-mortem man mano che vengono scritti e pubblicati, quindi possono essere rinominati, ma non eliminati né archiviati. La posizione di uno stato decide se un post-mortem che vi si trova è ancora da fare, mostrato sotto **Conta come**. Vedete [Post-mortem](/docs/incidents/postmortems#seguire-a-che-punto-è-ogni-post-mortem).
 
 ## Campi personalizzati
 
-I campi personalizzati vi permettono di portare metadati vostri su ogni incidente — il nome di un servizio interno, il riferimento a un ticket di modifica, un livello di cliente — e di porre le stesse domande ogni volta che viene dichiarato un incidente, come il suo impatto e quando se ne prevede la risoluzione.
+I campi personalizzati vi permettono di portare metadati vostri su ogni incidente — il nome di un servizio interno, il riferimento a un ticket di modifica, un livello di cliente — e di porre le stesse domande ogni volta che viene dichiarato un incidente, come il suo impatto e quando se ne prevede la risoluzione. Su OneUptime Cloud, i campi personalizzati richiedono il piano **Growth** o superiore.
 
 :::steps
 1. Andate in **Incidenti → Impostazioni → Campi personalizzati** (`/dashboard/{projectId}/incidents/settings/custom-fields`). La pagina si intitola **Campi personalizzati dell'incidente** ed elenca i campi nel loro **Ordine**, ciascuno solo con il suo **Nome del campo** e il suo **Tipo di campo**.
@@ -522,7 +522,7 @@ I ruoli dell'incidente sono i compiti con un nome a cui assegnate le persone dur
 
 Un nuovo progetto parte con un ruolo, **Comandante dell'incidente**, la persona a capo della risposta. OneUptime lo assegna per voi: quando dichiarate un incidente dalla dashboard senza scegliere nessuno per il ruolo, diventate il suo Comandante dell'incidente, e un incidente che non ne ha ancora uno riceve la prima persona che ne cambia lo stato, a meno che non abbia già un altro ruolo su di esso. Comandante dell'incidente si può rinominare, ma non eliminare, ed è sempre ricoperto da una sola persona. Il suo **Elimina** è bloccato, e dice perché.
 
-Aggiungete gli altri ruoli che usa il vostro team, come Responder, Responsabile della comunicazione o Verbalista, con **Crea: Ruolo dell'incidente**. Il modulo è di una sola pagina: un nome e una descrizione, poi **Altri campi**, ripiegato, con **Consenti più utenti**, l'icona del ruolo e il suo colore. Il colore di un nuovo ruolo è già scelto, uno che i ruoli dell'elenco non usano ancora, e l'icona è facoltativa, quindi aprite **Altri campi** solo per cambiarli. Un ruolo è ricoperto da una sola persona per incidente a meno che non attiviate **Consenti più utenti**. I progetti creati con versioni precedenti di OneUptime partivano anche con Responder, Communications Lead e Observer. Li mantengono finché non li eliminate.
+Aggiungete gli altri ruoli che usa il vostro team, come Responder, Responsabile della comunicazione o Verbalista, con **Crea: Ruolo dell'incidente**. Il modulo è di una sola pagina: un nome e una descrizione, poi **Altri campi**, ripiegato, con **Consenti più utenti**, l'icona del ruolo e il suo colore. Il colore di un nuovo ruolo è già scelto, uno che i ruoli dell'elenco non usano ancora, e l'icona è facoltativa, quindi aprite **Altri campi** solo per cambiarli. Un ruolo è ricoperto da una sola persona per incidente a meno che non attiviate **Consenti più utenti**. I progetti creati con versioni precedenti di OneUptime partivano anche con Responder, Communications Lead e Observer. Li mantengono finché non li eliminate. Su OneUptime Cloud, aggiungere o modificare un ruolo richiede il piano **Growth** o superiore.
 
 I ruoli sono solo definizioni. Vi assegnate le persone incidente per incidente — la procedura guidata di dichiarazione lo chiede nel suo passaggio **Reperibilità e ruoli**, con un campo **Assegna ruoli incidente**, e ogni incidente ha una pagina **Ruoli** nel suo menu laterale. I criteri di un monitor e una regola di raggruppamento degli incidenti possono scegliere persone per essi in anticipo. Ognuno di questi moduli chiede con le stesse schede, una per ruolo: un ruolo contrassegnato come **Principale** è Comandante dell'incidente o un altro ruolo principale, e un ruolo che accetta una sola persona toglie il suo selettore non appena ne ha una. Sulla scheda **Ruoli** di un incidente, un ruolo che accetta più persone offre **Add More**. **Riassegna** passa un ruolo dalla persona che lo ha a qualcun altro in un solo passaggio, e richiede il permesso di modificare i ruoli dell'incidente (**Edit Incident Member** in un ruolo personalizzato); **Rimuovi** toglie qualcuno da un ruolo, e richiede **Delete Incident Member**. Su un incidente che il vostro permesso non raggiunge, perché è limitato ad alcune etichette o agli incidenti di cui siete proprietari, sono bloccati e dicono perché.
 

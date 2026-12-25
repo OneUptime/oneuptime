@@ -1,12 +1,12 @@
 # Branding e domini della pagina di stato
 
-La vostra pagina di stato è l'unica schermata di OneUptime che guardano i vostri clienti, quindi dovrebbe somigliarvi e stare sul vostro dominio, come `status.yourcompany.com`. Questa pagina percorre la pagina **Branding** scheda per scheda, poi porta la pagina di stato sul vostro dominio: aggiungete il dominio, aggiungete i suoi record DNS e il certificato SSL gratuito arriva da solo.
+La vostra pagina di stato è l'unica schermata di OneUptime che guardano i vostri clienti, quindi dovrebbe somigliarvi e stare sul vostro dominio, come `status.yourcompany.com`. Questa pagina percorre la pagina **Aspetto** scheda per scheda, poi porta la pagina di stato sul vostro dominio: aggiungete il dominio, aggiungete i suoi record DNS e il certificato SSL gratuito arriva da solo.
 
 > [!TIP]
 > Prima volta qui? Inizia dalla guida: [Pubblicare una pagina di stato](/docs/guides/status-page).
 
 :::cards
-- [La pagina Branding](#la-pagina-branding): Logo, tema, titolo, favicon, link, footer, colori e lingue.
+- [La pagina Aspetto](#la-pagina-aspetto): Logo, tema, titolo, favicon, link, footer, colori e lingue.
 - [HTML, CSS e JavaScript personalizzati](#html-css-e-javascript-personalizzati): Tutto ciò che le impostazioni integrate non coprono.
 - [Domini personalizzati](#domini-personalizzati): Il vostro nome host, con un certificato gratuito.
 - [La colonna Stato](#leggere-la-colonna-stato-del-dominio): A che punto è ogni dominio sulla strada verso HTTPS.
@@ -14,21 +14,21 @@ La vostra pagina di stato è l'unica schermata di OneUptime che guardano i vostr
 
 ## Dove si trova ogni impostazione di branding
 
-Aprite una pagina di stato: la sezione **Branding** del suo menu laterale ha tre voci:
+Aprite una pagina di stato: la sezione **Branding** del suo menu laterale ha due pagine, la prima con due schede:
 
 | Pagina | Cosa impostate lì |
 | ---- | ------------------ |
-| **Branding** | Logo e immagine di copertina, il tema (chiaro, scuro o come è impostato il dispositivo di ogni visitatore), link dell'intestazione, testo introduttivo, riga del copyright e link del footer. Chiusi in **Altre impostazioni**: il titolo della pagina e la descrizione per i motori di ricerca, la favicon, i colori del grafico della cronologia, le lingue e l'indicizzazione nei motori di ricerca. |
+| **Aspetto** (nella scheda **Branding visivo**) | Logo e immagine di copertina, il tema (chiaro, scuro o come è impostato il dispositivo di ogni visitatore), link dell'intestazione, testo introduttivo, riga del copyright e link del footer. Chiusi in **Altre impostazioni**: il titolo della pagina e la descrizione per i motori di ricerca, la favicon, i colori del grafico della cronologia, le lingue e l'indicizzazione nei motori di ricerca. |
+| **Aspetto** (nella scheda **HTML, CSS e JavaScript**) | HTML dell'intestazione, HTML del footer, CSS personalizzato, JavaScript personalizzato. |
 | **Domini personalizzati** | Il vostro dominio, il suo record DNS e il suo certificato SSL gratuito. |
-| **HTML, CSS e JavaScript** | HTML dell'intestazione, HTML del footer, CSS personalizzato, JavaScript personalizzato. |
 
 Tre cose che sembrano branding si trovano invece in **Pagine di stato → la vostra pagina → Avanzato → Impostazioni** (`{id}/settings`), perché decidono cosa mostra la pagina e non il suo aspetto: la percentuale di uptime complessiva, quali stati dei monitor contano contro l'uptime e la riga «Powered by OneUptime». Le prime due sono righe della scheda **Cosa mostra la tua pagina di stato** di quella schermata, e la riga ha una scheda tutta sua, subito sotto, chiusa in **Altre impostazioni**.
 
-Il branding era un tempo diviso tra schermate separate **Branding essenziale**, **Intestazione**, **Footer**, **Pagina panoramica** e **Lingue**. I loro vecchi indirizzi (`{id}/header-style`, `{id}/footer-style`, `{id}/overview-page-branding` e `{id}/languages`) ora aprono la pagina **Branding**, quindi i vecchi segnalibri e link continuano a funzionare.
+Il branding era un tempo diviso tra schermate separate **Branding essenziale**, **Intestazione**, **Footer**, **Pagina panoramica** e **Lingue**. I loro vecchi indirizzi (`{id}/header-style`, `{id}/footer-style`, `{id}/overview-page-branding` e `{id}/languages`) ora aprono la pagina **Aspetto**, quindi i vecchi segnalibri e link continuano a funzionare.
 
-## La pagina Branding
+## La pagina Aspetto
 
-**Pagine di stato → la vostra pagina → Branding → Branding** (`{id}/branding`). Ogni scheda si salva per conto proprio. Dopo il logo e il tema, le schede seguono la vostra pagina di stato dall'alto in basso: i link dell'intestazione, il testo introduttivo in cima alla panoramica, poi il footer. Quello che pochi cambiano è chiuso in **Altre impostazioni**, in fondo: il titolo e la descrizione per i motori di ricerca, la favicon, i colori del grafico della cronologia, le lingue e l'indicizzazione nei motori di ricerca.
+**Pagine di stato → la vostra pagina → Branding → Aspetto** (nella scheda **Branding visivo**, `{id}/branding`). Ogni scheda si salva per conto proprio. Dopo il logo e il tema, le schede seguono la vostra pagina di stato dall'alto in basso: i link dell'intestazione, il testo introduttivo in cima alla panoramica, poi il footer. Quello che pochi cambiano è chiuso in **Altre impostazioni**, in fondo: il titolo e la descrizione per i motori di ricerca, la favicon, i colori del grafico della cronologia, le lingue e l'indicizzazione nei motori di ricerca.
 
 ### Logo e immagine di copertina
 
@@ -145,7 +145,7 @@ Un tempo erano due schede a sé, **Percentuale di uptime complessiva** e **Stati
 
 ## HTML, CSS e JavaScript personalizzati
 
-**Pagine di stato → la vostra pagina → Branding → HTML, CSS e JavaScript** (`{id}/custom-code`) ha quattro schede, ciascuna modificata per conto proprio e salvata in una colonna della pagina di stato:
+**Pagine di stato → la vostra pagina → Branding → Aspetto** (nella scheda **HTML, CSS e JavaScript**, `{id}/custom-code`) ha quattro schede, ciascuna modificata per conto proprio e salvata in una colonna della pagina di stato:
 
 | Scheda | Colonna | Cosa contiene |
 | ---- | ------ | ------------- |
@@ -159,7 +159,7 @@ Un tempo erano due schede a sé, **Percentuale di uptime complessiva** e **Stati
 
 Su OneUptime Cloud, aggiungerne o modificarne uno richiede il piano **Growth**. Svuotarli funziona con ogni piano, quindi il codice personalizzato aggiunto durante una prova si può sempre rimuovere.
 
-**Non c'è un selettore del colore del marchio.** Oltre al **Tema**, che rende la pagina chiara o scura, le uniche impostazioni di colore integrate, ovunque, sono **Colore predefinito della barra** e le regole di colore delle barre del grafico della cronologia, in **Altre impostazioni** nella pagina **Branding**. Caratteri, colori di sfondo, colori di accento e ritocchi del layout passano tutti da **CSS personalizzato**. Se stavate cercando un campo «colore del marchio», questa è la risposta: non esiste, e questa casella è il modo per farlo.
+**Non c'è un selettore del colore del marchio.** Oltre al **Tema**, che rende la pagina chiara o scura, le uniche impostazioni di colore integrate, ovunque, sono **Colore predefinito della barra** e le regole di colore delle barre del grafico della cronologia, in **Altre impostazioni** nella pagina **Aspetto**. Caratteri, colori di sfondo, colori di accento e ritocchi del layout passano tutti da **CSS personalizzato**. Se stavate cercando un campo «colore del marchio», questa è la risposta: non esiste, e questa casella è il modo per farlo.
 
 **Codice personalizzato nel tema scuro.** Il vostro CSS e il vostro HTML personalizzati si applicano in entrambi i temi. Finché la pagina è scura, il suo elemento `<html>` ha la classe `dark`, quindi una regola CSS che inizia con `html.dark` dà stile solo al tema scuro: `html.dark .my-banner { background: #1e293b; }`. Una regola senza di essa si applica in entrambi, quindi un colore di sfondo o del testo impostato per la pagina chiara resta anche su quella scura: controllate il vostro CSS personalizzato in entrambi i temi. Se la pagina ha CSS personalizzato o HTML personalizzato nell'intestazione o nel footer, la scheda **Tema** lo dice sotto le sue opzioni.
 

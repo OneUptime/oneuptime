@@ -1,12 +1,12 @@
 # Marca y dominios de la página de estado
 
-Tu página de estado es la pantalla de OneUptime que miran tus clientes, así que debería parecerse a ti y vivir en tu propio dominio, como `status.yourcompany.com`. Esta página recorre la página **Marca** tarjeta por tarjeta y después pone la página de estado en tu dominio: añade el dominio, añade sus registros DNS y el certificado SSL gratuito llega solo.
+Tu página de estado es la pantalla de OneUptime que miran tus clientes, así que debería parecerse a ti y vivir en tu propio dominio, como `status.yourcompany.com`. Esta página recorre la página **Apariencia** tarjeta por tarjeta y después pone la página de estado en tu dominio: añade el dominio, añade sus registros DNS y el certificado SSL gratuito llega solo.
 
 > [!TIP]
 > ¿Eres nuevo? Sigue primero la guía: [Publicar una página de estado](/docs/guides/status-page).
 
 :::cards
-- [La página Marca](#la-página-marca): Logotipo, tema, título, favicon, enlaces, pie de página, colores e idiomas.
+- [La página Apariencia](#la-página-apariencia): Logotipo, tema, título, favicon, enlaces, pie de página, colores e idiomas.
 - [HTML, CSS y JavaScript personalizados](#html-css-y-javascript-personalizados): Todo lo que los ajustes integrados no cubren.
 - [Dominios personalizados](#dominios-personalizados): Tu propio nombre de host, con un certificado gratuito.
 - [La columna Estado](#leer-la-columna-estado-del-dominio): En qué punto está cada dominio de su camino a HTTPS.
@@ -14,21 +14,21 @@ Tu página de estado es la pantalla de OneUptime que miran tus clientes, así qu
 
 ## Dónde está cada ajuste de marca
 
-Abre una página de estado: la sección **Marca** de su menú lateral tiene tres entradas:
+Abre una página de estado: la sección **Marca** de su menú lateral tiene dos páginas, la primera con dos pestañas:
 
 | Página | Qué defines ahí |
 | ---- | ------------------ |
-| **Marca** | Logotipo e imagen de portada, el tema (claro, oscuro o según el dispositivo de cada visitante), enlaces de la cabecera, el texto de introducción, la línea de copyright y los enlaces del pie de página. Plegados en **Más ajustes**: el título de la página y la descripción para buscadores, el favicon, los colores del gráfico de historial, los idiomas y la indexación en motores de búsqueda. |
+| **Apariencia** (en la pestaña **Marca visual**) | Logotipo e imagen de portada, el tema (claro, oscuro o según el dispositivo de cada visitante), enlaces de la cabecera, el texto de introducción, la línea de copyright y los enlaces del pie de página. Plegados en **Más ajustes**: el título de la página y la descripción para buscadores, el favicon, los colores del gráfico de historial, los idiomas y la indexación en motores de búsqueda. |
+| **Apariencia** (en la pestaña **HTML, CSS y JavaScript**) | HTML de la cabecera, HTML del pie de página, CSS personalizado y JavaScript personalizado. |
 | **Dominios personalizados** | Tu propio dominio, su registro DNS y su certificado SSL gratuito. |
-| **HTML, CSS y JavaScript** | HTML de la cabecera, HTML del pie de página, CSS personalizado y JavaScript personalizado. |
 
 Tres cosas que parecen de marca están en cambio en **Páginas de estado → tu página → Avanzado → Ajustes** (`{id}/settings`), porque deciden qué muestra la página y no su aspecto: el porcentaje de tiempo de actividad general, qué estados de monitor cuentan contra el tiempo de actividad y la línea «Powered by OneUptime». Las dos primeras son filas de la tarjeta **Lo que muestra tu página de estado** de esa pantalla, y la línea tiene su propia tarjeta, justo debajo, plegada en **Más ajustes**.
 
-Antes, la marca estaba repartida en pantallas separadas: **Marca esencial**, **Cabecera**, **Pie de página**, **Página de vista general** e **Idiomas**. Sus antiguas direcciones (`{id}/header-style`, `{id}/footer-style`, `{id}/overview-page-branding` y `{id}/languages`) abren ahora la página **Marca**, así que los marcadores y enlaces antiguos siguen funcionando.
+Antes, la marca estaba repartida en pantallas separadas: **Marca esencial**, **Cabecera**, **Pie de página**, **Página de vista general** e **Idiomas**. Sus antiguas direcciones (`{id}/header-style`, `{id}/footer-style`, `{id}/overview-page-branding` y `{id}/languages`) abren ahora la página **Apariencia**, así que los marcadores y enlaces antiguos siguen funcionando.
 
-## La página Marca
+## La página Apariencia
 
-**Páginas de estado → tu página → Marca → Marca** (`{id}/branding`). Cada tarjeta se guarda por separado. Tras el logotipo y el tema, las tarjetas siguen tu página de estado de arriba abajo: los enlaces de la cabecera, el texto de introducción de la parte superior de la vista general y después el pie de página. Lo que poca gente cambia está plegado en **Más ajustes**, al final: el título y la descripción para buscadores, el favicon, los colores del gráfico de historial, los idiomas y la indexación en motores de búsqueda.
+**Páginas de estado → tu página → Marca → Apariencia** (en la pestaña **Marca visual**, `{id}/branding`). Cada tarjeta se guarda por separado. Tras el logotipo y el tema, las tarjetas siguen tu página de estado de arriba abajo: los enlaces de la cabecera, el texto de introducción de la parte superior de la vista general y después el pie de página. Lo que poca gente cambia está plegado en **Más ajustes**, al final: el título y la descripción para buscadores, el favicon, los colores del gráfico de historial, los idiomas y la indexación en motores de búsqueda.
 
 ### Logotipo e imagen de portada
 
@@ -145,7 +145,7 @@ Antes eran dos tarjetas propias, **Porcentaje de tiempo de actividad general** y
 
 ## HTML, CSS y JavaScript personalizados
 
-**Páginas de estado → tu página → Marca → HTML, CSS y JavaScript** (`{id}/custom-code`) tiene cuatro tarjetas, cada una editada por separado y guardada en una columna de la página de estado:
+**Páginas de estado → tu página → Marca → Apariencia** (en la pestaña **HTML, CSS y JavaScript**, `{id}/custom-code`) tiene cuatro tarjetas, cada una editada por separado y guardada en una columna de la página de estado:
 
 | Tarjeta | Columna | Qué contiene |
 | ---- | ------ | ------------- |
@@ -159,7 +159,7 @@ Antes eran dos tarjetas propias, **Porcentaje de tiempo de actividad general** y
 
 En OneUptime Cloud, añadir o cambiar cualquiera de ellos requiere el plan **Growth**. Vaciarlos funciona en todos los planes, así que el código personalizado que añadió una prueba siempre se puede quitar.
 
-**No hay selector de color de marca.** Aparte del **Tema**, que hace la página clara u oscura, los únicos ajustes de color integrados en cualquier parte son **Color de barra predeterminado** y las reglas de color de las barras del gráfico de historial, en **Más ajustes** de la página **Marca**. Las fuentes, los colores de fondo, los colores de acento y los retoques de diseño pasan todos por **CSS personalizado**. Si buscabas un campo de «color de marca», esta es la respuesta: no existe, y este cuadro es la forma de hacerlo.
+**No hay selector de color de marca.** Aparte del **Tema**, que hace la página clara u oscura, los únicos ajustes de color integrados en cualquier parte son **Color de barra predeterminado** y las reglas de color de las barras del gráfico de historial, en **Más ajustes** de la página **Apariencia**. Las fuentes, los colores de fondo, los colores de acento y los retoques de diseño pasan todos por **CSS personalizado**. Si buscabas un campo de «color de marca», esta es la respuesta: no existe, y este cuadro es la forma de hacerlo.
 
 **Código personalizado en el tema oscuro.** Tu CSS y tu HTML personalizados se aplican en ambos temas. Mientras la página está oscura, su elemento `<html>` tiene la clase `dark`, así que una regla CSS que empieza por `html.dark` da estilo solo al tema oscuro: `html.dark .my-banner { background: #1e293b; }`. Una regla sin ella se aplica en ambos, así que un color de fondo o de texto que pongas para la página clara se mantiene también en la oscura: revisa tu CSS personalizado en ambos temas. Si la página tiene CSS personalizado o HTML personalizado en la cabecera o en el pie, la tarjeta **Tema** lo indica bajo sus opciones.
 

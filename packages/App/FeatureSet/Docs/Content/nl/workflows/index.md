@@ -169,7 +169,7 @@ Er opent een paneel **Workflow-uitvoering** dat de uitvoering volgt. Open de sta
 Zet **Ingeschakeld** aan bovenaan de **Bouwer**.
 :::
 
-Vanaf nu start elk nieuw incident in het project een uitvoering. Je vindt ze allemaal onder de [Uitvoeringen](/docs/workflows/runs-and-logs) van de workflow.
+Vanaf nu start elk nieuw incident in het project een uitvoering, tenzij het privé is. Je vindt ze allemaal onder de [Uitvoeringen](/docs/workflows/runs-and-logs) van de workflow.
 
 > [!NOTE]
 > Het verzoek gaat vanuit OneUptime de deur uit. In OneUptime Cloud moet de URL bereikbaar zijn vanaf internet. Een zelf gehoste installatie weigert privénetwerkadressen, tenzij een beheerder ze toestaat — zie [Uitgaande netwerktoegang](/docs/workflows/configuration#uitgaande-netwerktoegang).
@@ -178,7 +178,7 @@ Vanaf nu start elk nieuw incident in het project een uitvoering. Je vindt ze all
 
 - **Monitoren** zien het probleem. **Incidenten** en **waarschuwingen** leggen het vast. **Workflows** reageren erop.
 - **Runbooks** zijn responsprocedures die je team doorloopt bij een incident, een waarschuwing of een onderhoudsgebeurtenis: handmatige stappen, goedkeuringen en scripts, met mensen erbij. Workflows draaien zonder toezicht. Gebruik een [runbook](/docs/runbooks/index) als iemand onderweg beslissingen moet nemen, en een workflow als elke stap automatisch gaat.
-- **Werkruimteverbindingen** koppelen een project aan Slack en Microsoft Teams voor incidentkanalen en meldingen. De Slack- en Microsoft Teams-blokken van workflows gebruiken die niet: elk blok post via een eigen incoming-webhook-URL.
+- **Werkruimteverbindingen** koppelen een project aan Slack en Microsoft Teams voor incidentkanalen en meldingen. Ook de Slack- en Microsoft Teams-blokken van workflows posten erdoor als je een verbonden kanaal kiest, en anders via een eigen incoming-webhook-URL.
 
 ## Volgende stappen
 
