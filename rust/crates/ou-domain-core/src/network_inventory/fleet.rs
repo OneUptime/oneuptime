@@ -30,7 +30,7 @@ pub(super) struct HealthCounts {
 }
 
 impl HealthCounts {
-    pub fn add(&mut self, other: Self) {
+    pub(super) fn add(&mut self, other: Self) {
         self.total += other.total;
         self.down += other.down;
         self.degraded += other.degraded;
@@ -66,13 +66,13 @@ impl Bucket {
         })
     }
 
-    pub fn count(&self) -> i64 {
+    pub(super) fn count(&self) -> i64 {
         self.devices.device_count
     }
 
     /// Whether the devices answer: those that take their status from a monitor unless it is the
     /// offline one, any other as its last polls say.
-    pub fn reachability(
+    pub(super) fn reachability(
         &self,
         statuses: &HashMap<String, MonitorStatus>,
         now: DateTime<Utc>,
@@ -89,7 +89,7 @@ impl Bucket {
     }
 
     /// The devices by how they are (`deviceHealthState`).
-    pub fn health(
+    pub(super) fn health(
         &self,
         statuses: &HashMap<String, MonitorStatus>,
         now: DateTime<Utc>,
@@ -173,7 +173,7 @@ pub(super) struct Fleet {
 }
 
 impl Fleet {
-    pub fn total(&self) -> i64 {
+    pub(super) fn total(&self) -> i64 {
         self.buckets.iter().map(Bucket::count).sum()
     }
 }

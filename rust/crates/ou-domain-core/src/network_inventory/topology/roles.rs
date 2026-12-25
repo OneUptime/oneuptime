@@ -497,7 +497,7 @@ const SHAPES: [&str; 8] = [
 pub(super) struct RoleIndex<'a>(HashMap<String, &'a ConfiguredRole>);
 
 impl<'a> RoleIndex<'a> {
-    pub fn of(roles: &'a [ConfiguredRole]) -> Self {
+    pub(super) fn of(roles: &'a [ConfiguredRole]) -> Self {
         let mut index = HashMap::new();
         for role in roles {
             let key = role_key(&role.key);
@@ -510,7 +510,7 @@ impl<'a> RoleIndex<'a> {
 
     /// How a node is drawn: as the role it was given, else as the one it seems to have, when the
     /// project has one of that key (`stampForRoleKey` of `roleKeyForNode`).
-    pub fn stamp(&self, given: Option<&str>, seen: &str) -> RoleStamp {
+    pub(super) fn stamp(&self, given: Option<&str>, seen: &str) -> RoleStamp {
         let given = role_key(given.unwrap_or_default());
         let key = match (given.is_empty(), seen) {
             (false, _) => given,
