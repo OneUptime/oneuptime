@@ -15,6 +15,7 @@ use crate::rule_emptied_limits;
 use crate::stored_boolean::to_stored_boolean;
 use chrono::{DateTime, NaiveDate, NaiveDateTime};
 use ou_schema_ir::{PgColumnDescriptor, PgRelationDescriptor, PgTableDescriptor};
+use ou_wire::with_signed_year;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use uuid::Uuid;
@@ -1177,6 +1178,11 @@ pub(super) fn to_instant_millis(value: &Value) -> Option<i64> {
             if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
                 return Some(dt.timestamp_millis());
             }
+            // A year after 9999, as a row holds it and as JavaScript writes it.
+            let signed = with_signed_year(trimmed);
+            if let Ok(dt) = DateTime::parse_from_str(&signed, "%Y-%m-%dT%H:%M:%S%.f%#z") {
+                return Some(dt.timestamp_millis());
+            }
             // Postgres text timestamps such as "2026-01-02 03:04:05.123+00" or naive ISO UTC.
             let normalized = trimmed.replace(' ', "T");
             if let Ok(dt) = DateTime::parse_from_rfc3339(&normalized) {
@@ -1310,6 +1316,11 @@ mod tests {
             Some(iso)
         );
         assert!(to_instant_millis(&json!("2026-01-02")).is_some());
+        let far = to_instant_millis(&json!("+010000-01-01T04:59:00.000Z")).ok_or("signed")?;
+        assert_eq!(
+            to_instant_millis(&json!("10000-01-01T04:59:00+00:00")),
+            Some(far)
+        );
         assert_eq!(to_instant_millis(&json!(iso)), Some(iso));
         assert_eq!(to_instant_millis(&json!(1234.5)), Some(1234));
         assert_eq!(to_instant_millis(&json!("not-a-date")), None);

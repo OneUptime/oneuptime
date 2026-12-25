@@ -5,7 +5,9 @@
 //! written without complaint that could never be read again. Node had no such limit, and what
 //! it stored may nest deeper still.
 
-use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::de::{
+    DeserializeOwned, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor,
+};
 use serde_json::{Map, Number, Value};
 use std::borrow::Cow;
 use std::fmt;
@@ -31,6 +33,61 @@ pub fn read_stored_json(text: &str) -> Result<Value, serde_json::Error> {
     let value = Levels(STORED_JSON_LEVELS).deserialize(&mut json)?;
     json.end()?;
     Ok(value)
+}
+
+/// A row that a query answered as JSON, as its record reads it, moments after the year 9999
+/// too ([`with_signed_year`]).
+pub fn read_stored_row<T: DeserializeOwned>(mut row: Value) -> Result<T, serde_json::Error> {
+    let read = T::deserialize(&row);
+    if read.is_err() && sign_years(&mut row) {
+        return serde_json::from_value(row);
+    }
+    read
+}
+
+/// What follows the year in a moment.
+const AFTER_THE_YEAR: &[u8] = b"-00-00T00:00:00";
+
+/// `text` with the sign its year needs, where it is a moment after the year 9999 as PostgreSQL
+/// writes one in JSON: `10000-01-01T04:59:00+00:00`. ISO 8601 and JavaScript write such a year
+/// with a sign and six digits, and no reader takes it without the sign.
+pub fn with_signed_year(text: &str) -> Cow<'_, str> {
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    let (year, rest) = text.split_at(digits);
+    let is_moment = rest.len() >= AFTER_THE_YEAR.len()
+        && rest
+            .bytes()
+            .zip(AFTER_THE_YEAR)
+            .all(|(byte, form)| match form {
+                b'0' => byte.is_ascii_digit(),
+                form => byte == *form,
+            });
+    if (5..=6).contains(&digits) && is_moment {
+        Cow::Owned(format!("+{year:0>6}{rest}"))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+/// Gives the moments in `value` the sign their years lack. Whether one of them did.
+fn sign_years(value: &mut Value) -> bool {
+    match value {
+        Value::String(text) => {
+            let signed = match with_signed_year(text) {
+                Cow::Owned(signed) => signed,
+                Cow::Borrowed(_) => return false,
+            };
+            *text = signed;
+            true
+        }
+        Value::Array(items) => items
+            .iter_mut()
+            .fold(false, |any, item| sign_years(item) | any),
+        Value::Object(fields) => fields
+            .values_mut()
+            .fold(false, |any, field| sign_years(field) | any),
+        _ => false,
+    }
 }
 
 /// What stands for a character PostgreSQL cannot store (`UNSTORABLE_CHARACTER_REPLACEMENT`).
@@ -157,9 +214,91 @@ impl<'de> Visitor<'de> for Levels {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde::Deserialize;
     use serde_json::json;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn a_year_after_9999_gets_its_sign() {
+        for (stored, signed) in [
+            ("10000-01-01T04:59:00+00:00", "+010000-01-01T04:59:00+00:00"),
+            (
+                "10000-01-01T04:59:00.123456+00:00",
+                "+010000-01-01T04:59:00.123456+00:00",
+            ),
+            ("10000-01-01T04:59:00", "+010000-01-01T04:59:00"),
+            (
+                "275760-09-13T00:00:00+00:00",
+                "+275760-09-13T00:00:00+00:00",
+            ),
+        ] {
+            assert_eq!(with_signed_year(stored), signed);
+        }
+        for other in [
+            "9999-12-31T23:59:00+00:00",
+            "+010000-01-01T04:59:00.000Z",
+            "10000-01-01",
+            "10000-1-01T04:59:00+00:00",
+            "1000000-01-01T04:59:00+00:00",
+            "10000 reasons to call",
+            "é",
+            "",
+        ] {
+            assert_eq!(with_signed_year(other), other);
+        }
+    }
+
+    /// A moment as its readers take one: a year of more than four digits only with its sign.
+    #[derive(Debug, PartialEq, Deserialize)]
+    #[serde(try_from = "String")]
+    struct Moment(String);
+
+    impl TryFrom<String> for Moment {
+        type Error = String;
+
+        fn try_from(text: String) -> Result<Self, String> {
+            if text.starts_with('+') || text.find('-') == Some(4) {
+                Ok(Self(text))
+            } else {
+                Err(format!("no moment: {text}"))
+            }
+        }
+    }
+
+    #[derive(Debug, PartialEq, Deserialize)]
+    struct Row {
+        name: String,
+        ends: Vec<Moment>,
+    }
+
+    #[test]
+    fn a_row_is_read_with_its_moments_after_the_year_9999() -> TestResult {
+        let far = "10000-01-01T04:59:00+00:00";
+        let near = "2026-12-24T16:00:00+00:00";
+        let read: Row = read_stored_row(json!({"name": "Holidays", "ends": [near, far]}))?;
+        assert_eq!(
+            read,
+            Row {
+                name: "Holidays".to_string(),
+                ends: vec![
+                    Moment(near.to_string()),
+                    Moment("+010000-01-01T04:59:00+00:00".to_string()),
+                ],
+            }
+        );
+        // What can be read as it is keeps its texts as they are.
+        let read: Row = read_stored_row(json!({"name": far, "ends": [near]}))?;
+        assert_eq!(read.name, far);
+        for unreadable in [
+            json!({"name": "Holidays", "ends": ["infinity"]}),
+            json!({"ends": [far]}),
+            json!(null),
+        ] {
+            assert!(read_stored_row::<Row>(unreadable).is_err());
+        }
+        Ok(())
+    }
 
     /// `inner` inside `levels` objects, as text.
     fn nested(levels: usize, inner: &str) -> String {

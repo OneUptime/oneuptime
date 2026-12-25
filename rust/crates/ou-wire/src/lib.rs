@@ -29,7 +29,10 @@ pub use sanitize::{
     copy_safe_json_value, flatten_object, is_unsafe_path_segment, nest_json,
     sanitize_wire_object_keys, UNSAFE_PATH_SEGMENTS,
 };
-pub use stored_json::{read_stored_json, storable_json, storable_text, STORED_JSON_LEVELS};
+pub use stored_json::{
+    read_stored_json, read_stored_row, storable_json, storable_text, with_signed_year,
+    STORED_JSON_LEVELS,
+};
 
 #[cfg(test)]
 mod tests {

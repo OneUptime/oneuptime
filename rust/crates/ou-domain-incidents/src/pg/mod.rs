@@ -23,6 +23,7 @@ pub(crate) use oncall::{
 pub use twilio::{has_project_default_twilio_account, PgTwilioAccounts, ServerTwilioEnvironment};
 
 use crate::state::DomainError;
+use ou_wire::read_stored_row;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use uuid::Uuid;
@@ -88,12 +89,28 @@ fn undecodable(err: serde_json::Error) -> DomainError {
 
 /// A row, read as JSON by its query, as its record.
 fn decode<T: DeserializeOwned>(value: Value) -> Result<T, DomainError> {
-    serde_json::from_value(value).map_err(undecodable)
+    read_stored_row(value).map_err(undecodable)
 }
 
 /// Each row, read as JSON by its query, as its record.
 fn decode_all<T: DeserializeOwned>(values: Vec<Value>) -> Result<Vec<T>, DomainError> {
     values.into_iter().map(decode).collect()
+}
+
+/// The rows that can be read, as their records. One that cannot is left out, and the log says
+/// which: it must not keep the others from being read.
+fn decode_readable<T: DeserializeOwned>(values: Vec<Value>, what: &str) -> Vec<T> {
+    let mut read = Vec::with_capacity(values.len());
+    for value in values {
+        let id = value.get("id").and_then(Value::as_str).map(str::to_string);
+        match read_stored_row(value) {
+            Ok(record) => read.push(record),
+            Err(err) => {
+                tracing::error!(what, id, error = %err, "A record cannot be read, and is left out.");
+            }
+        }
+    }
+    read
 }
 
 /// A record id as Node keeps it, a UUID; none for one that is not, which no row has.

@@ -10,11 +10,12 @@
 //! `_id`, plain text/slug/enum/boolean/number/JSON columns, and `null` values
 //! remain bare JSON values.
 
-use chrono::{DateTime, SecondsFormat};
+use chrono::{DateTime, Datelike as _, SecondsFormat, Utc};
 use ou_db_pg::PgRow;
 use ou_schema_ir::{
     answer_envelope, find_pg_table, AnswerEnvelope, EnvelopeValue, PgTableDescriptor,
 };
+use ou_wire::with_signed_year;
 use serde_json::{json, Map, Value};
 
 /// Maximum recursion depth when encoding nested `Entity` / `EntityArray`
@@ -97,13 +98,25 @@ fn is_already_typed_envelope(value: &Value) -> bool {
     value.as_object().is_some_and(map_is_already_typed_envelope)
 }
 
+/// A moment after the year 9999, which has a sign.
+const SIGNED_YEAR: &str = "%Y-%m-%dT%H:%M:%S%.f%#z";
+
+/// `at` as JavaScript's `toISOString` writes it: a year after 9999 with a sign and six digits.
+fn iso(at: DateTime<Utc>) -> String {
+    match at.year() {
+        year @ 10_000.. => format!("+{year:06}{}", at.format("-%m-%dT%H:%M:%S%.3fZ")),
+        _ => at.to_rfc3339_opts(SecondsFormat::Millis, true),
+    }
+}
+
 /// `value` in `envelope`. A value of another type than the envelope holds stays as it is.
 fn wrap_scalar(envelope: AnswerEnvelope, value: Value) -> Value {
     let value = match (envelope.value, value) {
         (EnvelopeValue::Text | EnvelopeValue::Decimal, text @ Value::String(_)) => text,
         (EnvelopeValue::DateTime, Value::String(text)) => Value::String(
             DateTime::parse_from_rfc3339(&text)
-                .map(|dt| dt.to_utc().to_rfc3339_opts(SecondsFormat::Millis, true))
+                .or_else(|_| DateTime::parse_from_str(&with_signed_year(&text), SIGNED_YEAR))
+                .map(|dt| iso(dt.to_utc()))
                 .unwrap_or(text),
         ),
         (EnvelopeValue::Number, number @ Value::Number(_)) => number,
@@ -123,6 +136,26 @@ mod tests {
 
     fn row_of(val: Value) -> PgRow {
         val.as_object().cloned().unwrap_or_default()
+    }
+
+    #[test]
+    fn a_moment_after_the_year_9999_is_one_that_javascript_reads() {
+        let Some(overrides) = find_pg_table("OnCallDutyPolicyUserOverride") else {
+            return;
+        };
+        for (stored, wire) in [
+            ("10000-01-01T04:59:00+00:00", "+010000-01-01T04:59:00.000Z"),
+            (
+                "10000-01-01T04:59:00.5+01:00",
+                "+010000-01-01T03:59:00.500Z",
+            ),
+            ("9999-12-31T23:59:00+00:00", "9999-12-31T23:59:00.000Z"),
+            ("infinity", "infinity"),
+        ] {
+            let encoded = encode_row_for_wire(overrides, row_of(json!({ "endsAt": stored })));
+            let expected = json!({ "_type": "DateTime", "value": wire });
+            assert_eq!(encoded["endsAt"], expected);
+        }
     }
 
     #[test]
