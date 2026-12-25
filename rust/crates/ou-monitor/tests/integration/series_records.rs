@@ -26,7 +26,7 @@ pub(super) const KINDS: [RecordKind; 2] = [RecordKind::Incident, RecordKind::Ale
 pub(super) struct Fleet {
     pool: PgPool,
     pub(super) monitor_id: Uuid,
-    stand_ins: Arc<StandIns>,
+    pub(super) stand_ins: Arc<StandIns>,
     statuses: Arc<Statuses>,
     pub(super) evaluator: PgMonitorEvaluator,
 }
@@ -151,7 +151,7 @@ impl Fleet {
     }
 
     /// Why the last record of `kind` to resolve did.
-    fn last_resolved_because(&self, kind: RecordKind) -> Option<String> {
+    pub(super) fn last_resolved_because(&self, kind: RecordKind) -> Option<String> {
         let timelines = self.stand_ins.handed(kind.timeline_table());
         let why = timelines.last()?.data.get("rootCause")?;
         why.as_str().map(str::to_string)
@@ -159,7 +159,7 @@ impl Fleet {
 }
 
 /// How many records an evaluation opened and resolved: incidents, then alerts.
-fn opened_and_resolved(evaluation: &Evaluation) -> [(usize, usize); 2] {
+pub(super) fn opened_and_resolved(evaluation: &Evaluation) -> [(usize, usize); 2] {
     [
         (
             evaluation.incidents_opened.len(),
