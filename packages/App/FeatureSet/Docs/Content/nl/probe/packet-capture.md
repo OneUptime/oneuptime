@@ -193,10 +193,10 @@ Een filter dat u zelf schrijft, is één regel van hoogstens 500 tekens, gemaakt
 
 | Machtiging | Laat iemand | Wie heeft het standaard |
 | --- | --- | --- |
-| **Start Packet Capture** | Captures starten en stoppen | Projecteigenaar, Projectbeheerder |
-| **Download Packet Capture** | Capturebestanden downloaden | Projecteigenaar, Projectbeheerder |
-| **Delete Packet Capture** | Captures en hun bestanden verwijderen | Projecteigenaar, Projectbeheerder |
-| **Read Packet Capture** | Captures zien: wanneer ze draaiden, op welke sonde en met welk filter | Projecteigenaar, Projectbeheerder, Projectlid, Kijker |
+| **Start Packet Capture** | Captures starten en stoppen | Projecteigenaar, Projectbeheerder, Netwerkbeheerder |
+| **Download Packet Capture** | Capturebestanden downloaden | Projecteigenaar, Projectbeheerder, Netwerkbeheerder |
+| **Delete Packet Capture** | Captures en hun bestanden verwijderen | Projecteigenaar, Projectbeheerder, Netwerkbeheerder |
+| **Read Packet Capture** | Captures zien: wanneer ze draaiden, op welke sonde en met welk filter | Projecteigenaar, Projectbeheerder, Projectlid, Kijker, Netwerkbeheerder, Netwerklid, Netwerkkijker |
 
 Om een team **Start Packet Capture** of **Download Packet Capture** te geven, opent u het onder **Instellingen → Teams** en voegt u de machtiging toe op de pagina **Machtigingen**. Zie [Machtigingen](/docs/permissions/index).
 

@@ -230,7 +230,7 @@ At slå den til åbner **ikke** loopback, link-local eller cloud-metadata-endpoi
 > [!WARNING]
 > Lad den være slået fra på sonder, du driver på vegne af andre.
 
-Bag en udgående proxy (`HTTPS_PROXY_URL`, `HTTP_PROXY_URL`) sender en sonde sine monitorers HTTP-anmodninger gennem den, bortset fra de værter, dens `NO_PROXY` nævner, og en proxy uden for dit netværk kan som regel ikke nå en privat adresse. Angiv de værter i sondens `NO_PROXY`, som du angiver dem for serveren: ved navn, ved et suffiks som `.corp.example` eller ved et adresseområde som `10.0.0.0/8`. Et område matcher en monitor, hvis URL indeholder en adresse i det, ikke et værtsnavn, der slås op til en adresse i det. Alle monitorer på sonden læser listen på samme måde: se [Forbind gennem en proxy](/docs/probe/custom-probe#forbind-gennem-en-proxy).
+Bag en udgående proxy (`HTTPS_PROXY_URL`, `HTTP_PROXY_URL`) sender en sonde sine monitorers HTTP-anmodninger gennem den, bortset fra de værter, dens `NO_PROXY` nævner, og en proxy uden for dit netværk kan som regel ikke nå en privat adresse. Angiv de værter i sondens `NO_PROXY`, som du angiver dem for serveren: ved navn, ved et suffiks som `.corp.example` eller ved et adresseområde som `10.0.0.0/8`. Et område matcher en monitor, hvis URL indeholder en adresse i det, ikke et værtsnavn, der slås op til en adresse i det. Alle monitorer på sonden læser listen på samme måde: se [Forbind gennem en proxy](/docs/probe/custom-probe#forbind-gennem-en-proxy). Custom Code-monitorers anmodninger sendes direkte, uden om proxyen.
 
 ## Bekræft, at det virker
 

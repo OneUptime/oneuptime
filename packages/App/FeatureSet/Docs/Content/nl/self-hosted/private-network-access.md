@@ -230,7 +230,7 @@ Aanzetten opent loopback, link-local en het cloudmetadata-eindpunt **niet**. Die
 > [!WARNING]
 > Laat hem uit op sondes die u namens andere mensen beheert.
 
-Achter een uitgaande proxy (`HTTPS_PROXY_URL`, `HTTP_PROXY_URL`) stuurt een sonde de HTTP-verzoeken van haar monitoren via die proxy, behalve naar de hosts die haar `NO_PROXY` noemt, en een proxy buiten uw netwerk kan een privéadres meestal niet bereiken. Zet die hosts in de `NO_PROXY` van de sonde zoals u ze voor de server opsomt: op naam, met een achtervoegsel zoals `.corp.example` of met een adresbereik zoals `10.0.0.0/8`. Een bereik geldt voor een monitor waarvan de URL een adres in dat bereik bevat, niet voor een hostnaam die naar zo'n adres verwijst. Elke monitor op de sonde leest de lijst op dezelfde manier: zie [Verbinden via een proxy](/docs/probe/custom-probe#verbinden-via-een-proxy).
+Achter een uitgaande proxy (`HTTPS_PROXY_URL`, `HTTP_PROXY_URL`) stuurt een sonde de HTTP-verzoeken van haar monitoren via die proxy, behalve naar de hosts die haar `NO_PROXY` noemt, en een proxy buiten uw netwerk kan een privéadres meestal niet bereiken. Zet die hosts in de `NO_PROXY` van de sonde zoals u ze voor de server opsomt: op naam, met een achtervoegsel zoals `.corp.example` of met een adresbereik zoals `10.0.0.0/8`. Een bereik geldt voor een monitor waarvan de URL een adres in dat bereik bevat, niet voor een hostnaam die naar zo'n adres verwijst. Elke monitor op de sonde leest de lijst op dezelfde manier: zie [Verbinden via een proxy](/docs/probe/custom-probe#verbinden-via-een-proxy). De verzoeken van Custom Code-monitors gaan rechtstreeks, zonder de proxy.
 
 ## Controleren of het werkt
 
