@@ -43,10 +43,9 @@ use ou_db_pg::{
     PgServiceConfig, SqlxPgExecutor, UpdateBy,
 };
 use ou_ee::billing::{
-    build_pg_billing_router, calculate_telemetry_usage_cost_usd, evaluate_telemetry_spend_alert,
-    BillingMailer, BillingService, EnterpriseBillingProvider, NotificationRechargeRequest,
-    PgBillingApiState, PgBillingStore, PgNotificationRechargeService, PgPayAsYouGoService,
-    StripeBillingProvider, StripeWebhookEvent, TelemetrySpendRow,
+    build_pg_billing_router, BillingMailer, BillingService, EnterpriseBillingProvider,
+    NotificationRechargeRequest, PgBillingApiState, PgBillingStore, PgNotificationRechargeService,
+    PgPayAsYouGoService, StripeBillingProvider, StripeWebhookEvent,
 };
 use ou_ee::billing_hooks::{
     register_billing_model_hooks, BillingHookRuntime, BillingHookRuntimeCell, ProjectBillingHooks,
@@ -67,6 +66,7 @@ use ou_ee::pg_scim::PROJECT_SCIM_TABLE;
 use ou_ee::scim::{
     build_pg_scim_identity_router, hash_scim_bearer_token, PgScimApiState, PgScimStore,
 };
+use ou_telemetry_jobs::telemetry_usage::staging::{start_of_day, usage_day_string};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
@@ -124,6 +124,25 @@ impl BillingMailer for RecordingMailer {
         });
         Ok(())
     }
+}
+
+/// Stages logs of today that cost `usd` and were never charged, as the daily report writes a day's.
+async fn owe_for_logs(pool: &sqlx::PgPool, project: Uuid, usd: f64) -> Result<(), sqlx::Error> {
+    let today = Utc::now().date_naive();
+    sqlx::query(
+        r#"INSERT INTO "TelemetryUsageBilling"
+           (_id, version, "projectId", day, "productType", "dataIngestedInGB", "totalCostInUSD",
+            "isReportedToBillingProvider", "primaryEntityId", "createdAt")
+           VALUES ($1, 1, $2, $3, 'Logs', $4::float8 * 10, $4::float8, false, $1, $5)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(usage_day_string(today))
+    .bind(usd)
+    .bind(start_of_day(today))
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 fn test_plans() -> SubscriptionPlans {
@@ -632,38 +651,8 @@ async fn wave3f_pg_billing_jobs_hooks_and_reseller_routes() -> TestResult {
     }
     assert_eq!(store.count_active_monitors(proj).await?, 2);
 
-    // 2. Telemetry cost calculation, staging, spend alert evaluation & metered reporting (#14484 #1)
-    assert!((calculate_telemetry_usage_cost_usd(10.0, 15, true) - 1.0).abs() < 1e-6);
-    assert!(
-        (calculate_telemetry_usage_cost_usd(10.0, 3, true) - (10.0 * 0.10 * (7.0 / 15.0))).abs()
-            < 1e-6
-    );
-    assert_eq!(calculate_telemetry_usage_cost_usd(10.0, 15, false), 0.0);
-
-    let today_utc = now.format("%Y-%m-%d").to_string();
-    let eval_high = evaluate_telemetry_spend_alert(
-        &[TelemetrySpendRow {
-            utc_day: today_utc.clone(),
-            product_type: "Logs".into(),
-            total_cost_in_usd: 75.0,
-        }],
-        now,
-    );
-    assert_eq!(eval_high.milestone_usd, Some(50.0));
-
-    let entity_id = Uuid::new_v4();
-    store
-        .stage_telemetry_usage_row(
-            proj,
-            entity_id,
-            Some("Service"),
-            &today_utc,
-            ProductType::Logs,
-            15,
-            600.0,
-            true,
-        )
-        .await?;
+    // 2. Metered reporting, with an alert (#14484 #1)
+    owe_for_logs(&pool, proj, 60.0).await?;
     let logs_price = billing_service.metered_plan(ProductType::Logs).price_id;
     let mon_price = billing_service
         .metered_plan(ProductType::ActiveMonitoring)
@@ -2279,79 +2268,6 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
     // =========================================================================
     // 3. pg_billing.rs edge branches (isolation, spend alerts/spikes/dedup, repair, plan change, trial, downgrade ApiKey, Slack, AI recharge, reseller actions)
     // =========================================================================
-    // 3a. evaluate_telemetry_spend_alert: negative/NaN, prior month, multi-signal, 3x spike across 4 baseline days
-    let d0 = (now - ChronoDuration::days(4))
-        .format("%Y-%m-%d")
-        .to_string();
-    let d1 = (now - ChronoDuration::days(3))
-        .format("%Y-%m-%d")
-        .to_string();
-    let d2 = (now - ChronoDuration::days(2))
-        .format("%Y-%m-%d")
-        .to_string();
-    let d3 = (now - ChronoDuration::days(1))
-        .format("%Y-%m-%d")
-        .to_string();
-    let d_today = now.format("%Y-%m-%d").to_string();
-    let prior_month = (now - ChronoDuration::days(45))
-        .format("%Y-%m-%d")
-        .to_string();
-    let spike_eval = evaluate_telemetry_spend_alert(
-        &[
-            TelemetrySpendRow {
-                utc_day: d0.clone(),
-                product_type: "Logs".into(),
-                total_cost_in_usd: -1.0,
-            },
-            TelemetrySpendRow {
-                utc_day: prior_month,
-                product_type: "Logs".into(),
-                total_cost_in_usd: 10.0,
-            },
-            TelemetrySpendRow {
-                utc_day: d0.clone(),
-                product_type: "Logs".into(),
-                total_cost_in_usd: 15.0,
-            },
-            TelemetrySpendRow {
-                utc_day: d1.clone(),
-                product_type: "Metrics".into(),
-                total_cost_in_usd: 15.0,
-            },
-            TelemetrySpendRow {
-                utc_day: d2.clone(),
-                product_type: "Logs".into(),
-                total_cost_in_usd: 15.0,
-            },
-            TelemetrySpendRow {
-                utc_day: d3.clone(),
-                product_type: "Traces".into(),
-                total_cost_in_usd: 15.0,
-            },
-            TelemetrySpendRow {
-                utc_day: d_today.clone(),
-                product_type: "Logs".into(),
-                total_cost_in_usd: 120.0,
-            },
-        ],
-        now,
-    );
-    assert!(spike_eval.spike.is_some());
-    assert_eq!(spike_eval.top_signal.as_deref(), Some("Logs"));
-
-    // 3b. send_telemetry_spend_alerts_for_project: missing project, financeAccountingEmail, spike + milestone + dedup cache hit
-    assert_eq!(
-        store
-            .send_telemetry_spend_alerts_for_project(
-                Uuid::new_v4(),
-                mailer.as_ref(),
-                Some(cache.as_ref()),
-                "https://oneuptime.test",
-                now
-            )
-            .await?,
-        0
-    );
     let sp_proj = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "Project" (_id, version, name, slug, "planName", "paymentProviderPlanId",
@@ -2376,50 +2292,6 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
         .bind(Uuid::new_v4()).bind(sp_proj).bind(sp_owners).execute(&pool).await?;
     sqlx::query(r#"INSERT INTO "TeamMember" (_id, version, "projectId", "teamId", "userId", "hasAcceptedInvitation") VALUES ($1, 1, $2, $3, $4, true)"#)
         .bind(Uuid::new_v4()).bind(sp_proj).bind(sp_owners).bind(u_ok).execute(&pool).await?;
-    for (day, gb) in [
-        (&d0, 150.0),
-        (&d1, 150.0),
-        (&d2, 150.0),
-        (&d3, 150.0),
-        (&d_today, 1200.0),
-    ] {
-        store
-            .stage_telemetry_usage_row(
-                sp_proj,
-                Uuid::new_v4(),
-                None,
-                day,
-                ProductType::Logs,
-                15,
-                gb,
-                true,
-            )
-            .await?;
-    }
-    let first_sent = store
-        .send_telemetry_spend_alerts_for_project(
-            sp_proj,
-            mailer.as_ref(),
-            Some(cache.as_ref()),
-            "https://oneuptime.test",
-            now,
-        )
-        .await?;
-    assert!(first_sent >= 2);
-    // Second call hits Valkey dedup cache!
-    assert_eq!(
-        store
-            .send_telemetry_spend_alerts_for_project(
-                sp_proj,
-                mailer.as_ref(),
-                Some(cache.as_ref()),
-                "https://oneuptime.test",
-                now
-            )
-            .await?,
-        0
-    );
-    // Spike-only project (<$50 MTD so milestone_usd == None) with cache == None!
     let sp_nomile = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "Project" (_id, version, name, slug, "planName", "paymentProviderPlanId",
@@ -2437,33 +2309,6 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
         .bind(Uuid::new_v4()).bind(sp_nomile).bind(nm_owners).execute(&pool).await?;
     sqlx::query(r#"INSERT INTO "TeamMember" (_id, version, "projectId", "teamId", "userId", "hasAcceptedInvitation") VALUES ($1, 1, $2, $3, $4, true)"#)
         .bind(Uuid::new_v4()).bind(sp_nomile).bind(nm_owners).bind(u_ok).execute(&pool).await?;
-    for (day, gb) in [(&d1, 20.0), (&d2, 20.0), (&d3, 20.0), (&d_today, 300.0)] {
-        store
-            .stage_telemetry_usage_row(
-                sp_nomile,
-                Uuid::new_v4(),
-                None,
-                day,
-                ProductType::Logs,
-                15,
-                gb,
-                true,
-            )
-            .await?;
-    }
-    assert_eq!(
-        store
-            .send_telemetry_spend_alerts_for_project(
-                sp_nomile,
-                mailer.as_ref(),
-                None,
-                "https://oneuptime.test",
-                now
-            )
-            .await?,
-        1
-    );
-
     // 3c. refresh_subscription_status_with_plans: unknown plan_id skipped, NULL plan_id skipped, stored_seats=None + reactiveSubscription fails!
     mock.on("GET /subscriptions/sub_nomile", vec![
         reply(200, json!({ "id": "sub_nomile", "customer": "cus_nomile", "status": "canceled", "items": { "data": [] } })),
@@ -2586,25 +2431,8 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
         .reconcile_drifted_seats(Some(stripe_prov.as_ref()), &plans, &semaphore)
         .await?;
 
-    // 3f. report_telemetry_metered_plan_with_alerts: pre-cutoff waiver, claimed.is_empty() trigger, provider error isolation
-    // First test pre-cutoff waiver + Stripe error isolation on sp_proj
-    sqlx::query(r#"UPDATE "TelemetryUsageBilling" SET "createdAt" = $2 WHERE "projectId" = $1"#)
-        .bind(sp_proj)
-        .bind(now - ChronoDuration::hours(2))
-        .execute(&pool)
-        .await?;
-    store
-        .stage_telemetry_usage_row(
-            sp_proj,
-            Uuid::new_v4(),
-            None,
-            &d_today,
-            ProductType::Logs,
-            15,
-            200.0,
-            true,
-        )
-        .await?;
+    // 3f. report_telemetry_metered_plan_with_alerts: claimed.is_empty() trigger, provider error isolation
+    owe_for_logs(&pool, sp_proj, 20.0).await?;
     mock.on(
         "GET /payment_methods",
         vec![

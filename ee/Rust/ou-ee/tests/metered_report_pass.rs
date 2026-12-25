@@ -14,7 +14,8 @@ use axum::extract::{Form, Path, State};
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::routing::{get, post};
 use axum::Router;
-use chrono::{DateTime, Duration, NaiveTime, Utc};
+use chrono::{DateTime, Datelike, Duration, NaiveTime, TimeZone, Utc};
+use futures::future::try_join_all;
 use ou_billing::{
     BillingProvider, BillingService, BillingSettings, ProductType, SubscriptionPlans,
 };
@@ -26,7 +27,9 @@ use ou_ee::pg_billing::{
     MeteredReportPassState, MeteredReportTuning, PgBillingStore, PgPayAsYouGoService,
     METERED_REPORT_PASS_KEY,
 };
-use ou_telemetry_jobs::telemetry_usage::staging::usage_day_string;
+use ou_notifications::email_templates::render_email_template;
+use ou_telemetry_jobs::telemetry_usage::billed::UsageProduct;
+use ou_telemetry_jobs::telemetry_usage::staging::{start_of_day, usage_day_string};
 use ou_workers::execution::{DeadlineReason, JobDeadline};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -249,21 +252,38 @@ fn usage_of(customer: &str, quantities: &[(ProductType, u64)]) -> Vec<(String, S
         .collect()
 }
 
-/// Keeps the subject of every email it is given.
+/// Keeps whom every email went to, its subject, and the page of the last one. It takes none for
+/// `full@pass.test`.
 #[derive(Debug, Default)]
-struct Mailbox(Mutex<Vec<String>>);
+struct Mailbox {
+    emails: Mutex<Vec<(String, String)>>,
+    last_page: Mutex<String>,
+}
+
+impl Mailbox {
+    /// The emails since this was last asked, oldest first.
+    fn take(&self) -> Vec<(String, String)> {
+        std::mem::take(&mut *self.emails.lock())
+    }
+}
 
 #[async_trait]
 impl BillingMailer for Mailbox {
     async fn send_template(
         &self,
-        _recipient: &str,
+        recipient: &str,
         subject: &str,
-        _template: &str,
-        _vars: Map<String, Value>,
+        template: &str,
+        vars: Map<String, Value>,
         _project_id: Option<Uuid>,
     ) -> Result<(), String> {
-        self.0.lock().push(subject.to_string());
+        if recipient == "full@pass.test" {
+            return Err("the mailbox is full".to_string());
+        }
+        let page = render_email_template(template, &Value::Object(vars));
+        *self.last_page.lock() = page.map_err(|err| err.to_string())?;
+        let email = (recipient.to_string(), subject.to_string());
+        self.emails.lock().push(email);
         Ok(())
     }
 }
@@ -1470,10 +1490,11 @@ async fn a_project_whose_payment_setup_cannot_be_read_waits_for_the_next_pass() 
     Ok(())
 }
 
-/// Has `project` pay $75 for its telemetry this month, and names who its bills go to.
+/// Has `project` pay $75 for its telemetry of the day before `now`, and names who its bills go to.
 async fn spend_much(pool: &PgPool, project: Uuid, now: DateTime<Utc>) -> Result<(), sqlx::Error> {
     let bills_to = r#""financeAccountingEmail" = 'bills@pass.test'"#;
     set(pool, project, bills_to).await?;
+    let yesterday = now.date_naive() - Duration::days(1);
     sqlx::query(
         r#"INSERT INTO "TelemetryUsageBilling"
            (_id, version, "projectId", day, "productType", "dataIngestedInGB",
@@ -1482,15 +1503,33 @@ async fn spend_much(pool: &PgPool, project: Uuid, now: DateTime<Utc>) -> Result<
     )
     .bind(Uuid::new_v4())
     .bind(project)
-    .bind(now.format("%Y-%m-%d").to_string())
-    .bind(yesterday_at_noon())
+    .bind(usage_day_string(yesterday))
+    .bind(start_of_day(yesterday))
     .execute(pool)
     .await?;
     Ok(())
 }
 
+/// The note, under Node's name, of the alert that `project` passed $50 by what it spent on the day
+/// before `now`.
+fn milestone_note(project: Uuid, now: DateTime<Utc>) -> String {
+    let month = (now - Duration::days(1)).format("%Y-%m");
+    format!("Billing.TelemetrySpendAlert-milestone:{project}:{month}:50")
+}
+
+/// The email that a project called `name` passed $50 by what it spent on the day before `now`, to
+/// the address `spend_much` names.
+fn passed_fifty(name: &str, now: DateTime<Utc>) -> Vec<(String, String)> {
+    let month = match (now - Duration::days(1)).month() == now.month() {
+        true => "this month",
+        false => "last month",
+    };
+    let subject = format!("[Telemetry Spend Alert] {name} crossed $50 {month}");
+    vec![("bills@pass.test".to_string(), subject)]
+}
+
 /// Who is told that a project's telemetry costs much is read once the project is reported. When
-/// that fails nobody is told, and its report stands.
+/// that fails nobody is told, its report stands, and it is not noted that they were.
 #[tokio::test]
 async fn an_alert_with_nobody_to_send_it_to_undoes_no_report() -> TestResult {
     ou_testkit::trace_everything();
@@ -1507,7 +1546,9 @@ async fn an_alert_with_nobody_to_send_it_to_undoes_no_report() -> TestResult {
     assert_eq!(server.run(now).await?, 1);
     assert!(claim(&pool, logs).await?.0);
     assert!(server.pass().await?.completed_at.is_some());
-    assert!(server.mailer.0.lock().is_empty());
+    assert!(server.mailer.take().is_empty());
+    let note = server.cache.get(&milestone_note(project, now)).await?;
+    assert_eq!(note, None);
     Ok(())
 }
 
@@ -1525,16 +1566,315 @@ async fn nobody_is_alerted_to_usage_that_was_not_reported() -> TestResult {
     }
     for (clickhouse, alerts) in [
         (Some(nowhere), Vec::new()),
-        (
-            None,
-            vec!["[cus_paying] Telemetry spend reached $50 this month".to_string()],
-        ),
+        (None, passed_fifty("cus_paying", now)),
     ] {
         let server = Server::new(&pool, clickhouse).await?;
         server.meter("cus_paying")?;
         server.run(now).await?;
         assert!(server.asked_about("cus_paying") && server.asked_about("cus_no_card"));
-        assert_eq!(*server.mailer.0.lock(), alerts);
+        assert_eq!(server.mailer.take(), alerts);
+    }
+    Ok(())
+}
+
+/// Nine in the morning of a day of December 2026, after whose 31st comes the 1st of January: what
+/// a project spends in a month is told by the month, so what these tests see does not depend on
+/// today.
+fn december(day: u32) -> DateTime<Utc> {
+    let first = Utc.with_ymd_and_hms(2026, 12, 1, 9, 0, 0);
+    first.single().unwrap_or_default() + Duration::days(i64::from(day) - 1)
+}
+
+/// A project that spends on session replays, which cost most: `cus_spender`, with an owner.
+struct Spender {
+    server: Server,
+    clickhouse: ClickHouseClient,
+    project: Uuid,
+}
+
+impl Spender {
+    async fn new(pool: &PgPool, clickhouse: ClickHouseClient) -> Result<Self, AnyError> {
+        let server = Server::new(pool, Some(clickhouse.clone())).await?;
+        let project = insert_project(pool, "cus_spender", "price_growth_m").await?;
+        let columns = r#""meteredBillingStartsAt" = '2026-11-01',
+            "financeAccountingEmail" = 'full@pass.test, bills@pass.test, OWNER@pass.test'"#;
+        set(pool, project, columns).await?;
+        let owners = format!(
+            r#"INSERT INTO "User" (_id, version, email, slug)
+               VALUES ('{project}', 1, 'Owner@pass.test', 'owner');
+               INSERT INTO "Team" (_id, version, "projectId", name, slug)
+               VALUES ('{project}', 1, '{project}', 'Owners', 'owners');
+               INSERT INTO "TeamPermission" (_id, version, "projectId", "teamId", permission)
+               VALUES ('{project}', 1, '{project}', '{project}', 'ProjectOwner');
+               INSERT INTO "TeamMember"
+                   (_id, version, "projectId", "teamId", "userId", "hasAcceptedInvitation")
+               VALUES ('{project}', 1, '{project}', '{project}', '{project}', true)"#
+        );
+        execute(pool, owners).await?;
+        Ok(Self {
+            server,
+            clickhouse,
+            project,
+        })
+    }
+
+    /// Has its visitors' replays of a day of December cost `usd`.
+    async fn spend(&self, day: u32, usd: f64) -> TestResult {
+        // A gigabyte of them, kept for the seven days nobody chose otherwise.
+        let gigabyte_usd = UsageProduct::SessionReplay.cost_in_usd(1.0, 7);
+        let bytes = usd / gigabyte_usd * 1024.0 * 1024.0 * 1024.0;
+        let replay = json!({
+            "projectId": self.project.to_string(),
+            "rumApplicationId": self.project.to_string(),
+            "primaryEntityId": self.project.to_string(),
+            "primaryEntityType": "RealUserMonitor",
+            "sessionId": format!("session-{day}"),
+            "startTime": december(day).format("%Y-%m-%d %H:%M:%S%.9f").to_string(),
+            "version": 1,
+            "isFinalized": true,
+            "payloadBytes": bytes.ceil() as u64,
+            "retentionDate": "2099-01-01 00:00:00",
+        });
+        self.clickhouse
+            .insert_json_each_row_bytes("RumSessionV1", format!("{replay}\n").as_bytes())
+            .await?;
+        Ok(())
+    }
+
+    /// The subjects its people are emailed by the report of a morning, counted as `december`
+    /// does: each to the owner, and to whom its bills go.
+    async fn told_on(&self, morning: u32) -> Result<Vec<String>, AnyError> {
+        self.server.meter("cus_spender")?;
+        self.server.run(december(morning)).await?;
+        let emails = self.server.mailer.take();
+        let subjects_of = |address: &str| -> Vec<String> {
+            let to_them = emails.iter().filter(|(to, _)| to == address);
+            to_them.map(|(_, subject)| subject.clone()).collect()
+        };
+        let subjects = subjects_of("owner@pass.test");
+        assert_eq!(subjects_of("bills@pass.test"), subjects);
+        assert_eq!(emails.len(), 2 * subjects.len(), "{emails:?}");
+        Ok(subjects)
+    }
+}
+
+/// The people of a project are told once a month of each amount its telemetry passes (#17387), as
+/// the daily report stored what it costs: its owners, and whom its bills go to.
+#[tokio::test]
+async fn a_projects_people_are_told_of_each_amount_once() -> TestResult {
+    ou_testkit::trace_everything();
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, clickhouse) = ou_testkit::or_skip!(clickhouse().await?);
+    let spender = Spender::new(&pool, clickhouse).await?;
+    let passed = |usd: &str| {
+        vec![format!(
+            "[Telemetry Spend Alert] cus_spender crossed ${usd} this month"
+        )]
+    };
+    spender.spend(8, 30.0).await?;
+    assert!(spender.told_on(9).await?.is_empty());
+    spender.spend(9, 30.0).await?;
+    assert_eq!(spender.told_on(10).await?, passed("50"));
+    assert!(spender.told_on(11).await?.is_empty());
+    spender.spend(11, 150.0).await?;
+    assert_eq!(spender.told_on(12).await?, passed("200"));
+    assert!(spender.told_on(13).await?.is_empty());
+    Ok(())
+}
+
+/// They are told of a day that costs more than three times what the week before it did on average,
+/// once. A day that passes an amount as well is told as the amount, in one email.
+#[tokio::test]
+async fn a_projects_people_are_told_of_a_day_that_costs_far_more() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch_db, clickhouse) = ou_testkit::or_skip!(clickhouse().await?);
+    let spender = Spender::new(&pool, clickhouse).await?;
+    for day in 2..9 {
+        spender.spend(day, 3.0).await?;
+    }
+    assert!(spender.told_on(9).await?.is_empty());
+    spender.spend(9, 12.0).await?;
+    let sudden = |usd: &str| {
+        vec![format!(
+            "[Telemetry Spend Spike] cus_spender daily telemetry spend reached ${usd}"
+        )]
+    };
+    assert_eq!(spender.told_on(10).await?, sudden("12.00"));
+    assert!(spender.told_on(11).await?.is_empty());
+
+    spender.spend(11, 60.0).await?;
+    let passed = "[Telemetry Spend Alert] cus_spender crossed $50 this month";
+    assert_eq!(spender.told_on(12).await?, [passed]);
+    assert!(spender.told_on(13).await?.is_empty());
+
+    // That amount is told: the next sudden day is told as one, while no other is passed.
+    spender.spend(13, 90.0).await?;
+    assert_eq!(spender.told_on(14).await?, sudden("90.00"));
+    Ok(())
+}
+
+/// The last day of a month is reported once the month is over, and a project's people are told of
+/// it all the same (#17595): of a sudden day, and of the amount it passed, in the name of its
+/// month. They are told by the first report that goes back to it, and not again; what the new
+/// month costs is told as that month's.
+#[tokio::test]
+async fn the_last_day_of_a_month_is_told_of_in_the_next() -> TestResult {
+    let sudden = "[Telemetry Spend Spike] cus_spender daily telemetry spend reached $12.00";
+    let passed = "[Telemetry Spend Alert] cus_spender crossed $50 last month";
+    // The report of the 1st of January, and one of the 2nd, as if the 1st had none.
+    for (usd, first_report, told) in [(12.0, 32, sudden), (60.0, 33, passed)] {
+        let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let (_ch_db, clickhouse) = ou_testkit::or_skip!(clickhouse().await?);
+        let spender = Spender::new(&pool, clickhouse).await?;
+        for day in 26..31 {
+            spender.spend(day, 3.0).await?;
+        }
+        assert!(spender.told_on(31).await?.is_empty());
+        spender.spend(31, usd).await?;
+        assert_eq!(spender.told_on(first_report).await?, [told]);
+        let page = spender.server.mailer.last_page.lock().clone();
+        assert!(page.contains("2026-12"), "{page}");
+        for morning in first_report + 1..36 {
+            assert!(spender.told_on(morning).await?.is_empty(), "{morning}");
+        }
+        spender.spend(35, 90.0).await?;
+        let of_january = "[Telemetry Spend Alert] cus_spender crossed $50 this month";
+        assert_eq!(spender.told_on(36).await?, [of_january]);
+    }
+    Ok(())
+}
+
+/// The email says what the month cost and its latest day, and which product and which sources cost
+/// most: a source by its name, and what belongs to none or is gone by what it is.
+#[tokio::test]
+async fn an_alert_says_what_the_spend_was_made_of() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = insert_project(&pool, "cus_spender", "price_growth_m").await?;
+    let columns = r#"name = 'Acme {{Cloud}}', "financeAccountingEmail" = 'bills@pass.test'"#;
+    set(&pool, project, columns).await?;
+    let (checkout, gone, small) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let usage = [
+        ("11-30", "Logs", small, "Host", 9000.0, 900.0),
+        ("12-02", "Logs", checkout, "OpenTelemetry", 750.0, 75.0),
+        ("12-03", "Logs", checkout, "", 450.5, 45.25),
+        ("12-03", "Traces", project, "Unknown", 60.25, 6.02),
+        ("12-03", "Metrics", gone, "KubernetesCluster", 20.0, 2.0),
+        ("12-03", "Logs", small, "Host", 5.0, 0.5),
+    ];
+    let usage = usage.map(|(day, product, source, kind, gb, usd)| {
+        format!("(1, '{project}', '{day}', '{product}', {gb}, {usd}, true, '{source}', '{kind}', '2026-{day}T00:00:00Z')")
+    });
+    let made = format!(
+        r#"INSERT INTO "Service" (_id, version, "projectId", name, slug)
+           VALUES ('{checkout}', 1, '{project}', 'checkout', 'checkout');
+           INSERT INTO "TelemetryUsageBilling"
+               (version, "projectId", day, "productType", "dataIngestedInGB", "totalCostInUSD",
+                "isReportedToBillingProvider", "primaryEntityId", "primaryEntityType", "createdAt")
+           VALUES {}"#,
+        usage.join(", ")
+    );
+    execute(&pool, made).await?;
+    let store = PgBillingStore::new(pool.clone());
+    let (mailer, cache) = (Mailbox::default(), LocalCacheBackend::new(4));
+    let (url, now) = ("https://oneuptime.test/", december(8));
+    let sent = store
+        .send_telemetry_spend_alerts_for_project(project, &mailer, &cache, url, now)
+        .await?;
+    assert_eq!(sent, 1);
+    assert_eq!(mailer.take(), passed_fifty("Acme {{Cloud}}", now));
+    let page = mailer.last_page.lock().clone();
+    for text in [
+        "Telemetry spend crossed $50 this month",
+        "metered telemetry spend for 2026-12 has reached $128.77, crossing the $50 alert milestone.",
+        "Acme {{Cloud}}",
+        "$53.77 (2026-12-03 UTC)",
+        "Logs: 1,205.5 GB ($120.75)",
+        "checkout (Service): 1,200.5 GB ($120.25) · Unknown Service: 60.25 GB ($6.02) · Kubernetes Cluster: 20.00 GB ($2.00)",
+        &format!("https://oneuptime.test/dashboard/{project}/settings/usage-history"),
+        &format!("https://oneuptime.test/dashboard/{project}/settings/billing"),
+    ] {
+        assert!(page.contains(text), "{text} is not in {page}");
+    }
+    Ok(())
+}
+
+/// What Node told of a month is not told again by the server that takes over from it.
+#[tokio::test]
+async fn what_node_told_of_a_month_is_not_told_again() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let server = Server::new(&pool, None).await?;
+    let now = Utc::now();
+    let told = insert_project(&pool, "cus_told", "price_growth_m").await?;
+    let untold = insert_project(&pool, "cus_untold", "price_growth_m").await?;
+    for project in [told, untold] {
+        spend_much(&pool, project, now).await?;
+    }
+    let (note, a_day) = (
+        milestone_note(told, now),
+        std::time::Duration::from_secs(86_400),
+    );
+    let at = "2026-12-05T08:12:31.604Z".to_string();
+    server.cache.set(&note, at, a_day).await?;
+    server.run(now).await?;
+    assert_eq!(server.mailer.take(), passed_fifty("cus_untold", now));
+    Ok(())
+}
+
+/// Of the servers that report at the same moment one tells a project's people: it is noted in one
+/// step that they were told. While Valkey cannot say whether they were, none does, as the same
+/// email would go out each day.
+#[tokio::test]
+async fn servers_tell_a_projects_people_once_and_only_when_valkey_answers() -> TestResult {
+    ou_testkit::trace_everything();
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let valkey = ou_testkit::or_skip!(ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)?);
+    let valkey = ValkeyCacheBackend::connect(&valkey).await?;
+    // It knows no command that reads or writes: it answers every one with an error.
+    let refusing = fake_valkey::start(8, fake_valkey::Info::Answered, fake_valkey::Later::Full);
+    let refusing = ValkeyCacheBackend::connect(&refusing.await?).await?;
+    let now = Utc::now();
+    let project = insert_project(&pool, "cus_spender", "price_growth_m").await?;
+    spend_much(&pool, project, now).await?;
+    let store = PgBillingStore::new(pool.clone());
+    let mailer = Mailbox::default();
+    for (cache, told) in [(&refusing, 0), (&valkey, 1), (&valkey, 0)] {
+        let servers = (0..8).map(|_| {
+            store.send_telemetry_spend_alerts_for_project(
+                project,
+                &mailer,
+                cache,
+                "https://oneuptime.test",
+                now,
+            )
+        });
+        let sent: u64 = try_join_all(servers).await?.into_iter().sum();
+        assert_eq!((sent, mailer.take().len() as u64), (told, told));
+    }
+    Ok(())
+}
+
+/// Where a project names nobody who could be told, or is gone, it is not noted that they were.
+#[tokio::test]
+async fn an_alert_waits_for_somebody_to_tell() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let now = Utc::now();
+    let project = insert_project(&pool, "cus_alone", "price_growth_m").await?;
+    spend_much(&pool, project, now).await?;
+    let store = PgBillingStore::new(pool.clone());
+    let (mailer, cache) = (Mailbox::default(), LocalCacheBackend::new(4));
+    for (columns, told) in [
+        (r#""financeAccountingEmail" = NULL"#, 0),
+        (
+            r#""financeAccountingEmail" = 'bills@pass.test', "deletedAt" = NOW()"#,
+            0,
+        ),
+        (r#""deletedAt" = NULL"#, 1),
+    ] {
+        set(&pool, project, columns).await?;
+        let sent = store
+            .send_telemetry_spend_alerts_for_project(project, &mailer, &cache, "", now)
+            .await?;
+        assert_eq!(sent, told, "{columns}");
     }
     Ok(())
 }
