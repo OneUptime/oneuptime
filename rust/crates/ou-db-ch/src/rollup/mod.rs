@@ -261,13 +261,8 @@ impl MinuteRollupRange {
 // 3. Distribution-Aware Aggregation & Classic Histogram Fanout
 // ============================================================================
 
-/// Returns `true` when `point_type` is `Histogram`, `ExponentialHistogram`, or `Summary`.
-pub fn is_distribution_point_type(point_type: Option<&str>) -> bool {
-    matches!(
-        point_type,
-        Some("Histogram" | "ExponentialHistogram" | "Summary")
-    )
-}
+/// The point types of which one row holds many observations; its `value` is their sum.
+pub const DISTRIBUTION_POINT_TYPES: [&str; 3] = ["Histogram", "ExponentialHistogram", "Summary"];
 
 /// Returns `true` when a metric name ends with `_bucket` (Prometheus classic histogram).
 pub fn is_classic_histogram_bucket_name(name: &str) -> bool {

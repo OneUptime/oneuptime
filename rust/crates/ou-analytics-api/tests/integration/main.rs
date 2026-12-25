@@ -8,6 +8,7 @@ mod audit_p0_security;
 mod base_api;
 mod callers;
 mod change_event_retention;
+mod chart_distributions;
 mod charts;
 mod cloud_cost;
 mod created_rows;

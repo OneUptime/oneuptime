@@ -67,14 +67,13 @@ pub use query::{
 pub use read_refusals::{ReadLimit, CLICKHOUSE_AWAY_MESSAGE, CLICKHOUSE_AWAY_RETRY_AFTER_SECONDS};
 pub use rollup::{
     classic_histogram_fanout_expression, compute_entity_key,
-    distribution_aware_aggregation_expression, is_classic_histogram_bucket_name,
-    is_distribution_point_type, key_for_container, key_for_host, key_for_k8s_cluster,
-    key_for_service, percentile_sample_fanout_expression, rollup_aggregation_expression,
-    LogProjectionRouter, LogProjectionTarget, LogQueryPlan, MetricAggregatePlan,
-    MetricRollupRouter, MetricRouteTarget, MetricRoutingHints, MinuteRollupEdge, MinuteRollupRange,
-    MinuteRollupSplit, RollupWindowPlan, SpanProjectionRouter, SpanProjectionTarget, SpanQueryPlan,
-    METRIC_ROLLUP_STATE_COLUMNS, METRIC_ROLLUP_VALUE_EXPR, METRIC_ROW_HAS_RECORDED_VALUE_SQL,
-    MIN_WINDOW_TO_SPLIT_MS,
+    distribution_aware_aggregation_expression, is_classic_histogram_bucket_name, key_for_container,
+    key_for_host, key_for_k8s_cluster, key_for_service, percentile_sample_fanout_expression,
+    rollup_aggregation_expression, LogProjectionRouter, LogProjectionTarget, LogQueryPlan,
+    MetricAggregatePlan, MetricRollupRouter, MetricRouteTarget, MetricRoutingHints,
+    MinuteRollupEdge, MinuteRollupRange, MinuteRollupSplit, RollupWindowPlan, SpanProjectionRouter,
+    SpanProjectionTarget, SpanQueryPlan, DISTRIBUTION_POINT_TYPES, METRIC_ROLLUP_STATE_COLUMNS,
+    METRIC_ROLLUP_VALUE_EXPR, METRIC_ROW_HAS_RECORDED_VALUE_SQL, MIN_WINDOW_TO_SPLIT_MS,
 };
 pub use schema::{
     apply_clickhouse_baseline, apply_clickhouse_migrations, builtin_clickhouse_migrations,

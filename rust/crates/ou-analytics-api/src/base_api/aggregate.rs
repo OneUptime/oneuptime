@@ -39,7 +39,7 @@ pub async fn answer_aggregate(
     }
 
     let metric_hints = if table.table_name == "MetricItemV3" {
-        resolve_metric_routing_hints(client, cache.backend().as_ref(), &req).await
+        resolve_metric_routing_hints(client, cache.backend().as_ref(), table, &req).await
     } else {
         MetricRoutingHints::default()
     };

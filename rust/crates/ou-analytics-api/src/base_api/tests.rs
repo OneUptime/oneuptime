@@ -264,50 +264,7 @@ async fn metric_aggregate_route_rejects_sqli_and_executes_valid_group_by_on_live
 }
 
 #[test]
-fn metric_point_type_and_project_id_query_extractors_cover_all_forms() {
-    assert!(extract_metric_names_for_point_type(&Map::new()).is_empty());
-    let plain: Map<String, Value> = json!({ "name": " cpu.usage " })
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
-    assert_eq!(
-        extract_metric_names_for_point_type(&plain),
-        vec!["cpu.usage"]
-    );
-
-    let many: Vec<Value> = (0..210).map(|i| json!(format!("m.{i}"))).collect();
-    let mut inc = Map::new();
-    inc.insert("name".into(), json!({ "_type": "Includes", "value": many }));
-    assert_eq!(
-        extract_metric_names_for_point_type(&inc).len(),
-        MAX_POINT_TYPE_LOOKUP_NAMES
-    );
-
-    let other: Map<String, Value> = json!({ "name": { "_type": "Search", "value": "x" } })
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
-    assert!(extract_metric_names_for_point_type(&other).is_empty());
-
-    let pid_str: Map<String, Value> = json!({ "projectId": " p1 " })
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
-    assert_eq!(
-        extract_project_id_from_query(&pid_str).as_deref(),
-        Some("p1")
-    );
-    let pid_obj: Map<String, Value> =
-        json!({ "projectId": { "_type": "ObjectID", "value": " p2 " } })
-            .as_object()
-            .cloned()
-            .unwrap_or_default();
-    assert_eq!(
-        extract_project_id_from_query(&pid_obj).as_deref(),
-        Some("p2")
-    );
-    assert!(extract_project_id_from_query(&Map::new()).is_none());
-
+fn a_metric_row_goes_out_with_numbers() {
     // serialize_analytics_row_for_wire: negative integer, Decimal string, DateTime wrapping
     if let Some(table) = ou_schema_ir::find_ch_table("MetricItemV3") {
         let mut row = json!({
