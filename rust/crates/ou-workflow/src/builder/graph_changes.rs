@@ -1,7 +1,8 @@
 //! What changed in a workflow, as a person would say it (Node's `WorkflowGraphChanges`): its
 //! steps added, removed, renamed and set up anew, and the connections between them made and
 //! removed. Where a card sits, which one is selected and how a connection is drawn are the
-//! canvas's, and no change of the workflow.
+//! canvas's, and no change of the workflow. Only its version history says that a card was moved:
+//! a version puts each card back where it sat.
 //!
 //! A setting is named and never quoted: its value may be a password, a token or an address
 //! somebody typed into the step.
@@ -20,6 +21,9 @@ pub const MOST_LINES: usize = 25;
 
 /// How many settings a line names before it counts the rest.
 const SETTINGS_NAMED_PER_LINE: usize = 4;
+
+/// How many cards that were moved are named; more are counted.
+const MOVED_CARDS_NAMED: usize = 2;
 
 /// What a step's data holds of the canvas, and what is read of it by itself.
 const DATA_NOT_COMPARED: &[&str] = &[
@@ -41,6 +45,8 @@ struct Step<'a> {
     /// The canvas's id of its card: what a connection names.
     key: &'a str,
     data: Option<&'a Map<String, Value>>,
+    /// Where its card sits.
+    position: Option<(f64, f64)>,
 }
 
 impl<'a> Step<'a> {
@@ -162,7 +168,11 @@ impl<'a> Graph<'a> {
             };
             if !by_key.contains_key(key) {
                 by_key.insert(key, steps.len());
-                steps.push(Step { key, data });
+                steps.push(Step {
+                    key,
+                    data,
+                    position: position(card),
+                });
             }
         }
         let connections = list("edges").map(|edge| Connection {
@@ -200,6 +210,12 @@ impl<'a> Graph<'a> {
 fn text<'a>(object: Option<&'a Map<String, Value>>, key: &str) -> &'a str {
     let value = object.and_then(|object| object.get(key));
     value.and_then(Value::as_str).unwrap_or_default()
+}
+
+/// Where a card sits on the canvas, if it says so.
+fn position(card: &Map<String, Value>) -> Option<(f64, f64)> {
+    let at = card.get("position")?;
+    Some((at.get("x")?.as_f64()?, at.get("y")?.as_f64()?))
 }
 
 /// A graph as it was saved: the object, or the text of one.
@@ -249,9 +265,24 @@ fn changed_settings(before: &Step<'_>, after: &Step<'_>) -> Option<String> {
 ///
 /// None where the two do the same: a card was moved, or the graph saved again.
 pub fn graph_changes(before: &Value, after: &Value) -> Vec<String> {
+    limit_lines(every_change(before, after, false), MOST_LINES, "change")
+}
+
+/// What a version of a workflow changed from the one before it: the lines of [`graph_changes`],
+/// and last, `with_moves`, the cards that were moved; and how many changes there were before the
+/// lines were cut (Node's `WorkflowVersionService.describeChanges`).
+pub fn version_changes(before: &Value, after: &Value, with_moves: bool) -> (Vec<String>, usize) {
+    let changes = every_change(before, after, with_moves);
+    let count = changes.len();
+    (limit_lines(changes, MOST_LINES, "change"), count)
+}
+
+/// A line for each change from `before` to `after`, and `with_moves` one for the cards moved.
+fn every_change(before: &Value, after: &Value, with_moves: bool) -> Vec<String> {
     let (before, after) = (saved(before), saved(after));
     let (before, after) = (Graph::read(&before), Graph::read(&after));
     let (mut added, mut renamed, mut set_up) = (Vec::new(), Vec::new(), Vec::new());
+    let mut moved = Vec::new();
     for step in &after.steps {
         let label = step.label();
         let Some(previous) = before.step(step.key) else {
@@ -261,6 +292,10 @@ pub fn graph_changes(before: &Value, after: &Value) -> Vec<String> {
         if previous.component_id() != step.component_id() {
             set_up.push(format!("Replaced {} with {label}", previous.label()));
             continue;
+        }
+        let places = previous.position.zip(step.position);
+        if with_moves && places.is_some_and(|(was, is)| was != is) {
+            moved.push(label.clone());
         }
         if previous.id() != step.id() {
             let id = Some(step.id()).filter(|id| !id.is_empty());
@@ -303,7 +338,13 @@ pub fn graph_changes(before: &Value, after: &Value) -> Vec<String> {
         kind.sort_by(|a, b| locale_compare(a, b));
         lines.append(&mut kind);
     }
-    limit_lines(lines, MOST_LINES, "change")
+    moved.sort_by(|a, b| locale_compare(a, b));
+    match moved.len() {
+        0 => {}
+        1..=MOVED_CARDS_NAMED => lines.push(format!("Moved {}", joined(&moved))),
+        count => lines.push(format!("Moved {count} steps")),
+    }
+    lines
 }
 
 /// What a workflow holds, in a few words: `3 steps and 2 connections`.
@@ -541,6 +582,50 @@ mod tests {
         Ok(())
     }
 
+    /// A version puts each card back where it sat, so it says which cards were moved: after
+    /// everything else, two of them by name. A card that does not say where it sits, or that
+    /// another step took, was not moved.
+    #[test]
+    fn a_version_says_which_cards_were_moved() -> Result<(), &'static str> {
+        let base = graph(&[manual(), disk_full(), if_else(), log()], &[]);
+        let with = |cards: &[usize]| {
+            let mut moved = base.clone();
+            for card in cards {
+                moved["nodes"][*card]["position"] = json!({ "x": 900, "y": 40 });
+            }
+            moved
+        };
+        for (moved, line) in [
+            (with(&[3]), "Moved \"Log\" (log-1)"),
+            (
+                with(&[3, 0]),
+                "Moved \"Log\" (log-1) and \"Manual\" (manual-1)",
+            ),
+            (with(&[0, 1, 2]), "Moved 3 steps"),
+        ] {
+            let said = version_changes(&base, &moved, true);
+            assert_eq!(said, (vec![line.to_string()], 1));
+            assert_eq!(version_changes(&base, &moved, false), (Vec::new(), 0));
+            assert!(graph_changes(&base, &moved).is_empty());
+        }
+
+        let mut changed = with(&[0, 1, 2]);
+        changed["nodes"][0]["position"] = json!({ "x": 900 });
+        changed["nodes"][1]["data"]["arguments"]["subject"] = json!("Disk is full");
+        changed["nodes"][2]["data"]["metadataId"] = json!("log");
+        let (said, count) = version_changes(&base, &changed, true);
+        assert_eq!(
+            said,
+            [
+                "Changed \"Subject\" in \"Send Email\" (send-email-1)",
+                "Replaced \"If / Else\" (if-else-1) with \"Log\" (if-else-1)",
+                "Moved \"Send Email\" (send-email-1)",
+            ]
+        );
+        assert_eq!(count, 3);
+        Ok(())
+    }
+
     /// A connection names the output it leaves by where there is more than one, and one to a
     /// step that is not there is none.
     #[test]
@@ -667,6 +752,8 @@ mod tests {
             lines.last().map(String::as_str),
             Some("and 36 more changes")
         );
+        let version = version_changes(&Value::Null, &graph(&steps, &[]), true);
+        assert_eq!(version, (lines, 60));
         let steps = graph_steps(&graph(&steps, &[]));
         assert_eq!(steps.last().map(String::as_str), Some("and 36 more steps"));
         let few = vec!["a".to_string(), "b".to_string()];
