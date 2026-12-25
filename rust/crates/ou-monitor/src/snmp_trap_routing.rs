@@ -6,6 +6,7 @@
 use crate::criteria::stored_id;
 use crate::evaluation_summary::OnCallPageTiming;
 use crate::evaluator::{EvaluationError, PgMonitorEvaluator};
+use crate::probe_store::{active_project_sql, active_statuses};
 use chrono::{DateTime, NaiveDateTime, Utc};
 use ou_db_ch::{quote_clickhouse_in_list, quote_clickhouse_string, ClickHouseClient};
 use ou_network_events::device_vendor::device_vendor_text;
@@ -21,7 +22,7 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::postgres::PgRow;
-use sqlx::{PgPool, Row};
+use sqlx::{AssertSqlSafe, PgPool, Row};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::OnceLock;
@@ -39,6 +40,8 @@ const DNS_BUDGET_PER_SENDER: Duration = Duration::from_secs(5);
 const SERVICE_OF_UNKNOWN_SENDERS: &str = "network-devices";
 /// The attribute of a trap's log with the name of the device that sent it.
 const DEVICE_NAME_ATTRIBUTE: &str = "networkDevice.name";
+/// The attribute of the log of a trap from no device with the site to add the device to.
+const SITE_ID_ATTRIBUTE: &str = "networkSite.id";
 /// The severity of a trap's log: a trap says of itself how bad it is only by what it is.
 const TRAP_SEVERITY: &str = "Information";
 
@@ -323,8 +326,9 @@ async fn classify_device_tiers(devices: Vec<TrapCandidateDevice>, target_ip: &st
     tiers
 }
 
+/// A context as contexts are compared: whatever its case, and without spaces around it.
 fn normalize_context_name(raw: Option<&str>) -> String {
-    raw.map(|s| s.trim().to_string()).unwrap_or_default()
+    raw.unwrap_or_default().trim().to_lowercase()
 }
 
 fn normalize_engine_id(raw: Option<&str>) -> String {
@@ -338,14 +342,15 @@ fn normalize_engine_id(raw: Option<&str>) -> String {
     .unwrap_or_default()
 }
 
-/// Applies `SnmpTrapContextRouting`:
+/// Applies `SnmpTrapContextRouting`, without regard to case and to spaces around a context:
 /// - empty `trap_context` -> all devices pass;
-/// - non-empty `trap_context` -> exact match on `snmpV3ContextName`; if none, fallback to
+/// - non-empty `trap_context` -> the devices whose `snmpV3ContextName` it is; if none, fallback to
 ///   devices with empty `snmpV3ContextName`; if still none -> empty vec (unmatched).
 pub fn filter_by_context_name(
     devices: &[TrapCandidateDevice],
     trap_context: &str,
 ) -> Vec<TrapCandidateDevice> {
+    let trap_context = normalize_context_name(Some(trap_context));
     if trap_context.is_empty() {
         return devices.to_vec();
     }
@@ -373,6 +378,8 @@ fn parse_signed_by_uuids(trap: &Value, field: &str) -> HashSet<Uuid> {
         .collect()
 }
 
+/// Whether the probe has checked who sent a trap: it is SNMPv3 and signed with a key. What any
+/// other says of its sender, everybody can write.
 fn is_authenticated_v3_trap(trap: &Value) -> bool {
     let ver = trap
         .get("version")
@@ -391,17 +398,17 @@ fn is_authenticated_v3_trap(trap: &Value) -> bool {
         .trim()
         .to_ascii_lowercase();
     matches!(sec.as_str(), "authnopriv" | "authpriv")
-        || trap.get("signedBy").is_some_and(Value::is_object)
 }
 
 /// Selects matching device(s) for an SNMP trap from 3-tier candidates, applying
 /// `SnmpTrapContextRouting`, SNMPv3 `signedBy` project/device scoping, and `snmpEngineId`
 /// narrowing (`SnmpTrapDeviceSelection.ts`).
 pub fn select_trap_devices(tiers: &DeviceTiers, trap: &Value) -> Vec<TrapCandidateDevice> {
-    let trap_context = normalize_context_name(trap.get("contextName").and_then(Value::as_str));
+    let trap_context = trap.get("contextName").and_then(Value::as_str);
+    let trap_context = trap_context.unwrap_or_default();
 
     if !is_authenticated_v3_trap(trap) {
-        return filter_by_context_name(tiers.first_non_empty(), &trap_context);
+        return filter_by_context_name(tiers.first_non_empty(), trap_context);
     }
 
     // Authenticated SNMPv3: union all tiers with tier rank preserved.
@@ -424,7 +431,7 @@ pub fn select_trap_devices(tiers: &DeviceTiers, trap: &Value) -> Vec<TrapCandida
     // Context routing across union.
     let ctx_filtered_ids: HashSet<Uuid> = filter_by_context_name(
         &ranked.iter().map(|(_, d)| d.clone()).collect::<Vec<_>>(),
-        &trap_context,
+        trap_context,
     )
     .into_iter()
     .map(|d| d.id)
@@ -528,39 +535,78 @@ pub async fn enrich_trap_interface_name(pool: &PgPool, device_id: Uuid, trap: &m
     }
 }
 
-/// Resolves the project that should receive an unmatched trap log (`SnmpTrapUnmatchedHome.ts`):
-/// project probe -> `probe.projectId`; global probe -> single `signedBy.projectIds` if that
-/// project uses the probe.
+/// Where a trap from an address that no device has is kept, to add the device from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnmatchedTrapHome {
+    pub project_id: Uuid,
+    /// The site to add the device to: the one whose default login signed the trap.
+    pub site_id: Option<Uuid>,
+}
+
+/// Where a trap from an address that no device has is kept (`SnmpTrapUnmatchedHome`): in the
+/// project of the probe that received it. On a probe that all projects share, only one that is
+/// signed with the login of one project, in that project, while it uses the probe: has a device
+/// on it, or a site whose default probe it is.
 pub async fn find_unmatched_trap_home(
     pool: &PgPool,
     probe_id: Uuid,
     trap: &Value,
-) -> Result<Option<Uuid>, sqlx::Error> {
-    let probe_project: Option<Option<Uuid>> = sqlx::query_scalar(
-        r#"SELECT "projectId" FROM "Probe" WHERE "_id" = $1 AND "deletedAt" IS NULL LIMIT 1"#,
+) -> Result<Option<UnmatchedTrapHome>, sqlx::Error> {
+    let probe: Option<(bool, Option<Uuid>)> = sqlx::query_as(
+        r#"SELECT "isGlobalProbe", "projectId" FROM "Probe"
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
     )
     .bind(probe_id)
     .fetch_optional(pool)
     .await?;
-    if let Some(pid) = probe_project.flatten() {
-        return Ok(Some(pid));
-    }
-
-    // Global probe: check if authenticated trap has a single signed project using this probe.
-    let signed_projects = parse_signed_by_uuids(trap, "projectIds");
-    let mut signed_projects = signed_projects.into_iter();
-    let (Some(candidate), None) = (signed_projects.next(), signed_projects.next()) else {
-        return Ok(None);
+    let is_signed = is_authenticated_v3_trap(trap);
+    let signed_by = |field: &str| -> Vec<Uuid> {
+        let holders = is_signed.then(|| parse_signed_by_uuids(trap, field));
+        holders.into_iter().flatten().collect()
     };
-    let has_device: Option<i32> = sqlx::query_scalar(
-        r#"SELECT 1 FROM "NetworkDevice"
-           WHERE "projectId" = $1 AND "probeId" = $2 AND "deletedAt" IS NULL LIMIT 1"#,
-    )
-    .bind(candidate)
+    let (is_shared, project_id) = match (probe, signed_by("projectIds").as_slice()) {
+        (Some((false, Some(project_id))), _) => (false, project_id),
+        (Some((true, _)), [project_id]) => (true, *project_id),
+        _ => return Ok(None),
+    };
+    let signing_sites = signed_by("siteIds");
+    if !is_shared && signing_sites.is_empty() {
+        return Ok(Some(UnmatchedTrapHome {
+            project_id,
+            site_id: None,
+        }));
+    }
+    let used: Option<(bool, Vec<Uuid>)> = sqlx::query_as(AssertSqlSafe(format!(
+        r#"SELECT EXISTS (SELECT 1 FROM "NetworkDevice" d
+                          WHERE d."projectId" = p."_id" AND d."probeId" = $1
+                            AND d."deletedAt" IS NULL)
+                  OR EXISTS (SELECT 1 FROM "NetworkSite" s
+                             WHERE s."projectId" = p."_id" AND s."probeId" = $1
+                               AND s."deletedAt" IS NULL),
+                  ARRAY(SELECT s."_id" FROM "NetworkSite" s
+                        WHERE s."_id" = ANY($3) AND s."projectId" = p."_id" AND s."probeId" = $1
+                          AND s."deletedAt" IS NULL)
+           FROM "Project" p
+           WHERE p."_id" = $2 AND {}"#,
+        active_project_sql("$4")
+    )))
     .bind(probe_id)
+    .bind(project_id)
+    .bind(&signing_sites)
+    .bind(active_statuses())
     .fetch_optional(pool)
     .await?;
-    Ok(has_device.map(|_| candidate))
+    let (is_used, sites) = used.unwrap_or_default();
+    // Which of two sites it is, nobody can tell: whoever adds the device is asked.
+    let site_id = match sites.as_slice() {
+        [site_id] => Some(*site_id),
+        _ => None,
+    };
+    let home = UnmatchedTrapHome {
+        project_id,
+        site_id,
+    };
+    Ok((is_used || !is_shared).then_some(home))
 }
 
 /// The standard traps' names, for the log's body and `snmpTrap.name` (`WELL_KNOWN_TRAPS`).
@@ -984,20 +1030,22 @@ pub async fn file_snmp_trap(
     let matched = select_trap_devices(senders, trap);
     if matched.is_empty() {
         let unmatched_home = find_unmatched_trap_home(pool, probe_id, trap).await?;
-        filed.unmatched_project_id = unmatched_home;
+        filed.unmatched_project_id = unmatched_home.map(|home| home.project_id);
         let text = |key: &str| trap.get(key).and_then(Value::as_str).unwrap_or_default();
         tracing::info!(
             probe_id = %probe_id,
             source_ip = text("sourceIpAddress"),
             trap_oid = text("trapOid"),
-            unmatched_project_id = ?unmatched_home,
+            unmatched_project_id = ?filed.unmatched_project_id,
             "SNMP trap did not match any active NetworkDevice"
         );
-        if let Some(project_id) = unmatched_home {
+        if let Some(home) = unmatched_home {
             let trap = strip_trap_signers(trap);
-            logs.push(build_snmp_trap_log_row(
-                project_id, probe_id, None, &trap, now,
-            ));
+            let mut log = build_snmp_trap_log_row(home.project_id, probe_id, None, &trap, now);
+            let site_id = home.site_id.map(|site_id| site_id.to_string());
+            let site_id = site_id.map(|site_id| (SITE_ID_ATTRIBUTE.to_string(), site_id));
+            log.attributes.extend(site_id);
+            logs.push(log);
         }
     }
     for device in &matched {
@@ -1163,6 +1211,34 @@ mod tests {
 
     fn text<'a>(row: &'a LogItemV3, key: &str) -> Option<&'a str> {
         row.attributes.get(key).map(String::as_str)
+    }
+
+    #[test]
+    fn a_trap_is_the_switchs_of_its_context_however_that_is_written() {
+        let project_id = Uuid::new_v4();
+        let switches = [None, Some("vf:20"), Some(" VF:30 ")].map(|context| TrapCandidateDevice {
+            snmp_v3_context_name: context.map(str::to_string),
+            ..core_switch(project_id)
+        });
+        let tiers = DeviceTiers {
+            by_hostname: switches.to_vec(),
+            ..DeviceTiers::default()
+        };
+        let [default, switch_20, switch_30] = switches;
+        for (context, expected) in [
+            ("VF:20", vec![switch_20.clone()]),
+            ("vf:30", vec![switch_30.clone()]),
+            // Of a context that no switch is polled in: the default switch's.
+            ("VF:128", vec![default.clone()]),
+            (" ", vec![default, switch_20, switch_30]),
+        ] {
+            for level in ["noAuthNoPriv", "authPriv"] {
+                let trap = json!({
+                    "snmpVersion": "3", "securityLevel": level, "contextName": context,
+                });
+                assert_eq!(select_trap_devices(&tiers, &trap), expected, "{trap}");
+            }
+        }
     }
 
     #[test]
