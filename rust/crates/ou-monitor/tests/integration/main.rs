@@ -52,6 +52,7 @@ mod records;
 mod renamed_resources;
 mod security_events;
 mod series_records;
+mod server_reports;
 mod silent_devices;
 mod silent_series;
 mod silent_servers;
