@@ -916,7 +916,6 @@ async fn live_pg_ch_network_walk_traps_telemetry_and_probe_store_extras() -> Tes
         probe_id,
         walk1.clone(),
         now,
-        None,
     )
     .await?;
     assert!(r1.interfaces_upserted >= 2);
@@ -932,7 +931,6 @@ async fn live_pg_ch_network_walk_traps_telemetry_and_probe_store_extras() -> Tes
         probe_id,
         walk2,
         now + ChronoDuration::seconds(30),
-        None,
     )
     .await?;
     assert!(r2.interfaces_upserted >= 2);

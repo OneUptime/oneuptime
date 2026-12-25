@@ -344,7 +344,7 @@ async fn network_device_diagnostic_discovery_packet_capture_and_snmp_trap_work_o
     assert_eq!(d1["collectEndpoints"], json!(true));
     assert_eq!(d1["snmpMonitor"]["communityString"], "ro-community-99");
     assert_eq!(d1["snmpMonitor"]["oids"][0]["name"], "cpu5s");
-    assert_eq!(d1["snmpMonitor"]["tables"][0]["key"], "bgpPeers");
+    assert_eq!(d1["snmpMonitor"]["tables"][0]["key"], "bgppeers");
     assert_eq!(
         d1["snmpMonitor"]["tables"][0]["columnOids"],
         json!(["1.3.6.1.2.1.15.3.1.2", "1.3.6.1.2.1.15.3.1.9"])

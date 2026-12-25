@@ -416,12 +416,12 @@ pub(super) fn interface_is_down(iface: &Value) -> Option<bool> {
 }
 
 /// The index of the row a scope names by its index (`index:1.2`) and not by its name.
-pub(crate) fn row_index_of_scope(scope: &str) -> Option<&str> {
+fn row_index_of_scope(scope: &str) -> Option<&str> {
     let (prefix, index) = scope.split_at_checked("index:".len())?;
     prefix.eq_ignore_ascii_case("index:").then(|| index.trim())
 }
 
-pub(crate) fn snmp_table_row_matches(row: &Value, scope: Option<&str>) -> bool {
+pub(super) fn snmp_table_row_matches(row: &Value, scope: Option<&str>) -> bool {
     let Some(wanted) = scope.map(str::trim).filter(|s| !s.is_empty() && *s != "*") else {
         return true;
     };
@@ -449,32 +449,6 @@ pub(super) fn genuine_number(val: &Value) -> Option<f64> {
         }
         _ => None,
     }
-}
-
-/// The finding of a table's cell that is what the filter asks for, compared as any value an SNMP
-/// device sends.
-pub(super) fn cmp_table_cell(
-    subject: &str,
-    cell: &Value,
-    threshold: Option<&Value>,
-    ft: &str,
-) -> Option<String> {
-    let raw = cell
-        .get("raw")
-        .map_or_else(|| val_to_string(cell), val_to_string);
-    let value = SnmpValue {
-        raw: &raw,
-        display: cell.get("display").and_then(Value::as_str).unwrap_or(&raw),
-        number: cell
-            .get("numeric")
-            .and_then(Value::as_f64)
-            .or_else(|| cell.get("raw").and_then(genuine_number))
-            .or_else(|| genuine_number(cell)),
-    };
-    value.meets(ft, threshold).then(|| {
-        cmp_num(subject, value.number, parse_float(threshold), ft)
-            .unwrap_or_else(|| format!("{subject} {}.", asked_in_words(ft, threshold)))
-    })
 }
 
 /// Whether `check_on` is about what a device sends on its own.
@@ -788,153 +762,6 @@ fn judge_snmp_interface_filter(
                 .map(|res| format!("Interface {}: {res}", worst.0))
         }
         _ => None,
-    }
-}
-
-fn judge_snmp_table_filter(
-    snmp: Option<&Value>,
-    filter: &Map<String, Value>,
-    check_on: &str,
-    ft: &str,
-    threshold: Option<&Value>,
-) -> Option<String> {
-    let opts = filter.get("snmpMonitorOptions")?;
-    let table_key = opts
-        .get("tableKey")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?;
-    let row_scope = opts.get("tableRow").and_then(Value::as_str);
-    let tables_val = snmp.and_then(|s| s.get("tables"))?;
-
-    // Primary format: Node's `tables: Vec<SnmpTableSnapshot>` (`[{ key, columns, rows, failureCause }]`).
-    if let Some(tables_arr) = tables_val.as_array() {
-        let snapshot = tables_arr.iter().find(|t| {
-            t.get("key")
-                .and_then(Value::as_str)
-                .is_some_and(|k| k.trim().eq_ignore_ascii_case(table_key))
-        })?;
-        if snapshot
-            .get("failureCause")
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.trim().is_empty())
-        {
-            return None;
-        }
-        let all_rows = snapshot.get("rows").and_then(Value::as_array)?;
-        let in_scope: Vec<&Value> = all_rows
-            .iter()
-            .filter(|r| snmp_table_row_matches(r, row_scope))
-            .collect();
-
-        return match check_on {
-            extra_check_on::SNMP_TABLE_ROW_COUNT => cmp_num(
-                check_on,
-                Some(in_scope.len() as f64),
-                parse_float(threshold),
-                ft,
-            ),
-            extra_check_on::SNMP_TABLE_ROW_UNHEALTHY => {
-                let status_col_oids: Vec<String> = snapshot
-                    .get("columns")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter(|c| {
-                        c.get("healthyValues")
-                            .and_then(Value::as_array)
-                            .is_some_and(|hv| !hv.is_empty())
-                    })
-                    .filter_map(|c| c.get("oid").and_then(Value::as_str).map(normalize_snmp_oid))
-                    .collect();
-                if status_col_oids.is_empty() || in_scope.is_empty() {
-                    return None;
-                }
-                let mut unhealthy_labels: Vec<String> = Vec::new();
-                for row in &in_scope {
-                    let cells = row.get("cells").and_then(Value::as_object);
-                    let is_bad = status_col_oids.iter().any(|col_oid| {
-                        cells
-                            .and_then(|c| c.iter().find(|(k, _)| normalize_snmp_oid(k) == *col_oid))
-                            .and_then(|(_, cell)| cell.get("isHealthy"))
-                            .and_then(Value::as_bool)
-                            == Some(false)
-                    });
-                    if is_bad {
-                        let label = row
-                            .get("label")
-                            .or_else(|| row.get("index"))
-                            .and_then(Value::as_str)
-                            .unwrap_or("row");
-                        unhealthy_labels.push(label.to_string());
-                    }
-                }
-                let any_unhealthy = !unhealthy_labels.is_empty();
-                let msg = cmp_bool(check_on, Some(any_unhealthy), ft)?;
-                if any_unhealthy {
-                    Some(format!(
-                        "Table {table_key} ({}): {msg}",
-                        unhealthy_labels.join(", ")
-                    ))
-                } else {
-                    Some(msg)
-                }
-            }
-            _ => {
-                let col_oid = opts
-                    .get("tableColumnOid")
-                    .and_then(Value::as_str)
-                    .map(normalize_snmp_oid)
-                    .filter(|s| !s.is_empty())?;
-                for row in &in_scope {
-                    let Some(cells) = row.get("cells").and_then(Value::as_object) else {
-                        continue;
-                    };
-                    let Some((_, cell)) =
-                        cells.iter().find(|(k, _)| normalize_snmp_oid(k) == col_oid)
-                    else {
-                        continue;
-                    };
-                    if let Some(res) = cmp_table_cell(check_on, cell, threshold, ft) {
-                        let label = row
-                            .get("label")
-                            .or_else(|| row.get("index"))
-                            .and_then(Value::as_str)
-                            .unwrap_or("row");
-                        return Some(format!("Table {table_key} ({label}): {res}"));
-                    }
-                }
-                None
-            }
-        };
-    }
-
-    // Legacy map fallback (`tables: { [tableKey]: [{ isUnhealthy, ... }] }`).
-    let rows = tables_val.get(table_key).and_then(Value::as_array)?;
-    match check_on {
-        extra_check_on::SNMP_TABLE_ROW_COUNT => cmp_num(
-            check_on,
-            Some(rows.len() as f64),
-            parse_float(threshold),
-            ft,
-        ),
-        extra_check_on::SNMP_TABLE_ROW_UNHEALTHY => {
-            let unhealthy = rows
-                .iter()
-                .any(|r| r.get("isUnhealthy") == Some(&Value::Bool(true)));
-            cmp_bool(check_on, Some(unhealthy), ft)
-        }
-        _ => {
-            let col = opts.get("tableColumnOid").and_then(Value::as_str)?;
-            for row in rows {
-                if let Some(val) = row.get(col) {
-                    if let Some(res) = cmp_table_cell(check_on, val, threshold, ft) {
-                        return Some(res);
-                    }
-                }
-            }
-            None
-        }
     }
 }
 
@@ -1289,7 +1116,7 @@ mod infra_and_network_unit_tests {
     }
 
     #[test]
-    fn unknown_check_on_over_time_window_and_raw_table_cells_cover_edge_branches() {
+    fn unknown_check_on_and_over_time_window_cover_edge_branches() {
         let mut f = Map::new();
         f.insert("checkOn".to_string(), json!("Unknown Server Field"));
         f.insert("filterType".to_string(), json!("True"));
@@ -1316,29 +1143,6 @@ mod infra_and_network_unit_tests {
             &ps_f,
         );
         assert!(ps_res.is_some());
-
-        // SNMP table cell with `{ "raw": 42 }`
-        assert!(cmp_table_cell(
-            "c1",
-            &json!({ "raw": 42 }),
-            Some(&json!(10)),
-            filter_type::GREATER_THAN
-        )
-        .is_some());
-        assert!(cmp_table_cell(
-            "c1",
-            &json!(42),
-            Some(&json!(10)),
-            filter_type::GREATER_THAN
-        )
-        .is_some());
-        assert!(cmp_table_cell(
-            "c1",
-            &json!({ "raw": "ok", "display": "OK" }),
-            Some(&json!("ok")),
-            filter_type::EQUAL_TO
-        )
-        .is_some());
 
         // Server Is Online with evaluateOverTimeOptions.timeValueInMinutes
         let now = Utc::now();

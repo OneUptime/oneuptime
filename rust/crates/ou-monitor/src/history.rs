@@ -177,7 +177,6 @@ pub fn metric_name_for_filter(filter: &Map<String, Value>) -> Option<String> {
         extra_check_on::SNMP_OID_VALUE => metric_names::SNMP_OID_VALUE,
         extra_check_on::SNMP_INTERFACE_UTILIZATION => metric_names::SNMP_INTERFACE_UTILIZATION,
         extra_check_on::SNMP_INTERFACE_ERRORS => metric_names::SNMP_INTERFACE_ERRORS,
-        extra_check_on::SNMP_TABLE_VALUE => metric_names::SNMP_TABLE_VALUE,
         extra_check_on::CONNECTED_PROBES => metric_names::PROBES_CONNECTED,
         extra_check_on::DISCONNECTED_PROBES => metric_names::PROBES_DISCONNECTED,
         extra_check_on::PROBES_BEHIND => metric_names::PROBES_BEHIND,

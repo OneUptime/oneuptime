@@ -79,7 +79,7 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
 }
 
 /// Normalizes a table key to `[a-z0-9_]+` capped at 64 chars (`SnmpTableListUtil.normalizeKey`).
-fn normalize_table_key(raw: &str) -> String {
+pub fn normalize_table_key(raw: &str) -> String {
     let mut out = String::new();
     let mut prev_sep = true;
     for ch in raw.trim().to_ascii_lowercase().chars() {
@@ -348,7 +348,8 @@ fn sanitize_table_column(
     Ok(Value::Object(out))
 }
 
-fn validate_single_table(
+/// Sanitizes and validates one SNMP table: its key and the table (`SnmpTableListUtil.validateTable`).
+pub fn validate_single_table(
     table: &Map<String, Value>,
     label: &str,
 ) -> Result<(String, Value), DbError> {

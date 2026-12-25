@@ -195,12 +195,7 @@ fn rows_of_table(
     key: &str,
 ) -> Vec<CheckedPart> {
     let table: Option<&Value> = match walk.and_then(|walk| walk.get("tables")) {
-        Some(Value::Array(tables)) => tables.iter().find(|table| {
-            table
-                .get("key")
-                .and_then(Value::as_str)
-                .is_some_and(|name| name.trim().eq_ignore_ascii_case(key))
-        }),
+        Some(Value::Array(_)) => walked_table(walk, key),
         Some(Value::Object(tables)) => tables
             .iter()
             .find(|(name, _)| name.trim().eq_ignore_ascii_case(key))

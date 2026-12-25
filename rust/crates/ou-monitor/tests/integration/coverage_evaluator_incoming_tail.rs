@@ -1017,7 +1017,6 @@ async fn evaluator_email_records_owners_walk_update_traps_scoping_and_monitor_te
         probe_id,
         walk_body.clone(),
         now,
-        None,
     )
     .await;
     // Walk 2 updates existing NetworkInterface row + merges tables + hydrates interfaces!
@@ -1031,7 +1030,6 @@ async fn evaluator_email_records_owners_walk_update_traps_scoping_and_monitor_te
         probe_id,
         walk_body_2,
         now + ChronoDuration::seconds(30),
-        None,
     )
     .await;
 

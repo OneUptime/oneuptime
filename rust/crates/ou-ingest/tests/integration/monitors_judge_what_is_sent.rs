@@ -433,7 +433,6 @@ impl Project {
                             probe()?,
                             report["payload"].clone(),
                             Utc::now(),
-                            None,
                         )
                         .await?;
                     }
