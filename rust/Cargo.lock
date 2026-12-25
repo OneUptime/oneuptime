@@ -4873,6 +4873,7 @@ dependencies = [
  "bytes",
  "chrono",
  "data-encoding",
+ "flate2",
  "hex",
  "hmac 0.12.1",
  "http",

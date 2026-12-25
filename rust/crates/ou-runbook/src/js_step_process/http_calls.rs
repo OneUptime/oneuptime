@@ -10,9 +10,9 @@
 
 use async_trait::async_trait;
 use ou_sandbox::{
-    AgentTlsOptions, BodyFailure, DnsLookup, HttpBridge, HttpBridgeRequest, HttpBridgeResponse,
-    HttpBudgetTracker, HttpCallSize, SandboxError, MAX_HTTP_CONFIG_BYTES, MAX_HTTP_REQUEST_BYTES,
-    MAX_HTTP_RESPONSE_BYTES, MAX_HTTP_URL_BYTES, MAX_PENDING_HTTP_REQUESTS,
+    AgentTlsOptions, BodyFailure, DnsLookup, HttpBridge, HttpBridgeAnswer, HttpBridgeRequest,
+    HttpBridgeResponse, HttpBudgetTracker, HttpCallSize, SandboxError, MAX_HTTP_CONFIG_BYTES,
+    MAX_HTTP_REQUEST_BYTES, MAX_HTTP_RESPONSE_BYTES, MAX_HTTP_URL_BYTES, MAX_PENDING_HTTP_REQUESTS,
 };
 use std::collections::HashMap;
 use std::net::{IpAddr, ToSocketAddrs as _};
@@ -74,7 +74,7 @@ pub(super) struct HttpCalls {
     /// When the step's process is stopped, and every call with it.
     deadline: Instant,
     /// Every call being made, those the step gave up and that are not quite over included.
-    tasks: JoinSet<Result<HttpBridgeResponse, SandboxError>>,
+    tasks: JoinSet<Result<HttpBridgeAnswer, SandboxError>>,
     /// The calls the step waits on, by their numbers.
     in_flight: HashMap<u64, AbortHandle>,
 }
@@ -120,8 +120,10 @@ impl HttpCalls {
             .max_response_bytes
             .min(self.budget.remaining_response_bytes());
         let bridge = Arc::clone(&self.bridge);
+        let budget = Arc::clone(&self.budget);
         let call = self.tasks.spawn(async move {
-            match tokio::time::timeout(time_limit, bridge.execute(request)).await {
+            let asked = bridge.execute_within(request, budget.answers());
+            match tokio::time::timeout(time_limit, asked).await {
                 Ok(outcome) => outcome,
                 Err(_) => Err(SandboxError::HttpError(format!(
                     "timeout of {}ms exceeded",
@@ -158,7 +160,7 @@ impl HttpCalls {
             .iter()
             .find_map(|(id, call)| (call.id() == task).then_some(*id));
         let outcome = outcome
-            .map(|response| self.within_the_budget(response))
+            .map(|answer| self.within_the_budget(answer))
             .map_err(|error| cut_message(&error.to_string()));
         Some(match waited_on {
             Some(id) => {
@@ -169,9 +171,17 @@ impl HttpCalls {
         })
     }
 
-    /// Counts what `response` brought back. A body that no longer fits is not kept: the step is
-    /// told so, with the response's status and headers, as for one over its own limit.
-    fn within_the_budget(&self, mut response: HttpBridgeResponse) -> HttpBridgeResponse {
+    /// Counts what `answer` brought back, if that was not done while it was read. A body that no
+    /// longer fits is not kept: the step is told so, with the response's status and headers, as
+    /// for one over its own limit.
+    fn within_the_budget(&self, answer: HttpBridgeAnswer) -> HttpBridgeResponse {
+        let HttpBridgeAnswer {
+            mut response,
+            is_counted,
+        } = answer;
+        if is_counted {
+            return response;
+        }
         let received = response.body.len();
         if received > self.budget.remaining_response_bytes() {
             response.body_failure = Some(BodyFailure::TooLarge { received });
