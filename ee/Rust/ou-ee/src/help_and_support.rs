@@ -676,6 +676,15 @@ pub enum BrandingImageKind {
 }
 
 impl BrandingImageKind {
+    /// What it is called in a sentence: "The logo must be ...".
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Logo => "logo",
+            Self::DarkLogo => "logo for dark backgrounds",
+            Self::Favicon => "browser tab icon",
+        }
+    }
+
     /// Public path relative to installation root (`/api/branding/...`), optionally versioned.
     pub fn public_path(self, updated_at: Option<DateTime<Utc>>) -> String {
         let base = match self {
@@ -771,7 +780,7 @@ fn parse_optional_text_patch(
 fn parse_optional_image_patch(
     obj: &Map<String, Value>,
     key: &str,
-    allow_ico: bool,
+    image: BrandingImageKind,
 ) -> Result<Option<Option<String>>, String> {
     let Some(val) = obj.get(key) else {
         return Ok(None);
@@ -779,10 +788,9 @@ fn parse_optional_image_patch(
     if val.is_null() || val.as_str().is_some_and(str::is_empty) {
         return Ok(Some(None));
     }
-    let Some(raw) = val.as_str() else {
-        return Err("invalid branding image: expected data: URL".to_string());
-    };
-    let validated = validate_branding_image_data_url(raw, allow_ico).map_err(|e| e.to_string())?;
+    // What is no text cannot be read either.
+    let data_url = val.as_str().unwrap_or_default();
+    let validated = validate_branding_image_data_url(data_url, image)?;
     Ok(Some(Some(validated.canonical_data_url)))
 }
 
@@ -816,15 +824,18 @@ pub fn apply_white_label_update(
         next.website_url = website_patch;
         changed = true;
     }
-    if let Some(logo_patch) = parse_optional_image_patch(obj, "logo", false)? {
+    if let Some(logo_patch) = parse_optional_image_patch(obj, "logo", BrandingImageKind::Logo)? {
         next.logo_data_url = logo_patch;
         changed = true;
     }
-    if let Some(dark_patch) = parse_optional_image_patch(obj, "darkLogo", false)? {
+    if let Some(dark_patch) =
+        parse_optional_image_patch(obj, "darkLogo", BrandingImageKind::DarkLogo)?
+    {
         next.dark_logo_data_url = dark_patch;
         changed = true;
     }
-    if let Some(fav_patch) = parse_optional_image_patch(obj, "favicon", true)? {
+    if let Some(fav_patch) = parse_optional_image_patch(obj, "favicon", BrandingImageKind::Favicon)?
+    {
         next.favicon_data_url = fav_patch;
         changed = true;
     }
@@ -839,13 +850,12 @@ pub fn apply_white_label_update(
 fn describe_image(
     data_url: Option<&str>,
     kind: BrandingImageKind,
-    allow_ico: bool,
     updated_at: Option<DateTime<Utc>>,
 ) -> Value {
     let Some(raw) = data_url else {
         return Value::Null;
     };
-    let Ok(img) = validate_branding_image_data_url(raw, allow_ico) else {
+    let Ok(img) = validate_branding_image_data_url(raw, kind) else {
         return Value::Null;
     };
     json!({
@@ -874,19 +884,16 @@ pub fn to_white_label_settings_response(settings: &BrandingSettings) -> Value {
         "logo": describe_image(
             settings.logo_data_url.as_deref(),
             BrandingImageKind::Logo,
-            false,
             settings.updated_at,
         ),
         "darkLogo": describe_image(
             settings.dark_logo_data_url.as_deref(),
             BrandingImageKind::DarkLogo,
-            false,
             settings.updated_at,
         ),
         "favicon": describe_image(
             settings.favicon_data_url.as_deref(),
             BrandingImageKind::Favicon,
-            true,
             settings.updated_at,
         ),
         "updatedAt": settings
