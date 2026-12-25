@@ -32,15 +32,51 @@ pub struct UniqueWhenRequiredSpec {
     pub column: &'static str,
 }
 
-/// Normalizes a name the way Node's `UniqueName.getNameKey` compares names:
-/// trims outer whitespace, collapses internal whitespace runs to a single space,
-/// and lowercases.
+/// The form two names are compared in (`getNameKey`): the name as it reads, in lower case.
 pub fn normalize_unique_name_key(value: &str) -> String {
-    value
-        .split_whitespace()
+    normalize_name(value).to_lowercase()
+}
+
+/// A run of white space in a name (JavaScript's `\s`), as a pattern of Postgres. The indexes
+/// of these names (`IDX_MONITOR_PROJECT_NAME_KEY` and the others) are built with this very
+/// text, and only a query that has it can use them.
+const NAME_WHITE_SPACE_RUN_PATTERN: &str = "[\t\n\u{b}\u{c}\r \u{a0}\u{1680}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}\u{feff}\u{2000}-\u{200a}]+";
+
+/// The SQL that reads the name `text_sql` as [`normalize_unique_name_key`] does (`getNameKeySql`).
+/// Both sides of a comparison go through it, so Postgres folds the case of both.
+pub fn name_key_sql(text_sql: &str) -> String {
+    format!("lower(btrim(regexp_replace({text_sql}, '{NAME_WHITE_SPACE_RUN_PATTERN}', ' ', 'g')))")
+}
+
+/// Why a name another record of its kind has is refused while the project requires unique names
+/// (`getRequiredUniqueNameTakenRefusal`).
+pub(crate) fn required_name_taken_refusal(kind: &str, name: &str, is_archived: bool) -> String {
+    let kind = kind_in_sentence(kind);
+    let name = normalize_name(name);
+    if is_archived {
+        format!("An archived {kind} in this project is already called {name}, and the project requires unique names. Unarchive it, or pick another name.")
+    } else {
+        format!("Another {kind} in this project is already called {name}, and the project requires unique names. Pick another name.")
+    }
+}
+
+/// Why one update may not give several records one name while the project requires unique names.
+pub(crate) const REQUIRED_NAMES_RENAMED_TOGETHER_REFUSAL: &str = "One update cannot give several records of one kind the same name while the project requires unique names. Rename them one at a time.";
+
+/// A kind's name as the middle of a sentence writes it (`toSentenceTerm`): in lower case, but
+/// for a word with a capital after its first letter ("API key"). None of the kinds held to
+/// unique names has another word that keeps its capital.
+fn kind_in_sentence(kind: &str) -> String {
+    kind.split_whitespace()
+        .map(|word| {
+            if word.chars().skip(1).any(char::is_uppercase) {
+                word.to_string()
+            } else {
+                word.to_lowercase()
+            }
+        })
         .collect::<Vec<_>>()
         .join(" ")
-        .to_lowercase()
 }
 
 /// The misc data of a write whose name OneUptime picked for the person (`NUMBERS_TAKEN_NAME_KEY`):
@@ -58,7 +94,11 @@ pub fn is_numbers_taken_name(misc_data: &serde_json::Map<String, serde_json::Val
 
 /// A name as it reads (`normalizeName`): every run of white space one space, none around it.
 pub fn normalize_name(value: &str) -> String {
-    value.split_whitespace().collect::<Vec<_>>().join(" ")
+    value
+        .split(ou_config::js::is_whitespace)
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// The `number`th name a name OneUptime picked tries (`getNumberedName`): the name itself first,
@@ -153,6 +193,11 @@ pub const UNIQUE_COLUMN_BY_SPECS: &[UniqueColumnBySpec] = &[
     UniqueColumnBySpec {
         table_name: "Dashboard",
         column: "name",
+        scope_columns: &["projectId"],
+    },
+    UniqueColumnBySpec {
+        table_name: "DashboardDomain",
+        column: "fullDomain",
         scope_columns: &["projectId"],
     },
     UniqueColumnBySpec {
@@ -287,6 +332,11 @@ pub const UNIQUE_COLUMN_BY_SPECS: &[UniqueColumnBySpec] = &[
     },
     UniqueColumnBySpec {
         table_name: "KubernetesCluster",
+        column: "name",
+        scope_columns: &["projectId"],
+    },
+    UniqueColumnBySpec {
+        table_name: "Label",
         column: "name",
         scope_columns: &["projectId"],
     },
@@ -506,8 +556,18 @@ pub const UNIQUE_COLUMN_BY_SPECS: &[UniqueColumnBySpec] = &[
         scope_columns: &["projectId"],
     },
     UniqueColumnBySpec {
+        table_name: "StatusPage",
+        column: "name",
+        scope_columns: &["projectId"],
+    },
+    UniqueColumnBySpec {
         table_name: "StatusPageCustomField",
         column: "name",
+        scope_columns: &["projectId"],
+    },
+    UniqueColumnBySpec {
+        table_name: "StatusPageDomain",
+        column: "fullDomain",
         scope_columns: &["projectId"],
     },
     UniqueColumnBySpec {
