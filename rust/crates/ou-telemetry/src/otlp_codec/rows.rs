@@ -881,12 +881,12 @@ pub fn span_to_row(
     // span IDs so entry spans become root spans, and removes `oneuptime=...` from traceState
     // so the session ID lives ONLY in `sessionId` for GDPR erasure.
     let parsed_ts = crate::span_repair::parse_session_trace_state(&sp.trace_state);
-    let mut session_id = extract_session_id(&attributes);
-    if session_id.is_empty() {
-        if let Some(ref st) = parsed_ts.session_trace_state {
-            session_id = st.session_id.clone();
-        }
-    }
+    // The recording's id outranks a `session.id` that the span has itself: that is also where
+    // several LLM SDKs keep the id of a conversation (#18714).
+    let session_id = match &parsed_ts.session_trace_state {
+        Some(member) => member.session_id.clone(),
+        None => extract_session_id(&attributes),
+    };
     let parent_is_synthetic = parsed_ts
         .session_trace_state
         .as_ref()

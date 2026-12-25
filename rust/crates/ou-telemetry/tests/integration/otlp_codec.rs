@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::Utc;
+use ou_telemetry::exception::extract_exceptions_from_span;
 use ou_telemetry::otlp_codec::{
     compute_is_entry_span, decode_logs_json, decode_logs_protobuf, decode_metrics_json,
     decode_metrics_protobuf, decode_profiles_json, decode_profiles_protobuf, decode_traces_json,
@@ -18,6 +19,7 @@ use ou_telemetry::otlp_codec::{
     RowMaterializeContext, ScalarEntityKeys, ScopeLogs, ScopeMetrics, ScopeProfiles, ScopeSpans,
     SummaryDataPoint, FLAG_NO_RECORDED_VALUE,
 };
+use ou_telemetry::span_repair::build_session_trace_state_member;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
@@ -67,6 +69,52 @@ fn a_stale_summary_of_many_quantiles_is_stored_in_a_time_in_line_with_their_numb
     };
     let rows = metric_to_rows(&metric, None, None, &sample_ctx());
     assert!(rows[0].summary_quantiles == quantiles);
+}
+
+/// A span is filed under the recording that its trace state names, whatever `session.id` it has
+/// itself, and an exception recorded on it too: what an erasure of the recording takes. Without a
+/// recording it is filed under its own. The attribute stays as it was sent.
+#[test]
+fn a_span_is_filed_under_the_recording_that_its_trace_state_names() {
+    let recording = "aabbccddeeff00112233445566778899";
+    let member = build_session_trace_state_member(recording, None);
+    for (trace_state, own, filed_under) in [
+        (member.as_str(), Some("conversation-42"), recording),
+        (member.as_str(), Some(recording), recording),
+        (member.as_str(), None, recording),
+        ("vendor=abc", Some("conversation-42"), "conversation-42"),
+        (
+            "oneuptime=sid:none",
+            Some("conversation-42"),
+            "conversation-42",
+        ),
+        ("vendor=abc", None, ""),
+    ] {
+        let text = |key: &str, value: &str| KeyValue {
+            key: key.to_string(),
+            value: AnyValue::String(value.to_string()),
+        };
+        let span = OtlpSpan {
+            trace_id: "ab".repeat(16),
+            span_id: "cd".repeat(8),
+            trace_state: trace_state.to_string(),
+            attributes: own.map(|own| text("session.id", own)).into_iter().collect(),
+            events: vec![OtlpSpanEvent {
+                name: "exception".to_string(),
+                attributes: vec![text("exception.type", "TimeoutError")],
+                ..OtlpSpanEvent::default()
+            }],
+            ..OtlpSpan::default()
+        };
+        let row = span_to_row(&span, None, None, &sample_ctx());
+        let case = format!("{trace_state} {own:?}");
+        assert_eq!(row.session_id, filed_under, "{case}");
+        let kept = row.attributes.get("session.id").map(String::as_str);
+        assert_eq!(kept, own, "{case}");
+        let exceptions = extract_exceptions_from_span(&row, None, "key", Utc::now(), 15);
+        let filed: Vec<&str> = exceptions.iter().map(|e| e.session_id.as_str()).collect();
+        assert_eq!(filed, [filed_under], "{case}");
+    }
 }
 
 /// Half of an emoji, which is what a text cut in the middle of one ends with, is JSON to
