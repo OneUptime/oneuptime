@@ -504,9 +504,11 @@ describe("the Rust server contract the Traces chart depends on (ou-analytics-api
         "async fn traces_health(",
       )[0] || "";
 
-    // Each time bucket's count per status (5e47edf99da named it time).
-    expect(tracesHistogramBlock).toContain("AS time, statusCode AS series");
-    expect(tracesHistogramBlock).toContain("GROUP BY time, series");
+    // Each bar's count per status, the newest bars when there are too many.
+    expect(tracesHistogramBlock).toContain("AS {BUCKET}, statusCode AS series");
+    expect(tracesHistogramBlock).toContain(
+      'push_newest_points(&mut stmt, &["series"]);',
+    );
     expect(tracesHistogramBlock).toMatch(
       /\.get\("series"\)\s*\.map\(map_trace_status_series\)\s*\.unwrap_or\("unset"\);/,
     );

@@ -32,9 +32,7 @@ pub(super) async fn logs_histogram(
     stmt.push_sql(".LogItemV3");
     append_common_where(&mut stmt, SIG_LOG, &req)?;
     append_log_filters(&mut stmt, &req.body, req.hashed_addresses.as_ref());
-    stmt.push_sql(&format!(
-        " GROUP BY {BUCKET}, severity ORDER BY {BUCKET} ASC LIMIT 10000"
-    ));
+    push_newest_points(&mut stmt, &["severity"]);
 
     let rows = st
         .client
@@ -44,7 +42,7 @@ pub(super) async fn logs_histogram(
         )
         .await?;
 
-    let buckets: Vec<Value> = rows
+    let buckets: Vec<Value> = points_as_drawn(rows)
         .iter()
         .filter_map(Value::as_object)
         .map(|o| {
@@ -99,6 +97,8 @@ pub(super) async fn logs_analytics(
         Ok(())
     };
 
+    let settings = QuerySettings::interactive().with_bound_scan_memory(true);
+
     match chart {
         ChartType::TopList => {
             let dimension = &group_by[..1];
@@ -112,12 +112,12 @@ pub(super) async fn logs_analytics(
             append_filters(&mut stmt)?;
             append_attribute_dimension_filters(&mut stmt, SIG_LOG, dimension);
             stmt.push_sql(&format!(
-                " GROUP BY value HAVING value != '' ORDER BY count DESC LIMIT {limit}"
+                " GROUP BY value HAVING value != '' ORDER BY count DESC, value LIMIT {limit}"
             ));
 
             let rows = st
                 .client
-                .query_statement_json_values(&stmt, &QuerySettings::interactive())
+                .query_statement_json_values(&stmt, &settings)
                 .await?;
             let data: Vec<Value> = rows
                 .iter()
@@ -135,44 +135,26 @@ pub(super) async fn logs_analytics(
             let mut stmt = Statement::from_sql("SELECT ");
             measure.push_to(&mut stmt);
             stmt.push_sql(" AS count");
-            for (idx, g) in group_by.iter().enumerate() {
-                stmt.push_sql(", ");
-                push_dimension(&mut stmt, SIG_LOG, g)?;
-                stmt.push_sql(&format!(" AS g_{idx}"));
-            }
+            push_split(&mut stmt, SIG_LOG, &group_by)?;
             stmt.push_sql(" FROM ");
             stmt.push_identifier(st.client.database());
             stmt.push_sql(".LogItemV3");
             append_filters(&mut stmt)?;
-            stmt.push_sql(" GROUP BY ");
-            for idx in 0..group_by.len() {
-                if idx > 0 {
-                    stmt.push_sql(", ");
-                }
-                stmt.push_sql(&format!("g_{idx}"));
-            }
-            stmt.push_sql(&format!(" ORDER BY count DESC LIMIT {limit}"));
+            let groups = split_names(&group_by).join(", ");
+            stmt.push_sql(&format!(
+                " GROUP BY {groups} ORDER BY count DESC, {groups} LIMIT {limit}"
+            ));
 
             let rows = st
                 .client
-                .query_statement_json_values(&stmt, &QuerySettings::interactive())
+                .query_statement_json_values(&stmt, &settings)
                 .await?;
             let data: Vec<Value> = rows
                 .iter()
                 .filter_map(Value::as_object)
                 .map(|o| {
-                    let mut gv = Map::new();
-                    for (idx, g) in group_by.iter().enumerate() {
-                        gv.insert(
-                            g.clone(),
-                            json!(o
-                                .get(&format!("g_{idx}"))
-                                .and_then(Value::as_str)
-                                .unwrap_or("")),
-                        );
-                    }
                     json!({
-                        "groupValues": gv,
+                        "groupValues": group_values(o, &group_by),
                         "count": json_to_f64(o.get("count")),
                     })
                 })
@@ -184,43 +166,25 @@ pub(super) async fn logs_analytics(
             let mut stmt = Statement::from_sql(format!("SELECT {bucket_expr} AS {BUCKET}, "));
             measure.push_to(&mut stmt);
             stmt.push_sql(" AS count");
-            for (idx, g) in group_by.iter().enumerate() {
-                stmt.push_sql(", ");
-                push_dimension(&mut stmt, SIG_LOG, g)?;
-                stmt.push_sql(&format!(" AS g_{idx}"));
-            }
+            push_split(&mut stmt, SIG_LOG, &group_by)?;
             stmt.push_sql(" FROM ");
             stmt.push_identifier(st.client.database());
             stmt.push_sql(".LogItemV3");
             append_filters(&mut stmt)?;
-            stmt.push_sql(&format!(" GROUP BY {BUCKET}"));
-            for idx in 0..group_by.len() {
-                stmt.push_sql(&format!(", g_{idx}"));
-            }
-            stmt.push_sql(&format!(" ORDER BY {BUCKET} ASC LIMIT 10000"));
+            push_newest_points(&mut stmt, split_names(&group_by));
 
             let rows = st
                 .client
-                .query_statement_json_values(&stmt, &QuerySettings::interactive())
+                .query_statement_json_values(&stmt, &settings)
                 .await?;
-            let data: Vec<Value> = rows
+            let data: Vec<Value> = points_as_drawn(rows)
                 .iter()
                 .filter_map(Value::as_object)
                 .map(|o| {
-                    let mut gv = Map::new();
-                    for (idx, g) in group_by.iter().enumerate() {
-                        gv.insert(
-                            g.clone(),
-                            json!(o
-                                .get(&format!("g_{idx}"))
-                                .and_then(Value::as_str)
-                                .unwrap_or("")),
-                        );
-                    }
                     json!({
                         "time": format_bucket_iso(o.get(BUCKET)),
                         "count": json_to_f64(o.get("count")),
-                        "groupValues": gv,
+                        "groupValues": group_values(o, &group_by),
                     })
                 })
                 .collect();
