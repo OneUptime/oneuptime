@@ -12,6 +12,7 @@ pub(crate) mod query;
 pub(crate) mod validator;
 
 use crate::monitors::custom_code::js_number_to_string;
+use crate::unreadable::Unreadable;
 use chrono::{DateTime, Datelike, Utc};
 use serde_json::{Map, Value};
 use std::net::IpAddr;
@@ -369,6 +370,12 @@ pub(crate) struct DbError {
     /// What SQL Server said before its last message, which is this one (mssql's
     /// `precedingErrors`).
     pub(crate) preceding: Vec<DbError>,
+}
+
+impl From<Unreadable> for DbError {
+    fn from(unreadable: Unreadable) -> Self {
+        Self::new(unreadable)
+    }
 }
 
 impl DbError {

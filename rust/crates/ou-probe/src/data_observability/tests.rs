@@ -1207,6 +1207,15 @@ fn generate_test_rsa_pkcs8_pem() -> Result<String, Box<dyn std::error::Error>> {
     )))
 }
 
+#[test]
+fn a_pasted_key_is_put_into_lines_whatever_letters_it_has() {
+    let (first, second) = ("A".repeat(63), "Б".repeat(3));
+    let pasted = format!("-----BEGIN PRIVATE KEY----- {first} {second} -----END PRIVATE KEY-----");
+    let in_lines =
+        format!("-----BEGIN PRIVATE KEY-----\n{first}Б\nББ\n-----END PRIVATE KEY-----\n");
+    assert_eq!(normalize_pem(&pasted), in_lines);
+}
+
 fn work_with_row_count_check(engine: &str, check_sql: &str) -> DataObservabilityProbeStoreWork {
     DataObservabilityProbeStoreWork {
         data_store_id: STORE_ID.to_string(),

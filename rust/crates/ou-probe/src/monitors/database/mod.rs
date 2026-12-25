@@ -24,6 +24,7 @@ use crate::monitors::sql::{
     SqlConnectionConfig, SqlDatabaseType,
 };
 use crate::monitors::step_limits::{can_retry, RETRY_PAUSE};
+use crate::unreadable;
 use crate::wire::{
     DatabaseMetricGroupStatus, DatabaseMetricGroupUnavailableReason as Reason,
     DatabaseMonitorResponse, ProbeAttempt,
@@ -159,7 +160,7 @@ pub(crate) async fn execute_database_monitor(
         let outcome = collect(config, engine, history, monitor_id, started, &mut session).await;
         let failed_after_ms = elapsed_ms(started);
         if let Some(session) = session {
-            session.close().await;
+            unreadable::part(session.close()).await;
         }
         let error = match outcome {
             Ok(collection) => {
@@ -257,6 +258,33 @@ struct ServerFacts {
     engine_edition: Option<f64>,
 }
 
+/// Runs `sql` in `session`, opened when there is none, and reads its rows. A session whose
+/// driver failed on an answer is gone: what it read next would answer another query. A server
+/// that `refused` to open one is not asked again.
+async fn run_query(
+    connection: &SqlConnectionConfig,
+    engine: SqlDatabaseType,
+    session: &mut Option<HealthSession>,
+    refused: &mut Option<DbError>,
+    sql: &str,
+) -> Result<Vec<JsRow>, DbError> {
+    let query = async {
+        if let Some(error) = refused {
+            return Err(error.clone());
+        }
+        let mut open = match session.take() {
+            Some(open) => open,
+            None => HealthSession::open(connection, engine)
+                .await
+                .inspect_err(|error| *refused = Some(error.clone()))?,
+        };
+        let rows = open.run_query(sql).await;
+        *session = Some(open);
+        rows
+    };
+    unreadable::attempt("The database server", query).await
+}
+
 /// One attempt (`execute`'s `try`): opens the session into `session`, for the caller to
 /// close, runs the probe query and then the enabled groups' queries.
 async fn collect(
@@ -268,8 +296,9 @@ async fn collect(
     session: &mut Option<HealthSession>,
 ) -> Result<Collection, DbError> {
     let connection = &config.connection;
-    let session = session.insert(HealthSession::open(connection, engine).await?);
-    let probe_rows = session.run_query(probe_query(engine)).await?;
+    let mut refused = None;
+    let probe = probe_query(engine);
+    let probe_rows = run_query(connection, engine, session, &mut refused, probe).await?;
     let response_time_in_ms = elapsed_ms(started);
     let response_received_at = Utc::now();
     let probe_row = probe_rows.into_iter().next().unwrap_or_default();
@@ -309,7 +338,7 @@ async fn collect(
         if !should_run_query(query, server) {
             continue;
         }
-        match session.run_query(query.sql).await {
+        match run_query(connection, engine, session, &mut refused, query.sql).await {
             Ok(rows) => {
                 // No rows is an answer too: SHOW REPLICA STATUS on a server that is no
                 // replica. The group is collected and contributes nothing.
@@ -1257,6 +1286,98 @@ mod tests {
         assert!(!sent(&statements, "replica_count"));
         assert!(sent(&statements, "inactive_slots"));
         assert!(sent(&statements, "pg_stat_bgwriter"));
+        Ok(())
+    }
+
+    /// What the check says of an answer that the database's driver fails on.
+    const NOT_READ: &str = "The database server sent an answer that the probe could not read.";
+
+    fn started(statements: &[String]) -> usize {
+        let start = "START TRANSACTION READ ONLY";
+        statements.iter().filter(|said| *said == start).count()
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_cannot_be_read_is_missing_from_its_group_alone() -> TestResult {
+        let unreadable = Answer::Unreadable(FakeColumn::pg("locks_waiting", INT8));
+        let groups = json!({
+            "enabledMetricGroups": ["Storage", "Locks", "Replication", "Maintenance"]
+        });
+        let server = fakes::postgres(script(vec![
+            ("has_stats_access", pg_probe(Some(150_018), false, true)),
+            ("locks_waiting", unreadable.clone()),
+            ("replica_count", unreadable.clone()),
+        ]))
+        .await?;
+        let config = step("PostgreSQL", server.addr, groups);
+        let res = check(&config, &CounterHistory::default()).await?;
+        assert!(res.is_online);
+        assert_eq!(res.failure_cause, "");
+        assert_eq!(
+            res.collected_groups,
+            ["Storage", "Replication", "Maintenance"]
+        );
+        assert_eq!(
+            res.unavailable_groups,
+            ["Locks", "Replication"].map(|group| unavailable(group, Reason::Error, NOT_READ, None))
+        );
+        assert_eq!(res.metrics.get(DATABASE_METRIC_GROUPS_FAILED), Some(&2.0));
+        // What comes next on such a connection could answer any query: the others have a new one.
+        let statements = server.statements();
+        assert_eq!(started(&statements), 3);
+        let unread = statements
+            .iter()
+            .position(|said| said.contains("locks_waiting"))
+            .ok_or("not asked")?;
+        assert!(statements[unread + 1].contains("application_name="));
+        assert_eq!(statements.last().map(String::as_str), Some("ROLLBACK"));
+
+        // A server that takes no second connection is asked for one once.
+        let sessions = AtomicUsize::new(0);
+        let of_one_session = Arc::new(move |statement: &str| {
+            if statement.contains("has_stats_access") {
+                pg_probe(Some(150_018), false, true)
+            } else if statement.contains("locks_waiting") {
+                unreadable.clone()
+            } else if statement.starts_with("START TRANSACTION")
+                && sessions.fetch_add(1, Ordering::SeqCst) > 0
+            {
+                error("53300", "sorry, too many clients already")
+            } else {
+                Answer::Done
+            }
+        });
+        let server = fakes::postgres(of_one_session).await?;
+        let groups = json!({ "enabledMetricGroups": ["Storage", "Locks", "Maintenance"] });
+        let config = step("PostgreSQL", server.addr, groups);
+        let res = check(&config, &CounterHistory::default()).await?;
+        assert!(res.is_online);
+        assert_eq!(res.collected_groups, ["Storage"]);
+        let too_many = "sorry, too many clients already";
+        assert_eq!(
+            res.unavailable_groups,
+            [
+                unavailable("Locks", Reason::Error, NOT_READ, None),
+                unavailable("Maintenance", Reason::Error, too_many, None),
+            ]
+        );
+        assert_eq!(started(&server.statements()), 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_database_whose_first_answer_cannot_be_read_is_offline() -> TestResult {
+        let unreadable = Answer::Unreadable(FakeColumn::pg("server_version_num", INT4));
+        let server = fakes::postgres(script(vec![("has_stats_access", unreadable)])).await?;
+        let config = step("PostgreSQL", server.addr, json!({}));
+        let res = check(&config, &CounterHistory::default()).await?;
+        assert!(!res.is_online);
+        assert_eq!(res.failure_cause, NOT_READ);
+        assert_eq!(res.connection_error.as_deref(), Some(NOT_READ));
+        assert_eq!(res.is_timeout, Some(false));
+        assert_eq!(res.total_attempts, Some(1));
+        // Nothing more is asked on that connection.
+        assert!(!sent(&server.statements(), "ROLLBACK"));
         Ok(())
     }
 
