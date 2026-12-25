@@ -67,7 +67,9 @@ pub const TRIGGER_DETECTION_ADDED: &str = "Detection Added";
 /// (`SECURITY_CASE_OPENED_BY_DETECTION_KEY`).
 pub const OPENED_BY_DETECTION_KEY: &str = "openedByDetection";
 
-const LIMIT_PER_PROJECT: i64 = 200;
+/// The most of a project's cases and of its playbooks one read takes, the newest first
+/// (`LIMIT_PER_PROJECT`).
+const LIMIT_PER_PROJECT: i64 = 10_000;
 const RED_500: &str = "#ef4444";
 const BLUE_500: &str = "#3b82f6";
 
@@ -269,9 +271,13 @@ async fn record_project_detections(
     result
 }
 
+/// The detections `signals` may repeat, the newest first: those of the project's open cases, one
+/// for each fingerprint. A closed case takes nothing new, and what the project keeps of its closed
+/// cases only grows, so theirs are not asked for.
 async fn read_known_detections(
     pool: &PgPool,
     project_id: Uuid,
+    open_status_ids: &[Uuid],
     signals: &[SecurityDetectionSignal],
 ) -> Result<Vec<KnownDetection>, String> {
     let mut fingerprints: BTreeSet<String> = BTreeSet::new();
@@ -283,14 +289,21 @@ async fn read_known_detections(
     }
     let fingerprints: Vec<String> = fingerprints.into_iter().collect();
     let rows = sqlx::query(
-        r#"SELECT "_id", "fingerprint", "securityCaseId", "severity", "entities", "recentFiringKeys"
-           FROM "SecurityDetection"
-           WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "fingerprint" = ANY($2)
-           LIMIT $3"#,
+        r#"SELECT * FROM (
+               SELECT DISTINCT ON (d."fingerprint") d."_id", d."fingerprint", d."securityCaseId",
+                      d."severity", d."entities", d."recentFiringKeys", d."createdAt"
+               FROM "SecurityDetection" d
+               JOIN "SecurityCase" c ON c."_id" = d."securityCaseId"
+               WHERE d."projectId" = $1 AND d."deletedAt" IS NULL AND d."fingerprint" = ANY($2)
+                 AND c."projectId" = $1 AND c."deletedAt" IS NULL
+                 AND c."securityCaseStatusId" = ANY($3)
+               ORDER BY d."fingerprint", d."createdAt" DESC, d."_id"
+           ) known
+           ORDER BY "createdAt" DESC, "_id""#,
     )
     .bind(project_id)
     .bind(&fingerprints)
-    .bind(LIMIT_PER_PROJECT)
+    .bind(open_status_ids)
     .fetch_all(pool)
     .await
     .map_err(|e| format!("SecurityDetection could not be read: {e}"))?;
@@ -322,6 +335,8 @@ async fn read_known_detections(
         .collect())
 }
 
+/// The project's open cases the signals may land in: `case_ids`, which hold a detection one of
+/// them may repeat, and those grouped by `grouping_keys`.
 async fn read_open_cases(
     pool: &PgPool,
     project_id: Uuid,
@@ -336,13 +351,14 @@ async fn read_open_cases(
            WHERE "projectId" = $1 AND "deletedAt" IS NULL
              AND "securityCaseStatusId" = ANY($2)
              AND ("_id" = ANY($3) OR "groupingKey" = ANY($4))
+           ORDER BY ("_id" = ANY($3)) DESC, "createdAt" DESC
            LIMIT $5"#,
     )
     .bind(project_id)
     .bind(open_status_ids)
     .bind(case_ids)
     .bind(grouping_keys)
-    .bind(LIMIT_PER_PROJECT * 2)
+    .bind(LIMIT_PER_PROJECT)
     .fetch_all(pool)
     .await
     .map_err(|e| format!("SecurityCase could not be read: {e}"))?;
@@ -422,8 +438,10 @@ async fn record_under_lock(
 ) -> SecurityCaseIngestResult {
     let mut result = SecurityCaseIngestResult::default();
     let prepared = async {
-        let detections = read_known_detections(&deps.pool, project_id, signals).await?;
         let values = CaseValues::read(&deps.pool, project_id).await?;
+        let open_status_ids = values.open_status_ids();
+        let detections =
+            read_known_detections(&deps.pool, project_id, &open_status_ids, signals).await?;
         let grouping_keys: Vec<String> = signals
             .iter()
             .map(|s| security_case_grouping_key(s.group_value.as_deref(), &s.fingerprint))
@@ -439,7 +457,7 @@ async fn record_under_lock(
         let open_cases = read_open_cases(
             &deps.pool,
             project_id,
-            &values.open_status_ids(),
+            &open_status_ids,
             &case_ids,
             &grouping_keys,
         )
@@ -1006,6 +1024,7 @@ async fn launch_playbooks_for_case_scoped(
         r#"SELECT "_id", "minimumSecurityCasePriorityId", "detectionSource", "detectionRuleIds", "steps"
            FROM "SecurityPlaybook"
            WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "isEnabled" = TRUE AND "trigger" = $2
+           ORDER BY "createdAt" DESC
            LIMIT $3"#,
     )
     .bind(project_id)
