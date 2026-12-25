@@ -20,7 +20,7 @@ flowchart TB
     Check -->|Ingen| Default["Standardstatus"]
 ```
 
-Hvert minutt teller OneUptime loggene som samsvarer med monitorens filtre og har kommet inn innenfor tidsvinduet. Antallet sammenlignes med monitorens kriterier fra topp til bunn, og det første kriteriet som samsvarer, avgjør hva som skjer. Når ingen samsvarer, går monitoren tilbake til standardstatusen sin.
+Hvert minutt teller OneUptime loggene som samsvarer med monitorens filtre og ble skrevet innenfor tidsvinduet. Antallet sammenlignes med monitorens kriterier fra topp til bunn, og det første kriteriet som samsvarer, avgjør hva som skjer. Når ingen samsvarer, går monitoren tilbake til standardstatusen sin.
 
 ## Før du starter
 
@@ -97,7 +97,7 @@ En logg uten alvorlighetsnummer får alvorlighetsgraden fra alvorlighetsteksten 
 ## Slik evalueres den
 
 - **Hvert minutt.** En loggmonitor sjekkes ikke av sonder, så den har ikke noe intervall å angi og ingen side **Sonder og intervall**.
-- **Ett tall per evaluering.** Monitoren teller loggene som samsvarer med alle filtre og har kommet inn innenfor **Tidsvindu** før evalueringen. Med **Siste 5 minutter** ser hver evaluering fem minutter tilbake, så vinduene for evalueringer som følger etter hverandre, overlapper.
+- **Ett tall per evaluering.** Monitoren teller loggene som samsvarer med alle filtre og ble skrevet innenfor **Tidsvindu** før evalueringen. Med **Siste 5 minutter** ser hver evaluering fem minutter tilbake, så vinduene for evalueringer som følger etter hverandre, overlapper.
 - **Ingen logger er et antall på 0.** En tjeneste som slutter å logge, gir 0, og det er det **Logger uteblir** ser etter.
 - **OneUptimes eget nedetid er ikke stillhet.** Så lenge tidsvinduet inneholder tid da OneUptime selv ikke mottok data (det startet på nytt, ble oppgradert eller tok igjen et etterslep), venter sjekken: statusen endres ikke, og ingen hendelse eller varsel åpnes eller løses. Se [Når OneUptime ikke mottar data](/docs/monitor/when-oneuptime-is-not-receiving).
 - **Kriterier fra topp til bunn.** Det første kriteriet som samsvarer, avgjør, så legg det mest alvorlige øverst. En gruppert monitor fungerer annerledes: den sjekker alle kriterier for hver gruppe (se [Evalueringen av kriterier er annerledes](#evalueringen-av-kriterier-er-annerledes)).

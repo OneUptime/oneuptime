@@ -94,7 +94,7 @@ Om du vill att lyckade förfrågningar ska visas som OK, lägger du till en spå
 ## Så utvärderas den
 
 - **Varje minut.** En spårningsmonitor kontrolleras inte av sonder, så den har inget intervall att ange och ingen sida **Sonder och intervall**.
-- **Ett tal per utvärdering.** Monitorn räknar de spans som matchar alla filter och startade inom **Tidsfönster** före utvärderingen. Med **Senaste 5 minuterna** ser varje utvärdering fem minuter bakåt, så fönstren för utvärderingar i följd överlappar.
+- **Ett tal per utvärdering.** Monitorn räknar de spans som matchar alla filter och startade inom **Tidsfönster** före utvärderingen. Med **Senaste 5 minuterna** ser varje utvärdering fem minuter bakåt, så fönstren för utvärderingar i följd överlappar. Ett span räknas efter när det startade, men kommer in först när det har avslutats: välj ett fönster som är längre än de långsammaste förfrågningarna du vill upptäcka.
 - **Inga spans är ett antal på 0.** En tjänst som slutar skicka spårningar ger 0, och det är vad **Förfrågningar uteblir** letar efter.
 - **OneUptimes eget avbrott är inte tystnad.** Så länge tidsfönstret innehåller tid då OneUptime självt inte tog emot data (det startade om, uppgraderades eller arbetade ikapp en eftersläpning) väntar kontrollen: statusen ändras inte, och ingen incident eller larm öppnas eller löses. Se [När OneUptime inte tar emot data](/docs/monitor/when-oneuptime-is-not-receiving).
 - **Kriterier uppifrån och ned.** Det första kriteriet som matchar avgör, så lägg det allvarligaste överst.

@@ -777,6 +777,8 @@ En monitor for sikkerhedsbegivenheder tæller de begivenheder, der matcher dens 
 
 Dens formular viser **Monitor events that include this text**, **Monitor Security Events for (time)**, **Event Severity** og **Begivenhedsklasse**. **Filtrer efter tjeneste**, **Filtrér efter attributter** og **Filtrér efter overvågningslister** venter under **Flere felter**, hvis overskrift viser dem, en monitor bruger. **Filtrér efter overvågningslister** beholder de hændelser, hvis felt står eller ikke står på en af dine [overvågningslister](#overvågningslister). Dens kriterier tjekker **Antal sikkerhedshændelser**.
 
+En begivenhed tæller, fra den ankommer, så længe som vinduet varer, også når den skete tidligere. En, der ankommer mere end et døgn efter, at den skete, tælles ikke. En forbindelse importerer flere minutters begivenheder på én gang, hver gang den henter: Vælg et vindue, der er mindst lige så langt som dens interval, når du vil have en advarsel ved et antal begivenheder, eller når ingen ankommer.
+
 | | Detektionsregel | Monitor for sikkerhedsbegivenheder |
 | --- | --- | --- |
 | Matcher | En Sigma-regel | Filtre på alvorlighed, klasse, besked, tjeneste, attributter og overvågningslister |

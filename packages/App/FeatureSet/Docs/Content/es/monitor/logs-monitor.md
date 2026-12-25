@@ -20,7 +20,7 @@ flowchart TB
     Check -->|Ninguno| Default["Estado predeterminado"]
 ```
 
-Cada minuto, OneUptime cuenta los registros que coinciden con los filtros del monitor y llegaron dentro de su ventana de tiempo. Compara ese recuento con los criterios del monitor de arriba abajo, y el primer criterio que coincide decide qué pasa. Si no coincide ninguno, el monitor vuelve a su estado predeterminado.
+Cada minuto, OneUptime cuenta los registros que coinciden con los filtros del monitor y se escribieron dentro de su ventana de tiempo. Compara ese recuento con los criterios del monitor de arriba abajo, y el primer criterio que coincide decide qué pasa. Si no coincide ninguno, el monitor vuelve a su estado predeterminado.
 
 ## Antes de empezar
 
@@ -97,7 +97,7 @@ Un registro sin número de gravedad toma su gravedad de su texto de gravedad, en
 ## Cómo se evalúa
 
 - **Cada minuto.** Un monitor de registros no lo comprueban sondas, así que no tiene intervalo que configurar ni página **Sondas e intervalo**.
-- **Un número por evaluación.** El monitor cuenta los registros que coinciden con todos los filtros y llegaron dentro de la **Ventana de tiempo** antes de la evaluación. Con **Últimos 5 minutos**, cada evaluación mira cinco minutos atrás, así que las ventanas de evaluaciones consecutivas se solapan.
+- **Un número por evaluación.** El monitor cuenta los registros que coinciden con todos los filtros y se escribieron dentro de la **Ventana de tiempo** antes de la evaluación. Con **Últimos 5 minutos**, cada evaluación mira cinco minutos atrás, así que las ventanas de evaluaciones consecutivas se solapan.
 - **Sin registros, el recuento es 0.** Un servicio que deja de escribir registros produce 0, que es lo que busca **Los registros dejan de llegar**.
 - **La caída del propio OneUptime no es silencio.** Mientras la ventana de tiempo contenga un periodo en el que OneUptime no recibía datos (se estaba reiniciando, actualizando o poniéndose al día), la comprobación espera: el estado no cambia y no se abre ni se resuelve ningún incidente ni alerta. Consulta [Cuando OneUptime no recibe datos](/docs/monitor/when-oneuptime-is-not-receiving).
 - **Criterios de arriba abajo.** Decide el primer criterio que coincide, así que pon primero el más grave. Un monitor agrupado funciona de otra forma: comprueba todos los criterios para cada grupo; consulta [La evaluación de los criterios es distinta](#la-evaluación-de-los-criterios-es-distinta).
