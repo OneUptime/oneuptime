@@ -38,7 +38,7 @@ pub(super) struct Rows {
 
 impl Rows {
     /// Those `query` matches, as many as one read takes.
-    pub fn of(query: Value, select: Value) -> Self {
+    pub(super) fn of(query: Value, select: Value) -> Self {
         Self {
             query,
             select,
@@ -58,7 +58,7 @@ fn object(value: Value) -> Option<Map<String, Value>> {
 
 impl ProjectReads {
     /// What `props` may read in a project.
-    pub async fn of_caller(
+    pub(super) async fn of_caller(
         state: &CoreDomainState,
         pool: &PgPool,
         project_id: &str,
@@ -72,7 +72,7 @@ impl ProjectReads {
     }
 
     /// The reads of the server itself, for what everybody in the project sees alike.
-    pub fn of_server(&self) -> Self {
+    pub(super) fn of_server(&self) -> Self {
         Self {
             service: Arc::clone(&self.service),
             props: InteractionProps::root(),
@@ -87,7 +87,7 @@ impl ProjectReads {
         query
     }
 
-    pub async fn rows(&self, table: &str, rows: Rows) -> Result<Vec<PgRow>, DomainError> {
+    pub(super) async fn rows(&self, table: &str, rows: Rows) -> Result<Vec<PgRow>, DomainError> {
         let table = table_called(table)?;
         let mut find = FindBy::new(self.of_project(rows.query), self.props.clone());
         find.select = object(rows.select);
@@ -98,7 +98,7 @@ impl ProjectReads {
     }
 
     /// How many records `query` asks for there are: all of them, not a page.
-    pub async fn count(&self, table: &str, query: Value) -> Result<u64, DomainError> {
+    pub(super) async fn count(&self, table: &str, query: Value) -> Result<u64, DomainError> {
         let table = table_called(table)?;
         let query = self.of_project(query);
         let counted = self
@@ -108,7 +108,7 @@ impl ProjectReads {
     }
 
     /// What the records `query` asks for add up to, group by group, whatever their number.
-    pub async fn groups(
+    pub(super) async fn groups(
         &self,
         table: &str,
         query: Value,
@@ -127,7 +127,7 @@ impl ProjectReads {
     }
 
     /// The statuses the project's monitors have, by their ids.
-    pub async fn statuses(&self) -> Result<Statuses, DomainError> {
+    pub(super) async fn statuses(&self) -> Result<Statuses, DomainError> {
         let select = json!({
             "_id": true,
             "name": true,

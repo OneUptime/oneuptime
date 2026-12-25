@@ -47,7 +47,7 @@ pub(super) struct Rule {
 
 impl Rule {
     /// Whether it could draw anything: without labels a rule would mean every device.
-    pub fn has_labels(&self) -> bool {
+    pub(super) fn has_labels(&self) -> bool {
         !self.child_label_ids.is_empty() && !self.parent_label_ids.is_empty()
     }
 }
