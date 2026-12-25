@@ -1305,7 +1305,7 @@ pub(super) async fn build_resource_ai_access_status_pg(
                 .as_ref()
                 .and_then(|p| p.get("reachable"))
                 .and_then(Value::as_bool)
-                != Some(true)
+                == Some(false)
             {
                 let reach_err = parsed_posture
                     .as_ref()
