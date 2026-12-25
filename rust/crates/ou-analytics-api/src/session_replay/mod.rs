@@ -56,9 +56,10 @@ pub const SESSION_REPLAY_EXCEPTION_WINDOW_PADDING_MS: i64 = 5 * 60 * 1000;
 /// Default exception-replay lookback window when neither dates nor `errorTimeUnixMs` are given.
 pub(super) const DEFAULT_FOR_EXCEPTION_WINDOW_DAYS: i64 = 30;
 /// Maximum rows returned by `/telemetry/rum/session-replay/views`.
-pub(super) const MAX_VIEWS_LIMIT: i64 = 100;
-/// Maximum rows returned by `/telemetry/rum/session-replay/for-exception`.
-pub(super) const MAX_FOR_EXCEPTION_LIMIT: u64 = 20;
+pub(super) const MAX_VIEWS_LIMIT: u32 = 100;
+/// Maximum rows returned by `/telemetry/rum/session-replay/for-exception`, and how many it
+/// returns to a request that does not say.
+pub(super) const MAX_FOR_EXCEPTION_LIMIT: u32 = 20;
 
 /// Default per-project daily byte cap (`DEFAULT_SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY`).
 pub(super) const DEFAULT_SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY: u64 = 1024 * 1024 * 1024;
@@ -77,8 +78,8 @@ pub(super) const SESSION_REPLAY_LIST_SEARCH_MAX_LENGTH: usize = 128;
 /// Maximum search window in days (`SESSION_REPLAY_LIST_SEARCH_MAX_WINDOW_DAYS`).
 pub(super) const SESSION_REPLAY_LIST_SEARCH_MAX_WINDOW_DAYS: i64 = 30;
 /// User Flows default / max sessions per request.
-pub(super) const USER_FLOW_DEFAULT_MAX_SESSIONS: usize = 5000;
-pub(super) const USER_FLOW_MAX_SESSIONS: usize = 10_000;
+pub(super) const USER_FLOW_DEFAULT_MAX_SESSIONS: u32 = 5000;
+pub(super) const USER_FLOW_MAX_SESSIONS: u32 = 10_000;
 /// Maximum pages retained per session journey (`USER_FLOW_MAX_PAGES_PER_JOURNEY`).
 pub(super) const USER_FLOW_MAX_PAGES_PER_JOURNEY: usize = 100;
 /// Response header listing requested chunks omitted due to the 8 MiB read cap.
