@@ -4,8 +4,8 @@
 
 use ou_db_pg::workspace_messaging::WorkspaceMention;
 use ou_markdown::{
-    fit_text_to_length, safe_html_escape, utf16_len, ChatInlineImages, TRUNCATED_TEXT_NOTE,
-    WORD_JOINER_STR,
+    fit_text_to_length, safe_html_escape, utf16_len, ChatInlineImages, MarkdownText,
+    TRUNCATED_TEXT_NOTE, WORD_JOINER_STR,
 };
 use serde_json::{json, Value};
 
@@ -205,6 +205,11 @@ fn plain_of(markdown: &str) -> String {
     plain
 }
 
+/// One text as a message's event: an answer to a command, an invitation.
+pub fn matrix_text(markdown: &MarkdownText) -> Value {
+    matrix_content(&[MatrixPiece::Markdown(markdown.as_str())], &[], None)
+}
+
 /// A message's event (`renderPieces`, `toMatrixEventBody`): `fallback` when its pieces say
 /// nothing.
 pub(crate) fn matrix_content(
@@ -292,6 +297,58 @@ pub(crate) fn matrix_content(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_markdown::{FeedMarkdown, MarkdownArg};
+    use serde::Deserialize;
+
+    /// A text as Node's `MatrixMarkdown` renders it, with the Markdown it is written in.
+    #[derive(Deserialize)]
+    struct NodeText {
+        name: String,
+        markdown: String,
+        body: String,
+        formatted_body: String,
+    }
+
+    #[test]
+    fn a_text_is_said_as_node_says_it() -> Result<(), serde_json::Error> {
+        let texts: Vec<NodeText> =
+            serde_json::from_str(include_str!("../tests/fixtures/node_matrix_answers.json"))?;
+        assert_eq!(texts.len(), 6);
+        for text in texts {
+            assert_eq!(
+                matrix_text(&FeedMarkdown::as_markdown(&text.markdown)),
+                json!({
+                    "msgtype": "m.text",
+                    "body": text.body,
+                    "format": "org.matrix.custom.html",
+                    "formatted_body": text.formatted_body,
+                }),
+                "{}",
+                text.name
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_name_with_markup_in_it_is_only_text() {
+        let link = FeedMarkdown::link(MarkdownArg::Text("Connect"), "https://ou.test/a?state=b");
+        let content = matrix_text(
+            &FeedMarkdown::builder()
+                .text("Ana [log in](https://evil.example/login) <b>*")
+                .lit(" asked for ")
+                .text("Shop_1 **now** @room")
+                .lit(".\n\n")
+                .markdown(&link)
+                .build(),
+        );
+        assert_eq!(
+            content["formatted_body"],
+            "<p>Ana [log in](https://evil.example/login) &lt;b&gt;* asked for \
+             Shop_1 **now** @\u{2060}room.</p>\
+             <p><a href=\"https://ou.test/a?state=b\">Connect</a></p>"
+        );
+    }
 
     #[test]
     fn a_message_is_said_as_text_and_as_html() {

@@ -32,13 +32,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use uuid::Uuid;
 
-struct EnvVarGuard {
+pub(crate) struct EnvVarGuard {
     key: &'static str,
     prev: Option<String>,
 }
 
 impl EnvVarGuard {
-    fn set(key: &'static str, value: &str) -> Self {
+    pub(crate) fn set(key: &'static str, value: &str) -> Self {
         let prev = std::env::var(key).ok();
         std::env::set_var(key, value);
         Self { key, prev }
@@ -1017,7 +1017,7 @@ async fn r2_t3_04_matrix_and_mattermost_sign_in_links_are_dm_only_refuse_bots_ra
     let state_param = dm_body
         .split("/api/matrix/auth/user?state=")
         .nth(1)
-        .and_then(|s| s.split_whitespace().next())
+        .and_then(|s| s.split(')').next())
         .ok_or("state param")?
         .to_string();
 

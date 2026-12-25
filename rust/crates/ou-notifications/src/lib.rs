@@ -26,7 +26,7 @@ pub mod email_store;
 pub mod email_templates;
 pub mod email_words;
 pub mod handlebars;
-pub(crate) mod matrix_markdown;
+pub mod matrix_markdown;
 pub mod mattermost_text;
 pub mod messaging_push;
 pub mod microsoft_teams_reaction_notes;
