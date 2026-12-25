@@ -3,6 +3,7 @@
 
 mod affected_monitors;
 mod no_probe_can_check;
+mod owner_notices;
 mod probe_status;
 mod template_change_auth;
 mod template_change_requests;
