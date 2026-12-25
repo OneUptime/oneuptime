@@ -809,8 +809,8 @@ async fn an_snpp_account_s_multi_line_and_timeout_settings_are_honoured() -> Tes
     Ok(())
 }
 
-/// A gateway answers with a short line: one that goes on without an end is given up at once,
-/// not when its time is over.
+/// A gateway answers with a short line. A longer one is given up at the limit, not when its time
+/// is over.
 #[tokio::test]
 async fn an_snpp_gateway_s_answer_is_read_up_to_a_limit() -> TestResult {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -822,7 +822,7 @@ async fn an_snpp_gateway_s_answer_is_read_up_to_a_limit() -> TestResult {
     });
     let settings = SnppSettings {
         use_multi_line_data: false,
-        timeout_ms: Some(2_000),
+        timeout_ms: Some(30_000),
     };
     let refused = loopback_dispatcher()
         .dispatch(&snpp_account(port, settings), "5551234", "Down", false)

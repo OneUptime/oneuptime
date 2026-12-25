@@ -606,7 +606,7 @@ async fn unified_push_answers_are_read_as_web_pushs() -> TestResult {
     Ok(())
 }
 
-/// Why a push was refused is read to its first megabyte, however long the distributor's answer.
+/// Why a push was refused is read to its first megabyte.
 #[tokio::test]
 async fn unified_push_reads_no_more_than_the_first_megabyte_of_an_answer() -> TestResult {
     let megabyte = 1024 * 1024;

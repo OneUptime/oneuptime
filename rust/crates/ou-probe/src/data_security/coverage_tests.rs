@@ -447,7 +447,7 @@ async fn sql_sampler_covers_identifiers_pg_mysql_sqlserver_tablesample_and_caps(
 // 2. Search Sampler (`search_sampler.rs`) & Data Security Work Parsing (`data_security.rs`)
 // ============================================================================
 
-/// Reading stops at the limit, however much the cluster would still send.
+/// Reading stops at the limit.
 #[tokio::test]
 async fn an_answer_of_a_search_cluster_is_read_up_to_a_limit() -> TestResult {
     let sent = Arc::new(AtomicUsize::new(0));
