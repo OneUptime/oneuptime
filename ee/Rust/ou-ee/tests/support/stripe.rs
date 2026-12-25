@@ -13,6 +13,7 @@ use std::fmt;
 use std::future::IntoFuture;
 use std::sync::Arc;
 use tokio::net::TcpListener;
+use tokio::sync::Barrier;
 
 /// A request the scripted Stripe was sent.
 #[derive(Debug, Clone)]
@@ -112,6 +113,8 @@ struct Script {
     cards: HashMap<String, Vec<String>>,
     calls: Vec<Call>,
     listener: Option<Listener>,
+    /// The routes that are answered to several requests at once.
+    together: HashMap<String, Arc<Barrier>>,
 }
 
 impl Script {
@@ -182,6 +185,12 @@ impl MockStripe {
         self.0.lock().listener = Some(Arc::new(listener));
     }
 
+    /// Answers `route` from now on once `count` requests for it have come, and all of them then.
+    pub fn answers_together(&self, route: &str, count: usize) {
+        let gate = Arc::new(Barrier::new(count));
+        self.0.lock().together.insert(route.to_string(), gate);
+    }
+
     /// The requests sent so far.
     pub fn calls(&self) -> Vec<Call> {
         self.0.lock().calls.clone()
@@ -228,6 +237,10 @@ async fn answer(State(mock): State<MockStripe>, request: Request) -> Response {
     let listener = mock.0.lock().listener.clone();
     if let Some(listener) = listener {
         listener(&call);
+    }
+    let gate = mock.0.lock().together.get(&call.route()).cloned();
+    if let Some(gate) = gate {
+        gate.wait().await;
     }
     let next = {
         let mut script = mock.0.lock();
