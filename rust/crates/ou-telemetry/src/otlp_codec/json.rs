@@ -2,7 +2,9 @@
 
 use super::json_tree::{JsonMap, JsonValue};
 use super::*;
-use ou_config::js_json;
+use crate::sent_values;
+use ou_config::{js, js_json};
+use std::str::FromStr;
 
 // ============================================================================
 // 5. OTLP JSON Decoders (camelCase + snake_case + stringified int64)
@@ -12,33 +14,63 @@ pub(super) fn json_get<'a>(obj: &'a JsonMap, camel: &str, snake: &str) -> Option
     obj.get(camel).or_else(|| obj.get(snake))
 }
 
-pub(super) fn json_u64(v: Option<&JsonValue>) -> u64 {
-    match v {
-        // A negative or fractional number reads as 0.
-        Some(JsonValue::Number(n)) => n.as_u64().unwrap_or(0),
-        Some(JsonValue::String(s)) => s.trim().parse::<u64>().unwrap_or(0),
-        _ => 0,
-    }
+/// The whole number a field holds, however its sender writes it: `5`, `"5"`, `5.0` or, as Python
+/// writes `time.time() * 1e9`, `1.7661234567890123e+18`. What stands behind the point goes. None
+/// for what is no number, and for one that `T` does not hold.
+fn json_whole<T: FromStr + TryFrom<i128>>(v: Option<&JsonValue>) -> Option<T> {
+    let whole = match v? {
+        JsonValue::Number(number) => match number.as_i128() {
+            Some(whole) => whole,
+            None => number.as_f64()? as i128,
+        },
+        JsonValue::String(text) => match js::trim(text).parse() {
+            Ok(whole) => return Some(whole),
+            Err(_) => sent_values::number(text)? as i128,
+        },
+        _ => return None,
+    };
+    T::try_from(whole).ok()
 }
 
+/// 0 for a field that is left out, and for one that holds no such number.
+pub(super) fn json_u64(v: Option<&JsonValue>) -> u64 {
+    json_whole(v).unwrap_or(0)
+}
+
+/// 0 for a field that is left out, and for one that holds no such number.
 pub(super) fn json_i64(v: Option<&JsonValue>) -> i64 {
-    match v {
-        Some(JsonValue::Number(n)) => n
-            .as_i64()
-            .or_else(|| n.as_u64().map(|u| u as i64))
-            .unwrap_or(0),
-        Some(JsonValue::String(s)) => s.trim().parse::<i64>().unwrap_or(0),
-        _ => 0,
-    }
+    json_whole(v).unwrap_or(0)
+}
+
+/// The number of a constant: 0, which is "unspecified", for a field that holds no such number.
+fn json_constant(v: Option<&JsonValue>) -> i32 {
+    json_whole(v).unwrap_or(0)
 }
 
 pub(super) fn json_f64_opt(v: Option<&JsonValue>) -> Option<f64> {
     let parsed = match v {
         Some(JsonValue::Number(n)) => n.as_f64(),
-        Some(JsonValue::String(s)) => s.trim().parse::<f64>().ok(),
+        Some(JsonValue::String(s)) => sent_values::number(s),
         _ => None,
     };
     parsed.filter(|f| f.is_finite())
+}
+
+/// The reading of a data point or of an exemplar: `asDouble`, or else `asInt`, which some senders
+/// give a fraction. None where neither is a number.
+fn json_reading(point: &JsonMap) -> Option<NumberValue> {
+    if let Some(double) = json_f64_opt(json_get(point, "asDouble", "as_double")) {
+        return Some(NumberValue::Double(double));
+    }
+    let sent = json_get(point, "asInt", "as_int");
+    let whole = match sent? {
+        JsonValue::Number(number) => number.as_i64(),
+        JsonValue::String(text) => js::trim(text).parse().ok(),
+        _ => None,
+    };
+    whole
+        .map(NumberValue::Int)
+        .or_else(|| json_f64_opt(sent).map(NumberValue::Double))
 }
 
 pub(super) fn json_proto3_f64_opt(v: Option<&JsonValue>) -> Option<f64> {
@@ -80,32 +112,41 @@ pub(super) fn json_id_hex(v: Option<&JsonValue>) -> String {
     }
 }
 
+/// A value that is no list and no map, whatever the field it stands in is for: some senders write
+/// `{"stringValue": 8080}`.
+fn json_scalar(v: &JsonValue) -> AnyValue {
+    match v {
+        JsonValue::String(text) => AnyValue::String(text.to_string()),
+        JsonValue::Bool(flag) => AnyValue::Bool(*flag),
+        JsonValue::Number(number) => match (number.as_i64(), number.as_f64()) {
+            (Some(whole), _) => AnyValue::Int(whole),
+            (None, double) => AnyValue::Double(double.unwrap_or_default()),
+        },
+        JsonValue::Null | JsonValue::Array(_) | JsonValue::Object(_) => AnyValue::Empty,
+    }
+}
+
 pub(super) fn parse_any_value_json(v: &JsonValue) -> AnyValue {
     let Some(obj) = v.as_object() else {
-        return match v {
-            JsonValue::String(s) => AnyValue::String(s.to_string()),
-            JsonValue::Bool(b) => AnyValue::Bool(*b),
-            JsonValue::Number(n) => {
-                if let Some(i) = n.as_i64() {
-                    AnyValue::Int(i)
-                } else {
-                    AnyValue::Double(n.as_f64().unwrap_or(0.0))
-                }
-            }
-            _ => AnyValue::Empty,
-        };
+        return json_scalar(v);
     };
-    if let Some(s) = json_get(obj, "stringValue", "string_value").and_then(JsonValue::as_str) {
-        return AnyValue::String(s.to_string());
+    let field =
+        |camel, snake| json_get(obj, camel, snake).filter(|sent| !matches!(sent, JsonValue::Null));
+    // A text that is no such number or boolean is kept as it was sent.
+    if let Some(sent) = field("stringValue", "string_value") {
+        return json_scalar(sent);
     }
-    if let Some(b) = json_get(obj, "boolValue", "bool_value").and_then(JsonValue::as_bool) {
-        return AnyValue::Bool(b);
+    if let Some(sent) = field("boolValue", "bool_value") {
+        let flag = sent.as_str().and_then(sent_values::flag);
+        return flag.map_or_else(|| json_scalar(sent), AnyValue::Bool);
     }
-    if let Some(iv) = json_get(obj, "intValue", "int_value") {
-        return AnyValue::Int(json_i64(Some(iv)));
+    if let Some(sent) = field("intValue", "int_value") {
+        let whole = sent.as_str().and_then(|text| js::trim(text).parse().ok());
+        return whole.map_or_else(|| json_scalar(sent), AnyValue::Int);
     }
-    if let Some(dv) = json_get(obj, "doubleValue", "double_value") {
-        return AnyValue::Double(json_f64_opt(Some(dv)).unwrap_or(0.0));
+    if let Some(sent) = field("doubleValue", "double_value") {
+        let double = sent.as_str().and_then(sent_values::number);
+        return double.map_or_else(|| json_scalar(sent), AnyValue::Double);
     }
     if let Some(arr) = json_get(obj, "arrayValue", "array_value")
         .and_then(JsonValue::as_object)
@@ -257,7 +298,6 @@ pub fn decode_logs_json(bytes: &[u8]) -> Result<OtlpLogsRequest, CodecError> {
 
 pub(super) fn parse_severity_number_json(v: Option<&JsonValue>) -> i32 {
     match v {
-        Some(JsonValue::Number(n)) => n.as_i64().unwrap_or(0) as i32,
         Some(JsonValue::String(s)) => match s.as_ref() {
             "SEVERITY_NUMBER_UNSPECIFIED" => 0,
             "SEVERITY_NUMBER_TRACE" => 1,
@@ -284,36 +324,34 @@ pub(super) fn parse_severity_number_json(v: Option<&JsonValue>) -> i32 {
             "SEVERITY_NUMBER_FATAL2" => 22,
             "SEVERITY_NUMBER_FATAL3" => 23,
             "SEVERITY_NUMBER_FATAL4" => 24,
-            other => other.parse::<i32>().unwrap_or(0),
+            _ => json_constant(v),
         },
-        _ => 0,
+        _ => json_constant(v),
     }
 }
 
 pub(super) fn parse_span_kind_json(v: Option<&JsonValue>) -> i32 {
     match v {
-        Some(JsonValue::Number(n)) => n.as_i64().unwrap_or(0) as i32,
         Some(JsonValue::String(s)) => match s.as_ref() {
             "SPAN_KIND_INTERNAL" => 1,
             "SPAN_KIND_SERVER" => 2,
             "SPAN_KIND_CLIENT" => 3,
             "SPAN_KIND_PRODUCER" => 4,
             "SPAN_KIND_CONSUMER" => 5,
-            other => other.parse::<i32>().unwrap_or(0),
+            _ => json_constant(v),
         },
-        _ => 0,
+        _ => json_constant(v),
     }
 }
 
 pub(super) fn parse_span_status_code_json(v: Option<&JsonValue>) -> i32 {
     match v {
-        Some(JsonValue::Number(n)) => n.as_i64().unwrap_or(0) as i32,
         Some(JsonValue::String(s)) => match s.as_ref() {
             "STATUS_CODE_OK" => 1,
             "STATUS_CODE_ERROR" => 2,
-            other => other.parse::<i32>().unwrap_or(0),
+            _ => json_constant(v),
         },
-        _ => 0,
+        _ => json_constant(v),
     }
 }
 
@@ -461,13 +499,12 @@ pub fn decode_traces_json(bytes: &[u8]) -> Result<OtlpTracesRequest, CodecError>
 
 pub(super) fn parse_temporality_json(v: Option<&JsonValue>) -> i32 {
     match v {
-        Some(JsonValue::Number(n)) => n.as_i64().unwrap_or(0) as i32,
         Some(JsonValue::String(s)) => match s.as_ref() {
             "AGGREGATION_TEMPORALITY_DELTA" => 1,
             "AGGREGATION_TEMPORALITY_CUMULATIVE" => 2,
-            other => other.parse::<i32>().unwrap_or(0),
+            _ => json_constant(v),
         },
-        _ => 0,
+        _ => json_constant(v),
     }
 }
 
@@ -476,23 +513,15 @@ pub(super) fn parse_exemplars_json(v: Option<&JsonValue>) -> Vec<OtlpExemplar> {
         .map(|arr| {
             arr.iter()
                 .filter_map(JsonValue::as_object)
-                .map(|eo| {
-                    let value = if let Some(d) = json_f64_opt(json_get(eo, "asDouble", "as_double"))
-                    {
-                        Some(NumberValue::Double(d))
-                    } else {
-                        json_get(eo, "asInt", "as_int").map(|v| NumberValue::Int(json_i64(Some(v))))
-                    };
-                    OtlpExemplar {
-                        filtered_attributes: parse_kvs_json(
-                            json_get(eo, "filteredAttributes", "filtered_attributes")
-                                .and_then(JsonValue::as_array),
-                        ),
-                        time_unix_nano: json_u64(json_get(eo, "timeUnixNano", "time_unix_nano")),
-                        value,
-                        span_id: json_id_hex(json_get(eo, "spanId", "span_id")),
-                        trace_id: json_id_hex(json_get(eo, "traceId", "trace_id")),
-                    }
+                .map(|eo| OtlpExemplar {
+                    filtered_attributes: parse_kvs_json(
+                        json_get(eo, "filteredAttributes", "filtered_attributes")
+                            .and_then(JsonValue::as_array),
+                    ),
+                    time_unix_nano: json_u64(json_get(eo, "timeUnixNano", "time_unix_nano")),
+                    value: json_reading(eo),
+                    span_id: json_id_hex(json_get(eo, "spanId", "span_id")),
+                    trace_id: json_id_hex(json_get(eo, "traceId", "trace_id")),
                 })
                 .collect()
         })
@@ -504,27 +533,17 @@ pub(super) fn parse_number_dps_json(v: Option<&JsonValue>) -> Vec<NumberDataPoin
         .map(|arr| {
             arr.iter()
                 .filter_map(JsonValue::as_object)
-                .map(|po| {
-                    let value = if let Some(d) = json_f64_opt(json_get(po, "asDouble", "as_double"))
-                    {
-                        Some(NumberValue::Double(d))
-                    } else {
-                        json_get(po, "asInt", "as_int").map(|v| NumberValue::Int(json_i64(Some(v))))
-                    };
-                    NumberDataPoint {
-                        attributes: parse_kvs_json(
-                            po.get("attributes").and_then(JsonValue::as_array),
-                        ),
-                        start_time_unix_nano: json_u64(json_get(
-                            po,
-                            "startTimeUnixNano",
-                            "start_time_unix_nano",
-                        )),
-                        time_unix_nano: json_u64(json_get(po, "timeUnixNano", "time_unix_nano")),
-                        value,
-                        exemplars: parse_exemplars_json(po.get("exemplars")),
-                        flags: json_u64(po.get("flags")) as u32,
-                    }
+                .map(|po| NumberDataPoint {
+                    attributes: parse_kvs_json(po.get("attributes").and_then(JsonValue::as_array)),
+                    start_time_unix_nano: json_u64(json_get(
+                        po,
+                        "startTimeUnixNano",
+                        "start_time_unix_nano",
+                    )),
+                    time_unix_nano: json_u64(json_get(po, "timeUnixNano", "time_unix_nano")),
+                    value: json_reading(po),
+                    exemplars: parse_exemplars_json(po.get("exemplars")),
+                    flags: json_u64(po.get("flags")) as u32,
                 })
                 .collect()
         })
