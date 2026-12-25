@@ -14,7 +14,7 @@ use ou_ai::{ObservabilityToolExecutor, PgClickHouseToolExecutor, ToolCallerConte
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
 use ou_config::EnvSource;
 use ou_db_pg::{
-    InteractionProps, PlanType, UserGlobalAccessPermission, UserPermission,
+    InteractionProps, PlanType, ReadAudience, UserGlobalAccessPermission, UserPermission,
     UserTenantAccessPermission,
 };
 use ou_domain_incidents::ai_tool_reads::IncidentsAiToolReader;
@@ -1206,11 +1206,24 @@ async fn who_is_told_hides_monitors_the_caller_may_not_read() -> TestResult {
     );
     assert_eq!(shown.found_monitor, Some(visible));
 
-    for asked in ["Billing API", &hidden.to_string()] {
-        assert_eq!(
-            reader.who_is_told(project.id, &caller, asked).await.err(),
-            Some(no_monitor_named(asked))
-        );
+    // OneUptime AI, when others read what it writes and the label keeps one of them from it.
+    let readers = ReadAudience {
+        labelled_permissions: vec!["ReadProjectMonitor".to_string()],
+        ..ReadAudience::of_project(project.id)
     }
+    .read_props();
+    for asked in ["Billing API", &hidden.to_string()] {
+        for asker in [&caller, &readers] {
+            assert_eq!(
+                reader.who_is_told(project.id, asker, asked).await.err(),
+                Some(no_monitor_named(asked))
+            );
+        }
+    }
+    // Only for a reader who reads everything is it told.
+    let told = reader
+        .who_is_told(project.id, &InteractionProps::root(), "Billing API")
+        .await?;
+    assert_eq!(told.found_monitor, Some(hidden));
     Ok(())
 }

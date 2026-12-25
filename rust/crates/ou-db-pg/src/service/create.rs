@@ -94,11 +94,12 @@ impl PgService {
         record_id: Uuid,
         create_by: CreateBy,
     ) -> Result<Option<PgRow>, DbError> {
-        let mut read_as = InteractionProps::root();
-        read_as.ignore_hooks = true;
-        let Some(persisted) =
+        let persisted = {
+            let mut read_as = InteractionProps::root();
+            read_as.ignore_hooks = true;
             boxed(|| self.find_one_by_id(table, record_id, None, &read_as)).await?
-        else {
+        };
+        let Some(persisted) = persisted else {
             return Ok(None);
         };
         let hooks = self
@@ -186,11 +187,12 @@ impl PgService {
         create_by: CreateBy,
         handed_on: Value,
     ) -> Result<Option<PgRow>, DbError> {
-        let mut read_as = InteractionProps::root();
-        read_as.ignore_hooks = true;
-        let Some(persisted) =
+        let persisted = {
+            let mut read_as = InteractionProps::root();
+            read_as.ignore_hooks = true;
             boxed(|| self.find_one_by_id(table, record_id, None, &read_as)).await?
-        else {
+        };
+        let Some(persisted) = persisted else {
             return Ok(None);
         };
         let ctx = HookContext {

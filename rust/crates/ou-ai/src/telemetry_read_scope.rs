@@ -9,7 +9,7 @@
 use std::collections::BTreeSet;
 
 use async_trait::async_trait;
-use ou_db_pg::{InteractionProps, RbacEngine};
+use ou_db_pg::{InteractionProps, RbacEngine, ReadAudience};
 use uuid::Uuid;
 
 use crate::feature_flags::cohorts::ServiceFilter;
@@ -42,6 +42,21 @@ impl TelemetryScope {
         Self {
             readable_ids: Some(Vec::new()),
             blocked_ids: Vec::new(),
+        }
+    }
+
+    /// The rows of the telemetry table `table` a run reads for `audience`
+    /// (`ReadAudiencePermission.getTelemetryScope`): every resource's, less those an owner or a
+    /// label sets apart from one of its readers. All of a table whose rows name no resource.
+    pub fn of_audience(audience: &ReadAudience, table: &str) -> Self {
+        let names_resources = ou_schema_ir::find_ch_table(table)
+            .is_some_and(|table| table.find_column(RESOURCE_COLUMN).is_some());
+        if !names_resources {
+            return Self::project_wide();
+        }
+        Self {
+            readable_ids: None,
+            blocked_ids: audience.telemetry_blocked_ids(),
         }
     }
 
@@ -160,8 +175,12 @@ pub const COMPANY_AI_CHAT_READERS: [&str; 2] = ["ProjectOwner", "ProjectAdmin"];
 
 /// Whether `props` may read the company AI tools' chats in `project_id`
 /// (`LlmConversationPrivacy.mayReadRestricted`): OneUptime itself, a server admin, or someone
-/// who holds the project's owner or admin role, with no block without labels on either.
+/// who holds the project's owner or admin role, with no block without labels on either. Never a
+/// run whose findings others read (`restrictSystemScope`).
 pub fn reads_company_ai_chats(props: &InteractionProps, project_id: Uuid) -> bool {
+    if props.audience().is_some() {
+        return false;
+    }
     if props.is_root || props.is_master_admin {
         return true;
     }
@@ -278,6 +297,30 @@ mod tests {
             blocked.conditions(),
             vec!["primaryEntityId NOT IN ('d4')".to_string()]
         );
+    }
+
+    /// A run whose findings others read reads every resource's rows but those set apart from one
+    /// of them, and no company AI tool's chats.
+    #[test]
+    fn a_run_that_reads_for_others_leaves_out_what_is_set_apart_from_one_of_them() {
+        let audience = ReadAudience {
+            telemetry_blocked_ids: vec!["D4".to_string()],
+            ..ReadAudience::default()
+        };
+        for table in ["LogItemV3", "SpanItemV3", "MetricItemV3", "ExceptionItemV3"] {
+            assert_eq!(
+                TelemetryScope::of_audience(&audience, table).conditions(),
+                vec!["primaryEntityId NOT IN ('d4')".to_string()],
+                "{table}"
+            );
+            let nobody_limited = ReadAudience::default();
+            assert!(TelemetryScope::of_audience(&nobody_limited, table).is_project_wide());
+        }
+        // The rows of these belong to no resource.
+        for table in ["AuditLogV2", "CloudCostV1"] {
+            assert!(TelemetryScope::of_audience(&audience, table).is_project_wide());
+        }
+        assert!(!reads_company_ai_chats(&audience.read_props(), Uuid::nil()));
     }
 }
 

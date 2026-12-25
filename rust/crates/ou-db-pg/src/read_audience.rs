@@ -379,10 +379,12 @@ impl ReadAudience {
 
     /// The props a run reads with for its audience (`getReadProps`): as OneUptime, held to the
     /// audience's project, which the model layer adds to every query of a model with a project
-    /// column. The audience's own narrowing goes with each read ([`Self::find_by`]).
+    /// column, and narrowed by the audience: every read, count and aggregate made with them takes
+    /// [`Self::conditions`] (`RbacEngine::check_query_permissions`).
     pub fn read_props(&self) -> InteractionProps {
         let mut props = InteractionProps::root();
         props.tenant_id = Some(self.project_id.to_string());
+        props.read_audience = Some(Box::new(self.clone()));
         props
     }
 
@@ -581,21 +583,14 @@ impl ReadAudience {
             .collect()
     }
 
-    /// A read for the audience of the rows of `table` that `query` matches (`findBy` with
-    /// `getReadProps`): as OneUptime in the audience's project, narrowed by [`Self::conditions`].
-    pub fn find_by(&self, table: &PgTableDescriptor, query: Map<String, Value>) -> FindBy {
-        let mut find_by = FindBy::new(query, self.read_props());
-        find_by.narrowed_by = self.conditions(table);
-        find_by.audience_project_id = Some(self.project_id);
-        find_by
+    /// A read for the audience of the rows `query` matches (`findBy` with `getReadProps`).
+    pub fn find_by(&self, query: Map<String, Value>) -> FindBy {
+        FindBy::new(query, self.read_props())
     }
 
-    /// A count for the audience of the rows of `table` that `query` matches, narrowed as
-    /// [`Self::find_by`] narrows a read.
-    pub fn count_by(&self, table: &PgTableDescriptor, query: Map<String, Value>) -> CountBy {
-        let mut count_by = CountBy::new(query, self.read_props());
-        count_by.narrowed_by = self.conditions(table);
-        count_by
+    /// A count for the audience of the rows `query` matches.
+    pub fn count_by(&self, query: Map<String, Value>) -> CountBy {
+        CountBy::new(query, self.read_props())
     }
 }
 
@@ -813,19 +808,85 @@ mod tests {
         Ok(())
     }
 
-    /// The read for the audience is OneUptime's, held to the project, narrowed by the kept
-    /// condition.
+    /// What the permission layer holds `op` of `props` on `name` to, beside the project.
+    fn narrowing(
+        name: &str,
+        props: &InteractionProps,
+        op: DatabaseRequestType,
+    ) -> Result<Vec<ScopePredicate>, DbError> {
+        let table = table(name).map_err(DbError::Database)?;
+        let checked = RbacEngine::new().check_query_permissions(
+            table,
+            &Map::new(),
+            None,
+            None,
+            props,
+            op,
+            None,
+        )?;
+        let mut branches = checked.branches.into_iter();
+        let branch = branches
+            .next()
+            .ok_or_else(|| DbError::Database("no branch".to_string()))?;
+        assert!(branches.next().is_none());
+        assert_eq!(
+            branch.query.get("projectId"),
+            props.tenant_id.clone().map(Value::String).as_ref()
+        );
+        Ok(branch.scope_predicates)
+    }
+
+    /// The read for the audience is OneUptime's, held to the project, and every read of its props
+    /// is narrowed by the kept condition: a find's, a count's, any other's. What the run writes is
+    /// not, and neither is what OneUptime reads for nobody in particular.
     #[test]
-    fn a_read_for_the_audience_is_one_of_one_project() -> Result<(), String> {
+    fn every_read_for_the_audience_is_one_of_one_project_and_narrowed() -> Result<(), DbError> {
         let audience = ReadAudience::of_project(project());
-        let find = audience.find_by(table("Incident")?, Map::new());
-        assert!(find.props.is_root);
-        assert_eq!(find.props.tenant_id, Some(project().to_string()));
-        assert_eq!(find.narrowed_by.len(), 1);
-        assert!(audience
-            .find_by(table("Service")?, Map::new())
-            .narrowed_by
-            .is_empty());
+        let props = audience.find_by(Map::new()).props;
+        assert!(props.is_root);
+        assert_eq!(props.tenant_id, Some(project().to_string()));
+        assert_eq!(props.audience(), Some(&audience));
+        assert_eq!(audience.count_by(Map::new()).props, props);
+        assert!(!props.reads_everything());
+
+        let read = DatabaseRequestType::Read;
+        assert_eq!(
+            narrowing("Incident", &props, read)?,
+            audience.conditions(table("Incident").map_err(DbError::Database)?)
+        );
+        assert_eq!(narrowing("Incident", &props, read)?.len(), 1);
+        assert!(narrowing("Service", &props, read)?.is_empty());
+        assert!(narrowing("Incident", &props, DatabaseRequestType::Update)?.is_empty());
+
+        let mut oneuptime = InteractionProps::root();
+        oneuptime.tenant_id = Some(project().to_string());
+        assert!(oneuptime.reads_everything());
+        assert!(narrowing("Incident", &oneuptime, read)?.is_empty());
+        Ok(())
+    }
+
+    /// Only OneUptime's own reads have an audience, and it is kept when the props are written
+    /// down for a job and read again.
+    #[test]
+    fn an_audience_is_never_a_person_s_and_is_kept_with_the_props() -> Result<(), String> {
+        let audience = ReadAudience {
+            labelled_permissions: vec!["ReadService".to_string()],
+            ..ReadAudience::of_project(project())
+        };
+        let mut person = InteractionProps::for_user(
+            "7a110000-0000-4000-8000-0000000000aa",
+            Some(project().to_string()),
+        );
+        person.read_audience = Some(Box::new(audience.clone()));
+        assert_eq!(person.audience(), None);
+
+        let props = audience.read_props();
+        let written = serde_json::to_value(&props).map_err(|error| error.to_string())?;
+        let read: InteractionProps =
+            serde_json::from_value(written).map_err(|error| error.to_string())?;
+        assert_eq!(read, props);
+        let everyone = serde_json::to_value(InteractionProps::root()).map_err(|e| e.to_string())?;
+        assert!(everyone.get("readAudience").is_none());
         Ok(())
     }
 }

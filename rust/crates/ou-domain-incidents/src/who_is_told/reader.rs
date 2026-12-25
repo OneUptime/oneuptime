@@ -16,13 +16,17 @@ const LIMIT_MAX: i64 = 10_000;
 /// Whether a caller may read a private record held in memory, whose owners are known by id
 /// (`canReadPrivateRecordWithOwners`): when they see every private record, when they are one of
 /// its owners, or when they have accepted their invitation to a team of its owners - by
-/// lower-cased id. A caller who is no person reads none.
+/// lower-cased id. A caller who is no person reads none, and neither does a run whose report
+/// others read.
 pub fn can_read_private_record_with_owners(
     props: &InteractionProps,
     owner_user_ids: &[String],
     owner_team_ids: &[String],
     caller_accepted_team_ids: &HashSet<String>,
 ) -> bool {
+    if props.audience().is_some() {
+        return false;
+    }
     if should_bypass_record_privacy(props) {
         return true;
     }
@@ -134,6 +138,7 @@ pub async fn read_hidden_from_caller(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_db_pg::ReadAudience;
 
     fn person(id: &str) -> InteractionProps {
         InteractionProps {
@@ -177,16 +182,18 @@ mod tests {
             &[],
             &HashSet::new()
         ));
-        // The server itself reads every one.
-        let root = InteractionProps {
-            is_root: true,
-            ..InteractionProps::default()
-        };
+        // The server itself reads every one, but none for a report that others read.
         assert!(can_read_private_record_with_owners(
-            &root,
+            &InteractionProps::root(),
             &[],
             &[],
             &HashSet::new()
+        ));
+        assert!(!can_read_private_record_with_owners(
+            &ReadAudience::of_project(Uuid::nil()).read_props(),
+            &owners,
+            &owner_teams,
+            &teams
         ));
     }
 }

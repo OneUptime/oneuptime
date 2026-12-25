@@ -15,7 +15,9 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use ou_db_pg::{find_table, DbError, HeldPermissions, InteractionProps, PgService, RbacEngine};
+use ou_db_pg::{
+    find_table, DbError, HeldPermissions, InteractionProps, PgService, RbacEngine, ReadAudience,
+};
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -623,9 +625,10 @@ impl Reads {
     }
 }
 
-/// Whether `props` read everything a tool reads: OneUptime itself and a server admin.
+/// Whether `props` read everything a tool reads: a server admin, and OneUptime itself unless it
+/// reads for everyone who may see what its run is about.
 fn sees_everything(props: &InteractionProps) -> bool {
-    props.is_root || props.is_master_admin
+    props.reads_everything()
 }
 
 /// Holding for `get_ai_investigation`, which Ask AI offers to signed-in viewers (though it is
@@ -814,7 +817,8 @@ async fn execute_held_for_viewer(
     tool_name: &str,
     args: &Map<String, Value>,
 ) -> Result<ToolExecutionOutcome, String> {
-    if !sees_everything(viewer) {
+    // OneUptime's own run holds no permission: its reads are held to its audience below.
+    if !viewer.is_root && !viewer.is_master_admin {
         let held =
             RbacEngine::held_permissions_for(viewer, viewer.normalized_tenant_id().as_deref());
         if !holding.reads.iter().all(|reads| reads.admits(&held, args)) {
@@ -838,7 +842,7 @@ async fn execute_held_for_viewer(
             user_id: None,
             ai_run_id: None,
             allow_mutations: false,
-            shared_report_of: None,
+            shared_report_of: viewer.audience().map(record_named_by),
         },
     );
     if let Some(commits) = rt.code_commits {
@@ -857,7 +861,12 @@ async fn execute_held_for_viewer(
         // Feature flag impact optionally enriches cohorts with RUM sessions when the viewer may
         // read `RumSessionV1` too (fail-closed: absent means RUM is left out, matching Node's
         // `QueryFeatureFlagImpactTool`).
-        if tool_name == "query_feature_flag_impact" {
+        if let Some(audience) = viewer.audience() {
+            scopes.insert(
+                "RumSessionV1".to_string(),
+                TelemetryScope::of_audience(audience, "RumSessionV1"),
+            );
+        } else if tool_name == "query_feature_flag_impact" {
             let held =
                 RbacEngine::held_permissions_for(viewer, viewer.normalized_tenant_id().as_deref());
             if Reads::Table("RumSessionV1").admits(&held, args) {
@@ -883,6 +892,17 @@ async fn execute_held_for_viewer(
         return Ok(outcome);
     }
     hold_records(rt.service, viewer, holding.records, args, outcome).await
+}
+
+/// The incident or alert the subject of a run is or names itself, which its readers may read
+/// though it is private: the one investigated or fixed, or the one a security case declared. No
+/// record's id when there is none.
+fn record_named_by(audience: &ReadAudience) -> Uuid {
+    ["Incident", "Alert"]
+        .iter()
+        .filter_map(|kind| audience.named.get(*kind)?.first())
+        .find_map(|id| Uuid::parse_str(id).ok())
+        .unwrap_or_default()
 }
 
 /// Connected code reads (`find_code_for_exception`, `search_code`, `read_code_file`), read as
@@ -936,6 +956,13 @@ async fn telemetry_scopes(
     tables: &[&str],
 ) -> Result<BTreeMap<String, TelemetryScope>, String> {
     let mut held = BTreeMap::new();
+    if let Some(audience) = viewer.audience() {
+        for table in tables {
+            let scope = TelemetryScope::of_audience(audience, table);
+            held.insert((*table).to_string(), scope);
+        }
+        return Ok(held);
+    }
     if let Some(scopes) = scopes_reader {
         for table in tables {
             let scope = scopes.read_scope(viewer, table).await.map_err(|error| {
@@ -1242,6 +1269,10 @@ fn is_refusal(error: &DbError) -> bool {
             | DbError::SsoRequired(_)
     )
 }
+
+#[cfg(test)]
+#[path = "evidence_for_viewer_tests.rs"]
+mod reads_for_others;
 
 #[cfg(test)]
 mod tests {

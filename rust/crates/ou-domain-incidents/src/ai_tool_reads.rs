@@ -45,7 +45,7 @@ impl IncidentsAiToolReader {
         props: &InteractionProps,
         candidates: &[Uuid],
     ) -> Result<HashSet<Uuid>, String> {
-        if candidates.is_empty() || props.is_root || props.is_master_admin {
+        if candidates.is_empty() || props.reads_everything() {
             return Ok(candidates.iter().copied().collect());
         }
         let service = match self.state.record_service() {
