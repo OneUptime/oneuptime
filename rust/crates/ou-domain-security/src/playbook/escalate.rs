@@ -29,7 +29,7 @@ use uuid::Uuid;
 pub const EVENT_INCIDENT_DECLARED: &str =
     ou_domain_platform::security_case_incident_links::EVENT_INCIDENT_DECLARED;
 /// What a policy run about an incident pages people with (`UserNotificationEventType`).
-const INCIDENT_CREATED: &str = "IncidentCreated";
+const INCIDENT_CREATED: &str = "Incident Created";
 /// Why a policy run a step started waits (`OnCallDutyPolicyStatus.Scheduled`), and what it says.
 const SCHEDULED: &str = "Scheduled";
 const SCHEDULED_MESSAGE: &str = "Scheduled by a security playbook step.";
@@ -162,11 +162,11 @@ pub(super) async fn read_hold_decision(
 
 impl StepContext<'_> {
     /// Runs the step's on-call policy about the case's incident, or about a new alert that names
-    /// the case (`pageOnCall`).
+    /// the case (`pageOnCall`). An archived policy pages no one, so nothing is opened for it.
     pub(super) async fn page_on_call(&self) -> Result<Outcome, String> {
         let wanted = Uuid::try_parse(self.step.text("onCallPolicyId")).ok();
-        let policy: Option<(Uuid, Option<String>)> = sqlx::query_as(
-            r#"SELECT "_id", "name" FROM "OnCallDutyPolicy"
+        let policy: Option<(Uuid, Option<String>, Option<bool>)> = sqlx::query_as(
+            r#"SELECT "_id", "name", "isArchived" FROM "OnCallDutyPolicy"
                WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
         )
         .bind(wanted)
@@ -174,12 +174,19 @@ impl StepContext<'_> {
         .fetch_optional(&self.deps.pool)
         .await
         .map_err(|error| format!("The on-call policy could not be read: {error}"))?;
-        let Some((policy_id, policy_name)) = policy else {
+        let Some((policy_id, policy_name, is_archived)) = policy else {
             return Ok(Outcome::failed(
                 "The on-call policy this step runs no longer exists.",
             ));
         };
         let policy_name = policy_name.unwrap_or_default();
+        if is_archived == Some(true) {
+            let name = Some(policy_name.as_str()).filter(|name| !name.is_empty());
+            return Ok(Outcome::failed(format!(
+                "Nobody was paged. On-call policy {} is archived, so it pages no one.",
+                name.unwrap_or("Unnamed policy")
+            )));
+        }
         let label = match self.case.incident_id {
             Some(incident_id) => {
                 match self
