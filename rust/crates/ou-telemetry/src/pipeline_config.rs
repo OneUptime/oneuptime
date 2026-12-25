@@ -15,10 +15,11 @@ use crate::pipelines::{
     MetricPipelineRule, MetricPipelineRuleType, MetricRuleFilter, SeverityMapping, SpanKindMapping,
     SpanNameMapping, SpanStatusMapping, TracePipeline, TracePipelineProcessor,
 };
+use crate::project_retention::ProjectRetention;
 use crate::telemetry_config::{
     pg_project_set_read, reads_only_its_kind, ConfigLoad, ConfigReadError, ConfiguredProjects,
     FailedLoads, PipelineCache, TelemetryConfigKind, TelemetryConfigVersions, CONFIG_CACHE_TTL,
-    MAX_CACHED_PROJECTS,
+    FAILED_READ_RETRY, MAX_CACHED_PROJECTS,
 };
 use crate::ttl_cache::{CacheClock, TtlCache};
 use async_trait::async_trait;
@@ -31,7 +32,7 @@ use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 /// How long whether Security Events reads a project's logs is kept
@@ -220,21 +221,15 @@ impl SecurityEventsReads {
     }
 }
 
+/// How long a project's retention holds before it is read again.
 const PROJECT_RETENTION_TTL: Duration = Duration::from_secs(5 * 60);
-/// A project's retention, and the longest it may keep telemetry: its own exception, where 0 is no
-/// limit, else the installation's limit (`resolveEffectiveTelemetryRetentionMaximum`).
-const PROJECT_RETENTION_SQL: &str = r#"SELECT "defaultTelemetryRetentionInDays", "telemetryRetentionConfig",
-        CASE WHEN "maxTelemetryRetentionInDays" >= 0 THEN "maxTelemetryRetentionInDays"
-             ELSE (SELECT "maxTelemetryRetentionInDays" FROM "GlobalConfig"
-                   WHERE _id = '00000000-0000-0000-0000-000000000000' AND "deletedAt" IS NULL)
-        END
-   FROM "Project" WHERE _id = $1::uuid AND "deletedAt" IS NULL LIMIT 1"#;
+/// How long the one read last is remembered, for while PostgreSQL does not answer.
+const LAST_RETENTION_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
-#[derive(Debug, Clone, Default)]
-struct ProjectRetention {
-    default_days: i64,
-    config: Option<Value>,
-    max_days: Option<i64>,
+#[derive(Debug, Clone)]
+struct LastRetention {
+    retention: ProjectRetention,
+    read_again_at: Instant,
 }
 
 /// The projects' pipelines, drop filters, metric pipeline rules, retention
@@ -249,7 +244,7 @@ pub struct PgPipelineConfigProvider {
     metric_rules: Kind<Vec<MetricPipelineRule>>,
     llm_prices: Kind<Vec<LlmModelPrice>>,
     security_events: Arc<SecurityEventsReads>,
-    project_retention: Mutex<TtlCache<ProjectRetention>>,
+    project_retention: Mutex<TtlCache<LastRetention>>,
     invalid_processors: Arc<InvalidProcessors>,
     failed_loads: FailedLoads,
 }
@@ -331,43 +326,29 @@ impl PgPipelineConfigProvider {
             return ProjectRetention::default();
         };
         let now = self.clock.now();
-        if let Some(cached) = self.project_retention.lock().get(&key, now) {
-            return cached;
+        let last = self.project_retention.lock().get(&key, now);
+        if let Some(last) = last.as_ref().filter(|last| now < last.read_again_at) {
+            return last.retention.clone();
         }
-        let fetched = match sqlx::query_as::<_, (Option<i32>, Option<Value>, Option<i32>)>(
-            PROJECT_RETENTION_SQL,
-        )
-        .bind(project)
-        .fetch_optional(&self.pool)
-        .await
-        {
-            Ok(Some((default_days, config, max_days))) => ProjectRetention {
-                default_days: default_days.map(i64::from).filter(|&d| d > 0).unwrap_or(15),
-                config,
-                max_days: max_days.map(i64::from).filter(|&d| d > 0),
-            },
-            Ok(None) => ProjectRetention {
-                default_days: 15,
-                config: None,
-                max_days: None,
-            },
-            Err(err) => {
+        let (retention, holds_for) = match ProjectRetention::read(&self.pool, project).await {
+            Ok(retention) => (retention, PROJECT_RETENTION_TTL),
+            Err(error) => {
                 tracing::warn!(
                     project_id,
-                    error = %err,
-                    "Project retention read failed; using 15-day default"
+                    %error,
+                    "A project's retention could not be read; the one read last is used, or 15 days"
                 );
-                return ProjectRetention {
-                    default_days: 15,
-                    config: None,
-                    max_days: None,
-                };
+                let last = last.map(|last| last.retention);
+                (last.unwrap_or_default(), FAILED_READ_RETRY)
             }
         };
-        self.project_retention
-            .lock()
-            .set(&key, fetched.clone(), PROJECT_RETENTION_TTL, now);
-        fetched
+        let read = LastRetention {
+            retention: retention.clone(),
+            read_again_at: now + holds_for,
+        };
+        let mut kept = self.project_retention.lock();
+        kept.set(&key, read, LAST_RETENTION_TTL, now);
+        retention
     }
 
     /// `kind`'s of the project, or none, said once a minute, when it cannot

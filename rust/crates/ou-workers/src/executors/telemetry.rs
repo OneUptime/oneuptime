@@ -26,6 +26,7 @@ use crate::executors::support::{failed, ExecutorDeps};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_ch::{quote_clickhouse_string, ChParamType, QuerySettings, Statement};
+use ou_telemetry::project_retention::ProjectRetention;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sqlx::Row;
@@ -297,26 +298,15 @@ pub async fn ensure_metric_type_catalog_entries(
     }
 }
 
+/// The days the points of a project's recording rules are kept: 15, or as many as the project may
+/// keep telemetry.
 pub(super) async fn fetch_project_metric_retention_days(
     pool: &sqlx::PgPool,
     project_id: Uuid,
-) -> i64 {
-    let raw: Option<i32> = sqlx::query_scalar(
-        r#"SELECT "maxTelemetryRetentionInDays"
-           FROM "Project"
-           WHERE "_id" = $1 AND "deletedAt" IS NULL
-           LIMIT 1"#,
-    )
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten()
-    .flatten();
-    raw.map(i64::from)
-        .filter(|&d| d > 0)
-        .map(|d| d.min(DEFAULT_METRIC_RETENTION_DAYS))
-        .unwrap_or(DEFAULT_METRIC_RETENTION_DAYS)
+) -> Result<i64, sqlx::Error> {
+    let project = ProjectRetention::read(pool, project_id).await?;
+    let most = project.max_days.unwrap_or(DEFAULT_METRIC_RETENTION_DAYS);
+    Ok(most.min(DEFAULT_METRIC_RETENTION_DAYS))
 }
 
 pub(crate) async fn insert_derived_metric_rows(

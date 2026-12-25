@@ -3,8 +3,10 @@
 //! as Node's schema holds them, the configuration ingest runs of them, what
 //! is kept and until when, a batch that goes without what cannot be read,
 //! and the OTLP routes running them.
+use crate::key_resources::requests;
 use crate::logged::Logged;
 use axum::body::Body;
+use chrono::{NaiveDateTime, Utc};
 use http::{Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use ou_cache::{CacheBackend, LocalCacheBackend};
@@ -31,6 +33,7 @@ use ou_telemetry::wal_writer::{WalBatchWriter, WalBatcherConfig};
 use ou_testkit::TestPgDatabase;
 use serde_json::{json, Value};
 use sqlx::PgPool;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 use tower::ServiceExt;
@@ -1303,6 +1306,125 @@ async fn post(
     Ok(status)
 }
 
+/// The OTLP routes for what the project of `db` sends, configured by `provider`, and the log in
+/// `folder` that their rows go to.
+fn routes(
+    db: &Db,
+    provider: Arc<PgPipelineConfigProvider>,
+    folder: &std::path::Path,
+) -> Result<(axum::Router, Arc<WalBatchWriter>), Box<dyn std::error::Error>> {
+    let mut wal_config = WalBatcherConfig::new(WalConfig::new(folder.join("wal")));
+    wal_config.max_batch_rows = 1;
+    let wal = Arc::new(WalBatchWriter::open(wal_config)?);
+    let keys = Arc::new(InMemoryKeyStore::new());
+    keys.insert_policy(
+        "mine",
+        TelemetryIngestionKeyPolicy {
+            project_id: db.project_id.clone(),
+            ingestion_key_id: "key-mine".to_string(),
+            key_type: TelemetryIngestionKeyType::Server,
+            is_enabled: true,
+            expires_at: None,
+            allowed_origins: vec![],
+            pinned_service_name: None,
+            requests_per_minute_limit: None,
+        },
+    );
+    let service = Arc::new(OtlpIngestService {
+        switch: Arc::new(TelemetryIngestionSwitch::new(false)),
+        key_lookup: keys,
+        rpm_limiter: Arc::new(InMemoryRpmLimiter::new()),
+        shedder: Arc::new(InMemoryQueueShedder::new()),
+        budget_gate: Arc::new(InMemoryBudgetGate::new()),
+        scrub_store: Arc::new(InMemoryScrubRuleStore::default()),
+        pipeline_config: provider,
+        wal_writer: wal.clone(),
+        encryption_secret: "a-test-secret".into(),
+        max_wire_bytes: 1024 * 1024,
+        max_decompressed_bytes: 2 * 1024 * 1024,
+        service_resolver: Arc::new(TelemetryServiceResolver::new(
+            Arc::new(PgTelemetryServiceStore::new(db.pool.clone())),
+            Arc::new(LocalCacheBackend::new(100)),
+        )),
+    });
+    Ok((build_otlp_http_router(service), wal))
+}
+
+/// Every signal is kept for at most the days the installation allows, unless its project has an
+/// exception of its own, where 0 is no limit. A change holds five minutes later, on a server that
+/// goes on running, and while PostgreSQL does not answer (#17590).
+#[tokio::test]
+async fn telemetry_is_kept_no_longer_than_the_installation_allows() -> TestResult {
+    let Some(db) = db().await? else {
+        return Ok(());
+    };
+    let dir = tempfile::tempdir()?;
+    let clock = ManualClock::new();
+    let (provider, _) = provider_on(&db.pool, &clock);
+    let (app, wal) = routes(&db, provider.clone(), dir.path())?;
+    let api = json!([{ "key": "service.name", "value": string("api") }]);
+    let mut seen = 0;
+    for (setting, days) in [
+        (
+            r#"UPDATE "Project" SET "defaultTelemetryRetentionInDays" = 90"#,
+            90,
+        ),
+        (
+            r#"INSERT INTO "GlobalConfig" ("_id", "version", "maxTelemetryRetentionInDays")
+               VALUES ('00000000-0000-0000-0000-000000000000', 1, 30)
+               ON CONFLICT ("_id") DO UPDATE SET "maxTelemetryRetentionInDays" = 30"#,
+            30,
+        ),
+        (
+            r#"UPDATE "Project" SET "maxTelemetryRetentionInDays" = 40"#,
+            40,
+        ),
+        (
+            r#"UPDATE "Project" SET "maxTelemetryRetentionInDays" = 0"#,
+            90,
+        ),
+        (
+            r#"UPDATE "Project" SET "maxTelemetryRetentionInDays" = NULL"#,
+            30,
+        ),
+    ] {
+        sqlx::query(setting).execute(&db.pool).await?;
+        clock.advance(Duration::from_secs(5 * 60));
+        for (path, _, body) in requests(Some(&api)) {
+            assert_eq!(post(&app, path, body).await?, StatusCode::OK, "{path}");
+        }
+        let mut kept = BTreeMap::new();
+        let written = wal.wal().read_pending().await?;
+        for record in &written[seen..] {
+            let row: Value = serde_json::from_slice(&record.payload)?;
+            let until = row["retentionDate"].as_str().unwrap_or_default();
+            let until = NaiveDateTime::parse_from_str(until, "%Y-%m-%d %H:%M:%S")?.and_utc();
+            let hours = (until - Utc::now()).num_hours() as f64;
+            kept.insert(record.table.as_str(), (hours / 24.0).round() as i64);
+        }
+        let tables = [
+            "ExceptionItemV3",
+            "LogItemV3",
+            "MetricItemV3",
+            "ProfileItemV3",
+            "SpanItemV3",
+        ];
+        assert_eq!(kept, tables.map(|table| (table, days)).into(), "{setting}");
+        seen = written.len();
+    }
+
+    db.pool.close().await;
+    clock.advance(Duration::from_secs(5 * 60));
+    let project = provider
+        .get_project_config(&db.project_id, BudgetSignal::Logs)
+        .await;
+    assert_eq!(
+        (project.retention_days, project.max_retention_days),
+        (90, Some(30))
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn the_otlp_routes_run_the_pipelines_node_saved() -> TestResult {
     let Some(db) = db().await? else {
@@ -1368,42 +1490,8 @@ async fn the_otlp_routes_run_the_pipelines_node_saved() -> TestResult {
     .await?;
 
     let dir = tempfile::tempdir()?;
-    let mut wal_config = WalBatcherConfig::new(WalConfig::new(dir.path().join("wal")));
-    wal_config.max_batch_rows = 1;
-    let wal = Arc::new(WalBatchWriter::open(wal_config)?);
-    let keys = Arc::new(InMemoryKeyStore::new());
-    keys.insert_policy(
-        "mine",
-        TelemetryIngestionKeyPolicy {
-            project_id: project.to_string(),
-            ingestion_key_id: "key-mine".to_string(),
-            key_type: TelemetryIngestionKeyType::Server,
-            is_enabled: true,
-            expires_at: None,
-            allowed_origins: vec![],
-            pinned_service_name: None,
-            requests_per_minute_limit: None,
-        },
-    );
     let (provider, _) = provider_on(&db.pool, &ManualClock::new());
-    let service = Arc::new(OtlpIngestService {
-        switch: Arc::new(TelemetryIngestionSwitch::new(false)),
-        key_lookup: keys,
-        rpm_limiter: Arc::new(InMemoryRpmLimiter::new()),
-        shedder: Arc::new(InMemoryQueueShedder::new()),
-        budget_gate: Arc::new(InMemoryBudgetGate::new()),
-        scrub_store: Arc::new(InMemoryScrubRuleStore::default()),
-        pipeline_config: provider,
-        wal_writer: wal.clone(),
-        encryption_secret: "a-test-secret".into(),
-        max_wire_bytes: 1024 * 1024,
-        max_decompressed_bytes: 2 * 1024 * 1024,
-        service_resolver: Arc::new(TelemetryServiceResolver::new(
-            Arc::new(PgTelemetryServiceStore::new(db.pool.clone())),
-            Arc::new(LocalCacheBackend::new(100)),
-        )),
-    });
-    let app = build_otlp_http_router(service);
+    let (app, wal) = routes(&db, provider, dir.path())?;
     let resource = json!({ "attributes": [{ "key": "service.name", "value": string("api") }] });
 
     let records = json!({ "resourceLogs": [{ "resource": resource, "scopeLogs": [{ "logRecords": [
