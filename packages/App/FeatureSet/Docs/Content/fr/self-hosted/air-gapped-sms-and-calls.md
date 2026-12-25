@@ -121,6 +121,9 @@ callProvider:
 > [!TIP]
 > Si votre PBX SIP s'exécute en dehors du cluster Kubernetes et nécessite un flux média UDP RTP bidirectionnel direct sans NAT, définissez `sipVoiceGateway.rtp.hostNetwork: true` et indiquez dans `sipVoiceGateway.sip.localIp` l'adresse IP du nœud joignable par le PBX.
 
+> [!NOTE]
+> Chaque appel utilise deux ports de la plage audio : la plage par défaut (10000 à 10200) suffit donc pour 101 appels simultanés. Quand davantage de personnes sont appelées en même temps, l'appel suivant attend un port pendant une minute au plus. Ensuite, il utilise n'importe quel autre port libre, et un pare-feu qui ne laisse passer que la plage peut rendre l'appel muet. Pour élargir la plage, définissez `sipVoiceGateway.rtp.portMin` et `sipVoiceGateway.rtp.portMax`, ou `SIP_RTP_PORT_MIN` et `SIP_RTP_PORT_MAX` dans `config.env`.
+
 ### Installer des voix neuronales Piper hors ligne
 
 L'image de conteneur embarque à la fois le binaire de synthèse vocale neuronale **Piper ONNX** (`piper`) et **eSpeak-NG** sans aucun téléchargement à l'exécution, de sorte que les appels vocaux fonctionnent immédiatement hors ligne. Pour passer d'eSpeak-NG à des voix neuronales multilingues naturelles (par exemple français `fr_FR`, allemand `de_DE` ou anglais `en_US`), déposez des paires de fichiers `.onnx` et `.onnx.json` dans `/voices` :

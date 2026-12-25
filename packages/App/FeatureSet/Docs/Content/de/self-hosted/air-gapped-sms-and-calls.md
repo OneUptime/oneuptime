@@ -121,6 +121,9 @@ callProvider:
 > [!TIP]
 > Wenn Ihre SIP-PBX außerhalb des Kubernetes-Clusters läuft und direkte bidirektionale UDP-RTP-Medienströme ohne NAT benötigt, setzen Sie `sipVoiceGateway.rtp.hostNetwork: true` und tragen Sie unter `sipVoiceGateway.sip.localIp` die für die PBX erreichbare Node-IP ein.
 
+> [!NOTE]
+> Jeder Anruf belegt zwei Ports des Audiobereichs, der Standardbereich (10000 bis 10200) reicht also für 101 Anrufe gleichzeitig. Werden mehr Personen auf einmal angerufen, wartet der nächste Anruf bis zu einer Minute auf einen Port. Danach nutzt er einen beliebigen anderen freien Port, und eine Firewall, die nur den Bereich durchlässt, kann den Anruf stumm lassen. Den Bereich erweitern Sie mit `sipVoiceGateway.rtp.portMin` und `sipVoiceGateway.rtp.portMax` oder mit `SIP_RTP_PORT_MIN` und `SIP_RTP_PORT_MAX` in `config.env`.
+
 ### Neuronale Offline-Piper-Stimmen installieren
 
 Das Container-Image enthält sowohl die neuronale **Piper ONNX**-TTS-Binärdatei (`piper`) als auch **eSpeak-NG** ohne Downloads zur Laufzeit, sodass Sprachanrufe sofort offline funktionieren. Um von eSpeak-NG auf natürliche mehrsprachige neuronale Stimmen (z. B. Französisch `fr_FR`, Deutsch `de_DE` oder Englisch `en_US`) umzustellen, legen Sie zusammengehörige `.onnx`- und `.onnx.json`-Dateien in `/voices` ab:

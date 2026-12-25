@@ -1009,6 +1009,87 @@ async fn in_band_dtmf_2_is_found_in_pcmu_when_the_pbx_sends_no_rfc4733() -> Test
     Ok(())
 }
 
+/// Two people are called at once, and there is one port for the audio.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_waits_for_an_audio_port_that_another_call_has() -> TestResult {
+    let callbacks = HttpRecorder::start().await?;
+    let (server, url) = gateway(
+        Some(SECRET),
+        TtsPreference::Only(TtsBackendKind::Synthetic),
+        None,
+    )
+    .await?;
+    let pbx = udp().await?;
+    let pbx_port = port_of(&pbx)?;
+    let rang: Arc<Shared<Vec<(String, u64)>>> = Shared::new(Vec::new());
+    let pbx_task = {
+        let rang = Arc::clone(&rang);
+        tokio::spawn(async move {
+            while let Some((packet, from)) = recv_from(&pbx, Duration::from_secs(30)).await {
+                let Ok(msg) = parse_sip_message(&packet) else {
+                    continue;
+                };
+                if msg.method.as_deref() != Some("INVITE") {
+                    continue;
+                }
+                let call = msg.header("call-id").unwrap_or_default().to_string();
+                if let Ok(offer) = parse_sdp_answer(&msg.body) {
+                    rang.update(|calls| calls.push((call, offer.remote_rtp_port)));
+                }
+                let pbx = Arc::clone(&pbx);
+                tokio::spawn(async move {
+                    // The phone rings for a while.
+                    tokio::time::sleep(Duration::from_millis(700)).await;
+                    let to = format!("{};tag=busy1", msg.header("to").unwrap_or_default());
+                    let busy = reply(&msg, 486, "Busy Here", &to, &[], None);
+                    let _ = pbx.send_to(&busy, from).await;
+                });
+            }
+        })
+    };
+    let port = loop {
+        let free = udp().await?;
+        let port = port_of(&free)?;
+        if port % 2 == 0 {
+            break port;
+        }
+    };
+    let calls = ["call-first", "call-second"];
+    for call in calls {
+        let (status, answer) = post_json(
+            &format!("{url}/call"),
+            &json!({
+                "callId": call,
+                "to": "5001",
+                "message": "Checkout is down",
+                "statusCallbackUrl": format!("{}/{call}", callbacks.base_url),
+                "sip": {
+                    "pbxHost": "127.0.0.1", "pbxPort": pbx_port, "transport": "udp",
+                    "rtpPortMin": port, "rtpPortMax": port,
+                },
+            }),
+            Some(SECRET),
+        )
+        .await?;
+        assert_eq!(status, 202, "{answer}");
+    }
+    for call in calls {
+        let ended = callbacks
+            .wait_for(&format!("/{call}"), Duration::from_secs(20))
+            .await
+            .ok_or_else(|| format!("{call} did not end"))?;
+        assert_eq!(ended.json["status"], "busy", "{}", ended.raw_body);
+    }
+    let mut rang = rang.get();
+    rang.sort();
+    let port = u64::from(port);
+    assert_eq!(rang, calls.map(|call| (call.to_string(), port)));
+
+    pbx_task.abort();
+    server.stop().await;
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sip_over_tcp_answers_options_and_an_async_call_reports_486_busy() -> TestResult {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

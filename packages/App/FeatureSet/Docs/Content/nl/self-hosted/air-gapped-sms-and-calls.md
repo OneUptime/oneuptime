@@ -121,6 +121,9 @@ callProvider:
 > [!TIP]
 > Als uw SIP-PBX buiten het Kubernetes-cluster draait en directe bidirectionele UDP-RTP-media zonder NAT vereist, stelt u `sipVoiceGateway.rtp.hostNetwork: true` in en zet u `sipVoiceGateway.sip.localIp` op het node-IP dat door de PBX bereikbaar is.
 
+> [!NOTE]
+> Elk gesprek gebruikt twee poorten van het audiobereik, dus het standaardbereik (10000 tot 10200) is genoeg voor 101 gesprekken tegelijk. Worden er meer mensen tegelijk gebeld, dan wacht het volgende gesprek tot een minuut op een poort. Daarna gebruikt het een willekeurige andere vrije poort, en een firewall die alleen het bereik doorlaat, kan het gesprek stil maken. Vergroot het bereik met `sipVoiceGateway.rtp.portMin` en `sipVoiceGateway.rtp.portMax`, of met `SIP_RTP_PORT_MIN` en `SIP_RTP_PORT_MAX` in `config.env`.
+
 ### Offline neurale Piper-stemmen installeren
 
 De containerimage bevat zowel de neurale **Piper ONNX**-TTS-binary (`piper`) als **eSpeak-NG** zonder downloads tijdens uitvoering, zodat spraakoproepen direct offline werken. Om van eSpeak-NG over te schakelen op natuurlijke meertalige neurale stemmen (bijvoorbeeld Frans `fr_FR`, Duits `de_DE` of Engels `en_US`), plaatst u bijbehorende `.onnx`- en `.onnx.json`-bestanden in `/voices`:
