@@ -653,11 +653,11 @@ OneUptime에 연결할 수 없는 동안, 그리고 프로브가 OneUptime보다
 :::steps
 #### 시작할 때 출력되는 환경 블록 읽기
 
-모든 프로브는 시작할 때 사용 중인 OneUptime URL, 요청 기한, 프록시 설정, 물려받은 DNS 리졸버, Node/OS 버전, TLS 검증이 꺼져 있는지를 담은 JSON 블록 하나를 출력합니다. 프로브 페이지는 이를 **시작 설정** 아래에 보여 줍니다. 문제를 보고할 때는 항상 이 블록을 포함하세요.
+모든 프로브는 시작할 때 `Settings of this probe`로 시작하는 한 줄에 자신의 설정을 출력합니다. 사용 중인 OneUptime URL, 요청 기한, 프록시 설정, 물려받은 DNS 리졸버, 프로브 버전, 실행 중인 운영 체제가 들어 있습니다. 프로브 페이지는 이를 **시작 설정** 아래에 보여 줍니다. 문제를 보고할 때는 항상 이 설정을 포함하세요.
 
 #### 실패 보고서 찾기
 
-OneUptime에 보낸 요청이 실패할 때마다 `stalledAt`과 `whatThisMeans`가 담긴 블록이 기록됩니다. `stalledAt`은 요청이 끝내 넘지 못한 단계입니다.
+OneUptime에 보낸 요청이 실패할 때마다 `stalledAt`과 그 뜻이 담긴 한 줄이 기록됩니다. `stalledAt`은 요청이 끝내 넘지 못한 단계입니다.
 
 | `stalledAt` | 의미 |
 | --- | --- |
@@ -668,8 +668,6 @@ OneUptime에 보낸 요청이 실패할 때마다 `stalledAt`과 `whatThisMeans`
 | `WaitingForServerResponse` | 요청은 전달됐지만 서버가 아무것도 보내지 않았습니다. **프로브의 네트워크는 정상입니다** . OneUptime 서버, 로드 밸런서, 리버스 프록시를 확인하세요. |
 | `ResponseBody` | 서버가 응답을 시작했다가 중간에 멈췄습니다. |
 | `Unknown` | 프로브가 요청이 어디서 멈췄는지 알 수 없었습니다. 다음으로 아래의 연결 자체 테스트를 읽으세요. |
-
-같은 블록에는 `deadlineOverrunInMs`도 나옵니다. 45000ms 기한이 실제 시간으로 45000ms보다 훨씬 오래 걸렸다면 프로브 프로세스 자체가 막혀 있었던 것입니다. 네트워크를 조사하기 전에 블록의 `probeProcess.eventLoopMaxDriftInMs`를 확인하세요.
 
 #### 연결 자체 테스트 읽기
 
