@@ -267,7 +267,7 @@ On the stable channel, the [update check](/docs/self-hosted/update-checks) offer
 
 ### Rolling back
 
-Going back to the release you ran before an upgrade takes OneUptime's code back, not its data. No database migration runs backwards: the older release runs on the database as the newer one left it, with the newer schema and everything written since the upgrade. Schema migrations are written so that the releases of the major version before keep working on the schema they make, and `npm run rollback` reads the ones since the release it goes back to before it changes anything. Where the older release cannot run on the newer database, restore the backup you took before the upgrade instead: what was written since that backup is lost. Some major versions' notes say what else going back across them takes, as [Going back across a major version](#going-back-across-a-major-version) lists. Going back also takes PostgreSQL, ClickHouse and Valkey back to the older release's images: [Datastore versions](#datastore-versions) says which of those moves can go back on the same data.
+Going back to the release you ran before an upgrade takes OneUptime's code back, not its data. No database migration runs backwards: the older release runs on the database as the newer one left it, with the newer schema and everything written since the upgrade. Schema migrations are written so that the releases of the major version before keep working on the schema they make, and `npm run rollback` reads the ones since the release it goes back to before it changes anything. Where the older release cannot run on the newer database, restore the backup you took before the upgrade instead: what was written since that backup is lost. Some major versions' notes say what else going back across them takes, as [Going back across a major version](#going-back-across-a-major-version) lists. Going back also takes PostgreSQL, ClickHouse and Valkey back to the older release's images: [Datastore versions](#datastore-versions) says which of those moves can go back on the same data. A release before 18.8.0 does not go on with everything that was under way: [Going back to a release before 18.8.0](#going-back-to-a-release-before-1880) says what it leaves behind.
 
 | Install | What to run | What stays | When to restore instead |
 | --- | --- | --- | --- |
@@ -310,6 +310,15 @@ helm rollback my-oneuptime
 `helm rollback` takes the chart, your values and the images back to the revision before. `helm history my-oneuptime` lists the revisions, and `helm rollback my-oneuptime <revision>` goes back to one of them. The images go back while `image.tag` names a version, as the published chart sets it: `release` follows every release, so the pods would pull the newest one again. The database stays as the newer release's migration Job left it, and the older release's pods run on it.
 
 With CloudNativePG, `helm.sh/resource-policy: keep` leaves the chart's `Cluster`, with its volumes, in place through `helm rollback` and `helm uninstall`. CloudNativePG restores a volume snapshot as a new cluster that starts from it (`bootstrap.recovery`), as the chart's [PostgreSQL notes](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#backups-cloudnativepg-volume-snapshots) describe.
+
+#### Going back to a release before 18.8.0
+
+The releases before 18.8.0 run on Node.js, and do not look where the releases since keep work that is due later. Scheduled workflows, runbook schedules, maintenance windows, announcements and reminders go on. This does not:
+
+- **Workflow runs that wait**, on a **Sleep** block or for an approval, are never woken. Each stays **Waiting**, and ends with **Error** 10 minutes after it was due, without its remaining steps. `npm run rollback` lists them before it goes back, and **Workflows → Runs** shows each project's own. Run those workflows again by hand.
+- **An incident of the last minute before the switch** can page its on-call people up to 6 minutes after it was declared.
+- **A scheduled workflow can run twice** on Kubernetes, in the minute in which the pods of both releases run.
+- **A workflow schedule made or changed since the upgrade** can start up to an hour late where the older release keeps its queues in a Valkey of their own (`VALKEY_QUEUE_HOST`). For it to start on time, delete that Valkey's keys `queue:schedules-reconciled:*` before you go back.
 
 #### The backup taken before an upgrade
 

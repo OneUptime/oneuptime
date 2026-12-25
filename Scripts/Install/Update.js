@@ -33,6 +33,7 @@ const {
   backupsMadeBy,
   refusalLines,
 } = require("./RollbackCheck");
+const { areLeftBehind, sayWaitingRuns } = require("./WaitingRuns");
 const { readLedgerAt, reviewBreakingChanges } = require("./BreakingChanges");
 const { postgresGoingBackRefusal } = require("./PostgresDataVersion");
 const { PRIVATE_MODE, unreadableFindingOf } = require("./ConfigFileAccess");
@@ -2345,6 +2346,24 @@ const run = async (options) => {
       })
     ) {
       return 1;
+    }
+
+    // What waits on the release that runs, and the older one cannot go on with (#17074).
+    if (
+      !restoring &&
+      areLeftBehind(from.version, parseVersion(targetVersion))
+    ) {
+      sayWaitingRuns({
+        target: parseVersion(targetVersion),
+        log: log,
+        runSql: preUpgradeEffectsOf(given, {
+          cwd: cwd,
+          env: env,
+          fileSystem: fileSystem,
+          runGit: runGit,
+          plan: plan,
+        }).runSql,
+      });
     }
   } else if (
     from.version &&

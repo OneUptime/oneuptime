@@ -267,7 +267,7 @@ På den stabile kanal tilbyder [opdateringstjekket](/docs/self-hosted/update-che
 
 ### Tilbagerulning
 
-At gå tilbage til den udgivelse, du kørte før en opgradering, tager OneUptimes kode tilbage, ikke dens data. Ingen databasemigrering kører baglæns: den ældre udgivelse kører på databasen, som den nyere efterlod den, med det nyere skema og alt, hvad der er skrevet siden opgraderingen. Skemamigreringer er skrevet, så udgivelserne fra hovedversionen før bliver ved med at virke på det skema, de laver, og `npm run rollback` læser dem, der er kommet siden den udgivelse, den går tilbage til, før den ændrer noget. Hvor den ældre udgivelse ikke kan køre på den nyere database, skal du i stedet gendanne den backup, du tog før opgraderingen: det, der er skrevet siden den backup, går tabt. Nogle hovedversioners noter siger, hvad det ellers kræver at gå tilbage over dem, som [Gå tilbage over en hovedversion](#gå-tilbage-over-en-hovedversion) oplister. At gå tilbage tager også PostgreSQL, ClickHouse og Valkey tilbage til den ældre udgivelses images: [Datalagrenes versioner](#datalagrenes-versioner) siger, hvilke af de flytninger der kan gå tilbage på de samme data.
+At gå tilbage til den udgivelse, du kørte før en opgradering, tager OneUptimes kode tilbage, ikke dens data. Ingen databasemigrering kører baglæns: den ældre udgivelse kører på databasen, som den nyere efterlod den, med det nyere skema og alt, hvad der er skrevet siden opgraderingen. Skemamigreringer er skrevet, så udgivelserne fra hovedversionen før bliver ved med at virke på det skema, de laver, og `npm run rollback` læser dem, der er kommet siden den udgivelse, den går tilbage til, før den ændrer noget. Hvor den ældre udgivelse ikke kan køre på den nyere database, skal du i stedet gendanne den backup, du tog før opgraderingen: det, der er skrevet siden den backup, går tabt. Nogle hovedversioners noter siger, hvad det ellers kræver at gå tilbage over dem, som [Gå tilbage over en hovedversion](#gå-tilbage-over-en-hovedversion) oplister. At gå tilbage tager også PostgreSQL, ClickHouse og Valkey tilbage til den ældre udgivelses images: [Datalagrenes versioner](#datalagrenes-versioner) siger, hvilke af de flytninger der kan gå tilbage på de samme data. En udgivelse før 18.8.0 går ikke videre med alt det, der var i gang: [Gå tilbage til en udgivelse før 18.8.0](#gå-tilbage-til-en-udgivelse-før-1880) siger, hvad den lader ligge.
 
 | Installation | Hvad du skal køre | Hvad der bliver | Hvornår du i stedet skal gendanne |
 | --- | --- | --- | --- |
@@ -310,6 +310,15 @@ helm rollback my-oneuptime
 `helm rollback` tager chartet, dine værdier og imagene tilbage til revisionen før. `helm history my-oneuptime` oplister revisionerne, og `helm rollback my-oneuptime <revision>` går tilbage til en af dem. Imagene går tilbage, så længe `image.tag` nævner en version, som det udgivne chart sætter den: `release` følger hver udgivelse, så pods ville hente den nyeste igen. Databasen forbliver, som den nyere udgivelses migrerings-Job efterlod den, og den ældre udgivelses pods kører på den.
 
 Med CloudNativePG lader `helm.sh/resource-policy: keep` chartets `Cluster`, med dens volumes, blive på sin plads gennem `helm rollback` og `helm uninstall`. CloudNativePG gendanner et volume-snapshot som en ny klynge, der starter fra det (`bootstrap.recovery`), som chartets [PostgreSQL-noter](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/Postgres.md#backups-cloudnativepg-volume-snapshots) beskriver.
+
+#### Gå tilbage til en udgivelse før 18.8.0
+
+Udgivelserne før 18.8.0 kører på Node.js og kigger ikke dér, hvor udgivelserne siden gemmer arbejde, der først skal ske senere. Planlagte arbejdsgange, runbook-tidsplaner, vedligeholdelsesvinduer, meddelelser og påmindelser går videre. Det gør dette ikke:
+
+- **Arbejdsgangskørsler, der venter** ved en **Pause**-blok eller på en godkendelse, bliver aldrig vækket. Hver af dem bliver stående som **Venter** og slutter med **Fejl** 10 minutter efter, at den skulle være fortsat, uden sine resterende trin. `npm run rollback` oplister dem, før den går tilbage, og **Arbejdsgange → Kørsler** viser hvert projekts egne. Kør de arbejdsgange igen i hånden.
+- **En hændelse fra det sidste minut før skiftet** kan tilkalde sine vagthavende op til 6 minutter efter, at den blev oprettet.
+- **En planlagt arbejdsgang kan køre to gange** på Kubernetes i det minut, hvor begge udgivelsers pods kører.
+- **En arbejdsgangs tidsplan, der er lavet eller ændret siden opgraderingen,** kan starte op til en time for sent, hvor den ældre udgivelse har sine køer i en Valkey for sig selv (`VALKEY_QUEUE_HOST`). For at den starter til tiden, skal du slette den Valkeys nøgler `queue:schedules-reconciled:*`, før du går tilbage.
 
 #### Den backup, der tages før en opgradering
 
