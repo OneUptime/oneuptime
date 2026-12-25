@@ -4,7 +4,7 @@
 //! meanwhile - and a scan that stops part way through a window keeps its place there, for the
 //! next to go on from.
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use ou_db_ch::{format_clickhouse_datetime, ChParamType, Statement};
 use serde_json::{json, Map, Value};
 
@@ -168,6 +168,64 @@ impl PartialWindow {
     }
 }
 
+/// How far behind a scan falls before it skips what it did not get to.
+pub const MAX_SCAN_BACKLOG: TimeDelta = TimeDelta::hours(24);
+/// How long a source says that its scan skipped something. The next scan comes within minutes
+/// and skips nothing, so what only the last one says is gone before anybody opens the page.
+const SKIPPED_IS_SAID_FOR: TimeDelta = TimeDelta::hours(24);
+
+/// What a scan that fell too far behind did not read: all that arrived in this time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Skipped {
+    /// Up to where the scans had read.
+    pub from: DateTime<Utc>,
+    /// Where the scan went on.
+    pub to: DateTime<Utc>,
+}
+
+impl Skipped {
+    /// What a scan at `now` skips whose cursor is at `cursor`: none when it is near enough.
+    pub fn at(cursor: DateTime<Utc>, now: DateTime<Utc>) -> Option<Self> {
+        let to = now - MAX_SCAN_BACKLOG;
+        (cursor < to).then_some(Self { from: cursor, to })
+    }
+
+    /// Writes into a scan's result what this scan skipped, and what the ones before it did in
+    /// the last day, as `previous`, the result of the last one, says it.
+    pub fn write(
+        this_time: Option<Self>,
+        previous: &Map<String, Value>,
+        now: DateTime<Utc>,
+        result: &mut Map<String, Value>,
+    ) {
+        let said = Self::said(previous, now);
+        let skipped = match (this_time, said) {
+            (Some(this_time), Some(said)) => Some(Self {
+                from: said.from.min(this_time.from),
+                to: this_time.to,
+            }),
+            (this_time, said) => this_time.or(said),
+        };
+        result.insert("skippedBacklog".into(), json!(skipped.is_some()));
+        for (key, at) in [
+            ("skippedFrom", skipped.map(|skipped| skipped.from)),
+            ("skippedTo", skipped.map(|skipped| skipped.to)),
+        ] {
+            result.insert(key.into(), json!(at.map(iso).unwrap_or_default()));
+        }
+    }
+
+    /// What `previous` says was skipped, while that is less than a day ago.
+    fn said(previous: &Map<String, Value>, now: DateTime<Utc>) -> Option<Self> {
+        if previous.get("skippedBacklog") != Some(&Value::Bool(true)) {
+            return None;
+        }
+        let from = read_iso(previous.get("skippedFrom"))?;
+        let to = read_iso(previous.get("skippedTo"))?;
+        (now - (to + MAX_SCAN_BACKLOG) < SKIPPED_IS_SAID_FOR).then_some(Self { from, to })
+    }
+}
+
 /// What a scan that cannot read which telemetry the project's ingestion budgets refused keeps of
 /// it: what the last one knew (`RefusedTelemetryReader.observe`, when it cannot read either).
 pub fn keep_refused_telemetry(previous: &Map<String, Value>, result: &mut Map<String, Value>) {
@@ -188,6 +246,52 @@ mod tests {
         DateTime::parse_from_rfc3339(text)
             .map(|at| at.with_timezone(&Utc))
             .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_source_says_for_a_day_what_its_scans_skipped() {
+        let scan = |previous: &Map<String, Value>, cursor: &str, now: &str| {
+            let (cursor, now) = (at(cursor), at(now));
+            let mut result = Map::new();
+            Skipped::write(Skipped::at(cursor, now), previous, now, &mut result);
+            result
+        };
+        let says = |result: &Map<String, Value>| {
+            ["skippedBacklog", "skippedFrom", "skippedTo"]
+                .map(|key| result.get(key).cloned().unwrap_or_default())
+        };
+        let nothing = [json!(false), json!(""), json!("")];
+        // The scans were at noon of the first; the next came on the evening of the second.
+        let first = scan(&Map::new(), "2026-01-01T12:00:00Z", "2026-01-02T18:00:00Z");
+        let skipped = [
+            json!(true),
+            json!("2026-01-01T12:00:00.000Z"),
+            json!("2026-01-01T18:00:00.000Z"),
+        ];
+        assert_eq!(says(&first), skipped);
+        // Those after it read on without a gap, and say it for a day.
+        let next = scan(&first, "2026-01-01T18:05:00Z", "2026-01-02T18:01:00Z");
+        assert_eq!(says(&next), skipped);
+        let last = scan(&next, "2026-01-03T17:58:00Z", "2026-01-03T17:59:00Z");
+        assert_eq!(says(&last), skipped);
+        let after = scan(&last, "2026-01-03T17:59:00Z", "2026-01-03T18:00:00Z");
+        assert_eq!(says(&after), nothing);
+        // One that falls behind again meanwhile says both.
+        let again = scan(&next, "2026-01-02T10:00:00Z", "2026-01-03T12:00:00Z");
+        assert_eq!(
+            says(&again),
+            [
+                json!(true),
+                json!("2026-01-01T12:00:00.000Z"),
+                json!("2026-01-02T12:00:00.000Z"),
+            ]
+        );
+        // Less than a day behind skips nothing, and a result that names no time says nothing.
+        let near = scan(&Map::new(), "2026-01-01T18:00:00Z", "2026-01-02T18:00:00Z");
+        assert_eq!(says(&near), nothing);
+        let odd = Map::from_iter([("skippedBacklog".to_string(), json!(true))]);
+        let unread = scan(&odd, "2026-01-02T17:59:00Z", "2026-01-02T18:00:00Z");
+        assert_eq!(says(&unread), nothing);
     }
 
     #[test]

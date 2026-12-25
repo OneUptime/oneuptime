@@ -322,17 +322,26 @@ async fn a_scan_that_fell_a_day_behind_skips_ahead_and_says_which_logs_it_skippe
         )],
     )
     .await?;
-    // Only the last day is read: a long budget reads it to the end.
-    scan_logs_for_security_events(&deps, StdDuration::from_secs(600)).await?;
-    let result: Value =
-        sqlx::query_scalar(r#"SELECT "lastScanResult" FROM "SecurityLogSource" WHERE "_id" = $1"#)
-            .bind(source)
-            .fetch_one(&pool)
-            .await?;
-    assert_eq!(result["skippedBacklog"], json!(true));
-    assert!(result["skippedFrom"]
-        .as_str()
-        .is_some_and(|s| !s.is_empty()));
+    // Only the last day is read: a long budget reads it to the end. The next scan skips nothing,
+    // and the source still says what was skipped.
+    for scan in 1..=2 {
+        scan_logs_for_security_events(&deps, StdDuration::from_secs(600)).await?;
+        let result: Value = sqlx::query_scalar(
+            r#"SELECT "lastScanResult" FROM "SecurityLogSource" WHERE "_id" = $1"#,
+        )
+        .bind(source)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(result["skippedBacklog"], json!(true), "scan {scan}");
+        let skipped = ["skippedFrom", "skippedTo"].map(|key| {
+            let at = result[key].as_str().unwrap_or_default();
+            at.parse::<DateTime<Utc>>().map(|at| (now - at).num_hours())
+        });
+        assert!(
+            matches!(skipped, [Ok(29..=30), Ok(23..=24)]),
+            "scan {scan}: {result}"
+        );
+    }
     assert!(
         events_of(&ch, project).await?.is_empty(),
         "the skipped logs were not read"

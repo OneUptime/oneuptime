@@ -29,7 +29,7 @@ use crate::refused_telemetry::{
 };
 use crate::security_arrivals::{
     iso, push_after_arrival_place, push_arrival_order, read_ch_date, read_iso, read_page_end,
-    ArrivalPlace, PartialWindow,
+    ArrivalPlace, PartialWindow, Skipped, MAX_SCAN_BACKLOG,
 };
 use crate::security_case_ingest::{
     record_detections, SecurityDetectionSignal, SOURCE_CONNECTED_PRODUCT,
@@ -84,8 +84,6 @@ pub const LOG_SCAN_WINDOW_IN_SECONDS: i64 = 5 * 60;
 pub const LOG_SCAN_PAGE_SIZE: usize = 1000;
 /// The most candidate lines one scan reads.
 pub const LOG_SCAN_MAX_LINES_PER_RUN: usize = 50_000;
-/// A scan that fell further behind than this starts again from here.
-pub const LOG_SCAN_MAX_BACKLOG_IN_HOURS: i64 = 24;
 /// Logs written this long before they arrived are not read.
 pub const LOG_SCAN_LATE_LOG_WINDOW_IN_MINUTES: i64 = 60;
 /// The most of a log's body the scan reads (`SECURITY_LOG_SCAN_MAX_BODY_LENGTH`).
@@ -749,7 +747,6 @@ async fn scan_source(
     now: DateTime<Utc>,
 ) -> Result<SourceScanCounts, String> {
     let until = now - Duration::seconds(LOG_SCAN_SETTLE_IN_SECONDS);
-    let oldest_allowed = now - Duration::hours(LOG_SCAN_MAX_BACKLOG_IN_HOURS);
     let mut cursor = source
         .cursor
         .as_deref()
@@ -757,11 +754,9 @@ async fn scan_source(
         .map_or(until, |c| c.with_timezone(&Utc));
     let previous = &source.last_scan_result;
     let mut resume = PartialWindow::read(previous, cursor, LOG_SCAN_ORDER_COLUMNS.len());
-    let (mut skipped_from, mut skipped_to) = (String::new(), String::new());
-    if cursor < oldest_allowed {
-        skipped_from = iso(cursor);
-        skipped_to = iso(oldest_allowed);
-        cursor = oldest_allowed;
+    let skipped = Skipped::at(cursor, now);
+    if let Some(skipped) = skipped {
+        cursor = skipped.to;
         resume = PartialWindow::default();
     }
     let mut last_found_by_format: Map<String, Value> = previous
@@ -892,10 +887,13 @@ async fn scan_source(
         scanned_to = cursor;
     }
 
-    if !skipped_from.is_empty() {
+    if let Some(Skipped { from, to }) = skipped {
         tracing::warn!(
             project_id = %source.project_id,
-            "SecurityLogScanner: the project fell more than {LOG_SCAN_MAX_BACKLOG_IN_HOURS} hours behind; the logs that arrived between {skipped_from} and {skipped_to} were not read"
+            "SecurityLogScanner: the project fell more than {} hours behind; the logs that arrived between {} and {} were not read",
+            MAX_SCAN_BACKLOG.num_hours(),
+            iso(from),
+            iso(to)
         );
     }
     sites.save().await;
@@ -907,14 +905,12 @@ async fn scan_source(
         ("lastFoundAtByFormat", json!(last_found_by_format)),
         ("windows", json!(windows)),
         ("casesOpened", json!(counts.cases_opened)),
-        ("skippedBacklog", json!(!skipped_from.is_empty())),
-        ("skippedFrom", json!(skipped_from)),
-        ("skippedTo", json!(skipped_to)),
         ("scannedFrom", json!(iso(scanned_from))),
         ("scannedTo", json!(iso(scanned_to))),
     ] {
         result.insert(key.to_string(), value);
     }
+    Skipped::write(skipped, previous, now, &mut result);
     partial.write(&mut result);
     let refused = observe_refused_telemetry(
         &deps.pool,
