@@ -14,16 +14,21 @@
 //!   `Dec 25, 2025` and `2025/12/25`, which are not read here.
 //! - Join reads a list written as JSON; Node also reads JSON5 there.
 
+use ou_config::{TextRoom, TextTooLong};
 use regex_automata::meta::{BuildError, Regex};
 use regex_automata::Input;
 use serde_json::{json, Map, Value};
 
 use crate::components::{
-    ComponentRunOutcome, TRANSFORM_MAX_REGEX_INPUT_LEN, TRANSFORM_MAX_REGEX_PATTERN_LEN,
+    ComponentRunOutcome, MAX_MADE_MB, TRANSFORM_MAX_REGEX_INPUT_LEN,
+    TRANSFORM_MAX_REGEX_PATTERN_LEN,
 };
 use crate::js;
 
 const MS_PER_DAY: i64 = 86_400_000;
+
+/// What a part of a split text counts for beside its text.
+const PART: usize = 96;
 
 /// The furthest a JavaScript date reaches either side of 1970.
 const MAX_TIME_MS: f64 = 8.64e15;
@@ -337,13 +342,19 @@ fn compile(
 /// Replaces every match, as JavaScript's global replace finds them: after
 /// a match the search goes on where it ended (so an empty match right after
 /// a match counts too), and an empty match moves it on one character.
-fn replace_all(regex: &Regex, text: &str, replacement: &str) -> String {
+fn replace_all(
+    regex: &Regex,
+    text: &str,
+    replacement: &str,
+    room: &TextRoom,
+) -> Result<String, TextTooLong> {
     let mut replaced = String::with_capacity(text.len());
     let (mut last, mut at) = (0, 0);
     while at <= text.len() {
         let Some(found) = regex.search(&Input::new(text).span(at..text.len())) else {
             break;
         };
+        room.take(replacement.len())?;
         replaced.push_str(&text[last..found.start()]);
         replaced.push_str(replacement);
         last = found.end();
@@ -353,7 +364,7 @@ fn replace_all(regex: &Regex, text: &str, replacement: &str) -> String {
         }
     }
     replaced.push_str(&text[last..]);
-    replaced
+    Ok(replaced)
 }
 
 fn regex_extract(
@@ -412,40 +423,47 @@ fn replace(
     args: &Map<String, Value>,
     input: Option<&Value>,
     logs: &mut Vec<String>,
-) -> ComponentRunOutcome {
+    room: &TextRoom,
+) -> Result<ComponentRunOutcome, TextTooLong> {
     let search = js::truthy_to_string(args.get("search"));
     let replacement = js::to_string_unless_null(args.get("replacement")).unwrap_or_default();
     let use_regex = js::truthy_to_string(args.get("use-regex")).to_lowercase() == "true";
     let text = js::to_text(input);
     if search.is_empty() {
-        return failure(json!(text), "Find Text or Pattern is required.".to_string());
+        let no_search = "Find Text or Pattern is required.";
+        return Ok(failure(json!(text), no_search.to_string()));
     }
     if !use_regex {
-        let matched = text.contains(&search);
-        return success(json!(text.replace(&search, &replacement)), matched);
+        let found = text.matches(&search).count();
+        room.take(found.saturating_mul(replacement.len()))?;
+        return Ok(success(
+            json!(text.replace(&search, &replacement)),
+            found > 0,
+        ));
     }
     if js::utf16_len(&search) > TRANSFORM_MAX_REGEX_PATTERN_LEN {
-        return failure(
+        return Ok(failure(
             json!(text),
             format!("Pattern cannot exceed {TRANSFORM_MAX_REGEX_PATTERN_LEN} characters."),
-        );
+        ));
     }
     if js::utf16_len(&text) > TRANSFORM_MAX_REGEX_INPUT_LEN {
-        return failure(
+        return Ok(failure(
             json!(text),
             format!("Input Value cannot exceed {TRANSFORM_MAX_REGEX_INPUT_LEN} characters for regex replace."),
-        );
+        ));
     }
     let regex = match compile(&search, "g", logs) {
         Ok(regex) => regex,
-        Err(failed) => return failed,
+        Err(failed) => return Ok(failed),
     };
     if !regex.is_match(text.as_str()) {
-        return success(json!(text), false);
+        return Ok(success(json!(text), false));
     }
     // The replacement is used as it is: Node hands it over through a
     // function, so `$1` is not expanded.
-    success(json!(replace_all(&regex, &text, &replacement)), true)
+    let replaced = replace_all(&regex, &text, &replacement, room)?;
+    Ok(success(json!(replaced), true))
 }
 
 /// `toArrayForJoin`: a list, a list written as JSON, or one value; nothing
@@ -477,12 +495,22 @@ pub(crate) fn run_transform_data(
     args: &Map<String, Value>,
     logs: &mut Vec<String>,
 ) -> ComponentRunOutcome {
+    transform_data(args, logs, &TextRoom::of_megabytes(MAX_MADE_MB))
+        .unwrap_or_else(|too_long| failure(json!(""), format!("The result comes to {too_long}.")))
+}
+
+/// The step, with `room` for the text it makes.
+fn transform_data(
+    args: &Map<String, Value>,
+    logs: &mut Vec<String>,
+    room: &TextRoom,
+) -> Result<ComponentRunOutcome, TextTooLong> {
     let operation = js::to_string_unless_null(args.get("operation"))
         .map(|text| js::js_trim(&text).to_lowercase())
         .filter(|text| !text.is_empty())
         .unwrap_or_else(|| "default".to_string());
     let input = args.get("input");
-    match operation.as_str() {
+    Ok(match operation.as_str() {
         "default" => {
             let has_value = !is_empty_value(input);
             let result = match input {
@@ -497,10 +525,8 @@ pub(crate) fn run_transform_data(
         }
         "format-date" => {
             let Some(ms) = input.and_then(parse_date_input) else {
-                return failure(
-                    json!(""),
-                    "Input Value could not be parsed as a valid date.".to_string(),
-                );
+                let no_date = "Input Value could not be parsed as a valid date.";
+                return Ok(failure(json!(""), no_date.to_string()));
             };
             let format = js::to_string_unless_null(args.get("date-format"))
                 .map(|text| js::js_trim(&text).to_lowercase())
@@ -508,25 +534,21 @@ pub(crate) fn run_transform_data(
             success(format_date_value(ms, &format), true)
         }
         "regex-extract" => regex_extract(args, input, logs),
-        "replace" => replace(args, input, logs),
+        "replace" => replace(args, input, logs, room)?,
         "split" => {
             let text = js::to_text(input);
             let delimiter = delimiter(args.get("delimiter"), ",");
-            let parts: Vec<&str> = if text.is_empty() {
-                Vec::new()
-            } else {
-                text.split(delimiter.as_str()).map(js::js_trim).collect()
-            };
+            let mut parts = Vec::new();
+            for part in text.split(delimiter.as_str()).filter(|_| !text.is_empty()) {
+                room.take(PART)?;
+                parts.push(js::js_trim(part));
+            }
             success(json!(parts), !parts.is_empty())
         }
         "join" => {
             let list = to_array_for_join(input);
             let delimiter = delimiter(args.get("join-delimiter"), ", ");
-            let joined = list
-                .iter()
-                .map(|item| js::to_text(Some(item)))
-                .collect::<Vec<_>>()
-                .join(&delimiter);
+            let joined = js::join_texts(&list, &delimiter, room)?;
             success(json!(joined), !list.is_empty())
         }
         "lowercase" => {
@@ -545,7 +567,7 @@ pub(crate) fn run_transform_data(
             json!(""),
             format!("Unsupported transform operation: {other}"),
         ),
-    }
+    })
 }
 
 #[cfg(test)]
@@ -618,6 +640,30 @@ mod tests {
             ),
             (json!({ "operation": [] }), json!(""), false),
         ]);
+    }
+
+    #[test]
+    fn what_the_result_comes_to_has_a_limit() {
+        let long = "x".repeat(100_000);
+        let commas = ",".repeat(50_000);
+        let made = |args: Value| {
+            let args = args.as_object().cloned().unwrap_or_default();
+            transform_data(&args, &mut Vec::new(), &TextRoom::of_megabytes(1)).is_ok()
+        };
+        let replace = |input: &str, by_pattern: bool| {
+            json!({
+                "operation": "replace", "input": input, "search": "a", "replacement": long,
+                "use-regex": by_pattern,
+            })
+        };
+        for by_pattern in [false, true] {
+            assert!(made(replace("aaaaaaaaaab", by_pattern)));
+            assert!(!made(replace("aaaaaaaaaaa", by_pattern)));
+        }
+        assert!(!made(json!({ "operation": "split", "input": commas })));
+        let join = |items: usize| json!({ "operation": "join", "input": vec![1; items], "join-delimiter": long });
+        assert!(made(join(11)));
+        assert!(!made(join(12)));
     }
 
     #[test]

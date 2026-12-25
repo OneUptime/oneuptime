@@ -16,6 +16,7 @@ use crate::js;
 use crate::types::{WorkflowError, WorkflowVariable, WorkflowVariableType};
 use async_trait::async_trait;
 use chrono::{DateTime, Datelike, Utc};
+use ou_config::{TextRoom, TextTooLong};
 use ou_db_pg::{unwrap_typed_wire_scalar, DbError, InteractionProps};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -28,6 +29,12 @@ const DEBUG_REDACTED: &str = "[REDACTED]";
 
 /// Maximum `{{#each}}` blocks expanded per template rendering pass (`VMAPI.ts`).
 pub const MAX_EACH_BLOCKS_PER_EXPANSION: usize = 100;
+
+/// How much the settings of a step may come to once their placeholders are filled in, in MB.
+pub(crate) const MAX_SETTINGS_MB: usize = 256;
+
+/// What a value written, or a round of a loop, counts for beside its text.
+const PIECE: usize = 128;
 
 /// The longest a JIT OAuth 2.0 token request may take
 /// (`OAUTH2_TOKEN_REQUEST_TIMEOUT_IN_MS` of `OAuth2TokenClient.ts`, 20 s).
@@ -142,6 +149,21 @@ impl fmt::Debug for UnreadableJsonArgument {
     }
 }
 
+/// Why a step's argument cannot be handed to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UnusableArgument {
+    /// Its text does not read as JSON.
+    Unreadable(UnreadableJsonArgument),
+    /// There is no room for what its placeholders make of it.
+    TooLong(TextTooLong),
+}
+
+impl From<TextTooLong> for UnusableArgument {
+    fn from(too_long: TextTooLong) -> Self {
+        Self::TooLong(too_long)
+    }
+}
+
 /// Single-pass non-recursive template interpolation engine.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct TemplateEngine;
@@ -167,43 +189,45 @@ impl TemplateEngine {
     /// way, an index past the end of a list) or that the options name as
     /// empty is a value with nothing in it, written as nothing in text, and
     /// is recorded.
-    pub fn replace_value_in_place(
+    fn replace_value_in_place(
         storage: &Map<String, Value>,
         value: &Value,
         is_json: bool,
         empty_values: Option<&mut EmptyValueOptions>,
-    ) -> Value {
+        room: &TextRoom,
+    ) -> Result<Value, TextTooLong> {
         match value {
             Value::String(template) => {
-                Self::replace_in_text(storage, template, is_json, empty_values)
+                Self::replace_in_text(storage, template, is_json, empty_values, room)
             }
             Value::Array(_) | Value::Object(_) => {
                 let template = js::json_stringify(value);
                 if !has_placeholder_braces(&template) {
-                    return value.clone();
+                    return Ok(value.clone());
                 }
-                let rendered = render_template(storage, &template, true, empty_values);
-                serde_json::from_str(&rendered).unwrap_or(Value::String(rendered))
+                let rendered = render_template(storage, &template, true, empty_values, room)?;
+                room.take_value_of(&rendered)?;
+                Ok(serde_json::from_str(&rendered).unwrap_or(Value::String(rendered)))
             }
-            other => other.clone(),
+            other => Ok(other.clone()),
         }
     }
 
     /// `replaceValueInPlace` of a text template, as text (`String(result)`):
     /// a single placeholder naming a number or null is that number's text or
-    /// `null`.
+    /// `null`. A template that comes to more than a step takes stays as it is
+    /// written.
     pub fn render_string(
         storage: &Map<String, Value>,
         template: &str,
         is_json: bool,
         empty_values: Option<&mut EmptyValueOptions>,
     ) -> String {
-        js::value_to_string(&Self::replace_in_text(
-            storage,
-            template,
-            is_json,
-            empty_values,
-        ))
+        let room = TextRoom::of_megabytes(MAX_SETTINGS_MB);
+        Self::replace_in_text(storage, template, is_json, empty_values, &room).map_or_else(
+            |_| template.to_string(),
+            |value| js::value_to_string(&value),
+        )
     }
 
     /// A step's argument as `getComponentArguments` resolves it:
@@ -211,19 +235,32 @@ impl TemplateEngine {
     /// Select argument (`is_json_arg`) that came out as text, that text read
     /// as JSON. Text that does not read as JSON is refused with why, as
     /// Node's `JSON.parse` refuses it and fails the run; a value Node skips
-    /// as empty (`!argument`) is never read, and is given as it is.
+    /// as empty (`!argument`) is never read, and is given as it is. All the
+    /// arguments of a step share the `room` for what they come to, with what
+    /// text that holds JSON is once it is read.
+    ///
+    /// # Errors
+    /// Why the step cannot have the argument.
     pub fn render_value(
         storage: &Map<String, Value>,
         value: &Value,
         is_json_arg: bool,
         empty_values: Option<&mut EmptyValueOptions>,
-    ) -> Result<Value, UnreadableJsonArgument> {
+        room: &TextRoom,
+    ) -> Result<Value, UnusableArgument> {
         let is_read = is_json_arg && js::is_truthy(value);
-        match Self::replace_value_in_place(storage, value, is_json_arg, empty_values) {
-            Value::String(text) if is_read => crate::json_tolerant::parse_tolerant_json(&text)
-                .map_err(|reason| UnreadableJsonArgument { reason, text }),
-            other => Ok(other),
+        let filled = Self::replace_value_in_place(storage, value, is_json_arg, empty_values, room)?;
+        let Value::String(text) = filled else {
+            return Ok(filled);
+        };
+        if is_read || holds_json(&text) {
+            room.take_value_of(&text)?;
         }
+        if !is_read {
+            return Ok(Value::String(text));
+        }
+        crate::json_tolerant::parse_tolerant_json(&text)
+            .map_err(|reason| UnusableArgument::Unreadable(UnreadableJsonArgument { reason, text }))
     }
 
     fn replace_in_text(
@@ -231,9 +268,10 @@ impl TemplateEngine {
         template: &str,
         is_json: bool,
         mut empty_values: Option<&mut EmptyValueOptions>,
-    ) -> Value {
+        room: &TextRoom,
+    ) -> Result<Value, TextTooLong> {
         if !has_placeholder_braces(template) {
-            return Value::String(template.to_string());
+            return Ok(Value::String(template.to_string()));
         }
         // Asked of the template as written, before any loop is expanded.
         let whole = find_first_placeholder(template)
@@ -246,16 +284,18 @@ impl TemplateEngine {
                 )
             });
         let Some(found) = whole else {
-            return Value::String(render_template(storage, template, is_json, empty_values));
+            return render_template(storage, template, is_json, empty_values, room)
+                .map(Value::String);
         };
         let value = match is_json {
             true => Cow::Borrowed(found.value()),
             false => without_type(found.value()),
         };
-        match value.as_ref() {
+        make_room_for(&value, room)?;
+        Ok(match value.as_ref() {
             Value::Array(_) | Value::Object(_) => Value::String(json_stringify_pretty(&value)),
             _ => value.into_owned(),
-        }
+        })
     }
 
     /// What `path` reads inside `obj` (`VMUtil.deepFind`): dot paths,
@@ -285,6 +325,20 @@ fn has_placeholder_braces(text: &str) -> bool {
     text.contains("{{") && text.contains("}}")
 }
 
+/// Whether text reads as more than one value of JSON, if it is any.
+fn holds_json(text: &str) -> bool {
+    js::js_trim(text).starts_with(['{', '['])
+}
+
+/// Takes the room `value` needs once it is written as text or as JSON.
+fn make_room_for(value: &Value, room: &TextRoom) -> Result<(), TextTooLong> {
+    match value {
+        Value::String(text) => room.take(text.len()),
+        Value::Array(_) | Value::Object(_) => room.take_json(value),
+        Value::Null | Value::Bool(_) | Value::Number(_) => Ok(()),
+    }
+}
+
 /// The template rendered in one walk (`replaceValueInPlace` past its
 /// single-placeholder case): its `{{#each}}` blocks expanded and its other
 /// placeholders filled from `storage`, values written for where they stand
@@ -294,12 +348,15 @@ fn render_template(
     template: &str,
     is_json_document: bool,
     empty_values: Option<&mut EmptyValueOptions>,
-) -> String {
+    room: &TextRoom,
+) -> Result<String, TextTooLong> {
+    room.take(template.len())?;
     let empty_as_blank = empty_values.is_some();
     let mut render = Render {
         is_json_document,
         empty_as_blank,
         empty_values,
+        room,
     };
     let scope = EachLoopScope {
         lookup_chain: vec![Record::Map(storage)],
@@ -308,8 +365,8 @@ fn render_template(
     };
     let mut budget = MAX_EACH_BLOCKS_PER_EXPANSION;
     render
-        .render_each_loops(template, &scope, &mut budget, 0)
-        .fill(empty_as_blank)
+        .render_each_loops(template, &scope, &mut budget, 0)?
+        .fill(empty_as_blank, room)
 }
 
 /// What the names in a loop's body are read in (`EachLoopScope`).
@@ -327,24 +384,29 @@ struct EachLoopScope<'a> {
     this_element: Option<&'a Value>,
 }
 
-/// One rendering: how values are written, and the empty-value options.
+/// One rendering: how values are written, the empty-value options, and the
+/// room for what comes of it.
 struct Render<'r> {
     /// Values go into a JSON document, each as a slot.
     is_json_document: bool,
     /// Null written as nothing (`writeValueAsTextOrNothing`).
     empty_as_blank: bool,
     empty_values: Option<&'r mut EmptyValueOptions>,
+    room: &'r TextRoom,
 }
 
 impl Render<'_> {
     /// `getValueWriter`: into a JSON document a value goes as a slot, into
     /// anything else as text.
-    fn write<'a>(&self, value: Found<'a>, out: &mut Rendered<'a>) {
+    fn write<'a>(&self, value: Found<'a>, out: &mut Rendered<'a>) -> Result<(), TextTooLong> {
+        self.room.take(PIECE)?;
         if self.is_json_document {
             out.pieces.push(Piece::Slot(value));
         } else {
-            out.push_text(&write_value_as_text(value.value(), self.empty_as_blank));
+            let text = write_value_as_text(value.value(), self.empty_as_blank, self.room)?;
+            out.push_text(&text);
         }
+        Ok(())
     }
 
     /// `renderEachLoops`: the template walked once, front to back. Each
@@ -361,7 +423,7 @@ impl Render<'_> {
         scope: &EachLoopScope<'a>,
         budget: &mut usize,
         loops_around: usize,
-    ) -> Rendered<'a> {
+    ) -> Result<Rendered<'a>, TextTooLong> {
         let is_root = loops_around == 0;
         let mut output = Rendered::default();
         let mut pending_text = String::new();
@@ -392,6 +454,7 @@ impl Render<'_> {
             let body = &template[open.end..body_end];
             let mut expanded = Rendered::default();
             for (index, element) in items.iter().enumerate() {
+                self.room.take(PIECE + body.len())?;
                 // This loop's index, nested blocks included; only digits go in.
                 let body = body.replace("{{@index}}", &index.to_string());
                 let layer = match element {
@@ -418,7 +481,7 @@ impl Render<'_> {
                             &element_scope,
                             &mut element_budget,
                             loops_around + 1,
-                        )
+                        )?
                     }
                     // A plain value is what `{{this}}` stands for, unless a
                     // loop over plain values around this one set it already.
@@ -427,7 +490,7 @@ impl Render<'_> {
                             this_element: scope.this_element.or(Some(element)),
                             ..scope.clone()
                         };
-                        self.render_each_loops(&body, &plain_scope, budget, loops_around + 1)
+                        self.render_each_loops(&body, &plain_scope, budget, loops_around + 1)?
                     }
                 };
                 expanded.append(rendered);
@@ -435,15 +498,15 @@ impl Render<'_> {
 
             // Text either side of a block that rendered nothing is one run.
             if !expanded.is_empty() {
-                output.append(self.render_text(&pending_text, scope, is_root));
+                output.append(self.render_text(&pending_text, scope, is_root)?);
                 pending_text.clear();
                 output.append(expanded);
             }
         }
 
         pending_text.push_str(&template[position..]);
-        output.append(self.render_text(&pending_text, scope, is_root));
-        output
+        output.append(self.render_text(&pending_text, scope, is_root)?);
+        Ok(output)
     }
 
     /// A run of the template's own text with its placeholders filled in:
@@ -455,19 +518,19 @@ impl Render<'_> {
         text: &str,
         scope: &EachLoopScope<'a>,
         is_root: bool,
-    ) -> Rendered<'a> {
+    ) -> Result<Rendered<'a>, TextTooLong> {
         let Some(this_element) = scope.this_element else {
             return self.replace_names(text, &scope.lookup_chain, !is_root);
         };
         let mut out = Rendered::default();
         for (index, piece) in text.split("{{this}}").enumerate() {
-            let rendered = self.replace_names(piece, &scope.lookup_chain, true);
+            let rendered = self.replace_names(piece, &scope.lookup_chain, true)?;
             if index > 0 {
-                self.write(Found::Data(this_element), &mut out);
+                self.write(Found::Data(this_element), &mut out)?;
             }
             out.append(rendered);
         }
-        out
+        Ok(out)
     }
 
     fn replace_names<'a>(
@@ -475,21 +538,21 @@ impl Render<'_> {
         text: &str,
         lookup_chain: &[Record<'a, 'a>],
         skip_loop_tags: bool,
-    ) -> Rendered<'a> {
+    ) -> Result<Rendered<'a>, TextTooLong> {
         let mut out = Rendered::default();
         let mut position = 0;
         while let Some(placeholder) = find_next_placeholder(text, position, skip_loop_tags) {
             out.push_text(&text[position..placeholder.start]);
             let path = js::js_trim(placeholder.inner);
             match find_value(lookup_chain, path, self.empty_values.as_deref_mut()) {
-                Some(found) => self.write(found, &mut out),
+                Some(found) => self.write(found, &mut out)?,
                 // Not found: left as written.
                 None => out.push_text(placeholder.text),
             }
             position = placeholder.end;
         }
         out.push_text(&text[position..]);
-        out
+        Ok(out)
     }
 }
 
@@ -602,7 +665,7 @@ impl<'a> Rendered<'a> {
     /// The text, each slot's value written for where it stands
     /// (`JSONValueSlots.fill`): inside a string literal as escaped text,
     /// null as nothing with `empty_as_blank`; anywhere else as JSON.
-    fn fill(self, empty_as_blank: bool) -> String {
+    fn fill(self, empty_as_blank: bool, room: &TextRoom) -> Result<String, TextTooLong> {
         let mut output = String::new();
         let mut string_state = JsonStringState::default();
         let mut read_up_to = 0;
@@ -612,12 +675,10 @@ impl<'a> Rendered<'a> {
                 Piece::Slot(value) => {
                     string_state.read(&output[read_up_to..]);
                     let written = if string_state.is_inside {
-                        serialize_value_for_json_string(&write_value_as_text(
-                            value.value(),
-                            empty_as_blank,
-                        ))
+                        let text = write_value_as_text(value.value(), empty_as_blank, room)?;
+                        serialize_value_for_json_string(&text)
                     } else {
-                        write_value_as_bare_json(value.value())
+                        write_value_as_bare_json(value.value(), room)?
                     };
                     output.push_str(&written);
                     read_up_to = output.len();
@@ -627,7 +688,7 @@ impl<'a> Rendered<'a> {
                 }
             }
         }
-        output
+        Ok(output)
     }
 }
 
@@ -689,13 +750,18 @@ fn without_type(value: &Value) -> Cow<'_, Value> {
 /// template (`${value}`), a value with its type as what it holds, another
 /// object or a list as indented JSON, and null as nothing with
 /// `empty_as_blank`.
-fn write_value_as_text(value: &Value, empty_as_blank: bool) -> String {
+fn write_value_as_text(
+    value: &Value,
+    empty_as_blank: bool,
+    room: &TextRoom,
+) -> Result<String, TextTooLong> {
     let value = &*without_type(value);
-    match value {
+    make_room_for(value, room)?;
+    Ok(match value {
         Value::Null if empty_as_blank => String::new(),
         Value::Array(_) | Value::Object(_) => json_stringify_pretty(value),
         other => js::value_to_string(other),
-    }
+    })
 }
 
 /// `writeValueAsJSON`: a value where JSON expects a value. Text that is
@@ -704,12 +770,21 @@ fn write_value_as_text(value: &Value, empty_as_blank: bool) -> String {
 /// `JSON.parse` also reads text `serde_json` does not: a number past the
 /// range of a double (Infinity), a lone surrogate escape, nesting deeper
 /// than 128. Such text goes in as a string here.
-fn write_value_as_bare_json(value: &Value) -> String {
-    match value {
-        Value::String(text) if serde_json::from_str::<Value>(text).is_ok() => text.clone(),
+fn write_value_as_bare_json(value: &Value, room: &TextRoom) -> Result<String, TextTooLong> {
+    make_room_for(value, room)?;
+    Ok(match value {
+        Value::String(text) if is_json(text)? => text.clone(),
         Value::Array(_) | Value::Object(_) => json_stringify_pretty(value),
         other => js::json_stringify(other),
+    })
+}
+
+/// Whether text is JSON in itself. It is read for that only, so it takes room of its own.
+fn is_json(text: &str) -> Result<bool, TextTooLong> {
+    if holds_json(text) {
+        TextRoom::of_megabytes(MAX_SETTINGS_MB).take_value_of(text)?;
     }
+    Ok(serde_json::from_str::<Value>(text).is_ok())
 }
 
 /// `JSON.stringify(value, null, 2)`, numbers as JavaScript writes them.
@@ -1600,6 +1675,11 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// Room for what a test makes.
+    fn room() -> TextRoom {
+        TextRoom::of_megabytes(1)
+    }
+
     /// Data the path tests read.
     fn data() -> Map<String, Value> {
         let data = json!({
@@ -1629,7 +1709,8 @@ mod tests {
         let configured = json!(
             "{{local.components.get.returnValues.body}} {{local.componets.get.returnValues.body}} {{local.componets.get.returnValues.body}} {{#each list}}{{this}}{{@index}}{{/each}}"
         );
-        let filled = TemplateEngine::replace_value_in_place(&storage, &configured, false, None);
+        let filled = TemplateEngine::render_value(&storage, &configured, false, None, &room())
+            .unwrap_or_default();
         // The mistyped one, once; not the loop's tags, nor the braces the value brought.
         assert_eq!(
             unresolved_references(&configured, &filled),
@@ -1857,7 +1938,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                TemplateEngine::render_value(&data, &json!(template), is_json, None).ok(),
+                TemplateEngine::render_value(&data, &json!(template), is_json, None, &room()).ok(),
                 Some(rendered),
                 "{template} (JSON: {is_json})"
             );
@@ -1873,18 +1954,21 @@ mod tests {
             "{{a.b}}": "key", "q": "{{a.s}} \"{{a.d[5].e}}\"",
         });
         let broken = json!({ "a": ["{{#each list}}"], "b": "{{/each}}" });
+        let render = |value: &Value, empty_values: Option<&mut EmptyValueOptions>| {
+            TemplateEngine::render_value(&data, value, false, empty_values, &room())
+        };
         let resolved = [
             // An object or a list is rendered as the JSON document
             // JSON.stringify makes of it, each value written as text inside
             // its string, and read back.
-            TemplateEngine::render_value(&data, &object, false, None),
-            TemplateEngine::render_value(&data, &json!(["{{a.b}}", 7, null]), false, None),
+            render(&object, None),
+            render(&json!(["{{a.b}}", 7, null]), None),
             // One that no longer reads as JSON is the text it came to.
-            TemplateEngine::render_value(&data, &broken, false, None),
+            render(&broken, None),
             // A single placeholder is the value it names: null as null, a
             // list as indented JSON text.
-            TemplateEngine::render_value(&data, &json!("{{a.c}}"), false, Some(&mut empty)),
-            TemplateEngine::render_value(&data, &json!(" {{list[0].tags}} "), false, None),
+            render(&json!("{{a.c}}"), Some(&mut empty)),
+            render(&json!(" {{list[0].tags}} "), None),
         ]
         .map(|value| value.unwrap_or_default());
         assert_eq!(
@@ -2064,13 +2148,15 @@ mod tests {
             .map(|(template, empty_paths, _, _)| {
                 let empty_paths = empty_paths.split_whitespace().map(str::to_string).collect();
                 let mut options = EmptyValueOptions::new(empty_paths);
-                let value = TemplateEngine::replace_value_in_place(
+                let value = TemplateEngine::render_value(
                     &data,
                     &json!(template),
                     false,
                     Some(&mut options),
+                    &room(),
                 );
-                (*template, value, options.recorded_empty_paths.join(" "))
+                let recorded = options.recorded_empty_paths.join(" ");
+                (*template, value.unwrap_or_default(), recorded)
             })
             .collect();
         let expected: Vec<(&str, Value, String)> = cases
@@ -2094,8 +2180,8 @@ mod tests {
         ];
         let resolved = values
             .clone()
-            .map(|value| TemplateEngine::replace_value_in_place(&data, &value, false, None));
-        assert_eq!(resolved, values);
+            .map(|value| TemplateEngine::render_value(&data, &value, false, None, &room()));
+        assert_eq!(resolved, values.map(Ok));
         // A JSON argument that came out as text is read as JSON; a value it
         // named is as it is. Text that is not JSON is refused, with the
         // text it came to; an empty argument is never read.
@@ -2108,12 +2194,14 @@ mod tests {
             json!(false),
         ]
         .map(|value| {
-            TemplateEngine::render_value(&data, &value, true, None).map_err(|unreadable| {
-                let read_as_json: Result<Value, _> = serde_json::from_str(&unreadable.text);
-                (
-                    unreadable.text,
-                    read_as_json.err().map(|err| err.to_string()) == Some(unreadable.reason),
-                )
+            let rendered = TemplateEngine::render_value(&data, &value, true, None, &room());
+            rendered.map_err(|unusable| match unusable {
+                UnusableArgument::Unreadable(UnreadableJsonArgument { reason, text }) => {
+                    let read_as_json: Result<Value, _> = serde_json::from_str(&text);
+                    let said = read_as_json.err().map(|err| err.to_string());
+                    (text, said == Some(reason))
+                }
+                UnusableArgument::TooLong(too_long) => (too_long.to_string(), false),
             })
         });
         assert_eq!(
@@ -2127,6 +2215,65 @@ mod tests {
                 Ok(json!(false)),
             ]
         );
+    }
+
+    #[test]
+    fn what_a_setting_comes_to_has_a_limit() {
+        let list = |items: usize| Value::Array(vec![json!({ "id": 1 }); items]);
+        let data = json!({
+            "text": "x".repeat(100_000),
+            "records": list(500),
+            "record_text": list(2_000).to_string(),
+            "numbers": vec![1; 200],
+        });
+        let data = data.as_object().cloned().unwrap_or_default();
+        let rendered = |value: Value, is_json: bool| {
+            TemplateEngine::render_value(&data, &value, is_json, None, &room())
+        };
+        let nested = |inner: &str| {
+            let numbers = |body: String| format!("{{{{#each numbers}}}}{body}{{{{/each}}}}");
+            json!(numbers(numbers(inner.to_string())))
+        };
+        for (value, is_json) in [
+            // A long value many times over, in text, in a list and in a loop.
+            (json!("{{text}}".repeat(11)), false),
+            (json!(vec!["{{text}}"; 11]), false),
+            (json!(vec!["{{records}}"; 100]), false),
+            (json!("{{#each numbers}}{{text}}{{/each}}"), false),
+            (
+                json!(r#"["{{text}}", {{#each numbers}}{{text}}, {{/each}}0]"#),
+                true,
+            ),
+            // A loop in a loop has many rounds, also where they write nothing.
+            (nested(""), false),
+            (nested("{{this}}"), true),
+            // What a text is once a step has read it as JSON.
+            (json!("{{record_text}}"), false),
+            (json!("{{record_text}}"), true),
+            (
+                json!(r#"{"a": {{records}}, "b": {{records}}, "c": {{records}}}"#),
+                true,
+            ),
+        ] {
+            let is_too_long = matches!(
+                rendered(value.clone(), is_json),
+                Err(UnusableArgument::TooLong(_))
+            );
+            assert!(is_too_long, "{value:.60} (JSON: {is_json})");
+        }
+
+        // What fits is made as before, and settings share what there is.
+        let room = room();
+        let render = |template: &str| {
+            TemplateEngine::render_value(&data, &json!(template), false, None, &room)
+                .map(|made| made.as_str().map_or(0, str::len))
+        };
+        assert_eq!(render(&"{{text}}".repeat(9)), Ok(900_000));
+        assert!(matches!(
+            render(&"{{text}}".repeat(2)),
+            Err(UnusableArgument::TooLong(_))
+        ));
+        assert_eq!(render("{{text.length}} characters"), Ok(17));
     }
 
     #[test]
