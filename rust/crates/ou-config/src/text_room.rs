@@ -2,6 +2,7 @@
 //! times, or what the one before it made, asks for more than any memory holds.
 
 use serde::Serialize;
+use serde_json::Value;
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -196,10 +197,35 @@ impl JsonMemory {
     }
 }
 
+/// About what `value` is in memory, with the room its lists and objects keep for more.
+pub fn json_memory(value: &Value) -> usize {
+    let mut bytes = 0;
+    let mut left = vec![value];
+    while let Some(value) = left.pop() {
+        bytes += JsonMemory::VALUE;
+        match value {
+            Value::String(text) => bytes += JsonMemory::TEXT + text.len(),
+            Value::Array(items) => {
+                bytes += JsonMemory::LIST;
+                left.extend(items);
+            }
+            Value::Object(fields) if !fields.is_empty() => {
+                bytes += JsonMemory::OBJECT;
+                for (key, value) in fields {
+                    bytes += JsonMemory::TEXT + key.len() + JsonMemory::FIELD;
+                    left.push(value);
+                }
+            }
+            _ => {}
+        }
+    }
+    bytes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::{json, Value};
+    use serde_json::json;
 
     #[test]
     fn no_more_text_is_made_than_there_is_room_for() {
@@ -267,6 +293,11 @@ mod tests {
             let same = TextRoom::of_megabytes(16);
             assert_eq!(same.take_value(&read), Ok(()));
             assert_eq!(same.left(), room.left(), "{value}");
+            let each = json_memory(&read) / 1_000;
+            assert!(
+                (measured..=3 * measured).contains(&each),
+                "{value}: {each} bytes, measured {measured}"
+            );
         }
         // Quotes, brackets and backslashes in a text are letters.
         let text = r#""\\\"{[,:\\""#;
