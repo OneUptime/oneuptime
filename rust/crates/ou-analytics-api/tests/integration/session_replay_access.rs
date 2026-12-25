@@ -40,14 +40,14 @@ const OUT_OF_REACH: &str = "You do not have access to session replays for this a
 /// Owns `APP_A` themselves.
 const OWNER: &str = "dd440000-0000-4000-8000-000000000001";
 /// Owns nothing themselves.
-const SOMEONE: &str = "dd440000-0000-4000-8000-000000000002";
+pub(crate) const SOMEONE: &str = "dd440000-0000-4000-8000-000000000002";
 /// Owns `APP_A`.
 const TEAM_A: &str = "ee440000-0000-4000-8000-000000000001";
 /// Owns `APP_B`.
 const TEAM_B: &str = "ee440000-0000-4000-8000-000000000002";
 
 const FINGERPRINT: &str = "fp-checkout";
-const TABLES: [&str; 6] = [
+pub(crate) const TABLES: [&str; 6] = [
     "RumSessionV1",
     "RumSessionChunkV1",
     "RumProductAnalyticsEventV1",
@@ -140,7 +140,7 @@ fn owned(name: &str, team: Option<&str>) -> UserPermission {
     }
 }
 
-fn grant(name: &str) -> UserPermission {
+pub(crate) fn grant(name: &str) -> UserPermission {
     perm(name, &[], false)
 }
 
@@ -312,11 +312,11 @@ fn callers() -> Vec<Caller> {
     ]
 }
 
-fn clickhouse_time(at: DateTime<Utc>) -> String {
+pub(crate) fn clickhouse_time(at: DateTime<Utc>) -> String {
     at.format("%Y-%m-%d %H:%M:%S").to_string()
 }
 
-async fn insert(client: &ClickHouseClient, table: &str, row: Value) -> TestResult {
+pub(crate) async fn insert(client: &ClickHouseClient, table: &str, row: Value) -> TestResult {
     client
         .insert_json_each_row_bytes(table, format!("{row}\n").as_bytes())
         .await?;
@@ -400,7 +400,7 @@ async fn record_session(
 }
 
 /// The two applications' owners, and the two people who watch recordings.
-async fn seed_people(pool: &PgPool) -> TestResult {
+pub(crate) async fn seed_people(pool: &PgPool) -> TestResult {
     let mut conn = pool.acquire().await?;
     sqlx::query("SET session_replication_role = replica")
         .execute(&mut *conn)
@@ -445,7 +445,7 @@ async fn seed_people(pool: &PgPool) -> TestResult {
     Ok(())
 }
 
-fn auth_resolver(project_id: &str) -> Arc<InMemoryAuthResolver> {
+pub(crate) fn auth_resolver(project_id: &str) -> Arc<InMemoryAuthResolver> {
     let resolver = Arc::new(InMemoryAuthResolver::new("session-replay-access"));
     resolver.add_project(ProjectAuthState {
         project_id: project_id.to_string(),
@@ -512,7 +512,7 @@ const NAMING_READS: [&str; 5] = [
 ];
 
 /// Asks `path` below `/telemetry/rum/` as `token`.
-async fn ask(
+pub(crate) async fn ask(
     router: &Router,
     token: &str,
     path: &str,

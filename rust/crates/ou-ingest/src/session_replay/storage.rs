@@ -772,12 +772,10 @@ impl SessionReplayChunkStorage {
         let end_dt = later(start_dt, ChronoDuration::try_milliseconds(duration_ms));
         let mut attributes = Map::new();
         if !carry.capabilities.is_empty() {
-            if let Ok(caps_json) = serde_json::to_string(&carry.capabilities) {
-                attributes.insert(
-                    "recorder.capabilities".to_string(),
-                    Value::String(caps_json),
-                );
-            }
+            attributes.insert(
+                "recorder.capabilities".to_string(),
+                Value::String(carry.capabilities.join(",")),
+            );
         }
         let attribute_keys: Vec<String> = attributes.keys().cloned().collect();
 
@@ -1279,7 +1277,7 @@ mod tests {
             rrweb_version: "2.0.0".to_string(),
             snapshot_part_index: 0,
             snapshot_part_total: 0,
-            capabilities: vec!["canvas".to_string()],
+            capabilities: vec!["click-events".to_string(), "mousemove-50ms".to_string()],
             trace_ids: vec!["trace-1".to_string()],
             fidelity_notices: vec!["notice-1".to_string()],
             signals: SessionReplaySignalCounts::default(),
@@ -1320,10 +1318,10 @@ mod tests {
             h1.get("identifiedUserLabel"),
             Some(&json!("alice@example.com"))
         );
-        assert!(h1
-            .get("attributes")
-            .and_then(|a| a.get("recorder.capabilities"))
-            .is_some());
+        assert_eq!(
+            h1.get("attributes"),
+            Some(&json!({ "recorder.capabilities": "click-events,mousemove-50ms" }))
+        );
 
         // Same user updates traits without repeating ref
         if let Some(ref mut meta) = env.meta {
