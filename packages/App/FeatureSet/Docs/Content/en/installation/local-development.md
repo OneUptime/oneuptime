@@ -1,6 +1,6 @@
 # Local Development
 
-Run OneUptime from source on your own computer to work on it. The development stack builds every service from your checkout, mounts your source code into the containers and reloads them when you save a file.
+Run OneUptime from source on your own computer to work on it. The development stack builds every service from your checkout. To see a change, build the image of the service it belongs to again.
 
 To run a released version instead, use [Docker Compose](/docs/installation/docker-compose).
 
@@ -12,19 +12,19 @@ To run a released version instead, use [Docker Compose](/docs/installation/docke
 flowchart TB
     Dev["npm run dev"] --> Mode["Switch config.env to development"]
     Mode --> Prep["Prepare tools and Dockerfiles"]
-    Prep --> Build["Build images from source"]
+    Prep --> Build["Build the images that are missing"]
     Build --> Run["Start the containers"]
-    Src["Your source code"] -.->|mounted into| Run
-    Run --> Reload["Reload on every save"]
+    Src["Your source code"] -.->|copied into| Build
+    Run --> Change["After a change, build its image again"]
 ```
 
 | Stage | What happens |
 | --- | --- |
 | Switch to development | Sets `ENVIRONMENT=development` in `config.env`. |
 | Prepare | Asks for your sudo password, installs tools that are missing (Git, curl, Node.js, Docker, gomplate, ts-node), runs `git pull` on your current branch, adds new settings from `config.example.env` to `config.env`, and renders every `Dockerfile.tpl` into a `Dockerfile`. |
-| Build | Builds an image for each service from source. The first build takes a while. |
-| Run | Starts the containers with your source code mounted into them. |
-| Reload | The App restarts its API when a server file changes and rebuilds the dashboards as you edit them. |
+| Build | Builds an image from source for each service that has none yet. The first build takes a while. |
+| Run | Starts the containers. Each runs the code its image was built from. |
+| After a change | Nothing reloads by itself: build the image of the service you changed again, as [Work on the code](#work-on-the-code) says. |
 
 When the repository's `ee/` folder is there, the App loads the Enterprise Edition from it. Set `ONEUPTIME_EDITION=community` in `config.env` to run the Community Edition instead.
 
@@ -71,9 +71,18 @@ Open the sign-up link the App writes to its log as it starts, on the line that b
 
 ## Work on the code
 
-Edit the files under `packages/` and save: the containers pick up the change.
+The containers run the code their images were built from, so saving a file changes nothing yet. Build the image your change belongs to again, and start its container anew:
 
-Before you open a pull request, check your change on your computer, outside the containers. Install the dependencies for that once: run `npm install` in the repository root, for ESLint and the migration tools, then `npm run install-modules`, which deletes and reinstalls every package's `node_modules` and takes a while.
+| You changed | In | Command |
+| --- | --- | --- |
+| The server | `rust/`, `ee/Rust/` | `npm run build --services=app && npm run dev --services=app` |
+| A dashboard or the status pages | `packages/App/FeatureSet/`, `packages/Common/` | `npm run build --services=app && npm run dev --services=app` |
+| These docs | `packages/App/FeatureSet/Docs/Content/` | `npm run build --services=app && npm run dev --services=app` |
+| The home page | `packages/Home/` | `npm run build --services=home && npm run dev --services=home` |
+
+Name any other service as `Scripts/Dev/docker-compose.dev.yml` does, such as `probe-1`. Only `test-server` takes a change as you save it: its source is mounted into its container.
+
+Before you open a pull request, check your change on your computer, outside the containers. Install the dependencies for that once: run `npm install` in the repository root, for ESLint, then `npm run install-modules`, which deletes and reinstalls every package's `node_modules` and takes a while.
 
 :::steps
 ### Compile what you changed
@@ -124,10 +133,12 @@ cargo build -p oneuptime
 
 ### Database migrations
 
+[Database migrations](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/Docs/migrations/README.md) in the repository says how to write one, and what the release before it needs to keep working. In short:
+
 | Database | How to add a migration |
 | --- | --- |
-| PostgreSQL | Change the model, then run `npm run generate-postgres-migration` instead of writing the migration by hand. Register the new file in `packages/Common/Server/Infrastructure/Postgres/SchemaMigrations/Index.ts`: it does not run until it is listed there. `npm run check-postgres-schema-drift` prints any statement still missing. |
-| ClickHouse | Write the migration by hand in `packages/App/FeatureSet/Workers/DataMigrations`, following the existing ones. |
+| PostgreSQL | In `rust/`, run `cargo run --bin oneuptime -- generate schema-unpack` and change the schema it writes out. Take it back with `generate schema-pack`, then run `generate all`, both the same way. Write the statements to `rust/crates/ou-db-pg/migrations/<timestamp>-<Name>.sql`, and list the file in `rust_schema_migrations()` in `rust/crates/ou-db-pg/src/release.rs`: it does not run until it is listed there. |
+| ClickHouse | Add an entry to `BUILTIN_CLICKHOUSE_MIGRATIONS` in `rust/crates/ou-db-ch/src/schema.rs`, following the existing ones. |
 
 ## Reference
 
@@ -138,7 +149,8 @@ Run these from the repository root.
 | Task | Command |
 | --- | --- |
 | Start the stack, or apply changes to `config.env` | `npm run dev` |
-| Rebuild the images, after a dependency change | `npm run build`, then `npm run dev` |
+| See a change to one service, such as `app` | `npm run build --services=app && npm run dev --services=app` |
+| Rebuild every image, after a dependency change | `npm run build`, then `npm run dev` |
 | Rebuild the images from scratch | `npm run force-build-dev`, then `npm run dev` |
 | List the running containers | `docker ps` |
 | Follow one service's logs | `docker logs -f oneuptime-app-1` |

@@ -2166,11 +2166,9 @@ the image it holds that list to the packages `rust/Dockerfile.runner` installs.
 
 ### `HostPostgresPortScripts.test.js`
 
-`npm run ai-eval` and the Postgres schema drift check reach PostgreSQL at
-`DATABASE_PUBLISHED_PORT` (5400 by default) once `config.env` is loaded, and
-`DATABASE_MIGRATIONS_PORT` wins for the drift check: the package.json script
-line runs under every POSIX shell on the machine with a stand-in `node`, and
-the drift check's own lines under bash.
+No npm script of the root `package.json` reaches PostgreSQL on a port of its
+own: each takes `DATABASE_PUBLISHED_PORT`, 5400 by default, where the stack
+publishes it.
 
 ### `lint-app-dockerfile.sh`
 

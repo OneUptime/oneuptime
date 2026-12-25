@@ -1,6 +1,6 @@
 # 本機開發
 
-在您自己的電腦上從原始碼執行 OneUptime，以便開發它。開發環境會用您簽出的程式碼建置每個服務，把原始碼掛載進容器，並在您儲存檔案時重新載入。
+在您自己的電腦上從原始碼執行 OneUptime，以便開發它。開發環境會用您簽出的程式碼建置每個服務。要看到變更的效果，請重新建置該變更所屬服務的映像。
 
 若要執行已發布的版本，請使用 [Docker Compose](/docs/installation/docker-compose)。
 
@@ -12,19 +12,19 @@
 flowchart TB
     Dev["npm run dev"] --> Mode["把 config.env 切換為開發模式"]
     Mode --> Prep["準備工具和 Dockerfile"]
-    Prep --> Build["從原始碼建置映像"]
+    Prep --> Build["建置缺少的映像"]
     Build --> Run["啟動容器"]
-    Src["您的原始碼"] -.->|"掛載到"| Run
-    Run --> Reload["每次儲存都重新載入"]
+    Src["您的原始碼"] -.->|"複製到"| Build
+    Run --> Change["變更後重新建置對應的映像"]
 ```
 
 | 階段 | 發生了什麼 |
 | --- | --- |
 | 切換到開發模式 | 在 `config.env` 中設定 `ENVIRONMENT=development`。 |
 | 準備 | 詢問您的 sudo 密碼，安裝缺少的工具（Git、curl、Node.js、Docker、gomplate、ts-node），在目前的分支上執行 `git pull`，把 `config.example.env` 中的新設定加入 `config.env`，並把每個 `Dockerfile.tpl` 轉換成 `Dockerfile`。 |
-| 建置 | 從原始碼為每個服務建置映像。第一次建置需要一些時間。 |
-| 執行 | 啟動掛載了您原始碼的容器。 |
-| 重新載入 | 伺服器檔案變更時，App 會重新啟動其 API；您編輯儀表板時，它會重新建置儀表板。 |
+| 建置 | 從原始碼為每個還沒有映像的服務建置映像。第一次建置需要一些時間。 |
+| 執行 | 啟動容器。每個容器執行建置其映像時所用的程式碼。 |
+| 變更之後 | 不會自動重新載入任何內容：請依照 [修改程式碼](#修改程式碼) 的說明，重新建置您變更的服務的映像。 |
 
 如果存放庫中有 `ee/` 資料夾，App 會從中載入 Enterprise Edition。在 `config.env` 中設定 `ONEUPTIME_EDITION=community` 即可改為執行 Community Edition。
 
@@ -71,9 +71,18 @@ npm run dev
 
 ## 修改程式碼
 
-編輯 `packages/` 下的檔案並儲存：容器會接收這些變更。
+容器執行的是建置其映像時所用的程式碼，因此儲存檔案本身還不會改變任何東西。請重新建置您的變更所屬的映像，並重新啟動它的容器：
 
-在開啟提取要求之前，請在您的電腦上、容器之外檢查您的變更。為此只需安裝一次相依套件：在存放庫根目錄執行 `npm install`（用於 ESLint 和遷移工具），然後執行 `npm run install-modules`，它會刪除並重新安裝每個套件的 `node_modules`，需要一些時間。
+| 您變更了 | 位置 | 指令 |
+| --- | --- | --- |
+| 伺服器 | `rust/`, `ee/Rust/` | `npm run build --services=app && npm run dev --services=app` |
+| 儀表板或狀態頁面 | `packages/App/FeatureSet/`, `packages/Common/` | `npm run build --services=app && npm run dev --services=app` |
+| 本文件 | `packages/App/FeatureSet/Docs/Content/` | `npm run build --services=app && npm run dev --services=app` |
+| 首頁 | `packages/Home/` | `npm run build --services=home && npm run dev --services=home` |
+
+其他服務請使用 `Scripts/Dev/docker-compose.dev.yml` 中的名稱，例如 `probe-1`。只有 `test-server` 會在您儲存時接收變更：它的原始碼掛載在它的容器中。
+
+在開啟提取要求之前，請在您的電腦上、容器之外檢查您的變更。為此只需安裝一次相依套件：在存放庫根目錄執行 `npm install`（用於 ESLint），然後執行 `npm run install-modules`，它會刪除並重新安裝每個套件的 `node_modules`，需要一些時間。
 
 :::steps
 ### 編譯您修改的部分
@@ -124,10 +133,12 @@ cargo build -p oneuptime
 
 ### 資料庫遷移
 
+存放庫中的 [Database migrations](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/Docs/migrations/README.md) 說明如何撰寫遷移，以及前一個版本需要什麼才能繼續運作。簡而言之：
+
 | 資料庫 | 如何新增遷移 |
 | --- | --- |
-| PostgreSQL | 修改模型，然後執行 `npm run generate-postgres-migration`，不要手寫遷移。在 `packages/Common/Server/Infrastructure/Postgres/SchemaMigrations/Index.ts` 中註冊新檔案：在列入那裡之前，它不會執行。`npm run check-postgres-schema-drift` 會列出仍然缺少的陳述式。 |
-| ClickHouse | 參照既有的遷移，在 `packages/App/FeatureSet/Workers/DataMigrations` 中手寫遷移。 |
+| PostgreSQL | 在 `rust/` 中執行 `cargo run --bin oneuptime -- generate schema-unpack`，並變更它寫出的結構描述。用 `generate schema-pack` 把它收回，然後執行 `generate all`，兩者的執行方式相同。把陳述式寫入 `rust/crates/ou-db-pg/migrations/<timestamp>-<Name>.sql`，並在 `rust/crates/ou-db-pg/src/release.rs` 的 `rust_schema_migrations()` 中列出該檔案：在列入那裡之前，它不會執行。 |
+| ClickHouse | 參照既有的項目，在 `rust/crates/ou-db-ch/src/schema.rs` 的 `BUILTIN_CLICKHOUSE_MIGRATIONS` 中新增一個項目。 |
 
 ## 參考
 
@@ -138,7 +149,8 @@ cargo build -p oneuptime
 | 工作 | 命令 |
 | --- | --- |
 | 啟動服務堆疊，或套用對 `config.env` 的變更 | `npm run dev` |
-| 相依套件變更後重新建置映像 | `npm run build`，然後 `npm run dev` |
+| 查看對單一服務（例如 `app`）的變更 | `npm run build --services=app && npm run dev --services=app` |
+| 相依套件變更後重新建置所有映像 | `npm run build`，然後 `npm run dev` |
 | 從頭重新建置映像 | `npm run force-build-dev`，然後 `npm run dev` |
 | 列出執行中的容器 | `docker ps` |
 | 追蹤某個服務的日誌 | `docker logs -f oneuptime-app-1` |

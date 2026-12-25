@@ -8,6 +8,10 @@ const QUEUES_ARE_IN_POSTGRES: string =
 const SERVICES_RUN_NO_NODE: string =
   "OneUptime's services run no Node.js any more, so there is no heap to size.";
 
+// Why neither setting of where a migration was written against does anything.
+const MIGRATIONS_ARE_SQL_FILES: string =
+  "The commands that wrote a database migration from the models are gone: a migration is an SQL file in the repository.";
+
 /*
  * SETTINGS ONEUPTIME READ ONCE AND NOTHING READS NOW (#14400).
  *
@@ -77,6 +81,18 @@ export const SETTINGS_NO_LONGER_READ: ReadonlyArray<SettingNoLongerReadDefinitio
       name: "CLICKHOUSE_INSERT_JSON_COMPACT",
       why: "OneUptime sends rows to ClickHouse as JSONEachRow, the format this setting switched back to, so there is nothing to switch.",
       lastShippedIn: "18.7.0",
+    },
+    {
+      name: "DATABASE_MIGRATIONS_HOST",
+      why: MIGRATIONS_ARE_SQL_FILES,
+      lastShippedIn: "18.7.0",
+      shipped: ["localhost"],
+    },
+    {
+      name: "DATABASE_MIGRATIONS_PORT",
+      why: MIGRATIONS_ARE_SQL_FILES,
+      lastShippedIn: "18.7.0",
+      shipped: ["5400"],
     },
     {
       name: "DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS",
