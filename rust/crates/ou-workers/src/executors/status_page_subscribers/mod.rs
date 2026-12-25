@@ -64,12 +64,11 @@ mod tests;
 
 pub use event_payload::run_subscriber_notification_job;
 pub use reports::{
-    build_test_status_page_report, compute_initial_next_report_date, compute_next_reminder_time,
-    compute_next_report_date, merge_time_intervals_secs, resolve_status_page_report_period,
-    send_scheduled_maintenance_subscriber_reminders, send_status_page_reports,
-    StatusPageReportPeriod, StatusPageReportPeriodTexts, TestReportRefusal, TestStatusPageReport,
-    STATUS_PAGE_ARCHIVED_SENDS_NOTHING_MESSAGE, STATUS_PAGE_GONE_MESSAGE,
-    STATUS_PAGE_OF_BLOCKED_PROJECT_SENDS_NOTHING_MESSAGE,
+    build_test_status_page_report, compute_next_reminder_time, merge_time_intervals_secs,
+    resolve_status_page_report_period, send_scheduled_maintenance_subscriber_reminders,
+    send_status_page_reports, StatusPageReportPeriod, StatusPageReportPeriodTexts,
+    TestReportRefusal, TestStatusPageReport, STATUS_PAGE_ARCHIVED_SENDS_NOTHING_MESSAGE,
+    STATUS_PAGE_GONE_MESSAGE, STATUS_PAGE_OF_BLOCKED_PROJECT_SENDS_NOTHING_MESSAGE,
 };
 pub use rollups::{build_email_rollup_template_vars, flush_due_email_rollups};
 
