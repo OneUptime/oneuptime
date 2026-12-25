@@ -18,6 +18,7 @@ use crate::query::{
 };
 use crate::rbac::{effective_column_permissions, ColumnWithholdingPlan, RbacEngine};
 use crate::read_replica::ReadReplicaRouter;
+use crate::record_memory::RecordMemory;
 use crate::record_privacy::{
     read_through, service_narrowing, write_narrowing, PrivateRecordColumn, ServiceRequest,
 };
@@ -919,6 +920,7 @@ impl PgService {
                         include_deleted: true,
                         use_read_replica: false,
                         audience_project_id: None,
+                        memory: RecordMemory::of_own_work(),
                     })
                     .await?;
                 for row in &found {

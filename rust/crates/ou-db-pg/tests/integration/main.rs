@@ -36,6 +36,7 @@ mod query_timeout;
 mod read_audience_live;
 mod read_replica_live;
 mod readable_columns_live;
+mod record_memory;
 mod record_privacy;
 mod rehash_on_use_live;
 mod relation_join_columns;
