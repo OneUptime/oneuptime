@@ -4,13 +4,13 @@
 //! custom notification channels, and admin instance health console (`#13755`).
 
 use crate::caller::thrown;
+use crate::help_and_support::BrandingImageKind;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use thiserror::Error;
 
 pub use crate::backup_api::build_pg_backup_router;
 pub use crate::pg_governance::*;
@@ -36,14 +36,6 @@ pub const AUDIT_LOG_RETENTION_ALERT_HOURS: i64 = 24;
 /// Strict sandbox CSP applied to every served branding image response.
 pub const BRANDING_IMAGE_CSP: &str =
     "sandbox; script-src 'none'; object-src 'none'; frame-ancestors 'none'";
-
-/// Governance error taxonomy.
-#[derive(Debug, Error, Clone, PartialEq, Eq)]
-pub enum GovernanceError {
-    /// Image data URL is malformed, oversized, unsupported, or fails SVG XSS checks.
-    #[error("invalid branding image: {0}")]
-    InvalidImage(String),
-}
 
 // ============================================================================
 // Stealth Branding Image Magic-Byte Sniffer & SVG Sanitizer
@@ -292,69 +284,58 @@ fn decode_character_references(text: &str) -> String {
     decoded
 }
 
-/// Decodes and validates a `data:` image URL for logo/darkLogo (`allow_ico = false`, `<= 512 KiB`)
-/// or favicon (`allow_ico = true`, `<= 128 KiB`).
+/// Decodes and validates the `data:` URL of a picture for `image`, whose type is read from its own
+/// bytes. A refusal says which picture it is, and what to upload instead (`WhiteLabelImages.ts`).
 pub fn validate_branding_image_data_url(
     data_url: &str,
-    allow_ico: bool,
-) -> Result<ValidatedBrandingImage, GovernanceError> {
-    let trimmed = data_url.trim();
-    let Some(rest) = trimmed.strip_prefix("data:") else {
-        return Err(GovernanceError::InvalidImage(
-            "expected data: URL".to_string(),
-        ));
-    };
-    let Some((meta, b64_payload)) = rest.split_once(',') else {
-        return Err(GovernanceError::InvalidImage(
-            "missing data URL comma separator".to_string(),
-        ));
-    };
-    if !meta.to_ascii_lowercase().ends_with(";base64") {
-        return Err(GovernanceError::InvalidImage(
-            "data URL must be base64-encoded".to_string(),
-        ));
-    }
-    let clean_b64: String = b64_payload.chars().filter(|c| !c.is_whitespace()).collect();
-    let decoded = BASE64_STD
-        .decode(clean_b64.as_bytes())
-        .map_err(|e| GovernanceError::InvalidImage(format!("base64 decode error: {e}")))?;
-
-    let max_bytes = if allow_ico {
-        BRANDING_FAVICON_MAX_BYTES
+    image: BrandingImageKind,
+) -> Result<ValidatedBrandingImage, String> {
+    let is_favicon = image == BrandingImageKind::Favicon;
+    let (max_bytes, types) = if is_favicon {
+        (
+            BRANDING_FAVICON_MAX_BYTES,
+            "PNG, JPEG, GIF, WebP, SVG or ICO",
+        )
     } else {
-        BRANDING_LOGO_MAX_BYTES
+        (BRANDING_LOGO_MAX_BYTES, "PNG, JPEG, GIF, WebP or SVG")
     };
-    if decoded.is_empty() || decoded.len() > max_bytes {
-        return Err(GovernanceError::InvalidImage(format!(
-            "image size {} out of bounds (1..={max_bytes})",
-            decoded.len()
-        )));
+    let name = image.name();
+    let bytes = decode_data_url(data_url)
+        .ok_or_else(|| format!("The {name} could not be read. Upload the image again."))?;
+    if bytes.len() > max_bytes {
+        let kilobytes = max_bytes / 1024;
+        return Err(format!("The {name} must be {kilobytes} KB or smaller."));
     }
-
-    let kind = sniff_image_magic(&decoded).ok_or_else(|| {
-        GovernanceError::InvalidImage("unrecognized image magic bytes".to_string())
-    })?;
-    if kind == SniffedImageKind::Ico && !allow_ico {
-        return Err(GovernanceError::InvalidImage(
-            "ICO format is only permitted for favicon".to_string(),
-        ));
-    }
-    if kind == SniffedImageKind::Svg && !is_safe_svg(&decoded) {
-        return Err(GovernanceError::InvalidImage(
-            "SVG contains forbidden active content".to_string(),
+    let kind = sniff_image_magic(&bytes)
+        .filter(|kind| *kind != SniffedImageKind::Ico || is_favicon)
+        .ok_or_else(|| format!("The {name} must be a {types} image."))?;
+    if kind == SniffedImageKind::Svg && !is_safe_svg(&bytes) {
+        return Err(format!(
+            "The {name} is an SVG with scripts, event handlers or embedded HTML in it. Remove them, or upload a PNG instead."
         ));
     }
 
     let canonical_data_url = format!(
         "data:{};base64,{}",
         kind.mime_type(),
-        BASE64_STD.encode(&decoded)
+        BASE64_STD.encode(&bytes)
     );
     Ok(ValidatedBrandingImage {
         kind,
-        bytes: decoded,
+        bytes,
         canonical_data_url,
     })
+}
+
+/// What a base64 `data:` URL holds, unless it is none or empty.
+fn decode_data_url(data_url: &str) -> Option<Vec<u8>> {
+    let (meta, base64) = data_url.trim().strip_prefix("data:")?.split_once(',')?;
+    if !meta.to_ascii_lowercase().ends_with(";base64") {
+        return None;
+    }
+    let base64: String = base64.chars().filter(|c| !c.is_whitespace()).collect();
+    let bytes = BASE64_STD.decode(base64).ok()?;
+    (!bytes.is_empty()).then_some(bytes)
 }
 
 /// Stored installation branding settings.
@@ -473,34 +454,40 @@ mod tests {
 
     #[test]
     fn validate_branding_image_data_url_enforces_format_size_and_safety() -> TestResult {
-        assert!(validate_branding_image_data_url("https://example.com/a.png", false).is_err());
-        assert!(validate_branding_image_data_url("data:image/png;base64", false).is_err());
-        assert!(validate_branding_image_data_url("data:image/png,abc", false).is_err());
-        assert!(validate_branding_image_data_url("data:image/png;base64,!!!", false).is_err());
-        assert!(validate_branding_image_data_url("data:image/png;base64,", false).is_err());
+        for no_picture in [
+            "https://example.com/a.png",
+            "data:image/png;base64",
+            "data:image/png,abc",
+            "data:image/png;base64,!!!",
+            "data:image/png;base64,",
+        ] {
+            let refused = validate_branding_image_data_url(no_picture, BrandingImageKind::Logo);
+            let sentence = "The logo could not be read. Upload the image again.";
+            assert_eq!(refused, Err(sentence.to_string()), "{no_picture}");
+        }
 
         let unknown = format!("data:image/png;base64,{}", BASE64_STD.encode(b"plain text"));
-        assert!(validate_branding_image_data_url(&unknown, false).is_err());
+        assert!(validate_branding_image_data_url(&unknown, BrandingImageKind::Logo).is_err());
 
         let ico_url = format!(
             "data:image/x-icon;base64,{}",
             BASE64_STD.encode(b"\x00\x00\x01\x00\x01\x00")
         );
-        assert!(validate_branding_image_data_url(&ico_url, false).is_err());
-        let ok_ico = validate_branding_image_data_url(&ico_url, true)?;
+        assert!(validate_branding_image_data_url(&ico_url, BrandingImageKind::Logo).is_err());
+        let ok_ico = validate_branding_image_data_url(&ico_url, BrandingImageKind::Favicon)?;
         assert_eq!(ok_ico.kind, SniffedImageKind::Ico);
 
         let unsafe_svg = format!(
             "data:image/svg+xml;base64,{}",
             BASE64_STD.encode(b"<svg><script>alert(1)</script></svg>")
         );
-        assert!(validate_branding_image_data_url(&unsafe_svg, false).is_err());
+        assert!(validate_branding_image_data_url(&unsafe_svg, BrandingImageKind::Logo).is_err());
 
         let safe_svg = format!(
             "data:text/plain;base64,{}",
             BASE64_STD.encode(b"<svg><rect width=\"1\" height=\"1\"/></svg>")
         );
-        let ok_svg = validate_branding_image_data_url(&safe_svg, false)?;
+        let ok_svg = validate_branding_image_data_url(&safe_svg, BrandingImageKind::Logo)?;
         assert_eq!(ok_svg.kind, SniffedImageKind::Svg);
         assert!(ok_svg
             .canonical_data_url

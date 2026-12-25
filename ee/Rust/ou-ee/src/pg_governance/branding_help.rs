@@ -52,15 +52,15 @@ impl ShownBranding {
             let value = value.as_deref()?.trim();
             (!value.is_empty() && check(value).is_ok()).then(|| value.to_string())
         };
-        let image = |value: &Option<String>, may_be_ico: bool| {
-            validate_branding_image_data_url(value.as_deref()?, may_be_ico).ok()
+        let image = |value: &Option<String>, kind: BrandingImageKind| {
+            validate_branding_image_data_url(value.as_deref()?, kind).ok()
         };
         Self {
             product_name: text(&stored.product_name, validate_product_name),
             website_url: text(&stored.website_url, validate_website_url),
-            logo: image(&stored.logo_data_url, false),
-            dark_logo: image(&stored.dark_logo_data_url, false),
-            favicon: image(&stored.favicon_data_url, true),
+            logo: image(&stored.logo_data_url, BrandingImageKind::Logo),
+            dark_logo: image(&stored.dark_logo_data_url, BrandingImageKind::DarkLogo),
+            favicon: image(&stored.favicon_data_url, BrandingImageKind::Favicon),
             updated_at: stored.updated_at,
         }
     }
