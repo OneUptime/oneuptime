@@ -349,6 +349,116 @@ async fn the_metrics_of_an_incident_follow_its_changes_and_go_with_it() -> TestR
     Ok(())
 }
 
+/// A chart is split and filtered by what the records it counts are labeled with (#17614).
+#[tokio::test]
+async fn each_metric_of_a_record_says_its_labels_and_custom_fields() -> TestResult {
+    let setup = ou_testkit::or_skip!(set_up(Duration::from_secs(30)).await?);
+    let project = setup.project;
+    let incident = setup.open_incident().await?;
+    let [alert, maintenance, owner, state, severity] = std::array::from_fn(|_| Uuid::new_v4());
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r##"INSERT INTO "AlertState" ("_id", "version", "projectId", "name", "color", "order", "isCreatedState")
+            VALUES ('{state}', 1, '{project}', 'Created', '#ef4444', 1, true);
+            INSERT INTO "AlertSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order")
+            VALUES ('{severity}', 1, '{project}', 'High', 'high', '#f59e0b', 1);
+            INSERT INTO "Alert" ("_id", "version", "projectId", "title", "currentAlertStateId", "alertSeverityId", "impactStartedAt")
+            VALUES ('{alert}', 1, '{project}', 'Queue grows', '{state}', '{severity}', now() + interval '5 minutes');
+            INSERT INTO "AlertMeasurement" ("version", "projectId", "name", "key", "metricName", "startAnchorType", "endAnchorType")
+            VALUES (1, '{project}', 'Until impact', 'until-impact', 'oneuptime.alert.until-impact', 'Created At', 'Impact Started At');
+            INSERT INTO "ScheduledMaintenanceState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isScheduledState")
+            VALUES ('{state}', 1, '{project}', 'Scheduled', 'scheduled', '#3b82f6', 1, true);
+            INSERT INTO "ScheduledMaintenance" ("_id", "version", "projectId", "title", "slug", "currentScheduledMaintenanceStateId", "startsAt", "endsAt")
+            VALUES ('{maintenance}', 1, '{project}', 'Upgrade', 'upgrade', '{state}', now(), now() + interval '1 hour');
+            INSERT INTO "ScheduledMaintenanceMeasurement" ("version", "projectId", "name", "key", "metricName", "startAnchorType", "endAnchorType")
+            VALUES (1, '{project}', 'Planned', 'planned', 'oneuptime.maintenance.planned', 'Scheduled Starts At', 'Scheduled Ends At');
+            INSERT INTO "User" ("_id", "version", "email", "slug") VALUES ('{owner}', 1, 'owner@example.com', 'owner');
+            INSERT INTO "IncidentOwnerUser" ("version", "projectId", "userId", "incidentId")
+            VALUES (1, '{project}', '{owner}', '{incident}');"##
+    )))
+    .execute(&setup.pool)
+    .await?;
+    for (table, record) in [
+        ("Incident", incident),
+        ("Alert", alert),
+        ("ScheduledMaintenance", maintenance),
+    ] {
+        let of_record = format!("{}{}Id", table[..1].to_lowercase(), &table[1..]);
+        let label = Uuid::new_v4();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            r##"UPDATE "{table}" SET "customFields" = '{{ "Cost Center": 4200.0, "Regions": ["eu", "us"] }}'
+                WHERE "_id" = '{record}';
+                INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
+                VALUES ('{label}', 1, '{project}', 'Product: Checkout', '{label}', '#22c55e');
+                INSERT INTO "{table}Label" ("{of_record}", "labelId") VALUES ('{record}', '{label}');"##
+        )))
+        .execute(&setup.pool)
+        .await?;
+    }
+    // Each change of the incident has its metrics written again.
+    setup.worsen(incident).await?;
+    setup.resolve(incident).await?;
+    setup.finished().await?;
+    for (kind, id) in [
+        (MeasuredRecordKind::Alert, alert),
+        (MeasuredRecordKind::ScheduledMaintenance, maintenance),
+    ] {
+        let record = MeasuredRecordRef {
+            kind,
+            project_id: project,
+            id,
+        };
+        let metrics = &setup.metrics.0.metrics;
+        metrics.refresh(&setup.service, record).await?;
+    }
+
+    let said = |of: &str| {
+        json!({
+            "name": of, "product": "Checkout", "center": "4200", "regions": "eu, us",
+        })
+    };
+    for (record, metrics) in [
+        (
+            incident,
+            &[
+                INCIDENT_COUNT,
+                "oneuptime.incident.duration",
+                "oneuptime.incident.open-for",
+                INCIDENT_SEVERITY_CHANGE,
+                INCIDENT_TIME_IN_STATE,
+                "oneuptime.incident.time-to-acknowledge",
+                INCIDENT_TTR,
+            ][..],
+        ),
+        (
+            alert,
+            &["oneuptime.alert.count", "oneuptime.alert.until-impact"],
+        ),
+        (maintenance, &["oneuptime.maintenance.planned"]),
+    ] {
+        let sql = format!(
+            "SELECT name, attributes['oneuptime.label.product'] AS product,
+                    attributes['oneuptime.customField.cost_center'] AS center,
+                    attributes['oneuptime.customField.regions'] AS regions
+             FROM (SELECT name, argMax(attributes, version) AS attributes,
+                          argMax(isDeleted, version) AS isDeleted
+                   FROM MutableMetricItem WHERE primaryEntityId = '{record}'
+                   GROUP BY name, metricPointId)
+             WHERE NOT isDeleted ORDER BY name"
+        );
+        let points: Vec<Value> = setup.clickhouse.query_json_rows(&sql).await?;
+        let expected: Vec<Value> = metrics.iter().map(|metric| said(metric)).collect();
+        assert_eq!(points, expected);
+    }
+    // An owner is told by their name, never by their address.
+    let owners = format!(
+        "SELECT DISTINCT attributes['ownerUserIds'] AS owner, attributes['ownerUserNames'] AS called
+         FROM MutableMetricItem WHERE name = '{INCIDENT_TTR}' AND primaryEntityId = '{incident}'"
+    );
+    let owners: Vec<Value> = setup.clickhouse.query_json_rows(&owners).await?;
+    assert_eq!(owners, [json!({ "owner": owner, "called": "" })]);
+    Ok(())
+}
+
 /// #17152: each metric was listed as if the server had no cache. So every process asked
 /// PostgreSQL about it again, and the log said that the cache is not connected.
 #[tokio::test]
