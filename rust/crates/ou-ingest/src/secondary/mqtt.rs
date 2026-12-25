@@ -1253,12 +1253,14 @@ impl MqttBroker {
         let mut chunk = [0u8; 4096];
         let mut session = MqttSessionState::default();
         let mut ready = ReadyClient::default();
+        // One that can no longer be answered has still said what was read of it, a DISCONNECT too.
+        let mut can_answer = true;
 
         'session: loop {
             let idle_limit = self.read_timeout(&session.auth, session.keep_alive_secs);
-            let n = match tokio::time::timeout(idle_limit, stream.read(&mut chunk)).await {
-                Ok(res) => res?,
-                Err(_) => break 'session,
+            // A connection that is cut has ended like one that is closed: its Last Will is taken.
+            let Ok(Ok(n)) = tokio::time::timeout(idle_limit, stream.read(&mut chunk)).await else {
+                break 'session;
             };
             if n == 0 {
                 break;
@@ -1275,8 +1277,8 @@ impl MqttBroker {
                             .process_session_packet(pkt, over_limit, &mut session)
                             .await;
                         ready.note(&session.auth);
-                        if let Some(out) = reply {
-                            stream.write_all(&out.encode()).await?;
+                        if let Some(out) = reply.filter(|_| can_answer) {
+                            can_answer = stream.write_all(&out.encode()).await.is_ok();
                         }
                         if should_close {
                             break 'session;
