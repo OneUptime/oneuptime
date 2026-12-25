@@ -352,6 +352,7 @@ async fn per_series_wildcards_agreement_extras_redaction_and_sub_confirmation() 
             is_enabled: true,
             connection_status: Some("connected".to_string()),
             last_monitoring_log: None,
+            assigned_at: None,
         },
         AssignedProbeRow {
             probe_id: Uuid::new_v4(),
@@ -359,6 +360,7 @@ async fn per_series_wildcards_agreement_extras_redaction_and_sub_confirmation() 
             is_enabled: true,
             connection_status: Some("connected".to_string()),
             last_monitoring_log: None,
+            assigned_at: None,
         },
     ];
     let ag_none = check_probe_agreement(
