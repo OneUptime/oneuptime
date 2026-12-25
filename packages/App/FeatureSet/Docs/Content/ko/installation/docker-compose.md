@@ -177,7 +177,7 @@ Unraid의 Apps 탭에서 Compose Manager(또는 Compose Manager Plus)를 설치�
 mkdir -p /mnt/user/appdata/oneuptime/{postgres,clickhouse,server-secrets,agent-secrets}
 ```
 
-Unraid에서 Docker를 열고 Add Stack을 클릭합니다. Compose 탭에 `https://oneuptime.com/compose.quickstart.yml`을 붙여 넣고 맨 아래 `volumes:` 블록을 각 볼륨이 해당 폴더에 바인딩되도록 교체합니다.
+Unraid에서 Docker를 열고 Add Stack을 클릭한 다음 스택 이름을 `oneuptime`으로 지정합니다. Compose 탭에 `https://oneuptime.com/compose.quickstart.yml`을 붙여 넣고 맨 아래 `volumes:` 블록을 다음 블록으로 교체합니다. 데이터와 시크릿은 위에서 만든 폴더에 저장되고, 나머지 볼륨은 `docker.img`에 그대로 있습니다.
 
 ```yaml title="compose.quickstart.yml"
 volumes:
@@ -205,6 +205,16 @@ volumes:
       type: none
       o: bind
       device: /mnt/user/appdata/oneuptime/agent-secrets
+  valkey:
+  clamav:
+  browser-runner-key:
+  telemetry-wal:
+```
+
+스택에는 Compose 파일 옆에 프로브 브라우저의 보안 프로필인 `compose.quickstart.seccomp.json`도 필요합니다. 이 파일이 없으면 아무것도 시작되지 않습니다. Unraid 터미널에서 스택 폴더로 다운로드합니다(이름이 `oneuptime`인 스택의 폴더입니다. 다른 이름이나 폴더를 선택했다면 그 폴더를 사용하세요).
+
+```bash
+curl -fsSL https://oneuptime.com/compose.quickstart.seccomp.json -o /boot/config/plugins/compose.manager/projects/oneuptime/compose.quickstart.seccomp.json
 ```
 
 Unraid WebGUI가 포트 80과 443을 사용하므로 ENV 탭에서 OneUptime을 다른 포트로 옮기고 `HOST`에 Unraid 주소와 포트를 설정합니다(리버스 프록시 뒤에 두는 경우 `HOST=oneuptime.example.com`, `HTTP_PROTOCOL=https`, `PROVISION_SSL=false`, `TRUSTED_PROXY_HOPS=2`를 설정합니다).

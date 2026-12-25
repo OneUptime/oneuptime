@@ -177,7 +177,7 @@ docker compose -f compose.quickstart.yml run --rm -u root -v /var/run/docker.soc
 mkdir -p /mnt/user/appdata/oneuptime/{postgres,clickhouse,server-secrets,agent-secrets}
 ```
 
-在 Unraid 中打开 Docker 并点击 Add Stack。将 `https://oneuptime.com/compose.quickstart.yml` 粘贴到 Compose 标签页中，并替换底部的 `volumes:` 块，使每个卷都绑定到这些文件夹：
+在 Unraid 中打开 Docker，点击 Add Stack，并将堆栈命名为 `oneuptime`。将 `https://oneuptime.com/compose.quickstart.yml` 粘贴到 Compose 标签页中，并将底部的 `volumes:` 块替换为下面的内容：数据和密钥保存到这些文件夹中，其他卷留在 `docker.img` 中：
 
 ```yaml title="compose.quickstart.yml"
 volumes:
@@ -205,6 +205,16 @@ volumes:
       type: none
       o: bind
       device: /mnt/user/appdata/oneuptime/agent-secrets
+  valkey:
+  clamav:
+  browser-runner-key:
+  telemetry-wal:
+```
+
+堆栈的 Compose 文件旁边还需要 `compose.quickstart.seccomp.json`，即探测器浏览器的安全配置文件：没有它，什么都不会启动。在 Unraid 的终端中将它下载到堆栈的文件夹（这是名为 `oneuptime` 的堆栈的文件夹；如果你选择了其他名称或文件夹，请使用相应的文件夹）：
+
+```bash
+curl -fsSL https://oneuptime.com/compose.quickstart.seccomp.json -o /boot/config/plugins/compose.manager/projects/oneuptime/compose.quickstart.seccomp.json
 ```
 
 Unraid 的 WebGUI 占用了 80 和 443 端口，因此请在 ENV 标签页中将 OneUptime 改到其他端口，并将 `HOST` 设为你的 Unraid 地址和端口（或在反向代理后配置 `HOST=oneuptime.example.com`、`HTTP_PROTOCOL=https`、`PROVISION_SSL=false` 和 `TRUSTED_PROXY_HOPS=2`）：
