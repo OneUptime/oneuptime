@@ -16,6 +16,7 @@ use crate::attribute::{
 };
 use crate::event_type::NetworkEventType;
 use crate::log::network_event_class_attributes;
+use crate::rmon_alarm::RmonAlarm;
 use crate::text::{js_prefix, js_trim};
 use serde_json::{Map, Value};
 
@@ -25,15 +26,15 @@ const WARM_START: &str = "1.3.6.1.6.3.1.1.5.2";
 const LINK_DOWN: &str = "1.3.6.1.6.3.1.1.5.3";
 const LINK_UP: &str = "1.3.6.1.6.3.1.1.5.4";
 
-// IF-MIB columns a link trap may carry, each followed by the interface's index.
-const IF_INDEX: &str = "1.3.6.1.2.1.2.2.1.1.";
-const IF_DESCR: &str = "1.3.6.1.2.1.2.2.1.2.";
-const IF_NAME: &str = "1.3.6.1.2.1.31.1.1.1.1.";
+// IF-MIB columns a link trap may carry.
+const IF_INDEX: &str = "1.3.6.1.2.1.2.2.1.1";
+const IF_DESCR: &str = "1.3.6.1.2.1.2.2.1.2";
+const IF_NAME: &str = "1.3.6.1.2.1.31.1.1.1.1";
 
 /// The largest interface index there is: a positive 32-bit integer (InterfaceIndex, RFC 2863).
 pub const MAX_INTERFACE_INDEX: u32 = 2_147_483_647;
 
-fn without_leading_dot(oid: &str) -> &str {
+pub(crate) fn without_leading_dot(oid: &str) -> &str {
     oid.strip_prefix('.').unwrap_or(oid)
 }
 
@@ -53,20 +54,27 @@ fn js_string(value: &Value) -> String {
     }
 }
 
-fn varbinds_of(trap: &Value) -> &[Value] {
+/// The OID of a trap, without the dot some agents begin it with.
+pub(crate) fn trap_oid_of(trap: &Value) -> Option<&str> {
+    let oid = trap.get("trapOid").and_then(Value::as_str)?;
+    Some(without_leading_dot(js_trim(oid)))
+}
+
+pub(crate) fn varbinds_of(trap: &Value) -> &[Value] {
     trap.get("varbinds")
         .and_then(Value::as_array)
         .map_or(&[], Vec::as_slice)
 }
 
-/// The first non-empty value of a varbind of the column `prefix`, trimmed and cut to the length
-/// a subject may have; empty when there is none.
-fn value_of(varbinds: &[Value], prefix: &str) -> String {
+/// The first non-empty value of a varbind of `column`, with an index or without one, trimmed and
+/// cut to the length a subject may have; empty when there is none.
+pub(crate) fn value_of(varbinds: &[Value], column: &str) -> String {
     for varbind in varbinds {
         let Some(oid) = varbind.get("oid").and_then(Value::as_str) else {
             continue;
         };
-        if !without_leading_dot(js_trim(oid)).starts_with(prefix) {
+        let index = without_leading_dot(js_trim(oid)).strip_prefix(column);
+        if !index.is_some_and(|index| index.is_empty() || index.starts_with('.')) {
             continue;
         }
         let value = js_string(varbind.get("value").unwrap_or(&Value::Null));
@@ -80,8 +88,7 @@ fn value_of(varbinds: &[Value], prefix: &str) -> String {
 
 /// The event a standard trap is, or `None` for any other trap.
 pub fn snmp_trap_event(trap: &Value) -> Option<NetworkEventType> {
-    let oid = trap.get("trapOid").and_then(Value::as_str)?;
-    match without_leading_dot(js_trim(oid)) {
+    match trap_oid_of(trap)? {
         LINK_DOWN => Some(NetworkEventType::InterfaceDown),
         LINK_UP => Some(NetworkEventType::InterfaceUp),
         COLD_START | WARM_START => Some(NetworkEventType::DeviceReboot),
@@ -106,21 +113,22 @@ fn named_interface_of(varbinds: &[Value]) -> String {
     }
 }
 
-/// The trap's ifIndex, when it is an interface index (`^[1-9]\d{0,9}$`, at most
-/// [`MAX_INTERFACE_INDEX`]).
+/// The trap's ifIndex, when it is an interface index.
 fn index_of(varbinds: &[Value]) -> Option<u32> {
-    let value = value_of(varbinds, IF_INDEX);
-    let bytes = value.as_bytes();
+    interface_index(&value_of(varbinds, IF_INDEX))
+}
+
+/// `text` as an interface index (`^[1-9]\d{0,9}$`, at most [`MAX_INTERFACE_INDEX`]).
+pub(crate) fn interface_index(text: &str) -> Option<u32> {
+    let bytes = text.as_bytes();
     let well_formed = (1..=10).contains(&bytes.len())
         && bytes.iter().all(u8::is_ascii_digit)
         && bytes.first() != Some(&b'0');
     if !well_formed {
         return None;
     }
-    value
-        .parse::<u64>()
+    text.parse::<u32>()
         .ok()
-        .and_then(|index| u32::try_from(index).ok())
         .filter(|index| *index <= MAX_INTERFACE_INDEX)
 }
 
@@ -132,28 +140,45 @@ fn known_name(known: Option<&str>) -> String {
 
 /// The interface any trap names through IF-MIB varbinds - a link trap, or a vendor's own
 /// (Cisco's cieLinkDown carries ifIndex and ifName): the name it carries (ifName, else
-/// ifDescr), else the name the caller found for its index, else `ifIndex N`. Empty for a trap
-/// that names no interface. What an alert's title says for `{{trapInterface}}`
+/// ifDescr), else the name the caller found for its index, else `ifIndex N`. For an RMON alarm
+/// the port of its counter: the name found for it, else what the alarm itself tells. Empty for a
+/// trap that names no interface. What an alert's title says for `{{trapInterface}}`
 /// (`getSnmpTrapInterfaceLabel`).
 pub fn snmp_trap_interface_label(trap: &Value, known: Option<&str>) -> String {
+    let known = known_name(known);
+    if let Some(alarm) = RmonAlarm::of(trap) {
+        let named = Some(known.clone()).filter(|name| !name.is_empty());
+        if let Some(name) = named.or_else(|| alarm.unnamed_interface()) {
+            return name;
+        }
+    }
     let varbinds = varbinds_of(trap);
     let named = named_interface_of(varbinds);
     if !named.is_empty() {
         return named;
     }
-    let known = known_name(known);
     if !known.is_empty() {
         return known;
     }
     index_of(varbinds).map_or_else(String::new, |index| format!("ifIndex {index}"))
 }
 
-/// The index of the interface a link trap is about, when the index is all the trap says of it -
-/// what RFC 2863 requires, and all most agents send. The caller that knows the device's
-/// interfaces looks its name up, so the event reads `GigabitEthernet0/1` and not
-/// `ifIndex 10101`. `None` for any other trap, and for a link trap that names its interface
-/// (`getSnmpTrapInterfaceIndex`).
+/// [`snmp_trap_interface_label`] of a trap on which its receiver has noted the name that the walk
+/// of its device gave the interface (`interfaceName`).
+pub fn noted_trap_interface(trap: &Value) -> String {
+    let noted = trap.get("interfaceName").and_then(Value::as_str);
+    snmp_trap_interface_label(trap, noted)
+}
+
+/// The index of the interface a trap is about, when the index is all the trap says of it: a link
+/// trap's - what RFC 2863 requires, and all most agents send - or that of the counter an RMON
+/// alarm watches. The caller that knows the device's interfaces looks its name up, so the event
+/// reads `GigabitEthernet0/1` and not `ifIndex 10101`. `None` for any other trap, and for a link
+/// trap that names its interface (`getSnmpTrapInterfaceIndex`).
 pub fn snmp_trap_interface_index(trap: &Value) -> Option<u32> {
+    if let Some(alarm) = RmonAlarm::of(trap) {
+        return alarm.interface_index;
+    }
     if !is_link_event(snmp_trap_event(trap)) {
         return None;
     }

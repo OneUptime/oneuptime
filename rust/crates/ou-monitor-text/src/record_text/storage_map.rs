@@ -2,6 +2,8 @@
 
 use super::*;
 use crate::monitor_types::is_metric_backed_monitor_type;
+use ou_network_events::rmon_alarm::RmonAlarm;
+use ou_network_events::snmp_trap::noted_trap_interface;
 use serde_json::{Map, Value};
 
 /// Where an incoming request has its JSON body as text, the fields in the order they were sent.
@@ -1094,67 +1096,33 @@ pub(super) fn populate_network_device_storage_map(
             .collect();
         entries.push(("trapVarbinds".to_string(), Json::Array(varbinds)));
 
-        // Extract interface label and RMON alarm fields when present, defaulting to "".
-        let mut trap_iface = trap
-            .get("interfaceName")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string);
-        let mut alarm_counter = String::new();
-        let mut alarm_value = String::new();
-        let mut alarm_threshold = String::new();
-        let mut alarm_direction = String::new();
-        let trap_oid = trap
-            .get("trapOid")
-            .or_else(|| trap.get("oid"))
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        if trap_oid == "1.3.6.1.2.1.16.0.1" {
-            alarm_direction = "rising".to_string();
-        } else if trap_oid == "1.3.6.1.2.1.16.0.2" {
-            alarm_direction = "falling".to_string();
-        }
-        for vb in &varbinds_raw {
-            let oid = vb.get("oid").and_then(Value::as_str).unwrap_or_default();
-            let val = vb
-                .get("value")
-                .map(|v| match v {
-                    Value::String(s) => s.clone(),
-                    other => other.to_string(),
-                })
-                .unwrap_or_default();
-            if trap_iface.is_none()
-                && (oid.starts_with("1.3.6.1.2.1.2.2.1.2.")
-                    || oid.starts_with("1.3.6.1.2.1.31.1.1.1.1."))
-                && !val.trim().is_empty()
-            {
-                trap_iface = Some(val.trim().to_string());
-            } else if oid.starts_with("1.3.6.1.2.1.16.3.1.1.3.") {
-                alarm_counter = val;
-            } else if oid.starts_with("1.3.6.1.2.1.16.3.1.1.5.") {
-                alarm_value = val;
-            } else if (oid.starts_with("1.3.6.1.2.1.16.3.1.1.7.")
-                || oid.starts_with("1.3.6.1.2.1.16.3.1.1.8."))
-                && alarm_threshold.is_empty()
-            {
-                alarm_threshold = val;
-            }
-        }
-        entries.push((
-            "trapInterface".to_string(),
-            Json::String(trap_iface.unwrap_or_default()),
-        ));
-        entries.push(("trapAlarmCounter".to_string(), Json::String(alarm_counter)));
-        entries.push(("trapAlarmValue".to_string(), Json::String(alarm_value)));
-        entries.push((
-            "trapAlarmThreshold".to_string(),
-            Json::String(alarm_threshold),
-        ));
-        entries.push((
-            "trapAlarmDirection".to_string(),
-            Json::String(alarm_direction),
-        ));
+        // Nothing for a trap that is no alarm or names no interface: a title then has a gap, not
+        // the name of the variable.
+        let alarm = RmonAlarm::of(trap);
+        let alarm = alarm.as_ref();
+        let text = |value: Option<&str>| Json::String(value.unwrap_or_default().to_string());
+        entries.extend([
+            (
+                "trapInterface".to_string(),
+                Json::String(noted_trap_interface(trap)),
+            ),
+            (
+                "trapAlarmCounter".to_string(),
+                text(alarm.and_then(RmonAlarm::counter)),
+            ),
+            (
+                "trapAlarmValue".to_string(),
+                text(alarm.and_then(|alarm| alarm.value.as_deref())),
+            ),
+            (
+                "trapAlarmThreshold".to_string(),
+                text(alarm.and_then(|alarm| alarm.threshold.as_deref())),
+            ),
+            (
+                "trapAlarmDirection".to_string(),
+                text(alarm.map(RmonAlarm::direction)),
+            ),
+        ]);
     }
 }
 
