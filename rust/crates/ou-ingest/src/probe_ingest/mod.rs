@@ -77,7 +77,7 @@ use ou_telemetry::named_logs::{named_log_retention_date, NamedLogProcessing, Nam
 use ou_telemetry::otlp_codec::LogItemV3;
 use ou_telemetry::otlp_http::OtlpIngestService;
 use ou_telemetry::pipelines::ScrubSidecars;
-use ou_telemetry::service_resolution::SERVICE_ENTITY_TYPE;
+use ou_telemetry::service_resolution::{ServiceResolutionError, SERVICE_ENTITY_TYPE};
 use parking_lot::{Mutex, RwLock};
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
@@ -1720,8 +1720,9 @@ mod no_browser;
 
 use handlers_collection::*;
 pub use handlers_collection::{
-    too_many_network_flow_records_message, PROBE_SYSLOG_STORAGE_UNAVAILABLE_MESSAGE,
-    UNREADABLE_NETWORK_FLOW_BATCH_MESSAGE, UNREADABLE_SYSLOG_BATCH_MESSAGE,
+    too_many_network_flow_records_message, PROBE_NETWORK_FLOW_STORAGE_UNAVAILABLE_MESSAGE,
+    PROBE_SYSLOG_STORAGE_UNAVAILABLE_MESSAGE, UNREADABLE_NETWORK_FLOW_BATCH_MESSAGE,
+    UNREADABLE_SYSLOG_BATCH_MESSAGE,
 };
 use handlers_probe::*;
 pub use inbound_email::INVALID_INBOUND_EMAIL_RECIPIENT_MESSAGE;

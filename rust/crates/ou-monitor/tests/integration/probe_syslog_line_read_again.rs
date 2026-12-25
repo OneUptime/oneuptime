@@ -101,16 +101,18 @@ async fn logs(
     env: &Env,
     messages: &[Value],
     now: DateTime<Utc>,
-) -> Vec<ProbeSyslogLog> {
+) -> Result<Vec<ProbeSyslogLog>, sqlx::Error> {
     build_probe_syslog_logs(pool, env.probe_id, Some(env.project_id), messages, now).await
 }
 
-async fn stored(pool: &PgPool, env: &Env, messages: &[Value], now: DateTime<Utc>) -> Vec<Value> {
-    logs(pool, env, messages, now)
-        .await
-        .into_iter()
-        .map(|log| log.row)
-        .collect()
+async fn stored(
+    pool: &PgPool,
+    env: &Env,
+    messages: &[Value],
+    now: DateTime<Utc>,
+) -> Result<Vec<Value>, sqlx::Error> {
+    let logs = logs(pool, env, messages, now).await?;
+    Ok(logs.into_iter().map(|log| log.row).collect())
 }
 
 /// The one row stored for `message`.
@@ -119,7 +121,7 @@ async fn only_row(
     env: &Env,
     message: Value,
 ) -> Result<Value, Box<dyn Error + Send + Sync>> {
-    let rows = stored(pool, env, &[message], Utc::now()).await;
+    let rows = stored(pool, env, &[message], Utc::now()).await?;
     assert_eq!(rows.len(), 1, "{rows:#?}");
     rows.into_iter().next().ok_or_else(|| "no row".into())
 }
@@ -280,7 +282,7 @@ async fn text_with_no_priority_that_no_parser_knows_from_no_device_is_not_kept()
         ],
         now,
     )
-    .await;
+    .await?;
     assert!(rows.is_empty(), "{rows:#?}");
 
     // A line with no priority in a vendor's format is kept: RouterOS sends its default format
@@ -296,7 +298,7 @@ async fn text_with_no_priority_that_no_parser_knows_from_no_device_is_not_kept()
         ],
         now,
     )
-    .await;
+    .await?;
     let rows: Vec<Value> = kept.iter().map(|log| log.row.clone()).collect();
     assert_eq!(rows.len(), 3, "{rows:#?}");
     let routeros = attributes(&rows[0]);
@@ -343,7 +345,7 @@ async fn what_is_no_message_is_skipped_and_the_rest_of_the_batch_is_stored() -> 
         ],
         now,
     )
-    .await;
+    .await?;
     assert_eq!(rows.len(), 1, "{rows:#?}");
     assert_eq!(
         text(&attributes(&rows[0]), "event.name").as_deref(),
@@ -527,7 +529,7 @@ async fn a_log_is_stored_under_the_time_node_stored_it_under() -> TestResult {
         )],
         now,
     )
-    .await;
+    .await?;
     assert_eq!(rows[0]["time"], format_ch_datetime64(received_at));
     assert_eq!(attributes(&rows[0]).get("syslog.deviceTime"), None);
 
@@ -540,7 +542,7 @@ async fn a_log_is_stored_under_the_time_node_stored_it_under() -> TestResult {
         &[with(CISCO_LINK_DOWN, two_hours_ago, received_at)],
         now,
     )
-    .await;
+    .await?;
     assert_eq!(rows[0]["time"], format_ch_datetime64(received_at));
     assert_eq!(
         text(&attributes(&rows[0]), "syslog.deviceTime"),
@@ -560,7 +562,7 @@ async fn a_log_is_stored_under_the_time_node_stored_it_under() -> TestResult {
         &[with(&buffered, an_hour_ago, received_at)],
         now,
     )
-    .await;
+    .await?;
     assert_eq!(rows[0]["time"], format_ch_datetime64(an_hour_ago));
     assert_eq!(attributes(&rows[0]).get("syslog.deviceTime"), None);
     assert_eq!(
@@ -580,7 +582,7 @@ async fn a_log_is_stored_under_the_time_node_stored_it_under() -> TestResult {
         &[with(CISCO_LINK_DOWN, an_hour_ago, received_at)],
         now,
     )
-    .await;
+    .await?;
     assert_eq!(rows[0]["time"], format_ch_datetime64(received_at));
 
     // A flap heard in one batch is stored down first, then up, though the device stamped both
@@ -603,7 +605,7 @@ async fn a_log_is_stored_under_the_time_node_stored_it_under() -> TestResult {
         ],
         now,
     )
-    .await;
+    .await?;
     let order: Vec<(Option<String>, String)> = rows
         .iter()
         .map(|row| {
