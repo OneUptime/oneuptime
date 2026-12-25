@@ -49,7 +49,7 @@ echo "--- Build the unified Rust oneuptime-agent (--collector=resource-ai, match
 if [ ! -x "$AGENT_BIN" ]; then
   (
     cd "$ROOT/rust"
-    cargo build --release --locked --bin oneuptime-agent
+    cargo build --release --locked -p oneuptime-agent
   )
 fi
 if [ ! -x "$AGENT_BIN" ]; then

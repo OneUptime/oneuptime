@@ -3814,7 +3814,7 @@ jobs:
 
       - name: Build native oneuptime-cli binary
         working-directory: rust
-        run: cargo build --release --locked --bin oneuptime-cli --target ${{ matrix.target }}
+        run: cargo build --release --locked -p oneuptime-cli --target ${{ matrix.target }}
 
       # The npm package installs the Linux builds on any Linux, and its README
       # and the CLI docs say they run on Alpine, Debian 12 and Ubuntu 22.04: a
@@ -4111,11 +4111,14 @@ jobs:
             echo "CARGO_TARGET_X86_64_UNKNOWN_FREEBSD_LINKER=$wrapper"
           } >> "$GITHUB_ENV"
 
+      # The package by itself, as rust.yml's agent-platforms checks it: a build
+      # of the whole workspace gives its libraries what every other package
+      # asks of them too, such as the server's OpenSSL.
       - name: Build native oneuptime-agent binary
         working-directory: rust
         env:
           APP_VERSION: ${{ needs.read-version.outputs.major_minor }}
-        run: cargo build --release --locked --bin oneuptime-agent --target ${{ matrix.target }}
+        run: cargo build --release --locked -p oneuptime-agent --target ${{ matrix.target }}
 
       - name: Verify built binary (Unix)
         if: runner.os != 'Windows' && matrix.native_smoke == 'true'
