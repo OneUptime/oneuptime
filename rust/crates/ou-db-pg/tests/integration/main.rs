@@ -42,6 +42,7 @@ mod server_products;
 mod service_live;
 mod switches_as_stored;
 mod unique_names;
+mod who_made_it;
 mod workspace_messaging;
 mod workspace_messaging_not_ported;
 mod written_rows;

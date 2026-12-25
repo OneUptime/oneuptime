@@ -577,15 +577,10 @@ impl PolicyHooks {
             data.insert("description".to_string(), Value::String(rule_desc));
             data.insert("isEnabled".to_string(), Value::Bool(true));
             data.insert("onCallDutyPolicies".to_string(), json!([policy_id]));
-            if let Some(uid) = on_create.create_by.props.user_id.as_deref() {
-                data.insert(
-                    "createdByUserId".to_string(),
-                    Value::String(uid.to_string()),
-                );
-            }
+            let creator = on_create.create_by.props.on_behalf_of();
             if let Err(err) = ctx
                 .service
-                .create(rule_table, data, &InteractionProps::root(), Vec::new())
+                .create(rule_table, data, &creator, Vec::new())
                 .await
             {
                 warn!(

@@ -47,6 +47,7 @@ pub(crate) fn actor_root_props(project_id: &str, caller: &InteractionProps) -> I
     props.tenant_id = Some(project_id.to_string());
     props.user_id = caller.user_id.clone();
     props.user_type = caller.user_type;
+    props.is_master_admin = caller.is_master_admin;
     props.api_key_id = caller.api_key_id.clone();
     props.api_key_name = caller.api_key_name.clone();
     props.mcp_oauth_grant_id = caller.mcp_oauth_grant_id.clone();

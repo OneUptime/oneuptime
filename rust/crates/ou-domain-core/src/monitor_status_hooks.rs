@@ -240,6 +240,7 @@ fn follow_on_props(by: &InteractionProps) -> InteractionProps {
     let mut props = InteractionProps::root();
     props.user_id.clone_from(&by.user_id);
     props.user_type = by.user_type;
+    props.is_master_admin = by.is_master_admin;
     props.api_key_id.clone_from(&by.api_key_id);
     props.api_key_name.clone_from(&by.api_key_name);
     props.mcp_oauth_grant_id.clone_from(&by.mcp_oauth_grant_id);

@@ -14,6 +14,7 @@ use crate::query::{
     compile_delete, compile_update, compile_update_with_row_sql, single_pk_lookup_id,
     ScopePredicate, ScopedQueryBranch,
 };
+use crate::record_actor::{stamp_last_change, LAST_MODIFIED_COLUMNS};
 use crate::record_privacy::{
     narrows_writes, private_parent_write_reason, private_record_columns, write_narrowing,
     write_reach, PrivateRecordCondition, PrivateRecordKind, ServiceRequest, PRIVATE_WRITE_REASON,
@@ -325,7 +326,7 @@ impl PgService {
         // Snapshot caller/hook-written scalar columns BEFORE attribution stamps and encryption
         // so `getChangedColumns` compares against decrypted pre-update stored values (#14146).
         let written_scalars = patch.clone();
-        self.stamp_attribution(table, &mut patch, props, false);
+        let is_change_of_a_caller = stamp_last_change(table, &mut patch, props);
         let switch_stamps = self.stamp_switch_attribution(table, &mut patch, props);
         let mut stored_patch = patch.clone();
         self.protect_write_columns(table, &mut stored_patch, true)?;
@@ -346,6 +347,8 @@ impl PgService {
         let track_realtime = self.config.realtime_emitter.is_some();
         let track_audit = self.is_audited(table);
         let track_changes = track_workflow || track_realtime || track_audit;
+        // A row the write leaves as it is was changed by no one, so each is compared first.
+        let compares_rows = track_changes || is_change_of_a_caller;
         let valid_row_sql_cols = valid_row_write_sql_columns(table, &update_by.row_write_sql);
         let update_row_ids: Vec<Uuid> = rows.iter().map(|(id, _)| *id).collect();
         // Node's getFileReferenceChecksOnUpdate: the files it adds are each row's owner's.
@@ -415,13 +418,13 @@ impl PgService {
             switch_stamps: &switch_stamps,
             props,
         };
-        let need_before_snapshot = track_changes || !switch_stamps.is_empty();
+        let need_before_snapshot = compares_rows || !switch_stamps.is_empty();
         let prepared_rows = self
             .prepare_update_rows(
                 table,
                 rows,
                 &write_spec,
-                track_changes,
+                compares_rows,
                 need_before_snapshot,
             )
             .await;
@@ -457,7 +460,7 @@ impl PgService {
             // Node's `keepSwitchAttributionOfUnturnedRow` and `getRowWrite` (`lastModified`, #10290):
             // - If a row's switch is already in the target state, drop the stamped switch
             //   attribution columns so existing `archivedAt` / `archivedByUserId` timestamps stay.
-            // - If the write leaves the row unchanged, drop auto-stamped `lastModifiedBy*` too.
+            // - If the write leaves the row unchanged, drop who last changed it, and when, too.
             let mut row_stored_patch = stored_patch.clone();
             trim_unchanged_row_patch(
                 &mut row_stored_patch,
@@ -465,8 +468,7 @@ impl PgService {
                 &switch_stamps,
                 &written_scalars,
                 &update_by.row_write_sql,
-                track_changes,
-                pre_write_changed,
+                is_change_of_a_caller && !pre_write_changed,
             );
             let compiled = compile_update_with_row_sql(
                 table,
@@ -570,20 +572,20 @@ impl PgService {
         table: &'static PgTableDescriptor,
         rows: Vec<(Uuid, Vec<ScopedQueryBranch>)>,
         write_spec: &UpdateWriteSpec<'_>,
-        track_changes: bool,
+        compares_rows: bool,
         need_before_snapshot: bool,
     ) -> Vec<PreparedRowUpdate> {
         let mut prepared_rows = Vec::with_capacity(rows.len());
         for (id, branches) in rows {
             let before = if need_before_snapshot {
                 Some(
-                    boxed(|| self.read_update_diff_snapshot(table, id, write_spec, track_changes))
+                    boxed(|| self.read_update_diff_snapshot(table, id, write_spec, compares_rows))
                         .await,
                 )
             } else {
                 None
             };
-            let pre_write_changed = if track_changes {
+            let pre_write_changed = if compares_rows {
                 before
                     .as_ref()
                     .is_none_or(|snap| is_row_changing_before_write(table, snap, write_spec))
@@ -1319,35 +1321,6 @@ impl PgService {
         })
     }
 
-    pub(super) fn stamp_attribution(
-        &self,
-        table: &PgTableDescriptor,
-        data: &mut PgRow,
-        props: &InteractionProps,
-        is_create: bool,
-    ) {
-        let (actor_type, actor_id) = props.actor_attribution();
-        let actor_type = Some(actor_type.to_string());
-        let mut stamps = Vec::with_capacity(6);
-        if is_create {
-            stamps.extend([
-                ("createdByUserId", props.user_id.clone()),
-                ("createdByActorType", actor_type.clone()),
-                ("createdByActorId", actor_id.clone()),
-            ]);
-        }
-        stamps.extend([
-            ("lastModifiedByUserId", props.user_id.clone()),
-            ("lastModifiedByActorType", actor_type),
-            ("lastModifiedByActorId", actor_id),
-        ]);
-        for (column, value) in stamps {
-            if let (Some(_), Some(value)) = (find_column(table, column), value) {
-                data.insert(column.to_string(), Value::String(value));
-            }
-        }
-    }
-
     /// Node's `DatabaseService.stampSwitchAttribution` (`ATTRIBUTED_SWITCHES` in
     /// `UserAttribution.ts`): when a write sets `isArchived` or `isResolved`, stamps
     /// the corresponding `*At` and `*ByUserId` columns (or clears them to `null` when
@@ -1472,14 +1445,15 @@ fn columns_written(update_by: &UpdateBy) -> Vec<&str> {
         .collect()
 }
 
+/// Takes the stamps out of what one row is written with where nothing of it changed: who turned a
+/// switch that already stood so, and - where the write `leaves_row_as_it_is` - who last changed it.
 fn trim_unchanged_row_patch(
     row_stored_patch: &mut PgRow,
     before: Option<&UpdateDiffSnapshot>,
     switch_stamps: &[SwitchAttributionStamp],
     written_scalars: &PgRow,
     row_write_sql: &BTreeMap<String, String>,
-    track_changes: bool,
-    pre_write_changed: bool,
+    leaves_row_as_it_is: bool,
 ) {
     if !switch_stamps.is_empty() {
         if let Some(current) = before.and_then(UpdateDiffSnapshot::found_row) {
@@ -1493,12 +1467,8 @@ fn trim_unchanged_row_patch(
             }
         }
     }
-    if track_changes && !pre_write_changed {
-        for col in [
-            "lastModifiedByUserId",
-            "lastModifiedByActorType",
-            "lastModifiedByActorId",
-        ] {
+    if leaves_row_as_it_is {
+        for col in LAST_MODIFIED_COLUMNS {
             if !written_scalars.contains_key(col) && !row_write_sql.contains_key(col) {
                 row_stored_patch.remove(col);
             }

@@ -100,12 +100,16 @@ pub struct ToolExecutionContext {
     /// The API key the call came with, as it came: what a tool that reads one of OneUptime's
     /// routes sends as the caller, as Node's tools sent it (`McpCredential.getApiHeaders`).
     pub api_key: Option<String>,
+    /// The UUID of the project's API key the call came with.
+    pub api_key_id: Option<String>,
     /// Structured `(http_status, message)` refusal when the presented API key failed verification
     /// (invalid/revoked `401`, plan cutoff `402`, blocked project `403`, or backend error `500`).
     pub api_key_refusal: Option<(u16, String)>,
+    /// The UUID of the connection an OAuth client signed in with: which one made a change.
+    pub mcp_oauth_grant_id: Option<String>,
     /// OAuth client ID for audit logging.
     pub mcp_client_id: Option<String>,
-    /// OAuth client name for audit logging.
+    /// OAuth client name for audit logging; an API key's name, for a call with one.
     pub mcp_client_name: Option<String>,
     /// What the caller was given in `project_id`, each row with its labels, its scope and
     /// whether it is a block.
@@ -127,7 +131,9 @@ impl std::fmt::Debug for ToolExecutionContext {
             .field("is_oauth", &self.is_oauth)
             .field("delegation_token", &redacted(&self.delegation_token))
             .field("api_key", &redacted(&self.api_key))
+            .field("api_key_id", &self.api_key_id)
             .field("api_key_refusal", &self.api_key_refusal)
+            .field("mcp_oauth_grant_id", &self.mcp_oauth_grant_id)
             .field("mcp_client_id", &self.mcp_client_id)
             .field("mcp_client_name", &self.mcp_client_name)
             .field("permissions", &self.permissions)

@@ -1181,9 +1181,10 @@ const INSERT_SQL: &str = r#"INSERT INTO "AIAgentTaskPullRequest" ("_id", "versio
        "productionBaseline", "pullRequestUrl", "description", "headRefName", "baseRefName",
        "repoOrganizationName", "repoName", "carriedIncidentIds", "carriedAlertIds",
        "createdByUserId", "mergedAt", "mergeCommitSha", "productionStatus",
-       "productionStatusAt", "productionSummary", "nextSyncAt")
+       "productionStatusAt", "productionSummary", "nextSyncAt", "createdByActorType",
+       "createdByActorId")
 VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
-        $19, $20, $21, $22, $23)"#;
+        $19, $20, $21, $22, $23, $24, $25)"#;
 
 /// `ExternalPullRequestWatch.watchPullRequest`: registers the pull request `raw` names in
 /// `project_id` - or updates its registration - to be followed through its merge and deploy to
@@ -1497,6 +1498,7 @@ async fn insert_new_external_watch(
     } else {
         PullRequestState::Open
     };
+    let creator = props.record_actor();
     sqlx::query(INSERT_SQL)
         .bind(id)
         .bind(ctx.project_id)
@@ -1530,6 +1532,8 @@ async fn insert_new_external_watch(
         .bind(start.map(|start| start.status_at))
         .bind(start.map(|start| start.summary))
         .bind((!ctx.merged_now).then_some(ctx.now))
+        .bind(creator.as_ref().map(|creator| creator.kind.as_str()))
+        .bind(creator.and_then(|creator| Uuid::parse_str(&creator.actor_id?).ok()))
         .execute(state.pool())
         .await
         .map_err(failed)?;

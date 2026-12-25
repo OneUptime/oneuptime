@@ -160,9 +160,11 @@ pub struct AuditEvent {
     pub tenant_id: Option<String>,
     /// Acting user ID, if any.
     pub user_id: Option<String>,
-    /// Attribution actor type (`User`, `APIKey`, `MCPOAuth`, `Workflow`, `MasterAdmin`, `System`).
+    /// What kind of caller made it, as a record names it: `User`, `ApiKey`, `McpClient`,
+    /// `Workflow`, `MasterAdmin`, `System`, or `Public` for no one OneUptime can name. An audit
+    /// log's entry holds [`Self::user_type`].
     pub actor_type: String,
-    /// Attribution actor ID.
+    /// The API key's, the workflow's or the MCP client's connection's ID, else the person's own.
     pub actor_id: Option<String>,
     /// API key name, if used.
     pub api_key_name: Option<String>,
@@ -183,10 +185,23 @@ impl AuditEvent {
         tenant_id: Option<String>,
         props: &InteractionProps,
     ) -> Self {
+        Self::made_by(props, table.table_name, op.verb(), record_id, tenant_id)
+    }
+
+    /// The event of an `operation` (`create`, `update`, `delete`) on the record `record_id` of the
+    /// table `table_name`, made by `props`: who it was, and the API key, MCP client or workflow
+    /// they came through, by name.
+    pub fn made_by(
+        props: &InteractionProps,
+        table_name: &str,
+        operation: &str,
+        record_id: &str,
+        tenant_id: Option<String>,
+    ) -> Self {
         let (actor_type, actor_id) = props.actor_attribution();
         Self {
-            table_name: table.table_name.to_string(),
-            operation: op.verb().to_string(),
+            table_name: table_name.to_string(),
+            operation: operation.to_string(),
             record_id: record_id.to_string(),
             tenant_id,
             user_id: props.user_id.clone(),
@@ -201,6 +216,35 @@ impl AuditEvent {
                 .as_ref()
                 .and(props.workflow_run_as_audit.clone()),
         }
+    }
+
+    /// Who made it, as an audit log's entry says it (Node's `UserType`): `API` for an API key, and
+    /// `User` for the person an MCP client acted for.
+    pub fn user_type(&self) -> &str {
+        match self.actor_type.as_str() {
+            "ApiKey" => "API",
+            "McpClient" => "User",
+            other => other,
+        }
+    }
+
+    /// The API key that made it, if one did.
+    pub fn api_key_id(&self) -> Option<&str> {
+        self.id_of_a("ApiKey")
+    }
+
+    /// The connection of the MCP client that made it, if one did.
+    pub fn mcp_oauth_grant_id(&self) -> Option<&str> {
+        self.id_of_a("McpClient")
+    }
+
+    /// The workflow that made it, if one did.
+    pub fn workflow_id(&self) -> Option<&str> {
+        self.id_of_a("Workflow")
+    }
+
+    fn id_of_a(&self, kind: &str) -> Option<&str> {
+        self.actor_id.as_deref().filter(|_| self.actor_type == kind)
     }
 }
 

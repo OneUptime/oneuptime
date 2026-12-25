@@ -418,13 +418,11 @@ async fn send(
         )
     } else {
         check_model_permissions(&conversations, props, DatabaseRequestType::Create)?;
-        let (actor_type, actor_id) = props.actor_attribution();
-        let actor_id = actor_id.and_then(|id| Uuid::parse_str(&id).ok());
         let id = store
             .create_conversation(
                 project_id,
                 user_id,
-                (actor_type, actor_id),
+                props,
                 &utf16_prefix(content, FIRST_TITLE_LENGTH),
                 requested_mode.unwrap_or(PERMISSION_MODES[0]),
                 requested_provider,
