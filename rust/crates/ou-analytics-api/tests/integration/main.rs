@@ -12,6 +12,7 @@ mod change_event_retention;
 mod chart_distributions;
 mod charts;
 mod cloud_cost;
+mod created_row_values;
 mod created_rows;
 mod drop_filter_estimate;
 mod error_patterns;
