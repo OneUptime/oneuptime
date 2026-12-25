@@ -61,6 +61,20 @@ jest.mock("react-i18next", () => {
   };
 });
 
+// What the viewer is handed, as it is: the viewer has tests of its own.
+jest.mock("../../../UI/Components/Markdown.tsx/LazyMarkdownViewer", () => {
+  return {
+    __esModule: true,
+    default: (props: { text: string }): React.ReactElement => {
+      return React.createElement(
+        "div",
+        { "data-testid": "markdown" },
+        props.text,
+      );
+    },
+  };
+});
+
 jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
   return {
     __esModule: true,
@@ -399,6 +413,52 @@ describe("an incident's action items", () => {
     expect(
       screen.getByTestId(POSTMORTEM_ACTION_ITEMS_TEST_IDS.progress),
     ).toHaveTextContent("1 of 2 done");
+  });
+
+  test("a description of one line is shown, and more is folded to its first words until it is drawn as it was written", async () => {
+    const watched: string = [
+      "---",
+      "## Watch the **pool**",
+      "",
+      "- waiting clients",
+      "- open connections",
+      "",
+      "> Ask the database team.",
+    ].join("\n");
+    items = [
+      actionItem(ITEM_A, "Increase the connection pool", {
+        description: "From 10 to 50.\n",
+      }),
+      actionItem(ITEM_B, "Alert on pool usage", { description: watched }),
+    ];
+    await drawn();
+    await waitFor(() => {
+      expect(rows()).toHaveLength(2);
+    });
+
+    const oneLine: HTMLElement = rowOf("Increase the connection pool");
+    expect(within(oneLine).getByText("From 10 to 50.")).toBeInTheDocument();
+    expect(
+      within(oneLine).queryByRole("button", { name: "Show more" }),
+    ).not.toBeInTheDocument();
+
+    const more: HTMLElement = rowOf("Alert on pool usage");
+    expect(within(more).getByText("Watch the pool")).toBeInTheDocument();
+    expect(more).not.toHaveTextContent("waiting clients");
+    const toggle: HTMLElement = within(more).getByRole("button", {
+      name: "Show more",
+    });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+
+    fireEvent.click(toggle);
+    expect(within(more).getByTestId("markdown").textContent).toBe(watched);
+    const fold: HTMLElement = within(more).getByRole("button", {
+      name: "Show less",
+    });
+    expect(fold).toHaveAttribute("aria-expanded", "true");
+
+    fireEvent.click(fold);
+    expect(within(more).queryByTestId("markdown")).not.toBeInTheDocument();
   });
 
   test("none yet: the empty state says what they are for, with the line to add one", async () => {
