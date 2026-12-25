@@ -395,6 +395,23 @@ pub(super) fn active_statuses() -> Vec<String> {
         .collect()
 }
 
+/// Whether OneUptime works for `p`, a `Project`: not once it is deleted or blocked, nor when it
+/// does not pay (`ProjectService.getActiveProjectStatusQuery`). `statuses` are the
+/// [`active_statuses`].
+pub(super) fn active_project_sql(statuses: &str) -> String {
+    [
+        r#"p."deletedAt" IS NULL"#.to_string(),
+        r#"p."isBlocked" = false"#.to_string(),
+        format!(
+            r#"(p."paymentProviderSubscriptionStatus" IS NULL OR p."paymentProviderSubscriptionStatus" = ANY({statuses}::text[]))"#
+        ),
+        format!(
+            r#"(p."paymentProviderMeteredSubscriptionStatus" IS NULL OR p."paymentProviderMeteredSubscriptionStatus" = ANY({statuses}::text[]))"#
+        ),
+    ]
+    .join("\n          AND ")
+}
+
 /// Whether `mp` (a `MonitorProbe`, with its monitor `m` and project `p`) may
 /// be probed now (`MonitorProbeService.getProbeableSql`).
 pub(super) fn probeable_sql(statuses: &str) -> String {
@@ -405,14 +422,7 @@ pub(super) fn probeable_sql(statuses: &str) -> String {
         r#"m."disableActiveMonitoringBecauseOfManualIncident" = false"#.to_string(),
         r#"m."disableActiveMonitoringBecauseOfScheduledMaintenanceEvent" = false"#.to_string(),
         r#"m."deletedAt" IS NULL"#.to_string(),
-        r#"p."deletedAt" IS NULL"#.to_string(),
-        r#"p."isBlocked" = false"#.to_string(),
-        format!(
-            r#"(p."paymentProviderSubscriptionStatus" IS NULL OR p."paymentProviderSubscriptionStatus" = ANY({statuses}::text[]))"#
-        ),
-        format!(
-            r#"(p."paymentProviderMeteredSubscriptionStatus" IS NULL OR p."paymentProviderMeteredSubscriptionStatus" = ANY({statuses}::text[]))"#
-        ),
+        active_project_sql(statuses),
     ]
     .join("\n          AND ")
 }
@@ -426,14 +436,7 @@ pub(super) fn pollable_sql(statuses: &str) -> String {
         r#"nd."hostname" IS NOT NULL"#.to_string(),
         r#"(pr."isGlobalProbe" = true OR pr."projectId" = nd."projectId")"#.to_string(),
         r#"(nd."monitoringMethod" IS NULL OR nd."monitoringMethod" <> 'Monitor')"#.to_string(),
-        r#"p."deletedAt" IS NULL"#.to_string(),
-        r#"p."isBlocked" = false"#.to_string(),
-        format!(
-            r#"(p."paymentProviderSubscriptionStatus" IS NULL OR p."paymentProviderSubscriptionStatus" = ANY({statuses}::text[]))"#
-        ),
-        format!(
-            r#"(p."paymentProviderMeteredSubscriptionStatus" IS NULL OR p."paymentProviderMeteredSubscriptionStatus" = ANY({statuses}::text[]))"#
-        ),
+        active_project_sql(statuses),
     ]
     .join("\n          AND ")
 }
