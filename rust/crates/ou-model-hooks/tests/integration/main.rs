@@ -17,6 +17,7 @@ mod core_table_hooks;
 mod data_pipeline_owner_rules;
 mod discovered_names;
 mod feed;
+mod form_records;
 mod incident_episode_feed;
 mod incident_feed;
 mod monitor_owner_feeds;

@@ -37,7 +37,8 @@ impl FormTargetType {
         }
     }
 
-    pub(super) const fn noun_with_article(self) -> &'static str {
+    /// The kind of record in a sentence: "an incident".
+    pub const fn noun_with_article(self) -> &'static str {
         match self {
             Self::Incident => "an incident",
             Self::Alert => "an alert",
@@ -79,7 +80,8 @@ pub(super) struct TargetFieldDef {
     pub(super) title: &'static str,
     pub(super) default_label: &'static str,
     pub(super) default_help_text: Option<&'static str>,
-    pub(super) is_choice: bool,
+    /// The table whose records a question on this field offers.
+    pub(super) offers: Option<&'static str>,
     pub(super) must_choose_options: bool,
     pub(super) is_required_by_target: bool,
     pub(super) has_default: bool,
@@ -91,7 +93,7 @@ const INCIDENT_TARGET_FIELDS: &[TargetFieldDef] = &[
         title: "Title",
         default_label: "Title",
         default_help_text: Some("A short summary of what is wrong."),
-        is_choice: false,
+        offers: None,
         must_choose_options: false,
         is_required_by_target: true,
         has_default: true,
@@ -101,7 +103,7 @@ const INCIDENT_TARGET_FIELDS: &[TargetFieldDef] = &[
         title: "Description",
         default_label: "Description",
         default_help_text: Some("What happened, who is affected and what you have tried."),
-        is_choice: false,
+        offers: None,
         must_choose_options: false,
         is_required_by_target: false,
         has_default: false,
@@ -111,7 +113,7 @@ const INCIDENT_TARGET_FIELDS: &[TargetFieldDef] = &[
         title: "Severity",
         default_label: "Severity",
         default_help_text: None,
-        is_choice: true,
+        offers: Some("IncidentSeverity"),
         must_choose_options: false,
         is_required_by_target: true,
         has_default: true,
@@ -121,7 +123,7 @@ const INCIDENT_TARGET_FIELDS: &[TargetFieldDef] = &[
         title: "Monitors",
         default_label: "Affected Monitors",
         default_help_text: None,
-        is_choice: true,
+        offers: Some("Monitor"),
         must_choose_options: true,
         is_required_by_target: false,
         has_default: true,
@@ -131,7 +133,7 @@ const INCIDENT_TARGET_FIELDS: &[TargetFieldDef] = &[
         title: "Labels",
         default_label: "Labels",
         default_help_text: None,
-        is_choice: true,
+        offers: Some("Label"),
         must_choose_options: true,
         is_required_by_target: false,
         has_default: true,
@@ -141,7 +143,7 @@ const INCIDENT_TARGET_FIELDS: &[TargetFieldDef] = &[
         title: "Impact Started At",
         default_label: "When did it start?",
         default_help_text: None,
-        is_choice: false,
+        offers: None,
         must_choose_options: false,
         is_required_by_target: false,
         has_default: false,
@@ -154,7 +156,7 @@ const ALERT_TARGET_FIELDS: &[TargetFieldDef] = &[
         title: "Title",
         default_label: "Title",
         default_help_text: Some("A short summary of what needs a look."),
-        is_choice: false,
+        offers: None,
         must_choose_options: false,
         is_required_by_target: true,
         has_default: true,
@@ -164,7 +166,7 @@ const ALERT_TARGET_FIELDS: &[TargetFieldDef] = &[
         title: "Description",
         default_label: "Description",
         default_help_text: Some("What you noticed, where, and since when."),
-        is_choice: false,
+        offers: None,
         must_choose_options: false,
         is_required_by_target: false,
         has_default: false,
@@ -174,7 +176,7 @@ const ALERT_TARGET_FIELDS: &[TargetFieldDef] = &[
         title: "Severity",
         default_label: "Severity",
         default_help_text: None,
-        is_choice: true,
+        offers: Some("AlertSeverity"),
         must_choose_options: false,
         is_required_by_target: true,
         has_default: true,
@@ -184,7 +186,7 @@ const ALERT_TARGET_FIELDS: &[TargetFieldDef] = &[
         title: "Monitor",
         default_label: "Affected Monitor",
         default_help_text: None,
-        is_choice: true,
+        offers: Some("Monitor"),
         must_choose_options: true,
         is_required_by_target: false,
         has_default: true,
@@ -194,7 +196,7 @@ const ALERT_TARGET_FIELDS: &[TargetFieldDef] = &[
         title: "Labels",
         default_label: "Labels",
         default_help_text: None,
-        is_choice: true,
+        offers: Some("Label"),
         must_choose_options: true,
         is_required_by_target: false,
         has_default: true,
@@ -204,7 +206,7 @@ const ALERT_TARGET_FIELDS: &[TargetFieldDef] = &[
         title: "Impact Started At",
         default_label: "When did it start?",
         default_help_text: None,
-        is_choice: false,
+        offers: None,
         must_choose_options: false,
         is_required_by_target: false,
         has_default: false,
@@ -217,7 +219,7 @@ const SCHEDULED_MAINTENANCE_TARGET_FIELDS: &[TargetFieldDef] = &[
         title: "Title",
         default_label: "Title",
         default_help_text: Some("A short summary of the maintenance."),
-        is_choice: false,
+        offers: None,
         must_choose_options: false,
         is_required_by_target: true,
         has_default: true,
@@ -227,7 +229,7 @@ const SCHEDULED_MAINTENANCE_TARGET_FIELDS: &[TargetFieldDef] = &[
         title: "Description",
         default_label: "Description",
         default_help_text: Some("What will change, and what people should expect."),
-        is_choice: false,
+        offers: None,
         must_choose_options: false,
         is_required_by_target: false,
         has_default: false,
@@ -237,7 +239,7 @@ const SCHEDULED_MAINTENANCE_TARGET_FIELDS: &[TargetFieldDef] = &[
         title: "Starts At",
         default_label: "Starts At",
         default_help_text: None,
-        is_choice: false,
+        offers: None,
         must_choose_options: false,
         is_required_by_target: true,
         has_default: false,
@@ -247,7 +249,7 @@ const SCHEDULED_MAINTENANCE_TARGET_FIELDS: &[TargetFieldDef] = &[
         title: "Ends At",
         default_label: "Ends At",
         default_help_text: None,
-        is_choice: false,
+        offers: None,
         must_choose_options: false,
         is_required_by_target: true,
         has_default: false,
@@ -257,7 +259,7 @@ const SCHEDULED_MAINTENANCE_TARGET_FIELDS: &[TargetFieldDef] = &[
         title: "Monitors",
         default_label: "Affected Monitors",
         default_help_text: None,
-        is_choice: true,
+        offers: Some("Monitor"),
         must_choose_options: true,
         is_required_by_target: false,
         has_default: true,
@@ -267,7 +269,7 @@ const SCHEDULED_MAINTENANCE_TARGET_FIELDS: &[TargetFieldDef] = &[
         title: "Status Pages",
         default_label: "Status Pages",
         default_help_text: None,
-        is_choice: true,
+        offers: Some("StatusPage"),
         must_choose_options: true,
         is_required_by_target: false,
         has_default: true,
@@ -277,7 +279,7 @@ const SCHEDULED_MAINTENANCE_TARGET_FIELDS: &[TargetFieldDef] = &[
         title: "Labels",
         default_label: "Labels",
         default_help_text: None,
-        is_choice: true,
+        offers: Some("Label"),
         must_choose_options: true,
         is_required_by_target: false,
         has_default: true,
@@ -302,8 +304,10 @@ pub(super) fn find_target_field(
 #[derive(Debug, Clone, Copy)]
 pub(super) enum SettingKind {
     Title,
-    Id,
-    Ids,
+    /// One record of a table.
+    Id(&'static str),
+    /// A list of records of a table.
+    Ids(&'static str),
     Boolean,
     Url,
 }
@@ -324,37 +328,37 @@ const INCIDENT_SETTINGS: &[SettingDef] = &[
     SettingDef {
         key: "incidentSeverityId",
         title: "Severity",
-        kind: SettingKind::Id,
+        kind: SettingKind::Id("IncidentSeverity"),
     },
     SettingDef {
         key: "incidentTemplateId",
         title: "Incident Template",
-        kind: SettingKind::Id,
+        kind: SettingKind::Id("IncidentTemplate"),
     },
     SettingDef {
         key: "monitorIds",
         title: "Monitors",
-        kind: SettingKind::Ids,
+        kind: SettingKind::Ids("Monitor"),
     },
     SettingDef {
         key: "labelIds",
         title: "Labels",
-        kind: SettingKind::Ids,
+        kind: SettingKind::Ids("Label"),
     },
     SettingDef {
         key: "onCallDutyPolicyIds",
         title: "On-Call Policies",
-        kind: SettingKind::Ids,
+        kind: SettingKind::Ids("OnCallDutyPolicy"),
     },
     SettingDef {
         key: "ownerUserIds",
         title: "Owner Users",
-        kind: SettingKind::Ids,
+        kind: SettingKind::Ids("User"),
     },
     SettingDef {
         key: "ownerTeamIds",
         title: "Owner Teams",
-        kind: SettingKind::Ids,
+        kind: SettingKind::Ids("Team"),
     },
     SettingDef {
         key: "webhookUrl",
@@ -364,7 +368,7 @@ const INCIDENT_SETTINGS: &[SettingDef] = &[
     SettingDef {
         key: "triggerWorkflowId",
         title: "Trigger Workflow",
-        kind: SettingKind::Id,
+        kind: SettingKind::Id("Workflow"),
     },
 ];
 
@@ -377,27 +381,27 @@ const SCHEDULED_MAINTENANCE_SETTINGS: &[SettingDef] = &[
     SettingDef {
         key: "monitorIds",
         title: "Monitors",
-        kind: SettingKind::Ids,
+        kind: SettingKind::Ids("Monitor"),
     },
     SettingDef {
         key: "statusPageIds",
         title: "Status Pages",
-        kind: SettingKind::Ids,
+        kind: SettingKind::Ids("StatusPage"),
     },
     SettingDef {
         key: "labelIds",
         title: "Labels",
-        kind: SettingKind::Ids,
+        kind: SettingKind::Ids("Label"),
     },
     SettingDef {
         key: "ownerUserIds",
         title: "Owner Users",
-        kind: SettingKind::Ids,
+        kind: SettingKind::Ids("User"),
     },
     SettingDef {
         key: "ownerTeamIds",
         title: "Owner Teams",
-        kind: SettingKind::Ids,
+        kind: SettingKind::Ids("Team"),
     },
     SettingDef {
         key: "showOnStatusPages",
@@ -417,7 +421,7 @@ const SCHEDULED_MAINTENANCE_SETTINGS: &[SettingDef] = &[
     SettingDef {
         key: "triggerWorkflowId",
         title: "Trigger Workflow",
-        kind: SettingKind::Id,
+        kind: SettingKind::Id("Workflow"),
     },
 ];
 
@@ -430,37 +434,37 @@ const ALERT_SETTINGS: &[SettingDef] = &[
     SettingDef {
         key: "alertSeverityId",
         title: "Severity",
-        kind: SettingKind::Id,
+        kind: SettingKind::Id("AlertSeverity"),
     },
     SettingDef {
         key: "alertStateId",
         title: "Initial State",
-        kind: SettingKind::Id,
+        kind: SettingKind::Id("AlertState"),
     },
     SettingDef {
         key: "monitorId",
         title: "Monitor",
-        kind: SettingKind::Id,
+        kind: SettingKind::Id("Monitor"),
     },
     SettingDef {
         key: "labelIds",
         title: "Labels",
-        kind: SettingKind::Ids,
+        kind: SettingKind::Ids("Label"),
     },
     SettingDef {
         key: "onCallDutyPolicyIds",
         title: "On-Call Policies",
-        kind: SettingKind::Ids,
+        kind: SettingKind::Ids("OnCallDutyPolicy"),
     },
     SettingDef {
         key: "ownerUserIds",
         title: "Owner Users",
-        kind: SettingKind::Ids,
+        kind: SettingKind::Ids("User"),
     },
     SettingDef {
         key: "ownerTeamIds",
         title: "Owner Teams",
-        kind: SettingKind::Ids,
+        kind: SettingKind::Ids("Team"),
     },
     SettingDef {
         key: "webhookUrl",
@@ -470,7 +474,7 @@ const ALERT_SETTINGS: &[SettingDef] = &[
     SettingDef {
         key: "triggerWorkflowId",
         title: "Trigger Workflow",
-        kind: SettingKind::Id,
+        kind: SettingKind::Id("Workflow"),
     },
 ];
 
