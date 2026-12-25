@@ -2,8 +2,9 @@
 //! `InventoryEntityRegistry`): network devices, cloud resources, serverless functions, web and
 //! mobile apps, IoT devices, and Docker and Podman hosts.
 //!
-//! `TelemetryEntity:SyncInventoryEntities` copies them every fifteen minutes. A network device
-//! that somebody asked to read again is copied as soon as it was ([`copy_refreshed_device`]).
+//! `TelemetryEntity:SyncInventoryEntities` copies them every fifteen minutes. When a run's time
+//! is up before it is through, the next one goes on from there. A network device that somebody
+//! asked to read again is copied as soon as it was ([`copy_refreshed_device`]).
 //! An item is written only when its record says something new. Whether it is archived is
 //! never copied: that is what a person decided about the item. The item of a record that is
 //! gone goes with it, or is archived when somebody filled in custom fields on it.
@@ -11,16 +12,20 @@
 use crate::network_device_facts::{network_device_attributes, RoleNames, DEVICE_VALUES};
 use async_trait::async_trait;
 use chrono::Utc;
+use ou_cache::CacheBackend;
 use ou_db_ch::rollup::compute_entity_key;
 use ou_model_hooks::js;
 use ou_telemetry::entity_registry::coarse_last_seen_day;
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
 use ou_workers::execution::JobDeadline;
+use ou_workers::rotation::{read_cursor, RotationRun};
 use ou_workers::ExecutorDeps;
 use serde_json::{Map, Value};
+use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashMap};
+use std::fmt;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -28,7 +33,7 @@ use uuid::Uuid;
 pub const SYNC_INVENTORY_ENTITIES: &str = "TelemetryEntity:SyncInventoryEntities";
 
 /// Records, or items, one statement reads (`INVENTORY_SYNC_PAGE_SIZE`).
-const PAGE_SIZE: i64 = 1000;
+const PAGE_SIZE: usize = 1000;
 
 /// The longest name of an item (`ColumnLength.ShortText`).
 const MAX_NAME_LENGTH: usize = 100;
@@ -57,7 +62,7 @@ const HOST_VALUES: [(&str, &str); 3] = [
 ];
 
 /// `INVENTORY_SOURCES`. What is read of all but the network devices is what their items say.
-const SOURCES: [Source; 7] = [
+static SOURCES: [Source; 7] = [
     NETWORK_DEVICES,
     Source {
         table: "CloudResource",
@@ -125,19 +130,23 @@ const SOURCES: [Source; 7] = [
 ];
 
 impl Source {
-    /// A page of the records that are not archived, after the record `$1`, or the one `$2`.
-    fn records_sql(&self) -> String {
+    /// Records that are not archived: a page of those after `id` (`>`), or that one (`=`).
+    async fn records(
+        &self,
+        pool: &PgPool,
+        compared: &str,
+        id: Uuid,
+    ) -> Result<Vec<PgRow>, sqlx::Error> {
         let values: Vec<String> = self
             .values
             .iter()
             .map(|(name, sql)| format!("'{name}', {sql}"))
             .collect();
-        format!(
+        let sql = format!(
             r#"SELECT r."_id", r."projectId", r."name", jsonb_build_object({values}) AS "values"
                FROM "{table}" AS r
-               WHERE r."deletedAt" IS NULL{unarchived}
-                 AND ($1::uuid IS NULL OR r."_id" > $1) AND ($2::uuid IS NULL OR r."_id" = $2)
-               ORDER BY r."_id" LIMIT $3"#,
+               WHERE r."deletedAt" IS NULL{unarchived} AND r."_id" {compared} $1
+               ORDER BY r."_id" LIMIT {PAGE_SIZE}"#,
             values = values.join(", "),
             table = self.table,
             unarchived = if self.is_archivable {
@@ -145,105 +154,200 @@ impl Source {
             } else {
                 ""
             },
-        )
+        );
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(id)
+            .fetch_all(pool)
+            .await
     }
 
-    /// A page of the kind's items after the item `$2`, and whether each one's record is there.
+    /// A page of the kind's items after the item `after`, and whether each one's record is there.
     /// An archived record is: its item stays as it is.
-    fn items_sql(&self) -> String {
-        format!(
+    async fn items(&self, pool: &PgPool, after: Uuid) -> Result<Vec<PgRow>, sqlx::Error> {
+        let sql = format!(
             r#"SELECT i."_id", i."customFields", i."isArchived",
                       EXISTS (SELECT 1 FROM "{}" AS r
                               WHERE r."_id" = i."resourceId" AND r."deletedAt" IS NULL) AS "hasRecord"
                FROM "InventoryItem" AS i
                WHERE i."source" = 'inventory' AND i."entityType" = $1 AND i."deletedAt" IS NULL
-                 AND ($2::uuid IS NULL OR i."_id" > $2)
-               ORDER BY i."_id" LIMIT $3"#,
+                 AND i."_id" > $2
+               ORDER BY i."_id" LIMIT {PAGE_SIZE}"#,
             self.table
-        )
+        );
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(self.entity_type)
+            .bind(after)
+            .fetch_all(pool)
+            .await
     }
 }
 
-/// What one page of records, or of items, came to.
-struct Page {
+/// Where a page starts: among a kind's records or its items, and after which of them. A run
+/// keeps it for the run after it (`InventoryMirrorCursor`).
+#[derive(Clone, Copy)]
+struct Place {
+    source: &'static Source,
+    /// Whether the page is one of items, to take away those whose record is gone, and not one
+    /// of records, to copy them.
+    is_of_items: bool,
+    /// The last one of the page before; the nil id before the first page.
+    after: Uuid,
+}
+
+impl Place {
+    fn start_of(source: &'static Source) -> Self {
+        Self {
+            source,
+            is_of_items: false,
+            after: Uuid::nil(),
+        }
+    }
+
+    /// The place a run kept, if its kind is still copied.
+    fn read(kept: &str) -> Option<Self> {
+        let (table, page) = kept.split_once('/')?;
+        let (rows, after) = page.split_once('/')?;
+        Some(Self {
+            source: SOURCES.iter().find(|source| source.table == table)?,
+            is_of_items: rows == "items",
+            after: after.parse().ok()?,
+        })
+    }
+
+    /// The next page: after `last` when that ended a full one, else of the kind's items, else
+    /// of the next kind.
+    fn next(self, last: Option<Uuid>) -> Option<Self> {
+        if let Some(after) = last {
+            Some(Self { after, ..self })
+        } else if self.is_of_items {
+            self.next_kind()
+        } else {
+            Some(Self {
+                is_of_items: true,
+                ..Self::start_of(self.source)
+            })
+        }
+    }
+
+    fn next_kind(self) -> Option<Self> {
+        let mut kinds = SOURCES
+            .iter()
+            .skip_while(|source| source.table != self.source.table);
+        kinds.nth(1).map(Self::start_of)
+    }
+}
+
+impl fmt::Display for Place {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let rows = if self.is_of_items { "items" } else { "records" };
+        write!(f, "{}/{rows}/{}", self.source.table, self.after)
+    }
+}
+
+/// One run of the job.
+struct Run<'a> {
+    pool: &'a PgPool,
+    deadline: &'a JobDeadline,
+    pages: RotationRun<'a>,
     /// Items written, archived or deleted.
     changed: u64,
-    /// The record or item the next page starts after.
-    next: Option<Uuid>,
 }
 
-/// Copies every record to its item, and takes away the items of records that are gone, until
-/// `deadline`. Answers how many items it changed. A kind that fails is logged and tried again
-/// in the next run, and does not keep the others from being copied (`syncAllInventorySources`).
-pub async fn copy_records(pool: &PgPool, deadline: &JobDeadline) -> u64 {
-    let mut changed = 0;
-    for source in &SOURCES {
-        if let Err(error) = copy_source(pool, source, deadline, &mut changed).await {
-            tracing::error!(
-                "The Inventory items of {} could not all be copied: {error}",
-                source.table
+/// Copies every record to its item, and takes away the items of records that are gone, from
+/// where the last run's time was up until `deadline`. Answers how many items it changed. A kind
+/// that fails is logged and tried again in a later run, and does not keep the others from being
+/// copied (`syncAllInventorySources`).
+pub async fn copy_records(pool: &PgPool, cache: &dyn CacheBackend, deadline: &JobDeadline) -> u64 {
+    let kept = read_cursor(cache, SYNC_INVENTORY_ENTITIES).await;
+    let mut place = kept
+        .and_then(|kept| Place::read(&kept))
+        .or_else(|| SOURCES.first().map(Place::start_of));
+    let mut run = Run {
+        pool,
+        deadline,
+        pages: RotationRun::new(cache, SYNC_INVENTORY_ENTITIES),
+        changed: 0,
+    };
+    while let Some(at) = place {
+        place = match run.page(at).await {
+            Ok(next) => next,
+            Err(error) => {
+                tracing::error!(
+                    "The Inventory items of {} could not all be copied: {error}",
+                    at.source.table
+                );
+                let next = at.next_kind();
+                run.goes_on_at(next).await;
+                next
+            }
+        };
+        if run.pages.stopped_at_deadline {
+            tracing::warn!(
+                "{SYNC_INVENTORY_ENTITIES}: its time was up at {}; its next run goes on from there.",
+                at.source.table
             );
+            break;
         }
     }
-    changed
+    run.changed
 }
 
-async fn copy_source(
-    pool: &PgPool,
-    source: &Source,
-    deadline: &JobDeadline,
-    changed: &mut u64,
-) -> Result<(), sqlx::Error> {
-    let mut after = None;
-    while !deadline.has_passed() {
-        let page = copy_page(pool, source, after, None).await?;
-        *changed += page.changed;
-        after = page.next;
-        if after.is_none() {
-            break;
+impl Run<'_> {
+    /// Works through the page at `place`, and answers where the next one starts. The run's
+    /// place moves on before the page is written, so that one that ends the worker is passed
+    /// over by the next run, not tried first for ever.
+    async fn page(&mut self, place: Place) -> Result<Option<Place>, sqlx::Error> {
+        let source = place.source;
+        let rows = if place.is_of_items {
+            source.items(self.pool, place.after).await?
+        } else {
+            source.records(self.pool, ">", place.after).await?
+        };
+        let last = match rows.last() {
+            Some(last) if rows.len() == PAGE_SIZE => Some(last.try_get("_id")?),
+            _ => None,
+        };
+        let next = place.next(last);
+        if self.goes_on_at(next).await {
+            self.changed += if place.is_of_items {
+                remove_orphans(self.pool, &rows).await?
+            } else {
+                copy(self.pool, source, &rows).await?
+            };
         }
+        Ok(next)
     }
-    while !deadline.has_passed() {
-        let page = remove_orphans(pool, source, after).await?;
-        *changed += page.changed;
-        after = page.next;
-        if after.is_none() {
-            break;
-        }
+
+    /// Keeps `next` for the next run, or after the last page that it starts with the first
+    /// kind. False once the time is up.
+    async fn goes_on_at(&mut self, next: Option<Place>) -> bool {
+        let kept = next.map(|place| place.to_string()).unwrap_or_default();
+        self.pages.begin(&kept, self.deadline).await
     }
-    Ok(())
 }
 
 /// Copies a network device that somebody asked to read again, now that it was read
 /// (`mirrorInventoryRow`). A failure is only logged: the next run copies it all the same.
 pub async fn copy_refreshed_device(pool: &PgPool, device_id: Uuid) {
-    if let Err(error) = copy_page(pool, &NETWORK_DEVICES, None, Some(device_id)).await {
+    let copied = async {
+        let device = NETWORK_DEVICES.records(pool, "=", device_id).await?;
+        copy(pool, &NETWORK_DEVICES, &device).await
+    };
+    if let Err(error) = copied.await {
         tracing::error!(
             "Network device {device_id}: its Inventory item could not be copied after a refresh: {error}"
         );
     }
 }
 
-/// Copies the records after `after`, a page of them, or `only` one, to their items
-/// (`mirrorRows`).
-async fn copy_page(
-    pool: &PgPool,
-    source: &Source,
-    after: Option<Uuid>,
-    only: Option<Uuid>,
-) -> Result<Page, sqlx::Error> {
-    let rows = sqlx::query(sqlx::AssertSqlSafe(source.records_sql()))
-        .bind(after)
-        .bind(only)
-        .bind(PAGE_SIZE)
-        .fetch_all(pool)
-        .await?;
+/// Copies records to their items, and answers how many it wrote (`writeProjections`).
+async fn copy(pool: &PgPool, source: &Source, rows: &[PgRow]) -> Result<u64, sqlx::Error> {
     let mut ids: Vec<Uuid> = Vec::with_capacity(rows.len());
     let mut projects: Vec<Uuid> = Vec::with_capacity(rows.len());
     let mut keys = Vec::with_capacity(rows.len());
     let mut names = Vec::with_capacity(rows.len());
     let mut values: Vec<Map<String, Value>> = Vec::with_capacity(rows.len());
-    for row in &rows {
+    for row in rows {
         let id: Uuid = row.try_get("_id")?;
         let project_id: Uuid = row.try_get("projectId")?;
         let name: Option<String> = row.try_get("name")?;
@@ -277,6 +381,7 @@ async fn copy_page(
         values.into_iter().map(|read| said(read).into()).collect()
     };
     let now = Utc::now();
+    // An item that says it all already is left alone, not even locked: most are, in every run.
     let written = sqlx::query(
         r#"INSERT INTO "InventoryItem" (
                "version", "projectId", "entityType", "entityKey", "displayName",
@@ -288,20 +393,19 @@ async fn copy_page(
                   'inventory', $2, n."id", $3, $3, $4, 'System'
            FROM UNNEST($5::uuid[], $6::uuid[], $7::text[], $8::text[], $9::jsonb[])
                 AS n("id", "projectId", "entityKey", "name", "attributes")
+                LEFT JOIN "InventoryItem" AS i
+                  ON i."projectId" = n."projectId" AND i."entityType" = $1
+                     AND i."entityKey" = n."entityKey" AND i."deletedAt" IS NULL
+           WHERE (i."displayName", i."resourceType", i."resourceId",
+                  COALESCE(i."descriptiveAttributes", '{}'))
+                 IS DISTINCT FROM (n."name", $2, n."id", n."attributes")
            ON CONFLICT ("projectId", "entityType", "entityKey") DO UPDATE
            SET "displayName" = EXCLUDED."displayName",
                "descriptiveAttributes" = EXCLUDED."descriptiveAttributes",
                "resourceType" = EXCLUDED."resourceType",
                "resourceId" = EXCLUDED."resourceId",
                "deletedAt" = NULL,
-               "updatedAt" = EXCLUDED."firstSeenAt"
-           WHERE "InventoryItem"."deletedAt" IS NOT NULL
-              OR ("InventoryItem"."displayName", "InventoryItem"."resourceType",
-                  "InventoryItem"."resourceId",
-                  COALESCE("InventoryItem"."descriptiveAttributes", '{}'))
-                 IS DISTINCT FROM
-                 (EXCLUDED."displayName", EXCLUDED."resourceType", EXCLUDED."resourceId",
-                  EXCLUDED."descriptiveAttributes")"#,
+               "updatedAt" = EXCLUDED."firstSeenAt""#,
     )
     .bind(source.entity_type)
     .bind(source.table)
@@ -313,18 +417,8 @@ async fn copy_page(
     .bind(&names)
     .bind(&attributes)
     .execute(pool)
-    .await?
-    .rows_affected();
-    Ok(Page {
-        changed: written,
-        next: next_after(&ids),
-    })
-}
-
-/// The last of a full page, after which the next one starts.
-fn next_after(page: &[Uuid]) -> Option<Uuid> {
-    let is_full = i64::try_from(page.len()).is_ok_and(|read| read >= PAGE_SIZE);
-    page.last().copied().filter(|_| is_full)
+    .await?;
+    Ok(written.rows_affected())
 }
 
 /// What a record says, without what it leaves empty (`compactAttributes`).
@@ -360,28 +454,16 @@ async fn role_names(
     Ok(names)
 }
 
-/// Takes away the items after `after`, a page of them, whose record is gone (`removeOrphans`).
-/// One with custom fields is archived: nothing brings back what people wrote there.
-async fn remove_orphans(
-    pool: &PgPool,
-    source: &Source,
-    after: Option<Uuid>,
-) -> Result<Page, sqlx::Error> {
-    let rows = sqlx::query(sqlx::AssertSqlSafe(source.items_sql()))
-        .bind(source.entity_type)
-        .bind(after)
-        .bind(PAGE_SIZE)
-        .fetch_all(pool)
-        .await?;
-    let mut read: Vec<Uuid> = Vec::with_capacity(rows.len());
+/// Takes away those of the items whose record is gone (`writeOrphans`). One with custom fields
+/// is archived: nothing brings back what people wrote there.
+async fn remove_orphans(pool: &PgPool, rows: &[PgRow]) -> Result<u64, sqlx::Error> {
     let mut to_archive: Vec<Uuid> = Vec::new();
     let mut to_delete: Vec<Uuid> = Vec::new();
-    for row in &rows {
-        let id: Uuid = row.try_get("_id")?;
-        read.push(id);
+    for row in rows {
         if row.try_get("hasRecord")? {
             continue;
         }
+        let id: Uuid = row.try_get("_id")?;
         let custom_fields: Option<Value> = row.try_get("customFields")?;
         if !custom_fields.as_ref().is_some_and(has_values) {
             to_delete.push(id);
@@ -418,10 +500,7 @@ async fn remove_orphans(
         .await?;
         changed += deleted.unsigned_abs();
     }
-    Ok(Page {
-        changed,
-        next: next_after(&read),
-    })
+    Ok(changed)
 }
 
 /// Whether any custom field is filled in (`hasCustomFieldValues`).
@@ -457,7 +536,7 @@ impl DomainJobExecutor for SyncInventoryEntities {
         _spec: &'static JobSpec,
         ctx: &WorkerJobContext,
     ) -> Result<JobExecutionResult, HandlerError> {
-        let changed = copy_records(&self.deps.pool, &ctx.deadline).await;
+        let changed = copy_records(&self.deps.pool, self.deps.cache.as_ref(), &ctx.deadline).await;
         Ok(JobExecutionResult {
             records_processed: changed,
             summary: format!("Inventory: {changed} items written, archived or deleted."),
@@ -469,6 +548,22 @@ impl DomainJobExecutor for SyncInventoryEntities {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_place_is_read_as_a_run_kept_it() {
+        let after = Uuid::from_u128(7);
+        for kept in [
+            format!("CloudResource/records/{after}"),
+            format!("PodmanHost/items/{}", Uuid::nil()),
+        ] {
+            let read = Place::read(&kept).map(|place| place.to_string());
+            assert_eq!(read, Some(kept));
+        }
+        let gone = format!("Toaster/records/{after}");
+        for other in ["", "CloudResource", "CloudResource/items/7", &gone] {
+            assert!(Place::read(other).is_none(), "{other}");
+        }
+    }
 
     #[test]
     fn a_custom_field_somebody_filled_in_is_a_value() {
