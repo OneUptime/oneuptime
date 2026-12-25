@@ -157,7 +157,7 @@ pub struct ProbeControlState {
 }
 
 /// Builds the probe control Axum router including `ou_runtime` health endpoints
-/// (`/status`, `/status/live`, `/status/ready`, `/metrics`, `/version`, `/app-name`)
+/// (`/status`, `/status/live`, `/status/ready`, `/version`, `/app-name`)
 /// plus `GET /metrics/queue-size` and `GET /metrics/network-device-poll`.
 pub fn build_probe_control_router(
     runtime_state: RuntimeState,

@@ -1081,7 +1081,7 @@ async fn serve_with_shutdown_and_drain_inner(
 
     // OneUptime's own metrics, sent over OTLP and served for Prometheus, as each Node App
     // process sent and served them (#14608): from the start, so `/metrics` on
-    // OPENTELEMETRY_PROMETHEUS_PORT answers while the server boots, as its own port does.
+    // OPENTELEMETRY_PROMETHEUS_PORT answers while the server boots.
     let own_telemetry = ou_app::own_telemetry::OwnTelemetry::from_env(
         env,
         &config.bind_host,

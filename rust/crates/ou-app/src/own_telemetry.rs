@@ -1098,8 +1098,20 @@ fn report_export_error(
     }
 }
 
-/// Serves `/metrics` on `host:port` until `shutdown`, as the server's own port serves it; or
-/// says why it cannot, and serves nothing (`createPrometheusMetricReader`).
+/// What Prometheus scrapes: the runtime's metrics and OneUptime's own
+/// ([`ou_runtime::app_metrics`]), and the telemetry local-disk WAL writer's when Telemetry is
+/// mounted (`#14434`).
+async fn render_metrics(runtime: &RuntimeState, routes: Option<&Routes>) -> String {
+    let mut body = runtime.render_prometheus_metrics_async().await;
+    if let Some(otlp) = routes.and_then(Routes::otlp_service) {
+        body.push_str(&otlp.wal_writer.render_prometheus_metrics());
+    }
+    body
+}
+
+/// Serves `/metrics` on `host:port` until `shutdown`, for the installation's own Prometheus:
+/// the server's main port, which anybody reaches, never does (#17174). Or says why it cannot,
+/// and serves nothing (`createPrometheusMetricReader`).
 async fn serve_prometheus(
     host: &str,
     port: u16,
@@ -1124,7 +1136,7 @@ async fn serve_prometheus(
             let runtime = runtime.clone();
             let routes = routes.borrow().clone();
             async move {
-                let body = crate::render_metrics(&runtime, routes.as_ref()).await;
+                let body = render_metrics(&runtime, routes.as_ref()).await;
                 (
                     [
                         (

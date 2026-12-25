@@ -250,13 +250,13 @@ async function main() {
       return r;
     };
 
-    // 1. Probes & metrics
+    // 1. Probes
     await expectStatus("/status/live", 200);
     await expectStatus("/status/ready", 200);
     await expectStatus("/health", 200);
     await expectStatus("/ready", 200);
-    const metrics = await expectStatus("/metrics", 200);
-    assert(metrics.text.includes("oneuptime_"));
+    // Its own metrics are for its own Prometheus, never for a visitor (#17174).
+    await expectStatus("/metrics", 404);
 
     // 2. Core marketing, product, solution, industry, legal, and tool pages
     const home = await expectStatus("/", 200);
