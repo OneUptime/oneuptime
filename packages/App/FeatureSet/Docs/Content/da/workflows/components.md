@@ -109,7 +109,7 @@ Forbind **Succes** til de blokke, der bruger svaret, og **Fejl** til en reservel
 
 ## Slack
 
-Post en besked i en Slack-kanal via en indgående webhook.
+Post en besked i en Slack-kanal via dit projekts Slack-forbindelse eller en indgående webhook.
 
 | Indstilling                    | Hvad den gør                                                                                                                                                                                                 |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -119,7 +119,7 @@ Post en besked i en Slack-kanal via en indgående webhook.
 | **Genforsøg** | Under **Flere felter**, valgfri. Antal genforsøg, hvis anmodningen fejler med en forbigående fejl (0 til 5). Standard er 0. |
 | **Forsinkelse ved genforsøg (ms)** | Under **Flere felter**, valgfri. Indledende forsinkelse i millisekunder før første genforsøg (fordobles ved hvert forsøg). Standard er 1000. |
 
-**Succes** udløses, når Slack tog imod beskeden, og **Fejl**, når Slack afviste den, med Slacks årsag i **Fejl**. Disse blokke poster gennem webhooken i deres indstillinger, ikke gennem dit projekts Slack-forbindelse.
+**Succes** udløses, når Slack tog imod beskeden, og **Fejl**, når Slack afviste den, med Slacks årsag i **Fejl**. Er **Tilsluttet Slack-kanal** sat, poster blokken gennem dit projekts Slack-forbindelse, ellers gennem webhooken i sine indstillinger.
 
 ## Microsoft Teams
 
@@ -725,7 +725,7 @@ En forespørgsel er altid begrænset til det projekt, arbejdsgangen kører i. Du
 { "name": "Checkout API", "monitorType": "Website" }
 ```
 
-En nøgle, der ikke er en kolonne, ignoreres i stedet for at blive afvist — kørslens log nævner dem, der blev droppet, så kig der, når et felt ikke lander. **Felter, der sendes videre**, på Find-komponenterne og triggerne, vælges fra en liste; dens **Rediger som JSON** viser de samme kolonnenøgler med værdien `true`: `{"_id": true, "name": true}`. Felterne i en relateret post står under dens nøgle, som i `{"monitor": {"name": true}}`: `{"monitor": true}` sender kun dens id videre.
+I Create-komponenterne udelades en nøgle, der ikke er en kolonne, og kørslens log nævner den, så kig der, når et felt ikke lander. En Update med sådan en nøgle afvises, og kørslens log nævner nøglen. **Felter, der sendes videre**, på Find-komponenterne og triggerne, vælges fra en liste; dens **Rediger som JSON** viser de samme kolonnenøgler med værdien `true`: `{"_id": true, "name": true}`. Felterne i en relateret post står under dens nøgle, som i `{"monitor": {"name": true}}`: `{"monitor": true}` sender kun dens id videre.
 
 **Brugerdefinerede felter** er én kolonne, `customFields`, der rummer hvert brugerdefineret felts værdi under feltets navn. Update-komponenterne ændrer kun de brugerdefinerede felter, du nævner, og alle andre beholder deres værdi:
 

@@ -141,15 +141,15 @@ OneUptime은 질문하기, 인시던트 조사, 운영 작업 수행, 코드 수
 
 ## Cloud, App Platforms 또는 Serverless?
 
-세 가지 모두 클라우드 제공업체에서 텔레메트리와 인벤토리를 가져옵니다. 워크로드가 실행되는 추상화 계층에 따라 선택하세요.
+세 가지 모두 클라우드 제공업체에서 실행 중인 것을 보여 줍니다. 워크로드가 실행되는 추상화 계층에 따라 선택하세요.
 
 | 화면 | 추적 대상 | 사용 시기 |
 | --- | --- | --- |
 | [Cloud](/docs/telemetry/cloud-accounts) | 클라우드 계정(AWS, GCP, Azure), 인프라 리소스, IAM 상태 및 클라우드 비용. | VM, 버킷, 네트워크 및 청구 전반의 계정 단위 가시성이 필요할 때. |
-| [App Platforms](/docs/telemetry/cloud-environments) | Vercel, Render, Fly.io, Heroku, Railway 같은 관리형 배포 플랫폼. | 빌드, 배포, 로그가 플랫폼에 있는 PaaS에 앱을 배포할 때. |
+| [App Platforms](/docs/telemetry/cloud-environments) | 앱이 실행되는 관리형 플랫폼: Amazon ECS와 Fargate, Elastic Beanstalk, App Runner, Google Cloud Run, App Engine, Azure Container Apps, Container Instances, App Service. | 빌드, 배포, 로그가 플랫폼에 있는 PaaS에 앱을 배포할 때. |
 | [Serverless](/docs/telemetry/serverless-functions) | AWS Lambda, Cloud Functions, Azure Functions 같은 Function-as-a-Service 워크로드. | 함수별 호출, 콜드 스타트, 실행 시간 및 오류를 추적할 때. |
 
-클라우드 계정을 한 번 연결하면 OneUptime이 Cloud와 Serverless 화면을 모두 채웁니다.
+클라우드 계정을 연결하면 Cloud에 함수를 포함해 그 안에 있는 것이 나열됩니다. 관리형 플랫폼의 앱은 App Platforms에, 함수는 Serverless에 첫 OpenTelemetry 데이터가 도착할 때 나타납니다.
 
 ## 어떤 데이터베이스 제품을 써야 하나요?
 

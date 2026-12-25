@@ -142,7 +142,7 @@ flowchart TB
 从警报移入你的已确认状态或其后的任何状态（包括已解决状态）的那一刻起，它就算作已确认。此后：
 
 - **值班不再为它呼叫。** 它的值班策略不会呼叫下一级。
-- **不再提供确认**，无论是在页眉中，还是在 Slack 和 Microsoft Teams 中；在那里再次确认会被拒绝，并提示“Alert is already acknowledged.”或“Alert is already resolved.”。此后才应答呼叫的人，其呼叫会被确认，而警报保持原样。
+- **不再提供确认**，无论是在页眉中，还是在 Slack 和 Microsoft Teams 中；在那里按得太晚的按钮会说明谁更早、在什么时候，例如“Alert ALT-7 was already acknowledged by Simon Lee at 6:07 PM.”此后才应答呼叫的人，其呼叫会被确认，而警报保持原样。
 - **确认用时就此确定**，从第一次这样的移动算起：即 **概览** 的第一个图块，以及一个在 **警报被确认时** 结束的测量。
 
 ## 解决会做什么

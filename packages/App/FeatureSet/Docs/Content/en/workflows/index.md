@@ -169,7 +169,7 @@ A **Workflow Run** panel opens and follows the run. Open the **API Post (JSON)**
 Switch **Enabled** on at the top of the **Builder**.
 :::
 
-From now on, every new incident in the project starts a run. You'll find them all under the workflow's [Runs](/docs/workflows/runs-and-logs).
+From now on, every new incident in the project starts a run, unless it is private. You'll find them all under the workflow's [Runs](/docs/workflows/runs-and-logs).
 
 > [!NOTE]
 > The request goes out from OneUptime. On OneUptime Cloud, the URL must be reachable from the internet. A self-hosted installation refuses private network addresses unless an administrator allows them — see [Outbound network access](/docs/workflows/configuration#outbound-network-access).
@@ -178,7 +178,7 @@ From now on, every new incident in the project starts a run. You'll find them al
 
 - **Monitors** spot the problem. **Incidents** and **alerts** record it. **Workflows** react to it.
 - **Runbooks** are response procedures your team works through on an incident, an alert or a maintenance event: manual steps, approvals and scripts, with people in the loop. Workflows run unattended. Use a [runbook](/docs/runbooks/index) when a person needs to make decisions along the way, and a workflow when every step is automatic.
-- **Workspace connections** link a project to Slack and Microsoft Teams for incident channels and notifications. The workflow Slack and Microsoft Teams blocks don't use them: each block posts through an incoming webhook URL of its own.
+- **Workspace connections** link a project to Slack and Microsoft Teams for incident channels and notifications. The workflow Slack and Microsoft Teams blocks post through them too when you pick a connected channel, and otherwise through an incoming webhook URL of their own.
 
 ## Next steps
 

@@ -194,7 +194,7 @@ curl -X POST https://oneuptime.com/api/incident/subscriber-audience \
 
 API에서는 `statusPages`를 바꾸는 업데이트와 함께 `"miscDataProps": {"notifyAddedStatusPagesOfIncidentCreated": true}`를 보냅니다. `subscriberNotificationStatusOnIncidentCreated`를 직접 `Pending`으로 되돌리면 늘 그랬듯이 인시던트가 도달하는 모든 페이지에 '생성' 알림을 다시 보내며, 기록도 함께 비워집니다. 실패 뒤에는 대신 실패한 전송이 멈춘 곳에서 이어집니다. 실패 뒤에도 모든 페이지에 보내려면 그 업데이트에 `"miscDataProps": {"resendIncidentCreatedToAllStatusPages": true}`를 추가하세요. 그 요청은 건너뛴 알림이나, 대기열에 있거나 보내는 중인 알림에 대해서는 거부됩니다.
 
-`shouldStatusPageSubscribersBeNotifiedOnIncidentCreated`를 쓰는 것은 여기에 해당하지 않습니다. 이 값은 인시던트를 선언할 때 정해지며, 그 뒤에는 어떤 프로젝트 역할도 API로 바꿀 수 없습니다. 시스템으로서 쓰는 워크플로와 인스턴스의 마스터 관리자는 바꿀 수 있지만, 새 값이 저장될 뿐입니다. 인시던트 전체를 복사하는 워크플로처럼 바꾸지 않고 다시 써도 아무것도 다시 보내지 않으며, 나중에 켜도 인시던트가 그것 없이 선언된 '생성' 알림을 보내지 않습니다. 그 알림이 나가기 전에 끄면 알림은 건너뜁니다.
+`shouldStatusPageSubscribersBeNotifiedOnIncidentCreated`를 쓰는 것은 여기에 해당하지 않습니다. 이 값은 인시던트를 선언할 때 정해지며, 그 뒤에는 어떤 프로젝트 역할도 API로 바꿀 수 없습니다. 워크플로의 단계도 바꿀 수 없습니다. 단계는 프로젝트 관리자로, 또는 **실행 권한**에 지정된 대로 동작하기 때문입니다. 이 필드를 쓰는 단계는 인시던트 전체를 복사해 바꾸지 않고 다시 쓰는 것이라도 거부됩니다. 인스턴스의 마스터 관리자는 바꿀 수 있지만, 새 값이 저장될 뿐입니다. 나중에 켜도 인시던트가 그것 없이 선언된 '생성' 알림을 보내지 않습니다. 그 알림이 나가기 전에 끄면 알림은 건너뜁니다.
 
 ### 상태 페이지 제거
 

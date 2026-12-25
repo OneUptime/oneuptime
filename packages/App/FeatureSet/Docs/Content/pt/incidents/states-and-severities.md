@@ -135,6 +135,9 @@ Você não pode definir os três indicadores por este formulário — eles perte
 > [!TIP]
 > Um formato comum é uma etapa de mitigação entre o estado confirmado e o resolvido — crie «Mitigated» e ele cai logo acima de **Resolvido**, depois de **Confirmado**, contando como confirmado. Para uma etapa de triagem antes que alguém tenha confirmado o incidente, arraste-o para cima de **Confirmado**.
 
+> [!NOTE]
+> No OneUptime Cloud, adicionar ou alterar estados e severidades de incidentes requer o plano **Growth** ou superior. Qualquer plano pode lê-los, usá-los e excluir os que você adicionou.
+
 ## A ordem é uma restrição real, não uma preferência de exibição
 
 A ordem é aplicada quando uma mudança de estado é gravada, não só quando a lista é desenhada. Uma mesma regra vale para toda mudança de estado de um incidente, de um alerta, de um episódio de incidentes ou de alertas e de um evento de manutenção, quem quer que a faça — o painel, o Slack, o Microsoft Teams, a API, o Terraform, um workflow ou o próprio OneUptime — e seja ela enviada como uma linha da linha do tempo de estados do registro ou como uma atualização do estado atual dele:
@@ -174,7 +177,7 @@ A posição importa onde quer que o OneUptime compare severidades: um episódio 
 
 Duas diferenças em relação aos estados:
 
-- **Não há proteção contra exclusão.** Qualquer severidade pode ser excluída, incluindo as três iniciais.
+- **Nenhuma é embutida.** Qualquer severidade pode ser excluída, incluindo as três iniciais, quando nenhum incidente e nenhum episódio a tem mais: veja [Arquivar um estado ou uma severidade](#arquivar-um-estado-ou-uma-severidade).
 - **Não há indicadores a herdar, nem «Conta como».** Uma severidade nova se comporta exatamente como as iniciais — é um rótulo com uma cor e uma posição.
 
 Onde a severidade faz mais do que descrever: em **Incidentes → Regras → Regras de plantão**, o campo **Severidades dos incidentes** de uma regra é um critério de correspondência. Listar **Incidente crítico** ali é como se expressa «acionar a equipe de banco de dados para tudo o que for crítico» — a política de plantão fica na regra, não na severidade.
@@ -214,7 +217,7 @@ Cada uma dessas formas grava uma linha na linha do tempo. Uma mudança de estado
 
 Um incidente está confirmado a partir do momento em que passa para o seu estado confirmado, para qualquer estado posterior — um estado **Mitigated** ou **Investigating** que você colocou abaixo de **Confirmado** — ou para um estado resolvido, qualquer que seja a das cinco formas acima que o mova. A coluna **Conta como** da página de configurações de estados mostra quais são esses estados. Depois de confirmado:
 
-- **Confirmar não é mais oferecido.** Nem no cabeçalho do incidente, nem no aplicativo móvel (o botão e o gesto de deslizar), nem no Slack ou no Microsoft Teams, nem pelo `acknowledge_incident` do servidor MCP do OneUptime. Confirmá-lo mesmo assim — a partir de um acionamento de plantão, do Slack ou do Teams — é recusado com «Incident is already acknowledged.» (ou «Incident is already resolved.»), em vez de fazê-lo voltar na lista.
+- **Confirmar não é mais oferecido.** Nem no cabeçalho do incidente, nem no aplicativo móvel (o botão e o gesto de deslizar), nem no Slack ou no Microsoft Teams, nem pelo `acknowledge_incident` do servidor MCP do OneUptime. Confirmá-lo mesmo assim — a partir de um acionamento de plantão, do Slack ou do Teams — não o faz voltar na lista: a resposta diz quem foi mais rápido e quando, como «Incident INC-2 was already acknowledged by Simon Lee at 6:07 PM.»
 - **O plantão para de acionar por ele.** Um respondedor que confirma seu acionamento depois que um colega confirmou o incidente, ou o fez avançar, tem seu acionamento confirmado e o incidente fica onde está.
 - **O SLA é marcado como respondido**, no primeiro movimento desse tipo; avançar depois por estados posteriores mantém esse horário.
 - **O tempo até a confirmação corre até esse primeiro movimento** — o bloco de estatística da **Visão geral** do incidente, a métrica **Time to Acknowledge**, uma medição que termina quando **O incidente é confirmado**, e o MTTA nos resumos do Slack e do Microsoft Teams. Um incidente movido direto de **Identificado** para **Investigating** foi confirmado naquele momento; um resolvido logo de cara foi confirmado quando foi resolvido.

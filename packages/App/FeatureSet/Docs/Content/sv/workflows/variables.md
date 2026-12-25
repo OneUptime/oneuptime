@@ -221,7 +221,7 @@ En referens inom en nyckels citattecken är också text. Behöver du bygga en st
 
 ## Loopa över arrayer
 
-I ett textfält kan du upprepa en textbit för varje element i en lista med `{{#each path}}…{{/each}}`. Inne i blocket läser `{{property}}` från det aktuella elementet, `{{@index}}` är dess position från 0 och `{{this}}` är själva elementet i listor med enkla värden. Namn inne i ett `{{#each}}`-block trimmas, så extra mellanslag gör ingen skada där — till skillnad från överallt annars.
+I ett textfält kan du upprepa en textbit för varje element i en lista med `{{#each path}}…{{/each}}`. Inne i blocket läser `{{property}}` från det aktuella elementet, `{{@index}}` är dess position från 0 och `{{this}}` är själva elementet i listor med enkla värden. Extra mellanslag inom klammerparenteserna gör ingen skada där, precis som överallt annars.
 
 Till exempel visar den här **Meddelandetext** varje larm som en webhook skickade:
 
@@ -279,7 +279,7 @@ Skicka `PUT /api/workflow-variable/<variable-id>` med en `ApiKey`-header och —
 
 En platt body utan `data`-omslaget avvisas med en 400. Skicka bara de fält du faktiskt vill ändra; `name` och `description` kan lämnas utanför payloaden.
 
-API-nyckeln måste ha **Edit Workflow Variables**. Ingen läsbehörighet krävs — uppdateringen läser inte tillbaka raden.
+API-nyckeln måste ha **Edit Workflow Variables**, **Read Workflow Variables** och en behörighet att läsa arbetsflöden, till exempel **Read Workflow**, eftersom en variabel läses genom sitt arbetsflöde. Utan dem avvisas uppdateringen.
 
 Två saker att se upp med:
 
@@ -293,7 +293,7 @@ Två saker att se upp med:
 - **En referens som inte kan lösas upp lämnas som den är och blir inte tom.** Att hänvisa till något som inte finns är inget fel, och det ger dig inte heller en tom sträng: klammerparenteserna skickas vidare som de är, så `{{local.components.api-get-1.returnValues.body}}` med ett felstavat steg-ID hamnar ordagrant i ditt Slack-meddelande, din URL eller din förfrågans body, och körningen rapporterar ändå **Utförd**. Körningens flik **Steg** visar en varning på steget som nämner varje referens som slank igenom och markerar inställningen den stod i med **Did not resolve**; körningens logg har samma varningsrad. Undantaget är ett id som en datakomponent läser eller skriver, som `_id` i dess **Fråga**: där stannar steget innan det läser eller skriver något, aktiverar sin utgång **Fel** och säger vilken referens som inte löstes upp och vad du ska kontrollera.
 - **Ett fält utan innehåll kommer fram tomt.** Alla poster har inte alla fält. Ett larm som ingen monitor har utlöst, till exempel från ett SLO eller skapat för hand, har ingen monitor, så `{{local.components.alert-on-create-1.returnValues.model.monitor.name}}` har inget att ge: i ett meddelande står det ingenting, och ensamt i JSON är det `null`. Detsamma gäller en beskrivning som ingen har skrivit, ett anpassat fält som posten inte har, en **Find One** som inte hittade någon post, en lista utan det objektet och ett fält som blocket inte skickar vidare, vilket också sätter en varning på steget om vad som ska läggas till i **Fält att skicka vidare**. En URL och ett block som läser eller skriver poster är undantagen, eftersom något tomt skulle ändra vad blocket verkar på: där står referensen kvar, och ett id stoppar blocket. För att ta en annan väg kontrollerar du värdet med **är tom** i en **Om / Annars**. För att nämna SLO:t bakom ett larm skickar du vidare dess namn och använder `{{#each local.components.alert-on-create-1.returnValues.model.serviceLevelObjectives}}{{name}}{{/each}}`.
 - **Problempanelen kan inte kontrollera variabelnamn.** Den flaggar komponentreferenser som den inte kan matcha — ett okänt steg-ID, ett okänt returvärde, en ogiltig rot — innan du sparar. Den kan inte se om en variabel finns. Ett blocks inställningar kan det: en referens till en saknad variabel visas där som en orange bricka. Annars fångas en variabel som bytt namn bara av körningens logg.
-- **Mellanslag inom klammerparenteserna trimmas inte.** `{{ local.variables.NAME }}` är en annan uppslagning än `{{local.variables.NAME}}` och löses aldrig upp. Det enda undantaget är inne i ett `{{#each}}`-block, där namn trimmas.
+- **Mellanslag inom klammerparenteserna gör ingen skada.** `{{ local.variables.NAME }}` och `{{local.variables.NAME}}` hittar samma variabel.
 
 ## Nästa steg
 

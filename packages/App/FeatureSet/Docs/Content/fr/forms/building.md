@@ -136,7 +136,7 @@ Un champ personnalisé qui copie sa valeur d'un champ personnalisé de moniteur 
 
 ### Personne qui soumet
 
-**Votre nom** et **Votre e-mail** demandent qui soumet. Ils sont conservés avec la soumission et nommés sur la note privée, pour que votre équipe puisse faire un suivi, et ne sont jamais affichés sur l'incident ou l'événement lui-même. OneUptime n'écrit jamais d'e-mail à la personne qui soumet. Omettez-les, ou rendez-les facultatifs, pour accepter des soumissions anonymes.
+**Votre nom** et **Votre e-mail** demandent qui soumet. Ils sont conservés avec la soumission et nommés sur la note privée, pour que votre équipe puisse faire un suivi, et ne sont jamais affichés sur l'incident ou l'événement lui-même. Quand **Suivis** est activé, comme sur tout nouveau formulaire, la personne qui soumet reçoit par e-mail un lien privé vers sa demande, chaque réponse et chaque changement de son état : voir [Suivre une soumission](/docs/forms/follow-ups). Quand il est désactivé, OneUptime ne lui écrit jamais. Omettez les deux questions, ou rendez-les facultatives, pour accepter des soumissions anonymes.
 
 L'e-mail doit être une seule adresse ordinaire, comme `ada@example.com` — pas un nom avec l'adresse entre chevrons, ni une liste d'adresses. Le nom et l'e-mail font chacun jusqu'à 100 caractères.
 
@@ -233,7 +233,7 @@ Le formulaire ne peut pas être enregistré tant qu'une question présente l'un 
 
 La page publique montre le logo du formulaire — le logo de OneUptime tant que vous n'avez pas téléversé le vôtre —, puis le nom et la description du formulaire, ses modèles s'il en a, les questions qu'il pose — comme le modèle choisi les pose, ou celles qu'il ne masque pas quand aucun modèle n'est choisi — et **Soumettre**, et l'onglet du navigateur montre le nom du formulaire et son favicon. Elle est dans la langue de la personne qui soumet quand OneUptime l'a — la langue qu'elle a choisie en dernier dans OneUptime sur ce navigateur, ou sinon celle que son navigateur demande — et en anglais sinon. Vos questions, options et textes d'aide sont affichés tels que vous les avez écrits.
 
-Après la soumission, la page dit "Merci — votre réponse a été envoyée." et donne le numéro de ce qui a été créé — "Votre numéro de référence est INC-42." —, suivi du message de remerciement du formulaire, si vous en avez écrit un sur la page **Partager**. **Envoyer une autre réponse** ouvre un formulaire vide. La personne qui soumet ne reçoit aucun e-mail et n'a aucun moyen de revenir à l'incident ou à l'événement.
+Après la soumission, la page dit "Merci — votre réponse a été envoyée." et donne le numéro de ce qui a été créé — "Votre numéro de référence est INC-42." —, suivi du message de remerciement du formulaire, si vous en avez écrit un sur la page **Partager**. **Envoyer une autre réponse** ouvre un formulaire vide. Quand **Suivis** est activé, la page propose aussi **Ouvrir votre demande**, le lien privé que la personne qui soumet reçoit également par e-mail. Quand il est désactivé, elle ne reçoit aucun e-mail et n'a aucun moyen de revenir à l'incident ou à l'événement.
 
 ## Limites de taille
 

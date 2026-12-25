@@ -71,7 +71,7 @@ Seleziona le regole nella tabella, apri il menu delle azioni di gruppo e scegli 
 - **La regola viene applicata come alla creazione**, comprese le etichette e i proprietari ereditati dai monitor, dagli host e dai servizi di un incidente. Se la risorsa ha un feed delle attività, il feed registra quale regola l'ha cambiata.
 - **Le regole disabilitate non vengono eseguite.** Abilita prima la regola.
 - **Le regole dei monitor delle pagine di stato** aggiungono i monitor a cui corrispondono e tolgono quelli che avevano aggiunto e a cui non corrispondono più. I monitor aggiunti a mano alla pagina non vengono mai toccati.
-- **Una singola esecuzione copre fino a 100.000 risorse.** In un progetto più grande l'esecuzione si ferma e lo dice; esegui di nuovo la regola per continuare.
+- **Una singola esecuzione copre fino a 100.000 risorse.** In un progetto più grande l'esecuzione si ferma lì e lo dice: scegli **Continua** nella finestra di dialogo per proseguire con il resto. Le regole eseguite dal menu delle azioni di gruppo percorrono tutto il progetto.
 
 ## Passaggi successivi
 

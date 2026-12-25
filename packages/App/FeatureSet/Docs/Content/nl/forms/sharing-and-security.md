@@ -265,7 +265,7 @@ Dat is zo bedoeld: incidenten uit een formulier worden verborgen gemeld, en onde
 :::
 
 :::details Niemand werd opgeroepen
-Het incident van een formulier voert het bereikbaarheidsbeleid uit dat de instellingen en het sjabloon noemen, en wat je bereikbaarheidsregels toevoegen, zoals bij elk ander incident; de waarschuwing van een formulier voert het beleid uit dat de instellingen noemen, en wat je bereikbaarheidsregels voor waarschuwingen toevoegen. Zonder een van die wordt niemand opgeroepen. Een waarschuwing die in een latere status begint, zoals **Bevestigd**, roept bewust niemand op. Voeg een bereikbaarheidsbeleid toe op de pagina **Bij verzenden** van het formulier, of schrijf een bereikbaarheidsregel die bij zijn incidenten of waarschuwingen past — op een label dat het formulier altijd toevoegt, bijvoorbeeld.
+Het incident van een formulier voert het bereikbaarheidsbeleid uit dat de instellingen noemen, of dat van het sjabloon als ze er geen noemen, en wat je bereikbaarheidsregels toevoegen, zoals bij elk ander incident; de waarschuwing van een formulier voert het beleid uit dat de instellingen noemen, en wat je bereikbaarheidsregels voor waarschuwingen toevoegen. Zonder een van die wordt niemand opgeroepen. Een waarschuwing die in een latere status begint, zoals **Bevestigd**, roept bewust niemand op. Voeg een bereikbaarheidsbeleid toe op de pagina **Bij verzenden** van het formulier, of schrijf een bereikbaarheidsregel die bij zijn incidenten of waarschuwingen past — op een label dat het formulier altijd toevoegt, bijvoorbeeld.
 :::
 
 ## Volgende stappen

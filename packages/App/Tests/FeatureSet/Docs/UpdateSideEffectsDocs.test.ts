@@ -84,7 +84,9 @@ describe("notify flags written after creation", () => {
       "no project role can change it through the API afterwards",
     );
     expect(page).toContain("but that only stores the new value");
-    expect(page).toContain("sends nothing again");
+    expect(page).toContain(
+      "a step that writes the field is refused, even one that copies the whole incident and writes it back unchanged",
+    );
     expect(page).toContain(
       "turning it on later does not send the 'created' notification the incident was declared without",
     );

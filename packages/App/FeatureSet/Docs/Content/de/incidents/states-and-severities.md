@@ -135,6 +135,9 @@ Die drei Flags können Sie in diesem Formular nicht setzen – sie gehören zu d
 > [!TIP]
 > Eine verbreitete Form ist ein Schritt zur Eindämmung zwischen dem bestätigten und dem behobenen Status – legen Sie „Mitigated“ an, und er landet direkt über **Behoben**, nach **Bestätigt**, und zählt als bestätigt. Für einen Schritt zur Sichtung, bevor jemand den Vorfall bestätigt hat, ziehen Sie ihn über **Bestätigt**.
 
+> [!NOTE]
+> In OneUptime Cloud braucht das Hinzufügen oder Ändern von Vorfallstatus und Schweregraden den Plan **Growth** oder höher. Jeder Plan kann sie lesen, verwenden und hinzugefügte löschen.
+
 ## Die Reihenfolge ist eine echte Einschränkung, keine Anzeigevorliebe
 
 Die Reihenfolge wird durchgesetzt, wenn ein Statuswechsel geschrieben wird, nicht nur beim Zeichnen der Liste. Für jeden Statuswechsel eines Vorfalls, einer Warnung, einer Vorfall- oder Warnungsepisode und eines Wartungsereignisses gilt dieselbe Regel, gleich, wer oder was ihn vornimmt – das Dashboard, Slack, Microsoft Teams, die API, Terraform, ein Workflow oder OneUptime selbst – und ob er als Zeile der Statuszeitachse des Datensatzes oder als Aktualisierung seines aktuellen Status gesendet wird:
@@ -174,7 +177,7 @@ Der Rang zählt überall, wo OneUptime Schweregrade vergleicht: Eine Episode üb
 
 Zwei Unterschiede zu Status:
 
-- **Es gibt keinen Löschschutz.** Jeder Schweregrad kann gelöscht werden, auch die drei vorangelegten.
+- **Keiner ist eingebaut.** Jeder Schweregrad kann gelöscht werden, auch die drei vorangelegten, sobald kein Vorfall und keine Episode ihn mehr hat: siehe [Einen Status oder Schweregrad archivieren](#einen-status-oder-schweregrad-archivieren).
 - **Keine Flags zum Erben und kein „Zählt als“.** Ein neuer Schweregrad verhält sich genau wie die vorangelegten – eine Beschriftung mit Farbe und Rang.
 
 Wo der Schweregrad mehr tut als beschreiben: Unter **Vorfälle → Regeln → Bereitschaftsregeln** ist das Feld **Vorfallsschweregrade** einer Regel ein Kriterium. **Kritischer Vorfall** dort aufzuführen ist die Art, „bei allem Kritischen das Datenbankteam alarmieren“ auszudrücken – die Bereitschaftsrichtlinie liegt an der Regel, nicht am Schweregrad.
@@ -214,7 +217,7 @@ Jeder dieser Wege schreibt eine Zeitachsenzeile. Ein Statuswechsel tut außerdem
 
 Ein Vorfall ist bestätigt ab dem Moment, in dem er in Ihren bestätigten Status wechselt, in einen Status danach – einen Status **Mitigated** oder **Investigating**, den Sie unter **Bestätigt** platziert haben – oder in einen behobenen Status, gleich auf welchem der fünf Wege oben er bewegt wird. Die Spalte **Zählt als** auf der Statuseinstellungsseite zeigt, welche Status das sind. Ist er bestätigt:
 
-- **Bestätigen wird nicht mehr angeboten.** Nicht in der Kopfzeile des Vorfalls, nicht in der mobilen App (ihre Schaltfläche und ihre Wischgeste), nicht in Slack oder Microsoft Teams und nicht über `acknowledge_incident` des OneUptime-MCP-Servers. Ihn trotzdem zu bestätigen – von einer Bereitschaftsalarmierung, aus Slack oder Teams – wird mit „Incident is already acknowledged.“ (oder „Incident is already resolved.“) abgelehnt, statt ihn in seiner Liste nach oben zurückzusetzen.
+- **Bestätigen wird nicht mehr angeboten.** Nicht in der Kopfzeile des Vorfalls, nicht in der mobilen App (ihre Schaltfläche und ihre Wischgeste), nicht in Slack oder Microsoft Teams und nicht über `acknowledge_incident` des OneUptime-MCP-Servers. Ihn trotzdem zu bestätigen – von einer Bereitschaftsalarmierung, aus Slack oder Teams – setzt ihn nicht in seiner Liste nach oben zurück: Die Antwort sagt, wer schneller war und wann, etwa „Incident INC-2 was already acknowledged by Simon Lee at 6:07 PM.“
 - **Die Bereitschaft alarmiert für ihn nicht mehr.** Ein Responder, der seine Alarmierung bestätigt, nachdem ein Kollege den Vorfall bestätigt oder weiterbewegt hat, bekommt seine Alarmierung bestätigt, und der Vorfall bleibt, wo er ist.
 - **Das SLA gilt als beantwortet**, beim ersten solchen Wechsel; spätere Status behalten diese Zeit.
 - **Die Zeit bis zur Bestätigung läuft bis zu diesem ersten Wechsel** – die Kennzahlenkachel der **Übersicht** des Vorfalls, die Metrik **Time to Acknowledge**, eine Messung, die bei **Der Vorfall wird bestätigt** endet, und die MTTA in Slack- und Microsoft-Teams-Zusammenfassungen. Ein Vorfall, der direkt von **Identifiziert** zu **Investigating** wechselt, wurde dann bestätigt; einer, der sofort behoben wird, wurde beim Beheben bestätigt.

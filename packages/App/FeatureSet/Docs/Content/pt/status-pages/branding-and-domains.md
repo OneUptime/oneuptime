@@ -1,12 +1,12 @@
 # Marca e domínios da página de status
 
-Sua página de status é a única tela do OneUptime que seus clientes olham, então ela deve ter a sua cara e ficar no seu próprio domínio, como `status.yourcompany.com`. Esta página percorre a página **Marca** cartão por cartão e depois coloca a página de status no seu domínio: adicione o domínio, adicione os registros DNS dele, e o certificado SSL gratuito vem sozinho.
+Sua página de status é a única tela do OneUptime que seus clientes olham, então ela deve ter a sua cara e ficar no seu próprio domínio, como `status.yourcompany.com`. Esta página percorre a página **Aparência** cartão por cartão e depois coloca a página de status no seu domínio: adicione o domínio, adicione os registros DNS dele, e o certificado SSL gratuito vem sozinho.
 
 > [!TIP]
 > Novo por aqui? Siga primeiro o guia: [Publicar uma página de status](/docs/guides/status-page).
 
 :::cards
-- [A página Marca](#a-página-marca): Logotipo, tema, título, favicon, links, rodapé, cores e idiomas.
+- [A página Aparência](#a-página-aparência): Logotipo, tema, título, favicon, links, rodapé, cores e idiomas.
 - [HTML, CSS e JavaScript personalizados](#html-css-e-javascript-personalizados): Tudo o que os controles embutidos não cobrem.
 - [Domínios personalizados](#domínios-personalizados): Seu próprio nome de host, com um certificado gratuito.
 - [A coluna Status](#ler-a-coluna-status-do-domínio): Em que ponto cada domínio está no caminho para o HTTPS.
@@ -14,21 +14,21 @@ Sua página de status é a única tela do OneUptime que seus clientes olham, ent
 
 ## Onde fica cada controle de marca
 
-Abra uma página de status: a seção **Marca** do menu lateral dela tem três itens:
+Abra uma página de status: a seção **Marca** do menu lateral dela tem duas páginas, a primeira com duas abas:
 
 | Página | O que você define ali |
 | ---- | ------------------ |
-| **Marca** | Logotipo e imagem de capa, o tema (claro, escuro ou conforme o dispositivo de cada visitante), links do cabeçalho, o texto de introdução, a linha de direitos autorais e os links do rodapé. Recolhidos em **Mais configurações**: o título da página e a descrição para buscadores, o favicon, as cores do gráfico de histórico, os idiomas e a indexação em mecanismos de pesquisa. |
+| **Aparência** (na aba **Marca visual**) | Logotipo e imagem de capa, o tema (claro, escuro ou conforme o dispositivo de cada visitante), links do cabeçalho, o texto de introdução, a linha de direitos autorais e os links do rodapé. Recolhidos em **Mais configurações**: o título da página e a descrição para buscadores, o favicon, as cores do gráfico de histórico, os idiomas e a indexação em mecanismos de pesquisa. |
+| **Aparência** (na aba **HTML, CSS e JavaScript**) | HTML do cabeçalho, HTML do rodapé, CSS personalizado, JavaScript personalizado. |
 | **Domínios personalizados** | Seu próprio domínio, o registro DNS dele e o certificado SSL gratuito dele. |
-| **HTML, CSS e JavaScript** | HTML do cabeçalho, HTML do rodapé, CSS personalizado, JavaScript personalizado. |
 
 Três coisas que parecem marca ficam, em vez disso, em **Páginas de status → sua página → Avançado → Configurações** (`{id}/settings`), porque decidem o que a página mostra, e não a aparência dela: a porcentagem geral de tempo de atividade, quais status de monitor contam contra o tempo de atividade e a linha "Powered by OneUptime". As duas primeiras são linhas do cartão **O que sua página de status mostra** dessa tela, e a linha tem um cartão próprio, logo abaixo, recolhido em **Mais configurações**.
 
-A marca ficava dividida entre telas separadas de **Marca essencial**, **Cabeçalho**, **Rodapé**, **Página de visão geral** e **Idiomas**. Os endereços antigos delas (`{id}/header-style`, `{id}/footer-style`, `{id}/overview-page-branding` e `{id}/languages`) agora abrem a página **Marca**, então favoritos e links antigos continuam funcionando.
+A marca ficava dividida entre telas separadas de **Marca essencial**, **Cabeçalho**, **Rodapé**, **Página de visão geral** e **Idiomas**. Os endereços antigos delas (`{id}/header-style`, `{id}/footer-style`, `{id}/overview-page-branding` e `{id}/languages`) agora abrem a página **Aparência**, então favoritos e links antigos continuam funcionando.
 
-## A página Marca
+## A página Aparência
 
-**Páginas de status → sua página → Marca → Marca** (`{id}/branding`). Cada cartão salva por conta própria. Depois do logotipo e do tema, os cartões seguem a sua página de status de cima para baixo: os links do cabeçalho, o texto de introdução no topo da visão geral e, depois, o rodapé. O que pouca gente muda fica recolhido em **Mais configurações**, no final: o título e a descrição para buscadores, o favicon, as cores do gráfico de histórico, os idiomas e a indexação em mecanismos de pesquisa.
+**Páginas de status → sua página → Marca → Aparência** (na aba **Marca visual**, `{id}/branding`). Cada cartão salva por conta própria. Depois do logotipo e do tema, os cartões seguem a sua página de status de cima para baixo: os links do cabeçalho, o texto de introdução no topo da visão geral e, depois, o rodapé. O que pouca gente muda fica recolhido em **Mais configurações**, no final: o título e a descrição para buscadores, o favicon, as cores do gráfico de histórico, os idiomas e a indexação em mecanismos de pesquisa.
 
 ### Logotipo e imagem de capa
 
@@ -145,7 +145,7 @@ Antes eram dois cartões próprios, **Porcentagem geral de tempo de atividade** 
 
 ## HTML, CSS e JavaScript personalizados
 
-**Páginas de status → sua página → Marca → HTML, CSS e JavaScript** (`{id}/custom-code`) tem quatro cartões, cada um editado por conta própria e armazenado em uma coluna da página de status:
+**Páginas de status → sua página → Marca → Aparência** (na aba **HTML, CSS e JavaScript**, `{id}/custom-code`) tem quatro cartões, cada um editado por conta própria e armazenado em uma coluna da página de status:
 
 | Cartão | Coluna | O que contém |
 | ---- | ------ | ------------- |
@@ -159,7 +159,7 @@ Antes eram dois cartões próprios, **Porcentagem geral de tempo de atividade** 
 
 No OneUptime Cloud, adicionar ou alterar qualquer um deles exige o plano **Growth**. Esvaziar um deles funciona em qualquer plano, então o código personalizado que um período de teste adicionou sempre pode ser removido.
 
-**Não há seletor de cor da marca.** Além do **Tema**, que deixa a página clara ou escura, os únicos controles de cor embutidos, em qualquer lugar, são **Cor Padrão da Barra** e as regras de cor das barras do gráfico de histórico, em **Mais configurações** na página **Marca**. Fontes, cores de fundo, cores de destaque e ajustes de layout passam todos pelo **CSS Personalizado**. Se você estava procurando um campo de "cor da marca", esta é a resposta: ele não existe, e esta caixa é a forma de fazer isso.
+**Não há seletor de cor da marca.** Além do **Tema**, que deixa a página clara ou escura, os únicos controles de cor embutidos, em qualquer lugar, são **Cor Padrão da Barra** e as regras de cor das barras do gráfico de histórico, em **Mais configurações** na página **Aparência**. Fontes, cores de fundo, cores de destaque e ajustes de layout passam todos pelo **CSS Personalizado**. Se você estava procurando um campo de "cor da marca", esta é a resposta: ele não existe, e esta caixa é a forma de fazer isso.
 
 **Código personalizado no tema escuro.** O seu CSS e o seu HTML personalizados valem nos dois temas. Enquanto a página está escura, o elemento `<html>` dela tem a classe `dark`, então uma regra CSS que começa com `html.dark` estiliza só o tema escuro: `html.dark .my-banner { background: #1e293b; }`. Uma regra sem isso vale nos dois, então uma cor de fundo ou de texto que você define para a página clara continua também na escura: confira o seu CSS personalizado nos dois temas. Se a página tem CSS personalizado ou HTML personalizado no cabeçalho ou no rodapé, o cartão **Tema** avisa isso abaixo das opções.
 

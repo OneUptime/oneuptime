@@ -142,7 +142,7 @@ flowchart TB
 從警示移入你的已確認狀態或其後的任何狀態（包括已解決狀態）的那一刻起，它就算作已確認。此後：
 
 - **待命不再為它呼叫。** 它的待命策略不會呼叫下一級。
-- **不再提供確認**，無論是在頁首中，還是在 Slack 和 Microsoft Teams 中；在那裡再次確認會被拒絕，並提示「Alert is already acknowledged.」或「Alert is already resolved.」。此後才回應呼叫的人，其呼叫會被確認，而警示保持原樣。
+- **不再提供確認**，無論是在頁首中，還是在 Slack 和 Microsoft Teams 中；在那裡按得太晚的按鈕會說明誰更早、在什麼時候，例如「Alert ALT-7 was already acknowledged by Simon Lee at 6:07 PM.」此後才回應呼叫的人，其呼叫會被確認，而警示保持原樣。
 - **確認用時就此確定**，從第一次這樣的移動算起：即 **概覽** 的第一個區塊，以及一個在 **警示被確認時** 結束的測量。
 
 ## 解決會做什麼

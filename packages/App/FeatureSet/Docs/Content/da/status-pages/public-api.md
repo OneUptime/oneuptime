@@ -66,7 +66,7 @@ Endpointene følger sidens egne indstillinger i kortet **Hvad din statusside vis
 
 - En liste, der er slået fra, afviser sit endpoint, for eksempel med `Incidents are not enabled on this status page.`
 - Hver liste rækker så langt tilbage som sin indstilling **Vis de seneste … dage** (som standard 14). Hændelseslisten omfatter desuden alle hændelser, der endnu ikke er løst, og listen over planlagt vedligeholdelse alle begivenheder, der endnu ikke er begyndt eller er i gang.
-- Ved sit ID returneres en hændelse, episode, begivenhed eller meddelelse, uanset hvor gammel den er, så et link til en ældre bliver ved med at virke. En, som siden slet ikke viser, for eksempel en hændelse på en monitor, der ikke er på siden, kommer tilbage som en tom liste, og en episode som `404`.
+- Ved sit ID returneres en hændelse, episode, begivenhed eller meddelelse, uanset hvor gammel den er, så et link til en ældre bliver ved med at virke. En, som siden slet ikke viser, for eksempel en hændelse på en monitor, der ikke er på siden, kommer tilbage som en tom liste, og det gør en episode, der er privat eller skjult på statussider, også. En episode, hvis hændelser slet ikke er på siden, besvares med `404`.
 
 **Hvilke hændelser en side returnerer.** Hændelses-endpointet returnerer hændelserne på sidens monitorer, minus dem, der er begrænset til andre statussider, og minus alle hændelser, der ikke er begrænset til denne side, hvis siden kun viser hændelser, der er begrænset til den (se [Én statusside pr. målgruppe](/docs/status-pages/one-status-page-per-audience)). Hvilke sider en hændelse er begrænset til, er aldrig en del af svaret.
 
@@ -410,7 +410,7 @@ En fejl svarer med en statuskode og JSON-indhold, der fortæller hvorfor:
 | `400` | Requesten beder om noget, siden ikke viser, for eksempel en liste, der er slået fra, eller oppetidsintervallet er længere end 90 dage eller slutter, før det begynder. |
 | `401` | Siden er privat, og requesten har hverken en logget-ind-session eller adgangskoden til den. Et velformet ID, som ingen statusside har, besvares også med `401`. |
 | `403` | Sidens IP-tilladelsesliste indeholder ikke kalderens adresse. |
-| `404` | ID'et er ikke velformet, intet verificeret brugerdefineret domæne passer, eller siden er arkiveret. En episode, siden ikke viser, besvares også med `404`. |
+| `404` | ID'et er ikke velformet, intet verificeret brugerdefineret domæne passer, eller siden er arkiveret. En episode, hvis hændelser slet ikke er på siden, besvares også med `404`. |
 
 ## Andre måder at læse en statusside på
 

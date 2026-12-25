@@ -265,7 +265,7 @@ Det er med vilje: hændelser fra en formular oprettes skjulte, og vedligeholdels
 :::
 
 :::details Ingen blev tilkaldt
-En formulars hændelse kører de vagtpolitikker, dens indstillinger og dens skabelon nævner, og hvad dine vagtregler tilføjer, som enhver anden hændelse; en formulars advarsel de politikker, dens indstillinger nævner, og hvad dine vagtregler for advarsler tilføjer. Uden nogen af dem tilkaldes ingen. En advarsel, der starter i en senere tilstand, som **Bekræftet**, tilkalder med vilje ingen. Tilføj en vagtpolitik på formularens side **Ved indsendelse**, eller skriv en vagtregel, der matcher dens hændelser eller advarsler — på en etiket, formularen altid tilføjer, for eksempel.
+En formulars hændelse kører de vagtpolitikker, dens indstillinger nævner, eller dens skabelons, når de ingen nævner, og hvad dine vagtregler tilføjer, som enhver anden hændelse; en formulars advarsel de politikker, dens indstillinger nævner, og hvad dine vagtregler for advarsler tilføjer. Uden nogen af dem tilkaldes ingen. En advarsel, der starter i en senere tilstand, som **Bekræftet**, tilkalder med vilje ingen. Tilføj en vagtpolitik på formularens side **Ved indsendelse**, eller skriv en vagtregel, der matcher dens hændelser eller advarsler — på en etiket, formularen altid tilføjer, for eksempel.
 :::
 
 ## Næste trin

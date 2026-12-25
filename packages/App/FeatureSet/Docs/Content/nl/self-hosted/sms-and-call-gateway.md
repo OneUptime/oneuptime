@@ -81,6 +81,7 @@ Elke sms en elke oproep is één `POST`-verzoek met een JSON-body en deze header
 | `project` | Het `id` en de `name` van het project, of `null` als geen project het verstuurde. |
 | `actions` | Bij een dienstmelding de links die erop reageren. Anders `null`. |
 | `inLanguage` | Bij een oproep aan iemand die OneUptime in een andere taal dan het Engels gebruikt: `language`, de code van die taal, en `message`, wat de oproep in die taal zegt. Anders `null`, en bij elke sms, die al in de taal van de persoon is. Zie [Oproepen in andere talen](#oproepen-in-andere-talen). |
+| `statusCallbackUrl` | Waar uw gateway meldt wat er van het bericht is geworden, zolang **Status-callback** aanstaat. Anders weggelaten. Zie [Aflevering en nieuwe pogingen](#aflevering-en-nieuwe-pogingen). |
 
 Een oproep wordt beschreven, niet als script uitgeschreven: `message` is wat hij zegt, zonder het "druk op 1 om te bevestigen" van Twilio. Bied de acties op uw eigen manier aan, bijvoorbeeld via toetsaanslagen, en roep de bijbehorende link aan.
 
@@ -133,7 +134,7 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
 
 Een verzoek telt als afgeleverd wanneer uw gateway binnen 10 seconden antwoordt met een 2xx-status. Een verzoek waarop hij niet antwoordde, of waarop hij antwoordde met 408, 429 of een 5xx-status, wordt opnieuw verstuurd na 1 seconde en na nog eens 4 seconden: drie pogingen in totaal. Bij elke andere 4xx-status wordt het niet opnieuw verstuurd.
 
-In het sms- of oproeplogboek, en bij een dienstmelding in het bereikbaarheidslogboek van de persoon, staat `Sent to the SMS and call gateway (HTTP 200).` of waarom het bericht niet werd afgeleverd, nooit de URL. OneUptime komt niet te weten of het bericht de telefoon heeft bereikt, dus een sms staat als verstuurd zodra uw gateway hem accepteert, en het nummer waarvandaan hij vertrok blijft leeg.
+In het sms- of oproeplogboek, en bij een dienstmelding in het bereikbaarheidslogboek van de persoon, staat `Sent to the SMS and call gateway (HTTP 200).` of waarom het bericht niet werd afgeleverd, nooit de URL. Een sms staat als verstuurd zodra uw gateway hem accepteert, en het nummer waarvandaan hij vertrok blijft leeg. Wilt u dat OneUptime toont of hij de telefoon heeft bereikt, zet dan **Status-callback** aan onder **Meer velden** van de provider (`enableStatusCallback` in zijn JSON-configuratie). Een sms of oproep heeft dan `statusCallbackUrl`: zodra uw gateway meer weet, stuurt die daar een `POST`-verzoek heen met een JSON-body zoals `{"status": "delivered"}`, in `X-OneUptime-Signature` ondertekend met het ondertekeningsgeheim, zoals OneUptime zijn eigen verzoeken ondertekent. `status` is `delivered`, `undelivered` of `failed` voor een sms, en `completed`, `busy`, `no-answer`, `voicemail` of `failed` voor een oproep, en `statusMessage` kan zeggen waarom.
 
 ## Testverzoeken
 

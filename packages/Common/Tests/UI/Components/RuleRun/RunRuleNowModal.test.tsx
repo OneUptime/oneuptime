@@ -3,6 +3,7 @@ import RunRuleNowModal from "../../../../UI/Components/RuleRun/RunRuleNowModal";
 import ModelAPI from "../../../../UI/Utils/ModelAPI/ModelAPI";
 import RuleRunClient, {
   RunRuleData,
+  StoppedRuleRun,
 } from "../../../../UI/Utils/Rules/RuleRunClient";
 import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
 import "@testing-library/jest-dom";
@@ -21,7 +22,7 @@ import React from "react";
  * The notification question belongs before the run, so owner rules - and only
  * owner rules - ask it, defaulting to silent. While passes chain the modal says
  * how far it has got instead of spinning. Once the run answers, the same modal
- * becomes the report; a refusal stays on the confirmation with the reason, so
+ * becomes the report, which offers to go on with a run that stopped; a refusal stays on the confirmation with the reason, so
  * the user can fix the rule and try again.
  */
 
@@ -219,6 +220,78 @@ describe("RunRuleNowModal", () => {
 
     fireEvent.click(closeButton);
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers to go on with a run that stopped, from where it stopped", async () => {
+    const onClose: jest.Mock = jest.fn();
+    const stopped: StoppedRuleRun = { cursor: RULE_ID, passes: [] };
+    const runSpy: jest.SpyInstance = jest
+      .spyOn(RuleRunClient, "run")
+      .mockResolvedValueOnce({
+        isSuccess: true,
+        message: "The run stopped after evaluating 100000 monitors.",
+        result: { ...finishedResult(), isTruncated: true },
+        stopped: stopped,
+      })
+      .mockResolvedValueOnce({
+        isSuccess: false,
+        message: "The server did not answer.",
+        result: null,
+      })
+      .mockResolvedValueOnce({
+        isSuccess: true,
+        message: "Added labels to 12 monitors (24 labels attached).",
+        result: finishedResult(),
+      });
+
+    render(
+      <RunRuleNowModal
+        ruleType={RuleRunType.MonitorLabelRule}
+        ruleId={RULE_ID}
+        onClose={onClose}
+      />,
+    );
+
+    await act(async () => {
+      submit();
+    });
+
+    expect(screen.getByTestId("confirm-modal-description")).toHaveTextContent(
+      "The run stopped after evaluating 100000 monitors.",
+    );
+    expect(screen.getByTestId("modal-footer-submit-button")).toHaveTextContent(
+      "Continue",
+    );
+    expect(screen.getByTestId("modal-footer-close-button")).toHaveTextContent(
+      "Close",
+    );
+
+    // A part that failed is tried again from the same place.
+    await act(async () => {
+      submit();
+    });
+
+    expect(screen.getByText("The server did not answer.")).toBeInTheDocument();
+    expect(screen.getByTestId("modal-footer-submit-button")).toHaveTextContent(
+      "Continue",
+    );
+
+    await act(async () => {
+      submit();
+    });
+
+    expect(
+      runSpy.mock.calls.map((call: Array<unknown>): unknown => {
+        return (call[0] as RunRuleData).goOnFrom;
+      }),
+    ).toEqual([undefined, stopped, stopped]);
+    expect(screen.getByTestId("confirm-modal-description")).toHaveTextContent(
+      "Added labels to 12 monitors (24 labels attached).",
+    );
+
+    submit();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(runSpy).toHaveBeenCalledTimes(3);
   });
 
   it("keeps the confirmation open with the reason when the run is refused", async () => {

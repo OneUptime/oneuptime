@@ -265,7 +265,7 @@ Es así a propósito: los incidentes de un formulario se declaran ocultos, y los
 :::
 
 :::details No se avisó a nadie
-El incidente de un formulario ejecuta las políticas de guardia que nombran sus ajustes y su plantilla, y lo que añadan tus reglas de guardia, como cualquier otro incidente; la alerta de un formulario, las políticas que nombran sus ajustes y lo que añadan tus reglas de guardia de alertas. Sin ninguna de ellas, no se avisa a nadie. Una alerta que empieza en un estado posterior, como **Reconocido**, no avisa a nadie, a propósito. Añade una política de guardia en la página **Al enviar** del formulario, o escribe una regla de guardia que coincida con sus incidentes o sus alertas — por una etiqueta que el formulario siempre añade, por ejemplo.
+El incidente de un formulario ejecuta las políticas de guardia que nombran sus ajustes, o las de su plantilla cuando estos no nombran ninguna, y lo que añadan tus reglas de guardia, como cualquier otro incidente; la alerta de un formulario, las políticas que nombran sus ajustes y lo que añadan tus reglas de guardia de alertas. Sin ninguna de ellas, no se avisa a nadie. Una alerta que empieza en un estado posterior, como **Reconocido**, no avisa a nadie, a propósito. Añade una política de guardia en la página **Al enviar** del formulario, o escribe una regla de guardia que coincida con sus incidentes o sus alertas — por una etiqueta que el formulario siempre añade, por ejemplo.
 :::
 
 ## Próximos pasos

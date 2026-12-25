@@ -74,7 +74,7 @@ Open **User Settings** > **Workspace** > **Matrix**, click **Connect your Matrix
 
 ### Open the link from your Matrix direct messages
 
-OneUptime creates or reuses a direct-message room with you and sends a verification link. Open that link in the same browser within 15 minutes.
+OneUptime invites you to a direct-message room and sends a verification link there, each link in a new room. Open that link in the same browser within 15 minutes.
 :::
 
 Each verification link is single-use, bound to the browser session that requested it, and expires after 15 minutes. Nobody can link another person's Matrix account without controlling both the OneUptime session and the Matrix account.

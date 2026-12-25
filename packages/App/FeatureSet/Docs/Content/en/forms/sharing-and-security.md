@@ -265,7 +265,7 @@ That is by design: incidents from a form are declared hidden, and maintenance ev
 :::
 
 :::details Nobody was paged
-A form's incident executes the on-call policies its settings and its template name, and whatever your on-call rules add, like any other incident; a form's alert, the policies its settings name and whatever your alert on-call rules add. With none of them, nobody is paged. An alert that starts in a later state, such as **Acknowledged**, pages nobody by design. Add an on-call policy on the form's **On Submit** page, or write an on-call rule that matches its incidents or alerts — by a label the form always adds, for example.
+A form's incident executes the on-call policies its settings name, or its template's when they name none, and whatever your on-call rules add, like any other incident; a form's alert, the policies its settings name and whatever your alert on-call rules add. With none of them, nobody is paged. An alert that starts in a later state, such as **Acknowledged**, pages nobody by design. Add an on-call policy on the form's **On Submit** page, or write an on-call rule that matches its incidents or alerts — by a label the form always adds, for example.
 :::
 
 ## Next steps

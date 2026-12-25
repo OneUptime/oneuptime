@@ -142,7 +142,7 @@ Toppen tilbyr **Bekreft** og **Løs** så lenge varselet ikke er bekreftet ennå
 Et varsel er bekreftet fra det øyeblikket det flyttes til bekreftet-tilstanden din eller til en tilstand etter den, også en løst. Deretter:
 
 - **Vakten slutter å tilkalle for det.** Vaktpolicyene tilkaller ikke neste nivå.
-- **Bekreft tilbys ikke lenger**, verken i toppen eller i Slack og Microsoft Teams, der en ny bekreftelse avvises med "Alert is already acknowledged." eller "Alert is already resolved." Den som svarer på tilkallingen sin etter det, får tilkallingen bekreftet, og varselet blir der det er.
+- **Bekreft tilbys ikke lenger**, verken i toppen eller i Slack og Microsoft Teams, der en knapp som trykkes for sent, sier hvem som kom først, og når, for eksempel "Alert ALT-7 was already acknowledged by Simon Lee at 6:07 PM." Den som svarer på tilkallingen sin etter det, får tilkallingen bekreftet, og varselet blir der det er.
 - **Tiden til bekreftelse fastsettes** fra den første slike endringen: den første ruten i **Oversikt** og en måling som slutter når **Varselet blir bekreftet**.
 
 ## Hva løsning gjør

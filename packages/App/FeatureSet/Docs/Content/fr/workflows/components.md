@@ -109,7 +109,7 @@ Reliez **Succès** aux blocs qui utilisent la réponse, et **Erreur** à une sol
 
 ## Slack
 
-Publiez un message dans un canal Slack via un webhook entrant.
+Publiez un message dans un canal Slack via la connexion Slack de votre projet ou un webhook entrant.
 
 | Paramètre                      | Ce qu'il fait                                                                                                                                                                                                 |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -119,7 +119,7 @@ Publiez un message dans un canal Slack via un webhook entrant.
 | **Nouvelles tentatives** | Sous **Plus de champs**, facultatif. Nombre de nouvelles tentatives si la requête échoue avec une erreur transitoire (0 à 5). Par défaut : 0. |
 | **Délai avant nouvelle tentative (ms)** | Sous **Plus de champs**, facultatif. Délai initial en millisecondes avant la première nouvelle tentative (double à chaque tentative). Par défaut : 1000. |
 
-**Succès** se produit quand Slack a accepté le message et **Erreur** quand il l'a refusé, avec la raison donnée par Slack dans **Erreur**. Ces blocs publient via le webhook indiqué dans leurs paramètres, et non via la connexion Slack de votre projet.
+**Succès** se produit quand Slack a accepté le message et **Erreur** quand il l'a refusé, avec la raison donnée par Slack dans **Erreur**. Avec un **Canal Slack connecté**, le bloc publie via la connexion Slack de votre projet ; sinon, via le webhook indiqué dans ses paramètres.
 
 ## Microsoft Teams
 
@@ -725,7 +725,7 @@ Une requête est toujours limitée au projet dans lequel le flux de travail s'ex
 { "name": "Checkout API", "monitorType": "Website" }
 ```
 
-Une clé qui n'est pas une colonne est ignorée plutôt que rejetée — le journal de l'exécution nomme celles qu'il a écartées : regardez-y quand un champ n'arrive pas. **Champs à transmettre**, sur les composants Find et les déclencheurs, se choisit dans une liste ; son **Modifier en JSON** montre les mêmes clés de colonnes avec des valeurs `true` : `{"_id": true, "name": true}`. Les champs d'un enregistrement lié se placent sous sa clé, comme dans `{"monitor": {"name": true}}` : `{"monitor": true}` ne transmet que son ID.
+Dans les composants Create, une clé qui n'est pas une colonne est omise et le journal de l'exécution la nomme : regardez-y quand un champ n'arrive pas. Un Update avec une telle clé est refusé, et le journal de l'exécution nomme la clé. **Champs à transmettre**, sur les composants Find et les déclencheurs, se choisit dans une liste ; son **Modifier en JSON** montre les mêmes clés de colonnes avec des valeurs `true` : `{"_id": true, "name": true}`. Les champs d'un enregistrement lié se placent sous sa clé, comme dans `{"monitor": {"name": true}}` : `{"monitor": true}` ne transmet que son ID.
 
 Les **Champs personnalisés** forment une seule colonne, `customFields`, qui contient la valeur de chaque champ personnalisé sous le nom du champ. Les composants Update ne modifient que les champs personnalisés que vous nommez, et tous les autres gardent leur valeur :
 

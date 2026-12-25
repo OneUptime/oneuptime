@@ -142,7 +142,7 @@ L'intestazione offre **Riconosci** e **Risolvi** finché l'avviso non è ancora 
 Un avviso è riconosciuto dal momento in cui passa al vostro stato riconosciuto, o a qualsiasi stato successivo, compreso uno risolto. A quel punto:
 
 - **La reperibilità smette di chiamare per esso.** Le sue policy di reperibilità non chiamano il livello successivo.
-- **Riconosci non viene più offerto**, né nell'intestazione né in Slack e Microsoft Teams, dove un nuovo riconoscimento viene rifiutato con «Alert is already acknowledged.» o «Alert is already resolved.» Chi risponde alla propria chiamata dopo quel momento vede la chiamata riconosciuta, e l'avviso resta dov'è.
+- **Riconosci non viene più offerto**, né nell'intestazione né in Slack e Microsoft Teams, dove un pulsante premuto troppo tardi dice chi è arrivato prima e quando, come «Alert ALT-7 was already acknowledged by Simon Lee at 6:07 PM.» Chi risponde alla propria chiamata dopo quel momento vede la chiamata riconosciuta, e l'avviso resta dov'è.
 - **Il tempo di riconoscimento viene fissato**, dal primo di questi passaggi: il primo riquadro della **Panoramica**, e una misurazione che termina quando **L'avviso viene riconosciuto**.
 
 ## Che cosa fa la risoluzione

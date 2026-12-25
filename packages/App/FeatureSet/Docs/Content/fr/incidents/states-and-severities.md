@@ -135,6 +135,9 @@ Vous ne pouvez pas définir les trois indicateurs depuis ce formulaire — ils a
 > [!TIP]
 > Une forme courante est une étape d'atténuation entre l'état pris en compte et l'état résolu — créez « Mitigated » et il arrive juste au-dessus de **Résolu**, après **Pris en compte**, en comptant comme pris en compte. Pour une étape de tri avant que quiconque ait pris l'incident en compte, faites-le glisser au-dessus de **Pris en compte**.
 
+> [!NOTE]
+> Sur OneUptime Cloud, ajouter ou modifier des états et des gravités d'incident nécessite l'offre **Growth** ou supérieure. Toutes les offres peuvent les lire, les utiliser et supprimer ceux que vous avez ajoutés.
+
 ## L'ordre est une vraie contrainte, pas une préférence d'affichage
 
 L'ordre est appliqué quand un changement d'état est écrit, pas seulement quand la liste est dessinée. Une même règle s'applique à chaque changement d'état d'un incident, d'une alerte, d'un épisode d'incidents ou d'alertes et d'un événement de maintenance, quel qu'en soit l'auteur — le tableau de bord, Slack, Microsoft Teams, l'API, Terraform, un flux de travail ou OneUptime lui-même — et qu'il soit envoyé comme une ligne de la chronologie d'état de l'enregistrement ou comme une mise à jour de son état courant :
@@ -174,7 +177,7 @@ Le rang compte partout où OneUptime compare des gravités : un épisode prend l
 
 Deux différences avec les états :
 
-- **Il n'y a pas de protection contre la suppression.** Toute gravité peut être supprimée, y compris les trois créées d'office.
+- **Aucune n'est intégrée.** Toute gravité peut être supprimée, y compris les trois créées d'office, dès qu'aucun incident et aucun épisode ne l'a plus : voir [Archiver un état ou une gravité](#archiver-un-état-ou-une-gravité).
 - **Il n'y a pas d'indicateurs à hériter, ni de « Compte comme ».** Une nouvelle gravité se comporte exactement comme celles créées d'office — c'est une étiquette avec une couleur et un rang.
 
 Là où la gravité fait plus que décrire : dans **Incidents → Règles → Règles d'astreinte**, le champ **Gravités d'incident** d'une règle est un critère de correspondance. Y lister **Incident critique**, c'est ainsi qu'on exprime « alerter l'équipe base de données pour tout ce qui est critique » — la politique d'astreinte vit sur la règle, pas sur la gravité.
@@ -214,7 +217,7 @@ Chacune de ces façons écrit une ligne de chronologie. Un changement d'état fa
 
 Un incident est pris en compte dès qu'il passe dans votre état pris en compte, dans un état qui le suit — un état **Mitigated** ou **Investigating** que vous avez placé sous **Pris en compte** — ou dans un état résolu, quelle que soit celle des cinq façons ci-dessus qui le déplace. La colonne **Compte comme** de la page de paramètres des états montre de quels états il s'agit. Une fois qu'il est pris en compte :
 
-- **Prendre en compte n'est plus proposé.** Ni dans l'en-tête de l'incident, ni dans l'application mobile (son bouton et son balayage), ni dans Slack ou Microsoft Teams, ni via `acknowledge_incident` du serveur MCP de OneUptime. Le prendre en compte malgré tout — depuis une alerte d'astreinte, Slack ou Teams — est refusé avec « Incident is already acknowledged. » (ou « Incident is already resolved. »), au lieu de le faire remonter dans sa liste.
+- **Prendre en compte n'est plus proposé.** Ni dans l'en-tête de l'incident, ni dans l'application mobile (son bouton et son balayage), ni dans Slack ou Microsoft Teams, ni via `acknowledge_incident` du serveur MCP de OneUptime. Le prendre en compte malgré tout — depuis une alerte d'astreinte, Slack ou Teams — ne le fait pas remonter dans sa liste : la réponse dit qui a été le plus rapide et quand, comme « Incident INC-2 was already acknowledged by Simon Lee at 6:07 PM. »
 - **L'astreinte cesse d'alerter pour lui.** Un intervenant qui prend en compte son alerte après qu'un collègue a pris l'incident en compte, ou l'a fait avancer, voit son alerte prise en compte et l'incident reste où il est.
 - **Le SLA est marqué comme répondu**, au premier passage de ce type ; avancer ensuite dans des états ultérieurs conserve cette heure.
 - **Le délai de prise en compte court jusqu'à ce premier passage** — la tuile de statistiques de la **Vue d'ensemble** de l'incident, la métrique **Time to Acknowledge**, une mesure qui se termine quand **L'incident est pris en compte**, et le MTTA des résumés Slack et Microsoft Teams. Un incident passé directement de **Identifié** à **Investigating** a été pris en compte à ce moment-là ; un incident résolu tout de suite a été pris en compte au moment de sa résolution.

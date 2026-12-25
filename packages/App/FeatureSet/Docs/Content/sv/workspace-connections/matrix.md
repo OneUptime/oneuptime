@@ -74,7 +74,7 @@ Koppla ditt Matrix-användar-ID för att köra botkommandon (`!ack`, `!resolve`,
 
 ### Öppna länken i dina direktmeddelanden i Matrix
 
-OneUptime skapar eller återanvänder ett rum för direktmeddelanden med dig och skickar en verifieringslänk. Öppna länken i samma webbläsare inom 15 minuter.
+OneUptime bjuder in dig till ett rum för direktmeddelanden och skickar en verifieringslänk där, varje länk i ett nytt rum. Öppna länken i samma webbläsare inom 15 minuter.
 :::
 
 Varje verifieringslänk kan bara användas en gång, är bunden till den webbläsarsession som begärde den och upphör att gälla efter 15 minuter. Ingen kan koppla någon annans Matrix-konto utan att kontrollera både OneUptime-sessionen och Matrix-kontot.

@@ -1,12 +1,12 @@
 # Statuspagina – branding en domeinen
 
-Uw statuspagina is het enige scherm van OneUptime waar uw klanten naar kijken, dus het moet eruitzien als het uwe en op uw eigen domein staan, zoals `status.yourcompany.com`. Deze pagina loopt de pagina **Huisstijl** kaart voor kaart door en zet daarna de statuspagina op uw domein: voeg het domein toe, voeg zijn DNS-records toe, en het gratis SSL-certificaat volgt vanzelf.
+Uw statuspagina is het enige scherm van OneUptime waar uw klanten naar kijken, dus het moet eruitzien als het uwe en op uw eigen domein staan, zoals `status.yourcompany.com`. Deze pagina loopt de pagina **Weergave** kaart voor kaart door en zet daarna de statuspagina op uw domein: voeg het domein toe, voeg zijn DNS-records toe, en het gratis SSL-certificaat volgt vanzelf.
 
 > [!TIP]
 > Nieuw hier? Volg eerst de handleiding: [Een statuspagina publiceren](/docs/guides/status-page).
 
 :::cards
-- [De pagina Huisstijl](#de-pagina-huisstijl): Logo, thema, titel, favicon, links, footer, kleuren en talen.
+- [De pagina Weergave](#de-pagina-weergave): Logo, thema, titel, favicon, links, footer, kleuren en talen.
 - [Aangepaste HTML, CSS en JavaScript](#aangepaste-html-css-en-javascript): Alles wat de ingebouwde instellingen niet dekken.
 - [Aangepaste domeinen](#aangepaste-domeinen): Uw eigen hostnaam, met een gratis certificaat.
 - [De kolom Status](#de-kolom-status-van-het-domein-lezen): Hoe ver elk domein op weg is naar HTTPS.
@@ -14,21 +14,21 @@ Uw statuspagina is het enige scherm van OneUptime waar uw klanten naar kijken, d
 
 ## Waar elke huisstijlinstelling staat
 
-Open een statuspagina: de sectie **Huisstijl** van het zijmenu heeft drie items:
+Open een statuspagina: de sectie **Huisstijl** van het zijmenu heeft twee pagina's, de eerste met twee tabbladen:
 
 | Pagina | Wat u daar instelt |
 | ---- | ------------------ |
-| **Huisstijl** | Logo en omslagafbeelding, het thema (licht, donker, of zoals het apparaat van elke bezoeker is ingesteld), koptekstlinks, de introductietekst, de copyrightregel en de footerlinks. Ingeklapt onder **Meer instellingen**: de paginatitel en de zoekmachinebeschrijving, de favicon, de kleuren van de geschiedenisgrafiek, de talen en de indexering door zoekmachines. |
+| **Weergave** (op het tabblad **Visuele huisstijl**) | Logo en omslagafbeelding, het thema (licht, donker, of zoals het apparaat van elke bezoeker is ingesteld), koptekstlinks, de introductietekst, de copyrightregel en de footerlinks. Ingeklapt onder **Meer instellingen**: de paginatitel en de zoekmachinebeschrijving, de favicon, de kleuren van de geschiedenisgrafiek, de talen en de indexering door zoekmachines. |
+| **Weergave** (op het tabblad **HTML, CSS & JavaScript**) | Koptekst-HTML, footer-HTML, aangepaste CSS, aangepaste JavaScript. |
 | **Aangepaste domeinen** | Uw eigen domein, het DNS-record ervan en het gratis SSL-certificaat ervan. |
-| **HTML, CSS & JavaScript** | Koptekst-HTML, footer-HTML, aangepaste CSS, aangepaste JavaScript. |
 
 Drie dingen die op huisstijl lijken, staan in plaats daarvan onder **Statuspagina's → uw pagina → Geavanceerd → Instellingen** (`{id}/settings`), omdat ze bepalen wat de pagina toont en niet hoe die eruitziet: het totale uptimepercentage, welke monitorstatussen tegen de uptime tellen, en de regel "Powered by OneUptime". De eerste twee zijn rijen van de kaart **Wat uw statuspagina toont** daar, en de regel heeft een eigen kaart, er direct onder, ingeklapt onder **Meer instellingen**.
 
-De huisstijl was vroeger verdeeld over aparte schermen **Basishuisstijl**, **Koptekst**, **Footer**, **Overzichtspagina** en **Talen**. Hun oude adressen (`{id}/header-style`, `{id}/footer-style`, `{id}/overview-page-branding` en `{id}/languages`) openen nu de pagina **Huisstijl**, dus oude bladwijzers en links blijven werken.
+De huisstijl was vroeger verdeeld over aparte schermen **Basishuisstijl**, **Koptekst**, **Footer**, **Overzichtspagina** en **Talen**. Hun oude adressen (`{id}/header-style`, `{id}/footer-style`, `{id}/overview-page-branding` en `{id}/languages`) openen nu de pagina **Weergave**, dus oude bladwijzers en links blijven werken.
 
-## De pagina Huisstijl
+## De pagina Weergave
 
-**Statuspagina's → uw pagina → Huisstijl → Huisstijl** (`{id}/branding`). Elke kaart wordt apart opgeslagen. Na het logo en het thema volgen de kaarten uw statuspagina van boven naar beneden: de links in de koptekst, de introductietekst bovenaan het overzicht, en dan de footer. Wat weinig mensen wijzigen, staat ingeklapt onder **Meer instellingen**, onderaan: de titel en de zoekmachinebeschrijving, de favicon, de kleuren van de geschiedenisgrafiek, de talen en de indexering door zoekmachines.
+**Statuspagina's → uw pagina → Huisstijl → Weergave** (op het tabblad **Visuele huisstijl**, `{id}/branding`). Elke kaart wordt apart opgeslagen. Na het logo en het thema volgen de kaarten uw statuspagina van boven naar beneden: de links in de koptekst, de introductietekst bovenaan het overzicht, en dan de footer. Wat weinig mensen wijzigen, staat ingeklapt onder **Meer instellingen**, onderaan: de titel en de zoekmachinebeschrijving, de favicon, de kleuren van de geschiedenisgrafiek, de talen en de indexering door zoekmachines.
 
 ### Logo en omslagafbeelding
 
@@ -145,7 +145,7 @@ Vroeger waren dit twee eigen kaarten, **Totaal uptimepercentage** en **Downtime-
 
 ## Aangepaste HTML, CSS en JavaScript
 
-**Statuspagina's → uw pagina → Huisstijl → HTML, CSS & JavaScript** (`{id}/custom-code`) heeft vier kaarten, die elk apart worden bewerkt en in een kolom van de statuspagina worden opgeslagen:
+**Statuspagina's → uw pagina → Huisstijl → Weergave** (op het tabblad **HTML, CSS & JavaScript**, `{id}/custom-code`) heeft vier kaarten, die elk apart worden bewerkt en in een kolom van de statuspagina worden opgeslagen:
 
 | Kaart | Kolom | Wat het bevat |
 | ---- | ------ | ------------- |
@@ -159,7 +159,7 @@ Vroeger waren dit twee eigen kaarten, **Totaal uptimepercentage** en **Downtime-
 
 Op OneUptime Cloud vereist het toevoegen of wijzigen van een ervan het plan **Growth**. Een ervan leegmaken werkt in elk plan, dus aangepaste code die tijdens een proefperiode is toegevoegd, kan altijd worden verwijderd.
 
-**Er is geen kiezer voor een merkkleur.** Naast het **Thema**, dat de pagina licht of donker maakt, zijn de enige ingebouwde kleurinstellingen, waar dan ook, **Standaard balkkleur** en de regels voor de balkkleuren van de geschiedenisgrafiek, onder **Meer instellingen** op de pagina **Huisstijl**. Lettertypen, achtergrondkleuren, accentkleuren en aanpassingen aan de opmaak lopen allemaal via **Aangepaste CSS**. Zocht u een veld voor een "merkkleur", dan is dit het antwoord: dat bestaat niet, en dit vak is de manier om het te doen.
+**Er is geen kiezer voor een merkkleur.** Naast het **Thema**, dat de pagina licht of donker maakt, zijn de enige ingebouwde kleurinstellingen, waar dan ook, **Standaard balkkleur** en de regels voor de balkkleuren van de geschiedenisgrafiek, onder **Meer instellingen** op de pagina **Weergave**. Lettertypen, achtergrondkleuren, accentkleuren en aanpassingen aan de opmaak lopen allemaal via **Aangepaste CSS**. Zocht u een veld voor een "merkkleur", dan is dit het antwoord: dat bestaat niet, en dit vak is de manier om het te doen.
 
 **Aangepaste code in het donkere thema.** Uw aangepaste CSS en HTML gelden in beide thema's. Zolang de pagina donker is, heeft haar `<html>`-element de klasse `dark`, dus een CSS-regel die begint met `html.dark` maakt alleen het donkere thema op: `html.dark .my-banner { background: #1e293b; }`. Een regel zonder dat geldt in beide, dus een achtergrond- of tekstkleur die u voor de lichte pagina instelt, blijft ook op de donkere staan: controleer uw aangepaste CSS in beide thema's. Heeft de pagina aangepaste CSS of HTML in de koptekst of de footer, dan zegt de kaart **Thema** dat onder haar keuzes.
 

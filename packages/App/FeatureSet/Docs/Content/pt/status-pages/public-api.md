@@ -66,7 +66,7 @@ Os endpoints seguem as próprias configurações da página, no cartão **O que 
 
 - Uma lista desligada recusa o seu endpoint, por exemplo com `Incidents are not enabled on this status page.`
 - Cada lista volta até onde indica a configuração **Mostrar … dias de histórico** (14 por padrão). A lista de incidentes inclui também todo incidente ainda não resolvido, e a de manutenção programada todo evento que ainda vai acontecer ou está em andamento.
-- Pelo ID, um incidente, episódio, evento ou aviso é retornado qualquer que seja a sua idade, então um link para um mais antigo continua funcionando. Um que a página não mostra de jeito nenhum, como um incidente num monitor que não está na página, volta como uma lista vazia, e um episódio como `404`.
+- Pelo ID, um incidente, episódio, evento ou aviso é retornado qualquer que seja a sua idade, então um link para um mais antigo continua funcionando. Um que a página não mostra de jeito nenhum, como um incidente num monitor que não está na página, volta como uma lista vazia, assim como um episódio privado ou oculto das páginas de status. Um episódio do qual nenhum incidente está na página recebe `404`.
 
 **Quais incidentes uma página retorna.** O endpoint de incidentes retorna os incidentes nos monitores da página, menos os limitados a outras páginas de status, e menos todo incidente não limitado a esta página se a página só mostrar os incidentes limitados a ela (veja [Uma página de status por público](/docs/status-pages/one-status-page-per-audience)). A quais páginas um incidente está limitado nunca faz parte da resposta.
 
@@ -410,7 +410,7 @@ Um erro responde com um código de status e um corpo JSON que diz o motivo:
 | `400` | A requisição pede algo que a página não mostra, como uma lista desligada, ou o intervalo de disponibilidade passa de 90 dias ou termina antes de começar. |
 | `401` | A página é privada, e a requisição não tem sessão conectada nem senha para ela. Um ID bem formado que não pertence a nenhuma página de status também recebe `401`. |
 | `403` | A lista de IPs permitidos da página não inclui o endereço do chamador. |
-| `404` | O ID não está bem formado, nenhum domínio personalizado verificado corresponde, ou a página está arquivada. Um episódio que a página não mostra também recebe `404`. |
+| `404` | O ID não está bem formado, nenhum domínio personalizado verificado corresponde, ou a página está arquivada. Um episódio do qual nenhum incidente está na página também recebe `404`. |
 
 ## Outras formas de ler uma página de status
 

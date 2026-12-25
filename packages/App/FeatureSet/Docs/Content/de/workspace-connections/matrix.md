@@ -74,7 +74,7 @@ Um Bot-Befehle (`!ack`, `!resolve`, `!note`) in Ihrem eigenen Namen auszuführen
 
 ### Link aus Ihrer Matrix-Direktnachricht öffnen
 
-OneUptime erstellt einen Direktnachrichten-Raum mit Ihnen oder verwendet einen vorhandenen wieder und sendet Ihnen darin einen Bestätigungslink. Öffnen Sie diesen Link innerhalb von 15 Minuten im selben Browser.
+OneUptime lädt Sie in einen Raum für Direktnachrichten ein und sendet Ihnen dort einen Bestätigungslink, jeden Link in einem neuen Raum. Öffnen Sie diesen Link innerhalb von 15 Minuten im selben Browser.
 :::
 
 Jeder Bestätigungslink ist einmalig nutzbar, an die Browser-Sitzung gebunden, die ihn angefordert hat, und läuft nach 15 Minuten ab. Niemand kann das Matrix-Konto einer anderen Person verknüpfen, ohne sowohl die OneUptime-Sitzung als auch das Matrix-Konto zu kontrollieren.

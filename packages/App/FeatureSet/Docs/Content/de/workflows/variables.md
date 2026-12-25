@@ -221,7 +221,7 @@ Der **Eigenes JavaScript ausführen**-Baustein bekommt Variablen nicht automatis
 
 ## Schleifen über Arrays
 
-In einem Textfeld können Sie ein Stück Text für jedes Element einer Liste wiederholen, mit `{{#each path}}…{{/each}}`. Innerhalb des Blocks liest `{{property}}` aus dem aktuellen Element, `{{@index}}` ist seine Position ab 0, und `{{this}}` ist das Element selbst bei Listen einfacher Werte. Namen innerhalb eines `{{#each}}`-Blocks werden getrimmt, Leerzeichen schaden dort also nicht – anders als überall sonst.
+In einem Textfeld können Sie ein Stück Text für jedes Element einer Liste wiederholen, mit `{{#each path}}…{{/each}}`. Innerhalb des Blocks liest `{{property}}` aus dem aktuellen Element, `{{@index}}` ist seine Position ab 0, und `{{this}}` ist das Element selbst bei Listen einfacher Werte. Überzählige Leerzeichen in den Klammern schaden dort nicht, wie überall sonst.
 
 Zum Beispiel listet dieser **Nachrichtentext** jede Warnung auf, die ein Webhook gesendet hat:
 
@@ -279,7 +279,7 @@ Senden Sie `PUT /api/workflow-variable/<variable-id>` mit einem `ApiKey`-Header 
 
 Ein flacher Body ohne die `data`-Hülle wird mit einem 400 abgelehnt. Senden Sie nur die Felder, die Sie wirklich ändern möchten; `name` und `description` können aus der Nutzlast herausbleiben.
 
-Der API-Schlüssel braucht **Edit Workflow Variables**. Eine Leseberechtigung ist nicht nötig – das Update liest die Zeile nicht zurück.
+Der API-Schlüssel braucht **Edit Workflow Variables**, **Read Workflow Variables** und eine Berechtigung, Workflows zu lesen, etwa **Read Workflow**, denn eine Variable wird über ihren Workflow gelesen. Ohne sie wird das Update abgelehnt.
 
 Zwei Dinge, auf die Sie achten sollten:
 
@@ -293,7 +293,7 @@ Zwei Dinge, auf die Sie achten sollten:
 - **Ein Verweis, der sich nicht auflöst, bleibt stehen, statt geleert zu werden.** Auf etwas zu verweisen, das es nicht gibt, ist kein Fehler, und Sie bekommen auch keine leere Zeichenkette: Die Klammern werden unverändert weitergereicht, sodass `{{local.components.api-get-1.returnValues.body}}` mit einer vertippten Schritt-ID wörtlich in Ihrer Slack-Nachricht, URL oder Ihrem Request Body landet, und die Ausführung meldet trotzdem **Ausgeführt**. Der Reiter **Schritte** der Ausführung zeigt am Schritt eine Warnung, die jeden durchgerutschten Verweis nennt, und markiert die Einstellung, in der er stand, mit **Nicht behoben**; das Protokoll der Ausführung enthält dieselbe Warnzeile. Die Ausnahme ist eine ID, die eine Datenkomponente liest oder schreibt, etwa `_id` in ihrer **Abfrage**: Dort hält der Schritt an, bevor er etwas liest oder schreibt, löst seinen Ausgang **Fehler** aus und sagt, welcher Verweis sich nicht aufgelöst hat und was zu prüfen ist.
 - **Ein Feld ohne Inhalt kommt leer an.** Nicht jeder Datensatz hat jedes Feld. Eine Warnung, die kein Monitor ausgelöst hat, etwa aus einem SLO oder von Hand erstellt, hat keinen Monitor, also liefert `{{local.components.alert-on-create-1.returnValues.model.monitor.name}}` nichts: In einer Nachricht steht dort nichts, und für sich allein in JSON steht dort `null`. Dasselbe gilt für eine Beschreibung, die niemand geschrieben hat, ein benutzerdefiniertes Feld, das der Datensatz nicht enthält, ein **Find One**, das keinen Datensatz gefunden hat, eine Liste ohne dieses Element und ein Feld, das der Baustein nicht weiterreicht; dann sagt außerdem eine Warnung am Schritt, was unter **Weiterzugebende Felder** zu ergänzen ist. Ausnahmen sind eine URL und ein Baustein, der Datensätze liest oder schreibt, denn eine Lücke würde ändern, worauf er wirkt: Dort bleibt der Verweis stehen, und eine ID hält den Baustein an. Für einen anderen Pfad prüfen Sie den Wert mit **ist leer** in einem **Wenn / Sonst**. Um das SLO hinter einer Warnung zu nennen, reichen Sie seinen Namen weiter und verwenden Sie `{{#each local.components.alert-on-create-1.returnValues.model.serviceLevelObjectives}}{{name}}{{/each}}`.
 - **Die Problemliste kann Variablennamen nicht prüfen.** Sie meldet Komponentenverweise, die sie nicht zuordnen kann – eine unbekannte Schritt-ID, einen unbekannten Rückgabewert, eine fehlerhafte Wurzel –, bevor Sie speichern. Ob es eine Variable gibt, kann sie nicht sagen. Die Einstellungen eines Bausteins können es: Ein Verweis auf eine fehlende Variable erscheint dort als bernsteinfarbener Chip. Ansonsten fällt eine umbenannte Variable erst im Protokoll der Ausführung auf.
-- **Leerzeichen innerhalb der Klammern werden nicht getrimmt.** `{{ local.variables.NAME }}` ist eine andere Suche als `{{local.variables.NAME}}` und löst sich nie auf. Die einzige Ausnahme ist innerhalb eines `{{#each}}`-Blocks, wo Namen getrimmt werden.
+- **Leerzeichen innerhalb der Klammern schaden nicht.** `{{ local.variables.NAME }}` und `{{local.variables.NAME}}` finden dieselbe Variable.
 
 ## Nächste Schritte
 

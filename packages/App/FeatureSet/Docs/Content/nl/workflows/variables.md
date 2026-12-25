@@ -221,7 +221,7 @@ Het **Eigen JavaScript uitvoeren**-blok krijgt variabelen niet automatisch — e
 
 ## Over arrays itereren
 
-In een tekstveld kun je een stuk tekst herhalen voor elk item van een lijst met `{{#each path}}…{{/each}}`. Binnen het blok leest `{{property}}` uit het huidige item, is `{{@index}}` de positie vanaf 0 en is `{{this}}` het item zelf bij lijsten met eenvoudige waarden. Namen binnen een `{{#each}}`-blok worden ontdaan van spaties, dus losse spaties kunnen daar geen kwaad — in tegenstelling tot overal elders.
+In een tekstveld kun je een stuk tekst herhalen voor elk item van een lijst met `{{#each path}}…{{/each}}`. Binnen het blok leest `{{property}}` uit het huidige item, is `{{@index}}` de positie vanaf 0 en is `{{this}}` het item zelf bij lijsten met eenvoudige waarden. Losse spaties binnen de accolades kunnen daar geen kwaad, net als overal elders.
 
 Deze **Berichttekst** somt bijvoorbeeld elke waarschuwing op die een webhook stuurde:
 
@@ -279,7 +279,7 @@ Stuur `PUT /api/workflow-variable/<variable-id>` met een `ApiKey`-header en — 
 
 Een platte body zonder de `data`-verpakking wordt geweigerd met een 400. Stuur alleen de velden mee die je echt wilt wijzigen; `name` en `description` mogen buiten de payload blijven.
 
-De API-sleutel heeft **Edit Workflow Variables** nodig. Er is geen leesrecht nodig — de update leest de rij niet terug.
+De API-sleutel heeft **Edit Workflow Variables**, **Read Workflow Variables** en een recht om workflows te lezen nodig, zoals **Read Workflow**, omdat een variabele via haar workflow wordt gelezen. Zonder die rechten wordt de update geweigerd.
 
 Twee dingen om op te letten:
 
@@ -293,7 +293,7 @@ Twee dingen om op te letten:
 - **Een verwijzing die niet wordt opgelost, blijft staan zoals ze is en wordt niet leeggemaakt.** Verwijzen naar iets wat niet bestaat is geen fout, en het levert ook geen lege string op: de accolades gaan gewoon door, dus `{{local.components.api-get-1.returnValues.body}}` met een verkeerd getypte stap-ID belandt letterlijk in je Slack-bericht, je URL of de body van je verzoek, en de uitvoering meldt nog steeds **Uitgevoerd**. Het tabblad **Stappen** van de uitvoering toont bij de stap een waarschuwing die elke doorgeglipte verwijzing noemt, en markeert de instelling waarin die stond als **Did not resolve**; het logboek van de uitvoering bevat dezelfde waarschuwingsregel. De uitzondering is een ID die een datacomponent leest of schrijft, zoals `_id` in zijn **Query**: daar stopt de stap voordat die iets leest of schrijft, gaat de uitgang **Fout** af en zegt de stap welke verwijzing niet werd opgelost en wat je moet controleren.
 - **Een veld zonder inhoud komt leeg aan.** Niet elk record heeft elk veld. Een waarschuwing die geen monitor heeft gegeven, bijvoorbeeld uit een SLO of met de hand gemaakt, heeft geen monitor, dus `{{local.components.alert-on-create-1.returnValues.model.monitor.name}}` heeft niets te geven: in een bericht staat er niets, en op zichzelf in JSON is het `null`. Hetzelfde geldt voor een beschrijving die niemand schreef, een aangepast veld dat het record niet heeft, een **Find One** die geen record vond, een lijst zonder dat item en een veld dat het blok niet doorgeeft, wat ook een waarschuwing op de stap zet die zegt wat je aan **Velden om door te geven** moet toevoegen. Een URL en een blok dat records leest of schrijft zijn de uitzonderingen, omdat iets leegs zou veranderen waarop het blok werkt: daar blijft de verwijzing staan, en een ID stopt het blok. Om een ander pad te nemen, controleer je de waarde met **is leeg** in een **Als / Anders**. Om de SLO achter een waarschuwing te noemen, geef je de naam ervan door en gebruik je `{{#each local.components.alert-on-create-1.returnValues.model.serviceLevelObjectives}}{{name}}{{/each}}`.
 - **Het problemenpaneel kan geen variabelenamen controleren.** Het markeert componentverwijzingen die het niet kan koppelen — een onbekende stap-ID, een onbekende retourwaarde, een ongeldige root — voordat je opslaat. Het kan niet zien of een variabele bestaat. De instellingen van een blok kunnen dat wel: een verwijzing naar een ontbrekende variabele verschijnt daar als oranje chip. Verder valt een hernoemde variabele alleen op in het logboek van de uitvoering.
-- **Spaties binnen de accolades worden niet weggehaald.** `{{ local.variables.NAME }}` is een andere opzoeking dan `{{local.variables.NAME}}` en wordt nooit opgelost. De enige uitzondering is binnen een `{{#each}}`-blok, waar namen van spaties worden ontdaan.
+- **Spaties binnen de accolades kunnen geen kwaad.** `{{ local.variables.NAME }}` en `{{local.variables.NAME}}` vinden dezelfde variabele.
 
 ## Volgende stappen
 

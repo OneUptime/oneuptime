@@ -221,7 +221,7 @@ O bloco **Executar JavaScript personalizado** não recebe as variáveis automati
 
 ## Iterando sobre arrays
 
-Dentro de um campo de texto, você pode repetir um trecho de texto para cada item de uma lista com `{{#each path}}…{{/each}}`. Dentro do bloco, `{{property}}` lê do item atual, `{{@index}}` é a posição dele começando em 0, e `{{this}}` é o próprio item em listas de valores simples. Os nomes dentro de um bloco `{{#each}}` têm os espaços removidos, então espaços sobrando não fazem mal ali — ao contrário de qualquer outro lugar.
+Dentro de um campo de texto, você pode repetir um trecho de texto para cada item de uma lista com `{{#each path}}…{{/each}}`. Dentro do bloco, `{{property}}` lê do item atual, `{{@index}}` é a posição dele começando em 0, e `{{this}}` é o próprio item em listas de valores simples. Espaços sobrando dentro das chaves não fazem mal ali, como em qualquer outro lugar.
 
 Por exemplo, este **Texto da mensagem** lista todos os alertas que um webhook enviou:
 
@@ -279,7 +279,7 @@ Envie `PUT /api/workflow-variable/<variable-id>` com um cabeçalho `ApiKey` e �
 
 Um corpo plano sem o invólucro `data` é recusado com um 400. Envie só os campos que você realmente quer alterar; `name` e `description` podem ficar fora do payload.
 
-A chave de API precisa de **Edit Workflow Variables**. Nenhuma permissão de leitura é necessária — a atualização não lê a linha de volta.
+A chave de API precisa de **Edit Workflow Variables**, de **Read Workflow Variables** e de uma permissão para ler workflows, como **Read Workflow**, porque uma variável é lida por meio do seu workflow. Sem elas, a atualização é recusada.
 
 Duas coisas para observar:
 
@@ -293,7 +293,7 @@ Duas coisas para observar:
 - **Uma referência que não resolve fica como está, não vira vazio.** Fazer referência a algo que não existe não é um erro, e também não dá uma string vazia: as chaves passam do jeito que estão, então `{{local.components.api-get-1.returnValues.body}}` com um ID de passo digitado errado vai parar literalmente na sua mensagem do Slack, na URL ou no corpo da requisição, e a execução ainda informa **Executado**. A aba **Etapas** da execução mostra no passo um aviso que nomeia qualquer referência que tenha escapado, e marca a configuração em que ela estava como **Did not resolve**; o log da execução traz a mesma linha de aviso. A exceção é um ID que um componente de dados lê ou escreve, como `_id` na sua **Consulta**: ali o passo para antes de ler ou escrever qualquer coisa, toma sua saída **Erro** e diz qual referência não resolveu e o que verificar.
 - **Um campo sem conteúdo chega vazio.** Nem todo registro tem todos os campos. Um alerta que nenhum monitor gerou, como um vindo de um SLO ou criado à mão, não tem monitor, então `{{local.components.alert-on-create-1.returnValues.model.monitor.name}}` não tem nada a dar: em uma mensagem não aparece nada, e sozinho em JSON é `null`. O mesmo vale para uma descrição que ninguém escreveu, um campo personalizado que o registro não tem, um **Find One** que não encontrou nenhum registro, uma lista sem esse item e um campo que o bloco não repassa, o que também coloca na etapa um aviso dizendo o que adicionar a **Campos a repassar**. Uma URL e um bloco que lê ou grava registros são as exceções, porque um vazio mudaria aquilo sobre o que o bloco age: ali a referência fica como está, e um ID interrompe o bloco. Para seguir outro caminho, verifique o valor com **está vazio** em um **Se / Senão**. Para nomear o SLO por trás de um alerta, repasse o nome dele e use `{{#each local.components.alert-on-create-1.returnValues.model.serviceLevelObjectives}}{{name}}{{/each}}`.
 - **O painel de problemas não consegue verificar nomes de variáveis.** Ele aponta as referências de componente que não consegue encontrar — um ID de passo desconhecido, um valor de retorno desconhecido, uma raiz malformada — antes de salvar. Ele não sabe dizer se uma variável existe. As configurações de um bloco sabem: uma referência a uma variável que não existe aparece ali como um chip âmbar. Fora isso, uma variável renomeada só é percebida pelo log da execução.
-- **Espaços dentro das chaves não são removidos.** `{{ local.variables.NAME }}` é uma busca diferente de `{{local.variables.NAME}}` e nunca resolve. A única exceção é dentro de um bloco `{{#each}}`, onde os nomes têm os espaços removidos.
+- **Espaços dentro das chaves não fazem mal.** `{{ local.variables.NAME }}` e `{{local.variables.NAME}}` encontram a mesma variável.
 
 ## Próximos passos
 

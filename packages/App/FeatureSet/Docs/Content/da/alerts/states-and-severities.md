@@ -142,7 +142,7 @@ Hovedet tilbyder **Bekræft** og **Løs**, så længe advarslen endnu ikke er be
 En advarsel er bekræftet fra det øjeblik, den flytter til din bekræftede tilstand eller til en tilstand efter den, også en løst. Derefter:
 
 - **Vagten stopper med at tilkalde for den.** Dens vagtpolitikker tilkalder ikke det næste niveau.
-- **Bekræft tilbydes ikke længere**, hverken i hovedet eller i Slack og Microsoft Teams, hvor en ny bekræftelse afvises med "Alert is already acknowledged." eller "Alert is already resolved." Den, der svarer på sin tilkaldelse derefter, får tilkaldelsen bekræftet, og advarslen bliver, hvor den er.
+- **Bekræft tilbydes ikke længere**, hverken i hovedet eller i Slack og Microsoft Teams, hvor en knap, der trykkes på for sent, siger, hvem der kom først og hvornår, for eksempel "Alert ALT-7 was already acknowledged by Simon Lee at 6:07 PM." Den, der svarer på sin tilkaldelse derefter, får tilkaldelsen bekræftet, og advarslen bliver, hvor den er.
 - **Tiden til bekræftelse fastsættes** fra det første sådanne skift: **Oversigt**s første felt og en måling, der slutter, når **Advarslen bliver bekræftet**.
 
 ## Hvad løsning gør

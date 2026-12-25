@@ -135,6 +135,9 @@ Non potete impostare i tre flag da questo modulo — appartengono alle righe pre
 > [!TIP]
 > Una forma comune è un passaggio di mitigazione tra lo stato riconosciuto e quello risolto — create «Mitigated» e finisce appena sopra **Risolto**, dopo **Riconosciuto**, contando come riconosciuto. Per un passaggio di triage prima che qualcuno abbia riconosciuto l'incidente, trascinatelo sopra **Riconosciuto**.
 
+> [!NOTE]
+> Su OneUptime Cloud, aggiungere o modificare stati e gravità degli incidenti richiede il piano **Growth** o superiore. Ogni piano può leggerli, usarli ed eliminare quelli che avete aggiunto.
+
 ## L'ordine è un vincolo reale, non una preferenza di visualizzazione
 
 L'ordine viene applicato quando viene scritto un cambio di stato, non solo quando viene disegnato l'elenco. Un'unica regola vale per ogni cambio di stato di un incidente, di un avviso, di un episodio di incidenti o di avvisi e di un evento di manutenzione, chiunque lo faccia — la dashboard, Slack, Microsoft Teams, l'API, Terraform, un flusso di lavoro o OneUptime stesso — e sia che venga inviato come riga della cronologia degli stati del record sia come aggiornamento del suo stato attuale:
@@ -174,7 +177,7 @@ Il grado conta ovunque OneUptime confronti le gravità: un episodio prende la gr
 
 Due differenze rispetto agli stati:
 
-- **Non c'è protezione contro l'eliminazione.** Qualsiasi gravità può essere eliminata, comprese le tre predefinite.
+- **Nessuna è integrata.** Qualsiasi gravità può essere eliminata, comprese le tre predefinite, quando nessun incidente e nessun episodio la ha più: vedete [Archiviare uno stato o una gravità](#archiviare-uno-stato-o-una-gravità).
 - **Non ci sono flag da ereditare, né «Conta come».** Una nuova gravità si comporta esattamente come quelle predefinite — è un'etichetta con un colore e un grado.
 
 Dove la gravità fa più che descrivere: in **Incidenti → Regole → Regole di reperibilità**, il campo **Gravità degli incidenti** di una regola è un criterio di corrispondenza. Elencarvi **Incidente critico** è il modo in cui si esprime «avvisa il team del database per tutto ciò che è critico» — la policy di reperibilità vive sulla regola, non sulla gravità.
@@ -214,7 +217,7 @@ Ognuno di questi modi scrive una riga della cronologia. Un cambio di stato fa an
 
 Un incidente è riconosciuto dal momento in cui passa nel vostro stato riconosciuto, in qualsiasi stato successivo — uno stato **Mitigated** o **Investigating** che avete messo sotto **Riconosciuto** — o in uno stato risolto, in qualunque dei cinque modi sopra venga spostato. La colonna **Conta come** della pagina delle impostazioni degli stati mostra quali sono questi stati. Una volta riconosciuto:
 
-- **Riconosci non viene più offerto.** Né nell'intestazione dell'incidente, né nell'app mobile (il suo pulsante e il suo scorrimento), né in Slack o Microsoft Teams, né tramite `acknowledge_incident` del server MCP di OneUptime. Riconoscerlo comunque — da un avviso di reperibilità, da Slack o da Teams — viene rifiutato con «Incident is already acknowledged.» (o «Incident is already resolved.»), invece di riportarlo indietro nel suo elenco.
+- **Riconosci non viene più offerto.** Né nell'intestazione dell'incidente, né nell'app mobile (il suo pulsante e il suo scorrimento), né in Slack o Microsoft Teams, né tramite `acknowledge_incident` del server MCP di OneUptime. Riconoscerlo comunque — da un avviso di reperibilità, da Slack o da Teams — non lo riporta indietro nel suo elenco: la risposta dice chi è arrivato prima e quando, come «Incident INC-2 was already acknowledged by Simon Lee at 6:07 PM.»
 - **La reperibilità smette di avvisare per lui.** Un responder che riconosce il proprio avviso dopo che un collega ha riconosciuto l'incidente, o l'ha fatto avanzare, vede il proprio avviso riconosciuto e l'incidente resta dov'è.
 - **Lo SLA viene segnato come con risposta**, al primo spostamento di questo tipo; avanzare poi attraverso stati successivi mantiene quell'ora.
 - **Il tempo di riconoscimento corre fino a quel primo spostamento** — il riquadro statistico della **Panoramica** dell'incidente, la metrica **Time to Acknowledge**, una misurazione che termina quando **L'incidente viene riconosciuto**, e l'MTTA nei riepiloghi di Slack e Microsoft Teams. Un incidente passato direttamente da **Identificato** a **Investigating** è stato riconosciuto allora; uno risolto subito è stato riconosciuto al momento della risoluzione.

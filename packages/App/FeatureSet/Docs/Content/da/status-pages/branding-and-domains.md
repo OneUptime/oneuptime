@@ -1,12 +1,12 @@
 # Statusside – branding og domæner
 
-Din statusside er den ene skærm i OneUptime, dine kunder kigger på, så den bør ligne din egen og ligge på dit eget domæne, såsom `status.yourcompany.com`. Denne side gennemgår siden **Branding** kort for kort og lægger derefter statussiden på dit domæne: tilføj domænet, tilføj dets DNS-poster, og det gratis SSL-certifikat følger af sig selv.
+Din statusside er den ene skærm i OneUptime, dine kunder kigger på, så den bør ligne din egen og ligge på dit eget domæne, såsom `status.yourcompany.com`. Denne side gennemgår siden **Udseende** kort for kort og lægger derefter statussiden på dit domæne: tilføj domænet, tilføj dets DNS-poster, og det gratis SSL-certifikat følger af sig selv.
 
 > [!TIP]
 > Ny her? Følg guiden først: [Udgiv en statusside](/docs/guides/status-page).
 
 :::cards
-- [Siden Branding](#siden-branding): Logo, tema, titel, favicon, links, sidefod, farver og sprog.
+- [Siden Udseende](#siden-udseende): Logo, tema, titel, favicon, links, sidefod, farver og sprog.
 - [Brugerdefineret HTML, CSS og JavaScript](#brugerdefineret-html-css-og-javascript): Alt det, de indbyggede indstillinger ikke dækker.
 - [Brugerdefinerede domæner](#brugerdefinerede-domæner): Dit eget værtsnavn med et gratis certifikat.
 - [Kolonnen Status](#sådan-læser-du-domænets-kolonne-status): Hvor langt hvert domæne er på vej mod HTTPS.
@@ -14,21 +14,21 @@ Din statusside er den ene skærm i OneUptime, dine kunder kigger på, så den b�
 
 ## Hvor hver brandingindstilling bor
 
-Åbn en statusside: sektionen **Branding** i dens sidemenu har tre punkter:
+Åbn en statusside: sektionen **Branding** i dens sidemenu har to sider, den første med to faner:
 
 | Side | Hvad du angiver der |
 | ---- | ------------------ |
-| **Branding** | Logo og forsidebillede, temaet (lyst, mørkt eller som hver besøgendes enhed er indstillet), header-links, introteksten, copyright-linjen og sidefodslinks. Sammenfoldet under **Yderligere indstillinger**: sidetitlen og søgemaskinebeskrivelsen, faviconet, historikdiagrammets farver, sprog og indeksering i søgemaskiner. |
+| **Udseende** (på fanen **Visuel branding**) | Logo og forsidebillede, temaet (lyst, mørkt eller som hver besøgendes enhed er indstillet), header-links, introteksten, copyright-linjen og sidefodslinks. Sammenfoldet under **Yderligere indstillinger**: sidetitlen og søgemaskinebeskrivelsen, faviconet, historikdiagrammets farver, sprog og indeksering i søgemaskiner. |
+| **Udseende** (på fanen **HTML, CSS og JavaScript**) | Header-HTML, sidefods-HTML, brugerdefineret CSS, brugerdefineret JavaScript. |
 | **Brugerdefinerede domæner** | Dit eget domæne, dets DNS-post og dets gratis SSL-certifikat. |
-| **HTML, CSS og JavaScript** | Header-HTML, sidefods-HTML, brugerdefineret CSS, brugerdefineret JavaScript. |
 
 Tre ting, der ligner branding, ligger i stedet under **Statussider → din side → Avanceret → Indstillinger** (`{id}/settings`), fordi de afgør, hvad siden viser, og ikke hvordan den ser ud: den samlede oppetidsprocent, hvilke monitorstatusser der tæller mod oppetiden, og linjen "Powered by OneUptime". De to første er rækker på kortet **Hvad din statusside viser** der, og linjen har sit eget kort lige under, sammenklappet under **Yderligere indstillinger**.
 
-Branding var tidligere delt over separate skærme for **Grundlæggende branding**, **Header**, **Sidefod**, **Oversigtsside** og **Sprog**. Deres gamle adresser (`{id}/header-style`, `{id}/footer-style`, `{id}/overview-page-branding` og `{id}/languages`) åbner nu siden **Branding**, så gamle bogmærker og links virker stadig.
+Branding var tidligere delt over separate skærme for **Grundlæggende branding**, **Header**, **Sidefod**, **Oversigtsside** og **Sprog**. Deres gamle adresser (`{id}/header-style`, `{id}/footer-style`, `{id}/overview-page-branding` og `{id}/languages`) åbner nu siden **Udseende**, så gamle bogmærker og links virker stadig.
 
-## Siden Branding
+## Siden Udseende
 
-**Statussider → din side → Branding → Branding** (`{id}/branding`). Hvert kort gemmes for sig. Efter logoet og temaet følger kortene din statusside fra top til bund: headerens links, introteksten øverst i oversigten og derefter sidefoden. Det, de færreste ændrer, ligger sammenfoldet under **Yderligere indstillinger** nederst: titlen og søgemaskinebeskrivelsen, faviconet, historikdiagrammets farver, sprogene og indeksering i søgemaskiner.
+**Statussider → din side → Branding → Udseende** (på fanen **Visuel branding**, `{id}/branding`). Hvert kort gemmes for sig. Efter logoet og temaet følger kortene din statusside fra top til bund: headerens links, introteksten øverst i oversigten og derefter sidefoden. Det, de færreste ændrer, ligger sammenfoldet under **Yderligere indstillinger** nederst: titlen og søgemaskinebeskrivelsen, faviconet, historikdiagrammets farver, sprogene og indeksering i søgemaskiner.
 
 ### Logo og forsidebillede
 
@@ -145,7 +145,7 @@ De var tidligere to selvstændige kort, **Samlet oppetidsprocent** og **Nedetids
 
 ## Brugerdefineret HTML, CSS og JavaScript
 
-**Statussider → din side → Branding → HTML, CSS og JavaScript** (`{id}/custom-code`) har fire kort, der hver redigeres for sig og gemmes i en kolonne på statussiden:
+**Statussider → din side → Branding → Udseende** (på fanen **HTML, CSS og JavaScript**, `{id}/custom-code`) har fire kort, der hver redigeres for sig og gemmes i en kolonne på statussiden:
 
 | Kort | Kolonne | Hvad det indeholder |
 | ---- | ------ | ------------- |
@@ -159,7 +159,7 @@ De var tidligere to selvstændige kort, **Samlet oppetidsprocent** og **Nedetids
 
 På OneUptime Cloud kræver det planen **Growth** at tilføje eller ændre nogen af dem. At tømme et af dem virker på alle planer, så brugerdefineret kode, der blev tilføjet i en prøveperiode, altid kan fjernes.
 
-**Der er ingen vælger til brandfarve.** Ud over **Tema**, der gør siden lys eller mørk, er de eneste indbyggede farveindstillinger nogen steder **Standardbjælkefarve** og reglerne for historikdiagrammets bjælkefarver under **Yderligere indstillinger** på siden **Branding**. Skrifttyper, baggrundsfarver, accentfarver og justeringer af layoutet går alle gennem **Brugerdefineret CSS**. Hvis du har ledt efter et felt til en "brandfarve", er dette svaret: det findes ikke, og denne boks er måden at gøre det på.
+**Der er ingen vælger til brandfarve.** Ud over **Tema**, der gør siden lys eller mørk, er de eneste indbyggede farveindstillinger nogen steder **Standardbjælkefarve** og reglerne for historikdiagrammets bjælkefarver under **Yderligere indstillinger** på siden **Udseende**. Skrifttyper, baggrundsfarver, accentfarver og justeringer af layoutet går alle gennem **Brugerdefineret CSS**. Hvis du har ledt efter et felt til en "brandfarve", er dette svaret: det findes ikke, og denne boks er måden at gøre det på.
 
 **Brugerdefineret kode i det mørke tema.** Din brugerdefinerede CSS og HTML gælder i begge temaer. Mens siden er mørk, har dens `<html>`-element klassen `dark`, så en CSS-regel, der starter med `html.dark`, kun styler det mørke tema: `html.dark .my-banner { background: #1e293b; }`. En regel uden den gælder i begge, så en baggrunds- eller tekstfarve, du sætter til den lyse side, bevares også på den mørke: tjek din brugerdefinerede CSS i begge temaer. Har siden brugerdefineret CSS eller HTML i header eller sidefod, siger kortet **Tema** det under sine valg.
 

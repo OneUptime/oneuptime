@@ -81,6 +81,7 @@ flowchart TB
 | `project` | 프로젝트의 `id`와 `name`이며, 프로젝트가 보낸 것이 아니면 `null`입니다. |
 | `actions` | 온콜 호출에서는 호출에 대응하는 링크입니다. 그 외에는 `null`입니다. |
 | `inLanguage` | OneUptime을 영어가 아닌 다른 언어로 사용하는 사람에게 거는 통화에서는 `language`(그 언어의 코드)와 `message`(통화가 그 언어로 말하는 내용)입니다. 그 외에는 `null`이며, SMS는 이미 그 사람의 언어로 되어 있으므로 모든 SMS에서도 `null`입니다. [다른 언어로 하는 통화](#다른-언어로-하는-통화)를 참고하세요. |
+| `statusCallbackUrl` | **상태 콜백** 이 켜져 있는 동안 메시지가 어떻게 되었는지 게이트웨이가 알려 주는 곳. 그 밖에는 생략됩니다. [전송과 재시도](#전송과-재시도) 을 참조하세요. |
 
 통화는 스크립트가 아니라 내용으로 전달됩니다. `message`는 통화에서 말할 내용이며, Twilio의 "인지하려면 1을 누르세요"는 포함되지 않습니다. 키 입력 등 원하는 방식으로 동작을 제공하고, 해당하는 링크를 호출하세요.
 
@@ -133,7 +134,7 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
 
 게이트웨이가 10초 안에 2xx 상태로 응답하면 요청은 전달된 것으로 간주됩니다. 응답하지 않았거나 408, 429 또는 5xx 상태로 응답한 요청은 1초 후, 그리고 다시 4초 후에 재전송됩니다. 시도는 모두 세 번입니다. 그 밖의 4xx 상태에서는 재전송하지 않습니다.
 
-SMS 또는 통화 로그와, 온콜 호출의 경우 그 사람의 온콜 로그에는 `Sent to the SMS and call gateway (HTTP 200).` 또는 전달되지 않은 이유가 기록되며, URL은 절대 기록되지 않습니다. OneUptime은 메시지가 휴대폰에 도착했는지 알 수 없으므로, SMS는 게이트웨이가 받아들이는 즉시 보낸 것으로 표시되고 발신 번호는 비워 둡니다.
+SMS 또는 통화 로그와, 온콜 호출의 경우 그 사람의 온콜 로그에는 `Sent to the SMS and call gateway (HTTP 200).` 또는 전달되지 않은 이유가 기록되며, URL은 절대 기록되지 않습니다. SMS는 게이트웨이가 받아들이는 즉시 보낸 것으로 표시되고 발신 번호는 비워 둡니다. 휴대폰에 도착했는지 OneUptime이 보여 주게 하려면 공급자의 **추가 필드** 아래에서 **상태 콜백**을 켜세요(JSON 구성에서는 `enableStatusCallback`). 그러면 SMS나 통화에 `statusCallbackUrl`이 붙습니다. 게이트웨이는 결과를 알게 되면 그곳으로 `{"status": "delivered"}` 같은 JSON 본문의 `POST` 요청을 보내고, OneUptime이 자신의 요청에 서명하는 방식대로 서명 시크릿으로 `X-OneUptime-Signature`에 서명합니다. `status`는 SMS에서는 `delivered`, `undelivered`, `failed` 중 하나이고, 통화에서는 `completed`, `busy`, `no-answer`, `voicemail`, `failed` 중 하나이며, `statusMessage`로 이유를 알릴 수 있습니다.
 
 ## 테스트 요청
 

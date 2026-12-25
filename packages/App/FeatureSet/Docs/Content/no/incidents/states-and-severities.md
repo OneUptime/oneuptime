@@ -135,6 +135,9 @@ Du kan ikke sette de tre flaggene fra dette skjemaet — de hører til de forhå
 > [!TIP]
 > En vanlig form er et avbøtingstrinn mellom den bekreftede og den løste tilstanden — opprett "Mitigated", og den havner rett over **Løst**, etter **Bekreftet**, og teller som bekreftet. For et triagetrinn før noen har bekreftet hendelsen, drar du den over **Bekreftet**.
 
+> [!NOTE]
+> På OneUptime Cloud krever det planen **Growth** eller høyere å legge til eller endre hendelsestilstander og alvorlighetsgrader. Alle planer kan lese dem, bruke dem og slette dem du har lagt til.
+
 ## Rekkefølgen er en reell begrensning, ikke en visningspreferanse
 
 Rekkefølgen håndheves når en tilstandsendring skrives, ikke bare når listen tegnes. Én regel gjelder for hver tilstandsendring av en hendelse, et varsel, en hendelses- eller varselepisode og en vedlikeholdshendelse, uansett hvem som gjør den — dashbordet, Slack, Microsoft Teams, API-et, Terraform, en arbeidsflyt eller OneUptime selv — og uansett om den sendes som en rad på postens tilstandstidslinje eller som en oppdatering av den gjeldende tilstanden:
@@ -174,7 +177,7 @@ Rangen betyr noe overalt der OneUptime sammenligner alvorlighetsgrader: en episo
 
 To forskjeller fra tilstander:
 
-- **Det finnes ingen beskyttelse mot sletting.** Enhver alvorlighetsgrad kan slettes, også de tre forhåndsopprettede.
+- **Ingen er innebygd.** Enhver alvorlighetsgrad kan slettes, også de tre forhåndsopprettede, når ingen hendelse og ingen episode har den lenger: se [Arkivere en status eller alvorlighetsgrad](#arkivere-en-status-eller-alvorlighetsgrad).
 - **Det finnes ingen flagg å arve og ingen "Teller som".** En ny alvorlighetsgrad oppfører seg nøyaktig som de forhåndsopprettede — den er en etikett med en farge og en rang.
 
 Der alvorlighetsgraden gjør mer enn å beskrive: under **Hendelser → Regler → Vaktregler** er feltet **Alvorlighetsgrader for hendelser** i en regel et treffkriterium. Å oppgi **Kritisk hendelse** der er hvordan "tilkall databaseteamet ved alt kritisk" uttrykkes — vaktpolicyen sitter på regelen, ikke på alvorlighetsgraden.
@@ -214,7 +217,7 @@ Hver av dem skriver en tidslinjerad. En tilstandsendring gjør også noen ting d
 
 En hendelse er bekreftet fra det øyeblikket den går inn i den bekreftede tilstanden din, i en senere tilstand — en tilstand **Mitigated** eller **Investigating** du har plassert under **Bekreftet** — eller i en løst tilstand, uansett hvilken av de fem måtene ovenfor som flytter den. Kolonnen **Teller som** på innstillingssiden for tilstander viser hvilke tilstander det er. Når den er bekreftet:
 
-- **Bekreft tilbys ikke lenger.** Ikke i hendelsens overskrift, ikke i mobilappen (knappen og sveipet), ikke i Slack eller Microsoft Teams og ikke via `acknowledge_incident` på OneUptime MCP-serveren. Å bekrefte den likevel — fra en tilkallingsside, Slack eller Teams — avvises med "Incident is already acknowledged." (eller "Incident is already resolved."), i stedet for å flytte den opp i listen igjen.
+- **Bekreft tilbys ikke lenger.** Ikke i hendelsens overskrift, ikke i mobilappen (knappen og sveipet), ikke i Slack eller Microsoft Teams og ikke via `acknowledge_incident` på OneUptime MCP-serveren. Å bekrefte den likevel — fra en tilkallingsside, Slack eller Teams — flytter den ikke opp i listen igjen: svaret sier hvem som kom først, og når, for eksempel "Incident INC-2 was already acknowledged by Simon Lee at 6:07 PM."
 - **Vakten slutter å tilkalle for den.** En vakthavende som bekrefter tilkallingen sin etter at en kollega har bekreftet hendelsen eller flyttet den videre, får tilkallingen sin bekreftet, og hendelsen blir værende der den er.
 - **SLA-en merkes som besvart** ved den første slike flyttingen; å gå videre gjennom senere tilstander beholder det tidspunktet.
 - **Tiden til bekreftelse løper til den første flyttingen** — statistikkflisen på hendelsens **Oversikt**, målingen **Time to Acknowledge**, en måling som slutter når **Hendelsen blir bekreftet**, og MTTA i sammendragene i Slack og Microsoft Teams. En hendelse som gikk rett fra **Identifisert** til **Investigating**, ble bekreftet da; en som ble løst med en gang, ble bekreftet da den ble løst.

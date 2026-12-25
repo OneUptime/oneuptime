@@ -29,7 +29,7 @@ Klap **Regels** uit en je krijgt nog negen pagina's: **Groeperingsregels**, **Be
 
 ## Incidentsjablonen
 
-Een incidentsjabloon is het opgeslagen geraamte van een incident. In plaats van elke keer dat het betalingscluster hapert dezelfde titel, dezelfde lijst met monitoren en hetzelfde bereikbaarheidsbeleid opnieuw te typen, sla je het één keer op en meld je ermee.
+Een incidentsjabloon is het opgeslagen geraamte van een incident. In plaats van elke keer dat het betalingscluster hapert dezelfde titel, dezelfde lijst met monitoren en hetzelfde bereikbaarheidsbeleid opnieuw te typen, sla je het één keer op en meld je ermee. In OneUptime Cloud vragen incidentsjablonen het abonnement **Growth** of hoger.
 
 :::steps
 1. Ga naar **Incidenten → Instellingen → Incident-sjablonen** (`/dashboard/{projectId}/incidents/settings/templates`). De kaart heet **Incident-sjablonen**.
@@ -118,7 +118,7 @@ Een veld dat niet in de lijst staat, volgt zijn eigen instellingen, zoals bij `D
 
 ## Notitiesjablonen
 
-Notitiesjablonen geven responders kant-en-klare tekst voor incidentupdates, zodat een update van de statuspagina om drie uur 's nachts niet vanaf nul wordt geschreven door iemand die half slaapt.
+Notitiesjablonen geven responders kant-en-klare tekst voor incidentupdates, zodat een update van de statuspagina om drie uur 's nachts niet vanaf nul wordt geschreven door iemand die half slaapt. In OneUptime Cloud vragen notitiesjablonen het abonnement **Growth** of hoger.
 
 :::steps
 1. Ga naar **Incidenten → Instellingen → Notitie-sjablonen** (`/dashboard/{projectId}/incidents/settings/note-templates`). De kaart heet **Openbare of privénotitiesjablonen voor incidenten** — één bibliotheek dient voor beide soorten notities.
@@ -186,7 +186,7 @@ De incidentformulieren van Slack en Microsoft Teams vragen het ook: hun vakje be
 
 ## Postmortem-sjablonen
 
-Een postmortem-sjabloon is het geraamte van het verslag dat je na een incident maakt — je koppen, je aanwijzingen, je vaste vragen — zodat elke evaluatie in het project dezelfde vorm volgt.
+Een postmortem-sjabloon is het geraamte van het verslag dat je na een incident maakt — je koppen, je aanwijzingen, je vaste vragen — zodat elke evaluatie in het project dezelfde vorm volgt. In OneUptime Cloud vragen postmortem-sjablonen het abonnement **Growth** of hoger.
 
 :::steps
 1. Ga naar **Incidenten → Instellingen → Postmortem-sjablonen** (`/dashboard/{projectId}/incidents/settings/postmortem-templates`). De kaart heet **Postmortem-sjablonen**.
@@ -198,13 +198,13 @@ Je past er een toe vanuit het incident, niet vanuit de instellingen. Open een in
 
 ## Postmortem-statussen
 
-Het postmortem van elk incident staat in een van de postmortem-statussen van het project, zodat **Incidenten → Postmortem-analyses** kan tonen welke postmortems nog openstaan. Bewerk ze onder **Incidenten → Instellingen → Postmortem-statussen** (`/dashboard/{projectId}/incidents/settings/postmortem-statuses`): een nieuw project heeft **Niet gestart**, **Concept**, **Voltooid** en **Niet nodig**, en je voegt je eigen toe, zoals **Ter beoordeling**, met **Postmortem-status aanmaken**.
+Het postmortem van elk incident staat in een van de postmortem-statussen van het project, zodat **Incidenten → Postmortem-analyses** kan tonen welke postmortems nog openstaan. Bewerk ze onder **Incidenten → Instellingen → Postmortem-statussen** (`/dashboard/{projectId}/incidents/settings/postmortem-statuses`): een nieuw project heeft **Niet gestart**, **Concept**, **Voltooid** en **Niet nodig**, en je voegt je eigen toe, zoals **Ter beoordeling**, met **Postmortem-status aanmaken**. In OneUptime Cloud vraagt het toevoegen of wijzigen van een status het abonnement **Growth** of hoger.
 
 **Niet gestart**, **Concept** en **Voltooid** zijn ingebouwd: OneUptime plaatst postmortems erin terwijl ze worden geschreven en gepubliceerd, dus ze kunnen een andere naam krijgen, maar niet worden verwijderd of gearchiveerd. Waar een status staat, bepaalt of een postmortem erin nog openstaat, getoond onder **Telt als**. Zie [Postmortem-analyses](/docs/incidents/postmortems#bijhouden-hoe-ver-elk-postmortem-is).
 
 ## Aangepaste velden
 
-Met aangepaste velden neem je je eigen metadata mee op elk incident — de naam van een interne service, de referentie van een wijzigingsticket, een klantniveau — en stel je elke keer dat een incident wordt gemeld dezelfde vragen, zoals de impact en wanneer het naar verwachting is opgelost.
+Met aangepaste velden neem je je eigen metadata mee op elk incident — de naam van een interne service, de referentie van een wijzigingsticket, een klantniveau — en stel je elke keer dat een incident wordt gemeld dezelfde vragen, zoals de impact en wanneer het naar verwachting is opgelost. In OneUptime Cloud vragen aangepaste velden het abonnement **Growth** of hoger.
 
 :::steps
 1. Ga naar **Incidenten → Instellingen → Aangepaste velden** (`/dashboard/{projectId}/incidents/settings/custom-fields`). De pagina heet **Aangepaste incidentvelden** en toont de velden in hun **Volgorde**, elk alleen met zijn **Veldnaam** en **Veldtype**.
@@ -522,7 +522,7 @@ Incidentrollen zijn de benoemde taken waaraan je mensen toewijst tijdens een res
 
 Een nieuw project begint met één rol, **Incidentcommandant**, de persoon die de leiding heeft over de respons. OneUptime vult die voor je in: meld je vanuit het dashboard een incident zonder iemand voor de rol te kiezen, dan word jij de Incident Commander ervan, en een incident dat er nog geen heeft, krijgt de eerste persoon die de status ervan wijzigt, tenzij die al een andere rol erop heeft. Incident Commander kan worden hernoemd, maar niet verwijderd, en wordt altijd door één persoon vervuld. Het **Verwijderen** ervan is vergrendeld, en zegt waarom.
 
-Voeg de andere rollen toe die je team gebruikt, zoals Responder, Communications Lead of Scribe, met **Incidentrol aanmaken**. Het formulier is één pagina: een naam en een beschrijving, en dan **Meer velden**, ingeklapt, met **Meerdere gebruikers toestaan**, het pictogram van de rol en haar kleur. De kleur van een nieuwe rol is al gekozen, een kleur die de rollen in de lijst nog niet gebruiken, en het pictogram is optioneel, dus je opent **Meer velden** alleen om ze te wijzigen. Een rol wordt per incident door één persoon vervuld, tenzij je **Meerdere gebruikers toestaan** aanzet. Projecten die door eerdere versies van OneUptime zijn aangemaakt, begonnen ook met Responder, Communications Lead en Observer. Die houden ze tot je ze verwijdert.
+Voeg de andere rollen toe die je team gebruikt, zoals Responder, Communications Lead of Scribe, met **Incidentrol aanmaken**. Het formulier is één pagina: een naam en een beschrijving, en dan **Meer velden**, ingeklapt, met **Meerdere gebruikers toestaan**, het pictogram van de rol en haar kleur. De kleur van een nieuwe rol is al gekozen, een kleur die de rollen in de lijst nog niet gebruiken, en het pictogram is optioneel, dus je opent **Meer velden** alleen om ze te wijzigen. Een rol wordt per incident door één persoon vervuld, tenzij je **Meerdere gebruikers toestaan** aanzet. Projecten die door eerdere versies van OneUptime zijn aangemaakt, begonnen ook met Responder, Communications Lead en Observer. Die houden ze tot je ze verwijdert. In OneUptime Cloud vraagt het toevoegen of wijzigen van een rol het abonnement **Growth** of hoger.
 
 Rollen zijn alleen definities. Je wijst er per incident mensen aan toe — de meldwizard vraagt erom in de stap **Bereikbaarheid en rollen**, met een veld **Incidentrollen toewijzen**, en elk incident heeft een pagina **Rollen** in het zijmenu. De criteria van een monitor en een groeperingsregel voor incidenten kunnen er van tevoren mensen voor kiezen. Elk van deze formulieren vraagt erom met dezelfde kaarten, één per rol: een rol met het label **Primair** is Incident Commander of een andere primaire rol, en een rol voor één persoon laat zijn kiezer weg zodra hij er een heeft. Op de kaart **Rollen** van een incident biedt een rol voor meerdere personen **Add More** aan. **Opnieuw toewijzen** draagt een rol in één stap over van de persoon die hem heeft aan iemand anders, en vereist toestemming om de rollen van het incident te wijzigen (**Edit Incident Member** in een aangepaste rol); **Verwijderen** haalt iemand van een rol af, en vereist **Delete Incident Member**. Op een incident dat uw toestemming niet bereikt, omdat die beperkt is tot sommige labels of tot de incidenten waarvan u eigenaar bent, zijn ze vergrendeld en zeggen ze waarom.
 

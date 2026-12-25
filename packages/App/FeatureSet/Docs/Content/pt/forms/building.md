@@ -136,7 +136,7 @@ Um campo personalizado que copia o seu valor de um campo personalizado de monito
 
 ### Remetente
 
-**O seu nome** e **O seu e-mail** perguntam quem está enviando. Eles ficam guardados com o envio e são citados na nota privada, para que a sua equipe possa dar retorno, e nunca são mostrados no próprio incidente ou evento. O OneUptime nunca envia e-mails ao remetente. Deixe-os de fora, ou torne-os opcionais, para aceitar envios anônimos.
+**O seu nome** e **O seu e-mail** perguntam quem está enviando. Eles ficam guardados com o envio e são citados na nota privada, para que a sua equipe possa dar retorno, e nunca são mostrados no próprio incidente ou evento. Com **Acompanhamento** ligado, como em todo formulário novo, o remetente recebe por e-mail um link privado para a solicitação dele, cada resposta e cada mudança de estado: veja [Acompanhar um envio](/docs/forms/follow-ups). Com ele desligado, o OneUptime nunca envia e-mails ao remetente. Deixe as duas perguntas de fora, ou torne-as opcionais, para aceitar envios anônimos.
 
 O e-mail precisa ser um único endereço comum, como `ada@example.com` — nem um nome com o endereço entre sinais de menor e maior, nem uma lista de endereços. Nome e e-mail têm até 100 caracteres cada.
 
@@ -233,7 +233,7 @@ O formulário não pode ser salvo enquanto uma pergunta tiver um dos três últi
 
 A página pública mostra o logotipo do formulário — o logotipo do OneUptime até você enviar o seu —, depois o nome e a descrição do formulário, os modelos dele se tiver algum, as perguntas que ele faz — como o modelo escolhido as faz, ou as que ele não oculta quando nenhum modelo é escolhido — e **Enviar**, e a aba do navegador mostra o nome do formulário e o favicon dele. Ela fica no idioma do remetente quando o OneUptime o tem — o idioma que ele escolheu por último no OneUptime naquele navegador, ou então o que o navegador dele pede — e em inglês caso contrário. As suas perguntas, opções e textos de ajuda são mostrados como você os escreveu.
 
-Depois de enviar, a página diz "Obrigado — sua resposta foi enviada." e dá o número do que foi criado — "Seu número de referência é INC-42." —, seguido da mensagem de agradecimento do formulário, se você escreveu uma na página **Partilhar**. **Enviar outra resposta** abre um formulário vazio. O remetente não recebe nenhum e-mail nem tem como voltar ao incidente ou ao evento.
+Depois de enviar, a página diz "Obrigado — sua resposta foi enviada." e dá o número do que foi criado — "Seu número de referência é INC-42." —, seguido da mensagem de agradecimento do formulário, se você escreveu uma na página **Partilhar**. **Enviar outra resposta** abre um formulário vazio. Com **Acompanhamento** ligado, a página também oferece **Abrir sua solicitação**, o link privado que o remetente recebe ainda por e-mail. Com ele desligado, o remetente não recebe nenhum e-mail nem tem como voltar ao incidente ou ao evento.
 
 ## Limites de tamanho
 

@@ -1,12 +1,12 @@
 # Status Page Branding & Domains
 
-Your status page is the one OneUptime screen your customers look at, so it should look like yours and live on your own domain, such as `status.yourcompany.com`. This page walks the **Branding** page card by card, then puts the page on your domain: add the domain, add its DNS records, and the free SSL certificate follows on its own.
+Your status page is the one OneUptime screen your customers look at, so it should look like yours and live on your own domain, such as `status.yourcompany.com`. This page walks the **Appearance** page card by card, then puts the page on your domain: add the domain, add its DNS records, and the free SSL certificate follows on its own.
 
 > [!TIP]
 > New here? Follow the guide first: [Publish a Status Page](/docs/guides/status-page).
 
 :::cards
-- [The Branding page](#the-branding-page): Logo, theme, title, favicon, links, footer, colors and languages.
+- [The Appearance page](#the-appearance-page): Logo, theme, title, favicon, links, footer, colors and languages.
 - [Custom HTML, CSS and JavaScript](#custom-html-css-and-javascript): Anything the built-in controls do not cover.
 - [Custom domains](#custom-domains): Your own hostname, with a free certificate.
 - [The Status column](#reading-the-domain-status-column): Where each domain is on its way to HTTPS.
@@ -14,21 +14,21 @@ Your status page is the one OneUptime screen your customers look at, so it shoul
 
 ## Where each branding control lives
 
-Open a status page, and the side menu's **Branding** section has three items:
+Open a status page, and the side menu's **Branding** section has two pages, the first with two tabs:
 
 | Page | What you set there |
 | ---- | ------------------ |
-| **Branding** | Logo and cover image, the theme (light, dark, or as each visitor's device is set), header links, the intro text, the copyright line and footer links. Folded under **More settings**: the page title and search engine description, the favicon, history chart colors, languages and search engine indexing. |
+| **Appearance** (on the **Visual Branding** tab) | Logo and cover image, the theme (light, dark, or as each visitor's device is set), header links, the intro text, the copyright line and footer links. Folded under **More settings**: the page title and search engine description, the favicon, history chart colors, languages and search engine indexing. |
+| **Appearance** (on the **HTML, CSS & JavaScript** tab) | Header HTML, footer HTML, custom CSS, custom JavaScript. |
 | **Custom Domains** | Your own domain, its DNS record, and its free SSL certificate. |
-| **HTML, CSS & JavaScript** | Header HTML, footer HTML, custom CSS, custom JavaScript. |
 
 Three things that look like branding are on **Status Pages → your page → Advanced → Settings** (`{id}/settings`) instead, because they decide what the page shows rather than how it looks: the overall uptime percent, which monitor statuses count against uptime, and the "Powered by OneUptime" line. The first two are rows of the **What your status page shows** card there, and the line has a card of its own, folded under **More settings** just under it.
 
-Branding used to be split across separate **Essential Branding**, **Header**, **Footer**, **Overview Page** and **Languages** screens. Their old addresses (`{id}/header-style`, `{id}/footer-style`, `{id}/overview-page-branding` and `{id}/languages`) now open the **Branding** page, so old bookmarks and links still work.
+Branding used to be split across separate **Essential Branding**, **Header**, **Footer**, **Overview Page** and **Languages** screens. Their old addresses (`{id}/header-style`, `{id}/footer-style`, `{id}/overview-page-branding` and `{id}/languages`) now open the **Appearance** page, so old bookmarks and links still work.
 
-## The Branding page
+## The Appearance page
 
-**Status Pages → your page → Branding → Branding** (`{id}/branding`). Each card saves on its own. After the logo and the theme, the cards follow your status page from top to bottom: the header's links, the intro text at the top of the overview, then the footer. What few people change is folded under **More settings**, at the bottom: the title and search engine description, the favicon, the history chart's colors, the languages and search engine indexing.
+**Status Pages → your page → Branding → Appearance** (on the **Visual Branding** tab, `{id}/branding`). Each card saves on its own. After the logo and the theme, the cards follow your status page from top to bottom: the header's links, the intro text at the top of the overview, then the footer. What few people change is folded under **More settings**, at the bottom: the title and search engine description, the favicon, the history chart's colors, the languages and search engine indexing.
 
 ### Logo and cover image
 
@@ -145,7 +145,7 @@ They used to be two cards of their own, **Overall Uptime Percent** and **Downtim
 
 ## Custom HTML, CSS and JavaScript
 
-**Status Pages → your page → Branding → HTML, CSS & JavaScript** (`{id}/custom-code`) has four cards, each edited on its own and stored in a column of the status page:
+**Status Pages → your page → Branding → Appearance** (on the **HTML, CSS & JavaScript** tab, `{id}/custom-code`) has four cards, each edited on its own and stored in a column of the status page:
 
 | Card | Column | What it holds |
 | ---- | ------ | ------------- |
@@ -159,7 +159,7 @@ They used to be two cards of their own, **Overall Uptime Percent** and **Downtim
 
 On OneUptime Cloud, adding or changing any of them needs the **Growth** plan. Emptying one works on every plan, so custom code a trial added can always be removed.
 
-**There is no brand-color picker.** Besides the **Theme**, which makes the page light or dark, the only built-in color controls anywhere are **Default Bar Color** and the history chart bar color rules, under **More settings** on the **Branding** page. Fonts, background colors, accent colors and layout tweaks all go through **Custom CSS**. If you have been looking for a "brand color" field, this is the answer: there isn't one, and this box is the way to do it.
+**There is no brand-color picker.** Besides the **Theme**, which makes the page light or dark, the only built-in color controls anywhere are **Default Bar Color** and the history chart bar color rules, under **More settings** on the **Appearance** page. Fonts, background colors, accent colors and layout tweaks all go through **Custom CSS**. If you have been looking for a "brand color" field, this is the answer: there isn't one, and this box is the way to do it.
 
 **Custom code in the dark theme.** Your custom CSS and HTML apply in both themes. While the page is dark, its `<html>` element has the class `dark`, so a CSS rule that starts with `html.dark` styles only the dark theme: `html.dark .my-banner { background: #1e293b; }`. A rule without it applies in both, so a background or text color you set for the light page is kept on the dark one too: check your custom CSS in both themes. With custom CSS or header or footer HTML on the page, the **Theme** card says so under its choices.
 

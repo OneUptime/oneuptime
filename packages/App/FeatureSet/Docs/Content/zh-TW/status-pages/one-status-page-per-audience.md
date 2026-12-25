@@ -194,7 +194,7 @@ curl -X POST https://oneuptime.com/api/incident/subscriber-audience \
 
 透過 API，在變更 `statusPages` 的更新中傳送 `"miscDataProps": {"notifyAddedStatusPagesOfIncidentCreated": true}`。你自己把 `subscriberNotificationStatusOnIncidentCreated` 設回 `Pending`，仍然會像以往一樣把「已建立」通知重新傳送到事件到達的每個頁面：記錄會隨之清空。在失敗之後，它會改為從失敗的傳送中止的地方繼續。要在失敗之後也傳送到每個頁面，請在那次更新中加上 `"miscDataProps": {"resendIncidentCreatedToAllStatusPages": true}`。對於被略過的通知，或者正在佇列中或傳送中的通知，該請求會被拒絕。
 
-寫入 `shouldStatusPageSubscribersBeNotifiedOnIncidentCreated` 不屬於以上任何一種。它在宣告事件時選擇，之後沒有任何專案角色可以透過 API 變更它。以系統身分寫入的工作流程和執行個體的主管理員可以變更，但那只會儲存新值。像複製整個事件的工作流程那樣原樣寫回，不會再次傳送任何內容，之後再開啟它，也不會傳送事件在宣告時沒有傳送的「已建立」通知。在那則通知發出之前關閉它，通知就會被略過。
+寫入 `shouldStatusPageSubscribersBeNotifiedOnIncidentCreated` 不屬於以上任何一種。它在宣告事件時選擇，之後沒有任何專案角色可以透過 API 變更它。工作流程的步驟也不能變更它，因為步驟以專案管理員身分或依其 **執行身分** 的設定執行：寫入該欄位的步驟會被拒絕，即使它只是複製整個事件並原樣寫回。執行個體的主管理員可以變更，但那只會儲存新值：之後再開啟它，也不會傳送事件在宣告時沒有傳送的「已建立」通知。在那則通知發出之前關閉它，通知就會被略過。
 
 ### 移除狀態頁面
 

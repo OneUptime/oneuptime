@@ -221,7 +221,7 @@ En referanse innenfor anførselstegnene til en nøkkel er også tekst. Må du by
 
 ## Å gå gjennom lister
 
-I et tekstfelt kan du gjenta et stykke tekst for hvert element i en liste med `{{#each path}}…{{/each}}`. Inne i blokken leser `{{property}}` fra det gjeldende elementet, `{{@index}}` er posisjonen fra 0, og `{{this}}` er selve elementet i lister med enkle verdier. Navn inne i en `{{#each}}`-blokk trimmes, så ekstra mellomrom gjør ingen skade der — i motsetning til alle andre steder.
+I et tekstfelt kan du gjenta et stykke tekst for hvert element i en liste med `{{#each path}}…{{/each}}`. Inne i blokken leser `{{property}}` fra det gjeldende elementet, `{{@index}}` er posisjonen fra 0, og `{{this}}` er selve elementet i lister med enkle verdier. Ekstra mellomrom i krøllparentesene gjør ingen skade der, som alle andre steder.
 
 For eksempel viser denne **Meldingstekst** hvert varsel en webhook sendte:
 
@@ -279,7 +279,7 @@ Send `PUT /api/workflow-variable/<variable-id>` med en `ApiKey`-header og — de
 
 En flat body uten `data`-innpakningen avvises med en 400. Send bare feltene du faktisk vil endre; `name` og `description` kan holdes utenfor nyttelasten.
 
-API-nøkkelen må ha **Edit Workflow Variables**. Det kreves ingen lesetillatelse — oppdateringen leser ikke raden tilbake.
+API-nøkkelen må ha **Edit Workflow Variables**, **Read Workflow Variables** og en tillatelse til å lese arbeidsflyter, for eksempel **Read Workflow**, fordi en variabel leses gjennom arbeidsflyten sin. Uten dem avvises oppdateringen.
 
 To ting å passe på:
 
@@ -293,7 +293,7 @@ To ting å passe på:
 - **En referanse som ikke kan oppløses, blir stående som den er, og blir ikke tom.** Å vise til noe som ikke finnes, er ikke en feil, og det gir deg heller ikke en tom streng: krøllparentesene sendes videre som de er, så `{{local.components.api-get-1.returnValues.body}}` med en feilstavet trinn-ID havner ordrett i Slack-meldingen, URL-en eller bodyen i forespørselen din, og kjøringen melder likevel **Utført**. Fanen **Trinn** for kjøringen viser en advarsel på trinnet som nevner hver referanse som slapp gjennom, og merker innstillingen den sto i, med **Did not resolve**; kjøringens logg har den samme advarselslinjen. Unntaket er en ID som en datakomponent leser eller skriver, som `_id` i dens **Spørring**: der stopper trinnet før det leser eller skriver noe, utløser utgangen **Feil** og sier hvilken referanse som ikke ble oppløst, og hva du bør sjekke.
 - **Et felt uten innhold kommer tomt frem.** Ikke alle poster har alle felt. Et varsel som ingen monitor har utløst, for eksempel fra et SLO eller opprettet for hånd, har ingen monitor, så `{{local.components.alert-on-create-1.returnValues.model.monitor.name}}` har ingenting å gi: i en melding står det ingenting, og alene i JSON er det `null`. Det samme gjelder en beskrivelse ingen har skrevet, et egendefinert felt posten ikke har, en **Find One** som ikke fant noen post, en liste uten det elementet og et felt blokken ikke sender videre, noe som også setter en advarsel på trinnet om hva som må legges til i **Felt som sendes videre**. En URL og en blokk som leser eller skriver poster er unntakene, fordi noe tomt ville endre hva blokken virker på: der blir referansen stående, og en ID stopper blokken. For å ta en annen vei sjekker du verdien med **er tom** i en **Hvis / Ellers**. For å nevne SLO-et bak et varsel sender du navnet videre og bruker `{{#each local.components.alert-on-create-1.returnValues.model.serviceLevelObjectives}}{{name}}{{/each}}`.
 - **Problempanelet kan ikke sjekke variabelnavn.** Det markerer komponentreferanser det ikke kan matche — en ukjent trinn-ID, en ukjent returverdi, en ugyldig rot — før du lagrer. Det kan ikke se om en variabel finnes. Innstillingene til en blokk kan: en referanse til en manglende variabel vises der som en oransje brikke. Ellers fanges en variabel med nytt navn bare opp av kjøringens logg.
-- **Mellomrom inne i krøllparentesene trimmes ikke.** `{{ local.variables.NAME }}` er et annet oppslag enn `{{local.variables.NAME}}` og oppløses aldri. Det eneste unntaket er inne i en `{{#each}}`-blokk, der navn trimmes.
+- **Mellomrom inne i krøllparentesene gjør ingen skade.** `{{ local.variables.NAME }}` og `{{local.variables.NAME}}` finner den samme variabelen.
 
 ## Neste trinn
 

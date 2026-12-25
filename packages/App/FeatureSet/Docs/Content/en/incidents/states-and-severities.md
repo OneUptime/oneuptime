@@ -135,6 +135,9 @@ You cannot set the three flags from this form — they belong to the seeded rows
 > [!TIP]
 > A common shape is a mitigation step between the acknowledged and resolved states — create "Mitigated" and it lands just above **Resolved**, after **Acknowledged**, counting as acknowledged. For a triage step before anyone has acknowledged the incident, drag it above **Acknowledged**.
 
+> [!NOTE]
+> On OneUptime Cloud, adding or changing incident states and severities takes the **Growth** plan or above. Every plan can read them, use them and delete those you added.
+
 ## Order is a real constraint, not a display preference
 
 The order is enforced when a state change is written, not just when the list is drawn. One rule holds every state change of an incident, an alert, an incident or alert episode and a maintenance event, whoever makes it — the dashboard, Slack, Microsoft Teams, the API, Terraform, a workflow or OneUptime itself — and whether it is sent as a row of the record's state timeline or as an update of its current state:
@@ -174,7 +177,7 @@ The rank matters wherever OneUptime compares severities: an episode takes the se
 
 Two differences from states:
 
-- **There is no delete guard.** Any severity can be deleted, including the three seeded ones.
+- **None is built in.** Any severity can be deleted, the three seeded ones included, once no incident or episode has it: see [Archiving a state or severity](#archiving-a-state-or-severity).
 - **There are no flags to inherit, and no "Counts as".** A new severity behaves exactly like the seeded ones — it is a label with a color and a rank.
 
 Where severity does more than describe: on **Incidents → Rules → On-Call Rules**, a rule's **Incident Severities** field is a match criterion. Listing **Critical Incident** there is how "page the database team for anything critical" gets expressed — the on-call policy lives on the rule, not on the severity.
@@ -214,7 +217,7 @@ Every one of these writes a timeline row. A state change also does a few things 
 
 An incident is acknowledged from the moment it moves into your acknowledged state, into any state after it — a **Mitigated** or **Investigating** state you placed below **Acknowledged** — or into a resolved state, whichever of the five ways above moves it. The **Counts as** column on the state settings page shows which states those are. Once it is acknowledged:
 
-- **Acknowledge is no longer offered.** Not in the incident header, not in the mobile app (its button and its swipe), not in Slack or Microsoft Teams, and not through the OneUptime MCP server's `acknowledge_incident`. Acknowledging it anyway — from an on-call page, Slack or Teams — is refused with "Incident is already acknowledged." (or "Incident is already resolved."), rather than moving it back up its list.
+- **Acknowledge is no longer offered.** Not in the incident header, not in the mobile app (its button and its swipe), not in Slack or Microsoft Teams, and not through the OneUptime MCP server's `acknowledge_incident`. Acknowledging it anyway — from an on-call page, Slack or Teams — does not move it back up its list: the answer says who was quicker, and when, such as "Incident INC-2 was already acknowledged by Simon Lee at 6:07 PM."
 - **On-call stops paging for it.** A responder who acknowledges their page after a colleague acknowledged the incident, or moved it on, has their page acknowledged and the incident is left where it is.
 - **The SLA is marked responded**, at the first such move; moving on through later states keeps that time.
 - **Time to acknowledge runs to that first move** — the incident **Overview**'s stat tile, the **Time to Acknowledge** metric, a measurement that ends when **The incident is acknowledged**, and the MTTA in Slack and Microsoft Teams summaries. An incident moved straight from **Identified** into **Investigating** was acknowledged then; one resolved straight away was acknowledged when it resolved.
