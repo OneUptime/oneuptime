@@ -64,8 +64,8 @@ use ou_monitor::snmp_transceivers::{classify_transceiver_health, merge_transceiv
 use ou_monitor::snmp_trap_routing::{
     build_snmp_trap_log_row, canonicalize_ip_or_host, enrich_trap_interface_name,
     filter_by_context_name, find_unmatched_trap_home, lookup_device_tiers_by_probe_and_source,
-    lookup_device_tiers_by_project_and_source, parse_other_addresses, select_trap_devices,
-    strip_trap_signers, DeviceTiers, TrapCandidateDevice,
+    parse_other_addresses, select_trap_devices, strip_trap_signers, DeviceTiers,
+    TrapCandidateDevice,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
@@ -1230,8 +1230,6 @@ async fn snmp_walk_traps_stale_hydration_secrets_and_flows_live_pg_ch() -> TestR
     // 3-tier trap lookup + interface enrichment (linkDown + RMON) + unmatched trap home + process_snmp_trap
     let t_probe = lookup_device_tiers_by_probe_and_source(&pool, probe_id, "10.10.10.2").await?;
     assert_eq!(t_probe.by_other_address.len(), 1);
-    let t_proj = lookup_device_tiers_by_project_and_source(&pool, project_id, "10.10.10.1").await?;
-    assert_eq!(t_proj.by_hostname.len(), 1);
 
     let mut link_trap = json!({
         "sourceIpAddress": "10.10.10.1",

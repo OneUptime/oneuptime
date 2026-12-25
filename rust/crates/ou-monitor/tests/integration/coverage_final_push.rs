@@ -2373,7 +2373,8 @@ async fn live_pg_ch_evaluator_incoming_jobs_email_sweep_traps_syslog_and_probe_s
         true,
     )
     .await?;
-    assert_eq!(flow_rows.len(), 4);
+    // Two switches have the address: each has the four flows.
+    assert_eq!(flow_rows.len(), 8);
     assert_eq!(insert_network_flows_clickhouse(&ch.client, &[]).await?, 0);
 
     // Coalesced IncomingRequestJob branches (no latest store, empty store, superseded payload, retry, PgMonitorIngestQueueSink)

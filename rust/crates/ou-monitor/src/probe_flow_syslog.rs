@@ -9,8 +9,7 @@ use crate::probe_syslog_message::{
     ReadProbeSyslogMessage, ResolvedLogTime,
 };
 use crate::snmp_trap_routing::{
-    canonicalize_ip_or_host, lookup_device_tiers_by_probe_and_source,
-    lookup_device_tiers_by_project_and_source, DeviceTiers, TrapCandidateDevice,
+    canonicalize_ip_or_host, lookup_device_tiers_by_probe_and_source, TrapCandidateDevice,
 };
 use crate::syslog_device_matcher::{
     attribute_from_source, project_device_index, ProjectDeviceIndex, SyslogDeviceMatchKind,
@@ -94,13 +93,37 @@ fn canonical_address_names(raw: Option<&Value>) -> HashMap<String, String> {
     map
 }
 
+/// Whose the flows of an exporter are, each as its project and its device
+/// (`NetworkFlowDeviceMatcher.attribute`): every device of the probe at its address, as for a
+/// trap. Else, on a project's own probe, every device of the project that is known by the address,
+/// because a router that one probe polls may export to another; else the project itself, whose
+/// Traffic page offers to add the device. On a probe that all projects share they are nobody's
+/// then.
+async fn flow_owners(
+    pool: &PgPool,
+    probe_id: Uuid,
+    probe_project_id: Option<Uuid>,
+    exporter_ip: &str,
+) -> Result<Vec<(Uuid, Uuid)>, sqlx::Error> {
+    let of_probe = lookup_device_tiers_by_probe_and_source(pool, probe_id, exporter_ip).await?;
+    let of_probe = of_probe.first_non_empty().iter();
+    let mut owners: Vec<_> = of_probe
+        .map(|device| (device.project_id, device.id))
+        .collect();
+    if let (true, Some(project_id)) = (owners.is_empty(), probe_project_id) {
+        let of_project = project_device_index(pool, project_id).await?;
+        let of_project = of_project.devices_at(exporter_ip).iter();
+        owners.extend(of_project.map(|device_id| (project_id, *device_id)));
+        if owners.is_empty() {
+            owners.push((project_id, project_id));
+        }
+    }
+    Ok(owners)
+}
+
 /// Builds exact 23-column ClickHouse `NetworkFlowV1` JSON rows from a probe flow batch
-/// (`NetworkFlowIngest.ts` + `NetworkFlowDeviceMatcher.ts`).
-///
-/// Matches `exporterIpAddress` via 3-tier device lookup (`hostname`, `otherAddresses`, DNS)
-/// on `probe_id` (falling back to `probe_project_id` devices if project probe; unmatched
-/// rows on a project probe fall back to `(projectId, networkDeviceId = projectId)`, while
-/// unmatched rows on a global probe are dropped).
+/// (`NetworkFlowIngest.ts`): one row of each record for everyone whose flows its exporter's are
+/// ([`flow_owners`]).
 ///
 /// A look-up that fails fails the batch: an exporter that could not be looked up is not one
 /// that is no device.
@@ -113,13 +136,9 @@ pub async fn build_network_flow_v1_rows(
     ingested_at: DateTime<Utc>,
     is_billing_enabled: bool,
 ) -> Result<Vec<Value>, sqlx::Error> {
-    let first_device = |tiers: DeviceTiers| {
-        let device = tiers.first_non_empty().first();
-        device.map(|device| (device.project_id, device.id))
-    };
     let addr_names = canonical_address_names(address_names);
     let is_global_probe = probe_project_id.is_none();
-    let mut exporter_cache: HashMap<String, Option<(Uuid, Uuid)>> = HashMap::new();
+    let mut exporters: HashMap<String, Vec<(Uuid, Uuid)>> = HashMap::new();
     let mut out = Vec::with_capacity(records.len());
 
     let max_future = ingested_at + ChronoDuration::seconds(MAX_FLOW_FUTURE_SKEW_SECONDS);
@@ -152,24 +171,11 @@ pub async fn build_network_flow_v1_rows(
             continue;
         }
 
-        let owner = if let Some(cached) = exporter_cache.get(&exporter_ip) {
-            *cached
-        } else {
-            let of_probe =
-                lookup_device_tiers_by_probe_and_source(pool, probe_id, &exporter_ip).await?;
-            let mut matched = first_device(of_probe);
-            if let (None, Some(pid)) = (matched, probe_project_id) {
-                let of_project =
-                    lookup_device_tiers_by_project_and_source(pool, pid, &exporter_ip).await?;
-                matched = first_device(of_project).or(Some((pid, pid)));
+        let owners = match exporters.entry(exporter_ip.clone()) {
+            Entry::Occupied(known) => known.into_mut(),
+            Entry::Vacant(new) => {
+                new.insert(flow_owners(pool, probe_id, probe_project_id, &exporter_ip).await?)
             }
-            exporter_cache.insert(exporter_ip.clone(), matched);
-            matched
-        };
-
-        let Some((project_id, network_device_id)) = owner else {
-            // Global probe & unmatched exporter -> drop.
-            continue;
         };
 
         let mut flow_start = date_at(obj.get("flowStartAt")).unwrap_or(ingested_at);
@@ -220,31 +226,33 @@ pub async fn build_network_flow_v1_rows(
             addr_names.get(ip).cloned().unwrap_or_default()
         };
 
-        out.push(json!({
-            "_id": Uuid::now_v7().to_string(),
-            "createdAt": created_str,
-            "projectId": project_id.to_string(),
-            "networkDeviceId": network_device_id.to_string(),
-            "exporterIp": exporter_ip,
-            "srcIp": src_ip,
-            "dstIp": dst_ip,
-            "srcPort": src_port,
-            "dstPort": dst_port,
-            "protocol": protocol,
-            "inputInterfaceIndex": in_if,
-            "outputInterfaceIndex": out_if,
-            "octets": octets,
-            "packets": packets,
-            "flowStartAt": format_ch_datetime64(flow_start),
-            "flowEndAt": format_ch_datetime64(flow_end),
-            "ingestedAt": ingested_str,
-            "flowFormat": flow_format,
-            "samplingRate": sampling_rate,
-            "flowCount": flow_count,
-            "probeId": probe_id.to_string(),
-            "srcName": lookup_name(&src_ip),
-            "dstName": lookup_name(&dst_ip),
-        }));
+        for (project_id, network_device_id) in owners.iter() {
+            out.push(json!({
+                "_id": Uuid::now_v7().to_string(),
+                "createdAt": created_str,
+                "projectId": project_id.to_string(),
+                "networkDeviceId": network_device_id.to_string(),
+                "exporterIp": exporter_ip,
+                "srcIp": src_ip,
+                "dstIp": dst_ip,
+                "srcPort": src_port,
+                "dstPort": dst_port,
+                "protocol": protocol,
+                "inputInterfaceIndex": in_if,
+                "outputInterfaceIndex": out_if,
+                "octets": octets,
+                "packets": packets,
+                "flowStartAt": format_ch_datetime64(flow_start),
+                "flowEndAt": format_ch_datetime64(flow_end),
+                "ingestedAt": ingested_str,
+                "flowFormat": flow_format,
+                "samplingRate": sampling_rate,
+                "flowCount": flow_count,
+                "probeId": probe_id.to_string(),
+                "srcName": lookup_name(&src_ip),
+                "dstName": lookup_name(&dst_ip),
+            }));
+        }
     }
 
     Ok(out)

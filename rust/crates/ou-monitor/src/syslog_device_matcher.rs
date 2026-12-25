@@ -349,6 +349,12 @@ impl ProjectDeviceIndex {
             .or_else(|| self.find_by_name([identity.hostname.as_deref(), header_hostname]))
     }
 
+    /// The devices of the project known by `address`, a canonical one: it is their host name or
+    /// one of their other addresses.
+    pub(crate) fn devices_at(&self, address: &str) -> &[Uuid] {
+        self.by_address.get(address).map_or(&[], Vec::as_slice)
+    }
+
     /// The one device of the project at `address`, or `None` when none or several are: sites
     /// that reuse the same private addresses each have a device at 192.168.1.1, and a message
     /// from that address is not known to be any of theirs.
