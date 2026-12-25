@@ -22,9 +22,9 @@ use ou_frontend_host::docs::feedback_store::PgDocsFeedbackStore;
 use ou_frontend_host::docs::{
     apply_french_nbsp_in_html, load_docs_locales, render_docs_markdown, scrub_search_query_pii,
     DocsAnalyticsEvent, DocsAnalyticsSink, DocsContentStore, DocsEdition, DocsEngine,
-    DocsFeedbackAnswer, DocsLanguageSearchIndex, DocsLocaleStrings, DocsNavGroup, DocsNavLink,
-    DocsPlaceholderContext, DocsScreenManifest, PostHogDocsAnalyticsSink,
-    DOCS_FEEDBACK_GIVEN_EVENT, DOCS_SEARCH_FOUND_NOTHING_EVENT,
+    DocsFeedbackAnswer, DocsLocaleStrings, DocsNavGroup, DocsNavLink, DocsPlaceholderContext,
+    DocsScreenManifest, PostHogDocsAnalyticsSink, DOCS_FEEDBACK_GIVEN_EVENT,
+    DOCS_SEARCH_FOUND_NOTHING_EVENT,
 };
 use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
@@ -1058,19 +1058,21 @@ async fn each_docs_address_is_answered_as_index_ts_routes_it() -> TestResult {
         Some("application/json; charset=utf-8")
     );
 
-    // The outline: each nav page's title, group, address, summary and headings.
+    // The outline: each nav page's title, group, address, summary and headings, under the names
+    // tools read them by. (Without the docs' strings, a title is its key.)
     let outline = get(&app, "/docs/search-index/de.json").await?;
     assert_eq!(outline.status, StatusCode::OK);
     assert_eq!(outline.header("cache-control"), Some("public, max-age=600"));
     let entries = json(&outline)?;
+    assert_eq!(entries.as_array().map(Vec::len), Some(6));
     assert_eq!(
-        entries[1],
+        entries[2],
         serde_json::json!({
-            "title": "Website Monitor",
-            "group": "Monitor",
-            "url": "/docs/de/monitor/website-monitor",
-            "summary": "Watch a website.",
-            "headings": ["Monitor Settings"],
+            "t": "navLinks.Website Monitor",
+            "c": "navGroups.Monitor",
+            "u": "/docs/de/monitor/website-monitor",
+            "d": "Watch a website.",
+            "h": [{ "t": "Monitor Settings", "a": "monitor-settings" }],
         })
     );
 
@@ -1871,87 +1873,130 @@ fn logging_page() -> String {
     )
 }
 
+/// An engine over a "Guides" group of English pages (title, address, whether a guide, Markdown).
+fn guides(pages: &[(&str, &str, bool, &str)]) -> Arc<DocsEngine> {
+    let links = pages
+        .iter()
+        .map(|(title, url, is_guide, _)| link(title, url, *is_guide))
+        .collect();
+    let named = |names: Vec<&str>| -> HashMap<String, String> {
+        names
+            .iter()
+            .map(|name| (name.to_string(), name.to_string()))
+            .collect()
+    };
+    let english = DocsLocaleStrings {
+        nav_groups: named(vec!["Guides"]),
+        nav_links: named(pages.iter().map(|(title, ..)| *title).collect()),
+        ..DocsLocaleStrings::default()
+    };
+    let memory_pages = pages
+        .iter()
+        .filter_map(|(_, url, _, markdown)| {
+            let page = url.strip_prefix("/docs/")?;
+            Some((
+                ("en".to_string(), page.to_string()),
+                (*markdown).to_string(),
+            ))
+        })
+        .collect();
+    Arc::new(DocsEngine::new(
+        "https://oneuptime.test/",
+        vec![group("Monitoring", "Guides", links)],
+        DocsContentStore {
+            content_root: None,
+            static_root: None,
+            memory_pages,
+        },
+        DocsPlaceholderContext::default(),
+        DocsScreenManifest::default(),
+        HashMap::from([("en".to_string(), english)]),
+    ))
+}
+
 #[tokio::test]
 async fn the_docs_search_ranks_titles_sections_and_other_words() -> TestResult {
-    use ou_frontend_host::docs::{damerau_levenshtein, DocsLanguageSearchIndex};
-    let kubernetes = link("Kubernetes Agent", "/docs/guides/kubernetes-agent", true);
-    let logging = link("Logging", "/docs/guides/logging", false);
-    let github = link("GitHub", "https://github.com/OneUptime/oneuptime", false);
-    let index = DocsLanguageSearchIndex::build(&[
-        (&kubernetes, "Guides", KUBERNETES_AGENT.to_string()),
-        (&logging, "Guides", logging_page()),
-        (&github, "Guides", String::new()),
+    let logging = logging_page();
+    let engine = guides(&[
+        (
+            "Kubernetes Agent",
+            "/docs/guides/kubernetes-agent",
+            true,
+            KUBERNETES_AGENT,
+        ),
+        ("Logging", "/docs/guides/logging", false, &logging),
+        (
+            "GitHub",
+            "https://github.com/OneUptime/oneuptime",
+            false,
+            "",
+        ),
     ]);
-    let search = |query: &str| index.search(query, "en", None);
 
     // A word the docs do not have, near or by its start, finds nothing.
-    let nothing = search("zzzz");
+    let nothing = engine.search("zzzz", "en", None).await?;
     assert_eq!(nothing.query, "zzzz");
     assert!(nothing.results.is_empty() && nothing.words.is_empty());
+    let off_the_docs = engine.search("github", "en", None).await?;
     assert!(
-        search("github").results.is_empty(),
+        off_the_docs.results.is_empty(),
         "a link off the site is no page"
     );
 
     // The start of a word finds it; the page whose title it is comes first.
-    let kube = search("kube");
+    let kube = engine.search("kube", "en", None).await?;
     assert_eq!(kube.words, vec!["kubernetes"]);
     assert_eq!(kube.results[0].title, "Kubernetes Agent");
     assert!(!kube.results[0].is_section && kube.results[0].is_guide);
 
-    // Another word for a word (logs: log), by its start where the docs have only
-    // a longer one.
-    let logs = search("logs");
-    assert_eq!(logs.words, vec!["logging"]);
-    assert_eq!(logs.results[0].url, "/docs/en/guides/logging");
-
-    // A page named exactly as asked comes before its sections.
-    let named = search("logging");
-    assert_eq!(named.results[0].url, "/docs/en/guides/logging");
-    assert!(!named.results[0].is_section);
+    // A word is found however it ends, and the page named so comes before its sections.
+    for query in ["logs", "logging"] {
+        let found = engine.search(query, "en", None).await?;
+        assert_eq!(found.words, vec!["logging"], "{query}");
+        assert_eq!(found.results[0].url, "/docs/en/guides/logging", "{query}");
+        assert!(!found.results[0].is_section, "{query}");
+    }
 
     // Three words or more, together as written, lift the section that has them.
-    let phrase = search("helm install agent");
+    let phrase = engine.search("helm install agent", "en", None).await?;
     assert_eq!(phrase.results[0].title, "Install The Agent With Helm");
     assert_eq!(
         phrase.results[0].url,
         "/docs/en/guides/kubernetes-agent#install-the-agent-with-helm"
     );
-    assert_eq!(phrase.results[0].where_label, "Guides · Kubernetes Agent");
+    assert_eq!(phrase.results[0].r#where, "Guides › Kubernetes Agent");
 
     // At most three results of one page; a word with nothing to find is passed over.
-    assert_eq!(search("helm").results.len(), 3);
-    assert_eq!(search("helm zzzz").results.len(), 3);
+    for query in ["helm", "helm zzzz"] {
+        let found = engine.search(query, "en", None).await?;
+        assert_eq!(found.results.len(), 3, "{query}");
+    }
 
-    // Where no result has every word, those with some are shown.
-    let partial = search("upgrade logging");
-    assert!(partial.results.iter().any(|r| r.url.ends_with("#upgrade")));
-    assert!(partial
-        .results
-        .iter()
-        .any(|r| r.url.contains("/guides/logging")));
+    // Where no result has every word, those with half of them are shown.
+    let partial = engine.search("upgrade logging", "en", None).await?;
+    for place in ["#upgrade", "/guides/logging"] {
+        assert!(
+            partial.results.iter().any(|r| r.url.ends_with(place)),
+            "{place}"
+        );
+    }
 
-    // A question of question words alone is searched by them.
-    let question = search("how to");
-    assert!(question.words.contains(&"to".to_string()));
-    assert!(!question.results.is_empty());
+    // Words every question has are nothing to find.
+    let question = engine.search("how to", "en", None).await?;
+    assert!(question.results.is_empty(), "{:?}", question.results);
 
-    // Each word with other words for it.
-    let synonyms = search("pager oncall ssl cert k8s downtime alerting logs metrics traces sso");
-    assert!(synonyms.words.contains(&"kubernetes".to_string()));
-    assert!(synonyms.words.contains(&"logging".to_string()));
+    // Another word for a word: k8s.
+    let other = engine.search("k8s", "en", None).await?;
+    assert_eq!(other.words, vec!["kubernetes"]);
 
     // A long section is shown around its first match, cut on both sides.
-    let snippet = &search("fluentbit").results[0].snippet;
+    let found = engine.search("fluentbit", "en", None).await?;
+    let snippet = &found.results[0].snippet;
     assert!(
         snippet.starts_with('…') && snippet.ends_with('…'),
         "{snippet}"
     );
     assert!(snippet.contains("Fluentbit ships each line."), "{snippet}");
-
-    assert_eq!(damerau_levenshtein("", "abc"), 3);
-    assert_eq!(damerau_levenshtein("abc", ""), 3);
-    assert_eq!(damerau_levenshtein("monitro", "monitor"), 1);
     Ok(())
 }
 
@@ -3253,61 +3298,46 @@ async fn docs_static_assets_support_etag_last_modified_304_ranges_and_dir_redire
 
 /// Issue #16187 (3/4): Docs search applies per-word IDF weights, BM25 section-length
 /// normalization, and usage-weighted prefix matching (`DocsSearch.ts` parity).
-#[test]
-fn docs_search_applies_idf_and_bm25_section_length_normalization() {
+#[tokio::test]
+async fn docs_search_applies_idf_and_bm25_section_length_normalization() -> TestResult {
     // 1. Per-word IDF: rare term outranks ubiquitous term on partial multi-word queries.
-    let filler_links: Vec<DocsNavLink> = (1..=6)
-        .map(|i| {
-            link(
-                &format!("Page {i}"),
-                &format!("/docs/guides/page-{i}"),
-                false,
-            )
-        })
+    let common = "# A page\n\nThis mentions commonword once.\n";
+    let mut pages: Vec<(String, String)> = (1..=6)
+        .map(|i| (format!("Page {i}"), format!("/docs/guides/page-{i}")))
         .collect();
-    let rare_link = link("Collector Notes", "/docs/guides/collector", false);
-    let common_link = link("Common Notes", "/docs/guides/common", false);
-    let mut entries: Vec<(&DocsNavLink, &str, String)> = filler_links
+    pages.push(("Common Notes".into(), "/docs/guides/common".into()));
+    let mut listed: Vec<(&str, &str, bool, &str)> = pages
         .iter()
-        .map(|l| {
-            (
-                l,
-                "Guides",
-                format!("# {}\n\nThis mentions commonword once.\n", l.title),
-            )
-        })
+        .map(|(title, url)| (title.as_str(), url.as_str(), false, common))
         .collect();
-    entries.push((
-        &common_link,
-        "Guides",
-        "# Common Notes\n\nThis mentions commonword once.\n".to_string(),
+    listed.push((
+        "Collector Notes",
+        "/docs/guides/collector",
+        false,
+        "# Collector Notes\n\nThis mentions raretelemetryword once.\n",
     ));
-    entries.push((
-        &rare_link,
-        "Guides",
-        "# Collector Notes\n\nThis mentions raretelemetryword once.\n".to_string(),
-    ));
-    let idf_index = DocsLanguageSearchIndex::build(&entries);
-    let idf_answer = idf_index.search("commonword raretelemetryword", "en", Some(5));
-    assert!(!idf_answer.results.is_empty());
+    let idf = guides(&listed)
+        .search("commonword raretelemetryword", "en", Some(5))
+        .await?;
     assert_eq!(
-        idf_answer.results[0].url, "/docs/en/guides/collector",
+        idf.results.first().map(|result| result.url.as_str()),
+        Some("/docs/en/guides/collector"),
         "rare term (high IDF) must outrank ubiquitous term: {:?}",
-        idf_answer.results
+        idf.results
     );
 
     // 2. BM25 section-length normalization: short focused section beats long noisy section
     // with the same occurrence count.
-    let bm25_link = link("Release Guide", "/docs/guides/release", false);
     let long_noise = "alpha beta gamma delta epsilon zeta eta theta iota kappa ".repeat(30);
-    let bm25_md = format!(
+    let release = format!(
         "# Release Guide\n\n\
         ## Long Release Notes\n{long_noise}canaryflag {long_noise}\n\n\
         ## Focused Canary\nEnable canaryflag here.\n"
     );
-    let bm25_index = DocsLanguageSearchIndex::build(&[(&bm25_link, "Guides", bm25_md)]);
-    let bm25_answer = bm25_index.search("canaryflag", "en", Some(5));
-    let sections: Vec<&str> = bm25_answer
+    let bm25 = guides(&[("Release Guide", "/docs/guides/release", false, &release)])
+        .search("canaryflag", "en", Some(5))
+        .await?;
+    let sections: Vec<&str> = bm25
         .results
         .iter()
         .filter(|r| r.is_section)
@@ -3318,6 +3348,7 @@ fn docs_search_applies_idf_and_bm25_section_length_normalization() {
         Some("Focused Canary"),
         "short focused section must beat long padded section: {sections:?}"
     );
+    Ok(())
 }
 
 /// Issue #16187 (4/4): French NBSP insertion enforces `NoBreakSpaces.ts` word+mark boundaries,

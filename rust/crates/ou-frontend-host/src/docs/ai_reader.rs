@@ -10,9 +10,10 @@
 //! otherwise ("pager") as the docs' word ([`super::search_words`]).
 //! [`DocsAiReader::read_page`] reads a page whole, its placeholders filled in.
 //!
-//! The MCP server's `search_docs` and `read_docs` read the docs through it; Ask AI's toolbox
-//! can too. Its words, ranking and answers are Node's: the tests hold them to Node's own tests
-//! of the reader, over the docs in this repository.
+//! The MCP server's and Ask AI's `search_docs` and `read_docs` read the docs through it, and the
+//! docs' own search box ranks the same indexes its own way ([`super::search`]). Its words,
+//! ranking and answers are Node's: the tests hold them to Node's own tests of the reader, over
+//! the docs in this repository.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -27,7 +28,9 @@ use super::ai_index::{
     DocsAiLanguageIndex, DocsIndexBuilder, DocsIndexPageInput, DocsIndexSectionInput,
     IN_PAGE_GROUP, IN_PAGE_HEADINGS, IN_PAGE_SUMMARY, IN_PAGE_TITLE, IN_SECTION_TITLE,
 };
-use super::ai_markdown::{js_trim, parse_glossary, split_docs_body, summarize_docs_page};
+use super::ai_markdown::{
+    js_trim, parse_glossary, plain_text_of_docs, split_docs_body, summarize_docs_page, GlossaryTerm,
+};
 use super::search_words::{
     docs_search_question_phrases, docs_search_question_words, docs_search_separable_particles,
     docs_search_synonyms, docs_word_endings, fold_docs_search_word, has_unspaced_script,
@@ -582,7 +585,8 @@ pub fn split_question_words(query: &str, language: &str) -> Vec<String> {
         .collect()
 }
 
-fn unique(terms: impl IntoIterator<Item = String>) -> Vec<String> {
+/// `terms`, each once, in the order they come.
+pub(super) fn unique(terms: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut seen: HashSet<String> = HashSet::new();
     terms
         .into_iter()
@@ -734,34 +738,50 @@ fn counts(terms: Vec<String>) -> HashMap<String, u32> {
     found
 }
 
-/// The Glossary's other names, each a section that opens its term by the term's English
-/// anchor (`glossaryOtherNameSections`): "Service Catalog (Service)".
-fn glossary_other_name_sections(
-    source: &DocsAiSource,
-    stemmer: &mut DocsStemmer,
+/// The Glossary's other names, each with the term it opens (`glossaryOtherNames`): "Service Catalog
+/// (Service)". A copy of the page that is not the English one's shape gives the English names.
+pub(super) fn glossary_other_names(
+    content: &DocsContentStore,
     markdown: &str,
-) -> Vec<DocsIndexSectionInput> {
-    let Some((english, _)) = source.read_copy(GLOSSARY_PAGE, DEFAULT_DOCS_LANGUAGE) else {
+) -> Vec<(String, GlossaryTerm)> {
+    let Some((english, _)) = content.read_page(DEFAULT_DOCS_LANGUAGE, GLOSSARY_PAGE) else {
         return Vec::new();
     };
     let terms = parse_glossary(&english, markdown)
         .or_else(|| parse_glossary(&english, &english))
         .unwrap_or_default();
-    let mut sections: Vec<DocsIndexSectionInput> = Vec::new();
-    for term in terms {
-        for name in &term.also_called {
-            let title = format!("{name} ({})", term.term);
+    terms
+        .into_iter()
+        .flat_map(|term| {
+            term.also_called
+                .clone()
+                .into_iter()
+                .map(move |name| (format!("{name} ({})", term.term), term.clone()))
+        })
+        .collect()
+}
+
+/// The Glossary's other names, each a section that opens its term by the term's English
+/// anchor (`glossaryOtherNameSections`).
+fn glossary_other_name_sections(
+    source: &DocsAiSource,
+    stemmer: &mut DocsStemmer,
+    markdown: &str,
+) -> Vec<DocsIndexSectionInput> {
+    glossary_other_names(&source.content, markdown)
+        .into_iter()
+        .map(|(title, term)| {
             let words = stemmer.tokenize(&title);
-            sections.push(DocsIndexSectionInput {
+            DocsIndexSectionInput {
                 title,
-                anchor: term.id.clone(),
+                anchor: term.id,
                 is_other_name: true,
                 title_terms: words.iter().cloned().collect(),
                 terms: counts(words),
-            });
-        }
-    }
-    sections
+                text: term.definition,
+            }
+        })
+        .collect()
 }
 
 /// A language's index of the docs in `source` (`DocsAIReader.build`): every page the nav lists,
@@ -809,6 +829,7 @@ pub fn build_docs_ai_index(source: &DocsAiSource, language: &str) -> DocsAiLangu
                 is_other_name: false,
                 terms: counts(words),
                 title_terms: stemmer.tokenize(&part.title).into_iter().collect(),
+                text: plain_text_of_docs(&part.body),
             });
         }
         if nav_page.page == GLOSSARY_PAGE {

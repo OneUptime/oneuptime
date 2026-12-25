@@ -8,9 +8,9 @@
 //! held to in every language (`fixtures/docs_ai_questions.json`), a page read whole, and how
 //! long a language's index is kept.
 //!
-//! Not ported, as the reader does not keep them: what only the docs site's own search box
-//! reads (a section's plain text, `plainTextOfDocs`, and the asking words), and the size of an
-//! index in memory, which Node measured with its garbage collector.
+//! What only the docs site's own search box reads is held to its tests in
+//! `docs_search_suite.rs`. Not ported: the size of an index in memory, which Node measured with its
+//! garbage collector.
 
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
@@ -47,9 +47,9 @@ use parking_lot::Mutex;
 use serde::Deserialize;
 use serde_json::json;
 
-type TestResult = Result<(), Box<dyn Error>>;
+pub(super) type TestResult = Result<(), Box<dyn Error>>;
 
-fn strings(words: &[&str]) -> Vec<String> {
+pub(super) fn strings(words: &[&str]) -> Vec<String> {
     words.iter().map(|word| (*word).to_string()).collect()
 }
 
@@ -751,12 +751,19 @@ fn chinese_and_japanese_question_words_are_cut_out_longest_first() {
 // An index made by hand (DocsSearchHelpers.ts makeDocsIndex)
 // ============================================================================
 
+/// A page made by hand.
 #[derive(Default)]
-struct Made<'a> {
-    page: &'a str,
-    title: &'a str,
-    summary: &'a str,
-    sections: Vec<(&'a str, &'a str)>,
+pub(super) struct Made<'a> {
+    pub(super) page: &'a str,
+    pub(super) title: &'a str,
+    /// "Docs" when it is not said.
+    pub(super) group: &'a str,
+    pub(super) summary: &'a str,
+    pub(super) is_guide: bool,
+    /// Each section's heading, and what it says.
+    pub(super) sections: Vec<(&'a str, &'a str)>,
+    /// A Glossary's other names: each with its term's anchor, and what that says.
+    pub(super) other_names: Vec<(&'a str, &'a str, &'a str)>,
 }
 
 fn counts(words: Vec<String>) -> HashMap<String, u32> {
@@ -773,9 +780,25 @@ fn word_set(text: &str, language: &str) -> HashSet<String> {
 
 /// An index of pages made by hand, laid out by the builder the real one is
 /// (`makeDocsIndex`): a page's body is its summary and each section's heading and text.
-fn made_index(pages: &[Made<'_>], language: &str) -> DocsAiLanguageIndex {
+pub(super) fn made_index(pages: &[Made<'_>], language: &str) -> DocsAiLanguageIndex {
     let mut builder = DocsIndexBuilder::new(language);
+    let section = |title: &str, anchor: String, text: &str, is_other_name: bool| {
+        let words = if is_other_name { title } else { text };
+        DocsIndexSectionInput {
+            title: title.to_string(),
+            anchor,
+            is_other_name,
+            terms: counts(tokenize_for_docs(words, language)),
+            title_terms: word_set(title, language),
+            text: text.to_string(),
+        }
+    };
     for made in pages {
+        let group = if made.group.is_empty() {
+            "Docs"
+        } else {
+            made.group
+        };
         let body = std::iter::once(made.summary.to_string())
             .chain(
                 made.sections
@@ -794,12 +817,12 @@ fn made_index(pages: &[Made<'_>], language: &str) -> DocsAiLanguageIndex {
         builder.add_page(DocsIndexPageInput {
             page: made.page.to_string(),
             title: made.title.to_string(),
-            group: "Docs".to_string(),
+            group: group.to_string(),
             summary: made.summary.to_string(),
             language: language.to_string(),
-            is_guide: false,
+            is_guide: made.is_guide,
             title_terms: word_set(made.title, language),
-            group_terms: word_set("Docs", language),
+            group_terms: word_set(group, language),
             summary_terms: word_set(made.summary, language),
             heading_terms: word_set(&headings, language),
             body_length: body_words.len() as u32,
@@ -807,13 +830,12 @@ fn made_index(pages: &[Made<'_>], language: &str) -> DocsAiLanguageIndex {
             sections: made
                 .sections
                 .iter()
-                .map(|(title, text)| DocsIndexSectionInput {
-                    title: (*title).to_string(),
-                    anchor: slugify_markdown_heading(title),
-                    is_other_name: false,
-                    terms: counts(tokenize_for_docs(text, language)),
-                    title_terms: word_set(title, language),
-                })
+                .map(|(title, text)| section(title, slugify_markdown_heading(title), text, false))
+                .chain(
+                    made.other_names
+                        .iter()
+                        .map(|(name, anchor, text)| section(name, anchor.to_string(), text, true)),
+                )
                 .collect(),
         });
     }
@@ -941,6 +963,7 @@ fn a_page_s_name_is_not_cut_for_the_words_of_the_question_it_does_not_say() {
                 title: "Schedules",
                 summary: "A schedule says who is on call, and when.",
                 sections: vec![("Layers", "Each layer of a schedule takes turns.")],
+                ..Made::default()
             },
             Made {
                 page: "moving-to-oneuptime/pagerduty",
@@ -950,30 +973,35 @@ fn a_page_s_name_is_not_cut_for_the_words_of_the_question_it_does_not_say() {
                     "Import your account",
                     "Set up the import, and your schedules come over too.",
                 )],
+                ..Made::default()
             },
             Made {
                 page: "status-pages/index",
                 title: "Status Pages",
                 summary: "Tell customers what is happening.",
                 sections: vec![("Branding", "Add your logo and colors.")],
+                ..Made::default()
             },
             Made {
                 page: "incidents/index",
                 title: "Incidents",
                 summary: "Declare and resolve incidents.",
                 sections: vec![("Severity", "Each incident has a severity.")],
+                ..Made::default()
             },
             Made {
                 page: "monitor/index",
                 title: "Monitors",
                 summary: "Check that things work.",
                 sections: vec![("Probes", "Probes run the checks.")],
+                ..Made::default()
             },
             Made {
                 page: "workflows/index",
                 title: "Workflows",
                 summary: "Automate what happens next.",
                 sections: vec![("Triggers", "A trigger starts a workflow.")],
+                ..Made::default()
             },
         ],
         "en",
@@ -1029,7 +1057,7 @@ static INDEXES: LazyLock<Mutex<HashMap<String, Arc<DocsAiLanguageIndex>>>> =
     LazyLock::new(Mutex::default);
 
 /// `language`'s index of this checkout's docs, built once a process.
-fn index_of(language: &str) -> Result<Arc<DocsAiLanguageIndex>, Box<dyn Error>> {
+pub(super) fn index_of(language: &str) -> Result<Arc<DocsAiLanguageIndex>, Box<dyn Error>> {
     if let Some(index) = INDEXES.lock().get(language) {
         return Ok(Arc::clone(index));
     }
@@ -1419,12 +1447,12 @@ async fn a_page_not_translated_yet_is_searched_and_read_in_english() -> TestResu
 /// A question, with the docs page that answers it and others that do too.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Question {
+pub(super) struct Question {
     #[serde(default)]
-    language: Option<String>,
+    pub(super) language: Option<String>,
     #[serde(default)]
     r#where: Option<String>,
-    question: String,
+    pub(super) question: String,
     #[serde(default)]
     search_words: Option<String>,
     docs_page: String,
@@ -1433,7 +1461,7 @@ struct Question {
 }
 
 impl Question {
-    fn answering(&self) -> Vec<&str> {
+    pub(super) fn answering(&self) -> Vec<&str> {
         std::iter::once(self.docs_page.as_str())
             .chain(self.also_answers.iter().map(String::as_str))
             .collect()
@@ -1443,7 +1471,7 @@ impl Question {
 /// Node's lists (`fixtures/docs_ai_questions.json`).
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Questions {
+pub(super) struct Questions {
     how_do_i: Vec<Question>,
     website: Vec<Question>,
     in_every_language: Vec<Question>,
@@ -1455,7 +1483,7 @@ struct Questions {
 
 impl Questions {
     /// Every question asked in a language other than English, with its language (`TRANSLATED`).
-    fn asked_in_a_language(&self) -> impl Iterator<Item = &Question> {
+    pub(super) fn asked_in_a_language(&self) -> impl Iterator<Item = &Question> {
         self.translated
             .iter()
             .chain(&self.website)
@@ -1464,7 +1492,7 @@ impl Questions {
     }
 }
 
-fn questions() -> Result<Questions, serde_json::Error> {
+pub(super) fn questions() -> Result<Questions, serde_json::Error> {
     serde_json::from_str(include_str!("../fixtures/docs_ai_questions.json"))
 }
 
