@@ -44,7 +44,6 @@ use ou_telemetry::ingestion_keys::KeySecrets;
 use sqlx::{PgPool, Row as _};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::net::TcpListener;
 use tokio::sync::watch;
 use uuid::Uuid;
 
@@ -1213,6 +1212,7 @@ mod tests {
     use parking_lot::Mutex;
     use serde_json::{json, Value};
     use std::sync::Arc;
+    use tokio::net::TcpListener;
     use tower::ServiceExt as _;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;

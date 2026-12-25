@@ -14,6 +14,8 @@
 //!   (nsenter does) cannot hold the job open, and what it printed until then is kept.
 
 use std::io;
+#[cfg(unix)]
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -282,6 +284,8 @@ pub struct SandboxCapture {
     pub exit_code: Option<i32>,
     /// The program ended on a signal (and not by our timeout).
     pub signaled: bool,
+    /// The number of that signal, where the system tells it.
+    pub signal: Option<i32>,
     /// The sandbox killed it when the time budget ran out.
     pub timed_out: bool,
     /// The program could not be started; `true` with it when it was not found.
@@ -410,7 +414,19 @@ pub async fn capture_in(
         .args(&request.args)
         .env_clear()
         .envs(env)
-        .current_dir(job.home())
+        .current_dir(job.home());
+    capture_command(command, request.timeout, request.max_output_bytes).await
+}
+
+/// Runs `command` for at most `timeout` and collects what it did, with the first
+/// `max_output_bytes` of its output and the end of what it wrote as errors. No more than that is
+/// held while it writes, and what it wrote before the time was up is kept.
+pub(crate) async fn capture_command(
+    mut command: Command,
+    timeout: Duration,
+    max_output_bytes: usize,
+) -> SandboxCapture {
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -431,7 +447,7 @@ pub async fn capture_in(
     let stdout_reader = child
         .stdout
         .take()
-        .map(|pipe| tokio::spawn(read_capped(pipe, request.max_output_bytes)));
+        .map(|pipe| tokio::spawn(read_capped(pipe, max_output_bytes)));
     let stderr_reader = child
         .stderr
         .take()
@@ -439,9 +455,7 @@ pub async fn capture_in(
 
     let mut timed_out = false;
     let status =
-        match tokio::time::timeout(request.timeout.max(Duration::from_millis(1)), child.wait())
-            .await
-        {
+        match tokio::time::timeout(timeout.max(Duration::from_millis(1)), child.wait()).await {
             Ok(status) => status.ok(),
             Err(_) => {
                 timed_out = true;
@@ -469,6 +483,10 @@ pub async fn capture_in(
         None => StderrTail::new(STDERR_MAX_BYTES),
     };
     let exit_code = status.and_then(|status| status.code());
+    #[cfg(unix)]
+    let signal = status.and_then(|status| status.signal());
+    #[cfg(not(unix))]
+    let signal = None;
     SandboxCapture {
         stdout: replace_nul_characters(&String::from_utf8_lossy(&stdout)),
         stderr: replace_nul_characters(&stderr_tail.text()),
@@ -476,6 +494,7 @@ pub async fn capture_in(
         stderr_truncated: stderr_tail.is_truncated(),
         exit_code,
         signaled: !timed_out && status.is_some() && exit_code.is_none(),
+        signal,
         timed_out,
         spawn_error: None,
         setup_error: None,

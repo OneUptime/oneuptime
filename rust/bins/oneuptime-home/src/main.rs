@@ -14,7 +14,6 @@ use ou_runtime::{
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
-use tokio::net::TcpListener;
 #[cfg(unix)]
 use tokio::signal::unix::{signal, SignalKind};
 
@@ -395,6 +394,7 @@ mod tests {
     use super::*;
     use std::future::IntoFuture;
     use std::time::Duration;
+    use tokio::net::TcpListener;
 
     /// Tests never install process-wide signal handlers.
     fn no_signals(_: Arc<ShutdownController>, _: StartupGate) -> Result<(), String> {

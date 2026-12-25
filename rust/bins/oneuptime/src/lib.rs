@@ -2774,6 +2774,43 @@ mod tests {
         Ok(())
     }
 
+    /// Without `BIND_HOST`, clients come over IPv4 and over IPv6, and each is told by the
+    /// address it comes from.
+    #[tokio::test]
+    async fn without_a_setting_clients_come_over_ipv4_and_over_ipv6(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let config = AppConfig::from_env(&EnvSource::new(), Some(AppRole::Api), None)?;
+        let listener = listen(&config.bind_host, 0).await?;
+        let port = listener.local_addr()?.port();
+        let router = Router::new().route(
+            "/",
+            get(|ConnectInfo(peer): ConnectInfo<SocketAddr>| async move { peer.ip().to_string() }),
+        );
+        let shutdown = ShutdownController::new();
+        let serving = tokio::spawn(serve_http(
+            listener,
+            router,
+            shutdown.subscribe(),
+            Duration::from_secs(5),
+        ));
+        let mut addresses = vec!["127.0.0.1"];
+        if std::net::TcpListener::bind("[::1]:0").is_ok() {
+            addresses.push("::1");
+        } else {
+            eprintln!("not asked over IPv6: this host has none");
+        }
+        for address in addresses {
+            let mut client = tokio::net::TcpStream::connect((address, port)).await?;
+            let request = b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+            client.write_all(request).await?;
+            let mut answer = String::new();
+            client.read_to_string(&mut answer).await?;
+            assert!(answer.ends_with(&format!("\r\n\r\n{address}")), "{answer}");
+        }
+        serving.abort();
+        Ok(())
+    }
+
     #[tokio::test]
     async fn serve_http_preserves_connect_info_socket_addr(
     ) -> Result<(), Box<dyn std::error::Error>> {

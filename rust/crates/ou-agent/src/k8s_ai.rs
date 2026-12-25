@@ -19,6 +19,7 @@ use crate::kubectl_guard::{
 };
 use crate::otlp::gzip_bytes;
 use crate::resource_ai::{resolve_agent_ai_settings, AgentAiSettings};
+use crate::spawn_sandbox::sweep_orphaned_job_dirs_in;
 use async_trait::async_trait;
 use chrono::Utc;
 use ou_config::EnvSource;
@@ -26,17 +27,19 @@ use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
-#[cfg(unix)]
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::process::Command;
 use tokio::sync::watch;
 use tracing::{info, warn};
-use uuid::Uuid;
+
+mod job;
+mod kubectl;
+
+use job::{JobPace, JobRunner};
 
 /// Wire prefix for Kubernetes AI agent ingress routes.
 pub const K8S_AI_INGEST_PATH: &str = "/kubernetes-ai-agent-ingest";
@@ -69,14 +72,8 @@ const MAX_CLAIM_WAIT_SECONDS: u64 = 25;
 /// Upper bound on server-requested `pollAfterSeconds`.
 pub const MAX_POLL_AFTER_SECONDS: u64 = 30;
 
-/// Default job lease-renewal heartbeat interval while a command runs (10s for a 30s lease).
-pub const DEFAULT_JOB_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
-
 /// Consecutive auth/404 rejections before dropping identity and re-registering.
 pub const MAX_CONSECUTIVE_AUTH_REJECTIONS: u32 = 3;
-
-/// Maximum attempts to deliver a completed job result before giving up.
-pub const MAX_RESULT_SUBMIT_ATTEMPTS: u32 = 6;
 
 /// Parent directory name under temp dir for ephemeral kubeconfig sandboxes.
 pub const JOB_DIR_PARENT_NAME: &str = "oneuptime-kubectl";
@@ -231,18 +228,6 @@ pub fn refused_gzipped_body(resp: &IngestResponse) -> bool {
     resp.kind == IngestOutcomeKind::Auth || matches!(resp.status, Some(400 | 401 | 403 | 415))
 }
 
-/// Returns `true` when a `job/:id/heartbeat` response instructs the agent to abort
-/// (`{"stop": true}` or HTTP 404 lease lost).
-pub fn is_job_heartbeat_stop(resp: &IngestResponse) -> bool {
-    resp.status == Some(404)
-        || resp
-            .body
-            .as_ref()
-            .and_then(|b| b.get("stop"))
-            .and_then(Value::as_bool)
-            == Some(true)
-}
-
 /// Credentials issued by OneUptime on `/register`.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -329,6 +314,18 @@ pub struct KubectlExecResult {
     /// Error or refusal message.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error_message: Option<String>,
+}
+
+impl KubectlExecResult {
+    /// Of a command that did not run, and why.
+    fn not_run(why: impl Into<String>) -> Self {
+        Self {
+            success: false,
+            output: String::new(),
+            exit_code: None,
+            error_message: Some(why.into()),
+        }
+    }
 }
 
 /// Claimed job parsed from `/claim-next-job`.
@@ -731,198 +728,9 @@ impl KubectlExecutor {
             .map(ToString::to_string)
     }
 
-    /// Executes a validated kubectl job inside an ephemeral `0700` directory with an
-    /// ephemeral `0600` kubeconfig and a closed environment allowlist.
-    pub async fn execute(&self, job: &ClaimedK8sJob) -> KubectlExecResult {
-        let (_tx, rx) = watch::channel(false);
-        self.execute_with_cancel(job, rx).await.0
-    }
-
-    /// Executes a validated kubectl job while watching `cancel` (`true` aborts and kills
-    /// the child process). Returns `(result, was_cancelled)`.
-    pub async fn execute_with_cancel(
-        &self,
-        job: &ClaimedK8sJob,
-        mut cancel: watch::Receiver<bool>,
-    ) -> (KubectlExecResult, bool) {
-        let (args, (api_host, api_port)) = match self.checked_job(job) {
-            Ok(checked) => checked,
-            Err(refusal) => {
-                return (
-                    KubectlExecResult {
-                        success: false,
-                        output: String::new(),
-                        exit_code: None,
-                        error_message: Some(refusal),
-                    },
-                    false,
-                );
-            }
-        };
-
-        let parent = self.tmp_dir.join(JOB_DIR_PARENT_NAME);
-        let job_dir = parent.join(format!("job-{}", Uuid::new_v4()));
-        let home_dir = job_dir.join("home");
-        let cache_dir = job_dir.join("cache");
-        let kubeconfig_path = job_dir.join("config");
-
-        let setup_res: std::io::Result<()> = (|| {
-            let mut db = fs::DirBuilder::new();
-            db.recursive(true);
-            // Only the agent's own user may read the job's kubeconfig. The
-            // agent runs in a Linux pod; elsewhere the directory's own access
-            // rules apply.
-            #[cfg(unix)]
-            db.mode(0o700);
-            db.create(&parent)?;
-            db.create(&home_dir)?;
-            db.create(&cache_dir)?;
-            let mut options = OpenOptions::new();
-            options.create_new(true).write(true);
-            #[cfg(unix)]
-            options.mode(0o600);
-            let mut f = options.open(&kubeconfig_path)?;
-            let kc = build_in_cluster_kubeconfig(
-                api_host,
-                api_port,
-                self.pod_namespace.as_deref(),
-                &self.service_account,
-            );
-            f.write_all(kc.as_bytes())?;
-            Ok(())
-        })();
-
-        if let Err(err) = setup_res {
-            let _ = fs::remove_dir_all(&job_dir);
-            return (
-                KubectlExecResult {
-                    success: false,
-                    output: String::new(),
-                    exit_code: None,
-                    error_message: Some(format!("could not prepare ephemeral kubeconfig: {err}")),
-                },
-                false,
-            );
-        }
-
-        let mut final_args = vec![
-            "--kubeconfig".to_string(),
-            kubeconfig_path.to_string_lossy().to_string(),
-        ];
-        let has_req_timeout = args.iter().any(|a| {
-            let norm = a.replace('_', "-");
-            norm == "--request-timeout" || norm.starts_with("--request-timeout=")
-        });
-        if !has_req_timeout {
-            final_args.push(format!(
-                "--request-timeout={}",
-                format_request_timeout(compute_request_timeout_ms(job.timeout_ms))
-            ));
-        }
-        final_args.extend(args);
-
-        let mut cmd = Command::new(&self.kubectl_binary);
-        cmd.args(&final_args)
-            .current_dir(&home_dir)
-            .env_clear()
-            .env("PATH", &self.spawn_path)
-            .env("HOME", &home_dir)
-            .env("KUBECACHEDIR", &cache_dir)
-            .env("KUBERC", "off")
-            .env("KUBECTL_KUBERC", "false")
-            .env("KUBECONFIG", &kubeconfig_path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-
-        let child = match cmd.spawn() {
-            Ok(c) => c,
-            Err(err) => {
-                let _ = fs::remove_dir_all(&job_dir);
-                return (
-                    KubectlExecResult {
-                        success: false,
-                        output: String::new(),
-                        exit_code: None,
-                        error_message: Some(format!("failed to spawn kubectl: {err}")),
-                    },
-                    false,
-                );
-            }
-        };
-
-        let mut cancelled = false;
-        let result = tokio::select! {
-            _ = async {
-                let _ = cancel.wait_for(|v| *v).await;
-            } => {
-                cancelled = true;
-                KubectlExecResult {
-                    success: false,
-                    output: String::new(),
-                    exit_code: None,
-                    error_message: Some("stopped by OneUptime".to_string()),
-                }
-            }
-            outcome = tokio::time::timeout(Duration::from_millis(job.timeout_ms), child.wait_with_output()) => {
-                match outcome {
-                    Ok(Ok(out)) => {
-                        let stdout = String::from_utf8_lossy(&out.stdout);
-                        let stderr = String::from_utf8_lossy(&out.stderr);
-                        let formatted = format_kubectl_output(&stdout, &stderr, MAX_OUTPUT_BYTES);
-                        let code = out.status.code();
-                        let success = out.status.success();
-                        let err_msg = if success {
-                            None
-                        } else {
-                            let last = stderr
-                                .lines()
-                                .map(str::trim)
-                                .rfind(|l| !l.is_empty())
-                                .unwrap_or("kubectl exited with non-zero status");
-                            Some(last.chars().take(500).collect())
-                        };
-                        KubectlExecResult {
-                            success,
-                            output: formatted,
-                            exit_code: code,
-                            error_message: err_msg,
-                        }
-                    }
-                    Ok(Err(err)) => KubectlExecResult {
-                        success: false,
-                        output: String::new(),
-                        exit_code: None,
-                        error_message: Some(format!("failed to spawn kubectl: {err}")),
-                    },
-                    Err(_) => KubectlExecResult {
-                        success: false,
-                        output: String::new(),
-                        exit_code: None,
-                        error_message: Some(format!("kubectl timed out after {}ms", job.timeout_ms)),
-                    },
-                }
-            }
-        };
-
-        let _ = fs::remove_dir_all(&job_dir);
-        (result, cancelled)
-    }
-
     /// Removes any orphaned job directories left behind by a prior crashed process.
     pub fn sweep_orphaned_job_dirs(&self) -> usize {
-        let parent = self.tmp_dir.join(JOB_DIR_PARENT_NAME);
-        let Ok(entries) = fs::read_dir(&parent) else {
-            return 0;
-        };
-        let mut removed = 0usize;
-        for entry in entries.flatten() {
-            if fs::remove_dir_all(entry.path()).is_ok() {
-                removed += 1;
-            }
-        }
-        removed
+        sweep_orphaned_job_dirs_in(&self.tmp_dir.join(JOB_DIR_PARENT_NAME))
     }
 }
 
@@ -1251,8 +1059,7 @@ fn parse_interval_ms(env: &EnvSource, key: &str, default_ms: u64, min_ms: u64) -
 pub struct K8sAiCollector {
     poll_interval_override: Option<Duration>,
     heartbeat_interval_override: Option<Duration>,
-    job_heartbeat_interval: Duration,
-    result_retry_base_delay: Duration,
+    pace: JobPace,
     service_account_override: Option<ServiceAccountPaths>,
     kubectl_binary_override: Option<String>,
     /// Where the commands' private job directories go, and are swept from (a test's own, so
@@ -1272,8 +1079,7 @@ impl K8sAiCollector {
         Self {
             poll_interval_override: None,
             heartbeat_interval_override: None,
-            job_heartbeat_interval: DEFAULT_JOB_HEARTBEAT_INTERVAL,
-            result_retry_base_delay: Duration::from_secs(1),
+            pace: JobPace::default(),
             service_account_override: None,
             kubectl_binary_override: None,
             job_dir_tmp_override: None,
@@ -1290,8 +1096,8 @@ impl K8sAiCollector {
     ) -> Self {
         self.poll_interval_override = Some(poll_interval);
         self.heartbeat_interval_override = Some(heartbeat_interval);
-        self.job_heartbeat_interval = poll_interval.max(Duration::from_millis(20));
-        self.result_retry_base_delay = Duration::from_millis(10);
+        self.pace.renew_every = poll_interval.max(Duration::from_millis(20));
+        self.pace.first_result_pause = Duration::from_millis(10);
         // A test's own temporary directory holds its jobs: the collector sweeps the job
         // directories it finds at start-up and shutdown, and another test's would be among them.
         self.job_dir_tmp_override = sa.token.parent().map(Path::to_path_buf);
@@ -1302,7 +1108,7 @@ impl K8sAiCollector {
 
     /// Overrides the in-flight job lease renewal interval (for fast unit tests).
     pub fn with_job_heartbeat_interval(mut self, interval: Duration) -> Self {
-        self.job_heartbeat_interval = interval;
+        self.pace.renew_every = interval;
         self
     }
 
@@ -1454,126 +1260,6 @@ impl K8sAiCollector {
         );
         Err(backoff)
     }
-
-    async fn execute_claimed_job(
-        &self,
-        exec_ctx: &K8sJobExecutionContext<'_>,
-        active: &K8sAiCredentials,
-        job: &ClaimedK8sJob,
-        shutdown: &mut watch::Receiver<bool>,
-    ) {
-        let ctx = exec_ctx.ctx;
-        let client = exec_ctx.client;
-        let executor = exec_ctx.executor;
-        let posture = exec_ctx.posture;
-        let heartbeat_interval = exec_ctx.heartbeat_interval;
-        ctx.health.set_running_job(Some(job.job_id.clone()));
-
-        // Initial lease check before spawning kubectl: honor stop: true or 404 immediately.
-        let pre_hb = client.job_heartbeat(active, &job.job_id).await;
-        if is_job_heartbeat_stop(&pre_hb) {
-            warn!(job_id = %job.job_id, "k8s-ai job stopped or lease lost before start; skipping");
-            ctx.health.set_running_job(None);
-            return;
-        }
-
-        // Spawn periodic lease renewal task while kubectl runs (default every 10s).
-        let (cancel_tx, cancel_rx) = watch::channel(false);
-        let (done_tx, mut done_rx) = watch::channel(false);
-        let hb_client = client.clone();
-        let hb_creds = active.clone();
-        let hb_job_id = job.job_id.clone();
-        let hb_cadence = self.job_heartbeat_interval;
-        let hb_agent_version = ctx.config.agent_version.clone();
-        let hb_posture = posture.clone();
-        let hb_handle = tokio::spawn(async move {
-            let mut job_hb_tick = tokio::time::interval(hb_cadence);
-            job_hb_tick.tick().await; // initial heartbeat already sent above
-            let mut agent_hb_at = Instant::now();
-            loop {
-                tokio::select! {
-                    _ = done_rx.changed() => break,
-                    _ = job_hb_tick.tick() => {
-                        let resp = hb_client.job_heartbeat(&hb_creds, &hb_job_id).await;
-                        if is_job_heartbeat_stop(&resp) {
-                            let _ = cancel_tx.send(true);
-                            break;
-                        }
-                        if resp.kind != IngestOutcomeKind::Ok {
-                            warn!(
-                                job_id = %hb_job_id,
-                                status = ?resp.status,
-                                msg = %resp.message,
-                                "k8s-ai periodic job heartbeat failed"
-                            );
-                        }
-                        if agent_hb_at.elapsed() >= heartbeat_interval {
-                            let hb_resp = hb_client
-                                .heartbeat(&hb_creds, &hb_agent_version, &hb_posture)
-                                .await;
-                            if hb_resp.kind != IngestOutcomeKind::Ok {
-                                warn!(
-                                    job_id = %hb_job_id,
-                                    status = ?hb_resp.status,
-                                    msg = %hb_resp.message,
-                                    "k8s-ai periodic agent heartbeat failed during job execution"
-                                );
-                            }
-                            agent_hb_at = Instant::now();
-                        }
-                    }
-                }
-            }
-        });
-
-        let (result, was_cancelled) = executor.execute_with_cancel(job, cancel_rx).await;
-        let _ = done_tx.send(true);
-        let _ = hb_handle.await;
-
-        if !was_cancelled {
-            // Retry result submission with backoff so transient errors never drop results.
-            for attempt in 0..MAX_RESULT_SUBMIT_ATTEMPTS {
-                let resp = client.submit_job_result(active, &job.job_id, &result).await;
-                if resp.kind == IngestOutcomeKind::Ok {
-                    break;
-                }
-                if resp.status == Some(404)
-                    || matches!(
-                        resp.kind,
-                        IngestOutcomeKind::Other | IngestOutcomeKind::Auth
-                    )
-                {
-                    warn!(job_id = %job.job_id, status = ?resp.status, msg = %resp.message, "k8s-ai job result permanently rejected");
-                    break;
-                }
-                if attempt + 1 < MAX_RESULT_SUBMIT_ATTEMPTS {
-                    let delay = resp
-                        .retry_after_seconds
-                        .map(Duration::from_secs)
-                        .unwrap_or_else(|| {
-                            self.result_retry_base_delay
-                                .saturating_mul(1u32 << attempt.min(4))
-                                .min(Duration::from_secs(15))
-                        });
-                    tokio::select! {
-                        _ = tokio::time::sleep(delay) => {}
-                        _ = shutdown.changed() => break,
-                    }
-                }
-            }
-        } else {
-            warn!(job_id = %job.job_id, "k8s-ai job cancelled during execution by stop signal");
-        }
-        ctx.health.set_running_job(None);
-    }
-}
-
-struct K8sJobExecutionContext<'a> {
-    ctx: &'a CollectorContext,
-    client: &'a K8sAiIngestClient,
-    executor: &'a KubectlExecutor,
-    posture: &'a K8sAgentPosture,
-    heartbeat_interval: Duration,
 }
 
 async fn enter_config_standby(
@@ -1781,15 +1467,19 @@ impl Collector for K8sAiCollector {
                 .filter(|v| !v.is_null())
             {
                 if let Some(job) = parse_claimed_k8s_job(raw_job) {
-                    let exec_ctx = K8sJobExecutionContext {
-                        ctx: &ctx,
-                        client: &client,
-                        executor: &executor,
-                        posture: &posture,
-                        heartbeat_interval,
-                    };
-                    self.execute_claimed_job(&exec_ctx, &active, &job, &mut shutdown)
-                        .await;
+                    ctx.health.set_running_job(Some(job.job_id.clone()));
+                    let runner = Arc::new(JobRunner {
+                        client: client.clone(),
+                        agent: active,
+                        agent_version: ctx.config.agent_version.clone(),
+                        posture: posture.clone(),
+                        pace: self.pace,
+                        agent_heartbeat_every: heartbeat_interval,
+                    });
+                    // One that was claimed while the agent stops is given back at once.
+                    let is_shutting_down = *shutdown.borrow();
+                    runner.run(&executor, &job, is_shutting_down).await;
+                    ctx.health.set_running_job(None);
                     continue;
                 }
             }
@@ -1840,11 +1530,12 @@ mod tests {
     use std::future::IntoFuture;
     use std::io::Read;
     use std::net::SocketAddr;
-    use std::path::Path;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
     use tempfile::tempdir;
     use tokio::net::TcpListener;
+
+    mod claimed_jobs;
+    mod kubectl_runs;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -2095,7 +1786,7 @@ mod tests {
             success: false,
             output: String::new(),
             exit_code: None,
-            error_message: Some("kubectl timed out after 50ms".to_string()),
+            error_message: Some("Killed (timeout 50ms)".to_string()),
         };
         let stored = client.submit_job_result(&creds, "j/1", &timed_out).await;
         assert_eq!(stored.kind, IngestOutcomeKind::Ok);
@@ -2107,7 +1798,7 @@ mod tests {
                 "agentKey": "k1",
                 "success": false,
                 "output": "",
-                "errorMessage": "kubectl timed out after 50ms"
+                "errorMessage": "Killed (timeout 50ms)"
             })
         );
         Ok(())
@@ -2848,7 +2539,7 @@ mod tests {
         assert!(to_out
             .error_message
             .as_deref()
-            .is_some_and(|m| m.contains("timed out")));
+            .is_some_and(|m| m.starts_with("Killed (timeout 50ms): kubectl produced no output")));
 
         // Spawn error
         exec.kubectl_binary = "/nonexistent-kubectl-binary-xyz".to_string();
@@ -3130,8 +2821,8 @@ mod tests {
             json!({ "investigation": false, "fixes": "Disabled", "isConfigured": true })
         );
 
-        // 3. Long-running kubectl job receives periodic lease renewals AND is killed on `stop: true`,
-        // while a second job retries result submission after a transient 503.
+        // 3. The lease of a long kubectl is renewed. OneUptime says to stop it, which leaves it to
+        // finish, and its result is reported. A second job sends its result again after a 503.
         let dir = tempfile::tempdir()?;
         let sa = ServiceAccountPaths {
             token: dir.path().join("token"),
@@ -3144,9 +2835,10 @@ mod tests {
         let fake_kubectl = dir.path().join("kubectl-slow-and-fast");
         write_script(
             &fake_kubectl,
-            "#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = \"slow-pod\" ]; then sleep 120; echo slow-done; exit 0; fi\n  if [ \"$a\" = \"--client\" ]; then echo '{\"clientVersion\":{\"gitVersion\":\"v1.31.2\"}}'; exit 0; fi\ndone\necho fast-ok\n",
+            "#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = \"slow-pod\" ]; then while [ ! -e \"$(dirname \"$0\")/told-to-stop\" ]; do sleep 0.02; done; echo slow-done; exit 0; fi\n  if [ \"$a\" = \"--client\" ]; then echo '{\"clientVersion\":{\"gitVersion\":\"v1.31.2\"}}'; exit 0; fi\ndone\necho fast-ok\n",
         )?;
 
+        let told_to_stop = dir.path().join("told-to-stop");
         let claim_n = Arc::new(AtomicUsize::new(0));
         let hb_slow_n = Arc::new(AtomicUsize::new(0));
         let result_fast_n = Arc::new(AtomicUsize::new(0));
@@ -3188,7 +2880,6 @@ mod tests {
                                     "jobId": "job-slow",
                                     "origin": "AiInvestigation",
                                     "stepType": "Kubectl",
-                                    // Longer than the test waits: only the stop ends it.
                                     "timeoutInMs": 120000,
                                     "payload": {
                                         "clusterIdentifier": "prod-stop",
@@ -3216,11 +2907,13 @@ mod tests {
                 "/kubernetes-ai-agent-ingest/job/{id}/heartbeat",
                 post(move |axum::extract::Path(id): axum::extract::Path<String>| {
                     let hsn = Arc::clone(&hsn);
+                    let told_to_stop = told_to_stop.clone();
                     async move {
                         if id == "job-slow" {
                             let n = hsn.fetch_add(1, Ordering::SeqCst);
-                            // Initial heartbeat ok, second renewal sends stop: true!
+                            // Not before the start: while kubectl runs.
                             if n >= 1 {
+                                let _ = fs::write(&told_to_stop, "");
                                 return axum::Json(json!({"stop": true}));
                             }
                         }
@@ -3290,8 +2983,7 @@ mod tests {
         let (tx, rx) = watch::channel(false);
         let h = tokio::spawn(async move { col.run(ctx, rx).await });
         // The event itself, however long a loaded machine takes to get there: the fast job's second
-        // result attempt. Jobs run one at a time, so by then the slow job has ended - stopped at its
-        // second renewal, or not, which the assertions below say.
+        // result attempt. Jobs run one at a time, so by then the slow job has ended.
         let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
         while result_fast_n.load(Ordering::SeqCst) < 2 && tokio::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(25)).await;
@@ -3307,9 +2999,9 @@ mod tests {
             slow_result_body.lock(),
             result_fast_n.load(Ordering::SeqCst)
         );
-        // Stopped slow job renewed lease, was killed early, and never submitted a stale result.
         assert!(hb_slow_n.load(Ordering::SeqCst) >= 2, "{counts}");
-        assert_eq!(result_slow_seen.load(Ordering::SeqCst), 0, "{counts}");
+        assert_eq!(result_slow_seen.load(Ordering::SeqCst), 1, "{counts}");
+        assert!(slow_result_body.lock().contains("slow-done"), "{counts}");
         // Fast job retried result submission after 503 and succeeded on attempt 2.
         assert_eq!(result_fast_n.load(Ordering::SeqCst), 2, "{counts}");
         // Posture included kubectlVersion, agentChartVersion, and aiSettings.
