@@ -207,7 +207,7 @@ impl Evaluation<'_> {
         };
         let samples = series.iter().map(|series| series.samples.len()).sum();
         self.subquery_samples.add(samples)?;
-        answer.series.add(series)
+        Ok(answer.series.add(series)?)
     }
 }
 
