@@ -41,7 +41,7 @@ impl FormNoteAnswerFormat {
 pub struct FormNoteAnswer {
     /// The question.
     pub label: String,
-    /// The answer as a person reads it.
+    /// The answer as a person reads it: made harmless already, unless the form's template gave it.
     pub display_value: String,
     /// How it is laid out.
     pub format: FormNoteAnswerFormat,
@@ -59,8 +59,9 @@ fn is_title(binding: &FormFieldBinding) -> bool {
 /// - other text loses its chat mentions;
 /// - a Markdown answer keeps its formatting, but its pictures become links and its diagrams code.
 ///
-/// The breaks are invisible. A choice, a number or a date was checked against its question, and the
-/// name and the address of whoever sent it are escaped where the note places them.
+/// The breaks are invisible. A choice, a number or a date was checked against its question. The name
+/// of whoever sent it is stored as they typed it: the note escapes it, and a workflow is handed it
+/// without its mentions.
 pub(crate) fn neutralize_form_answers(
     built: &BuiltPublicForm,
     mut answers: Map<String, Value>,
@@ -85,8 +86,8 @@ pub(crate) fn neutralize_form_answers(
     answers
 }
 
-/// Refuses a title that no longer fits its column once it is stored (`assertStoredTitleFits`):
-/// each break in it adds an invisible character.
+/// Refuses a title that does not fit its column (`assertStoredTitleFits`): one that was short
+/// enough as it was typed may not be any more, since each break in it adds an invisible character.
 pub(crate) fn check_stored_title_fits(
     built: &BuiltPublicForm,
     answers: &Map<String, Value>,
@@ -103,7 +104,7 @@ pub(crate) fn check_stored_title_fits(
         ) else {
             continue;
         };
-        if js::utf16_len(&neutralize_untrusted_value(title)) > max_length {
+        if js::utf16_len(title) > max_length {
             return Err(format!(
                 "{} cannot be more than {max_length} characters.",
                 field.label
@@ -161,7 +162,7 @@ fn form_named(form_name: &str) -> MarkdownText {
 fn answer_text(answer: &FormNoteAnswer) -> MarkdownText {
     let value = answer.display_value.as_str();
     match answer.format {
-        FormNoteAnswerFormat::Markdown => FeedMarkdown::written_outside(value).trim(),
+        FormNoteAnswerFormat::Markdown => FeedMarkdown::as_markdown(value).trim(),
         FormNoteAnswerFormat::SingleLine => FeedMarkdown::builder().text(js::trim(value)).build(),
         FormNoteAnswerFormat::MultiLine => {
             let value = value.replace("\r\n", "\n");
@@ -322,14 +323,22 @@ mod tests {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .map(|answer| FormNoteAnswer {
-                    label: text(answer, "label").unwrap_or_default().to_string(),
-                    display_value: text(answer, "displayValue").unwrap_or_default().to_string(),
-                    format: match text(answer, "format") {
-                        Some("Markdown") => FormNoteAnswerFormat::Markdown,
-                        Some("MultiLine") => FormNoteAnswerFormat::MultiLine,
-                        _ => FormNoteAnswerFormat::SingleLine,
-                    },
+                .map(|answer| {
+                    let written = text(answer, "displayValue").unwrap_or_default();
+                    // As `neutralize_form_answers` hands a visitor's on.
+                    let (format, display_value) = match text(answer, "format") {
+                        Some("Markdown") => (
+                            FormNoteAnswerFormat::Markdown,
+                            neutralize_untrusted_markdown(written),
+                        ),
+                        Some("MultiLine") => (FormNoteAnswerFormat::MultiLine, written.into()),
+                        _ => (FormNoteAnswerFormat::SingleLine, written.into()),
+                    };
+                    FormNoteAnswer {
+                        label: text(answer, "label").unwrap_or_default().to_string(),
+                        display_value,
+                        format,
+                    }
                 })
                 .collect();
             let note = build_form_submission_note(
@@ -454,13 +463,17 @@ mod tests {
         }
 
         // Three breaks are added to it, so it can be 497 characters long.
-        let title_of = |length: usize| {
+        let stored_title_of = |length: usize| {
             let title = format!("![<!here>](x){}", "a".repeat(length - 13));
-            Map::from_iter([("title".to_string(), json!(title))])
+            let written = Map::from_iter([("title".to_string(), json!(title))]);
+            neutralize_form_answers(&built, written)
         };
-        assert_eq!(check_stored_title_fits(&built, &title_of(497)), Ok(()));
         assert_eq!(
-            check_stored_title_fits(&built, &title_of(498)),
+            check_stored_title_fits(&built, &stored_title_of(497)),
+            Ok(())
+        );
+        assert_eq!(
+            check_stored_title_fits(&built, &stored_title_of(498)),
             Err("title cannot be more than 500 characters.".to_string())
         );
         Ok(())
