@@ -541,7 +541,13 @@ pub fn layer_columns(
         .map(|at| at.with_timezone(&Utc))
         .unwrap_or(reference);
     let count = rotation.interval_count.max(1);
-    let hand_off = add_calendar_units(starts_at, &rotation.interval_type, count, tz);
+    let hand_off = rotation
+        .first_hand_off_at
+        .as_deref()
+        .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+        .map(|at| at.with_timezone(&Utc))
+        .filter(|at| *at > starts_at)
+        .unwrap_or_else(|| add_calendar_units(starts_at, &rotation.interval_type, count, tz));
     let mut columns = serde_json::Map::new();
     columns.insert("name".into(), json!(name));
     columns.insert("order".into(), json!(order));
@@ -819,6 +825,7 @@ mod tests {
             key: key.to_string(),
             name: key.to_string(),
             starts_at: "2026-01-05T09:00:00.000Z".to_string(),
+            first_hand_off_at: None,
             interval_type: "Week".to_string(),
             interval_count: 1,
             restriction,
@@ -893,6 +900,20 @@ mod tests {
             restriction["dayRestrictionTimes"]["startTime"]["value"],
             json!("2026-03-04T08:00:00.000Z")
         );
+    }
+
+    #[test]
+    fn a_first_turn_that_is_not_a_whole_one_hands_off_when_the_rotation_says() {
+        let mut given = rotation("r", None, None);
+        let hand_off = |rotation: &ImportedRotation| {
+            layer_columns(rotation, "Layer", 1, "UTC", DateTime::<Utc>::default())["handOffTime"]
+                .clone()
+        };
+        given.first_hand_off_at = Some("2026-01-08T09:00:00.000Z".to_string());
+        assert_eq!(hand_off(&given), json!("2026-01-08T09:00:00.000Z"));
+        // One that is no later than its start is none.
+        given.first_hand_off_at = Some(given.starts_at.clone());
+        assert_eq!(hand_off(&given), json!("2026-01-12T09:00:00.000Z"));
     }
 
     #[test]
