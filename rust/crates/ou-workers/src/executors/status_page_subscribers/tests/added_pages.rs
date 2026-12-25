@@ -5,6 +5,7 @@ use super::subscribed::{merged, waiting, Subscribed, TestResult};
 use super::*;
 use crate::executors::status_page_subscribers::SubscriberNotificationJobKind::IncidentCreated;
 use crate::test_helpers::{answered, Endpoint};
+use ou_db_pg::testing::ToldWorkflows;
 
 /// A second page that lists the monitor, with one subscriber and the columns of `with` on top.
 async fn partner_page(shop: &Subscribed, with: Value) -> TestResult<Uuid> {
@@ -68,6 +69,7 @@ async fn a_page_that_is_added_meanwhile_is_told_by_the_next_run_and_nobody_twice
     };
     let added = partner_page(&shop, json!({})).await?;
     let incident = incident_that_gets(&shop, added).await?;
+    let workflows = ToldWorkflows::install(&shop.pool);
 
     assert_eq!(shop.told_by(IncidentCreated).await?.len(), 1);
     assert_eq!(emailed(&shop).await, ["reader@example.com"]);
@@ -78,6 +80,16 @@ async fn a_page_that_is_added_meanwhile_is_told_by_the_next_run_and_nobody_twice
     assert_eq!(message.as_deref(), Some(queued));
     let told = json!([shop.page]);
     assert_eq!(pages_of(&shop, incident).await?, (Some(told), 2));
+    // The workflows that watch the incident start when the notification ends, and when it waits
+    // again.
+    let statuses: Vec<Value> = (workflows.updated("Incident").into_iter())
+        .filter_map(|(_, columns)| {
+            columns
+                .get("subscriberNotificationStatusOnIncidentCreated")
+                .cloned()
+        })
+        .collect();
+    assert_eq!(statuses, ["Success", "Pending"]);
 
     // The next run tells the added page, and the one after it nobody.
     for subscribers in [vec!["partner@example.com"], vec![]] {
