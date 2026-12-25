@@ -15,7 +15,9 @@
 //!   analysis - at most ten minutes - and carries each analyzed issue's verdict and shortest
 //!   path, each owner reading only what they may read ([`super::ai::owner_notice`]);
 //! - OneUptime AI works on every new and reopened issue, as the project's Data Security AI rules
-//!   say, while its AI switches are on ([`super::ai::engine`]): one queued job per issue.
+//!   say, while its AI switches are on ([`super::ai::engine`]): one queued job per issue;
+//! - every new and reopened issue adds to its store's risk in Security Events > Entity Risk, by its
+//!   severity, whether it opens a case or not.
 //!
 //! Each is best effort: an issue is already open and on its timeline, so an integration that
 //! fails is logged and skipped, never retried into a second case or a second page.
@@ -32,6 +34,8 @@ use super::kinds::data_store_entity_value;
 use super::risk::{Sensitivity, Severity};
 use super::settings::Settings;
 use crate::security_case_ingest::{record_detections, SecurityDetectionSignal};
+use crate::security_entity_risk::recorder::{EntityRisk, RiskFinding, ENTITIES_PER_CALL};
+use crate::security_entity_risk::score::{risk_points_for_severity, Observation};
 use crate::security_event_alerting::{
     open_deduped_records_with_outcomes, resolve_severity_id, AlertableMatch, SecurityRecordKind,
 };
@@ -175,6 +179,46 @@ pub async fn on_issues_opened(
     }
     if is_ai_working {
         queue_ai_work(&deps.pool, project_id, issues).await;
+    }
+    // After the cases, so a risk that reaches the threshold joins a store's own; and last, since
+    // no page and no email should wait for the project's risk to be free.
+    record_risk(deps, project_id, issues).await;
+}
+
+/// What `issue` adds to the risk of its store (`riskFindingsForDataSecurityIssues`). Its check is
+/// the source, so one that fails on the store again within the week adds nothing more.
+fn risk_of(project_id: Uuid, issue: &OpenedOnStore, now: DateTime<Utc>) -> RiskFinding {
+    let severity = issue.severity.as_str();
+    RiskFinding {
+        project_id,
+        entities: vec![(DATA_STORE_ENTITY_TYPE.to_string(), issue.entity_value())],
+        observation: Observation {
+            source_key: format!("data-security:{}", issue.check_id.to_lowercase()),
+            source: DATA_SECURITY_DETECTION_SOURCE.to_string(),
+            source_name: issue.title.clone(),
+            severity: severity.to_string(),
+            points: risk_points_for_severity(severity),
+            seen_at: now,
+            ..Observation::default()
+        },
+    }
+}
+
+/// Adds `issues` to the risk of their stores: each store's together, as many stores at a time as
+/// the recorder takes in.
+async fn record_risk(deps: &ExecutorDeps, project_id: Uuid, issues: &[OpenedOnStore]) {
+    let now = Utc::now();
+    let mut by_store: BTreeMap<Uuid, Vec<RiskFinding>> = BTreeMap::new();
+    for issue in issues {
+        by_store
+            .entry(issue.data_store_id)
+            .or_default()
+            .push(risk_of(project_id, issue, now));
+    }
+    let of_stores: Vec<Vec<RiskFinding>> = by_store.into_values().collect();
+    let risk = EntityRisk::new(deps.clone());
+    for some in of_stores.chunks(ENTITIES_PER_CALL) {
+        risk.record(some.concat()).await;
     }
 }
 
