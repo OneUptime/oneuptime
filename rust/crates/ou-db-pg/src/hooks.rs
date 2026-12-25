@@ -190,7 +190,9 @@ pub struct UpdateBy {
     pub query: Map<String, Value>,
     /// What to write to them.
     pub data: PgRow,
-    /// Entries to add to and take out of their lists (`addToList` / `removeFromList`).
+    /// Entries to add to and take off the lists of the one row it writes (`addToList` /
+    /// `removeFromList`). Its hooks find none here: `data` holds each of these lists whole, as
+    /// the entries leave it.
     pub list_changes: Option<ListChanges>,
     /// How many of the rows to pass over.
     pub skip: u64,
