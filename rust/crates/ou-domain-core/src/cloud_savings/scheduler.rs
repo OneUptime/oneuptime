@@ -40,7 +40,7 @@ pub const RESOURCE_TYPES: [(&str, &str, &str); 4] = [
 
 /// The resources a schedule reads in one run, at most.
 pub const MAX_RESOURCES: usize = 500;
-/// The schedules run in one pass, at most.
+/// The enabled schedules run in one pass, at most.
 pub const SCHEDULES_PER_RUN: i64 = 200;
 
 /// Why a schedule leaves a resource it picks running (`CloudOffHoursSkipReason`).
@@ -267,7 +267,7 @@ impl Engine {
                 }
             }
         }
-        match self.start_left_stops(now).await {
+        match self.start_left_stops(now, deadline).await {
             Ok(started) => acted += started,
             Err(error) => tracing::error!(
                 "Off-hours schedules: stops whose schedule went could not be started: {error}"
@@ -277,8 +277,13 @@ impl Engine {
     }
 
     /// The stops whose schedule is gone, and those of schedules switched off whose working
-    /// hours run now, started again. Returns how many were started.
-    pub async fn start_left_stops(&self, now: DateTime<Utc>) -> Result<u64, sqlx::Error> {
+    /// hours run now, started again. Those that have waited longest since they were made, or
+    /// since they could not be started, come first. Returns how many were started.
+    pub async fn start_left_stops(
+        &self,
+        now: DateTime<Utc>,
+        deadline: Option<&JobDeadline>,
+    ) -> Result<u64, sqlx::Error> {
         let orphans: Vec<Uuid> = sqlx::query_scalar(
             r#"SELECT a."_id" FROM "CloudSavingsAction" a
                LEFT JOIN "CloudOffHoursSchedule" s ON s."_id" = a."cloudOffHoursScheduleId"
@@ -287,20 +292,26 @@ impl Engine {
                  AND a."status" = 'Applied'
                  AND (a."cloudOffHoursScheduleId" IS NULL OR s."_id" IS NULL
                       OR s."deletedAt" IS NOT NULL)
-               ORDER BY a."appliedAt" ASC NULLS FIRST
+               ORDER BY a."updatedAt" ASC
                LIMIT $1"#,
         )
         .bind(MAX_RESOURCES as i64)
         .fetch_all(&self.pool)
         .await?;
-        let mut started = self.start_stops(&orphans, now, None).await?;
+        let mut started = self.start_stops(&orphans, now, deadline, None).await?;
+        // A schedule stays switched off for good: only those with something to start are read,
+        // and all of them, as others may wait for their hours.
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"SELECT {SCHEDULE_COLUMNS} FROM "CloudOffHoursSchedule"
+               JOIN (SELECT "cloudOffHoursScheduleId", MIN("updatedAt") AS "waitingSince"
+                     FROM "CloudSavingsAction"
+                     WHERE "origin" = 'Schedule' AND "status" = 'Applied'
+                       AND "deletedAt" IS NULL
+                     GROUP BY "cloudOffHoursScheduleId") stops
+                 ON "cloudOffHoursScheduleId" = "_id"
                WHERE "isEnabled" = FALSE AND "deletedAt" IS NULL
-               ORDER BY "_id" ASC
-               LIMIT $1"#
+               ORDER BY "waitingSince" ASC"#
         )))
-        .bind(SCHEDULES_PER_RUN)
         .fetch_all(&self.pool)
         .await?;
         for row in rows {
@@ -309,7 +320,7 @@ impl Engine {
                 continue;
             }
             let stops = self.read_stops(&schedule).await?;
-            started += self.start_stops(&stops, now, None).await?;
+            started += self.start_stops(&stops, now, deadline, None).await?;
         }
         Ok(started)
     }
@@ -336,10 +347,14 @@ impl Engine {
         &self,
         stops: &[Uuid],
         now: DateTime<Utc>,
+        deadline: Option<&JobDeadline>,
         mut summary: Option<&mut RunSummary>,
     ) -> Result<u64, sqlx::Error> {
         let mut started = 0u64;
         for id in stops {
+            if deadline.is_some_and(JobDeadline::has_passed) {
+                break;
+            }
             if !self.claim_start(*id, now).await? {
                 continue;
             }
@@ -400,7 +415,8 @@ impl Engine {
         // running: start what this schedule stopped.
         if running_now && was_running != Some(true) {
             let stops = self.read_stops(schedule).await?;
-            self.start_stops(&stops, now, Some(&mut summary)).await?;
+            self.start_stops(&stops, now, None, Some(&mut summary))
+                .await?;
         }
         summary.hours_this_month = self.hours_this_month(schedule.id, now).await?;
         summary.next_change_at = next_change(&hours, now)
