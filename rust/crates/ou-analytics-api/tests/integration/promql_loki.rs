@@ -225,12 +225,12 @@ async fn prometheus_and_loki_http_routers_all_endpoints_get_and_post(
                 ]),
             );
         }
-        if req.contains("AS cnt") {
+        if req.contains("AS lines") {
             return (
                 200,
                 ndjson(&[
-                    json!({"bucket": "2026-05-01 10:00:00", "detected_level": "error", "cnt": 12}),
-                    json!({"bucket": "2026-05-01 10:01:00", "detected_level": "warn", "cnt": 4}),
+                    json!({"started": 1, "ended": 0, "lines": 12.0, "label_0": "error"}),
+                    json!({"started": 1, "ended": 0, "lines": 4.0, "label_0": "warn"}),
                 ]),
             );
         }
@@ -1387,7 +1387,7 @@ async fn compatible_reads_take_what_their_rows_and_parameters_hold(
                     "attributes": {"job": "api", "n": 5},
                     "label": "job", "val": "api", "answer": "job", "pointType": "Summary",
                     "severityText": "", "timeUnixNano": 1_577_836_800_000_000_000u64,
-                    "body": "line", "cnt": "3", "detected_level": ""
+                    "body": "line"
                 }),
                 json!({}),
             ]),
@@ -1536,8 +1536,13 @@ async fn compatible_reads_take_what_their_rows_and_parameters_hold(
         );
     }
 
-    // A count ClickHouse quotes, in a bucket it does not name, of no level.
-    mock.set_responder(|_| (200, ndjson(&[json!({"cnt": "3", "detected_level": ""})])));
+    // A count of logs that have no label and no level.
+    mock.set_responder(|_| {
+        (
+            200,
+            ndjson(&[json!({"started": 1, "ended": 0, "lines": 3.0, "attributes": {}})]),
+        )
+    });
     let (_, counted) = get_json(
         &router,
         "/loki/loki/api/v1/query?query=count_over_time(%7Bjob%3D%22api%22%7D%5B5m%5D)",
@@ -2156,22 +2161,22 @@ async fn promql_float_eq_metadata_multi_match_loki_window_and_error_propagation_
     // Insert 2 logs per minute across 6 consecutive minutes for Loki sliding window [5m] @ step=1m.
     let mut log_values = Vec::new();
     for m in 0..6_i64 {
-        let ts = Utc
+        let at = Utc
             .timestamp_opt(base_secs + m * 60 + 15, 0)
             .single()
-            .ok_or("log ts")?
-            .format("%Y-%m-%d %H:%M:%S")
-            .to_string();
+            .ok_or("log ts")?;
+        let ts = at.format("%Y-%m-%d %H:%M:%S");
+        let ns = at.timestamp_nanos_opt().ok_or("log ns")?;
         for _ in 0..2 {
             log_values.push(format!(
-                "('{project_str}', '{ts}', 'Error', 'msg=\"café 🚀\"', {{'service': 'api'}}, '{keep_ret}')"
+                "('{project_str}', '{ts}', {ns}, 'Error', 'msg=\"café 🚀\"', {{'service': 'api'}}, '{keep_ret}')"
             ));
         }
     }
     ch_client
         .execute(&format!(
             "INSERT INTO `{}`.LogItemV3 \
-             (projectId, time, severityText, body, attributes, retentionDate) VALUES {}",
+             (projectId, time, timeUnixNano, severityText, body, attributes, retentionDate) VALUES {}",
             ch_client.database(),
             log_values.join(", ")
         ))
@@ -2646,16 +2651,16 @@ async fn promql_mutable_metrics_and_loki_pipelines_cover_all_branches(
 
     // Loki: line filters, json/logfmt/pattern parsers, label filters, unwrap, range + vector aggs
     mock.set_responder(|req| {
-        if req.contains("count()") || req.contains("sum(") {
+        if req.contains("AS lines") {
             (
                 200,
                 ndjson(&[json!({
-                    "bucketMs": 1_700_000_000_000i64,
-                    "severityText": "ERROR",
-                    "primaryEntityId": "svc-1",
-                    "cnt": 10,
-                    "bytes": 1024,
-                    "val": 42.5,
+                    "started": 1,
+                    "ended": 0,
+                    "lines": 10.0,
+                    "bytes": 1024.0,
+                    "label_0": "",
+                    "level": "error",
                     "attributes": { "service.name": "api", "env": "prod" }
                 })]),
             )
@@ -2796,16 +2801,17 @@ async fn promql_mutable_metrics_and_loki_pipelines_cover_all_branches(
     .await?;
     assert_eq!(st_abs, StatusCode::OK, "absent: {b_abs}");
 
-    // Loki: logfmt escape sequences (\n\r\t\\) + grouped metric returning g0/g1 columns
+    // Loki: logfmt escape sequences (\n\r\t\\) + a metric grouped by two labels
     mock.set_responder(|req| {
-        if req.contains("g0") {
+        if req.contains("label_1") {
             (
                 200,
                 ndjson(&[json!({
-                    "bucketMs": 1_700_000_000_000i64,
-                    "g0": "ERROR",
-                    "g1": "prod",
-                    "cnt": 5
+                    "started": 1,
+                    "ended": 0,
+                    "lines": 5.0,
+                    "label_0": "ERROR",
+                    "label_1": "prod"
                 })]),
             )
         } else {
@@ -2833,7 +2839,7 @@ async fn promql_mutable_metrics_and_loki_pipelines_cover_all_branches(
     )
     .await?;
     assert_eq!(st_lf, StatusCode::OK);
-    let (st_lg, _) = send_json(
+    let (st_lg, grouped) = send_json(
         &router,
         Method::GET,
         &format!(
@@ -2845,6 +2851,10 @@ async fn promql_mutable_metrics_and_loki_pipelines_cover_all_branches(
     )
     .await?;
     assert_eq!(st_lg, StatusCode::OK);
+    assert_eq!(
+        serde_json::from_str::<Value>(&grouped)?["data"]["result"],
+        json!([{ "metric": { "env": "prod", "severity": "ERROR" }, "value": [1_700_000_010.0, "5"] }])
+    );
 
     // Loki invalid query -> 400 + forward direction & limit
     let (st_fwd, _) = send_json(
@@ -2898,14 +2908,14 @@ async fn loki_pipeline_stages_all_metric_fns_and_error_branches(
     //    variants, line_format, regex label filters, topk/bottomk, timeouts (504), and 400/500 errors.
     let log_rows = ndjson(&[
         json!({
-            "time": "2023-11-14T22:13:20.000Z",
+            "timeUnixNano": "1700000000000000000",
             "body": r#"{"latency": 12.5, "route": "/checkout", "ok": true, "nested": {}}"#,
             "severityText": "ERROR",
             "primaryEntityId": "svc-1",
             "attributes": { "env": "prod" }
         }),
         json!({
-            "time": "2023-11-14T22:13:25.000Z",
+            "timeUnixNano": "1700000005000000000",
             "body": r#"{"latency": 37.5, "route": "/checkout", "ok": false}"#,
             "severityText": "ERROR",
             "primaryEntityId": "svc-1",

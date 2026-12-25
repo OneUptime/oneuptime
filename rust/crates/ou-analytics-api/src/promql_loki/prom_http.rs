@@ -759,8 +759,7 @@ mod tests {
     }
 
     #[test]
-    fn logfmt_preserves_multibyte_utf8_and_loki_sliding_window_sums_full_range(
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    fn logfmt_preserves_multibyte_utf8() -> Result<(), Box<dyn std::error::Error>> {
         let parsed: BTreeMap<String, String> =
             parse_logfmt_pairs(r#"msg="café 🚀 \"ok\"" user=日本語 count=7"#)?
                 .into_iter()
@@ -771,17 +770,6 @@ mod tests {
         );
         assert_eq!(parsed.get("user").map(String::as_str), Some("日本語"));
         assert_eq!(parsed.get("count").map(String::as_str), Some("7"));
-
-        // 10 events per 1-minute bucket over 6 minutes; evaluating [5m] at step=1m must yield 50, not 10.
-        let buckets: Vec<(i64, f64)> = (0..6).map(|m| (m * 60_000, 10.0)).collect();
-        let eval_ts = vec![5 * 60_000, 6 * 60_000];
-        let counts = evaluate_sliding_window_buckets(&buckets, &eval_ts, 300_000, 60_000, false);
-        assert_eq!(counts.len(), 2);
-        assert_eq!(counts[0].value, 50.0);
-        assert_eq!(counts[1].value, 50.0);
-
-        let rates = evaluate_sliding_window_buckets(&buckets, &eval_ts, 300_000, 60_000, true);
-        assert!((rates[0].value - (50.0 / 300.0)).abs() < 1e-12);
         Ok(())
     }
 

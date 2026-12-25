@@ -7,16 +7,20 @@
 //! - `/loki/loki/api/v1/status/buildinfo`
 
 use super::super::*;
-use super::eval::{build_rich_logql_where_sql, eval_logql_metric};
+use super::eval::eval_logql_metric;
 use super::labels::{
     append_logql_matcher_sql, label_name_of_attribute, label_of_key_sql, logql_labels_of,
     matches_all_labels, row_severity_number, DETECTED_LEVEL_SQL, LOGQL_DETECTED_LEVEL_LABEL,
 };
 use super::parser::{parse_logql_ast, LogQLAst, RichLogSelector};
 use super::pipeline::run_rich_pipeline;
+use super::source::{LogRange, LogSource, LOG_COLUMNS};
 
 const ONE_HOUR_NS: i128 = 3_600_000_000_000;
 const LOKI_MAX_SCANNED_LINES: usize = 20_000;
+
+/// What Loki answers a query that takes too long.
+const LOKI_TIMED_OUT: &str = "Request timed out, decrease the duration of the request or add more label matchers (prefer exact match over regex match) to reduce the amount of data processed.";
 
 pub(in crate::promql_loki) fn loki_text_error(status: StatusCode, msg: &str) -> Response {
     (
@@ -32,9 +36,7 @@ fn loki_eval_error_response(err: PromEvalError) -> Response {
         PromEvalError::BadData(m) | PromEvalError::Execution(m) => {
             loki_text_error(StatusCode::BAD_REQUEST, &m)
         }
-        PromEvalError::Timeout(_) => {
-            loki_text_error(StatusCode::GATEWAY_TIMEOUT, "Request timed out")
-        }
+        PromEvalError::Timeout(_) => loki_text_error(StatusCode::GATEWAY_TIMEOUT, LOKI_TIMED_OUT),
         PromEvalError::Storage(refusal) => refusal.into_response(),
         PromEvalError::Internal(detail) => unexplained_failure(&detail, None),
     }
@@ -113,18 +115,15 @@ fn parse_loki_bounds(params: &MultiParams, now_ns: i128) -> Result<(i128, i128),
     Ok((start_ns, end_ns))
 }
 
-fn ns_to_utc(ns: i128) -> DateTime<Utc> {
-    let secs = (ns / 1_000_000_000) as i64;
-    let nanos = (ns % 1_000_000_000).unsigned_abs() as u32;
-    Utc.timestamp_opt(secs, nanos)
-        .single()
-        .unwrap_or_else(Utc::now)
+/// The step of a query that names none: a 250th of its range in whole seconds, one at least, as
+/// Loki's.
+fn default_step_ms(start_ns: i128, end_ns: i128) -> i64 {
+    let seconds = (end_ns - start_ns) / 1_000_000_000 / 250;
+    i64::try_from(seconds).unwrap_or(i64::MAX / 1_000).max(1) * 1_000
 }
 
 struct LokiStreamQuery<'a> {
-    state: &'a AnalyticsApiState,
-    project_id: &'a str,
-    filter: &'a TelemetryServiceFilter,
+    source: LogSource<'a>,
     selector: &'a RichLogSelector,
     start_ns: i128,
     end_ns: i128,
@@ -132,19 +131,15 @@ struct LokiStreamQuery<'a> {
     forward: bool,
 }
 
-async fn run_loki_log_streams(req: &LokiStreamQuery<'_>) -> Response {
+async fn run_loki_log_streams(req: &LokiStreamQuery<'_>) -> Result<Response, PromEvalError> {
     let LokiStreamQuery {
-        state,
-        project_id,
-        filter,
+        source,
         selector,
         start_ns,
         end_ns,
         limit,
         forward,
     } = *req;
-    let start = ns_to_utc(start_ns);
-    let end = ns_to_utc(end_ns);
     let order = if forward { "ASC" } else { "DESC" };
     let scan_limit = if selector.filters_past_source() {
         limit.max(LOKI_MAX_SCANNED_LINES)
@@ -152,35 +147,22 @@ async fn run_loki_log_streams(req: &LokiStreamQuery<'_>) -> Response {
         limit
     };
 
-    let mut stmt = Statement::from_sql(
-        "SELECT time, timeUnixNano, severityText, severityNumber, body, attributes FROM ",
-    );
-    stmt.push_identifier(state.client.database());
-    stmt.push_sql(".LogItemV3");
-    build_rich_logql_where_sql(&mut stmt, project_id, filter, selector, start, end);
-    stmt.push_sql(&format!(" ORDER BY time {order} LIMIT {scan_limit}"));
-
-    let rows = match state
-        .client
-        .query_statement_json_values(&stmt, &QuerySettings::interactive())
-        .await
-    {
-        Ok(r) => r,
-        Err(e) if e.is_timeout() => {
-            return loki_text_error(StatusCode::GATEWAY_TIMEOUT, "Request timed out");
-        }
-        Err(e) => return unexplained_failure(&e, None),
-    };
+    let mut stmt = Statement::from_sql(format!("SELECT {LOG_COLUMNS} FROM "));
+    source.append_logs(&mut stmt, selector, LogRange::Lines(start_ns, end_ns));
+    stmt.push_sql(&format!(
+        " ORDER BY time {order}, timeUnixNano {order} LIMIT {scan_limit}"
+    ));
+    let mut rows = source.rows(&stmt).await?;
 
     let mut streams: LogStreamMap = BTreeMap::new();
     let mut kept = 0usize;
-    for row in &rows {
-        if kept >= limit {
+    while kept < limit {
+        let Some(row) = rows.next().await? else {
             break;
-        }
+        };
         let stream_labels = logql_labels_of(
             row.get("attributes").and_then(Value::as_object),
-            row_severity_number(row),
+            row_severity_number(&row),
             row.get("severityText").and_then(Value::as_str),
         );
         if !matches_all_labels(&stream_labels, &selector.matchers) {
@@ -217,11 +199,8 @@ async fn run_loki_log_streams(req: &LokiStreamQuery<'_>) -> Response {
         .into_values()
         .map(|(labels, values)| json!({ "stream": labels, "values": values }))
         .collect();
-    (
-        StatusCode::OK,
-        Json(json!({ "status": "success", "data": { "resultType": "streams", "result": result } })),
-    )
-        .into_response()
+    let data = json!({ "resultType": "streams", "result": result });
+    Ok(Json(json!({ "status": "success", "data": data })).into_response())
 }
 
 pub(in crate::promql_loki) async fn loki_query(
@@ -234,6 +213,11 @@ pub(in crate::promql_loki) async fn loki_query(
     let (project_id, filter) = match authorize_loki_caller(&state, &headers).await {
         Ok(v) => v,
         Err(resp) => return resp,
+    };
+    let source = LogSource {
+        state: &state,
+        project_id: &project_id,
+        service_filter: &filter,
     };
     let Some(query_str) = params
         .get("query")
@@ -270,9 +254,7 @@ pub(in crate::promql_loki) async fn loki_query(
                 .get("direction")
                 .is_some_and(|d| d.eq_ignore_ascii_case("forward"));
             run_loki_log_streams(&LokiStreamQuery {
-                state: &state,
-                project_id: &project_id,
-                filter: &filter,
+                source,
                 selector: &selector,
                 start_ns,
                 end_ns: eval_ns,
@@ -280,6 +262,7 @@ pub(in crate::promql_loki) async fn loki_query(
                 forward,
             })
             .await
+            .unwrap_or_else(loki_eval_error_response)
         }
         LogQLAst::Metric(metric_ast) => {
             let eval_ms = (eval_ns / 1_000_000) as i64;
@@ -298,16 +281,7 @@ pub(in crate::promql_loki) async fn loki_query(
                 return (StatusCode::OK, Json(cached)).into_response();
             }
 
-            let val = match eval_logql_metric(
-                &state,
-                &project_id,
-                &filter,
-                &metric_ast,
-                &[eval_ms],
-                None,
-            )
-            .await
-            {
+            let val = match eval_logql_metric(source, &metric_ast, &[eval_ms]).await {
                 Ok(v) => v,
                 Err(e) => return loki_eval_error_response(e),
             };
@@ -332,6 +306,11 @@ pub(in crate::promql_loki) async fn loki_query_range(
     let (project_id, filter) = match authorize_loki_caller(&state, &headers).await {
         Ok(v) => v,
         Err(resp) => return resp,
+    };
+    let source = LogSource {
+        state: &state,
+        project_id: &project_id,
+        service_filter: &filter,
     };
     let Some(query_str) = params
         .get("query")
@@ -363,9 +342,7 @@ pub(in crate::promql_loki) async fn loki_query_range(
                 .get("direction")
                 .is_some_and(|d| d.eq_ignore_ascii_case("forward"));
             run_loki_log_streams(&LokiStreamQuery {
-                state: &state,
-                project_id: &project_id,
-                filter: &filter,
+                source,
                 selector: &selector,
                 start_ns,
                 end_ns,
@@ -373,19 +350,14 @@ pub(in crate::promql_loki) async fn loki_query_range(
                 forward,
             })
             .await
+            .unwrap_or_else(loki_eval_error_response)
         }
         LogQLAst::Metric(metric_ast) => {
             let start_ms = (start_ns / 1_000_000) as i64;
             let end_ms = (end_ns / 1_000_000) as i64;
-            let default_step_ms = metric_ast
-                .ranges
-                .first()
-                .map(|r| r.range_ms)
-                .unwrap_or(60_000)
-                .max(1_000);
             let step_ms = match params.get("step").map(|s| parse_duration_ms(s)).transpose() {
                 Ok(Some(ms)) if ms > 0 => ms,
-                Ok(None) => default_step_ms,
+                Ok(None) => default_step_ms(start_ns, end_ns),
                 _ => return loki_text_error(StatusCode::BAD_REQUEST, "invalid step parameter"),
             };
             let timestamps = match build_prom_range_timestamps(start_ms, end_ms, step_ms) {
@@ -411,16 +383,7 @@ pub(in crate::promql_loki) async fn loki_query_range(
                 return (StatusCode::OK, Json(cached)).into_response();
             }
 
-            let val = match eval_logql_metric(
-                &state,
-                &project_id,
-                &filter,
-                &metric_ast,
-                &timestamps,
-                Some(step_ms),
-            )
-            .await
-            {
+            let val = match eval_logql_metric(source, &metric_ast, &timestamps).await {
                 Ok(v) => v,
                 Err(e) => return loki_eval_error_response(e),
             };
@@ -435,12 +398,13 @@ pub(in crate::promql_loki) async fn loki_query_range(
     }
 }
 
-fn parse_optional_log_selector(raw: Option<&String>) -> Result<Option<RichLogSelector>, String> {
+/// The logs a list is made of: those of the selector in `query`, or all without one.
+fn parse_optional_log_selector(raw: Option<&String>) -> Result<RichLogSelector, String> {
     let Some(text) = raw.map(|s| s.trim()).filter(|s| !s.is_empty()) else {
-        return Ok(None);
+        return Ok(RichLogSelector::default());
     };
     match parse_logql_ast(text)? {
-        LogQLAst::Logs(sel) => Ok(Some(sel)),
+        LogQLAst::Logs(selector) => Ok(selector),
         LogQLAst::Metric(_) => Err("selector must be a valid LogQL stream selector".to_string()),
     }
 }
@@ -465,24 +429,14 @@ pub(in crate::promql_loki) async fn loki_labels(
         Ok(s) => s,
         Err(e) => return loki_text_error(StatusCode::BAD_REQUEST, &e),
     };
-    let end = ns_to_utc(end_ns);
-    let start = ns_to_utc(start_ns);
+    let source = LogSource {
+        state: &state,
+        project_id: &project_id,
+        service_filter: &filter,
+    };
 
     let mut stmt = Statement::from_sql("SELECT DISTINCT arrayJoin(attributeKeys) AS label FROM ");
-    stmt.push_identifier(state.client.database());
-    stmt.push_sql(".LogItemV3");
-    if let Some(ref sel) = selector {
-        build_rich_logql_where_sql(&mut stmt, &project_id, &filter, sel, start, end);
-    } else {
-        stmt.push_sql(" WHERE projectId = ");
-        stmt.push_param(ChParamType::String, project_id);
-        stmt.push_sql(" AND time >= ");
-        stmt.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(start));
-        stmt.push_sql(" AND time <= ");
-        stmt.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(end));
-        stmt.push_sql(" AND retentionDate >= now()");
-        filter.append_to_statement(&mut stmt, "primaryEntityId");
-    }
+    source.append_logs(&mut stmt, &selector, LogRange::Lines(start_ns, end_ns));
     stmt.push_sql(" ORDER BY label ASC LIMIT 10000");
 
     match state
@@ -531,8 +485,11 @@ pub(in crate::promql_loki) async fn loki_label_values(
         Ok(s) => s,
         Err(e) => return loki_text_error(StatusCode::BAD_REQUEST, &e),
     };
-    let end = ns_to_utc(end_ns);
-    let start = ns_to_utc(start_ns);
+    let source = LogSource {
+        state: &state,
+        project_id: &project_id,
+        service_filter: &filter,
+    };
 
     let sanitized_label = label_name_of_attribute(&label_name);
     let mut stmt = Statement::new();
@@ -548,20 +505,7 @@ pub(in crate::promql_loki) async fn loki_label_values(
         stmt.push_text_param(&sanitized_label, ParamOptions::plain());
         stmt.push_sql(", mapValues(attributes), mapKeys(attributes))) AS val FROM ");
     }
-    stmt.push_identifier(state.client.database());
-    stmt.push_sql(".LogItemV3");
-    if let Some(ref sel) = selector {
-        build_rich_logql_where_sql(&mut stmt, &project_id, &filter, sel, start, end);
-    } else {
-        stmt.push_sql(" WHERE projectId = ");
-        stmt.push_param(ChParamType::String, project_id);
-        stmt.push_sql(" AND time >= ");
-        stmt.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(start));
-        stmt.push_sql(" AND time <= ");
-        stmt.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(end));
-        stmt.push_sql(" AND retentionDate >= now()");
-        filter.append_to_statement(&mut stmt, "primaryEntityId");
-    }
+    source.append_logs(&mut stmt, &selector, LogRange::Lines(start_ns, end_ns));
     stmt.push_sql(" ORDER BY val ASC LIMIT 10000");
 
     match state
@@ -606,8 +550,11 @@ pub(in crate::promql_loki) async fn loki_series(
         Ok(b) => b,
         Err(e) => return loki_text_error(StatusCode::BAD_REQUEST, &e),
     };
-    let end = ns_to_utc(end_ns);
-    let start = ns_to_utc(start_ns);
+    let source = LogSource {
+        state: &state,
+        project_id: &project_id,
+        service_filter: &filter,
+    };
 
     // Deduplicate all repeated `match[]` selectors across query string and body.
     let mut unique_matches: Vec<String> = Vec::new();
@@ -631,15 +578,8 @@ pub(in crate::promql_loki) async fn loki_series(
 
     let mut stmt =
         Statement::from_sql("SELECT DISTINCT severityText, severityNumber, attributes FROM ");
-    stmt.push_identifier(state.client.database());
-    stmt.push_sql(".LogItemV3 WHERE projectId = ");
-    stmt.push_param(ChParamType::String, project_id);
-    stmt.push_sql(" AND time >= ");
-    stmt.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(start));
-    stmt.push_sql(" AND time <= ");
-    stmt.push_param(ChParamType::DateTime64, format_clickhouse_datetime64(end));
-    stmt.push_sql(" AND retentionDate >= now()");
-    filter.append_to_statement(&mut stmt, "primaryEntityId");
+    let every_log = RichLogSelector::default();
+    source.append_logs(&mut stmt, &every_log, LogRange::Lines(start_ns, end_ns));
 
     if !selectors.is_empty() {
         stmt.push_sql(" AND (");
