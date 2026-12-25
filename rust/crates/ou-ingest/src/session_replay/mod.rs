@@ -29,8 +29,8 @@ pub(super) use crate::replay_artifacts::{
 pub(super) use crate::replay_liveness::{ApplicationLiveness, InMemoryApplicationLiveness};
 pub(super) use crate::replay_policy::{
     frustration_signals_config, is_origin_allowed, is_sampled, normalize_frustration_settings,
-    FrustrationSignalsConfig, InMemorySessionReplayPolicySource, SessionReplayGate,
-    SessionReplayGatePolicy, SessionReplayPageRules, SessionReplayPolicyRefusal,
+    parse_masking_mode, FrustrationSignalsConfig, InMemorySessionReplayPolicySource,
+    SessionReplayGate, SessionReplayGatePolicy, SessionReplayPageRules, SessionReplayPolicyRefusal,
 };
 pub(super) use crate::replay_valkey::{
     consume_target, daily_project_byte_key, decode_uri_component, is_session_erased,
@@ -688,12 +688,7 @@ fn build_replay_chunk_envelope(
         .unwrap_or("sampled")
         .to_string();
 
-    let masking_mode = match obj.get("maskingMode").and_then(Value::as_str) {
-        Some("MaskAllText") => "MaskAllText".to_string(),
-        Some("MaskAllInputs") => "MaskAllInputs".to_string(),
-        Some("MaskSensitiveInputsOnly") => "MaskSensitiveInputsOnly".to_string(),
-        _ => "MaskSensitiveInputsOnly".to_string(),
-    };
+    let masking_mode = parse_masking_mode(obj.get("maskingMode")).to_string();
     let snapshot_part = obj.get("snapshotPart").and_then(Value::as_object);
     let snapshot_part_index = snapshot_part
         .and_then(|p| p.get("index"))
@@ -1453,7 +1448,7 @@ mod tests {
                 "recorderKind": "rn-view-tree",
                 "consentState": "Other",
                 "triggerReason": "frustration",
-                "maskingMode": "MaskAllInputs",
+                "maskingMode": "MaskInputsOnly",
                 "snapshotPart": { "index": 1, "total": 2 },
                 "signals": {
                     "errorCount": 2.9,
@@ -1480,7 +1475,7 @@ mod tests {
         assert_eq!(env.recorder_kind, "rn-view-tree");
         assert_eq!(env.consent_state, "Unknown");
         assert_eq!(env.trigger_reason, "frustration");
-        assert_eq!(env.masking_mode, "MaskAllInputs");
+        assert_eq!(env.masking_mode, "MaskInputsOnly");
         assert_eq!((env.snapshot_part_index, env.snapshot_part_total), (1, 2));
         assert_eq!(env.signals.error_count, 2);
         assert_eq!(env.signals.custom_signal_count, 4);

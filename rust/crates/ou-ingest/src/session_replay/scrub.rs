@@ -580,6 +580,8 @@ pub(super) struct SessionHeaderCarry {
     pub(super) chunk_count: i32,
     pub(super) max_chunk_index: i32,
     pub(super) chunk_end_offset_ms: u64,
+    /// Where the last chunk ends that there is something to play in.
+    pub(super) footage_end_offset_ms: u64,
     pub(super) routes: Vec<String>,
     pub(super) trace_ids: Vec<String>,
     pub(super) fidelity_notices: Vec<String>,

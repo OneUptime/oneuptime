@@ -23,6 +23,10 @@ const WAITING_LOOKBACK_DAYS: i64 = 4;
 const SWEEP_MIN_SESSION_AGE_MS: i64 = SESSION_REPLAY_MAX_SESSION_MS + 30 * 60 * 1000;
 /// How far back one sweep looks (`SWEEP_LOOKBACK_MS`).
 const SWEEP_LOOKBACK_DAYS: i64 = 35;
+/// How much older the creation date of a finished header is than its version when an earlier
+/// version of the server wrote it: it left in the header when the last chunk came, a minute or
+/// more before. Node.js and this version write both at once.
+const EARLIER_HEADER_AGE_MS: i64 = 30 * 1000;
 
 /// A session to finish, and between which starts its header's versions are.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -41,7 +45,7 @@ impl FinalizeMode {
     pub(super) fn most_per_run(self) -> usize {
         match self {
             FinalizeMode::Ended => 2_000,
-            FinalizeMode::IdleTimeout => 10_000,
+            FinalizeMode::IdleTimeout | FinalizeMode::CountAgain => 10_000,
             FinalizeMode::OrphanSweep => 500,
         }
     }
@@ -67,6 +71,7 @@ pub(super) async fn waiting_sessions(
             quiet_sessions_sql(db, now - lookback, now - quiet, now - lookback, false, most)
         }
         FinalizeMode::OrphanSweep => never_finalized_sql(db, now, most),
+        FinalizeMode::CountAgain => counted_before_sql(db, most),
     };
     ch.query_readonly_json_rows::<WaitingSession>(&sql, 30)
         .await
@@ -151,6 +156,30 @@ fn never_finalized_sql(db: &str, now: DateTime<Utc>, most: usize) -> String {
            ) \
          GROUP BY projectId, rumApplicationId, sessionId \
          HAVING argMax(toUInt8(isFinalized), version) = 0 \
+         ORDER BY lastStart DESC \
+         LIMIT {most}"
+    )
+}
+
+/// Finished sessions whose newest header an earlier version of the server wrote, and which had
+/// chunks then. A copy made for a pin has the creation date of its original too: it is counted
+/// once more, to the same numbers. Can go when no such header can be left, which is the longest
+/// retention of a recording after the first release of this version.
+fn counted_before_sql(db: &str, most: usize) -> String {
+    format!(
+        "SELECT projectId, rumApplicationId, sessionId, \
+                min(startTime) AS firstStart, max(startTime) AS lastStart \
+         FROM {db}.RumSessionV1 \
+         WHERE retentionDate >= now() \
+           AND (projectId, rumApplicationId, sessionId) GLOBAL IN ( \
+             SELECT projectId, rumApplicationId, sessionId FROM {db}.RumSessionV1 \
+             WHERE isFinalized = true AND chunkCount > 0 AND retentionDate >= now() \
+               AND toUnixTimestamp(createdAt) * 1000 + {EARLIER_HEADER_AGE_MS} < version \
+           ) \
+         GROUP BY projectId, rumApplicationId, sessionId \
+         HAVING argMax(toUInt8(isFinalized), version) = 1 AND argMax(chunkCount, version) > 0 \
+            AND argMax(toUnixTimestamp(createdAt), version) * 1000 + {EARLIER_HEADER_AGE_MS} \
+                < max(version) \
          ORDER BY lastStart DESC \
          LIMIT {most}"
     )

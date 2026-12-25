@@ -10,9 +10,10 @@ use futures::stream::{self, StreamExt};
 use ou_cache::CacheBackend;
 use ou_config::EnvSource;
 use ou_db_ch::{ChParamType, ClickHouseClient, QuerySettings, SettingValue, Statement};
+use ou_telemetry::replay_footage::ReplayChunk;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -440,6 +441,9 @@ pub(super) enum FinalizeMode {
     /// (`Rum:SweepNeverFinalizedSessions`): sealed from its chunks, or as
     /// `recording-lost` when none are left.
     OrphanSweep,
+    /// A session an earlier version of the server finished with other numbers, for as long as its
+    /// chunks are kept (`Rum:SweepNeverFinalizedSessions`).
+    CountAgain,
 }
 
 /// The longest a session records (`SESSION_REPLAY_MAX_SESSION_MS`).
@@ -449,6 +453,14 @@ pub(super) const MAX_TRACE_IDS_PER_SESSION: usize = 200;
 /// Exception groups a session header keeps at most
 /// (`MAX_EXCEPTION_FINGERPRINTS_PER_SESSION`).
 pub(super) const MAX_EXCEPTION_FINGERPRINTS_PER_SESSION: usize = 100;
+/// Addresses a session header keeps at most (`MAX_ROUTES_PER_SESSION`).
+const MAX_ROUTES_PER_SESSION: usize = 500;
+/// The events in a chunk during which the visitor did something: a recorder writes a few of its
+/// own into every chunk (`SESSION_REPLAY_ACTIVE_CHUNK_MIN_EVENTS`).
+const ACTIVE_CHUNK_MIN_EVENTS: i64 = 4;
+/// How long nothing happens in a tab until its recording is over
+/// (`SESSION_REPLAY_IDLE_ROLLOVER_MS`).
+const IDLE_ROLLOVER_MS: i64 = 30 * 60 * 1000;
 /// Padding of the correlation reads' window, for clock skew and ingest
 /// delay (`SESSION_CORRELATION_WINDOW_PADDING_MS`).
 pub(super) const SESSION_CORRELATION_WINDOW_PADDING_MS: i64 = 30 * 60 * 1000;
@@ -619,6 +631,35 @@ pub(super) async fn session_correlation(
     correlation
 }
 
+/// The chunks of one tab, whose indexes begin at 0 in every tab.
+#[derive(Default)]
+struct RecordedTab {
+    indexes: BTreeSet<i64>,
+    /// Where its last chunk ends, from the start of the session.
+    last_chunk_end_ms: i64,
+    /// Where the last chunk ends that there is something to play in.
+    footage_end_ms: Option<i64>,
+}
+
+impl RecordedTab {
+    /// Where the recording of the tab ended: with its last chunk. One that only closes the
+    /// recording and comes that long after the footage is from a recorder that learned late that
+    /// the visitor had gone (`resolveTabRecordingEndUnixMs`).
+    fn end_ms(&self) -> i64 {
+        match self.footage_end_ms {
+            Some(footage) if self.last_chunk_end_ms - footage >= IDLE_ROLLOVER_MS => footage,
+            _ => self.last_chunk_end_ms,
+        }
+    }
+
+    /// How many chunks before its last one never arrived.
+    fn missing_chunks(&self) -> i64 {
+        let arrived = i64::try_from(self.indexes.len()).unwrap_or(i64::MAX);
+        let expected = self.indexes.last().map_or(0, |last| last + 1);
+        (expected - arrived).max(0)
+    }
+}
+
 struct RumChunkAggregates {
     chunk_count: i64,
     max_chunk_index: i64,
@@ -634,12 +675,13 @@ struct RumChunkAggregates {
     custom_event_count: i64,
     custom_sig_count: i64,
     custom_frust_count: i64,
-    max_end_offset_ms: i64,
+    page_count: i64,
+    end_ms: i64,
     active_ms: i64,
     first_error_offset_ms: Option<i64>,
     full_snap_indexes: BTreeSet<i32>,
     custom_sig_names: BTreeSet<String>,
-    routes: Vec<String>,
+    routes: BTreeSet<String>,
     first_url: String,
     last_url: String,
     has_final_chunk: bool,
@@ -661,18 +703,19 @@ fn aggregate_rum_chunks(chunks: &[Value]) -> RumChunkAggregates {
         custom_event_count: 0,
         custom_sig_count: 0,
         custom_frust_count: 0,
-        max_end_offset_ms: 0,
+        page_count: 0,
+        end_ms: 0,
         active_ms: 0,
         first_error_offset_ms: None,
         full_snap_indexes: BTreeSet::new(),
         custom_sig_names: BTreeSet::new(),
-        routes: Vec::new(),
+        routes: BTreeSet::new(),
         first_url: String::new(),
         last_url: String::new(),
         has_final_chunk: false,
     };
-    let mut seen_routes: HashSet<String> = HashSet::new();
-    let mut per_tab_indexes: HashMap<String, Vec<i64>> = HashMap::new();
+    let mut tabs: HashMap<String, RecordedTab> = HashMap::new();
+    let mut last_url_at_ms = 0;
 
     for c in chunks {
         let Some(co) = c.as_object() else {
@@ -702,7 +745,16 @@ fn aggregate_rum_chunks(chunks: &[Value]) -> RumChunkAggregates {
         let end_off = n("chunkEndOffsetMs").max(start_off);
         let evs = n("eventCount");
         let errs = n("errorCount");
-        let clicks = n("clickCount");
+        let chunk = ReplayChunk {
+            event_count: evs,
+            recorder_kind: co
+                .get("recorderKind")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+            is_final: b("isFinal"),
+            has_full_snapshot: b("hasFullSnapshot"),
+            length_ms: end_off - start_off,
+        };
 
         agg.chunk_count += 1;
         agg.max_chunk_index = agg.max_chunk_index.max(cidx);
@@ -713,13 +765,13 @@ fn aggregate_rum_chunks(chunks: &[Value]) -> RumChunkAggregates {
         agg.dead_count += n("deadClickCount");
         agg.err_click_count += n("errorClickCount");
         agg.refresh_count += n("refreshRageCount");
-        agg.click_count += clicks;
+        agg.click_count += n("clickCount");
+        agg.page_count += n("routeCount");
         agg.custom_event_count += n("customEventCount");
         agg.custom_sig_count += n("customSignalCount");
         agg.custom_frust_count += n("customSignalFrustrationCount");
-        agg.max_end_offset_ms = agg.max_end_offset_ms.max(end_off);
-        if evs > 0 || clicks > 0 {
-            agg.active_ms += (end_off - start_off).max(0);
+        if evs >= ACTIVE_CHUNK_MIN_EVENTS {
+            agg.active_ms += chunk.length_ms;
         }
         if errs > 0 {
             agg.first_error_offset_ms = Some(
@@ -727,13 +779,18 @@ fn aggregate_rum_chunks(chunks: &[Value]) -> RumChunkAggregates {
                     .map_or(start_off, |p| p.min(start_off)),
             );
         }
-        agg.has_final_chunk |= b("isFinal");
-        if b("hasFullSnapshot") {
+        agg.has_final_chunk |= chunk.is_final;
+        if chunk.has_full_snapshot {
             if let Ok(ci32) = i32::try_from(cidx) {
                 agg.full_snap_indexes.insert(ci32);
             }
         }
-        per_tab_indexes.entry(tab_id).or_default().push(cidx);
+        let tab = tabs.entry(tab_id).or_default();
+        tab.indexes.insert(cidx);
+        tab.last_chunk_end_ms = tab.last_chunk_end_ms.max(end_off);
+        if chunk.has_footage() {
+            tab.footage_end_ms = tab.footage_end_ms.max(Some(end_off));
+        }
 
         if let Some(arr) = co.get("customSignalNames").and_then(Value::as_array) {
             for sn in arr.iter().filter_map(Value::as_str) {
@@ -743,11 +800,9 @@ fn aggregate_rum_chunks(chunks: &[Value]) -> RumChunkAggregates {
             }
         }
         if let Some(arr) = co.get("routes").and_then(Value::as_array) {
-            for r in arr.iter().filter_map(Value::as_str) {
-                if !r.is_empty() && agg.routes.len() < 100 && seen_routes.insert(r.to_string()) {
-                    agg.routes.push(r.to_string());
-                }
-            }
+            let routes = arr.iter().filter_map(Value::as_str);
+            agg.routes
+                .extend(routes.filter(|r| !r.is_empty()).map(str::to_string));
         }
         if let Some(u) = co
             .get("url")
@@ -757,20 +812,18 @@ fn aggregate_rum_chunks(chunks: &[Value]) -> RumChunkAggregates {
             if agg.first_url.is_empty() {
                 agg.first_url = u.to_string();
             }
-            agg.last_url = u.to_string();
-            if agg.routes.len() < 100 && seen_routes.insert(u.to_string()) {
-                agg.routes.push(u.to_string());
+            // The newest page, whichever tab it was in.
+            if end_off >= last_url_at_ms {
+                last_url_at_ms = end_off;
+                agg.last_url = u.to_string();
             }
+            agg.routes.insert(u.to_string());
         }
     }
 
-    for mut idxs in per_tab_indexes.into_values() {
-        idxs.sort_unstable();
-        idxs.dedup();
-        if let Some(&max_i) = idxs.last() {
-            let expected = max_i + 1;
-            agg.missing_chunks += (expected - idxs.len() as i64).max(0);
-        }
+    for tab in tabs.values() {
+        agg.missing_chunks += tab.missing_chunks();
+        agg.end_ms = agg.end_ms.max(tab.end_ms());
     }
 
     agg
@@ -785,7 +838,8 @@ async fn build_finalized_rum_session_row(
 ) -> Result<Option<Value>, HandlerError> {
     // Before anything is read, so a chunk that arrives meanwhile outranks this header, and the
     // session is finished again with it.
-    let new_version = Utc::now().timestamp_millis().max(1) as u64;
+    let written_at = Utc::now();
+    let new_version = written_at.timestamp_millis().max(1) as u64;
     // An erased session gets no header: its deletes are in flight, and a
     // row written now would outlive them (`isSessionErased`). Fails closed.
     match is_session_erased(deps, &cand.project_id, &cand.session_id).await {
@@ -834,7 +888,7 @@ async fn build_finalized_rum_session_row(
          eventCount, hasFullSnapshot, isFinal, payloadBytes, errorCount, \
          rageClickCount, deadClickCount, errorClickCount, refreshRageCount, \
          clickCount, customEventCount, customSignalCount, customSignalFrustrationCount, \
-         customSignalNames, url, routes FROM ",
+         customSignalNames, url, routes, routeCount, recorderKind FROM ",
     );
     chunk_stmt.push_identifier(db);
     chunk_stmt.push_sql(".RumSessionChunkV1 WHERE projectId = ");
@@ -889,19 +943,8 @@ async fn build_finalized_rum_session_row(
         return Ok(None);
     }
 
-    let existing_dur = hdr_obj
-        .get("durationMs")
-        .and_then(|v| {
-            v.as_i64()
-                .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
-        })
-        .unwrap_or(0);
     // A lost recording ends where it started: nothing of it is left.
-    let duration_ms = if recording_lost {
-        0
-    } else {
-        existing_dur.max(agg.max_end_offset_ms)
-    };
+    let duration_ms = if recording_lost { 0 } else { agg.end_ms };
     // What the ingest gate left about why uploads stopped wins over the
     // header's own reason: it learned it after the header was written.
     let existing_reason = match seal_hint(deps, &cand.project_id, &cand.session_id).await {
@@ -935,6 +978,12 @@ async fn build_finalized_rum_session_row(
         );
     }
     hdr_obj.insert("version".to_string(), json!(new_version));
+    // When it was written, and no longer when the last chunk came: this is how a header of an
+    // earlier version of the server is told from one of this version (`CountAgain`).
+    hdr_obj.insert(
+        "createdAt".to_string(),
+        json!(ou_db_ch::format_clickhouse_datetime(written_at)),
+    );
     hdr_obj.insert("isFinalized".to_string(), json!(true));
     hdr_obj.insert("sealedReason".to_string(), json!(sealed_reason));
     hdr_obj.insert("durationMs".to_string(), json!(duration_ms));
@@ -979,8 +1028,12 @@ async fn build_finalized_rum_session_row(
     hdr_obj.insert("entryUrl".to_string(), json!(final_entry));
     hdr_obj.insert("exitUrl".to_string(), json!(final_exit));
     if !recording_lost {
-        hdr_obj.insert("pageCount".to_string(), json!(agg.routes.len().max(1)));
-        hdr_obj.insert("routes".to_string(), json!(agg.routes));
+        let routes: Vec<String> = agg.routes.into_iter().collect();
+        let live_routes = text_array(hdr_obj.get("routes"));
+        let mut routes = merge_capped(&routes, &live_routes, MAX_ROUTES_PER_SESSION);
+        routes.sort_unstable();
+        hdr_obj.insert("pageCount".to_string(), json!(agg.page_count));
+        hdr_obj.insert("routes".to_string(), json!(routes));
     }
     hdr_obj.insert(
         "fullSnapshotChunkIndexes".to_string(),
