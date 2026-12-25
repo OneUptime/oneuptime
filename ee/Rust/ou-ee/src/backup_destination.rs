@@ -328,6 +328,40 @@ mod tests {
         value.as_object().cloned().unwrap_or_default()
     }
 
+    /// What Node's `BackupSettingsUtil` answered for settings (`fixtures/node_backup_places.json`).
+    #[derive(Deserialize)]
+    struct NodeAnswers {
+        /// The settings, the folder.
+        folders: Vec<(Map<String, Value>, String)>,
+        /// The storage's type, the settings, the fingerprint, where it is in words.
+        destinations: Vec<(String, Map<String, Value>, String, String)>,
+    }
+
+    #[test]
+    fn backups_go_on_to_the_place_they_went_to_before_the_update() -> Result<(), serde_json::Error>
+    {
+        let node: NodeAnswers =
+            serde_json::from_str(include_str!("../tests/fixtures/node_backup_places.json"))?;
+        assert!(node.folders.len() > 15 && node.destinations.len() > 15);
+        for (config, folder) in &node.folders {
+            let set = config.get("folder").and_then(Value::as_str);
+            assert_eq!(&normalize_backup_folder(set), folder, "{config:?}");
+        }
+        for (kind, config, fingerprint, location) in &node.destinations {
+            assert_eq!(
+                &destination_fingerprint(kind, config),
+                fingerprint,
+                "{kind} {config:?}"
+            );
+            assert_eq!(
+                &describe_destination(kind, config),
+                location,
+                "{kind} {config:?}"
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn a_destination_is_the_same_whatever_its_key_and_says_where_it_is() {
         let azure = config(json!({ "accountName": "acme", "container": "backups" }));
