@@ -25,6 +25,11 @@ const WORKFLOWS_DIR = path.resolve(
 );
 const ADD_SWAP = "./.github/actions/add-swap";
 const LONGEST_BUILD_MINUTES = 55;
+// What a job that starts OneUptime from the checkout does beside: the nightly
+// arm64 run of crossplane-provider.yml, the longest, on the same day.
+const REST_OF_A_JOB_MINUTES = 80;
+// GitHub's own, where a job names none.
+const DEFAULT_JOB_MINUTES = 360;
 
 // The command a step runs, itself or through nick-fields/retry.
 function commandOf(step) {
@@ -58,7 +63,8 @@ function jobsThatBuildIt() {
       const workflow = yaml.load(fs.readFileSync(file, "utf8"));
       return Object.entries(workflow.jobs || {}).map(([job, spec]) => {
         const steps = (spec && spec.steps) || [];
-        return { where: `${name}: ${job}`, steps };
+        const limit = (spec && spec["timeout-minutes"]) || DEFAULT_JOB_MINUTES;
+        return { where: `${name}: ${job}`, steps, limit };
       });
     })
     .filter(({ steps }) => {
@@ -115,6 +121,23 @@ describe("the jobs that build the server's program for a release", () => {
           return limit !== undefined && limit < LONGEST_BUILD_MINUTES * 1.5;
         })
         .map((limit) => {
+          return `${where}: ${limit} minutes`;
+        });
+    });
+    expect(short).toEqual([]);
+  });
+
+  test("have the time for a second attempt where they make one", () => {
+    const short = jobs.flatMap(({ where, steps, limit }) => {
+      return steps
+        .filter((step) => {
+          return buildsTheProgram(step) && step.with && step.with.max_attempts;
+        })
+        .filter((step) => {
+          const second = step.with.timeout_minutes + LONGEST_BUILD_MINUTES;
+          return limit < second + REST_OF_A_JOB_MINUTES;
+        })
+        .map(() => {
           return `${where}: ${limit} minutes`;
         });
     });
