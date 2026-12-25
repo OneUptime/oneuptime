@@ -98,6 +98,9 @@ jobs:
       - name: Check Rust hygiene (dead_code, unused deps, file and function sizes)
         run: python3 rust/scripts/check_rust_hygiene.py --self-test --check-dead-code --check-unused-deps --check-file-sizes
 
+      - name: Check that answers keep to the read permissions of a table's columns
+        run: python3 rust/scripts/check_narrow_columns.py --self-test
+
       - name: Clippy check
         working-directory: rust
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
