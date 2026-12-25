@@ -50,6 +50,26 @@ impl DomainJobExecutor for Watched {
     }
 }
 
+/// A worker's runtime over the queue in `pool`, which is made where it is missing.
+pub async fn worker(pool: &PgPool) -> TestResult<WorkerRuntime> {
+    let queue = PgQueueBackend::new(pool.clone());
+    queue.ensure_schema().await?;
+    Ok(WorkerRuntime::new(
+        WorkerConfig::from_env(&EnvSource::from_pairs([
+            ("APP_VERSION", "18.8.0"),
+            ("WORKER_QUEUES", "all"),
+        ])),
+        Arc::new(queue),
+        Arc::new(InMemoryCronLeaseStore::new()),
+        Arc::new(LocalCacheBackend::new(100)),
+        Arc::new(InMemoryProcessRegistry::new()),
+        Arc::new(InMemoryRunRecorder::new()),
+        Arc::new(OwnerNotificationDispatcher::with_default_jobs(Arc::new(
+            InMemoryOwnerProbeRunner::new(),
+        ))),
+    ))
+}
+
 /// The worker, and the queue it takes jobs from.
 pub struct StoredJobs {
     runtime: WorkerRuntime,
@@ -70,22 +90,7 @@ impl StoredJobs {
         mut executors: DomainExecutorRegistry,
         deps: &ExecutorDeps,
     ) -> TestResult<Self> {
-        let queue = PgQueueBackend::new(deps.pool.clone());
-        queue.ensure_schema().await?;
-        let runtime = WorkerRuntime::new(
-            WorkerConfig::from_env(&EnvSource::from_pairs([
-                ("APP_VERSION", "18.8.0"),
-                ("WORKER_QUEUES", "all"),
-            ])),
-            Arc::new(queue),
-            Arc::new(InMemoryCronLeaseStore::new()),
-            Arc::new(LocalCacheBackend::new(100)),
-            Arc::new(InMemoryProcessRegistry::new()),
-            Arc::new(InMemoryRunRecorder::new()),
-            Arc::new(OwnerNotificationDispatcher::with_default_jobs(Arc::new(
-                InMemoryOwnerProbeRunner::new(),
-            ))),
-        );
+        let runtime = worker(&deps.pool).await?;
         let ended = Arc::new(Mutex::new(None));
         for spec in core_job_catalog() {
             if executors.runs(spec) {
