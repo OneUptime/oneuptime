@@ -49,6 +49,21 @@ impl SeenDeliveries {
         is_first_here && is_first_anywhere
     }
 
+    /// Lets the next delivery under `key` be a first one again: what this one asked for was not
+    /// done.
+    pub(super) async fn forget(&self, cache: Option<&dyn CacheBackend>, key: &str) {
+        self.taken.lock().remove(key);
+        let Some(valkey) = cache.and_then(CacheBackend::as_valkey) else {
+            return;
+        };
+        let asked = tokio::time::timeout(VALKEY_ANSWERS_WITHIN, valkey.delete(key));
+        if !matches!(asked.await, Ok(Ok(()))) {
+            tracing::warn!(
+                "Valkey did not forget a delivery: it counts as taken until its time is over"
+            );
+        }
+    }
+
     fn take(&self, key: &str, kept_for: Duration) -> bool {
         let now = Instant::now();
         let mut taken = self.taken.lock();
@@ -85,10 +100,17 @@ mod tests {
         assert!(seen.is_first(None, "a", minute).await);
         assert!(!seen.is_first(None, "a", minute).await);
         assert!(seen.is_first(None, "b", minute).await);
+        seen.forget(None, "a").await;
+        assert!(seen.is_first(None, "a", minute).await);
+        assert!(!seen.is_first(None, "b", minute).await);
 
         assert!(seen.is_first(None, "short", Duration::ZERO).await);
         assert!(seen.is_first(None, "short", minute).await);
         assert!(!seen.is_first(None, "short", minute).await);
+
+        seen.forget(None, "b").await;
+        assert!(seen.is_first(None, "b", minute).await);
+        assert!(!seen.is_first(None, "a", minute).await);
     }
 
     #[tokio::test]

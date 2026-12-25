@@ -964,10 +964,12 @@ async fn callback_gateway_handlers_faulty_store_error_and_health_paths() -> Test
             })),
             ..NotificationRouterState::default()
         });
-        let expected_status = if fail_log_writes {
-            StatusCode::INTERNAL_SERVER_ERROR
-        } else {
-            StatusCode::OK
+        let status_of = |is_told_to_the_page: bool| {
+            if fail_log_writes || (fail_aux_writes && is_told_to_the_page) {
+                StatusCode::INTERNAL_SERVER_ERROR
+            } else {
+                StatusCode::OK
+            }
         };
 
         // Signed Twilio SMS callback ("failed")
@@ -990,7 +992,7 @@ async fn callback_gateway_handlers_faulty_store_error_and_health_paths() -> Test
                 ))?,
         )
         .await?;
-        assert_eq!(r_sms.status, expected_status);
+        assert_eq!(r_sms.status, status_of(true));
 
         // Signed Twilio Call callback ("failed")
         let call_url = "https://oneuptime.test/call/status-callback/call-1/cb-tok-1";
@@ -1009,7 +1011,7 @@ async fn callback_gateway_handlers_faulty_store_error_and_health_paths() -> Test
                 .body(Body::from("CallStatus=failed&ErrorCode=31000"))?,
         )
         .await?;
-        assert_eq!(r_call.status, expected_status);
+        assert_eq!(r_call.status, status_of(true));
 
         // Signed Twilio AMD callback ("machine_start")
         let amd_url = "https://oneuptime.test/call/amd-callback/call-1/cb-tok-1";
@@ -1026,7 +1028,7 @@ async fn callback_gateway_handlers_faulty_store_error_and_health_paths() -> Test
                 .body(Body::from("AnsweredBy=machine_start"))?,
         )
         .await?;
-        assert_eq!(r_amd.status, expected_status);
+        assert_eq!(r_amd.status, status_of(true));
 
         // Gateway delivery callbacks for SMS (delivered & failed) and Call (completed & failed)
         for (kind, status_str) in [
@@ -1053,7 +1055,11 @@ async fn callback_gateway_handlers_faulty_store_error_and_health_paths() -> Test
                     .body(Body::from(body_bytes))?,
             )
             .await?;
-            assert_eq!(r_gw.status, expected_status);
+            assert_eq!(
+                r_gw.status,
+                status_of(status_str == "failed"),
+                "{kind} {status_str}"
+            );
         }
     }
     Ok(())
@@ -2843,7 +2849,12 @@ async fn wave_j_cards_table_credentials_checks_ssrf_empty_ips_and_no_store_route
         "/call/vonage-status-callback/call-1/wrong-tok",
         "/call/plivo-status-callback/call-1/wrong-tok",
     ] {
-        for app in [&alt_no_store, &alt_min, &alt_faulty] {
+        // Nobody is to report again on a message that is not there.
+        for (app, status) in [
+            (&alt_no_store, StatusCode::FORBIDDEN),
+            (&alt_min, StatusCode::OK),
+            (&alt_faulty, StatusCode::FORBIDDEN),
+        ] {
             let r = send(
                 app,
                 Request::builder()
@@ -2853,7 +2864,7 @@ async fn wave_j_cards_table_credentials_checks_ssrf_empty_ips_and_no_store_route
                     .body(Body::from("{}"))?,
             )
             .await?;
-            assert_eq!(r.status, StatusCode::FORBIDDEN, "path={path}");
+            assert_eq!(r.status, status, "path={path}");
         }
     }
     // Plivo SMS & Call with valid callback token ("cb-tok-1") but invalid Plivo signature -> 403

@@ -9,21 +9,22 @@ use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::{Path, RawQuery, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use ou_db_pg::DbError;
 use ou_delivery_ledger::{DeliveryConfig, DeliveryProvider};
 use serde_json::{json, Value};
 
-use super::handlers::{apply_call_callback_update, correct_call_outcome};
 use super::{
-    is_call_status_before_outcome, map_azure_dtmf_tone,
-    project_call_sms_config_to_alternative_config, provider_kind_db_name,
+    map_azure_dtmf_tone, project_call_sms_config_to_alternative_config, provider_kind_db_name,
 };
 use crate::delivery_reports::provider_config_of_query;
+use crate::router::provider_reports::{
+    not_taken, overrule_call_report, reported_call, take_call_report, taken, ProviderReport,
+};
 use crate::router::stores::{CallLogCallbackRecord, NotificationDataStore};
-use crate::router::{constant_time_str_eq, json_error, NotificationRouterState};
+use crate::router::{json_error, NotificationRouterState};
 use crate::voice_sms::{
     hang_up_azure_call, scrubbed_provider_text, AlternativeProviderConfig, PlacedAzureCall,
     TelephonyError, TelephonyProviderKind,
@@ -41,22 +42,12 @@ pub async fn handle_azure_acs_call_events(
     State(state): State<Arc<NotificationRouterState>>,
     Path((call_log_id, token)): Path<(String, String)>,
     RawQuery(query): RawQuery,
+    headers: HeaderMap,
     body: Bytes,
-) -> Response {
-    let Some(store) = &state.data_store else {
-        return json_error(StatusCode::FORBIDDEN, "call log store not configured");
-    };
-    let Ok(Some(log)) = store.find_call_log_for_callback(&call_log_id).await else {
-        return json_error(StatusCode::FORBIDDEN, "invalid callback");
-    };
-    let Some(expected_token) = log.status_callback_token.as_deref() else {
-        return json_error(StatusCode::FORBIDDEN, "invalid callback token");
-    };
-    if !constant_time_str_eq(expected_token, &token) {
-        return json_error(StatusCode::FORBIDDEN, "invalid callback token");
-    }
+) -> Result<Response, Response> {
+    let (store, log) = reported_call(&state, &headers, &call_log_id, &token).await?;
     let Ok(parsed) = serde_json::from_slice::<Value>(&body) else {
-        return json_error(StatusCode::BAD_REQUEST, "invalid json");
+        return Err(json_error(StatusCode::BAD_REQUEST, "invalid json"));
     };
     let events = match parsed {
         Value::Array(events) => events,
@@ -64,10 +55,11 @@ pub async fn handle_azure_acs_call_events(
     };
     let call = AzureCall {
         state: &state,
-        store: store.as_ref(),
+        store,
         log: &log,
         placed_on: provider_config_of_query(query.as_deref()),
     };
+    let mut failed = None;
     for event in &events {
         let kind = event
             .get("type")
@@ -79,19 +71,18 @@ pub async fn handle_azure_acs_call_events(
                 .pointer("/data/validationCode")
                 .and_then(Value::as_str)
             {
-                return (StatusCode::OK, Json(json!({ "validationResponse": code })))
-                    .into_response();
+                let answer = json!({ "validationResponse": code });
+                return Ok((StatusCode::OK, Json(answer)).into_response());
             }
         }
         if let Err(error) = call.take(kind, event).await {
-            tracing::error!(%error, call_log_id = %log.id, "The key pressed on a call through Azure could not be applied");
-            return json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "failed to apply keypad action",
-            );
+            failed.get_or_insert(error);
         }
     }
-    (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
+    match failed {
+        Some(error) => Err(not_taken(&headers, &error)),
+        None => Ok(taken()),
+    }
 }
 
 /// A call Azure reports about.
@@ -119,7 +110,7 @@ impl AzureCall<'_> {
             .strip_prefix("Microsoft.Communication.")
             .unwrap_or(kind)
         {
-            "CallConnected" => self.answered(connection).await,
+            "CallConnected" => return self.answered(connection).await,
             "RecognizeCompleted" => {
                 let pressed = self.key_pressed(event).await;
                 self.hang_up(connection).await;
@@ -134,11 +125,12 @@ impl AzureCall<'_> {
             }
             "RecognizeFailed" | "PlayFailed" => {
                 let why = scrubbed_provider_text(said.unwrap_or("it gave no reason"), &[]);
-                self.said_nothing(&format!(
+                let message = format!(
                     "The call was answered, but Azure Communication Services could not read the message out ({why})."
-                ))
-                .await;
+                );
+                let written = self.said_nothing(&message).await;
                 self.hang_up(connection).await;
+                return written;
             }
             "CreateCallFailed" => {
                 let (code, sub_code) = (number("code"), number("subCode"));
@@ -153,8 +145,7 @@ impl AzureCall<'_> {
                 let code = sub_code.or(code).map(|code| code.to_string());
                 let why = said.or(code.as_deref()).unwrap_or("unknown");
                 let message = format!("Azure ACS call failed ({why}).");
-                self.ended(self.log, status, &message, code.as_deref())
-                    .await;
+                return self.ended(status, &message, code.as_deref()).await;
             }
             // What else it says changes nothing: that the call was hung up, say.
             _ => {}
@@ -163,32 +154,26 @@ impl AzureCall<'_> {
     }
 
     /// Somebody answered: reads the page out to them, once.
-    async fn answered(&self, connection: &str) {
+    async fn answered(&self, connection: &str) -> Result<(), DbError> {
         let key = format!("azure-call-answered-{}", self.log.id);
         let cache = self.state.cache.as_deref();
-        let is_first = self
-            .state
-            .answered_azure_calls
-            .is_first(cache, &key, ANSWERED_FOR);
-        if !is_first.await {
-            return;
-        }
-        match self.read_out(connection).await {
-            Ok(()) => {
-                self.ended(self.log, "Success", "Azure ACS call connected.", None)
-                    .await;
-            }
-            Err(error) => {
-                self.said_nothing(&format!(
-                    "The call was answered, but nothing was read out: {error}"
-                ))
-                .await;
+        let answered = &self.state.answered_azure_calls;
+        if answered.is_first(cache, &key, ANSWERED_FOR).await {
+            if let Err(error) = self.read_out(connection).await {
+                let message = format!("The call was answered, but nothing was read out: {error}");
+                let written = self.said_nothing(&message).await;
                 // Azure may have been asked all the same when only its answer was lost.
                 if !matches!(error, TelephonyError::Transport(_)) {
                     self.hang_up(connection).await;
                 }
+                if written.is_err() {
+                    answered.forget(cache, &key).await;
+                }
+                return written;
             }
         }
+        self.ended("Success", "Azure ACS call connected.", None)
+            .await
     }
 
     async fn read_out(&self, connection: &str) -> Result<(), TelephonyError> {
@@ -284,34 +269,27 @@ impl AzureCall<'_> {
         Ok(())
     }
 
-    async fn ended(
+    fn report<'a>(
         &self,
-        log: &CallLogCallbackRecord,
-        status: &str,
-        message: &str,
-        code: Option<&str>,
-    ) {
-        apply_call_callback_update(
-            self.store,
-            log,
-            status,
-            Some(message),
-            code,
-            self.placed_on,
-            DeliveryProvider::AzureCommunicationServices,
-        )
-        .await;
+        status: &'a str,
+        message: &'a str,
+        error_code: Option<&'a str>,
+    ) -> ProviderReport<'a> {
+        let azure = DeliveryProvider::AzureCommunicationServices;
+        ProviderReport {
+            message: Some(message),
+            error_code,
+            ..ProviderReport::new(status, azure, self.placed_on)
+        }
+    }
+
+    async fn ended(&self, status: &str, message: &str, code: Option<&str>) -> Result<(), DbError> {
+        take_call_report(self.store, self.log, &self.report(status, message, code)).await
     }
 
     /// The person heard nothing, so nobody was paged, whatever was written down before.
-    async fn said_nothing(&self, message: &str) {
-        let now = self.store.find_call_log_for_callback(&self.log.id).await;
-        let now = now.ok().flatten();
-        let log = now.as_ref().unwrap_or(self.log);
-        if is_call_status_before_outcome(log.status.as_deref()) {
-            self.ended(log, "Error", message, None).await;
-        } else {
-            correct_call_outcome(self.store, log, message, self.placed_on).await;
-        }
+    async fn said_nothing(&self, message: &str) -> Result<(), DbError> {
+        let report = self.report("Error", message, None);
+        overrule_call_report(self.store, &self.log.id, &report).await
     }
 }
