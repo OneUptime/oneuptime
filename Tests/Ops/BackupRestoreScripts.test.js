@@ -121,14 +121,16 @@ function dumpName(date, version) {
   return `db-${stamp.slice(0, 10)}T${stamp.slice(11, 13)}${stamp.slice(14, 16)}Z-v${version || "unknown"}.backup`;
 }
 
+/** The same day for all tests of this file, also when they run over midnight. */
+const TODAY = new Date();
+
 /** Noon, UTC, `days` days before today's date in UTC. */
 function daysAgo(days) {
-  const today = new Date();
   return new Date(
     Date.UTC(
-      today.getUTCFullYear(),
-      today.getUTCMonth(),
-      today.getUTCDate() - days,
+      TODAY.getUTCFullYear(),
+      TODAY.getUTCMonth(),
+      TODAY.getUTCDate() - days,
       12,
       0,
     ),
