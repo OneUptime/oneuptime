@@ -719,6 +719,13 @@ impl Confidence {
         matches!(self, Self::Cause { .. })
     }
 
+    /// Whether the record's chat channels hear of the report (`shouldSendWorkspaceNotification`):
+    /// one that found nothing calls nobody. When the question was not answered it is told, for
+    /// it may name the cause.
+    pub(crate) const fn is_told_in_channels(self) -> bool {
+        matches!(self, Self::Cause { .. } | Self::Unknown)
+    }
+
     /// The verdict a reply gives, when it gives exactly one (`parseClassificationToken`).
     fn of_reply(reply: &str) -> Self {
         let mut verdicts: HashSet<&str> = HashSet::new();
