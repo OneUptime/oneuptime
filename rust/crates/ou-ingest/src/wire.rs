@@ -741,12 +741,12 @@ impl<'a> ProtoReader<'a> {
         self.read_exact_slice(usize::try_from(len_u64).unwrap_or(usize::MAX))
     }
 
-    /// Reads a UTF-8 string (`wire_type == 2`).
+    /// Reads a UTF-8 string (`wire_type == 2`). A byte that is no UTF-8 is read as U+FFFD, as
+    /// JavaScript reads one: it is not worth the rest of what was sent.
     pub fn read_string(&mut self) -> Result<String, WireCodecError> {
         let bytes = self.read_bytes()?;
         self.take(TEXT_BYTES + bytes.len())?;
-        String::from_utf8(bytes.to_vec())
-            .map_err(|e| WireCodecError::InvalidProtobuf(format!("invalid UTF-8 string: {e}")))
+        Ok(String::from_utf8_lossy(bytes).into_owned())
     }
 
     /// Reads a length-delimited embedded sub-message with incremented nesting depth.
@@ -959,10 +959,9 @@ pub fn parse_multipart_form(
             ));
         };
 
-        let header_str = std::str::from_utf8(header_bytes).map_err(|_| {
-            WireCodecError::InvalidMultipart("part headers are not valid UTF-8".to_string())
-        })?;
-        let (field_name, file_name) = parse_content_disposition(header_str)?;
+        // A file's name may be in any character set.
+        let headers = String::from_utf8_lossy(header_bytes);
+        let (field_name, file_name) = parse_content_disposition(&headers)?;
 
         if let Some(fname) = file_name {
             if result.files.len() >= max_files {

@@ -151,7 +151,7 @@ fn protobuf_reader_writer_and_depth_guard() -> TestResult {
     assert_eq!(f64_r.read_tag()?, (1, 1));
     assert_eq!(f64_r.read_fixed64()?, 0);
 
-    // Error paths: field 0, unsupported wire type, truncated varint, overlong varint, bad UTF-8
+    // Error paths: field 0, unsupported wire type, truncated varint, overlong varint
     assert!(ProtoReader::new(&[0x00]).read_tag().is_err());
     assert!(ProtoReader::new(&[0x80]).read_varint().is_err());
     assert!(ProtoReader::new(&[0x80; 11]).read_varint().is_err());
@@ -162,7 +162,8 @@ fn protobuf_reader_writer_and_depth_guard() -> TestResult {
     let bad_utf8_bytes = bad_utf8.into_bytes();
     let mut bu = ProtoReader::new(&bad_utf8_bytes);
     let _ = bu.read_tag()?;
-    assert!(bu.read_string().is_err());
+    // Bytes that are no UTF-8 are replaced, as Node's decoder replaced them.
+    assert_eq!(bu.read_string()?, "\u{fffd}\u{fffd}");
 
     // Nesting depth limit > MAX_PROTO_DEPTH
     let mut nested_bytes = Vec::new();
@@ -600,7 +601,8 @@ async fn auth_store_shedding_dedup_job_queue_and_buffer() -> TestResult {
     assert!(extract_multipart_boundary("multipart/form-data; boundary=\"\"").is_none());
     let bad_utf8_mp =
         b"--b1\r\nContent-Disposition: form-data; name=\"a\"; \xff\xfe\r\n\r\nval\r\n--b1--\r\n";
-    assert!(parse_multipart_form("multipart/form-data; boundary=b1", bad_utf8_mp, 4).is_err());
+    let parsed = parse_multipart_form("multipart/form-data; boundary=b1", bad_utf8_mp, 4)?;
+    assert_eq!(parsed.field("a"), Some("val"));
     let edge_mp = b"--b2\r\nContent-Disposition: form-data; name=\"f\"; filename=\"\"; extra=\"x\"\r\nX-Custom: 1\r\n\r\nhello\r\n--b2--\r\n";
     let parsed_edge = parse_multipart_form("multipart/form-data; boundary=b2", edge_mp, 4)?;
     assert_eq!(parsed_edge.files.len(), 1);

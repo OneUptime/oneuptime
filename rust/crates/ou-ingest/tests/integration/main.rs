@@ -54,6 +54,7 @@ mod snmp_trap_reports_on_postgres;
 mod snmp_trap_users_on_postgres;
 mod syslog_http_network_device;
 mod telemetry_writer_tier;
+mod texts_that_are_no_utf8;
 mod turn2_parity;
 mod wal_handoff;
 mod wave3b_live_clickhouse_protocols;
