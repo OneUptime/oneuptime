@@ -267,6 +267,21 @@ impl PgService {
             .await;
     }
 
+    /// Starts the `on-create` workflows of the row `id` of `table` in `tenant_id`, whose create
+    /// started none because the row was held back: a public note that is approved only now
+    /// (Node's `onTriggerWorkflow` with "on-create"). Nothing when the table starts no workflows
+    /// on create, or when no workflows are wired.
+    pub async fn start_workflows_of_create(
+        &self,
+        table: &PgTableDescriptor,
+        id: Uuid,
+        tenant_id: Option<String>,
+    ) {
+        let create = (DatabaseRequestType::Create, table.workflow_create);
+        self.emit_workflow(table, create, &id.to_string(), tenant_id, &PgRow::new())
+            .await;
+    }
+
     pub(super) async fn read_update_diff_snapshot(
         &self,
         table: &'static PgTableDescriptor,
@@ -1665,6 +1680,19 @@ mod tests {
             .await;
         assert_eq!(wf.events().len(), before_wf + 1);
         assert!(wf.events()[before_wf].heard_only_where_watched);
+
+        // start_workflows_of_create: the create of a row that was held back until now.
+        let note_table = find_table("IncidentPublicNote").ok_or("IncidentPublicNote")?;
+        service
+            .start_workflows_of_create(note_table, mon_id, Some(P1.to_string()))
+            .await;
+        let created = wf.events().pop().ok_or("the create")?;
+        assert_eq!(
+            (created.table_name.as_str(), created.trigger.as_str()),
+            ("IncidentPublicNote", "on-create")
+        );
+        assert_eq!(created.record_id, mon_id.to_string());
+        assert_eq!(created.tenant_id.as_deref(), Some(P1));
 
         // decide_realtime_before_delete empty vs non-empty, decide_realtime_before_update empty vs written
         assert!(service
