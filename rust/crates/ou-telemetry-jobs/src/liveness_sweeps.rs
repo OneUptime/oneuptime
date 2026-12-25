@@ -269,7 +269,7 @@ fn read_auto_archive_days(deps: &ExecutorDeps, key: &str, default: i64) -> Optio
 /// 3. Restore previously auto-archived `'resource'` rows that have reported again.
 /// 4. Auto-archive `'resource'` rows unseen for `CLOUD_RESOURCE_AUTO_ARCHIVE_DAYS` (default 7d).
 ///    `autoArchivedAt` tells a row this job archived from one a person did: a person's archive
-///    clears it (`ou_model_hooks::cloud_resource`), so the job never restores theirs; and a row
+///    clears it (`ou_model_hooks`), so the job never restores theirs; and a row
 ///    that still has it and is not archived is one a person restored while it was silent, which
 ///    is left alone until it reports again.
 /// 5. Prune stale `CloudResourceInstance` rows for STILL `'connected'` environments only.

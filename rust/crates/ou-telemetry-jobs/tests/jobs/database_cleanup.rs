@@ -68,7 +68,7 @@ async fn seed_database(
     Ok(id)
 }
 
-async fn run(deps: &ExecutorDeps, job: &str) -> Result<u64, AnyError> {
+pub async fn run(deps: &ExecutorDeps, job: &str) -> Result<u64, AnyError> {
     let mut registry = DomainExecutorRegistry::ported_only();
     register_executors(&mut registry, deps);
     let spec = find_job_spec(job, false).ok_or("the catalog has the job")?;

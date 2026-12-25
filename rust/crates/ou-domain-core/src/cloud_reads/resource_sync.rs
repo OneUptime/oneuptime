@@ -233,7 +233,8 @@ async fn link(
     .map_err(failed)
 }
 
-/// Archives rows gone from the cloud, the way the silence sweep does; how many (`archive`).
+/// Archives rows gone from the cloud, the way the silence sweep does; how many (`archive`). One a
+/// person restored after that (`autoArchivedAt` is still set) stays until the cloud has it again.
 async fn archive(pool: &PgPool, project_id: Uuid, ids: &[Uuid]) -> Result<u64, DbError> {
     if ids.is_empty() {
         return Ok(0);
@@ -244,7 +245,7 @@ async fn archive(pool: &PgPool, project_id: Uuid, ids: &[Uuid]) -> Result<u64, D
                "archivedByUserId" = NULL, "otelCollectorStatus" = 'disconnected',
                "healthSeverity" = NULL, "updatedAt" = CURRENT_TIMESTAMP
            WHERE "projectId" = $1 AND "_id" = ANY($2::uuid[])
-             AND "isArchived" = FALSE AND "deletedAt" IS NULL"#,
+             AND "isArchived" = FALSE AND "autoArchivedAt" IS NULL AND "deletedAt" IS NULL"#,
     )
     .bind(project_id)
     .bind(ids)

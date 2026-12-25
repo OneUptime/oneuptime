@@ -20,6 +20,7 @@ pub mod api_key;
 pub mod api_key_permission;
 pub mod archivable_value_guard;
 pub mod archivable_values;
+mod archive_decision;
 pub mod backup_setting;
 pub mod budgets;
 pub mod cache_generations;
@@ -27,7 +28,6 @@ mod call_sms_providers;
 pub mod card_facts;
 pub mod cloud_account;
 pub mod cloud_cost_report;
-pub mod cloud_resource;
 pub mod code_repository;
 pub mod column_value;
 pub mod column_writers;
@@ -605,10 +605,7 @@ pub fn register_model_hooks(
     discovered_names::register_discovered_name_hooks(registry)?;
     unique_name::register_unique_name_hooks(registry)?;
     resource_ai_access::hooks::register_resource_ai_access_hooks(registry, deps)?;
-    registry.register_additional(
-        "CloudResource",
-        Arc::new(cloud_resource::CloudResourceHooks),
-    )?;
+    archive_decision::register(registry)?;
     team_owned_rules::register_team_owned_rule_hooks(registry)?;
     // Each kind's rules, once its feed says how it came; a monitor's own hooks apply its rules.
     resource_rules::register_new_resource_rule_hooks(registry, deps)?;
