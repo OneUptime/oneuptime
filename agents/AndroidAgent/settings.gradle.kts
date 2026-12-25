@@ -12,10 +12,11 @@ pluginManagement {
         }
         /*
          * Default builds resolve directly from Maven Central and the Gradle
-         * Plugin Portal. CI release retries pass -PuseMavenCentralMirror=true
-         * so a transient Maven Central / Cloudflare failure can fall back to
-         * Google's GCS mirror of Maven Central (mavenCentral() stays last as a
-         * fallback for brand-new artifacts not yet synced to the mirror).
+         * Plugin Portal. CI's tests and the release's second tries pass
+         * -PuseMavenCentralMirror=true so a transient Maven Central /
+         * Cloudflare failure cannot stop them: they read Google's GCS mirror
+         * of Maven Central first (mavenCentral() stays last as a fallback for
+         * brand-new artifacts not yet synced to the mirror).
          */
         if (useMavenCentralMirror) {
             maven {
