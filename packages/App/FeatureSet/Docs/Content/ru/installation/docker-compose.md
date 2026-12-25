@@ -177,7 +177,7 @@ docker compose -f compose.quickstart.yml run --rm -u root -v /var/run/docker.soc
 mkdir -p /mnt/user/appdata/oneuptime/{postgres,clickhouse,server-secrets,agent-secrets}
 ```
 
-В Unraid откройте Docker и нажмите Add Stack. Вставьте `https://oneuptime.com/compose.quickstart.yml` на вкладке Compose и замените блок `volumes:` внизу файла, чтобы каждый том привязывался к этим каталогам:
+В Unraid откройте Docker, нажмите Add Stack и назовите стек `oneuptime`. Вставьте `https://oneuptime.com/compose.quickstart.yml` на вкладке Compose и замените блок `volumes:` внизу файла на этот: данные и секреты попадут в эти каталоги, а остальные тома останутся в `docker.img`:
 
 ```yaml title="compose.quickstart.yml"
 volumes:
@@ -205,6 +205,16 @@ volumes:
       type: none
       o: bind
       device: /mnt/user/appdata/oneuptime/agent-secrets
+  valkey:
+  clamav:
+  browser-runner-key:
+  telemetry-wal:
+```
+
+Стеку также нужен файл `compose.quickstart.seccomp.json` (профиль безопасности для браузеров зонда) рядом с его файлом Compose: без него ничего не запустится. Скачайте его в каталог стека в терминале Unraid (это каталог стека с именем `oneuptime`; если вы выбрали другое имя или другой каталог, используйте его):
+
+```bash
+curl -fsSL https://oneuptime.com/compose.quickstart.seccomp.json -o /boot/config/plugins/compose.manager/projects/oneuptime/compose.quickstart.seccomp.json
 ```
 
 WebGUI Unraid занимает порты 80 и 443, поэтому перенесите OneUptime на другие порты на вкладке ENV и укажите в `HOST` адрес и порт вашего Unraid (или поставьте перед ним обратный прокси с параметрами `HOST=oneuptime.example.com`, `HTTP_PROTOCOL=https`, `PROVISION_SSL=false` и `TRUSTED_PROXY_HOPS=2`):

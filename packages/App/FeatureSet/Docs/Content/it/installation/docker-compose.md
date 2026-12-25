@@ -177,7 +177,7 @@ Installa Compose Manager (o Compose Manager Plus) dalla scheda Apps di Unraid, q
 mkdir -p /mnt/user/appdata/oneuptime/{postgres,clickhouse,server-secrets,agent-secrets}
 ```
 
-In Unraid apri Docker e fai clic su Add Stack. Incolla `https://oneuptime.com/compose.quickstart.yml` nella scheda Compose e sostituisci il blocco `volumes:` in fondo affinché ogni volume si colleghi a quelle cartelle:
+In Unraid apri Docker, fai clic su Add Stack e chiama lo stack `oneuptime`. Incolla `https://oneuptime.com/compose.quickstart.yml` nella scheda Compose e sostituisci il blocco `volumes:` in fondo con questo: i dati e i segreti vanno in quelle cartelle, e gli altri volumi restano in `docker.img`:
 
 ```yaml title="compose.quickstart.yml"
 volumes:
@@ -205,6 +205,16 @@ volumes:
       type: none
       o: bind
       device: /mnt/user/appdata/oneuptime/agent-secrets
+  valkey:
+  clamav:
+  browser-runner-key:
+  telemetry-wal:
+```
+
+Lo stack ha bisogno anche di `compose.quickstart.seccomp.json`, il profilo di sicurezza dei browser della sonda, accanto al suo file Compose: senza, non parte nulla. Scaricalo nella cartella dello stack dal terminale di Unraid (questa è quella di uno stack chiamato `oneuptime`; se hai scelto un altro nome o un'altra cartella, usa quella):
+
+```bash
+curl -fsSL https://oneuptime.com/compose.quickstart.seccomp.json -o /boot/config/plugins/compose.manager/projects/oneuptime/compose.quickstart.seccomp.json
 ```
 
 La WebGUI di Unraid occupa le porte 80 e 443, quindi sposta OneUptime su altre porte nella scheda ENV e imposta `HOST` sull'indirizzo e la porta del tuo Unraid (oppure metti il tuo reverse proxy davanti con `HOST=oneuptime.example.com`, `HTTP_PROTOCOL=https`, `PROVISION_SSL=false` e `TRUSTED_PROXY_HOPS=2`):
