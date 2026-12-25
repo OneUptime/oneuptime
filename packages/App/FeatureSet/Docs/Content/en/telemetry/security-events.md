@@ -777,6 +777,8 @@ A Security Events monitor counts the events that match its filters over a rollin
 
 Its form shows **Monitor events that include this text**, **Monitor Security Events for (time)**, **Event Severity** and **Event Class**. **Filter by Service**, **Filter by Attributes** and **Filter by Watchlists** wait under **More fields**, whose header shows the ones a monitor uses. **Filter by Watchlists** keeps the events whose field is, or is not, on one of your [watchlists](#watchlists). Its criteria check **Security Event Count**.
 
+An event counts from when it arrives, for as long as the window, even when it happened earlier. One that arrives more than a day after it happened is not counted. A connection imports the events of several minutes at once each time it polls, so to alert on a number of events, or on none arriving, choose a window at least as long as its interval.
+
 | | Detection rule | Security Events monitor |
 | --- | --- | --- |
 | Matches | A Sigma rule | Filters on severity, class, message, service, attributes and watchlists |

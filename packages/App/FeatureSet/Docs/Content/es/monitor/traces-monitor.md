@@ -94,7 +94,7 @@ Si quieres que las solicitudes exitosas se muestren como OK, añade un pipeline 
 ## Cómo se evalúa
 
 - **Cada minuto.** Un monitor de trazas no lo comprueban sondas, así que no tiene intervalo que configurar ni página **Sondas e intervalo**.
-- **Un número por evaluación.** El monitor cuenta los spans que coinciden con todos los filtros y empezaron dentro de la **Ventana de tiempo** antes de la evaluación. Con **Últimos 5 minutos**, cada evaluación mira cinco minutos atrás, así que las ventanas de evaluaciones consecutivas se solapan.
+- **Un número por evaluación.** El monitor cuenta los spans que coinciden con todos los filtros y empezaron dentro de la **Ventana de tiempo** antes de la evaluación. Con **Últimos 5 minutos**, cada evaluación mira cinco minutos atrás, así que las ventanas de evaluaciones consecutivas se solapan. Un span cuenta por cuándo empezó, pero llega cuando ha terminado: elige una ventana más larga que las solicitudes más lentas que quieras detectar.
 - **Sin spans, el recuento es 0.** Un servicio que deja de enviar trazas produce 0, que es lo que busca **Las solicitudes dejan de llegar**.
 - **La caída del propio OneUptime no es silencio.** Mientras la ventana de tiempo contenga un periodo en el que OneUptime no recibía datos (se estaba reiniciando, actualizando o poniéndose al día), la comprobación espera: el estado no cambia y no se abre ni se resuelve ningún incidente ni alerta. Consulta [Cuando OneUptime no recibe datos](/docs/monitor/when-oneuptime-is-not-receiving).
 - **Criterios de arriba abajo.** Decide el primer criterio que coincide, así que pon primero el más grave.
