@@ -1,9 +1,9 @@
 //! What an entry of the audit log holds, stored and exported.
 //!
 //! No secret is in one, and none leaves in an export (#17164): not what somebody typed into a step
-//! of a workflow, not what a step of a runbook printed, and not what an older server wrote into an
-//! entry in clear. An entry says where a large setting or a long text was changed (#17388), and is
-//! called by whom or what it is about (#17004).
+//! of a workflow, not what a step of a runbook signs in with (#17741) or printed, and not what an
+//! older server wrote into an entry in clear. An entry says where a large setting or a long text
+//! was changed (#17388), and is called by whom or what it is about (#17004).
 
 #[path = "support/audit_queue.rs"]
 mod audit_queue;
@@ -291,6 +291,99 @@ async fn what_is_typed_into_a_workflow_is_in_no_entry() -> TestResult {
         assert!(!format!("{entries:?}").contains(SECRET), "{entries:?}");
         let graphs: Vec<Value> = entries.iter().map(|entry| only("graph", entry)).collect();
         assert_eq!(graphs, told);
+    }
+    Ok(())
+}
+
+/// An entry about a runbook holds its steps, and tells as set what a step signs in to another server
+/// with: in its address, and in its headers and its body, which are each one text.
+#[tokio::test]
+async fn what_a_step_signs_in_with_is_in_no_entry() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch, clickhouse) = ou_testkit::or_skip!(clickhouse::fresh_audit_clickhouse().await?);
+    let audited = Audited::new(pool, clickhouse).await?;
+    let (service, alice) = (audited.service(), &audited.alice);
+    let runbook = find_table("Runbook").ok_or("no such table")?;
+
+    let restart = |shop: &str, secret: &str| {
+        json!([{
+            "id": "restart",
+            "order": 1,
+            "type": "HttpRequest",
+            "title": "Restart the shop",
+            "config": {
+                "url": format!("https://ops:{secret}@example.com/{shop}/restart?key={secret}"),
+                "method": "POST",
+                "headersJson": format!(r#"{{ "Accept": "text/html", "X-Functions-Key": "{secret}" }}"#),
+                "body": format!(r#"{{ "pass": "{secret}", "shop": "{shop}" }}"#),
+            },
+        }])
+    };
+    let row = json!({
+        "projectId": audited.project_id.to_string(),
+        "name": "Restart",
+        "steps": restart("berlin", SECRET),
+    });
+    let row = serde_json::from_value(row)?;
+    let created = service.create(runbook, row, alice, vec![]).await?;
+    let id = created.record["_id"].as_str().ok_or("no id")?.parse()?;
+    for (shop, secret) in [
+        ("berlin", format!("{SECRET}-2")),
+        ("paris", format!("{SECRET}-2")),
+    ] {
+        let change = serde_json::from_value(json!({ "steps": restart(shop, &secret) }))?;
+        service
+            .update_one_by_id(runbook, id, change, None, alice)
+            .await?;
+    }
+
+    let told = |shop: &str| {
+        json!([{
+            "id": "restart",
+            "order": 1,
+            "type": "HttpRequest",
+            "title": "Restart the shop",
+            "config": {
+                "url": format!("https://ops:[REDACTED]@example.com/{shop}/restart?key=[REDACTED]"),
+                "method": "POST",
+                "headersJson": r#"{"Accept":"text/html","X-Functions-Key":"[REDACTED]"}"#,
+                "body": format!(r#"{{"pass":"[REDACTED]","shop":"{shop}"}}"#),
+            },
+        }])
+    };
+    let changed = |settings: &[&str]| -> Vec<String> {
+        let lines = settings.iter();
+        lines
+            .map(|it| format!("Changed restart › config › {it}"))
+            .collect()
+    };
+    let expected = [
+        json!(["Create", null, told("berlin"), null]),
+        json!([
+            "Update",
+            told("berlin"),
+            told("berlin"),
+            changed(&["body", "headersJson", "url"])
+        ]),
+        json!([
+            "Update",
+            told("berlin"),
+            told("paris"),
+            changed(&["body", "url"])
+        ]),
+    ];
+    for entries in [audited.stored().await?, audited.exported().await?] {
+        assert!(!format!("{entries:?}").contains(SECRET), "{entries:?}");
+        let steps = entries.iter().map(|entry| {
+            let change = &only("steps", entry)["changes"][0];
+            json!([
+                entry["action"],
+                change["oldValue"],
+                change["newValue"],
+                change["summary"]
+            ])
+        });
+        assert_eq!(steps.collect::<Vec<_>>(), expected);
     }
     Ok(())
 }

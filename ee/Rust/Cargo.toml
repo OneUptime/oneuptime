@@ -90,6 +90,7 @@ ou-http-kit = { path = "../../rust/crates/ou-http-kit" }
 ou-jobs = { path = "../../rust/crates/ou-jobs" }
 ou-log-redaction = { path = "../../rust/crates/ou-log-redaction" }
 ou-model-hooks = { path = "../../rust/crates/ou-model-hooks" }
+ou-monitor-text = { path = "../../rust/crates/ou-monitor-text" }
 ou-notifications = { path = "../../rust/crates/ou-notifications" }
 ou-runtime = { path = "../../rust/crates/ou-runtime" }
 ou-schema-ir = { path = "../../rust/crates/ou-schema-ir" }

@@ -3,6 +3,8 @@
 //!
 //! - JSON somebody filled in can hold a secret under any key. What its key, or the name beside it,
 //!   says is a secret is told as set, and so is a hash wherever it is.
+//! - A text can hold one anywhere. A key, a token or a password is told as set where the text names
+//!   it or it has the shape of one, and so is what an address signs in with.
 //! - JSON of more than 8 KB is told by its size. What changed in it is told in lines that name the
 //!   places and never quote a value.
 //! - A text of more than 10,000 characters is told from just before the first difference, with how
@@ -11,7 +13,8 @@
 //!   `{ "_type": "Phone", "value": "+14155550100" }`.
 
 use super::AUDIT_LOG_REDACTED_VALUE;
-use crate::audit_export::looks_like_secret_name;
+use crate::audit_export::{looks_like_secret_name, to_comparable_name};
+use ou_monitor_text::evidence_redaction::{is_sensitive_name, redact_credentials};
 use ou_workflow::builder::graph_changes::{limit_lines, MOST_LINES};
 use ou_workflow::builder::locale_compare;
 use serde_json::{json, Value};
@@ -112,34 +115,80 @@ pub(super) fn is_json(value: &Value) -> bool {
     value.is_object() || value.is_array()
 }
 
-/// JSON with every secret in it told as set. The keys stay, so that an entry shows where one is.
-fn without_secrets(value: &Value, depth: usize) -> Value {
+/// Whose names the names in JSON are, and so what they say is a secret.
+#[derive(Clone, Copy, PartialEq)]
+enum NamesOf {
+    /// OneUptime's settings, where a `key` is mostly the name of something.
+    Settings,
+    /// A request's headers or its body, which go to a server that may sign in with any key: what a
+    /// monitor's log hides of them (`X-Functions-Key`).
+    ARequest,
+}
+
+impl NamesOf {
+    fn has_secret(self, name: &str) -> bool {
+        looks_like_secret_name(name) || (self == Self::ARequest && is_sensitive_name(name, None))
+    }
+
+    /// Whose names are under `key`.
+    fn under(self, key: &str) -> Self {
+        if to_comparable_name(key).contains("header") {
+            Self::ARequest
+        } else {
+            self
+        }
+    }
+}
+
+/// `value` with every secret in it told as set. The keys of JSON stay, so that an entry shows where
+/// one is.
+fn without_secrets(value: &Value, names: NamesOf, depth: usize) -> Value {
     if depth > DEEPEST_LEVEL_READ || matches!(typed(value), Some(Typed::Secret(_))) {
         return marked(value);
     }
     match value {
         Value::Array(items) => {
-            let items = items.iter().map(|item| without_secrets(item, depth + 1));
+            let items = items
+                .iter()
+                .map(|item| without_secrets(item, names, depth + 1));
             Value::Array(items.collect())
         }
         Value::Object(object) => {
-            let mut names = NAMES_OF_A_PAIR
-                .iter()
-                .filter_map(|key| object.get(*key)?.as_str());
-            let names_a_secret = names.any(looks_like_secret_name);
+            let is_pair = object.contains_key("value");
+            let names_a_secret = NAMES_OF_A_PAIR.iter().any(|key| {
+                let name = object.get(*key).and_then(Value::as_str);
+                name.is_some_and(|name| names.under(key).has_secret(name))
+            });
             let told = object.iter().map(|(key, item)| {
-                let is_secret = looks_like_secret_name(key) || (names_a_secret && key == "value");
+                let is_secret = match key.as_str() {
+                    "value" => names_a_secret,
+                    key => !(is_pair && NAMES_OF_A_PAIR.contains(&key)) && names.has_secret(key),
+                };
                 let item = if is_secret {
                     marked(item)
                 } else {
-                    without_secrets(item, depth + 1)
+                    without_secrets(item, names.under(key), depth + 1)
                 };
                 (key.clone(), item)
             });
             Value::Object(told.collect())
         }
+        Value::String(text) => json!(without_credentials(text, depth)),
         other => other.clone(),
     }
+}
+
+/// A text without the keys, tokens and passwords in it, and in its addresses. JSON that is kept as
+/// text is what somebody sends to a server: its secrets are found by their names too.
+fn without_credentials(text: &str, depth: usize) -> String {
+    if text.trim_start().starts_with(['{', '[']) {
+        let sent = serde_json::from_str::<Value>(text).unwrap_or_default();
+        let told = without_secrets(&sent, NamesOf::ARequest, depth + 1);
+        if told != sent {
+            return told.to_string();
+        }
+    }
+    redact_credentials(text)
 }
 
 /// How long JSON is as text, in JavaScript's characters.
@@ -347,22 +396,18 @@ fn told_texts(before: &str, after: &str) -> (String, String) {
 
 /// One side of a field, JSON told by its size where `is_large`.
 fn told(value: &Value, is_large: bool) -> Value {
-    match value {
-        Value::String(text) => json!(limit_text(text, TEXT_LIMIT)),
-        it if !is_json(it) => it.clone(),
-        it if is_large => json!(size_of_json(json_length(it))),
-        it => without_secrets(it, 0),
+    if is_large && is_json(value) {
+        return json!(size_of_json(json_length(value)));
+    }
+    match without_secrets(value, NamesOf::Settings, 0) {
+        Value::String(text) => json!(limit_text(&text, TEXT_LIMIT)),
+        told => told,
     }
 }
 
-/// A value an entry was stored with, as it leaves: as people read it, and JSON without a secret.
+/// A value an entry was stored with, as it leaves: as people read it, and without a secret.
 pub(super) fn told_again(value: &Value) -> Value {
-    let value = read(value);
-    if is_json(&value) {
-        without_secrets(&value, 0)
-    } else {
-        value.into_owned()
-    }
+    without_secrets(&read(value), NamesOf::Settings, 0)
 }
 
 /// Whether OneUptime wrote `value` with its type, and it is read as what it holds.
@@ -396,7 +441,7 @@ pub(super) fn told_change(field: &str, before: &Value, after: &Value) -> Value {
         }
         return change;
     }
-    let text = |side: &Value| side.as_str().map(str::to_string);
+    let text = |side: &Value| side.as_str().map(|text| without_credentials(text, 0));
     let (was, is) = (text(&before), text(&after));
     let texts = told_texts(was.as_deref().unwrap_or(""), is.as_deref().unwrap_or(""));
     json!({
@@ -474,6 +519,70 @@ mod tests {
         assert!(
             told.contains(MARKER) && !told.contains("secret-sauce"),
             "{told}"
+        );
+    }
+
+    /// What somebody typed that signs in to another server is told as set, wherever they typed it: a
+    /// client key, a request's headers and body, each as JSON or as one text, an address, a script.
+    /// The rest of it is told.
+    #[test]
+    fn what_signs_in_to_another_server_is_told_as_set() {
+        let key = "-----BEGIN PRIVATE KEY-----\nMIIEvQ==\n-----END PRIVATE KEY-----";
+        let held = json!({
+            "address": {
+                "_type": "URL",
+                "value": "https://ops:hunter2@shop.example.com/jane@example.com?page=2&sig=a1b2",
+            },
+            "certificate": format!("client.pem\n{key}"),
+            "tlsClientKey": key,
+            "requestHeaders": { "X-Functions-Key": "k-1", "X-Shop": "Berlin" },
+            "requestBody": r#"{ "pin": "1234", "user": "ops" }"#,
+            "headersJson": r#"{ "Accept": "text/html", "X-Functions-Key": "k-1" }"#,
+            "headers": [
+                { "key": "X-Functions-Key", "value": "k-1" },
+                { "key": "X-Shop", "value": "Berlin" },
+            ],
+            "sent": { "header": "X-Functions-Key", "value": "k-1" },
+            "filter": { "key": "service.name", "value": "checkout" },
+            "script": "export SHOP=Berlin API_TOKEN=k-1",
+            "template": "{ not JSON }",
+            "retries": 3,
+        });
+        let told = json!({
+            "address": {
+                "_type": "URL",
+                "value": "https://ops:[REDACTED]@shop.example.com/jane@example.com?page=2&sig=[REDACTED]",
+            },
+            "certificate": "client.pem\n[REDACTED]",
+            "tlsClientKey": MARKER,
+            "requestHeaders": { "X-Functions-Key": MARKER, "X-Shop": "Berlin" },
+            "requestBody": r#"{"pin":"[REDACTED]","user":"ops"}"#,
+            "headersJson": r#"{"Accept":"text/html","X-Functions-Key":"[REDACTED]"}"#,
+            "headers": [
+                { "key": "X-Functions-Key", "value": MARKER },
+                { "key": "X-Shop", "value": "Berlin" },
+            ],
+            "sent": { "header": "X-Functions-Key", "value": MARKER },
+            "filter": { "key": "service.name", "value": "checkout" },
+            "script": "export SHOP=Berlin API_TOKEN=[REDACTED]",
+            "template": "{ not JSON }",
+            "retries": 3,
+        });
+        assert_eq!(told_value(&held), told);
+        // An entry that was stored before leaves so too, and one stored like this as it is.
+        assert_eq!(told_again(&held), told);
+        assert_eq!(told_again(&told), told);
+
+        // The entry of a text says that it changed, and what else did.
+        let address =
+            |user: &str, password: &str| json!(format!("https://{user}:{password}@example.com"));
+        assert_eq!(
+            told_change("url", &address("ops", "old"), &address("shop", "new")),
+            json!({
+                "field": "url",
+                "oldValue": "https://ops:[REDACTED]@example.com",
+                "newValue": "https://shop:[REDACTED]@example.com",
+            })
         );
     }
 

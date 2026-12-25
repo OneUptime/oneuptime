@@ -472,7 +472,7 @@ impl PgBillingStore {
 
         let service = PgService::new(
             Arc::new(SqlxPgExecutor::new(self.pool.clone(), None)),
-            PgServiceConfig::default(),
+            PgServiceConfig::without_key(),
         );
         let named: Vec<(&str, Option<&str>)> = sources
             .iter()
