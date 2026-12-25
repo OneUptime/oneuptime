@@ -9,14 +9,19 @@
 
 mod handlers;
 mod helpers;
+mod hiding_writes;
 mod lists;
 mod overview;
+mod shared_reads;
 mod uptime;
 
 pub use handlers::*;
 pub(crate) use helpers::*;
+pub use hiding_writes::announce_writes;
 pub(crate) use lists::*;
 pub(crate) use overview::*;
+use shared_reads::{shared_answer, shared_overview};
+pub use shared_reads::{StatusPageGenerations, StatusPageReads};
 pub(crate) use uptime::uptime;
 
 use crate::node_rows::{Order, Related, Selection};
