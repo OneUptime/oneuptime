@@ -121,6 +121,9 @@ callProvider:
 > [!TIP]
 > SIP PBX가 Kubernetes 클러스터 외부에서 실행되며 NAT 없이 직접 양방향 UDP RTP 미디어가 필요한 경우 `sipVoiceGateway.rtp.hostNetwork: true`로 설정하고 `sipVoiceGateway.sip.localIp`를 PBX에서 도달 가능한 노드 IP로 설정하세요.
 
+> [!NOTE]
+> 통화마다 오디오 범위의 포트 두 개를 사용하므로 기본 범위(10000~10200)로는 동시에 101건까지 통화할 수 있습니다. 더 많은 사람에게 한꺼번에 전화하면 다음 통화는 포트가 빌 때까지 최대 1분을 기다립니다. 그 뒤에는 비어 있는 다른 포트를 사용하며, 이 범위만 허용하는 방화벽이 있으면 통화에서 소리가 들리지 않을 수 있습니다. 범위를 넓히려면 `sipVoiceGateway.rtp.portMin`과 `sipVoiceGateway.rtp.portMax`를 설정하거나, `config.env`에서 `SIP_RTP_PORT_MIN`과 `SIP_RTP_PORT_MAX`를 설정하세요.
+
 ### 오프라인 Piper 뉴럴 음성 설치
 
 컨테이너 이미지에는 런타임 다운로드 없이 **Piper ONNX** 신경망 TTS 바이너리(`piper`)와 **eSpeak-NG**가 모두 포함되어 있어 오프라인 음성 통화가 즉시 작동합니다. eSpeak-NG에서 자연스러운 다국어 신경망 음성(예: 프랑스어 `fr_FR`, 독일어 `de_DE`, 영어 `en_US`)으로 전환하려면 쌍을 이루는 `.onnx`와 `.onnx.json` 파일을 `/voices`에 배치하세요.

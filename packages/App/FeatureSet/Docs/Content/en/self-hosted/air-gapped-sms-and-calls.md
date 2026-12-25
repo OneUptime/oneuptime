@@ -121,6 +121,9 @@ callProvider:
 > [!TIP]
 > If your SIP PBX runs outside the Kubernetes cluster and requires direct bidirectional UDP RTP media without NAT, set `sipVoiceGateway.rtp.hostNetwork: true` and set `sipVoiceGateway.sip.localIp` to the node IP reachable by the PBX.
 
+> [!NOTE]
+> Each call uses two ports of the audio range, so the default range (10000 to 10200) is enough for 101 calls at the same time. When more people are called at once, the next call waits up to a minute for a port. After that it uses any other free port, and a firewall that lets only the range through can keep the call silent. To widen the range, set `sipVoiceGateway.rtp.portMin` and `sipVoiceGateway.rtp.portMax`, or `SIP_RTP_PORT_MIN` and `SIP_RTP_PORT_MAX` in `config.env`.
+
 ### Install Offline Piper Neural Voices
 
 The container image bundles both the **Piper ONNX** neural TTS binary (`piper`) and **eSpeak-NG** with zero runtime downloads, so voice calls work offline out of the box. To switch from eSpeak-NG to natural multilingual neural voices (for example French `fr_FR`, German `de_DE`, or English `en_US`), stage paired `.onnx` and `.onnx.json` voice files into `/voices`:

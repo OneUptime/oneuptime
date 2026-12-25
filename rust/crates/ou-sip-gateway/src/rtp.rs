@@ -28,6 +28,52 @@ use crate::GatewayError;
 pub const RTP_SAMPLES_PER_FRAME: usize = 160;
 const RTP_FRAME_INTERVAL_MS: f64 = 20.0;
 
+/// How soon a call that found every audio port taken looks for one again.
+const LOOKS_AGAIN_AFTER: Duration = Duration::from_millis(250);
+
+/// The ports a gateway's audio may use, both ends included.
+#[derive(Debug, Clone, Copy)]
+struct PortRange {
+    min: u16,
+    max: u16,
+}
+
+impl PortRange {
+    /// The range that is set; nothing when none is, or one that no port is in.
+    fn of(min: Option<f64>, max: Option<f64>) -> Option<Self> {
+        let min = min.unwrap_or(0.0);
+        let max = max.unwrap_or(0.0);
+        let is_range =
+            min.is_finite() && max.is_finite() && min >= 1.0 && max >= min && max <= 65_535.0;
+        is_range.then(|| Self {
+            min: min.ceil() as u16,
+            max: max.floor() as u16,
+        })
+    }
+
+    /// A random one of its free even ports (RTP uses even ports; RTCP uses port + 1).
+    async fn free_port(self, bind_ip: &str) -> Option<UdpSocket> {
+        let min_even = if self.min % 2 == 1 {
+            self.min.saturating_add(1)
+        } else {
+            self.min
+        };
+        if min_even > self.max {
+            return None;
+        }
+        let count = usize::from((self.max - min_even) / 2) + 1;
+        let start = rand::random::<usize>() % count;
+        for offset in 0..count {
+            let idx = (start + offset) % count;
+            let port = min_even + (idx * 2) as u16;
+            if let Ok(socket) = UdpSocket::bind((bind_ip, port)).await {
+                return Some(socket);
+            }
+        }
+        None
+    }
+}
+
 /// The key an RFC 4733 event code stands for.
 pub fn rfc4733_digit(code: u8) -> Option<char> {
     match code {
@@ -400,42 +446,56 @@ impl RtpSession {
         port_min: Option<f64>,
         port_max: Option<f64>,
     ) -> Result<u16, GatewayError> {
-        let min = port_min.unwrap_or(0.0);
-        let max = port_max.unwrap_or(0.0);
-        let has_explicit_range =
-            min.is_finite() && max.is_finite() && min >= 1.0 && max >= min && max <= 65_535.0;
-        let mut bound = None;
-        if has_explicit_range {
-            let min_u16 = min.ceil() as u16;
-            let max_u16 = max.floor() as u16;
-            // Align lower bound up to an even port (RTP uses even ports; RTCP uses port + 1).
-            let min_even = if min_u16 % 2 == 1 {
-                min_u16.saturating_add(1)
-            } else {
-                min_u16
-            };
-            if min_even <= max_u16 {
-                let count = usize::from((max_u16 - min_even) / 2) + 1;
-                let start = rand::random::<usize>() % count;
-                for offset in 0..count {
-                    let idx = (start + offset) % count;
-                    let port = min_even + (idx * 2) as u16;
-                    if let Ok(socket) = UdpSocket::bind((bind_ip, port)).await {
-                        bound = Some(socket);
-                        break;
+        let socket = match PortRange::of(port_min, port_max) {
+            Some(range) => range.free_port(bind_ip).await.ok_or_else(|| {
+                GatewayError::Message(format!(
+                    "No available even RTP port in configured range {}..={}.",
+                    range.min, range.max
+                ))
+            })?,
+            None => UdpSocket::bind((bind_ip, 0)).await?,
+        };
+        self.receive_on(socket).await
+    }
+
+    /// Binds the session's UDP socket for a call to a person. While every port of the range is
+    /// taken it waits for one, up to `wait`, and then takes any free port: a firewall may keep
+    /// that call silent, but the phone rings.
+    pub async fn open_in_time(
+        &self,
+        bind_ip: &str,
+        port_min: Option<f64>,
+        port_max: Option<f64>,
+        wait: Duration,
+    ) -> Result<u16, GatewayError> {
+        let mut socket = None;
+        if let Some(range) = PortRange::of(port_min, port_max) {
+            let free = async {
+                loop {
+                    if let Some(socket) = range.free_port(bind_ip).await {
+                        return socket;
                     }
+                    tokio::time::sleep(LOOKS_AGAIN_AFTER).await;
                 }
-            }
-            if bound.is_none() {
-                return Err(GatewayError::Message(format!(
-                    "No available even RTP port in configured range {min_u16}..={max_u16}."
-                )));
+            };
+            socket = tokio::time::timeout(wait, free).await.ok();
+            if socket.is_none() {
+                tracing::error!(
+                    "RTP_PORT_MIN to RTP_PORT_MAX ({} to {}) is too small for the calls there are at once: each needs two ports. A call goes out over another port, which a firewall may block",
+                    range.min,
+                    range.max
+                );
             }
         }
-        let socket = match bound {
+        let socket = match socket {
             Some(socket) => socket,
             None => UdpSocket::bind((bind_ip, 0)).await?,
         };
+        self.receive_on(socket).await
+    }
+
+    /// Listens on `socket` from now on, whose port it returns.
+    async fn receive_on(&self, socket: UdpSocket) -> Result<u16, GatewayError> {
         // Prime Tokio's epoll writable readiness before returning so the first
         // non-blocking `try_send_to` frame is not dropped with a spurious `WouldBlock`.
         let _ = socket.writable().await;
@@ -944,7 +1004,7 @@ mod tests {
                 break;
             }
         }
-        let (busy_even, _guard) = occupied.ok_or("could not find an even port to occupy")?;
+        let (busy_even, guard) = occupied.ok_or("could not find an even port to occupy")?;
         let exhausted = RtpSession::new();
         assert!(
             exhausted
@@ -957,6 +1017,24 @@ mod tests {
                 .is_err(),
             "exhausted configured RTP port range must return an error"
         );
+        // A call to a person takes any other port when its time is up, and the one of the range
+        // when that gets free first.
+        let busy = Some(f64::from(busy_even));
+        let soon = Duration::from_millis(20);
+        let silent = RtpSession::new();
+        let port = silent.open_in_time("127.0.0.1", busy, busy, soon).await?;
+        assert_ne!(port, busy_even);
+        silent.close();
+        let waiting = RtpSession::new();
+        let later = Duration::from_secs(30);
+        let (port, ()) = tokio::join!(
+            waiting.open_in_time("127.0.0.1", busy, busy, later),
+            async {
+                tokio::time::sleep(soon).await;
+                drop(guard);
+            }
+        );
+        assert_eq!(port?, busy_even);
         // Single odd port has no even port in range -> error as well.
         assert!(exhausted
             .open(
