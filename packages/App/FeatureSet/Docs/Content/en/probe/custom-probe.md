@@ -560,7 +560,7 @@ The probe reads its settings from its environment when it starts: change one, th
 | `PROBE_MONITORING_WORKERS` | `10` | How many batches of monitors the probe checks at once. |
 | `PROBE_MONITOR_FETCH_LIMIT` | `50` | How many monitors are in a batch. |
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | Retries after the first attempt of a failed monitor check, used when a step does not set its own retry count, so up to 4 attempts. `0` turns retries off. |
-| `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | Deadline for checking one monitor, after which the check is abandoned and retried next cycle. The default grows when the synthetic script timeout is raised, so a script is never cut short. |
+| `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | Deadline for checking one monitor. A check that has not ended by then has failed, and the monitor is checked again in the next cycle. The default grows when the synthetic script timeout is raised, so a script is never cut short. |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Timeout for synthetic monitor scripts, in milliseconds. |
 | `PROBE_BROWSER_RUNNER_URL` | none | Where the probe's browser runner answers, such as `http://127.0.0.1:4100`. Without it, the probe runs no synthetic monitors. See [Run synthetic monitors](#run-synthetic-monitors). |
 | `PROBE_BROWSER_RUNNER_KEY_FILE` | none | The file the browser runner writes its key to. The probe sends the key with each check. |

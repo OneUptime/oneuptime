@@ -276,6 +276,7 @@ The script runs in a browser worker, not in Node.js, and cannot open its own net
 | Limit | Default | Probe setting |
 | --- | --- | --- |
 | Script timeout | 60 seconds. Timed-out workers and all browser descendants are terminated. | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` |
+| A whole check, with all its runs and retries | 15 minutes. A check that takes longer has failed. A failed run is retried only while there is time left for the runs still to come. | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` |
 | Memory for a run's whole process tree | 1.5 GiB | `PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` |
 | Writable browser storage | 256 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES` |
 | Screenshots a check keeps, across its browsers and screen sizes | 8 MiB, at most 24 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK` |

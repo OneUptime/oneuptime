@@ -10,6 +10,8 @@ pub(super) struct StepExecCtx<'a> {
     pub(super) totp_secrets: BTreeMap<String, TotpSecretSpec>,
     pub(super) request_timeout: Duration,
     pub(super) retries: u32,
+    /// When the check must have ended, for one that must.
+    pub(super) limit: Option<CheckLimit>,
 }
 
 impl MonitorExecutor {
@@ -1011,26 +1013,6 @@ impl MonitorExecutor {
             resp.failure_cause = "Code not specified. Please add playwright script.".to_string();
             return Some(());
         }
-        let browsers: Vec<BrowserType> = ctx
-            .step
-            .get("browserTypes")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|v| serde_json::from_value(v.clone()).ok())
-                    .collect()
-            })
-            .unwrap_or_default();
-        let screens: Vec<ScreenSizeType> = ctx
-            .step
-            .get("screenSizeTypes")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|v| serde_json::from_value(v.clone()).ok())
-                    .collect()
-            })
-            .unwrap_or_default();
         let retry_count_on_error = ctx
             .step
             .get("retryCountOnError")
@@ -1040,17 +1022,15 @@ impl MonitorExecutor {
                 (n.floor() as u32)
                     .min(crate::monitors::synthetic::MAX_SYNTHETIC_RETRY_COUNT_ON_ERROR)
             });
-        let syn_results = self
-            .browser_runner
-            .run_synthetic_monitor_with_retries(
-                script,
-                &browsers,
-                &screens,
-                self.synthetic_timeout,
-                &ctx.totp_secrets,
-                retry_count_on_error,
-            )
-            .await;
+        let check = SyntheticCheck {
+            script,
+            runs: &SyntheticRuns::of_step(ctx.step),
+            timeout: self.synthetic_timeout,
+            totp_secrets: &ctx.totp_secrets,
+            retry_count_on_error,
+            limit: ctx.limit,
+        };
+        let syn_results = self.browser_runner.run_synthetic_check(check).await;
         let all_ok = syn_results.iter().all(|r| r.script_error.is_none());
         if !all_ok && !self.online_check.can_probe_website_monitors().await {
             return None;
