@@ -135,6 +135,186 @@ fn nested_parentheses_are_parsed_in_linear_time() -> Result<(), Box<dyn Error>> 
     Ok(())
 }
 
+/// Each construct is read once, however deep it nests.
+#[test]
+fn whatever_nests_is_parsed_in_a_time_in_line_with_its_length() -> Result<(), Box<dyn Error>> {
+    let nested = |open: &str, middle: &str, close: &str, levels: usize| {
+        format!("{}{middle}{}", open.repeat(levels), close.repeat(levels))
+    };
+    let too_deep = "Expression nesting exceeds maximum depth (256)";
+    let cases = [
+        (
+            format!("let a, x; {};", nested("[a = ", "[x + 1] = 1", "] = 1", 40)),
+            Err("Invalid destructuring assignment target"),
+        ),
+        (
+            format!(
+                "let a, x; ({});",
+                nested("{a = ", "{a: x + 1} = 1", "} = 1", 40)
+            ),
+            Err("Invalid destructuring assignment target"),
+        ),
+        (
+            format!(
+                "let calls = 0; const call = (f) => {{ calls++; f(); }}; {} return calls;",
+                nested("for (call(() => {", "", "}); false;) {}", 30)
+            ),
+            Ok(json!(30)),
+        ),
+        (
+            format!(
+                "let calls = 0; const call = (f) => {{ calls++; f(); }}; {} return calls;",
+                nested("for (const {a = call(() => {", "", "})} of [{}]) {}", 30)
+            ),
+            Ok(json!(30)),
+        ),
+        (
+            format!("return {};", nested("`${", "'}`'", "}`", 60_000)),
+            Err(too_deep),
+        ),
+        (
+            format!("return {};", nested("(", "1", ") / 1", 40_000)),
+            Err(too_deep),
+        ),
+    ];
+    for (code, expected) in cases {
+        let shape: String = code.chars().take(90).collect();
+        let result = run_within(code, Duration::from_secs(20))
+            .map_err(|error| format!("{shape}: {error}"))?;
+        match expected {
+            Ok(value) => {
+                assert_eq!(result.script_error, None, "{shape}");
+                assert_eq!(result.return_value, value, "{shape}");
+            }
+            Err(message) => {
+                assert_eq!(result.script_error.as_deref(), Some(message), "{shape}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Templates in templates are read one after another, not each inside the one around it.
+#[tokio::test]
+async fn templates_nest_to_any_depth_without_the_stack() {
+    for (levels, message) in [
+        (90_000, "Unexpected end of input"),
+        (1_000_000, "Script exceeds maximum allowed token count"),
+    ] {
+        let open = "`${".repeat(levels);
+        assert_eq!(
+            run(&open).await.script_error.as_deref(),
+            Some(message),
+            "{levels} levels"
+        );
+        let made = format!("return new Function('`${{'.repeat({levels}));");
+        assert_eq!(
+            run(&made).await.script_error.as_deref(),
+            Some(message),
+            "{levels} levels, made by the script"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_template_ends_where_javascript_ends_it() {
+    let result = run(r#"
+        const a = 2;
+        function* asks() { yield `${yield}!`; }
+        const asked = asks();
+        asked.next();
+        function* twoLines() { yield
+            `a`; }
+        return [
+            `${`${a}`}`,
+            `a${{ b: { c: 1 } }.b.c}d`,
+            `${[1, 2].map((x) => { return `<${x}>`; }).join(`${";"}`)}`,
+            `${"}"}${'`'}`,
+            `${/[`}]/.test("`")}`,
+            `${a /* } ` */}`,
+            `${a // } `
+            }`,
+            `$${a}$`,
+            `\${a}`,
+            `{${a}}`,
+            `}${a}${a}{`,
+            `${a, `${(() => { if (a) { return "in"; } })()}`}`,
+            `${a}` / 1,
+            String.raw`\n${a}\t${`\r`}`,
+            asked.next("yes").value,
+            [...twoLines()],
+        ];
+        "#)
+    .await;
+    assert_eq!(result.script_error, None);
+    assert_eq!(
+        result.return_value,
+        json!([
+            "2",
+            "a1d",
+            "<1>;<2>",
+            "}`",
+            "true",
+            "2",
+            "2",
+            "$2$",
+            "${a}",
+            "{2}",
+            "}22{",
+            "in",
+            2,
+            "\\n2\\t\r",
+            "yes!",
+            [null]
+        ])
+    );
+    for (code, message) in [
+        ("return `${}`;", "Unexpected token '}'"),
+        ("return `${1 +}`;", "Unexpected token '}'"),
+        ("return `${1 2}`;", "Missing } in template expression"),
+        ("return `${1; 2}`;", "Missing } in template expression"),
+        ("return `a${1}b", "Unexpected end of input"),
+        ("return `a${1", "Unexpected end of input"),
+        ("return `${{a: 1}`;", "Unexpected end of input"),
+    ] {
+        assert_eq!(
+            run(code).await.script_error.as_deref(),
+            Some(message),
+            "{code}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_head_of_a_loop_says_what_it_goes_through() {
+    let result = run(r#"
+        const seen = [];
+        const o = {};
+        let of, x;
+        for (of of [1, 2]) seen.push(of);
+        for (let of of [3]) seen.push(of);
+        for (let of = 4; of < 5; of++) seen.push(of);
+        for (o.in of [5]) seen.push(o.in);
+        for (o["of"] in { six: 6 }) seen.push(o.of);
+        for ([x, o.y = 8] of [[7]]) seen.push(x, o.y);
+        for ({ x, z: o.z } of [{ x: 9, z: 10 }]) seen.push(x, o.z);
+        for (const { a: [b] } of [{ a: [11] }]) seen.push(b);
+        for (x = ("a" in { a: 1 }) ? 12 : 0; x < 13; x++) seen.push(x);
+        for (x = 13, of = 0; of < 1; of++) seen.push(x);
+        for await (const later of [Promise.resolve(14)]) seen.push(later);
+        for (; x < 15; x++) seen.push(x + 1);
+        for (x && of; of < 2; of++) seen.push(15 + of);
+        for (`${of}`; of < 3; of++) seen.push(15 + of);
+        return seen;
+        "#)
+    .await;
+    assert_eq!(result.script_error, None);
+    assert_eq!(
+        result.return_value,
+        json!([1, 2, 3, 4, 5, "six", 7, 8, 9, 10, 11, 12, 13, 14, 14, 15, 16, 17])
+    );
+}
+
 #[tokio::test]
 async fn arrow_functions_are_still_told_from_parenthesised_expressions() {
     let result = run(r#"

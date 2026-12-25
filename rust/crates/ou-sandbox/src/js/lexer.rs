@@ -5,8 +5,18 @@ use crate::error::SandboxError;
 /// Maximum token count permitted in a single script to guard against DoS inputs.
 pub const MAX_SCRIPT_TOKENS: usize = 200_000;
 
-/// Parsed raw template literal segments `(cooked_text, raw_text, Option<expr_source>)`.
-pub type RawTemplateParts = Vec<(String, String, Option<String>)>;
+/// A piece of a template literal's text. Between two of them stand the tokens of an expression.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TemplateText {
+    /// The text its source writes.
+    pub cooked: String,
+    /// The text as it stands in the source (`strings.raw`).
+    pub raw: String,
+    /// Whether the literal starts with it.
+    pub is_first: bool,
+    /// Whether the literal ends with it.
+    pub is_last: bool,
+}
 
 /// Token variant produced by `tokenize`.
 #[derive(Debug, Clone, PartialEq)]
@@ -19,8 +29,8 @@ pub enum TokenKind {
     String(String),
     /// Regular expression literal `(pattern, flags)`.
     RegExp(String, String),
-    /// Raw template literal pieces: `(cooked_text, raw_text, Option<expr_source>)` pairs.
-    Template(RawTemplateParts),
+    /// A piece of a template literal's text.
+    Template(TemplateText),
 
     // Keywords
     Const,
@@ -247,6 +257,8 @@ impl TokenKind {
             Self::Number(_) | Self::BigInt(_) => "Unexpected number".to_string(),
             Self::String(_) => "Unexpected string".to_string(),
             Self::RegExp(_, _) => "Invalid regular expression".to_string(),
+            // It starts with the brace that ends an expression.
+            Self::Template(text) if !text.is_first => "Unexpected token '}'".to_string(),
             Self::Template(_) => "Unexpected template string".to_string(),
             // VMRunner wraps the script in a function: what V8 meets where
             // the script ends is the brace that closes it.
@@ -302,32 +314,13 @@ fn unicode_space(c: char) -> Option<bool> {
     }
 }
 
-/// Whether `/` immediately following `tokens` begins a regular expression literal
-/// rather than a division operator.
-fn slash_starts_regex(tokens: &[TokenKind]) -> bool {
-    match tokens.last() {
-        None => true,
-        Some(TokenKind::RParen) => {
-            // `if (cond) /re/`, `while (cond) /re/`, `for (...) /re/` start a regex!
-            let mut depth = 0usize;
-            for idx in (0..tokens.len()).rev() {
-                match tokens[idx] {
-                    TokenKind::RParen => depth += 1,
-                    TokenKind::LParen => {
-                        depth = depth.saturating_sub(1);
-                        if depth == 0 {
-                            return idx > 0
-                                && matches!(
-                                    tokens[idx - 1],
-                                    TokenKind::If | TokenKind::While | TokenKind::For
-                                );
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            false
-        }
+/// Whether a `/` behind the token `last` begins a regular expression literal rather than dividing.
+/// `is_after_head`: whether the parenthesis closed last held the head of an `if` or a loop.
+fn slash_starts_regex(last: Option<&TokenKind>, is_after_head: bool) -> bool {
+    match last {
+        // `if (cond) /re/`, `while (cond) /re/`, `for (...) /re/`
+        Some(TokenKind::RParen) => is_after_head,
+        Some(TokenKind::Template(text)) => !text.is_last,
         Some(
             TokenKind::Ident(_)
             | TokenKind::PrivateIdent(_)
@@ -335,7 +328,6 @@ fn slash_starts_regex(tokens: &[TokenKind]) -> bool {
             | TokenKind::BigInt(_)
             | TokenKind::String(_)
             | TokenKind::RegExp(_, _)
-            | TokenKind::Template(_)
             | TokenKind::True
             | TokenKind::False
             | TokenKind::Null
@@ -347,7 +339,7 @@ fn slash_starts_regex(tokens: &[TokenKind]) -> bool {
             | TokenKind::PlusPlus
             | TokenKind::MinusMinus,
         ) => false,
-        Some(_) => true,
+        None | Some(_) => true,
     }
 }
 
@@ -360,6 +352,11 @@ pub fn tokenize(source: &str) -> Result<Tokens, SandboxError> {
     let mut line_breaks = Vec::new();
     let mut spans = Vec::new();
     let mut line_break = false;
+    // Whether each open parenthesis holds the head of an `if` or a loop.
+    let mut heads = Vec::new();
+    let mut is_after_head = false;
+    // For each open template, the braces that are open in the expression it is at.
+    let mut templates: Vec<usize> = Vec::new();
 
     while pos < len {
         if tokens.len() >= MAX_SCRIPT_TOKENS {
@@ -407,7 +404,7 @@ pub fn tokenize(source: &str) -> Result<Tokens, SandboxError> {
         }
 
         // Regular expression literal `/pattern/flags` when `/` cannot be division.
-        if b == b'/' && slash_starts_regex(&tokens) {
+        if b == b'/' && slash_starts_regex(tokens.last(), is_after_head) {
             let start = pos;
             let (pattern, flags, next_pos) = read_regexp(source, pos)?;
             tokens.push(TokenKind::RegExp(pattern, flags));
@@ -426,11 +423,18 @@ pub fn tokenize(source: &str) -> Result<Tokens, SandboxError> {
             continue;
         }
 
-        // Template literal `` `...` ``
-        if b == b'`' {
+        // The text of a template literal: from its start, or from the end of an expression in it.
+        let ends_expression = b == b'}' && templates.last() == Some(&0);
+        if b == b'`' || ends_expression {
             let start = pos;
-            let (parts, next_pos) = read_template(source, pos)?;
-            tokens.push(TokenKind::Template(parts));
+            if ends_expression {
+                templates.pop();
+            }
+            let (text, next_pos) = read_template_text(source, pos + 1, !ends_expression)?;
+            if !text.is_last {
+                templates.push(0);
+            }
+            tokens.push(TokenKind::Template(text));
             spans.push((start, next_pos));
             pos = next_pos;
             continue;
@@ -493,10 +497,23 @@ pub fn tokenize(source: &str) -> Result<Tokens, SandboxError> {
         let Some((text, kind)) = PUNCTUATORS.iter().find(|(text, _)| rest.starts_with(text)) else {
             return Err(invalid_token());
         };
+        match (kind, templates.last_mut()) {
+            (TokenKind::LParen, _) => heads.push(matches!(
+                tokens.last(),
+                Some(TokenKind::If | TokenKind::While | TokenKind::For)
+            )),
+            (TokenKind::RParen, _) => is_after_head = heads.pop().unwrap_or(false),
+            (TokenKind::LBrace, Some(open)) => *open += 1,
+            (TokenKind::RBrace, Some(open)) => *open -= 1,
+            _ => {}
+        }
         let start = pos;
         pos += text.len();
         tokens.push(kind.clone());
         spans.push((start, pos));
+    }
+    if !templates.is_empty() {
+        return Err(unexpected_end());
     }
 
     if tokens.len() > line_breaks.len() {
@@ -679,131 +696,42 @@ fn read_string(source: &str, start: usize, quote: u8) -> Result<(String, usize),
     Err(invalid_token())
 }
 
-fn read_template(source: &str, start: usize) -> Result<(RawTemplateParts, usize), SandboxError> {
-    let mut pos = start + 1;
-    let bytes = source.as_bytes();
-    let mut parts = Vec::new();
-    let mut current_text = String::new();
-    let mut current_raw = String::new();
-
-    while pos < bytes.len() {
-        let b = bytes[pos];
-        if b == b'`' {
-            parts.push((current_text, current_raw, None));
-            return Ok((parts, pos + 1));
+/// Reads a template literal's text from `start` to the end of the literal, or to the expression
+/// that comes next in it, and where the source goes on behind the "`" or the "${".
+fn read_template_text(
+    source: &str,
+    start: usize,
+    is_first: bool,
+) -> Result<(TemplateText, usize), SandboxError> {
+    let mut pos = start;
+    let mut cooked = String::new();
+    let mut raw = String::new();
+    while let Some(ch) = source[pos..].chars().next() {
+        let rest = &source[pos..];
+        let is_last = ch == '`';
+        if is_last || rest.starts_with("${") {
+            let text = TemplateText {
+                cooked,
+                raw,
+                is_first,
+                is_last,
+            };
+            return Ok((text, pos + if is_last { 1 } else { 2 }));
         }
-        if b == b'\\' {
-            let esc_start = pos;
-            let (ch, next) = read_escape(source, pos + 1)?;
-            current_text.extend(ch);
-            // Raw text preserves backslash and normalizes CRLF/CR to LF.
-            let raw_slice = &source[esc_start..next];
-            current_raw.push_str(&raw_slice.replace("\r\n", "\n").replace('\r', "\n"));
+        if ch == '\\' {
+            let (escaped, next) = read_escape(source, pos + 1)?;
+            cooked.extend(escaped);
+            // Raw text keeps the backslash, and its lines end in LF.
+            let written = &source[pos..next];
+            raw.push_str(&written.replace("\r\n", "\n").replace('\r', "\n"));
             pos = next;
-        } else if b == b'\r' {
-            current_text.push('\n');
-            current_raw.push('\n');
-            if pos + 1 < bytes.len() && bytes[pos + 1] == b'\n' {
-                pos += 2;
-            } else {
-                pos += 1;
-            }
-        } else if b == b'$' && pos + 1 < bytes.len() && bytes[pos + 1] == b'{' {
-            pos += 2;
-            let expr_start = pos;
-            let mut depth = 1usize;
-            let mut prev_sig: u8 = b'{';
-            while pos < bytes.len() && depth > 0 {
-                match bytes[pos] {
-                    b' ' | b'\t' | b'\n' | b'\r' => {
-                        pos += 1;
-                    }
-                    b'{' => {
-                        depth += 1;
-                        prev_sig = b'{';
-                        pos += 1;
-                    }
-                    b'}' => {
-                        depth -= 1;
-                        if depth == 0 {
-                            break;
-                        }
-                        prev_sig = b'}';
-                        pos += 1;
-                    }
-                    b'\'' | b'"' => {
-                        let (_, next) = read_string(source, pos, bytes[pos])?;
-                        prev_sig = b'"';
-                        pos = next;
-                    }
-                    b'`' => {
-                        let (_, next) = read_template(source, pos)?;
-                        prev_sig = b'`';
-                        pos = next;
-                    }
-                    b'/' if pos + 1 < bytes.len() && bytes[pos + 1] == b'/' => {
-                        pos += 2;
-                        while pos < bytes.len() && bytes[pos] != b'\n' && bytes[pos] != b'\r' {
-                            pos += 1;
-                        }
-                    }
-                    b'/' if pos + 1 < bytes.len() && bytes[pos + 1] == b'*' => {
-                        if let Some(len) = source[pos + 2..].find("*/") {
-                            pos += len + 4;
-                        } else {
-                            return Err(invalid_token());
-                        }
-                    }
-                    b'/' if matches!(
-                        prev_sig,
-                        b'{' | b'('
-                            | b'['
-                            | b','
-                            | b';'
-                            | b':'
-                            | b'?'
-                            | b'!'
-                            | b'='
-                            | b'&'
-                            | b'|'
-                            | b'^'
-                            | b'~'
-                            | b'+'
-                            | b'-'
-                            | b'*'
-                            | b'%'
-                            | b'<'
-                            | b'>'
-                    ) =>
-                    {
-                        if let Ok((_, _, next)) = read_regexp(source, pos) {
-                            prev_sig = b'/';
-                            pos = next;
-                        } else {
-                            prev_sig = b'/';
-                            pos += 1;
-                        }
-                    }
-                    other => {
-                        prev_sig = other;
-                        pos += 1;
-                    }
-                }
-            }
-            if depth != 0 {
-                return Err(unexpected_end());
-            }
-            let expr_src = source[expr_start..pos].to_string();
-            pos += 1; // skip '}'
-            parts.push((
-                std::mem::take(&mut current_text),
-                std::mem::take(&mut current_raw),
-                Some(expr_src),
-            ));
+        } else if ch == '\r' {
+            cooked.push('\n');
+            raw.push('\n');
+            pos += if rest.starts_with("\r\n") { 2 } else { 1 };
         } else {
-            let ch = source[pos..].chars().next().unwrap_or_default();
-            current_text.push(ch);
-            current_raw.push(ch);
+            cooked.push(ch);
+            raw.push(ch);
             pos += ch.len_utf8();
         }
     }
