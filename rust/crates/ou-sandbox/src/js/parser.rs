@@ -7,7 +7,7 @@ use crate::js::ast::{
     SwitchCase, TemplatePart, UnaryOp, VarKind,
 };
 use crate::js::eval::{invalid_assignment_target, is_valid_assignment_target};
-use crate::js::lexer::{tokenize, TokenKind, Tokens};
+use crate::js::lexer::{tokenize, TemplateText, TokenKind, Tokens};
 use crate::js::value::number_to_js_string;
 use std::sync::Arc;
 
@@ -49,7 +49,7 @@ pub fn parse_generator_body(source: &str) -> Result<Vec<Stmt>, SandboxError> {
 }
 
 fn parse_statements(source: &str, function: FunctionKind) -> Result<Vec<Stmt>, SandboxError> {
-    let mut parser = Parser::new(source, 0, function)?;
+    let mut parser = Parser::new(source, function)?;
     let mut stmts = Vec::new();
     while !parser.at_eof() {
         if parser.eat(&TokenKind::Semi) {
@@ -63,12 +63,22 @@ fn parse_statements(source: &str, function: FunctionKind) -> Result<Vec<Stmt>, S
 /// Parses a `new Function(arg1, ..., body)` parameter list string into `Vec<Param>`.
 pub fn parse_param_list_str(params_src: &str) -> Result<Vec<Param>, SandboxError> {
     let wrapped = format!("({params_src})");
-    let mut parser = Parser::new(&wrapped, 0, FunctionKind::default())?;
+    let mut parser = Parser::new(&wrapped, FunctionKind::default())?;
     let params = parser.parse_params(false)?;
     if !parser.at_eof() {
         return Err(parser.peek().unexpected());
     }
     Ok(params)
+}
+
+/// V8's SyntaxError for an expression in a template literal that goes on where it should end.
+fn missing_brace() -> SandboxError {
+    SandboxError::SyntaxError("Missing } in template expression".to_string())
+}
+
+/// V8's SyntaxError for a pattern with something in it that nothing can be assigned to.
+fn invalid_destructuring_target() -> SandboxError {
+    SandboxError::SyntaxError("Invalid destructuring assignment target".to_string())
 }
 
 struct Parser<'a> {
@@ -86,7 +96,7 @@ struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
-    fn new(source: &'a str, depth: usize, function: FunctionKind) -> Result<Self, SandboxError> {
+    fn new(source: &'a str, function: FunctionKind) -> Result<Self, SandboxError> {
         let Tokens {
             kinds,
             line_breaks,
@@ -98,7 +108,7 @@ impl<'a> Parser<'a> {
             line_breaks,
             spans,
             pos: 0,
-            depth,
+            depth: 0,
             loops: 0,
             switches: 0,
             labels: Vec::new(),
@@ -106,17 +116,27 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// Parses a template literal's `${...}` source at the nesting depth of the
-    /// template it is in, so nested templates count towards `MAX_PARSE_DEPTH`.
-    fn parse_template_expr(&self, source: &str) -> Result<Expr, SandboxError> {
-        let mut parser = Parser::new(source, self.depth, self.function)?;
-        let expr = parser.parse_expr()?;
-        if !parser.at_eof() {
-            return Err(SandboxError::SyntaxError(
-                "Missing } in template expression".to_string(),
-            ));
+    /// Parses a template literal from behind its first text on: its texts, and the expressions
+    /// between them.
+    fn parse_template(
+        &mut self,
+        first: TemplateText,
+    ) -> Result<(Vec<TemplateText>, Vec<Expr>), SandboxError> {
+        let mut is_last = first.is_last;
+        let mut texts = vec![first];
+        let mut exprs = Vec::new();
+        while !is_last {
+            exprs.push(self.parse_expr()?);
+            let TokenKind::Template(text) = self.bump() else {
+                return Err(missing_brace());
+            };
+            if text.is_first {
+                return Err(missing_brace());
+            }
+            is_last = text.is_last;
+            texts.push(text);
         }
-        Ok(expr)
+        Ok((texts, exprs))
     }
 
     fn peek(&self) -> &TokenKind {
@@ -478,7 +498,7 @@ impl<'a> Parser<'a> {
                         break;
                     }
                 }
-                self.expect(&TokenKind::RBrace)?;
+                self.end_pattern(&TokenKind::RBrace, allow_targets)?;
                 BindingPattern::Object(items)
             }
             TokenKind::LBracket => {
@@ -506,8 +526,19 @@ impl<'a> Parser<'a> {
                         break;
                     }
                 }
-                self.expect(&TokenKind::RBracket)?;
+                self.end_pattern(&TokenKind::RBracket, allow_targets)?;
                 BindingPattern::Array(items)
+            }
+            TokenKind::Bang
+            | TokenKind::Minus
+            | TokenKind::Plus
+            | TokenKind::Tilde
+            | TokenKind::TypeOf
+            | TokenKind::Void
+            | TokenKind::Delete
+                if allow_targets =>
+            {
+                return Err(invalid_destructuring_target());
             }
             _ if allow_targets => {
                 let primary = self.parse_primary()?;
@@ -517,11 +548,20 @@ impl<'a> Parser<'a> {
                     other if is_valid_assignment_target(&other) => {
                         BindingPattern::Target(Box::new(other))
                     }
-                    _ => return Err(invalid_assignment_target()),
+                    _ => return Err(invalid_destructuring_target()),
                 }
             }
             _ => BindingPattern::Ident(self.expect_ident()?),
         })
+    }
+
+    /// The bracket that ends a pattern. What stands before it in place of a target (`[a + 1] = b`)
+    /// is one no value can be assigned to.
+    fn end_pattern(&mut self, bracket: &TokenKind, is_target: bool) -> Result<(), SandboxError> {
+        if is_target && self.peek_binary_op().is_some() {
+            return Err(invalid_destructuring_target());
+        }
+        self.expect(bracket)
     }
 
     fn parse_params(&mut self, arrow: bool) -> Result<Vec<Param>, SandboxError> {
@@ -541,9 +581,7 @@ impl<'a> Parser<'a> {
                 | TokenKind::Null
                     if arrow =>
                 {
-                    return Err(SandboxError::SyntaxError(
-                        "Invalid destructuring assignment target".to_string(),
-                    ));
+                    return Err(invalid_destructuring_target());
                 }
                 other => return Err(other.unexpected()),
             };
@@ -841,7 +879,15 @@ impl<'a> Parser<'a> {
         binding: BindingPattern,
         is_await: bool,
     ) -> Result<Stmt, SandboxError> {
-        let is_of = matches!(self.bump(), TokenKind::Of);
+        let is_of = match self.bump() {
+            TokenKind::Of => true,
+            TokenKind::In => false,
+            _ => {
+                return Err(SandboxError::SyntaxError(
+                    "Invalid left-hand side in for-loop".to_string(),
+                ))
+            }
+        };
         let target = if is_of {
             self.parse_assignment()?
         } else {
@@ -859,6 +905,61 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// How many tokens the brackets with what they hold, or else the one token, take that stand
+    /// `offset` tokens on.
+    fn length_at(&self, offset: usize) -> usize {
+        let mut depth = 0usize;
+        let mut length = 0;
+        loop {
+            match self.peek_at(offset + length) {
+                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+                TokenKind::Template(text) if text.is_first && !text.is_last => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                    depth = depth.saturating_sub(1);
+                }
+                TokenKind::Template(text) if text.is_last && !text.is_first => {
+                    depth = depth.saturating_sub(1);
+                }
+                TokenKind::Eof => return length,
+                _ => {}
+            }
+            length += 1;
+            if depth == 0 {
+                return length;
+            }
+        }
+    }
+
+    /// Whether the head of a `for` names no new variable for the values it goes through:
+    /// `for (x of values)`, `for (o.key in object)`.
+    fn goes_through_values(&self) -> bool {
+        let has_target = matches!(
+            self.peek(),
+            TokenKind::Ident(_)
+                | TokenKind::Of
+                | TokenKind::Async
+                | TokenKind::This
+                | TokenKind::Super
+                | TokenKind::LParen
+                | TokenKind::LBracket
+                | TokenKind::LBrace
+        );
+        if !has_target {
+            return false;
+        }
+        let mut offset = self.length_at(0);
+        loop {
+            offset += match self.peek_at(offset) {
+                TokenKind::Of | TokenKind::In => return true,
+                // A property may have any word for its name.
+                TokenKind::Dot | TokenKind::QuestionDot => 1 + self.length_at(offset + 1),
+                TokenKind::LParen | TokenKind::LBracket => self.length_at(offset),
+                TokenKind::Template(text) if text.is_first => self.length_at(offset),
+                _ => return false,
+            };
+        }
+    }
+
     fn parse_for(&mut self) -> Result<Stmt, SandboxError> {
         self.expect(&TokenKind::For)?;
         let is_await = self.eat(&TokenKind::Await);
@@ -874,30 +975,20 @@ impl<'a> Parser<'a> {
             self.peek(),
             TokenKind::Const | TokenKind::Let | TokenKind::Var
         ) {
-            let start = self.pos;
-            let kind = match self.bump() {
-                TokenKind::Const => VarKind::Const,
-                TokenKind::Let => VarKind::Let,
-                _ => VarKind::Var,
-            };
-            let binding = self.parse_binding_pattern().ok();
-            let iterates = matches!(self.peek(), TokenKind::Of | TokenKind::In);
-            if let (Some(binding), true) = (binding, iterates) {
+            let behind = 1 + self.length_at(1);
+            if matches!(self.peek_at(behind), TokenKind::Of | TokenKind::In) {
+                let kind = match self.bump() {
+                    TokenKind::Const => VarKind::Const,
+                    TokenKind::Let => VarKind::Let,
+                    _ => VarKind::Var,
+                };
+                let binding = self.parse_binding_pattern()?;
                 return self.parse_for_iteration(Some(kind), binding, is_await);
             }
-            self.pos = start;
-        } else if matches!(
-            self.peek(),
-            TokenKind::Ident(_) | TokenKind::LBracket | TokenKind::LBrace
-        ) {
+        } else if self.goes_through_values() {
             // Bare binding head: `for (x of arr)`, `for ([a, b] of x)`, `for ({a} in o)` (#13959)
-            let start = self.pos;
-            let binding = self.parse_assignment_pattern().ok();
-            let iterates = matches!(self.peek(), TokenKind::Of | TokenKind::In);
-            if let (Some(binding), true) = (binding, iterates) {
-                return self.parse_for_iteration(None, binding, is_await);
-            }
-            self.pos = start;
+            let binding = self.parse_assignment_pattern()?;
+            return self.parse_for_iteration(None, binding, is_await);
         }
 
         let init = if self.eat(&TokenKind::Semi) {
@@ -1034,19 +1125,19 @@ impl<'a> Parser<'a> {
     fn parse_assignment_inner(&mut self) -> Result<Expr, SandboxError> {
         if self.function.is_generator && self.is_contextual_ident("yield") {
             self.bump();
-            if self.line_break_before()
-                || matches!(
-                    self.peek(),
-                    TokenKind::Semi
-                        | TokenKind::RBrace
-                        | TokenKind::RParen
-                        | TokenKind::RBracket
-                        | TokenKind::Comma
-                        | TokenKind::Colon
-                        | TokenKind::In
-                        | TokenKind::Eof
-                )
-            {
+            let is_at_end = match self.peek() {
+                TokenKind::Semi
+                | TokenKind::RBrace
+                | TokenKind::RParen
+                | TokenKind::RBracket
+                | TokenKind::Comma
+                | TokenKind::Colon
+                | TokenKind::In
+                | TokenKind::Eof => true,
+                TokenKind::Template(text) => !text.is_first,
+                _ => false,
+            };
+            if is_at_end || self.line_break_before() {
                 return Ok(Expr::Yield {
                     value: None,
                     delegate: false,
@@ -1071,17 +1162,13 @@ impl<'a> Parser<'a> {
         if matches!(self.peek(), TokenKind::LBracket | TokenKind::LBrace)
             && self.bracket_followed_by_eq()
         {
-            let saved = self.pos;
-            if let Ok(pattern) = self.parse_assignment_pattern() {
-                if self.eat(&TokenKind::Eq) {
-                    let value = self.parse_assignment()?;
-                    return Ok(Expr::DestructureAssign {
-                        pattern,
-                        value: Box::new(value),
-                    });
-                }
-            }
-            self.pos = saved;
+            let pattern = self.parse_assignment_pattern()?;
+            self.expect(&TokenKind::Eq)?;
+            let value = self.parse_assignment()?;
+            return Ok(Expr::DestructureAssign {
+                pattern,
+                value: Box::new(value),
+            });
         }
 
         let left = self.parse_ternary()?;
@@ -1120,22 +1207,7 @@ impl<'a> Parser<'a> {
     }
 
     fn bracket_followed_by_eq(&self) -> bool {
-        let mut depth = 0usize;
-        let mut offset = 0usize;
-        loop {
-            match self.peek_at(offset) {
-                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
-                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
-                    depth = depth.saturating_sub(1);
-                    if depth == 0 {
-                        return matches!(self.peek_at(offset + 1), TokenKind::Eq);
-                    }
-                }
-                TokenKind::Eof => return false,
-                _ => {}
-            }
-            offset += 1;
-        }
+        matches!(self.peek_at(self.length_at(0)), TokenKind::Eq)
     }
 
     fn try_parse_arrow_fn(&mut self) -> Result<Option<Expr>, SandboxError> {
@@ -1188,22 +1260,7 @@ impl<'a> Parser<'a> {
     }
 
     fn paren_opens_arrow_params(&self) -> bool {
-        let mut depth = 0usize;
-        let mut offset = 0usize;
-        loop {
-            match self.peek_at(offset) {
-                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
-                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
-                    depth = depth.saturating_sub(1);
-                    if depth == 0 {
-                        return matches!(self.peek_at(offset + 1), TokenKind::Arrow);
-                    }
-                }
-                TokenKind::Eof => return false,
-                _ => {}
-            }
-            offset += 1;
-        }
+        matches!(self.peek_at(self.length_at(0)), TokenKind::Arrow)
     }
 
     fn parse_arrow_body(&mut self) -> Result<Vec<Stmt>, SandboxError> {
@@ -1488,25 +1545,20 @@ impl<'a> Parser<'a> {
                         optional: false,
                     };
                 }
-                TokenKind::Template(_) => {
-                    if let TokenKind::Template(raw_parts) = self.bump() {
-                        let mut cooked = Vec::new();
-                        let mut raw = Vec::new();
-                        let mut exprs = Vec::new();
-                        for (c_text, r_text, expr_opt) in raw_parts {
-                            cooked.push(c_text);
-                            raw.push(r_text);
-                            if let Some(expr_src) = expr_opt {
-                                exprs.push(self.parse_template_expr(&expr_src)?);
-                            }
-                        }
-                        expr = Expr::TaggedTemplate {
-                            tag: Box::new(expr),
-                            cooked,
-                            raw,
-                            exprs,
-                        };
-                    }
+                TokenKind::Template(text) if text.is_first => {
+                    let first = text.clone();
+                    self.bump();
+                    let (texts, exprs) = self.parse_template(first)?;
+                    let (cooked, raw) = texts
+                        .into_iter()
+                        .map(|text| (text.cooked, text.raw))
+                        .unzip();
+                    expr = Expr::TaggedTemplate {
+                        tag: Box::new(expr),
+                        cooked,
+                        raw,
+                        exprs,
+                    };
                 }
                 TokenKind::PlusPlus | TokenKind::MinusMinus if !self.line_break_before() => {
                     if !is_valid_assignment_target(&expr) {
@@ -1569,15 +1621,15 @@ impl<'a> Parser<'a> {
                 let class_def = self.parse_class(false)?;
                 Ok(Expr::Class(Box::new(class_def)))
             }
-            TokenKind::Template(raw_parts) => {
+            TokenKind::Template(first) if first.is_first => {
+                let (texts, exprs) = self.parse_template(first)?;
+                let mut exprs = exprs.into_iter();
                 let mut parts = Vec::new();
-                for (text, _raw, expr_opt) in raw_parts {
-                    if !text.is_empty() {
-                        parts.push(TemplatePart::Text(text));
+                for text in texts {
+                    if !text.cooked.is_empty() {
+                        parts.push(TemplatePart::Text(text.cooked));
                     }
-                    if let Some(expr_src) = expr_opt {
-                        parts.push(TemplatePart::Expr(self.parse_template_expr(&expr_src)?));
-                    }
+                    parts.extend(exprs.next().map(TemplatePart::Expr));
                 }
                 Ok(Expr::Template(parts))
             }
