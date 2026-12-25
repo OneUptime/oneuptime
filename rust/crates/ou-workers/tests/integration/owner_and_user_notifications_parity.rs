@@ -2029,12 +2029,9 @@ async fn a_mattermost_message_goes_to_the_address_its_server_was_checked_at() ->
         .send_workspace_dm("Mattermost", "user-7", "Incident", "Disk full", &about)
         .await;
     assert!(!refused.sent);
-    assert!(
-        refused
-            .status_message
-            .starts_with("Mattermost server URL refused:"),
-        "{}",
-        refused.status_message
+    assert_eq!(
+        refused.status_message,
+        "Mattermost server address resolves to a private, loopback, or link-local address and is not allowed."
     );
     assert_eq!(received.lock().len(), 2);
     Ok(())

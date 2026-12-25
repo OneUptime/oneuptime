@@ -15,6 +15,7 @@ use ou_db_pg::workspace_messaging::WorkspaceType;
 
 use crate::slack::SlackError;
 use crate::teams::TeamsError;
+use crate::workspace_app_health::aadsts_code_in;
 
 /// A kind of refusal: OneUptime's words for it, and the answers it is given with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -433,6 +434,19 @@ pub const fn workspace_display_name(workspace_type: WorkspaceType) -> &'static s
     }
 }
 
+/// Why no message goes to somebody whose own account is not connected to `workspace`
+/// (`getWorkspaceAccountNotConnectedLine`). The Dashboard knows this sentence, and the next one,
+/// by their words: it shows them in the reader's language, with a link to the settings.
+pub fn account_not_connected_line(workspace: &str) -> String {
+    format!("This account is not connected to {workspace}. Please go to User Settings and connect the account.")
+}
+
+/// Why no message goes to anybody in a project that is not connected to `workspace`
+/// (`getWorkspaceProjectNotConnectedLine`).
+pub fn project_not_connected_line(workspace: &str) -> String {
+    format!("This project is not connected to {workspace}. Please go to Project Settings and connect the account.")
+}
+
 /// A reason with the workspace's answer after it (`WorkspaceRefusal.withDetail`); no answer,
 /// the reason alone.
 pub fn with_detail(reason: &str, workspace_type: WorkspaceType, detail: &str) -> String {
@@ -625,7 +639,8 @@ fn microsoft_message(body: &str) -> String {
 }
 
 /// What a Microsoft Teams call that failed is said as (`MicrosoftTeamsRefusal.describe`):
-/// Microsoft's refusal in OneUptime's words; anything else as it reads.
+/// Microsoft's refusal in OneUptime's words; anything else as it reads. Of a sign-in Microsoft
+/// Entra ID refused, only its code is said: its answer names the app and the request.
 pub fn describe_teams_error(error: &TeamsError) -> String {
     match error {
         TeamsError::Api {
@@ -639,6 +654,11 @@ pub fn describe_teams_error(error: &TeamsError) -> String {
         ),
         TeamsError::Transport(_) => {
             describe_microsoft_teams_refusal(None, "REQUEST_SEND_ERROR", "")
+        }
+        TeamsError::TokenExchange(said) => {
+            let code = aadsts_code_in(said);
+            let code = code.as_deref().unwrap_or("REQUEST_SEND_ERROR");
+            describe_microsoft_teams_refusal(None, code, "")
         }
         other => other.to_string(),
     }
@@ -826,6 +846,15 @@ mod tests {
         assert_eq!(
             describe_microsoft_teams_refusal(Some(400), "BadRequest", "Channel name is not valid"),
             "Microsoft Teams refused the request: Channel name is not valid. Microsoft Teams said: 400 BadRequest."
+        );
+        let sign_in = |said: &str| describe_teams_error(&TeamsError::TokenExchange(said.into()));
+        assert_eq!(
+            sign_in("HTTP 401: AADSTS7000222: The secret of app 'made-up-app' is expired."),
+            "Microsoft Teams refused the request. If it keeps happening, report it to support with Microsoft Teams' answer. Microsoft Teams said: AADSTS7000222."
+        );
+        assert_eq!(
+            sign_in("error sending request for url (https://sign-in.example.com/tenant-1)"),
+            "Microsoft Teams could not answer just now. Try again in a few minutes. Microsoft Teams said: REQUEST_SEND_ERROR."
         );
     }
 

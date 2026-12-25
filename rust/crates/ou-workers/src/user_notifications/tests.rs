@@ -23,6 +23,7 @@ use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::messaging_push::{ExpoPushTarget, PushDeliveryLevel};
 use ou_notifications::smtp_egress::HostResolver;
 use ou_notifications::voice_sms::TwimlStep;
+use ou_notifications::workspace_bot_posts::CheckedMattermostServer;
 use parking_lot::Mutex;
 use serde_json::{json, Map};
 use std::collections::HashMap;
@@ -33,6 +34,7 @@ mod blocked_project;
 mod failed_pages;
 mod secret_messages;
 mod senders;
+mod workspace_dm_refusals;
 
 #[derive(Debug, Default)]
 struct MockMailTransport {
@@ -2504,7 +2506,10 @@ async fn live_workspace_dms_slack_teams_mattermost_and_live_messages(
         .send_workspace_dm("Mattermost", "mm-user-1", "T", "Blocked", &about)
         .await;
     assert!(!mm_ssrf.sent);
-    assert!(mm_ssrf.status_message.contains("refused"));
+    assert_eq!(
+        mm_ssrf.status_message,
+        "Mattermost server address points to a private, loopback, or link-local address and is not allowed."
+    );
 
     server.abort();
     Ok(())
@@ -2928,8 +2933,15 @@ async fn a_message_to_a_person_on_call_goes_through_a_proxy_named_by_its_host_na
         let dispatcher = ChannelDispatcher::new(unreachable_pg_pool()?, None, &env, false, "")
             .with_host_resolver(Arc::new(found));
         let base = "http://chat.example.com";
-        let client = dispatcher.pinned_client_for(base).await?;
-        client.post(format!("{base}/api/v4/posts")).send().await?;
+        let server = CheckedMattermostServer {
+            url: base.to_owned(),
+            token: "bot-token".to_owned(),
+            addresses: dispatcher.checked_addresses(base).await?,
+        };
+        let policy = &dispatcher.webhook_ssrf_policy;
+        server
+            .call(policy, reqwest::Method::POST, "/api/v4/posts", None)
+            .await?;
         return Ok(());
     }
     let asked = run_behind_a_proxy(
