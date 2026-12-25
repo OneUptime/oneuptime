@@ -35,6 +35,12 @@ pub fn find_column(table: &PgTableDescriptor, name: &str) -> Option<&'static PgC
         .or_else(|| table.columns().iter().find(|c| c.name == name))
 }
 
+/// Whether an update that sends the column empty leaves what it holds: a form shows a secret as an
+/// empty field.
+pub(crate) fn keeps_its_value_when_sent_empty(column: &PgColumnDescriptor) -> bool {
+    column.encrypted || column.hashed || column.secret || column.shown_once
+}
+
 /// Retired columns dropped in `1809187480000-DropDeletedByUserColumns` that legacy clients may still reference.
 pub const RETIRED_COLUMNS: &[&str] = &["deletedByUserId", "deletedByUser"];
 

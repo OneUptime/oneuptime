@@ -1,16 +1,14 @@
 //! Addresses, hosts and ports read from text as Node reads them
-//! (`fixtures/node_url/readings.json`, from `ab85-gen-url.js`): Node's own
+//! (`fixtures/addresses.json`): Node's own
 //! `URL.fromString(text).toString()`, `Port.isValid`, `new Port(text)` and
 //! `new Hostname(text).toString()`, run with ts-node over the same inputs.
 
-use ou_notifications::node_url::{
-    hostname_from_text, is_valid_port, port_from_text, url_from_string,
-};
+use ou_db_pg::typed_values::{hostname_from_text, is_valid_port, port_from_text, url_from_string};
 use serde_json::{json, Value};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-const READINGS: &str = include_str!("../fixtures/node_url/readings.json");
+const READINGS: &str = include_str!("../fixtures/addresses.json");
 
 /// Node's answer for a case: `{"ok": ...}` or `{"error": message}`. Every error is
 /// a `BadDataException`, the 400 Node answers a request with.
