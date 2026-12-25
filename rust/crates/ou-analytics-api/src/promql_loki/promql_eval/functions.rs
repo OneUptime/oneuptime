@@ -5,6 +5,10 @@ use chrono::DateTime;
 use super::super::*;
 use super::{at_each, EvalValue, Evaluation, PromEvalError};
 
+/// How many groups the pattern of `label_replace` may have: the memory it takes to match a value
+/// grows with them.
+const MAX_GROUPS: usize = 100;
+
 /// A function that is called, and the steps it is worked out at.
 #[derive(Clone, Copy)]
 pub(super) struct Call<'c> {
@@ -535,6 +539,12 @@ impl Evaluation<'_> {
                 "invalid regular expression {pattern:?} in label_replace()"
             )));
         };
+        // The whole match counts as one.
+        if regex.captures_len() > MAX_GROUPS + 1 {
+            return Err(PromEvalError::Execution(format!(
+                "the regular expression in label_replace() has more than {MAX_GROUPS} groups"
+            )));
+        }
         let mut series = self.vector(call, 0)?;
         for series in &mut series {
             let value = series.labels.get(source).map_or("", String::as_str);
