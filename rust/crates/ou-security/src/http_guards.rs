@@ -341,7 +341,11 @@ fn build_body_route_patterns() -> HashMap<String, Vec<CompiledBodyRoutePattern>>
         ROOT_ONLY,
         &[
             "/api/form/public/:shareKey/submit",
+            "/api/form/public/:shareKey/follow-up/reply",
             "/api/form/custom-domain/submit",
+            "/api/form/custom-domain/follow-up/reply",
+            "/api/status-page/forms/:statusPageId/:formId/submit",
+            "/api/status-page/forms/:statusPageId/:formId/follow-up/reply",
         ],
         RequestBodyLimit::large(),
         false,

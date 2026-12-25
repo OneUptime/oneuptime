@@ -23,6 +23,7 @@ mod edition;
 mod enterprise;
 mod exact_numbers;
 mod files;
+mod form_files;
 mod frontend;
 mod health;
 mod healthcheck;

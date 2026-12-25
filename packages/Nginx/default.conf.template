@@ -892,6 +892,35 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
         proxy_pass ${BACKEND_APP_TARGET};
     }
 
+    # What is sent to a form on a status page: a submission, or a message to
+    # the request it became, each with its files. 50M, as for a form on its own
+    # domain below, which says why; the rest mirrors `location /status-page-api/`
+    # above, whose other addresses keep nginx's 1M.
+    location ~ ^/status-page-api/forms/[^/]+/[^/]+/(submit|follow-up/reply)$ {
+        resolver ${NGINX_RESOLVER} valid=${NGINX_RESOLVER_VALID};
+        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $visitor_scheme;
+        proxy_set_header X-Request-Id $oneuptime_request_id;
+
+        # enable WebSockets
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+
+        # BEGIN edge-rate-limit
+        limit_req zone=edge_public_limit burst=${NGINX_EDGE_RATE_LIMIT_BURST} nodelay;
+        limit_req_status 429;
+        # END edge-rate-limit
+
+        rewrite ^/status-page-api/(.*)$ /api/status-page/$1 break;
+        proxy_pass ${BACKEND_APP_TARGET};
+
+        client_max_body_size 50M;
+    }
+
     location /status-page-sso-api/ {
         resolver ${NGINX_RESOLVER} valid=${NGINX_RESOLVER_VALID};
         set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
@@ -1014,13 +1043,14 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
 
     # A submission to a form on its own domain carries the files its submitter
     # chose: up to 10 files and 20 MB together (FormFileAllowance), about 27 MB
-    # of JSON once they are base64. So it takes the 50M the primary ingress's
-    # /api takes, where the form's link sends its submissions; without this
-    # location it would be nginx's 1M, and every submission with a file of
-    # more than about 700 KB would get a bare 413 on the form's domain. Every
-    # other path of a custom domain keeps the 1M. The rest mirrors
+    # of JSON once they are base64. A message to the request it became carries
+    # as many (#17786). So both take the 50M the primary ingress's /api takes,
+    # where the form's link sends them; without this location it would be
+    # nginx's 1M, and every one with a file of more than about 700 KB would get
+    # a bare 413 on the form's domain. Every other path of a custom domain
+    # keeps the 1M, but for a status page's forms above. The rest mirrors
     # `location /` above, billing redirect included.
-    location /api/form/custom-domain/submit {
+    location ~ ^/api/form/custom-domain/(submit|follow-up/reply)$ {
         resolver ${NGINX_RESOLVER} valid=${NGINX_RESOLVER_VALID};
         set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
         proxy_set_header Host $host;
@@ -1468,6 +1498,33 @@ ${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE}
         proxy_pass ${BACKEND_APP_TARGET};
     }
 
+    # What is sent to a form on a status page, with its files: 50M, as on the
+    # plain-HTTP server above, which says why.
+    location ~ ^/status-page-api/forms/[^/]+/[^/]+/(submit|follow-up/reply)$ {
+        resolver ${NGINX_RESOLVER} valid=${NGINX_RESOLVER_VALID};
+        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $visitor_scheme;
+        proxy_set_header X-Request-Id $oneuptime_request_id;
+
+        # enable WebSockets
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+
+        # BEGIN edge-rate-limit
+        limit_req zone=edge_public_limit burst=${NGINX_EDGE_RATE_LIMIT_BURST} nodelay;
+        limit_req_status 429;
+        # END edge-rate-limit
+
+        rewrite ^/status-page-api/(.*)$ /api/status-page/$1 break;
+        proxy_pass ${BACKEND_APP_TARGET};
+
+        client_max_body_size 50M;
+    }
+
     location /status-page-sso-api/ {
         resolver ${NGINX_RESOLVER} valid=${NGINX_RESOLVER_VALID};
         set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
@@ -1579,9 +1636,9 @@ ${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE}
         proxy_pass ${BACKEND_APP_TARGET};
     }
 
-    # A submission to a form on its own domain, with its files: 50M, as on
+    # What is sent to a form on its own domain, with its files: 50M, as on
     # the plain-HTTP server above, which says why.
-    location /api/form/custom-domain/submit {
+    location ~ ^/api/form/custom-domain/(submit|follow-up/reply)$ {
         resolver ${NGINX_RESOLVER} valid=${NGINX_RESOLVER_VALID};
         set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
         proxy_set_header Host $host;
@@ -1920,6 +1977,33 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
 
         rewrite ^/status-page-api/(.*)$ /api/status-page/$1 break;
         proxy_pass ${BACKEND_APP_TARGET};
+    }
+
+    # What is sent to a form on a status page, with its files: 50M, as on the
+    # servers of custom domains above, which say why.
+    location ~ ^/status-page-api/forms/[^/]+/[^/]+/(submit|follow-up/reply)$ {
+        resolver ${NGINX_RESOLVER} valid=${NGINX_RESOLVER_VALID};
+        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $visitor_scheme;
+        proxy_set_header X-Request-Id $oneuptime_request_id;
+
+        # enable WebSockets
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+
+        # BEGIN edge-rate-limit
+        limit_req zone=edge_public_limit burst=${NGINX_EDGE_RATE_LIMIT_BURST} nodelay;
+        limit_req_status 429;
+        # END edge-rate-limit
+
+        rewrite ^/status-page-api/(.*)$ /api/status-page/$1 break;
+        proxy_pass ${BACKEND_APP_TARGET};
+
+        client_max_body_size 50M;
     }
 
     location /status-page-sso-api/ {

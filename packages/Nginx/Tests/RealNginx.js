@@ -270,6 +270,7 @@ async function startNginx(environment, options = {}) {
 
   return {
     port: httpPort,
+    tlsPort,
     prefix,
     rendered,
     process: nginx,
