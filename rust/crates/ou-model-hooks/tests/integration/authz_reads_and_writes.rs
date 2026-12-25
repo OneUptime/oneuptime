@@ -8,6 +8,8 @@
 //!   writes them, master admins included.
 //! - `TelemetryExceptionActivity`: an exception's activity is shown only to those who can read
 //!   the exception, and a read names at most 100 exceptions.
+//! - `TelemetryException`: a list by the fingerprint of a merged exception finds the exception it
+//!   was merged into, for those who may read that one.
 //! - `StatusPageSubscriberNotificationTemplate` and its links to status pages: a template places
 //!   incident labels or custom fields only for those who may read them for every incident.
 //! - `ServiceLevelObjectiveOwnerUser` and `ServiceLevelObjectiveOwnerTeam`: an owner is of the
@@ -660,6 +662,151 @@ async fn an_exceptions_activity_is_shown_only_to_those_who_can_read_the_exceptio
     let mut both = vec![seen.owned_entry.to_string(), seen.other_entry.to_string()];
     both.sort();
     assert_eq!(all, both);
+    Ok(())
+}
+
+/// The lists of the Exceptions page that look exceptions up by the occurrences that match a
+/// filter: the occurrences of a merged exception keep the fingerprint they were recorded with,
+/// and count on the exception it was merged into.
+#[tokio::test]
+async fn a_merged_exceptions_fingerprint_finds_the_exception_it_was_merged_into() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let api = api_on(&pool)?;
+    let seen = exceptions_of_two_services(&api).await?;
+    let owner = api.person(false).await?;
+    api.member(seen.project, owner, "ProjectOwner", "All")
+        .await?;
+    let owner = api.signed_in(owner, false).await?;
+
+    // Three of the service the reader owns: one was merged into its exception, one only keeps
+    // that exception's former fingerprint, and one was merged into the other service's.
+    let mut merged = Vec::new();
+    for (fingerprint, into, former_of) in [
+        ("fingerprint-merged", seen.owned, None),
+        ("fingerprint-former", seen.owned, Some(seen.owned)),
+        ("fingerprint-moved", seen.other, None),
+    ] {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "TelemetryException" ("_id", "version", "projectId", "primaryEntityId", "primaryEntityType",
+                "message", "fingerprint", "mergedIntoTelemetryExceptionId", "formerFingerprintOfTelemetryExceptionId")
+            SELECT $1, 1, "projectId", "primaryEntityId", 'Service', 'checkout failed before', $3, $4, $5
+            FROM "TelemetryException" WHERE "_id" = $2"#,
+        )
+        .bind(id)
+        .bind(seen.owned)
+        .bind(fingerprint)
+        .bind(into)
+        .bind(former_of)
+        .execute(&api.pool)
+        .await?;
+        merged.push(id);
+    }
+
+    let includes = |fingerprints: &[&str]| json!({ "_type": "Includes", "value": fingerprints });
+    for (who, token, query, expected) in [
+        (
+            "the reader, by a merged one's",
+            &seen.reader,
+            json!({ "fingerprint": includes(&["fingerprint-merged"]) }),
+            vec![seen.owned],
+        ),
+        (
+            "the reader, by a former one",
+            &seen.reader,
+            json!({ "fingerprint": includes(&["fingerprint-former"]) }),
+            vec![seen.owned],
+        ),
+        (
+            "the reader, by one text",
+            &seen.reader,
+            json!({ "fingerprint": "fingerprint-merged" }),
+            vec![seen.owned],
+        ),
+        (
+            "the reader, by all of them: each exception once",
+            &seen.reader,
+            json!({ "fingerprint": includes(&[
+                "fingerprint-former", "fingerprint-merged", "fingerprint-moved", "fingerprint-checkout",
+            ]) }),
+            vec![seen.owned],
+        ),
+        (
+            "the reader, who may not read what it was merged into",
+            &seen.reader,
+            json!({ "fingerprint": includes(&["fingerprint-moved"]) }),
+            vec![],
+        ),
+        (
+            "the owner of the project",
+            &owner,
+            json!({ "fingerprint": includes(&["fingerprint-moved"]) }),
+            vec![seen.other],
+        ),
+        (
+            "the other filters of the list hold",
+            &owner,
+            json!({
+                "fingerprint": includes(&["fingerprint-merged", "fingerprint-moved"]),
+                "message": "billing failed",
+            }),
+            vec![seen.other],
+        ),
+        (
+            "what was merged into one, as its page asks",
+            &owner,
+            json!({
+                "fingerprint": includes(&["fingerprint-moved"]),
+                "mergedIntoTelemetryExceptionId": object_id(seen.other),
+            }),
+            vec![merged[2]],
+        ),
+        (
+            "one by its id",
+            &owner,
+            json!({ "_id": merged[0].to_string(), "fingerprint": "fingerprint-merged" }),
+            vec![merged[0]],
+        ),
+        (
+            "one nobody has",
+            &owner,
+            json!({ "fingerprint": includes(&["fingerprint-of-nothing"]) }),
+            vec![],
+        ),
+    ] {
+        let expected: Vec<String> = expected.iter().map(Uuid::to_string).collect();
+        let (api, project) = (&api, Some(seen.project));
+        let ask = |path: &str, body: Value| {
+            let uri = format!("/api/telemetry-exception/{path}");
+            async move { api.ask(Method::POST, &uri, token, project, body).await }
+        };
+
+        let (status, body) = ask(
+            "get-list",
+            json!({ "query": query, "select": { "fingerprint": true } }),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{who}: {body}");
+        assert_eq!(listed_ids(&body), expected, "{who}: {body}");
+        assert_eq!(body["count"], json!(expected.len()), "{who}: {body}");
+
+        let (status, body) = ask("count", json!({ "query": query })).await?;
+        assert_eq!(status, StatusCode::OK, "{who}: {body}");
+        assert_eq!(body["count"], json!(expected.len()), "{who}: {body}");
+
+        let (status, body) = ask(
+            "count-by-group",
+            json!({ "query": query, "groupBy": ["isResolved"] }),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{who}: {body}");
+        let groups = body["groups"].as_array().ok_or("no groups")?;
+        let counted: u64 = groups
+            .iter()
+            .filter_map(|group| group["count"].as_u64())
+            .sum();
+        assert_eq!(counted, u64::try_from(expected.len())?, "{who}: {body}");
+    }
     Ok(())
 }
 
