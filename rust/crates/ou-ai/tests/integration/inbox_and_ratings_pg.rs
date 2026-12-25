@@ -179,36 +179,40 @@ async fn seed_incident(pool: &PgPool, project: Uuid) -> Result<Uuid, Box<dyn std
     Ok(incident)
 }
 
-/// A cluster whose AI agent is connected, so a kubectl fix can be sent to it.
-async fn seed_cluster(pool: &PgPool, project: Uuid) -> Result<Uuid, Box<dyn std::error::Error>> {
+/// A cluster with AI fixes turned on, and its connected AI agent, which a kubectl fix is made for.
+async fn seed_cluster(
+    pool: &PgPool,
+    project: Uuid,
+) -> Result<(Uuid, Uuid), Box<dyn std::error::Error>> {
     let cluster: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO "KubernetesCluster" (version, "projectId", name, slug, "clusterIdentifier")
-           VALUES (1, $1, 'prod-eks', 'prod-eks', 'prod-eks') RETURNING "_id""#,
+        r#"INSERT INTO "KubernetesCluster" (version, "projectId", name, slug, "clusterIdentifier",
+               "aiRemediationMode")
+           VALUES (1, $1, 'prod-eks', 'prod-eks', 'prod-eks', 'RequireApproval') RETURNING "_id""#,
     )
     .bind(project)
     .fetch_one(pool)
     .await?;
-    sqlx::query(
+    let agent: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "KubernetesAiAgent" (version, "projectId", "kubernetesClusterId",
                "connectionStatus", "lastAliveAt", "agentVersion")
-           VALUES (1, $1, $2, 'connected', $3, '18.7.0')"#,
+           VALUES (1, $1, $2, 'connected', $3, '18.7.0') RETURNING "_id""#,
     )
     .bind(project)
     .bind(cluster)
     .bind(Utc::now())
-    .execute(pool)
+    .fetch_one(pool)
     .await?;
-    Ok(cluster)
+    Ok((cluster, agent))
 }
 
 /// A plan of one risky command, as OneUptime AI composes one: for the cluster's agent, which the
 /// policy says needs an approval.
-fn risky_plan(cluster: Uuid) -> Value {
+fn risky_plan((cluster, agent): (Uuid, Uuid)) -> Value {
     json!({
         "commands": [{
             "sequence": 1,
             "stepType": "Kubectl",
-            "runnerId": Uuid::new_v4().to_string(),
+            "runnerId": agent.to_string(),
             "runnerNameSnapshot": "production agent",
             "kubernetesClusterId": cluster.to_string(),
             "command": RISKY_COMMAND,
