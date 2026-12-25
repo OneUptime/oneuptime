@@ -70,7 +70,7 @@ describe("the scripts", () => {
 
     expect(script).not.toContain("agents/ResourceAIAgent");
     expect(script).toContain(
-      "cargo build --release --locked --bin oneuptime-agent",
+      "cargo build --release --locked -p oneuptime-agent",
     );
     expect(script).toContain("--collector=resource-ai");
   });

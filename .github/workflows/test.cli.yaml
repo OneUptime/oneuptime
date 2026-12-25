@@ -79,7 +79,7 @@ jobs:
         run: |
           set -euo pipefail
           target="x86_64-unknown-linux-musl"
-          (cd rust && cargo build --release --locked --bin oneuptime-cli --target "$target")
+          (cd rust && cargo build --release --locked -p oneuptime-cli --target "$target")
 
           assets_dir="$RUNNER_TEMP/cli-assets"
           pkg_dir="$RUNNER_TEMP/cli-npm-package"

@@ -229,6 +229,30 @@ function installFakeSyft(binDir, { emptyComponents = false } = {}) {
 
 const jobs = yaml.load(read(RELEASE)).jobs;
 
+// A program built out of the whole workspace has libraries with what every other
+// package asks of them too: the agent and the command line tool had the server's
+// OpenSSL, which each system has to be able to compile.
+describe("the programs people install are built from their own package", () => {
+  test.each([
+    RELEASE,
+    ".github/workflows/test.cli.yaml",
+    ".github/workflows/test.infrastructure-agent-service.yaml",
+    "rust/Dockerfile.oneuptime-agent",
+    "rust/Dockerfile.resource-ai-agent",
+  ])("%s", (file) => {
+    const builds = read(file)
+      .split("\n")
+      .filter((line) => {
+        return /cargo build .*oneuptime-(agent|cli)\b/.test(line);
+      });
+
+    expect(builds).not.toHaveLength(0);
+    for (const build of builds) {
+      expect(build).toMatch(/ -p oneuptime-(agent|cli)\b/);
+    }
+  });
+});
+
 describe(`${RELEASE}: native Rust oneuptime-agent build and packaging jobs`, () => {
   const build = jobs["oneuptime-agent-build"];
   const pkg = jobs["infrastructure-agent-build"];
@@ -263,7 +287,7 @@ describe(`${RELEASE}: native Rust oneuptime-agent build and packaging jobs`, () 
       }),
     );
     expect(buildStep.run).toBe(
-      "cargo build --release --locked --bin oneuptime-agent --target ${{ matrix.target }}",
+      "cargo build --release --locked -p oneuptime-agent --target ${{ matrix.target }}",
     );
 
     const upload = stepsUsing(build, "actions/upload-artifact");
@@ -441,7 +465,7 @@ describe(`${RELEASE}: native Rust oneuptime-agent build and packaging jobs`, () 
         .join("\n");
       expect(buildCommands).toContain("for version in 1.0.0 1.0.1; do");
       expect(buildCommands).toContain(
-        'APP_VERSION="$version" cargo build --locked --bin oneuptime-agent --target "$TARGET"',
+        'APP_VERSION="$version" cargo build --locked -p oneuptime-agent --target "$TARGET"',
       );
       const msiCommands = serviceJobs["msi-build"].steps
         .map(stepCommand)
