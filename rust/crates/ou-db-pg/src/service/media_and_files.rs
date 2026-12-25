@@ -174,6 +174,16 @@ impl PgService {
         }
     }
 
+    /// Makes the images in `markdown` public, which goes out to people who are not signed in, as
+    /// the email of a status page's subscriber does (`syncIsPublicForMarkdownImages`): those of
+    /// `project_id` alone. They stay public, as what went out still shows them.
+    pub async fn publish_images(&self, project_id: Uuid, markdown: &str) {
+        if let Some(pool) = self.primary_pool() {
+            let tokens = extract_image_tokens_from_str(markdown);
+            set_files_public_by_tokens(pool, project_id, &tokens, true).await;
+        }
+    }
+
     pub(super) async fn snapshot_released_files_before_delete(
         &self,
         table: &PgTableDescriptor,
@@ -833,7 +843,7 @@ async fn set_files_public_by_tokens(
     if tokens.is_empty() {
         return;
     }
-    let _ = sqlx::query(
+    let changed = sqlx::query(
         r#"UPDATE "File"
            SET "isPublic" = $3, "updatedAt" = now()
            WHERE "projectId" = $1
@@ -846,6 +856,14 @@ async fn set_files_public_by_tokens(
     .bind(is_public)
     .execute(pool)
     .await;
+    if let Err(error) = changed {
+        tracing::error!(
+            %project_id,
+            is_public,
+            %error,
+            "The images of a text could not be made public, or private again"
+        );
+    }
 }
 
 async fn publish_images_after_create(
