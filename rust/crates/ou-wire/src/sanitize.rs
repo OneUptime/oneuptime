@@ -108,21 +108,11 @@ fn flatten_into(obj: &Map<String, Value>, prefix: &str, out: &mut Map<String, Va
     }
 }
 
-/// Applies `JSONFunctions.deserializeObject` `__proto__` filtering rules:
+/// Whether `JSONFunctions.deserializeObject` keeps a field:
 /// - At root (`is_nested == false`): drops `"__proto__"` unconditionally.
 /// - At nested depth (`is_nested == true`): keeps `"__proto__"` ONLY if its value
 ///   is a string, number, or boolean; drops objects, arrays, and nulls.
-pub fn sanitize_wire_object_keys(obj: &Map<String, Value>, is_nested: bool) -> Map<String, Value> {
-    let mut out = Map::new();
-    for (k, v) in obj {
-        if k == "__proto__" {
-            let keep =
-                is_nested && matches!(v, Value::String(_) | Value::Number(_) | Value::Bool(_));
-            if !keep {
-                continue;
-            }
-        }
-        out.insert(k.clone(), v.clone());
-    }
-    out
+pub(crate) fn is_wire_key_kept(key: &str, value: &Value, is_nested: bool) -> bool {
+    key != "__proto__"
+        || is_nested && matches!(value, Value::String(_) | Value::Number(_) | Value::Bool(_))
 }
