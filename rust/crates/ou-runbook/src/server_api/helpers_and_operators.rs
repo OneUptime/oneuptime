@@ -403,6 +403,13 @@ pub(super) fn json_error(status: StatusCode, message: &str) -> Response {
     (status, Json(json!({ "message": message }))).into_response()
 }
 
+/// What a caller is answered when PostgreSQL could not be asked or told something for it: that
+/// the server failed, so that it tries again. Why is in the log.
+pub(super) fn storage_failed(error: &PgRunbookStoreError, message: &'static str) -> Response {
+    tracing::error!(%error, "{message}");
+    json_error(StatusCode::INTERNAL_SERVER_ERROR, message)
+}
+
 pub(super) fn json_error_with_retry_after(
     status: StatusCode,
     body: Value,

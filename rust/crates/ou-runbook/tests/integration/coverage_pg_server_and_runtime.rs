@@ -3112,7 +3112,7 @@ async fn pg_outage_fails_closed_across_ingress_operator_and_engine_paths() -> Te
         json!({ "agentId": k8s_id, "agentKey": k8s_key }),
     )
     .await?;
-    assert_eq!(st, StatusCode::OK);
+    assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR);
     let (st, _) = send_json(
         &router,
         Method::POST,
@@ -3148,7 +3148,7 @@ async fn pg_outage_fails_closed_across_ingress_operator_and_engine_paths() -> Te
         json!({ "agentId": k8s_id, "agentKey": k8s_key }),
     )
     .await?;
-    assert_eq!(st, StatusCode::OK);
+    assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR);
 
     // 2. Resource AI Agent ingress under PG outage
     let (st, _) = send_json(
@@ -3168,7 +3168,7 @@ async fn pg_outage_fails_closed_across_ingress_operator_and_engine_paths() -> Te
         json!({ "agentId": res_id, "agentKey": res_key, "posture": { "readOnly": true } }),
     )
     .await?;
-    assert_eq!(st, StatusCode::OK);
+    assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR);
     let (st, _) = send_json(
         &router,
         Method::POST,
@@ -3204,7 +3204,7 @@ async fn pg_outage_fails_closed_across_ingress_operator_and_engine_paths() -> Te
         json!({ "agentId": res_id, "agentKey": res_key }),
     )
     .await?;
-    assert_eq!(st, StatusCode::OK);
+    assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR);
 
     // 3. Runner ingress & legacy register-kubernetes-agent under PG outage
     let (st, _) = send_json(
@@ -3224,7 +3224,6 @@ async fn pg_outage_fails_closed_across_ingress_operator_and_engine_paths() -> Te
         json!({ "agentId": runner_id, "agentKey": runner_key }),
     )
     .await?;
-    // Whether a code repository works on the Runner cannot be read: it is not told that none does.
     assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR);
     let (st, _) = send_json(
         &router,
@@ -3261,7 +3260,7 @@ async fn pg_outage_fails_closed_across_ingress_operator_and_engine_paths() -> Te
         json!({ "agentId": runner_id, "agentKey": runner_key }),
     )
     .await?;
-    assert_eq!(st, StatusCode::OK);
+    assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR);
 
     // 4. Operator routes under PG outage fail closed with 500!
     for uri in [
