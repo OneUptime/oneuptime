@@ -11,6 +11,7 @@
 //! on are metrics too, one a record, replaced whole each time.
 
 use crate::metric_catalog::{index_metric_name_service_name_map, MetricTypeEntry};
+use crate::resource_attributes::resource_attributes;
 use chrono::{DateTime, Utc};
 use ou_cache::ValkeyCacheBackend;
 use ou_db_ch::mutable_metric::{replace_entity_mutable_metrics, MutableMetricPoint};
@@ -863,90 +864,6 @@ pub async fn retention_days(pool: &PgPool) -> i32 {
     }
 }
 
-/// The longest value an attribute is given (`MAX_ATTRIBUTE_VALUE_LENGTH`).
-const MAX_VALUE_LENGTH: usize = 512;
-
-/// A record's labels and custom fields as its metrics' attributes
-/// (`MetricResourceAttributeUtil.getResourceAttributes`): the label "product:Checkout" is
-/// `oneuptime.label.product` with the value "Checkout", a bare one has the value "true", and
-/// two of one key are listed together.
-pub fn resource_attributes(
-    labels: &[String],
-    custom_fields: Option<&Value>,
-) -> BTreeMap<String, String> {
-    let mut by_key: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for label in labels {
-        let (key, value) = label.trim().split_once(':').unwrap_or((label.trim(), ""));
-        let Some(key) = key_segment(key) else {
-            continue;
-        };
-        let values = by_key.entry(key).or_default();
-        if !value.trim().is_empty() {
-            values.insert(cut(value.trim()));
-        }
-    }
-    let mut attributes: BTreeMap<String, String> = by_key
-        .into_iter()
-        .map(|(key, values)| {
-            let value = if values.is_empty() {
-                "true".to_string()
-            } else {
-                cut(&values.into_iter().collect::<Vec<_>>().join(", "))
-            };
-            (format!("oneuptime.label.{key}"), value)
-        })
-        .collect();
-    let fields = custom_fields.and_then(Value::as_object);
-    for (name, value) in fields.into_iter().flatten() {
-        if let (Some(key), Some(value)) = (key_segment(name), attribute_value(value, 0)) {
-            attributes
-                .entry(format!("oneuptime.customField.{key}"))
-                .or_insert(value);
-        }
-    }
-    attributes
-}
-
-/// `name` as a part of an attribute's key: in lower case, each run of ASCII characters that are
-/// neither letters nor digits one "_", none at its ends. `None` when nothing is left.
-fn key_segment(name: &str) -> Option<String> {
-    let mut key = String::new();
-    for c in name.trim().to_lowercase().chars() {
-        if !c.is_ascii() || c.is_ascii_alphanumeric() {
-            key.push(c);
-        } else if !key.ends_with('_') {
-            key.push('_');
-        }
-    }
-    let key = key.trim_matches('_');
-    (!key.is_empty()).then(|| key.to_string())
-}
-
-/// A custom field's value as an attribute's: none for a blank one.
-fn attribute_value(value: &Value, depth: u8) -> Option<String> {
-    /// How deep a list in a list is still written out as its values.
-    const MAX_DEPTH: u8 = 2;
-    match value {
-        Value::Null => None,
-        Value::String(text) => Some(text.trim()).filter(|text| !text.is_empty()).map(cut),
-        Value::Bool(_) | Value::Number(_) => Some(value.to_string()),
-        Value::Array(items) if depth < MAX_DEPTH => {
-            let parts: Vec<String> = items
-                .iter()
-                .filter_map(|item| attribute_value(item, depth + 1))
-                .collect();
-            (!parts.is_empty()).then(|| cut(&parts.join(", ")))
-        }
-        Value::Array(items) if items.is_empty() => None,
-        Value::Object(fields) if fields.is_empty() => None,
-        Value::Array(_) | Value::Object(_) => Some(cut(&value.to_string())),
-    }
-}
-
-fn cut(text: &str) -> String {
-    text.chars().take(MAX_VALUE_LENGTH).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -962,31 +879,6 @@ mod tests {
         assert_eq!(said, ["45s", "12m", "2h", "3h 5m", "2d 4h", "2d"]);
         assert_eq!(rounded_seconds(1_499), 1);
         assert_eq!(rounded_seconds(1_500), 2);
-    }
-
-    #[test]
-    fn labels_and_custom_fields_are_attributes_by_one_spelling() {
-        let labels = ["product: Search", "Product:Checkout", "critical!", ": x"];
-        let labels = labels.map(str::to_string);
-        let fields = json!({
-            "Root Cause": " Deploy ", "Regions": ["eu", "us", null], "Notes": "", "Cost": 12.5,
-            "Extra": {},
-        });
-        let said = resource_attributes(&labels, Some(&fields));
-        let said: Vec<(&str, &str)> = said
-            .iter()
-            .map(|(key, value)| (key.as_str(), value.as_str()))
-            .collect();
-        assert_eq!(
-            said,
-            [
-                ("oneuptime.customField.cost", "12.5"),
-                ("oneuptime.customField.regions", "eu, us"),
-                ("oneuptime.customField.root_cause", "Deploy"),
-                ("oneuptime.label.critical", "true"),
-                ("oneuptime.label.product", "Checkout, Search"),
-            ]
-        );
     }
 
     /// The parts each row of a timeline through `states` - a name and its flags, in order -

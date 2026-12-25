@@ -4,6 +4,7 @@ use super::opening::{
 };
 use super::*;
 use crate::records::{steps_of_row, SeriesToOpen};
+use ou_telemetry::resource_attributes::resource_attributes;
 
 /// What a check does to its monitor's status.
 #[derive(Debug, Default)]
@@ -1009,7 +1010,10 @@ impl PgMonitorEvaluator {
         });
         let row = sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"SELECT "projectId", "name", "description", "slug", "monitorType", "monitorSteps",
-                      "monitoringInterval",
+                      "monitoringInterval", "customFields",
+                      ARRAY(SELECT l."name"::text FROM "MonitorLabel" ml
+                            JOIN "Label" l ON l."_id" = ml."labelId" AND l."deletedAt" IS NULL
+                            WHERE ml."monitorId" = "Monitor"."_id") AS "labels",
                       "currentMonitorStatusId", "firstMeasuredAt", "minimumProbeAgreement",
                       COALESCE("keepResponseContent", true) AS "keepResponseContent",
                       {key_column} AS "storedKey",
@@ -1055,8 +1059,11 @@ impl PgMonitorEvaluator {
                 pause_reason = Some(reason);
             }
         }
+        let labels: Vec<String> = row.try_get("labels")?;
+        let custom_fields: Option<Value> = row.try_get("customFields")?;
         Ok(CheckedMonitor {
             project_id: row.try_get("projectId")?,
+            resource_attributes: resource_attributes(&labels, custom_fields.as_ref()),
             identity: MonitorIdentity {
                 id: monitor_id.to_string(),
                 name: row.try_get("name")?,

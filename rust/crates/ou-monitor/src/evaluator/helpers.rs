@@ -761,6 +761,7 @@ mod helpers_unit_tests {
                 slug: None,
                 monitor_type: "Port".to_string(),
             },
+            resource_attributes: BTreeMap::new(),
             current_status: None,
             steps: json!({}),
             minimum_probe_agreement: None,
