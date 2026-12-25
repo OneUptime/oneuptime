@@ -12,7 +12,7 @@
 use super::markdown::{describe_signed_in_user_names, lifted_on_doubt_markdown};
 use super::owners;
 use super::policy::{BlockDuration, ACTED_OUTCOMES};
-use super::signed_in::{SignedInManyCheck, SignedInReader, SignedInUser};
+use super::signed_in::{SignedInManyCheck, SignedInReader, SignedInUser, MAX_ADDRESSES};
 use crate::security_data_hooks::security_block_rules::{STATE_ACTIVE, STATE_LIFTED};
 use crate::security_data_hooks::security_case_feed::{
     create_security_case_feed_item, SecurityCaseFeedItem, EVENT_RESPONSE_ACTION,
@@ -22,16 +22,12 @@ use ou_db_pg::{find_table, InteractionProps, PgRow};
 use ou_markdown::{FeedMarkdown, MarkdownArg};
 use ou_workers::ExecutorDeps;
 use serde_json::json;
-use sqlx::Row;
-use std::collections::{BTreeMap, BTreeSet};
+use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 /// How far back the sweep looks: the longest a policy's block lasts
 /// (`SECURITY_AUTOMATIC_RESPONSE_DOUBT_LOOKBACK_IN_MS`).
 pub const DOUBT_LOOKBACK_DAYS: i64 = 7;
-
-/// The most actions one pass reads (`SECURITY_AUTOMATIC_RESPONSE_DOUBT_LIMIT`).
-pub const DOUBT_LIMIT: i64 = 2_000;
 
 const YELLOW_500: &str = "#ffbf53";
 
@@ -39,7 +35,6 @@ const YELLOW_500: &str = "#ffbf53";
 #[derive(Debug, Clone)]
 struct BlockAction {
     id: Uuid,
-    project_id: Uuid,
     case_id: Option<Uuid>,
     policy_name: Option<String>,
     value: String,
@@ -76,62 +71,19 @@ impl BlockAction {
 ///
 /// The policies' actions cannot be read.
 pub async fn lift_on_doubt(deps: &ExecutorDeps, now: DateTime<Utc>) -> Result<u64, String> {
-    let acted: Vec<String> = ACTED_OUTCOMES
-        .iter()
-        .map(|outcome| (*outcome).to_string())
-        .collect();
-    let rows = sqlx::query(
-        r#"SELECT "_id", "projectId", "securityCaseId", "policyName", "value", "isTrialRun",
-                  "duration", "blockedAt", "createdAt", "securityBlockId"
-           FROM "SecurityAutomaticResponseAction"
+    let projects: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT DISTINCT "projectId" FROM "SecurityAutomaticResponseAction"
            WHERE "outcome" = ANY($1) AND "doubtSeenAt" IS NULL AND "createdAt" >= $2
-             AND "deletedAt" IS NULL
-           ORDER BY "createdAt" DESC
-           LIMIT $3"#,
+             AND "deletedAt" IS NULL"#,
     )
-    .bind(&acted)
+    .bind(ACTED_OUTCOMES.as_slice())
     .bind(now - Duration::days(DOUBT_LOOKBACK_DAYS))
-    .bind(DOUBT_LIMIT)
     .fetch_all(&deps.pool)
     .await
     .map_err(|error| error.to_string())?;
-    let mut by_project: BTreeMap<Uuid, Vec<BlockAction>> = BTreeMap::new();
-    for row in &rows {
-        let read = || -> Result<BlockAction, sqlx::Error> {
-            Ok(BlockAction {
-                id: row.try_get("_id")?,
-                project_id: row.try_get("projectId")?,
-                case_id: row.try_get("securityCaseId")?,
-                policy_name: row.try_get("policyName")?,
-                value: row
-                    .try_get::<Option<String>, _>("value")?
-                    .unwrap_or_default(),
-                is_trial_run: row.try_get("isTrialRun")?,
-                duration: row.try_get("duration")?,
-                blocked_at: row.try_get("blockedAt")?,
-                created_at: row.try_get("createdAt")?,
-                block_id: row.try_get("securityBlockId")?,
-            })
-        };
-        let Ok(action) = read() else {
-            continue;
-        };
-        // A live action is asked once its block is made; any one, until its block (or would-be
-        // block) ends.
-        if action.value.is_empty()
-            || (!action.is_trial_run && action.block_id.is_none())
-            || action.ends_at().is_some_and(|ends| ends <= now)
-        {
-            continue;
-        }
-        by_project
-            .entry(action.project_id)
-            .or_default()
-            .push(action);
-    }
     let mut lifted = 0;
-    for (project_id, actions) in by_project {
-        match check_project(deps, project_id, &actions, now).await {
+    for project_id in projects {
+        match check_project(deps, project_id, now).await {
             Ok(count) => lifted += count,
             Err(error) => {
                 tracing::error!(%project_id, %error, "SecurityAutomaticResponseDoubt: could not check the project's automatic blocks for signed-in users");
@@ -141,40 +93,60 @@ pub async fn lift_on_doubt(deps: &ExecutorDeps, now: DateTime<Utc>) -> Result<u6
     Ok(lifted)
 }
 
+/// Every block a policy of the project made that is still in force, and then what its trial runs
+/// would have blocked until now; the newest of each first.
+async fn in_force(
+    pool: &PgPool,
+    project_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<Vec<BlockAction>, sqlx::Error> {
+    let rows = sqlx::query(
+        r#"SELECT "_id", "securityCaseId", "policyName", "value", "isTrialRun",
+                  "duration", "blockedAt", "createdAt", "securityBlockId"
+           FROM "SecurityAutomaticResponseAction" a
+           WHERE "projectId" = $1 AND "outcome" = ANY($2) AND "doubtSeenAt" IS NULL
+             AND "createdAt" >= $3 AND "deletedAt" IS NULL
+             AND ("isTrialRun" OR EXISTS (
+                 SELECT 1 FROM "SecurityBlock" b
+                 WHERE b."_id" = a."securityBlockId" AND b."projectId" = a."projectId"
+                   AND b."state" = $4 AND b."deletedAt" IS NULL
+             ))
+           ORDER BY "isTrialRun", "createdAt" DESC"#,
+    )
+    .bind(project_id)
+    .bind(ACTED_OUTCOMES.as_slice())
+    .bind(now - Duration::days(DOUBT_LOOKBACK_DAYS))
+    .bind(STATE_ACTIVE)
+    .fetch_all(pool)
+    .await?;
+    let mut actions = Vec::new();
+    for row in rows {
+        let action = BlockAction {
+            id: row.try_get("_id")?,
+            case_id: row.try_get("securityCaseId")?,
+            policy_name: row.try_get("policyName")?,
+            value: row.try_get("value")?,
+            is_trial_run: row.try_get("isTrialRun")?,
+            duration: row.try_get("duration")?,
+            blocked_at: row.try_get("blockedAt")?,
+            created_at: row.try_get("createdAt")?,
+            block_id: row.try_get("securityBlockId")?,
+        };
+        if action.ends_at().is_none_or(|ends| ends > now) {
+            actions.push(action);
+        }
+    }
+    Ok(actions)
+}
+
 async fn check_project(
     deps: &ExecutorDeps,
     project_id: Uuid,
-    actions: &[BlockAction],
     now: DateTime<Utc>,
 ) -> Result<u64, String> {
-    // A live block lifted or ended meanwhile is no longer the policy's to lift.
-    let block_ids: Vec<Uuid> = actions
-        .iter()
-        .filter(|action| !action.is_trial_run)
-        .filter_map(|action| action.block_id)
-        .collect();
-    let active: BTreeSet<Uuid> = if block_ids.is_empty() {
-        BTreeSet::new()
-    } else {
-        sqlx::query_scalar::<_, Uuid>(
-            r#"SELECT "_id" FROM "SecurityBlock"
-               WHERE "projectId" = $1 AND "_id" = ANY($2) AND "state" = $3 AND "deletedAt" IS NULL"#,
-        )
-        .bind(project_id)
-        .bind(&block_ids)
-        .bind(STATE_ACTIVE)
-        .fetch_all(&deps.pool)
+    let asked = in_force(&deps.pool, project_id, now)
         .await
-        .map_err(|error| error.to_string())?
-        .into_iter()
-        .collect()
-    };
-    let asked: Vec<&BlockAction> = actions
-        .iter()
-        .filter(|action| {
-            action.is_trial_run || action.block_id.is_some_and(|id| active.contains(&id))
-        })
-        .collect();
+        .map_err(|error| error.to_string())?;
     if asked.is_empty() {
         return Ok(0);
     }
@@ -187,34 +159,36 @@ async fn check_project(
         clickhouse,
         encryption_secret: deps.service.encryption_secret(),
     };
-    let addresses: Vec<(String, DateTime<Utc>)> = asked
-        .iter()
-        .map(|action| (action.value.clone(), action.since()))
-        .collect();
-    let users_by_address = match reader.check_many(project_id, &addresses, now).await {
-        SignedInManyCheck::SignedIn(users) => users,
-        SignedInManyCheck::CannotTell(reason) => {
-            tracing::debug!(%project_id, reason, "SecurityAutomaticResponseDoubt: cannot tell");
-            return Ok(0);
-        }
-    };
     let mut lifted = 0;
-    for action in asked {
-        let seen: Vec<SignedInUser> = users_by_address
-            .get(&action.value)
-            .map(|users| {
-                users
-                    .iter()
-                    .filter(|user| user.last_seen_at.is_some_and(|seen| seen >= action.since()))
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
-        if seen.is_empty() {
-            continue;
-        }
-        if record_doubt(deps, project_id, action, &seen, now).await? {
-            lifted += 1;
+    for asked in asked.chunks(MAX_ADDRESSES) {
+        let addresses: Vec<(String, DateTime<Utc>)> = asked
+            .iter()
+            .map(|action| (action.value.clone(), action.since()))
+            .collect();
+        let users_by_address = match reader.check_many(project_id, &addresses, now).await {
+            SignedInManyCheck::SignedIn(users) => users,
+            SignedInManyCheck::CannotTell(reason) => {
+                tracing::debug!(%project_id, reason, "SecurityAutomaticResponseDoubt: cannot tell");
+                return Ok(lifted);
+            }
+        };
+        for action in asked {
+            let seen: Vec<SignedInUser> = users_by_address
+                .get(&action.value)
+                .map(|users| {
+                    users
+                        .iter()
+                        .filter(|user| user.last_seen_at.is_some_and(|seen| seen >= action.since()))
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+            if seen.is_empty() {
+                continue;
+            }
+            if record_doubt(deps, project_id, action, &seen, now).await? {
+                lifted += 1;
+            }
         }
     }
     Ok(lifted)
