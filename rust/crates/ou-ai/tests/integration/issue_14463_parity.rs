@@ -427,7 +427,7 @@ async fn pg_issue_14463_investigations_tools_rules_remediation_and_first_respond
         "commands": [{
             "sequence": 1,
             "stepType": "Kubectl",
-            "runnerId": Uuid::new_v4().to_string(),
+            "runnerId": k8s_agent_id.to_string(),
             "runnerNameSnapshot": "production agent",
             "kubernetesClusterId": cluster_id.to_string(),
             "command": "kubectl rollout restart deployment/checkout -n default",
@@ -467,7 +467,14 @@ async fn pg_issue_14463_investigations_tools_rules_remediation_and_first_respond
         compute_remediation_plan_fingerprint("CommandPlan", None, Some(&risky_plan), None);
     let user_a = Uuid::new_v4();
     let user_b = Uuid::new_v4();
-    // 1st approval records first approver and waits for 2nd.
+    // On a cluster whose AI fixes are on, the 1st approval records the first approver and waits
+    // for the 2nd.
+    sqlx::query(
+        r#"UPDATE "KubernetesCluster" SET "aiRemediationMode" = 'RequireApproval' WHERE "_id" = $1"#,
+    )
+    .bind(cluster_id)
+    .execute(&pool)
+    .await?;
     let (st_first, body_first) = post_json(
         &app,
         "/api/auto-remediation/approve",
@@ -497,14 +504,7 @@ async fn pg_issue_14463_investigations_tools_rules_remediation_and_first_respond
     .await?;
     assert_eq!(st_same, StatusCode::BAD_REQUEST);
 
-    // Distinct 2nd approver approves, on a cluster whose AI fixes are on, and the plan waits for a
-    // worker to run it.
-    sqlx::query(
-        r#"UPDATE "KubernetesCluster" SET "aiRemediationMode" = 'RequireApproval' WHERE "_id" = $1"#,
-    )
-    .bind(cluster_id)
-    .execute(&pool)
-    .await?;
+    // Distinct 2nd approver approves, and the plan waits for a worker to run it.
     let (st_second, body_second) = post_json(
         &app,
         "/api/auto-remediation/approve",
