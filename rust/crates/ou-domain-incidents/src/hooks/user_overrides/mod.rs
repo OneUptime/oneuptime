@@ -123,6 +123,10 @@ const NEW_OVERRIDE_KEY: &str = "new";
 /// How many of the same person's overrides in the way the overlap check reads.
 const OVERLAP_CONFLICTS_READ: i64 = 50;
 
+/// Under what End Now tells the checks of its edit when it was pressed: a minute that turns
+/// meanwhile puts the end it set in the past.
+const END_NOW_PRESSED_AT: &str = "__ou_end_now_pressed_at";
+
 /// Registers the hooks of user overrides.
 pub(super) fn register(
     registry: &mut PgHookRegistry,

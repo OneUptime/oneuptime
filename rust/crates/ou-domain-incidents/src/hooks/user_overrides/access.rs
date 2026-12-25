@@ -318,14 +318,14 @@ pub(crate) async fn end_override_now(
         ));
     };
     let ends_at = crate::oncall_api::end_now(starts_at, ends_at, now)?;
+    let text = |at: DateTime<Utc>| json!(at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
     let mut data = Map::new();
-    data.insert(
-        "endsAt".to_string(),
-        json!(ends_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
-    );
-    let ended = service
-        .update_one_by_id(table, id, data, None, props)
-        .await?;
+    data.insert("endsAt".to_string(), text(ends_at));
+    let mut update_by = UpdateBy::by_id(id, data, props.clone());
+    update_by
+        .misc_data_props
+        .insert(END_NOW_PRESSED_AT.to_string(), text(now));
+    let ended = service.update_by(table, update_by).await?;
     // One they may read and not change: their edit wrote nothing.
     if ended == 0 {
         return Err(DomainError::NotAuthorized(END_OVERRIDE_REFUSAL.to_string()));
