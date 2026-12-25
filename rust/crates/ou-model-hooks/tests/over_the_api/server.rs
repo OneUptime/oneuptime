@@ -2,13 +2,14 @@
 //! `PgAuthResolver` from rows written as Node writes them. The hooks and the resolver share one
 //! cache, as every server shares Valkey, so what somebody may do is remembered between requests.
 
+use crate::valkey::Valkey;
 use axum::body::Body;
 use axum::Router;
 use http::{Method, Request, StatusCode};
 use http_body_util::BodyExt as _;
 use ou_base_api::session_token::{sign_session_token, SessionTokenFields};
 use ou_base_api::{BaseApiConfig, BaseApiRouter, PgAuthResolver, PgAuthSettings};
-use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_cache::CacheBackend;
 use ou_db_pg::{PgHookRegistry, PgServiceConfig, SqlxPgExecutor};
 use ou_model_hooks::{register_model_hooks, HookCache, ModelHookDeps};
 use ou_testkit::TestPgDatabase;
@@ -29,16 +30,28 @@ pub struct Server {
     _db: TestPgDatabase,
     pub pool: PgPool,
     pub project: String,
+    pub valkey: Arc<Valkey>,
     app: Router,
-    cache: Arc<LocalCacheBackend>,
 }
 
-/// Who asks: a person's session.
+/// Who asks: a person's session, or an API key.
 pub struct Caller {
-    /// The person's user id.
+    /// The person's user id, or the key's.
     pub id: String,
+    /// None for a key.
     session: String,
     credential: (&'static str, String),
+}
+
+impl Caller {
+    /// A program that signs in with the API key `key`.
+    pub fn with_key(id: &str, key: &str) -> Self {
+        Self {
+            id: id.to_string(),
+            session: String::new(),
+            credential: ("apikey", key.to_string()),
+        }
+    }
 }
 
 /// A permission row: the permission, block or allow, and the labels it is limited to.
@@ -66,9 +79,9 @@ impl Server {
         let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(None);
         };
-        let cache = Arc::new(LocalCacheBackend::new(10_000));
-        let hook_cache: Arc<dyn HookCache> = cache.clone();
-        let auth_cache: Arc<dyn CacheBackend> = cache.clone();
+        let valkey = Arc::new(Valkey::new());
+        let hook_cache: Arc<dyn HookCache> = valkey.clone();
+        let auth_cache: Arc<dyn CacheBackend> = valkey.clone();
         let mut hooks = PgHookRegistry::new();
         register_model_hooks(
             &mut hooks,
@@ -106,8 +119,8 @@ impl Server {
             _db: db,
             pool,
             project: new_id(),
+            valkey,
             app,
-            cache,
         };
         server
             .run(
@@ -209,7 +222,7 @@ impl Server {
         });
         let key = format!("reauthentication:confirmed:{}", caller.session);
         let ten_minutes = Duration::from_secs(600);
-        self.cache.set(&key, kept.to_string(), ten_minutes).await?;
+        self.valkey.set(&key, kept.to_string(), ten_minutes).await?;
         Ok(())
     }
 
