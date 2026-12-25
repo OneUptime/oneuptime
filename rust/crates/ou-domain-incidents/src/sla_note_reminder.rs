@@ -4,6 +4,7 @@
 
 use crate::node_dates::server_date;
 use chrono::{DateTime, Utc};
+use ou_config::{TextRoom, MAX_FILLED_MB};
 use std::borrow::Cow;
 
 /// The internal note Node posts when the rule gives no template of its own.
@@ -98,8 +99,12 @@ pub fn fill_template(template: &str, facts: &NoteFacts, now: DateTime<Utc>) -> S
     let resolution_deadline = written(facts.resolution_deadline);
     let time_to_response = until(facts.response_deadline);
     let time_to_resolution = until(facts.resolution_deadline);
+    let room = TextRoom::of_megabytes(MAX_FILLED_MB);
     ou_i18n::fill_placeholders(template, |key| match key {
-        "incidentTitle" => Some(Cow::Borrowed(title.as_str())),
+        "incidentTitle" => {
+            let has_room = room.take(title.len()).is_ok();
+            has_room.then_some(Cow::Borrowed(title.as_str()))
+        }
         "incidentNumber" => Some(Cow::Borrowed(facts.incident_number.as_str())),
         "elapsedTime" => Some(Cow::Borrowed(elapsed.as_str())),
         "responseDeadline" => Some(Cow::Borrowed(response_deadline.as_str())),
@@ -168,6 +173,23 @@ mod tests {
         };
         let rendered = fill_template("{{incidentTitle}} ({{incidentNumber}})", &tricky, now);
         assert_eq!(rendered, "Saw {{incidentNumber}} fail (INC-7)");
+    }
+
+    #[test]
+    fn what_a_note_takes_of_the_title_has_a_limit() {
+        let facts = NoteFacts {
+            incident_title: "x".repeat(1024 * 1024),
+            ..NoteFacts::default()
+        };
+        let filled = |times: usize| {
+            let note = fill_template(&"{{incidentTitle}}".repeat(times), &facts, Utc::now());
+            (
+                note.len() / facts.incident_title.len(),
+                note.ends_with("x{{incidentTitle}}"),
+            )
+        };
+        assert_eq!(filled(16), (16, false));
+        assert_eq!(filled(17), (16, true));
     }
 
     #[test]

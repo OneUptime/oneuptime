@@ -3,9 +3,13 @@
 
 use serde::Serialize;
 use std::io;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 const MEGABYTE: usize = 1024 * 1024;
+
+/// How much what a template names may add to the text that is made of it, in MB: three times the
+/// longest body a monitor reads, which is the longest value there is.
+pub const MAX_FILLED_MB: usize = 16;
 
 /// The room there is for text that is made. Everything one request makes counts into the same one,
 /// so it is shared by reference.
@@ -13,6 +17,7 @@ const MEGABYTE: usize = 1024 * 1024;
 pub struct TextRoom {
     megabytes: usize,
     left: AtomicUsize,
+    was_short: AtomicBool,
 }
 
 impl TextRoom {
@@ -21,6 +26,19 @@ impl TextRoom {
         Self {
             megabytes,
             left: AtomicUsize::new(megabytes.saturating_mul(MEGABYTE)),
+            was_short: AtomicBool::new(false),
+        }
+    }
+
+    /// Whether there was room for all that asked for some.
+    ///
+    /// # Errors
+    /// When there was not, also where nobody was told at once.
+    pub fn check(&self) -> Result<(), TextTooLong> {
+        if self.was_short.load(Ordering::Relaxed) {
+            Err(self.too_long())
+        } else {
+            Ok(())
         }
     }
 
@@ -80,6 +98,7 @@ impl TextRoom {
     }
 
     fn too_long(&self) -> TextTooLong {
+        self.was_short.store(true, Ordering::Relaxed);
         TextTooLong {
             megabytes: self.megabytes,
         }
@@ -186,9 +205,11 @@ mod tests {
     fn no_more_text_is_made_than_there_is_room_for() {
         let room = TextRoom::of_megabytes(1);
         assert_eq!(room.take(MEGABYTE - 2), Ok(()));
+        assert_eq!(room.check(), Ok(()));
 
         let too_long = room.take(3);
         assert_eq!(too_long, Err(TextTooLong { megabytes: 1 }));
+        assert_eq!(room.check(), too_long);
         assert_eq!(room.take(usize::MAX), too_long);
         // Two bytes are left, for a shorter text.
         assert_eq!(room.take(2), Ok(()));
