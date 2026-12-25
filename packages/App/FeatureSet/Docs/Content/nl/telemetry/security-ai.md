@@ -157,7 +157,7 @@ Onder **Wat OneUptime AI mag doen op een zaak**, op **Producten → Beveiligings
 
 De instellingen gelden zolang **Zaken van begin tot eind behandelen** aan staat, en de kaart zegt dat zolang het uit staat. Projecteigenaar en Projectbeheerder kunnen ze wijzigen.
 
-**Adressen blokkeren**, **Accounts indammen** of **Hosts indammen** op **Zelfstandig** zetten vraagt de bevoegdheid van een Beveiligingsbeheerder, die Projecteigenaren en Projectbeheerders ook hebben, en OneUptime legt vast wie het deed en wanneer, zoals bij een playbookstap waarvan de goedkeuring is uitgeschakeld. **Adressen blokkeren** vraagt het eerst: **Bevestigen en inschakelen** is de bevestiging van een Beveiligingsbeheerder, en de rij zegt daarna wanneer die werd gegeven. Tot een Beveiligingsbeheerder het bevestigt, vraagt OneUptime AI het eerst voordat het blokkeert.
+OneUptime legt vast wie **Adressen blokkeren**, **Accounts indammen** of **Hosts indammen** op **Zelfstandig** heeft gezet en wanneer, zoals bij een playbookstap waarvan de goedkeuring is uitgeschakeld. **Adressen blokkeren** vraagt het eerst: de Projecteigenaar of Projectbeheerder die het instelt, kiest **Bevestigen en inschakelen**, en de rij zegt daarna wanneer het is bevestigd. Tot een van hen het bevestigt, vraagt OneUptime AI het eerst voordat het blokkeert.
 
 Wat de rijen ook zeggen, OneUptime AI:
 
@@ -220,7 +220,7 @@ Een zaak wordt nooit tegengehouden, en mensen worden zoals gewoonlijk gewaarschu
 
 De tijdlijn van de zaak zegt waarom ze niet werd tegengehouden, behalve bij een zaak met de prioriteit die je koos of hoger, een zaak die een persoon opende en de zaak van de testaanval. De meldingen van een reactiedoel worden nooit tegengehouden.
 
-Adressen blokkeren en accounts en hosts indammen vragen het eerst, tot je ze onder **Wat OneUptime AI mag doen op een zaak** op **Zelfstandig** zet, en een zaak bereikt mensen zodra OneUptime AI iets vraagt. Met **Adressen blokkeren** op **Zelfstandig**, bevestigd door een Beveiligingsbeheerder, kan het een scanner indammen zonder dat iemand wordt gewaarschuwd.
+Adressen blokkeren en accounts en hosts indammen vragen het eerst, tot je ze onder **Wat OneUptime AI mag doen op een zaak** op **Zelfstandig** zet, en een zaak bereikt mensen zodra OneUptime AI iets vraagt. Met **Adressen blokkeren** op **Zelfstandig**, bevestigd door een Projecteigenaar of Projectbeheerder, kan het een scanner indammen zonder dat iemand wordt gewaarschuwd.
 
 ### De wekelijkse e-mail
 
@@ -275,7 +275,7 @@ Controleer of **Zaken van begin tot eind behandelen** aan staat onder **Producte
 :::
 
 :::details Het vraagt het eerst voordat het blokkeert, ook al staat Adressen blokkeren op Zelfstandig
-**Zelfstandig** voor **Adressen blokkeren** telt pas zodra een Beveiligingsbeheerder het heeft bevestigd: de rij zegt wanneer, of dat nog niemand dat heeft gedaan. Een adres dat beschermd is, of een van je eigen adressen, wordt nooit geblokkeerd: OneUptime AI draagt de zaak over aan mensen. Zolang niets je blokkeerlijst toepast, laat het de stap aan een mens over.
+**Zelfstandig** voor **Adressen blokkeren** telt pas zodra een Projecteigenaar of Projectbeheerder het heeft bevestigd: de rij zegt wanneer, of dat nog niemand dat heeft gedaan. Een adres dat beschermd is, of een van je eigen adressen, wordt nooit geblokkeerd: OneUptime AI draagt de zaak over aan mensen. Zolang niets je blokkeerlijst toepast, laat het de stap aan een mens over.
 :::
 
 :::details De kaart zegt dat het project geen AI-tegoed meer heeft, of zijn dagelijkse AI-limiet heeft bereikt

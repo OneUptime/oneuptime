@@ -157,7 +157,7 @@ Unter **Was OneUptime AI in einem Fall tun darf** auf **Produkte → Sicherheits
 
 Die Einstellungen gelten, solange **Fälle von Anfang bis Ende bearbeiten** eingeschaltet ist, und die Karte weist darauf hin, solange es aus ist. Projektinhaber und Projektadministrator können sie ändern.
 
-**Adressen sperren**, **Konten eindämmen** oder **Hosts eindämmen** auf **Selbstständig** zu setzen, erfordert die Befugnis eines Sicherheits-Administrators, die auch Projektinhaber und Projektadministratoren haben, und OneUptime hält fest, wer es wann getan hat, wie bei einem Playbook-Schritt, dessen Genehmigung ausgeschaltet ist. **Adressen sperren** fragt zuerst nach: **Bestätigen und einschalten** ist die Bestätigung eines Sicherheits-Administrators, und die Zeile sagt danach, wann sie erteilt wurde. Bis ein Sicherheits-Administrator es bestätigt, fragt OneUptime AI nach, bevor es sperrt.
+OneUptime hält fest, wer **Adressen sperren**, **Konten eindämmen** oder **Hosts eindämmen** auf **Selbstständig** gesetzt hat und wann, wie bei einem Playbook-Schritt, dessen Genehmigung ausgeschaltet ist. **Adressen sperren** fragt zuerst nach: Der Projektinhaber oder Projektadministrator, der es umstellt, wählt **Bestätigen und einschalten**, und die Zeile sagt danach, wann es bestätigt wurde. Bis einer von ihnen es bestätigt, fragt OneUptime AI nach, bevor es sperrt.
 
 Was auch immer die Zeilen sagen, OneUptime AI:
 
@@ -220,7 +220,7 @@ Ein Fall wird nie zurückgehalten, und Personen werden wie gewohnt alarmiert, we
 
 Die Zeitachse des Falls sagt, warum er nicht zurückgehalten wurde, außer bei einem Fall mit der von Ihnen gewählten oder einer höheren Priorität, einem Fall, den eine Person eröffnet hat, und dem Fall des Testangriffs. Die Benachrichtigungen eines Reaktionsziels werden nie zurückgehalten.
 
-Das Sperren von Adressen und das Eindämmen von Konten und Hosts fragen vorher nach, bis Sie sie unter **Was OneUptime AI in einem Fall tun darf** auf **Selbstständig** setzen, und ein Fall erreicht Personen, sobald OneUptime AI nachfragt. Steht **Adressen sperren** auf **Selbstständig**, von einem Sicherheits-Administrator bestätigt, kann es einen Scanner eindämmen, ohne dass jemand alarmiert wird.
+Das Sperren von Adressen und das Eindämmen von Konten und Hosts fragen vorher nach, bis Sie sie unter **Was OneUptime AI in einem Fall tun darf** auf **Selbstständig** setzen, und ein Fall erreicht Personen, sobald OneUptime AI nachfragt. Steht **Adressen sperren** auf **Selbstständig**, von einem Projektinhaber oder Projektadministrator bestätigt, kann es einen Scanner eindämmen, ohne dass jemand alarmiert wird.
 
 ### Die wöchentliche E-Mail
 
@@ -275,7 +275,7 @@ Prüfen Sie, ob **Fälle von Anfang bis Ende bearbeiten** unter **Produkte → S
 :::
 
 :::details Es fragt vor dem Sperren nach, obwohl Adressen sperren auf Selbstständig steht
-**Selbstständig** für **Adressen sperren** gilt erst, wenn ein Sicherheits-Administrator es bestätigt hat: Die Zeile sagt, wann, oder dass es noch niemand getan hat. Eine geschützte Adresse oder eine Ihrer eigenen wird nie gesperrt: OneUptime AI übergibt den Fall an Menschen. Solange nichts Ihre Sperrliste durchsetzt, überlässt es den Schritt einer Person.
+**Selbstständig** für **Adressen sperren** gilt erst, wenn ein Projektinhaber oder Projektadministrator es bestätigt hat: Die Zeile sagt, wann, oder dass es noch niemand getan hat. Eine geschützte Adresse oder eine Ihrer eigenen wird nie gesperrt: OneUptime AI übergibt den Fall an Menschen. Solange nichts Ihre Sperrliste durchsetzt, überlässt es den Schritt einer Person.
 :::
 
 :::details Die Karte sagt, dass das Projekt kein KI-Guthaben mehr hat oder sein tägliches KI-Limit erreicht hat

@@ -157,7 +157,7 @@ Under **What OneUptime AI may do on a case**, on **Products → Security Events 
 
 The settings take effect while **Work cases end to end** is on, and the card says so while it is off. Project Owner and Project Admin can change them.
 
-Setting **Block addresses**, **Contain accounts** or **Contain hosts** to **On its own** takes the authority of a Security Admin, which Project Owners and Project Admins hold too, and OneUptime keeps who did it and when, as it does for a playbook step whose approval is turned off. **Block addresses** asks first: **Confirm and Turn On** is a Security Admin's confirmation, and the row then says when it was given. Until a Security Admin confirms it, OneUptime AI asks before it blocks.
+OneUptime keeps who set **Block addresses**, **Contain accounts** or **Contain hosts** to **On its own**, and when, as it does for a playbook step whose approval is turned off. **Block addresses** asks first: the Project Owner or Project Admin who sets it chooses **Confirm and Turn On**, and the row then says when it was confirmed. Until one of them confirms it, OneUptime AI asks before it blocks.
 
 Whatever the rows say, OneUptime AI:
 
@@ -220,7 +220,7 @@ A case is never held, and people are alerted as usual, when:
 
 The case's timeline says why it was not held, except for a case at or above the priority you picked, a case a person opened and the test attack's case. A response target's notices are never held.
 
-Blocking addresses and containing accounts and hosts ask first until you set them to **On its own** under **What OneUptime AI may do on a case**, and a case reaches people as soon as OneUptime AI asks. With **Block addresses** on **On its own**, confirmed by a Security Admin, it can contain a scanner with nobody alerted.
+Blocking addresses and containing accounts and hosts ask first until you set them to **On its own** under **What OneUptime AI may do on a case**, and a case reaches people as soon as OneUptime AI asks. With **Block addresses** on **On its own**, confirmed by a Project Owner or Project Admin, it can contain a scanner with nobody alerted.
 
 ### The weekly email
 
@@ -275,7 +275,7 @@ Check that **Work cases end to end** is on under **Products → Security Events 
 :::
 
 :::details It asks before it blocks, though Block addresses is On its own
-**On its own** for **Block addresses** counts once a Security Admin has confirmed it: the row says when, or that nobody has yet. An address that is protected, or one of your own, is never blocked: OneUptime AI hands the case to people. While nothing enforces your blocklist, it leaves the step to a person.
+**On its own** for **Block addresses** counts once a Project Owner or Project Admin has confirmed it: the row says when, or that nobody has yet. An address that is protected, or one of your own, is never blocked: OneUptime AI hands the case to people. While nothing enforces your blocklist, it leaves the step to a person.
 :::
 
 :::details The card says the project is out of AI credits, or reached its daily AI limit

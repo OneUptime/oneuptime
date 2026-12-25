@@ -157,7 +157,7 @@ Em **O que o OneUptime AI pode fazer em um caso**, em **Produtos → Eventos de 
 
 As configurações valem enquanto **Trabalhar os casos de ponta a ponta** está ligado, e o cartão avisa isso enquanto ele está desligado. Proprietário do projeto e Administrador do projeto podem alterá-las.
 
-Colocar **Bloquear endereços**, **Conter contas** ou **Conter hosts** em **Por conta própria** exige a autoridade de um Administrador de segurança, que Proprietários do projeto e Administradores do projeto também têm, e o OneUptime guarda quem fez isso e quando, como faz para uma etapa de playbook cuja aprovação está desativada. **Bloquear endereços** pergunta antes: **Confirmar e ativar** é a confirmação de um Administrador de segurança, e a linha passa então a dizer quando ela foi dada. Até que um Administrador de segurança confirme, o OneUptime AI pergunta antes de bloquear.
+O OneUptime guarda quem colocou **Bloquear endereços**, **Conter contas** ou **Conter hosts** em **Por conta própria** e quando, como faz para uma etapa de playbook cuja aprovação está desativada. **Bloquear endereços** pergunta antes: o Proprietário do projeto ou o Administrador do projeto que o altera escolhe **Confirmar e ativar**, e a linha passa então a dizer quando isso foi confirmado. Até que um deles confirme, o OneUptime AI pergunta antes de bloquear.
 
 Não importa o que as linhas digam, o OneUptime AI:
 
@@ -220,7 +220,7 @@ Um caso nunca é retido, e as pessoas são alertadas como de costume, quando:
 
 A linha do tempo do caso diz por que ele não foi retido, exceto para um caso na prioridade que você escolheu ou acima dela, um caso que uma pessoa abriu e o caso do ataque de teste. Os avisos de uma meta de resposta nunca são retidos.
 
-Bloquear endereços e conter contas e hosts perguntam antes até que você os coloque em **Por conta própria** em **O que o OneUptime AI pode fazer em um caso**, e um caso chega às pessoas assim que o OneUptime AI pergunta. Com **Bloquear endereços** em **Por conta própria**, confirmado por um Administrador de segurança, ele pode conter um scanner sem alertar ninguém.
+Bloquear endereços e conter contas e hosts perguntam antes até que você os coloque em **Por conta própria** em **O que o OneUptime AI pode fazer em um caso**, e um caso chega às pessoas assim que o OneUptime AI pergunta. Com **Bloquear endereços** em **Por conta própria**, confirmado por um Proprietário do projeto ou Administrador do projeto, ele pode conter um scanner sem alertar ninguém.
 
 ### O e-mail semanal
 
@@ -275,7 +275,7 @@ Verifique se **Trabalhar os casos de ponta a ponta** está ligado em **Produtos 
 :::
 
 :::details Ele pergunta antes de bloquear, embora Bloquear endereços esteja em Por conta própria
-**Por conta própria** para **Bloquear endereços** vale assim que um Administrador de segurança confirma: a linha diz quando, ou que ninguém confirmou ainda. Um endereço protegido, ou um dos seus, nunca é bloqueado: o OneUptime AI entrega o caso às pessoas. Enquanto nada aplica sua lista de bloqueio, ele deixa a etapa para uma pessoa.
+**Por conta própria** para **Bloquear endereços** vale assim que um Proprietário do projeto ou Administrador do projeto confirma: a linha diz quando, ou que ninguém confirmou ainda. Um endereço protegido, ou um dos seus, nunca é bloqueado: o OneUptime AI entrega o caso às pessoas. Enquanto nada aplica sua lista de bloqueio, ele deixa a etapa para uma pessoa.
 :::
 
 :::details O cartão diz que o projeto ficou sem créditos de IA, ou que atingiu o limite diário de IA

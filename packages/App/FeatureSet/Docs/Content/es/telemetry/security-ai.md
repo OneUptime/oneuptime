@@ -157,7 +157,7 @@ En **Qué puede hacer OneUptime AI en un caso**, en **Productos → Eventos de s
 
 Los ajustes se aplican mientras **Gestionar los casos de principio a fin** está activado, y la tarjeta lo indica mientras está desactivado. Propietario del proyecto y Administrador del proyecto pueden cambiarlos.
 
-Poner **Bloquear direcciones**, **Contener cuentas** o **Contener hosts** en **Por su cuenta** requiere la autoridad de un Administrador de seguridad, que también tienen los Propietarios del proyecto y los Administradores del proyecto, y OneUptime guarda quién lo hizo y cuándo, como con un paso de playbook cuya aprobación está desactivada. **Bloquear direcciones** pregunta primero: **Confirmar y activar** es la confirmación de un Administrador de seguridad, y la fila indica después cuándo se dio. Hasta que un Administrador de seguridad lo confirme, OneUptime AI pregunta antes de bloquear.
+OneUptime guarda quién puso **Bloquear direcciones**, **Contener cuentas** o **Contener hosts** en **Por su cuenta** y cuándo, como con un paso de playbook cuya aprobación está desactivada. **Bloquear direcciones** pregunta primero: el Propietario del proyecto o el Administrador del proyecto que lo cambia elige **Confirmar y activar**, y la fila indica después cuándo se confirmó. Hasta que uno de ellos lo confirme, OneUptime AI pregunta antes de bloquear.
 
 Digan lo que digan las filas, OneUptime AI:
 
@@ -220,7 +220,7 @@ Un caso nunca se retiene, y se alerta a las personas como siempre, cuando:
 
 La cronología del caso indica por qué no se retuvo, salvo en un caso con la prioridad que elegiste o una superior, un caso que abrió una persona y el caso del ataque de prueba. Los avisos de un objetivo de respuesta nunca se retienen.
 
-Bloquear direcciones y contener cuentas y hosts preguntan antes hasta que los pones en **Por su cuenta** en **Qué puede hacer OneUptime AI en un caso**, y un caso llega a las personas en cuanto OneUptime AI pregunta. Con **Bloquear direcciones** en **Por su cuenta**, confirmado por un Administrador de seguridad, puede contener un escáner sin alertar a nadie.
+Bloquear direcciones y contener cuentas y hosts preguntan antes hasta que los pones en **Por su cuenta** en **Qué puede hacer OneUptime AI en un caso**, y un caso llega a las personas en cuanto OneUptime AI pregunta. Con **Bloquear direcciones** en **Por su cuenta**, confirmado por un Propietario del proyecto o un Administrador del proyecto, puede contener un escáner sin alertar a nadie.
 
 ### El correo semanal
 
@@ -275,7 +275,7 @@ Comprueba que **Gestionar los casos de principio a fin** está activado en **Pro
 :::
 
 :::details Pregunta antes de bloquear, aunque Bloquear direcciones está en Por su cuenta
-**Por su cuenta** para **Bloquear direcciones** cuenta una vez que un Administrador de seguridad lo ha confirmado: la fila dice cuándo, o que nadie lo ha hecho aún. Una dirección protegida, o una de las tuyas, nunca se bloquea: OneUptime AI deriva el caso a personas. Mientras nada aplique tu lista de bloqueo, deja el paso en manos de una persona.
+**Por su cuenta** para **Bloquear direcciones** cuenta una vez que un Propietario del proyecto o un Administrador del proyecto lo ha confirmado: la fila dice cuándo, o que nadie lo ha hecho aún. Una dirección protegida, o una de las tuyas, nunca se bloquea: OneUptime AI deriva el caso a personas. Mientras nada aplique tu lista de bloqueo, deja el paso en manos de una persona.
 :::
 
 :::details La tarjeta dice que el proyecto se quedó sin créditos de IA, o que alcanzó su límite diario de IA

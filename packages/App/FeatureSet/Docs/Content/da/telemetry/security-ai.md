@@ -157,7 +157,7 @@ Under **Hvad OneUptime AI må gøre på en sag** på **Produkter → Sikkerhedsh
 
 Indstillingerne gælder, mens **Arbejd med sager fra start til slut** er slået til, og kortet siger det, mens den er slået fra. Projektejer og Projektadministrator kan ændre dem.
 
-At sætte **Blokér adresser**, **Inddæm konti** eller **Inddæm værter** til **Selvstændigt** kræver en Sikkerhedsadministrators myndighed, som Projektejere og Projektadministratorer også har, og OneUptime gemmer, hvem der gjorde det og hvornår, ligesom for et playbook-trin, hvis godkendelse er slået fra. **Blokér adresser** spørger først: **Bekræft og slå til** er en Sikkerhedsadministrators bekræftelse, og rækken siger derefter, hvornår den blev givet. Indtil en Sikkerhedsadministrator bekræfter det, spørger OneUptime AI, før den blokerer.
+OneUptime gemmer, hvem der satte **Blokér adresser**, **Inddæm konti** eller **Inddæm værter** til **Selvstændigt**, og hvornår, ligesom for et playbook-trin, hvis godkendelse er slået fra. **Blokér adresser** spørger først: Projektejeren eller Projektadministratoren, der sætter den, vælger **Bekræft og slå til**, og rækken siger derefter, hvornår det blev bekræftet. Indtil en af dem bekræfter det, spørger OneUptime AI, før den blokerer.
 
 Uanset hvad rækkerne siger, gør OneUptime AI følgende:
 
@@ -220,7 +220,7 @@ En sag holdes aldrig tilbage, og folk får besked som sædvanlig, når:
 
 Sagens tidslinje siger, hvorfor den ikke blev holdt tilbage, undtagen for en sag med den prioritet, du valgte, eller en højere, en sag, som en person har åbnet, og testangrebets sag. Et responsmåls notifikationer holdes aldrig tilbage.
 
-Indtil du sætter blokering af adresser og inddæmning af konti og værter til **Selvstændigt** under **Hvad OneUptime AI må gøre på en sag**, spørger OneUptime AI først, og en sag når frem til folk, så snart den spørger. Med **Blokér adresser** på **Selvstændigt**, bekræftet af en Sikkerhedsadministrator, kan den inddæmme en scanner, uden at nogen får besked.
+Indtil du sætter blokering af adresser og inddæmning af konti og værter til **Selvstændigt** under **Hvad OneUptime AI må gøre på en sag**, spørger OneUptime AI først, og en sag når frem til folk, så snart den spørger. Med **Blokér adresser** på **Selvstændigt**, bekræftet af en Projektejer eller Projektadministrator, kan den inddæmme en scanner, uden at nogen får besked.
 
 ### Den ugentlige e-mail
 
@@ -275,7 +275,7 @@ Tjek, at **Arbejd med sager fra start til slut** er slået til under **Produkter
 :::
 
 :::details Den spørger, før den blokerer, selvom Blokér adresser er Selvstændigt
-**Selvstændigt** for **Blokér adresser** gælder, når en Sikkerhedsadministrator har bekræftet det: rækken siger hvornår, eller at ingen har gjort det endnu. En adresse, der er beskyttet, eller en af dine egne, bliver aldrig blokeret: OneUptime AI overdrager sagen til personer. Så længe intet håndhæver din blokeringsliste, overlader den trinnet til en person.
+**Selvstændigt** for **Blokér adresser** gælder, når en Projektejer eller Projektadministrator har bekræftet det: rækken siger hvornår, eller at ingen har gjort det endnu. En adresse, der er beskyttet, eller en af dine egne, bliver aldrig blokeret: OneUptime AI overdrager sagen til personer. Så længe intet håndhæver din blokeringsliste, overlader den trinnet til en person.
 :::
 
 :::details Kortet siger, at projektet er løbet tør for AI-kreditter eller har nået sin daglige AI-grænse

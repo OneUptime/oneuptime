@@ -157,7 +157,7 @@ Under **Vad OneUptime AI får göra i ett ärende**, på **Produkter → Säkerh
 
 Inställningarna gäller medan **Arbeta med ärenden från början till slut** är påslaget, och kortet säger det medan det är avslaget. Projektägare och Projektadministratör kan ändra dem.
 
-Att ställa in **Blockera adresser**, **Begränsa konton** eller **Begränsa värdar** på **På egen hand** kräver en Säkerhetsadministratörs befogenhet, som Projektägare och Projektadministratörer också har, och OneUptime sparar vem som gjorde det och när, som för ett playbook-steg vars godkännande är avstängt. **Blockera adresser** frågar först: **Bekräfta och slå på** är en Säkerhetsadministratörs bekräftelse, och raden säger sedan när den gavs. Tills en Säkerhetsadministratör bekräftar det frågar OneUptime AI innan den blockerar.
+OneUptime sparar vem som ställde in **Blockera adresser**, **Begränsa konton** eller **Begränsa värdar** på **På egen hand** och när, som för ett playbook-steg vars godkännande är avstängt. **Blockera adresser** frågar först: Projektägaren eller Projektadministratören som ställer in den väljer **Bekräfta och slå på**, och raden säger sedan när det bekräftades. Tills någon av dem bekräftar det frågar OneUptime AI innan den blockerar.
 
 Oavsett vad raderna säger gör OneUptime AI följande:
 
@@ -220,7 +220,7 @@ Ett ärende hålls aldrig inne, och personer larmas som vanligt, när:
 
 Ärendets tidslinje säger varför det inte hölls inne, utom för ett ärende med den prioritet du valde eller en högre, ett ärende som en person öppnade och testattackens ärende. Aviseringar om ett svarsmål hålls aldrig inne.
 
-Tills du ställer in blockering av adresser och begränsning av konton och värdar på **På egen hand** under **Vad OneUptime AI får göra i ett ärende** frågar OneUptime AI först, och ett ärende når personer så fort den frågar. Med **Blockera adresser** på **På egen hand**, bekräftat av en Säkerhetsadministratör, kan den begränsa en skanner utan att någon larmas.
+Tills du ställer in blockering av adresser och begränsning av konton och värdar på **På egen hand** under **Vad OneUptime AI får göra i ett ärende** frågar OneUptime AI först, och ett ärende når personer så fort den frågar. Med **Blockera adresser** på **På egen hand**, bekräftat av en Projektägare eller Projektadministratör, kan den begränsa en skanner utan att någon larmas.
 
 ### Det veckovisa e-postmeddelandet
 
@@ -275,7 +275,7 @@ Kontrollera att **Arbeta med ärenden från början till slut** är påslaget un
 :::
 
 :::details Den frågar innan den blockerar, trots att Blockera adresser är På egen hand
-**På egen hand** för **Blockera adresser** gäller först när en Säkerhetsadministratör har bekräftat det: raden säger när, eller att ingen har gjort det ännu. En adress som är skyddad, eller en av dina egna, blockeras aldrig: OneUptime AI lämnar över ärendet till personer. Så länge inget tillämpar din blocklista lämnar den steget åt en person.
+**På egen hand** för **Blockera adresser** gäller först när en Projektägare eller Projektadministratör har bekräftat det: raden säger när, eller att ingen har gjort det ännu. En adress som är skyddad, eller en av dina egna, blockeras aldrig: OneUptime AI lämnar över ärendet till personer. Så länge inget tillämpar din blocklista lämnar den steget åt en person.
 :::
 
 :::details Kortet säger att projektet har slut på AI-krediter, eller har nått sin dagliga AI-gräns
