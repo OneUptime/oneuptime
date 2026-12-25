@@ -318,6 +318,180 @@ async fn prepare_rule_round_fails_closed_when_cluster_hold_check_errors(
     Ok(())
 }
 
+/// A rule of commands on Runners, and the Runners they may run on.
+struct RuleOfCommands<'a> {
+    name: &'a str,
+    /// Whether it was saved before rules were simplified.
+    is_old: bool,
+    runner: Option<Uuid>,
+    command_runners: &'a [Uuid],
+    reaches: &'a [Uuid],
+}
+
+#[tokio::test]
+async fn a_rules_commands_reach_only_the_runners_it_names() -> Result<(), Box<dyn std::error::Error>>
+{
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = Uuid::new_v4();
+    let incident_id = Uuid::new_v4();
+    let state_id = Uuid::new_v4();
+    let severity_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", version, name, slug, "enableAi") VALUES ($1, 1, 'Shop', 'shop', TRUE)"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(r#"INSERT INTO "IncidentState" ("_id", version, "projectId", name, slug, color, "order", "isCreatedState", "isArchived") VALUES ($1, 1, $2, 'Open', 'open', '#dc2626', 1, TRUE, FALSE)"#)
+        .bind(state_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    sqlx::query(r#"INSERT INTO "IncidentSeverity" ("_id", version, "projectId", name, slug, color, "order", "isArchived") VALUES ($1, 1, $2, 'SEV1', 'sev1', '#dc2626', 1, FALSE)"#)
+        .bind(severity_id)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    sqlx::query(r#"INSERT INTO "Incident" ("_id", version, "projectId", title, slug, "currentIncidentStateId", "incidentSeverityId", "declaredAt") VALUES ($1, 1, $2, 'Checkout is down', 'checkout-is-down', $3, $4, NOW())"#)
+        .bind(incident_id)
+        .bind(project_id)
+        .bind(state_id)
+        .bind(severity_id)
+        .execute(&pool)
+        .await?;
+
+    let [picked, command_runner, another, closed] = std::array::from_fn(|_| Uuid::new_v4());
+    let runners = [
+        (picked, "picked", true),
+        (command_runner, "command-runner", true),
+        (another, "another", true),
+        (closed, "closed", false),
+    ];
+    for (id, name, takes_ai_commands) in runners {
+        sqlx::query(
+            r#"INSERT INTO "Runner" ("_id", version, "projectId", name, slug, key, "connectionStatus", "lastAlive", "canRunAiCommands")
+               VALUES ($1, 1, $2, $3, $3, $3, 'connected', NOW(), $4)"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(name)
+        .bind(takes_ai_commands)
+        .execute(&pool)
+        .await?;
+    }
+
+    let (services, remediation) = test_services(&pool);
+    let gates = get_project_gates(&pool, project_id).await?;
+    for rule in [
+        RuleOfCommands {
+            name: "an old rule that names no Runner",
+            is_old: true,
+            runner: None,
+            command_runners: &[],
+            reaches: &[],
+        },
+        RuleOfCommands {
+            name: "an old rule with Command Runners",
+            is_old: true,
+            runner: Some(picked),
+            command_runners: &[command_runner, closed],
+            reaches: &[picked, command_runner],
+        },
+        RuleOfCommands {
+            name: "a rule with Command Runners left over",
+            is_old: false,
+            runner: Some(picked),
+            command_runners: &[command_runner],
+            reaches: &[picked],
+        },
+        RuleOfCommands {
+            name: "a rule whose Runner takes no AI commands",
+            is_old: false,
+            runner: Some(closed),
+            command_runners: &[],
+            reaches: &[],
+        },
+    ] {
+        let rule_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "AutoRemediationRule" ("_id", version, "projectId", name, "triggerEntityType", "isEnabled", fixes, "remediationAction", "aiComposesCommands", "executionMode", "runnerId", "commandAllowlist")
+               VALUES ($1, 1, $2, $3, 'Incident', TRUE, TRUE, 'OneUptimeAI', $4, 'FullAuto', $5, '["systemctl restart *"]'::jsonb)"#,
+        )
+        .bind(rule_id)
+        .bind(project_id)
+        .bind(rule.name)
+        .bind(rule.is_old)
+        .bind(rule.runner)
+        .execute(&pool)
+        .await?;
+        for runner in rule.command_runners {
+            sqlx::query(
+                r#"INSERT INTO "AutoRemediationRuleRunner" ("autoRemediationRuleId", "runnerId") VALUES ($1, $2)"#,
+            )
+            .bind(rule_id)
+            .bind(runner)
+            .execute(&pool)
+            .await?;
+        }
+
+        let mut fix = blank_suggestion(project_id, incident_id);
+        fix.auto_remediation_rule_id = Some(rule_id);
+        let round = prepare_rule_round(
+            &RoundPrepContext {
+                services: &services,
+                remediation: &remediation,
+                fix: &fix,
+                subject: Subject::Incident(incident_id),
+                run_id: Uuid::new_v4(),
+                snapshot_full_auto: true,
+                round_ref: RoundReference {
+                    suggestion_id: fix.id,
+                    created_at: Utc::now(),
+                },
+                gates: &gates,
+            },
+            rule_id,
+        )
+        .await?;
+        let PreparedRound::Ready(round) = round else {
+            return Err(format!("{}: no round", rule.name).into());
+        };
+
+        let listed = round.toolkit.list_targets().await;
+        assert!(listed.success, "{}: {}", rule.name, listed.text);
+        for (id, runner, _) in runners {
+            let is_reached = rule.reaches.contains(&id);
+            assert_eq!(
+                listed.text.contains(&id.to_string()),
+                is_reached,
+                "{}, {runner}: {}",
+                rule.name,
+                listed.text
+            );
+
+            let command = serde_json::json!({
+                "stepType": "Bash",
+                "runnerId": id.to_string(),
+                "command": "systemctl restart checkout",
+                "rationale": "The service hangs.",
+                "expectedEffect": "Checkout answers again."
+            });
+            let command = command.as_object().cloned().unwrap_or_default();
+            let refusal = round.toolkit.propose_one_command(&command).await.err();
+            let is_named = rule.runner == Some(id) || rule.command_runners.contains(&id);
+            let expected = if is_reached {
+                None
+            } else if is_named && (rule.is_old || rule.runner == Some(id)) {
+                Some("Runner not found in this project, or it does not accept AI commands. Use list_command_targets.".to_string())
+            } else {
+                Some("This rule names the Runners its commands may run on, and this runnerId is not one of them. Use list_command_targets.".to_string())
+            };
+            assert_eq!(refusal, expected, "{}, {runner}", rule.name);
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn personas_questions_and_feed_descriptions_cover_all_variants() {
     assert!(cluster_persona(ToolkitMode::Suggest, true).contains("roll_back_change"));
@@ -705,6 +879,16 @@ async fn prepare_cluster_resource_rule_rounds_and_early_exits_live_pg(
     assert!(
         matches!(r_ai, PreparedRound::Ready(ref rr) if rr.mode == ToolkitMode::Suggest && rr.brief.contains("no command allowlist"))
     );
+    let r_leg = prepare_rule_round(&prep_ctx, rule_legacy).await?;
+    assert!(
+        matches!(r_leg, PreparedRound::Ready(ref rr) if rr.mode == ToolkitMode::Suggest && rr.brief.contains("no command allowlist"))
+    );
+    sqlx::query(
+        r#"UPDATE "AutoRemediationRule" SET "commandAllowlist" = '["systemctl restart *"]'::jsonb WHERE "_id" = $1"#,
+    )
+    .bind(rule_legacy)
+    .execute(&pool)
+    .await?;
     let r_leg = prepare_rule_round(&prep_ctx, rule_legacy).await?;
     assert!(matches!(r_leg, PreparedRound::Ready(ref rr) if rr.mode == ToolkitMode::FullAuto));
 

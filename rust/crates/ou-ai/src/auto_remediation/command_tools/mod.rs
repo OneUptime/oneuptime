@@ -142,8 +142,9 @@ pub struct CommandToolkitConfig {
     pub mode: ToolkitMode,
     /// Whether Bash commands on Runners are allowed in this round.
     pub allow_bash: bool,
-    /// When `Some`, restricts Bash commands to these Runner `_id`s.
-    pub allowed_runner_ids: Option<HashSet<Uuid>>,
+    /// The Runners the rule names, the only ones its Bash commands may run on. None named is no
+    /// Runner at all, never any Runner.
+    pub allowed_runner_ids: HashSet<Uuid>,
     /// Bash allowlist patterns from the rule (for `FullAuto` Bash).
     pub bash_allowlist: Vec<String>,
     /// Eligible Kubernetes clusters.
@@ -429,28 +430,28 @@ impl RemediationCommandToolkit {
         }
     }
 
+    /// The Runners the rule names that are connected and take OneUptime AI's commands.
     pub(super) async fn load_connected_runners(&self) -> Result<Vec<(Uuid, String)>, sqlx::Error> {
+        let named: Vec<Uuid> = self.config.allowed_runner_ids.iter().copied().collect();
         let rows = sqlx::query(
             r#"SELECT "_id", "name"
                  FROM "Runner"
                 WHERE "projectId" = $1
+                  AND "_id" = ANY($2)
                   AND "deletedAt" IS NULL
                   AND "connectionStatus" = 'connected'
+                  AND "canRunAiCommands" = TRUE
                   AND lower(COALESCE("name", '')) NOT LIKE 'kubernetes-agent/%'
                 ORDER BY "name" ASC"#,
         )
         .bind(self.config.suggestion.project_id)
+        .bind(&named)
         .fetch_all(&self.config.pool)
         .await?;
 
         let mut out = Vec::new();
         for row in rows {
             let id: Uuid = row.try_get("_id")?;
-            if let Some(allowed) = &self.config.allowed_runner_ids {
-                if !allowed.contains(&id) {
-                    continue;
-                }
-            }
             let name: Option<String> = row.try_get("name")?;
             out.push((
                 id,
