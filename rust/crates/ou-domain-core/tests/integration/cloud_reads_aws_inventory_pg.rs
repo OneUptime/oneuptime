@@ -749,5 +749,17 @@ async fn a_resource_gone_from_a_type_listed_in_full_in_its_region_is_archived() 
     );
     // Functions were refused: not listed in full, so none would be taken for gone.
     assert_eq!(pulled.summary["archivedResources"], 1, "{}", pulled.summary);
+
+    // Somebody restores it, to look something up: the next listing leaves it there.
+    sqlx::query(
+        r#"UPDATE "CloudResource" SET "isArchived" = FALSE WHERE "providerResourceId" = $1"#,
+    )
+    .bind(&instance_arn)
+    .execute(&w.pool)
+    .await?;
+    let pulled = w.read(now + Duration::minutes(62)).await?;
+    assert_eq!(pulled.summary["archivedResources"], 0, "{}", pulled.summary);
+    let (.., archived) = w.kept(&instance_arn).await?;
+    assert!(!archived);
     Ok(())
 }
