@@ -70,7 +70,7 @@ pub struct CloudResourceMetricsContext {
     pub provider_resource_id: Option<String>,
     pub telemetry_attributes: Option<Value>,
     pub connection_id: Option<String>,
-    pub read_interval_in_minutes: u32,
+    pub read_interval_in_minutes: i64,
     pub added_metrics: Vec<CloudAddedMetric>,
     pub sibling_resources: Vec<CloudResourceSibling>,
 }

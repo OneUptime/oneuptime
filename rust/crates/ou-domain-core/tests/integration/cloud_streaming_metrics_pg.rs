@@ -138,7 +138,8 @@ async fn group_d_cloud_streaming_rotation_azure_state_label_rbac_and_added_metri
             aws_conn,
             "AWS Prod",
             "aws",
-            Some(json!({ "pollIntervalInMinutes": 5 })),
+            // As the Dashboard's form saves it.
+            Some(json!({ "readIntervalInMinutes": "30" })),
         ),
         (
             gcp_conn,
@@ -450,7 +451,7 @@ async fn group_d_cloud_streaming_rotation_azure_state_label_rbac_and_added_metri
     );
     assert_eq!(vis_pub["canEdit"], false);
     assert_eq!(vis_pub["resourcesOfType"], 2);
-    assert_eq!(vis_pub["readIntervalInMinutes"], 5);
+    assert_eq!(vis_pub["readIntervalInMinutes"], 30);
 
     // Label-scoped reader CANNOT see cr_restricted (different label)!
     let (st, _, blocked_pub) = send_json(

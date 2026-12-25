@@ -63,6 +63,7 @@ pub(super) use ou_cache::ValkeyCacheBackend;
 pub(super) use ou_config::EnvSource;
 pub(super) use ou_db_ch::ClickHouseClient;
 pub(super) use ou_jobs::{EnqueueJob, PgJobQueue};
+pub(super) use ou_model_hooks::js;
 pub(super) use ou_runtime::app_metrics::access::CONNECTION_READ_DUE_UNCLAIMED;
 pub(super) use ou_telemetry::aws_stream_stack::{aws_stream_coverage, AwsStreamCoverage};
 pub(super) use ou_telemetry::cloud_connection_service::ensure_cloud_connection_service;
@@ -110,21 +111,20 @@ pub const EVENT_HUBS_READ_DUE_JOB: &str = "CloudStream:ReadDueEventHubs";
 /// Catalog job name for reading a single Azure Event Hubs streaming connection.
 pub const EVENT_HUBS_READ_ONE_JOB: &str = "CloudStream:ReadEventHubs";
 
-/// Computes a connection's configured polling interval in minutes (falling back to the
-/// provider default matching Node's `CloudConnectionScheduler` / `NetworkControllerReadRunner`
-/// / `DeviceManagementReadRunner`).
+/// How many minutes lie between two reads of a connection: what it says, which the Dashboard
+/// saves as text for a cloud (`getCloudConnectionReadIntervalInMinutes`), or else its provider's
+/// default.
 pub fn configured_read_interval_minutes(
     provider: &str,
     config: Option<&Value>,
     default_min: i64,
 ) -> i64 {
-    let from_cfg = config
-        .and_then(|c| c.get("readIntervalInMinutes"))
-        .and_then(Value::as_i64);
-    if let Some(iv) = from_cfg {
-        if VALID_INTERVALS_MINUTES.contains(&iv) {
-            return iv;
-        }
+    let said = config
+        .and_then(|config| config.get("readIntervalInMinutes"))
+        .map(js::to_number);
+    let mut offered = VALID_INTERVALS_MINUTES.iter().copied();
+    if let Some(minutes) = offered.find(|minutes| said == Some(*minutes as f64)) {
+        return minutes;
     }
     match normalize_cloud_provider(provider) {
         Some("aws") => 10,
