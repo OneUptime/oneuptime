@@ -1621,6 +1621,7 @@ fn trap_receiver_sync_problem(error: &ProbeClientError) -> String {
 
 #[cfg(test)]
 mod tests {
+    mod first_checks;
     mod own_faults;
 
     use super::*;
