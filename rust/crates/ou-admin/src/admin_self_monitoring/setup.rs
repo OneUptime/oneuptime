@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use chrono::Utc;
 use ou_cache::{DistributedLock, LockLease, ValkeyCacheBackend};
 use ou_crypto::{encrypt, legacy_hash_bare};
+use ou_model_hooks::dashboard::template_view_config;
 use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row as _};
 use uuid::Uuid;
@@ -21,6 +22,8 @@ pub const SELF_MONITORING_PROJECT_NAME: &str = "OneUptime (this instance)";
 pub const SELF_MONITORING_INGESTION_KEY_NAME: &str = "OneUptime (this instance)";
 /// Dashboard name created for self-monitoring (`SELF_MONITORING_DASHBOARD_NAME`).
 pub const SELF_MONITORING_DASHBOARD_NAME: &str = "OneUptime";
+/// The template it is made from (`DashboardTemplateType.OneUptime`).
+const SELF_MONITORING_DASHBOARD_TEMPLATE: &str = "OneUptime";
 /// Refusal message when enabling self-monitoring on OneUptime Cloud (`SELF_MONITORING_ON_CLOUD_MESSAGE`).
 pub const SELF_MONITORING_ON_CLOUD_MESSAGE: &str =
     "Monitor This OneUptime is for a self-hosted OneUptime: OneUptime Cloud is watched by its own team.";
@@ -526,101 +529,6 @@ async fn create_ingestion_key(
     Ok(key_id)
 }
 
-/// Builds the OneUptime self-monitoring dashboard configuration
-/// (`DashboardTemplates.ts::createOneUptimeDashboardConfig`).
-fn build_oneuptime_dashboard_view_config() -> Value {
-    let text_tile = |text: &str, top: u32| {
-        json!({
-            "componentType": "Text",
-            "componentId": Uuid::new_v4().to_string(),
-            "topInDashboardUnits": top,
-            "leftInDashboardUnits": 0,
-            "widthInDashboardUnits": 12,
-            "heightInDashboardUnits": 1,
-            "minHeightInDashboardUnits": 1,
-            "minWidthInDashboardUnits": 1,
-            "arguments": { "text": text, "isBold": true },
-        })
-    };
-    let value_tile = |title: &str, left: u32, metric: &str, agg: &str, attrs: Value| {
-        json!({
-            "componentType": "Value",
-            "componentId": Uuid::new_v4().to_string(),
-            "topInDashboardUnits": 1,
-            "leftInDashboardUnits": left,
-            "widthInDashboardUnits": 3,
-            "heightInDashboardUnits": 2,
-            "minHeightInDashboardUnits": 1,
-            "minWidthInDashboardUnits": 2,
-            "arguments": {
-                "title": title,
-                "metricQueryConfig": {
-                    "metricAliasData": { "metricVariable": "a", "title": title },
-                    "metricQueryData": {
-                        "filterData": {
-                            "metricName": metric,
-                            "aggegationType": agg,
-                            "attributes": attrs,
-                        }
-                    }
-                }
-            },
-        })
-    };
-    let chart_tile = |title: &str,
-                      chart_type: &str,
-                      top: u32,
-                      left: u32,
-                      metric: &str,
-                      agg: &str,
-                      group_by: &[&str]| {
-        json!({
-            "componentType": "Chart",
-            "componentId": Uuid::new_v4().to_string(),
-            "topInDashboardUnits": top,
-            "leftInDashboardUnits": left,
-            "widthInDashboardUnits": 6,
-            "heightInDashboardUnits": 3,
-            "minHeightInDashboardUnits": 2,
-            "minWidthInDashboardUnits": 3,
-            "arguments": {
-                "chartTitle": title,
-                "chartType": chart_type,
-                "metricQueryConfig": {
-                    "metricAliasData": { "metricVariable": "a", "title": title },
-                    "metricQueryData": {
-                        "filterData": {
-                            "metricName": metric,
-                            "aggegationType": agg,
-                            "attributes": {},
-                        },
-                        "groupByAttributeKeys": group_by,
-                    }
-                }
-            },
-        })
-    };
-
-    json!({
-        "_type": "DashboardViewConfig",
-        "components": [
-            text_tile("OneUptime Dashboard", 0),
-            value_tile("Requests", 0, "http_server_request_count_total", "Sum", json!({})),
-            value_tile("Server Errors", 3, "http_server_request_count_total", "Sum", json!({ "status_class": "5xx" })),
-            value_tile("Jobs Waiting", 6, "queue_size", "Max", json!({ "state": "waiting" })),
-            value_tile("Event Loop Lag (p99)", 9, "process_runtime_nodejs_eventloop_lag", "Max", json!({ "quantile": "p99" })),
-            text_tile("Requests", 3),
-            chart_tile("Requests by Route", "Bar", 4, 0, "http_server_request_count_total", "Sum", &["http.route"]),
-            chart_tile("Request Duration (p95) by Route", "Line", 4, 6, "http_server_request_duration_seconds", "P95", &["http.route"]),
-            text_tile("Queues and Jobs", 7),
-            chart_tile("Queue Size (Waiting)", "Line", 8, 0, "queue_size", "Max", &["messaging_destination_name"]),
-            chart_tile("Worker Job Failures", "Bar", 8, 6, "worker_job_count_total", "Sum", &["messaging_destination_name", "messaging_operation_name"]),
-        ],
-        "heightInDashboardUnits": 12,
-        "refreshInterval": "5m",
-    })
-}
-
 async fn create_dashboard(pool: &PgPool, project_id: Uuid, user_id: Option<Uuid>) -> Option<Uuid> {
     let existing: Option<Uuid> = sqlx::query_scalar(
         r#"
@@ -642,7 +550,7 @@ async fn create_dashboard(pool: &PgPool, project_id: Uuid, user_id: Option<Uuid>
     }
 
     let dashboard_id = Uuid::new_v4();
-    let config = build_oneuptime_dashboard_view_config();
+    let config = template_view_config(SELF_MONITORING_DASHBOARD_TEMPLATE)?;
     match sqlx::query(
         r#"
         INSERT INTO "Dashboard" (
