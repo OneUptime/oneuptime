@@ -36,6 +36,7 @@ mod probe_telemetry_switched_off;
 mod probe_work_claims_on_postgres;
 mod product_analytics;
 mod production_stores;
+mod prometheus_remote_write;
 mod pushed_connection_alerts;
 mod replay_and_sourcemaps;
 mod replay_counters;

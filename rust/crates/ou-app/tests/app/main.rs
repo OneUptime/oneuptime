@@ -46,6 +46,7 @@ mod realtime;
 mod record_actors_repaired;
 mod remediation_jobs;
 mod role_wiring;
+mod scraped_histograms;
 mod security_events;
 mod silent_database;
 mod snmp_traps;
