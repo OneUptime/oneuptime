@@ -8,12 +8,12 @@
 //! others: its title says how many they are, and its description names them. When nothing the
 //! monitor watches sends data any more, one record stands for all of them.
 
-use super::series_pass::SeriesToOpen;
+use super::series_pass::{fingerprint_of_a_series, SeriesToOpen};
 use super::*;
 use ou_config::js;
 use ou_markdown::escape::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_markdown::series_labels::{
-    display_labels, format_inline_labels, label_priority, DisplaySeriesLabel,
+    build_inline_summary, display_labels_in_context, format_inline_labels,
 };
 
 /// How many records each template of a criteria opens for series in one evaluation.
@@ -264,26 +264,7 @@ fn cut_to(title: &str, room: usize) -> String {
 /// most telling first (`SeriesLabelDisplay.buildInlineSummary` with a context). Empty for one
 /// that has neither.
 fn name_of(series: &SeriesToOpen<'_>) -> String {
-    let known = display_labels(series.context);
-    let is_known = |label: &DisplaySeriesLabel| {
-        known
-            .iter()
-            .any(|known| known.name == label.name && known.value == label.value)
-    };
-    let mut labels = known.clone();
-    for mut label in display_labels(series.labels) {
-        if is_known(&label) {
-            continue;
-        }
-        // A device's id beside its name: two different values under one word would not be told
-        // apart.
-        if known.iter().any(|known| known.name == label.name) {
-            label.name.push_str(" ID");
-        }
-        labels.push(label);
-    }
-    labels.sort_by_key(|label| label_priority(&label.key));
-    format_inline_labels(&labels)
+    format_inline_labels(&display_labels_in_context(series.labels, series.context))
 }
 
 /// Text from outside, as it reads in Markdown.
@@ -291,17 +272,32 @@ fn as_text(text: &str) -> MarkdownText {
     FeedMarkdown::template(&["", ""], &[MarkdownArg::Text(text)])
 }
 
-/// Why the record that stood for `series` series is resolved
-/// (`PerSeriesResolutionRootCause`): none of them meets the criteria that opened it any more.
-pub(super) fn resolved_root_cause(series: usize, criteria_name: Option<&str>) -> String {
+/// Why a record is resolved whose series, or none of the many it stood for, meets the criteria that
+/// opened it any more (`PerSeriesResolutionRootCause`). It names the one that recovered: others of
+/// its monitor may still be breaching.
+pub(super) fn resolved_root_cause(record: &OpenRecord, criteria_name: Option<&str>) -> String {
+    let quoted = |before: &str, text: &str| {
+        FeedMarkdown::template(&[before, "\""], &[MarkdownArg::Text(text)]).into_string()
+    };
     let criteria = criteria_name.map_or_else(
         || "the criteria that raised it".to_string(),
-        |name| {
-            let named = &[MarkdownArg::Text(name)];
-            FeedMarkdown::template(&["criteria \"", "\""], named).into_string()
-        },
+        |name| quoted("criteria \"", name),
     );
-    format!("None of the {series} series it stood for satisfies {criteria} any more.")
+    let stood_for = record.rolled_up_fingerprints.len();
+    if stood_for > 0 {
+        return format!(
+            "None of the {stood_for} series it stood for satisfies {criteria} any more."
+        );
+    }
+    let name = build_inline_summary(record.series_labels.as_ref());
+    let series = if fingerprint_of_a_series(record.series_fingerprint.as_deref()).is_none() {
+        "The monitor".to_string()
+    } else if name.is_empty() {
+        "This series".to_string()
+    } else {
+        quoted("Series \"", &name)
+    };
+    format!("{series} no longer satisfies {criteria}.")
 }
 
 /// The name of a series in Markdown, its fingerprint when it has none.
@@ -323,6 +319,10 @@ mod tests {
     /// What Node's `MonitorSeriesRollup` and `PerSeriesResolutionRootCause` write of the same
     /// series and templates.
     const NODE_ROLLUPS: &str = include_str!("../../tests/fixtures/node_series_rollups.json");
+
+    /// What Node writes of one series: here, why its record is resolved.
+    const NODE_SERIES_WORDS: &str =
+        include_str!("../../../ou-monitor-text/tests/fixtures/node_series_words.json");
 
     struct Series {
         fingerprint: String,
@@ -423,8 +423,37 @@ mod tests {
             let root_cause = rollup.root_cause(of_the_evaluation);
             assert_eq!(root_cause, node("rootCause"), "why {of_case} opened");
             let name = names[0].map(js_trim).filter(|name| !name.is_empty());
-            let resolved = resolved_root_cause(series.len(), name);
+            let record = OpenRecord {
+                rolled_up_fingerprints: vec!["fp".to_string(); series.len()],
+                ..open_record(Some("series-rollup:1"), None)
+            };
+            let resolved = resolved_root_cause(&record, name);
             assert_eq!(resolved, node("resolved"), "why {of_case} is resolved");
+        }
+        Ok(())
+    }
+
+    fn open_record(fingerprint: Option<&str>, labels: Option<&Value>) -> OpenRecord {
+        OpenRecord {
+            id: Uuid::nil(),
+            created_criteria_id: None,
+            created_template_id: None,
+            series_fingerprint: fingerprint.map(str::to_string),
+            series_labels: labels.and_then(Value::as_object).cloned(),
+            rolled_up_fingerprints: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_resolved_record_says_which_series_recovered_as_node_says_it() -> Result<(), Box<dyn Error>>
+    {
+        let cases: Value = serde_json::from_str(NODE_SERIES_WORDS)?;
+        let cases = items(cases.get("resolved"));
+        assert_eq!(cases.len(), 8);
+        for case in cases {
+            let record = open_record(case["fingerprint"].as_str(), case.get("labels"));
+            let resolved = resolved_root_cause(&record, case["criteriaName"].as_str());
+            assert_eq!(Some(resolved.as_str()), case["node"].as_str(), "{case}");
         }
         Ok(())
     }

@@ -446,7 +446,9 @@ async fn the_created_alert_email_names_the_breaching_series_for_its_monitor() ->
     let monitor = insert_named(&pool, "Monitor", project_id, "Pod restarts").await?;
     let host = insert_named(&pool, "Host", project_id, "web-01").await?;
 
-    let alert_id = insert_row(&pool, "Alert", project_id, "title", "Pod restarting").await?;
+    // As its monitor's criteria opens it: the title ends with the pod it is about.
+    let title = "Pod restarting - Pod: checkout-7d9f";
+    let alert_id = insert_row(&pool, "Alert", project_id, "title", title).await?;
     sqlx::query(
         r#"UPDATE "Alert" SET "alertNumber" = 3, "monitorId" = $2,
                "seriesLabels" = $3, "isOwnerNotifiedOfAlertCreation" = FALSE, "createdAt" = $4
@@ -466,6 +468,7 @@ async fn the_created_alert_email_names_the_breaching_series_for_its_monitor() ->
 
     let sent = mail.take_sent();
     let email = email_to(&sent, "ana@acme.test")?;
+    assert!(email.subject.ends_with(title), "{}", email.subject);
     assert!(
         email.html.contains("Pod: checkout-7d9f, web-01"),
         "the series' labels stand in for the monitor, then the host"

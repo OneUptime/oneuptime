@@ -69,7 +69,8 @@ async fn one_silent_device_of_a_large_fleet_is_told_by_its_name(
             .bind(&dead)
             .fetch_all(&project.pool)
             .await?;
-    assert_eq!(titles, ["Store 42, an iPad13,4"]);
+    // The install, by which the devices are told apart, is what the template does not name.
+    assert_eq!(titles, ["Store 42, an iPad13,4 - Install: install-42"]);
     // The number of spans is that of all devices, not of the ones that are listed.
     let log = project.log_of_check(monitor, now).await?;
     assert_eq!(log["spanCount"], 129 * 2);

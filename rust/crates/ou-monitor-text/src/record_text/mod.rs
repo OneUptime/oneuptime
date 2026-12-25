@@ -7,10 +7,13 @@
 //! neutralized with `FeedMarkdown.reportedValue`
 //! ([`neutralize_reported_value`]), and titles kept to 500 UTF-16 units.
 
+mod first_commands;
+mod series_words;
 mod storage_map;
 #[cfg(test)]
 mod tests;
 
+pub use series_words::SeriesWords;
 pub use storage_map::*;
 
 use crate::json::{js_number_text, parse_int};
@@ -32,10 +35,9 @@ pub const MAX_EMAIL_VALUE_LENGTH_IN_TITLE: usize = 150;
 
 /// The storage map's values Node writes into Markdown as they are
 /// (`MarkdownTemplateStorageMapKeys`).
-pub(super) const MARKDOWN_KEYS: [&str; 4] = [
+pub(super) const MARKDOWN_KEYS: [&str; 3] = [
     "seriesResourceBlock",
     "seriesDebugCommands",
-    "seriesResourceDebugCommands",
     "monitorDescription",
 ];
 
