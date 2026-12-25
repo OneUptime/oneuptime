@@ -24,6 +24,7 @@ mod keys_on_postgres;
 mod monitor_edge;
 mod monitors_judge_what_is_sent;
 mod mqtt_refusals_counted;
+mod mqtt_sessions;
 mod network_device_work_on_postgres;
 mod node_refusals;
 mod otlp_service;
