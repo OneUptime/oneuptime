@@ -1,6 +1,7 @@
 //! Record creation pipeline, create permission checks, and private-parent guards.
 
 use super::*;
+use crate::archived_picks;
 use crate::creator_owner::is_owned_by_creator_first;
 use crate::file_references;
 use crate::heap_future::boxed;
@@ -282,6 +283,8 @@ impl PgService {
         let server_only_sent = server_only_columns_sent(table, &rbac_res.data, &props);
         let hooks = hooks.filter(|_| !props.ignore_hooks);
         let mut data = rbac_res.data;
+        // Read off what the caller sent, before anything is added to it.
+        let picks = archived_picks::picks_of(table, &data, &props);
         // Node's ServerSetColumns: what OneUptime writes on the caller's create, once the
         // caller's own columns are checked - a column of the table only.
         for (column, value) in server_set_columns {
@@ -317,6 +320,7 @@ impl PgService {
                 .await?;
         // Node's checkNamedLists: the records it names are ones its creator may read.
         let named = boxed(|| self.check_records_named_by_create(table, &create_by, None)).await?;
+        boxed(|| self.refuse_archived_picks_of_create(table, &picks, &create_by)).await?;
         // Node's ProjectReferencesService.onBeforeCreate, which each of its services runs
         // before its own: the records the create names are its project's.
         if !create_by.props.ignore_hooks {
