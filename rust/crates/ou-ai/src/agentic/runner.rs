@@ -141,6 +141,15 @@ pub trait CancellationProbe: Send + Sync + std::fmt::Debug {
     async fn is_cancelled(&self) -> Result<bool, String>;
 }
 
+/// What a running step's model should know that nobody knew when the step began (Node's
+/// `getNewContext`).
+#[async_trait]
+pub trait NewContextSource: Send + Sync + std::fmt::Debug {
+    /// What is new since it was last asked, once: it is asked before each call of the model that
+    /// does not merely finish an answer. None when nothing is.
+    async fn new_context(&self) -> Option<String>;
+}
+
 /// What becomes of one call of a step's action - a tool that changes the project - before it
 /// runs (Node's `ChatAgentRunner` mutation gate).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -393,6 +402,8 @@ pub struct AgenticStepRunRequest {
     pub is_cancelled: Option<Arc<dyn CancellationProbe>>,
     /// What a cancelled run says (default "Execution was cancelled.").
     pub cancelled_message: Option<String>,
+    /// What the model is told while the step runs.
+    pub new_context: Option<Arc<dyn NewContextSource>>,
     /// Redact secrets/PII from tool outputs before feeding back to LLM (default `true`).
     pub redact_tool_outputs: bool,
     /// Redact credentials from the final answer, keeping emails and addresses (default `true`).
@@ -445,6 +456,7 @@ impl AgenticStepRunRequest {
             limits_settings_url: None,
             is_cancelled: None,
             cancelled_message: None,
+            new_context: None,
             redact_tool_outputs: true,
             redact_output_secrets: true,
             step_kind_label: None,
@@ -971,6 +983,24 @@ impl StepRun<'_> {
         self.tally.finish(result)
     }
 
+    /// Tells the model what is new: in the user message its next call ends with - the question,
+    /// or what a limit asks of it - else in one of its own after the tools' results.
+    async fn take_in_new_context(&mut self) {
+        let Some(source) = &self.request.new_context else {
+            return;
+        };
+        let Some(news) = source.new_context().await else {
+            return;
+        };
+        match self.messages.last_mut() {
+            Some(last) if last.role == MessageRole::User => {
+                last.content.push_str("\n\n");
+                last.content.push_str(&news);
+            }
+            _ => self.messages.push(LLMMessage::user(news)),
+        }
+    }
+
     /// Node's `executeLlmCall`: the call's timeout held within the deadline.
     pub(super) async fn call_model(
         &mut self,
@@ -1117,6 +1147,10 @@ impl StepRun<'_> {
                     stop_reason = Some(AIRunStopReason::TimeLimit);
                     break;
                 }
+            }
+
+            if !continuing {
+                self.take_in_new_context().await;
             }
 
             let must_answer = stop_reason.is_some() || continuing || single_step_allowance;
