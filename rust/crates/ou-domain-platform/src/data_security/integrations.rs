@@ -122,11 +122,7 @@ impl OpenedOnStore {
 
 /// The dashboard's address, as this server's jobs link to it.
 pub fn dashboard_of(deps: &ExecutorDeps) -> DashboardUrl {
-    let https = deps
-        .env
-        .get_non_empty("HTTP_PROTOCOL")
-        .is_some_and(|protocol| protocol.eq_ignore_ascii_case("https"));
-    DashboardUrl::new(https, deps.env.get("HOST").unwrap_or_default())
+    DashboardUrl::from_env(&deps.env)
 }
 
 /// `onIssuesOpened`: hands the issues that opened to the parts of OneUptime the project's
