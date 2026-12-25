@@ -687,70 +687,35 @@ impl ReplicaReads {
         }
         let mut checked = match self.timed.checkout().await {
             Ok(checked) => checked,
-            Err(error) => {
-                if is_replica_failure(&error) {
-                    self.fell_back(&error);
-                    return Ok(None);
-                }
-                return Err(error);
-            }
-        };
-        let (lag, lag_timed_out) = self
-            .timed
-            .run_on_checked(&mut checked, |conn| {
-                Box::pin(async move {
-                    sqlx::query_scalar::<_, Option<i64>>(LAG_QUERY)
-                        .fetch_one(conn)
-                        .await
-                })
-            })
-            .await;
-        if lag_timed_out {
-            if lag.as_ref().is_err_and(is_query_read_timeout) {
-                checked.close_and_drop();
-            } else {
-                checked.close_now().await;
-            }
-            if let Err(error) = lag {
+            Err(error) if is_replica_failure(&error) => {
                 self.fell_back(&error);
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
+        let lag = sqlx::query_scalar::<_, Option<i64>>(LAG_QUERY)
+            .fetch_one(checked.connection_mut())
+            .await;
+        let is_out_of_time = checked.is_given_up();
+        let is_close = matches!(lag, Ok(Some(lag_ms)) if lag_ms <= MAX_REPLICA_LAG_MS);
+        if is_out_of_time || !is_close {
+            self.timed.give_back(checked, &lag);
+            match lag {
+                Err(error) if is_out_of_time || is_replica_failure(&error) => {
+                    self.fell_back(&error);
+                }
+                Err(error) => {
+                    tracing::debug!(%error, "Could not ask the read replica how far behind it is; reading from the primary.");
+                    self.stats.count(Outcome::ReplicaBehind);
+                }
+                Ok(_) => self.stats.count(Outcome::ReplicaBehind),
             }
             return Ok(None);
         }
-        match lag {
-            Ok(Some(lag_ms)) if lag_ms <= MAX_REPLICA_LAG_MS => {}
-            Ok(_) => {
-                self.timed.checkin(checked);
-                self.stats.count(Outcome::ReplicaBehind);
-                return Ok(None);
-            }
-            Err(error) if is_replica_failure(&error) => {
-                checked.close_and_drop();
-                self.fell_back(&error);
-                return Ok(None);
-            }
-            Err(error) => {
-                checked.close_and_drop();
-                tracing::debug!(%error, "Could not ask the read replica how far behind it is; reading from the primary.");
-                self.stats.count(Outcome::ReplicaBehind);
-                return Ok(None);
-            }
-        }
         let started = Instant::now();
-        let (read, read_timed_out) = self.timed.run_on_checked(&mut checked, op).await;
+        let read = op(checked.connection_mut()).await;
         record_pg_query_result("SELECT", DbPoolRole::Replica, started.elapsed(), &read);
-        if read_timed_out {
-            if read.as_ref().is_err_and(is_query_read_timeout) {
-                checked.close_and_drop();
-            } else {
-                checked.close_now().await;
-            }
-            return self.settle(read);
-        }
-        if read.is_ok() || matches!(&read, Err(sqlx::Error::Database(_))) {
-            self.timed.checkin(checked);
-        } else {
-            checked.close_and_drop();
-        }
+        self.timed.give_back(checked, &read);
         self.settle(read)
     }
 
