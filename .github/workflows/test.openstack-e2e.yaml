@@ -124,7 +124,7 @@ jobs:
     name: a live OneUptime, sent what real deployments sent
     if: ${{ inputs.live_oneuptime }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 150
     # Tells prerun's configure.sh it is in CI, where it must not `git pull`, which fetches every
     # branch and tag and can move this checkout past the commit being tested.
     env:
@@ -132,6 +132,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/free-disk-space
+      # For the last link of the server's program, which is built here.
+      - uses: ./.github/actions/add-swap
       - uses: actions/setup-node@v4
         with:
           node-version: 26
@@ -159,7 +161,7 @@ jobs:
           bash ./Scripts/GHA/pull_compose_images.sh "Pulling the stack's images" -f docker-compose.yml
           # The test images are as new as the last test-release run to finish, and main moving
           # cancels those, so the app's can be a day older than what this is here to test. The app
-          # is what answers everything this reads, so it comes from this checkout: about 12 minutes.
+          # is what answers everything this reads, so it comes from this checkout: about an hour.
           docker build --file ./rust/Dockerfile.app --target community \
             --build-arg "GIT_SHA=$GITHUB_SHA" \
             --build-arg "APP_VERSION=$(tr -d ' \n' <VERSION)-test" \
@@ -200,13 +202,15 @@ jobs:
     name: the whole path, from a real cloud to a running OneUptime
     if: ${{ inputs.whole_path }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 240
+    timeout-minutes: 330
     # Tells prerun's configure.sh it is in CI, where it must not `git pull`.
     env:
       CI_PIPELINE_ID: ${{ github.run_number }}
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/free-disk-space
+      # For the last link of the server's program, which is built here.
+      - uses: ./.github/actions/add-swap
       - uses: actions/setup-node@v4
         with:
           node-version: 26
@@ -217,7 +221,7 @@ jobs:
       # Before DevStack, which leaves a build less memory. The test images are as new as the last
       # test-release run to finish, and the app and the probe are what is being tested.
       - name: Build the app and the probe from this branch, and pull the rest of the stack
-        timeout-minutes: 60
+        timeout-minutes: 150
         run: |
           set -euo pipefail
           export $(grep -v '^#' config.env | xargs)
@@ -384,13 +388,15 @@ jobs:
     name: status pages and project notices, on a real cloud and a running OneUptime
     if: ${{ inputs.status_pages_live }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 240
+    timeout-minutes: 330
     # Tells prerun's configure.sh it is in CI, where it must not `git pull`.
     env:
       CI_PIPELINE_ID: ${{ github.run_number }}
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/free-disk-space
+      # For the last link of the server's program, which is built here.
+      - uses: ./.github/actions/add-swap
       - uses: actions/setup-node@v4
         with:
           node-version: 26
@@ -401,7 +407,7 @@ jobs:
       # Before DevStack, which leaves a build less memory. The test images are as new as the last
       # test-release run to finish, and the app and the probe are what is being tested.
       - name: Build the app and the probe from this branch, and pull the rest of the stack
-        timeout-minutes: 60
+        timeout-minutes: 150
         run: |
           set -euo pipefail
           export $(grep -v '^#' config.env | xargs)

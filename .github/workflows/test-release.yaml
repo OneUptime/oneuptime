@@ -611,6 +611,10 @@ jobs:
       - name: Generate Dockerfile from Dockerfile.tpl
         run: npm run prerun
 
+      # The last link of the server's program needs more memory than the runner
+      # has (.github/actions/add-swap).
+      - uses: ./.github/actions/add-swap
+
       - name: Login to Docker Hub
         run: |
           echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
@@ -1021,6 +1025,10 @@ jobs:
 
       - name: Generate Dockerfile from Dockerfile.tpl
         run: npm run prerun
+
+      # The last link of the server's program needs more memory than the runner
+      # has (.github/actions/add-swap).
+      - uses: ./.github/actions/add-swap
 
       - name: Login to Docker Hub
         run: |

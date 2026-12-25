@@ -177,12 +177,7 @@ jobs:
       # memory: the runner then dies with exit 143 and no word why (runs
       # 51275327258 and 51303859815).
       - name: Add swap for the instrumented build
-        run: |
-          sudo fallocate -l 16G /swapfile-build
-          sudo chmod 600 /swapfile-build
-          sudo mkswap /swapfile-build
-          sudo swapon /swapfile-build
-          free -h
+        uses: ./.github/actions/add-swap
 
       # The datastores every install runs (docker-compose.base.yml): PostgreSQL
       # 15, and ClickHouse with its one-node "oneuptime" cluster and embedded
