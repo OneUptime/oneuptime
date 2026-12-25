@@ -272,7 +272,7 @@ fn distribution_and_percentile_queries_propagate_group_by_attribute_keys(
     let dist_plan = router.route_aggregate(
         &req,
         &MetricRoutingHints {
-            point_type: Some("Histogram".to_string()),
+            holds_distributions: true,
             ..MetricRoutingHints::default()
         },
     )?;
@@ -445,7 +445,7 @@ fn aggregate_and_rollup_entry_points_reject_sqli_and_unbounded_top_k() -> Result
         metric_router.route_aggregate(
             &bad_dist,
             &MetricRoutingHints {
-                point_type: Some("Histogram".to_string()),
+                holds_distributions: true,
                 ..MetricRoutingHints::default()
             },
         ),

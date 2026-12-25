@@ -3,15 +3,14 @@ use ou_db_ch::{
     classic_histogram_fanout_expression, compute_entity_key,
     distribution_aware_aggregation_expression, gzip_decompress_bounded,
     insert_mutable_metric_points, is_classic_histogram_bucket_name, is_clickhouse_timeout_response,
-    is_distribution_point_type, is_lightweight_delete_refusal, is_mutable_metric_name,
-    key_for_container, key_for_host, key_for_k8s_cluster, key_for_service,
-    percentile_sample_fanout_expression, replace_entity_mutable_metrics,
-    rollup_aggregation_expression, AggregateRequest, AggregationType, ChParamType,
-    ClickHouseClient, ClickHouseConfig, ClickHouseError, CountRequest, IngestBuffer, LocalDiskWal,
-    LogProjectionRouter, LogProjectionTarget, MetricRollupRouter, MetricRouteTarget,
-    MetricRoutingHints, MinuteRollupRange, MutableMetricPoint, QuerySettings, RollupWindowPlan,
-    RowDeletionKind, RowDeletionStatements, SortOrder, SpanProjectionRouter, SpanProjectionTarget,
-    Statement, WalConfig, WalRecord,
+    is_lightweight_delete_refusal, is_mutable_metric_name, key_for_container, key_for_host,
+    key_for_k8s_cluster, key_for_service, percentile_sample_fanout_expression,
+    replace_entity_mutable_metrics, rollup_aggregation_expression, AggregateRequest,
+    AggregationType, ChParamType, ClickHouseClient, ClickHouseConfig, ClickHouseError,
+    CountRequest, IngestBuffer, LocalDiskWal, LogProjectionRouter, LogProjectionTarget,
+    MetricRollupRouter, MetricRouteTarget, MetricRoutingHints, MinuteRollupRange,
+    MutableMetricPoint, QuerySettings, RollupWindowPlan, RowDeletionKind, RowDeletionStatements,
+    SortOrder, SpanProjectionRouter, SpanProjectionTarget, Statement, WalConfig, WalRecord,
 };
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
@@ -119,12 +118,6 @@ fn entity_keys_minute_rollup_range_and_distribution_expressions(
     }
 
     // Distribution helpers
-    assert!(is_distribution_point_type(Some("Histogram")));
-    assert!(is_distribution_point_type(Some("ExponentialHistogram")));
-    assert!(is_distribution_point_type(Some("Summary")));
-    assert!(!is_distribution_point_type(Some("Gauge")));
-    assert!(!is_distribution_point_type(None));
-
     assert!(is_classic_histogram_bucket_name(
         "http_request_duration_seconds_bucket"
     ));
@@ -452,7 +445,7 @@ fn metric_rollup_router_all_targets_and_fallbacks() -> Result<(), Box<dyn std::e
             skip: 0,
         },
         &MetricRoutingHints {
-            point_type: Some("Histogram".into()),
+            holds_distributions: true,
             ..MetricRoutingHints::default()
         },
     )?;
@@ -493,7 +486,7 @@ fn metric_rollup_router_all_targets_and_fallbacks() -> Result<(), Box<dyn std::e
             skip: 0,
         },
         &MetricRoutingHints {
-            point_type: Some("Histogram".into()),
+            holds_distributions: true,
             ..MetricRoutingHints::default()
         },
     )?;
@@ -1253,7 +1246,7 @@ fn rollup_deep_routing_and_edge_cases() -> Result<(), Box<dyn std::error::Error>
             skip: 0,
         },
         &MetricRoutingHints {
-            point_type: Some("Summary".into()),
+            holds_distributions: true,
             ..MetricRoutingHints::default()
         },
     )?;
@@ -1284,7 +1277,7 @@ fn rollup_deep_routing_and_edge_cases() -> Result<(), Box<dyn std::error::Error>
             skip: 0,
         },
         &MetricRoutingHints {
-            point_type: Some("ExponentialHistogram".into()),
+            holds_distributions: true,
             ..MetricRoutingHints::default()
         },
     )?;
@@ -1792,7 +1785,7 @@ fn every_route_of_the_rollup_routers_is_taken() -> Result<(), Box<dyn std::error
     // Distributions, by bucket and name and in one bucket, and their
     // percentiles, grouped by their own time too.
     let histogram = MetricRoutingHints {
-        point_type: Some("Histogram".to_string()),
+        holds_distributions: true,
         ..MetricRoutingHints::default()
     };
     for (aggregation_type, interval, group_by) in [
