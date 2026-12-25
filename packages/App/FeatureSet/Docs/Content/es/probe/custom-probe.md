@@ -638,6 +638,8 @@ Dentro de un contenedor, un puerto solo es accesible desde otras máquinas con l
 
 El receptor de syslog reenvía como máximo `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` mensajes por minuto, `600` de forma predeterminada. Pasado ese límite sigue reenviando los mensajes que lee como eventos de red, hasta otros tantos, descarta el resto y registra cuántos descartó.
 
+Mientras no se pueda llegar a OneUptime, también cuando la sonda arranca antes que OneUptime, la sonda guarda los traps SNMP, los mensajes de syslog y los registros de flujo que le llegan, y los envía en cuanto OneUptime responde, los más antiguos primero. Guarda hasta 2.000 traps, 5.000 mensajes y 15.000 registros de flujo, menos si son grandes; pasado ese límite descarta los más antiguos y registra cuántos. Solo están en la memoria de la sonda, así que se pierden al reiniciarla.
+
 `PROBE_NAME` y `PROBE_DESCRIPTION` solo los leen las sondas que se registran a sí mismas con `REGISTER_PROBE_KEY`, como las sondas que una instalación autoalojada ejecuta para todos los proyectos. Una sonda personalizada toma su nombre y su descripción del panel.
 
 ## Solución de problemas

@@ -54,6 +54,10 @@ pub const DATA_RESULT_UPLOAD_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 /// (`REPORT_UPLOAD_TIMEOUT_IN_MS` in `FetchVMwareWork.ts` and `FetchXcpNgWork.ts`: 5 minutes).
 pub const COLLECTION_REPORT_UPLOAD_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
+/// The longest a request waits for its connection. A server that is there takes one at once, and
+/// this leaves room for a few lost packets.
+pub(crate) const LONGEST_CONNECT: Duration = Duration::from_secs(20);
+
 const GZIP_REFUSED_WARNING: &str =
     "control plane refused gzip-compressed probe upload; downgrading to uncompressed for 5 minutes";
 const CLOCK_SKEW_WARNING: &str =
@@ -66,9 +70,12 @@ pub enum ProbeClientError {
     /// Shipped placeholder secret or invalid config prevented sending any request.
     #[error("probe configuration error: {0}")]
     Config(String),
-    /// Network/transport failure (scrubbed of secrets).
+    /// Network/transport failure (scrubbed of secrets) of a request that OneUptime may have.
     #[error("control-plane transport error: {0}")]
     Transport(String),
+    /// No connection to OneUptime came about, so the request never left (scrubbed of secrets).
+    #[error("control-plane transport error: {0}")]
+    NotDelivered(String),
     /// Non-2xx HTTP response from OneUptime.
     #[error("control-plane HTTP {status}: {message}")]
     HttpStatus {
@@ -141,6 +148,7 @@ struct ClientRuntimeState {
     probe_id: Option<String>,
     gzip_refused_until: Option<Instant>,
     clock_skew_warned: bool,
+    last_taken_at: Option<tokio::time::Instant>,
 }
 
 /// Returns `true` iff `a` and `b` share the exact same scheme, host (case-insensitive),
@@ -263,6 +271,7 @@ impl ProbeApiClient {
             .for_oneuptime(config.trusted_cas.trusted_by(Client::builder()))
             .redirect(redirect_policy)
             .timeout(Duration::from_millis(config.api_request_timeout_ms))
+            .connect_timeout(connect_timeout(config.api_request_timeout_ms))
             .build()
             .map_err(transport_error)?;
 
@@ -279,6 +288,7 @@ impl ProbeApiClient {
                 probe_id: config.probe_id.clone(),
                 gzip_refused_until: None,
                 clock_skew_warned: false,
+                last_taken_at: None,
             })),
             gzip_refused_for: PROBE_UPLOAD_GZIP_REFUSED_FOR,
             slow_request_threshold: Duration::from_millis(config.api_slow_request_threshold_ms),
@@ -324,6 +334,11 @@ impl ProbeApiClient {
     /// Sets the active Probe ID after registration.
     pub fn set_probe_id(&self, id: impl Into<String>) {
         self.state.lock().probe_id = Some(id.into());
+    }
+
+    /// When OneUptime last took a request of this probe, whichever it was.
+    pub(crate) fn last_taken_at(&self) -> Option<tokio::time::Instant> {
+        self.state.lock().last_taken_at
     }
 
     /// Returns `true` if gzip uploads are temporarily suppressed due to a 400/415 refusal.
@@ -1274,7 +1289,11 @@ impl ProbeApiClient {
                         tracker.record_self_test(&test);
                     });
                 }
-                return Err(ProbeClientError::Transport(scrubbed));
+                return Err(if e.is_connect() {
+                    ProbeClientError::NotDelivered(scrubbed)
+                } else {
+                    ProbeClientError::Transport(scrubbed)
+                });
             }
         };
 
@@ -1341,6 +1360,7 @@ impl ProbeApiClient {
             });
         }
 
+        self.state.lock().last_taken_at = Some(tokio::time::Instant::now());
         let json = if body_bytes.is_empty() {
             Value::Null
         } else {
@@ -1392,6 +1412,13 @@ fn into_monitor_list(resp: ControlPlaneResponse) -> Result<MonitorListResponse, 
 
 fn json_error(err: serde_json::Error) -> ProbeClientError {
     ProbeClientError::Json(err.to_string())
+}
+
+/// How long a request may wait for its connection, of the `request_timeout_ms` it has in all:
+/// without a limit of its own, a request that never left would look like one that OneUptime did
+/// not answer.
+fn connect_timeout(request_timeout_ms: u64) -> Duration {
+    Duration::from_millis(request_timeout_ms / 2).min(LONGEST_CONNECT)
 }
 
 fn transport_error(err: reqwest::Error) -> ProbeClientError {
@@ -1472,7 +1499,10 @@ fn scrub_secret(text: &str, secret: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{capture_logs, probe_client, serve, serve_raw_http};
+    use crate::test_support::{
+        capture_logs, probe_client, saturated_listener, serve, serve_raw_http,
+        spawn_changing_collector,
+    };
     use crate::wire::{NetworkFlowFormat, SnmpTrapVarbind};
     use axum::{
         body::Bytes,
@@ -2008,6 +2038,71 @@ mod tests {
             parse_monitors_due_hint(&headers),
             MonitorsDueHint::DueInMs(MAX_MONITORS_DUE_IN_MS)
         );
+    }
+
+    /// Whether a request that failed may have reached OneUptime says whether what it carried is
+    /// sent again.
+    #[tokio::test]
+    async fn a_request_that_never_left_is_told_from_one_without_an_answer() -> TestResult {
+        let post_to = |address: std::net::SocketAddr| async move {
+            let url = format!("http://{address}");
+            let env = EnvSource::from_pairs([
+                ("ONEUPTIME_URL", url.as_str()),
+                ("PROBE_ID", "probe-test"),
+                ("PROBE_KEY", "a-strong-random-key-for-tests"),
+                ("PROBE_API_REQUEST_TIMEOUT_IN_MS", "1000"),
+            ]);
+            let client = ProbeApiClient::new(&ProbeConfig::from_env(&env, None)?)?;
+            let answer = client.post_raw("/alive", &json!({}), false).await;
+            Ok::<_, Box<dyn std::error::Error>>(answer.map(|answer| answer.status))
+        };
+        // Nobody listens on the one, and the other takes no connection, as when a firewall drops
+        // the packets.
+        let (takes_none, _queued) = saturated_listener().await?;
+        for address in ["127.0.0.1:1".parse()?, takes_none.local_addr()?] {
+            let answer = post_to(address).await?;
+            assert!(
+                matches!(answer, Err(ProbeClientError::NotDelivered(_))),
+                "{answer:?}"
+            );
+        }
+        // Connected, and no answer comes.
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let answer = post_to(silent.local_addr()?).await?;
+        assert!(
+            matches!(&answer, Err(ProbeClientError::Transport(text)) if text.contains("timed out")),
+            "{answer:?}"
+        );
+        // Connected, and closed without an answer, as a load balancer does that has nobody behind
+        // it.
+        let closing = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let address = closing.local_addr()?;
+        let closes = tokio::spawn(async move { closing.accept().await.map(drop) });
+        let answer = post_to(address).await?;
+        assert!(
+            matches!(&answer, Err(ProbeClientError::Transport(text)) if !text.contains("timed out")),
+            "{answer:?}"
+        );
+        closes.await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_client_knows_when_oneuptime_last_took_a_request() -> TestResult {
+        let answer = Arc::new(Mutex::new(StatusCode::INTERNAL_SERVER_ERROR));
+        let (base_url, _) =
+            spawn_changing_collector("/probe-ingest/alive", "", Arc::clone(&answer)).await?;
+        let client = probe_client(&base_url)?;
+        assert!(client.post_raw("/alive", &json!({}), false).await.is_err());
+        assert_eq!(client.last_taken_at(), None);
+        *answer.lock() = StatusCode::OK;
+        client.post_raw("/alive", &json!({}), false).await?;
+        let taken_at = client.last_taken_at();
+        assert!(taken_at.is_some());
+        *answer.lock() = StatusCode::SERVICE_UNAVAILABLE;
+        assert!(client.post_raw("/alive", &json!({}), false).await.is_err());
+        assert_eq!(client.last_taken_at(), taken_at);
+        Ok(())
     }
 
     #[tokio::test]

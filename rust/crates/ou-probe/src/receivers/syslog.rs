@@ -1,11 +1,13 @@
 //! Passive UDP + TCP (RFC 6587) Syslog receiver with RFC 5424 and RFC 3164 parsers,
 //! facility/severity extraction, the probe's limit a minute, bounded memory buffer,
-//! and batched forwarder to `POST /probe/syslog`.
+//! and batched forwarder to `POST /probe/syslog`. What OneUptime does not take now waits
+//! ([`super::waiting`]).
 
 use crate::client::ProbeApiClient;
+use crate::receivers::waiting::{Forwarder, Forwards, Sent, Waiting};
 use crate::receivers::{
     accept_any, forward_with_retries, normalize_source_ip, receive_and_forward, recv_from_any,
-    RateLimiter,
+    ForwardFailure, RateLimiter,
 };
 use crate::wire::SyslogMessage;
 use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, NaiveTime, Utc};
@@ -14,7 +16,6 @@ use ou_network_events::syslog::vendor::SyslogParseInput;
 use ou_runtime::ShutdownSignal;
 use parking_lot::Mutex;
 use socket2::{SockRef, TcpKeepalive};
-use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::pin::pin;
 use std::sync::Arc;
@@ -22,6 +23,7 @@ use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::{Notify, Semaphore};
+use tokio::time::Instant;
 
 /// Maximum `raw` line length preserved on `SyslogMessage` (`65536`).
 pub const MAX_SYSLOG_RAW_LENGTH: usize = 65_536;
@@ -35,8 +37,6 @@ pub const DEFAULT_SYSLOG_SEVERITY: u8 = 5;
 pub const SYSLOG_FLUSH_BATCH_SIZE: usize = 100;
 /// Maximum buffered messages awaiting flush (`5000`).
 pub const MAX_BUFFERED_SYSLOG_MESSAGES: usize = 5000;
-/// Maximum buffered raw characters (`32 MiB`).
-pub const MAX_BUFFERED_SYSLOG_CHARS: usize = 32 * 1024 * 1024;
 /// The most TCP connections the receiver holds open at once from IPv4 addresses, and as many
 /// from IPv6 ones (`MAX_TCP_CONNECTIONS`, the `maxConnections` of each of Node's two servers):
 /// one past them is closed as soon as it is accepted. A device keeps one connection for as long
@@ -387,27 +387,6 @@ impl SyslogStreamFramer {
     }
 }
 
-#[derive(Default)]
-struct SyslogBuffer {
-    messages: VecDeque<SyslogMessage>,
-    buffered_chars: usize,
-}
-
-impl SyslogBuffer {
-    /// Whether adding `char_cost` more characters would exceed a buffer cap.
-    fn is_full_for(&self, char_cost: usize) -> bool {
-        self.messages.len() >= MAX_BUFFERED_SYSLOG_MESSAGES
-            || self.buffered_chars.saturating_add(char_cost) > MAX_BUFFERED_SYSLOG_CHARS
-    }
-
-    /// Drops the oldest buffered message, if any.
-    fn evict_oldest(&mut self) -> Option<SyslogMessage> {
-        let evicted = self.messages.pop_front()?;
-        self.buffered_chars = self.buffered_chars.saturating_sub(char_cost(&evicted));
-        Some(evicted)
-    }
-}
-
 /// What the receiver says, once a minute, of what its limit dropped, in Node's words.
 fn dropped_warning(dropped: u64, limit_per_minute: u32, kept_past_limit: u32) -> String {
     let past = if kept_past_limit > 0 {
@@ -438,8 +417,8 @@ fn is_network_event(msg: &SyslogMessage) -> bool {
     .is_network_event()
 }
 
-/// Characters a buffered message counts against `MAX_BUFFERED_SYSLOG_CHARS`.
-fn char_cost(msg: &SyslogMessage) -> usize {
+/// What a message takes of the memory while it waits: its line.
+fn bytes_of(msg: &SyslogMessage) -> usize {
     msg.raw.as_deref().map_or(msg.message.len(), str::len)
 }
 
@@ -448,10 +427,9 @@ fn char_cost(msg: &SyslogMessage) -> usize {
 pub struct SyslogReceiver {
     client: ProbeApiClient,
     limiter: Arc<RateLimiter>,
-    buffer: Arc<Mutex<SyslogBuffer>>,
+    waiting: Arc<Mutex<Waiting<SyslogMessage>>>,
     batch_is_full: Arc<Notify>,
-    /// Held while a flush runs: a flush asked for meanwhile has nothing to add (`isFlushing`).
-    flushing: Arc<tokio::sync::Mutex<()>>,
+    forwarder: Arc<Forwarder<SyslogMessage>>,
     /// A slot for each TCP connection open from an IPv4 address, [`MAX_SYSLOG_TCP_CONNECTIONS`]
     /// of them.
     ipv4_tcp_connections: Arc<Semaphore>,
@@ -461,15 +439,6 @@ pub struct SyslogReceiver {
     max_tcp_connections: usize,
 }
 
-impl std::fmt::Debug for SyslogBuffer {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SyslogBuffer")
-            .field("len", &self.messages.len())
-            .field("buffered_chars", &self.buffered_chars)
-            .finish()
-    }
-}
-
 impl SyslogReceiver {
     /// Creates a new `SyslogReceiver`, which forwards `rate_limit_per_minute` messages a minute
     /// at most, whoever sends them.
@@ -477,9 +446,12 @@ impl SyslogReceiver {
         Self {
             client,
             limiter: Arc::new(RateLimiter::per_minute(rate_limit_per_minute)),
-            buffer: Arc::new(Mutex::new(SyslogBuffer::default())),
+            waiting: Arc::new(Mutex::new(Waiting::new(
+                MAX_BUFFERED_SYSLOG_MESSAGES,
+                bytes_of,
+            ))),
             batch_is_full: Arc::default(),
-            flushing: Arc::new(tokio::sync::Mutex::new(())),
+            forwarder: Arc::new(Forwarder::new("syslog messages", true)),
             ipv4_tcp_connections: Arc::new(Semaphore::new(MAX_SYSLOG_TCP_CONNECTIONS)),
             ipv6_tcp_connections: Arc::new(Semaphore::new(MAX_SYSLOG_TCP_CONNECTIONS)),
             max_tcp_connections: MAX_SYSLOG_TCP_CONNECTIONS,
@@ -496,9 +468,9 @@ impl SyslogReceiver {
         self
     }
 
-    /// Number of syslog messages currently buffered.
+    /// Number of syslog messages that wait for OneUptime.
     pub fn buffered_count(&self) -> usize {
-        self.buffer.lock().messages.len()
+        self.waiting.lock().len() + self.forwarder.kept_count()
     }
 
     /// Ingests one syslog line from `peer`. A line that reads as syslog spends a slot of the
@@ -527,65 +499,24 @@ impl SyslogReceiver {
         if !admission.allowed {
             return false;
         }
-        let cost = char_cost(&msg);
-        let mut overflow = 0usize;
-        let waiting = {
-            let mut guard = self.buffer.lock();
-            while guard.is_full_for(cost) && guard.evict_oldest().is_some() {
-                overflow += 1;
-            }
-            guard.buffered_chars = guard.buffered_chars.saturating_add(cost);
-            guard.messages.push_back(msg);
-            guard.messages.len()
+        let (waiting, drops) = {
+            let mut waiting = self.waiting.lock();
+            waiting.push(msg);
+            (waiting.len(), waiting.drops_to_say("messages"))
         };
         if waiting >= SYSLOG_FLUSH_BATCH_SIZE {
             self.batch_is_full.notify_one();
         }
-        if overflow > 0 {
-            tracing::warn!(
-                "Syslog receiver buffer exceeded {MAX_BUFFERED_SYSLOG_MESSAGES} messages; dropped {overflow} oldest message(s) (ingest may be unreachable)."
-            );
+        if let Some(drops) = drops {
+            tracing::warn!("Syslog receiver: {drops}");
         }
         true
     }
 
-    /// Flushes all buffered syslog messages to `POST /probe/syslog` in batches. A batch that is
-    /// not stored is logged, and the next one gets its own tries; the error says the last one
-    /// lost.
+    /// Sends OneUptime the messages that wait (`POST /probe/syslog`), as [`Forwarder::forward`]
+    /// does: what it cannot take now waits on.
     pub async fn flush(&self) -> Result<usize, String> {
-        let Ok(_flushing) = self.flushing.try_lock() else {
-            return Ok(0);
-        };
-        let mut sent = 0usize;
-        let mut lost = None;
-        loop {
-            let batch: Vec<SyslogMessage> = {
-                let mut guard = self.buffer.lock();
-                let take = guard.messages.len().min(SYSLOG_FLUSH_BATCH_SIZE);
-                let items: Vec<SyslogMessage> = guard.messages.drain(..take).collect();
-                let drained: usize = items.iter().map(char_cost).sum();
-                guard.buffered_chars = guard.buffered_chars.saturating_sub(drained);
-                items
-            };
-            if batch.is_empty() {
-                break;
-            }
-            let n = batch.len();
-            match forward_with_retries(|| self.client.send_syslog_batch(&batch)).await {
-                Ok(()) => sent += n,
-                Err(failure) => {
-                    let line = format!(
-                        "Syslog receiver failed to forward a batch of {n} message(s): {failure}."
-                    );
-                    tracing::error!("{line}");
-                    lost = Some(line);
-                }
-            }
-        }
-        match lost {
-            Some(line) => Err(line),
-            None => Ok(sent),
-        }
+        self.forwarder.forward(self).await
     }
 
     /// Runs both UDP and TCP listeners plus periodic batch flush until `shutdown` fires.
@@ -627,10 +558,12 @@ impl SyslogReceiver {
             }
         };
         receive_and_forward(receive, flush_interval, &self.batch_is_full, || async {
-            // What is lost is logged there.
+            // What goes wrong is logged there.
             let _ = self.flush().await;
+            !self.forwarder.is_away()
         })
         .await;
+        self.forwarder.say_lost_at_the_end(&self);
     }
 
     /// Serves an accepted TCP syslog connection on its own task. A failed accept
@@ -674,6 +607,28 @@ impl SyslogReceiver {
     }
 }
 
+impl Forwards for SyslogReceiver {
+    type Item = SyslogMessage;
+
+    fn next_batch(&self) -> Vec<SyslogMessage> {
+        self.waiting.lock().take(SYSLOG_FLUSH_BATCH_SIZE)
+    }
+
+    async fn send(&self, batch: &[SyslogMessage]) -> Result<Sent, ForwardFailure> {
+        forward_with_retries(|| self.client.send_syslog_batch(batch)).await?;
+        Ok(Sent::Whole)
+    }
+
+    fn lost(&self, batch: &[SyslogMessage], failure: &ForwardFailure) -> String {
+        let count = batch.len();
+        format!("Syslog receiver failed to forward a batch of {count} message(s): {failure}.")
+    }
+
+    fn last_taken_at(&self) -> Option<Instant> {
+        self.client.last_taken_at()
+    }
+}
+
 async fn handle_tcp_syslog_connection(
     receiver: SyslogReceiver,
     mut stream: TcpStream,
@@ -705,7 +660,8 @@ mod tests {
     use crate::config::ProbeConfig;
     use crate::receivers::{bind_tcp, bind_udp, ListenAddresses};
     use crate::test_support::{
-        failing_socket, joined, probe_client, spawn_ingest_collector, wait_until,
+        failing_socket, joined, probe_client, spawn_changing_collector, spawn_ingest_collector,
+        wait_until,
     };
     use axum::http::StatusCode;
     use ou_config::EnvSource;
@@ -871,7 +827,10 @@ mod tests {
         assert!(recv.ingest_line("<14>second ok, from the same sender", peer));
         assert!(!recv.ingest_line("<14>rate limited", "127.0.0.2:5000".parse()?));
         assert!(!recv.ingest_line("\r\n", "127.0.0.2:5000".parse()?));
-        assert!(format!("{recv:?}").contains("SyslogBuffer"));
+        // How many wait, and not what they say.
+        let shown = format!("{recv:?}");
+        assert!(shown.contains("Waiting { len: 2, "), "{shown}");
+        assert!(!shown.contains("first ok"), "{shown}");
         Ok(())
     }
 
@@ -952,18 +911,50 @@ mod tests {
         }
         assert_eq!(
             logs.count(
-                "Syslog receiver buffer exceeded 5000 messages; dropped 1 oldest message(s) (ingest may be unreachable)."
+                "Syslog receiver: too many messages waited for OneUptime, so the oldest 1 were dropped. This probe holds 5000 at most, fewer when they are large."
             ),
             1
         );
-        let guard = receiver.buffer.lock();
-        assert_eq!(guard.messages.len(), MAX_BUFFERED_SYSLOG_MESSAGES);
-        assert_eq!(
-            guard.messages.front().map(|m| m.message.as_str()),
-            Some("message 1")
-        );
-        let expected_chars: usize = guard.messages.iter().map(char_cost).sum();
-        assert_eq!(guard.buffered_chars, expected_chars);
+        assert_eq!(receiver.buffered_count(), MAX_BUFFERED_SYSLOG_MESSAGES);
+        let oldest = receiver.waiting.lock().take(1);
+        assert_eq!(oldest[0].message, "message 1");
+        Ok(())
+    }
+
+    /// Issue #17705: a device sends a message once. One that comes in while OneUptime is away is
+    /// there once it is back.
+    #[tokio::test]
+    async fn messages_wait_for_a_oneuptime_that_is_away() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let answer = Arc::new(Mutex::new(StatusCode::SERVICE_UNAVAILABLE));
+        let (base_url, taken) =
+            spawn_changing_collector(SYSLOG_ROUTE, "syslogMessages", Arc::clone(&answer)).await?;
+        let receiver = SyslogReceiver::new(probe_client(&base_url)?, 100);
+        let peer: SocketAddr = "10.0.0.1:514".parse()?;
+        assert!(receiver.ingest_line("<14>first", peer));
+        assert!(receiver.flush().await.is_err());
+        assert!(receiver.ingest_line("<14>second", peer));
+        assert_eq!(receiver.buffered_count(), 2);
+
+        *answer.lock() = StatusCode::OK;
+        assert_eq!(receiver.flush().await?, 2);
+        assert_eq!(receiver.buffered_count(), 0);
+        let taken = taken.lock().clone();
+        let texts: Vec<_> = taken.iter().map(|message| &message["message"]).collect();
+        assert_eq!(texts, ["first", "second"]);
+        Ok(())
+    }
+
+    /// A message that OneUptime may have goes again.
+    #[tokio::test]
+    async fn a_message_that_oneuptime_may_have_is_kept() -> Result<(), Box<dyn std::error::Error>> {
+        let (base_url, _) =
+            spawn_ingest_collector(SYSLOG_ROUTE, "syslogMessages", StatusCode::GATEWAY_TIMEOUT)
+                .await?;
+        let receiver = SyslogReceiver::new(probe_client(&base_url)?, 100);
+        assert!(receiver.ingest_line("<14>hello", "10.0.0.1:514".parse()?));
+        assert!(receiver.flush().await.is_err());
+        assert_eq!(receiver.buffered_count(), 1);
         Ok(())
     }
 
@@ -978,7 +969,7 @@ mod tests {
             err,
             "Syslog receiver failed to forward a batch of 1 message(s): OneUptime answered HTTP 400."
         );
-        assert_eq!(receiver.buffer.lock().buffered_chars, 0);
+        assert_eq!(receiver.buffered_count(), 0);
         Ok(())
     }
 
