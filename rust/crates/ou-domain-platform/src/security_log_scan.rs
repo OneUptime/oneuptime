@@ -20,7 +20,8 @@
 //! and user enrichment, traced-request follow-up, address & user vault token resolution (with
 //! fail-closed erased-token enforcement), IP scrub-rule naming, threat-intel enrichment,
 //! store-once deduplication under per-product locks for shared cloud/Entra records, real-time
-//! detection rule screening, and security-device threat case creation.
+//! detection rule screening, and the cases that the threats of security devices open and the risk
+//! they add to who they name.
 
 use crate::openstack_audit_join;
 use crate::refused_telemetry::{
@@ -35,6 +36,8 @@ use crate::security_case_ingest::{
     record_detections, SecurityDetectionSignal, SOURCE_CONNECTED_PRODUCT,
 };
 use crate::security_data_arrivals::{Pipeline, LOGS};
+use crate::security_entity_risk::recorder::EntityRisk;
+use crate::security_entity_risk::score::Observation;
 use crate::security_event_rows::{
     build_security_event_row, insert_security_event_rows, insert_security_event_rows_sync,
     telemetry_service_from_name, TelemetryServiceMetadata,
@@ -47,6 +50,7 @@ use crate::security_signals::entities::{
     entities_from_observables, merge_security_entities, SecurityEntity, ENTITY_HOST,
     ENTITY_IP_ADDRESS, ENTITY_USER,
 };
+use crate::security_signals::imported_alerts::{product_alert_risk, risk_of_alerts};
 use crate::security_signals::matched_events::{build_matched_event, MatchedEvents};
 use crate::security_signals::ocsf_severity_id;
 use crate::security_trusted_proxies::trusted_proxies_of;
@@ -431,7 +435,7 @@ fn threat_signal(
     SecurityDetectionSignal {
         project_id,
         source: SOURCE_CONNECTED_PRODUCT.to_string(),
-        fingerprint: format!("logs:{}", event.event_uid),
+        fingerprint: threat_key(event),
         title: match &group_value {
             Some(group) if !title.contains(group.as_str()) => format!("{title} — {group}"),
             _ => title,
@@ -452,12 +456,31 @@ fn threat_signal(
         event_uid: Some(event.event_uid.clone()),
         matched_events,
         seen_at: event.time,
+        firing_key: Some(threat_key(event)),
         ..SecurityDetectionSignal::default()
     }
 }
 
+/// What a threat is known by: the same however often its window is read.
+fn threat_key(event: &NormalizedEvent) -> String {
+    format!("logs:{}", event.event_uid)
+}
+
+/// What a threat adds to the risk of who it names (`riskFindingsForLogThreats`); `None` for one
+/// that adds nothing.
+fn threat_risk(event: &NormalizedEvent) -> Option<Observation> {
+    let product = threat_product_name(event);
+    let come_from = format!("logs:{}", product.to_lowercase());
+    Some(Observation {
+        firing_key: Some(threat_key(event)),
+        ..product_alert_risk(&come_from, &product, event)?
+    })
+}
+
 /// The threats security products wrote in the logs open cases as a connected product's alerts
-/// do (`SecurityLogCases.recordThreats`). Returns the cases opened and the detections recorded.
+/// do: those at or above `case_minimum`, `limit` at most. Every one of them, whatever its
+/// severity, adds to the risk of who it names (`SecurityLogCases.recordThreats`). Returns the
+/// cases opened and the detections recorded.
 async fn record_threats(
     deps: &ExecutorDeps,
     project_id: Uuid,
@@ -466,10 +489,11 @@ async fn record_threats(
     rows: &[Value],
     limit: usize,
 ) -> (u64, usize) {
-    let Some(minimum) = case_minimum_severity(case_minimum) else {
-        return (0, 0);
-    };
-    if limit == 0 {
+    let threats: Vec<&NormalizedEvent> = events
+        .iter()
+        .filter(|event| is_security_device_threat(event))
+        .collect();
+    if threats.is_empty() {
         return (0, 0);
     }
     let mut stored: BTreeMap<String, &Value> = BTreeMap::new();
@@ -478,18 +502,20 @@ async fn record_threats(
             stored.entry(uid.to_string()).or_insert(row);
         }
     }
-    let signals: Vec<SecurityDetectionSignal> = events
+    let signals: Vec<SecurityDetectionSignal> = threats
         .iter()
-        .filter(|event| is_security_device_threat(event))
-        .filter(|event| is_at_least_severity(&event.severity_name, minimum))
+        .filter(|event| {
+            case_minimum_severity(case_minimum)
+                .is_some_and(|minimum| is_at_least_severity(&event.severity_name, minimum))
+        })
         .take(limit)
         .map(|event| threat_signal(project_id, event, stored.get(&event.event_uid).copied()))
         .collect();
-    if signals.is_empty() {
-        return (0, 0);
-    }
     let detections = signals.len();
     let ingested = record_detections(deps, signals).await;
+    // After the cases, so a risk that reaches the threshold joins theirs.
+    let risk = risk_of_alerts(project_id, threats, threat_risk);
+    EntityRisk::new(deps.clone()).record(risk).await;
     (ingested.cases_opened, detections)
 }
 
