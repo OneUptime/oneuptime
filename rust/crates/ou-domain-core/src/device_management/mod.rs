@@ -5,6 +5,7 @@
 
 pub mod api;
 pub mod check_ins;
+pub(crate) mod connected_already;
 pub mod device;
 pub mod esper;
 pub(crate) mod gone;

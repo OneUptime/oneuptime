@@ -1,5 +1,6 @@
 use super::*;
 use crate::device_management::check_ins::ReadConnection;
+use crate::device_management::connected_already::assert_tenant_not_connected;
 use crate::device_management::gone;
 use crate::network_controller::inventory::forget_readings;
 use ou_db_pg::{find_table, PgService};
@@ -1133,7 +1134,7 @@ pub(super) fn validate_mdm_config_and_secrets(
 impl ModelHooks for DeviceManagementConnectionHooks {
     async fn on_before_create(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
         let raw_prov = row_str(&create_by.data, "provider").to_string();
@@ -1150,6 +1151,8 @@ impl ModelHooks for DeviceManagementConnectionHooks {
         let mut cfg = parse_json_object(create_by.data.get("config"), "config")?;
         let sec = parse_json_object(create_by.data.get("secrets"), "secrets")?;
         let default_name = validate_mdm_config_and_secrets(effective, &mut cfg, &sec)?;
+        let cfg = Value::Object(cfg);
+        assert_tenant_not_connected(ctx, &create_by, effective, &cfg).await?;
         let trimmed_name: String = row_str(&create_by.data, "name").chars().take(50).collect();
         create_by.data.insert(
             "name".to_string(),
@@ -1159,9 +1162,7 @@ impl ModelHooks for DeviceManagementConnectionHooks {
                 trimmed_name
             }),
         );
-        create_by
-            .data
-            .insert("config".to_string(), Value::Object(cfg));
+        create_by.data.insert("config".to_string(), cfg);
         create_by
             .data
             .insert("secrets".to_string(), row_to_json_string(&sec));
