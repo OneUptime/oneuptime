@@ -353,6 +353,8 @@ pub struct ProbeReading {
 /// could not be read.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct CapacityFacts {
+    /// Whether the server runs without a Valkey, as Docker Compose installs one server.
+    pub is_without_valkey: bool,
     /// One a Valkey; empty when none could be read.
     pub valkey: Vec<ValkeyReading>,
     /// One a queue; empty when the queues could not be read.
@@ -762,11 +764,15 @@ pub fn is_percent_near_limit(
 pub fn evaluate(facts: &CapacityFacts, before: &NearLimitBefore) -> Vec<CapacityResult> {
     let was = |check: CapacityCheck| before.get(&check).copied().unwrap_or(false);
     let results = [
-        evaluate_valkey(
-            &facts.valkey,
-            facts.valkey_refuse_percent,
-            was(CapacityCheck::ValkeyMemory),
-        ),
+        if facts.is_without_valkey {
+            without_valkey()
+        } else {
+            evaluate_valkey(
+                &facts.valkey,
+                facts.valkey_refuse_percent,
+                was(CapacityCheck::ValkeyMemory),
+            )
+        },
         evaluate_queues(
             &facts.queues,
             facts.is_telemetry_writer_shedding,
@@ -824,6 +830,15 @@ fn fullest_valkey(details: &[ValkeyDetail]) -> Option<&ValkeyDetail> {
         }
     }
     fullest
+}
+
+/// Valkey's memory on a server that runs without one: nothing to measure, so an open
+/// notification of it resolves instead of being held.
+pub fn without_valkey() -> CapacityResult {
+    CapacityResult {
+        is_not_applicable: true,
+        ..CapacityResult::unknown(CapacityCheck::ValkeyMemory, CapacitySetting::ValkeyMemory)
+    }
 }
 
 /// Valkey's memory, of every Valkey this server uses (`evaluateValkey`).
@@ -1565,6 +1580,7 @@ mod tests {
     /// Every part read, and each healthy (Node's test `facts()`).
     fn facts() -> CapacityFacts {
         CapacityFacts {
+            is_without_valkey: false,
             valkey: vec![ValkeyReading {
                 instance: CapacityValkey::Valkey,
                 used_bytes: Some(30.0),
@@ -1893,6 +1909,20 @@ mod tests {
             evaluate_valkey(&[near, lost], 85.0, false).state,
             CapacityState::NearLimit
         );
+    }
+
+    #[test]
+    fn a_server_without_a_valkey_has_none_to_measure() {
+        let mut facts = facts();
+        facts.is_without_valkey = true;
+        facts.valkey = Vec::new();
+        // Even one that was near its limit, before the server ran without it.
+        let before = NearLimitBefore::from([(CapacityCheck::ValkeyMemory, true)]);
+        let result = &evaluate(&facts, &before)[0];
+        assert_eq!(result.check, CapacityCheck::ValkeyMemory);
+        assert_eq!(result.state, CapacityState::Unknown);
+        assert!(result.is_not_applicable);
+        assert_eq!(result.valkey, None);
     }
 
     #[test]

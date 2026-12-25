@@ -601,6 +601,7 @@
   "There was no level after yours, so the policy started over and is paging the first level again.": "Não havia nenhum nível depois do seu, então a política recomeçou e está acionando o primeiro nível de novo.",
   "There was no level after yours, so the policy started over and is paging {{level}} again.": "Não havia nenhum nível depois do seu, então a política recomeçou e está acionando {{level}} de novo.",
   "This Address Already Has an Account": "Este endereço já tem uma conta",
+  "This OneUptime runs without Valkey.": "Este OneUptime funciona sem o Valkey.",
   "This address already has a {{product}} account": "Este endereço já tem uma conta do {{product}}",
   "This alert episode in the project {{project}} is still not resolved after it was acknowledged.": "Este episódio de alerta do projeto {{project}} continua sem resolução após a confirmação.",
   "This alert episode in the project {{project}} is still not resolved {{duration}} after it was acknowledged.": "Este episódio de alerta do projeto {{project}} continua sem resolução {{duration}} após a confirmação.",

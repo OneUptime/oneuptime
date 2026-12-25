@@ -601,6 +601,7 @@
   "There was no level after yours, so the policy started over and is paging the first level again.": "あなたのレベルが最後だったため、ポリシーは最初からやり直し、最初のレベルを再び呼び出しています。",
   "There was no level after yours, so the policy started over and is paging {{level}} again.": "あなたのレベルが最後だったため、ポリシーは最初からやり直し、{{level}} を再び呼び出しています。",
   "This Address Already Has an Account": "このアドレスにはすでにアカウントがあります",
+  "This OneUptime runs without Valkey.": "この OneUptime は Valkey なしで動作しています。",
   "This address already has a {{product}} account": "このアドレスにはすでに {{product}} アカウントがあります",
   "This alert episode in the project {{project}} is still not resolved after it was acknowledged.": "プロジェクト {{project}} のこのアラートエピソードは、確認後もまだ解決していません。",
   "This alert episode in the project {{project}} is still not resolved {{duration}} after it was acknowledged.": "プロジェクト {{project}} のこのアラートエピソードは、確認から {{duration}} 経ってもまだ解決していません。",

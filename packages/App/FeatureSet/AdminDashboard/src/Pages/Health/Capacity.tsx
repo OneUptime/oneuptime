@@ -338,10 +338,12 @@ export const CapacityChecks: FunctionComponent = (): ReactElement => {
                   /*
                    * PostgreSQL's disk where the install does not tell its
                    * size (#12766): nothing to measure, and its disk is
-                   * ClickHouse's on a stock Docker Compose install.
+                   * ClickHouse's on a stock Docker Compose install. Nor is
+                   * there a Valkey to measure on a server without one.
                    */
                   return !(
-                    result.check === InstanceCapacityCheck.PostgresDisk &&
+                    (result.check === InstanceCapacityCheck.PostgresDisk ||
+                      result.check === InstanceCapacityCheck.ValkeyMemory) &&
                     result.isNotApplicable
                   );
                 })

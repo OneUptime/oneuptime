@@ -1157,6 +1157,14 @@ async fn live_pg_ch_valkey_capacity_readers_lease_told_elsewhere_cooldown_and_di
     let settings = ou_admin::HealthSettings::from_env(&deps.env, false);
     let now = Utc::now();
 
+    // A server without a Valkey has none to measure: a notification from before resolves.
+    let mut without = deps.clone();
+    without.valkey = None;
+    let (no_valkey, samples) = read_valkey_memory_capacity(&without, &settings, now, true).await;
+    assert!(no_valkey.is_not_applicable);
+    assert_eq!(no_valkey.measure, "This OneUptime runs without Valkey.");
+    assert!(samples.is_empty());
+
     // 1. Live Valkey memory reader + Postgres disk reader + ClickHouse disk reader (with sample history!).
     let (vk_eval, vk_samples) = read_valkey_memory_capacity(&deps, &settings, now, false).await;
     assert_eq!(vk_eval.kind, CapacityCheckKind::ValkeyMemory);

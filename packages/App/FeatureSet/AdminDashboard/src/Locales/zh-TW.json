@@ -7008,6 +7008,7 @@
   "Its pool holds {{inUse}} of the {{poolSize}} connections it may open.": "它的集區持有其可開啟的 {{poolSize}} 個連線中的 {{inUse}} 個。",
   "PostgreSQL's volume is {{percent}} full: {{used}} of {{total}} used, by its databases and WAL.": "PostgreSQL 的磁碟區已使用 {{percent}}：{{total}} 中有 {{used}} 由其資料庫和 WAL 使用。",
   "This install does not tell the size of PostgreSQL's volume.": "此安裝不會提供 PostgreSQL 磁碟區的大小。",
+  "This OneUptime runs without Valkey.": "此 OneUptime 在沒有 Valkey 的情況下執行。",
   "Critical from {{critical}}: master admins are emailed again.": "從 {{critical}} 起為嚴重：會再次以電子郵件通知主要管理員。",
   "Give PostgreSQL more disk: raise {{size}} in the Helm values and run {{upgrade}}. Its volume grows in place when its StorageClass allows volume expansion.": "為 PostgreSQL 提供更多磁碟空間：在 Helm values 中調高 {{size}} 並執行 {{upgrade}}。當 StorageClass 允許磁碟區擴充時，其磁碟區會就地擴充。",
   "Give PostgreSQL more disk: raise {{size}} in the Helm values and run {{upgrade}}. CloudNativePG grows its volumes in place when their StorageClass allows volume expansion.": "為 PostgreSQL 提供更多磁碟空間：在 Helm values 中調高 {{size}} 並執行 {{upgrade}}。當 StorageClass 允許磁碟區擴充時，CloudNativePG 會就地擴充其磁碟區。",

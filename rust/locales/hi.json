@@ -601,6 +601,7 @@
   "There was no level after yours, so the policy started over and is paging the first level again.": "आपके स्तर के बाद कोई स्तर नहीं था, इसलिए नीति फिर से शुरू हुई और पहले स्तर को दोबारा सूचित कर रही है।",
   "There was no level after yours, so the policy started over and is paging {{level}} again.": "आपके स्तर के बाद कोई स्तर नहीं था, इसलिए नीति फिर से शुरू हुई और {{level}} को दोबारा सूचित कर रही है।",
   "This Address Already Has an Account": "इस पते का पहले से एक खाता है",
+  "This OneUptime runs without Valkey.": "यह OneUptime बिना Valkey के चलता है।",
   "This address already has a {{product}} account": "इस पते का पहले से एक {{product}} खाता है",
   "This alert episode in the project {{project}} is still not resolved after it was acknowledged.": "प्रोजेक्ट {{project}} का यह अलर्ट एपिसोड स्वीकार किए जाने के बाद भी अब तक हल नहीं हुआ है।",
   "This alert episode in the project {{project}} is still not resolved {{duration}} after it was acknowledged.": "प्रोजेक्ट {{project}} का यह अलर्ट एपिसोड स्वीकार किए जाने के {{duration}} बाद भी हल नहीं हुआ है।",
