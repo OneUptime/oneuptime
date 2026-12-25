@@ -7,7 +7,7 @@
 
 // A security event row has more columns than `json!` expands by default.
 use chrono::{DateTime, Duration, Utc};
-use ou_cache::LocalCacheBackend;
+use ou_cache::{LocalCacheBackend, ValkeyCacheBackend};
 use ou_db_ch::testing::fresh_clickhouse_tables;
 use ou_db_ch::{
     format_clickhouse_datetime, format_clickhouse_datetime64, ChParamType, ClickHouseClient,
@@ -870,5 +870,57 @@ async fn log_scan_parses_windows_gcp_azure_openstack_follows_traces_resolves_vau
     assert_eq!(result["byFormat"]["openstack-audit"], json!(4));
     assert!(result["byFormat"].get("azure-activity").is_none());
     assert!(result.get("refusedTelemetry").is_some());
+    Ok(())
+}
+
+/// #17337: the last turn began three minutes ago and read what had arrived by a quarter of a
+/// minute before. A line that arrived in between is found in the next turn, and a project whose
+/// last line that turn has read is not looked at.
+#[tokio::test]
+async fn a_line_that_arrives_while_its_project_has_a_turn_is_found_in_the_next() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_chdb, ch) = ou_testkit::or_skip!(fresh_clickhouse().await?);
+    let url = ou_testkit::or_skip!(ou_testkit::service_url("OU_TEST_VALKEY_URL")?);
+    let valkey = Arc::new(ValkeyCacheBackend::connect(&url).await?);
+    let now = Utc::now();
+    let ago = |seconds| now - Duration::seconds(seconds);
+    let [late, read_before] = [seed_project(&pool).await?, seed_project(&pool).await?];
+    for (project, arrived) in [(late, ago(190)), (read_before, ago(300))] {
+        add_source(&pool, project, ago(195)).await?;
+        let line = "sshd[1]: Failed password for root from 203.0.113.7 port 1 ssh2";
+        store(
+            &ch,
+            "LogItemV3",
+            &[log_row(project, line, arrived, arrived)],
+        )
+        .await?;
+        valkey
+            .note_latest(
+                "security-data-arrivals:LogItemV3",
+                &[project.to_string()],
+                arrived.timestamp_millis(),
+                StdDuration::from_secs(600),
+            )
+            .await?;
+    }
+    sqlx::query(r#"UPDATE "SecurityLogSource" SET "lastScannedAt" = $1"#)
+        .bind(ago(180))
+        .execute(&pool)
+        .await?;
+
+    let deps = ExecutorDeps::new(
+        pool.clone(),
+        hooked_service(&pool)?,
+        Arc::new(LocalCacheBackend::new(1024)),
+    )
+    .with_clickhouse(ch.clone())
+    .with_valkey(valkey);
+    let summary = scan_logs_for_security_events(&deps, StdDuration::from_secs(300)).await?;
+    assert_eq!(
+        (summary.sources_scanned, summary.events_found),
+        (1, 1),
+        "{summary:?}"
+    );
+    assert_eq!(events_of(&ch, late).await?.len(), 1);
     Ok(())
 }

@@ -73,6 +73,7 @@ mod security_case_step_checks_pg_ch;
 mod security_case_writes;
 mod security_cloud_waf_edges;
 mod security_cloud_waf_pg;
+mod security_data_arrivals_pg;
 mod security_data_dashboards;
 mod security_data_hooks;
 mod security_destination_test;

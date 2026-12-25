@@ -86,6 +86,7 @@ use ou_domain_platform::data_security::linked_fixes::{
     DataSecurityLinkedFixStarterRelay, DataSecurityLinkedFixes,
 };
 use ou_domain_platform::security_case_pull_request_follower::ShippedLinkDeploysRelay;
+use ou_domain_platform::security_data_arrivals::SecurityDataArrivals;
 use ou_domain_platform::status_page_content::{self, StatusPageGenerations};
 use ou_frontend_host::uploaded_certificates::register_uploaded_certificate_hooks;
 use ou_model_hooks::resource_rules::{install_new_resource_rules, NewResourceRules};
@@ -978,6 +979,9 @@ pub struct AppDatabase {
     pub(super) telemetry_config: Arc<TelemetryConfigVersions>,
     /// What says that something left a project's status pages.
     pub(super) status_page_generations: Arc<StatusPageGenerations>,
+    /// What notes the projects whose data this server stores, for the security pipelines; none
+    /// without a Valkey.
+    pub(super) security_data_arrivals: Option<SecurityDataArrivals>,
 }
 
 /// What says that something left a project's status pages: every write through `hooks` that can
@@ -992,6 +996,26 @@ fn announced_status_page_writes(
     ));
     status_page_content::announce_writes(hooks, &generations)?;
     Ok(generations)
+}
+
+/// Has the rows ClickHouse stores for this server read for the milestones of their projects, and
+/// for which projects the security pipelines have something to do. Returns what notes the
+/// latter; none without a Valkey.
+fn observe_stored_rows(
+    datastores: &Datastores,
+    milestones: &Arc<ProjectMilestones>,
+) -> Option<SecurityDataArrivals> {
+    let arrivals = datastores.cache.clone().map(SecurityDataArrivals::new);
+    let (milestones, noted) = (Arc::clone(milestones), arrivals.clone());
+    datastores
+        .clickhouse
+        .set_insert_observer(Arc::new(move |table: &str, rows: &[u8]| {
+            milestones.note_clickhouse_insert(table, rows);
+            if let Some(noted) = &noted {
+                noted.note(table, rows);
+            }
+        }));
+    arrivals
 }
 
 impl AppDatabase {
@@ -1160,14 +1184,7 @@ impl AppDatabase {
             deps.access_changes.clone(),
             analytics,
         ));
-        {
-            let ch_milestones = Arc::clone(&milestones);
-            datastores.clickhouse.set_insert_observer(Arc::new(
-                move |table: &str, bytes: &[u8]| {
-                    ch_milestones.note_clickhouse_insert(table, bytes);
-                },
-            ));
-        }
+        let security_data_arrivals = observe_stored_rows(datastores, &milestones);
         // WorkflowLog rows are written through a service whose writes start no
         // workflow (preventing any circular reference while keeping hooks and
         // emitters consistent).
@@ -1315,7 +1332,14 @@ impl AppDatabase {
             rehash_on_use,
             telemetry_config,
             status_page_generations,
+            security_data_arrivals,
         })
+    }
+
+    /// What notes the projects whose data this server stores, for the security pipelines; none
+    /// without a Valkey.
+    pub fn security_data_arrivals(&self) -> Option<SecurityDataArrivals> {
+        self.security_data_arrivals.clone()
     }
 
     /// Process-wide [`RehashOnUse`] tracker for `ENCRYPTION_SECRET` key rotation.

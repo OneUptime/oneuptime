@@ -997,3 +997,51 @@ async fn a_command_that_outlasts_valkey_command_timeout_ms_fails() -> TestResult
     assert_eq!(message.as_deref(), Some("after"));
     Ok(())
 }
+
+#[tokio::test]
+async fn the_latest_moment_of_each_member_is_kept_and_when_that_began() -> TestResult {
+    let Some(scratch) = Scratch::connect("latest").await? else {
+        return Ok(());
+    };
+    let valkey = &scratch.valkey;
+    let name = scratch.name("arrivals");
+    let key = name.as_str();
+    let [a, b, c] = ["a", "b", "c"].map(str::to_string);
+    let all = [c.clone(), a.clone(), b.clone()];
+    let note = |members: Vec<String>, at| async move {
+        valkey.note_latest(key, &members, at, KEY_TTL).await
+    };
+    note(vec![a.clone(), b.clone()], 1_800_000_002_000).await?;
+    // One that was gathered earlier and written later takes nothing back.
+    note(vec![a.clone()], 1_800_000_001_000).await?;
+    note(vec![b.clone()], 1_800_000_003_000).await?;
+    // Nothing happened to `c` since the set began, which is the earliest moment noted.
+    assert_eq!(
+        valkey
+            .latest_of(key, &all, 1_800_000_009_000, KEY_TTL)
+            .await?,
+        [1_800_000_001_000, 1_800_000_002_000, 1_800_000_003_000]
+    );
+    let ttl: i64 = valkey.client().ttl(key).await?;
+    assert!((25..=30).contains(&ttl), "{ttl}");
+
+    // Lost, the set begins anew: whatever happened before is not known.
+    valkey.delete(key).await?;
+    for later in [1_800_000_010_000, 1_800_000_020_000] {
+        assert_eq!(
+            valkey.latest_of(key, &all, later, KEY_TTL).await?,
+            [1_800_000_010_000; 3]
+        );
+    }
+
+    // More than one script goes through.
+    let many: Vec<String> = (0..2_500).map(|number| format!("many-{number}")).collect();
+    note(many[..2_400].to_vec(), 1_800_000_030_000).await?;
+    let latest = valkey
+        .latest_of(key, &many, 1_800_000_040_000, KEY_TTL)
+        .await?;
+    assert_eq!(latest[..2_400], [1_800_000_030_000; 2_400]);
+    assert_eq!(latest[2_400..], [1_800_000_010_000; 100]);
+    valkey.delete(key).await?;
+    Ok(())
+}
