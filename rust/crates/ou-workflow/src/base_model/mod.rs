@@ -693,16 +693,34 @@ fn from_json(mut fields: Map<String, Value>, table: Table) -> Map<String, Value>
 }
 
 /// The record a Create step hands the store: stamped with the run's project
-/// (`applyTenantColumn`), then read as a model ([`from_json`]).
+/// (`applyTenantColumn`), then read as a model ([`from_json`]). An entry of a list of records that
+/// names none by its ID links nothing, and never stops the record from being made: it is left out,
+/// and the log says so after `prefix`.
 fn record_to_create(
     fields: Map<String, Value>,
     table: Table,
     project_id: &str,
+    prefix: &str,
+    logs: &mut Vec<String>,
 ) -> Map<String, Value> {
-    from_json(
-        table.in_project(without_tenant_column(fields, table), project_id),
-        table,
-    )
+    let fields = table.in_project(without_tenant_column(fields, table), project_id);
+    let mut record = from_json(fields, table);
+    for (list, value) in &mut record {
+        let (Some((_, true)), Value::Array(entries)) = (table.relation(list), value) else {
+            continue;
+        };
+        let all = entries.len();
+        entries.retain(|entry| entry.get("_id").is_some_and(|id| !id.is_null()));
+        let left_out = match all - entries.len() {
+            0 => continue,
+            1 => "1 entry names no record by its ID and was".to_string(),
+            several => format!("{several} entries name no record by their ID and were"),
+        };
+        logs.push(format!(
+            "{prefix}{list}: {left_out} left out. Name each record as {{\"_id\": \"...\"}}."
+        ));
+    }
+    record
 }
 
 /// A query for one record.
