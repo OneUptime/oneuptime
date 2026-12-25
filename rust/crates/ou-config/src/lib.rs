@@ -1691,6 +1691,7 @@ mod tests {
     }
 
     /// What stopped a process whose `ONEUPTIME_SECRET_FILE` is `path`.
+    #[cfg(target_os = "linux")]
     fn refusal_of(path: &Path) -> String {
         let mut env =
             EnvSource::from_pairs([("ONEUPTIME_SECRET_FILE", path.display().to_string())]);
