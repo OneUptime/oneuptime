@@ -226,13 +226,13 @@ async fn a_wider_step_reads_only_what_is_missing() -> TestResult {
     let mock = MockClickHouse::start(|raw| {
         let statement = inlined_statement(raw);
         let found = if statement.contains("SELECT time FROM") {
-            r#"{"data":[{"time":"2026-05-14 12:00:00.500600700"}]}"#
+            "{\"time\":\"2026-05-14 12:00:00.500600700\"}\n"
         } else if statement.contains("LIMIT 5") {
-            r#"{"data":[{"_id":"one"},{"_id":"two"}]}"#
+            "{\"_id\":\"one\"}\n{\"_id\":\"two\"}\n"
         } else if statement.contains("LIMIT 3") {
-            r#"{"data":[{"_id":"three"},{"_id":"four"},{"_id":"five"}]}"#
+            "{\"_id\":\"three\"}\n{\"_id\":\"four\"}\n{\"_id\":\"five\"}\n"
         } else {
-            r#"{"data":[]}"#
+            ""
         };
         (200, found.to_string())
     })
