@@ -12,6 +12,7 @@ use std::sync::OnceLock;
 
 use regex_automata::meta::Regex;
 use regex_automata::util::captures::Captures;
+use serde_json::Value;
 use unicode_normalization::UnicodeNormalization;
 
 use crate::code_task::present::{is_js_space, js_trim, utf16_len, utf16_prefix};
@@ -25,6 +26,8 @@ pub const MAX_POSTMORTEM_SCAN_CHARS: usize = 100_000;
 pub const MAX_POSTMORTEM_ROOT_CAUSE_CHARS: usize = 240;
 /// The longest a contributing factor or a prevention takeaway is (`MAX_POSTMORTEM_ITEM_CHARS`).
 pub const MAX_POSTMORTEM_ITEM_CHARS: usize = 160;
+/// The longest line of quoted items a model is given.
+const MAX_POSTMORTEM_PROMPT_LINE_CHARS: usize = 420;
 /// The most contributing factors read (`MAX_POSTMORTEM_CONTRIBUTING_FACTORS`).
 pub const MAX_POSTMORTEM_CONTRIBUTING_FACTORS: usize = 3;
 /// The most prevention takeaways read (`MAX_POSTMORTEM_PREVENTION_ITEMS`).
@@ -873,6 +876,32 @@ pub fn extract(markdown: Option<&str>) -> Option<PostmortemTakeaway> {
         contributing_factors: reading.contributing_factors,
         prevention_takeaways: reading.prevention_takeaways,
     })
+}
+
+/// Text from a note on one line, quoted, so that a model reads it as data (`fenceLine`).
+pub(crate) fn fence_line(text: &str, max_length: usize) -> String {
+    Value::String(sanitize_text(text, max_length)).to_string()
+}
+
+/// The items on one line, each quoted, as many as fit (`formatQuotedItems`); none for none.
+pub(crate) fn quoted_items(items: &[String]) -> Option<String> {
+    let mut line = String::new();
+    for item in items.iter().map(|item| js_trim(item)) {
+        if item.is_empty() {
+            continue;
+        }
+        let quoted = fence_line(item, MAX_POSTMORTEM_ITEM_CHARS);
+        if line.is_empty() {
+            line = quoted;
+            continue;
+        }
+        if utf16_len(&line) + 2 + utf16_len(&quoted) > MAX_POSTMORTEM_PROMPT_LINE_CHARS {
+            break;
+        }
+        line.push_str("; ");
+        line.push_str(&quoted);
+    }
+    (!line.is_empty()).then_some(line)
 }
 
 /// The takeaway as plain text to compare meaning by, never for a model (`toSearchableText`).

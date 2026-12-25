@@ -677,7 +677,7 @@ fn merge(first: &[NamedService], second: &[NamedService]) -> Vec<NamedService> {
 }
 
 /// The services `row` relates in `key`, by id and name.
-fn named_services(row: &PgRow, key: &str) -> Vec<NamedService> {
+pub(crate) fn named_services(row: &PgRow, key: &str) -> Vec<NamedService> {
     row.get(key)
         .and_then(Value::as_array)
         .map(|related| {
@@ -1025,7 +1025,7 @@ pub(crate) async fn resolved_incident_state_ids(
 /// The project's resolved states of `table` (`getResolvedIncidentStateIds`,
 /// `getResolvedAlertStateIds`), read as OneUptime: the state flagged resolved, and any placed at
 /// or after the first one flagged.
-async fn resolved_state_ids(
+pub(crate) async fn resolved_state_ids(
     pool: &PgPool,
     table: &'static str,
     project_id: Uuid,

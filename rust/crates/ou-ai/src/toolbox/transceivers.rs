@@ -572,7 +572,9 @@ fn to_transceiver_row(optic: &ParsedTransceiver<'_>) -> Value {
     Value::Object(row)
 }
 
-fn format_transceiver_rows(
+/// The transceivers of a device's last poll as the model reads them, and what is wrong when there
+/// are none.
+pub(crate) fn format_transceiver_rows(
     snapshot: Option<&Value>,
     interface_filter: Option<&str>,
     problems_only: bool,
