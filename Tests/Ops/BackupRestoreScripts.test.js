@@ -1105,6 +1105,66 @@ describe("restore.sh asks before it changes anything", () => {
 });
 
 /**
+ * #17692: OneUptime's queue is in PostgreSQL, so a dump of all of it held what
+ * waited at that moment, and a restore ran it a second time, days later: an
+ * email sent again, a monitor judged on a request of that night. A backup made
+ * while OneUptime runs leaves those rows out, as the Enterprise Edition's does.
+ */
+describe("what waits in the queue is not restored with a backup (#17692)", () => {
+  const leftOutOf = (run) => {
+    return (
+      run.databaseCommand.match(/--exclude-table-data=public\.\w+/g) || []
+    ).map((argument) => {
+      return argument.replace("--exclude-table-data=public.", "");
+    });
+  };
+
+  test("while OneUptime runs, npm run backup leaves the queue's rows out", () => {
+    const run = runScript(BACKUP_PATH);
+
+    expect(run.status).toBe(0);
+    expect(run.databaseCommand).toMatch(
+      /pg_dump --format=custom --exclude-table-data=public\.ou_jobs /,
+    );
+    expect(leftOutOf(run)).toEqual(
+      expect.arrayContaining(["ou_jobs", "ou_incoming_requests"]),
+    );
+  });
+
+  test.each([
+    ["oneuptime backup", "rust/crates/ou-ops/src/postgres.rs"],
+    ["the Enterprise Edition's backups", "ee/Rust/ou-ee/src/postgres_tools.rs"],
+  ])("%s leave out the same tables", (_name, file) => {
+    const source = fs.readFileSync(path.join(REPO_ROOT, file), "utf8");
+    const list =
+      /const \w+: \[&str; \d+\] = \[((?:\s*"[^"]*ou_\w+",)+)\s*\];/.exec(
+        source,
+      );
+
+    expect(list).not.toBeNull();
+    expect(list[1].match(/ou_\w+/g)).toEqual(leftOutOf(runScript(BACKUP_PATH)));
+  });
+
+  test("with OneUptime stopped, as for a move to another server, what waits goes along", () => {
+    const run = runScript(BACKUP_PATH, {
+      env: { STUB_RUNNING: "postgres valkey clickhouse" },
+    });
+
+    expect(run.status).toBe(0);
+    expect(run.databaseCommand).toMatch(/pg_dump --format=custom --dbname=/);
+    expect(leftOutOf(run)).toEqual([]);
+  });
+
+  test("the copy a restore makes of the database it replaces keeps what waits", () => {
+    const run = runScript(RESTORE_PATH, { input: "y\n" });
+
+    expect(run.status).toBe(0);
+    expect(run.databaseCommand).toMatch(/pg_dump --format=custom --dbname=/);
+    expect(leftOutOf(run)).toEqual([]);
+  });
+});
+
+/**
  * Both scripts used to start with `git pull`, so every backup — once a day, as
  * the guide asks — moved the checkout to the branch's latest commit without
  * `npm run update`, and the next backup ran whatever backup.sh it had pulled.

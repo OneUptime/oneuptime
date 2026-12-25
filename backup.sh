@@ -279,10 +279,14 @@ if ! BACKUP_ROOM="$(backup_dumps_have_room "$BACKUP_FOLDER" "$BACKUP_RESERVE" "$
 fi
 
 if [ -z "$BACKUP_REFUSED" ]; then
+    # What waits in the queue while OneUptime runs is not restored with a backup (#17692).
+    BACKUP_LEFT_OUT="$(backup_dump_left_out)"
+
+    # shellcheck disable=SC2086
     PGPASSWORD="$DATABASE_BACKUP_PASSWORD" docker run --net=host --rm \
         -e PGPASSWORD \
         --volume="$BACKUP_FOLDER:/var/lib/postgresql/data" \
-        "$POSTGRES_IMAGE" /usr/bin/pg_dump --format=custom --dbname="postgresql://$DATABASE_BACKUP_USERNAME@$DATABASE_BACKUP_HOST:$DATABASE_BACKUP_PORT/$DATABASE_BACKUP_NAME" --file="/var/lib/postgresql/data/$BACKUP_PARTIAL_NAME" || BACKUP_STATUS=$?
+        "$POSTGRES_IMAGE" /usr/bin/pg_dump --format=custom $BACKUP_LEFT_OUT --dbname="postgresql://$DATABASE_BACKUP_USERNAME@$DATABASE_BACKUP_HOST:$DATABASE_BACKUP_PORT/$DATABASE_BACKUP_NAME" --file="/var/lib/postgresql/data/$BACKUP_PARTIAL_NAME" || BACKUP_STATUS=$?
 fi
 
 # After a good dump, the ones made more than BACKUP_KEEP_DAYS days before it
