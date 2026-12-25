@@ -349,16 +349,17 @@ describe("Security events setup guide content", () => {
   test("the body shapes the guide promises are the ones Rust ingest unwraps", () => {
     expect(ingestApiSource).toContain("= SentEvents::read(");
     const unwrap: string =
-      eventNormalizerSource.split("\nfn events_of(")[1]?.split("\n}\n")[0] ||
+      eventNormalizerSource.split("\nfn events_of<E>(")[1]?.split("\n}\n")[0] ||
       "";
 
     // A bare array.
-    expect(unwrap).toContain("JsValue::Array(items) => items");
+    expect(unwrap).toContain("JsValue::Array(items) => {");
+    expect(unwrap).toContain("JsValue::Object(event) => events.push(event),");
     // { events: [...] }.
     expect(unwrap).toContain('["events", "entries", "logs"]');
-    expect(unwrap).toContain("Some(key) => object.take(key).map(events_of)");
+    expect(unwrap).toContain("Some(list) => return events_of(list, count),");
     // A single object.
-    expect(unwrap).toContain("None => vec![object],");
+    expect(unwrap).toContain("None => events.push(object),");
     expect(setupGuideSource).toContain('"events": [');
   });
 

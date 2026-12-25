@@ -1,8 +1,10 @@
 //! Syslog (HTTP/UDP/TCP RFC 3164 & 5424) ingestion.
 
 use super::*;
+use crate::wire::{read_json_http, too_large_http};
 use ou_config::js;
 use ou_security::request_body::BodyRefusal;
+use ou_telemetry::unpacked::{Unpacked, UnpackedTooLarge};
 use tokio::sync::Semaphore;
 use tokio::time::Instant as TokioInstant;
 
@@ -510,6 +512,9 @@ pub(super) fn syslog_severity_to_otel(sev: Option<u16>) -> (&'static str, u8) {
     }
 }
 
+/// What a field of a message's structured data takes beside the message's own text.
+const SYSLOG_FIELD_BYTES: usize = 128;
+
 /// What a request that holds no syslog message is answered, in Node's words.
 const NO_SYSLOG_MESSAGES_MESSAGE: &str = "No syslog messages found in request.";
 
@@ -521,16 +526,20 @@ fn read_syslog_messages(
 ) -> Result<Vec<ParsedSyslogMessage>, Response> {
     let header = |name: &str| header_str(headers, name).unwrap_or("").to_ascii_lowercase();
     let mut messages = Vec::new();
-    match js_json::from_str::<Value>(text) {
-        Ok(sent @ (Value::Array(_) | Value::Object(_))) => push_syslog(&sent, &mut messages),
+    let mut unpacked = Unpacked::default();
+    match read_json_http(text.as_bytes())? {
+        Some(sent @ (Value::Array(_) | Value::Object(_))) => {
+            push_syslog(&sent, &mut messages, &mut unpacked)
+        }
         _ if !text.is_empty()
             && header("content-type").contains("json")
             && header("content-encoding").is_empty() =>
         {
             return Err(BodyRefusal::NotJson.into_response());
         }
-        _ => push_syslog_lines(text, &mut messages),
+        _ => push_syslog_lines(text, &mut messages, &mut unpacked),
     }
+    .map_err(too_large_http)?;
     if messages.is_empty() {
         return Err(json_refusal(
             StatusCode::BAD_REQUEST,
@@ -542,12 +551,16 @@ fn read_syslog_messages(
 
 /// Adds the messages `sent` holds, as Node's `normalizeMessages` found them: the lines of a
 /// text, and what a list or an object's `messages`, `message` or `syslog` holds.
-fn push_syslog(sent: &Value, messages: &mut Vec<ParsedSyslogMessage>) {
+fn push_syslog(
+    sent: &Value,
+    messages: &mut Vec<ParsedSyslogMessage>,
+    unpacked: &mut Unpacked,
+) -> Result<(), UnpackedTooLarge> {
     match sent {
-        Value::String(text) => push_syslog_lines(text, messages),
+        Value::String(text) => push_syslog_lines(text, messages, unpacked)?,
         Value::Array(items) => {
             for item in items {
-                push_syslog(item, messages);
+                push_syslog(item, messages, unpacked)?;
             }
         }
         Value::Object(fields) => {
@@ -558,16 +571,27 @@ fn push_syslog(sent: &Value, messages: &mut Vec<ParsedSyslogMessage>) {
                 .or_else(|| list("syslog"))
                 .or_else(|| text("syslog"));
             if let Some(held) = held {
-                push_syslog(held, messages);
+                push_syslog(held, messages, unpacked)?;
             }
         }
         Value::Null | Value::Bool(_) | Value::Number(_) => {}
     }
+    Ok(())
 }
 
-/// Adds the message of each line of `text` that is not blank.
-fn push_syslog_lines(text: &str, messages: &mut Vec<ParsedSyslogMessage>) {
-    messages.extend(text.lines().map(js::trim).filter_map(parse_syslog_message));
+/// Adds the message of each line of `text` that is not blank, counted in `unpacked` before.
+fn push_syslog_lines(
+    text: &str,
+    messages: &mut Vec<ParsedSyslogMessage>,
+    unpacked: &mut Unpacked,
+) -> Result<(), UnpackedTooLarge> {
+    for line in text.lines().map(js::trim).filter(|line| !line.is_empty()) {
+        // Every field of its structured data becomes an attribute.
+        let fields = line.bytes().filter(|byte| matches!(byte, b'=' | b'['));
+        unpacked.records(1, fields.count() * SYSLOG_FIELD_BYTES)?;
+        messages.extend(parse_syslog_message(line));
+    }
+    Ok(())
 }
 
 pub(super) async fn syslog_http_ingest(

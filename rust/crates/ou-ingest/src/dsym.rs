@@ -18,12 +18,13 @@
 use crate::auth::TelemetryKeyPolicy;
 use crate::dsym_macho::{is_mach_o_file, read_mach_o_symbol_files, AppleSymbolFile};
 use crate::dsym_zip::{read_zip_entries, ZipLimits, DSYM_UPLOAD_ZIP_LIMITS};
-use crate::wire::{json_refusal, json_refusal_with_retry_after, UNEXPLAINED_SERVER_ERROR_MESSAGE};
+use crate::wire::{
+    json_refusal, json_refusal_with_retry_after, read_json, UNEXPLAINED_SERVER_ERROR_MESSAGE,
+};
 use async_trait::async_trait;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
-use ou_config::js_json;
 /// A binary's symbols as ingest reads them back, kept beside the rest of Node's `AppleSymbols`
 /// since symbolication moved to ingest's own crate (`ou_telemetry::apple_symbols`).
 pub use ou_telemetry::apple_symbols::{
@@ -31,6 +32,7 @@ pub use ou_telemetry::apple_symbols::{
     AppleSymbolTable, APPLE_SYMBOLS_HEADER, MAX_APPLE_SYMBOLS,
 };
 use ou_telemetry::apple_symbols::{parse_int_hex, MAX_SAFE_INTEGER};
+use ou_telemetry::unpacked::{Unpacked, UnpackedTooLarge};
 use parking_lot::RwLock;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -519,6 +521,14 @@ impl DsymRefusal {
         }
     }
 
+    fn too_large(err: UnpackedTooLarge) -> Self {
+        Self {
+            status: StatusCode::PAYLOAD_TOO_LARGE,
+            message: err.to_string(),
+            retry_after_seconds: None,
+        }
+    }
+
     fn busy(retry_after_seconds: u64) -> Self {
         let secs = retry_after_seconds.max(1);
         Self {
@@ -956,8 +966,8 @@ pub fn read_json_upload(content_type: &str, body: &[u8]) -> Result<DsymUpload, D
     if !is_json_content_type(content_type) || body.is_empty() {
         return Ok(DsymUpload::Json(Value::Null));
     }
-    match js_json::from_slice::<Value>(body) {
-        Ok(json @ (Value::Object(_) | Value::Array(_))) => Ok(DsymUpload::Json(json)),
+    match read_json(body, &mut Unpacked::default()).map_err(DsymRefusal::too_large)? {
+        Some(json @ (Value::Object(_) | Value::Array(_))) => Ok(DsymUpload::Json(json)),
         _ => Err(DsymRefusal::bad_data(INVALID_JSON_MESSAGE)),
     }
 }

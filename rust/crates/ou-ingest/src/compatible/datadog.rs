@@ -52,6 +52,10 @@ pub(super) async fn datadog_logs(
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
     let entries = datadog_log_entries(&decoded)?;
+    let mut unpacked = Unpacked::default();
+    unpacked
+        .records(entries.len(), 0)
+        .map_err(datadog_too_large)?;
     let now = Utc::now();
     let now_ns = datetime_to_unix_nano(now);
     let mut grouped: BTreeMap<(String, String), Vec<OtlpLogRecord>> = BTreeMap::new();
@@ -101,7 +105,7 @@ pub(super) async fn datadog_logs(
             .unwrap_or("")
             .to_string();
         let mut attrs = datadog_tags_to_key_values(
-            &datadog_tag_list(obj.get("ddtags")),
+            &datadog_tag_list(obj.get("ddtags"), &mut unpacked)?,
             (!host.is_empty()).then_some(host.as_str()),
         );
         if let Some(src) = obj
@@ -301,6 +305,13 @@ fn datadog_too_large(err: UnpackedTooLarge) -> Response {
     datadog_error(StatusCode::PAYLOAD_TOO_LARGE, &err.to_string())
 }
 
+/// A body that has to be JSON.
+fn datadog_json(body: &[u8]) -> Result<Value, Response> {
+    read_json(body, &mut Unpacked::default())
+        .map_err(datadog_too_large)?
+        .ok_or_else(|| datadog_error(StatusCode::BAD_REQUEST, "The body is not valid JSON."))
+}
+
 /// The entries of a Datadog log body, as Node's `DatadogIntake.parseLogBody`
 /// reads one: a JSON array of logs, or one log; else newline-delimited JSON,
 /// a log or an array of them a line, where a line that is neither is passed
@@ -310,7 +321,10 @@ pub(super) fn datadog_log_entries(body: &[u8]) -> Result<Vec<Value>, Response> {
     if text.trim_matches(js_is_space).is_empty() {
         return Ok(Vec::new());
     }
-    if let Ok(document) = js_json::from_str::<Value>(&text) {
+    let mut unpacked = Unpacked::default();
+    let mut read =
+        |text: &str| read_json(text.as_bytes(), &mut unpacked).map_err(datadog_too_large);
+    if let Some(document) = read(&text)? {
         return match document {
             Value::Array(entries) => Ok(entries),
             Value::Object(_) => Ok(vec![document]),
@@ -327,12 +341,12 @@ pub(super) fn datadog_log_entries(body: &[u8]) -> Result<Vec<Value>, Response> {
         .map(|line| line.trim_matches(js_is_space))
         .filter(|line| !line.is_empty())
     {
-        match js_json::from_str::<Value>(line) {
-            Ok(Value::Array(logs)) => {
+        match read(line)? {
+            Some(Value::Array(logs)) => {
                 readable += 1;
                 entries.extend(logs);
             }
-            Ok(log @ Value::Object(_)) => {
+            Some(log @ Value::Object(_)) => {
                 readable += 1;
                 entries.push(log);
             }
@@ -366,8 +380,7 @@ pub(super) fn datadog_series_to_otlp(
         });
     }
 
-    let payload: Value = js_json::from_slice(body)
-        .map_err(|_| datadog_error(StatusCode::BAD_REQUEST, "The body is not valid JSON."))?;
+    let payload = datadog_json(body)?;
     let entries = match &payload {
         Value::Array(entries) => entries,
         Value::Object(record) => match record.get("series") {
@@ -389,7 +402,7 @@ pub(super) fn datadog_series_to_otlp(
         };
         let unit = datadog_text(entry.get("unit"));
         let attrs = datadog_tags_to_key_values(
-            &datadog_tag_list(entry.get("tags")),
+            &datadog_tag_list(entry.get("tags"), &mut unpacked)?,
             (!host.is_empty()).then_some(host.as_str()),
         );
         let points = entry.get("points").and_then(Value::as_array);
@@ -497,15 +510,15 @@ pub(super) fn datadog_v2_host(resources: Option<&Value>) -> String {
 
 /// A tag list as Node's `readTagList` reads one: an array's strings, or
 /// `"a:b,c"` split at its commas.
-pub(super) fn datadog_tag_list(value: Option<&Value>) -> Vec<String> {
+pub(super) fn datadog_tag_list(
+    value: Option<&Value>,
+    unpacked: &mut Unpacked,
+) -> Result<Vec<String>, Response> {
+    let copy = |tag: &str| unpacked.copy(tag).map_err(datadog_too_large);
     match value {
-        Some(Value::String(text)) => text.split(',').map(ToString::to_string).collect(),
-        Some(Value::Array(tags)) => tags
-            .iter()
-            .filter_map(Value::as_str)
-            .map(ToString::to_string)
-            .collect(),
-        _ => Vec::new(),
+        Some(Value::String(text)) => text.split(',').map(copy).collect(),
+        Some(Value::Array(tags)) => tags.iter().filter_map(Value::as_str).map(copy).collect(),
+        _ => Ok(Vec::new()),
     }
 }
 
@@ -593,17 +606,21 @@ pub(super) async fn datadog_sketches(
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
     let now = Utc::now();
     let now_ns = datetime_to_unix_nano(now);
-    let req = if let Ok(val) = js_json::from_slice::<Value>(&decoded) {
+    let json = read_json(&decoded, &mut Unpacked::default()).map_err(datadog_too_large)?;
+    let req = if let Some(val) = json {
         let mut metrics = Vec::new();
+        let mut unpacked = Unpacked::default();
         if let Some(sketches) = val.get("sketches").and_then(Value::as_array) {
             for sk in sketches {
+                unpacked.records(1, 0).map_err(datadog_too_large)?;
                 let metric = sk
                     .get("metric")
                     .and_then(Value::as_str)
                     .unwrap_or("dd.sketch");
                 let avg = sk.get("avg").and_then(Value::as_f64).unwrap_or(0.0);
                 let host = sk.get("host").and_then(Value::as_str);
-                let attrs = datadog_tags_to_key_values(&datadog_tag_list(sk.get("tags")), host);
+                let tags = datadog_tag_list(sk.get("tags"), &mut unpacked)?;
+                let attrs = datadog_tags_to_key_values(&tags, host);
                 metrics.push(OtlpMetric {
                     name: metric.to_string(),
                     description: String::new(),
@@ -677,8 +694,7 @@ pub(super) async fn datadog_check_run(
     check_project_signal_shed_429(&state.shedding, &policy, IngestSignal::Metrics)?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
-    let val: Value = js_json::from_slice(&decoded)
-        .map_err(|_| datadog_error(StatusCode::BAD_REQUEST, "The body is not valid JSON."))?;
+    let val = datadog_json(&decoded)?;
     let checks: Vec<Value> = match val {
         Value::Array(arr) => arr,
         Value::Object(_) => vec![val],
@@ -690,9 +706,11 @@ pub(super) async fn datadog_check_run(
         }
     };
     let now = Utc::now();
-    let metrics: Vec<OtlpMetric> = checks
+    let mut unpacked = Unpacked::default();
+    let metrics = checks
         .into_iter()
         .map(|chk| {
+            unpacked.records(1, 0).map_err(datadog_too_large)?;
             let name = chk
                 .get("check")
                 .and_then(Value::as_str)
@@ -700,7 +718,7 @@ pub(super) async fn datadog_check_run(
             let status_num = chk.get("status").and_then(Value::as_f64).unwrap_or(0.0);
             let time = datadog_point_time(chk.get("timestamp"), now).unwrap_or(now);
             let mut attrs = datadog_tags_to_key_values(
-                &datadog_tag_list(chk.get("tags")),
+                &datadog_tag_list(chk.get("tags"), &mut unpacked)?,
                 chk.get("host_name").and_then(Value::as_str),
             );
             if let Some(msg) = chk
@@ -710,7 +728,7 @@ pub(super) async fn datadog_check_run(
             {
                 attrs.push(kv_str("datadog.check.message", msg));
             }
-            OtlpMetric {
+            Ok(OtlpMetric {
                 name: format!("datadog.check.{name}"),
                 description: String::new(),
                 unit: String::new(),
@@ -722,9 +740,9 @@ pub(super) async fn datadog_check_run(
                     exemplars: Vec::new(),
                     flags: 0,
                 }]),
-            }
+            })
         })
-        .collect();
+        .collect::<Result<Vec<_>, Response>>()?;
 
     if !metrics.is_empty() {
         let req = OtlpMetricsRequest {

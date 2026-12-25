@@ -6,9 +6,8 @@ use crate::msgpack::{
     decode_msgpack, MsgpackValue, MSGPACK_DEFAULT_MAX_ELEMENTS, MSGPACK_MAX_DEPTH,
 };
 use crate::otlp_bridge::{datetime_to_unix_nano, kv_double, kv_str};
-use crate::wire::{ProtoReader, WireCodecError};
+use crate::wire::{read_json, ProtoReader, WireCodecError};
 use chrono::{DateTime, Utc};
-use ou_config::js_json;
 use ou_telemetry::otlp_codec::{
     InstrumentationScope, KeyValue, NumberDataPoint, NumberValue, OtlpMetric, OtlpMetricData,
     OtlpMetricsRequest, OtlpResource, OtlpSpan, OtlpSpanEvent, OtlpTracesRequest, QuantileValue,
@@ -553,8 +552,8 @@ pub fn decode_datadog_traces_payload(
             && !ct.contains("msgpack")
             && matches!(body.first(), Some(b'{' | b'[')))
     {
-        if let Ok(val) = js_json::from_slice::<Value>(body) {
-            return Ok(decode_datadog_traces_json(&val, now));
+        if let Some(val) = read_json(body, &mut Unpacked::default())? {
+            return decode_datadog_traces_json(&val, now);
         }
     }
 
@@ -576,15 +575,18 @@ pub fn decode_datadog_traces_payload(
     }
 
     // Fallback JSON try
-    if let Ok(val) = js_json::from_slice::<Value>(body) {
-        return Ok(decode_datadog_traces_json(&val, now));
+    match read_json(body, &mut Unpacked::default())? {
+        Some(val) => decode_datadog_traces_json(&val, now),
+        None => Ok(OtlpTracesRequest::default()),
     }
-
-    Ok(OtlpTracesRequest::default())
 }
 
-fn decode_datadog_traces_json(val: &Value, now: DateTime<Utc>) -> OtlpTracesRequest {
+fn decode_datadog_traces_json(
+    val: &Value,
+    now: DateTime<Utc>,
+) -> Result<OtlpTracesRequest, UnpackedTooLarge> {
     let mut raw_spans = Vec::new();
+    let mut unpacked = Unpacked::default();
     let traces: Vec<&Value> = if let Some(arr) = val.as_array() {
         arr.iter().collect()
     } else if let Some(payloads) = val.get("tracerPayloads").and_then(Value::as_array) {
@@ -614,6 +616,7 @@ fn decode_datadog_traces_json(val: &Value, now: DateTime<Utc>) -> OtlpTracesRequ
 
         for sp in spans {
             let Some(obj) = sp.as_object() else { continue };
+            unpacked.records(1, 0)?;
             let mut raw = RawDatadogSpan {
                 service: obj
                     .get("service")
@@ -691,7 +694,7 @@ fn decode_datadog_traces_json(val: &Value, now: DateTime<Utc>) -> OtlpTracesRequ
         }
     }
 
-    raw_datadog_spans_to_otlp(raw_spans, now)
+    Ok(raw_datadog_spans_to_otlp(raw_spans, now))
 }
 
 fn decode_datadog_traces_msgpack(
@@ -871,11 +874,11 @@ fn decode_datadog_traces_proto(bytes: &[u8]) -> Result<Vec<RawDatadogSpan>, Wire
                 let mut tpr = reader.read_submessage()?;
                 let mut tp_host = String::new();
                 let mut tp_env = String::new();
-                let mut chunks: Vec<&[u8]> = Vec::new();
+                let mut chunks = Vec::new();
                 while tpr.has_remaining() {
                     let (f, w) = tpr.read_tag()?;
                     match (f, w) {
-                        (6, 2) => chunks.push(tpr.read_bytes()?),
+                        (6, 2) => chunks.push(tpr.read_submessage()?),
                         (8, 2) => tp_env = tpr.read_string()?,
                         (9, 2) => tp_host = tpr.read_string()?,
                         _ => tpr.skip_field(w)?,
@@ -891,8 +894,7 @@ fn decode_datadog_traces_proto(bytes: &[u8]) -> Result<Vec<RawDatadogSpan>, Wire
                 } else {
                     tp_env
                 };
-                for chunk_bytes in chunks {
-                    let mut cr = ProtoReader::new(chunk_bytes);
+                for mut cr in chunks {
                     while cr.has_remaining() {
                         let (cf, cw) = cr.read_tag()?;
                         if cf == 3 && cw == 2 {
@@ -989,7 +991,7 @@ fn read_datadog_idx_tracer_payload(
     let mut strings: Vec<String> = Vec::new();
     let mut env_ref = 0usize;
     let mut host_ref = 0usize;
-    let mut raw_chunks: Vec<&[u8]> = Vec::new();
+    let mut chunks = Vec::new();
 
     while r.has_remaining() {
         let (f, wt) = r.read_tag()?;
@@ -997,7 +999,7 @@ fn read_datadog_idx_tracer_payload(
             (1, 2) => strings.push(r.read_string()?),
             (7, 0) => env_ref = r.read_varint()? as usize,
             (8, 0) => host_ref = r.read_varint()? as usize,
-            (11, 2) => raw_chunks.push(r.read_bytes()?),
+            (11, 2) => chunks.push(r.read_submessage()?),
             _ => r.skip_field(wt)?,
         }
     }
@@ -1012,14 +1014,13 @@ fn read_datadog_idx_tracer_payload(
     let tp_host = of_payload(host_ref, agent_host);
 
     let mut out = Vec::new();
-    for chunk_bytes in raw_chunks {
-        let mut cr = ProtoReader::new(chunk_bytes);
+    for mut cr in chunks {
         let mut trace_id_hex: Option<String> = None;
-        let mut raw_spans: Vec<&[u8]> = Vec::new();
+        let mut spans = Vec::new();
         while cr.has_remaining() {
             let (cf, cw) = cr.read_tag()?;
             match (cf, cw) {
-                (4, 2) => raw_spans.push(cr.read_bytes()?),
+                (4, 2) => spans.push(cr.read_submessage()?),
                 (6, 2) => {
                     let b = cr.read_bytes()?;
                     if !b.is_empty() {
@@ -1029,8 +1030,7 @@ fn read_datadog_idx_tracer_payload(
                 _ => cr.skip_field(cw)?,
             }
         }
-        for sp_bytes in raw_spans {
-            let mut sr = ProtoReader::new(sp_bytes);
+        for mut sr in spans {
             let mut sp = RawDatadogSpan {
                 trace_id_hex: trace_id_hex.as_deref().map(&mut copy).transpose()?,
                 env: copy(&tp_env)?,
