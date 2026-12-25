@@ -556,10 +556,10 @@ pub(super) fn parse_resource_agent_posture(raw: Option<&Value>) -> Option<Value>
             .map(|s| json!(s))
             .unwrap_or(Value::Null),
     );
-    out.insert(
-        "reachable".to_string(),
-        json!(obj.get("reachable").and_then(Value::as_bool) == Some(true)),
-    );
+    // Kept only when the agent says it: one that does not is not shown as unable to reach it.
+    if let Some(reachable) = obj.get("reachable").and_then(Value::as_bool) {
+        out.insert("reachable".to_string(), json!(reachable));
+    }
     out.insert(
         "reachError".to_string(),
         obj.get("reachError")

@@ -46,6 +46,7 @@ mod public_pages;
 mod realtime;
 mod record_actors_repaired;
 mod remediation_jobs;
+mod resource_ai_agent;
 mod role_wiring;
 mod scraped_histograms;
 mod security_events;
