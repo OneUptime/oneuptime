@@ -71,6 +71,11 @@ pub(super) const MAX_SESSION_REPLAY_READ_BYTES: usize = 8 * 1024 * 1024;
 pub(super) const MAX_SESSION_REPLAY_CHUNKS_PER_SESSION: i64 = 480;
 /// Grace period after every tab has ended before marking `hasRecordingEnded = true` (60s).
 pub(super) const SESSION_REPLAY_ENDED_FINALIZE_GRACE_MS: i64 = 60 * 1000;
+/// How long after the piece that closed a tab another one may have begun and the tab still be
+/// closed: a flush interval and ten seconds (`SESSION_REPLAY_ENDED_TRAILING_CHUNK_TOLERANCE_MS`).
+/// Recorders of older releases send what they saw as the page was left once more after it. The
+/// job that finishes sessions waits as long (`waiting_sessions` in ou-workers).
+const TRAILING_CHUNK_TOLERANCE_MS: i64 = 25 * 1000;
 /// Row ceiling on one manifest (`MAX_MANIFEST_ROWS`).
 pub(super) const MAX_MANIFEST_ROWS: usize = 4096;
 /// Maximum search text length (`SESSION_REPLAY_LIST_SEARCH_MAX_LENGTH`).
@@ -412,9 +417,25 @@ pub(super) fn read_opt_string_array(obj: &Map<String, Value>, key: &str) -> Opti
     })
 }
 
-/// Computes `hasTabRecordingEnded` matching `Common/Utils/Rum/SessionReplayRecordingEnded.ts`.
-pub fn has_tab_recording_ended(has_final_chunk: bool, max_chunk_index: i64) -> bool {
-    has_final_chunk || max_chunk_index >= MAX_SESSION_REPLAY_CHUNKS_PER_SESSION - 1
+/// What the stored pieces of a tab say of whether its recording ended. Each is the greatest of
+/// the pieces', so one that is stored twice changes nothing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TabEnd {
+    /// When the newest piece that closed the tab ended, if one did, by the visitor's clock.
+    pub closed_at_ms: Option<i64>,
+    /// When the newest piece began, by the same clock.
+    pub last_start_ms: i64,
+    pub max_chunk_index: i64,
+}
+
+/// Whether a tab records no more: it was closed, or it stored as many pieces as it may
+/// (`hasTabRecordingEnded`). One that somebody left and opened again with the Back button may go
+/// on after the piece that closed it: recorders of older releases do.
+pub fn has_tab_recording_ended(tab: &TabEnd) -> bool {
+    tab.max_chunk_index >= MAX_SESSION_REPLAY_CHUNKS_PER_SESSION - 1
+        || tab.closed_at_ms.is_some_and(|closed_at| {
+            tab.last_start_ms <= closed_at.saturating_add(TRAILING_CHUNK_TOLERANCE_MS)
+        })
 }
 
 /// Computes `hasSessionRecordingEnded`: true when the session is not yet finalized,
@@ -422,17 +443,14 @@ pub fn has_tab_recording_ended(has_final_chunk: bool, max_chunk_index: i64) -> b
 /// the newest chunk was written.
 pub fn has_session_recording_ended(
     is_finalized: bool,
-    tabs: &[(bool, i64)],
+    tabs: &[TabEnd],
     newest_chunk_created_ms: i64,
     now_unix_ms: i64,
 ) -> bool {
     if is_finalized || tabs.is_empty() {
         return false;
     }
-    let all_ended = tabs
-        .iter()
-        .all(|&(has_final, max_idx)| has_tab_recording_ended(has_final, max_idx));
-    if !all_ended {
+    if !tabs.iter().all(has_tab_recording_ended) {
         return false;
     }
     newest_chunk_created_ms > 0
