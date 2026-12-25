@@ -1,5 +1,7 @@
 //! Member and cluster-key workflow API routes (OAuth refresh, update, manual run, run-step, samples, records, schema).
 
+use std::collections::BTreeSet;
+
 use ou_schema_ir::{
     effective_pg_column_create_permissions, effective_pg_column_read_permissions,
     effective_pg_column_update_permissions, PgRelationDescriptor,
@@ -239,6 +241,7 @@ pub async fn start_run_by_hand(
         may_run_only: member.can_run_workflows,
         run_only_permissions: WORKFLOW_RUN_ONLY_PERMISSIONS,
         one_step: false,
+        action: RunAsAction::Run,
         refusal: WORKFLOW_RUN_REFUSED_MESSAGE,
     };
     store.assert_may_run_by_hand(&wf, &access).await?;
@@ -254,6 +257,34 @@ pub async fn start_run_by_hand(
     crate::engine::enqueue_workflow_run(store, queue, run, None)
         .await
         .map(|_| ())
+}
+
+/// Of the workflows `ids` (in lower case) of the project `props` are for, those whose requests
+/// for approval the caller may not decide, each with why: who approves or rejects one lets the
+/// run go on, so it takes what Run Workflow takes ([`start_run_by_hand`]).
+pub async fn refused_approvals(
+    store: &dyn WorkflowStore,
+    props: &InteractionProps,
+    ids: &BTreeSet<String>,
+) -> Result<BTreeMap<String, String>, WorkflowError> {
+    let member = member_from_interaction_props(props)
+        .filter(|member| member.can_run_workflows && !member.project_id.is_empty());
+    let Some(member) = member else {
+        let why = WORKFLOW_APPROVAL_DECIDE_DENIED_MESSAGE;
+        return Ok(ids.iter().map(|id| (id.clone(), why.to_string())).collect());
+    };
+    let access = RunByHand {
+        props,
+        may_edit: member.can_edit_workflows,
+        may_run_only: member.can_run_workflows,
+        run_only_permissions: WORKFLOW_RUN_ONLY_PERMISSIONS,
+        one_step: false,
+        action: RunAsAction::Decide,
+        refusal: WORKFLOW_APPROVAL_REFUSED_MESSAGE,
+    };
+    store
+        .refused_by_hand(&member.project_id, ids, &access)
+        .await
 }
 
 /// `ManualAPI.manuallyRunWorkflow`.

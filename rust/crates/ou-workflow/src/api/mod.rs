@@ -9,7 +9,7 @@ mod step_samples;
 mod webhooks_and_triggers;
 
 pub(crate) use member_routes::record_trigger;
-pub use member_routes::{start_run_by_hand, RunByHandAsk};
+pub use member_routes::{refused_approvals, start_run_by_hand, RunByHandAsk};
 pub use step_samples::StepSampleRun;
 pub use webhooks_and_triggers::{recognize_webhook_handshake, WebhookHandshakeAnswer};
 
@@ -22,6 +22,7 @@ use crate::components::{
 use crate::engine::{RunByHand, WorkflowEngine, WorkflowQueue, WorkflowStore};
 use crate::huntress::ParsedWebhook;
 use crate::record_events::is_update_watched;
+use crate::run_as::RunAsAction;
 use crate::run_records::{
     as_cannot_read, resolve_run_record_values, search_run_records, NOT_A_RECORD_TRIGGER_MESSAGE,
     RUN_RECORD_SEARCH_MAX_LENGTH, SEARCH_TOO_LONG_MESSAGE,
@@ -508,6 +509,15 @@ const WORKFLOW_RUN_REFUSED_MESSAGE: &str = "You do not have permission to run th
 const WORKFLOW_STEP_RUN_REFUSED_MESSAGE: &str =
     "Running one step on its own takes permission to edit this workflow.";
 
+/// A decision on a request for approval by somebody who runs no workflow of the project
+/// (`WORKFLOW_APPROVAL_DECIDE_DENIED_MESSAGE`).
+const WORKFLOW_APPROVAL_DECIDE_DENIED_MESSAGE: &str =
+    "You do not have permission to approve or reject workflow approval steps in this project.";
+
+/// And by somebody who runs others of the project's workflows, not this one.
+const WORKFLOW_APPROVAL_REFUSED_MESSAGE: &str =
+    "You do not have permission to run this workflow, so you cannot approve or reject its requests.";
+
 /// What `StepSamplesAPI` says to a member who cannot read the workflow's runs.
 const STEP_SAMPLES_READ_REFUSED_MESSAGE: &str =
     "You do not have permission to read this workflow's runs.";
@@ -781,6 +791,7 @@ async fn assert_may_run_by_hand(
         may_run_only: member.can_run_workflows,
         run_only_permissions: WORKFLOW_RUN_ONLY_PERMISSIONS,
         one_step,
+        action: RunAsAction::Run,
         refusal: if one_step {
             WORKFLOW_STEP_RUN_REFUSED_MESSAGE
         } else {
