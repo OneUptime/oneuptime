@@ -164,6 +164,7 @@ impl NotificationBillingMailer {
 
 #[async_trait]
 impl BillingMailer for NotificationBillingMailer {
+    /// The subject goes as it is written: a project's name in it is never read as a template.
     async fn send_template(
         &self,
         recipient: &str,
@@ -177,6 +178,7 @@ impl BillingMailer for NotificationBillingMailer {
             to_email,
             envelope: EmailEnvelope {
                 subject: subject.to_string(),
+                is_subject_literal: true,
                 template_type: Some(template.to_string()),
                 vars,
                 ..EmailEnvelope::default()
@@ -193,7 +195,7 @@ impl BillingMailer for NotificationBillingMailer {
             .map_err(|e| e.to_string())
     }
 
-    /// The subject goes as it is written: a project's name in it is never read as a template.
+    /// Its subject goes as it is written too.
     async fn send_owner_email(
         &self,
         recipient: &str,

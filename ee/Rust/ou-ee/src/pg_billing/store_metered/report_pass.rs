@@ -511,15 +511,14 @@ impl PgBillingStore {
             }
         }
         let is_authorized = setup.is_some_and(|setup| setup.live.is_some());
-        if let Some(mailer) = run
-            .mailer
-            .filter(|_| is_authorized && is_telemetry_reported)
-        {
+        // What was told is kept in the cache: with none, nothing is told.
+        let alerting = run.mailer.zip(run.cache);
+        if let Some((mailer, cache)) = alerting.filter(|_| is_authorized && is_telemetry_reported) {
             let alerted = self
                 .send_telemetry_spend_alerts_for_project(
                     project_id,
                     mailer,
-                    run.cache,
+                    cache,
                     run.dashboard_url,
                     run.now(),
                 )
