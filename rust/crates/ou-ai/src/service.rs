@@ -41,8 +41,8 @@ use crate::run_queue::{
 };
 use crate::store::{
     is_provider_usable_by, is_unowned_global_provider, provider_for_chat, provider_for_project,
-    AiLogStore, LlmLogRecord, LlmLogStatus, LlmProviderRecord, LlmProviderStore, ProjectAiRow,
-    ProjectAiStore,
+    usable_provider, AiLogStore, LlmLogRecord, LlmLogStatus, LlmProviderRecord, LlmProviderStore,
+    ProjectAiRow, ProjectAiStore,
 };
 use crate::telemetry::{
     build_gen_ai_metric_record, GenAiMetricOutcome, GenAiRequestAttributesInput,
@@ -59,6 +59,11 @@ pub const PROJECT_NOT_FOUND_MESSAGE: &str = "Project not found.";
 
 /// A call for a project with no LLM provider to ask: a 400.
 pub const NO_LLM_PROVIDER_MESSAGE: &str = "No LLM provider configured for this project. Please configure an LLM provider in Project Settings > AI > LLM Providers.";
+
+/// An AI step whose pinned provider is gone (`AIStepExecutor.ts`): it runs with nobody watching, so
+/// nobody would see that another provider answered, and the pin may be there to keep the data from
+/// every other one.
+pub const PINNED_LLM_PROVIDER_GONE_MESSAGE: &str = "The LLM provider pinned on this AI step is no longer available to this project. Edit the step to pick a different provider, or clear the selection to use the project default.";
 
 /// A call on a provider whose type is not set.
 pub const LLM_PROVIDER_TYPE_NOT_CONFIGURED_MESSAGE: &str =
@@ -118,6 +123,8 @@ pub struct AiLogRequest {
     pub ai_run_id: Option<Uuid>,
     /// The provider to use, when the project may use it, in place of the project's own.
     pub llm_provider_id: Option<Uuid>,
+    /// It is pinned: the call goes to it or to nobody ([`PINNED_LLM_PROVIDER_GONE_MESSAGE`]).
+    pub is_llm_provider_pinned: bool,
     /// What the model is sent.
     pub messages: Vec<LLMMessage>,
     /// The tools it may call.
@@ -164,6 +171,7 @@ impl AiLogRequest {
             scheduled_maintenance_id: None,
             ai_run_id: None,
             llm_provider_id: None,
+            is_llm_provider_pinned: false,
             messages,
             tools: None,
             max_tokens: None,
@@ -218,6 +226,16 @@ pub trait ProjectLlm: Send + Sync + fmt::Debug {
                 false
             }
         }
+    }
+
+    /// Whether `project_id` may use the provider `llm_provider_id` (`isProviderUsableByProject`):
+    /// for work with a pinned provider to ask before it reads what it would send.
+    async fn may_use_provider(
+        &self,
+        _project_id: Uuid,
+        _llm_provider_id: Uuid,
+    ) -> Result<bool, DbError> {
+        Ok(true)
     }
 
     /// Whether one of the project's own daily AI limits stops new AI work now
@@ -884,6 +902,26 @@ impl AiService {
         Some(status)
     }
 
+    /// The provider the call is sent to (`getProviderForChat`): the one it names, or the
+    /// project's; a pinned one, or none.
+    async fn provider_of(&self, request: &AiLogRequest) -> Result<LlmProviderRecord, DbError> {
+        let (providers, project_id) = (self.providers.as_ref(), request.project_id);
+        let (found, missing) = match request.llm_provider_id {
+            Some(pinned) if request.is_llm_provider_pinned => (
+                usable_provider(providers, project_id, pinned).await?,
+                PINNED_LLM_PROVIDER_GONE_MESSAGE,
+            ),
+            named => {
+                let named = named.map(|id| id.to_string());
+                (
+                    provider_for_chat(providers, project_id, named.as_deref()).await?,
+                    NO_LLM_PROVIDER_MESSAGE,
+                )
+            }
+        };
+        found.ok_or_else(|| DbError::BadData(missing.to_string()))
+    }
+
     /// Why the call may not be sent, if it may not: the AI credits are used up, the project's
     /// daily limit is reached, or the lane's autonomous budget is.
     async fn refusal_of(
@@ -1283,6 +1321,15 @@ impl ProjectLlm for AiService {
             .map(|_| ())
     }
 
+    async fn may_use_provider(
+        &self,
+        project_id: Uuid,
+        llm_provider_id: Uuid,
+    ) -> Result<bool, DbError> {
+        let provider = usable_provider(self.providers.as_ref(), project_id, llm_provider_id);
+        Ok(provider.await?.is_some())
+    }
+
     async fn queued_work_must_wait(
         &self,
         project_id: Uuid,
@@ -1473,14 +1520,7 @@ impl ProjectLlm for AiService {
             self.projects.project_ai_row(request.project_id).await?,
         )?;
         let started_at = Utc::now();
-        let llm_provider_id = request.llm_provider_id.map(|id| id.to_string());
-        let provider = provider_for_chat(
-            self.providers.as_ref(),
-            request.project_id,
-            llm_provider_id.as_deref(),
-        )
-        .await?
-        .ok_or_else(|| DbError::BadData(NO_LLM_PROVIDER_MESSAGE.to_string()))?;
+        let provider = self.provider_of(&request).await?;
         if provider.llm_type.as_deref().is_none_or(str::is_empty) {
             return Err(DbError::BadData(
                 LLM_PROVIDER_TYPE_NOT_CONFIGURED_MESSAGE.to_string(),
