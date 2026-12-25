@@ -26,7 +26,7 @@ use identity::{tenant, Header, Identities};
 use ou_auth::session_length::{SessionLengthRule, SessionLengths};
 use ou_base_api::{McpDelegationClaims, ProjectAuthState, HEADER_MCP_DELEGATION};
 use ou_cache::redis_semaphore::Semaphore;
-use ou_cache::{CacheBackend, LocalCacheBackend};
+use ou_cache::{LocalCacheBackend, ServerCache};
 use ou_config::EnvSource;
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_db_pg::session_audit::{
@@ -618,7 +618,7 @@ async fn pg_governance_store_and_its_routers() -> TestResult {
     let Some((_ch_db, ch)) = clickhouse::fresh_audit_clickhouse().await? else {
         return Ok(());
     };
-    let cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(64));
+    let cache: Arc<dyn ServerCache> = Arc::new(LocalCacheBackend::new(64));
     let store = Arc::new(PgGovernanceStore::new(
         pool.clone(),
         ch.clone(),

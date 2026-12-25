@@ -50,7 +50,7 @@ use ou_billing::{
     SubscriptionPlan, SubscriptionPlans, SubscriptionStatus, Trial,
 };
 use ou_cache::redis_semaphore::{LockRequest, Semaphore};
-use ou_cache::{CacheBackend, LocalCacheBackend, ValkeyCacheBackend};
+use ou_cache::{CacheBackend, LocalCacheBackend, ServerCache, ValkeyCacheBackend};
 use ou_config::EnvSource;
 use ou_db_ch::client::{ClickHouseClient, ClickHouseConfig};
 use ou_db_pg::enterprise_features::CommunityEditionFeatures;
@@ -193,7 +193,7 @@ async fn send(
     Ok((status, val))
 }
 
-async fn connect_cache() -> (Arc<dyn CacheBackend>, Arc<Semaphore>) {
+async fn connect_cache() -> (Arc<dyn ServerCache>, Arc<Semaphore>) {
     if let Ok(url) = std::env::var("OU_TEST_VALKEY_URL") {
         if let Ok(valkey) = ValkeyCacheBackend::connect(&url).await {
             let sem = Arc::new(Semaphore::from_backend(Some(&valkey)));
@@ -1541,7 +1541,7 @@ async fn billing_model_hooks_refresh_cache_lock_detach_and_enqueue_jobs() -> Tes
         is_billing_enabled: true,
         pool: Some(pool.clone()),
         provider: Some(Arc::clone(&stripe)),
-        cache: Some(Arc::clone(&cache)),
+        cache: Some(cache.clone()),
         semaphore: Arc::clone(&semaphore),
         plans: test_plans(),
         notices: SubscriptionNotices {
@@ -2191,7 +2191,7 @@ async fn custom_billing_post_routes_and_enhanced_webhooks() -> TestResult {
             Some(Arc::clone(&provider)),
             Arc::new(PgBillingStore::new(pool.clone())),
         )
-        .with_cache(Some(Arc::clone(&cache)))
+        .with_cache(Some(cache.clone()))
         .with_semaphore(Arc::clone(&semaphore))
         .with_plans(test_plans())
         .with_mailer(Some(Arc::clone(&mailer) as Arc<dyn BillingMailer>))
@@ -2856,7 +2856,7 @@ async fn all_seven_billing_worker_jobs_match_node_parity() -> TestResult {
             gov,
             Some(Arc::clone(&stripe)),
         )
-        .with_cache(Some(Arc::clone(&cache)))
+        .with_cache(Some(cache.clone()))
         .with_semaphore(Arc::clone(&semaphore))
         .with_billing_mailer(Some(Arc::clone(&mailer) as Arc<dyn BillingMailer>))
         .with_dashboard_url("https://app.oneuptime.test"),
@@ -3001,7 +3001,7 @@ async fn all_seven_billing_worker_jobs_match_node_parity() -> TestResult {
 
     // Exercise PgPayAsYouGoService + PgMeteredPaymentCheck edge cases (reseller, cache hit, unknown customer).
     let store = Arc::new(PgBillingStore::new(pool.clone()));
-    let payg = PgPayAsYouGoService::new(Arc::clone(&store), Some(Arc::clone(&cache)), test_plans());
+    let payg = PgPayAsYouGoService::new(Arc::clone(&store), Some(cache.clone()), test_plans());
     assert!(format!("{payg:?}").contains("PgPayAsYouGoService"));
     let v1 = payg
         .evaluate_verdict(p_paid, true, Some(stripe.as_ref()), true, now)
@@ -5765,7 +5765,7 @@ async fn credit_balance_settled_prepaid_recharges_and_auto_recharge_save_succeed
     let locks = Arc::new(LocalCacheBackend::new(64));
     let ai = AiBilling::new(
         Arc::new(PgAiStore::new(pool.clone(), Arc::clone(&service))),
-        RechargeGuard::new(Arc::clone(&cache), Arc::clone(&locks) as _),
+        RechargeGuard::new(cache.clone(), Arc::clone(&locks) as _),
         true,
         Some(Arc::new(BillingProviderAiCreditCharger::new(Arc::clone(
             &charged_through,
@@ -5775,7 +5775,7 @@ async fn credit_balance_settled_prepaid_recharges_and_auto_recharge_save_succeed
         pool.clone(),
         service,
         charged_through,
-        Arc::clone(&cache),
+        cache.clone(),
         Arc::clone(&locks) as _,
         locks,
     );

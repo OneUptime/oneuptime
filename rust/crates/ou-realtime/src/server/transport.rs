@@ -61,24 +61,49 @@ impl RealtimeServer {
         }
     }
 
-    /// Applies a single `AccessChange` on this replica.
-    pub async fn apply_access_change(&self, change: AccessChange) {
+    /// Forgets what is kept here of who may do what that `change` makes stale.
+    fn forget_access(&self, change: &AccessChange) {
+        self.provider.access_changed(change);
         match change {
+            AccessChange::PermissionsChanged {
+                user_id: Some(user_id),
+                project_id,
+            } => self.readers.forget_user(user_id, project_id.as_deref()),
+            AccessChange::PermissionsChanged {
+                user_id: None,
+                project_id: Some(project_id),
+            }
+            | AccessChange::ProjectBlockChanged { project_id } => {
+                self.readers.forget_project(project_id);
+            }
+            AccessChange::AccountChanged { user_id }
+            | AccessChange::SessionsEnded {
+                user_id: Some(user_id),
+                ..
+            } => self.readers.forget_user(user_id, None),
+            AccessChange::AllAccessChanged => self.readers.clear(),
+            _ => {}
+        }
+        self.access_changes.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Applies a single `AccessChange` on this replica: everything it makes stale is forgotten
+    /// first, then the pages it concerns are asked about again.
+    pub async fn apply_access_change(&self, change: AccessChange) {
+        self.forget_access(&change);
+        match change {
+            AccessChange::PermissionsChanged {
+                user_id: None,
+                project_id: None,
+            } => {}
             AccessChange::PermissionsChanged {
                 user_id,
                 project_id,
             } => {
-                if let Some(uid) = user_id {
-                    self.readers.forget_user(&uid, project_id.as_deref());
-                    self.evict_revoked_postmortem_rooms(Some(&uid), project_id.as_deref())
-                        .await;
-                } else if let Some(pid) = project_id {
-                    self.readers.forget_project(&pid);
-                    self.evict_revoked_postmortem_rooms(None, Some(&pid)).await;
-                }
+                self.evict_revoked_postmortem_rooms(user_id.as_deref(), project_id.as_deref())
+                    .await;
             }
             AccessChange::AccountChanged { user_id } => {
-                self.readers.forget_user(&user_id, None);
                 self.evict_revoked_postmortem_rooms(Some(&user_id), None)
                     .await;
             }
@@ -91,32 +116,36 @@ impl RealtimeServer {
                 for sid in evicted {
                     self.evict_socket_session(&sid, true);
                 }
-                if let Some(uid) = user_id {
-                    self.readers.forget_user(&uid, None);
-                }
             }
             AccessChange::SignInRulesChanged { project_id } => {
                 self.recheck_project_access(project_id.as_deref()).await;
             }
             AccessChange::ProjectBlockChanged { project_id } => {
-                self.readers.forget_project(&project_id);
                 self.recheck_project_access(Some(&project_id)).await;
             }
-            AccessChange::SessionLengthsChanged => {
-                self.provider.forget_session_lengths();
-                if let Ok(lengths) = self.provider.session_lengths().await {
-                    let evicted = self.sessions.apply_session_lengths(lengths);
-                    for sid in evicted {
-                        self.evict_socket_session(&sid, true);
-                    }
-                }
-            }
+            AccessChange::SessionLengthsChanged => self.reread_session_lengths().await,
             AccessChange::ProjectUsageChanged { project_id } => {
                 self.deliver_project_usage_locally(&project_id).await;
             }
             AccessChange::MasterApiKeyChanged => {
                 self.master_api_key_invalidations
                     .fetch_add(1, Ordering::SeqCst);
+            }
+            AccessChange::AllAccessChanged => {
+                self.reread_session_lengths().await;
+                self.recheck_project_access(None).await;
+                self.evict_revoked_postmortem_rooms(None, None).await;
+            }
+        }
+    }
+
+    /// Reads the server's session lengths again, and ends the sessions that are over by them.
+    async fn reread_session_lengths(&self) {
+        self.provider.forget_session_lengths();
+        if let Ok(lengths) = self.provider.session_lengths().await {
+            let evicted = self.sessions.apply_session_lengths(lengths);
+            for sid in evicted {
+                self.evict_socket_session(&sid, true);
             }
         }
     }
@@ -167,52 +196,66 @@ impl RealtimeServer {
                 None => self.rooms.projects_of_socket(&sid),
             };
             for pid in projects_to_check {
-                match self
-                    .provider
-                    .authenticate_join(&sock.creds, &pid, None)
-                    .await
-                {
-                    Ok(HandshakeAuthResult::Allowed { .. }) => {}
-                    // The page is told which project's rooms it is no longer in, whatever it
-                    // still held of them (#12589): it asks for a room only once.
-                    Ok(HandshakeAuthResult::SsoRequired) => {
-                        self.rooms.leave_project_rooms(&sid, &pid);
-                        self.forget_postmortem_known_for_project(&sid, &pid);
-                        let released = self.postmortem_awareness.release_project(&sid, &pid);
-                        self.broadcast_released_awareness(&sid, released).await;
-                        sock.emit_event(
-                            server_events::PROJECT_ROOMS_LEFT,
-                            json!(ProjectTenantPayload {
-                                tenant_id: pid.clone()
-                            }),
-                        );
-                        sock.emit_event(
-                            server_events::SSO_AUTHORIZATION_REQUIRED,
-                            json!(ProjectTenantPayload { tenant_id: pid }),
-                        );
-                    }
-                    Ok(HandshakeAuthResult::AuthenticationRequired) => {
-                        let newly_ended = self.sessions.end_socket(&sid);
-                        self.evict_socket_session(&sid, newly_ended);
-                    }
-                    Ok(HandshakeAuthResult::NotAuthorized) => {
-                        self.rooms.leave_project_rooms(&sid, &pid);
-                        self.forget_postmortem_known_for_project(&sid, &pid);
-                        let released = self.postmortem_awareness.release_project(&sid, &pid);
-                        self.broadcast_released_awareness(&sid, released).await;
-                        sock.emit_event(
-                            server_events::PROJECT_ROOMS_LEFT,
-                            json!(ProjectTenantPayload { tenant_id: pid }),
-                        );
-                    }
-                    Err(_) => {}
-                }
+                self.recheck_page(&sock, pid).await;
                 // Ended while it was asked: it holds no rooms to ask about any more.
                 if self.sessions.has_ended(&sid) {
                     break;
                 }
             }
         }
+    }
+
+    /// Asks again whether `sock`'s person may be in the project's rooms, and puts the page out
+    /// of them, or ends its session, when not.
+    async fn recheck_page(&self, sock: &ConnectedSocket, pid: String) {
+        let sid = &sock.socket_id;
+        match self
+            .provider
+            .authenticate_join(&sock.creds, &pid, None)
+            .await
+        {
+            Ok(HandshakeAuthResult::Allowed { .. }) => {}
+            // The page is told which project's rooms it is no longer in, whatever it
+            // still held of them (#12589): it asks for a room only once.
+            Ok(HandshakeAuthResult::SsoRequired) => {
+                self.leave_project(sock, &pid).await;
+                sock.emit_event(
+                    server_events::SSO_AUTHORIZATION_REQUIRED,
+                    json!(ProjectTenantPayload { tenant_id: pid }),
+                );
+            }
+            Ok(HandshakeAuthResult::AuthenticationRequired) => {
+                let newly_ended = self.sessions.end_socket(sid);
+                self.evict_socket_session(sid, newly_ended);
+            }
+            Ok(HandshakeAuthResult::NotAuthorized) => self.leave_project(sock, &pid).await,
+            Err(_) => {}
+        }
+    }
+
+    /// Asks again about a page just let into a room of the project, when access changed since
+    /// `heard` was read, before the join was decided: it may have been decided from what was
+    /// before, and the pages in the rooms been asked about when it was not one of them.
+    async fn recheck_joined_page(&self, sock: &ConnectedSocket, tenant_id: &str, heard: u64) {
+        if self.access_changes.load(Ordering::SeqCst) != heard {
+            self.recheck_page(sock, tenant_id.trim().to_ascii_lowercase())
+                .await;
+        }
+    }
+
+    /// Puts a page out of a project's rooms, and tells it.
+    async fn leave_project(&self, sock: &ConnectedSocket, pid: &str) {
+        let sid = &sock.socket_id;
+        self.rooms.leave_project_rooms(sid, pid);
+        self.forget_postmortem_known_for_project(sid, pid);
+        let released = self.postmortem_awareness.release_project(sid, pid);
+        self.broadcast_released_awareness(sid, released).await;
+        sock.emit_event(
+            server_events::PROJECT_ROOMS_LEFT,
+            json!(ProjectTenantPayload {
+                tenant_id: pid.to_string()
+            }),
+        );
     }
 
     pub(super) fn record_known_peer(&self, node_tag: &str) {
@@ -684,6 +727,7 @@ impl RealtimeServer {
                     return;
                 };
 
+                let heard = self.access_changes.load(Ordering::SeqCst);
                 let outcome = self
                     .join_access
                     .authorize_join(
@@ -717,6 +761,9 @@ impl RealtimeServer {
                 }
 
                 answer_join(sock, ack_id, outcome);
+                if outcome == JoinOutcome::Joined {
+                    self.recheck_joined_page(sock, &req.tenant_id, heard).await;
+                }
             }
 
             client_events::STOP_LISTEN_TO_MODEL_EVENT => {
@@ -739,6 +786,7 @@ impl RealtimeServer {
                     return;
                 };
 
+                let heard = self.access_changes.load(Ordering::SeqCst);
                 let outcome = self
                     .join_access
                     .authorize_join(&sock.socket_id, &sock.creds, &req.tenant_id, None)
@@ -767,6 +815,9 @@ impl RealtimeServer {
                 }
 
                 answer_join(sock, ack_id, outcome);
+                if outcome == JoinOutcome::Joined {
+                    self.recheck_joined_page(sock, &req.tenant_id, heard).await;
+                }
             }
 
             client_events::STOP_LISTEN_TO_PROJECT_USAGE => {
@@ -826,6 +877,7 @@ impl RealtimeServer {
             Err(refusal) => return join_refused(refusal),
         };
 
+        let heard = self.access_changes.load(Ordering::SeqCst);
         let session = match self
             .join_access
             .join(&sock.socket_id, &sock.creds, &tenant_id, None)
@@ -873,14 +925,23 @@ impl RealtimeServer {
             .open_document_for_page(&tenant_id, &incident_id, &state_vec)
             .await;
 
+        // Asked again when access changed while the join was decided: what changes from here on
+        // puts the page out of the room itself.
+        self.recheck_joined_page(sock, &tenant_id, heard).await;
+        let may_read = self.access_changes.load(Ordering::SeqCst) == heard
+            || self
+                .may_read_postmortem(&sock.socket_id, &tenant_id, &incident_id)
+                .await;
+
         // A join that is not kept leaves the room as it found it, and one whose session ended
-        // meanwhile leaves it whatever it was there for: neither is handed the document.
+        // meanwhile, or whose person may read the postmortem no more, leaves it whatever it was
+        // there for: none is handed the document.
         let has_ended = self.sessions.has_ended(&sock.socket_id);
-        let is_in_room = self.rooms.is_in_room(&sock.socket_id, &room);
+        let is_in_room = may_read && self.rooms.is_in_room(&sock.socket_id, &room);
         let opening = match opened {
             Ok(opening) if !has_ended && is_in_room => opening,
             not_kept => {
-                if !was_in_room || has_ended {
+                if !was_in_room || has_ended || !may_read {
                     self.rooms.leave(&sock.socket_id, &room);
                 }
                 return join_refused(match not_kept {

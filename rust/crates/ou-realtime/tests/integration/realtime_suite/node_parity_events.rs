@@ -37,7 +37,7 @@ async fn usage_listener(
 }
 
 /// What a WebSocket hears until it has been quiet for `quiet_ms`.
-async fn heard_until_quiet(
+pub(super) async fn heard_until_quiet(
     ws: &mut tokio_tungstenite::WebSocketStream<
         tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
     >,
@@ -339,11 +339,11 @@ impl ou_cache::PubSubBackend for ClosablePubSub {
     }
 }
 
-type ClientWs =
+pub(super) type ClientWs =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 /// A WebSocket that joined "/" with `cookie`.
-async fn connected(
+pub(super) async fn connected(
     port: u16,
     cookie: &str,
 ) -> Result<(ClientWs, String), Box<dyn std::error::Error>> {
@@ -353,7 +353,7 @@ async fn connected(
 }
 
 /// Sends `event` with `payload`, asking for an answer under `ack_id` if one is given.
-async fn send_event(
+pub(super) async fn send_event(
     ws: &mut ClientWs,
     event: &str,
     ack_id: Option<u64>,

@@ -91,6 +91,76 @@ impl<V: Clone> TtlCache<V> {
     }
 }
 
+/// A [`TtlCache`] of what is read elsewhere. What a read found that began before something was
+/// forgotten is not kept after it: it may be the very thing that was forgotten.
+#[derive(Debug)]
+pub(crate) struct ReadThrough<V> {
+    inner: Mutex<Remembered<V>>,
+}
+
+#[derive(Debug)]
+struct Remembered<V> {
+    values: TtlCache<V>,
+    /// How many times something was forgotten.
+    forgotten: u64,
+}
+
+/// When a read began, for [`ReadThrough::keep`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Begun(u64);
+
+impl<V: Clone> ReadThrough<V> {
+    pub(crate) fn new(max_entries: usize) -> Self {
+        Self {
+            inner: Mutex::new(Remembered {
+                values: TtlCache::new(max_entries),
+                forgotten: 0,
+            }),
+        }
+    }
+
+    /// The value under `key`, unless it has run out by `now_ms`.
+    pub(crate) fn get(&self, key: &str, now_ms: i64) -> Option<V> {
+        self.inner.lock().values.get(key, now_ms)
+    }
+
+    /// Begins a read whose result [`Self::keep`] is to keep: to be called before anything of it
+    /// is read.
+    pub(crate) fn begin(&self) -> Begun {
+        Begun(self.inner.lock().forgotten)
+    }
+
+    /// Keeps what the read that `begun` found under `key` for `ttl_ms` from `now_ms`, unless
+    /// something was forgotten meanwhile.
+    pub(crate) fn keep(&self, begun: Begun, key: &str, value: V, ttl_ms: i64, now_ms: i64) {
+        let mut inner = self.inner.lock();
+        if inner.forgotten == begun.0 {
+            inner.values.set(key, value, ttl_ms, now_ms);
+        }
+    }
+
+    /// Forgets `key`.
+    pub(crate) fn forget(&self, key: &str) {
+        let mut inner = self.inner.lock();
+        inner.forgotten += 1;
+        inner.values.delete(key);
+    }
+
+    /// Forgets every entry `drop` names, by its key.
+    pub(crate) fn forget_keys(&self, drop: impl Fn(&str) -> bool) {
+        let mut inner = self.inner.lock();
+        inner.forgotten += 1;
+        inner.values.delete_where(|key, _| drop(key));
+    }
+
+    /// Forgets everything.
+    pub(crate) fn clear(&self) {
+        let mut inner = self.inner.lock();
+        inner.forgotten += 1;
+        inner.values.clear();
+    }
+}
+
 type Load<V> = Shared<BoxFuture<'static, Result<V, DbError>>>;
 
 /// A read under way, and who asked first (`tag`: the person a session lookup is for).
@@ -268,6 +338,37 @@ mod tests {
         cache.clear();
         assert_eq!(cache.get("a:1", 0), None);
         assert_eq!(cache.get("b:1", 0), None);
+    }
+
+    #[test]
+    fn what_a_read_found_is_kept_only_when_nothing_was_forgotten_since_it_began() {
+        let cache: ReadThrough<u32> = ReadThrough::new(10);
+        let begun = cache.begin();
+        cache.keep(begun, "a", 1, 100, 0);
+        assert_eq!(cache.get("a", 100), Some(1));
+        assert_eq!(cache.get("a", 101), None, "run out");
+
+        // Each way to forget: what was read before it is not kept after it.
+        let forgets: [fn(&ReadThrough<u32>); 3] = [
+            |cache| cache.forget("a"),
+            |cache| cache.forget_keys(|key| key == "a"),
+            ReadThrough::clear,
+        ];
+        for forget in forgets {
+            cache.keep(cache.begin(), "a", 2, 100, 0);
+            let begun = cache.begin();
+            forget(&cache);
+            assert_eq!(cache.get("a", 0), None, "forgotten");
+            cache.keep(begun, "a", 2, 100, 0);
+            assert_eq!(cache.get("a", 0), None, "read before it was forgotten");
+            cache.keep(cache.begin(), "a", 3, 100, 0);
+            assert_eq!(cache.get("a", 0), Some(3), "read after it");
+        }
+        // Only what is named goes.
+        cache.keep(cache.begin(), "b", 4, 100, 0);
+        cache.forget("a");
+        cache.forget_keys(|key| key.starts_with('a'));
+        assert_eq!(cache.get("b", 0), Some(4));
     }
 
     fn now() -> i64 {

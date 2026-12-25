@@ -154,7 +154,7 @@ impl PgAuthResolver {
 
     /// Clears the in-process API key lookup cache (`ApiKeyService.apiKeyCache.clear()`).
     pub fn clear_api_key_cache(&self) {
-        self.api_keys.lock().clear();
+        self.api_keys.clear();
     }
 
     /// Reads the shared API key cache generation (`api-key-cache-generation-all`) directly from
@@ -201,8 +201,7 @@ impl PgAuthResolver {
         let generation = self.api_key_generation().await;
         let cache_key = format!("{hash}|{generation}");
         let now_ms = self.now_ms();
-        let cached = self.api_keys.lock().get(&cache_key, now_ms);
-        match cached {
+        match self.api_keys.get(&cache_key, now_ms) {
             Some(found)
                 if found
                     .as_ref()
@@ -210,9 +209,10 @@ impl PgAuthResolver {
             {
                 return Ok(found);
             }
-            Some(_) => self.api_keys.lock().delete(&cache_key),
+            Some(_) => self.api_keys.forget(&cache_key),
             None => {}
         }
+        let begun = self.api_keys.begin();
         let mut found = self.live_key_stored_as(&hash).await?;
         if let Some(key) = &found {
             self.mark_presented("ApiKey", "apiKey", &key.id).await;
@@ -234,8 +234,7 @@ impl PgAuthResolver {
             NOT_FOUND_TTL_MS
         };
         self.api_keys
-            .lock()
-            .set(&cache_key, found.clone(), ttl, now_ms);
+            .keep(begun, &cache_key, found.clone(), ttl, now_ms);
         Ok(found)
     }
 
@@ -385,14 +384,18 @@ impl PgAuthResolver {
             .await;
         let key = format!("{}:{}|{generation}.0", found.project_id, found.id);
         let now_ms = self.now_ms();
-        let cached = self.api_key_permissions.lock().get(&key, now_ms);
-        let rows = match cached {
+        let rows = match self.api_key_permissions.get(&key, now_ms) {
             Some(rows) => rows,
             None => {
+                let begun = self.api_key_permissions.begin();
                 let rows = self.read_api_key_permissions(found).await?;
-                self.api_key_permissions
-                    .lock()
-                    .set(&key, rows.clone(), PERMISSIONS_TTL_MS, now_ms);
+                self.api_key_permissions.keep(
+                    begun,
+                    &key,
+                    rows.clone(),
+                    PERMISSIONS_TTL_MS,
+                    now_ms,
+                );
                 rows
             }
         };
@@ -452,10 +455,10 @@ impl PgAuthResolver {
             return "0".to_string();
         };
         let now_ms = self.now_ms();
-        let remembered = self.generations.lock().get(project_key, now_ms);
-        if let Some(shared) = remembered {
+        if let Some(shared) = self.generations.get(project_key, now_ms) {
             return shared;
         }
+        let begun = self.generations.begin();
         let (shared, kept_for_ms) = match cache
             .get(&format!("{GENERATION_NAMESPACE}-{project_key}"))
             .await
@@ -483,8 +486,7 @@ impl PgAuthResolver {
             }
         };
         self.generations
-            .lock()
-            .set(project_key, shared.clone(), kept_for_ms, now_ms);
+            .keep(begun, project_key, shared.clone(), kept_for_ms, now_ms);
         shared
     }
 
@@ -777,13 +779,13 @@ mod tests {
         assert_eq!(resolver.api_key_generation().await, "unreachable:gen-2");
 
         // Explicit local cache clearing empties cached entries immediately.
+        let begun = resolver.api_keys.begin();
         resolver
             .api_keys
-            .lock()
-            .set("hash|gen-2", None, FOUND_TTL_MS, NOW_MS);
-        assert!(resolver.api_keys.lock().get("hash|gen-2", NOW_MS).is_some());
+            .keep(begun, "hash|gen-2", None, FOUND_TTL_MS, NOW_MS);
+        assert!(resolver.api_keys.get("hash|gen-2", NOW_MS).is_some());
         resolver.clear_api_key_cache();
-        assert!(resolver.api_keys.lock().get("hash|gen-2", NOW_MS).is_none());
+        assert!(resolver.api_keys.get("hash|gen-2", NOW_MS).is_none());
         Ok(())
     }
 }

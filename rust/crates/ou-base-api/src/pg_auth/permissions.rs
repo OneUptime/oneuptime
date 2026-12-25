@@ -3,16 +3,18 @@
 //! servers, under Node's keys and in Node's JSON (`JSON.stringify(JSONFunctions.serialize(..))`);
 //! and the teams they are on (`TeamMemberService.getTeamIdsForUser`).
 //!
-//! What Valkey keeps is served for up to a day, so a write that changes what someone may do
+//! What Valkey keeps is served for up to an hour, so a write that changes what someone may do
 //! builds or drops it again, as Node's writes do: `refresh_permissions_in_project`
 //! (`TeamMemberService.refreshTokens`) and `forget_permissions_in_projects`
-//! (`AccessTokenService.invalidateUserTenantAccessPermissions`).
+//! (`AccessTokenService.invalidateUserTenantAccessPermissions`). A set another request was
+//! building from the rows of before the write does not count after it (`marks`), nor is one
+//! read before it kept in this process (`ReadThrough`).
 //!
 //! Custom roles need nothing of their own here: a role given to a team is copied into the
 //! team's `TeamPermission` rows (`customRoleId`, `teamCustomRoleId`, by `CustomRoleSync`), which
 //! are what is read.
 
-use super::{AccessChange, PgAuthResolver};
+use super::{marks, AccessChange, PgAuthResolver};
 use crate::session_token::{is_js_whitespace, js_truthy, object_id_text};
 use crate::signing_key::database_error;
 use async_trait::async_trait;
@@ -24,12 +26,9 @@ use ou_db_pg::{
 use serde_json::{Map, Value};
 use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
-use std::time::Duration;
 
 /// `L1_PERMISSION_CACHE_TTL_MS`.
 const L1_TTL_MS: i64 = 30_000;
-/// `PERMISSION_SET_TTL_SECONDS`: a set kept in Valkey, lengthened by up to a quarter per write.
-const PERMISSION_SET_TTL_SECONDS: f64 = 18.0 * 60.0 * 60.0;
 /// `PERMISSION_ROWS_VERSION`: the last of `PERMISSION_ROW_MIGRATIONS`. A set Valkey keeps from
 /// before is read again from the rows.
 pub(crate) const PERMISSION_ROWS_VERSION: i64 = 1_809_186_970_000;
@@ -93,23 +92,17 @@ fn changed(kept: Result<(), CacheError>) -> Result<(), DbError> {
     }
 }
 
-/// `permissionSetExpiresInSeconds`.
-fn permission_set_ttl() -> Duration {
-    let seconds = (PERMISSION_SET_TTL_SECONDS * (1.0 + rand::random::<f64>() * 0.25)).ceil();
-    Duration::from_secs(seconds as u64)
-}
-
-/// The JSON object Valkey keeps under `key`, if it keeps one; none while Valkey is away, so
-/// that the set is read from the database.
-async fn read_cached_object(
+/// The set Valkey keeps under `key`, while it counts under `marks`; none while Valkey is away,
+/// so that the set is read from the database.
+async fn read_kept_set(
     cache: &dyn CacheBackend,
     key: &str,
+    marks: &[String],
 ) -> Result<Option<Map<String, Value>>, DbError> {
-    let kept = match cache.get(key).await {
-        Err(error) if error.is_away() => None,
-        kept => kept.map_err(cache_error)?,
-    };
-    Ok(kept.and_then(|text| serde_json::from_str::<Map<String, Value>>(&text).ok()))
+    match marks::kept(cache, key, marks).await {
+        Err(error) if error.is_away() => Ok(None),
+        kept => kept.map_err(cache_error),
+    }
 }
 
 /// An `ObjectID` as `JSONFunctions.serialize` writes one.
@@ -395,6 +388,41 @@ pub async fn props_of_person_in_project(
 }
 
 impl PgAuthResolver {
+    /// The marks sets built from now on are kept under, asked for before their rows are read;
+    /// `None` when no cache is shared, or it is away: the sets are built and not kept there.
+    async fn marks_for_new_sets(&self, keys: &[String]) -> Result<Option<Vec<String>>, DbError> {
+        let Some(cache) = &self.shared_cache else {
+            return Ok(None);
+        };
+        match marks::for_new_sets(cache.as_ref(), keys).await {
+            Err(error) if error.is_away() => Ok(None),
+            marks => marks.map(Some).map_err(cache_error),
+        }
+    }
+
+    /// Keeps `set`, built under `marks`, where every server reads it.
+    async fn share_set(
+        &self,
+        key: &str,
+        set: &str,
+        marks: Option<Vec<String>>,
+    ) -> Result<(), DbError> {
+        let (Some(cache), Some(marks)) = (&self.shared_cache, marks) else {
+            return Ok(());
+        };
+        let marks: Vec<&str> = marks.iter().map(String::as_str).collect();
+        let kept = cache.set(key, marks::under(set, &marks), marks::LIFETIME);
+        changed(kept.await)
+    }
+
+    /// Has no set count any more that was built under `mark`, whoever is writing one now.
+    async fn take_mark_away(&self, mark: &str) -> Result<(), DbError> {
+        match &self.shared_cache {
+            Some(cache) => changed(cache.delete(mark).await),
+            None => Ok(()),
+        }
+    }
+
     /// `AccessTokenService.getUserGlobalAccessPermission`: the set kept, or one built now.
     pub(super) async fn global_permission(
         &self,
@@ -413,21 +441,23 @@ impl PgAuthResolver {
     ) -> Result<Option<UserGlobalAccessPermission>, DbError> {
         let l1_key = user_id.to_lowercase();
         let now_ms = self.now_ms();
-        let hit = self.global_permissions.lock().get(&l1_key, now_ms);
+        let hit = self.global_permissions.get(&l1_key, now_ms);
         if hit.is_some() {
             return Ok(hit);
         }
         let Some(cache) = &self.shared_cache else {
             return Ok(None);
         };
-        let Some(cached) = read_cached_object(cache.as_ref(), &format!("user-{user_id}")).await?
+        let begun = self.global_permissions.begin();
+        let marks = [marks::person(user_id)];
+        let Some(cached) =
+            read_kept_set(cache.as_ref(), &format!("user-{user_id}"), &marks).await?
         else {
             return Ok(None);
         };
         let permission = global_from_json(&cached);
         self.global_permissions
-            .lock()
-            .set(&l1_key, permission.clone(), L1_TTL_MS, now_ms);
+            .keep(begun, &l1_key, permission.clone(), L1_TTL_MS, now_ms);
         Ok(Some(permission))
     }
 
@@ -437,6 +467,8 @@ impl PgAuthResolver {
         &self,
         user_id: &str,
     ) -> Result<UserGlobalAccessPermission, DbError> {
+        let begun = self.global_permissions.begin();
+        let marks = self.marks_for_new_sets(&[marks::person(user_id)]).await?;
         let project_ids: Vec<String> = sqlx::query_scalar(
             r#"SELECT "projectId"::text FROM "TeamMember"
             WHERE "userId" = $1::uuid AND "hasAcceptedInvitation" = true AND "deletedAt" IS NULL
@@ -454,12 +486,11 @@ impl PgAuthResolver {
                 .collect(),
             global_permissions: GLOBAL_PERMISSIONS.map(String::from).to_vec(),
         };
-        if let Some(cache) = &self.shared_cache {
-            let key = format!("user-{user_id}");
-            let set = cache.set(&key, global_json(&permission), permission_set_ttl());
-            changed(set.await)?;
-        }
-        self.global_permissions.lock().set(
+        let key = format!("user-{user_id}");
+        self.share_set(&key, &global_json(&permission), marks)
+            .await?;
+        self.global_permissions.keep(
+            begun,
             &user_id.to_lowercase(),
             permission.clone(),
             L1_TTL_MS,
@@ -503,15 +534,17 @@ impl PgAuthResolver {
     ) -> Result<Option<UserTenantAccessPermission>, DbError> {
         let l1_key = format!("{}:{}", user_id.to_lowercase(), project_id.to_lowercase());
         let now_ms = self.now_ms();
-        let hit = self.tenant_permissions.lock().get(&l1_key, now_ms);
+        let hit = self.tenant_permissions.get(&l1_key, now_ms);
         if hit.is_some() {
             return Ok(hit);
         }
         let Some(cache) = &self.shared_cache else {
             return Ok(None);
         };
+        let begun = self.tenant_permissions.begin();
         let key = format!("project-permissions-{user_id}:{project_id}");
-        let Some(cached) = read_cached_object(cache.as_ref(), &key).await? else {
+        let marks = [marks::person(user_id), marks::project(project_id)];
+        let Some(cached) = read_kept_set(cache.as_ref(), &key, &marks).await? else {
             return Ok(None);
         };
         if !is_cached_from_current_rows(&cached) {
@@ -523,8 +556,7 @@ impl PgAuthResolver {
         let permission = tenant_from_json(&cached);
         if let Some(permission) = &permission {
             self.tenant_permissions
-                .lock()
-                .set(&l1_key, permission.clone(), L1_TTL_MS, now_ms);
+                .keep(begun, &l1_key, permission.clone(), L1_TTL_MS, now_ms);
         }
         Ok(permission)
     }
@@ -540,27 +572,23 @@ impl PgAuthResolver {
     ) -> Result<Option<UserTenantAccessPermission>, DbError> {
         let key = format!("project-permissions-{user_id}:{project_id}");
         let l1_key = format!("{}:{}", user_id.to_lowercase(), project_id.to_lowercase());
+        let begun = self.tenant_permissions.begin();
+        let marks = [marks::person(user_id), marks::project(project_id)];
+        let marks = self.marks_for_new_sets(&marks).await?;
         let Some(permission) = read_tenant_permission(&self.pool, user_id, project_id).await?
         else {
             if clear_if_not_member {
-                self.tenant_permissions.lock().delete(&l1_key);
+                self.tenant_permissions.forget(&l1_key);
                 if let Some(cache) = &self.shared_cache {
                     changed(cache.delete(&key).await)?;
                 }
             }
             return Ok(None);
         };
-        if let Some(cache) = &self.shared_cache {
-            let set = cache.set(
-                &key,
-                tenant_json(project_id, &permission),
-                permission_set_ttl(),
-            );
-            changed(set.await)?;
-        }
+        self.share_set(&key, &tenant_json(project_id, &permission), marks)
+            .await?;
         self.tenant_permissions
-            .lock()
-            .set(&l1_key, permission.clone(), L1_TTL_MS, self.now_ms());
+            .keep(begun, &l1_key, permission.clone(), L1_TTL_MS, self.now_ms());
         Ok(Some(permission))
     }
 
@@ -573,10 +601,10 @@ impl PgAuthResolver {
     ) -> Result<Vec<String>, DbError> {
         let key = format!("{user_id}:{project_id}");
         let now_ms = self.now_ms();
-        let hit = self.team_ids.lock().get(&key, now_ms);
-        if let Some(team_ids) = hit {
+        if let Some(team_ids) = self.team_ids.get(&key, now_ms) {
             return Ok(team_ids);
         }
+        let begun = self.team_ids.begin();
         let rows: Vec<Option<String>> = sqlx::query_scalar(
             r#"SELECT "teamId"::text FROM "TeamMember"
             WHERE "userId" = $1::uuid AND "projectId" = $2::uuid AND "hasAcceptedInvitation" = true
@@ -596,8 +624,7 @@ impl PgAuthResolver {
             .filter(|id| seen.insert(id.clone()))
             .collect();
         self.team_ids
-            .lock()
-            .set(&key, team_ids.clone(), TEAM_IDS_TTL_MS, now_ms);
+            .keep(begun, &key, team_ids.clone(), TEAM_IDS_TTL_MS, now_ms);
         Ok(team_ids)
     }
 
@@ -617,9 +644,7 @@ impl PgAuthResolver {
         user_id: &str,
         project_id: &str,
     ) -> Result<(), DbError> {
-        self.team_ids
-            .lock()
-            .delete(&format!("{user_id}:{project_id}"));
+        self.team_ids.forget(&format!("{user_id}:{project_id}"));
         let Err(error) = self.rebuild_permissions(user_id, project_id).await else {
             self.announce(AccessChange::PermissionsChanged {
                 user_id: Some(user_id.to_string()),
@@ -641,11 +666,13 @@ impl PgAuthResolver {
     /// memberships are read once and every permission row of their teams once, however many
     /// projects they are in. Each project's set is the one `refresh_permissions_in_project`
     /// builds for it; a project they are in on no team keeps none, and the one kept is dropped.
-    /// A project they have left keeps what is kept of it, for the reads to refuse. Their global
-    /// set is written first, then each project's in the order it lists them, all at once, and
-    /// one announcement follows. A read or a write that fails is answered, and nothing is
-    /// announced.
+    /// What is kept of a project they have left does not count any more. Their global set is
+    /// written first, then each project's in the order it lists them, all at once, and one
+    /// announcement follows. A read or a write that fails is answered, and nothing is announced.
     pub async fn refresh_all_permissions(&self, user_id: &str) -> Result<(), DbError> {
+        let person = [marks::person(user_id)];
+        self.take_mark_away(&person[0]).await?;
+        let person = self.marks_for_new_sets(&person).await?;
         let memberships: Vec<(String, Option<String>)> = sqlx::query_as(
             r#"SELECT "projectId"::text, "teamId"::text FROM "TeamMember"
             WHERE "userId" = $1::uuid AND "hasAcceptedInvitation" = true AND "deletedAt" IS NULL
@@ -668,26 +695,37 @@ impl PgAuthResolver {
                 teams.push(team_id);
             }
         }
+        let in_projects: Vec<String> = projects.iter().map(|(id, _)| marks::project(id)).collect();
+        let in_projects = self.marks_for_new_sets(&in_projects).await?;
         let mut rows_by_project = self.permission_rows_of(&projects).await?;
-        if let Some(cache) = &self.shared_cache {
-            let global = UserGlobalAccessPermission {
+        if let (Some(cache), Some(person), Some(in_projects)) =
+            (&self.shared_cache, person, in_projects)
+        {
+            let person = person.concat();
+            let global = global_json(&UserGlobalAccessPermission {
                 project_ids: projects.iter().map(|(id, _)| id.clone()).collect(),
                 global_permissions: GLOBAL_PERMISSIONS.map(String::from).to_vec(),
-            };
+            });
             let keys: Vec<String> = projects
                 .iter()
                 .map(|(project_id, _)| format!("project-permissions-{user_id}:{project_id}"))
                 .collect();
             let global_key = format!("user-{user_id}");
-            let mut writes =
-                vec![cache.set(&global_key, global_json(&global), permission_set_ttl())];
-            for ((project_id, teams), key) in projects.iter().zip(&keys) {
+            let global = marks::under(&global, &[&person]);
+            let mut writes = vec![cache.set(&global_key, global, marks::LIFETIME)];
+            for (((project_id, teams), key), project) in
+                projects.iter().zip(&keys).zip(&in_projects)
+            {
                 writes.push(if teams.is_empty() {
                     cache.delete(key)
                 } else {
                     let rows = rows_by_project.remove(project_id).unwrap_or_default();
                     let set = tenant_json(project_id, &tenant_set(rows));
-                    cache.set(key, set, permission_set_ttl())
+                    cache.set(
+                        key,
+                        marks::under(&set, &[&person, project]),
+                        marks::LIFETIME,
+                    )
                 });
             }
             futures::future::join_all(writes)
@@ -772,8 +810,9 @@ impl PgAuthResolver {
     }
 
     /// `refreshUserGlobalAccessPermission`, then `refreshUserTenantAccessPermission`, which
-    /// drops the set of someone who is no longer a member.
+    /// drops the set of someone who is no longer a member; no set of theirs from before counts.
     async fn rebuild_permissions(&self, user_id: &str, project_id: &str) -> Result<(), DbError> {
+        self.take_mark_away(&marks::person(user_id)).await?;
         self.refresh_global_permission(user_id).await?;
         self.refresh_tenant_permission(user_id, project_id, true)
             .await?;
@@ -788,16 +827,17 @@ impl PgAuthResolver {
         project_id: &str,
     ) -> Result<(), DbError> {
         let user_key = user_id.to_lowercase();
-        self.global_permissions.lock().delete(&user_key);
+        self.global_permissions.forget(&user_key);
         self.tenant_permissions
-            .lock()
-            .delete(&format!("{user_key}:{}", project_id.to_lowercase()));
+            .forget(&format!("{user_key}:{}", project_id.to_lowercase()));
         if let Some(cache) = &self.shared_cache {
-            let (global, tenant) = futures::future::join(
+            let (mark, global, tenant) = futures::future::join3(
+                cache.delete(&marks::person(user_id)),
                 cache.delete(&format!("user-{user_id}")),
                 cache.delete(&format!("project-permissions-{user_id}:{project_id}")),
             )
             .await;
+            changed(mark)?;
             changed(global)?;
             changed(tenant)?;
         }
@@ -835,6 +875,9 @@ impl PgAuthResolver {
             .map(|(_, project_id)| *project_id)
             .filter(|project_id| seen_projects.insert(project_id.to_lowercase()))
             .collect();
+        for project_id in &projects {
+            self.take_project_mark_away(project_id).await;
+        }
         for chunk in members.chunks(INVALIDATION_CHUNK_SIZE) {
             futures::future::join_all(
                 chunk
@@ -844,17 +887,37 @@ impl PgAuthResolver {
             .await;
         }
         for project_id in projects {
-            self.announce(AccessChange::PermissionsChanged {
-                user_id: None,
-                project_id: Some(project_id.to_string()),
-            })
-            .await;
+            self.announce_project_permissions(project_id).await;
         }
     }
 
-    /// One person's set in a project, dropped here and in Valkey.
+    /// Has nobody's permission set in this project count any more, here and in Valkey, and has
+    /// every server forget its own copies: for a change to a team's permissions or a custom
+    /// role, whoever holds them. Each set is built again at its person's next request. A Valkey
+    /// that would not take it is logged.
+    pub async fn forget_permissions_of_everyone_in(&self, project_id: &str) {
+        self.take_project_mark_away(project_id).await;
+        self.announce_project_permissions(project_id).await;
+    }
+
+    async fn take_project_mark_away(&self, project_id: &str) {
+        if let Err(error) = self.take_mark_away(&marks::project(project_id)).await {
+            tracing::error!(%error, project_id, "The permission sets kept of a project's people could not be dropped from Valkey; they are served until they run out.");
+        }
+    }
+
+    async fn announce_project_permissions(&self, project_id: &str) {
+        self.announce(AccessChange::PermissionsChanged {
+            user_id: None,
+            project_id: Some(project_id.to_string()),
+        })
+        .await;
+    }
+
+    /// One person's set in a project, dropped here and in Valkey, where a server of an older
+    /// release goes by it alone.
     async fn drop_tenant_permission(&self, user_id: &str, project_id: &str) {
-        self.tenant_permissions.lock().delete(&format!(
+        self.tenant_permissions.forget(&format!(
             "{}:{}",
             user_id.to_lowercase(),
             project_id.to_lowercase()
@@ -869,36 +932,31 @@ impl PgAuthResolver {
     }
 
     /// `PermissionsChanged`: a person's sets (in one project, or in all) and their teams; or
-    /// every member's set in a project.
+    /// every member's set in a project, and their teams there.
     pub(super) fn forget_permissions(&self, user_id: Option<&str>, project_id: Option<&str>) {
         if let Some(user_id) = user_id {
             let user_key = user_id.to_lowercase();
-            self.global_permissions.lock().delete(&user_key);
+            self.global_permissions.forget(&user_key);
             match project_id {
                 Some(project_id) => {
                     self.tenant_permissions
-                        .lock()
-                        .delete(&format!("{user_key}:{}", project_id.to_lowercase()));
-                    self.team_ids
-                        .lock()
-                        .delete(&format!("{user_id}:{project_id}"));
+                        .forget(&format!("{user_key}:{}", project_id.to_lowercase()));
+                    self.team_ids.forget(&format!("{user_id}:{project_id}"));
                 }
                 None => {
                     let prefix = format!("{user_key}:");
                     self.tenant_permissions
-                        .lock()
-                        .delete_where(|key, _| key.starts_with(&prefix));
+                        .forget_keys(|key| key.starts_with(&prefix));
                     let prefix = format!("{user_id}:");
-                    self.team_ids
-                        .lock()
-                        .delete_where(|key, _| key.starts_with(&prefix));
+                    self.team_ids.forget_keys(|key| key.starts_with(&prefix));
                 }
             }
         } else if let Some(project_id) = project_id {
             let suffix = format!(":{}", project_id.to_lowercase());
             self.tenant_permissions
-                .lock()
-                .delete_where(|key, _| key.ends_with(&suffix));
+                .forget_keys(|key| key.ends_with(&suffix));
+            self.team_ids
+                .forget_keys(|key| key.to_lowercase().ends_with(&suffix));
         }
     }
 }
@@ -919,6 +977,10 @@ impl PermissionRefresher for PgAuthResolver {
 
     async fn forget_permissions_in_projects(&self, members: &[(&str, &str)]) {
         PgAuthResolver::forget_permissions_in_projects(self, members).await;
+    }
+
+    async fn forget_permissions_of_everyone_in(&self, project_id: &str) {
+        PgAuthResolver::forget_permissions_of_everyone_in(self, project_id).await;
     }
 }
 
@@ -953,6 +1015,22 @@ mod tests {
             .with_shared_cache(valkey))
     }
 
+    /// Keeps `set` in `valkey`, as the person's in the project, under the marks there.
+    async fn keep_set(valkey: &ScriptedCache, set: &str) -> Result<(), CacheError> {
+        let marks = [marks::person(USER), marks::project(PROJECT)];
+        let marks = marks::for_new_sets(valkey, &marks).await?;
+        let set = marks::under(set, &[&marks[0], &marks[1]]);
+        let key = format!("project-permissions-{USER}:{PROJECT}");
+        valkey.set(&key, set, marks::LIFETIME).await
+    }
+
+    /// A Valkey that keeps `set` as the person's in the project.
+    async fn keeping(set: &str) -> Result<Arc<ScriptedCache>, CacheError> {
+        let valkey = Arc::new(ScriptedCache::default());
+        keep_set(&valkey, set).await?;
+        Ok(valkey)
+    }
+
     #[tokio::test]
     async fn a_valkey_that_does_not_answer_is_answered_as_node_answers_it() -> TestResult {
         let valkey = Arc::new(ScriptedCache::default());
@@ -971,14 +1049,14 @@ mod tests {
         ou_testkit::trace_everything();
         let key = format!("project-permissions-{USER}:{PROJECT}");
         let older = kept_set(None, "");
-        let dropped = ScriptedCache::holding(&key, &older);
+        let dropped = keeping(&older).await?;
         let resolver = over(dropped.clone()).await?;
         assert!(resolver
             .cached_tenant_permission(USER, PROJECT)
             .await?
             .is_none());
         assert!(!dropped.has(&key));
-        let kept = ScriptedCache::holding(&key, &older);
+        let kept = keeping(&older).await?;
         kept.fails_deletes.store(true, Ordering::SeqCst);
         let resolver = over(kept.clone()).await?;
         assert!(resolver
@@ -991,12 +1069,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_kept_set_with_a_row_no_team_gave_is_built_again() -> TestResult {
-        let key = format!("project-permissions-{USER}:{PROJECT}");
         let teamless_grant = kept_set(
             Some(PERMISSION_ROWS_VERSION),
             r#"{"permission":"ReadIncident","labelIds":[],"isBlockPermission":false,"_type":"UserPermission"}"#,
         );
-        let resolver = over(ScriptedCache::holding(&key, &teamless_grant)).await?;
+        let resolver = over(keeping(&teamless_grant).await?).await?;
         assert!(resolver
             .cached_tenant_permission(USER, PROJECT)
             .await?
@@ -1006,7 +1083,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_set_is_read_here_first_then_from_valkey() -> TestResult {
-        let key = format!("project-permissions-{USER}:{PROJECT}");
         let without_valkey = unreachable(PgAuthSettings::default()).await?;
         assert!(without_valkey
             .cached_tenant_permission(USER, PROJECT)
@@ -1018,13 +1094,7 @@ mod tests {
             .cached_tenant_permission(USER, PROJECT)
             .await?
             .is_none());
-        valkey
-            .set(
-                &key,
-                kept_set(Some(PERMISSION_ROWS_VERSION), ""),
-                Duration::from_secs(60),
-            )
-            .await?;
+        keep_set(&valkey, &kept_set(Some(PERMISSION_ROWS_VERSION), "")).await?;
         let read = resolver.cached_tenant_permission(USER, PROJECT).await?;
         assert!(read.is_some());
         // Kept here thirty seconds: Valkey is not asked again.
@@ -1046,17 +1116,17 @@ mod tests {
         ];
         let global = names
             .iter()
-            .filter(|user| resolver.global_permissions.lock().get(user, 0).is_some())
+            .filter(|user| resolver.global_permissions.get(user, 0).is_some())
             .map(|user| user.to_string())
             .collect();
         let tenant = keys
             .iter()
-            .filter(|key| resolver.tenant_permissions.lock().get(key, 0).is_some())
+            .filter(|key| resolver.tenant_permissions.get(key, 0).is_some())
             .cloned()
             .collect();
         let teams = keys
             .iter()
-            .filter(|key| resolver.team_ids.lock().get(key, 0).is_some())
+            .filter(|key| resolver.team_ids.get(key, 0).is_some())
             .cloned()
             .collect();
         (global, tenant, teams)
@@ -1064,7 +1134,8 @@ mod tests {
 
     fn keep_everyones(resolver: &PgAuthResolver) {
         for user in [USER, OTHER_USER] {
-            resolver.global_permissions.lock().set(
+            resolver.global_permissions.keep(
+                resolver.global_permissions.begin(),
                 user,
                 UserGlobalAccessPermission::default(),
                 L1_TTL_MS,
@@ -1076,16 +1147,17 @@ mod tests {
             format!("{USER}:{OTHER_PROJECT}"),
             format!("{OTHER_USER}:{PROJECT}"),
         ] {
-            resolver.tenant_permissions.lock().set(
+            resolver.tenant_permissions.keep(
+                resolver.tenant_permissions.begin(),
                 &key,
                 UserTenantAccessPermission::default(),
                 L1_TTL_MS,
                 0,
             );
+            let begun = resolver.team_ids.begin();
             resolver
                 .team_ids
-                .lock()
-                .set(&key, Vec::new(), TEAM_IDS_TTL_MS, 0);
+                .keep(begun, &key, Vec::new(), TEAM_IDS_TTL_MS, 0);
         }
     }
 
@@ -1134,14 +1206,19 @@ mod tests {
             )
         );
 
-        // Everyone in a project: their sets there; their teams are read again within a minute.
+        // Everyone in a project: their sets and their teams there.
         keep_everyones(&resolver);
         resolver.forget_permissions(None, Some(PROJECT));
-        let (global, _, teams) = everyone();
-        assert_eq!(
-            kept_here(&resolver),
-            (global, vec![format!("{USER}:{OTHER_PROJECT}")], teams)
-        );
+        let (global, _, _) = everyone();
+        let elsewhere = vec![format!("{USER}:{OTHER_PROJECT}")];
+        assert_eq!(kept_here(&resolver), (global, elsewhere.clone(), elsewhere));
+
+        // Anything may have changed: nothing is left.
+        keep_everyones(&resolver);
+        assert!(resolver.apply_access_change(
+            r#"{"origin":"another server","change":{"kind":"AllAccessChanged"}}"#
+        ));
+        assert_eq!(kept_here(&resolver), (Vec::new(), Vec::new(), Vec::new()));
         Ok(())
     }
 }

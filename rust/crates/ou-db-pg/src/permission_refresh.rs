@@ -30,6 +30,12 @@ pub trait PermissionRefresher: Send + Sync {
     /// (`AccessTokenService.invalidateUserTenantAccessPermissions`): once a team's permissions
     /// or a custom role change. Never fails.
     async fn forget_permissions_in_projects(&self, members: &[(&str, &str)]);
+
+    /// Drops the sets of everybody in `project_id`, to be built again at their next request, and
+    /// has every server forget its copies: once a team's permissions or a custom role changed,
+    /// for all who hold them at once, also when they cannot be read. Never fails. A refresher
+    /// that keeps no sets has nothing to drop.
+    async fn forget_permissions_of_everyone_in(&self, _project_id: &str) {}
 }
 
 /// A [`PermissionRefresher`] that hands everything asked of it to the refresher it is filled
@@ -116,6 +122,17 @@ impl PermissionRefresher for PermissionRefreshRelay {
             None => tracing::warn!(?members, "{NOT_FILLED}"),
         }
     }
+
+    async fn forget_permissions_of_everyone_in(&self, project_id: &str) {
+        match self.refresher.get() {
+            Some(refresher) => {
+                refresher
+                    .forget_permissions_of_everyone_in(project_id)
+                    .await
+            }
+            None => tracing::warn!(project_id, "{NOT_FILLED}"),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -159,6 +176,32 @@ mod tests {
         async fn forget_permissions_in_projects(&self, members: &[(&str, &str)]) {
             self.asked.lock().push(format!("forget {members:?}"));
         }
+
+        async fn forget_permissions_of_everyone_in(&self, project_id: &str) {
+            self.asked
+                .lock()
+                .push(format!("forget all in {project_id}"));
+        }
+    }
+
+    /// One that keeps no sets.
+    struct KeepsNone;
+
+    #[async_trait]
+    impl PermissionRefresher for KeepsNone {
+        async fn refresh_all_permissions(&self, _user_id: &str) -> Result<(), DbError> {
+            Ok(())
+        }
+
+        async fn refresh_permissions_in_project(
+            &self,
+            _user_id: &str,
+            _project_id: &str,
+        ) -> Result<(), DbError> {
+            Ok(())
+        }
+
+        async fn forget_permissions_in_projects(&self, _members: &[(&str, &str)]) {}
     }
 
     #[tokio::test]
@@ -170,10 +213,14 @@ mod tests {
         relay
             .forget_permissions_in_projects(&[("ada", "acme")])
             .await;
+        relay.forget_permissions_of_everyone_in("acme").await;
         assert_eq!(
             format!("{relay:?}"),
             "PermissionRefreshRelay { filled: false }"
         );
+        // One that keeps no sets has nothing to drop.
+        assert!(relay.relay_to(Arc::new(KeepsNone)));
+        relay.forget_permissions_of_everyone_in("acme").await;
         Ok(())
     }
 
@@ -189,12 +236,14 @@ mod tests {
         clone
             .forget_permissions_in_projects(&[("ada", "acme"), ("bo", "initech")])
             .await;
+        clone.forget_permissions_of_everyone_in("acme").await;
         assert_eq!(
             *asked.asked.lock(),
             vec![
                 "all of ada".to_string(),
                 "bo in acme".to_string(),
                 r#"forget [("ada", "acme"), ("bo", "initech")]"#.to_string(),
+                "forget all in acme".to_string(),
             ]
         );
         assert_eq!(

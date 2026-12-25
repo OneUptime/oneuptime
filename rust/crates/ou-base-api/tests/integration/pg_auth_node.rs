@@ -40,7 +40,7 @@ use ou_base_api::signing_key::is_well_formed_installation_key;
 use ou_base_api::{
     authenticate_request, AccessChange, AccessChangeAnnouncer, AuthClock, AuthRequestInput,
     AuthResolver, PgAuthResolver, PgAuthSettings, ProjectAuthState, ResolvedApiKey, SsoCheckStatus,
-    SubscriptionPlan, ACCESS_CHANGES_CHANNEL,
+    SubscriptionPlan, ACCESS_CHANGES_CHANNEL, PERMISSION_MARK_KEYS_START,
 };
 use ou_cache::{CacheBackend, CacheError, LocalCacheBackend, PubSubBackend, ValkeyCacheBackend};
 use ou_db_pg::{
@@ -59,15 +59,15 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-type TestResult = Result<(), Box<dyn Error>>;
+pub(super) type TestResult = Result<(), Box<dyn Error>>;
 
 /// `ENCRYPTION_SECRET` and `ENCRYPTION_SECRET_PREVIOUS` of Node's run.
-const SECRET: &str = concat!("pg-auth-", "fixture-", "signing-", "value");
+pub(super) const SECRET: &str = concat!("pg-auth-", "fixture-", "signing-", "value");
 const PREVIOUS_SECRET: &str = concat!("pg-auth-", "fixture-", "earlier-", "value");
 /// The key the fixture's "another key" tokens are signed with.
 const OTHER_KEY: &str = concat!("another-", "signing-", "value");
 /// 2026-12-01T00:00:00Z, Node's clock.
-const NOW_MS: i64 = 1_796_083_200_000;
+pub(super) const NOW_MS: i64 = 1_796_083_200_000;
 
 /// The `SUBSCRIPTION_PLAN_*` of Node's run.
 const PLANS: [(&str, &str); 4] = [
@@ -90,14 +90,14 @@ const PLANS: [(&str, &str); 4] = [
 ];
 
 #[derive(Debug)]
-struct FixedClock(AtomicI64);
+pub(super) struct FixedClock(AtomicI64);
 
 impl FixedClock {
-    fn at(ms: i64) -> Arc<Self> {
+    pub(super) fn at(ms: i64) -> Arc<Self> {
         Arc::new(Self(AtomicI64::new(ms)))
     }
 
-    fn set(&self, ms: i64) {
+    pub(super) fn set(&self, ms: i64) {
         self.0.store(ms, Ordering::SeqCst);
     }
 }
@@ -124,7 +124,7 @@ fn text<'a>(value: &'a Value, name: &str) -> Result<&'a str, Box<dyn Error>> {
         .ok_or_else(|| format!("{name} is not text in {value}"))?)
 }
 
-fn settings() -> PgAuthSettings {
+pub(super) fn settings() -> PgAuthSettings {
     PgAuthSettings {
         encryption_secret: Some(SECRET.to_string()),
         previous_encryption_secret: Some(PREVIOUS_SECRET.to_string()),
@@ -138,7 +138,7 @@ fn settings() -> PgAuthSettings {
 }
 
 /// A fresh database with Node's schema and the fixture's rows.
-async fn seeded() -> Result<Option<(TestPgDatabase, PgPool)>, Box<dyn Error>> {
+pub(super) async fn seeded() -> Result<Option<(TestPgDatabase, PgPool)>, Box<dyn Error>> {
     ou_testkit::trace_everything();
     let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(None);
@@ -944,7 +944,7 @@ async fn api_keys_answer_as_nodes_middleware() -> TestResult {
     Ok(())
 }
 
-fn session_for(user: &str, session: &str, is_master_admin: bool) -> String {
+pub(super) fn session_for(user: &str, session: &str, is_master_admin: bool) -> String {
     sign_session_token(
         SECRET,
         &SessionTokenFields {
@@ -1022,7 +1022,8 @@ async fn when_the_server_asks_every_project_for_sso_a_master_admin_is_spared() -
 }
 
 /// The permission sets Node keeps in Valkey: what this resolver writes for the same rows is
-/// what Node wrote (its labels aside, as above), and what Node wrote is what it reads.
+/// what Node wrote (its labels aside, as above) and the marks it counts under, and what Node
+/// wrote is what it reads under them.
 #[tokio::test]
 async fn permission_sets_in_valkey_are_written_and_read_as_node_does() -> TestResult {
     let answers = answers()?;
@@ -1044,8 +1045,8 @@ async fn permission_sets_in_valkey_are_written_and_read_as_node_does() -> TestRe
         } else if let Some(user) = key.strip_prefix("user-") {
             resolver.get_user_global_permissions(user).await?;
         }
-        let ours: Value = serde_json::from_str(&cache.get(key).await?.ok_or("nothing written")?)?;
-        assert_eq!(sorted_labels(ours), sorted_labels(node_json), "{key}");
+        let ours = cache.get(key).await?.ok_or("nothing written")?;
+        assert_eq!(kept_json(Some(&ours))?, sorted_labels(node_json), "{key}");
     }
     // Node's own JSON, read back: put it where the rows would give another answer.
     let alice = "a0000000-0000-4000-8000-000000000001";
@@ -1056,26 +1057,27 @@ async fn permission_sets_in_valkey_are_written_and_read_as_node_does() -> TestRe
     )?;
     let node_global_json = text(&written[&format!("user-{alice}")], "value")?;
     let cache = Arc::new(LocalCacheBackend::new(10_000));
+    let alice_in_acme = format!("project-permissions-{alice}:{acme}");
+    let hour = Duration::from_secs(3_600);
     cache
-        .set(
-            &format!("project-permissions-{alice}:{acme}"),
-            node_tenant_json.to_string(),
-            Duration::from_secs(600),
-        )
+        .set(&alice_in_acme, node_tenant_json.to_string(), hour)
         .await?;
-    cache
-        .set(
-            &format!("user-{alice}"),
-            node_global_json.to_string(),
-            Duration::from_secs(600),
-        )
-        .await?;
-    sqlx::query(r#"DELETE FROM "TeamPermission""#)
-        .execute(&pool)
-        .await?;
-    let resolver = PgAuthResolver::with_signing_key(pool.clone(), settings(), SECRET.to_string())
-        .with_clock(FixedClock::at(NOW_MS))
-        .with_shared_cache(cache);
+    run(&pool, r#"DELETE FROM "TeamPermission""#).await?;
+    let server = || {
+        PgAuthResolver::with_signing_key(pool.clone(), settings(), SECRET.to_string())
+            .with_clock(FixedClock::at(NOW_MS))
+            .with_shared_cache(cache.clone())
+    };
+    // One that names no marks, as a server of an older release writes it, does not count: the
+    // rows do.
+    let read = server().get_user_tenant_permissions(alice, acme).await?;
+    assert_eq!(
+        permission_names(read),
+        ["CurrentUser", "ProjectUser", "UnAuthorizedSsoUser"]
+    );
+    keep_set(cache.as_ref(), &alice_in_acme, node_tenant_json).await?;
+    keep_set(cache.as_ref(), &format!("user-{alice}"), node_global_json).await?;
+    let resolver = server();
     let tenant = resolver
         .get_user_tenant_permissions(alice, acme)
         .await?
@@ -1094,6 +1096,30 @@ async fn permission_sets_in_valkey_are_written_and_read_as_node_does() -> TestRe
     );
     let global = resolver.get_user_global_permissions(alice).await?;
     assert_eq!(global.project_ids.len(), 4);
+    Ok(())
+}
+
+/// Keeps `set` under `key` as the server that built it keeps it: naming the mark of its person,
+/// and of its project when it is a set in one.
+async fn keep_set(cache: &dyn CacheBackend, key: &str, set: &str) -> TestResult {
+    let mut marks = Vec::new();
+    if let Some(user) = key.strip_prefix("user-") {
+        marks.push((format!("user-{user}"), "hers"));
+    } else {
+        let rest = key.strip_prefix("project-permissions-").ok_or("no set")?;
+        let (user, project) = rest.split_once(':').ok_or("no project")?;
+        marks.push((format!("user-{user}"), "hers"));
+        marks.push((format!("project-{project}"), "its"));
+    }
+    let hour = Duration::from_secs(3_600);
+    for (of, mark) in &marks {
+        let mark_key = format!("{PERMISSION_MARK_KEYS_START}{of}");
+        cache.set(&mark_key, mark.to_string(), hour).await?;
+    }
+    let names: Vec<&str> = marks.iter().map(|(_, mark)| *mark).collect();
+    let mut set: Value = serde_json::from_str(set)?;
+    set["marks"] = json!(names.join("."));
+    cache.set(key, set.to_string(), hour).await?;
     Ok(())
 }
 
@@ -1236,17 +1262,17 @@ async fn the_master_api_key_answers_as_node_in_every_way_it_is_stored() -> TestR
     Ok(())
 }
 
-const ALICE: &str = "a0000000-0000-4000-8000-000000000001";
+pub(super) const ALICE: &str = "a0000000-0000-4000-8000-000000000001";
 const BOB: &str = "a0000000-0000-4000-8000-000000000002";
-const ADMIN: &str = "a0000000-0000-4000-8000-000000000003";
+pub(super) const ADMIN: &str = "a0000000-0000-4000-8000-000000000003";
 const OLD_ADMIN: &str = "a0000000-0000-4000-8000-000000000004";
 const ERIN: &str = "a0000000-0000-4000-8000-000000000007";
-const ACME: &str = "b0000000-0000-4000-8000-000000000001";
-const SSO_PROJECT: &str = "b0000000-0000-4000-8000-000000000003";
+pub(super) const ACME: &str = "b0000000-0000-4000-8000-000000000001";
+pub(super) const SSO_PROJECT: &str = "b0000000-0000-4000-8000-000000000003";
 const FREE_PROJECT: &str = "b0000000-0000-4000-8000-000000000005";
 const MASTER_KEY: &str = "5e000000-0000-4000-8000-0000000000ff";
 
-fn session_id(n: u8) -> String {
+pub(super) fn session_id(n: u8) -> String {
     format!("60000000-0000-4000-8000-0000000000{n:02x}")
 }
 
@@ -1255,13 +1281,15 @@ fn announced(change: Value) -> String {
     json!({ "origin": "another-server", "change": change }).to_string()
 }
 
-async fn run(pool: &PgPool, sql: &str) -> TestResult {
+pub(super) async fn run(pool: &PgPool, sql: &str) -> TestResult {
     sqlx::query(sqlx::AssertSqlSafe(sql)).execute(pool).await?;
     Ok(())
 }
 
 /// Who the master API key acts as, or `None` when it is refused.
-async fn master_key_user(resolver: &PgAuthResolver) -> Result<Option<String>, Box<dyn Error>> {
+pub(super) async fn master_key_user(
+    resolver: &PgAuthResolver,
+) -> Result<Option<String>, Box<dyn Error>> {
     Ok(
         match resolver
             .resolve_api_key(Uuid::parse_str(MASTER_KEY)?)
@@ -1276,7 +1304,9 @@ async fn master_key_user(resolver: &PgAuthResolver) -> Result<Option<String>, Bo
     )
 }
 
-fn permission_names(permission: Option<ou_db_pg::UserTenantAccessPermission>) -> Vec<String> {
+pub(super) fn permission_names(
+    permission: Option<ou_db_pg::UserTenantAccessPermission>,
+) -> Vec<String> {
     let mut names: Vec<String> = permission
         .map(|permission| permission.permissions)
         .unwrap_or_default()
@@ -1288,7 +1318,7 @@ fn permission_names(permission: Option<ou_db_pg::UserTenantAccessPermission>) ->
 }
 
 /// The SSO cookie of a sign-in Node signed.
-fn sso_cookie(name: &str, project_id: &str) -> Result<HeaderMap, Box<dyn Error>> {
+pub(super) fn sso_cookie(name: &str, project_id: &str) -> Result<HeaderMap, Box<dyn Error>> {
     let answers = answers()?;
     let token = joined(&answers["ssoTokens"][name])?;
     let mut headers = HeaderMap::new();
@@ -1897,19 +1927,11 @@ async fn a_kept_set_of_a_project_the_global_set_does_not_list_is_built_again() -
         .with_clock(FixedClock::at(NOW_MS))
         .with_shared_cache(valkey.clone());
     let no_projects = r#"{"projectIds":[],"globalPermissions":["CurrentUser"],"_type":"UserGlobalAccessPermission"}"#;
-    let hour = Duration::from_secs(3_600);
 
     // Still a member: her set is built again from her teams, and her global set with it.
-    valkey
-        .set(
-            &format!("project-permissions-{ALICE}:{ACME}"),
-            kept_tenant_set(ACME),
-            hour,
-        )
-        .await?;
-    valkey
-        .set(&format!("user-{ALICE}"), no_projects.to_string(), hour)
-        .await?;
+    let kept = format!("project-permissions-{ALICE}:{ACME}");
+    keep_set(valkey.as_ref(), &kept, &kept_tenant_set(ACME)).await?;
+    keep_set(valkey.as_ref(), &format!("user-{ALICE}"), no_projects).await?;
     let names = permission_names(resolver.get_user_tenant_permissions(ALICE, ACME).await?);
     assert!(names.contains(&"CreateIncident".to_string()), "{names:?}");
     let global = valkey
@@ -1920,10 +1942,8 @@ async fn a_kept_set_of_a_project_the_global_set_does_not_list_is_built_again() -
 
     // No longer a member: no set, and the one kept is dropped.
     let kept = format!("project-permissions-{ERIN}:{ACME}");
-    valkey.set(&kept, kept_tenant_set(ACME), hour).await?;
-    valkey
-        .set(&format!("user-{ERIN}"), no_projects.to_string(), hour)
-        .await?;
+    keep_set(valkey.as_ref(), &kept, &kept_tenant_set(ACME)).await?;
+    keep_set(valkey.as_ref(), &format!("user-{ERIN}"), no_projects).await?;
     assert!(resolver
         .get_user_tenant_permissions(ERIN, ACME)
         .await?
@@ -2145,12 +2165,17 @@ fn node_write<'a>(answers: &'a Value, name: &str) -> Result<&'a Value, Box<dyn E
         .ok_or_else(|| format!("Node made no write {name}").into())
 }
 
-/// A set Valkey keeps under `key`, as JSON with its labels in order; null when none is kept.
+/// A set Valkey keeps, as JSON with its labels in order and without the marks it counts under,
+/// which Node did not have; null when none is kept.
 fn kept_json(kept: Option<&str>) -> Result<Value, Box<dyn Error>> {
-    Ok(match kept {
-        Some(text) => sorted_labels(serde_json::from_str(text)?),
-        None => Value::Null,
-    })
+    let Some(text) = kept else {
+        return Ok(Value::Null);
+    };
+    let mut set: Value = serde_json::from_str(text)?;
+    if let Some(fields) = set.as_object_mut() {
+        fields.remove("marks");
+    }
+    Ok(sorted_labels(set))
 }
 
 /// What Node's Valkey kept under `key` after a write of its run (`when` its `valkey` or
@@ -2933,8 +2958,8 @@ async fn a_sign_in_builds_every_set_in_two_reads_and_announces_once_as_node_does
     assert_eq!(alices.len(), 5);
     for key in alices {
         let node: Value = serde_json::from_str(text(&written[key], "value")?)?;
-        let ours: Value = serde_json::from_str(&valkey.get(key).await?.ok_or("nothing written")?)?;
-        assert_eq!(sorted_labels(ours), sorted_labels(node), "{key}");
+        let ours = valkey.get(key).await?.ok_or("nothing written")?;
+        assert_eq!(kept_json(Some(&ours))?, sorted_labels(node), "{key}");
     }
     let origin = origin_of(&published)?;
     assert_eq!(
@@ -3035,7 +3060,7 @@ async fn a_project_on_no_team_keeps_no_set_and_one_left_keeps_its_own() -> TestR
         .get(&format!("user-{ALICE}"))
         .await?
         .ok_or("her set")?;
-    assert_eq!(serde_json::from_str::<Value>(&global)?, node);
+    assert_eq!(kept_json(Some(&global))?, node);
     Ok(())
 }
 
@@ -3057,12 +3082,12 @@ async fn someone_in_no_project_lists_none_and_no_permission_row_is_read() -> Tes
     let node: Value =
         serde_json::from_str(text(&answers["valkeyAfterPermissions"][&key], "value")?)?;
     let ours = valkey.get(&key).await?.ok_or("their set")?;
-    assert_eq!(serde_json::from_str::<Value>(&ours)?, node);
+    assert_eq!(kept_json(Some(&ours))?, node);
     Ok(())
 }
 
-/// A Valkey that answers no write until `writes` have come, keeping the order they came in,
-/// and refuses the one to `refused`.
+/// A Valkey that answers no write of a set until `writes` have come, keeping the order they came
+/// in, and refuses the one to `refused`. The marks the sets count under are written before them.
 struct AnswersOnceAllCame {
     came: std::sync::Mutex<Vec<String>>,
     all_came: tokio::sync::Barrier,
@@ -3079,6 +3104,9 @@ impl AnswersOnceAllCame {
     }
 
     async fn write(&self, key: &str) -> Result<(), CacheError> {
+        if key.starts_with(PERMISSION_MARK_KEYS_START) {
+            return Ok(());
+        }
         self.came
             .lock()
             .map_err(|error| CacheError::Backend(error.to_string()))?

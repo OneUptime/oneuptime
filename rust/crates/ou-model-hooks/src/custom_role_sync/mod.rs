@@ -560,7 +560,8 @@ pub async fn sync_all_custom_roles(pool: &PgPool) -> Result<Vec<CustomRoleSyncOu
     Ok(outcomes)
 }
 
-/// Has the members of `team_ids` asked what they may do in the project again.
+/// Has the members of `team_ids` asked what they may do in the project again: at once, whoever
+/// they are, then each of them, for servers of an older release.
 pub(crate) async fn refresh_team_members(
     pool: &PgPool,
     permissions: &PermissionRefreshRelay,
@@ -570,6 +571,8 @@ pub(crate) async fn refresh_team_members(
     if team_ids.is_empty() {
         return;
     }
+    let pid = project_id.to_string();
+    permissions.forget_permissions_of_everyone_in(&pid).await;
     let user_ids: Vec<Uuid> = match sqlx::query_scalar(
         r#"SELECT DISTINCT "userId"
            FROM "TeamMember"
@@ -587,7 +590,6 @@ pub(crate) async fn refresh_team_members(
             return;
         }
     };
-    let pid = project_id.to_string();
     for uid in user_ids {
         if let Err(err) = permissions
             .refresh_permissions_in_project(&uid.to_string(), &pid)
