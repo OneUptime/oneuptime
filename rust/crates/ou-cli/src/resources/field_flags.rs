@@ -583,6 +583,11 @@ impl ModelField {
             Self::Relation(rel) => rel.description,
         }
     }
+
+    /// Whether the model marks it a secret, which a list prints only when `--fields` names it.
+    pub(super) fn is_marked_secret(self) -> bool {
+        matches!(self, Self::Column(col) if col.secret)
+    }
 }
 
 /// Every column and relation of a model, in the order it declares them, the base model's
@@ -1213,10 +1218,6 @@ pub fn field_flag_options(resource: &ResourceDescriptor) -> Vec<OptionSpec> {
 /// Whether a permission list excludes an API endpoint/resource (`isApiExcludedForPermissions`).
 pub(super) fn is_api_excluded_for_permissions(perms: &[&str]) -> bool {
     perms.is_empty() || perms.iter().all(|p| matches!(*p, "Public" | "CurrentUser"))
-}
-
-pub(super) fn has_api_key_perm(perms: &[&str]) -> bool {
-    !is_api_excluded_for_permissions(perms)
 }
 
 pub(super) fn all_column_names(resource: &ResourceDescriptor) -> BTreeSet<&'static str> {

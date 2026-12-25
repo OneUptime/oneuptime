@@ -13,9 +13,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 mod field_flags;
 
 use field_flags::{
-    action_spec_for_path, all_column_names, field_access, has_api_key_perm,
-    is_api_excluded_for_permissions, is_readable_field, related_cli_resource_name,
-    SELECTABLE_WITHOUT_READ_RULE,
+    action_spec_for_path, all_column_names, field_access, is_api_excluded_for_permissions,
+    is_readable_field, related_cli_resource_name, SELECTABLE_WITHOUT_READ_RULE,
 };
 pub use field_flags::{
     build_custom_role_delete_choices, cli_field_flags, coerce_field_value, describe_person_email,
@@ -472,9 +471,6 @@ pub const COUNT_BY_GROUP_MAX_COLUMNS: usize = 3;
 /// Maximum groups returned by a single grouped count (`COUNT_BY_GROUP_MAX_GROUPS`).
 pub const COUNT_BY_GROUP_MAX_GROUPS: usize = 1000;
 
-/// Always-selectable columns included on database models.
-pub const ALWAYS_SELECTABLE_COLUMNS: &[&str] = &["_id", "createdAt", "updatedAt"];
-
 /// Returns the kept API singular name for a model (`ModelApiName.getApiSingularName`).
 pub fn api_singular_name<'a>(table_name: &'a str, singular_name: &'a str) -> &'a str {
     if let Some((_, api_name)) = API_SINGULAR_NAMES.iter().find(|(t, _)| *t == table_name) {
@@ -753,55 +749,28 @@ pub fn find_resource<'a>(
     })
 }
 
-/// Generates default `select` object for `list` and `get`: as `generateAllFieldsSelect`,
-/// every column and relation an API key may read, a relation as `true` (its records' IDs).
-/// Secret columns (a key's `secretKey`, a probe's `key`) are left out, unlike Node's CLI:
-/// they are printed only when `--fields` names them.
+/// The `select` of a `list` or a `get` without `--fields`: every field that the resource's
+/// `fields` command says a key may read, a relation as `true` (its records' IDs). Secret columns
+/// (a key's `secretKey`, a probe's `key`) are left out: they are printed only when `--fields`
+/// names them.
 pub fn default_select_for(resource: &ResourceDescriptor) -> Value {
-    let columns: Vec<&str> = match (resource.pg_table, resource.ch_table) {
-        (Some(pg), _) => ALWAYS_SELECTABLE_COLUMNS
-            .iter()
-            .copied()
-            .chain(
-                pg.columns()
-                    .iter()
-                    .filter(|c| has_api_key_perm(c.read_permissions()) && !c.secret)
-                    .map(|c| c.name),
-            )
-            .chain(
-                pg.relations()
-                    .iter()
-                    .filter(|r| {
-                        r.has_declared_access_control() && has_api_key_perm(r.read_permissions())
-                    })
-                    .map(|r| r.property_name),
-            )
+    let names: Vec<&str> = match (resource.pg_table, resource.ch_table) {
+        (Some(pg), _) => model_fields(pg)
+            .into_iter()
+            .filter(|field| is_readable_field(pg, *field) && !field.is_marked_secret())
+            .map(ModelField::name)
             .collect(),
-        // `getAnalyticsSelect`: a column whose read rule names someone other than a signed-in
-        // user alone, or, without a rule, one every select may name. Not `retentionDate`, which
-        // OneUptime refused, so every telemetry list asked twice and warned.
-        (None, Some(ch)) => {
-            let readable: Vec<&str> = ch
-                .columns()
-                .iter()
-                .filter(|c| match c.declared_read_permissions() {
-                    Some(read) => !read.is_empty() && read != ["CurrentUser"],
-                    None => ALWAYS_SELECTABLE_COLUMNS.contains(&c.key),
-                })
-                .map(|c| c.key)
-                .collect();
-            if readable.is_empty() {
-                vec!["_id"]
-            } else {
-                readable
-            }
-        }
+        (None, Some(ch)) => cli_analytics_fields(ch)
+            .into_iter()
+            .filter(|field| field.is_readable)
+            .map(|field| field.column_name)
+            .collect(),
         (None, None) => Vec::new(),
     };
     Value::Object(
-        columns
+        names
             .into_iter()
-            .map(|c| (c.to_string(), Value::Bool(true)))
+            .map(|name| (name.to_string(), Value::Bool(true)))
             .collect(),
     )
 }
@@ -1642,6 +1611,62 @@ mod tests {
         assert_eq!(select.get("_id"), Some(&Value::Bool(true)), "{select}");
         assert_eq!(select.get("body"), Some(&Value::Bool(true)), "{select}");
         Ok(())
+    }
+
+    /// REGRESSION (#18512): a rule was listed without its conditions, an on-call rule without
+    /// when it pages, and hardly a record with who last changed it.
+    #[test]
+    fn a_list_asks_for_every_readable_field_but_the_secrets() {
+        let mut left_out = Vec::new();
+        for resource in build_resource_catalog() {
+            let select = default_select_for(&resource);
+            let asked: BTreeSet<&str> = select
+                .as_object()
+                .into_iter()
+                .flat_map(Map::keys)
+                .map(String::as_str)
+                .collect();
+            let fields = describe_fields(&resource);
+            let readable: BTreeSet<&str> = fields
+                .iter()
+                .filter(|field| field.read)
+                .map(|field| field.name.as_str())
+                .collect();
+            assert!(asked.is_subset(&readable), "{} {select}", resource.name);
+            let table = resource.pg_table.map_or("", |table| table.table_name);
+            left_out.extend(
+                readable
+                    .difference(&asked)
+                    .map(|field| format!("{table}.{field}")),
+            );
+        }
+        left_out.sort_unstable();
+        assert_eq!(
+            left_out,
+            [
+                "AIAgent.key",
+                "DataProduct.badgeToken",
+                "IoTDeviceCredential.secretKey",
+                "Monitor.incomingEmailSecretKey",
+                "Monitor.incomingRequestSecretKey",
+                "Monitor.serverMonitorSecretKey",
+                "NetworkDevice.snmpCommunityString",
+                "NetworkDevice.snmpV3Auth",
+                "NetworkDevice.snmpV3AuthKey",
+                "NetworkDevice.snmpV3PrivKey",
+                "NetworkDeviceDiscoveryScan.snmpCommunityString",
+                "NetworkDeviceDiscoveryScan.snmpConfigs",
+                "NetworkDeviceDiscoveryScan.snmpV3AuthKey",
+                "NetworkDeviceDiscoveryScan.snmpV3PrivKey",
+                "Probe.key",
+                "Runner.key",
+                "StatusPage.embeddedOverallStatusToken",
+                "StatusPageSubscriber.subscriberWebhook",
+                "TelemetryIngestionKey.secretKey",
+                "Workflow.incomingEmailSecretKey",
+                "Workflow.webhookSecretKey",
+            ]
+        );
     }
 
     #[test]
