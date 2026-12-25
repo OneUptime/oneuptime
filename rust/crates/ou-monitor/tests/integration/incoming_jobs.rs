@@ -484,28 +484,68 @@ async fn requests_node_does_not_judge_change_nothing() -> TestResult {
     assert_eq!(grouped_eval.criteria_met_id.as_deref(), Some(ONLINE));
     assert!(kept(&pool, grouped).await?.as_received.is_some());
 
-    // A blocked project's monitor: nothing judged, nothing kept.
-    let blocked_project = seed_project(&pool, false).await?;
-    sqlx::query(r#"UPDATE "Project" SET "isBlocked" = true WHERE "_id" = $1"#)
-        .bind(blocked_project)
-        .execute(&pool)
-        .await?;
-    let blocked = seed_monitor(&pool, blocked_project, &heartbeat, UP).await?;
-    let blocked_key = give_key(&pool, blocked, &secret).await?;
-    let evaluation = job
-        .apply(&request(&blocked_key))
-        .await?
-        .ok_or("an evaluation")?;
-    assert_eq!(evaluation.criteria_met_id, None);
-    assert_eq!(evaluation.monitor_id, blocked.to_string());
-    let row = kept(&pool, blocked).await?;
-    assert_eq!((row.as_received, row.first_measured_at), (None, None));
-
     // The database gone: tried again.
     pool.close().await;
     let Err(IngestError::Retry(_)) = job.apply(&request(&guarded_key)).await else {
         return Err("the request retried".into());
     };
+    Ok(())
+}
+
+/// A master admin blocks a project and unblocks it later. What reports to it goes on meanwhile.
+#[tokio::test]
+async fn what_comes_to_a_blocked_project_is_kept_and_counts_once_it_is_unblocked() -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let (secret, secrets) = secrets();
+    let (store, state) = domain(&pool);
+    let project = seed_project(&pool, true).await?;
+    let monitor = seed_monitor(&pool, project, &node_steps("heartbeat")?, UP).await?;
+    let key = give_key(&pool, monitor, &secret).await?;
+    let now = Utc::now();
+    set_received(&pool, monitor, Some(now - ChronoDuration::minutes(10))).await?;
+    let block = |is_blocked: bool| {
+        sqlx::query(r#"UPDATE "Project" SET "isBlocked" = $2 WHERE "_id" = $1"#)
+            .bind(project)
+            .bind(is_blocked)
+            .execute(&pool)
+    };
+
+    // Kept, and not judged.
+    block(true).await?;
+    let job = IncomingRequestJob::new(
+        core_evaluator(&pool, &state),
+        MonitorKeys::new(pool.clone(), secrets.clone()),
+        SecretGate::new(pool.clone(), secrets.clone(), None),
+    );
+    let arrived = now - ChronoDuration::seconds(30);
+    let request = json!({
+        "secretKey": key,
+        "requestHeaders": {},
+        "requestBody": "still here",
+        "ingestionTimestamp": iso(arrived),
+    });
+    let evaluation = job.apply(&request).await?.ok_or("an evaluation")?;
+    assert_eq!(evaluation.monitor_id, monitor.to_string());
+    assert_eq!(evaluation.criteria_met_id, None);
+    let row = kept(&pool, monitor).await?;
+    assert_eq!(row.first_measured_at, None);
+    let as_received = row.as_received.ok_or("the request as received")?;
+    assert_eq!(as_received["requestBody"], "still here");
+    assert_eq!(as_received["incomingRequestReceivedAt"], iso(arrived));
+
+    // The next sweep, which knows no more of it than what was kept, does not take it for silent.
+    block(false).await?;
+    let sweep = CheckHeartbeat::new(
+        pool.clone(),
+        core_evaluator(&pool, &state),
+        Arc::new(LocalCacheBackend::new(100)),
+        Arc::new(LocalCacheBackend::new(100)),
+    );
+    let ctx = sweep_context(JobDeadline::none());
+    assert_eq!(sweep.sweep(&ctx, now).await?.judged, 1);
+    assert_eq!(status_of(&store, monitor).await?, UP);
     Ok(())
 }
 
