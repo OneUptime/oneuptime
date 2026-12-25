@@ -270,6 +270,9 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
 | `ebpf.logEnricher.services` | `[{service: [{exe_path: "*"}]}]` | 擴充器會處理哪些處理程序。每個項目都是一個 OBI [GlobAttributes](https://opentelemetry.io/docs/zero-code/obi/configure/options/#service-discovery) 選取器，帶有 `exe_path`、`languages`、`k8s_pod_labels`、`k8s_pod_annotations`、`open_ports` 和 `cmd_args` 等欄位。 |
 | `ebpf.logEnricher.plainText` | `false` | 同時關聯純文字(非 JSON)日誌行。會改變容器日誌檔案所保留的那一行。 |
 
+> [!NOTE]
+> Each line a matched process writes then stands twice in the container's log file on the node, once as zero bytes: OBI cannot stop a write, so it overwrites the line and writes it again itself, JSON or not and with a trace to link or without. The node collector drops the zero bytes. The file still fills and rotates about twice as fast, `grep` takes it for a binary file, and another log collector on the node has to drop the lines that match `^[\x00\s]*$` too. No OBI release up to 1.0.1 has an option against it, so point `ebpf.logEnricher.services` at the services whose logs you link.
+
 #### 與它一起使用會當機的 APM 代理程式
 
 擴充器會 **在處理程序內部** 重寫應用程式的輸出緩衝區：當相符的處理程序呼叫 `write()` 時，OBI 會清空原始位元組並寫入擴充後的副本。透過 `LD_PRELOAD` 載入、並且自己也包裝 `write()` 的 APM 代理程式無法承受這一點：

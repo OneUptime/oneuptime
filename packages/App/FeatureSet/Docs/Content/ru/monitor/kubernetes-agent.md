@@ -270,6 +270,9 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
 | `ebpf.logEnricher.services` | `[{service: [{exe_path: "*"}]}]` | Какие процессы затрагивает обогатитель. Каждая запись — это селектор OBI [GlobAttributes](https://opentelemetry.io/docs/zero-code/obi/configure/options/#service-discovery) с полями вроде `exe_path`, `languages`, `k8s_pod_labels`, `k8s_pod_annotations`, `open_ports` и `cmd_args`. |
 | `ebpf.logEnricher.plainText` | `false` | Также связывает строки лога в виде простого текста (не JSON). Меняет строку, которую сохраняет файл лога контейнера. |
 
+> [!NOTE]
+> Each line a matched process writes then stands twice in the container's log file on the node, once as zero bytes: OBI cannot stop a write, so it overwrites the line and writes it again itself, JSON or not and with a trace to link or without. The node collector drops the zero bytes. The file still fills and rotates about twice as fast, `grep` takes it for a binary file, and another log collector on the node has to drop the lines that match `^[\x00\s]*$` too. No OBI release up to 1.0.1 has an option against it, so point `ebpf.logEnricher.services` at the services whose logs you link.
+
 #### APM-агенты, которые с этим падают
 
 Обогатитель перезаписывает выходной буфер приложения **внутри процесса**: когда подходящий процесс вызывает `write()`, OBI затирает исходные байты и записывает обогащённую копию. APM-агенты, которые загружаются через `LD_PRELOAD` и сами оборачивают `write()`, этого не переживают:
