@@ -834,9 +834,20 @@ async fn the_servers_sign_in_settings_wait_for_a_master_admins_confirmation(
 }
 
 /// While single sign-on manages how somebody signs in - every project they are in requires it
-/// and manages their sign-in - no password is set for them, confirmed or not (Node's
-/// `SsoManagedSignIn.assertMayChangeLocalSignIn`).
-async fn no_password_is_set_while_single_sign_on_manages_the_sign_in(world: &World) -> TestResult {
+/// and manages their sign-in - no password is set for them and no authenticator app added,
+/// confirmed or not (Node's `SsoManagedSignIn.assertMayChangeLocalSignIn`).
+async fn no_password_or_app_is_added_while_single_sign_on_manages_the_sign_in(
+    world: &World,
+) -> TestResult {
+    const REFUSAL: &str = "Your organization signs you in with single sign-on (SSO), so your password, passkeys and two-factor authentication are managed by your identity provider, not by OneUptime.";
+    let app = json!({ "data": { "name": "My phone" } });
+    let apps = |person: &Person| {
+        sqlx::query_scalar::<_, i64>(
+            r#"SELECT count(*) FROM "UserTotpAuth" WHERE "userId" = $1::uuid"#,
+        )
+        .bind(person.id.clone())
+        .fetch_one(&world.pool)
+    };
     let person = world.person(false).await?;
     let (project, team) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
     sqlx::query(
@@ -862,20 +873,37 @@ async fn no_password_is_set_while_single_sign_on_manages_the_sign_in(world: &Wor
     .bind(&person.id)
     .execute(&world.pool)
     .await?;
+    // Told so before they are asked to confirm that it's them.
+    let refused = world
+        .ask(&person, Method::POST, "user-totp-auth", app.clone())
+        .await?;
+    assert_eq!(
+        (refused.status, refused.message()),
+        (StatusCode::BAD_REQUEST, REFUSAL),
+        "{refused:?}"
+    );
     world.confirms(&person).await?;
     let refused = world
         .change(&person, &person.id, json!({ "password": NEW_PASSWORD }))
         .await?;
     assert_eq!(
         (refused.status, refused.message()),
-        (
-            StatusCode::BAD_REQUEST,
-            "Your organization signs you in with single sign-on (SSO), so your password, passkeys and two-factor authentication are managed by your identity provider, not by OneUptime."
-        ),
+        (StatusCode::BAD_REQUEST, REFUSAL),
         "{refused:?}"
     );
     // The password the account had is still the one it has.
     assert!(world.password_and_links(&person.id).await?.0);
+    assert_eq!(apps(&person).await?, 0);
+
+    sqlx::query(r#"UPDATE "Project" SET "manageSignInWithSso" = false WHERE "_id" = $1::uuid"#)
+        .bind(&project)
+        .execute(&world.pool)
+        .await?;
+    let added = world
+        .ask(&person, Method::POST, "user-totp-auth", app)
+        .await?;
+    assert_eq!(added.status, StatusCode::OK, "{added:?}");
+    assert_eq!(apps(&person).await?, 1);
     Ok(())
 }
 
@@ -896,7 +924,7 @@ async fn changes_to_how_people_sign_in_wait_for_a_confirmation_and_end_what_they
     a_master_admins_changes_to_accounts_wait_for_theirs(&world).await?;
     a_switch_sent_as_a_word_guards_accounts_as_true_does(&world).await?;
     an_account_is_deleted_once_it_is_in_no_project_and_its_person_confirmed(&world).await?;
-    no_password_is_set_while_single_sign_on_manages_the_sign_in(&world).await?;
+    no_password_or_app_is_added_while_single_sign_on_manages_the_sign_in(&world).await?;
     the_servers_sign_in_settings_wait_for_a_master_admins_confirmation(&world).await
 }
 
