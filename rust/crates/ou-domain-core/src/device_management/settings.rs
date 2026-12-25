@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 use std::net::Ipv4Addr;
 
 /// The read intervals offered (`DEVICE_MANAGEMENT_READ_INTERVALS_IN_MINUTES`).
-pub(super) const READ_INTERVALS: [i64; 5] = [5, 10, 15, 30, 60];
+const READ_INTERVALS: [i64; 5] = [5, 10, 15, 30, 60];
 /// The one a connection without any has.
 pub const DEFAULT_READ_INTERVAL: i64 = 15;
 

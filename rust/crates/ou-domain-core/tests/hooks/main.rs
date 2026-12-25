@@ -12,6 +12,7 @@ mod device_management;
 mod hosts;
 mod infra;
 mod monitor_status;
+mod network_controllers;
 mod network_devices;
 mod network_rules;
 mod openstack;

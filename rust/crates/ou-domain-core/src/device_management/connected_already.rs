@@ -4,11 +4,9 @@
 
 use super::device::Provider;
 use super::settings::{tenant_of, INTUNE_CLOUDS};
-use ou_db_pg::{relation_id, CreateBy, DbError, HookContext, InteractionProps};
-use serde_json::{json, Map, Value};
-
-/// The most of a project's connections looked at.
-const MAX_CONNECTIONS: u32 = 10_000;
+use crate::cloud_parity::connection_settings::connected_already;
+use ou_db_pg::{CreateBy, DbError, HookContext};
+use serde_json::Value;
 
 /// What tells the tenant a connection reads from others, however it is written
 /// (`getDeviceManagementConnectionAddress`): its tenant or server, and the cloud an Intune
@@ -62,38 +60,14 @@ pub(crate) async fn assert_tenant_not_connected(
     provider: Provider,
     config: &Value,
 ) -> Result<(), DbError> {
-    let project = create_by.data.get("projectId").and_then(relation_id::read);
-    let project = project.or_else(|| create_by.props.normalized_tenant_id());
-    let (Some(project), Some(wanted)) = (project, address(provider, Some(config))) else {
+    let Some(wanted) = address(provider, Some(config)) else {
         return Ok(());
     };
-    let select = ["_id", "name", "config"].map(|column| (column.to_string(), json!(true)));
-    let query = Map::from_iter([
-        ("projectId".to_string(), json!(project)),
-        ("provider".to_string(), json!(provider.as_str())),
-    ]);
-    let connected = ctx
-        .service
-        .find_by(
-            ctx.table,
-            query,
-            Some(&Map::from_iter(select)),
-            None,
-            0,
-            MAX_CONNECTIONS,
-            &InteractionProps::root(),
-            false,
-        )
-        .await?;
-    let taken = connected
-        .rows
-        .iter()
-        .find(|row| address(provider, row.get("config")).as_ref() == Some(&wanted));
-    let Some(taken) = taken else {
+    let same = |stored: Option<&Value>| address(provider, stored).as_ref() == Some(&wanted);
+    let Some(name) = connected_already(ctx, create_by, provider.as_str(), same).await? else {
         return Ok(());
     };
     let what = what_is_read(provider);
-    let name = taken.get("name").and_then(Value::as_str).unwrap_or("");
     Err(DbError::BadData(format!(
         "This {what} is connected already, as \"{name}\". Edit that connection instead."
     )))
