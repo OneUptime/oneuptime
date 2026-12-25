@@ -900,11 +900,7 @@ impl<'a> StatementGenerator<'a> {
         }
 
         if !req.group_by_attribute_keys.is_empty() {
-            if self
-                .table
-                .find_column("attributes")
-                .is_none_or(|c| !is_map_column(c))
-            {
+            if self.grouped_map().is_none() {
                 return Err(ClickHouseError::BadQuery(format!(
                     "groupByAttributeKeys is not supported for {}.",
                     self.table.table_name
@@ -926,6 +922,14 @@ impl<'a> StatementGenerator<'a> {
         }
 
         Ok(())
+    }
+
+    /// The map an aggregate's `groupByAttributeKeys` are keys of: a table's attributes, or the
+    /// tags of the cloud costs. Either way its rows answer them as `attributes`.
+    fn grouped_map(&self) -> Option<&'static str> {
+        ["attributes", "tags"]
+            .into_iter()
+            .find(|key| self.table.find_column(key).is_some_and(is_map_column))
     }
 
     /// Builds a time-bucketed or `Total` aggregate statement with UTC/IANA timezone
@@ -987,7 +991,9 @@ impl<'a> StatementGenerator<'a> {
                 }
                 source.push_identifier(column);
             }
-            push_attribute_group_values(&mut source, req, "attributes");
+            if let Some(map) = self.grouped_map() {
+                push_attribute_group_values(&mut source, req, map);
+            }
             source.push_sql(" FROM ");
         }
         source.push_identifier(&self.database);
