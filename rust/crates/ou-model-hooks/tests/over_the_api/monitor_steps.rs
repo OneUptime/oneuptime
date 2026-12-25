@@ -470,6 +470,22 @@ async fn what_a_monitor_names_already_does_not_stop_a_change_of_something_else()
     Ok(())
 }
 
+/// An archived on-call policy pages nobody, so no criteria is given one.
+#[tokio::test]
+async fn an_archived_on_call_policy_is_not_picked_for_a_criteria() -> TestResult {
+    let Some((server, member)) = start().await? else {
+        return Ok(());
+    };
+    let policy = record(&server, &server.project, "OnCallDutyPolicy").await?;
+    let archive = r#""isArchived" = true, "name" = 'Payments'"#;
+    set(&server, &policy, "OnCallDutyPolicy", archive).await?;
+    let paging = steps(naming("onCallPolicyIds", &policy));
+    for answer in refusals(&server, &member, "Website", &paging).await? {
+        assert_eq!(answer, "\"Payments\" is an archived on-call policy and can't be picked. Choose another, or unarchive it in On-Call > Advanced > Archived Policies.");
+    }
+    Ok(())
+}
+
 /// A Probe Status monitor watches the project's own probes and the global ones, and a Security
 /// Events monitor reads the project's watchlists.
 #[tokio::test]

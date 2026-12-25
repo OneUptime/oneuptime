@@ -14,6 +14,7 @@ const CASE_ASSIGNED: &str =
     "Send notification when a security case is assigned to me or to a team I am on";
 const ANOTHER_EVENT: &str = "Only the New Security Case setting has a priority to choose.";
 const NOT_THIS_PROJECT_S: &str = "Choose one of this project's security case priorities.";
+const RETIRED: &str = "\"Retired\" is an archived security case priority and can't be picked. Choose another, or unarchive it in Security Events > Settings > Case Priorities.";
 
 async fn priority_in(world: &World, project: Uuid, name: &str) -> TestResult<Uuid> {
     let priority = json!({"projectId": project, "name": name, "color": "#ff0000", "order": 1});
@@ -25,8 +26,8 @@ async fn setting_of(world: &World, person: Uuid, event: &str) -> TestResult<Uuid
     world.insert(SETTING, setting).await
 }
 
-/// The project's own priority, archived or not, under either of its two names; no other
-/// project's, and none that is not there.
+/// The project's own priority, under either of its two names; no other project's, and none that
+/// is not there. Nobody chooses an archived one, but a setting that has it keeps it.
 #[tokio::test]
 async fn a_setting_tells_from_a_priority_of_its_project() -> TestResult {
     let world = ou_testkit::or_skip!(World::new().await?);
@@ -79,15 +80,23 @@ async fn a_setting_tells_from_a_priority_of_its_project() -> TestResult {
     assert_eq!(stored([setting]).await?, [Value::Null]);
 
     let as_grace = world.as_person(person, "ProjectMember");
-    for (id, choice) in [
-        (high, json!({"minimumSecurityCasePriorityId": high})),
+    let archived = json!({"minimumSecurityCasePriority": {"_id": retired}});
+    let changed = world
+        .update(SETTING, &[setting], archived.clone(), &as_grace)
+        .await;
+    assert_eq!(refusal(changed), RETIRED);
+    assert_eq!(stored([setting]).await?, [Value::Null]);
+    for (id, choice, by) in [
         (
-            retired,
-            json!({"minimumSecurityCasePriority": {"_id": retired}}),
+            high,
+            json!({"minimumSecurityCasePriorityId": high}),
+            &as_grace,
         ),
+        (retired, archived.clone(), &as_oneuptime),
+        (retired, archived, &as_grace),
     ] {
         world
-            .update(SETTING, &[setting], choice.clone(), &as_grace)
+            .update(SETTING, &[setting], choice.clone(), by)
             .await?;
         assert_eq!(stored([setting]).await?, [json!(id)]);
         let created = new_setting(world.add_member("ken").await?, choice);

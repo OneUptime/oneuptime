@@ -188,7 +188,7 @@ fn relations_of(
 /// .getSingleRelations`): a few models name the relation itself there while the column holding
 /// the id is `<relation>Id`. None for the tenant's, which the tenant check holds, and for a
 /// relation with no ID column of its own.
-fn id_column_of(
+pub(crate) fn id_column_of(
     table: &PgTableDescriptor,
     relation: &PgRelationDescriptor,
 ) -> Option<&'static str> {
