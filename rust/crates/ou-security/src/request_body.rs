@@ -119,6 +119,11 @@ impl ContentType {
     }
 }
 
+/// The type a request says its body is of, in lower case and without its parameters.
+pub fn media_type_of(headers: &HeaderMap) -> String {
+    ContentType::of(headers).media_type
+}
+
 /// The body of a request with these headers, of at most `limit`'s JSON values: `application/json`
 /// and forms are read, a body of any other type is `{}`.
 pub fn read_body(
