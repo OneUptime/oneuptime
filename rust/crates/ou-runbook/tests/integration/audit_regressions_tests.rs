@@ -38,7 +38,7 @@ use ou_runtime::own_telemetry::{
     PROFILING_MISSING_ENDPOINT_WARNING,
 };
 use parking_lot::Mutex;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::io::Write as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -838,7 +838,8 @@ async fn runner_legacy_k8s_agent_registration_retries_403_and_redacts_secrets() 
         &base,
         "eks-chart-14-0-8",
         &ingest_secret,
-        &cfg,
+        "1.0.0",
+        &Map::new(),
         None,
         None,
     )
