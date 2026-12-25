@@ -1,6 +1,8 @@
 package com.oneuptime.mqttcompanion.core
 
 import java.io.ByteArrayInputStream
+import java.net.InetAddress
+import java.net.Socket
 import java.security.KeyFactory
 import java.security.KeyStore
 import java.security.PrivateKey
@@ -13,6 +15,7 @@ import java.util.Base64
 import javax.net.ssl.KeyManager
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 import javax.net.ssl.TrustManager
 import javax.net.ssl.TrustManagerFactory
@@ -23,6 +26,49 @@ data class TlsMaterial(
     val socketFactory: SSLSocketFactory,
     val trustManager: X509TrustManager,
 )
+
+/**
+ * Makes sockets that speak TLS 1.3 and TLS 1.2 only. A "TLS" context leaves what is older to the
+ * platform, and Android 8 and 9 still have TLS 1.0 and 1.1 on.
+ */
+internal class ModernTlsSocketFactory(private val platform: SSLSocketFactory) : SSLSocketFactory() {
+    override fun getDefaultCipherSuites(): Array<String> = platform.defaultCipherSuites
+
+    override fun getSupportedCipherSuites(): Array<String> = platform.supportedCipherSuites
+
+    override fun createSocket(): Socket = modernOnly(platform.createSocket())
+
+    override fun createSocket(socket: Socket, host: String, port: Int, autoClose: Boolean): Socket =
+        modernOnly(platform.createSocket(socket, host, port, autoClose))
+
+    override fun createSocket(host: String, port: Int): Socket =
+        modernOnly(platform.createSocket(host, port))
+
+    override fun createSocket(host: String, port: Int, localHost: InetAddress, localPort: Int): Socket =
+        modernOnly(platform.createSocket(host, port, localHost, localPort))
+
+    override fun createSocket(host: InetAddress, port: Int): Socket =
+        modernOnly(platform.createSocket(host, port))
+
+    override fun createSocket(
+        host: InetAddress,
+        port: Int,
+        localHost: InetAddress,
+        localPort: Int,
+    ): Socket = modernOnly(platform.createSocket(host, port, localHost, localPort))
+
+    private fun modernOnly(socket: Socket): Socket {
+        if (socket is SSLSocket) {
+            socket.enabledProtocols =
+                socket.supportedProtocols.filter { it in MODERN_PROTOCOLS }.toTypedArray()
+        }
+        return socket
+    }
+
+    private companion object {
+        val MODERN_PROTOCOLS: Set<String> = setOf("TLSv1.3", "TLSv1.2")
+    }
+}
 
 /**
  * Builds standard JDK/Android TLS contexts supporting custom internal PEM CA
@@ -50,7 +96,7 @@ object TlsContextFactory {
         sslContext.init(keyManagers, arrayOf<TrustManager>(trustManager), SecureRandom())
         return TlsMaterial(
             sslContext = sslContext,
-            socketFactory = sslContext.socketFactory,
+            socketFactory = ModernTlsSocketFactory(sslContext.socketFactory),
             trustManager = trustManager,
         )
     }

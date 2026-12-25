@@ -1,6 +1,8 @@
 package com.oneuptime.mqttcompanion.core
 
 import java.io.File
+import java.net.InetAddress
+import java.net.Socket
 import java.nio.file.Files
 import java.security.KeyStore
 import java.security.PrivateKey
@@ -13,6 +15,7 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLServerSocket
 import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
 import javax.net.ssl.TrustManagerFactory
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertThrows
@@ -69,6 +72,59 @@ class TlsContextFactoryTest {
             return GeneratedCert(certPem = certPem, pkcs8KeyPem = keyPem, keyStore = ks)
         } finally {
             tempDir.deleteRecursively()
+        }
+    }
+
+    /** A platform that has every version of TLS it knows on, as older ones do. */
+    private class OldPlatform : SSLSocketFactory() {
+        private val platform = SSLContext.getDefault().socketFactory
+
+        private fun everyVersion(): Socket = (platform.createSocket() as SSLSocket).apply {
+            enabledProtocols = supportedProtocols
+        }
+
+        override fun getDefaultCipherSuites(): Array<String> = platform.defaultCipherSuites
+
+        override fun getSupportedCipherSuites(): Array<String> = platform.supportedCipherSuites
+
+        override fun createSocket(): Socket = everyVersion()
+
+        override fun createSocket(socket: Socket, host: String, port: Int, autoClose: Boolean): Socket =
+            everyVersion()
+
+        override fun createSocket(host: String, port: Int): Socket = everyVersion()
+
+        override fun createSocket(host: String, port: Int, localHost: InetAddress, localPort: Int): Socket =
+            everyVersion()
+
+        override fun createSocket(host: InetAddress, port: Int): Socket = everyVersion()
+
+        override fun createSocket(
+            host: InetAddress,
+            port: Int,
+            localHost: InetAddress,
+            localPort: Int,
+        ): Socket = everyVersion()
+    }
+
+    @Test
+    fun `speaks TLS 1_3 and TLS 1_2 only, whatever the platform has on`() {
+        val old = OldPlatform()
+        assertTrue("TLSv1" in (old.createSocket() as SSLSocket).enabledProtocols)
+
+        val modern = ModernTlsSocketFactory(old)
+        val here = InetAddress.getLoopbackAddress()
+        val sockets = listOf(
+            modern.createSocket(),
+            modern.createSocket(Socket(), "localhost", 443, true),
+            modern.createSocket("localhost", 443),
+            modern.createSocket("localhost", 443, here, 0),
+            modern.createSocket(here, 443),
+            modern.createSocket(here, 443, here, 0),
+            TlsContextFactory.create().socketFactory.createSocket(),
+        )
+        for (socket in sockets) {
+            assertEquals(setOf("TLSv1.2", "TLSv1.3"), (socket as SSLSocket).enabledProtocols.toSet())
         }
     }
 
