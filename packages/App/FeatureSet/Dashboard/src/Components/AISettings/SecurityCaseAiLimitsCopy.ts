@@ -160,7 +160,7 @@ export const SecurityCaseAiLimitsCopy: {
   ),
   edgeConfirmTitle: translationKey("Block addresses without asking?"),
   edgeConfirmDescription: translationKey(
-    "OneUptime AI will block a case's address for 24 hours with nobody asked first, never a protected one. OneUptime keeps that you confirmed this, and when.",
+    "OneUptime AI will block a case's address for 24 hours with nobody asked first, never a protected one. OneUptime keeps who confirmed this, and when.",
   ),
   edgeConfirmButton: translationKey("Confirm and Turn On"),
   edgeConfirmedOn: translationKey("Confirmed on {{date}}."),
