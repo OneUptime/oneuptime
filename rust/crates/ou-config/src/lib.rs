@@ -23,7 +23,7 @@ pub use datastores::{
     MigrationLockSettings, PostgresSessionSettings, PostgresSettings, PostgresTls,
 };
 pub use limits::{FreePlanLimits, SourceMapLimits};
-pub use once::each_key_once;
+pub use once::{each_key_once, each_once};
 pub use password_file::PasswordFile;
 pub use settings_read::{
     describe_setting_not_read, is_setting_read, setting_not_read, settings_not_read, settings_read,

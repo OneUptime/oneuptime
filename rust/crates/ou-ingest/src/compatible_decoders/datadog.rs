@@ -8,6 +8,7 @@ use crate::msgpack::{
 use crate::otlp_bridge::{datetime_to_unix_nano, kv_double, kv_str};
 use crate::wire::{read_json, ProtoReader, WireCodecError};
 use chrono::{DateTime, Utc};
+use ou_config::each_once;
 use ou_telemetry::otlp_codec::{
     InstrumentationScope, KeyValue, NumberDataPoint, NumberValue, OtlpMetric, OtlpMetricData,
     OtlpMetricsRequest, OtlpResource, OtlpSpan, OtlpSpanEvent, OtlpTracesRequest, QuantileValue,
@@ -15,7 +16,7 @@ use ou_telemetry::otlp_codec::{
 };
 use ou_telemetry::unpacked::{attributes_bytes, texts_bytes, Unpacked, UnpackedTooLarge};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use uuid::Uuid;
 
 // ============================================================================
@@ -24,23 +25,22 @@ use uuid::Uuid;
 
 /// Parses Datadog tag strings (`"key:value"` or bare tags) into OTLP `KeyValue` attributes.
 pub fn datadog_tags_to_key_values(tags: &[String], host: Option<&str>) -> Vec<KeyValue> {
-    let mut keyed: Vec<(String, Vec<String>)> = Vec::new();
-    let mut bare: Vec<String> = Vec::new();
+    let mut pairs: Vec<(&str, &str)> = Vec::new();
+    let mut bare: Vec<&str> = Vec::new();
     for tag in tags.iter().map(|t| t.trim()).filter(|t| !t.is_empty()) {
-        let pair = tag
-            .split_once(':')
-            .map(|(k, v)| (k.trim(), v.trim()))
-            .filter(|(k, _)| !k.is_empty());
-        let Some((k, v)) = pair else {
-            if !bare.iter().any(|seen| seen == tag) {
-                bare.push(tag.to_string());
-            }
-            continue;
-        };
-        match keyed.iter_mut().find(|(seen, _)| seen == k) {
-            Some((_, vals)) if vals.iter().any(|seen| seen == v) => {}
-            Some((_, vals)) => vals.push(v.to_string()),
-            None => keyed.push((k.to_string(), vec![v.to_string()])),
+        match tag.split_once(':').map(|(k, v)| (k.trim(), v.trim())) {
+            Some((k, v)) if !k.is_empty() => pairs.push((k, v)),
+            _ => bare.push(tag),
+        }
+    }
+    let bare = each_once(bare);
+    let mut keyed: Vec<(&str, Vec<&str>)> = Vec::new();
+    let mut places: HashMap<&str, usize> = HashMap::new();
+    for (k, v) in each_once(pairs) {
+        let place = *places.entry(k).or_insert(keyed.len());
+        match keyed.get_mut(place) {
+            Some((_, vals)) => vals.push(v),
+            None => keyed.push((k, vec![v])),
         }
     }
     let mut out = Vec::new();
@@ -1069,6 +1069,15 @@ mod tests {
     use super::*;
     use crate::wire::ProtoWriter;
     use serde_json::json;
+
+    #[test]
+    fn many_tags_are_read_in_a_time_in_line_with_their_number() {
+        let number = 150_000;
+        let of = |n: usize| [format!("key-{n}:a"), format!("env:{n}"), format!("tag-{n}")];
+        let tags: Vec<String> = (0..number).flat_map(of).chain(of(0)).collect();
+        let read = datadog_tags_to_key_values(&tags, None);
+        assert_eq!(read.len(), number + 2);
+    }
 
     #[test]
     fn datadog_tags_series_proto_and_sketches_proto_cover_all_fields() {
