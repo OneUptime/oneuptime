@@ -1,7 +1,9 @@
 //! One run of a subscriber notification job: which rows wait, what each of them tells its
 //! subscribers, and what became of it.
 
+use super::added_pages::{queue_again_for_added_pages, record_told_pages};
 use super::delivery::{deliver_event_to_subscribers, ChatClients};
+use super::delivery_record::Settlement;
 use super::feed_text::write_feed_entry;
 use super::pages::prepare_send;
 use super::skip_reasons::{is_in_first_state, reason_to_skip, skip_pending_row};
@@ -393,9 +395,18 @@ async fn send_event(
     let retries_only_missed = kind == SubscriberNotificationJobKind::IncidentCreated;
     let message = record.status_message(sent_message, retries_only_missed);
     let status = record.settlement().status();
+    if kind == SubscriberNotificationJobKind::IncidentCreated {
+        record_told_pages(&deps.pool, id, &record.told_pages).await;
+    }
     let settled = settle_notification_status(&deps.pool, meta, id, status, &message).await;
     write_feed_entry(deps, kind, payload, &record).await;
     settled.map_err(failed)?;
+    // Retry of one that fell short sends it to every page that was not told, an added one too.
+    if kind == SubscriberNotificationJobKind::IncidentCreated
+        && record.settlement() != Settlement::FellShort
+    {
+        queue_again_for_added_pages(deps, payload, &prepared, status).await;
+    }
     Ok(true)
 }
 
