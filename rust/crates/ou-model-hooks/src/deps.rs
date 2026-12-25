@@ -7,7 +7,7 @@ use std::fmt;
 use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
-use ou_cache::{CacheBackend, DistributedLock, PubSubBackend};
+use ou_cache::{AtomicCacheBackend, CacheBackend, DistributedLock, PubSubBackend};
 use ou_config::{EnvSource, FreePlanLimits, SourceMapLimits};
 use ou_db_pg::enterprise_features::EnterpriseFeatures;
 use ou_db_pg::on_call_run_feed::OnCallRunFeedRelay;
@@ -25,9 +25,12 @@ use ou_db_pg::private_user_invitations::PrivateUserInvitationsRelay;
 /// The cache a hook keeps what it shares with the other servers in: the app's Valkey
 /// (`ValkeyCacheBackend`), or in a test ou-cache's in-process `LocalCacheBackend`. Its keys,
 /// its locks, its channels and its one-step changes to a key are each trait's.
-pub trait HookCache: CacheBackend + DistributedLock + PubSubBackend {}
+pub trait HookCache: CacheBackend + AtomicCacheBackend + DistributedLock + PubSubBackend {}
 
-impl<T> HookCache for T where T: CacheBackend + DistributedLock + PubSubBackend + ?Sized {}
+impl<T> HookCache for T where
+    T: CacheBackend + AtomicCacheBackend + DistributedLock + PubSubBackend + ?Sized
+{
+}
 
 /// Enterprise license seat-limit check invoked before creating a new `User`
 /// (`EnterpriseEdition.assertSeatAvailableForNewUser`, `#16133`).
@@ -36,6 +39,15 @@ pub trait UserSeatLimitChecker: Send + Sync + fmt::Debug {
     /// Refuses creating another user with `DbError::BadData` when the installation's
     /// Enterprise license has no seat left. No-op on Community Edition and Cloud.
     async fn assert_seat_available_for_new_user(&self) -> Result<(), DbError>;
+}
+
+/// Whether this server can send email to anybody (Node's
+/// `ServerSendingStatus.canSendEmailPublicly`): asked before somebody asks for a change that only
+/// an email can confirm.
+#[async_trait]
+pub trait ServerEmailStatus: Send + Sync + fmt::Debug {
+    /// Whether an email to any address goes out. A status that cannot be read is a no.
+    async fn can_send_email(&self) -> bool;
 }
 
 /// Canonical on-call schedule roster refresher invoked by schedule layer & layer-user hooks
@@ -168,6 +180,10 @@ pub struct ModelHookDeps {
     /// Enterprise license seat-limit check invoked before creating any new `User` row
     /// (`AccountWriteHooks::on_before_create`, `#16133`). `None` on Community Edition and Cloud.
     pub seat_limit_checker: Option<Arc<dyn UserSeatLimitChecker>>,
+    /// Whether the server can send email, asked before a person's own change of address
+    /// (`AccountWriteHooks::on_before_update`). `None` where nobody has to ask: on Cloud, which
+    /// always can.
+    pub server_email: Option<Arc<dyn ServerEmailStatus>>,
     /// Which Enterprise features work now (`EnterpriseEdition.isFeatureActive`): a project's
     /// SCIM Push Groups locks its teams only while SCIM does ([`crate::scim_team_locks`]).
     pub enterprise_features: Option<Arc<dyn EnterpriseFeatures>>,
@@ -296,6 +312,12 @@ impl ModelHookDeps {
     /// The same, enforcing Enterprise license seat limits through `checker` before creating users.
     pub fn with_seat_limit_checker(mut self, checker: Arc<dyn UserSeatLimitChecker>) -> Self {
         self.seat_limit_checker = Some(checker);
+        self
+    }
+
+    /// The same, with `server_email` saying whether the server can send email.
+    pub fn with_server_email(mut self, server_email: Arc<dyn ServerEmailStatus>) -> Self {
+        self.server_email = Some(server_email);
         self
     }
 

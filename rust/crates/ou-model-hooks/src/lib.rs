@@ -141,7 +141,7 @@ pub mod xcp_ng_events;
 
 pub use deps::{
     AiFirstResponderHandoff, AiFirstResponderHandoffRelay, DashboardUrl, HookCache, ModelHookDeps,
-    ScheduleRosterRefresher, ScheduleRosterRefresherRelay, UserSeatLimitChecker,
+    ScheduleRosterRefresher, ScheduleRosterRefresherRelay, ServerEmailStatus, UserSeatLimitChecker,
 };
 use ou_db_pg::{HookRegistryError, ModelHooks, PgHookRegistry};
 pub use private_user_invitations::{
@@ -207,7 +207,8 @@ fn cloud_account_and_platform_hooks(
                     deps.cache.clone(),
                     deps.access_changes.clone(),
                 )
-                .with_seat_limit_checker(deps.seat_limit_checker.clone()),
+                .with_seat_limit_checker(deps.seat_limit_checker.clone())
+                .with_server_email(deps.server_email.clone()),
             ),
         ),
         (
