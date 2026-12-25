@@ -11,6 +11,7 @@ use crate::cron::{
     run_handler, BasicCronOptions, BasicCronRegistry, FnBasicCronTask, HandlerError, JobDictionary,
     ServerAlertsCheckStore, WorkerJobContext, WorkerJobHandler, SERVER_ALERTS_STANDBY_JOB_NAME,
 };
+use crate::driver::JobsToTake;
 use crate::execution::{
     execute_scheduled_job, handle_unknown_worker_job, retire_legacy_dispatched_schedule,
     BootCoordinator, BootMigrationHooks, BootStatus, CronLeaseStore, CronLockConfig,
@@ -837,15 +838,42 @@ impl WorkerRuntime {
         queue: QueueName,
         lease: Duration,
     ) -> Result<Option<ClaimedJob>, WorkerError> {
+        self.claim_job_of(queue, lease, JobsToTake::Any).await
+    }
+
+    /// [`Self::claim_job`] of the jobs that `queue`'s worker takes now.
+    pub(crate) async fn claim_job_of(
+        &self,
+        queue: QueueName,
+        lease: Duration,
+        takes: JobsToTake,
+    ) -> Result<Option<ClaimedJob>, WorkerError> {
         if !self.boot.is_gate_open() {
             return Err(WorkerError::BootGateClosed);
         }
         if self.config.disable_queue_workers || !self.config.worker_queues.is_worked_here(queue) {
             return Ok(None);
         }
-        self.queue_backend
-            .claim_next(queue, &self.config.worker_id, lease)
-            .await
+        if takes == JobsToTake::Any {
+            let worker = &self.config.worker_id;
+            return self.queue_backend.claim_next(queue, worker, lease).await;
+        }
+        self.claim_raw_job_of(queue.as_str(), lease, takes).await
+    }
+
+    /// The next job of `raw_queue`, of those that its worker takes now.
+    pub(crate) async fn claim_raw_job_of(
+        &self,
+        raw_queue: &str,
+        lease: Duration,
+        takes: JobsToTake,
+    ) -> Result<Option<ClaimedJob>, WorkerError> {
+        let (queue, worker) = (&self.queue_backend, &self.config.worker_id);
+        match takes {
+            JobsToTake::Any => queue.claim_raw_next(raw_queue, worker, lease).await,
+            JobsToTake::Small => queue.claim_raw_next_small(raw_queue, worker, lease).await,
+            JobsToTake::None => Ok(None),
+        }
     }
 
     /// Claims and executes one ready job from a raw `ou_jobs.queue` partition

@@ -33,7 +33,7 @@ pub use setup::{
     is_shipped_secret_value, ClickhouseCapacitySettings, EncryptionSettings, FirstAdminSettings,
     GlobalLlmProviderSettings, GlobalRunnerSettings, InstallKind, MessagingSettings, SetupConfig,
 };
-pub use text_room::{TextRoom, TextTooLong, MAX_FILLED_MB};
+pub use text_room::{json_memory, TextRoom, TextTooLong, MAX_FILLED_MB};
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};

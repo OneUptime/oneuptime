@@ -51,6 +51,7 @@ use crate::queue_backends::{
 use crate::queues::{QueueName, SCHEDULE_CLAIMED_QUEUES};
 use crate::{JobProcessOutcome, WorkerConfig, WorkerError, WorkerRuntime};
 use chrono::{DateTime, Utc};
+use ou_config::json_memory;
 use ou_jobs::ClaimedJob;
 use ou_runtime::faults::{caught, essential};
 use ou_runtime::job_places::{JobPlace, JobPlaces};
@@ -101,6 +102,16 @@ const WORKER_HEARTBEAT_EVERY: Duration = Duration::from_secs(30);
 
 /// How long a per-queue worker heartbeat stays live if the process dies ungracefully.
 const WORKER_HEARTBEAT_TTL: Duration = Duration::from_secs(90);
+
+/// How much of the server's memory the data of a queue's running jobs takes before large ones
+/// wait (`128 MiB`).
+const LARGE_JOBS_WAIT_FROM: usize = 128 * 1024 * 1024;
+
+/// How often the log says that a queue's large jobs wait.
+const LARGE_JOBS_TOLD_EVERY: Duration = Duration::from_secs(60);
+
+/// How long a queue's worker waits before it looks for small jobs again.
+const LOOK_FOR_SMALL_AGAIN: Duration = Duration::from_secs(1);
 
 /// The queues whose jobs page people and decide whether to, in the order they get places of
 /// their own among the jobs that may run at once: nothing another queue runs keeps them waiting
@@ -222,11 +233,25 @@ struct Schedule {
     awaiting_claim: bool,
 }
 
+/// Which jobs a queue's worker takes beside those it runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum JobsToTake {
+    Any,
+    /// Those with little data: the running ones have much. The others wait in the queue, where
+    /// they take none of the server's memory.
+    Small,
+    None,
+}
+
 /// A job a queue's worker runs.
 #[derive(Debug)]
 struct RunningJob {
     job_name: String,
     started: Instant,
+    /// About what its data takes in memory.
+    data_bytes: usize,
+    /// Whether it was taken as a small one, while large ones had to wait.
+    is_beside_large: bool,
     /// Ends when its lease is lost.
     lease: JobDeadline,
 }
@@ -244,11 +269,19 @@ struct Running {
 }
 
 impl Running {
-    fn start(jobs: &RunningJobs, key: (i64, u64), queue: QueueName, claimed: &ClaimedJob) -> Self {
+    fn start(
+        jobs: &RunningJobs,
+        key: (i64, u64),
+        queue: QueueName,
+        claimed: &ClaimedJob,
+        taken_of: JobsToTake,
+    ) -> Self {
         let lease = JobDeadline::none();
         let job = RunningJob {
             job_name: job_name_of_on(queue, &claimed.payload),
             started: Instant::now(),
+            data_bytes: json_memory(&claimed.payload),
+            is_beside_large: taken_of == JobsToTake::Small,
             lease: lease.clone(),
         };
         jobs.lock().insert(key, job);
@@ -258,6 +291,38 @@ impl Running {
             lease,
         }
     }
+}
+
+/// Which jobs a queue's worker may take beside `jobs`. The small ones it took while large ones had
+/// to wait may have as much data together as the others, so that a large one never holds them up.
+fn jobs_to_take(jobs: &RunningJobs) -> JobsToTake {
+    let (mut all, mut beside_large) = (0_usize, 0_usize);
+    for job in jobs.lock().values() {
+        all = all.saturating_add(job.data_bytes);
+        if job.is_beside_large {
+            beside_large = beside_large.saturating_add(job.data_bytes);
+        }
+    }
+    if all < LARGE_JOBS_WAIT_FROM {
+        JobsToTake::Any
+    } else if beside_large < LARGE_JOBS_WAIT_FROM {
+        JobsToTake::Small
+    } else {
+        JobsToTake::None
+    }
+}
+
+/// Says in the log that large jobs of `queue` wait, now and then while they do.
+fn say_large_jobs_wait(queue: &str, takes: JobsToTake, told: &mut Option<Instant>) {
+    let is_told = told.is_some_and(|at| at.elapsed() < LARGE_JOBS_TOLD_EVERY);
+    if takes == JobsToTake::Any || is_told {
+        return;
+    }
+    *told = Some(Instant::now());
+    tracing::info!(
+        "Queue {queue}: the jobs that run have more than {} MB of data. Others with much data wait until some have ended.",
+        LARGE_JOBS_WAIT_FROM / 1024 / 1024
+    );
 }
 
 /// Whether job `job_id`, just claimed, is one this process still runs. Its lease lapsed while
@@ -683,9 +748,12 @@ impl WorkerRuntime {
         let mut running = JoinSet::new();
         let jobs = RunningJobs::default();
         let mut taken: u64 = 0;
+        let mut told = None;
         while stop.borrow().is_none() {
             while running.try_join_next().is_some() {}
-            if running.len() >= at_once {
+            let takes = jobs_to_take(&jobs);
+            say_large_jobs_wait(queue.as_str(), takes, &mut told);
+            if running.len() >= at_once || takes == JobsToTake::None {
                 tokio::select! {
                     _ = running.join_next() => {}
                     _ = stop.changed() => {}
@@ -698,7 +766,7 @@ impl WorkerRuntime {
             let round = self
                 .rounds
                 .begin(format!("The worker of queue {}", queue.as_str()));
-            match claimed(self.claim_job(queue, lease)).await {
+            match claimed(self.claim_job_of(queue, lease, takes)).await {
                 Ok(Some(claimed)) => {
                     // If shutdown began while `claim_job` was in flight, immediately
                     // hand the job back instead of starting new work during drain (`#14396`).
@@ -730,10 +798,15 @@ impl WorkerRuntime {
                     }
                     counts.jobs_taken.fetch_add(1, Ordering::SeqCst);
                     taken += 1;
-                    let started = Running::start(&jobs, (claimed.id, taken), queue, &claimed);
+                    let started =
+                        Running::start(&jobs, (claimed.id, taken), queue, &claimed, takes);
                     running.spawn(
                         Arc::clone(&self).run_job(queue, claimed, None, lease, started, place),
                     );
+                }
+                Ok(None) if takes == JobsToTake::Small => {
+                    drop((place, round));
+                    wait_beside_large(&wake, &mut running, &mut stop).await;
                 }
                 Ok(None) => {
                     drop(place);
@@ -785,9 +858,12 @@ impl WorkerRuntime {
         let mut running = JoinSet::new();
         let jobs = RunningJobs::default();
         let mut taken: u64 = 0;
+        let mut told = None;
         while stop.borrow().is_none() {
             while running.try_join_next().is_some() {}
-            if running.len() >= at_once {
+            let takes = jobs_to_take(&jobs);
+            say_large_jobs_wait(binding.raw_queue, takes, &mut told);
+            if running.len() >= at_once || takes == JobsToTake::None {
                 tokio::select! {
                     _ = running.join_next() => {}
                     _ = stop.changed() => {}
@@ -800,9 +876,7 @@ impl WorkerRuntime {
             let round = self
                 .rounds
                 .begin(format!("The worker of queue {}", binding.raw_queue));
-            let claiming =
-                self.queue_backend
-                    .claim_raw_next(binding.raw_queue, &self.config.worker_id, lease);
+            let claiming = self.claim_raw_job_of(binding.raw_queue, lease, takes);
             match claimed(claiming).await {
                 Ok(Some(claimed)) => {
                     if stop.borrow().is_some() {
@@ -815,7 +889,8 @@ impl WorkerRuntime {
                     }
                     counts.jobs_taken.fetch_add(1, Ordering::SeqCst);
                     taken += 1;
-                    let started = Running::start(&jobs, (claimed.id, taken), queue, &claimed);
+                    let started =
+                        Running::start(&jobs, (claimed.id, taken), queue, &claimed, takes);
                     running.spawn(Arc::clone(&self).run_job(
                         queue,
                         claimed,
@@ -824,6 +899,10 @@ impl WorkerRuntime {
                         started,
                         place,
                     ));
+                }
+                Ok(None) if takes == JobsToTake::Small => {
+                    drop((place, round));
+                    wait_beside_large(&wake, &mut running, &mut stop).await;
                 }
                 Ok(None) => {
                     drop((place, round));
@@ -1397,6 +1476,15 @@ async fn wait_for_work(wake: &Notify, wait: Duration, stop: &mut Stop) {
     }
 }
 
+/// Waits until a small job may be there, or one of those that run has ended: a large one may be
+/// taken then.
+async fn wait_beside_large(wake: &Notify, running: &mut JoinSet<()>, stop: &mut Stop) {
+    tokio::select! {
+        _ = running.join_next() => {}
+        () = wait_for_work(wake, LOOK_FOR_SMALL_AGAIN, stop) => {}
+    }
+}
+
 /// The jobs still running, as Node names them, by job id.
 fn describe_unfinished(queue: QueueName, jobs: &BTreeMap<(i64, u64), RunningJob>) -> Vec<String> {
     jobs.iter()
@@ -1719,6 +1807,35 @@ mod tests {
             job_name_of_on(QueueName::Telemetry, &json!({ "jobName": "Custom" })),
             "Custom"
         );
+    }
+
+    #[test]
+    fn small_jobs_wait_for_no_large_one_but_may_have_as_much_data_as_those() {
+        let jobs = RunningJobs::default();
+        let start = |id: i64, data_bytes: usize, taken_of: JobsToTake| {
+            let job = RunningJob {
+                job_name: "Demo".to_string(),
+                started: Instant::now(),
+                data_bytes,
+                is_beside_large: taken_of == JobsToTake::Small,
+                lease: JobDeadline::none(),
+            };
+            jobs.lock().insert((id, 0), job);
+            jobs_to_take(&jobs)
+        };
+        let end = |id: i64| {
+            jobs.lock().remove(&(id, 0));
+            jobs_to_take(&jobs)
+        };
+        let most = LARGE_JOBS_WAIT_FROM;
+        assert_eq!(jobs_to_take(&jobs), JobsToTake::Any);
+        assert_eq!(start(1, most - 1, JobsToTake::Any), JobsToTake::Any);
+        assert_eq!(start(2, 10 * most, JobsToTake::Any), JobsToTake::Small);
+        assert_eq!(start(3, most - 1, JobsToTake::Small), JobsToTake::Small);
+        assert_eq!(start(4, 1, JobsToTake::Small), JobsToTake::None);
+        assert_eq!(end(2), JobsToTake::None);
+        assert_eq!(end(3), JobsToTake::Small);
+        assert_eq!(end(1), JobsToTake::Any);
     }
 
     #[tokio::test]
