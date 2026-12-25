@@ -547,6 +547,10 @@ pub(super) async fn send_verification_email(
     Ok(())
 }
 
+/// Whether `user`, who signs in with a password or an emailed link, takes a second step too:
+/// their own two-factor authentication is on, or the server requires it of every master admin.
+/// An account that single sign-on made is no exception here: single sign-on never asks this, and
+/// no identity provider has a part in the sign-ins that do.
 pub(super) async fn requires_two_factor(
     state: &IdentityAppState,
     user: &UserRecord,
@@ -554,7 +558,7 @@ pub(super) async fn requires_two_factor(
     let account = TwoFactorRequirementAccount {
         is_master_admin: user.is_master_admin,
         enable_two_factor_auth: user.enable_two_factor_auth,
-        is_password_generated: user.is_password_generated,
+        is_password_generated: false,
     };
     if account.enable_two_factor_auth {
         return Ok(true);
