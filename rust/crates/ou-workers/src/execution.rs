@@ -681,6 +681,7 @@ impl Default for CronLockConfig {
 struct HeldCronLock {
     job_name: String,
     owner_id: String,
+    lease_duration: Duration,
     store: Arc<dyn CronLeaseStore>,
     /// `true` once the lease is given back: the one record of it, which the
     /// keeping task watches.
@@ -704,15 +705,19 @@ impl HeldCronLock {
         }
     }
 
+    async fn renew(&self) -> Result<bool, CronLeaseError> {
+        let renewing = self
+            .store
+            .renew(&self.job_name, &self.owner_id, self.lease_duration);
+        soon_answered(renewing).await
+    }
+
     /// Renews the lease once: how long until the next renewal, or `None` once it is gone. A
     /// lease gone while the run still holds it ends the run's deadline, as another run may hold
     /// it now; one the run gave back meanwhile just stops the keeping. A renewal that got no
     /// answer is tried again a moment later, before the lease lapses.
     async fn keep(&self, deadline: &JobDeadline, config: &CronLockConfig) -> Option<Duration> {
-        let renewing = self
-            .store
-            .renew(&self.job_name, &self.owner_id, config.lease_duration);
-        match soon_answered(renewing).await {
+        match self.renew().await {
             Ok(true) => Some(config.renew_interval),
             Ok(false) => {
                 if !*self.released.borrow() {
@@ -806,6 +811,15 @@ impl CronLockGuard {
     pub async fn release(&self) {
         self.lock.give_back().await;
     }
+
+    /// Whether the lease is still this run's, as its store says now. That renews it, so no other
+    /// run has it before a whole lease is over: asked before what two runs must not both do.
+    pub async fn is_still_held(&self) -> Result<bool, CronLeaseError> {
+        if *self.lock.released.borrow() {
+            return Ok(false);
+        }
+        self.lock.renew().await
+    }
 }
 
 /// Result of attempting to acquire a distributed cron lease (`CronLock.take`).
@@ -828,28 +842,44 @@ pub async fn take_cron_lock(
     deadline: JobDeadline,
     config: CronLockConfig,
 ) -> CronLockTakeResult {
-    // Asked a second time, over another connection, should the first have fallen silent.
-    let taking = || soon_answered(store.try_acquire(job_name, owner_id, config.lease_duration));
-    let taken = match taking().await {
-        Err(_) => taking().await,
-        taken => taken,
-    };
-    match taken {
-        Ok(true) => {}
-        Ok(false) => return CronLockTakeResult::HeldByAnotherRun,
+    match take_lease(store, job_name, owner_id, deadline, config).await {
+        Ok(Some(guard)) => CronLockTakeResult::Taken(guard),
+        Ok(None) => CronLockTakeResult::HeldByAnotherRun,
         Err(err) => {
             tracing::error!(
                 "{job_name}: could not take the lock that keeps two runs of a scheduled job apart ({err}); running without it."
             );
-            return CronLockTakeResult::Unavailable;
+            CronLockTakeResult::Unavailable
         }
+    }
+}
+
+/// Takes the lease `name` for `owner_id` and keeps it as [`take_cron_lock`] does, for work that is
+/// not a scheduled job's and that two runs must not do at once: `None` while another holds it, and
+/// an error, which is no leave to go on without it, where the store does not answer.
+pub async fn take_lease(
+    store: Arc<dyn CronLeaseStore>,
+    name: &str,
+    owner_id: &str,
+    deadline: JobDeadline,
+    config: CronLockConfig,
+) -> Result<Option<CronLockGuard>, CronLeaseError> {
+    // Asked a second time, over another connection, should the first have fallen silent.
+    let taking = || soon_answered(store.try_acquire(name, owner_id, config.lease_duration));
+    let is_taken = match taking().await {
+        Err(_) => taking().await?,
+        Ok(is_taken) => is_taken,
+    };
+    if !is_taken {
+        return Ok(None);
     }
 
     // Watching from before the task starts, so a release that comes first is seen.
     let (released, released_rx) = watch::channel(false);
     let lock = Arc::new(HeldCronLock {
-        job_name: job_name.to_string(),
+        job_name: name.to_string(),
         owner_id: owner_id.to_string(),
+        lease_duration: config.lease_duration,
         store,
         released,
     });
@@ -859,7 +889,7 @@ pub async fn take_cron_lock(
         deadline,
         config,
     ));
-    CronLockTakeResult::Taken(CronLockGuard { lock })
+    Ok(Some(CronLockGuard { lock }))
 }
 
 // ============================================================================

@@ -5664,7 +5664,7 @@ async fn infra_jobs_xcp_ng_token_expiry_openstack_notices_and_due_reads_work_on_
     let queue = InMemoryQueueBackend::new();
     let deadline = JobDeadline::with_timeout(std::time::Duration::from_secs(30));
     let _fleet_q = enqueue_due_fleet_reads(&pool, &queue, None, &env, &deadline, now).await?;
-    let eh_q = enqueue_due_azure_event_hubs(&pool, now).await?;
+    let eh_q = enqueue_due_azure_event_hubs(&pool).await?;
     assert_eq!(eh_q, 1);
 
     Ok(())

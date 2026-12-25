@@ -769,15 +769,12 @@ pub async fn enqueue_due_fleet_reads(
 
 /// Sweeps enabled Azure streaming connections (`LOWER("provider") = 'azure'`,
 /// fixing the `'Azure'` casing bug in `domain_jobs.rs:537`!) and queues
-/// `CloudStream:ReadEventHubs` onto `"Worker"`.
-pub async fn enqueue_due_azure_event_hubs(
-    pool: &PgPool,
-    now: DateTime<Utc>,
-) -> Result<u64, sqlx::Error> {
+/// `CloudStream:ReadEventHubs` onto `"Worker"` for each whose last read is over: one that still
+/// waits or runs is the only one (`CloudStreamReader.jobOf`). Returns how many it queued.
+pub async fn enqueue_due_azure_event_hubs(pool: &PgPool) -> Result<u64, sqlx::Error> {
     let queue = PgJobQueue::new(pool.clone());
     let mut cursor = Uuid::nil();
     let mut queued = 0u64;
-    let minute_bucket = now.timestamp() / 60;
 
     loop {
         let rows: Vec<(Uuid, Uuid)> = sqlx::query_as(
@@ -813,8 +810,8 @@ pub async fn enqueue_due_azure_event_hubs(
                     },
                 }),
             );
-            job.idempotency_key = Some(format!("cloud-stream-event-hubs:{id}:{minute_bucket}"));
-            if queue.enqueue(&job).await.is_ok() {
+            job.idempotency_key = Some(format!("cloud-stream-read-{id}"));
+            if matches!(queue.enqueue(&job).await, Ok(Some(_))) {
                 queued += 1;
             }
         }
@@ -1018,7 +1015,7 @@ impl DomainJobExecutor for ConnectionReadsExecutor {
                 })
             }
             EVENT_HUBS_READ_DUE_JOB => {
-                let n = enqueue_due_azure_event_hubs(&self.deps.pool, now)
+                let n = enqueue_due_azure_event_hubs(&self.deps.pool)
                     .await
                     .map_err(failed)?;
                 Ok(JobExecutionResult {
