@@ -27,11 +27,13 @@ use sqlx::{PgPool, Row};
 use std::fmt;
 use uuid::Uuid;
 
+mod new_project;
 mod routes;
 mod seed;
 mod usage_summary;
+pub use new_project::NewProjects;
+pub(crate) use new_project::{insert_marketplace_project, refuse_taken_name, MarketplaceProject};
 pub use routes::*;
-use seed::seed_marketplace_project_defaults;
 
 const GLOBAL_CONFIG_ID: Uuid = Uuid::nil();
 const MAX_NEW_PROJECT_NAME_LENGTH: usize = 100;
@@ -643,16 +645,14 @@ impl PgMarketplaceStore {
                 (project_id, [flat, metered].into_iter().flatten().collect())
             }
             LinkTarget::New { name, plan } => {
-                let project_id = Uuid::new_v4();
-                let trial = plan.trial_period().filter(|days| *days > 0);
                 let project = MarketplaceProject {
                     name,
+                    owner: link.user_id,
                     marketplace: mp,
-                    plan_id: plan.monthly_plan_id(),
-                    plan_name: Some(plan.name()),
-                    trial_ends_at: trial.map(|days| link.now + ChronoDuration::days(days)),
+                    plan,
+                    now: link.now,
                 };
-                insert_marketplace_project(&mut tx, project_id, link.user_id, project).await?;
+                let project_id = insert_marketplace_project(&mut tx, project).await?;
                 (project_id, Vec::new())
             }
         };

@@ -15,24 +15,30 @@ use std::time::Duration;
 use access_checks::AccessChecks;
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 use axum::body::Body;
-use axum::http::{Request, StatusCode};
+use axum::http::{header, Request, StatusCode};
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine;
 use chrono::{Duration as ChronoDuration, Utc};
-use fake_marketplace::FakeMarketplace;
+use fake_marketplace::{closed_origin, FakeMarketplace};
+use http_body_util::BodyExt;
 use logged::Logged;
 use ou_app::database::AppDatabase;
 use ou_app::datastores::Datastores;
 use ou_app::enterprise::{EnterpriseContext, EnterpriseError, EnterpriseModule, EnterpriseMount};
 use ou_auth::crypto_tokens::TokenSigningKey;
-use ou_base_api::{PgAuthResolver, PgAuthSettings};
+use ou_base_api::session_token::{sign_session_token, SessionTokenFields};
+use ou_base_api::{AuthResolver, PgAuthResolver, PgAuthSettings};
 use ou_cache::{LocalCacheBackend, ValkeyCacheBackend};
 use ou_config::{AppConfig, AppRole, EnvSource};
 use ou_db_pg::enterprise_features::EnterpriseFeatures;
+use ou_db_pg::PermissionRefresher;
 use ou_domain_core::billing_projects::PlanChanged;
 use ou_ee::license::{
     compute_ed25519_jwk_thumbprint, issue_license_token, LicenseTokenClaims, TrustedLicenseKeyRing,
     LICENSE_TOKEN_AUDIENCE, LICENSE_TOKEN_ISSUER,
+};
+use ou_ee::marketplace::{
+    CloudMarketplaceKind, PgMarketplaceStore, ResolvedMarketplacePurchase, MARKETPLACE_CLAIM_COOKIE,
 };
 use ou_ee::server::{
     init_outcome, is_billing_enabled, OneUptimeEnterprise, ENTERPRISE_ROUTERS,
@@ -47,7 +53,7 @@ use ou_workers::execution::JobDeadline;
 use ou_workers::not_ported::is_not_run;
 use ou_workers::ExecutorDeps;
 use parking_lot::Mutex;
-use serde_json::json;
+use serde_json::{json, Value};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -622,7 +628,9 @@ async fn app_database_with_enterprise_registers_all_hooks_without_collision() ->
 /// (`NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE`) is told of each, whoever makes it: here a
 /// marketplace that suspends a purchase, and a customer who changes the plan (#17389). The one
 /// named here is not Slack's, so no message leaves, and the log says so of each. And the server
-/// goes by each at once, though its access checks remember a project for a minute (#17594).
+/// goes by each at once, though its access checks remember a project for a minute (#17594). The
+/// one they name for new projects is told of one made for a purchase, which gets the default
+/// records the server's own service makes, and lets its buyer in at once (#17643).
 #[tokio::test]
 async fn whoever_changes_a_subscription_tells_the_channel_the_settings_name() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -635,9 +643,19 @@ async fn whoever_changes_a_subscription_tells_the_channel_the_settings_name() ->
         ("AZURE_MARKETPLACE_CLIENT_SECRET", "app-secret"),
         ("AZURE_MARKETPLACE_TOKEN_URL", &token_url),
         ("AZURE_MARKETPLACE_API_BASE_URL", &microsoft.serve().await?),
+        ("VERCEL_MARKETPLACE_CLIENT_ID", "oac_oneuptime"),
+        ("VERCEL_MARKETPLACE_CLIENT_SECRET", "vercel-secret"),
         (
             "NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE",
             "https://chat.example.com/services/T/B/x",
+        ),
+        (
+            "NOTIFICATION_SLACK_WEBHOOK_ON_CREATED_PROJECT",
+            "https://chat.example.com/services/T/B/y",
+        ),
+        (
+            "SUBSCRIPTION_PLAN_GROWTH",
+            "Growth,price_growth,price_growth_yearly,22,264,2,14",
         ),
     ])
     .await?;
@@ -661,15 +679,20 @@ async fn whoever_changes_a_subscription_tells_the_channel_the_settings_name() ->
     .bind(project)
     .execute(&pool)
     .await?;
-    let module: Arc<dyn EnterpriseModule> = Arc::new(OneUptimeEnterprise::default());
+    let vercel = closed_origin().await?;
+    let module: Arc<dyn EnterpriseModule> =
+        Arc::new(OneUptimeEnterprise::with_vercel_at(&vercel, &vercel));
     parts.database = AppDatabase::with_enterprise(&parts.env, &parts.datastores, Some(&module))?;
+    let refresher: Arc<dyn PermissionRefresher> = access.0.clone();
+    assert!(parts.database.permissions().relay_to(refresher));
     let routers = module.routers(&parts.context());
     let api = routers
         .into_iter()
         .find(|router| router.name.contains("marketplaces"))
         .ok_or("no marketplaces")?;
+    let api = api.router.map_err(|_| "not mounted")?;
     let (logged, _guard) = Logged::start();
-    let refused = |count: usize| {
+    let refused_of = |project: Uuid, count: usize| {
         let logged = logged.clone();
         async move {
             for _ in 0..600 {
@@ -683,6 +706,7 @@ async fn whoever_changes_a_subscription_tells_the_channel_the_settings_name() ->
             lines.iter().filter(|line| of_the_project(line)).count()
         }
     };
+    let refused = |count: usize| refused_of(project, count);
 
     assert!(!access.are_unpaid(project).await?);
     entra.answer_json(200, json!({ "access_token": "landing-token" }));
@@ -694,11 +718,7 @@ async fn whoever_changes_a_subscription_tells_the_channel_the_settings_name() ->
         }),
     );
     let landing = Request::get("/marketplace/azure/landing?token=t").body(Body::empty())?;
-    let answer = api
-        .router
-        .map_err(|_| "not mounted")?
-        .oneshot(landing)
-        .await?;
+    let answer = api.clone().oneshot(landing).await?;
     assert_eq!(answer.status(), StatusCode::SEE_OTHER);
     assert_eq!(refused(1).await, 1);
     assert!(access.are_unpaid(project).await?);
@@ -717,5 +737,67 @@ async fn whoever_changes_a_subscription_tells_the_channel_the_settings_name() ->
         .await;
     assert_eq!(refused(3).await, 3);
     assert!(!access.are_unpaid(project).await?);
+
+    let (buyer, session) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query(
+        r#"INSERT INTO "User" (_id, version, email, slug, name)
+           VALUES ($1, 1, 'ada@acme.test', 'ada', 'Ada')"#,
+    )
+    .bind(buyer)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "UserSession" (_id, version, "userId", "refreshToken",
+               "refreshTokenExpiresAt", "isRevoked")
+           VALUES ($1, 1, $2, 'refresh', NOW() + INTERVAL '1 day', false)"#,
+    )
+    .bind(session)
+    .bind(buyer)
+    .execute(&pool)
+    .await?;
+    let signed_in = SessionTokenFields {
+        user_id: buyer.to_string(),
+        email: "ada@acme.test".to_string(),
+        name: "Ada".to_string(),
+        timezone: None,
+        is_master_admin: false,
+        is_global_login: true,
+        session_id: session.to_string(),
+        signed_in_at_ms: None,
+        last_active_at_ms: None,
+    };
+    let known = access.0.get_user_global_permissions(&signed_in.user_id);
+    assert!(known.await?.project_ids.is_empty());
+    let token = sign_session_token("secret", &signed_in, Utc::now().timestamp() - 1, 900);
+    // Vercel starts what is bought there itself, so it is not asked to.
+    let purchase = ResolvedMarketplacePurchase::new("icfg_1/shop");
+    let claim = PgMarketplaceStore::new(pool.clone())
+        .record_claim(CloudMarketplaceKind::Vercel, &purchase)
+        .await?;
+    let choice = json!({ "projectName": "Acme Shop", "planId": "price_growth" });
+    let complete = Request::post("/marketplace/purchase/complete")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(
+            header::COOKIE,
+            format!("{MARKETPLACE_CLAIM_COOKIE}={claim}"),
+        )
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(choice.to_string()))?;
+    let answer = api.oneshot(complete).await?;
+    let status = answer.status();
+    let answer: Value = serde_json::from_slice(&answer.into_body().collect().await?.to_bytes())?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let bought = answer["projectId"].as_str().ok_or("a project")?;
+    let known = access.0.get_user_global_permissions(&signed_in.user_id);
+    assert_eq!(known.await?.project_ids, [bought]);
+    let bought = Uuid::parse_str(bought)?;
+    let of_the_service: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "NetworkSiteType" WHERE "projectId" = $1"#)
+            .bind(bought)
+            .fetch_one(&pool)
+            .await?;
+    assert!(of_the_service > 0);
+    // Of its purchase, on the channel for subscriptions, and of the project itself.
+    assert_eq!(refused_of(bought, 5).await, 2);
     Ok(())
 }
