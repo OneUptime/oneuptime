@@ -1070,7 +1070,9 @@ pub(super) fn build_intl_date_time_format(locale: String, opts: Option<&JsValue>
     let mut time_style = None;
     let mut options = BTreeMap::new();
     if let Some(JsValue::Object(cell)) = opts {
-        for (k, v) in cell.lock().enumerable_entries_cloned() {
+        // The text of a value can lead back to this object, so its lock is not kept.
+        let entries = cell.lock().enumerable_entries_cloned();
+        for (k, v) in entries {
             if matches!(v, JsValue::Undefined) {
                 continue;
             }
@@ -1204,7 +1206,8 @@ pub(super) fn construct_url_search_params(args: &[JsValue]) -> Result<JsValue, S
             }
         }
         Some(JsValue::Object(cell)) => {
-            for (k, v) in cell.lock().enumerable_entries_cloned() {
+            let entries = cell.lock().enumerable_entries_cloned();
+            for (k, v) in entries {
                 if !is_symbol_property_key(&k) {
                     pairs.push((k, v.to_js_string()));
                 }
