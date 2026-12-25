@@ -134,7 +134,7 @@ async fn is_incident_state_closed(
         return false;
     };
     let min_resolved: Option<i32> = sqlx::query_scalar(
-        r#"SELECT MIN("order")
+        r#"SELECT MIN("order")::int4
            FROM "IncidentState"
            WHERE "projectId" = $1
              AND "isResolvedState" = TRUE
@@ -161,7 +161,7 @@ async fn is_alert_state_closed(
         return false;
     };
     let min_resolved: Option<i32> = sqlx::query_scalar(
-        r#"SELECT MIN("order")
+        r#"SELECT MIN("order")::int4
            FROM "AlertState"
            WHERE "projectId" = $1
              AND "isResolvedState" = TRUE
@@ -189,7 +189,7 @@ async fn is_maintenance_state_closed(
         return false;
     };
     let min_ended: Option<i32> = sqlx::query_scalar(
-        r#"SELECT MIN("order")
+        r#"SELECT MIN("order")::int4
            FROM "ScheduledMaintenanceState"
            WHERE "projectId" = $1
              AND ("isEndedState" = TRUE OR "isResolvedState" = TRUE)
@@ -217,7 +217,7 @@ pub(super) async fn read_record_facts(
             let row = sqlx::query(
                 r#"SELECT i."projectId", i."incidentNumber", i."incidentNumberWithPrefix",
                           s."name" AS "stateName", s."color" AS "stateColor",
-                          s."order" AS "stateOrder", s."isResolvedState" AS "isResolved"
+                          s."order"::int4 AS "stateOrder", s."isResolvedState" AS "isResolved"
                    FROM "Incident" i
                    LEFT JOIN "IncidentState" s
                      ON s."_id" = i."currentIncidentStateId" AND s."deletedAt" IS NULL
@@ -272,7 +272,7 @@ pub(super) async fn read_record_facts(
             let row = sqlx::query(
                 r#"SELECT a."projectId", a."alertNumber", a."alertNumberWithPrefix",
                           s."name" AS "stateName", s."color" AS "stateColor",
-                          s."order" AS "stateOrder", s."isResolvedState" AS "isResolved"
+                          s."order"::int4 AS "stateOrder", s."isResolvedState" AS "isResolved"
                    FROM "Alert" a
                    LEFT JOIN "AlertState" s
                      ON s."_id" = a."currentAlertStateId" AND s."deletedAt" IS NULL
@@ -328,7 +328,7 @@ pub(super) async fn read_record_facts(
                 r#"SELECT sm."projectId", sm."scheduledMaintenanceNumber",
                           sm."scheduledMaintenanceNumberWithPrefix",
                           s."name" AS "stateName", s."color" AS "stateColor",
-                          s."order" AS "stateOrder", s."isEndedState" AS "isEnded",
+                          s."order"::int4 AS "stateOrder", s."isEndedState" AS "isEnded",
                           s."isResolvedState" AS "isResolved"
                    FROM "ScheduledMaintenance" sm
                    LEFT JOIN "ScheduledMaintenanceState" s
@@ -405,7 +405,7 @@ pub(super) async fn read_record_state_by_id(
     match canonical_follow_up_type(record_type).as_str() {
         "Incident" => {
             let row = sqlx::query(
-                r#"SELECT "name", "color", "order", "isResolvedState"
+                r#"SELECT "name", "color", "order"::int4 AS "order", "isResolvedState"
                    FROM "IncidentState"
                    WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
             )
@@ -439,7 +439,7 @@ pub(super) async fn read_record_state_by_id(
         }
         "Alert" => {
             let row = sqlx::query(
-                r#"SELECT "name", "color", "order", "isResolvedState"
+                r#"SELECT "name", "color", "order"::int4 AS "order", "isResolvedState"
                    FROM "AlertState"
                    WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
             )
@@ -473,7 +473,7 @@ pub(super) async fn read_record_state_by_id(
         }
         "ScheduledMaintenance" => {
             let row = sqlx::query(
-                r#"SELECT "name", "color", "order", "isEndedState", "isResolvedState"
+                r#"SELECT "name", "color", "order"::int4 AS "order", "isEndedState", "isResolvedState"
                    FROM "ScheduledMaintenanceState"
                    WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
             )
@@ -977,4 +977,131 @@ pub async fn notify_form_followers_of_state_change(
     }
 
     Ok(emailed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::ensure_project;
+
+    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+    /// A project may have states of its own after the one that ends a record, such as "Reviewing":
+    /// a request is closed in those as well, and open in the ones before (#18344).
+    #[tokio::test]
+    async fn a_request_is_closed_from_the_resolved_state_on() -> TestResult {
+        let (_database, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let project = Uuid::new_v4();
+        ensure_project(&pool, project).await?;
+        let kinds = [
+            (
+                "Incident",
+                "currentIncidentStateId",
+                "IncidentState",
+                "isResolvedState",
+            ),
+            (
+                "Alert",
+                "currentAlertStateId",
+                "AlertState",
+                "isResolvedState",
+            ),
+            (
+                "ScheduledMaintenance",
+                "currentScheduledMaintenanceStateId",
+                "ScheduledMaintenanceState",
+                "isEndedState",
+            ),
+        ];
+        for (kind, column, states, over) in kinds {
+            let mut ids = Vec::new();
+            for (order, name) in ["Open", "Over", "Reviewing"].into_iter().enumerate() {
+                let id = Uuid::new_v4();
+                let slug = if kind == "Alert" { "" } else { r#""slug", "# };
+                let slug_value = if kind == "Alert" { "" } else { "lower($3), " };
+                let sql = format!(
+                    r##"INSERT INTO "{states}" ("_id", "version", "projectId", "name", {slug}
+                           "color", "order", "{over}")
+                       VALUES ($1, 1, $2, $3, {slug_value}'#ef4444', $4, $3 = 'Over')"##
+                );
+                sqlx::query(sqlx::AssertSqlSafe(sql))
+                    .bind(id)
+                    .bind(project)
+                    .bind(name)
+                    .bind(i16::try_from(order)? + 1)
+                    .execute(&pool)
+                    .await?;
+                ids.push((id, name));
+            }
+            let record = seed_record(&pool, project, kind, ids[0].0).await?;
+            for (state, name) in ids {
+                let is_closed = name != "Open";
+                let sql = format!(r#"UPDATE "{kind}" SET "{column}" = $1 WHERE "_id" = $2"#);
+                sqlx::query(sqlx::AssertSqlSafe(sql))
+                    .bind(state)
+                    .bind(record)
+                    .execute(&pool)
+                    .await?;
+                let facts = read_record_facts(Some(&pool), kind, &record.to_string()).await;
+                let on_the_page = facts.and_then(|facts| facts.state).ok_or("no state")?;
+                assert_eq!(on_the_page.name, name);
+                assert_eq!(on_the_page.is_closed, is_closed, "{kind} in {name}");
+                let in_the_email = read_record_state_by_id(&pool, kind, project, state).await;
+                assert_eq!(in_the_email, Some(on_the_page), "{kind} in {name}");
+            }
+        }
+        Ok(())
+    }
+
+    async fn seed_record(
+        pool: &PgPool,
+        project: Uuid,
+        kind: &str,
+        state: Uuid,
+    ) -> TestResult<Uuid> {
+        let id = Uuid::new_v4();
+        if kind == "ScheduledMaintenance" {
+            sqlx::query(
+                r#"INSERT INTO "ScheduledMaintenance" ("_id", "version", "projectId", "title",
+                       "slug", "currentScheduledMaintenanceStateId", "startsAt", "endsAt")
+                   VALUES ($1, 1, $2, 'New disks', 'new-disks', $3, NOW(), NOW())"#,
+            )
+            .bind(id)
+            .bind(project)
+            .bind(state)
+            .execute(pool)
+            .await?;
+            return Ok(id);
+        }
+        let severity = Uuid::new_v4();
+        let severity_sql = format!(
+            r##"INSERT INTO "{kind}Severity" ("_id", "version", "projectId", "name", "slug",
+                   "color", "order")
+               VALUES ($1, 1, $2, 'High', 'high', '#ef4444', 1)"##
+        );
+        sqlx::query(sqlx::AssertSqlSafe(severity_sql))
+            .bind(severity)
+            .bind(project)
+            .execute(pool)
+            .await?;
+        let (slug, slug_value) = if kind == "Alert" {
+            ("", "")
+        } else {
+            (r#""slug", "#, "'down', ")
+        };
+        let first = kind.to_ascii_lowercase();
+        let record_sql = format!(
+            r#"INSERT INTO "{kind}" ("_id", "version", "projectId", "title", {slug}
+                   "current{kind}StateId", "{first}SeverityId")
+               VALUES ($1, 1, $2, 'Down', {slug_value}$3, $4)"#
+        );
+        sqlx::query(sqlx::AssertSqlSafe(record_sql))
+            .bind(id)
+            .bind(project)
+            .bind(state)
+            .bind(severity)
+            .execute(pool)
+            .await?;
+        Ok(id)
+    }
 }
