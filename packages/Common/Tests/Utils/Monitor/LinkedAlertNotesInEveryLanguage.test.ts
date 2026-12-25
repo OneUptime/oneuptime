@@ -27,9 +27,9 @@ describe("why a linked alert or its incident changed state", () => {
   test.each([...CAUSES])("English reads %s as written", (cause: string) => {
     const english: Translator = dashboardTranslator("en");
 
-    expect(withoutIsolateMarks(wordStatusChangeNote(cause, english) || "")).toBe(
-      cause,
-    );
+    expect(
+      withoutIsolateMarks(wordStatusChangeNote(cause, english) || ""),
+    ).toBe(cause);
   });
 
   test.each([...DASHBOARD_LANGUAGES])(
