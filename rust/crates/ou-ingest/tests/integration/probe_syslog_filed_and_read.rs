@@ -3,8 +3,10 @@
 //! device (`network-devices` for a line from no device), through its project's drop filters,
 //! scrub rules - the syslog raw copies put together again - and pipelines, kept for the
 //! project's and the service's retention, and refused for the probe to send again when the
-//! project's scrub rules cannot be read.
+//! project's scrub rules, its devices or their services cannot be read. So are the flows that a
+//! probe forwards when their devices cannot be read (#17828).
 
+use crate::ingestion_budgets::NotingGate;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use chrono::{DateTime, NaiveDateTime, Utc};
@@ -13,7 +15,8 @@ use ou_cache::LocalCacheBackend;
 use ou_db_ch::WalConfig;
 use ou_ingest::auth::MemoryIngestBuffer;
 use ou_ingest::probe_ingest::{
-    self, ProbeIngestState, ProbeRecord, PROBE_SYSLOG_STORAGE_UNAVAILABLE_MESSAGE,
+    self, ProbeIngestState, ProbeRecord, PROBE_NETWORK_FLOW_STORAGE_UNAVAILABLE_MESSAGE,
+    PROBE_SYSLOG_STORAGE_UNAVAILABLE_MESSAGE,
 };
 use ou_ingest::probe_work::PgProbeWorkStore;
 use ou_monitor::monitor_keys::KeySecrets;
@@ -50,8 +53,10 @@ struct Site {
     pool: PgPool,
     project_id: Uuid,
     probe_id: Uuid,
+    switch_id: Uuid,
     scrub_rules: Arc<InMemoryScrubRuleStore>,
     pipelines: Arc<InMemoryPipelineConfigProvider>,
+    budgets: Arc<NotingGate>,
     buffer: Arc<MemoryIngestBuffer>,
     app: axum::Router,
 }
@@ -114,8 +119,10 @@ async fn site() -> Result<Option<Site>, Box<dyn std::error::Error>> {
             Arc::new(LocalCacheBackend::new(1_000)),
         )),
     });
+    let budgets = Arc::new(NotingGate::default());
     let (state, _jobs, buffer) = ProbeIngestState::in_memory();
     let state = state
+        .with_budget_gate(Arc::clone(&budgets) as _)
         .with_work_store(PgProbeWorkStore::new(
             pool.clone(),
             KeySecrets::new("probe-syslog-secret".to_string(), None),
@@ -136,8 +143,10 @@ async fn site() -> Result<Option<Site>, Box<dyn std::error::Error>> {
         pool,
         project_id,
         probe_id,
+        switch_id: switch,
         scrub_rules,
         pipelines,
+        budgets,
         buffer,
         app: probe_ingest::router(state),
     }))
@@ -160,14 +169,23 @@ impl Site {
         &self,
         messages: Vec<Value>,
     ) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+        self.post("/probe/syslog", "syslogMessages", messages).await
+    }
+
+    async fn post(
+        &self,
+        route: &str,
+        field: &str,
+        items: Vec<Value>,
+    ) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
         let body = json!({
             "probeId": self.probe_id.to_string(),
             "probeKey": PROBE_KEY,
-            "syslogMessages": messages,
+            field: items,
         });
         let request = Request::builder()
             .method(Method::POST)
-            .uri("/probe/syslog")
+            .uri(route)
             .header("content-type", "application/json")
             .body(Body::from(body.to_string()))?;
         let response = self.app.clone().oneshot(request).await?;
@@ -375,6 +393,135 @@ async fn a_batch_whose_projects_scrub_rules_cannot_be_read_is_refused_for_the_pr
         .await?;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(site.buffer.rows_for_table("LogItemV3").len(), 1);
+    Ok(())
+}
+
+/// Issue #17828: a look-up that failed counted as an address that is no device, so what came in
+/// meanwhile was filed under none for good, and the probe was told that it had arrived.
+#[tokio::test]
+async fn what_a_probe_forwards_is_refused_while_its_devices_cannot_be_looked_up() -> TestResult {
+    let Some(site) = site().await? else {
+        return Ok(());
+    };
+    let line = heard(
+        SWITCH_ADDRESS,
+        "<38>Dec 19 08:00:00 core-sw-1 sshd: login ok",
+        "login ok",
+    );
+    let flow = json!({
+        "exporterIpAddress": SWITCH_ADDRESS,
+        "sourceIpAddress": "10.20.1.5",
+        "destinationIpAddress": "10.20.2.8",
+        "octets": 1500,
+        "packets": 3,
+    });
+    let syslog = ("/probe/syslog", "syslogMessages", line);
+    let flows = ("/probe/network-flow", "flowRecords", flow);
+    let refusals = [
+        PROBE_SYSLOG_STORAGE_UNAVAILABLE_MESSAGE,
+        PROBE_NETWORK_FLOW_STORAGE_UNAVAILABLE_MESSAGE,
+    ];
+    // Only the devices of the project that a message may name, then the devices at all.
+    for (goes, comes_back, refused) in [
+        (
+            r#"ALTER TABLE "NetworkDevice" RENAME COLUMN "serialNumber" TO "gone""#,
+            r#"ALTER TABLE "NetworkDevice" RENAME COLUMN "gone" TO "serialNumber""#,
+            1,
+        ),
+        (
+            r#"ALTER TABLE "NetworkDevice" RENAME TO "NetworkDeviceGone""#,
+            r#"ALTER TABLE "NetworkDeviceGone" RENAME TO "NetworkDevice""#,
+            2,
+        ),
+    ] {
+        sqlx::query(goes).execute(&site.pool).await?;
+        for ((route, field, item), refusal) in
+            [&syslog, &flows].into_iter().zip(refusals).take(refused)
+        {
+            let (status, answer) = site.post(route, field, vec![item.clone()]).await?;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{route}: {answer}");
+            assert_eq!(answer["message"], refusal);
+            assert_eq!(answer["retryAfter"], "5");
+        }
+        sqlx::query(comes_back).execute(&site.pool).await?;
+    }
+    assert!(site.buffer.rows_for_table("LogItemV3").is_empty());
+    assert!(site.buffer.rows_for_table("NetworkFlowV1").is_empty());
+
+    // What the probe sends again is filed under the switch.
+    for (route, field, item) in [&syslog, &flows] {
+        let (status, answer) = site.post(route, field, vec![item.clone()]).await?;
+        assert_eq!(status, StatusCode::OK, "{route}: {answer}");
+    }
+    let logs = site.buffer.rows_for_table("LogItemV3");
+    assert_eq!(logs.len(), 1);
+    assert_eq!(text(&logs[0], "networkDevice.name"), Some("core-sw-1"));
+    let flows = site.buffer.rows_for_table("NetworkFlowV1");
+    assert_eq!(flows.len(), 1);
+    assert_eq!(flows[0]["networkDeviceId"], site.switch_id.to_string());
+    Ok(())
+}
+
+/// Issue #17828: the messages of a device whose service could not be looked up were skipped, and
+/// the probe was told that they had arrived.
+#[tokio::test]
+async fn a_batch_whose_services_cannot_be_looked_up_is_refused_and_counts_nothing() -> TestResult {
+    let Some(site) = site().await? else {
+        return Ok(());
+    };
+    let line = "<38>Dec 19 08:00:00 core-sw-1 sshd: login ok";
+    sqlx::query(r#"ALTER TABLE "Service" RENAME TO "ServiceGone""#)
+        .execute(&site.pool)
+        .await?;
+    let (status, answer) = site
+        .forward(vec![heard(SWITCH_ADDRESS, line, "login ok")])
+        .await?;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{answer}");
+    assert_eq!(answer["message"], PROBE_SYSLOG_STORAGE_UNAVAILABLE_MESSAGE);
+    assert_eq!(answer["retryAfter"], "5");
+    assert!(site.buffer.rows_for_table("LogItemV3").is_empty());
+    // The probe sends it again: what the project's budget counted is given back.
+    let counted = site.budgets.settled.lock().map(|settled| settled.clone());
+    assert_eq!(counted.ok(), Some(vec![(line.len() as u64, 0)]));
+
+    sqlx::query(r#"ALTER TABLE "ServiceGone" RENAME TO "Service""#)
+        .execute(&site.pool)
+        .await?;
+    let (status, answer) = site
+        .forward(vec![heard(SWITCH_ADDRESS, line, "login ok")])
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(site.buffer.rows_for_table("LogItemV3").len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_service_the_database_never_takes_does_not_hold_up_the_messages_of_the_others(
+) -> TestResult {
+    let Some(site) = site().await? else {
+        return Ok(());
+    };
+    sqlx::query(r#"ALTER TABLE "Service" ADD CHECK ("name" <> 'core-sw-1')"#)
+        .execute(&site.pool)
+        .await?;
+    let (status, answer) = site
+        .forward(vec![
+            heard(
+                SWITCH_ADDRESS,
+                "<38>Dec 19 08:00:00 core-sw-1 sshd: login ok",
+                "login ok",
+            ),
+            heard(
+                "203.0.113.9",
+                "<38>Dec 19 08:00:03 stranger app: hello",
+                "hello",
+            ),
+        ])
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let rows = site.buffer.rows_for_table("LogItemV3");
+    let bodies: Vec<&str> = rows.iter().filter_map(|row| row["body"].as_str()).collect();
+    assert_eq!(bodies, ["hello"]);
     Ok(())
 }
 

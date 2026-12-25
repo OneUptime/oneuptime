@@ -982,7 +982,7 @@ async fn snmp_poll_pipeline_trap_routing_stale_sweep_and_flow_syslog_clickhouse(
         now,
         false,
     )
-    .await;
+    .await?;
     assert_eq!(flow_rows.len(), 1);
     assert_eq!(
         insert_network_flows_clickhouse(&ch.client, &flow_rows).await?,
@@ -1028,7 +1028,7 @@ async fn snmp_poll_pipeline_trap_routing_stale_sweep_and_flow_syslog_clickhouse(
         ],
         now,
     )
-    .await
+    .await?
     .into_iter()
     .map(|log| log.row)
     .collect();
