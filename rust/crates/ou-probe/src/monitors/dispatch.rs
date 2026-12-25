@@ -851,7 +851,7 @@ impl MonitorExecutor {
         &self,
         ctx: StepExecCtx<'_>,
         resp: &mut ProbeMonitorResponse,
-    ) {
+    ) -> Option<()> {
         let script = ctx
             .step
             .get("customCode")
@@ -859,7 +859,7 @@ impl MonitorExecutor {
             .unwrap_or_default();
         if script.is_empty() {
             resp.failure_cause = "Code not specified. Please add playwright script.".to_string();
-            return;
+            return Some(());
         }
         let cc_res = execute_custom_code(&CustomCodeOptions {
             script: script.to_string(),
@@ -871,10 +871,15 @@ impl MonitorExecutor {
             ..CustomCodeOptions::default()
         })
         .await;
-        resp.is_online = Some(cc_res.script_error.is_none());
+        let has_failed = cc_res.script_error.is_some();
+        if has_failed && !self.online_check.can_probe_website_monitors().await {
+            return None;
+        }
+        resp.is_online = Some(!has_failed);
         resp.response_time_in_ms = Some(cc_res.execution_time_in_ms);
         resp.failure_cause = cc_res.script_error.clone().unwrap_or_default();
         resp.custom_code_monitor_response = Some(cc_res);
+        Some(())
     }
 
     pub(super) async fn execute_snmp_step(
@@ -992,7 +997,7 @@ impl MonitorExecutor {
         &self,
         ctx: &StepExecCtx<'_>,
         resp: &mut ProbeMonitorResponse,
-    ) {
+    ) -> Option<()> {
         let script = ctx
             .step
             .get("customCode")
@@ -1000,7 +1005,7 @@ impl MonitorExecutor {
             .unwrap_or_default();
         if script.is_empty() {
             resp.failure_cause = "Code not specified. Please add playwright script.".to_string();
-            return;
+            return Some(());
         }
         let browsers: Vec<BrowserType> = ctx
             .step
@@ -1043,11 +1048,15 @@ impl MonitorExecutor {
             )
             .await;
         let all_ok = syn_results.iter().all(|r| r.script_error.is_none());
+        if !all_ok && !self.online_check.can_probe_website_monitors().await {
+            return None;
+        }
         resp.is_online = Some(all_ok);
         resp.failure_cause = syn_results
             .iter()
             .find_map(|r| r.script_error.clone())
             .unwrap_or_default();
         resp.synthetic_monitor_response = Some(syn_results);
+        Some(())
     }
 }
