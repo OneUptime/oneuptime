@@ -270,6 +270,9 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
 | `ebpf.logEnricher.services` | `[{service: [{exe_path: "*"}]}]` | Welke processen de verrijker aanraakt. Elk item is een OBI-selector [GlobAttributes](https://opentelemetry.io/docs/zero-code/obi/configure/options/#service-discovery), met velden zoals `exe_path`, `languages`, `k8s_pod_labels`, `k8s_pod_annotations`, `open_ports` en `cmd_args`. |
 | `ebpf.logEnricher.plainText` | `false` | Koppelt ook logregels in platte tekst (geen JSON). Wijzigt de regel die het logbestand van de container bewaart. |
 
+> [!NOTE]
+> Elke regel die een gekozen proces schrijft, staat dan twee keer in het logbestand van de container op de node, één keer als nulbytes: OBI kan een schrijfactie niet tegenhouden, dus overschrijft het de regel en schrijft het die zelf opnieuw, of die nu JSON is of niet en of er een trace te koppelen is of niet. De node-collector laat de nulbytes weg. Het bestand raakt toch ongeveer twee keer zo snel vol en roteert twee keer zo vaak, `grep` ziet het aan voor een binair bestand, en een andere logcollector op de node moet de regels die overeenkomen met `^[\x00\s]*$` ook weglaten. Geen enkele OBI-release tot en met 1.0.1 heeft er een optie tegen, dus richt `ebpf.logEnricher.services` op de services waarvan je de logs koppelt.
+
 #### APM-agents die erdoor crashen
 
 De verrijker herschrijft de uitvoerbuffer van de app **binnen het proces**: wanneer een geselecteerd proces `write()` aanroept, wist OBI de oorspronkelijke bytes en schrijft het een verrijkte kopie. APM-agents die via `LD_PRELOAD` laden en zelf `write()` omwikkelen, overleven dat niet:

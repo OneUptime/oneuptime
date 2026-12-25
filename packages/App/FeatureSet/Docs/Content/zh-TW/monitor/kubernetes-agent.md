@@ -270,6 +270,9 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
 | `ebpf.logEnricher.services` | `[{service: [{exe_path: "*"}]}]` | 擴充器會處理哪些處理程序。每個項目都是一個 OBI [GlobAttributes](https://opentelemetry.io/docs/zero-code/obi/configure/options/#service-discovery) 選取器，帶有 `exe_path`、`languages`、`k8s_pod_labels`、`k8s_pod_annotations`、`open_ports` 和 `cmd_args` 等欄位。 |
 | `ebpf.logEnricher.plainText` | `false` | 同時關聯純文字(非 JSON)日誌行。會改變容器日誌檔案所保留的那一行。 |
 
+> [!NOTE]
+> 此時，被選中的處理程序寫出的每一行都會在節點上的容器日誌檔案中出現兩次，其中一次全是 NUL 位元組：OBI 無法阻止寫入，因此無論該行是不是 JSON、有沒有可關聯的追蹤，它都會先覆寫該行，再自己重新寫一遍。節點收集器會丟棄這些 NUL 位元組。但檔案寫滿和輪替的速度仍約為原來的兩倍，`grep` 會把它當作二進位檔案，節點上的其他日誌收集器也必須丟棄符合 `^[\x00\s]*$` 的行。到 1.0.1 為止，OBI 的任何版本都沒有避免這一點的選項，因此請讓 `ebpf.logEnricher.services` 只指向需要關聯日誌的服務。
+
 #### 與它一起使用會當機的 APM 代理程式
 
 擴充器會 **在處理程序內部** 重寫應用程式的輸出緩衝區：當相符的處理程序呼叫 `write()` 時，OBI 會清空原始位元組並寫入擴充後的副本。透過 `LD_PRELOAD` 載入、並且自己也包裝 `write()` 的 APM 代理程式無法承受這一點：

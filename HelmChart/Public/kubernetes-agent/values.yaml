@@ -1796,7 +1796,7 @@ ebpf:
   # active trace/span for the writing thread, and:
   #   - For JSON-format logs: re-emits the line with `trace_id` and
   #     `span_id` fields injected (existing fields are preserved).
-  #   - For non-JSON logs: passes the line through unchanged.
+  #   - For non-JSON logs: writes the line again unchanged.
   #
   # The filelog DaemonSet then lifts those fields onto the standard
   # OpenTelemetry LogRecord TraceId/SpanId slots, so clicking a span
@@ -1805,7 +1805,7 @@ ebpf:
   #
   # **Off by default — opt in.** The feature is highly invasive
   # (uprobe on every `write()`, in-process buffer rewriting) and
-  # incompatible with a small but common set of APM agents. Two
+  # incompatible with a small but common set of APM agents. Three
   # reasons to leave it off:
   #
   #   1. **LD_PRELOAD-based APM agents** — Dynatrace OneAgent
@@ -1827,10 +1827,22 @@ ebpf:
   #      buffered logs pass through unchanged, so the feature is
   #      silently useless for many apps.
   #
+  #   3. **The containers' logs double.** OBI cannot stop a write. It
+  #      overwrites what the process wrote with zero bytes, and then
+  #      writes the line again itself. So each line of a matched
+  #      process stands twice in the container's log file on the node,
+  #      once as zero bytes: JSON or not, with a trace to link or
+  #      without. The node collector drops the zero bytes, but the
+  #      file fills and rotates about twice as fast, grep takes it for
+  #      a binary file, and another log collector on the node has to
+  #      drop them too: `^[\x00\s]*$` matches such a line. OBI has no
+  #      option against it, up to its 1.0.1.
+  #
   # Enable explicitly when you've confirmed (a) no LD_PRELOAD APM
   # agent runs in the same pods (or you've scoped `logEnricher`
   # below to skip those pods), and (b) your apps emit JSON to
-  # stdout. The other eBPF features (RED metrics, span metrics,
+  # stdout, and scope `logEnricher` to the services whose logs you
+  # link. The other eBPF features (RED metrics, span metrics,
   # service graph, network metrics, context propagation) keep
   # working regardless of this setting.
   logToTraceCorrelation: false

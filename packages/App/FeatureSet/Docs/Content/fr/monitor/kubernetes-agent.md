@@ -270,6 +270,9 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
 | `ebpf.logEnricher.services` | `[{service: [{exe_path: "*"}]}]` | Les processus que touche l'enrichisseur. Chaque entrée est un sélecteur [GlobAttributes](https://opentelemetry.io/docs/zero-code/obi/configure/options/#service-discovery) d'OBI, avec des champs comme `exe_path`, `languages`, `k8s_pod_labels`, `k8s_pod_annotations`, `open_ports` et `cmd_args`. |
 | `ebpf.logEnricher.plainText` | `false` | Relie aussi les lignes de journal en texte brut (non JSON). Modifie la ligne que conserve le fichier de journaux du conteneur. |
 
+> [!NOTE]
+> Chaque ligne qu'écrit un processus sélectionné figure alors deux fois dans le fichier de journaux du conteneur sur le nœud, dont une fois sous forme d'octets nuls : OBI ne peut pas arrêter une écriture, il écrase donc la ligne et la réécrit lui-même, qu'elle soit en JSON ou non et qu'il y ait une trace à relier ou non. Le collecteur de nœud écarte les octets nuls. Le fichier se remplit et tourne tout de même environ deux fois plus vite, `grep` le prend pour un fichier binaire, et un autre collecteur de journaux sur le nœud doit lui aussi écarter les lignes qui correspondent à `^[\x00\s]*$`. Aucune version d'OBI jusqu'à la 1.0.1 n'a d'option contre cela : faites donc pointer `ebpf.logEnricher.services` sur les services dont vous reliez les journaux.
+
 #### Agents APM qui plantent avec
 
 L'enrichisseur réécrit le tampon de sortie de l'application **à l'intérieur du processus** : lorsqu'un processus ciblé appelle `write()`, OBI efface les octets d'origine et écrit une copie enrichie. Les agents APM qui se chargent via `LD_PRELOAD` et enveloppent eux-mêmes `write()` n'y survivent pas :

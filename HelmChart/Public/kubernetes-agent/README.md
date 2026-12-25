@@ -781,7 +781,7 @@ Span attributes are OBI's defaults (`error.type`, `network.peer.address`, `db.qu
 | `ebpf.contextPropagation` | `true` | OBI injects a W3C `traceparent` into outbound traffic so requests crossing service boundaries link into a single trace, on another node too, no SDK required. **On by default** — see the warning below for when to turn it off. Works on the same kernels as the rest of the agent; there is no version at which it is inert. A values file without the key counts as off. |
 | `ebpf.contextPropagationMode` | `headers` | How OBI injects the `traceparent`; only read when `contextPropagation` is true. `headers` — HTTP/1.1 request headers; narrowest blast radius, but *not* packet-free (see below). `tcp` — a TCP option injected via Linux Traffic Control; covers non-HTTP and encrypted traffic, but is often stripped by middleboxes and must chain with other TC programs (Cilium, Calico). `all` — both; most coverage and most rewriting, and the TCP-option half can break service-mesh proxies (linkerd2-proxy, envoy) by corrupting bytes they validate. The legacy `ip` value was removed upstream and is rejected by this chart. |
 | `ebpf.trackRequestHeaders` | `true` | Kernel-side header tracking so propagation works for plain HTTP servers (non-Go, non-TLS). Only effective when `contextPropagation` is true. |
-| `ebpf.logToTraceCorrelation` | `false` | **Off by default — opt in.** OBI injects `trace_id` / `span_id` into **JSON-formatted** log lines from instrumented processes (existing fields preserved); the filelog DaemonSet lifts them onto the LogRecord so clicking a span in the trace view jumps to its logs. Plain-text logs pass through unchanged. **Do NOT enable** in clusters running LD_PRELOAD-based APM agents (Dynatrace OneAgent, New Relic, AppDynamics, Datadog, Instana) — the log enricher's in-process buffer rewrite races with those agents' `write()` wrappers and crashes the application (typically SIGSEGV / exit 139 in .NET). See [APM agent compatibility](#application-pods-crash-with-sigsegv-after-enabling-log-trace-correlation) below. |
+| `ebpf.logToTraceCorrelation` | `false` | **Off by default — opt in.** OBI injects `trace_id` / `span_id` into **JSON-formatted** log lines from instrumented processes (existing fields preserved); the filelog DaemonSet lifts them onto the LogRecord so clicking a span in the trace view jumps to its logs. Plain-text logs pass through unchanged. Every line a matched process writes, JSON or not, then stands twice in the container's log file, once as zero bytes: see [Zero bytes in the containers' logs](#the-containers-logs-hold-lines-of-zero-bytes) below. **Do NOT enable** in clusters running LD_PRELOAD-based APM agents (Dynatrace OneAgent, New Relic, AppDynamics, Datadog, Instana) — the log enricher's in-process buffer rewrite races with those agents' `write()` wrappers and crashes the application (typically SIGSEGV / exit 139 in .NET). See [APM agent compatibility](#application-pods-crash-with-sigsegv-after-enabling-log-trace-correlation) below. |
 | `ebpf.logEnricher.services` | `[{service: [{exe_path: "*"}]}]` | OBI GlobAttributes selector for which processes get the log enricher (only consulted when `logToTraceCorrelation: true`). Each entry can match by `exe_path`, `languages`, `k8s_pod_labels`, `k8s_pod_annotations`, `open_ports`, or `cmd_args`. Narrow this when enabling log enrichment alongside an APM agent — list only the workloads you want enriched (OBI's log_enricher does not support `exclude_services`). |
 | `ebpf.logEnricher.plainText` | `false` | With `logToTraceCorrelation: true`, put trace ids on plain-text log lines too: OBI appends ` trace_id=… span_id=…` to every line of a non-JSON write, and the node collector lifts the ids onto the log record and strips them from its body. The line in the container's log file (what `kubectl logs` prints) keeps the annotation. |
 
@@ -1032,6 +1032,30 @@ ebpf:
       - service:
           - languages: "python,go,nodejs,ruby"
 ```
+
+### The containers' logs hold lines of zero bytes
+
+With `ebpf.logToTraceCorrelation` on (it is off by default), each line that a matched process writes stands twice in its container's log file on the node: once as zero bytes of the same length, and once with the trace ids. OBI's log enricher cannot stop a write. It overwrites what the process wrote with zero bytes, up to 8 KiB of it, and then writes the line again itself. It does so for every line, JSON or not, with a trace to link or without, and whether `ebpf.logEnricher.plainText` is on or off. No OBI release up to 1.0.1 has an option against it.
+
+The node collector drops the zero bytes, so OneUptime shows each line once. On the node:
+
+- The container's log file fills, and rotates, about twice as fast.
+- `grep` takes the file, or what `kubectl logs` prints, for a binary one. Give it `-a`.
+- Another log collector on the node has to drop these lines too: `^[\x00\s]*$` matches them. In Fluent Bit that is a `grep` filter with `Exclude log ^[\x00\s]*$`.
+
+Match only the services whose logs you link, as each other service pays the same price for nothing:
+
+```yaml
+ebpf:
+  logToTraceCorrelation: true
+  logEnricher:
+    services:
+      - service:
+          - k8s_pod_labels:
+              app: "checkout"
+```
+
+Services that send their logs over OpenTelemetry have the trace ids on them already, and so have OneUptime's own pods where `openTelemetryExporter` is set in OneUptime's chart: leave those out.
 
 ### Application pods fail or restart after enabling the agent (service mesh)
 
