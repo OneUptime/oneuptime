@@ -14,6 +14,7 @@ mod openstack;
 mod openstack_events;
 mod openstack_log_defaults;
 mod proxmox;
+mod proxmox_notifications;
 mod received;
 mod storage_arrays;
 mod vmware;

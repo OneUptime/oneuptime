@@ -4,15 +4,16 @@
 //!   and 1-hour unchanged-snapshot deduplication
 //! - Kubernetes Event stamping (`events.k8s.io/v1` and `core/v1`)
 //! - OpenShift `ClusterOperator` / `ClusterVersion` status stamping
-//! - Proxmox VE webhook notification severity & `vzdump` backup guest parsing
+//! - Proxmox VE webhook notification severity
 //! - OpenStack service log parsing (`oslo.log` text/JSON/journald)
 //! - Apple MetricKit diagnostic `event.name` stamping
 //! - GenAI message attribute preservation for scrubbing
 
 use crate::inventory::openstack::notifications::OpenStackEvent;
+use crate::inventory::proxmox_notifications;
 use crate::openstack_logs::stamp_openstack_log_record;
 use crate::openstack_scrub::{remove_openstack_secret_fields, scrub_openstack_secrets};
-use crate::otlp_codec::{AnyValue, KeyValue, LogItemV3};
+use crate::otlp_codec::{normalize_severity_text, AnyValue, KeyValue, LogItemV3};
 use crate::stack_trace_parser::{read_metrickit_diagnostic_name, LOG_EVENT_NAME_ATTRIBUTE};
 use crate::swift_demangle::js_trim;
 use crate::unpacked::json_in_a_record;
@@ -25,7 +26,6 @@ use std::time::{Duration, Instant};
 
 const MAX_KUBERNETES_EVENT_BODY_LENGTH: usize = 256 * 1024;
 pub(crate) const MAX_OPENSTACK_LOG_BODY_LENGTH: usize = 1024 * 1024;
-const MAX_PROXMOX_BACKUP_ROWS: usize = 10_000;
 const K8S_SNAPSHOT_DEDUP_TTL: Duration = Duration::from_secs(60 * 60);
 const K8S_SNAPSHOT_DEDUP_MAX_ENTRIES: usize = 50_000;
 
@@ -391,15 +391,6 @@ pub fn is_openshift_status_log_record(attributes: &BTreeMap<String, String>) -> 
         let lower = v.trim().to_ascii_lowercase();
         lower == "clusteroperators" || lower == "clusterversions"
     })
-}
-
-/// Returns `true` when `attributes` belongs to a Proxmox VE webhook notification.
-pub fn is_proxmox_notification_log_record(attributes: &BTreeMap<String, String>) -> bool {
-    attributes
-        .get("scope.name")
-        .is_some_and(|v| v.trim() == "proxmox-ve-notifications")
-        || attributes.contains_key("pve.notification.type")
-        || attributes.contains_key("pve.notification.severity")
 }
 
 /// `isOpenStackLogRecord`: a record an OpenStack cloud's collector sent, which names its cloud
@@ -808,194 +799,18 @@ pub fn stamp_openshift_status(row: &mut LogItemV3) -> bool {
     true
 }
 
-/// Guest backup outcome parsed from a Proxmox VE `vzdump` notification message.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProxmoxBackupGuestResult {
-    pub vmid: u64,
-    pub name: String,
-    pub status: &'static str,
-    pub duration_seconds: Option<u64>,
-    pub bytes: Option<u64>,
-    pub filename: Option<String>,
-}
-
-/// Parses Proxmox VE `vzdump` backup guest rows linearly (no regexes).
-pub fn parse_proxmox_backup_guests(body: &str) -> Vec<ProxmoxBackupGuestResult> {
-    let mut results = Vec::new();
-    let mut in_details = false;
-    for raw_line in body.lines() {
-        let line = raw_line.trim();
-        if line.starts_with("VMID") && line.contains("Status") {
-            in_details = true;
-            continue;
-        }
-        if !in_details {
-            continue;
-        }
-        if line.is_empty() || line.starts_with("Total ") || line.starts_with("Logs") {
-            if !results.is_empty() {
-                break;
-            }
-            continue;
-        }
-        let tokens: Vec<&str> = line.split_whitespace().collect();
-        if tokens.len() < 3 {
-            continue;
-        }
-        let Ok(vmid) = tokens[0].parse::<u64>() else {
-            continue;
-        };
-        let Some(status_idx) = tokens
-            .iter()
-            .enumerate()
-            .skip(1)
-            .find_map(|(i, &tok)| matches!(tok, "ok" | "err" | "todo" | "failed").then_some(i))
-        else {
-            continue;
-        };
-        let name = if status_idx > 1 {
-            tokens[1..status_idx].join(" ")
-        } else {
-            format!("VM {vmid}")
-        };
-        let status = if tokens[status_idx] == "ok" {
-            "ok"
-        } else {
-            "failed"
-        };
-        let rest = &tokens[status_idx + 1..];
-        let mut duration_secs: Option<u64> = None;
-        let mut bytes: Option<u64> = None;
-        let mut filename: Option<String> = None;
-        let mut r_idx = 0usize;
-        let mut dur_total = 0u64;
-        let mut saw_dur = false;
-        while r_idx < rest.len() {
-            if let Some(secs) = parse_proxmox_duration_token(rest[r_idx]) {
-                dur_total = dur_total.saturating_add(secs);
-                saw_dur = true;
-                r_idx += 1;
-            } else {
-                break;
-            }
-        }
-        if saw_dur {
-            duration_secs = Some(dur_total);
-        }
-        if r_idx + 1 < rest.len() {
-            if let Some(b) = parse_proxmox_size_pair(rest[r_idx], rest[r_idx + 1]) {
-                bytes = Some(b);
-                r_idx += 2;
-            }
-        }
-        if r_idx < rest.len() {
-            filename = Some(rest[r_idx..].join(" "));
-        }
-        results.push(ProxmoxBackupGuestResult {
-            vmid,
-            name,
-            status,
-            duration_seconds: duration_secs,
-            bytes,
-            filename,
-        });
-        if results.len() >= MAX_PROXMOX_BACKUP_ROWS {
-            break;
-        }
-    }
-    results
-}
-
-fn parse_proxmox_duration_token(tok: &str) -> Option<u64> {
-    let body = tok.strip_prefix('<').unwrap_or(tok);
-    if body.len() < 2 {
-        return None;
-    }
-    let unit = body.chars().last()?;
-    let mult: f64 = match unit {
-        'y' => 365.0 * 24.0 * 3600.0,
-        'M' => 30.0 * 24.0 * 3600.0,
-        'w' => 7.0 * 24.0 * 3600.0,
-        'd' => 24.0 * 3600.0,
-        'h' => 3600.0,
-        'm' => 60.0,
-        's' => 1.0,
-        _ => return None,
-    };
-    let num: f64 = body[..body.len() - 1].parse().ok()?;
-    if !num.is_finite() || num < 0.0 {
-        return None;
-    }
-    Some((num * mult).round() as u64)
-}
-
-fn parse_proxmox_size_pair(num_tok: &str, unit_tok: &str) -> Option<u64> {
-    let mult: f64 = match unit_tok {
-        "B" => 1.0,
-        "KiB" => 1024.0,
-        "MiB" => 1024.0 * 1024.0,
-        "GiB" => 1024.0 * 1024.0 * 1024.0,
-        "TiB" => 1024.0 * 1024.0 * 1024.0 * 1024.0,
-        "KB" => 1000.0,
-        "MB" => 1_000_000.0,
-        "GB" => 1_000_000_000.0,
-        "TB" => 1_000_000_000_000.0,
-        _ => return None,
-    };
-    let num: f64 = num_tok.parse().ok()?;
-    if !num.is_finite() || num < 0.0 {
-        return None;
-    }
-    Some((num * mult).round() as u64)
-}
-
-/// Stamps Proxmox VE webhook notification severity & backup summary onto `row`.
-pub fn stamp_proxmox_notification(row: &mut LogItemV3) -> Vec<ProxmoxBackupGuestResult> {
-    if let Some(sev) = row.attributes.get("pve.notification.severity").cloned() {
-        let num = match sev.trim().to_ascii_lowercase().as_str() {
+/// Gives a notification of Proxmox VE the severity it names: its template can write only the word.
+fn stamp_proxmox_notification(row: &mut LogItemV3) {
+    if let Some(severity) = row.attributes.get("pve.notification.severity") {
+        let number = match js_trim(severity).to_ascii_lowercase().as_str() {
             "info" => 9,
             "notice" => 10,
             "warning" => 13,
             "error" => 17,
             _ => 0,
         };
-        let (canonical, final_num) = crate::otlp_codec::normalize_severity_text("", num);
-        row.severity_number = final_num;
-        row.severity_text = canonical;
+        (row.severity_text, row.severity_number) = normalize_severity_text("", number);
     }
-
-    let is_backup = row
-        .attributes
-        .get("pve.notification.type")
-        .is_some_and(|t| t.trim().eq_ignore_ascii_case("vzdump"));
-    if !is_backup {
-        return Vec::new();
-    }
-    let Some(body) = row.body.as_deref() else {
-        return Vec::new();
-    };
-    let guests = parse_proxmox_backup_guests(body);
-    if !guests.is_empty() {
-        let ok_count = guests.iter().filter(|g| g.status == "ok").count();
-        let failed_count = guests.len().saturating_sub(ok_count);
-        row.attributes.insert(
-            "pve.backup.guest_count".to_string(),
-            guests.len().to_string(),
-        );
-        row.attributes
-            .insert("pve.backup.ok_count".to_string(), ok_count.to_string());
-        row.attributes.insert(
-            "pve.backup.failed_count".to_string(),
-            failed_count.to_string(),
-        );
-        let vmids = guests
-            .iter()
-            .map(|g| g.vmid.to_string())
-            .collect::<Vec<_>>()
-            .join(",");
-        row.attributes.insert("pve.backup.vmids".to_string(), vmids);
-    }
-    guests
 }
 
 /// Strips ANSI CSI escape sequences (`\x1b[...m`) linearly.
@@ -1163,9 +978,8 @@ pub fn apply_special_log_parsers(
         dirty = true;
     }
 
-    if is_proxmox_notification_log_record(&row.attributes) {
-        let _ = stamp_proxmox_notification(row);
-        dirty = true;
+    if proxmox_notifications::type_of(&row.attributes).is_some() {
+        stamp_proxmox_notification(row);
     }
 
     let mut openstack_event = None;
@@ -1353,19 +1167,10 @@ mod tests {
         let mut pve_row = log_record_to_row(&pve, None, None, &sample_ctx());
         apply_special_log_parsers(&mut pve_row, true);
         assert_eq!(pve_row.severity_text, "Error");
+        assert_eq!(pve_row.severity_number, 17);
         assert_eq!(
-            pve_row
-                .attributes
-                .get("pve.backup.ok_count")
-                .map(String::as_str),
-            Some("1")
-        );
-        assert_eq!(
-            pve_row
-                .attributes
-                .get("pve.backup.failed_count")
-                .map(String::as_str),
-            Some("1")
+            pve_row.attribute_keys,
+            ["pve.notification.severity", "pve.notification.type"]
         );
 
         let cache = K8sSnapshotDedupCache::new();
@@ -1449,23 +1254,7 @@ mod tests {
             );
         }
 
-        // 2. Proxmox backup table with all duration & size units, unnamed VM, and Total break.
-        let guests = parse_proxmox_backup_guests(
-            "VMID Name Status Time Size Filename\n\
-             100 web ok 1y 1M 1w 1d 2h 3m <5s 1.5 TiB a.vma\n\
-             101 ok 10s 512 KiB b.vma\n\
-             102 app failed 2s 100 MiB c.vma\n\
-             103 db todo 1s 2 GB d.vma\n\
-             bad line\n\
-             104 skip_no_status\n\
-             Total running time: 1m\n\
-             105 ignored ok 1s 1 B\n",
-        );
-        assert_eq!(guests.len(), 4);
-        assert_eq!(guests[1].name, "VM 101");
-        assert_eq!(guests[2].status, "failed");
-
-        // 3. K8s AnyValue trimming (direct & watch wrapper) + normal event timestamps.
+        // 2. K8s AnyValue trimming (direct & watch wrapper) + normal event timestamps.
         let mut any_obj = AnyValue::KvList(vec![
             KeyValue {
                 key: "type".to_string(),
