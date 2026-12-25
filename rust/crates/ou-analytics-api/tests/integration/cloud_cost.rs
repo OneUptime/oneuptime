@@ -4,6 +4,8 @@
 //! account its connection reads through, over a window of at most 93
 //! days; the breakdown sums the same rows as the Costs page does, in the
 //! project's basis and its accounts' currency, with the period before.
+//! `POST /cloud-cost/aggregate` sums them by a tag for the Spend card
+//! (#18111).
 use crate::common::{send_json, send_json_with_headers, TEST_TENANT_ID};
 use axum::http::{Method, StatusCode};
 use axum::Router;
@@ -17,7 +19,7 @@ use ou_db_pg::{
 };
 use serde_json::{json, Value};
 use sqlx::PgPool;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -753,6 +755,196 @@ async fn live_breakdown_sums_the_costs_the_caller_may_read() -> TestResult {
         "{body}"
     );
     assert_eq!(answer["shares"], json!([]), "{body}");
+    Ok(())
+}
+
+/// What the server answers when the Spend card asks for November's costs by their `team`
+/// (`readCloudCostTagRows`), with `asked` over its question.
+async fn november_by_team(
+    router: &Router,
+    token: &str,
+    asked: Value,
+) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
+    let mut aggregate_by = json!({
+        "query": {
+            "projectId": { "_type": "ObjectID", "value": TEST_TENANT_ID },
+            "day": {
+                "_type": "InBetween",
+                "startValue": "2026-11-01T00:00:00.000Z",
+                "endValue": "2026-11-30T00:00:00.000Z"
+            }
+        },
+        "aggregationType": "Sum",
+        "aggregateColumnName": "costInUsd",
+        "aggregationTimestampColumnName": "day",
+        "aggregationInterval": "Total",
+        "timezone": "UTC",
+        "startTimestamp": { "_type": "DateTime", "value": "2026-11-01T00:00:00.000Z" },
+        "endTimestamp": { "_type": "DateTime", "value": "2026-11-30T00:00:00.000Z" },
+        "limit": 10_000,
+        "skip": 0,
+        "sort": { "day": "ASC" },
+        "groupByAttributeKeys": ["team"]
+    });
+    if let (Some(question), Value::Object(asked)) = (aggregate_by.as_object_mut(), asked) {
+        question.extend(asked);
+    }
+    let (status, answer) = send_json(
+        router,
+        Method::POST,
+        "/cloud-cost/aggregate",
+        &[("authorization", token), ("tenantid", TEST_TENANT_ID)],
+        Some(json!({ "aggregateBy": aggregate_by })),
+    )
+    .await?;
+    Ok((status, serde_json::from_str(&answer)?))
+}
+
+/// Each row's team, "" for the costs without one, and what they came to, in the answer's order.
+fn teams_of(answer: &Value) -> Vec<(&str, f64)> {
+    let rows = answer["data"].as_array().into_iter().flatten();
+    rows.map(|row| {
+        (
+            row["attributes"]["team"].as_str().unwrap_or("no team"),
+            row["value"].as_f64().unwrap_or(f64::NAN),
+        )
+    })
+    .collect()
+}
+
+#[tokio::test]
+async fn live_the_spend_card_breaks_the_costs_down_by_a_tag() -> TestResult {
+    let Some((_pg_db, pool, _ch_db, ch_client)) = seed().await? else {
+        return Ok(());
+    };
+    let resolver = resolver();
+    let router = router_for(ch_client, Arc::clone(&resolver), pool);
+    let owner = bearer(&resolver, vec![grant("ProjectOwner", &[])])?;
+
+    let (status, card) = november_by_team(&router, &owner, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{card}");
+    assert_eq!(
+        teams_of(&card).into_iter().collect::<BTreeMap<_, _>>(),
+        BTreeMap::from([("", 5.0), ("core", 10.0), ("payments", 6.0)]),
+        "{card}"
+    );
+
+    // The figures of `POST /cloud-cost/breakdown` for the same days, on every basis; without a
+    // sort, the costliest first.
+    for (basis, column, core) in [
+        ("billed", "costInUsd", 10.0),
+        ("amortized", "amortizedCostInUsd", 8.0),
+        ("net", "netCostInUsd", 7.5),
+    ] {
+        let asked = json!({ "aggregateColumnName": column, "sort": null });
+        let (status, card) = november_by_team(&router, &owner, asked).await?;
+        assert_eq!(status, StatusCode::OK, "{card}");
+        assert_eq!(
+            teams_of(&card),
+            [("core", core), ("payments", 6.0), ("", 5.0)],
+            "{card}"
+        );
+        let (status, body) = send_json(
+            &router,
+            Method::POST,
+            "/cloud-cost/breakdown",
+            &[
+                ("authorization", owner.as_str()),
+                ("tenantid", TEST_TENANT_ID),
+            ],
+            Some(
+                json!({"by": "tag", "tagKey": "team", "basis": basis, "startDate": "2026-11-01",
+                "endDate": "2026-11-30", "compareWithPrevious": false}),
+            ),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let breakdown: Value = serde_json::from_str(&body)?;
+        let shares = breakdown["shares"].as_array().into_iter().flatten();
+        let mut answered: Vec<(&str, f64)> = shares
+            .map(|share| {
+                (
+                    share["key"].as_str().unwrap_or("no key"),
+                    share["amount"].as_f64().unwrap_or(f64::NAN),
+                )
+            })
+            .collect();
+        answered.push((
+            "",
+            breakdown["rest"][0]["amount"].as_f64().unwrap_or(f64::NAN),
+        ));
+        assert_eq!(answered, teams_of(&card), "{body}");
+    }
+
+    // With the account and the Region beside it, as the environments and apps ask.
+    let places = json!({ "groupBy": { "accountId": true, "region": true }, "sort": null });
+    let (status, by_place) = november_by_team(&router, &owner, places).await?;
+    assert_eq!(status, StatusCode::OK, "{by_place}");
+    assert_eq!(
+        teams_of(&by_place),
+        [("core", 10.0), ("payments", 6.0), ("", 5.0)],
+        "{by_place}"
+    );
+    for (row, account, region) in [
+        (0, "111111111111", "us-east-1"),
+        (1, "111111111111", "us-east-1"),
+        (2, "999999999999", "eu-west-1"),
+    ] {
+        assert_eq!(by_place["data"][row]["accountId"], account, "{by_place}");
+        assert_eq!(by_place["data"][row]["region"], region, "{by_place}");
+    }
+
+    // Day by day, sorted and cut off as asked.
+    let newest = json!({ "aggregationInterval": "Day", "sort": { "day": "DESC" }, "limit": 1 });
+    let (status, by_day) = november_by_team(&router, &owner, newest).await?;
+    assert_eq!(status, StatusCode::OK, "{by_day}");
+    assert_eq!(teams_of(&by_day), [("payments", 6.0)], "{by_day}");
+    assert_eq!(by_day["data"][0]["timestamp"], "2026-11-03T00:00:00.000Z");
+
+    // A key is only ever read as a key: no cost has this tag.
+    let key = "team'] OR tags['team";
+    let asked = json!({ "groupByAttributeKeys": [key] });
+    let (status, none) = november_by_team(&router, &owner, asked).await?;
+    assert_eq!(status, StatusCode::OK, "{none}");
+    assert_eq!(none["data"][0]["attributes"], json!({ key: "" }), "{none}");
+    assert_eq!(none["data"][0]["value"].as_f64(), Some(21.0), "{none}");
+
+    for (keys, refusal) in [
+        (
+            json!(["team", "Name"]),
+            "Cloud costs are broken down by one tag at a time.",
+        ),
+        (
+            json!(["k".repeat(129)]),
+            "A tag's key is at most 128 characters.",
+        ),
+    ] {
+        let asked = json!({ "groupByAttributeKeys": keys });
+        let (status, refused) = november_by_team(&router, &owner, asked).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+        assert_eq!(refused["error"], refusal);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn live_a_reader_of_some_accounts_sums_only_their_costs_by_a_tag() -> TestResult {
+    let Some((_pg_db, pool, _ch_db, ch_client)) = seed().await? else {
+        return Ok(());
+    };
+    let resolver = resolver();
+    let router = router_for(ch_client, Arc::clone(&resolver), pool);
+    let sums: [(&str, &[(&str, f64)]); 3] = [
+        (LABEL_PROD, &[("core", 10.0), ("payments", 6.0)]),
+        (LABEL_PAYER, &[("", 5.0)]),
+        (LABEL_EMPTY, &[]),
+    ];
+    for (label, sums) in sums {
+        let reader = bearer(&resolver, vec![grant("CloudViewer", &[label])])?;
+        let (status, card) = november_by_team(&router, &reader, json!({ "sort": null })).await?;
+        assert_eq!(status, StatusCode::OK, "{card}");
+        assert_eq!(teams_of(&card), sums, "{card}");
+    }
     Ok(())
 }
 

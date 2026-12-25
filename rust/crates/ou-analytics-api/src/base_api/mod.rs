@@ -25,6 +25,7 @@ pub(super) use crate::audit_log_access::{
     AUDIT_LOG_CREATE_REFUSED_MESSAGE, AUDIT_LOG_NAME_COLUMN, COLUMNS_AN_ENTRY_IS_HELD_BY,
 };
 pub(super) use crate::caller::RequestCaller;
+pub(super) use crate::cloud_cost::by_tag::by_one_tag;
 pub(super) use crate::created_row_values::{read_created_row, refused_row};
 pub(super) use crate::hashed_address::{bind_query_for_hashed_addresses, HashedAddressSignal};
 pub(super) use crate::pprof::hydrate_profile_sample_rows;

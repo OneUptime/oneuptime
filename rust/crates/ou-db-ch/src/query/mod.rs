@@ -37,9 +37,9 @@ pub const EXCEPTION_SCOPE_TIME_SLACK_MINUTES: i64 = 5;
 pub const EXCEPTION_SCOPE_DEFAULT_LOOKBACK_DAYS: i64 = 7;
 /// Maximum groups allowed in `topK.count` (`LIMIT_PER_PROJECT`).
 pub const MAX_TOP_K_GROUPS: u32 = 10_000;
-/// Maximum attribute keys allowed in `groupByAttributeKeys`: Node's `MetricService`
-/// (`MAX_GROUP_BY_ATTRIBUTE_KEYS`), the one reader that grouped by them. OpenStack's capacity
-/// history is grouped by five (`OpenStack:RefreshCapacity`).
+/// Maximum attribute keys allowed in `groupByAttributeKeys`, as in Node's `MetricService`
+/// (`MAX_GROUP_BY_ATTRIBUTE_KEYS`). OpenStack's capacity history is grouped by five
+/// (`OpenStack:RefreshCapacity`), the cloud costs by one of their tags.
 pub const MAX_GROUP_BY_ATTRIBUTE_KEYS: usize = 10;
 
 const SORT_KEY_PAGE_BOUND_ALIAS: &str = "__sort_key_page_bound";
@@ -449,7 +449,8 @@ pub struct AggregateRequest {
     pub timezone: Option<String>,
     /// Optional model columns to group by.
     pub group_by: Vec<String>,
-    /// Optional attribute map keys to group by (max 4, supported on `MetricItemV3`).
+    /// Optional keys to group by, of the table's `attributes` or of the cloud costs' `tags` (at
+    /// most [`MAX_GROUP_BY_ATTRIBUTE_KEYS`]).
     pub group_by_attribute_keys: Vec<String>,
     /// When grouping by attributes, answer each row with every attribute of its newest data point,
     /// the grouped ones over them.
