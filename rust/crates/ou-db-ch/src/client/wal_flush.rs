@@ -499,6 +499,8 @@ impl ClickHouseClient {
                 }
                 continue;
             }
+            let batches = per_table.iter().flat_map(|(_, batches)| batches);
+            let held: usize = batches.map(|batch| batch.payload.len()).sum();
 
             type TableFlushResult = (usize, usize, usize, Vec<WalRecord>, Option<ClickHouseError>);
             type TableFlushFuture<'a> = Pin<Box<dyn Future<Output = TableFlushResult> + Send + 'a>>;
@@ -600,8 +602,12 @@ impl ClickHouseClient {
 
             if let Some(err) = transient_err {
                 // Keep only unsent records in this sealed segment so already-delivered
-                // tables/records are never re-sent on the next retry.
-                wal.rewrite_sealed_segment(seg_id, remaining).await?;
+                // tables/records are never re-sent on the next retry. While ClickHouse is away
+                // that is all of them, and the segment holds those already (#18363).
+                let left: usize = remaining.iter().map(|record| record.payload.len()).sum();
+                if left < held {
+                    wal.rewrite_sealed_segment(seg_id, remaining).await?;
+                }
                 return Err(err);
             }
 

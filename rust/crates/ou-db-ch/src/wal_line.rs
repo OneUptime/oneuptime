@@ -3,12 +3,21 @@
 //! A sync of the disk takes as long for one batch as for a hundred. So one thread writes the
 //! log: everything that waits goes to the disk together, with one sync, and what arrives
 //! meanwhile waits for the next. No thread of the async runtime waits for the disk.
+//!
+//! After each write the thread rests, so that under load the log does not sync one time after
+//! the other: in Kubernetes its disk is often the one the node itself needs (#18363).
 
-use crate::wal::LogFiles;
+use crate::wal::{LogFiles, WalRecord};
+use crate::wal_segment::Frame;
 use crate::ClickHouseError;
 use std::collections::VecDeque;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
+
+/// The longest rest after a write.
+const LONGEST_REST: Duration = Duration::from_millis(50);
 
 /// How an append went.
 type Written = Result<(), ClickHouseError>;
@@ -16,19 +25,56 @@ type Written = Result<(), ClickHouseError>;
 /// Who waits for an append, and what to tell them.
 pub(crate) type Answer = (oneshot::Sender<Written>, Written);
 
+/// The rows of an append, which count as waiting ([`LogFiles::waiting_bytes`]) until this is
+/// dropped: they are in memory until the disk has them.
+pub(crate) struct WaitingRows {
+    files: Arc<LogFiles>,
+    bytes: u64,
+}
+
+impl WaitingRows {
+    pub(crate) fn count(files: &Arc<LogFiles>, records: &[WalRecord]) -> Self {
+        let bytes: u64 = records
+            .iter()
+            .map(|record| record.payload.len() as u64)
+            .sum();
+        files.waiting_bytes.fetch_add(bytes, Ordering::Relaxed);
+        Self {
+            files: Arc::clone(files),
+            bytes,
+        }
+    }
+
+    pub(crate) fn bytes(&self) -> u64 {
+        self.bytes
+    }
+}
+
+impl Drop for WaitingRows {
+    fn drop(&mut self) {
+        self.files
+            .waiting_bytes
+            .fetch_sub(self.bytes, Ordering::Relaxed);
+    }
+}
+
 /// The frames of one append, and who waits to hear that they are on the disk.
 pub(crate) struct WaitingAppend {
-    pub(crate) frames: Vec<Vec<u8>>,
-    pub(crate) bytes: u64,
+    pub(crate) frames: Vec<Frame>,
+    pub(crate) rows: WaitingRows,
     pub(crate) written: oneshot::Sender<Written>,
+}
+
+impl WaitingAppend {
+    fn unpacked_bytes(&self) -> u64 {
+        self.frames.iter().map(|frame| frame.unpacked_bytes).sum()
+    }
 }
 
 /// The appends that wait, in the order they came.
 #[derive(Default)]
 pub(crate) struct Line {
     waiting: VecDeque<WaitingAppend>,
-    /// The bytes that wait or are being written.
-    bytes: u64,
     /// Whether a thread writes what waits: it goes on until nothing does.
     has_writer: bool,
 }
@@ -36,7 +82,6 @@ pub(crate) struct Line {
 impl Line {
     /// Whoever joins a line without a writer has to start one: `true`.
     fn join(&mut self, append: WaitingAppend) -> bool {
-        self.bytes = self.bytes.saturating_add(append.bytes);
         self.waiting.push_back(append);
         !std::mem::replace(&mut self.has_writer, true)
     }
@@ -48,30 +93,29 @@ impl Line {
             self.has_writer = false;
             return None;
         };
-        let mut bytes = first.bytes;
+        let mut bytes = first.unpacked_bytes();
         let mut group = vec![first];
         while let Some(append) = self
             .waiting
-            .pop_front_if(|append| bytes.saturating_add(append.bytes) <= max_bytes)
+            .pop_front_if(|append| bytes.saturating_add(append.unpacked_bytes()) <= max_bytes)
         {
-            bytes = bytes.saturating_add(append.bytes);
+            bytes = bytes.saturating_add(append.unpacked_bytes());
             group.push(append);
         }
         Some(group)
     }
-
-    /// The bytes that wait or are being written.
-    pub(crate) fn bytes(&self) -> u64 {
-        self.bytes
-    }
 }
 
 /// Writes `frames` to the log with whatever else waits, and returns once they are synced.
-pub(crate) async fn append(files: &Arc<LogFiles>, frames: Vec<Vec<u8>>, bytes: u64) -> Written {
+pub(crate) async fn append(
+    files: &Arc<LogFiles>,
+    frames: Vec<Frame>,
+    rows: WaitingRows,
+) -> Written {
     let (written, answer) = oneshot::channel();
     let needs_writer = files.line.lock().join(WaitingAppend {
         frames,
-        bytes,
+        rows,
         written,
     });
     if needs_writer {
@@ -102,17 +146,15 @@ impl LineWriter {
             let Some(group) = group else {
                 break;
             };
-            let bytes = group.iter().map(|append| append.bytes).sum::<u64>();
+            let begun = Instant::now();
             let answers = self.files.write_group(group);
-            // Before the answers, so that whoever has one finds nothing of it still waiting.
-            {
-                let mut line = self.files.line.lock();
-                line.bytes = line.bytes.saturating_sub(bytes);
-            }
+            let took = begun.elapsed();
             for (waiting, answer) in answers {
                 // Whoever stopped waiting needs no answer.
                 let _ = waiting.send(answer);
             }
+            // Four times as long as the write took: on a fast disk nobody waits for that.
+            std::thread::sleep(took.saturating_mul(4).min(LONGEST_REST));
         }
         self.finished = true;
     }
