@@ -18,6 +18,7 @@ mod latency_matrix;
 mod openstack_cloud;
 mod openstack_notices;
 mod openstack_projects;
+mod openstack_status_pages;
 mod overview;
 mod rbac;
 mod reads;
@@ -83,7 +84,6 @@ use ou_db_pg::table_permission::{
 };
 use ou_db_pg::{DatabaseRequestType, InteractionProps};
 use ou_kubernetes::js_builtins::serialize_number;
-use ou_model_hooks::resource_rules::apply_rules_to_discovered_resource;
 use ou_openstack::blast_radius::{describe_blast_radius, SomeHoldings};
 use ou_openstack::maintenance_part::read_maintenance_parts;
 use ou_openstack::project_notice::{

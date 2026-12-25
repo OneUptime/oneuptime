@@ -1,0 +1,2169 @@
+{
+  "services": [
+    {
+      "service": "Compute",
+      "apiName": "compute",
+      "templateIds": [
+        "openstack-compute-api-down",
+        "openstack-compute-service-down"
+      ],
+      "checkTemplateIds": [
+        "openstack-instance-boot-failing"
+      ]
+    },
+    {
+      "service": "Networking",
+      "apiName": "network",
+      "templateIds": [
+        "openstack-network-api-down",
+        "openstack-network-agent-down"
+      ],
+      "checkTemplateIds": [
+        "openstack-floating-ip-unreachable"
+      ]
+    },
+    {
+      "service": "Block Storage",
+      "apiName": "volume",
+      "templateIds": [
+        "openstack-block-storage-api-down",
+        "openstack-block-storage-service-down"
+      ],
+      "checkTemplateIds": [
+        "openstack-volume-attach-failing"
+      ]
+    },
+    {
+      "service": "Images",
+      "apiName": "image",
+      "templateIds": [
+        "openstack-image-api-down"
+      ],
+      "checkTemplateIds": []
+    },
+    {
+      "service": "Identity",
+      "apiName": "identity",
+      "templateIds": [
+        "openstack-identity-api-down"
+      ],
+      "checkTemplateIds": [
+        "openstack-token-issue-failing"
+      ]
+    },
+    {
+      "service": "Load Balancing",
+      "apiName": "load-balancer",
+      "templateIds": [
+        "openstack-load-balancer-api-down"
+      ],
+      "checkTemplateIds": []
+    }
+  ],
+  "templates": [
+    {
+      "templateId": "openstack-compute-api-down",
+      "name": "Compute API Down",
+      "description": "Alert when Nova's API does not answer for 10 minutes: every call the exporter made failed (openstack_nova_up reads 0), or it could not reach the API at all, which leaves its compute collection empty (scrape_samples_scraped reads 0). One incident per region. While it lasts, Nova's own series are gone, so its other templates resolve and come back later if the fault is still there. Check nova-api's service and logs, then run `openstack compute service list`.",
+      "requiresCheck": null,
+      "monitorSteps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "id": "{{id}}",
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": [
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "{{id}}",
+                          "monitorStatusId": "{{offline}}",
+                          "filterCondition": "Any",
+                          "filters": [
+                            {
+                              "checkOn": "Metric Value",
+                              "filterType": "Less Than",
+                              "metricMonitorOptions": {
+                                "metricAggregationType": "All Values",
+                                "metricAlias": "api_up"
+                              },
+                              "value": 1
+                            },
+                            {
+                              "checkOn": "Metric Value",
+                              "filterType": "Less Than",
+                              "metricMonitorOptions": {
+                                "metricAggregationType": "All Values",
+                                "metricAlias": "series_in_collection"
+                              },
+                              "value": 1
+                            }
+                          ],
+                          "incidents": [
+                            {
+                              "title": "[OpenStack] Compute API Down - {{cloud}}",
+                              "description": "Nova's API is not answering: every call the exporter made failed, or it could not reach the API at all. Running instances carry on, but nothing can be created, changed or deleted. Check nova-api's service and logs on the controllers, the load balancer in front of it, RabbitMQ and the database, then run openstack compute service list. The incident resolves on its own once it answers again.",
+                              "incidentSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "{{incidentSeverity}}"
+                              },
+                              "autoResolveIncident": true,
+                              "id": "{{id}}",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "alerts": [
+                            {
+                              "title": "[OpenStack] Compute API Down - {{cloud}}",
+                              "description": "Nova's API is not answering: every call the exporter made failed, or it could not reach the API at all. Running instances carry on, but nothing can be created, changed or deleted. Check nova-api's service and logs on the controllers, the load balancer in front of it, RabbitMQ and the database, then run openstack compute service list. The incident resolves on its own once it answers again.",
+                              "alertSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "{{alertSeverity}}"
+                              },
+                              "autoResolveAlert": true,
+                              "id": "{{id}}",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "createAlerts": true,
+                          "changeMonitorStatus": true,
+                          "createIncidents": true,
+                          "name": "Compute API Down - not answering",
+                          "description": "Triggers when the Compute API does not answer for the whole window."
+                        }
+                      },
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "{{id}}",
+                          "monitorStatusId": "{{online}}",
+                          "filterCondition": "All",
+                          "filters": [
+                            {
+                              "checkOn": "Metric Value",
+                              "filterType": "Greater Than Or Equal To",
+                              "metricMonitorOptions": {
+                                "metricAggregationType": "All Values",
+                                "metricAlias": "api_up",
+                                "onNoDataPolicy": "Trigger"
+                              },
+                              "value": 1
+                            },
+                            {
+                              "checkOn": "Metric Value",
+                              "filterType": "Greater Than Or Equal To",
+                              "metricMonitorOptions": {
+                                "metricAggregationType": "All Values",
+                                "metricAlias": "series_in_collection",
+                                "onNoDataPolicy": "Trigger"
+                              },
+                              "value": 1
+                            }
+                          ],
+                          "incidents": [],
+                          "alerts": [],
+                          "createAlerts": false,
+                          "changeMonitorStatus": true,
+                          "createIncidents": false,
+                          "name": "Healthy",
+                          "description": "Criteria for healthy state."
+                        }
+                      }
+                    ]
+                  }
+                },
+                "requestType": "GET",
+                "openstackMonitor": {
+                  "cloudIdentifier": "{{cloud}}",
+                  "resourceFilters": {},
+                  "metricViewConfig": {
+                    "queryConfigs": [
+                      {
+                        "metricAliasData": {
+                          "metricVariable": "api_up",
+                          "title": "api_up",
+                          "description": "api_up",
+                          "legend": "api_up"
+                        },
+                        "metricQueryData": {
+                          "filterData": {
+                            "metricName": "openstack_nova_up",
+                            "attributes": {},
+                            "aggegationType": "Min",
+                            "aggregateBy": {}
+                          },
+                          "groupByAttributeKeys": [
+                            "openstack.region.name",
+                            "openstack_service"
+                          ]
+                        }
+                      },
+                      {
+                        "metricAliasData": {
+                          "metricVariable": "series_in_collection",
+                          "title": "series_in_collection",
+                          "description": "series_in_collection",
+                          "legend": "series_in_collection"
+                        },
+                        "metricQueryData": {
+                          "filterData": {
+                            "metricName": "scrape_samples_scraped",
+                            "attributes": {
+                              "openstack_service": "compute"
+                            },
+                            "aggegationType": "Min",
+                            "aggregateBy": {}
+                          },
+                          "groupByAttributeKeys": [
+                            "openstack.region.name",
+                            "openstack_service"
+                          ]
+                        }
+                      }
+                    ],
+                    "formulaConfigs": []
+                  },
+                  "rollingTime": "Past 10 Minutes"
+                }
+              }
+            }
+          ],
+          "defaultMonitorStatusId": "{{online}}"
+        }
+      }
+    },
+    {
+      "templateId": "openstack-compute-service-down",
+      "name": "Compute Service Down",
+      "description": "Alert when an enabled nova-compute is down for 10 minutes (openstack_nova_agent_state below 1, filtered to adminState enabled). One incident per host, and one someone disabled never fires, so planned work is quiet. Its instances may still be running, but Nova cannot manage them. Check `openstack compute service list --host <host>`, then nova-compute's service and logs on that host, and its route to RabbitMQ.",
+      "requiresCheck": null,
+      "monitorSteps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "id": "{{id}}",
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": [
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "{{id}}",
+                          "monitorStatusId": "{{offline}}",
+                          "filterCondition": "Any",
+                          "filters": [
+                            {
+                              "checkOn": "Metric Value",
+                              "filterType": "Less Than",
+                              "metricMonitorOptions": {
+                                "metricAggregationType": "All Values",
+                                "metricAlias": "compute_service_up",
+                                "cadenceMetricAlias": "service_reporting"
+                              },
+                              "value": 1
+                            }
+                          ],
+                          "incidents": [
+                            {
+                              "title": "[OpenStack] Compute Service Down - {{cloud}}",
+                              "description": "An enabled nova-compute has stopped reporting to Nova. Instances on that host may still be running, but Nova cannot start, stop or move them, and it schedules nothing new there. Check openstack compute service list --host for the host named above, then nova-compute's service and logs on that host, and its route to RabbitMQ. If you are working on the host, disable the service first (openstack compute service set --disable) and this monitor stays quiet. The incident resolves on its own once it is up again, or disabled.",
+                              "incidentSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "{{incidentSeverity}}"
+                              },
+                              "autoResolveIncident": true,
+                              "id": "{{id}}",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "alerts": [
+                            {
+                              "title": "[OpenStack] Compute Service Down - {{cloud}}",
+                              "description": "An enabled nova-compute has stopped reporting to Nova. Instances on that host may still be running, but Nova cannot start, stop or move them, and it schedules nothing new there. Check openstack compute service list --host for the host named above, then nova-compute's service and logs on that host, and its route to RabbitMQ. If you are working on the host, disable the service first (openstack compute service set --disable) and this monitor stays quiet. The incident resolves on its own once it is up again, or disabled.",
+                              "alertSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "{{alertSeverity}}"
+                              },
+                              "autoResolveAlert": true,
+                              "id": "{{id}}",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "createAlerts": true,
+                          "changeMonitorStatus": true,
+                          "createIncidents": true,
+                          "name": "Compute Service Down - enabled nova-compute < 1",
+                          "description": "Triggers when an enabled nova-compute reports down for the whole window."
+                        }
+                      },
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "{{id}}",
+                          "monitorStatusId": "{{online}}",
+                          "filterCondition": "All",
+                          "filters": [
+                            {
+                              "checkOn": "Metric Value",
+                              "filterType": "Greater Than Or Equal To",
+                              "metricMonitorOptions": {
+                                "metricAggregationType": "All Values",
+                                "metricAlias": "compute_service_up",
+                                "onNoDataPolicy": "Trigger",
+                                "cadenceMetricAlias": "service_reporting"
+                              },
+                              "value": 1
+                            }
+                          ],
+                          "incidents": [],
+                          "alerts": [],
+                          "createAlerts": false,
+                          "changeMonitorStatus": true,
+                          "createIncidents": false,
+                          "name": "Healthy",
+                          "description": "Criteria for healthy state."
+                        }
+                      }
+                    ]
+                  }
+                },
+                "requestType": "GET",
+                "openstackMonitor": {
+                  "cloudIdentifier": "{{cloud}}",
+                  "resourceFilters": {},
+                  "metricViewConfig": {
+                    "queryConfigs": [
+                      {
+                        "metricAliasData": {
+                          "metricVariable": "compute_service_up",
+                          "title": "compute_service_up",
+                          "description": "compute_service_up",
+                          "legend": "compute_service_up"
+                        },
+                        "metricQueryData": {
+                          "filterData": {
+                            "metricName": "openstack_nova_agent_state",
+                            "attributes": {
+                              "service": "nova-compute",
+                              "adminState": "enabled"
+                            },
+                            "aggegationType": "Min",
+                            "aggregateBy": {}
+                          },
+                          "groupByAttributeKeys": [
+                            "openstack.region.name",
+                            "hostname",
+                            "service"
+                          ]
+                        }
+                      },
+                      {
+                        "metricAliasData": {
+                          "metricVariable": "service_reporting",
+                          "title": "service_reporting",
+                          "description": "service_reporting",
+                          "legend": "service_reporting"
+                        },
+                        "metricQueryData": {
+                          "filterData": {
+                            "metricName": "openstack_nova_up",
+                            "attributes": {},
+                            "aggegationType": "Min",
+                            "aggregateBy": {}
+                          },
+                          "groupByAttributeKeys": [
+                            "openstack.region.name",
+                            "hostname",
+                            "service"
+                          ]
+                        }
+                      }
+                    ],
+                    "formulaConfigs": []
+                  },
+                  "rollingTime": "Past 10 Minutes"
+                }
+              }
+            }
+          ],
+          "defaultMonitorStatusId": "{{online}}"
+        }
+      }
+    },
+    {
+      "templateId": "openstack-instance-boot-failing",
+      "name": "Instance Boot Failing",
+      "description": "Alert when the last lifecycle run in a region could not boot an instance: Nova refused it, its server went to ERROR, or it never reached ACTIVE. Opens within minutes of the run and closes within minutes of the next run that boots. One incident per region, and it says the step and the fault Nova gave. Every service can read healthy while this fires, which is what this is for. Reads nothing until the lifecycle check is on, on the cloud's Checks page. Check `openstack compute service list`, then the scheduler's and conductor's logs, and Placement.",
+      "requiresCheck": "lifecycle",
+      "monitorSteps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "id": "{{id}}",
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": [
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "{{id}}",
+                          "monitorStatusId": "{{offline}}",
+                          "filterCondition": "Any",
+                          "filters": [
+                            {
+                              "checkOn": "Metric Value",
+                              "filterType": "Less Than",
+                              "metricMonitorOptions": {
+                                "metricAggregationType": "All Values",
+                                "metricAlias": "boot_passed",
+                                "cadenceMetricAlias": "service_reporting"
+                              },
+                              "value": 1
+                            }
+                          ],
+                          "incidents": [
+                            {
+                              "title": "[OpenStack] Instance Boot Failing - {{cloud}}",
+                              "description": "A probe outside this cloud tried to do what a user does, and could not boot an instance. New instances are probably failing for your users too, whatever each service reports. Check openstack compute service list, then the logs of nova-scheduler and nova-conductor, and Placement. The step that failed and the fault Nova gave are below. The incident resolves on its own once a run boots an instance again.",
+                              "incidentSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "{{incidentSeverity}}"
+                              },
+                              "autoResolveIncident": true,
+                              "id": "{{id}}",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "alerts": [
+                            {
+                              "title": "[OpenStack] Instance Boot Failing - {{cloud}}",
+                              "description": "A probe outside this cloud tried to do what a user does, and could not boot an instance. New instances are probably failing for your users too, whatever each service reports. Check openstack compute service list, then the logs of nova-scheduler and nova-conductor, and Placement. The step that failed and the fault Nova gave are below. The incident resolves on its own once a run boots an instance again.",
+                              "alertSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "{{alertSeverity}}"
+                              },
+                              "autoResolveAlert": true,
+                              "id": "{{id}}",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "createAlerts": true,
+                          "changeMonitorStatus": true,
+                          "createIncidents": true,
+                          "name": "Instance Boot Failing - the last run could not boot",
+                          "description": "Triggers when the last lifecycle run in a region could not boot an instance."
+                        }
+                      },
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "{{id}}",
+                          "monitorStatusId": "{{online}}",
+                          "filterCondition": "All",
+                          "filters": [
+                            {
+                              "checkOn": "Metric Value",
+                              "filterType": "Greater Than Or Equal To",
+                              "metricMonitorOptions": {
+                                "metricAggregationType": "All Values",
+                                "metricAlias": "boot_passed",
+                                "onNoDataPolicy": "Trigger",
+                                "cadenceMetricAlias": "service_reporting"
+                              },
+                              "value": 1
+                            }
+                          ],
+                          "incidents": [],
+                          "alerts": [],
+                          "createAlerts": false,
+                          "changeMonitorStatus": true,
+                          "createIncidents": false,
+                          "name": "Healthy",
+                          "description": "Criteria for healthy state."
+                        }
+                      }
+                    ]
+                  }
+                },
+                "requestType": "GET",
+                "openstackMonitor": {
+                  "cloudIdentifier": "{{cloud}}",
+                  "resourceFilters": {},
+                  "metricViewConfig": {
+                    "queryConfigs": [
+                      {
+                        "metricAliasData": {
+                          "metricVariable": "boot_passed",
+                          "title": "boot_passed",
+                          "description": "boot_passed",
+                          "legend": "boot_passed"
+                        },
+                        "metricQueryData": {
+                          "filterData": {
+                            "metricName": "openstack_check_lifecycle_phase_success",
+                            "attributes": {
+                              "phase": "boot"
+                            },
+                            "aggegationType": "Min",
+                            "aggregateBy": {}
+                          },
+                          "groupByAttributeKeys": [
+                            "openstack.region.name"
+                          ]
+                        }
+                      },
+                      {
+                        "metricAliasData": {
+                          "metricVariable": "service_reporting",
+                          "title": "service_reporting",
+                          "description": "service_reporting",
+                          "legend": "service_reporting"
+                        },
+                        "metricQueryData": {
+                          "filterData": {
+                            "metricName": "openstack_check_lifecycle_success",
+                            "attributes": {},
+                            "aggegationType": "Min",
+                            "aggregateBy": {}
+                          },
+                          "groupByAttributeKeys": [
+                            "openstack.region.name"
+                          ]
+                        }
+                      }
+                    ],
+                    "formulaConfigs": []
+                  },
+                  "rollingTime": "Past 5 Minutes"
+                }
+              }
+            }
+          ],
+          "defaultMonitorStatusId": "{{online}}"
+        }
+      }
+    },
+    {
+      "templateId": "openstack-network-api-down",
+      "name": "Network API Down",
+      "description": "Alert when Neutron's API does not answer for 10 minutes: every call the exporter made failed (openstack_neutron_up reads 0), or the exporter did not answer that collection (up reads 0). One incident per region. If every API reads down at once, look at the exporter first. Check neutron-server's service and logs, then run `openstack network agent list`.",
+      "requiresCheck": null,
+      "monitorSteps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "id": "{{id}}",
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": [
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "{{id}}",
+                          "monitorStatusId": "{{offline}}",
+                          "filterCondition": "Any",
+                          "filters": [
+                            {
+                              "checkOn": "Metric Value",
+                              "filterType": "Less Than",
+                              "metricMonitorOptions": {
+                                "metricAggregationType": "All Values",
+                                "metricAlias": "api_up"
+                              },
+                              "value": 1
+                            },
+                            {
+                              "checkOn": "Metric Value",
+                              "filterType": "Less Than",
+                              "metricMonitorOptions": {
+                                "metricAggregationType": "All Values",
+                                "metricAlias": "collection_answered"
+                              },
+                              "value": 1
+                            }
+                          ],
+                          "incidents": [
+                            {
+                              "title": "[OpenStack] Network API Down - {{cloud}}",
+                              "description": "Neutron's API is not answering: every call the exporter made failed, or the exporter did not answer that collection. Traffic already flowing carries on, but no port, router or floating IP can be changed, so new instances fail to boot. If every API reads down at once, look at the exporter first. Otherwise check neutron-server's service and logs, RabbitMQ and the database, then run openstack network agent list. The incident resolves on its own once it answers again.",
+                              "incidentSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "{{incidentSeverity}}"
+                              },
+                              "autoResolveIncident": true,
+                              "id": "{{id}}",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "alerts": [
+                            {
+                              "title": "[OpenStack] Network API Down - {{cloud}}",
+                              "description": "Neutron's API is not answering: every call the exporter made failed, or the exporter did not answer that collection. Traffic already flowing carries on, but no port, router or floating IP can be changed, so new instances fail to boot. If every API reads down at once, look at the exporter first. Otherwise check neutron-server's service and logs, RabbitMQ and the database, then run openstack network agent list. The incident resolves on its own once it answers again.",
+                              "alertSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "{{alertSeverity}}"
+                              },
+                              "autoResolveAlert": true,
+                              "id": "{{id}}",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "createAlerts": true,
+                          "changeMonitorStatus": true,
+                          "createIncidents": true,
+                          "name": "Network API Down - not answering",
+                          "description": "Triggers when the Network API does not answer for the whole window."
+                        }
+                      },
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "{{id}}",
+                          "monitorStatusId": "{{online}}",
+                          "filterCondition": "All",
+                          "filters": [
+                            {
+                              "checkOn": "Metric Value",
+                              "filterType": "Greater Than Or Equal To",
+                              "metricMonitorOptions": {
+                                "metricAggregationType": "All Values",
+                                "metricAlias": "api_up",
+                                "onNoDataPolicy": "Trigger"
+                              },
+                              "value": 1
+                            },
+                            {
+                              "checkOn": "Metric Value",
+                              "filterType": "Greater Than Or Equal To",
+                              "metricMonitorOptions": {
+                                "metricAggregationType": "All Values",
+                                "metricAlias": "collection_answered",
+                                "onNoDataPolicy": "Trigger"
+                              },
+                              "value": 1
+                            }
+                          ],
+                          "incidents": [],
+                          "alerts": [],
+                          "createAlerts": false,
+                          "changeMonitorStatus": true,
+                          "createIncidents": false,
+                          "name": "Healthy",
+                          "description": "Criteria for healthy state."
+                        }
+                      }
+                    ]
+                  }
+                },
+                "requestType": "GET",
+                "openstackMonitor": {
+                  "cloudIdentifier": "{{cloud}}",
+                  "resourceFilters": {},
+                  "metricViewConfig": {
+                    "queryConfigs": [
+                      {
+                        "metricAliasData": {
+                          "metricVariable": "api_up",
+                          "title": "api_up",
+                          "description": "api_up",
+                          "legend": "api_up"
+                        },
+                        "metricQueryData": {
+                          "filterData": {
+                            "metricName": "openstack_neutron_up",
+                            "attributes": {},
+                            "aggegationType": "Min",
+                            "aggregateBy": {}
+                          },
+                          "groupByAttributeKeys": [
+                            "openstack.region.name",
+                            "openstack_service"
+                          ]
+                        }
+                      },
+                      {
+                        "metricAliasData": {
+                          "metricVariable": "collection_answered",
+                          "title": "collection_answered",
+                          "description": "collection_answered",
+                          "legend": "collection_answered"
+                        },
+                        "metricQueryData": {
+                          "filterData": {
+                            "metricName": "up",
+                            "attributes": {
+                              "openstack_service": "network"
+                            },
+                            "aggegationType": "Min",
+                            "aggregateBy": {}
+                          },
+                          "groupByAttributeKeys": [
+                            "openstack.region.name",
+                            "openstack_service"
+                          ]
+                        }
+                      }
+                    ],
+                    "formulaConfigs": []
+                  },
+                  "rollingTime": "Past 10 Minutes"
+                }
+              }
+            }
+          ],
+          "defaultMonitorStatusId": "{{online}}"
+        }
+      }
+    },
+    {
+      "templateId": "openstack-network-agent-down",
+      "name": "Network Agent Down",
+      "description": "Alert when a Neutron agent set up is not alive for 10 minutes (openstack_neutron_agent_state below 1, filtered to adminState up). One incident per host and binary, and one someone set down never fires, so planned work is quiet. Ports on that host may stop being wired, and on ML2/OVS its routers and DHCP may go with it. Check `openstack network agent list --host <host>`, then the agent's service and logs on that host.",
+      "requiresCheck": null,
+      "monitorSteps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "id": "{{id}}",
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": [
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "{{id}}",
+                          "monitorStatusId": "{{offline}}",
+                          "filterCondition": "Any",
+                          "filters": [
+                            {
+                              "checkOn": "Metric Value",
+                              "filterType": "Less Than",
+                              "metricMonitorOptions": {
+                                "metricAggregationType": "All Values",
+                                "metricAlias": "network_agent_alive",
+                                "cadenceMetricAlias": "service_reporting"
+                              },
+                              "value": 1
+                            }
+                          ],
+                          "incidents": [
+                            {
+                              "title": "[OpenStack] Network Agent Down - {{cloud}}",
+                              "description": "A Neutron agent that is set up has stopped reporting. Traffic already flowing often carries on, but ports on that host stop being wired, and on ML2/OVS its routers and DHCP may go with it. Check openstack network agent list --host for the host named above, then that agent's service and logs on the host, and its route to RabbitMQ. If you are working on the host, set the agent down first (openstack network agent set --disable) and this monitor stays quiet. The incident resolves on its own once it is alive again, or set down.",
+                              "incidentSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "{{incidentSeverity}}"
+                              },
+                              "autoResolveIncident": true,
+                              "id": "{{id}}",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "alerts": [
+                            {
+                              "title": "[OpenStack] Network Agent Down - {{cloud}}",
+                              "description": "A Neutron agent that is set up has stopped reporting. Traffic already flowing often carries on, but ports on that host stop being wired, and on ML2/OVS its routers and DHCP may go with it. Check openstack network agent list --host for the host named above, then that agent's service and logs on the host, and its route to RabbitMQ. If you are working on the host, set the agent down first (openstack network agent set --disable) and this monitor stays quiet. The incident resolves on its own once it is alive again, or set down.",
+                              "alertSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "{{alertSeverity}}"
+                              },
+                              "autoResolveAlert": true,
+                              "id": "{{id}}",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "createAlerts": true,
+                          "changeMonitorStatus": true,
+                          "createIncidents": true,
+                          "name": "Network Agent Down - agent set up and not alive",
+                          "description": "Triggers when a Neutron agent with adminState up reports not alive for the whole window."
+                        }
+                      },
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "{{id}}",
+                          "monitorStatusId": "{{online}}",
+                          "filterCondition": "All",
+                          "filters": [
+                            {
+                              "checkOn": "Metric Value",
+                              "filterType": "Greater Than Or Equal To",
+                              "metricMonitorOptions": {
+                                "metricAggregationType": "All Values",
+                                "metricAlias": "network_agent_alive",
+                                "onNoDataPolicy": "Trigger",
+                                "cadenceMetricAlias": "service_reporting"
+                              },
+                              "value": 1
+                            }
+                          ],
+                          "incidents": [],
+                          "alerts": [],
+                          "createAlerts": false,
+                          "changeMonitorStatus": true,
+                          "createIncidents": false,
+                          "name": "Healthy",
+                          "description": "Criteria for healthy state."
+                        }
+                      }
+                    ]
+                  }
+                },
+                "requestType": "GET",
+                "openstackMonitor": {
+                  "cloudIdentifier": "{{cloud}}",
+                  "resourceFilters": {},
+                  "metricViewConfig": {
+                    "queryConfigs": [
+                      {
+                        "metricAliasData": {
+                          "metricVariable": "network_agent_alive",
+                          "title": "network_agent_alive",
+                          "description": "network_agent_alive",
+                          "legend": "network_agent_alive"
+                        },
+                        "metricQueryData": {
+                          "filterData": {
+                            "metricName": "openstack_neutron_agent_state",
+                            "attributes": {
+                              "adminState": "up"
+                            },
+                            "aggegationType": "Min",
+                            "aggregateBy": {}
+                          },
+                          "groupByAttributeKeys": [
+                            "openstack.region.name",
+                            "hostname",
+                            "service"
+                          ]
+                        }
+                      },
+                      {
+                        "metricAliasData": {
+                          "metricVariable": "service_reporting",
+                          "title": "service_reporting",
+                          "description": "service_reporting",
+                          "legend": "service_reporting"
+                        },
+                        "metricQueryData": {
+                          "filterData": {
+                            "metricName": "openstack_neutron_up",
+                            "attributes": {},
+                            "aggegationType": "Min",
+                            "aggregateBy": {}
+                          },
+                          "groupByAttributeKeys": [
+                            "openstack.region.name",
+                            "hostname",
+                            "service"
+                          ]
+                        }
+                      }
+                    ],
+                    "formulaConfigs": []
+                  },
+                  "rollingTime": "Past 10 Minutes"
+                }
+              }
+            }
+          ],
+          "defaultMonitorStatusId": "{{online}}"
+        }
+      }
+    },
+    {
+      "templateId": "openstack-floating-ip-unreachable",
+      "name": "Floating IP Unreachable",
+      "description": "Alert when the last lifecycle run in a region could not give its server a floating IP, or got no ping back from one. One incident per region, and it says the step and what Neutron gave as the reason. A probe with no route to the floating range reads the same, so run it from where your users are. Reads nothing until the lifecycle check is on, on the cloud's Checks page. It also needs the floating IP part of the check on. Check `openstack network agent list`, then the router and whatever carries the external network.",
+      "requiresCheck": "lifecycle",
+      "monitorSteps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "id": "{{id}}",
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": [
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "{{id}}",
+                          "monitorStatusId": "{{offline}}",
+                          "filterCondition": "Any",
+                          "filters": [
+                            {
+                              "checkOn": "Metric Value",
+                              "filterType": "Less Than",
+                              "metricMonitorOptions": {
+                                "metricAggregationType": "All Values",
+                                "metricAlias": "floating_ip_passed",
+                                "cadenceMetricAlias": "service_reporting"
+                              },
+                              "value": 1
+                            }
+                          ],
+                          "incidents": [
+                            {
+                              "title": "[OpenStack] Floating IP Unreachable - {{cloud}}",
+                              "description": "A probe outside this cloud booted a server and could not reach it through a floating IP, so your users' new instances may be unreachable too. Addresses already in use may carry on. Check openstack network agent list, then the router and whatever carries the external network, and that the probe has a route to the floating range. The step that failed and what it met are below. The incident resolves on its own once a run reaches its server again.",
+                              "incidentSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "{{incidentSeverity}}"
+                              },
+                              "autoResolveIncident": true,
+                              "id": "{{id}}",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "alerts": [
+                            {
+                              "title": "[OpenStack] Floating IP Unreachable - {{cloud}}",
+                              "description": "A probe outside this cloud booted a server and could not reach it through a floating IP, so your users' new instances may be unreachable too. Addresses already in use may carry on. Check openstack network agent list, then the router and whatever carries the external network, and that the probe has a route to the floating range. The step that failed and what it met are below. The incident resolves on its own once a run reaches its server again.",
+                              "alertSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "{{alertSeverity}}"
+                              },
+                              "autoResolveAlert": true,
+                              "id": "{{id}}",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "createAlerts": true,
+                          "changeMonitorStatus": true,
+                          "createIncidents": true,
+                          "name": "Floating IP Unreachable - the last run got no reply",
+                          "description": "Triggers when the last lifecycle run in a region could not reach its server through a floating IP."
+                        }
+                      },
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "{{id}}",
+                          "monitorStatusId": "{{online}}",
+                          "filterCondition": "All",
+                          "filters": [
+                            {
+                              "checkOn": "Metric Value",
+                              "filterType": "Greater Than Or Equal To",
+                              "metricMonitorOptions": {
+                                "metricAggregationType": "All Values",
+                                "metricAlias": "floating_ip_passed",
+                                "onNoDataPolicy": "Trigger",
+                                "cadenceMetricAlias": "service_reporting"
+                              },
+                              "value": 1
+                            }
+                          ],
+                          "incidents": [],
+                          "alerts": [],
+                          "createAlerts": false,
+                          "changeMonitorStatus": true,
+                          "createIncidents": false,
+                          "name": "Healthy",
+                          "description": "Criteria for healthy state."
+                        }
+                      }
+                    ]
+                  }
+                },
+                "requestType": "GET",
+                "openstackMonitor": {
+                  "cloudIdentifier": "{{cloud}}",
+                  "resourceFilters": {},
+                  "metricViewConfig": {
+                    "queryConfigs": [
+                      {
+                        "metricAliasData": {
+                          "metricVariable": "floating_ip_passed",
+                          "title": "floating_ip_passed",
+                          "description": "floating_ip_passed",
+                          "legend": "floating_ip_passed"
+                        },
+                        "metricQueryData": {
+                          "filterData": {
+                            "metricName": "openstack_check_lifecycle_phase_success",
+                            "attributes": {
+                              "phase": "floating_ip"
+                            },
+                            "aggegationType": "Min",
+                            "aggregateBy": {}
+                          },
+                          "groupByAttributeKeys": [
+                            "openstack.region.name"
+                          ]
+                        }
+                      },
+                      {
+                        "metricAliasData": {
+                          "metricVariable": "service_reporting",
+                          "title": "service_reporting",
+                          "description": "service_reporting",
+                          "legend": "service_reporting"
+                        },
+                        "metricQueryData": {
+                          "filterData": {
+                            "metricName": "openstack_check_lifecycle_success",
+                            "attributes": {},
+                            "aggegationType": "Min",
+                            "aggregateBy": {}
+                          },
+                          "groupByAttributeKeys": [
+                            "openstack.region.name"
+                          ]
+                        }
+                      }
+                    ],
+                    "formulaConfigs": []
+                  },
+                  "rollingTime": "Past 5 Minutes"
+                }
+              }
+            }
+          ],
+          "defaultMonitorStatusId": "{{online}}"
+        }
+      }
+    },
+    {
+      "templateId": "openstack-block-storage-api-down",
+      "name": "Block Storage API Down",
+      "description": "Alert when Cinder's API does not answer for 10 minutes: every call the exporter made failed (openstack_cinder_up reads 0), or the exporter did not answer that collection (up reads 0). One incident per region. If every API reads down at once, look at the exporter first. Check cinder-api's service and logs, then run `openstack volume service list`.",
+      "requiresCheck": null,
+      "monitorSteps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "id": "{{id}}",
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": [
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "{{id}}",
+                          "monitorStatusId": "{{offline}}",
+                          "filterCondition": "Any",
+                          "filters": [
+                            {
+                              "checkOn": "Metric Value",
+                              "filterType": "Less Than",
+                              "metricMonitorOptions": {
+                                "metricAggregationType": "All Values",
+                                "metricAlias": "api_up"
+                              },
+                              "value": 1
+                            },
+                            {
+                              "checkOn": "Metric Value",
+                              "filterType": "Less Than",
+                              "metricMonitorOptions": {
+                                "metricAggregationType": "All Values",
+                                "metricAlias": "collection_answered"
+                              },
+                              "value": 1
+                            }
+                          ],
+                          "incidents": [
+                            {
+                              "title": "[OpenStack] Block Storage API Down - {{cloud}}",
+                              "description": "Cinder's API is not answering: every call the exporter made failed, or the exporter did not answer that collection. Attached volumes carry on working, but none can be created, attached or deleted. If every API reads down at once, look at the exporter first. Otherwise check cinder-api's service and logs, RabbitMQ and the database, then run openstack volume service list. The incident resolves on its own once it answers again.",
+                              "incidentSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "{{incidentSeverity}}"
+                              },
+                              "autoResolveIncident": true,
+                              "id": "{{id}}",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "alerts": [
+                            {
+                              "title": "[OpenStack] Block Storage API Down - {{cloud}}",
+                              "description": "Cinder's API is not answering: every call the exporter made failed, or the exporter did not answer that collection. Attached volumes carry on working, but none can be created, attached or deleted. If every API reads down at once, look at the exporter first. Otherwise check cinder-api's service and logs, RabbitMQ and the database, then run openstack volume service list. The incident resolves on its own once it answers again.",
+                              "alertSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "{{alertSeverity}}"
+                              },
+                              "autoResolveAlert": true,
+                              "id": "{{id}}",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "createAlerts": true,
+                          "changeMonitorStatus": true,
+                          "createIncidents": true,
+                          "name": "Block Storage API Down - not answering",
+                          "description": "Triggers when the Block Storage API does not answer for the whole window."
+                        }
+                      },
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "{{id}}",
+                          "monitorStatusId": "{{online}}",
+                          "filterCondition": "All",
+                          "filters": [
+                            {
+                              "checkOn": "Metric Value",
+                              "filterType": "Greater Than Or Equal To",
+                              "metricMonitorOptions": {
+                                "metricAggregationType": "All Values",
+                                "metricAlias": "api_up",
+                                "onNoDataPolicy": "Trigger"
+                              },
+                              "value": 1
+                            },
+                            {
+                              "checkOn": "Metric Value",
+                              "filterType": "Greater Than Or Equal To",
+                              "metricMonitorOptions": {
+                                "metricAggregationType": "All Values",
+                                "metricAlias": "collection_answered",
+                                "onNoDataPolicy": "Trigger"
+                              },
+                              "value": 1
+                            }
+                          ],
+                          "incidents": [],
+                          "alerts": [],
+                          "createAlerts": false,
+                          "changeMonitorStatus": true,
+                          "createIncidents": false,
+                          "name": "Healthy",
+                          "description": "Criteria for healthy state."
+                        }
+                      }
+                    ]
+                  }
+                },
+                "requestType": "GET",
+                "openstackMonitor": {
+                  "cloudIdentifier": "{{cloud}}",
+                  "resourceFilters": {},
+                  "metricViewConfig": {
+                    "queryConfigs": [
+                      {
+                        "metricAliasData": {
+                          "metricVariable": "api_up",
+                          "title": "api_up",
+                          "description": "api_up",
+                          "legend": "api_up"
+                        },
+                        "metricQueryData": {
+                          "filterData": {
+                            "metricName": "openstack_cinder_up",
+                            "attributes": {},
+                            "aggegationType": "Min",
+                            "aggregateBy": {}
+                          },
+                          "groupByAttributeKeys": [
+                            "openstack.region.name",
+                            "openstack_service"
+                          ]
+                        }
+                      },
+                      {
+                        "metricAliasData": {
+                          "metricVariable": "collection_answered",
+                          "title": "collection_answered",
+                          "description": "collection_answered",
+                          "legend": "collection_answered"
+                        },
+                        "metricQueryData": {
+                          "filterData": {
+                            "metricName": "up",
+                            "attributes": {
+                              "openstack_service": "volume"
+                            },
+                            "aggegationType": "Min",
+                            "aggregateBy": {}
+                          },
+                          "groupByAttributeKeys": [
+                            "openstack.region.name",
+                            "openstack_service"
+                          ]
+                        }
+                      }
+                    ],
+                    "formulaConfigs": []
+                  },
+                  "rollingTime": "Past 10 Minutes"
+                }
+              }
+            }
+          ],
+          "defaultMonitorStatusId": "{{online}}"
+        }
+      }
+    },
+    {
+      "templateId": "openstack-block-storage-service-down",
+      "name": "Block Storage Service Down",
+      "description": "Alert when an enabled cinder-volume, cinder-scheduler or cinder-backup is down for 10 minutes (openstack_cinder_agent_state below 1, filtered to adminState enabled). One incident per host and binary, and one someone disabled never fires, so planned work is quiet. Attached volumes usually carry on, but nothing new can be created or attached on that backend. Check `openstack volume service list --host <host>`, then the service's logs on that host and the backend behind it.",
+      "requiresCheck": null,
+      "monitorSteps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "id": "{{id}}",
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": [
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "{{id}}",
+                          "monitorStatusId": "{{offline}}",
+                          "filterCondition": "Any",
+                          "filters": [
+                            {
+                              "checkOn": "Metric Value",
+                              "filterType": "Less Than",
+                              "metricMonitorOptions": {
+                                "metricAggregationType": "All Values",
+                                "metricAlias": "block_storage_service_up",
+                                "cadenceMetricAlias": "service_reporting"
+                              },
+                              "value": 1
+                            }
+                          ],
+                          "incidents": [
+                            {
+                              "title": "[OpenStack] Block Storage Service Down - {{cloud}}",
+                              "description": "An enabled Cinder service has stopped reporting. Attached volumes usually carry on, but nothing new can be created or attached on its backend. Check openstack volume service list --host for the host named above (for cinder-volume that is host@backend), then that service's logs on the host and the storage backend behind it. If you are working on it, disable the service first (openstack volume service set --disable) and this monitor stays quiet. The incident resolves on its own once it is up again, or disabled.",
+                              "incidentSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "{{incidentSeverity}}"
+                              },
+                              "autoResolveIncident": true,
+                              "id": "{{id}}",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "alerts": [
+                            {
+                              "title": "[OpenStack] Block Storage Service Down - {{cloud}}",
+                              "description": "An enabled Cinder service has stopped reporting. Attached volumes usually carry on, but nothing new can be created or attached on its backend. Check openstack volume service list --host for the host named above (for cinder-volume that is host@backend), then that service's logs on the host and the storage backend behind it. If you are working on it, disable the service first (openstack volume service set --disable) and this monitor stays quiet. The incident resolves on its own once it is up again, or disabled.",
+                              "alertSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "{{alertSeverity}}"
+                              },
+                              "autoResolveAlert": true,
+                              "id": "{{id}}",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "createAlerts": true,
+                          "changeMonitorStatus": true,
+                          "createIncidents": true,
+                          "name": "Block Storage Service Down - enabled service < 1",
+                          "description": "Triggers when an enabled Cinder service reports down for the whole window."
+                        }
+                      },
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "{{id}}",
+                          "monitorStatusId": "{{online}}",
+                          "filterCondition": "All",
+                          "filters": [
+                            {
+                              "checkOn": "Metric Value",
+                              "filterType": "Greater Than Or Equal To",
+                              "metricMonitorOptions": {
+                                "metricAggregationType": "All Values",
+                                "metricAlias": "block_storage_service_up",
+                                "onNoDataPolicy": "Trigger",
+                                "cadenceMetricAlias": "service_reporting"
+                              },
+                              "value": 1
+                            }
+                          ],
+                          "incidents": [],
+                          "alerts": [],
+                          "createAlerts": false,
+                          "changeMonitorStatus": true,
+                          "createIncidents": false,
+                          "name": "Healthy",
+                          "description": "Criteria for healthy state."
+                        }
+                      }
+                    ]
+                  }
+                },
+                "requestType": "GET",
+                "openstackMonitor": {
+                  "cloudIdentifier": "{{cloud}}",
+                  "resourceFilters": {},
+                  "metricViewConfig": {
+                    "queryConfigs": [
+                      {
+                        "metricAliasData": {
+                          "metricVariable": "block_storage_service_up",
+                          "title": "block_storage_service_up",
+                          "description": "block_storage_service_up",
+                          "legend": "block_storage_service_up"
+                        },
+                        "metricQueryData": {
+                          "filterData": {
+                            "metricName": "openstack_cinder_agent_state",
+                            "attributes": {
+                              "adminState": "enabled"
+                            },
+                            "aggegationType": "Min",
+                            "aggregateBy": {}
+                          },
+                          "groupByAttributeKeys": [
+                            "openstack.region.name",
+                            "hostname",
+                            "service"
+                          ]
+                        }
+                      },
+                      {
+                        "metricAliasData": {
+                          "metricVariable": "service_reporting",
+                          "title": "service_reporting",
+                          "description": "service_reporting",
+                          "legend": "service_reporting"
+                        },
+                        "metricQueryData": {
+                          "filterData": {
+                            "metricName": "openstack_cinder_up",
+                            "attributes": {},
+                            "aggegationType": "Min",
+                            "aggregateBy": {}
+                          },
+                          "groupByAttributeKeys": [
+                            "openstack.region.name",
+                            "hostname",
+                            "service"
+                          ]
+                        }
+                      }
+                    ],
+                    "formulaConfigs": []
+                  },
+                  "rollingTime": "Past 10 Minutes"
+                }
+              }
+            }
+          ],
+          "defaultMonitorStatusId": "{{online}}"
+        }
+      }
+    },
+    {
+      "templateId": "openstack-volume-attach-failing",
+      "name": "Volume Attach Failing",
+      "description": "Alert when the last lifecycle run in a region could not create a volume or attach it to its server. One incident per region, and it says the step and what Cinder or Nova gave as the reason. Reads nothing until the lifecycle check is on, on the cloud's Checks page. It also needs the volume part of the check on. Check `openstack volume service list`, then cinder-volume's logs and the storage backend behind it.",
+      "requiresCheck": "lifecycle",
+      "monitorSteps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "id": "{{id}}",
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": [
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "{{id}}",
+                          "monitorStatusId": "{{offline}}",
+                          "filterCondition": "Any",
+                          "filters": [
+                            {
+                              "checkOn": "Metric Value",
+                              "filterType": "Less Than",
+                              "metricMonitorOptions": {
+                                "metricAggregationType": "All Values",
+                                "metricAlias": "volume_passed",
+                                "cadenceMetricAlias": "service_reporting"
+                              },
+                              "value": 1
+                            }
+                          ],
+                          "incidents": [
+                            {
+                              "title": "[OpenStack] Volume Attach Failing - {{cloud}}",
+                              "description": "A probe outside this cloud could not create a volume or attach it to a server it had just booted, so your users probably cannot either. Volumes already attached usually carry on. Check openstack volume service list, then cinder-volume's logs and the storage backend behind it. The step that failed and what the service gave as the reason are below. The incident resolves on its own once a run attaches a volume again.",
+                              "incidentSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "{{incidentSeverity}}"
+                              },
+                              "autoResolveIncident": true,
+                              "id": "{{id}}",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "alerts": [
+                            {
+                              "title": "[OpenStack] Volume Attach Failing - {{cloud}}",
+                              "description": "A probe outside this cloud could not create a volume or attach it to a server it had just booted, so your users probably cannot either. Volumes already attached usually carry on. Check openstack volume service list, then cinder-volume's logs and the storage backend behind it. The step that failed and what the service gave as the reason are below. The incident resolves on its own once a run attaches a volume again.",
+                              "alertSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "{{alertSeverity}}"
+                              },
+                              "autoResolveAlert": true,
+                              "id": "{{id}}",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "createAlerts": true,
+                          "changeMonitorStatus": true,
+                          "createIncidents": true,
+                          "name": "Volume Attach Failing - the last run could not attach",
+                          "description": "Triggers when the last lifecycle run in a region could not create or attach a volume."
+                        }
+                      },
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "{{id}}",
+                          "monitorStatusId": "{{online}}",
+                          "filterCondition": "All",
+                          "filters": [
+                            {
+                              "checkOn": "Metric Value",
+                              "filterType": "Greater Than Or Equal To",
+                              "metricMonitorOptions": {
+                                "metricAggregationType": "All Values",
+                                "metricAlias": "volume_passed",
+                                "onNoDataPolicy": "Trigger",
+                                "cadenceMetricAlias": "service_reporting"
+                              },
+                              "value": 1
+                            }
+                          ],
+                          "incidents": [],
+                          "alerts": [],
+                          "createAlerts": false,
+                          "changeMonitorStatus": true,
+                          "createIncidents": false,
+                          "name": "Healthy",
+                          "description": "Criteria for healthy state."
+                        }
+                      }
+                    ]
+                  }
+                },
+                "requestType": "GET",
+                "openstackMonitor": {
+                  "cloudIdentifier": "{{cloud}}",
+                  "resourceFilters": {},
+                  "metricViewConfig": {
+                    "queryConfigs": [
+                      {
+                        "metricAliasData": {
+                          "metricVariable": "volume_passed",
+                          "title": "volume_passed",
+                          "description": "volume_passed",
+                          "legend": "volume_passed"
+                        },
+                        "metricQueryData": {
+                          "filterData": {
+                            "metricName": "openstack_check_lifecycle_phase_success",
+                            "attributes": {
+                              "phase": "volume"
+                            },
+                            "aggegationType": "Min",
+                            "aggregateBy": {}
+                          },
+                          "groupByAttributeKeys": [
+                            "openstack.region.name"
+                          ]
+                        }
+                      },
+                      {
+                        "metricAliasData": {
+                          "metricVariable": "service_reporting",
+                          "title": "service_reporting",
+                          "description": "service_reporting",
+                          "legend": "service_reporting"
+                        },
+                        "metricQueryData": {
+                          "filterData": {
+                            "metricName": "openstack_check_lifecycle_success",
+                            "attributes": {},
+                            "aggegationType": "Min",
+                            "aggregateBy": {}
+                          },
+                          "groupByAttributeKeys": [
+                            "openstack.region.name"
+                          ]
+                        }
+                      }
+                    ],
+                    "formulaConfigs": []
+                  },
+                  "rollingTime": "Past 5 Minutes"
+                }
+              }
+            }
+          ],
+          "defaultMonitorStatusId": "{{online}}"
+        }
+      }
+    },
+    {
+      "templateId": "openstack-image-api-down",
+      "name": "Image API Down",
+      "description": "Alert when Glance's API does not answer for 15 minutes: every call the exporter made failed (openstack_glance_up reads 0), or the exporter did not answer that collection (up reads 0). One incident per region. If every API reads down at once, look at the exporter first. Check glance-api's service and logs, then run `openstack image list --limit 1`.",
+      "requiresCheck": null,
+      "monitorSteps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "id": "{{id}}",
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": [
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "{{id}}",
+                          "monitorStatusId": "{{offline}}",
+                          "filterCondition": "Any",
+                          "filters": [
+                            {
+                              "checkOn": "Metric Value",
+                              "filterType": "Less Than",
+                              "metricMonitorOptions": {
+                                "metricAggregationType": "All Values",
+                                "metricAlias": "api_up"
+                              },
+                              "value": 1
+                            },
+                            {
+                              "checkOn": "Metric Value",
+                              "filterType": "Less Than",
+                              "metricMonitorOptions": {
+                                "metricAggregationType": "All Values",
+                                "metricAlias": "collection_answered"
+                              },
+                              "value": 1
+                            }
+                          ],
+                          "incidents": [
+                            {
+                              "title": "[OpenStack] Image API Down - {{cloud}}",
+                              "description": "Glance's API is not answering: every call the exporter made failed, or the exporter did not answer that collection. New instances that need an image they do not have cached fail to boot. If every API reads down at once, look at the exporter first. Otherwise check glance-api's service and logs and the image store behind it, then run openstack image list --limit 1. The incident resolves on its own once it answers again.",
+                              "incidentSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "{{incidentSeverity}}"
+                              },
+                              "autoResolveIncident": true,
+                              "id": "{{id}}",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "alerts": [
+                            {
+                              "title": "[OpenStack] Image API Down - {{cloud}}",
+                              "description": "Glance's API is not answering: every call the exporter made failed, or the exporter did not answer that collection. New instances that need an image they do not have cached fail to boot. If every API reads down at once, look at the exporter first. Otherwise check glance-api's service and logs and the image store behind it, then run openstack image list --limit 1. The incident resolves on its own once it answers again.",
+                              "alertSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "{{alertSeverity}}"
+                              },
+                              "autoResolveAlert": true,
+                              "id": "{{id}}",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "createAlerts": true,
+                          "changeMonitorStatus": true,
+                          "createIncidents": true,
+                          "name": "Image API Down - not answering",
+                          "description": "Triggers when the Image API does not answer for the whole window."
+                        }
+                      },
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "{{id}}",
+                          "monitorStatusId": "{{online}}",
+                          "filterCondition": "All",
+                          "filters": [
+                            {
+                              "checkOn": "Metric Value",
+                              "filterType": "Greater Than Or Equal To",
+                              "metricMonitorOptions": {
+                                "metricAggregationType": "All Values",
+                                "metricAlias": "api_up",
+                                "onNoDataPolicy": "Trigger"
+                              },
+                              "value": 1
+                            },
+                            {
+                              "checkOn": "Metric Value",
+                              "filterType": "Greater Than Or Equal To",
+                              "metricMonitorOptions": {
+                                "metricAggregationType": "All Values",
+                                "metricAlias": "collection_answered",
+                                "onNoDataPolicy": "Trigger"
+                              },
+                              "value": 1
+                            }
+                          ],
+                          "incidents": [],
+                          "alerts": [],
+                          "createAlerts": false,
+                          "changeMonitorStatus": true,
+                          "createIncidents": false,
+                          "name": "Healthy",
+                          "description": "Criteria for healthy state."
+                        }
+                      }
+                    ]
+                  }
+                },
+                "requestType": "GET",
+                "openstackMonitor": {
+                  "cloudIdentifier": "{{cloud}}",
+                  "resourceFilters": {},
+                  "metricViewConfig": {
+                    "queryConfigs": [
+                      {
+                        "metricAliasData": {
+                          "metricVariable": "api_up",
+                          "title": "api_up",
+                          "description": "api_up",
+                          "legend": "api_up"
+                        },
+                        "metricQueryData": {
+                          "filterData": {
+                            "metricName": "openstack_glance_up",
+                            "attributes": {},
+                            "aggegationType": "Min",
+                            "aggregateBy": {}
+                          },
+                          "groupByAttributeKeys": [
+                            "openstack.region.name",
+                            "openstack_service"
+                          ]
+                        }
+                      },
+                      {
+                        "metricAliasData": {
+                          "metricVariable": "collection_answered",
+                          "title": "collection_answered",
+                          "description": "collection_answered",
+                          "legend": "collection_answered"
+                        },
+                        "metricQueryData": {
+                          "filterData": {
+                            "metricName": "up",
+                            "attributes": {
+                              "openstack_service": "image"
+                            },
+                            "aggegationType": "Min",
+                            "aggregateBy": {}
+                          },
+                          "groupByAttributeKeys": [
+                            "openstack.region.name",
+                            "openstack_service"
+                          ]
+                        }
+                      }
+                    ],
+                    "formulaConfigs": []
+                  },
+                  "rollingTime": "Past 15 Minutes"
+                }
+              }
+            }
+          ],
+          "defaultMonitorStatusId": "{{online}}"
+        }
+      }
+    },
+    {
+      "templateId": "openstack-identity-api-down",
+      "name": "Identity API Down",
+      "description": "Alert when Keystone does not answer for 15 minutes: every call the exporter made failed (openstack_identity_up reads 0), or it could not log in at all, which leaves its identity collection empty (scrape_samples_scraped reads 0). One incident per region. Nothing else can be read while it is down, so Cloud Stopped Reporting fires beside it. Check keystone's service and the database behind it, then run `openstack token issue`.",
+      "requiresCheck": null,
+      "monitorSteps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "id": "{{id}}",
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": [
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "{{id}}",
+                          "monitorStatusId": "{{offline}}",
+                          "filterCondition": "Any",
+                          "filters": [
+                            {
+                              "checkOn": "Metric Value",
+                              "filterType": "Less Than",
+                              "metricMonitorOptions": {
+                                "metricAggregationType": "All Values",
+                                "metricAlias": "api_up"
+                              },
+                              "value": 1
+                            },
+                            {
+                              "checkOn": "Metric Value",
+                              "filterType": "Less Than",
+                              "metricMonitorOptions": {
+                                "metricAggregationType": "All Values",
+                                "metricAlias": "series_in_collection"
+                              },
+                              "value": 1
+                            }
+                          ],
+                          "incidents": [
+                            {
+                              "title": "[OpenStack] Identity API Down - {{cloud}}",
+                              "description": "Keystone is not answering: every call the exporter made failed, or it could not log in at all. Nobody can get a token while this lasts, so every other API refuses new requests too, though running instances carry on. Check keystone's service and logs on the controllers, the load balancer in front of it and the database behind it, then run openstack token issue. The incident resolves on its own once it answers again.",
+                              "incidentSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "{{incidentSeverity}}"
+                              },
+                              "autoResolveIncident": true,
+                              "id": "{{id}}",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "alerts": [
+                            {
+                              "title": "[OpenStack] Identity API Down - {{cloud}}",
+                              "description": "Keystone is not answering: every call the exporter made failed, or it could not log in at all. Nobody can get a token while this lasts, so every other API refuses new requests too, though running instances carry on. Check keystone's service and logs on the controllers, the load balancer in front of it and the database behind it, then run openstack token issue. The incident resolves on its own once it answers again.",
+                              "alertSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "{{alertSeverity}}"
+                              },
+                              "autoResolveAlert": true,
+                              "id": "{{id}}",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "createAlerts": true,
+                          "changeMonitorStatus": true,
+                          "createIncidents": true,
+                          "name": "Identity API Down - not answering",
+                          "description": "Triggers when the Identity API does not answer for the whole window."
+                        }
+                      },
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "{{id}}",
+                          "monitorStatusId": "{{online}}",
+                          "filterCondition": "All",
+                          "filters": [
+                            {
+                              "checkOn": "Metric Value",
+                              "filterType": "Greater Than Or Equal To",
+                              "metricMonitorOptions": {
+                                "metricAggregationType": "All Values",
+                                "metricAlias": "api_up",
+                                "onNoDataPolicy": "Trigger"
+                              },
+                              "value": 1
+                            },
+                            {
+                              "checkOn": "Metric Value",
+                              "filterType": "Greater Than Or Equal To",
+                              "metricMonitorOptions": {
+                                "metricAggregationType": "All Values",
+                                "metricAlias": "series_in_collection",
+                                "onNoDataPolicy": "Trigger"
+                              },
+                              "value": 1
+                            }
+                          ],
+                          "incidents": [],
+                          "alerts": [],
+                          "createAlerts": false,
+                          "changeMonitorStatus": true,
+                          "createIncidents": false,
+                          "name": "Healthy",
+                          "description": "Criteria for healthy state."
+                        }
+                      }
+                    ]
+                  }
+                },
+                "requestType": "GET",
+                "openstackMonitor": {
+                  "cloudIdentifier": "{{cloud}}",
+                  "resourceFilters": {},
+                  "metricViewConfig": {
+                    "queryConfigs": [
+                      {
+                        "metricAliasData": {
+                          "metricVariable": "api_up",
+                          "title": "api_up",
+                          "description": "api_up",
+                          "legend": "api_up"
+                        },
+                        "metricQueryData": {
+                          "filterData": {
+                            "metricName": "openstack_identity_up",
+                            "attributes": {},
+                            "aggegationType": "Min",
+                            "aggregateBy": {}
+                          },
+                          "groupByAttributeKeys": [
+                            "openstack.region.name",
+                            "openstack_service"
+                          ]
+                        }
+                      },
+                      {
+                        "metricAliasData": {
+                          "metricVariable": "series_in_collection",
+                          "title": "series_in_collection",
+                          "description": "series_in_collection",
+                          "legend": "series_in_collection"
+                        },
+                        "metricQueryData": {
+                          "filterData": {
+                            "metricName": "scrape_samples_scraped",
+                            "attributes": {
+                              "openstack_service": "identity"
+                            },
+                            "aggegationType": "Min",
+                            "aggregateBy": {}
+                          },
+                          "groupByAttributeKeys": [
+                            "openstack.region.name",
+                            "openstack_service"
+                          ]
+                        }
+                      }
+                    ],
+                    "formulaConfigs": []
+                  },
+                  "rollingTime": "Past 15 Minutes"
+                }
+              }
+            }
+          ],
+          "defaultMonitorStatusId": "{{online}}"
+        }
+      }
+    },
+    {
+      "templateId": "openstack-token-issue-failing",
+      "name": "Token Issue Failing",
+      "description": "Alert when Keystone issues no token to the probe checking this cloud from outside, for 5 minutes: it answered with an error, refused the credential, or could not be reached. One incident per region. Nobody can start anything without a token, whatever the services themselves report. Reads nothing until API checks are on, on the cloud's Checks page. Check keystone's service and logs, the load balancer in front of it and the database behind it, then run `openstack token issue`.",
+      "requiresCheck": "api",
+      "monitorSteps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "id": "{{id}}",
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": [
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "{{id}}",
+                          "monitorStatusId": "{{offline}}",
+                          "filterCondition": "Any",
+                          "filters": [
+                            {
+                              "checkOn": "Metric Value",
+                              "filterType": "Less Than",
+                              "metricMonitorOptions": {
+                                "metricAggregationType": "All Values",
+                                "metricAlias": "token_issued"
+                              },
+                              "value": 1
+                            }
+                          ],
+                          "incidents": [
+                            {
+                              "title": "[OpenStack] Token Issue Failing - {{cloud}}",
+                              "description": "A probe outside this cloud cannot get a token from Keystone, so nobody can start anything new here, whatever the services themselves report. Check keystone's service and logs on the controllers, the load balancer in front of it and the database behind it, then run openstack token issue. The incident resolves on its own once a token is issued again.",
+                              "incidentSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "{{incidentSeverity}}"
+                              },
+                              "autoResolveIncident": true,
+                              "id": "{{id}}",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "alerts": [
+                            {
+                              "title": "[OpenStack] Token Issue Failing - {{cloud}}",
+                              "description": "A probe outside this cloud cannot get a token from Keystone, so nobody can start anything new here, whatever the services themselves report. Check keystone's service and logs on the controllers, the load balancer in front of it and the database behind it, then run openstack token issue. The incident resolves on its own once a token is issued again.",
+                              "alertSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "{{alertSeverity}}"
+                              },
+                              "autoResolveAlert": true,
+                              "id": "{{id}}",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "createAlerts": true,
+                          "changeMonitorStatus": true,
+                          "createIncidents": true,
+                          "name": "Token Issue Failing - no token issued",
+                          "description": "Triggers when Keystone issues the check no token for the whole window."
+                        }
+                      },
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "{{id}}",
+                          "monitorStatusId": "{{online}}",
+                          "filterCondition": "All",
+                          "filters": [
+                            {
+                              "checkOn": "Metric Value",
+                              "filterType": "Greater Than Or Equal To",
+                              "metricMonitorOptions": {
+                                "metricAggregationType": "All Values",
+                                "metricAlias": "token_issued",
+                                "onNoDataPolicy": "Trigger"
+                              },
+                              "value": 1
+                            }
+                          ],
+                          "incidents": [],
+                          "alerts": [],
+                          "createAlerts": false,
+                          "changeMonitorStatus": true,
+                          "createIncidents": false,
+                          "name": "Healthy",
+                          "description": "Criteria for healthy state."
+                        }
+                      }
+                    ]
+                  }
+                },
+                "requestType": "GET",
+                "openstackMonitor": {
+                  "cloudIdentifier": "{{cloud}}",
+                  "resourceFilters": {},
+                  "metricViewConfig": {
+                    "queryConfigs": [
+                      {
+                        "metricAliasData": {
+                          "metricVariable": "token_issued",
+                          "title": "token_issued",
+                          "description": "token_issued",
+                          "legend": "token_issued"
+                        },
+                        "metricQueryData": {
+                          "filterData": {
+                            "metricName": "openstack_check_token_success",
+                            "attributes": {},
+                            "aggegationType": "Min",
+                            "aggregateBy": {}
+                          },
+                          "groupByAttributeKeys": [
+                            "openstack.region.name"
+                          ]
+                        }
+                      }
+                    ],
+                    "formulaConfigs": []
+                  },
+                  "rollingTime": "Past 5 Minutes"
+                }
+              }
+            }
+          ],
+          "defaultMonitorStatusId": "{{online}}"
+        }
+      }
+    },
+    {
+      "templateId": "openstack-load-balancer-api-down",
+      "name": "Load Balancers API Down",
+      "description": "Alert when Octavia's API reads as not answering for 15 minutes (openstack_loadbalancer_up). One incident per region. This speaks only where something can say 0: a stopped Octavia API gives the exporter the OpenStack Agent runs an empty answer, which is what a cloud without Octavia looks like (recorded), so on an agent's cloud this stays quiet and the cloud's Load Balancers page says when it last heard from Octavia. Traffic through load balancers already built carries on either way. Check `openstack loadbalancer list` with a credential that may, then the octavia-api service and its log.",
+      "requiresCheck": null,
+      "monitorSteps": {
+        "_type": "MonitorSteps",
+        "value": {
+          "monitorStepsInstanceArray": [
+            {
+              "_type": "MonitorStep",
+              "value": {
+                "id": "{{id}}",
+                "monitorCriteria": {
+                  "_type": "MonitorCriteria",
+                  "value": {
+                    "monitorCriteriaInstanceArray": [
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "{{id}}",
+                          "monitorStatusId": "{{offline}}",
+                          "filterCondition": "Any",
+                          "filters": [
+                            {
+                              "checkOn": "Metric Value",
+                              "filterType": "Less Than",
+                              "metricMonitorOptions": {
+                                "metricAggregationType": "All Values",
+                                "metricAlias": "api_up"
+                              },
+                              "value": 1
+                            }
+                          ],
+                          "incidents": [
+                            {
+                              "title": "[OpenStack] Load Balancers API Down - {{cloud}}",
+                              "description": "Octavia's API is not answering in this region, so nobody can create, change or delete a load balancer there. Load balancers already built carry on, because their traffic doesn't go through this API. Check the octavia-api service and its log, then openstack loadbalancer list with a credential that may. The incident resolves on its own once it answers again.",
+                              "incidentSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "{{incidentSeverity}}"
+                              },
+                              "autoResolveIncident": true,
+                              "id": "{{id}}",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "alerts": [
+                            {
+                              "title": "[OpenStack] Load Balancers API Down - {{cloud}}",
+                              "description": "Octavia's API is not answering in this region, so nobody can create, change or delete a load balancer there. Load balancers already built carry on, because their traffic doesn't go through this API. Check the octavia-api service and its log, then openstack loadbalancer list with a credential that may. The incident resolves on its own once it answers again.",
+                              "alertSeverityId": {
+                                "_type": "ObjectID",
+                                "value": "{{alertSeverity}}"
+                              },
+                              "autoResolveAlert": true,
+                              "id": "{{id}}",
+                              "onCallPolicyIds": []
+                            }
+                          ],
+                          "createAlerts": true,
+                          "changeMonitorStatus": true,
+                          "createIncidents": true,
+                          "name": "Load Balancers API Down - not answering",
+                          "description": "Triggers when Octavia's API does not answer for the whole window."
+                        }
+                      },
+                      {
+                        "_type": "MonitorCriteriaInstance",
+                        "value": {
+                          "id": "{{id}}",
+                          "monitorStatusId": "{{online}}",
+                          "filterCondition": "All",
+                          "filters": [
+                            {
+                              "checkOn": "Metric Value",
+                              "filterType": "Greater Than Or Equal To",
+                              "metricMonitorOptions": {
+                                "metricAggregationType": "All Values",
+                                "metricAlias": "api_up",
+                                "onNoDataPolicy": "Trigger"
+                              },
+                              "value": 1
+                            }
+                          ],
+                          "incidents": [],
+                          "alerts": [],
+                          "createAlerts": false,
+                          "changeMonitorStatus": true,
+                          "createIncidents": false,
+                          "name": "Healthy",
+                          "description": "Criteria for healthy state."
+                        }
+                      }
+                    ]
+                  }
+                },
+                "requestType": "GET",
+                "openstackMonitor": {
+                  "cloudIdentifier": "{{cloud}}",
+                  "resourceFilters": {},
+                  "metricViewConfig": {
+                    "queryConfigs": [
+                      {
+                        "metricAliasData": {
+                          "metricVariable": "api_up",
+                          "title": "api_up",
+                          "description": "api_up",
+                          "legend": "api_up"
+                        },
+                        "metricQueryData": {
+                          "filterData": {
+                            "metricName": "openstack_loadbalancer_up",
+                            "attributes": {},
+                            "aggegationType": "Min",
+                            "aggregateBy": {}
+                          },
+                          "groupByAttributeKeys": [
+                            "openstack.region.name",
+                            "openstack_service"
+                          ]
+                        }
+                      }
+                    ],
+                    "formulaConfigs": []
+                  },
+                  "rollingTime": "Past 15 Minutes"
+                }
+              }
+            }
+          ],
+          "defaultMonitorStatusId": "{{online}}"
+        }
+      }
+    }
+  ]
+}
