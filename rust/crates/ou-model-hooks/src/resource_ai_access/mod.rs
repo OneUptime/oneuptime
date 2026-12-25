@@ -8,11 +8,13 @@
 //!   says of the change;
 //! - [`allowlist`]: which entries of a command allowlist can pre-approve a change, and
 //!   [`cloud_catalog`] the closed catalog of changes a Cloud AI agent makes;
+//! - [`binding`]: which Runner a Kubernetes cluster may be bound to;
 //! - [`cleanup`]: the AI fixes in flight and the AI agent of a resource that is deleted;
 //! - [`hooks`]: the hooks of every such table but `CloudAccount`, whose own are in
 //!   `cloud_account`.
 
 pub mod allowlist;
+mod binding;
 pub mod cleanup;
 pub mod cloud_catalog;
 pub mod hooks;
