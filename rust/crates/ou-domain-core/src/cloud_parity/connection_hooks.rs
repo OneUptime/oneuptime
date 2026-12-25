@@ -1,8 +1,11 @@
 use super::*;
 use crate::device_management::check_ins::ReadConnection;
 use crate::device_management::connected_already::assert_tenant_not_connected;
+use crate::device_management::device::Provider;
 use crate::device_management::gone;
+use crate::device_management::saved_settings::{self, signs_in_with_an_account};
 use crate::network_controller::inventory::forget_readings;
+use ou_db_pg::unique_constraints::NUMBERS_TAKEN_NAME_KEY;
 use ou_db_pg::{find_table, PgService};
 use ou_notifications::video_calls;
 
@@ -130,6 +133,18 @@ pub fn merge_settings_json(
         merged.insert(k.clone(), v.clone());
     }
     merged
+}
+
+/// Calls a connection that is saved without a name `name`. Nobody typed that one, so where it
+/// is taken and names have to be unique it is numbered, and not refused.
+fn name_connection(create_by: &mut CreateBy, name: String) {
+    if !row_str(&create_by.data, "name").is_empty() {
+        return;
+    }
+    create_by.data.insert("name".to_string(), json!(name));
+    create_by
+        .misc_data_props
+        .insert(NUMBERS_TAKEN_NAME_KEY.to_string(), json!(true));
 }
 
 /// Validates an outbound HTTP/HTTPS URL against SSRF rules.
@@ -480,14 +495,14 @@ pub(super) fn validate_and_derive_cloud(
                 cfg.insert("authMethod".to_string(), json!("aws-role"));
                 let acct = role_arn.split(':').nth(4).unwrap_or("");
                 Ok(if acct.is_empty() {
-                    "AWS".to_string()
+                    "Amazon Web Services".to_string()
                 } else {
                     format!("AWS {acct}")
                 })
             } else if !ak.is_empty() && !sk.is_empty() {
                 cfg.insert("authMethod".to_string(), json!("aws-access-key"));
                 cfg.insert("accessKeyId".to_string(), json!(ak));
-                Ok("AWS".to_string())
+                Ok("Amazon Web Services".to_string())
             } else {
                 Err(DbError::BadData(
                     "Provide an AWS IAM role ARN or both an access key ID and secret access key."
@@ -512,7 +527,7 @@ pub(super) fn validate_and_derive_cloud(
                     "Azure clientSecret is required.".to_string(),
                 ));
             }
-            Ok("Azure".to_string())
+            Ok("Microsoft Azure".to_string())
         }
         "gcp" => {
             let sa_raw = {
@@ -593,11 +608,7 @@ impl ModelHooks for CloudConnectionHooks {
         let mut cfg = parse_json_object(create_by.data.get("config"), "config")?;
         let sec = parse_json_object(create_by.data.get("secrets"), "secrets")?;
         let default_name = validate_and_derive_cloud(provider, &mut cfg, &sec)?;
-        if row_str(&create_by.data, "name").is_empty() {
-            create_by
-                .data
-                .insert("name".to_string(), json!(default_name));
-        }
+        name_connection(&mut create_by, default_name);
         create_by
             .data
             .insert("config".to_string(), Value::Object(cfg));
@@ -857,11 +868,7 @@ impl ModelHooks for NetworkControllerConnectionHooks {
         let mut cfg = parse_json_object(create_by.data.get("config"), "config")?;
         let sec = parse_json_object(create_by.data.get("secrets"), "secrets")?;
         let default_name = validate_meraki_config_and_secrets(&mut cfg, &sec)?;
-        if row_str(&create_by.data, "name").is_empty() {
-            create_by
-                .data
-                .insert("name".to_string(), json!(default_name));
-        }
+        name_connection(&mut create_by, default_name);
         create_by
             .data
             .insert("config".to_string(), Value::Object(cfg));
@@ -1057,78 +1064,7 @@ async fn forget_deleted_controllers(
 
 pub(super) struct DeviceManagementConnectionHooks;
 
-pub(super) fn validate_mdm_config_and_secrets(
-    provider: &str,
-    cfg: &mut Map<String, Value>,
-    sec: &Map<String, Value>,
-) -> Result<String, DbError> {
-    let tenant = row_str(cfg, "tenant").to_string();
-    if tenant.is_empty() {
-        return Err(DbError::BadData("Tenant is required.".to_string()));
-    }
-    if let Some(iv) = cfg.get("readIntervalInMinutes").and_then(Value::as_i64) {
-        if !MERAKI_VALID_INTERVALS.contains(&iv) {
-            return Err(DbError::BadData(
-                "readIntervalInMinutes must be one of 5, 10, 15, 30, or 60.".to_string(),
-            ));
-        }
-    } else {
-        cfg.insert("readIntervalInMinutes".to_string(), json!(15));
-    }
-
-    match provider {
-        "esper" => {
-            if row_str(sec, "apiKey").is_empty() {
-                return Err(DbError::BadData("Esper apiKey is required.".to_string()));
-            }
-        }
-        "intune" => {
-            if row_str(cfg, "clientId").is_empty() || row_str(sec, "clientSecret").is_empty() {
-                return Err(DbError::BadData(
-                    "Microsoft Intune requires clientId and clientSecret.".to_string(),
-                ));
-            }
-        }
-        "workspaceone" | "workspace-one" => {
-            let method = row_str(cfg, "authMethod");
-            if method == "basic" {
-                if row_str(cfg, "username").is_empty()
-                    || row_str(sec, "apiKey").is_empty()
-                    || row_str(sec, "password").is_empty()
-                {
-                    return Err(DbError::BadData(
-                        "Workspace ONE basic sign-in requires username, apiKey, and password."
-                            .to_string(),
-                    ));
-                }
-            } else if row_str(cfg, "clientId").is_empty() || row_str(sec, "clientSecret").is_empty()
-            {
-                return Err(DbError::BadData(
-                    "Workspace ONE OAuth requires clientId and clientSecret.".to_string(),
-                ));
-            }
-        }
-        "soti" => {
-            if row_str(cfg, "clientId").is_empty()
-                || row_str(cfg, "username").is_empty()
-                || row_str(sec, "clientSecret").is_empty()
-                || row_str(sec, "password").is_empty()
-            {
-                return Err(DbError::BadData(
-                    "SOTI MobiControl requires clientId, username, clientSecret, and password."
-                        .to_string(),
-                ));
-            }
-        }
-        _ => {
-            return Err(DbError::BadData(
-                "Choose a supported device management provider.".to_string(),
-            ));
-        }
-    }
-
-    Ok(tenant.chars().take(50).collect())
-}
+const UNKNOWN_DEVICE_SERVICE: &str = "Service must be 'esper', 'intune', 'workspaceone' or 'soti': the device management services OneUptime can read.";
 
 #[async_trait]
 impl ModelHooks for DeviceManagementConnectionHooks {
@@ -1137,35 +1073,30 @@ impl ModelHooks for DeviceManagementConnectionHooks {
         ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
-        let raw_prov = row_str(&create_by.data, "provider").to_string();
-        let effective = if raw_prov.is_empty() {
-            "esper"
-        } else {
-            normalize_device_management_provider(&raw_prov).ok_or_else(|| {
-                DbError::BadData("Choose a supported device management provider.".to_string())
-            })?
+        let provider = match row_str(&create_by.data, "provider") {
+            "" => Provider::Esper,
+            named => normalize_device_management_provider(named)
+                .map(Provider::read)
+                .ok_or_else(|| DbError::BadData(UNKNOWN_DEVICE_SERVICE.to_string()))?,
         };
-        create_by
-            .data
-            .insert("provider".to_string(), json!(effective));
-        let mut cfg = parse_json_object(create_by.data.get("config"), "config")?;
-        let sec = parse_json_object(create_by.data.get("secrets"), "secrets")?;
-        let default_name = validate_mdm_config_and_secrets(effective, &mut cfg, &sec)?;
-        let cfg = Value::Object(cfg);
-        assert_tenant_not_connected(ctx, &create_by, effective, &cfg).await?;
-        let trimmed_name: String = row_str(&create_by.data, "name").chars().take(50).collect();
-        create_by.data.insert(
-            "name".to_string(),
-            json!(if trimmed_name.is_empty() {
-                default_name
-            } else {
-                trimmed_name
-            }),
+        let given = parse_json_object(create_by.data.get("config"), "Settings")?;
+        let config = saved_settings::new_config(provider, &given).map_err(DbError::BadData)?;
+        let given = parse_json_object(create_by.data.get("secrets"), "Credentials")?;
+        let secrets = saved_settings::credentials(provider, &config, &given, &Map::new())
+            .map_err(DbError::BadData)?;
+        assert_tenant_not_connected(ctx, &create_by, provider, &config).await?;
+        let typed: String = row_str(&create_by.data, "name").chars().take(50).collect();
+        create_by.data.insert("name".to_string(), json!(typed));
+        name_connection(
+            &mut create_by,
+            saved_settings::default_name(provider, &config),
         );
-        create_by.data.insert("config".to_string(), cfg);
+        let provider = json!(provider.as_str());
+        create_by.data.insert("provider".to_string(), provider);
+        create_by.data.insert("config".to_string(), config);
         create_by
             .data
-            .insert("secrets".to_string(), row_to_json_string(&sec));
+            .insert("secrets".to_string(), row_to_json_string(&secrets));
         Ok(OnCreate::new(create_by))
     }
 
@@ -1299,90 +1230,69 @@ async fn check_mdm_settings_of_update(
     ctx: HookContext<'_>,
     update_by: &mut UpdateBy,
 ) -> Result<(), DbError> {
-    let touches_cfg = update_by.data.contains_key("config");
-    let touches_sec = update_by.data.contains_key("secrets");
-    let touches_prov = update_by.data.contains_key("provider");
     let Some((_, current)) =
         find_caller_owned_connection_for_update(ctx, update_by, "device management connection")
             .await?
     else {
         return Ok(());
     };
-
-    let stored_prov_raw = row_str(&current, "provider").to_string();
-    let stored_prov =
-        normalize_device_management_provider(&stored_prov_raw).unwrap_or(&stored_prov_raw);
-    if touches_prov {
-        let inc_prov = row_str(&update_by.data, "provider");
-        if normalize_device_management_provider(inc_prov) != Some(stored_prov) {
-            return Err(DbError::BadData(
-                "The provider of a connection cannot be changed. Create a new connection instead."
-                    .to_string(),
-            ));
-        }
-    }
-
-    let stored_cfg = parse_json_object(current.get("config"), "stored config")?;
-    let stored_sec = parse_json_object(current.get("secrets"), "stored secrets")?;
-    let inc_cfg = if touches_cfg {
-        parse_json_object(update_by.data.get("config"), "config")?
-    } else {
-        Map::new()
+    let service = |row: &Map<String, Value>| {
+        normalize_device_management_provider(row_str(row, "provider")).map(Provider::read)
     };
-
-    let stored_tenant = row_str(&stored_cfg, "tenant");
-    let inc_tenant = row_str(&inc_cfg, "tenant");
-    if !inc_tenant.is_empty()
-        && !stored_tenant.is_empty()
-        && !inc_tenant.eq_ignore_ascii_case(stored_tenant)
-    {
+    let provider = service(&current).unwrap_or(Provider::Esper);
+    if update_by.data.contains_key("provider") && service(&update_by.data) != Some(provider) {
         return Err(DbError::BadData(
-            "The tenant of a connection cannot be changed. Create a new connection instead."
-                .to_string(),
-        ));
-    }
-    let stored_cloud = row_str(&stored_cfg, "cloud");
-    let inc_cloud = row_str(&inc_cfg, "cloud");
-    if !inc_cloud.is_empty()
-        && !stored_cloud.is_empty()
-        && !inc_cloud.eq_ignore_ascii_case(stored_cloud)
-    {
-        return Err(DbError::BadData(
-            "The cloud of a connection cannot be changed. Create a new connection instead."
-                .to_string(),
+            "The service of a connection cannot be changed. Connect it anew instead.".to_string(),
         ));
     }
 
-    let mut merged_cfg = merge_settings_json(&stored_cfg, &inc_cfg);
-    let auth_method_changed = !row_str(&inc_cfg, "authMethod").is_empty()
-        && row_str(&inc_cfg, "authMethod") != row_str(&stored_cfg, "authMethod");
-
-    let merged_sec = if touches_sec {
-        let inc_sec = parse_json_object(update_by.data.get("secrets"), "secrets")?;
-        if auth_method_changed {
-            inc_sec
+    let stored = parse_json_object(current.get("config"), "stored config")?;
+    let mut config = Value::Object(stored.clone());
+    let signed_in_with_an_account = signs_in_with_an_account(provider, &config);
+    if update_by.data.contains_key("config") {
+        let given = parse_json_object(update_by.data.get("config"), "Settings")?;
+        config =
+            saved_settings::changed_config(provider, &stored, &given).map_err(DbError::BadData)?;
+        update_by.data.insert("config".to_string(), config.clone());
+    }
+    let signs_in_as_before =
+        signs_in_with_an_account(provider, &config) == signed_in_with_an_account;
+    if update_by.data.contains_key("secrets") || !signs_in_as_before {
+        let given = parse_json_object(update_by.data.get("secrets"), "Credentials")?;
+        let kept = if signs_in_as_before {
+            parse_json_object(current.get("secrets"), "stored secrets")?
         } else {
-            merge_secrets_json(&stored_sec, &inc_sec, None, stored_prov)?
-        }
-    } else if auth_method_changed {
-        Map::new()
-    } else {
-        stored_sec
-    };
-
-    validate_mdm_config_and_secrets(stored_prov, &mut merged_cfg, &merged_sec)?;
-    update_by
-        .data
-        .insert("config".to_string(), Value::Object(merged_cfg));
-    update_by
-        .data
-        .insert("secrets".to_string(), row_to_json_string(&merged_sec));
+            Map::new()
+        };
+        let secrets = saved_settings::credentials(provider, &config, &given, &kept)
+            .map_err(DbError::BadData)?;
+        update_by
+            .data
+            .insert("secrets".to_string(), row_to_json_string(&secrets));
+    }
     Ok(())
 }
 
 // ---------- 5. LlmObservabilityConnectionHooks ----------
 
 pub(super) struct LlmObservabilityConnectionHooks;
+
+/// The AI providers and AI tools that can be connected (`LlmConnectionCatalog`).
+const LLM_SERVICES: [(&str, &str); 8] = [
+    ("openai", "OpenAI"),
+    ("anthropic", "Anthropic"),
+    ("azure-openai", "Azure OpenAI and Microsoft Foundry"),
+    ("aws-bedrock", "Amazon Bedrock"),
+    ("google-vertex-ai", "Google Vertex AI"),
+    ("cursor", "Cursor"),
+    ("claude-enterprise", "Claude Enterprise"),
+    ("microsoft-365-copilot", "Microsoft 365 Copilot"),
+];
+
+fn llm_service_title(provider: &str) -> Option<&'static str> {
+    let service = LLM_SERVICES.iter().find(|(id, _)| *id == provider);
+    service.map(|(_, title)| *title)
+}
 
 pub(super) struct LlmUpdateCarry {
     pub(super) credentials_changed: bool,
@@ -1395,19 +1305,20 @@ impl ModelHooks for LlmObservabilityConnectionHooks {
         _ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
-        let provider = row_str(&create_by.data, "provider").to_string();
-        if provider.is_empty() {
-            return Err(DbError::BadData("provider is required.".to_string()));
-        }
+        let provider = create_by.data.get("provider").and_then(Value::as_str);
+        let title = provider.and_then(llm_service_title).ok_or_else(|| {
+            DbError::BadData(
+                "Provider must be one of the AI providers and AI tools OneUptime can connect to."
+                    .to_string(),
+            )
+        })?;
         let readers = row_str(&create_by.data, "conversationReaders");
         if !readers.is_empty() && !matches!(readers, "admins" | "everyone") {
             return Err(DbError::BadData(
                 "conversationReaders must be \"admins\" or \"everyone\".".to_string(),
             ));
         }
-        if row_str(&create_by.data, "name").is_empty() {
-            create_by.data.insert("name".to_string(), json!(provider));
-        }
+        name_connection(&mut create_by, title.to_string());
         let cfg = parse_json_object(create_by.data.get("config"), "config")?;
         validate_config_urls(&cfg, true)?;
         let sec = parse_json_object(create_by.data.get("secrets"), "secrets")?;

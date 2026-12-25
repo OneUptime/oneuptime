@@ -341,7 +341,7 @@ fn json_secret_merging_ssrf_and_cloud_validation_cover_all_branches() {
         validate_and_derive_cloud("aws", &mut aws_key_cfg, &aws_key_sec)
             .ok()
             .as_deref(),
-        Some("AWS")
+        Some("Amazon Web Services")
     );
     assert!(validate_and_derive_cloud("aws", &mut Map::new(), &Map::new()).is_err());
 
@@ -357,7 +357,7 @@ fn json_secret_merging_ssrf_and_cloud_validation_cover_all_branches() {
         validate_and_derive_cloud("azure", &mut az_cfg, &az_sec)
             .ok()
             .as_deref(),
-        Some("Azure")
+        Some("Microsoft Azure")
     );
     assert!(validate_and_derive_cloud("azure", &mut Map::new(), &az_sec).is_err());
 
@@ -384,60 +384,8 @@ fn json_secret_merging_ssrf_and_cloud_validation_cover_all_branches() {
 }
 
 #[test]
-fn connection_hooks_coverage_push_mdm_meraki_and_secret_merging() {
-    // 1. validate_mdm_config_and_secrets: all 4 providers + errors
-    assert!(validate_mdm_config_and_secrets("esper", &mut Map::new(), &Map::new()).is_err());
-    let mut bad_iv = Map::from_iter([
-        ("tenant".into(), json!("acme")),
-        ("readIntervalInMinutes".into(), json!(7)),
-    ]);
-    assert!(validate_mdm_config_and_secrets("esper", &mut bad_iv, &Map::new()).is_err());
-
-    let mut esper_cfg = Map::from_iter([("tenant".into(), json!("acme-esper"))]);
-    assert!(validate_mdm_config_and_secrets("esper", &mut esper_cfg, &Map::new()).is_err());
-    let esper_sec = Map::from_iter([("apiKey".into(), json!("k1"))]);
-    assert_eq!(
-        validate_mdm_config_and_secrets("esper", &mut esper_cfg, &esper_sec)
-            .ok()
-            .as_deref(),
-        Some("acme-esper")
-    );
-
-    let mut intune_cfg = Map::from_iter([("tenant".into(), json!("acme.onmicrosoft.com"))]);
-    assert!(validate_mdm_config_and_secrets("intune", &mut intune_cfg, &Map::new()).is_err());
-    intune_cfg.insert("clientId".into(), json!("cid"));
-    let intune_sec = Map::from_iter([("clientSecret".into(), json!("csec"))]);
-    assert!(validate_mdm_config_and_secrets("intune", &mut intune_cfg, &intune_sec).is_ok());
-
-    let mut ws1_basic = Map::from_iter([
-        ("tenant".into(), json!("ws1.example.com")),
-        ("authMethod".into(), json!("basic")),
-    ]);
-    assert!(validate_mdm_config_and_secrets("workspaceone", &mut ws1_basic, &Map::new()).is_err());
-    ws1_basic.insert("username".into(), json!("admin"));
-    let ws1_bsec = Map::from_iter([
-        ("apiKey".into(), json!("k")),
-        ("password".into(), json!("p")),
-    ]);
-    assert!(validate_mdm_config_and_secrets("workspaceone", &mut ws1_basic, &ws1_bsec).is_ok());
-
-    let mut ws1_oauth = Map::from_iter([("tenant".into(), json!("ws1.example.com"))]);
-    assert!(validate_mdm_config_and_secrets("workspace-one", &mut ws1_oauth, &Map::new()).is_err());
-    ws1_oauth.insert("clientId".into(), json!("c"));
-    assert!(validate_mdm_config_and_secrets("workspace-one", &mut ws1_oauth, &intune_sec).is_ok());
-
-    let mut soti_cfg = Map::from_iter([("tenant".into(), json!("soti.example.com"))]);
-    assert!(validate_mdm_config_and_secrets("soti", &mut soti_cfg, &Map::new()).is_err());
-    soti_cfg.insert("clientId".into(), json!("c"));
-    soti_cfg.insert("username".into(), json!("u"));
-    let soti_sec = Map::from_iter([
-        ("clientSecret".into(), json!("cs")),
-        ("password".into(), json!("pw")),
-    ]);
-    assert!(validate_mdm_config_and_secrets("soti", &mut soti_cfg, &soti_sec).is_ok());
-    assert!(validate_mdm_config_and_secrets("bogus", &mut soti_cfg, &soti_sec).is_err());
-
-    // 2. validate_meraki_config_and_secrets edge cases
+fn connection_hooks_coverage_push_meraki_and_secret_merging() {
+    // 1. validate_meraki_config_and_secrets edge cases
     let mut m_cfg = Map::from_iter([("region".into(), json!("mars"))]);
     assert!(validate_meraki_config_and_secrets(&mut m_cfg, &Map::new()).is_err());
     let mut m_cfg2 = Map::from_iter([
@@ -455,7 +403,7 @@ fn connection_hooks_coverage_push_mdm_meraki_and_secret_merging() {
     let m_sec = Map::from_iter([("apiKey".into(), json!("meraki-key"))]);
     assert!(validate_meraki_config_and_secrets(&mut m_cfg3, &m_sec).is_ok());
 
-    // 3. parse_json_object, merge_secrets_json, merge_settings_json
+    // 2. parse_json_object, merge_secrets_json, merge_settings_json
     assert!(parse_json_object(Some(&json!("not-json")), "cfg").is_err());
     assert!(parse_json_object(Some(&json!(42)), "cfg").is_err());
     assert_eq!(
@@ -577,7 +525,7 @@ fn connection_hooks_coverage_push_mdm_meraki_and_secret_merging() {
         validate_and_derive_cloud("aws", &mut aws_ak, &aws_sec)
             .ok()
             .as_deref(),
-        Some("AWS")
+        Some("Amazon Web Services")
     );
     assert!(validate_and_derive_cloud("aws", &mut Map::new(), &Map::new()).is_err());
 
@@ -596,7 +544,7 @@ fn connection_hooks_coverage_push_mdm_meraki_and_secret_merging() {
         )
         .ok()
         .as_deref(),
-        Some("Azure")
+        Some("Microsoft Azure")
     );
 
     let mut gcp_cfg = Map::new();
