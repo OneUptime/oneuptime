@@ -4,8 +4,13 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use ou_markdown::guards::OVER_LONG_LINE_KEPT_LENGTH;
 use ou_markdown::{
-    render_email_markdown, EMAIL_TRUNCATED_TEXT_NOTE_HTML, MAX_MARKED_EMAIL_MARKDOWN_LENGTH,
+    render_email_markdown, EMAIL_TRUNCATED_TEXT_NOTE_HTML, MAX_EMAIL_FIELD_HTML_BYTES,
+    MAX_MARKED_EMAIL_MARKDOWN_LENGTH,
 };
+use serde_json::Value;
+
+/// Texts with tables and lists, and the HTML Node's email renderer made of each.
+const NODE_TABLES_AND_LISTS: &str = include_str!("../fixtures/node_email_tables_and_lists.json");
 
 /// An inline PNG image's data: URL whose base64 is long enough to be held back from the
 /// Markdown parser.
@@ -108,15 +113,102 @@ fn an_html_block_is_shown_as_text() {
 
 #[test]
 fn a_table_column_is_aligned_only_as_its_delimiter_row_says() {
-    assert_eq!(
-        render_email_markdown("| a | b |\n|---|:-:|\n| 1 | 2 |"),
-        concat!(
-            r#"<table><thead><tr><th>a</th><th align="center">b</th></tr></thead><tbody>"#,
-            "\n",
-            r#"<tr><td>1</td><td align="center">2</td></tr>"#,
-            "\n</tbody></table>\n"
-        )
+    let html = render_email_markdown("| a | b | c | d |\n|---|:-:|--:|:--|\n| 1 | 2 | 3 | 4 |");
+    // A column that says nothing starts where its text does: on the right in an Arabic email.
+    for (cells, align) in [
+        (["a</th>", "1</td>"], "text-align:left;text-align:start;"),
+        (
+            ["b</th>", "2</td>"],
+            "word-break:break-word;text-align:center;",
+        ),
+        (
+            ["c</th>", "3</td>"],
+            "word-break:break-word;text-align:right;",
+        ),
+        (
+            ["d</th>", "4</td>"],
+            "word-break:break-word;text-align:left;",
+        ),
+    ] {
+        for cell in cells {
+            assert!(
+                html.contains(&format!(r#"{align}">{cell}"#)),
+                "{cell}: {html}"
+            );
+        }
+    }
+}
+
+#[test]
+fn tables_and_lists_carry_the_inline_styles_of_nodes_emails(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let cases: Vec<Value> = serde_json::from_str(NODE_TABLES_AND_LISTS)?;
+    assert_eq!(cases.len(), 9);
+    for case in &cases {
+        let text = |key: &'static str| case[key].as_str().ok_or(key);
+        // Whether a task is done is text here, which every mail client shows and the plain text
+        // part keeps. Node's checkbox is a form field.
+        let node = text("html")?
+            .replace(r#"<input checked="" disabled="" type="checkbox">"#, "[x]")
+            .replace(r#"<input disabled="" type="checkbox">"#, "[ ]");
+        // What is said beyond Node's: the side the text starts on, and what a link opens.
+        let ours = render_email_markdown(text("markdown")?)
+            .replace("text-align:start;", "")
+            .replace(r#" rel="noopener noreferrer""#, "");
+        assert_eq!(ours, node, "{}", text("name")?);
+    }
+    Ok(())
+}
+
+/// Asserts that `html` ends everything it starts.
+fn assert_closed(html: &str) {
+    for tag in [
+        "table", "thead", "tbody", "tr", "th", "td", "ul", "ol", "li", "p",
+    ] {
+        let starts =
+            html.matches(&format!("<{tag}>")).count() + html.matches(&format!("<{tag} ")).count();
+        assert_eq!(html.matches(&format!("</{tag}>")).count(), starts, "{tag}");
+    }
+}
+
+#[test]
+fn a_table_too_long_for_an_email_is_cut_and_ended() {
+    // Left open, it took the rest of the email - its button, its footer - into its last cell.
+    let rows = "| web-01 | down | 10:42 |\n".repeat(3000);
+    let html = render_email_markdown(&format!("| Host | State | Since |\n|---|---|---|\n{rows}"));
+    assert!(html.len() <= MAX_EMAIL_FIELD_HTML_BYTES, "{}", html.len());
+    assert!(
+        html.len() > MAX_EMAIL_FIELD_HTML_BYTES / 2,
+        "{}",
+        html.len()
     );
+    assert!(html.ends_with(&format!(
+        "</tr></tbody></table>{EMAIL_TRUNCATED_TEXT_NOTE_HTML}"
+    )));
+    assert_closed(&html);
+
+    let items = "- Impact\n  - EU customers cannot pay\n".repeat(3000);
+    let html = render_email_markdown(&items);
+    assert!(html.len() <= MAX_EMAIL_FIELD_HTML_BYTES, "{}", html.len());
+    assert!(html.ends_with(&format!("</ul>{EMAIL_TRUNCATED_TEXT_NOTE_HTML}")));
+    assert_closed(&html);
+}
+
+#[test]
+fn an_image_shown_for_thousands_of_references_does_not_fill_the_memory() {
+    // 200 MB of HTML from some 140 KB of Markdown.
+    let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    png.extend([0u8; 75_000]);
+    let markdown = format!(
+        "{}\n[s]: data:image/png;base64,{}\n",
+        "- ![Shot][s]\n".repeat(2000),
+        STANDARD.encode(png)
+    );
+    let html = render_email_markdown(&markdown);
+    assert!(html.len() < 33 * 1024 * 1024, "{}", html.len());
+    assert!(html.starts_with("<ul"));
+    assert!(html.ends_with(&format!("</li></ul>{EMAIL_TRUNCATED_TEXT_NOTE_HTML}")));
+    assert_closed(&html);
 }
 
 #[test]
