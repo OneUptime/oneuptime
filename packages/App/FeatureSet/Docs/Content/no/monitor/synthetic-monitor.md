@@ -276,6 +276,7 @@ Skriptet kjører i en nettleser-worker, ikke i Node.js, og kan ikke åpne egne n
 | Grense | Standard | Sondeinnstilling |
 | --- | --- | --- |
 | Tidsavbrudd for skriptet | 60 sekunder. Workers som får tidsavbrudd, og alle nettleserens underprosesser avsluttes. | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` |
+| En hel kontroll med alle kjøringene og de nye forsøkene | 15 minutter. En kontroll som tar lengre tid, er mislykket. En mislykket kjøring prøves bare på nytt så lenge det er tid til kjøringene som gjenstår. | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` |
 | Minne for hele prosesstreet til en kjøring | 1,5 GiB | `PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` |
 | Skrivbar nettleserlagring | 256 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES` |
 | Skjermbilder en kontroll beholder, på tvers av nettleserne og skjermstørrelsene sine | 8 MiB, høyst 24 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK` |

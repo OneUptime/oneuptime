@@ -276,6 +276,7 @@ return {
 | 제한 | 기본값 | 프로브 설정 |
 | --- | --- | --- |
 | 스크립트 타임아웃 | 60초. 타임아웃된 워커와 모든 브라우저 하위 프로세스는 종료됩니다. | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` |
+| 모든 실행과 재시도를 포함한 검사 한 번 전체 | 15분. 이보다 오래 걸린 검사는 실패한 것입니다. 실패한 실행은 남은 실행에 쓸 시간이 있는 동안에만 다시 시도합니다. | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` |
 | 실행 한 번의 전체 프로세스 트리 메모리 | 1.5 GiB | `PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` |
 | 쓰기 가능한 브라우저 저장소 | 256 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES` |
 | 검사 한 번이 모든 브라우저와 화면 크기에 걸쳐 보존하는 스크린샷 | 8 MiB, 최대 24 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK` |

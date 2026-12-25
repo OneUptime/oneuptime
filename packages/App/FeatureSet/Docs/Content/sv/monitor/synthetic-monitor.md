@@ -276,6 +276,7 @@ Skriptet körs i en webbläsar-worker, inte i Node.js, och kan inte öppna egna 
 | Gräns | Standard | Sondinställning |
 | --- | --- | --- |
 | Tidsgräns för skriptet | 60 sekunder. Workers som når tidsgränsen och alla webbläsarens underprocesser avslutas. | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` |
+| En hel kontroll med alla sina körningar och nya försök | 15 minuter. En kontroll som tar längre tid har misslyckats. En misslyckad körning görs bara om så länge det finns tid för de körningar som återstår. | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` |
 | Minne för en körnings hela processträd | 1,5 GiB | `PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` |
 | Skrivbar webbläsarlagring | 256 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES` |
 | Skärmbilder som en kontroll sparar, över alla sina webbläsare och skärmstorlekar | 8 MiB, högst 24 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK` |
