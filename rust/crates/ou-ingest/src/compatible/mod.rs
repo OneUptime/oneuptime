@@ -1,7 +1,8 @@
 //! Phase 3.3 (#13717): Compatible Observability Protocols:
 //! - Prometheus Remote Write (`POST /prometheus/api/v1/write`)
-//! - Loki (`POST /loki/api/v1/push`)
-//! - Splunk HEC (`POST /services/collector{,/event,/event/1.0,/raw}`, `GET /services/collector/health`)
+//! - Loki (`POST /loki/api/v1/push`, `GET /telemetry/ready`)
+//! - Splunk HEC (`POST /services/collector{,/event,/event/1.0,/raw,/raw/1.0}`,
+//!   `GET /services/collector/health{,/1.0}`)
 //! - Datadog (logs, series v1/v2, sketches, check_run, validate, intake, metadata, traces v0.2/v0.3/v0.4/v0.5, stats)
 //! - Sentry (`POST /sentry/api/{sentryProjectId}/{envelope,store}`)
 
@@ -79,7 +80,9 @@ pub fn router(state: TelemetryState) -> Router {
         .route("/services/collector/event", post(splunk_hec_events))
         .route("/services/collector/event/1.0", post(splunk_hec_events))
         .route("/services/collector/raw", post(splunk_hec_raw))
+        .route("/services/collector/raw/1.0", post(splunk_hec_raw))
         .route("/services/collector/health", get(splunk_hec_health))
+        .route("/services/collector/health/1.0", get(splunk_hec_health))
         .route("/datadog/api/v2/logs", post(datadog_logs))
         .route("/api/v2/logs", post(datadog_root_logs))
         .route("/datadog/api/v1/series", post(datadog_series_v1))
@@ -116,7 +119,10 @@ pub fn router(state: TelemetryState) -> Router {
         .with_state(state.clone());
 
     Router::new()
-        .nest("/telemetry", prefixed.clone())
+        .nest(
+            "/telemetry",
+            prefixed.clone().route("/ready", get(loki_ready)),
+        )
         .merge(prefixed)
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
@@ -164,6 +170,7 @@ fn compatible_ingest_route(method: &Method, path: &str) -> Option<IngestRoute> {
             ("/services/collector/event", splunk),
             ("/services/collector/event/1.0", splunk),
             ("/services/collector/raw", splunk),
+            ("/services/collector/raw/1.0", splunk),
             ("/api/v2/logs", datadog_logs),
             ("/datadog/api/v1/series", datadog_metrics),
             ("/datadog/api/v2/series", datadog_metrics),
@@ -209,7 +216,8 @@ fn body_route(path: &str) -> Option<(BodyRouteKey, TelemetryIngestSurface)> {
         "/services/collector"
         | "/services/collector/event"
         | "/services/collector/event/1.0"
-        | "/services/collector/raw" => (Schemes(SPLUNK_KEY_SCHEMES), S::SplunkHec),
+        | "/services/collector/raw"
+        | "/services/collector/raw/1.0" => (Schemes(SPLUNK_KEY_SCHEMES), S::SplunkHec),
         "/datadog/api/v2/logs"
         | "/api/v2/logs"
         | "/datadog/api/v1/series"
@@ -598,6 +606,11 @@ pub fn decode_prometheus_write_request(
 // ============================================================================
 // 2. Loki (`POST /loki/api/v1/push`)
 // ============================================================================
+
+/// Loki's readiness, beside the address a client pushes to: Vector's health check asks for it.
+async fn loki_ready() -> &'static str {
+    "ready\n"
+}
 
 async fn loki_push(
     State(state): State<TelemetryState>,

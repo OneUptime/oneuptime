@@ -774,12 +774,17 @@ pub(super) async fn datadog_check_run(
 }
 
 /// The Agent's key check: `{ valid: true }` behind the ingest guard, whose
-/// refusals are its own.
+/// refusals are its own. The Agent puts its key in the query here (`?api_key=`),
+/// and nowhere else.
 pub(super) async fn datadog_validate(
     State(state): State<TelemetryState>,
     headers: HeaderMap,
+    Query(query): Query<Vec<(String, String)>>,
 ) -> Result<Response, Response> {
-    let token = extract_datadog_token(&headers, false);
+    let token = extract_datadog_token(&headers, false).or_else(|| {
+        let (_, key) = query.iter().find(|(name, _)| name == "api_key")?;
+        usable_key(key).map(|key| normalize_key(&key))
+    });
     authenticate_http(
         state.key_store.as_ref(),
         &headers,

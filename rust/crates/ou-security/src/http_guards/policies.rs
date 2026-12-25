@@ -748,11 +748,22 @@ impl CorsConfig {
         Some(resp)
     }
 
+    /// Whether an `OPTIONS` request to a path of Splunk's HTTP Event Collector is no browser's
+    /// preflight. Docker's logging driver sends one before a container starts, and starts it only
+    /// on a `200`, which is what Splunk answers.
+    fn asks_for_splunk_collector(req: &Request<Body>) -> bool {
+        !req.headers()
+            .contains_key(header::ACCESS_CONTROL_REQUEST_METHOD)
+            && is_splunk_collector_path(&compatible_path(req.uri().path()))
+    }
+
     /// Axum CORS middleware:
     /// - Bypasses CORS for CloudEvents `OPTIONS` validation (letting the route answer with
     ///   `WebHook-Allowed-Origin`).
     /// - Answers browser `OPTIONS` preflights with `204`, reflecting
     ///   `Access-Control-Request-Headers`, `max-age: 86400`, and exact exposed headers.
+    /// - Answers a sender that asks with `OPTIONS` whether Splunk's collector is there with `200`
+    ///   and the same headers.
     /// - Attaches `Access-Control-Allow-Origin: *` and `Access-Control-Expose-Headers` on
     ///   all non-preflight responses; a route that exposes more headers has set its own list.
     pub async fn handle(self, req: Request<Body>, next: Next) -> Response<Body> {
@@ -762,7 +773,11 @@ impl CorsConfig {
 
         if req.method() == Method::OPTIONS {
             let mut resp = Response::new(Body::empty());
-            *resp.status_mut() = StatusCode::NO_CONTENT;
+            *resp.status_mut() = if Self::asks_for_splunk_collector(&req) {
+                StatusCode::OK
+            } else {
+                StatusCode::NO_CONTENT
+            };
             let h = resp.headers_mut();
             h.insert(
                 header::ACCESS_CONTROL_ALLOW_ORIGIN,

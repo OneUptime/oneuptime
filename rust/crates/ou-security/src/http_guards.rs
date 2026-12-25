@@ -476,25 +476,28 @@ pub fn reads_body_after_authentication(path: &str) -> bool {
     find_body_route_pattern(path).is_some_and(|pattern| pattern.reads_body_after_authentication)
 }
 
+/// `path` as the compatible endpoints are told apart by it: in lower case, without trailing
+/// slashes and without `/telemetry` before it.
+fn compatible_path(path: &str) -> String {
+    let path = path.trim_end_matches('/').to_ascii_lowercase();
+    match path.strip_prefix("/telemetry") {
+        Some(rest) if rest.starts_with('/') => rest.to_string(),
+        _ => path,
+    }
+}
+
+/// Whether a [`compatible_path`] is one of Splunk's HTTP Event Collector.
+fn is_splunk_collector_path(path: &str) -> bool {
+    path.strip_prefix("/services/collector")
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
 /// Whether `path` is a compatible observability ingest endpoint (`isCompatibleIngestPath`
 /// in `CompatibleIngest.ts`: Prometheus remote write, Loki, Splunk HEC, Datadog, Sentry),
 /// matched case-insensitively with or without `/telemetry` prefix or trailing slashes.
 pub fn is_compatible_ingest_path(path: &str) -> bool {
-    let lower = path.to_ascii_lowercase();
-    let trimmed = if lower.len() > 1 {
-        let stripped = lower.trim_end_matches('/');
-        if stripped.is_empty() {
-            "/"
-        } else {
-            stripped
-        }
-    } else {
-        lower.as_str()
-    };
-    let normalized = trimmed
-        .strip_prefix("/telemetry")
-        .filter(|rest| rest.starts_with('/'))
-        .unwrap_or(trimmed);
+    let path = compatible_path(path);
+    let normalized = path.as_str();
 
     if matches!(
         normalized,
@@ -502,7 +505,7 @@ pub fn is_compatible_ingest_path(path: &str) -> bool {
     ) {
         return true;
     }
-    if normalized == "/services/collector" || normalized.starts_with("/services/collector/") {
+    if is_splunk_collector_path(normalized) {
         return true;
     }
     if normalized.strip_prefix("/datadog").is_some_and(|dd| {
