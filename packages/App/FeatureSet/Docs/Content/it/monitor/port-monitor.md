@@ -87,7 +87,7 @@ Porte comuni:
 | `27017` | MongoDB |
 
 > [!NOTE]
-> Molti provider di hosting bloccano l'SMTP in uscita. Su una sonda che non può inviare ping, ed è così che una sonda si accorge di girare presso un provider del genere, un controllo della porta `25` che va in timeout conta come online. Per controllare in modo affidabile la porta `25` di un server di posta, eseguite il monitor su una [sonda personalizzata](/docs/probe/custom-probe) autorizzata a connettersi a essa.
+> Molti provider di hosting bloccano l'SMTP in uscita e, dietro un blocco simile, ogni server di posta sembra non funzionare. Per questo, quando un controllo della porta `25` di un indirizzo pubblico va in timeout su una sonda che non può inviare ping, la sonda prova i server di posta di Google, Microsoft e Apple. Il controllo conta come online solo se non risponde nemmeno uno di questi e la sonda non ha raggiunto alcun server di posta pubblico da quando è stata avviata. Per controllare in modo affidabile la porta `25` di un server di posta, eseguite il monitor su una [sonda personalizzata](/docs/probe/custom-probe) autorizzata a connettersi a essa.
 
 ## Tempi di connessione
 

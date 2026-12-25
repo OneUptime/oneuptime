@@ -87,7 +87,7 @@ Vanlige porter:
 | `27017` | MongoDB |
 
 > [!NOTE]
-> Mange vertsleverandører blokkerer utgående SMTP. På en sonde som ikke kan sende ping, og det er slik en sonde merker at den kjører hos en slik leverandør, regnes en sjekk av port `25` som får tidsavbrudd, som tilkoblet. For å sjekke port `25` på en e-postserver pålitelig kjører du monitoren på en [egendefinert sonde](/docs/probe/custom-probe) som får koble til den.
+> Mange vertsleverandører blokkerer utgående SMTP, og bak en slik blokkering ser enhver e-postserver ut til å være nede. Når en sjekk av port `25` på en offentlig adresse får tidsavbrudd på en sonde som ikke kan sende ping, prøver sonden derfor e-postserverne til Google, Microsoft og Apple. Sjekken regnes bare som tilkoblet hvis heller ingen av dem svarer, og sonden ikke har nådd noen offentlig e-postserver siden den startet. For å sjekke port `25` på en e-postserver pålitelig kjører du monitoren på en [egendefinert sonde](/docs/probe/custom-probe) som får koble til den.
 
 ## Tilkoblingstider
 
