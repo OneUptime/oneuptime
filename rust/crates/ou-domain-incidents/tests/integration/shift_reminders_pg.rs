@@ -3,7 +3,8 @@
 //! time is reminded once of every shift of theirs that starts within it - their own turn in a
 //! rotation, or a turn they cover for somebody else - through their own notification settings
 //! (the email they get, the text sent to Twilio); a schedule no policy pages from reminds
-//! nobody; and a reminder sent is not sent again.
+//! nobody; and a reminder sent is not sent again. A change of the schedule tells whoever lost
+//! or got a shift by it, and nobody else (#18123).
 
 use async_trait::async_trait;
 use axum::body::Body;
@@ -16,8 +17,8 @@ use ou_config::EnvSource;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_incidents::pg::PgOnCallStore;
 use ou_domain_incidents::policy_runs::shift_reminders::{
-    format_instant, run_shift_reminder_sweep, ShiftReminderDeps, EVENT_BEFORE_SHIFT_STARTS,
-    WATERMARK_KEY,
+    format_instant, propagate_shift_config_change, run_shift_reminder_sweep, ShiftReminderDeps,
+    EVENT_BEFORE_SHIFT_STARTS, EVENT_SHIFT_REASSIGNED, WATERMARK_KEY,
 };
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
@@ -58,6 +59,12 @@ impl Mailbox {
             .collect();
         sent.sort();
         sent
+    }
+
+    /// What was sent since the last look, as (to, subject), sorted.
+    fn take_subjects(&self) -> Vec<(String, String)> {
+        let sent = self.take().into_iter();
+        sent.map(|(to, subject, _)| (to, subject)).collect()
     }
 }
 
@@ -164,6 +171,37 @@ fn deps(pool: &PgPool, mailbox: &Arc<Mailbox>) -> ExecutorDeps {
     .with_mail_service(mail)
 }
 
+/// What the reminders work with, texting through `twilio`.
+struct Reminders {
+    pool: PgPool,
+    store: PgOnCallStore,
+    notifications: UserNotificationService,
+    public_base_url: String,
+}
+
+impl Reminders {
+    fn new(deps: &ExecutorDeps, twilio: &str) -> Self {
+        Self {
+            pool: deps.pool.clone(),
+            store: PgOnCallStore::new(deps.pool.clone(), String::new(), None),
+            notifications: UserNotificationService::new(
+                ChannelDispatcher::from_executor_deps(deps).with_twilio_base_url(twilio),
+            ),
+            public_base_url: deps.public_base_url(),
+        }
+    }
+
+    fn deps<'a>(&'a self, cache: Option<&'a dyn CacheBackend>) -> ShiftReminderDeps<'a> {
+        ShiftReminderDeps {
+            pool: &self.pool,
+            oncall_store: &self.store,
+            notifications: &self.notifications,
+            public_base_url: &self.public_base_url,
+            cache,
+        }
+    }
+}
+
 /// Runs the sweep at `now`, texting through `twilio`, with `cache` keeping its watermark.
 async fn sweep_at(
     deps: &ExecutorDeps,
@@ -171,20 +209,9 @@ async fn sweep_at(
     cache: &dyn CacheBackend,
     now: DateTime<Utc>,
 ) -> TestResult<u64> {
-    let store = PgOnCallStore::new(deps.pool.clone(), String::new(), None);
-    let notifications = UserNotificationService::new(
-        ChannelDispatcher::from_executor_deps(deps).with_twilio_base_url(twilio),
-    );
-    let public_base_url = deps.public_base_url();
-    let reminders = ShiftReminderDeps {
-        pool: &deps.pool,
-        oncall_store: &store,
-        notifications: &notifications,
-        public_base_url: &public_base_url,
-        cache: Some(cache),
-    };
+    let reminders = Reminders::new(deps, twilio);
     let before = reminder_outcomes();
-    let stats = run_shift_reminder_sweep(&reminders, now, &|| false).await?;
+    let stats = run_shift_reminder_sweep(&reminders.deps(Some(cache)), now, &|| false).await?;
     assert_eq!(stats.errors, 0, "{stats:?}");
     // Each reminder is counted by how it went, as the sweep tells it
     // (`OnCallShiftReminderRunner.recordMetric`). The counts are this process's, and nextest runs
@@ -232,8 +259,19 @@ async fn exec(pool: &PgPool, sql: &'static str, ids: &[Uuid]) -> TestResult {
     Ok(())
 }
 
-/// A member of the project with a verified email and phone, the reminder setting
-/// (by email and text), and `leads` minutes as their reminder lead times.
+/// A project that may text, and a team of it, on a server with a mail server of its own.
+async fn project_with_team(pool: &PgPool) -> TestResult<(Uuid, Uuid)> {
+    exec(pool, r#"INSERT INTO "GlobalConfig" ("_id", "createdAt", "updatedAt", "version") VALUES ($1, NOW(), NOW(), 1) ON CONFLICT ("_id") DO NOTHING"#, &[Uuid::nil()]).await?;
+    exec(pool, r#"UPDATE "GlobalConfig" SET "emailServerType" = 'Custom SMTP', "smtpHost" = 'smtp.test.local', "smtpPort" = 587, "smtpFromEmail" = 'alerts@oneuptime.com', "smtpFromName" = 'OneUptime' WHERE "_id" = $1"#, &[Uuid::nil()]).await?;
+    let (project, team) = (Uuid::new_v4(), Uuid::new_v4());
+    exec(pool, r#"INSERT INTO "Project" ("_id", "name", "slug", "enableSmsNotifications", "createdAt", "updatedAt", "version") VALUES ($1, 'Acme', 'acme-' || $1::text, TRUE, NOW(), NOW(), 1)"#, &[project]).await?;
+    exec(pool, r#"INSERT INTO "Team" ("_id", "projectId", "name", "slug", "createdAt", "updatedAt", "version") VALUES ($1, $2, 'Responders', 'responders-' || $1::text, NOW(), NOW(), 1)"#, &[team, project]).await?;
+    Ok((project, team))
+}
+
+/// A member of the project with a verified email and phone, who is told of their shifts, and of
+/// those that are theirs no more, by email and text, and has `leads` minutes as their reminder
+/// lead times.
 async fn person(
     pool: &PgPool,
     project: Uuid,
@@ -287,18 +325,20 @@ async fn person(
     .bind(user)
     .execute(pool)
     .await?;
-    sqlx::query(
-        r#"INSERT INTO "UserNotificationSetting" ("_id", "projectId", "userId", "eventType",
-                                                 "alertByEmail", "alertBySMS",
-                                                 "createdAt", "updatedAt", "version")
-           VALUES ($1, $2, $3, $4, TRUE, TRUE, NOW(), NOW(), 1)"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project)
-    .bind(user)
-    .bind(EVENT_BEFORE_SHIFT_STARTS)
-    .execute(pool)
-    .await?;
+    for event in [EVENT_BEFORE_SHIFT_STARTS, EVENT_SHIFT_REASSIGNED] {
+        sqlx::query(
+            r#"INSERT INTO "UserNotificationSetting" ("_id", "projectId", "userId", "eventType",
+                                                     "alertByEmail", "alertBySMS",
+                                                     "createdAt", "updatedAt", "version")
+               VALUES ($1, $2, $3, $4, TRUE, TRUE, NOW(), NOW(), 1)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project)
+        .bind(user)
+        .bind(event)
+        .execute(pool)
+        .await?;
+    }
     for lead in leads {
         sqlx::query(
             r#"INSERT INTO "UserOnCallShiftReminder" ("_id", "projectId", "userId", "minutesBeforeShift",
@@ -367,6 +407,29 @@ async fn schedule(
     Ok(schedule)
 }
 
+/// `cover` takes the shifts of `away` over, on every schedule, from `starts` to `ends`.
+async fn covered_by(
+    pool: &PgPool,
+    project: Uuid,
+    (away, cover): (Uuid, Uuid),
+    (starts, ends): (DateTime<Utc>, DateTime<Utc>),
+) -> TestResult {
+    sqlx::query(
+        r#"INSERT INTO "OnCallDutyPolicyUserOverride" ("_id", "projectId", "overrideUserId",
+               "routeAlertsToUserId", "startsAt", "endsAt", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, $3, $4, $5, $6, 1, NOW(), NOW())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project)
+    .bind(away)
+    .bind(cover)
+    .bind(starts)
+    .bind(ends)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 /// A policy named `name` whose first rule pages whoever is on call in `schedule`.
 async fn policy_paging(pool: &PgPool, project: Uuid, name: &str, schedule: Uuid) -> TestResult {
     let (policy, rule) = (Uuid::new_v4(), Uuid::new_v4());
@@ -411,11 +474,7 @@ async fn each_person_is_reminded_once_of_each_shift_they_hold_within_their_lead(
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
-    exec(&pool, r#"INSERT INTO "GlobalConfig" ("_id", "createdAt", "updatedAt", "version") VALUES ($1, NOW(), NOW(), 1) ON CONFLICT ("_id") DO NOTHING"#, &[Uuid::nil()]).await?;
-    exec(&pool, r#"UPDATE "GlobalConfig" SET "emailServerType" = 'Custom SMTP', "smtpHost" = 'smtp.test.local', "smtpPort" = 587, "smtpFromEmail" = 'alerts@oneuptime.com', "smtpFromName" = 'OneUptime' WHERE "_id" = $1"#, &[Uuid::nil()]).await?;
-    let (project, team) = (Uuid::new_v4(), Uuid::new_v4());
-    exec(&pool, r#"INSERT INTO "Project" ("_id", "name", "slug", "enableSmsNotifications", "createdAt", "updatedAt", "version") VALUES ($1, 'Acme', 'acme-' || $1::text, TRUE, NOW(), NOW(), 1)"#, &[project]).await?;
-    exec(&pool, r#"INSERT INTO "Team" ("_id", "projectId", "name", "slug", "createdAt", "updatedAt", "version") VALUES ($1, $2, 'Responders', 'responders-' || $1::text, NOW(), NOW(), 1)"#, &[team, project]).await?;
+    let (project, team) = project_with_team(&pool).await?;
 
     // Each person wants to hear an hour before a shift; Bob a day before too.
     let ana = person(
@@ -482,19 +541,8 @@ async fn each_person_is_reminded_once_of_each_shift_they_hold_within_their_lead(
     )
     .await?;
     policy_paging(&pool, project, "Search", backup).await?;
-    sqlx::query(
-        r#"INSERT INTO "OnCallDutyPolicyUserOverride" ("_id", "projectId", "overrideUserId",
-               "routeAlertsToUserId", "startsAt", "endsAt", "version", "createdAt", "updatedAt")
-           VALUES ($1, $2, $3, $4, $5, $6, 1, NOW(), NOW())"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project)
-    .bind(eve)
-    .bind(dan)
-    .bind(starts)
-    .bind(starts + ChronoDuration::hours(2))
-    .execute(&pool)
-    .await?;
+    let two_hours = (starts, starts + ChronoDuration::hours(2));
+    covered_by(&pool, project, (eve, dan), two_hours).await?;
     schedule(
         &pool,
         project,
@@ -598,5 +646,98 @@ async fn each_person_is_reminded_once_of_each_shift_they_hold_within_their_lead(
     );
     assert!(mailbox.take().is_empty());
     assert!(texts.lock().is_empty());
+    Ok(())
+}
+
+/// A schedule begun at 52 seconds past a minute changes hands at that second ever since.
+#[tokio::test]
+async fn a_change_tells_only_who_lost_or_got_a_shift_off_the_minute() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let (project, team) = project_with_team(&pool).await?;
+    let ana = ("Ana", "ana@acme.test", "+15550100001");
+    let ana = person(&pool, project, team, ana, &[60]).await?;
+    let bob = ("Bob", "bob@acme.test", "+15550100002");
+    let bob = person(&pool, project, team, bob, &[60]).await?;
+    let dan = ("Dan", "dan@acme.test", "+15550100004");
+    let dan = person(&pool, project, team, dan, &[60]).await?;
+
+    // Ana's turn ends in an hour, then Bob's starts, and he is reminded of it.
+    let now = Utc::now().duration_trunc(ChronoDuration::minutes(1))?;
+    let the_minute = now + ChronoDuration::minutes(59);
+    let starts = the_minute + ChronoDuration::milliseconds(52_345);
+    let begun = starts - ChronoDuration::days(1);
+    let primary = schedule(&pool, project, "Primary", begun, &[ana, bob]).await?;
+    policy_paging(&pool, project, "Payments", primary).await?;
+    let mailbox = Arc::new(Mailbox::default());
+    let deps = deps(&pool, &mailbox);
+    let (twilio, _texts) = start_twilio().await?;
+    let cache = LocalCacheBackend::new(1_000);
+    let sent = |to: &str, subject: &str| (to.to_owned(), subject.to_owned());
+    let nothing: [(String, String); 0] = [];
+    assert_eq!(sweep_at(&deps, &twilio, &cache, now).await?, 1);
+    assert_eq!(
+        mailbox.take_subjects(),
+        [sent("bob@acme.test", "On-call in 1 hour: Primary")]
+    );
+
+    let reminders = Reminders::new(&deps, &twilio);
+    let changed = |at: DateTime<Utc>| {
+        let (reminders, mailbox) = (&reminders, &mailbox);
+        async move {
+            let people = [bob, dan];
+            let stats = propagate_shift_config_change(
+                &reminders.deps(None),
+                &[primary],
+                Some(project),
+                &people,
+                at,
+            )
+            .await;
+            assert_eq!((stats.errors, stats.skipped_reason), (0, None), "{stats:?}");
+            mailbox.take_subjects()
+        }
+    };
+    let minutes = |minutes: i64| now + ChronoDuration::minutes(minutes);
+
+    // Something else about the schedule changes: the shift is Bob's as before, and he knows of
+    // it. So does he half a minute before it starts, within the minute that it starts in.
+    assert_eq!(changed(minutes(1)).await, nothing);
+    let just_before = the_minute + ChronoDuration::seconds(30);
+    assert_eq!(changed(just_before).await, nothing);
+
+    // Dan takes the shift over: each of the two hears of it, once.
+    covered_by(&pool, project, (bob, dan), (now, minutes(2 * 24 * 60))).await?;
+    assert_eq!(
+        changed(minutes(10)).await,
+        [
+            sent(
+                "bob@acme.test",
+                "Your on-call shift on Primary is now covered by Dan"
+            ),
+            sent("dan@acme.test", "Heads up: on-call in 50 minutes: Primary"),
+        ]
+    );
+    assert_eq!(changed(minutes(11)).await, nothing);
+
+    // Bob is not away after all: the shift is his again, and both hear of that.
+    exec(
+        &pool,
+        r#"DELETE FROM "OnCallDutyPolicyUserOverride" WHERE "projectId" = $1"#,
+        &[project],
+    )
+    .await?;
+    assert_eq!(
+        changed(minutes(20)).await,
+        [
+            sent("bob@acme.test", "Heads up: on-call in 40 minutes: Primary"),
+            sent(
+                "dan@acme.test",
+                "Your on-call shift on Primary is now covered by Bob"
+            ),
+        ]
+    );
+    assert_eq!(changed(minutes(21)).await, nothing);
     Ok(())
 }
