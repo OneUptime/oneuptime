@@ -47,9 +47,11 @@ use ou_auth::message_limits::{MessageLimitConfig, MessageLimits};
 #[cfg(any(test, feature = "testkit"))]
 use ou_auth::passkeys::InMemoryChallengeStore;
 use ou_auth::passkeys::{CacheChallengeStore, ChallengeStore};
+use ou_auth::pg_store::PgIdentityStore;
 use ou_auth::request_origin::{EmailReader, RequestOriginReader};
 use ou_auth::server_sending::{NoSeatLimit, SeatLimitChecker};
-use ou_auth::HttpProtocol;
+use ou_auth::store::IdentityStore;
+use ou_auth::{AuthConfig, HttpProtocol};
 use ou_base_api::AuthResolver;
 use ou_billing::{BillingProvider, BillingService, BillingSettings, SubscriptionPlans};
 #[cfg(any(test, feature = "testkit"))]
@@ -436,6 +438,9 @@ pub struct CoreDomainState {
     pub client_ip: ClientIpResolver,
     /// Reads where a request came from, for the emails that tell an account's owner.
     pub request_origins: RequestOriginReader,
+    /// Where the sign-in pages read their providers, for a page that names them. `None` on a
+    /// state without a database.
+    pub identities: Option<Arc<dyn IdentityStore>>,
     /// What a route does once its answer has gone, an email about it above all.
     pub after_answer: AfterAnswer,
     /// The clouds a savings change is made in, and this OneUptime's own AWS identity
@@ -477,6 +482,18 @@ pub struct CoreDomainState {
     pub(crate) server_impact: crate::projects::server_impact::ServerImpactCache,
 }
 
+/// The accounts and sign-in providers of `store`'s database; none where it has none.
+fn identities_of(
+    store: &dyn CoreStore,
+    config: &CoreDomainConfig,
+) -> Option<Arc<dyn IdentityStore>> {
+    let pool = store.pg_pool()?;
+    let secret = config.encryption_secret.clone();
+    let mut auth = AuthConfig::new(config.host.clone(), config.http_protocol, secret);
+    auth.previous_encryption_secret = config.previous_encryption_secret.clone();
+    Some(Arc::new(PgIdentityStore::new(pool.clone(), &auth)))
+}
+
 impl std::fmt::Debug for CoreDomainState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CoreDomainState")
@@ -497,6 +514,7 @@ impl CoreDomainState {
     ) -> Self {
         let clock: Arc<dyn Clock> = Arc::new(SystemClock);
         let local_cache = Arc::new(LocalCacheBackend::new(MONITOR_LOCKS_KEPT));
+        let identities = identities_of(store.as_ref(), &config);
         let default_plans = SubscriptionPlans::from_env([
             (
                 "SUBSCRIPTION_PLAN_FREE",
@@ -536,6 +554,7 @@ impl CoreDomainState {
             )),
             client_ip: ClientIpResolver::default(),
             request_origins: RequestOriginReader::default(),
+            identities,
             after_answer: AfterAnswer::default(),
             clouds: None,
             savings_mail: None,
@@ -643,6 +662,7 @@ impl CoreDomainState {
             crate::monitors_parity::StoreMonitorRefresher::new(Arc::clone(&store)),
         );
         let clickhouse = crate::network_parity::clickhouse_client_from_env(env).map(Arc::new);
+        let identities = identities_of(store.as_ref(), &config);
         let clouds = match crate::cloud_savings::clouds::Clouds::new(Arc::new(env.clone())) {
             Ok(clouds) => Some(clouds.with_cache(Arc::clone(&cache) as Arc<dyn CacheBackend>)),
             Err(error) => {
@@ -722,6 +742,7 @@ impl CoreDomainState {
             )),
             client_ip: ClientIpResolver::from_env(env),
             request_origins: RequestOriginReader::from_env(env),
+            identities,
             after_answer: AfterAnswer::default(),
             monitor_locks: cache,
             clouds,

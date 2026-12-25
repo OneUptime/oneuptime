@@ -18,12 +18,12 @@ use ou_auth::passkeys::{InMemoryChallengeStore, StoredWebAuthnCredential};
 use ou_auth::pg_store::{AccountCreatedObserver, PgIdentityStore};
 use ou_auth::request_origin::RequestDeviceInfo;
 use ou_auth::router::{
-    build_identity_router, instance_wide_sso_provider_names, project_sso_provider_names,
-    CreateSessionInput, DiscoveredProtocol, DiscoveredProvider, EmailVerificationTokenRecord,
-    GlobalAuthSettings, IdentityAppState, IdentityStore, InMemoryIdentityStore, InvitationRecord,
-    OidcProviderConfig, PrivateResourceConfig, PrivateResourceKind, PrivateSessionRecord,
-    PrivateUserRecord, ProjectSignInRule, ResellerRecord, SamlProviderConfig, SamlSessionSignIn,
-    SessionRenewal, SignUpProfile, TotpAuthenticatorRecord, UserRecord, UserSessionRecord,
+    build_identity_router, managing_sso_provider_names, names_on_a_profile, CreateSessionInput,
+    DiscoveredProtocol, DiscoveredProvider, EmailVerificationTokenRecord, GlobalAuthSettings,
+    IdentityAppState, IdentityStore, InMemoryIdentityStore, InvitationRecord, OidcProviderConfig,
+    PrivateResourceConfig, PrivateResourceKind, PrivateSessionRecord, PrivateUserRecord,
+    ProjectSignInRule, ResellerRecord, SamlProviderConfig, SamlSessionSignIn, SessionRenewal,
+    SignUpProfile, SsoManagedBy, TotpAuthenticatorRecord, UserRecord, UserSessionRecord,
 };
 use ou_auth::saml::SsoTeamMembershipOutcome;
 use ou_auth::server_sending::ServerEmailConfig;
@@ -1202,7 +1202,9 @@ async fn router_account_signup_profile_email_change_and_sso_provider_names() -> 
     let (st_clash, _) = post_json(&app, "/verify-email", json!({ "token": clash_tok })).await?;
     assert_eq!(st_clash, StatusCode::BAD_REQUEST);
 
-    assert!(project_sso_provider_names(store.as_ref(), "unknown-proj")
+    let of_project = |id: &str| SsoManagedBy::Projects(vec![id.to_string()]);
+    let unknown = of_project("unknown-proj");
+    assert!(managing_sso_provider_names(store.as_ref(), &unknown)
         .await?
         .is_empty());
     store.seed_saml_provider(SamlProviderConfig {
@@ -1238,10 +1240,22 @@ async fn router_account_signup_profile_email_change_and_sso_provider_names() -> 
         sign_out_of_identity_provider: false,
         global_attachments: Vec::new(),
     });
-    let global_names = instance_wide_sso_provider_names(store.as_ref()).await?;
-    assert_eq!(global_names, vec!["Global OIDC", "Global SAML"]);
-    let proj_names = project_sso_provider_names(store.as_ref(), proj_id).await?;
-    assert_eq!(proj_names, vec!["Global OIDC", "Global SAML"]);
+    for managed_by in [SsoManagedBy::Server, of_project(proj_id)] {
+        let names = managing_sso_provider_names(store.as_ref(), &managed_by).await?;
+        assert_eq!(names, vec!["Global OIDC", "Global SAML"], "{managed_by:?}");
+    }
 
     Ok(())
+}
+
+/// A profile names at most ten providers, or projects: each once whatever its case, and no more
+/// than a hundred characters of it.
+#[test]
+fn names_on_a_profile_are_few_short_and_each_there_once() {
+    let long = "X".repeat(150);
+    let given = [long.as_str(), "  ", " Okta ", "okta", "Entra ID"].map(str::to_string);
+    let shown = [&*"X".repeat(100), "Okta", "Entra ID"].map(str::to_string);
+    assert_eq!(names_on_a_profile(given), shown);
+    let many = (1..=12).map(|n| format!("Provider {n}"));
+    assert_eq!(names_on_a_profile(many).len(), 10);
 }

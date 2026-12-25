@@ -27,7 +27,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_auth::pg_store::PgIdentityStore;
-use ou_auth::router::{instance_wide_sso_provider_names, project_sso_provider_names};
+use ou_auth::router::{managing_sso_provider_names, SsoManagedBy};
 use ou_auth::store::IdentityStore;
 use ou_auth::{AuthConfig, HttpProtocol};
 use ou_i18n::dates::{Clock, DateShape};
@@ -96,13 +96,6 @@ pub const MAX_EMAIL_SSO_PROVIDER_NAMES: usize = 10;
 /// What sets the providers' names apart in the email's row of them
 /// (`SSO_PROVIDER_NAME_SEPARATOR`).
 pub const SSO_PROVIDER_NAME_SEPARATOR: &str = " \u{b7} ";
-
-/// The most providers, and projects, the rule reads names from (`MAX_SSO_PROVIDER_NAMES`,
-/// `MAX_LOCAL_SIGN_IN_PROJECT_NAMES`), and the longest a name is kept
-/// (`MAX_SSO_PROVIDER_NAME_LENGTH`).
-const MAX_SSO_PROVIDER_NAMES: usize = 10;
-const MAX_MANAGING_PROJECTS_READ: usize = 10;
-const MAX_SSO_PROVIDER_NAME_LENGTH: usize = 100;
 
 /// The time zone an account that chose none reads its emails in (`DEFAULT_EMAIL_TIMEZONE`).
 const DEFAULT_EMAIL_TIMEZONE: &str = "UTC";
@@ -608,9 +601,9 @@ pub enum SignInNow {
 /// read is no reason to hold the email: it then names both ways.
 pub async fn read_sign_in_now(deps: &ExecutorDeps, user_id: Uuid) -> SignInNow {
     match read_management(&deps.pool, user_id).await {
-        Ok(Management::NotManaged) => SignInNow::ForgotPassword,
-        Ok(management) => SignInNow::SingleSignOn {
-            provider_names: read_provider_names(deps, &management).await,
+        Ok(None) => SignInNow::ForgotPassword,
+        Ok(Some(managed_by)) => SignInNow::SingleSignOn {
+            provider_names: read_provider_names(deps, &managed_by).await,
         },
         Err(error) => {
             tracing::error!(
@@ -622,16 +615,11 @@ pub async fn read_sign_in_now(deps: &ExecutorDeps, user_id: Uuid) -> SignInNow {
     }
 }
 
-/// Why someone's sign-in is managed by single sign-on (`SsoManagedBy`), or not.
-enum Management {
-    NotManaged,
-    /// The server requires SSO of everyone but master admins.
-    Server,
-    /// Every project of theirs requires SSO and manages sign-in with it: these.
-    Projects(Vec<Uuid>),
-}
-
-async fn read_management(pool: &PgPool, user_id: Uuid) -> Result<Management, sqlx::Error> {
+/// Why somebody's sign-in is managed by single sign-on; none when it is not.
+async fn read_management(
+    pool: &PgPool,
+    user_id: Uuid,
+) -> Result<Option<SsoManagedBy>, sqlx::Error> {
     let is_master_admin: Option<bool> = sqlx::query_scalar(
         r#"SELECT "isMasterAdmin" FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
     )
@@ -642,7 +630,7 @@ async fn read_management(pool: &PgPool, user_id: Uuid) -> Result<Management, sql
         return Err(sqlx::Error::RowNotFound);
     };
     if is_master_admin {
-        return Ok(Management::NotManaged);
+        return Ok(None);
     }
     let is_sso_required: Option<Option<bool>> = sqlx::query_scalar(
         r#"SELECT "requireSsoForLogin" FROM "GlobalConfig" ORDER BY "createdAt" LIMIT 1"#,
@@ -650,7 +638,7 @@ async fn read_management(pool: &PgPool, user_id: Uuid) -> Result<Management, sql
     .fetch_optional(pool)
     .await?;
     if is_sso_required.flatten().unwrap_or(false) {
-        return Ok(Management::Server);
+        return Ok(Some(SsoManagedBy::Server));
     }
     // Every project they belong to, an invitation not accepted yet included.
     let rows = sqlx::query(
@@ -670,61 +658,26 @@ async fn read_management(pool: &PgPool, user_id: Uuid) -> Result<Management, sql
         let id: Uuid = row.try_get("_id")?;
         let is_managing: Option<bool> = row.try_get("isManaging")?;
         if is_managing.unwrap_or(false) {
-            managing.push(id);
+            managing.push(id.to_string());
         } else {
             others += 1;
         }
     }
-    Ok(if !managing.is_empty() && others == 0 {
-        Management::Projects(managing)
-    } else {
-        Management::NotManaged
+    let is_managed = !managing.is_empty() && others == 0;
+    Ok(is_managed.then_some(SsoManagedBy::Projects(managing)))
+}
+
+/// The names of the providers that sign them in. A courtesy: a list that cannot be read is
+/// logged and left empty.
+async fn read_provider_names(deps: &ExecutorDeps, managed_by: &SsoManagedBy) -> Vec<String> {
+    let names = managing_sso_provider_names(identity_store(deps).as_ref(), managed_by).await;
+    names.unwrap_or_else(|error| {
+        tracing::error!(
+            %error,
+            "Could not read the SSO providers for a person's email saying their sign-in settings were cleared; it names none."
+        );
+        Vec::new()
     })
-}
-
-/// The names of the providers that sign them in (`getSignInManagement`'s
-/// `ssoProviderNames`): the server's own while it requires SSO, else their projects', each
-/// once. A courtesy: a list that cannot be read is logged and left empty.
-async fn read_provider_names(deps: &ExecutorDeps, management: &Management) -> Vec<String> {
-    let store = identity_store(deps);
-    let names = match management {
-        Management::NotManaged => Ok(Vec::new()),
-        Management::Server => instance_wide_sso_provider_names(store.as_ref()).await,
-        Management::Projects(projects) => {
-            read_project_provider_names(store.as_ref(), projects).await
-        }
-    };
-    match names {
-        Ok(names) => read_names(&names),
-        Err(error) => {
-            tracing::error!(
-                %error,
-                "Could not read the SSO providers for a person's email saying their sign-in settings were cleared; it names none."
-            );
-            Vec::new()
-        }
-    }
-}
-
-/// The providers of these projects, each name once, from as many projects as it takes to
-/// name the most a profile names (`readProjectProviderNames`).
-async fn read_project_provider_names(
-    store: &dyn IdentityStore,
-    projects: &[Uuid],
-) -> Result<Vec<String>, ou_auth::AuthError> {
-    let mut names: Vec<String> = Vec::new();
-    for project in projects.iter().take(MAX_MANAGING_PROJECTS_READ) {
-        for name in project_sso_provider_names(store, &project.to_string()).await? {
-            let key = name.trim().to_lowercase();
-            if !key.is_empty() && !names.iter().any(|seen| seen.trim().to_lowercase() == key) {
-                names.push(name);
-            }
-        }
-        if names.len() >= MAX_SSO_PROVIDER_NAMES {
-            break;
-        }
-    }
-    Ok(names)
 }
 
 /// The identity store the providers are read from.
@@ -742,31 +695,6 @@ fn identity_store(deps: &ExecutorDeps) -> Arc<dyn IdentityStore> {
             .unwrap_or_default(),
     );
     Arc::new(PgIdentityStore::new(deps.pool.clone(), &config))
-}
-
-/// Providers' names as the profile reads them (`readProviderNames`): trimmed and cut to
-/// length, each once, none empty, at most [`MAX_SSO_PROVIDER_NAMES`].
-fn read_names(names: &[String]) -> Vec<String> {
-    let mut kept: Vec<String> = Vec::new();
-    for name in names {
-        let name: String = name
-            .trim()
-            .chars()
-            .take(MAX_SSO_PROVIDER_NAME_LENGTH)
-            .collect();
-        if name.is_empty()
-            || kept
-                .iter()
-                .any(|seen| seen.to_lowercase() == name.to_lowercase())
-        {
-            continue;
-        }
-        kept.push(name);
-        if kept.len() >= MAX_SSO_PROVIDER_NAMES {
-            break;
-        }
-    }
-    kept
 }
 
 /// The providers' names as the email's row lists them (`getSsoProviderNamesForEmail`):
@@ -1393,16 +1321,6 @@ mod tests {
                 .is_err()
         );
 
-        // read_names truncation and dedupe.
-        let long = "X".repeat(150);
-        let kept = read_names(&[
-            long,
-            "  ".to_string(),
-            "Alpha".to_string(),
-            "alpha".to_string(),
-        ]);
-        assert_eq!(kept.len(), 2);
-        assert_eq!(kept[0].len(), MAX_SSO_PROVIDER_NAME_LENGTH);
         Ok(())
     }
 }
