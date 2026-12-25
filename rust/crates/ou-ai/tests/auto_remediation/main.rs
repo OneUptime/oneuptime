@@ -4,6 +4,7 @@
 //! it makes them, and what is checked is what a person sees: the fix, its incident's or
 //! alert's feed, and the messages its channels get.
 
+mod ai_logs;
 mod approval;
 mod autonomy;
 mod chat_approvals;

@@ -40,8 +40,8 @@ pub struct ProjectLlmCallContext {
     pub llm_provider_id: Option<Uuid>,
     /// It is pinned: the calls go to it or to nobody.
     pub is_llm_provider_pinned: bool,
-    /// Whether the AI Log may keep the start of the prompt and the answer: not for what only
-    /// some of the project may read.
+    /// Whether the AI Log may keep the start of the prompt and the answer: off unless a feature
+    /// asks for it, because people read the log who may not read what a run is about.
     pub store_content_previews: bool,
     /// Whether embedded files go to the model as given (only the coding agent's).
     pub keep_embedded_data: bool,
@@ -61,7 +61,7 @@ impl ProjectLlmCallContext {
             ai_run_id: None,
             llm_provider_id: None,
             is_llm_provider_pinned: false,
-            store_content_previews: true,
+            store_content_previews: false,
             keep_embedded_data: false,
             conversation_id: None,
         }
@@ -326,6 +326,7 @@ mod tests {
         assert_eq!(sent.temperature, Some(0.3));
         assert_eq!(sent.tools.as_ref().map(Vec::len), Some(1));
         assert!(!sent.store_error_details);
+        assert!(!sent.store_content_previews);
         Ok(())
     }
 
