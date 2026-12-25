@@ -9,17 +9,23 @@ use crate::public_form::{
     FormFieldBinding, FormTargetType, SortedFormAnswers,
 };
 use crate::state::{FormRecord, PlatformDomainState};
-use axum::body::Bytes;
-use axum::http::{header, HeaderMap, HeaderValue, Method};
-use ou_http_kit::client::{send_pinned_request, RetryConfig};
 use ou_http_kit::ssrf::SsrfPolicy;
 use ou_markdown::neutralize_chat_control_sequences;
-use ou_workers::user_notifications::resolve_url_ips;
+use ou_workers::subscriber_webhook::{post_to_webhook, Patience};
 use ou_workflow::{PgRunQueue, RunRequest};
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::time::timeout;
 use uuid::Uuid;
+
+/// The visitor waits for the webhook: it is asked once more, and both tries together, with what
+/// is waited between them, are cut off after 15 seconds.
+const WEBHOOK_PATIENCE: Patience = Patience {
+    retries: 1,
+    answer_timeout: Duration::from_secs(10),
+    gives_up_after: Duration::from_secs(15),
+};
 
 /// What a server runs its forms' On Submit pages with.
 #[derive(Debug, Clone, Default)]
@@ -50,7 +56,8 @@ pub(super) async fn run_submission_automations(
     let body = Value::Object(submission.clone());
     let webhook = async {
         if let Some(url) = &webhook_url {
-            send_submission_webhook(&state.form_automations.webhook_policy, url, &body).await;
+            let policy = &state.form_automations.webhook_policy;
+            send_submission_webhook(policy, &form.id, url, &body).await;
         }
     };
     let workflow = async {
@@ -126,38 +133,21 @@ fn break_mentions_in_names(answer: &mut Value) {
     }
 }
 
-pub(super) async fn send_submission_webhook(policy: &SsrfPolicy, url: &str, submission: &Value) {
-    if let Err(error) = post_submission(policy, url, submission).await {
-        tracing::warn!(%error, "Could not send a form's submission to its webhook.");
+/// Posts a submission to the form's webhook. One that does not take it is in the server's log
+/// with the form, for whoever wonders why nothing arrives.
+pub(super) async fn send_submission_webhook(
+    policy: &SsrfPolicy,
+    form_id: &str,
+    url: &str,
+    submission: &Value,
+) {
+    let post = post_to_webhook(policy, url, submission, &WEBHOOK_PATIENCE);
+    let posted = timeout(WEBHOOK_PATIENCE.gives_up_after, post)
+        .await
+        .unwrap_or_else(|_| Err("the endpoint did not answer in time".to_string()));
+    if let Err(error) = posted {
+        tracing::warn!(%form_id, %error, "Could not send a form's submission to its webhook.");
     }
-}
-
-/// Posts a submission at the addresses of `url` that `policy` lets OneUptime call, following no
-/// redirect (`SafeWebhookRequest.post`).
-async fn post_submission(policy: &SsrfPolicy, url: &str, submission: &Value) -> Result<(), String> {
-    // A name the policy refuses is not even looked up.
-    policy
-        .validate_url(url)
-        .map_err(|error| error.to_string())?;
-    let addresses = resolve_url_ips(url).await?;
-    let retry = RetryConfig {
-        max_attempts: 1,
-        request_timeout: Duration::from_secs(10),
-        ..RetryConfig::default()
-    };
-    let json = HeaderValue::from_static("application/json");
-    send_pinned_request(
-        policy,
-        &retry,
-        Method::POST,
-        url,
-        addresses,
-        HeaderMap::from_iter([(header::CONTENT_TYPE, json)]),
-        Some(Bytes::from(submission.to_string())),
-    )
-    .await
-    .map(|_| ())
-    .map_err(|error| error.to_string())
 }
 
 /// Starts the form's workflow with what was submitted. A workflow that is off, archived, deleted
@@ -230,14 +220,14 @@ mod tests {
         let url = format!("http://127.0.0.1:{port}/catch/1234?token=s3cr3t");
         let log = CapturedLog::default();
         let listening = log.listen();
-        send_submission_webhook(&policy, &url, &json!({ "ok": true })).await;
+        send_submission_webhook(&policy, "the-form", &url, &json!({ "ok": true })).await;
         drop(listening);
         let warned: Vec<String> = (log.lines().into_iter())
             .filter(|line| line.starts_with("WARN"))
             .collect();
         assert_eq!(
             warned,
-            [format!("WARN Could not send a form's submission to its webhook. error=HTTP request failed: connect ECONNREFUSED 127.0.0.1:{port}")]
+            ["WARN Could not send a form's submission to its webhook. form_id=the-form error=connect ECONNREFUSED"]
         );
         Ok(())
     }

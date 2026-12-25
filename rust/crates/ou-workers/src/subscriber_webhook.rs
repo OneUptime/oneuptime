@@ -1,10 +1,10 @@
-//! A post to the webhook a status page subscriber gave: about an event
-//! (`executors::status_page_subscribers`), or about the subscription itself
-//! (`ou-domain-platform`, `status_page_subscribers`).
+//! A post to a webhook somebody gave: the one of a status page subscriber, about an event
+//! (`executors::status_page_subscribers`) or about the subscription itself
+//! (`ou-domain-platform`, `status_page_subscribers`), and the one a form's submissions go to.
 
 use crate::user_notifications::resolve_url_ips;
 use chrono::Utc;
-use ou_http_kit::client::{backoff_delay, parse_retry_after};
+use ou_http_kit::client::{backoff_delay, parse_retry_after, unanswered_reason};
 use ou_http_kit::ssrf::{pinned_client, SsrfPolicy};
 use ou_http_kit::trusting_process_roots;
 use ou_runtime::job_places::WaitsOutside;
@@ -14,14 +14,25 @@ use serde_json::Value;
 use std::time::Duration;
 use tokio::time::Instant;
 
-/// How often an endpoint that is away for the moment is asked again: a restart, or a deployment,
-/// is over by the last time.
-const RETRIES: u32 = 3;
-/// The least that is waited before the first of them, twice as much before each next one.
+/// How long an endpoint that is away for the moment is waited for.
+#[derive(Debug, Clone, Copy)]
+pub struct Patience {
+    /// How often it is asked again.
+    pub retries: u32,
+    /// How long it may take to answer, each time.
+    pub answer_timeout: Duration,
+    /// No retry begins later than this after the first attempt.
+    pub gives_up_after: Duration,
+}
+
+/// A restart, or a deployment, is over by the last time.
+const WITH_A_SUBSCRIBER: Patience = Patience {
+    retries: 3,
+    answer_timeout: Duration::from_secs(30),
+    gives_up_after: Duration::from_secs(2 * 60),
+};
+/// The least that is waited before the first retry, twice as much before each next one.
 const FIRST_PAUSE: Duration = Duration::from_secs(1);
-const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
-/// No retry begins later than this after the first attempt.
-const GIVES_UP_AFTER: Duration = Duration::from_secs(2 * 60);
 
 /// Why one attempt delivered nothing.
 struct Refusal {
@@ -49,9 +60,7 @@ impl Refusal {
     }
 }
 
-/// Posts `body` to the endpoint at `url`, which `policy` must let OneUptime call: at the
-/// addresses that were checked, and following no redirect. An endpoint that does not answer, or
-/// that answers that it cannot take it now, is asked again.
+/// Posts `body` to a subscriber's endpoint, as [`post_to_webhook`] does.
 ///
 /// # Errors
 ///
@@ -61,19 +70,36 @@ pub async fn post_to_subscriber_webhook(
     url: &str,
     body: &Value,
 ) -> Result<(), String> {
+    post_to_webhook(policy, url, body, &WITH_A_SUBSCRIBER).await
+}
+
+/// Posts `body` to the endpoint at `url`, which `policy` must let OneUptime call: at the
+/// addresses that were checked, and following no redirect. An endpoint that does not answer, or
+/// that answers that it cannot take it now, is asked again, as `patience` says.
+///
+/// # Errors
+///
+/// Why it was not delivered, without the address, which may hold a secret.
+pub async fn post_to_webhook(
+    policy: &SsrfPolicy,
+    url: &str,
+    body: &Value,
+    patience: &Patience,
+) -> Result<(), String> {
     let begun = Instant::now();
     let mut retries = 0;
     loop {
-        let Err(refusal) = post_once(policy, url, body).await else {
+        let Err(refusal) = post_once(policy, url, body, patience).await else {
             return Ok(());
         };
         // Up to twice as long, at random: what an endpoint missed together is not all sent to it
         // again together.
         let pause = refusal.asked_pause.unwrap_or_else(|| {
-            let least = backoff_delay(FIRST_PAUSE, GIVES_UP_AFTER, retries);
+            let least = backoff_delay(FIRST_PAUSE, patience.gives_up_after, retries);
             least + least.mul_f64(rand::random())
         });
-        let is_over = retries == RETRIES || begun.elapsed() + pause >= GIVES_UP_AFTER;
+        let is_over =
+            retries == patience.retries || begun.elapsed() + pause >= patience.gives_up_after;
         if is_over || !refusal.is_for_now {
             return Err(refusal.problem);
         }
@@ -82,7 +108,12 @@ pub async fn post_to_subscriber_webhook(
     }
 }
 
-async fn post_once(policy: &SsrfPolicy, url: &str, body: &Value) -> Result<(), Refusal> {
+async fn post_once(
+    policy: &SsrfPolicy,
+    url: &str,
+    body: &Value,
+    patience: &Patience,
+) -> Result<(), Refusal> {
     // A name the policy refuses is not even looked up.
     policy.validate_url(url).map_err(Refusal::for_good)?;
     let addresses = resolve_url_ips(url).outside().await;
@@ -92,7 +123,7 @@ async fn post_once(policy: &SsrfPolicy, url: &str, body: &Value) -> Result<(), R
         .map_err(Refusal::for_good)?;
     let client = trusting_process_roots(reqwest::Client::builder())
         .redirect(redirect::Policy::none())
-        .timeout(ANSWER_TIMEOUT)
+        .timeout(patience.answer_timeout)
         .user_agent("OneUptime-Webhook/1.0");
     let client = pinned_client(client, &endpoint, addresses).build();
     let answer = client
@@ -103,14 +134,15 @@ async fn post_once(policy: &SsrfPolicy, url: &str, body: &Value) -> Result<(), R
         .send()
         .outside()
         .await
-        .map_err(|error| Refusal::for_now(error.without_url()))?;
+        .map_err(|error| Refusal::for_now(unanswered_reason(&error, &[])))?;
     let status = answer.status();
     if status.is_success() {
         return Ok(());
     }
     let asked = answer.headers().get(RETRY_AFTER);
     let asked = asked.and_then(|value| value.to_str().ok());
-    let asked = asked.and_then(|value| parse_retry_after(value, Utc::now(), GIVES_UP_AFTER));
+    let longest = patience.gives_up_after;
+    let asked = asked.and_then(|value| parse_retry_after(value, Utc::now(), longest));
     Err(Refusal {
         problem: format!("the endpoint answered {status}"),
         is_for_now: matches!(status.as_u16(), 408 | 425 | 429 | 500..=599),
