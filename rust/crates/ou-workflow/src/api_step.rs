@@ -44,8 +44,8 @@ use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use ou_config::{TextRoom, TextTooLong};
 use ou_http_kit::tls::is_certificate_pem;
 use ou_http_kit::{
-    header_texts, BoundedResponse, PinnedRequest, RetryConfig, StepCertificateCheck, StepFailure,
-    StepRequest, TlsOptions,
+    header_texts, BoundedResponse, PinnedRequest, PinnedRequestError, RetryConfig,
+    StepCertificateCheck, StepFailure, StepRequest, TlsOptions,
 };
 use ou_runtime::job_places::WaitsOutside;
 use serde_json::{json, Map, Value};
@@ -689,10 +689,10 @@ async fn send_with_retries(
         let sent = send_once(request, ctx, remaining_ms(ctx, started)).await;
         let worth_retrying = match &sent {
             Ok(answer) => is_retryable_status(answer.status.as_u16()),
-            Err(_) => true,
+            Err(failed) => failed.may_go_through_later,
         };
         if !worth_retrying || attempt >= retry.max_retries {
-            return outcome(sent);
+            return outcome(sent.map_err(|failed| failed.why));
         }
         attempt += 1;
         let delay_ms = retry
@@ -704,7 +704,7 @@ async fn send_with_retries(
                 format!("{operation} returned HTTP {}", answer.status.as_u16()),
                 String::new(),
             ),
-            Err(error) => (format!("{operation} failed"), format!(" ({error})")),
+            Err(failed) => (format!("{operation} failed"), format!(" ({})", failed.why)),
         };
         let remaining = remaining_ms(ctx, started);
         if remaining <= delay_ms {
@@ -712,7 +712,7 @@ async fn send_with_retries(
                 "{failed}, skipping retry {attempt}/{} because remaining workflow execution time ({remaining}ms) is too short.",
                 retry.max_retries
             ));
-            return outcome(sent);
+            return outcome(sent.map_err(|failed| failed.why));
         }
         ctx.logs.push(format!(
             "{failed}{reason}. Retrying ({attempt}/{}) in {delay_ms}ms.",
@@ -735,14 +735,24 @@ fn remaining_ms(ctx: &ComponentRunContext<'_>, started: Instant) -> u64 {
     ctx.remaining_workflow_ms.saturating_sub(spent)
 }
 
+/// Why a request brought no answer that the step can read.
+struct Failed {
+    why: String,
+    /// Whether the same request may go through a little later.
+    may_go_through_later: bool,
+}
+
 /// One attempt, to the approved addresses only, no redirect followed, at
 /// most 10 MB of the answer read.
 async fn send_once(
     request: &ApiRequest,
     ctx: &ComponentRunContext<'_>,
     remaining_ms: u64,
-) -> Result<BoundedResponse, String> {
-    let (headers, body) = request.message.clone()?;
+) -> Result<BoundedResponse, Failed> {
+    let (headers, body) = request.message.clone().map_err(|why| Failed {
+        why,
+        may_go_through_later: true,
+    })?;
     let config = RetryConfig {
         max_attempts: 1,
         base_delay: Duration::ZERO,
@@ -777,9 +787,13 @@ async fn send_once(
             time_limit: config.request_timeout,
             certificate_check,
         };
-        match step.failure(&error, asked_at.elapsed()) {
-            StepFailure::Told(words) => words,
-            StepFailure::Reason(words) => request_failed(&request.url, &words),
+        Failed {
+            why: match step.failure(&error, asked_at.elapsed()) {
+                StepFailure::Told(words) => words,
+                StepFailure::Reason(words) => request_failed(&request.url, &words),
+            },
+            // Values that take too much memory: the server would only send them again.
+            may_go_through_later: !matches!(error, PinnedRequestError::TooManyValues { .. }),
         }
     })
 }
