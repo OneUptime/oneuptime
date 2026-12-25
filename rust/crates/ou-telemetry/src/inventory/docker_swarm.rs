@@ -16,6 +16,7 @@ use super::snapshot_throttle::SnapshotThrottle;
 use super::{long_text, short_text, UPSERT_BATCH_SIZE};
 use crate::otlp_codec::{KeyValue, ResourceMetrics};
 use crate::pipelines::{is_js_whitespace, trim_js};
+use crate::unpacked::json_in_a_record;
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value};
 use sha1::{Digest, Sha1};
@@ -138,7 +139,7 @@ pub fn extract_swarm_resource(
 
 /// `parseLogBody`: the body's JSON object, an OTLP map read as plain JSON.
 fn parse_log_body(body: &str) -> Option<Map<String, Value>> {
-    let written: Value = serde_json::from_str(body).ok()?;
+    let written = json_in_a_record(body)?;
     let parsed = if is_otlp_kvlist_value(&written) {
         read_otlp_any_value(&written, 0)
     } else {
