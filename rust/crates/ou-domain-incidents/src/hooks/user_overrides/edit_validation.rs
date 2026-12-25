@@ -24,7 +24,8 @@ impl UserOverrideHooks {
             }
         }
         let change = TimesChange::of(&update_by.data);
-        let now = Utc::now();
+        let pressed_at = update_by.misc_data_props.get(END_NOW_PRESSED_AT);
+        let now = pressed_at.and_then(moment_of).unwrap_or_else(Utc::now);
         for row in rows {
             if let Some(refusal) = edit_refusal((row.starts_at, row.ends_at), change, now) {
                 return refuse(refusal);
