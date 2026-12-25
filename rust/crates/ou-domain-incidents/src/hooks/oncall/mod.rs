@@ -35,7 +35,7 @@ use chrono::{
     DateTime, Datelike, Duration as ChronoDuration, DurationRound, NaiveDate, SecondsFormat, Utc,
 };
 use ou_cache::{CacheBackend, LocalCacheBackend};
-use ou_config::EnvSource;
+use ou_config::{each_once, EnvSource};
 use ou_db_pg::relation_id::{read as read_id, read_consistent, stamp};
 use ou_db_pg::workspace_messaging::{
     WorkspaceEventType, WorkspaceMessaging, WorkspaceRecord, WorkspaceType,
@@ -450,12 +450,9 @@ fn read_misc_id_list(
                 "{key} must be a list of {noun} ids. {shown} is not one."
             ));
         };
-        let id = id.to_lowercase();
-        if !ids.contains(&id) {
-            ids.push(id);
-        }
+        ids.push(id.to_lowercase());
     }
-    Ok(ids)
+    Ok(each_once(ids))
 }
 
 impl PolicyHooks {
@@ -1673,6 +1670,16 @@ mod tests {
         assert_eq!(alert_rules.len(), 1);
         assert_eq!(inc_rules[0].get("isEnabled"), Some(&Value::Bool(true)));
         assert_eq!(alert_rules[0].get("isEnabled"), Some(&Value::Bool(true)));
+        Ok(())
+    }
+
+    #[test]
+    fn many_people_of_a_request_are_read_in_a_time_in_line_with_their_number() -> Result<(), DbError>
+    {
+        let ids = ou_testkit::very_many_ids();
+        let twice = json!([ids.as_slice(), &[ids[10].to_uppercase()]].concat());
+        let sent = Map::from_iter([("users".to_string(), twice)]);
+        assert_eq!(read_misc_id_list(&sent, "users", "user")?, ids);
         Ok(())
     }
 }

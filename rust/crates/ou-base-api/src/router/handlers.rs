@@ -1,6 +1,7 @@
 //! HTTP CRUD, list, count, markdown-files, ownership, move, and archivable-usage handlers.
 
 use super::*;
+use ou_config::each_once;
 use ou_db_pg::PgRow;
 use std::cell::Cell;
 
@@ -991,19 +992,12 @@ pub(super) async fn handle_markdown_files(
         }
     }
 
-    let mut tokens = Vec::new();
-    for col in table.columns() {
-        if col.column_type != Some("Markdown") {
-            continue;
-        }
-        if let Some(md) = record.get(col.name).and_then(Value::as_str) {
-            for tok in extract_inline_image_tokens(md) {
-                if !tokens.contains(&tok) {
-                    tokens.push(tok);
-                }
-            }
-        }
-    }
+    let texts = table
+        .columns()
+        .iter()
+        .filter(|column| column.column_type == Some("Markdown"))
+        .filter_map(|column| record.get(column.name).and_then(Value::as_str));
+    let tokens = each_once(texts.flat_map(extract_inline_image_tokens));
 
     let resolved = match &state.markdown_resolver {
         Some(resolver) => resolver.resolve_tokens(&tokens, &resolve_props).await,
@@ -1035,13 +1029,11 @@ const RECORD_OWNERSHIP_MAX_RECORDS: usize = 200;
 /// no id is left out. `None` when the body names none in the shape it takes - `{ "ids": [...] }`,
 /// each of them text.
 pub(super) fn record_ownership_ids(body: &Map<String, Value>) -> Option<Vec<Uuid>> {
-    let mut ids: Vec<String> = Vec::new();
-    for id in body.get("ids")?.as_array()? {
-        let text = id.as_str()?.trim_matches(is_js_whitespace).to_lowercase();
-        if crate::session_token::is_uuid_text(&text) && !ids.contains(&text) {
-            ids.push(text);
-        }
-    }
+    let ids = body.get("ids")?.as_array()?.iter();
+    let ids: Option<Vec<&str>> = ids.map(Value::as_str).collect();
+    let ids = ids?.into_iter();
+    let ids = ids.map(|id| id.trim_matches(is_js_whitespace).to_lowercase());
+    let mut ids = each_once(ids.filter(|id| crate::session_token::is_uuid_text(id)));
     ids.truncate(RECORD_OWNERSHIP_MAX_RECORDS);
     ids.iter().map(|id| Uuid::parse_str(id).ok()).collect()
 }
