@@ -5,14 +5,15 @@
 
 use crate::pg_store::id_of;
 use crate::public_form::{
-    target_setting_string, target_setting_uuid, CreatedFormSubmission, FormTargetType,
-    SortedFormAnswers,
+    target_setting_string, target_setting_uuid, BuiltPublicForm, CreatedFormSubmission,
+    FormFieldBinding, FormTargetType, SortedFormAnswers,
 };
 use crate::state::{FormRecord, PlatformDomainState};
 use axum::body::Bytes;
 use axum::http::{header, HeaderMap, HeaderValue, Method};
 use ou_http_kit::client::{send_pinned_request, RetryConfig};
 use ou_http_kit::ssrf::SsrfPolicy;
+use ou_markdown::neutralize_chat_control_sequences;
 use ou_workers::user_notifications::resolve_url_ips;
 use ou_workflow::{PgRunQueue, RunRequest};
 use serde_json::{json, Map, Value};
@@ -34,6 +35,7 @@ pub struct FormAutomations {
 pub(super) async fn run_submission_automations(
     state: &PlatformDomainState,
     form: &FormRecord,
+    built: &BuiltPublicForm,
     created: &CreatedFormSubmission,
     sorted: &SortedFormAnswers,
     answers: &Map<String, Value>,
@@ -44,7 +46,7 @@ pub(super) async fn run_submission_automations(
     if webhook_url.is_none() && workflow_id.is_none() {
         return;
     }
-    let submission = submission_values(form, created, sorted, answers);
+    let submission = submission_values(form, built, created, sorted, answers);
     let body = Value::Object(submission.clone());
     let webhook = async {
         if let Some(url) = &webhook_url {
@@ -59,13 +61,25 @@ pub(super) async fn run_submission_automations(
     tokio::join!(webhook, workflow);
 }
 
-/// What the webhook is sent and the workflow's Manual trigger returns.
+/// What the webhook is sent and the workflow's Manual trigger returns. A step of the workflow may
+/// post any of it to a chat as it is, so nothing the visitor typed mentions anybody in it: their
+/// answers are stored that way, and a name, which is stored as they typed it, is broken here.
 fn submission_values(
     form: &FormRecord,
+    built: &BuiltPublicForm,
     created: &CreatedFormSubmission,
     sorted: &SortedFormAnswers,
     answers: &Map<String, Value>,
 ) -> Map<String, Value> {
+    let submitter_name = sorted.submitter_name.as_deref().unwrap_or_default();
+    let mut answers = answers.clone();
+    for field in &built.all_fields {
+        let binding = built.bindings.get(&field.id);
+        let is_name = matches!(binding, Some(FormFieldBinding::Submitter { .. }));
+        if let (true, Some(answer)) = (is_name || field.is_file_field, answers.get_mut(&field.id)) {
+            break_mentions_in_names(answer);
+        }
+    }
     [
         ("formId", json!(form.id)),
         ("formName", json!(form.title)),
@@ -85,17 +99,31 @@ fn submission_values(
         ("title", json!(created.title)),
         (
             "submitterName",
-            json!(sorted.submitter_name.as_deref().unwrap_or_default()),
+            json!(neutralize_chat_control_sequences(submitter_name)),
         ),
         (
             "submitterEmail",
             json!(sorted.submitter_email.as_deref().unwrap_or_default()),
         ),
-        ("answers", Value::Object(answers.clone())),
+        ("answers", Value::Object(answers)),
     ]
     .into_iter()
     .map(|(name, value)| (name.to_string(), value))
     .collect()
+}
+
+/// Breaks the mentions in a name somebody typed: their own, or the one of each file they sent.
+fn break_mentions_in_names(answer: &mut Value) {
+    match answer {
+        Value::String(name) => *name = neutralize_chat_control_sequences(name),
+        Value::Array(files) => files.iter_mut().for_each(break_mentions_in_names),
+        Value::Object(file) => {
+            if let Some(name) = file.get_mut("name") {
+                break_mentions_in_names(name);
+            }
+        }
+        _ => {}
+    }
 }
 
 pub(super) async fn send_submission_webhook(policy: &SsrfPolicy, url: &str, submission: &Value) {
