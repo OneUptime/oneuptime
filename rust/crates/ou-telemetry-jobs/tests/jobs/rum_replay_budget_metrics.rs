@@ -2,8 +2,8 @@
 //! budgets as Node's `SessionReplayBudgetMetrics` posted them: the project's
 //! daily use and percent under every application that records, and an
 //! application's monthly use and percent while it has a monthly budget, from
-//! the counters the ingest gate charges in Valkey - and nothing, never 0,
-//! for a count it cannot read.
+//! the counters the ingest gate charges in the server's cache - and nothing,
+//! never 0, for a count it cannot read.
 
 use crate::common::{
     clickhouse_with, deps, passed_deadline, run_job, unreachable_clickhouse, unreachable_pool,
@@ -12,7 +12,8 @@ use crate::common::{
 use chrono::{Duration, Utc};
 use fred::interfaces::{ClientLike, KeysInterface};
 use fred::types::{ClusterHash, CustomCommand};
-use ou_cache::ValkeyCacheBackend;
+use ou_cache::testing::{each_server_cache, ValkeyAway};
+use ou_cache::{CacheBackend, ValkeyCacheBackend};
 use ou_db_ch::ClickHouseClient;
 use ou_telemetry_jobs::rum::replay_budget_metrics::{
     daily_project_byte_key, monitor_metric_retention_days, monthly_application_byte_key,
@@ -23,12 +24,20 @@ use ou_telemetry_jobs::rum::tombstone::{
     remember_erasure_user_keys,
 };
 use ou_workers::execution::JobDeadline;
+use ou_workers::ExecutorDeps;
 use serde_json::Value;
 use sqlx::PgPool;
 use std::sync::Arc;
 use uuid::Uuid;
 
 const MIB: i64 = 1024 * 1024;
+
+/// The stores of a server whose cache is `cache`.
+fn stores_on(pool: &PgPool, cache: Arc<dyn CacheBackend>) -> ExecutorDeps {
+    let mut stores = deps(pool);
+    stores.cache = cache;
+    stores
+}
 
 async fn seed_project(pool: &PgPool, replay_allowed: bool) -> Result<Uuid, AnyError> {
     let id = Uuid::new_v4();
@@ -83,13 +92,15 @@ async fn posted(ch: &ClickHouseClient, project: Uuid) -> Result<Vec<Value>, AnyE
 
 #[tokio::test]
 async fn the_replay_budgets_are_posted_from_the_ingest_counters() -> TestResult {
+    for cache in each_server_cache().await? {
+        the_budgets_are_posted_from(cache).await?;
+    }
+    Ok(())
+}
+
+async fn the_budgets_are_posted_from(cache: Arc<dyn CacheBackend>) -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
     let (_chdb, ch) = ou_testkit::or_skip!(clickhouse_with(&["MetricItemV3"]).await?);
-    let valkey_url = match std::env::var("OU_TEST_VALKEY_URL") {
-        Ok(url) if !url.trim().is_empty() => url,
-        _ => return Ok(()),
-    };
-    let valkey = Arc::new(ValkeyCacheBackend::connect(&valkey_url).await?);
 
     let project = seed_project(&pool, true).await?;
     let not_allowed = seed_project(&pool, false).await?;
@@ -117,17 +128,14 @@ async fn the_replay_budgets_are_posted_from_the_ingest_counters() -> TestResult 
         ),
     ];
     for (key, bytes) in &keys {
-        let () = valkey
-            .client()
-            .set(key.as_str(), bytes.to_string(), None, None, false)
+        cache
+            .set(key, bytes.to_string(), std::time::Duration::from_secs(600))
             .await?;
     }
 
     let outcome = async {
-        let with_stores = deps(&pool)
-            .with_clickhouse(ch.clone())
-            .with_valkey(Arc::clone(&valkey));
-        let job = PublishSessionReplayBudgetMetrics::new(with_stores);
+        let stores = stores_on(&pool, Arc::clone(&cache)).with_clickhouse(ch.clone());
+        let job = PublishSessionReplayBudgetMetrics::new(stores);
         let ran = run_job(&job, PUBLISH_SESSION_REPLAY_BUDGET_METRICS, JobDeadline::none()).await??;
         assert_eq!(
             ran.summary,
@@ -180,9 +188,10 @@ async fn the_replay_budgets_are_posted_from_the_ingest_counters() -> TestResult 
             ]
         );
 
-        // Without Valkey the counts are unknown: nothing is posted, never 0.
-        let without_valkey = PublishSessionReplayBudgetMetrics::new(deps(&pool).with_clickhouse(ch.clone()));
-        let ran = run_job(&without_valkey, PUBLISH_SESSION_REPLAY_BUDGET_METRICS, JobDeadline::none()).await??;
+        // While Valkey does not answer the counts are unknown: nothing is posted, never 0.
+        let stores = stores_on(&pool, Arc::new(ValkeyAway)).with_clickhouse(ch.clone());
+        let unanswered = PublishSessionReplayBudgetMetrics::new(stores);
+        let ran = run_job(&unanswered, PUBLISH_SESSION_REPLAY_BUDGET_METRICS, JobDeadline::none()).await??;
         assert_eq!(
             ran.summary,
             format!("{PUBLISH_SESSION_REPLAY_BUDGET_METRICS}: counters-unavailable, 0 row(s) for 3 application(s).")
@@ -193,8 +202,9 @@ async fn the_replay_budgets_are_posted_from_the_ingest_counters() -> TestResult 
     .await;
 
     // The test's own counters, gone whatever it found.
-    let all: Vec<String> = keys.iter().map(|(key, _)| key.clone()).collect();
-    let _: i64 = valkey.client().del(all).await?;
+    for (key, _) in &keys {
+        cache.delete(key).await?;
+    }
     outcome
 }
 
@@ -222,12 +232,12 @@ async fn replay_budget_metrics_handles_lock_lost_deadline_mismatch_and_store_err
 
     // Unreachable PG falls back to default retention and stops with page-fetch-failed.
     assert_eq!(monitor_metric_retention_days(&bad_pool).await, 30);
-    let bad_pg_deps = deps(&bad_pool).with_valkey(Arc::clone(&valkey));
+    let bad_pg_deps = stores_on(&bad_pool, valkey.clone());
     let failed_pg = publish_all(&bad_pg_deps, &bad_ch, 1024.0, now, &|| true).await;
     assert_eq!(failed_pg.stop_reason, "page-fetch-failed");
 
     // Lock-lost and deadline stop reasons.
-    let stores = deps(&pool).with_valkey(Arc::clone(&valkey));
+    let stores = stores_on(&pool, valkey.clone());
     let lock_lost = publish_all(&stores, &bad_ch, 1024.0, now, &|| false).await;
     assert_eq!(lock_lost.stop_reason, "lock-lost");
     let past_deadline =
@@ -276,7 +286,7 @@ async fn replay_budget_metrics_handles_lock_lost_deadline_mismatch_and_store_err
     }
     let _: i64 = valkey.client().del(&daily_key).await?;
 
-    // WRONGTYPE key at `daily_key` causes `pipeline.get` to return Err -> `counters-unavailable`.
+    // WRONGTYPE key at `daily_key` causes `get` to return Err -> `counters-unavailable`.
     let _: i64 = valkey
         .client()
         .custom(
