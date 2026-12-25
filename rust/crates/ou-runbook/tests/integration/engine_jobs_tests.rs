@@ -125,7 +125,6 @@ impl Jobs {
         is_global_runner: bool,
         origins: &[RunnerJobOrigin],
         step_types: &[RunbookStepType],
-        cluster_identifier: Option<&str>,
     ) -> Option<Uuid> {
         self.engine
             .claim_next_runner_job(
@@ -134,7 +133,6 @@ impl Jobs {
                 false,
                 origins,
                 step_types,
-                cluster_identifier,
                 self.now,
             )
             .map(|(job, _)| job.job_id)
@@ -160,21 +158,12 @@ async fn a_runner_is_handed_its_own_jobs_oldest_first() -> TestResult {
 
     // Not a type it asked for: nothing.
     let javascript_only = [RunbookStepType::JavaScript];
-    assert_eq!(
-        j.claim(runner, false, RUNBOOK_ONLY, &javascript_only, None),
-        None
-    );
+    assert_eq!(j.claim(runner, false, RUNBOOK_ONLY, &javascript_only), None);
     let bash = [RunbookStepType::Bash];
-    assert_eq!(
-        j.claim(runner, false, RUNBOOK_ONLY, &bash, None),
-        Some(older)
-    );
-    assert_eq!(
-        j.claim(runner, false, RUNBOOK_ONLY, &bash, None),
-        Some(newer)
-    );
+    assert_eq!(j.claim(runner, false, RUNBOOK_ONLY, &bash), Some(older));
+    assert_eq!(j.claim(runner, false, RUNBOOK_ONLY, &bash), Some(newer));
     // What it holds is not handed again, and another Runner's is not its.
-    assert_eq!(j.claim(runner, false, RUNBOOK_ONLY, &bash, None), None);
+    assert_eq!(j.claim(runner, false, RUNBOOK_ONLY, &bash), None);
     Ok(())
 }
 
@@ -198,30 +187,8 @@ async fn a_global_runner_is_handed_only_what_global_runners_run() -> TestResult 
 
     let origins = [RunnerJobOrigin::Runbook, RunnerJobOrigin::AiRemediation];
     let types = [RunbookStepType::JavaScript, RunbookStepType::Bash];
-    assert_eq!(
-        j.claim(global_runner, true, &origins, &types, None),
-        Some(global)
-    );
-    assert_eq!(j.claim(global_runner, true, &origins, &types, None), None);
-    Ok(())
-}
-
-#[tokio::test]
-async fn a_kubectl_command_goes_only_to_a_runner_of_its_cluster() -> TestResult {
-    let j = jobs();
-    let runner = Uuid::new_v4();
-    let job = j.ai_command(RunbookStepType::Kubectl, Some(runner), None, j.now)?;
-    let origins = [RunnerJobOrigin::AiRemediation];
-    let types = [RunbookStepType::Kubectl];
-    assert_eq!(
-        j.claim(runner, false, &origins, &types, Some("staging")),
-        None
-    );
-    assert_eq!(j.claim(runner, false, &origins, &types, None), None);
-    assert_eq!(
-        j.claim(runner, false, &origins, &types, Some("prod")),
-        Some(job)
-    );
+    assert_eq!(j.claim(global_runner, true, &origins, &types), Some(global));
+    assert_eq!(j.claim(global_runner, true, &origins, &types), None);
     Ok(())
 }
 
@@ -277,7 +244,6 @@ async fn a_job_is_handed_only_the_secrets_its_project_has() -> TestResult {
             false,
             RUNBOOK_ONLY,
             &[RunbookStepType::Bash],
-            None,
             j.now,
         )
         .ok_or("no job handed")?;
@@ -310,7 +276,7 @@ async fn an_agent_whose_run_was_cancelled_is_refused_and_its_result_ignored() ->
         .park(step(RunbookStepType::Bash, Some(runner)), j.now)
         .await?;
     let bash = [RunbookStepType::Bash];
-    assert_eq!(j.claim(runner, false, RUNBOOK_ONLY, &bash, None), Some(job));
+    assert_eq!(j.claim(runner, false, RUNBOOK_ONLY, &bash), Some(job));
     assert_eq!(j.engine.heartbeat_job(job, runner, j.now)?, None);
     let execution_id = j
         .engine
@@ -352,7 +318,7 @@ async fn an_agent_cannot_report_for_another_agents_job() -> TestResult {
         .park(step(RunbookStepType::Bash, Some(runner)), j.now)
         .await?;
     assert_eq!(
-        j.claim(runner, false, RUNBOOK_ONLY, &[RunbookStepType::Bash], None),
+        j.claim(runner, false, RUNBOOK_ONLY, &[RunbookStepType::Bash]),
         Some(job)
     );
     let forged = RunnerJobResult {
@@ -394,7 +360,7 @@ async fn an_ai_command_queued_before_ai_was_turned_off_is_failed_at_claim() -> T
 
     let origins = [RunnerJobOrigin::AiRemediation];
     assert_eq!(
-        j.claim(runner, false, &origins, &[RunbookStepType::Bash], None),
+        j.claim(runner, false, &origins, &[RunbookStepType::Bash]),
         None
     );
     assert_eq!(
@@ -426,7 +392,7 @@ async fn an_agent_holding_an_ai_command_when_ai_is_turned_off_is_told_to_stop() 
     let job = j.ai_command(RunbookStepType::Bash, Some(runner), None, j.now)?;
     let origins = [RunnerJobOrigin::AiRemediation];
     assert_eq!(
-        j.claim(runner, false, &origins, &[RunbookStepType::Bash], None),
+        j.claim(runner, false, &origins, &[RunbookStepType::Bash]),
         Some(job)
     );
     assert_eq!(j.engine.heartbeat_job(job, runner, j.now)?, None);
@@ -475,13 +441,7 @@ async fn only_the_agent_that_claimed_a_job_may_report_on_it() -> TestResult {
             .await?
     );
     assert_eq!(
-        j.claim(
-            claimer,
-            true,
-            RUNBOOK_ONLY,
-            &[RunbookStepType::JavaScript],
-            None
-        ),
+        j.claim(claimer, true, RUNBOOK_ONLY, &[RunbookStepType::JavaScript]),
         Some(step_job)
     );
 
