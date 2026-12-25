@@ -491,6 +491,10 @@ jobs:
       - name: Show what listens on ports 80, 443 and 8443
         run: sudo -n ss -ltnp '( sport = :80 or sport = :443 or sport = :8443 )' || true
 
+      # The app's image is built here, and the last link of its program needs
+      # more memory than the runner has (.github/actions/add-swap).
+      - uses: ./.github/actions/add-swap
+
       # Infra bring-up is the only step that legitimately flakes (image pulls,
       # slow service boot), so it is the only step that gets retried. The test
       # suite itself runs exactly once — retrying it would mask real provider
@@ -541,14 +545,15 @@ jobs:
       # and before the API starts, and the stack settles at 3 GiB (9 GiB with
       # them). Tests/Ops/DevFrontendWatchers.test.js and the harness self-test
       # hold the bring-up to it.
-      # timeout_minutes is 50 because a cold rust/Dockerfile.app release build
-      # on a 4-core runner takes ~35-45m; 30m killed attempt 1 mid-compile.
+      # timeout_minutes is 90 because a cold rust/Dockerfile.app release build
+      # on a 4-core runner took 51 to 55m on 2026-12-25, and an attempt that is
+      # stopped starts it again.
       - name: Start OneUptime services
         uses: nick-fields/retry@v3
         env:
           ONEUPTIME_DEV_WATCH_FRONTENDS: "false"
         with:
-          timeout_minutes: 50
+          timeout_minutes: 90
           max_attempts: 3
           retry_wait_seconds: 60
           command: npm run dev --services="app ingress" && npm run status-check

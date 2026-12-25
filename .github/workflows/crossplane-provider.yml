@@ -282,20 +282,25 @@ jobs:
       - name: Show what listens on ports 80, 443 and 8443
         run: sudo -n ss -ltnp '( sport = :80 or sport = :443 or sport = :8443 )' || true
 
+      # The app's image is built here, and the last link of its program needs
+      # more memory than the runner has (.github/actions/add-swap).
+      - uses: ./.github/actions/add-swap
+
       # Only the bring-up is retried; the test runs once. `app` and `ingress`
       # are the services the API needs (terraform-provider-e2e.yml explains
       # the choice and the chaining). The App builds its frontends once and
       # watches none: its five watchers, building again at once beside the
       # API's first boot, took the stack past this runner's 16 GB, and the job
       # lost its runner here (terraform-provider-e2e.yml explains it too).
-      # timeout_minutes is 50 because a cold rust/Dockerfile.app release build
-      # on a 4-core runner takes ~35-45m; 30m killed attempt 1 mid-compile.
+      # timeout_minutes is 90 because a cold rust/Dockerfile.app release build
+      # on a 4-core runner took 51 to 55m on 2026-12-25, and an attempt that is
+      # stopped starts it again.
       - name: Start OneUptime services
         uses: nick-fields/retry@v3
         env:
           ONEUPTIME_DEV_WATCH_FRONTENDS: "false"
         with:
-          timeout_minutes: 50
+          timeout_minutes: 90
           max_attempts: 3
           retry_wait_seconds: 60
           command: npm run dev --services="app ingress" && npm run status-check
