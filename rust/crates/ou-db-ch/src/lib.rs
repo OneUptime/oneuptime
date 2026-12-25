@@ -47,6 +47,7 @@ pub use client::{
     RowDeletionStatements, TableCompatibilityReport, WalFlushReport, DEFAULT_IDLE_CONNECTION_TTL,
     DEFAULT_MAX_OPEN_CONNECTIONS,
 };
+pub use insert_refusals::{unreadable_value, UnreadableValue};
 pub use mutable_metric::{
     all_mutable_metric_names, insert_mutable_metric_points, is_mutable_metric_name,
     next_mutable_metric_version, replace_entity_mutable_metrics, MutableMetricPoint,
