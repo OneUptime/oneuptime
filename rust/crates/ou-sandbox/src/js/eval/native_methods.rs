@@ -663,7 +663,8 @@ impl Evaluator {
                     ));
                 };
                 if let JsValue::Object(props_cell) = props {
-                    for (k, desc) in props_cell.lock().enumerable_entries_cloned() {
+                    let entries = props_cell.lock().enumerable_entries_cloned();
+                    for (k, desc) in entries {
                         apply_property_descriptor(cell, k, desc)?;
                     }
                 }

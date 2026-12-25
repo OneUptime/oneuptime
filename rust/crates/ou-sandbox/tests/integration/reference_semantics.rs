@@ -110,3 +110,36 @@ async fn identity_and_aliasing_across_mutations_and_cycles() {
     assert_eq!(cyclic_return.script_error, None);
     assert!(!cyclic_return.has_return_value);
 }
+
+/// Reading the values of an object can lead back to it: it may hold itself, or an object that
+/// inherits from it.
+#[tokio::test]
+async fn a_built_in_reads_an_object_that_holds_itself() {
+    let cases = [
+        (
+            "const o = { n: 1 }; o.o = o; return new URLSearchParams(o).toString();",
+            json!("n=1&o=%5Bobject+Object%5D"),
+        ),
+        (
+            "const o = { n: 1 }; o.heir = Object.create(o); return new URLSearchParams(o).toString();",
+            json!("n=1&heir=%5Bobject+Object%5D"),
+        ),
+        (
+            "const o = { timeZone: 'UTC' }; o.o = o; return new Intl.DateTimeFormat('en-US', o).format(new Date(0));",
+            json!("1/1/1970"),
+        ),
+        (
+            "const o = {}; o.value = o; return Object.defineProperties({}, o).value === o;",
+            json!(true),
+        ),
+        (
+            "const o = {}; o.value = o; return Object.defineProperties(o, o) === o;",
+            json!(true),
+        ),
+    ];
+    for (code, expected) in cases {
+        let result = run(code).await;
+        assert_eq!(result.script_error, None, "{code}");
+        assert_eq!(result.return_value, expected, "{code}");
+    }
+}
