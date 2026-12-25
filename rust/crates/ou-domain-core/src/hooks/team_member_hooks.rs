@@ -146,15 +146,6 @@ pub(super) struct TeamMemberCreateCarry {
     pub(super) name: Option<String>,
 }
 
-pub(super) fn invitation_limit_refusal(error: AuthError) -> DbError {
-    match error {
-        AuthError::Thrown { error, .. } => invitation_limit_refusal(*error),
-        AuthError::TooManyRequests(message) => DbError::TooManyRequests(message),
-        AuthError::ServiceUnavailable(message) => DbError::ServiceUnavailable(message),
-        other => DbError::BadData(other.to_string()),
-    }
-}
-
 /// Where the emails hooks send link to: the server's own address.
 pub(crate) fn hook_home_url(env: &EnvSource) -> String {
     let protocol = env.http_protocol();

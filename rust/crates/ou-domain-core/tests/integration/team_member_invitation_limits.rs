@@ -136,8 +136,13 @@ async fn team_member_create_enforces_per_project_and_global_invitation_limits() 
         .err()
         .ok_or("expected per-project rate limit")?;
     match per_proj_err {
-        DbError::TooManyRequests(msg) => {
-            assert_eq!(msg, invitation_refusal("ada@example.com"));
+        // With the time after which it can be sent, which the API answers in `Retry-After`.
+        DbError::TooManyRequestsWithRetryAfter {
+            message,
+            retry_after_secs,
+        } => {
+            assert_eq!(message, invitation_refusal("ada@example.com"));
+            assert!((1..=3600).contains(&retry_after_secs), "{retry_after_secs}");
         }
         other => return Err(format!("expected TooManyRequests, got {other:?}").into()),
     }
@@ -187,7 +192,10 @@ async fn team_member_create_enforces_per_project_and_global_invitation_limits() 
     let refused = svc2
         .create_with(tm_table, invite(proj_a, teams_a[3], "orphan@example.com"))
         .await;
-    assert!(matches!(refused, Err(DbError::TooManyRequests(_))));
+    assert!(matches!(
+        refused,
+        Err(DbError::TooManyRequestsWithRetryAfter { .. })
+    ));
     let user_count: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "User" WHERE "email" = $1"#)
         .bind("orphan@example.com")
         .fetch_one(&pool)

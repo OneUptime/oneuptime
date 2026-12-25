@@ -26,7 +26,7 @@ use crate::account_mail::{AccountMailer, ExtendedAccountMail, ExtendedAccountMai
 use crate::invitation_email_window::{
     InvitationEmailWindow, InvitationEmailWindowClaim, DEFAULT_INVITATION_EMAIL_WINDOW_SECONDS,
 };
-use crate::message_limits::{InvitationPermit, MessageLimits};
+use crate::message_limits::{write_refusal, InvitationPermit, MessageLimits};
 use crate::passkeys::ChallengeStore;
 use crate::request_origin::{EmailReader, RequestOriginEmailVars};
 use crate::store::{IdentityStore, PrivateResourceKind};
@@ -176,17 +176,6 @@ const fn resource_kind(resource: PrivateUserResource) -> PrivateResourceKind {
     }
 }
 
-/// A refusal of the counts, or of the store, as the write answers it.
-fn refused(error: AuthError) -> DbError {
-    match error {
-        AuthError::Thrown { error, .. } => refused(*error),
-        AuthError::TooManyRequests(message) => DbError::TooManyRequests(message),
-        AuthError::ServiceUnavailable(message) => DbError::ServiceUnavailable(message),
-        AuthError::Internal(message) => DbError::Database(message),
-        other => DbError::BadData(other.to_string()),
-    }
-}
-
 /// `encodeURIComponent`: what a form's link carries its token in.
 fn encode_uri_component(text: &str) -> String {
     let mut encoded = String::with_capacity(text.len());
@@ -269,7 +258,7 @@ impl PrivateUserInvitations for IdentityPrivateUserInvitations {
                 if let Some(mut window) = window {
                     window.release(&*self.challenges).await;
                 }
-                Err(refused(error))
+                Err(write_refusal(error))
             }
         }
     }
