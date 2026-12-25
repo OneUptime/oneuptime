@@ -287,9 +287,30 @@ async fn live_pg_ch_valkey_telemetry_executor_covers_exceptions_recording_rules_
     )
     .await?;
     assert_eq!(
-        fetch_project_metric_retention_days(&pool, project_id).await,
+        fetch_project_metric_retention_days(&pool, project_id).await?,
         10
     );
+    // Without an exception of the project, as long as the installation allows. 0 is no limit.
+    for (setting, days) in [
+        (
+            r#"UPDATE "Project" SET "maxTelemetryRetentionInDays" = NULL"#,
+            15,
+        ),
+        (
+            r#"INSERT INTO "GlobalConfig" ("_id", "version", "maxTelemetryRetentionInDays")
+               VALUES ('00000000-0000-0000-0000-000000000000', 1, 7)
+               ON CONFLICT ("_id") DO UPDATE SET "maxTelemetryRetentionInDays" = 7"#,
+            7,
+        ),
+        (
+            r#"UPDATE "Project" SET "maxTelemetryRetentionInDays" = 0"#,
+            15,
+        ),
+    ] {
+        sqlx::query(setting).execute(&pool).await?;
+        let kept = fetch_project_metric_retention_days(&pool, project_id).await?;
+        assert_eq!(kept, days, "{setting}");
+    }
 
     // 1. Domain-crate-owned job & unexpected job return clean errors.
     let mut reg = crate::catalog::DomainExecutorRegistry::new(Arc::new(exec.clone()));

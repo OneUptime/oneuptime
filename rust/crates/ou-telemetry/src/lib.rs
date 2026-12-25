@@ -61,6 +61,7 @@ pub mod pipeline_config;
 pub mod pipelines;
 pub mod production;
 pub mod profile_frames;
+pub mod project_retention;
 pub mod replay_footage;
 pub mod retention_edition;
 pub mod scrub_built_in_patterns;
