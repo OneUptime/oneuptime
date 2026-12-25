@@ -61,7 +61,7 @@ use crate::telemetry::{
     ChangeEventInput, DSYM_UPLOAD_MAX_ATTEMPTS,
 };
 use crate::v8_json::json_parse_error;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use clap::{Args, Parser, Subcommand};
 use ou_config::EnvSource;
 use serde_json::{json, Map, Value};
@@ -224,7 +224,7 @@ pub struct CliRuntime {
     pub live_stderr: LiveStderr,
     /// Where streaming output (such as `logs --follow`) is written as it arrives.
     pub live_stdout: LiveStdout,
-    /// Optional cancellation channel replacing Ctrl-C/SIGTERM in `logs --follow` tests.
+    /// What stands in for Ctrl-C and SIGTERM in a test of `logs --follow`, which ends at `true`.
     pub follow_stop: Option<tokio::sync::watch::Receiver<bool>>,
     /// Optional poll limit for `logs --follow` tests (`None` = run until Ctrl-C).
     pub follow_max_polls: Option<usize>,

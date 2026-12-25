@@ -73,15 +73,22 @@ impl Drop for TempHome {
     }
 }
 
-/// Runs the binary with only `HOME` set, `stdin` piped in, and its output captured. The
-/// coverage tools' `LLVM_PROFILE_FILE`, when set, is passed on so the run is still measured.
-fn run_with_stdin(home: &TempHome, stdin: &[u8], args: &[&str]) -> std::io::Result<Output> {
+/// The binary with only `HOME` set. The coverage tools' `LLVM_PROFILE_FILE`, when set, is
+/// passed on so the run is still measured.
+fn cli(home: &TempHome) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_oneuptime-cli"));
     command
-        .args(args)
         .env_clear()
         .envs(std::env::vars_os().filter(|(name, _)| name == "LLVM_PROFILE_FILE"))
-        .env("HOME", &home.0)
+        .env("HOME", &home.0);
+    command
+}
+
+/// Runs the binary with `stdin` piped in, and its output captured.
+fn run_with_stdin(home: &TempHome, stdin: &[u8], args: &[&str]) -> std::io::Result<Output> {
+    let mut command = cli(home);
+    command
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -184,4 +191,127 @@ fn oneuptime_cli_binary_measures_terminal_columns_on_a_pty(
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("oneuptime-cli"), "{text}");
     Ok(())
+}
+
+/// How Ctrl-C and SIGTERM end `logs --follow`.
+#[cfg(unix)]
+mod follow_of_logs {
+    use super::{cli, TempHome};
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::process::{Child, Command, Stdio};
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    /// Two lines as OneUptime answers with them, the newest first.
+    const ANSWER: &str = concat!(
+        r#"{"data":[{"time":"2026-12-12T12:04:55Z","timeUnixNano":"200","severityText":"ERROR","#,
+        r#""primaryEntityId":"svc-1","body":"second"},{"time":"2026-12-12T12:04:50Z","#,
+        r#""timeUnixNano":"100","severityText":"INFO","primaryEntityId":"svc-1","body":"first"}]}"#
+    );
+
+    /// The same lines as the CLI prints them.
+    const PRINTED: &str = "2026-12-12T12:04:50Z [INFO] [svc-1] first\n\
+                           2026-12-12T12:04:55Z [ERROR] [svc-1] second\n";
+
+    /// A OneUptime that answers the first `answered` searches for logs and none after them. It
+    /// tells of each search that has come.
+    fn oneuptime_answering(answered: usize) -> std::io::Result<(String, mpsc::Receiver<()>)> {
+        let server = TcpListener::bind("127.0.0.1:0")?;
+        let url = format!("http://{}", server.local_addr()?);
+        let (tell, searched) = mpsc::channel();
+        std::thread::spawn(move || -> std::io::Result<()> {
+            let mut unanswered = Vec::new();
+            for nth in 0.. {
+                let (mut connection, _) = server.accept()?;
+                read_request(&connection)?;
+                if nth < answered {
+                    let length = ANSWER.len();
+                    write!(
+                        connection,
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\
+                         content-length: {length}\r\nconnection: close\r\n\r\n{ANSWER}"
+                    )?;
+                } else {
+                    unanswered.push(connection);
+                }
+                if tell.send(()).is_err() {
+                    break;
+                }
+            }
+            Ok(())
+        });
+        Ok((url, searched))
+    }
+
+    /// Reads a request to its end.
+    fn read_request(connection: &TcpStream) -> std::io::Result<()> {
+        let mut reader = BufReader::new(connection);
+        let mut length = 0;
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line)?;
+            let line = line.trim_end().to_ascii_lowercase();
+            if line.is_empty() {
+                return reader.read_exact(&mut vec![0; length]);
+            }
+            if let Some(value) = line.strip_prefix("content-length: ") {
+                length = value.parse().unwrap_or(0);
+            }
+        }
+    }
+
+    /// A follow that runs, and ends with its test at the latest.
+    struct Follow(Child);
+
+    impl Drop for Follow {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    #[test]
+    fn ends_at_ctrl_c_and_sigterm_whatever_it_waits_for() -> Result<(), Box<dyn std::error::Error>>
+    {
+        for signal in ["-INT", "-TERM"] {
+            // How many of its searches are answered, the seconds between two, and how many have
+            // come when it is told to end. It waits then for its first answer, for its second
+            // one, or for the time of its next search.
+            for (answered, interval, searches) in [(0, "0.1", 1), (1, "0.1", 2), (1, "3600", 1)] {
+                let case = format!("{signal}-{answered}-{interval}");
+                let home = TempHome::new(&format!("follow{case}"))?;
+                let (url, searched) = oneuptime_answering(answered)?;
+                let mut follow = Follow(
+                    cli(&home)
+                        .args(["logs", "--follow", "--interval", interval, "-o", "table"])
+                        .args(["--url", &url, "--api-key", "key"])
+                        .stdout(Stdio::piped())
+                        .spawn()?,
+                );
+                let mut output = BufReader::new(follow.0.stdout.take().ok_or("no output")?);
+                for _ in 0..searches {
+                    searched.recv_timeout(Duration::from_secs(20))?;
+                }
+                let mut printed = String::new();
+                for _ in 0..answered * PRINTED.lines().count() {
+                    output.read_line(&mut printed)?;
+                }
+
+                let told = Command::new("kill")
+                    .args([signal, &follow.0.id().to_string()])
+                    .status()?;
+                assert!(told.success(), "{case}");
+                let limit = Instant::now() + Duration::from_secs(10);
+                while follow.0.try_wait()?.is_none() && Instant::now() < limit {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                let ended = follow.0.try_wait()?.and_then(|status| status.code());
+                assert_eq!(ended, Some(0), "{case}");
+                output.read_to_string(&mut printed)?;
+                assert_eq!(printed, PRINTED.repeat(answered), "{case}");
+            }
+        }
+        Ok(())
+    }
 }
