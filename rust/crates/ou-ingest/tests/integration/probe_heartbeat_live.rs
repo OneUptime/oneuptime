@@ -12,7 +12,7 @@ use axum::Router;
 use chrono::{Duration as ChronoDuration, Utc};
 use fred::interfaces::{KeysInterface, LuaInterface};
 use http_body_util::BodyExt;
-use ou_cache::{CacheBackend, ValkeyCacheBackend};
+use ou_cache::{ServerCache, ValkeyCacheBackend};
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_ingest::probe_heartbeat::{
@@ -150,7 +150,7 @@ async fn alive_persists_diagnostics_problems_interfaces_fleet_logs_and_control_p
         return Ok(());
     };
     let valkey_client = vk.client().clone();
-    let valkey_backend: Arc<dyn CacheBackend> = Arc::new(vk);
+    let valkey_backend: Arc<dyn ServerCache> = Arc::new(vk);
     let service = PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig {
@@ -165,7 +165,7 @@ async fn alive_persists_diagnostics_problems_interfaces_fleet_logs_and_control_p
     let heartbeat_stores = ProbeHeartbeatStores::production(
         pool.clone(),
         key_secrets.clone(),
-        Arc::clone(&valkey_backend),
+        valkey_backend.clone(),
         Some(valkey_client.clone()),
         pending_hints.clone(),
     );
@@ -584,9 +584,9 @@ async fn handoff_14055_wires_monitor_secrets_step_gate_auth_cache_and_scheduling
             ..PgServiceConfig::default()
         },
     );
-    let cache: Arc<dyn CacheBackend> = Arc::new(ou_cache::LocalCacheBackend::new(1024));
-    let store = PgProbeStore::new(pool.clone(), Arc::new(service), test_secret(), None)
-        .with_cache(Arc::clone(&cache));
+    let cache = Arc::new(ou_cache::LocalCacheBackend::new(1024));
+    let store =
+        PgProbeStore::new(pool.clone(), Arc::new(service), test_secret(), None).with_cache(cache);
     let auth_cache = store.auth_cache().cloned();
     let scheduling_metrics = ProbeSchedulingMetrics::new("test-replica-14055");
 
@@ -799,7 +799,7 @@ async fn issue_15823_empty_poll_never_clears_work_marked_pending_during_poll() -
         return Ok(());
     };
     let valkey_client = valkey_backend.client().clone();
-    let cache: Arc<dyn CacheBackend> = Arc::new(valkey_backend);
+    let cache: Arc<dyn ServerCache> = Arc::new(valkey_backend);
 
     let project_id = insert_project(&pool).await?;
     let probe_key = format!("key-race-{}", Uuid::new_v4());
@@ -816,12 +816,12 @@ async fn issue_15823_empty_poll_never_clears_work_marked_pending_during_poll() -
     let store = PgProbeStore::new(pool.clone(), Arc::new(service), test_secret(), None)
         .with_cache(Arc::clone(&cache));
     let work_store = PgProbeWorkStore::new(pool.clone(), secrets.clone());
-    let hints = ProbePendingWorkHints::new(Some(Arc::clone(&cache)));
+    let hints = ProbePendingWorkHints::new(Some(cache.clone()));
 
     let heartbeat_stores = ProbeHeartbeatStores::production(
         pool.clone(),
         secrets,
-        Arc::clone(&cache),
+        cache.clone(),
         Some(valkey_client.clone()),
         Some(hints.clone()),
     );

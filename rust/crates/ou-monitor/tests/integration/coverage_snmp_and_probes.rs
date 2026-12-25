@@ -571,7 +571,7 @@ async fn snmp_rates_tables_transceivers_step_gate_secrets_and_extras() -> TestRe
 
     // --- probe_extras: ProbeAuthCache, ProbePendingWorkHints, ProbeAliveResponse, ProbeSchedulingMetrics ---
     let shared_cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(1024));
-    let auth_cache = ProbeAuthCache::new(Some(Arc::clone(&shared_cache)));
+    let auth_cache = ProbeAuthCache::new(Arc::new(LocalCacheBackend::new(1024)));
     let _ = format!("{auth_cache:?}");
     let stored_probe = StoredProbe {
         id: Uuid::new_v4().to_string(),
@@ -590,21 +590,9 @@ async fn snmp_rates_tables_transceivers_step_gate_secrets_and_extras() -> TestRe
         .get_verified(&stored_probe.id, "wrong-key")
         .await
         .is_none());
-    auth_cache.clear_local();
-    // Shared cache L2 hit repopulates L1
-    assert!(auth_cache
-        .get_verified(&stored_probe.id, "probe-key-1")
-        .await
-        .is_some());
     // Revoke writes sentinel and blocks subsequent put_verified
     auth_cache.revoke(&stored_probe.id).await;
     auth_cache.put_verified(&stored_probe, "probe-key-1").await;
-    assert!(auth_cache
-        .get_verified(&stored_probe.id, "probe-key-1")
-        .await
-        .is_none());
-    auth_cache.clear_local();
-    // L2 revoked sentinel returns None
     assert!(auth_cache
         .get_verified(&stored_probe.id, "probe-key-1")
         .await

@@ -406,7 +406,7 @@ async fn per_series_wildcards_agreement_extras_redaction_and_sub_confirmation() 
     }
 
     // --- probe_extras: Default, ProbeUpdateEffects, ensure_publishing ---
-    let auth_c = ProbeAuthCache::default();
+    let auth_c = ProbeAuthCache::new(Arc::new(LocalCacheBackend::new(16)));
     let _ = format!("{auth_c:?}");
     let effects = ProbeUpdateEffects::new(auth_c);
     effects
@@ -1117,7 +1117,7 @@ async fn live_pg_ch_network_walk_traps_telemetry_and_probe_store_extras() -> Tes
     // --- 5. PgProbeStore extras + ProbeBehindExecutor + syslog_device_matcher + relay syslog + IPv6 flows ---
     let probe_store = PgProbeStore::new(pool.clone(), service, "covm6-secret", None)
         .with_cache(local_cache.clone())
-        .with_auth_cache(ProbeAuthCache::new(Some(local_cache.clone())))
+        .with_auth_cache(ProbeAuthCache::new(local_cache.clone()))
         .with_pending_work_hints(ProbePendingWorkHints::new(Some(local_cache.clone())));
     assert!(probe_store.has_probe_with_id(&probe_id.to_string()).await?);
     assert!(!probe_store.has_probe_with_id("not-a-uuid").await?);
@@ -1582,7 +1582,7 @@ async fn live_pg_ch_network_walk_traps_telemetry_and_probe_store_extras() -> Tes
     for co in ["Swap Usage (in %)", "Disk Usage (in %)"] {
         assert!(metric_name_for_filter(&obj(json!({ "checkOn": co }))).is_some());
     }
-    let effects = ProbeUpdateEffects::new(ProbeAuthCache::default());
+    let effects = ProbeUpdateEffects::new(ProbeAuthCache::new(local_cache.clone()));
     effects.on_delete_success(&probe_id.to_string()).await;
 
     // metric_formula unexpected char & grouped output

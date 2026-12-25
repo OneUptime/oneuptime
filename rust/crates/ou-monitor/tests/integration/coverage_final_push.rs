@@ -961,8 +961,7 @@ async fn pure_and_async_tails_active_hours_grouping_coverage_snmp_history_secret
     )
     .await;
 
-    let shared_cache: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(256));
-    let p_auth = ProbeAuthCache::new(Some(Arc::clone(&shared_cache)));
+    let p_auth = ProbeAuthCache::new(Arc::new(LocalCacheBackend::new(256)));
     let probe_id_str = Uuid::new_v4().to_string();
     let stored_probe = StoredProbe {
         id: probe_id_str.clone(),
@@ -973,10 +972,8 @@ async fn pure_and_async_tails_active_hours_grouping_coverage_snmp_history_secret
         last_alive: Some(now),
     };
     p_auth.revoke(&probe_id_str).await;
-    p_auth.clear_local();
-    // put_verified sees revoked sentinel in shared cache and refuses to cache
+    // What was found before the note is not kept after it.
     p_auth.put_verified(&stored_probe, "k1").await;
-    p_auth.clear_local();
     assert!(p_auth.get_verified(&probe_id_str, "k1").await.is_none());
 
     // monitor_metrics: Server full + empty + SNMP unnamed OID + isOnline false
@@ -1519,7 +1516,7 @@ async fn live_pg_ch_evaluator_incoming_jobs_email_sweep_traps_syslog_and_probe_s
         .await;
 
     // --- 2. PgProbeStore auth cache hit + claim_monitor_tests + ProbeSchedulingMetrics::ensure_publishing ---
-    let auth_cache = ProbeAuthCache::new(Some(Arc::clone(&local_cache)));
+    let auth_cache = ProbeAuthCache::new(local_backend.clone());
     let probe_store = PgProbeStore::new(pool.clone(), Arc::clone(&pg_service), "fin-enc", None)
         .with_auth_cache(auth_cache);
     let authed1 = probe_store
