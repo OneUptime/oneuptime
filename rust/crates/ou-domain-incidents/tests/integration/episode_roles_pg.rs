@@ -537,6 +537,60 @@ async fn only_the_hook_says_what_an_update_changes_never_the_request() -> TestRe
     Ok(())
 }
 
+/// New Episode in the Dashboard sends whom it picked along with the episode, and then gives the
+/// roles itself: to whoever was picked, and a primary role nobody was picked for to the person at
+/// the form. The create gives none, or the role for one person had two.
+#[tokio::test]
+async fn a_new_episode_has_the_commander_its_form_names_and_no_other() -> TestResult {
+    let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    seed(&pool).await?;
+    execute(
+        &pool,
+        &format!(r#"UPDATE "IncidentRole" SET "isPrimaryRole" = TRUE WHERE _id = '{COMMANDER}'"#),
+    )
+    .await?;
+    let service = service(&pool, &Arc::new(Recorder::default()))?;
+    let roles_of = async |episode: &str| -> TestResult<Vec<(String, String)>> {
+        Ok(sqlx::query_as(
+            r#"SELECT "userId"::text, "incidentRoleId"::text FROM "IncidentEpisodeRoleMember"
+               WHERE "incidentEpisodeId" = $1::uuid AND "deletedAt" IS NULL"#,
+        )
+        .bind(episode)
+        .fetch_all(&pool)
+        .await?)
+    };
+    // Bo is at the form, and picks Ada, then nobody.
+    for (commander, picked) in [
+        (ADA, json!([{"roleId": COMMANDER, "userIds": [ADA]}])),
+        (BO, json!([])),
+    ] {
+        let mut form = ou_db_pg::CreateBy::new(
+            obj(json!({"projectId": PROJECT, "title": "Checkout is down"})),
+            bo(),
+        );
+        form.misc_data_props = obj(json!({ "episodeRoles": picked }));
+        let created = service.create_with(table("IncidentEpisode")?, form).await?;
+        let episode = created.record.get("_id").and_then(Value::as_str);
+        let episode = episode.ok_or("no id")?;
+        assert!(roles_of(episode).await?.is_empty());
+        service
+            .create(
+                table("IncidentEpisodeRoleMember")?,
+                obj(json!({"projectId": PROJECT, "incidentEpisodeId": episode, "incidentRoleId": COMMANDER, "userId": commander})),
+                &bo(),
+                Vec::new(),
+            )
+            .await?;
+        assert_eq!(
+            roles_of(episode).await?,
+            [(commander.to_string(), COMMANDER.to_string())]
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn a_grouping_rule_s_roles_reach_the_episode_it_opens_and_its_incident() -> TestResult {
     on_a_deep_stack(a_grouping_rule_s_roles_reaching_its_episode)
