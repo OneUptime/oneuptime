@@ -325,6 +325,15 @@ fn a_call_whose_finish_reason_is_texts_in_texts_without_end_is_stored() -> TestR
     Ok(())
 }
 
+/// A model gives one for each answer it was asked for.
+#[test]
+fn a_call_has_a_limited_number_of_finish_reasons() {
+    let reasons: Vec<String> = (0..300_000).map(|n| format!("reason-{n}")).collect();
+    let attributes = json!({ "gen_ai.response.finish_reasons": reasons.join(",") });
+    let read = read_call_content(Some(&attributes), &[]).finish_reasons;
+    assert_eq!(read, reasons[..128]);
+}
+
 #[test]
 fn what_a_call_did_is_decided_by_its_operation_first() -> TestResult {
     let node: NodeResults = serde_json::from_str(NODE)?;
