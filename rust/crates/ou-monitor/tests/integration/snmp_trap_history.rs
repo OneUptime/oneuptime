@@ -59,13 +59,18 @@ impl Network {
 
     /// The log of a trap from `address`, as a server files it that was started just now.
     async fn log_of_a_trap_from(&self, address: &str) -> Result<Value, TestError> {
+        self.log_of(address, json!({ "snmpVersion": "2c" })).await
+    }
+
+    /// The log of `trap`, one that says what it says and comes from `address`.
+    async fn log_of(&self, address: &str, mut trap: Value) -> Result<Value, TestError> {
         let (pool, clickhouse) = (&self.project.pool, &self.project.clickhouse);
         let history = history_in(pool, clickhouse);
         let received_at = self.project.now - ChronoDuration::seconds(90);
-        let trap = json!({
-            "sourceIpAddress": address, "trapOid": BATTERY_LOW, "snmpVersion": "2c",
-            "receivedAt": received_at.to_rfc3339(), "varbinds": [],
-        });
+        trap["sourceIpAddress"] = json!(address);
+        trap["trapOid"] = json!(BATTERY_LOW);
+        trap["receivedAt"] = json!(received_at.to_rfc3339());
+        trap["varbinds"] = json!([]);
         let senders = lookup_device_tiers_by_probe_and_source(pool, self.probe, address).await?;
         let filed = file_snmp_trap(pool, Some(&history), self.probe, &senders, &trap).await?;
         assert_eq!(filed.log_rows_written, 1);
@@ -204,5 +209,32 @@ async fn a_traps_log_is_kept_as_long_as_the_project_keeps_its_logs() -> TestResu
         let log = network.log_of_a_trap_from("10.81.0.1").await?;
         assert_eq!(log["days"], json!(days), "{setting}");
     }
+    Ok(())
+}
+
+/// The event of a switch that is not added yet offers to add it, at the site whose login it uses.
+#[tokio::test]
+async fn the_trap_of_a_switch_to_be_added_names_the_site_whose_login_signed_it() -> TestResult {
+    let Some(network) = Network::open().await? else {
+        return Ok(());
+    };
+    let project = network.project.seeded.project_id;
+    let site: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "NetworkSite" ("version", "projectId", "probeId", "name", "slug")
+           VALUES (1, $1, $2, 'Berlin', 'berlin') RETURNING "_id""#,
+    )
+    .bind(project)
+    .bind(network.probe)
+    .fetch_one(&network.project.pool)
+    .await?;
+    let trap = json!({
+        "snmpVersion": "3", "securityLevel": "authPriv", "securityName": "berlin-traps",
+        "signedBy": { "projectIds": [project], "siteIds": [site] },
+    });
+    let log = network.log_of("10.82.0.1", trap).await?;
+    assert_eq!(log["attributes"]["snmpTrap.unmatched"], "true");
+    assert_eq!(log["attributes"]["networkSite.id"], json!(site));
+    let keys: Vec<String> = serde_json::from_value(log["attributeKeys"].clone())?;
+    assert!(keys.contains(&"networkSite.id".to_string()), "{keys:?}");
     Ok(())
 }
