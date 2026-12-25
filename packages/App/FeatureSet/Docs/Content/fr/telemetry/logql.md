@@ -122,6 +122,8 @@ Chaque requête est bornée, pour qu'un tableau de bord de nombreux panneaux ne 
 | Journaux que lit une requête de journaux, quand des filtres après ses analyseurs en écartent | 20 000 |
 | Journaux que lit elle-même une requête de métriques, quand ClickHouse ne peut pas les compter | 100 000 |
 | Séries que renvoie une requête de métriques | 500 |
+| Labels ou valeurs qu'une liste peut contenir | 10 000 |
+| Journaux dont est tirée une liste de labels, de valeurs ou de séries, les plus récents d'abord | 10 000 000 ou 2 Go |
 | Points dans une série d'une requête de plage | 11 000 |
 | Journaux que renvoie une lecture | 64 Mo |
 | Durée maximale d'une lecture | 30 secondes |

@@ -145,6 +145,8 @@ Toda consulta tem limites, para que um painel com muitos gráficos não sobrecar
 | Pontos em uma série de uma consulta de intervalo | 11.000 |
 | Amostras que uma consulta pode ler e manter | 5.000.000 |
 | Pontos de métrica que um seletor pode ler | 1.000.000 |
+| Métricas, rótulos ou valores que uma lista pode conter | 10.000 |
+| Pontos de métrica com que se monta uma lista de rótulos ou valores, os mais recentes primeiro | 10.000.000 ou 2 GB |
 | Tempo que uma leitura pode levar | 30 segundos |
 | Tempo que a avaliação pode levar | 30 segundos |
 | Quanto tempo para trás um seletor procura a amostra mais recente de uma série | 5 minutos |

@@ -122,6 +122,8 @@ Hver spørring er begrenset, slik at et dashbord med mange paneler ikke kan over
 | Logger en loggspørring leser når filtre etter parserne forkaster noen | 20 000 |
 | Logger en målingsspørring leser selv når ClickHouse ikke kan telle dem | 100 000 |
 | Serier en målingsspørring svarer med | 500 |
+| Etiketter eller verdier én liste kan ha | 10 000 |
+| Logger en liste over etiketter, verdier eller serier lages av, de nyeste først | 10 000 000 eller 2 GB |
 | Punkter i én serie i en intervallspørring | 11 000 |
 | Logger én lesing gir tilbake | 64 MB |
 | Tid en lesing kan ta | 30 sekunder |

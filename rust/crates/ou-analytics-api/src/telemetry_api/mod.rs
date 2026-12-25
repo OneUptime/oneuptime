@@ -6,6 +6,7 @@
 //! [`crate::network_traffic_api`], [`crate::session_replay`], [`crate::llm_conversations`],
 //! and [`crate::source_maps`].
 
+mod attribute_lists;
 mod attributes_facets;
 mod charts;
 mod logs;
@@ -13,6 +14,7 @@ mod metrics_exceptions_profiles;
 mod resource_facets;
 mod traces_llm;
 
+use attribute_lists::*;
 use attributes_facets::*;
 use charts::*;
 use logs::*;

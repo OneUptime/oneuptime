@@ -1144,7 +1144,7 @@ pub(crate) async fn profile_types_of(
 
     let rows = st
         .client
-        .query_statement_json_values(&stmt, &QuerySettings::suggestion())
+        .query_statement_json_values(&stmt, &QuerySettings::interactive())
         .await?;
     let types: Vec<Value> = rows
         .iter()

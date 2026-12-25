@@ -122,6 +122,8 @@ Hver forespørgsel er begrænset, så et dashboard med mange paneler ikke kan ov
 | Logs, en logforespørgsel læser, når filtre efter dens parsere frasorterer nogle | 20.000 |
 | Logs, en metrikforespørgsel selv læser, når ClickHouse ikke kan tælle dem | 100.000 |
 | Serier, en metrikforespørgsel svarer med | 500 |
+| Labels eller værdier, én liste kan have | 10.000 |
+| Logs, en liste over labels, værdier eller serier laves af, de nyeste først | 10.000.000 eller 2 GB |
 | Punkter i én serie i en intervalforespørgsel | 11.000 |
 | Logs, én læsning giver tilbage | 64 MB |
 | Tid, en læsning må tage | 30 sekunder |

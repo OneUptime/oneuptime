@@ -145,6 +145,8 @@ Cada consulta está acotada, para que un panel con muchos gráficos no pueda sob
 | Puntos en una serie de una consulta de rango | 11 000 |
 | Muestras que una consulta puede leer y mantener en memoria | 5 000 000 |
 | Puntos de métrica que puede leer un selector | 1 000 000 |
+| Métricas, etiquetas o valores que puede contener una lista | 10 000 |
+| Puntos de métrica con los que se forma una lista de etiquetas o valores, primero los más recientes | 10 000 000 o 2 GB |
 | Tiempo que puede durar una lectura | 30 segundos |
 | Tiempo que puede durar la evaluación | 30 segundos |
 | Hasta dónde mira hacia atrás un selector para encontrar la última muestra de una serie | 5 minutos |

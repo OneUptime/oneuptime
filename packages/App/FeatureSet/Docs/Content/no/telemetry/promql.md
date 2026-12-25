@@ -145,6 +145,8 @@ Hver spørring er avgrenset, slik at et dashbord med mange paneler ikke kan over
 | Punkter i én serie i en intervallspørring | 11 000 |
 | Verdier én spørring kan lese og holde | 5 000 000 |
 | Målepunkter én selektor kan lese | 1 000 000 |
+| Målinger, etiketter eller verdier én liste kan ha | 10 000 |
+| Målepunkter en liste over etiketter eller verdier lages av, de nyeste først | 10 000 000 eller 2 GB |
 | Tid en lesing kan ta | 30 sekunder |
 | Tid evalueringen kan ta | 30 sekunder |
 | Hvor langt tilbake en selektor ser etter den siste verdien i en serie | 5 minutter |

@@ -145,6 +145,8 @@ Ogni query ha dei limiti, così che una dashboard con molti pannelli non possa s
 | Punti in una serie di una query di intervallo | 11.000 |
 | Campioni che una query può leggere e tenere in memoria | 5.000.000 |
 | Punti di metrica che un selettore può leggere | 1.000.000 |
+| Metriche, etichette o valori che un elenco può contenere | 10.000 |
+| Punti di metrica da cui è ricavato un elenco di etichette o valori, a partire dai più recenti | 10.000.000 o 2 GB |
 | Tempo che può richiedere una lettura | 30 secondi |
 | Tempo che può richiedere la valutazione | 30 secondi |
 | Quanto indietro guarda un selettore per trovare l'ultimo campione di una serie | 5 minuti |

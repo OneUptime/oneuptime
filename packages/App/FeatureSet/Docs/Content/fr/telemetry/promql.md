@@ -145,6 +145,8 @@ Chaque requête est bornée, pour qu'un tableau de bord aux nombreux panneaux ne
 | Points dans une série d'une requête de plage | 11 000 |
 | Échantillons qu'une requête peut lire et garder en mémoire | 5 000 000 |
 | Points de métrique qu'un sélecteur peut lire | 1 000 000 |
+| Métriques, étiquettes ou valeurs qu'une liste peut contenir | 10 000 |
+| Points de métrique dont est tirée une liste d'étiquettes ou de valeurs, les plus récents d'abord | 10 000 000 ou 2 Go |
 | Durée maximale d'une lecture | 30 secondes |
 | Durée maximale de l'évaluation | 30 secondes |
 | Jusqu'où un sélecteur remonte pour trouver le dernier échantillon d'une série | 5 minutes |

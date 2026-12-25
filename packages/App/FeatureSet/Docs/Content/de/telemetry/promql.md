@@ -145,6 +145,8 @@ Jede Abfrage ist begrenzt, damit ein Dashboard mit vielen Panels OneUptime nicht
 | Punkte in einer Reihe einer Bereichsabfrage | 11.000 |
 | Samples, die eine Abfrage lesen und im Speicher halten darf | 5.000.000 |
 | Metrikpunkte, die ein Selektor lesen darf | 1.000.000 |
+| Metriken, Labels oder Werte, die eine Liste enthalten kann | 10.000 |
+| Metrikpunkte, aus denen eine Liste von Labels oder Werten entsteht, die neuesten zuerst | 10.000.000 oder 2 GB |
 | Zeit, die ein Lesevorgang dauern darf | 30 Sekunden |
 | Zeit, die die Auswertung dauern darf | 30 Sekunden |
 | Wie weit ein Selektor nach dem letzten Sample einer Reihe zurückschaut | 5 Minuten |

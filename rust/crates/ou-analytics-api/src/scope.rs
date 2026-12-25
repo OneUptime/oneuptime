@@ -24,7 +24,7 @@ use ou_schema_ir::{
 use ou_telemetry::decode_base64_like_node;
 use ou_wire::{ExceptionCode, HEADER_API_KEY};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Sentinel resource ID matching zero rows when a caller's readable ID set is empty
@@ -606,6 +606,19 @@ impl TelemetryServiceFilter {
             None => true,
             Some(allowed) => allowed.iter().any(|id| id.eq_ignore_ascii_case(&norm)),
         }
+    }
+
+    /// The filter as a part of the question that a kept answer belongs to: what was read for one
+    /// caller is served to no one who may read other resources.
+    pub(crate) fn cache_key(&self) -> Value {
+        let sorted = |ids: &Option<Vec<String>>| {
+            let ids = ids.as_ref()?;
+            Some(ids.iter().cloned().collect::<BTreeSet<String>>())
+        };
+        json!({
+            "serviceIds": sorted(&self.service_ids),
+            "excludedServiceIds": sorted(&self.excluded_service_ids),
+        })
     }
 }
 
