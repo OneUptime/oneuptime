@@ -748,13 +748,14 @@ pub async fn find_matching_reminder_rule(
         ),
     };
 
+    let is_on = ou_db_pg::reminder_rule_is_on_sql("r");
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT "_id", "reminderIntervalInMinutes", "stopRemindersOnState",
                   "criteria", {extra_cols}
-           FROM "{rule_table}"
+           FROM "{rule_table}" r
            WHERE "projectId" = $1
              AND "deletedAt" IS NULL
-             AND COALESCE("isEnabled", TRUE) = TRUE
+             AND {is_on}
            ORDER BY "order" ASC, "createdAt" ASC, "_id" ASC"#
     )))
     .bind(project_id)
