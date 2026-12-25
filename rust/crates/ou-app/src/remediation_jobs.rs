@@ -40,7 +40,7 @@ static QUEUED_JOBS: [JobSpec; 1] = [JobSpec {
 }];
 
 /// How long before the hourly evaluation's time is over it starts no further project.
-const START_RESERVE_MS: u64 = 2 * 60 * 1000;
+pub(crate) const START_RESERVE_MS: u64 = 2 * 60 * 1000;
 
 /// Registers the jobs over OneUptime AI's fixes, which read and write through `deps`, on a
 /// server with the products `products` has on and its dashboard at `dashboard_url`, asking in

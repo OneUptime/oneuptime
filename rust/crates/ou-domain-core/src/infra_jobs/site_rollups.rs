@@ -48,7 +48,7 @@ pub const SWEEP_TIMEOUT_MINUTES: i64 = 4;
 
 /// How much of its time limit a sweep spends before it stops between sites
 /// (`SOFT_BUDGET_SHARE`).
-const SOFT_BUDGET_SHARE_PERCENT: i64 = 80;
+pub const SOFT_BUDGET_SHARE_PERCENT: i64 = 80;
 
 /// Passes one rollup job makes over its project's due sites, at most.
 const MAX_PASSES_PER_JOB: usize = 5;
