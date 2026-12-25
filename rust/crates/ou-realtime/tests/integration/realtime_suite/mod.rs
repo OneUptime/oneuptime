@@ -1,3 +1,4 @@
+mod access_taken_away;
 mod branch_coverage;
 mod multi_replica_and_transport;
 mod node_parity_events;

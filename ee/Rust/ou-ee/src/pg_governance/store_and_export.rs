@@ -22,7 +22,7 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use futures::StreamExt;
 use ou_auth::session_length::{SessionLengthRule, SessionLengths};
 use ou_cache::redis_semaphore::{HeldLock, LockRequest, Semaphore};
-use ou_cache::{CacheBackend, ValkeyCacheBackend};
+use ou_cache::{ServerCache, ValkeyCacheBackend};
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::{project_people, PgService, PgServiceConfig, SqlxPgExecutor};
@@ -55,7 +55,7 @@ pub type PgTeamComplianceStatus = TeamComplianceStatusJson;
 pub struct PgGovernanceStore {
     pub(super) pool: PgPool,
     pub(super) clickhouse: ClickHouseClient,
-    cache: Option<Arc<dyn CacheBackend>>,
+    cache: Option<Arc<dyn ServerCache>>,
     pub(super) branding_cache: RwLock<SettingsCache<Arc<ShownBranding>>>,
     pub(super) branding_read: BackgroundRead,
     pub(super) help_cache: RwLock<SettingsCache<Option<serde_json::Value>>>,
@@ -529,7 +529,7 @@ impl PgGovernanceStore {
     pub fn new(
         pool: PgPool,
         clickhouse: ClickHouseClient,
-        cache: Option<Arc<dyn CacheBackend>>,
+        cache: Option<Arc<dyn ServerCache>>,
     ) -> Self {
         Self {
             pool,
@@ -1661,13 +1661,13 @@ impl PgGovernanceStore {
     }
 
     /// The server's cache: a Valkey, or its own process's.
-    pub fn cache(&self) -> Option<&dyn CacheBackend> {
+    pub fn cache(&self) -> Option<&dyn ServerCache> {
         self.cache.as_deref()
     }
 
     /// The instance's Valkey, when its cache is one.
     pub fn valkey(&self) -> Option<&ValkeyCacheBackend> {
-        self.cache().and_then(CacheBackend::as_valkey)
+        self.cache().and_then(|cache| cache.as_valkey())
     }
 
     /// The ClickHouse cluster OneUptime's tables are spread over

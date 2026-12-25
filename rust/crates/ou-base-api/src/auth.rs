@@ -25,8 +25,8 @@ use http::{HeaderMap, HeaderValue};
 #[cfg(any(test, feature = "testkit"))]
 use ou_crypto::{timing_safe_equal, verify_hs256_jwt};
 use ou_db_pg::{
-    validate_uuid, DbError, InteractionProps, PlanType, UserGlobalAccessPermission, UserPermission,
-    UserTenantAccessPermission,
+    validate_uuid, AccessChange, DbError, InteractionProps, PlanType, UserGlobalAccessPermission,
+    UserPermission, UserTenantAccessPermission,
 };
 use ou_wire::{
     is_valid_request_id, HEADER_API_KEY, HEADER_MULTI_TENANT, HEADER_REQUEST_ID, HEADER_TENANT_ID,
@@ -234,6 +234,10 @@ pub trait AuthResolver: Send + Sync {
     /// the new plan applies at once here. Other servers keep theirs until it runs out, within
     /// the minute. Nothing for a resolver that keeps no plan.
     async fn forget_current_plan(&self, _project_id: &str) {}
+    /// Forgets what this server keeps that `change` makes stale: called by another part of the
+    /// server that heard of the change too, before it asks again who may do what. Nothing for a
+    /// resolver that keeps nothing.
+    fn access_changed(&self, _change: &AccessChange) {}
     /// Checks whether the request satisfies `project_id`'s SSO requirement.
     async fn check_project_sso(
         &self,

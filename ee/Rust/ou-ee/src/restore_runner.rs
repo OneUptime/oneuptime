@@ -36,6 +36,7 @@ use crate::postgres_tools::{file_sha256, restore_dump};
 use crate::restore_preview::{issues_text, major_of, unacknowledged_warnings, BackupRow};
 use chrono::Utc;
 use futures::future::try_join_all;
+use ou_base_api::{announce_all_access_changed, PERMISSION_MARK_KEYS_START};
 use ou_cache::CacheBackend;
 use ou_config::DatastoreConfig;
 use ou_db_ch::schema::{apply_clickhouse_baseline, ClickHouseBaseline, ClusterTarget};
@@ -97,14 +98,17 @@ pub fn is_restore_cleared_cache_key(key: &str) -> bool {
         || key.starts_with("project-permissions-")
 }
 
-/// Deletes the permissions OneUptime keeps for every signed-in user, for up to a day, built
-/// from the data before the restore (`clearCachesAfterRestore`): they are rebuilt from the
-/// restored data on the next request. They are in Valkey, or in the server's own memory where
-/// there is none (#17587). Says how many went. OneUptime's keys have no `namespace`; a test's do.
+/// Deletes the permissions OneUptime keeps for every signed-in user, built from the data before
+/// the restore (`clearCachesAfterRestore`): they are rebuilt from the restored data on the next
+/// request. They are in Valkey, or in the server's own memory where there is none (#17587). The
+/// marks they count under go first, so that one a request is writing now does not count either.
+/// Says how many went. OneUptime's keys have no `namespace`; a test's do.
 pub async fn clear_cached_permissions(
     cache: &dyn CacheBackend,
     namespace: &str,
 ) -> Result<String, String> {
+    let marks = format!("{namespace}{PERMISSION_MARK_KEYS_START}");
+    delete_all(cache, cache.keys_starting_with(&marks).await.map_err(said)?).await?;
     let mut cached: Vec<String> = Vec::new();
     for kind in ["user-", "project-permissions-"] {
         let start = format!("{namespace}{kind}");
@@ -115,15 +119,20 @@ pub async fn clear_cached_permissions(
         }));
     }
     let cleared = cached.len();
-    for keys in cached.chunks(CLEARED_AT_ONCE) {
-        try_join_all(keys.iter().map(|key| cache.delete(key)))
-            .await
-            .map_err(said)?;
-    }
+    delete_all(cache, cached).await?;
     Ok(format!(
         "Cleared {cleared} cached permission{}.",
         if cleared == 1 { "" } else { "s" }
     ))
+}
+
+async fn delete_all(cache: &dyn CacheBackend, keys: Vec<String>) -> Result<(), String> {
+    for keys in keys.chunks(CLEARED_AT_ONCE) {
+        try_join_all(keys.iter().map(|key| cache.delete(key)))
+            .await
+            .map_err(said)?;
+    }
+    Ok(())
 }
 
 /// This installation's own backup settings, as they were just before the switch-over (#13068):
@@ -614,6 +623,11 @@ impl BackupRunner<'_> {
             });
             if let Some(cache) = self.store.cache() {
                 notes.push(clear_cached_permissions(cache, "").await?);
+                // Every server also keeps for a while who may do what, and shows live updates to
+                // who could see them before.
+                if let Err(error) = announce_all_access_changed(cache).await {
+                    tracing::warn!(%error, "The servers could not be told of the restored data; they ask again who may do what within a few minutes.");
+                }
             }
             notes.push(self.keep_backup_settings(own_setting, destination).await);
             restore.state.backup_settings_settled = true;

@@ -460,7 +460,7 @@ impl OneUptimeEnterprise {
 
     fn governance_store_for(&self, datastores: &Datastores) -> &Arc<PgGovernanceStore> {
         self.governance_store.get_or_init(|| {
-            let cache = Some(datastores.cache_backend());
+            let cache = Some(datastores.server_cache());
             Arc::new(PgGovernanceStore::new(
                 datastores.postgres.clone(),
                 datastores.clickhouse.clone(),

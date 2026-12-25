@@ -20,8 +20,9 @@ use backups::{
 };
 use chrono::{Duration as ChronoDuration, Utc};
 use fake_clickhouse::status;
+use ou_base_api::{ACCESS_CHANGES_CHANNEL, PERMISSION_MARK_KEYS_START};
 use ou_cache::testing::each_server_cache;
-use ou_cache::CacheBackend;
+use ou_cache::{CacheBackend, PubSubBackend};
 use ou_db_pg::password_file::follow_password_file;
 use ou_ee::backup_postgres::{suffixed_database_name, PostgresDatabases};
 use ou_ee::postgres_tools::{restore_dump, verify_dump, PostgresToolEnvironment};
@@ -112,6 +113,7 @@ async fn a_restore_puts_the_backups_data_in_place_and_a_backup_is_taken_first() 
     acme.cache
         .set(&signed_in, "{}".to_string(), kept_for)
         .await?;
+    let mut told = acme.cache.subscribe(ACCESS_CHANGES_CHANNEL).await?;
 
     let id = acme
         .queue(
@@ -191,6 +193,10 @@ async fn a_restore_puts_the_backups_data_in_place_and_a_backup_is_taken_first() 
         assert!(upgraded.contains(said), "{upgraded}");
     }
     assert_eq!(acme.cache.get(&signed_in).await?, None);
+    // Every server is told to ask again who may do what.
+    let told = tokio::time::timeout(Duration::from_secs(5), told.recv()).await?;
+    let told: Value = serde_json::from_str(&told.ok_or("nothing told")?)?;
+    assert_eq!(told["change"], json!({ "kind": "AllAccessChanged" }));
 
     let queue: Option<String> = sqlx::query_scalar("SELECT to_regclass('public.ou_jobs')::text")
         .fetch_one(&pool)
@@ -999,6 +1005,7 @@ async fn a_restore_whose_worker_stopped_is_undone_by_the_next_tick() -> TestResu
 }
 
 /// Wherever the server keeps them: in Valkey, or in its own memory where there is none (#17587).
+/// The marks they count under go with them, and are not counted.
 #[tokio::test]
 async fn the_cached_permissions_go_and_everything_else_in_the_cache_stays() -> TestResult {
     let kept_for = Duration::from_secs(60);
@@ -1009,19 +1016,22 @@ async fn the_cached_permissions_go_and_everything_else_in_the_cache_stays() -> T
             format!("{namespace}user-{user}"),
             format!("{namespace}project-permissions-{user}:{}", Uuid::new_v4()),
         ];
+        let marks = [("user", user), ("project", Uuid::new_v4())]
+            .map(|(of, id)| format!("{namespace}{PERMISSION_MARK_KEYS_START}{of}-{id}"));
         let kept = [
             format!("{namespace}user-{user}-sessions"),
             format!("{namespace}user-not-an-id"),
             format!("{namespace}queue"),
         ];
-        for key in cached.iter().chain(&kept) {
+        for key in cached.iter().chain(&marks).chain(&kept) {
             cache.set(key, "{}".to_string(), kept_for).await?;
         }
         assert_eq!(
             clear_cached_permissions(cache.as_ref(), &namespace).await,
             Ok("Cleared 2 cached permissions.".to_string())
         );
-        for (keys, value) in [(&cached[..], None), (&kept[..], Some("{}"))] {
+        let gone = [&cached[..], &marks[..]].map(|keys| (keys, None));
+        for (keys, value) in gone.into_iter().chain([(&kept[..], Some("{}"))]) {
             for key in keys {
                 assert_eq!(cache.get(key).await?.as_deref(), value, "{key}");
             }

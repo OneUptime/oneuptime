@@ -3,13 +3,15 @@
 //! `note_entries`, `state_changes`, `edit_entries`, `custom_role_sync`,
 //! `resource_rules::testing`, and `xcp_ng_events::store` (#16211).
 
+use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceRecord};
 use ou_db_pg::{
     find_column, find_relation, find_table, join_table_columns, AccessChangeRelay, CreateBy,
-    DeleteBy, InteractionProps, ListChange, PermissionScope, PgHookRegistry, PgRow, PgService,
-    PgServiceConfig, ProjectMilestones, SqlxPgExecutor, UpdateBy, UserGlobalAccessPermission,
-    UserPermission, UserTenantAccessPermission,
+    DbError, DeleteBy, InteractionProps, ListChange, PermissionRefreshRelay, PermissionRefresher,
+    PermissionScope, PgHookRegistry, PgRow, PgService, PgServiceConfig, ProjectMilestones,
+    SqlxPgExecutor, UpdateBy, UserGlobalAccessPermission, UserPermission,
+    UserTenantAccessPermission,
 };
 use ou_model_hooks::activation_milestones::is_state_acknowledged_in_pg;
 use ou_model_hooks::api_key_permission::ApiKeyPermissionHooks;
@@ -54,6 +56,7 @@ use ou_model_hooks::xcp_ng_events::{
 };
 use ou_model_hooks::{register_model_hooks, DashboardUrl, ModelHookDeps};
 use ou_testkit::TestPgDatabase;
+use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -864,6 +867,110 @@ async fn episode_members_notes_state_changes_and_edits_pg() -> TestResult {
         "expected >=6 incident feed items, got {total_inc_feeds}"
     );
 
+    Ok(())
+}
+
+/// Whose permissions it was asked to build again or to drop, in order.
+#[derive(Default)]
+struct Asked(Mutex<Vec<String>>);
+
+#[async_trait]
+impl PermissionRefresher for Asked {
+    async fn refresh_all_permissions(&self, user_id: &str) -> Result<(), DbError> {
+        self.0.lock().push(format!("{user_id} everywhere"));
+        Ok(())
+    }
+
+    async fn refresh_permissions_in_project(
+        &self,
+        user_id: &str,
+        project_id: &str,
+    ) -> Result<(), DbError> {
+        self.0.lock().push(format!("{user_id} in {project_id}"));
+        Ok(())
+    }
+
+    async fn forget_permissions_in_projects(&self, members: &[(&str, &str)]) {
+        self.0.lock().push(format!("some: {members:?}"));
+    }
+
+    async fn forget_permissions_of_everyone_in(&self, project_id: &str) {
+        self.0.lock().push(format!("everybody in {project_id}"));
+    }
+}
+
+/// A change to a custom role holds for all who have it at once: what everybody in the project may
+/// do is dropped, also when it cannot be read who is on the teams that have the role.
+#[tokio::test]
+async fn a_change_to_a_custom_role_holds_for_all_who_have_it_at_once() -> TestResult {
+    let Some((_db, pool)) = fresh_db().await? else {
+        return Ok(());
+    };
+    let asked = Arc::new(Asked::default());
+    let permissions = PermissionRefreshRelay::new();
+    assert!(permissions.relay_to(asked.clone()));
+    let deps = ModelHookDeps::new()
+        .with_postgres(pool.clone())
+        .with_permissions(permissions);
+    let mut hooks = PgHookRegistry::new();
+    register_model_hooks(&mut hooks, &deps)?;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    );
+    let project = Uuid::new_v4().to_string();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1::uuid, 1, 'Acme', $1)"#,
+    )
+    .bind(&project)
+    .execute(&pool)
+    .await?;
+    let person = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "name", "email", "slug")
+           VALUES ($1, 1, 'Someone', $2, $2)"#,
+    )
+    .bind(person)
+    .bind(format!("{}@example.com", person.simple()))
+    .execute(&pool)
+    .await?;
+    let team = seed(&pool, &project, "Team", json!({ "name": "Responders" })).await?;
+    let membership = json!({ "teamId": team, "userId": person, "hasAcceptedInvitation": true });
+    seed(&pool, &project, "TeamMember", membership).await?;
+    let root = InteractionProps::root();
+    let create = |table: &'static str, data: Value| {
+        let (service, root) = (&service, &root);
+        async move {
+            let table = find_table(table).ok_or("no such table")?;
+            let created = service.create(table, row_obj(data), root, vec![]).await?;
+            let id = created.record.get("_id").and_then(Value::as_str);
+            Ok::<_, Box<dyn std::error::Error>>(id.ok_or("no id")?.to_string())
+        }
+    };
+    let role = json!({ "projectId": project, "name": "Responder" });
+    let role = create("CustomRole", role).await?;
+    let holds = |permission: &str| json!({ "projectId": project, "customRoleId": role, "permission": permission });
+    create("CustomRolePermission", holds("ReadProjectIncident")).await?;
+    asked.0.lock().clear();
+
+    let everybody = format!("everybody in {project}");
+    sqlx::query(r#"ALTER TABLE "TeamMember" RENAME TO "OutOfReach""#)
+        .execute(&pool)
+        .await?;
+    let given = json!({ "projectId": project, "teamId": team, "customRoleId": role });
+    create("TeamCustomRole", given).await?;
+    let now = std::mem::take(&mut *asked.0.lock());
+    assert_eq!(now, std::slice::from_ref(&everybody));
+
+    sqlx::query(r#"ALTER TABLE "OutOfReach" RENAME TO "TeamMember""#)
+        .execute(&pool)
+        .await?;
+    create("CustomRolePermission", holds("EditProjectIncident")).await?;
+    let each = format!("{person} in {project}");
+    assert_eq!(*asked.0.lock(), [everybody, each]);
     Ok(())
 }
 

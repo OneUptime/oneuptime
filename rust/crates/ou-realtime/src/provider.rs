@@ -17,10 +17,10 @@
 //!   postmortem's edit the update check (`RbacEngine::check_update_permission`).
 
 use crate::access::{
-    AnalyticsReadScope, AnalyticsRealtimeAccess, AuthProviderError, HandshakeAuthResult,
-    HandshakeCredentials, PostmortemAccess, RealtimeAuthProvider, RealtimeClock, RealtimeReader,
-    RealtimeReaderIdentity, RealtimeReaders, RealtimeSocketSession, SessionFacts, SessionLengths,
-    SystemRealtimeClock,
+    AccessChange, AnalyticsReadScope, AnalyticsRealtimeAccess, AuthProviderError,
+    HandshakeAuthResult, HandshakeCredentials, PostmortemAccess, RealtimeAuthProvider,
+    RealtimeClock, RealtimeReader, RealtimeReaderIdentity, RealtimeReaders, RealtimeSocketSession,
+    SessionFacts, SessionLengths, SystemRealtimeClock,
 };
 use async_trait::async_trait;
 use chrono::DateTime;
@@ -622,6 +622,10 @@ impl RealtimeAuthProvider for PgRealtimeAuthProvider {
         if let Some(source) = &self.session_lengths {
             source.forget_session_lengths();
         }
+    }
+
+    fn access_changed(&self, change: &AccessChange) {
+        self.sources.resolver.access_changed(&change.into());
     }
 }
 

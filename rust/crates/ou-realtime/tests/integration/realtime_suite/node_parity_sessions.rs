@@ -55,16 +55,23 @@ async fn a_subscriber_that_falls_behind_keeps_its_subscription(
     while let Ok(Some(_)) = tokio::time::timeout(Duration::from_millis(300), cluster.recv()).await {
         cluster_heard += 1;
     }
-    let mut access_heard = 0;
-    while let Ok(Some(_)) = tokio::time::timeout(Duration::from_millis(300), access.recv()).await {
-        access_heard += 1;
+    let (mut access_heard, mut said_that_some_was_missed) = (0, false);
+    while let Ok(Some(change)) =
+        tokio::time::timeout(Duration::from_millis(300), access.recv()).await
+    {
+        match change {
+            AccessChange::AllAccessChanged => said_that_some_was_missed = true,
+            _ => access_heard += 1,
+        }
     }
-    // What was missed is lost, as with a slow Redis subscriber; what is held still comes.
+    // What was missed is lost, as with a slow Redis subscriber; what is held still comes. That
+    // some changes of access were missed is said: anything may have changed.
     assert!(
         cluster_heard > 0 && cluster_heard < 1_500,
         "{cluster_heard}"
     );
     assert!(access_heard > 0 && access_heard < 1_500, "{access_heard}");
+    assert!(said_that_some_was_missed);
 
     // And the subscription goes on.
     peer.publish_cluster(&usage_message(peer.node_id())).await?;

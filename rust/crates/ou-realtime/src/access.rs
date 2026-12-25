@@ -632,6 +632,10 @@ pub trait RealtimeAuthProvider: Send + Sync + std::fmt::Debug {
 
     /// Drops cached server-wide session length rules when `AccessChange::SessionLengthsChanged` arrives.
     fn forget_session_lengths(&self) {}
+
+    /// Forgets what is kept of who may do what that `change` makes stale: told before anything
+    /// is asked again because of it. Nothing for a provider that keeps nothing.
+    fn access_changed(&self, _change: &AccessChange) {}
 }
 
 // ============================================================================
@@ -654,6 +658,8 @@ pub struct RealtimeReaders {
     max_entries: usize,
     clock: Arc<dyn RealtimeClock>,
     seq: AtomicU64,
+    /// How many times readers were forgotten: counted, and compared, under the entries' lock.
+    forgotten: AtomicU64,
     entries: Mutex<HashMap<String, CachedReaderEntry>>,
 }
 
@@ -680,6 +686,7 @@ impl RealtimeReaders {
             max_entries: max_entries.max(1),
             clock,
             seq: AtomicU64::new(1),
+            forgotten: AtomicU64::new(0),
             entries: Mutex::new(HashMap::new()),
         }
     }
@@ -699,7 +706,8 @@ impl RealtimeReaders {
         )
     }
 
-    /// Returns a cached `RealtimeReader` or loads one from `provider` (errors are never cached).
+    /// Returns a cached `RealtimeReader` or loads one from `provider` (errors are never cached,
+    /// nor is one that was loading while readers were forgotten: it may be what was before).
     pub async fn get_reader(
         &self,
         provider: &dyn RealtimeAuthProvider,
@@ -709,7 +717,7 @@ impl RealtimeReaders {
         let key = Self::key_for(identity, project_id);
         let now = self.clock.now_ms();
 
-        {
+        let forgotten = {
             let mut guard = self.entries.lock();
             if let Some(entry) = guard.get_mut(&key) {
                 if entry.expires_at_ms > now {
@@ -718,13 +726,17 @@ impl RealtimeReaders {
                 }
                 guard.remove(&key);
             }
-        }
+            self.forgotten.load(Ordering::Relaxed)
+        };
 
         let loaded = provider.load_reader(identity, project_id).await?;
         let next_seq = self.seq.fetch_add(1, Ordering::Relaxed);
 
         {
             let mut guard = self.entries.lock();
+            if self.forgotten.load(Ordering::Relaxed) != forgotten {
+                return Ok(loaded);
+            }
             // The cap is at least 1, so a full cache always has a least recently used entry.
             let least_recently_used = (!guard.contains_key(&key)
                 && guard.len() >= self.max_entries)
@@ -753,6 +765,7 @@ impl RealtimeReaders {
         let u = user_id.trim().to_ascii_lowercase();
         let p = project_id.map(|id| id.trim().to_ascii_lowercase());
         let mut guard = self.entries.lock();
+        self.forgotten.fetch_add(1, Ordering::Relaxed);
         guard.retain(|_, entry| {
             if entry.user_id != u {
                 return true;
@@ -767,12 +780,16 @@ impl RealtimeReaders {
     /// Invalidates cached entries for every user in `project_id`.
     pub fn forget_project(&self, project_id: &str) {
         let p = project_id.trim().to_ascii_lowercase();
-        self.entries.lock().retain(|_, entry| entry.project_id != p);
+        let mut guard = self.entries.lock();
+        self.forgotten.fetch_add(1, Ordering::Relaxed);
+        guard.retain(|_, entry| entry.project_id != p);
     }
 
     /// Clears all cached readers.
     pub fn clear(&self) {
-        self.entries.lock().clear();
+        let mut guard = self.entries.lock();
+        self.forgotten.fetch_add(1, Ordering::Relaxed);
+        guard.clear();
     }
 
     /// Number of entries currently stored.
@@ -1420,10 +1437,11 @@ impl From<JoinRefusal> for JoinOutcome {
 }
 
 // ============================================================================
-// 7. RealtimeAccessChanges (all 8 kinds, chunked <=500)
+// 7. RealtimeAccessChanges (every kind, chunked <=500)
 // ============================================================================
 
-/// All 8 cross-replica access-change event kinds (`RealtimeAccessChanges.ts` parity).
+/// The cross-replica access-change event kinds: the 8 of `RealtimeAccessChanges.ts`, and one
+/// for when anything may have changed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind")]
 pub enum AccessChange {
@@ -1476,6 +1494,42 @@ pub enum AccessChange {
     },
     /// Instance-wide master API key was rotated, hashed, or toggled.
     MasterApiKeyChanged,
+    /// Anything may have changed, for everybody: a backup was restored, or messages were missed.
+    AllAccessChanged,
+}
+
+impl From<&AccessChange> for ou_db_pg::AccessChange {
+    fn from(change: &AccessChange) -> Self {
+        match change.clone() {
+            AccessChange::PermissionsChanged {
+                user_id,
+                project_id,
+            } => Self::PermissionsChanged {
+                user_id,
+                project_id,
+            },
+            AccessChange::AccountChanged { user_id } => Self::AccountChanged { user_id },
+            AccessChange::SessionsEnded {
+                user_id,
+                session_ids,
+            } => Self::SessionsEnded {
+                user_id,
+                session_ids,
+            },
+            AccessChange::SignInRulesChanged { project_id } => {
+                Self::SignInRulesChanged { project_id }
+            }
+            AccessChange::ProjectBlockChanged { project_id } => {
+                Self::ProjectBlockChanged { project_id }
+            }
+            AccessChange::SessionLengthsChanged => Self::SessionLengthsChanged,
+            AccessChange::ProjectUsageChanged { project_id } => {
+                Self::ProjectUsageChanged { project_id }
+            }
+            AccessChange::MasterApiKeyChanged => Self::MasterApiKeyChanged,
+            AccessChange::AllAccessChanged => Self::AllAccessChanged,
+        }
+    }
 }
 
 /// Wire envelope published on `oneuptime:realtime:access-changes`.
@@ -1536,7 +1590,9 @@ impl AccessChange {
             Self::ProjectBlockChanged { project_id } | Self::ProjectUsageChanged { project_id } => {
                 is_uuid(project_id)
             }
-            Self::SessionLengthsChanged | Self::MasterApiKeyChanged => true,
+            Self::SessionLengthsChanged | Self::MasterApiKeyChanged | Self::AllAccessChanged => {
+                true
+            }
         }
     }
 }

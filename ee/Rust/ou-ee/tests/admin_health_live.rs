@@ -25,7 +25,7 @@ use fred::interfaces::KeysInterface;
 use http_body_util::BodyExt;
 use identity::{Header, Identities};
 use ou_cache::LocalCacheBackend;
-use ou_cache::{CacheBackend, ValkeyCacheBackend};
+use ou_cache::{ServerCache, ValkeyCacheBackend};
 use ou_config::EnvSource;
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_ee::admin_health::{
@@ -154,7 +154,7 @@ async fn valkey() -> Result<Option<ValkeyCacheBackend>, Box<dyn std::error::Erro
 fn router(
     pool: PgPool,
     clickhouse: ClickHouseClient,
-    cache: Option<Arc<dyn CacheBackend>>,
+    cache: Option<Arc<dyn ServerCache>>,
     license: Arc<LicenseProvider>,
     is_billing_enabled: bool,
     ids: &Identities,
@@ -1101,7 +1101,7 @@ async fn the_health_routes_answer_what_their_pages_parse() -> TestResult {
     let ids = Identities::new();
     let admin = ids.master_admin()?;
     let license = license_provider()?;
-    let cache: Arc<dyn CacheBackend> = Arc::new(valkey);
+    let cache: Arc<dyn ServerCache> = Arc::new(valkey);
     let app = router(
         pool.clone(),
         clickhouse.clone(),

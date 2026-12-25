@@ -54,6 +54,84 @@ async fn a_provider_and_a_handshake_print_no_credential() -> TestResult {
     Ok(())
 }
 
+/// What the live updates hear of who may do what is told to what they ask, before they ask it:
+/// it keeps what it read for a while too.
+#[tokio::test]
+async fn each_change_of_access_is_told_to_the_resolver() -> TestResult {
+    use ou_db_pg::AccessChange as Told;
+    let world = World::new(Backend::Memory)
+        .await?
+        .ok_or("the in-memory stores are always there")?;
+    let [user, project, session] = [(); 3].map(|()| Uuid::new_v4().to_string());
+    let changes = [
+        (
+            AccessChange::PermissionsChanged {
+                user_id: Some(user.clone()),
+                project_id: Some(project.clone()),
+            },
+            Told::PermissionsChanged {
+                user_id: Some(user.clone()),
+                project_id: Some(project.clone()),
+            },
+        ),
+        (
+            AccessChange::AccountChanged {
+                user_id: user.clone(),
+            },
+            Told::AccountChanged {
+                user_id: user.clone(),
+            },
+        ),
+        (
+            AccessChange::SessionsEnded {
+                user_id: Some(user.clone()),
+                session_ids: Some(vec![session.clone()]),
+            },
+            Told::SessionsEnded {
+                user_id: Some(user),
+                session_ids: Some(vec![session]),
+            },
+        ),
+        (
+            AccessChange::SignInRulesChanged {
+                project_id: Some(project.clone()),
+            },
+            Told::SignInRulesChanged {
+                project_id: Some(project.clone()),
+            },
+        ),
+        (
+            AccessChange::ProjectBlockChanged {
+                project_id: project.clone(),
+            },
+            Told::ProjectBlockChanged {
+                project_id: project.clone(),
+            },
+        ),
+        (
+            AccessChange::SessionLengthsChanged,
+            Told::SessionLengthsChanged,
+        ),
+        (
+            AccessChange::ProjectUsageChanged {
+                project_id: project.clone(),
+            },
+            Told::ProjectUsageChanged {
+                project_id: project,
+            },
+        ),
+        (AccessChange::MasterApiKeyChanged, Told::MasterApiKeyChanged),
+        (AccessChange::AllAccessChanged, Told::AllAccessChanged),
+    ];
+    let mut expected = Vec::new();
+    for (change, told) in changes {
+        world.provider.access_changed(&change);
+        expected.push(told);
+    }
+    assert_eq!(*world.resolver.told.lock(), expected);
+    Ok(())
+}
+
 /// Runs each scenario over the in-memory stores, in a world of its own, and every scenario
 /// over Node's tables in one database (made once: a database takes a while to make), one after
 /// another, the last leaving the database out of reach.
@@ -131,10 +209,12 @@ impl SessionLengthsSource for FixedLengths {
     }
 }
 
-/// The in-memory resolver, whose lookups a test can make fail.
+/// The in-memory resolver, whose lookups a test can make fail. It keeps what it was told of who
+/// may do what.
 struct FlakyResolver {
     inner: InMemoryAuthResolver,
     is_down: AtomicBool,
+    told: Mutex<Vec<ou_db_pg::AccessChange>>,
 }
 
 impl FlakyResolver {
@@ -214,6 +294,10 @@ impl AuthResolver for FlakyResolver {
     ) -> Result<Vec<String>, DbError> {
         self.inner.get_user_team_ids(user_id, project_id).await
     }
+
+    fn access_changed(&self, change: &ou_db_pg::AccessChange) {
+        self.told.lock().push(change.clone());
+    }
 }
 
 /// A person, signed in once.
@@ -268,6 +352,7 @@ impl World {
         let resolver = Arc::new(FlakyResolver {
             inner: InMemoryAuthResolver::new(format!("unused-{}", Uuid::new_v4())),
             is_down: AtomicBool::new(false),
+            told: Mutex::default(),
         });
         let sources = RealtimeAuthSources {
             signing_key: config.token_signing_key.clone(),

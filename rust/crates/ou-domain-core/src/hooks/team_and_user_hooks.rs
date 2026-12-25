@@ -223,7 +223,7 @@ impl TeamPermissionHooks {
             q.insert("teamId".to_string(), Value::String(team_id.clone()));
             let mut select = Map::new();
             select.insert("userId".to_string(), Value::Bool(true));
-            if let Ok(found) = ctx
+            let members = ctx
                 .service
                 .find_by(
                     tm_table,
@@ -235,12 +235,20 @@ impl TeamPermissionHooks {
                     &InteractionProps::root(),
                     false,
                 )
-                .await
-            {
-                for row in found.rows {
-                    if let Some(uid) = row.get("userId").and_then(ou_db_pg::relation_id::read) {
-                        owned_pairs.push((uid, project_id.clone()));
+                .await;
+            match members {
+                Ok(found) => {
+                    for row in found.rows {
+                        if let Some(uid) = row.get("userId").and_then(ou_db_pg::relation_id::read) {
+                            owned_pairs.push((uid, project_id.clone()));
+                        }
                     }
+                }
+                Err(error) => {
+                    tracing::warn!(%error, project_id, team_id, "Who is on a team could not be read after its permissions changed; what everybody in the project may do is read again.");
+                    self.permissions
+                        .forget_permissions_of_everyone_in(project_id)
+                        .await;
                 }
             }
         }
