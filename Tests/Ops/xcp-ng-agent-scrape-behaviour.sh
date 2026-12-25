@@ -304,8 +304,12 @@ running=$(compose ps --services --status running | sort | tr '\n' ' ')
   || fail "unexpected services running: ${running}"
 wait_for "Xen Orchestra served four scrapes" 90 served_at_least 4
 collector_log >"${WORK_DIR}/collector.log"
-if grep -E '\b(warn|error)\b' "${WORK_DIR}/collector.log" | grep -q .; then
-  grep -E '\b(warn|error)\b' "${WORK_DIR}/collector.log" | head -5
+# Since 0.167.0 the collector says as it starts that its batch processor is
+# deprecated. That is no trouble with reading Xen Orchestra.
+grep -E '\b(warn|error)\b' "${WORK_DIR}/collector.log" \
+  | grep -vF 'The batch processor is deprecated.' >"${WORK_DIR}/complaints.log" || true
+if [ -s "${WORK_DIR}/complaints.log" ]; then
+  head -5 "${WORK_DIR}/complaints.log"
   fail "the collector logged a warning or an error while reading Xen Orchestra"
 fi
 echo "ok: the collector logged no warning and no error (# EOF without a newline, OpenMetrics seconds, a sample with no timestamp)"
