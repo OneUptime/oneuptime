@@ -6,7 +6,6 @@
 //!
 //! `PaymentProvider:EndSubscriptions` (#17775) ends the card subscriptions a project has let go of.
 
-#[allow(dead_code)]
 #[path = "support/fake_marketplace.rs"]
 mod fake_marketplace;
 #[path = "support/logged.rs"]
