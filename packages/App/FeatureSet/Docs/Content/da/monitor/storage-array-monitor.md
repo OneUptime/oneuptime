@@ -791,7 +791,7 @@ monitor_steps = [{
 }]
 ```
 
-`arrayIdentifier` er arrayets `storage.array.name` - det `STORAGE_ARRAY_NAME`, agenten blev startet med -, ikke dets OneUptime-ID. `storageSystem` er `purestorage.flasharray`, `purestorage.flashblade` eller `netapp.ontap`. Det afgør, hvilket katalog og hvilke skabeloner formularen viser, og hvilken label et volumen- eller hardwarefilter læser.
+`arrayIdentifier` er arrayets `storage.array.name` - det `STORAGE_ARRAY_NAME`, agenten blev startet med -, ikke dets OneUptime-ID. `storageSystem` er `purestorage.flasharray`, `purestorage.flashblade`, `dell.powerstore`, `dell.powermax`, `dell.powerscale`, `netapp.ontap`, `hpe.3par` eller `hpe.nimble`. Det afgør, hvilket katalog og hvilke skabeloner formularen viser, og hvilken label et volumen- eller hardwarefilter læser.
 
 ## Fejlfinding
 

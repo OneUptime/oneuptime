@@ -791,7 +791,7 @@ monitor_steps = [{
 }]
 ```
 
-`arrayIdentifier` est le `storage.array.name` de la baie - le `STORAGE_ARRAY_NAME` avec lequel l'agent a été démarré -, et non son ID OneUptime. `storageSystem` vaut `purestorage.flasharray`, `purestorage.flashblade` ou `netapp.ontap`. Il décide du catalogue et des modèles qu'affiche le formulaire, et du label que lit un filtre de volume ou de matériel.
+`arrayIdentifier` est le `storage.array.name` de la baie - le `STORAGE_ARRAY_NAME` avec lequel l'agent a été démarré -, et non son ID OneUptime. `storageSystem` vaut `purestorage.flasharray`, `purestorage.flashblade`, `dell.powerstore`, `dell.powermax`, `dell.powerscale`, `netapp.ontap`, `hpe.3par` ou `hpe.nimble`. Il décide du catalogue et des modèles qu'affiche le formulaire, et du label que lit un filtre de volume ou de matériel.
 
 ## Dépannage
 

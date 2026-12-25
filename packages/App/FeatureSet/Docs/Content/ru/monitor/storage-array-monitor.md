@@ -791,7 +791,7 @@ monitor_steps = [{
 }]
 ```
 
-`arrayIdentifier` — это `storage.array.name` массива, то есть `STORAGE_ARRAY_NAME`, с которым был запущен агент, а не его ID в OneUptime. `storageSystem` — это `purestorage.flasharray`, `purestorage.flashblade` или `netapp.ontap`. От него зависит, какой каталог и какие шаблоны показывает форма и какую метку читает фильтр тома или оборудования.
+`arrayIdentifier` — это `storage.array.name` массива, то есть `STORAGE_ARRAY_NAME`, с которым был запущен агент, а не его ID в OneUptime. `storageSystem` — это `purestorage.flasharray`, `purestorage.flashblade`, `dell.powerstore`, `dell.powermax`, `dell.powerscale`, `netapp.ontap`, `hpe.3par` или `hpe.nimble`. От него зависит, какой каталог и какие шаблоны показывает форма и какую метку читает фильтр тома или оборудования.
 
 ## Устранение неполадок
 
