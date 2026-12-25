@@ -69,7 +69,8 @@ pub struct TwoFactorRequirementAccount {
     pub is_master_admin: bool,
     /// Whether the account has its own 2FA switch turned on.
     pub enable_two_factor_auth: bool,
-    /// Whether the account's password was auto-generated (SSO-only account, not password-authenticated).
+    /// Whether the account's password was auto-generated: single sign-on made it, and signs its
+    /// person in. False where an emailed link does.
     pub is_password_generated: bool,
 }
 
