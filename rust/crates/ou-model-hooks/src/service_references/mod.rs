@@ -564,14 +564,15 @@ fn invalid_id_format(id: &str) -> DbError {
     ))
 }
 
-/// The tenant of `props`, if any.
+/// The tenant of `props`, if any, in small letters as the records have it.
 fn tenant(props: &InteractionProps) -> Option<String> {
-    props.tenant_id.clone().filter(|tenant| !tenant.is_empty())
+    props.normalized_tenant_id()
 }
 
-/// The project a create is made in: the request's, else the one it names.
+/// The project a create is made in: the request's, else the one it names. In small letters.
 pub(crate) fn create_project(create_by: &CreateBy) -> Option<String> {
-    tenant(&create_by.props).or_else(|| create_by.data.get("projectId").and_then(read))
+    let named = || create_by.data.get("projectId").and_then(read);
+    tenant(&create_by.props).or_else(|| named().map(|project| normalize(&project)))
 }
 
 /// Node's `DatabaseService.getProjectWriteIsHeldTo`: the project a caller who writes only their
