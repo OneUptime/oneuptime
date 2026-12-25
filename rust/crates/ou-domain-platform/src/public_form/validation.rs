@@ -11,7 +11,7 @@ use std::collections::HashSet;
 // Answer Cleaning & Validation (`FormPublic.ts`)
 // ============================================================================
 
-pub(super) fn clean_single_line_answer(raw: &str) -> String {
+pub(crate) fn clean_single_line_answer(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut last_space = false;
     for ch in raw.chars() {
@@ -49,7 +49,7 @@ pub(super) fn clean_scalar_answer(raw: &str) -> String {
         .to_string()
 }
 
-pub(super) fn is_whole_email_address(raw: &str) -> bool {
+pub(crate) fn is_whole_email_address(raw: &str) -> bool {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 254 || trimmed.chars().any(char::is_whitespace) {
         return false;
