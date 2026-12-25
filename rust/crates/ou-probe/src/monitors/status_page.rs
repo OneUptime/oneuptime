@@ -33,10 +33,8 @@ pub use scope::PageScope;
 
 /// Exact OneUptime refusal messages when `OneUptime` provider is explicitly chosen
 /// (`ExternalStatusPageReading.ts`).
-pub const ONEUPTIME_PRIVATE_MESSAGE: &str =
-    "This status page is private: only signed-in users can read it, so OneUptime cannot monitor it.";
-pub const ONEUPTIME_IP_NOT_ALLOWED_MESSAGE: &str =
-    "This status page does not allow this probe's IP address to read it.";
+pub const ONEUPTIME_PRIVATE_MESSAGE: &str = "This status page is private: only people who sign in to it, or who know its password, can read it. Only a public status page can be watched.";
+pub const ONEUPTIME_IP_NOT_ALLOWED_MESSAGE: &str = "This status page lets in only the IP addresses on its allowlist, and this probe's address is not one of them. Add the probe's address to the allowlist, or watch the page from a probe inside that network.";
 
 /// What the check says of a OneUptime page's component that the page gives no status, instead of
 /// the status's name. The Dashboard knows these sentences and has them in its reader's language
@@ -1323,6 +1321,21 @@ fn build_subrequest_cfg(
     http_cfg
 }
 
+/// How much of what a page answered goes with the reading of it.
+const MAX_RAW_BODY_CHARS: usize = 100_000;
+
+/// `answer`, which was read from what the page answered in `res`.
+fn read_from(
+    res: &HttpMonitorOutcome,
+    answer: ExternalStatusPageMonitorResponse,
+) -> ExternalStatusPageMonitorResponse {
+    let body = res.response_body.as_deref();
+    ExternalStatusPageMonitorResponse {
+        raw_body: body.map(|body| body.chars().take(MAX_RAW_BODY_CHARS).collect()),
+        ..answer
+    }
+}
+
 enum ProviderAttempt {
     Matched(Box<ExternalStatusPageMonitorResponse>),
     NotThisProvider,
@@ -1399,7 +1412,8 @@ async fn try_incident_io(
         return ProviderAttempt::NotThisProvider;
     };
     let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
-    ProviderAttempt::Matched(Box::new(config.scope.answer_of_page(contents, elapsed_ms)))
+    let answer = config.scope.answer_of_page(contents, elapsed_ms);
+    ProviderAttempt::Matched(Box::new(read_from(&res, answer)))
 }
 
 /// What an Atlassian page gives beside its status: its components, or its open incidents. A
@@ -1457,7 +1471,8 @@ async fn try_atlassian_statuspage(
         active_incidents,
     };
     let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
-    ProviderAttempt::Matched(Box::new(config.scope.answer_of_page(contents, elapsed_ms)))
+    let answer = config.scope.answer_of_page(contents, elapsed_ms);
+    ProviderAttempt::Matched(Box::new(read_from(&status_res, answer)))
 }
 
 async fn try_oneuptime_status_page(
@@ -1512,7 +1527,8 @@ async fn try_oneuptime_status_page(
         return ProviderAttempt::NotThisProvider;
     };
     let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
-    ProviderAttempt::Matched(Box::new(config.scope.answer_of_page(contents, elapsed_ms)))
+    let answer = config.scope.answer_of_page(contents, elapsed_ms);
+    ProviderAttempt::Matched(Box::new(read_from(&res, answer)))
 }
 
 /// One attempt at the status page matching Node's `ExternalStatusPageMonitorUtil.fetch`:
@@ -1622,17 +1638,15 @@ async fn fetch_status_page(
         return (response, None);
     }
 
-    let body_text = res.response_body.clone().unwrap_or_default();
-
     let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
     match parse_status_page_payload_classified(
-        &body_text,
+        res.response_body.as_deref().unwrap_or_default(),
         config.provider,
         &config.scope,
         elapsed_ms,
         Utc::now(),
     ) {
-        Ok(parsed) => (parsed, None),
+        Ok(parsed) => (read_from(&res, parsed), None),
         Err(ParsePayloadError::XmlSafety(reason)) => {
             // XML safety errors (DTD/ENTITY declarations, max element/depth limits)
             // MUST fail closed rather than falling back to `"reachable"`

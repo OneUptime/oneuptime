@@ -8,8 +8,10 @@ use crate::monitors::revocation::{
     check_certificate_revocation, describe_revocation, RevocationEgress,
     DEFAULT_REVOCATION_CHECK_TIMEOUT,
 };
-use crate::monitors::ssl::parse_x509_der;
 use crate::monitors::step_limits::{can_retry, RETRY_PAUSE};
+use crate::monitors::tls_failures::{
+    first_given, handshake_words, said_by_tls, CertificateFault, CLOSED_IN_HANDSHAKE,
+};
 use crate::monitors::totp::{expand_dynamic_placeholders, TotpCodeIssuer, TotpSecretSpec};
 use crate::outbound_proxy::ProbeProxy;
 use crate::proxy_tunnel::{authority, PinnedTunnel, TunnelError, TunnelErrorKind};
@@ -33,7 +35,7 @@ use ou_http_kit::{
 use parking_lot::Mutex;
 use reqwest::{redirect, Client};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::client::WebPkiServerVerifier;
+use rustls::client::{Resumption, WebPkiServerVerifier};
 use rustls::crypto::aws_lc_rs;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{
@@ -41,8 +43,7 @@ use rustls::pki_types::{
     ServerName, UnixTime,
 };
 use rustls::{
-    CertificateError, ClientConfig, DigitallySignedStruct, Error as RustlsError, RootCertStore,
-    SignatureScheme,
+    ClientConfig, DigitallySignedStruct, Error as RustlsError, RootCertStore, SignatureScheme,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -58,12 +59,14 @@ use std::time::{Duration, Instant};
 use url::{form_urlencoded, Url};
 
 mod ssrf_and_errors;
+mod timings;
 mod tls;
 
 #[cfg(test)]
 mod coverage_tests;
 
 pub(crate) use ssrf_and_errors::*;
+use timings::{ConnectClock, FirstAnswer};
 use tls::*;
 
 /// Maximum response body size captured by Website/API monitors (`5 MiB`).
@@ -433,6 +436,8 @@ pub enum Refusal {
     /// The target resolves to an address the policy forbids, or to none
     /// (`EgressGuardException.isTargetUnreachable`): a network failure like any other.
     Unreachable,
+    /// The target's name does not resolve, where that may be said.
+    Unresolved,
 }
 
 /// Executes a `WebsiteMonitor` or `ApiMonitor` check with full SSRF validation,
@@ -525,17 +530,25 @@ where
         match outcome {
             Ok(mut success) => {
                 let status_code = success.response_code;
-                let attempt_failure_cause = status_code
-                    .filter(|&code| (400..600).contains(&code))
-                    .map(|code| format!("Server returned {code}"));
+                // A website that answers with an error status is there, and yet the check says why
+                // it failed. What the status of an API means is up to its criteria.
+                let failure = status_code
+                    .filter(|&code| !config.is_api_monitor && code >= 400)
+                    .map(error_status_details);
+                let attempt_failure_cause = match &failure {
+                    Some(details) => details.raw_error_message.clone(),
+                    None => status_code
+                        .filter(|&code| (400..600).contains(&code))
+                        .map(|code| format!("Server returned {code}")),
+                };
                 attempts.push(ProbeAttempt {
                     attempt_number: attempt_idx,
                     attempted_at,
                     response_received_at: received_at,
                     response_time_in_ms: Some(elapsed_ms),
                     response_code: status_code,
-                    is_online: true,
-                    failure_cause: attempt_failure_cause,
+                    is_online: failure.is_none(),
+                    failure_cause: attempt_failure_cause.clone(),
                 });
                 let retry_status = is_retried_status_code(
                     status_code,
@@ -549,6 +562,10 @@ where
                     }
                     attempt_idx += 1;
                     continue;
+                }
+                if failure.is_some() {
+                    success.failure_cause = attempt_failure_cause.unwrap_or_default();
+                    success.request_failed_details = failure;
                 }
                 success.probe_attempts = attempts;
                 success.total_attempts = attempt_idx;
@@ -611,6 +628,25 @@ where
     }
 }
 
+/// Why the check of a website that answers with the error status `status` failed
+/// (`RequestFailedDetailsUtil`).
+fn error_status_details(status: u16) -> RequestFailedDetails {
+    let meaning = match status {
+        400 => "The request was malformed or invalid.",
+        401 => "Authentication is required or has failed.",
+        403 => "Access to the resource is forbidden.",
+        404 => "The requested resource was not found.",
+        500.. => "This indicates a server-side error.",
+        _ => "This indicates a client-side error.",
+    };
+    RequestFailedDetails {
+        failed_phase: RequestFailedPhase::ServerResponse,
+        error_code: Some(format!("HTTP_{status}")),
+        error_description: format!("Server responded with HTTP status {status}. {meaning}"),
+        raw_error_message: Some(format!("Request failed with status code {status}")),
+    }
+}
+
 async fn expand_and_fill_totp_batch(
     inputs: &[String],
     totp: &mut TotpCodeIssuer,
@@ -649,7 +685,8 @@ pub(crate) struct AttemptFailure {
 impl AttemptFailure {
     /// True when the request was refused by SSRF or protocol validation before dialing.
     pub(crate) fn is_refusal(&self) -> bool {
-        self.refusal.is_some()
+        self.refusal
+            .is_some_and(|refusal| refusal != Refusal::Unresolved)
     }
 }
 
@@ -731,7 +768,7 @@ impl PinnedRequest {
                 })?;
                 builder =
                     builder.proxy(reqwest::Proxy::all(tunnel.url().as_str()).map_err(|e| {
-                        classify_reqwest_error(e, &bare_host, is_ipv6_dest, timeout, None)
+                        classify_reqwest_error(&e, &bare_host, is_ipv6_dest, timeout, None)
                     })?);
                 pinned_tunnel = Some(tunnel);
             } else {
@@ -750,7 +787,7 @@ impl PinnedRequest {
                 }
                 let _ = request_url.set_ip_host(address);
                 builder = builder.proxy(reqwest::Proxy::all(proxy.as_str()).map_err(|e| {
-                    classify_reqwest_error(e, &bare_host, is_ipv6_dest, timeout, None)
+                    classify_reqwest_error(&e, &bare_host, is_ipv6_dest, timeout, None)
                 })?);
             }
         } else if !addresses.is_empty() && bare_host.parse::<IpAddr>().is_err() {
@@ -758,7 +795,7 @@ impl PinnedRequest {
         }
         let client = builder
             .build()
-            .map_err(|e| classify_reqwest_error(e, &bare_host, is_ipv6_dest, timeout, None))?;
+            .map_err(|e| classify_reqwest_error(&e, &bare_host, is_ipv6_dest, timeout, None))?;
         Ok(Self {
             client,
             url: request_url,
@@ -770,27 +807,24 @@ impl PinnedRequest {
         })
     }
 
-    /// Why sending it failed with `error`, given why its TLS failed, if that is known.
+    /// Why sending it failed with `error`, given what is wrong with the server's certificate, if
+    /// that is known.
     fn failure_of(
         &self,
-        error: reqwest::Error,
+        error: &reqwest::Error,
         timeout: Duration,
-        tls_failure: Option<TlsVerifyFailure>,
+        fault: Option<CertificateFault>,
     ) -> AttemptFailure {
         match self.tunnel.as_ref().and_then(PinnedTunnel::refusal_error) {
             Some(refusal) => classify_tunnel_error(&refusal, &self.destination_authority),
-            None => classify_reqwest_error(
-                error,
-                &self.bare_host,
-                self.is_ipv6_dest,
-                timeout,
-                tls_failure,
-            ),
+            None => {
+                classify_reqwest_error(error, &self.bare_host, self.is_ipv6_dest, timeout, fault)
+            }
         }
     }
 
     /// Why sending it failed with `error`.
-    pub(crate) fn failure(&self, error: reqwest::Error, timeout: Duration) -> AttemptFailure {
+    pub(crate) fn failure(&self, error: &reqwest::Error, timeout: Duration) -> AttemptFailure {
         self.failure_of(error, timeout, None)
     }
 }
@@ -1117,29 +1151,23 @@ fn apply_http_redirect(
     else {
         return Ok(false);
     };
+    // The next try would be redirected the same way.
+    let not_tried_again = |failure: AttemptFailure| AttemptFailure {
+        refusal: Some(Refusal::InvalidTarget),
+        ..failure
+    };
     if state.redirects_followed >= config.max_redirects {
-        let msg = format!("exceeded maximum redirect limit ({})", config.max_redirects);
-        return Err(AttemptFailure {
-            phase: RequestFailedPhase::ServerResponse,
-            error_code: Some("MAX_REDIRECTS".to_string()),
-            failure_cause: msg.clone(),
-            error_description: format!("Request failed: {msg}"),
-            raw_error_message: Some(msg),
-            is_timeout: false,
-            refusal: None,
-        });
+        let words = format!(
+            "Monitor target exceeded {} redirects.",
+            config.max_redirects
+        );
+        let failure = answered_badly("MAX_REDIRECTS", &words, words.clone());
+        return Err(not_tried_again(failure));
     }
-    let next_url = validated_url.join(&loc).map_err(|e| {
-        let msg = format!("invalid redirect Location '{loc}': {e}");
-        AttemptFailure {
-            phase: RequestFailedPhase::ServerResponse,
-            error_code: Some("INVALID_REDIRECT".to_string()),
-            failure_cause: msg.clone(),
-            error_description: format!("Request failed: {msg}"),
-            raw_error_message: Some(msg),
-            is_timeout: false,
-            refusal: None,
-        }
+    let next_url = validated_url.join(&loc).map_err(|error| {
+        let words = "Monitor target returned an invalid redirect URL.";
+        let raw = format!("{error}: {loc}");
+        not_tried_again(answered_badly("INVALID_REDIRECT", words, raw))
     })?;
 
     // Node `HttpMonitorRequest.getRedirectRequest`:
@@ -1159,16 +1187,9 @@ fn apply_http_redirect(
 
     if validated_url.origin() != next_url.origin() {
         if state.body.is_some() || !matches!(state.method, Method::GET | Method::HEAD) {
-            let msg = "Monitor target returned an unsafe cross-origin redirect for a request with a method or body that cannot be forwarded.".to_string();
-            return Err(AttemptFailure {
-                phase: RequestFailedPhase::ServerResponse,
-                error_code: Some("UNSAFE_CROSS_ORIGIN_REDIRECT".to_string()),
-                failure_cause: msg.clone(),
-                error_description: format!("Request failed: {msg}"),
-                raw_error_message: Some(msg),
-                is_timeout: false,
-                refusal: Some(Refusal::InvalidTarget),
-            });
+            let words = "Monitor target returned an unsafe cross-origin redirect for a request with a method or body that cannot be forwarded.";
+            let failure = answered_badly("UNSAFE_CROSS_ORIGIN_REDIRECT", words, words.to_string());
+            return Err(not_tried_again(failure));
         }
         // Strip custom headers (Authorization, Cookie, etc.) on cross-origin redirect.
         state.headers.clear();
@@ -1226,13 +1247,14 @@ async fn run_single_http_attempt(
         redirects_followed: 0,
         include_client_identity: true,
     };
-    let mut first_dns_ms: Option<f64> = None;
+    let mut first_dns_lookup: Option<Duration> = None;
+    let mut first_answer: Option<FirstAnswer> = None;
     let mut answered_hop_certs: Vec<RecordedHopCert> = Vec::new();
     let attempt_deadline = Instant::now() + timeout;
 
     loop {
         let remaining = remaining_attempt_budget(attempt_deadline)?;
-        let (validated_url, resolved_ips, dns_ms) = tokio::time::timeout(
+        let (validated_url, resolved_ips, dns_lookup) = tokio::time::timeout(
             remaining,
             resolve_and_validate_ssrf(
                 &hop.url,
@@ -1243,9 +1265,7 @@ async fn run_single_http_attempt(
         )
         .await
         .map_err(|_| attempt_timeout_failure())??;
-        if first_dns_ms.is_none() {
-            first_dns_ms = dns_ms;
-        }
+        first_dns_lookup = first_dns_lookup.or(dns_lookup);
 
         let is_https = validated_url.scheme().eq_ignore_ascii_case("https");
 
@@ -1264,11 +1284,12 @@ async fn run_single_http_attempt(
         let record_peer_cert =
             config.check_certificate_revocation && is_https && !hop_allow_self_signed;
 
-        let tls_failure: Arc<Mutex<Option<TlsVerifyFailure>>> = Arc::new(Mutex::new(None));
+        let certificate_fault: Arc<Mutex<Option<CertificateFault>>> = Arc::new(Mutex::new(None));
         let recorded_cert: Arc<Mutex<Option<RecordedHopCert>>> = Arc::new(Mutex::new(None));
-        let tls_cfg = build_classifying_tls_config(
+        let clock = ConnectClock::default();
+        let mut tls_cfg = build_classifying_tls_config(
             &config.trusted_cas,
-            Arc::clone(&tls_failure),
+            Arc::clone(&certificate_fault),
             hop_allow_self_signed,
             hop_client_identity,
             record_peer_cert.then(|| Arc::clone(&recorded_cert)),
@@ -1285,9 +1306,11 @@ async fn run_single_http_attempt(
                 refusal: Some(Refusal::InvalidTarget),
             }
         })?;
+        tls_cfg.resumption = Resumption::store(Arc::new(clock.clone()));
         let remaining = remaining_attempt_budget(attempt_deadline)?;
         let builder = Client::builder()
             .use_preconfigured_tls(tls_cfg)
+            .connector_layer(clock.clone())
             .timeout(remaining);
         let pinned = tokio::time::timeout(
             remaining,
@@ -1320,8 +1343,11 @@ async fn run_single_http_attempt(
         let resp = tokio::time::timeout(remaining, req.send())
             .await
             .map_err(|_| attempt_timeout_failure())?
-            .map_err(|e| pinned.failure_of(e, remaining, tls_failure.lock().take()))?;
-        let ttfb_ms = send_start.elapsed().as_secs_f64() * 1000.0;
+            .map_err(|e| pinned.failure_of(&e, remaining, certificate_fault.lock().take()))?;
+        if first_answer.is_none() {
+            let is_direct = config.proxy.proxy_for(&validated_url).is_none();
+            first_answer = Some(FirstAnswer::now(send_start, is_direct.then_some(&clock)));
+        }
         let status = resp.status();
         let resp_headers = resp.headers().clone();
 
@@ -1349,7 +1375,8 @@ async fn run_single_http_attempt(
                 redirects_followed: 0,
                 include_client_identity: true,
             };
-            first_dns_ms = None;
+            first_dns_lookup = None;
+            first_answer = None;
             answered_hop_certs.clear();
             continue;
         }
@@ -1359,15 +1386,14 @@ async fn run_single_http_attempt(
         }
 
         let remaining = remaining_attempt_budget(attempt_deadline)?;
-        let dl_start = Instant::now();
         let raw_body = tokio::time::timeout(
             remaining,
             read_bounded_bytes(resp, config.max_response_bytes),
         )
         .await
         .map_err(|_| attempt_timeout_failure())??;
-        let download_ms = dl_start.elapsed().as_secs_f64() * 1000.0;
-        let total_ms = overall_start.elapsed().as_secs_f64() * 1000.0;
+        let ended = Instant::now();
+        let total_ms = (ended - overall_start).as_secs_f64() * 1000.0;
 
         // Check certificate revocation on every answered HTTPS hop (excluding self-signed) after
         // response timing has been recorded, matching HttpMonitorRequest.assertCertificatesNotRevoked.
@@ -1380,15 +1406,6 @@ async fn run_single_http_attempt(
         let response_body =
             reported_body(&raw_body, config.is_api_monitor).map(|body| totp.redact_str(&body));
 
-        // Report only genuinely measured phase timings (never fabricate TCP/TLS fractions).
-        let timings = HttpPhaseTimings {
-            dns_lookup_in_ms: first_dns_ms,
-            tcp_connect_in_ms: None,
-            tls_handshake_in_ms: None,
-            time_to_first_byte_in_ms: Some(ttfb_ms),
-            download_in_ms: Some(download_ms),
-        };
-
         return Ok(HttpMonitorOutcome {
             is_online: true,
             is_timeout: false,
@@ -1396,7 +1413,7 @@ async fn run_single_http_attempt(
             response_code: Some(status.as_u16()),
             response_headers: header_map,
             response_body,
-            http_timings: Some(timings),
+            http_timings: first_answer.map(|first| first.timings(first_dns_lookup, ended)),
             failure_cause: String::new(),
             request_failed_details: None,
             probe_attempts: Vec::new(),
@@ -1431,7 +1448,6 @@ const DESC_CERTIFICATE_EXPIRED: &str = "SSL certificate has expired. The server'
 const DESC_SELF_SIGNED_CERT: &str = "Self-signed certificate detected. The server is using a self-signed SSL certificate that is not trusted by default. Consider using a certificate from a trusted Certificate Authority.";
 const DESC_CERT_UNKNOWN_AUTHORITY: &str = "SSL certificate signed by unknown authority. The certificate chain could not be verified against known Certificate Authorities.";
 const DESC_TLS_HANDSHAKE_FAILED: &str = "TLS/SSL handshake failed. There was an error establishing a secure connection to the server. This could be due to certificate issues, protocol mismatches, or the server not supporting HTTPS.";
-const DESC_NETWORK_ERROR: &str = "Network error occurred. Unable to reach the server due to network connectivity issues. Please check your network connection and ensure the server is accessible.";
 const DESC_HOST_UNREACHABLE: &str = "Host unreachable. The network path to the server could not be found. This may be due to routing issues or the host being offline.";
 const DESC_NETWORK_UNREACHABLE: &str = "Network unreachable. There is no route to the network where the server resides. This is typically a routing or connectivity issue.";
 const DESC_PROBE_COULD_NOT_CONNECT: &str = "The probe could not open the connection from its own side, so the request was never sent and the server was never contacted. The failure is on the probe, not on the server.";

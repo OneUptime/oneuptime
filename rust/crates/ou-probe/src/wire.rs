@@ -661,6 +661,21 @@ pub struct NetworkPathTrace {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SslMonitorResponse {
+    /// Whether a certificate was read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_online: Option<bool>,
+    /// Whether the last attempt ran out of time.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_timeout: Option<bool>,
+    /// Why no certificate was read, or why it is not valid.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure_cause: Option<String>,
+    /// Every attempt.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub probe_attempts: Option<Vec<ProbeAttempt>>,
+    /// How many there were.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_attempts: Option<u32>,
     /// Strict TLS validation verdict.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub is_valid_certificate: Option<bool>,
