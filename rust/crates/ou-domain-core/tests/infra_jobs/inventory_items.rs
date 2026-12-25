@@ -166,7 +166,10 @@ impl Shop {
         let items = listed["data"].as_array().cloned().unwrap_or_default();
         Ok(items
             .into_iter()
-            .map(|item| (id_of(&item["resourceId"]), item))
+            .map(|item| {
+                let record = id_of(&item["identifyingAttributes"]["oneuptime.resource.id"]);
+                (record, item)
+            })
             .collect())
     }
 
@@ -535,6 +538,55 @@ async fn the_item_of_a_record_that_is_gone_goes_with_it_unless_somebody_wrote_on
             .await?;
     assert_eq!(drawn, [keys["kept"].clone()]);
     assert_eq!(shop.run().await?, 0, "archived once");
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_item_somebody_takes_back_after_its_record_is_gone_stays_in_the_list() -> TestResult {
+    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let mut shop = Shop::open(&db, pool).await?;
+    let host = |name: &str| json!({ "name": name, "hostIdentifier": name });
+    shop.record("DockerHost", host("build-1")).await?;
+    let gone_before = shop.record("DockerHost", host("build-2")).await?;
+    shop.run().await?;
+    sqlx::query(r#"UPDATE "InventoryItem" SET "customFields" = '{ "assetTag": "SRV-99" }'"#)
+        .execute(&shop.pool)
+        .await?;
+    // An earlier version archived this one, and left it naming its record.
+    shop.change(
+        r#"UPDATE "InventoryItem" SET "isArchived" = TRUE, "archivedAt" = '2026-10-01T08:00:00Z'
+           WHERE "resourceId" = $1"#,
+        gone_before,
+    )
+    .await?;
+    sqlx::query(r#"DELETE FROM "DockerHost""#)
+        .execute(&mut shop.conn)
+        .await?;
+
+    assert_eq!(shop.run().await?, 2);
+    let archived = shop.items(json!({ "isArchived": true })).await?;
+    assert_eq!(archived.len(), 2);
+    for item in archived.values() {
+        assert_eq!(item["resourceType"], Value::Null, "{item}");
+        assert_eq!(item["resourceId"], Value::Null, "{item}");
+    }
+    let archived_before: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "displayName" FROM "InventoryItem" WHERE "archivedAt" = '2026-10-01T08:00:00Z'"#,
+    )
+    .fetch_all(&shop.pool)
+    .await?;
+    assert_eq!(archived_before, ["build-2"]);
+
+    // Whether they are in the list is up to people from now on.
+    for is_archived in [false, true] {
+        sqlx::query(r#"UPDATE "InventoryItem" SET "isArchived" = $1"#)
+            .bind(is_archived)
+            .execute(&shop.pool)
+            .await?;
+        assert_eq!(shop.run().await?, 0);
+        let items = shop.items(json!({ "isArchived": is_archived })).await?;
+        assert_eq!(items.len(), 2, "archived: {is_archived}");
+    }
     Ok(())
 }
 
