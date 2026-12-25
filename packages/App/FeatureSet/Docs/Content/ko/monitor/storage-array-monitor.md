@@ -791,7 +791,7 @@ monitor_steps = [{
 }]
 ```
 
-`arrayIdentifier` 는 어레이의 `storage.array.name`(에이전트를 시작할 때 쓴 `STORAGE_ARRAY_NAME`)이며, OneUptime ID가 아닙니다. `storageSystem` 은 `purestorage.flasharray`, `purestorage.flashblade` 또는 `netapp.ontap` 입니다. 이 값에 따라 양식이 보여 주는 카탈로그와 템플릿, 그리고 볼륨이나 하드웨어 필터가 어떤 레이블을 읽을지가 정해집니다.
+`arrayIdentifier` 는 어레이의 `storage.array.name`(에이전트를 시작할 때 쓴 `STORAGE_ARRAY_NAME`)이며, OneUptime ID가 아닙니다. `storageSystem` 은 `purestorage.flasharray`, `purestorage.flashblade`, `dell.powerstore`, `dell.powermax`, `dell.powerscale`, `netapp.ontap`, `hpe.3par` 또는 `hpe.nimble` 입니다. 이 값에 따라 양식이 보여 주는 카탈로그와 템플릿, 그리고 볼륨이나 하드웨어 필터가 어떤 레이블을 읽을지가 정해집니다.
 
 ## 문제 해결
 
