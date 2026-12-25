@@ -44,7 +44,7 @@ pub(super) struct Server {
 /// A project with its telemetry ingestion key.
 pub(super) struct Project {
     pub(super) id: Uuid,
-    key: String,
+    pub(super) key: String,
 }
 
 impl Server {

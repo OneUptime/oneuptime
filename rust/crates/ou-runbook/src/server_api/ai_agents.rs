@@ -40,6 +40,7 @@ pub(super) async fn authenticate_k8s_ai_agent(
     let agent = state
         .load_k8s_ai_agent(id)
         .await
+        .map_err(|error| storage_failed(&error, "Failed to read the AI agent."))?
         .filter(|a| PgRunbookStore::verify_agent_key(&key, &a.key))
         .ok_or_else(|| json_error(StatusCode::UNAUTHORIZED, K8S_AI_AGENT_INVALID_KEY_MESSAGE))?;
     Ok((agent, key))
@@ -291,7 +292,7 @@ pub(super) async fn handle_k8s_ai_register(
     }
 
     // PostgreSQL-first read so restarts/other replicas always observe authoritative liveness (#14471).
-    let mut existing = if let Some(ref store) = state.pg_store {
+    let existing = if let Some(ref store) = state.pg_store {
         match store
             .find_kubernetes_ai_agent_by_cluster(project_id, cluster_name)
             .await
@@ -311,16 +312,13 @@ pub(super) async fn handle_k8s_ai_register(
             }
         }
     } else {
-        None
-    };
-    if existing.is_none() {
-        existing = state
+        state
             .k8s_ai_agents
             .read()
             .values()
             .find(|a| a.project_id == project_id && a.cluster_identifier == cluster_name)
-            .cloned();
-    }
+            .cloned()
+    };
 
     // Node's KubernetesAiAgentService.register: the cluster's agent is
     // re-keyed in place, so the key it held stops letting anyone in; while
@@ -457,12 +455,8 @@ pub(super) async fn handle_k8s_ai_heartbeat(
             slot.connection_status = RunnerConnectionStatus::Connected;
         });
     if let Some(ref store) = state.pg_store {
-        if let Err(err) = store.heartbeat_kubernetes_ai_agent(agent.id, now).await {
-            tracing::warn!(
-                agent_id = %agent.id,
-                error = %err,
-                "failed to persist Kubernetes AI agent heartbeat in PostgreSQL"
-            );
+        if let Err(error) = store.heartbeat_kubernetes_ai_agent(agent.id, now).await {
+            return storage_failed(&error, "Failed to save the AI agent's heartbeat.");
         }
         if let Some(reported) = posture_of_check_in(&body) {
             let posture = stored_cluster_posture(reported, &agent.cluster_identifier);
@@ -638,12 +632,8 @@ pub(super) async fn handle_k8s_ai_disconnect(
             slot.connection_status = RunnerConnectionStatus::Disconnected;
         });
     if let Some(ref store) = state.pg_store {
-        if let Err(err) = store.disconnect_kubernetes_ai_agent(agent.id).await {
-            tracing::warn!(
-                agent_id = %agent.id,
-                error = %err,
-                "failed to persist Kubernetes AI agent disconnect in PostgreSQL"
-            );
+        if let Err(error) = store.disconnect_kubernetes_ai_agent(agent.id).await {
+            return storage_failed(&error, "Failed to sign the AI agent off.");
         }
     }
     (StatusCode::OK, Json(json!({ "status": "ok" }))).into_response()
@@ -663,6 +653,7 @@ pub(super) async fn authenticate_resource_ai_agent(
     let agent = state
         .load_resource_ai_agent(id)
         .await
+        .map_err(|error| storage_failed(&error, "Failed to read the AI agent."))?
         .filter(|a| PgRunbookStore::verify_agent_key(&key, &a.key))
         .ok_or_else(|| {
             json_error(
@@ -887,7 +878,7 @@ pub(super) async fn register_resource_ai_agent_inner(
     // Node's ResourceAiAgentService.register: one agent per resource,
     // re-keyed in place, so the key it held stops letting anyone in;
     // PostgreSQL-first read + 40s silent reconnect takeover (#14471).
-    let mut existing = if let Some(ref store) = state.pg_store {
+    let existing = if let Some(ref store) = state.pg_store {
         match store
             .find_resource_ai_agent(
                 project_id,
@@ -913,10 +904,7 @@ pub(super) async fn register_resource_ai_agent_inner(
             }
         }
     } else {
-        None
-    };
-    if existing.is_none() {
-        existing = state
+        state
             .resource_ai_agents
             .read()
             .values()
@@ -925,8 +913,8 @@ pub(super) async fn register_resource_ai_agent_inner(
                     && a.resource_type == resource_type
                     && a.resource_identifier == resource_identifier
             })
-            .cloned();
-    }
+            .cloned()
+    };
     if let Some(mut ex) = existing {
         let continuity = prev_key.is_some_and(|pk| PgRunbookStore::verify_agent_key(pk, &ex.key));
         let silent_takeover = is_silent_takeover_allowed(ex.last_alive, now);
@@ -1082,17 +1070,11 @@ pub(super) async fn handle_resource_ai_heartbeat(
             slot.last_alive = Some(now);
             slot.connection_status = RunnerConnectionStatus::Connected;
         });
-    if let Some(ref store) = state.pg_store {
-        if let Err(err) = store.heartbeat_resource_ai_agent(agent.id, now).await {
-            tracing::warn!(
-                agent_id = %agent.id,
-                error = %err,
-                "failed to persist Resource AI agent heartbeat in PostgreSQL"
-            );
-        }
-    }
     let mut is_first = false;
     if let Some(ref store) = state.pg_store {
+        if let Err(error) = store.heartbeat_resource_ai_agent(agent.id, now).await {
+            return storage_failed(&error, "Failed to save the AI agent's heartbeat.");
+        }
         // An agent that registered before its resource was seen is tied to it once it is.
         match store.tie_agent_to_resource(agent.id).await {
             Ok(tied) => is_first = tied.is_some(),
@@ -1294,12 +1276,8 @@ pub(super) async fn handle_resource_ai_disconnect(
             slot.connection_status = RunnerConnectionStatus::Disconnected;
         });
     if let Some(ref store) = state.pg_store {
-        if let Err(err) = store.disconnect_resource_ai_agent(agent.id).await {
-            tracing::warn!(
-                agent_id = %agent.id,
-                error = %err,
-                "failed to persist Resource AI agent disconnect in PostgreSQL"
-            );
+        if let Err(error) = store.disconnect_resource_ai_agent(agent.id).await {
+            return storage_failed(&error, "Failed to sign the AI agent off.");
         }
     }
     (StatusCode::OK, Json(json!({ "status": "ok" }))).into_response()
@@ -1400,7 +1378,11 @@ async fn take_cluster_agent_report(
     is_first: bool,
 ) {
     // Its cluster is called as the cluster's own row says.
-    let Some(agent) = state.load_k8s_ai_agent(agent_id).await else {
+    let agent = state.load_k8s_ai_agent(agent_id).await;
+    let agent = agent.inspect_err(|error| {
+        tracing::warn!(%agent_id, %error, "could not keep what an AI agent reports about itself");
+    });
+    let Ok(Some(agent)) = agent else {
         return;
     };
     let reported = reported.unwrap_or(&Value::Null);

@@ -111,7 +111,10 @@ pub(super) async fn authenticate_runner(
         .check_before_lookup(ComponentKeyKind::Agent, &client.key(), &id.to_string())
         .await
         .map_err(|refusal| wrong_agent_keys_refusal(&refusal))?;
-    let found = state.load_runner(id).await;
+    let found = state
+        .load_runner(id)
+        .await
+        .map_err(|error| storage_failed(&error, "Failed to read the Runner."))?;
     let exists = found.is_some();
     let runner = found.filter(|runner| timing_safe_equal(&key, &runner.key));
     if let Some(refusal) = wrong_keys
@@ -172,24 +175,37 @@ pub(super) fn parse_job_id(job_id_str: &str) -> Result<Uuid, Response> {
         .map_err(|_| json_error(StatusCode::BAD_REQUEST, "jobId is not a valid job id."))
 }
 
-/// Node's `prepareMcpProxyClaim` for a claimed `McpProxy` job: `Err(refusal)` when the job
-/// must be failed, `Ok(Some(server))` with the server whose sign-in goes with the job, or
-/// `Ok(None)` when it goes without one (a call over stdio, or a server that signs in with
-/// nothing).
+/// Why a claimed job does not go out.
+pub(super) enum ClaimStopped {
+    /// The job is failed, and says this.
+    Refused(String),
+    /// The claim is answered this.
+    Failed(Response),
+}
+
+impl From<&str> for ClaimStopped {
+    fn from(refusal: &str) -> Self {
+        Self::Refused(refusal.to_string())
+    }
+}
+
+/// Node's `prepareMcpProxyClaim` for a claimed `McpProxy` job: `Ok(Some(server))` with the
+/// server whose sign-in goes with the job, or `Ok(None)` when it goes without one (a call over
+/// stdio, or a server that signs in with nothing).
 pub(super) async fn prepare_mcp_proxy_claim(
     state: &RunbookServerState,
     job: &RunnerJob,
-) -> Result<Option<ExternalMcpServerConfig>, String> {
+) -> Result<Option<ExternalMcpServerConfig>, ClaimStopped> {
     let request = job.payload.as_object();
     let field = |name: &str| request.and_then(|request| request.get(name));
     if field("isConnectionTest").and_then(Value::as_bool) != Some(true) {
         if let Some(store) = &state.pg_store {
             match store.is_project_ai_enabled(job.project_id).await {
                 Ok(true) => {}
-                Ok(false) => return Err(AI_COMMANDS_OFF_CLAIM_MESSAGE.to_string()),
+                Ok(false) => return Err(AI_COMMANDS_OFF_CLAIM_MESSAGE.into()),
                 Err(error) => {
                     tracing::error!(job_id = %job.job_id, %error, "could not read Enable AI for an MCP proxy job");
-                    return Err(MCP_PROXY_AI_UNCONFIRMED_MESSAGE.to_string());
+                    return Err(MCP_PROXY_AI_UNCONFIRMED_MESSAGE.into());
                 }
             }
         } else if state
@@ -198,14 +214,14 @@ pub(super) async fn prepare_mcp_proxy_claim(
             .check_allowed(job.project_id, RunnerJobOrigin::AiInvestigation)
             .is_err()
         {
-            return Err(AI_COMMANDS_OFF_CLAIM_MESSAGE.to_string());
+            return Err(AI_COMMANDS_OFF_CLAIM_MESSAGE.into());
         }
     }
     let server_id = field("serverId")
         .and_then(Value::as_str)
         .and_then(|id| Uuid::parse_str(id.trim()).ok());
     let Some(server_id) = server_id else {
-        return Err(MCP_PROXY_INVALID_SERVER_MESSAGE.to_string());
+        return Err(MCP_PROXY_INVALID_SERVER_MESSAGE.into());
     };
     let mut server = state.external_mcp_servers.read().get(&server_id).cloned();
     if server.is_none() {
@@ -214,16 +230,16 @@ pub(super) async fn prepare_mcp_proxy_claim(
                 .get_external_mcp_server(server_id, job.project_id)
                 .await
                 .map_err(|error| {
-                    tracing::error!(job_id = %job.job_id, %error, "could not read the External MCP Server of an MCP proxy job");
-                    MCP_PROXY_SERVER_NOT_FOUND_MESSAGE.to_string()
+                    let message = "Failed to read the External MCP Server of a job.";
+                    ClaimStopped::Failed(storage_failed(&error, message))
                 })?;
         }
     }
     let Some(server) = server.filter(|server| server.project_id == job.project_id) else {
-        return Err(MCP_PROXY_SERVER_NOT_FOUND_MESSAGE.to_string());
+        return Err(MCP_PROXY_SERVER_NOT_FOUND_MESSAGE.into());
     };
     if !server.is_enabled {
-        return Err(MCP_PROXY_SERVER_DISABLED_MESSAGE.to_string());
+        return Err(MCP_PROXY_SERVER_DISABLED_MESSAGE.into());
     }
     // Only a call over private HTTP signs in from here; a stdio server gets its secrets
     // from the Runner's own configuration.
@@ -379,11 +395,10 @@ pub(super) async fn job_result_response(
                 // (`RunnerJobService.getSecretValuesGivenToJob`, `A4-T6-08`).
                 match store.load_secret_values_for_job(&job).await {
                     Ok(reloaded) => hidden.extend(reloaded),
-                    Err(err) => {
-                        tracing::warn!(
-                            job_id = %job_id,
-                            error = %err,
-                            "failed to reload secret values from PostgreSQL for job result redaction"
+                    Err(error) => {
+                        return storage_failed(
+                            &error,
+                            "Failed to read the secrets to hide in the job's result.",
                         );
                     }
                 }
@@ -520,7 +535,7 @@ pub(super) async fn handle_runner_heartbeat(
     });
 
     if let Some(ref store) = state.pg_store {
-        if let Err(err) = store
+        if let Err(error) = store
             .record_runner_heartbeat(
                 runner.id,
                 now,
@@ -530,11 +545,7 @@ pub(super) async fn handle_runner_heartbeat(
             )
             .await
         {
-            tracing::warn!(
-                runner_id = %runner.id,
-                error = %err,
-                "failed to persist runner heartbeat in PostgreSQL"
-            );
+            return storage_failed(&error, "Failed to save the Runner's heartbeat.");
         }
     }
 
@@ -949,6 +960,8 @@ async fn prepare_claimed_job_variables(
     {
         return Ok(());
     }
+    let variables_unread =
+        |error| storage_failed(&error, "Failed to read the variables a step names.");
     let references = get_runbook_job_variable_references(job);
     let needs_variable_prep = !references.is_empty()
         || matches!(
@@ -967,8 +980,7 @@ async fn prepare_claimed_job_variables(
                 store
                     .get_execution_runbook_id(exec_id, job.project_id)
                     .await
-                    .ok()
-                    .flatten()
+                    .map_err(variables_unread)?
             } else {
                 None
             };
@@ -988,7 +1000,7 @@ async fn prepare_claimed_job_variables(
         store
             .load_runbook_variables(job.project_id, runbook_id, &references)
             .await
-            .unwrap_or_default()
+            .map_err(variables_unread)?
     } else {
         Vec::new()
     };
@@ -1092,7 +1104,8 @@ async fn prepare_claimed_mcp_proxy(
             Ok(())
         }
         Ok(None) => Ok(()),
-        Err(refusal) => {
+        Err(ClaimStopped::Failed(answer)) => Err(answer),
+        Err(ClaimStopped::Refused(refusal)) => {
             fail_claimed_job(state, job, runner.id, &runner.key, refusal, Utc::now()).await;
             Err((StatusCode::OK, Json(json!({ "job": null }))).into_response())
         }
@@ -1295,12 +1308,8 @@ pub(super) async fn handle_runner_disconnect(
         rec.connection_status = RunnerConnectionStatus::Disconnected;
     });
     if let Some(ref store) = state.pg_store {
-        if let Err(err) = store.mark_runner_disconnected(runner.id).await {
-            tracing::warn!(
-                runner_id = %runner.id,
-                error = %err,
-                "failed to persist runner disconnect in PostgreSQL"
-            );
+        if let Err(error) = store.mark_runner_disconnected(runner.id).await {
+            return storage_failed(&error, "Failed to sign the Runner off.");
         }
     }
     state
