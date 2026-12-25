@@ -789,7 +789,7 @@ pub async fn read_readable_ids(
             "value": listed.iter().map(Uuid::to_string).collect::<Vec<_>>(),
         }),
     );
-    let mut find = audience.find_by(table, query);
+    let mut find = audience.find_by(query);
     find.select = Some(Map::from_iter([("_id".to_string(), json!(true))]));
     find.limit = u32::try_from(listed.len()).unwrap_or(u32::MAX);
     let found = db.find_with(table, find).await?;

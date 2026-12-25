@@ -167,7 +167,7 @@ async fn kept(
     let table = table(table_name)?;
     let mut query = Map::new();
     query.insert("projectId".to_string(), json!(PROJECT));
-    let mut find = audience.find_by(table, query);
+    let mut find = audience.find_by(query);
     find.select = Some(Map::from_iter([("_id".to_string(), Value::Bool(true))]));
     let found = db.find_with(table, find).await?;
     Ok(found
@@ -257,10 +257,7 @@ async fn a_read_for_the_audience_leaves_out_what_is_set_apart_and_what_is_read_t
     let count = db
         .count_with(
             table("ServiceAINote")?,
-            audience.count_by(
-                table("ServiceAINote")?,
-                Map::from_iter([("projectId".to_string(), json!(PROJECT))]),
-            ),
+            audience.count_by(Map::from_iter([("projectId".to_string(), json!(PROJECT))])),
             None,
             false,
         )

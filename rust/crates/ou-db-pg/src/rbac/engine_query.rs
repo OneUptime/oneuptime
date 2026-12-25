@@ -497,10 +497,17 @@ impl RbacEngine {
                     q.insert(tc.to_string(), Value::String(tid));
                 }
             }
+            // A run of OneUptime's own whose writing everyone who may see its subject reads - a
+            // security case's triage - reads only what every one of them may read
+            // (Node's BasePermission, #9576).
+            let for_audience = match props.audience() {
+                Some(audience) if op == DatabaseRequestType::Read => audience.conditions(table),
+                _ => Vec::new(),
+            };
             return Ok(RbacQueryResult {
                 branches: vec![ScopedQueryBranch {
                     query: q,
-                    scope_predicates: Vec::new(),
+                    scope_predicates: for_audience,
                 }],
                 withholding: ColumnWithholdingPlan::default(),
                 withholding_by_tenant: Vec::new(),

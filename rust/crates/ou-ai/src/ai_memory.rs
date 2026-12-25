@@ -14,7 +14,6 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use ou_db_pg::{DbError, FindBy, InteractionProps, PgRow, PgService, ReadAudience};
-use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
@@ -139,11 +138,11 @@ pub enum MemoryReader<'a> {
 }
 
 impl MemoryReader<'_> {
-    /// A read of `table` for the reader (`MemoryReads.propsOf`): for an audience, as OneUptime in
-    /// its project, narrowed by it; for a person, with their own permissions.
-    pub fn find_by(&self, table: &PgTableDescriptor, query: Map<String, Value>) -> FindBy {
+    /// A read for the reader (`MemoryReads.propsOf`): for an audience, as OneUptime in its
+    /// project, narrowed by it; for a person, with their own permissions.
+    pub fn find_by(&self, query: Map<String, Value>) -> FindBy {
         match self {
-            Self::Audience(audience) => audience.find_by(table, query),
+            Self::Audience(audience) => audience.find_by(query),
             Self::Person(props) => FindBy::new(query, (*props).clone()),
         }
     }
@@ -171,7 +170,7 @@ pub(crate) async fn read_or_nothing(
 ) -> Result<Vec<PgRow>, DbError> {
     let table = ou_db_pg::metadata::find_table(table)
         .ok_or_else(|| DbError::Database(format!("No table is named {table}.")))?;
-    let mut find = reader.find_by(table, query);
+    let mut find = reader.find_by(query);
     find.select = Some(select);
     find.sort = sort.map(|(column, order)| {
         let mut sort = Map::new();

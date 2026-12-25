@@ -137,8 +137,6 @@ pub struct FindBy {
     /// query as raw SQL. Each holds on every row the read reaches, beside the caller's
     /// permissions, and none is weighed against the columns the caller may read.
     pub narrowed_by: Vec<ScopePredicate>,
-    /// Project ID of a `ReadAudience` run reading as root for the readers of a subject (#9934).
-    pub(crate) audience_project_id: Option<Uuid>,
 }
 
 impl FindBy {
@@ -154,7 +152,6 @@ impl FindBy {
             props,
             include_deleted: false,
             narrowed_by: Vec::new(),
-            audience_project_id: None,
         }
     }
 }

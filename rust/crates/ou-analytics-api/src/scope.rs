@@ -15,7 +15,7 @@ use ou_db_pg::table_permission::{
 };
 use ou_db_pg::{
     plan_required_message, DatabaseRequestType, HeldPermissions, InteractionProps, PermissionScope,
-    PlanType, UserPermission, PLAN_UNKNOWN_MESSAGE, SUBSCRIPTION_UNPAID_MESSAGE,
+    PlanType, ReadAudience, UserPermission, PLAN_UNKNOWN_MESSAGE, SUBSCRIPTION_UNPAID_MESSAGE,
 };
 use ou_schema_ir::{
     permission_display_title, permission_title, ChColumnDescriptor, ChTableDescriptor,
@@ -478,11 +478,26 @@ impl CallerContext {
             && self.permissions.is_empty()
     }
 
+    /// Whom a run of OneUptime's own reads for: everyone who may see what it writes about
+    /// ([`InteractionProps::audience`]). None for anybody's request.
+    pub(crate) fn audience(&self) -> Option<&ReadAudience> {
+        self.interaction_props
+            .as_ref()
+            .filter(|_| self.is_root)
+            .and_then(InteractionProps::audience)
+    }
+
+    /// Whether the caller reads every row there is: OneUptime itself and a server admin, unless
+    /// they read for an audience.
+    pub(crate) fn reads_everything(&self) -> bool {
+        (self.is_root || self.is_master_admin) && self.audience().is_none()
+    }
+
     /// Returns `true` when the caller holds `ProjectOwner` or `ProjectAdmin`
     /// (or is root / master admin), allowing reading restricted LLM conversations.
+    /// What a run reads for others never holds them.
     pub fn may_read_llm_restricted(&self) -> bool {
-        self.is_root
-            || self.is_master_admin
+        self.reads_everything()
             || self.permissions.contains("ProjectOwner")
             || self.permissions.contains("ProjectAdmin")
     }
@@ -1585,7 +1600,7 @@ pub fn authorize_and_scope_query_with_columns(
         if let Some(ref tenant) = caller.tenant_id {
             query.insert("projectId".to_string(), Value::String(tenant.clone()));
         }
-        return Ok(TelemetryReadScope::unrestricted());
+        return scope_to_audience(caller, table, op, query);
     }
 
     // Who the caller is comes before the project and what it may do, in
@@ -1682,6 +1697,34 @@ pub fn authorize_and_scope_query_with_columns(
     }
 
     Ok(read_scope)
+}
+
+/// What OneUptime's own request, or a server admin's, reaches of `table`: every row, unless it
+/// reads for an audience. Then the rows of a resource that an owner or a label sets apart from one
+/// of its readers are left out (`ModelPermission.getRootScope`). What it writes is not held to them.
+fn scope_to_audience(
+    caller: &CallerContext,
+    table: &ChTableDescriptor,
+    op: OperationKind,
+    query: &mut Map<String, Value>,
+) -> Result<TelemetryReadScope, ScopeError> {
+    let (Some(audience), Some(owned), false) = (
+        caller.audience(),
+        owned_through_for_table(table.table_name),
+        op.is_write(),
+    ) else {
+        return Ok(TelemetryReadScope::unrestricted());
+    };
+    let mut scope = TelemetryReadScope {
+        readable_ids: None,
+        blocked_ids: audience.telemetry_blocked_ids(),
+    }
+    .with_blocked_services(&caller.blocked_resource_ids);
+    if owned.llm_privacy {
+        scope = scope.with_blocked_services(&caller.llm_restricted_service_ids);
+    }
+    scope.apply_to_query(query, owned.fk_column)?;
+    Ok(scope)
 }
 
 /// Multi-tenant read authorization and per-project OR scoping

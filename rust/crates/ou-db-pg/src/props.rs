@@ -2,6 +2,7 @@
 //! matching OneUptime's `DatabaseCommonInteractionProps` and `Permission.ts`.
 
 use crate::metadata::is_scope_exempt_permission;
+use crate::read_audience::ReadAudience;
 use crate::record_actor::RecordActorType;
 use ou_wire::{build_error_response, ErrorField, ExceptionCode, WireErrorResponse};
 use serde::{Deserialize, Serialize};
@@ -426,6 +427,11 @@ pub struct InteractionProps {
     /// Whether read queries may route to a read replica.
     #[serde(default)]
     pub use_read_replica: bool,
+    /// Who reads what a run of OneUptime's own writes, when it reads for them
+    /// ([`ReadAudience::read_props`]): each read of these props is narrowed to what all of them
+    /// may read. Only with `is_root` ([`Self::audience`]), never a person's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_audience: Option<Box<ReadAudience>>,
 }
 
 const fn default_true() -> bool {
@@ -469,6 +475,7 @@ impl InteractionProps {
             request_origin: None,
             request_id: None,
             use_read_replica: false,
+            read_audience: None,
         }
     }
 
@@ -521,6 +528,7 @@ impl InteractionProps {
             request_origin: None,
             request_id: None,
             use_read_replica: false,
+            read_audience: None,
         }
     }
 
@@ -547,6 +555,18 @@ impl InteractionProps {
             api_key_name: api_key_name.map(Into::into),
             ..Self::public()
         }
+    }
+
+    /// The audience these props read for (`ReadAudiencePermission.getAudience`): only OneUptime's
+    /// own reads have one.
+    pub fn audience(&self) -> Option<&ReadAudience> {
+        self.read_audience.as_deref().filter(|_| self.is_root)
+    }
+
+    /// Whether these props read every record there is: OneUptime's own and a server admin's,
+    /// unless they read for an audience.
+    pub fn reads_everything(&self) -> bool {
+        (self.is_root || self.is_master_admin) && self.audience().is_none()
     }
 
     /// Returns `true` when the request carries no authenticated identity.

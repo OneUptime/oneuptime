@@ -552,9 +552,11 @@ pub fn is_own_resource_type(resource_type: Option<&str>) -> bool {
     resource_type.is_some_and(|rt| AUDIT_LOG_OWN_RESOURCE_TYPES.contains(&rt))
 }
 
-/// OneUptime itself and server admins read every audit log entry as recorded.
+/// OneUptime itself and server admins read every audit log entry as recorded. A run that reads
+/// for others is shown no name or value: which of them every one of its readers may read is not
+/// worked out.
 pub fn reads_everything(props: &InteractionProps) -> bool {
-    props.is_root || props.is_master_admin
+    props.reads_everything()
 }
 
 /// Hides a single recorded change object (`hideAuditLogChange`).
@@ -1155,5 +1157,30 @@ mod tests {
         let public_props = interaction_props_for_caller(&CallerContext::default());
         assert_eq!(public_props.user_type, UserType::Public);
         assert!(!reads_every_record_in_project(mon_tbl, &public_props));
+    }
+
+    #[tokio::test]
+    async fn a_run_that_reads_for_others_is_shown_no_name_and_no_value() {
+        let recorded = json!({
+            "resourceType": "Monitor",
+            "resourceId": "00000000-0000-0000-0000-000000000003",
+            "resourceName": "Salaries API",
+            "changes": [{ "field": "name", "oldValue": "Salaries", "newValue": "Salaries API" }],
+        });
+        let shown = |props: InteractionProps| {
+            let mut entries = vec![recorded.clone()];
+            async move {
+                hold_entries_to_reader(&mut entries, &props, None).await;
+                Value::from(entries).to_string()
+            }
+        };
+        let for_others = ou_db_pg::ReadAudience::of_project(Uuid::nil()).read_props();
+        assert!(!reads_everything(&for_others));
+        assert!(!shown(for_others).await.contains("Salaries"));
+        // What OneUptime reads for itself is as it was recorded.
+        assert!(reads_everything(&InteractionProps::root()));
+        assert!(shown(InteractionProps::root())
+            .await
+            .contains("Salaries API"));
     }
 }

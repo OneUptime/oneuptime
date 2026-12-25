@@ -153,7 +153,8 @@ impl PgService {
                 props,
                 include_deleted: find_by.include_deleted,
                 use_read_replica: use_replica,
-                audience_project_id: find_by.audience_project_id,
+                // Whose reader is everyone who may see what the read is for (#9934).
+                audience_project_id: props.audience().map(|audience| audience.project_id),
             })
             .await?;
 

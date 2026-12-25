@@ -1387,10 +1387,8 @@ async fn resolve_readable_services(
             let table = ou_db_pg::metadata::find_table("Service").ok_or_else(|| {
                 ou_db_pg::DbError::Database("No table is named Service.".to_string())
             })?;
-            let mut find = reader.find_by(
-                table,
-                query([("projectId", json!(input.project_id.to_string()))]),
-            );
+            let mut find =
+                reader.find_by(query([("projectId", json!(input.project_id.to_string()))]));
             find.select = Some(select_of(&["_id", "name"]));
             find.sort = Some(sort);
             find.limit = MAX_SERVICE_LOOKUP_ROWS;
