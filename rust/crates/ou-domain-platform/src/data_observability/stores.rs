@@ -13,9 +13,9 @@ use crate::data_observability::database_agent_state::{
 use crate::data_observability::read_scope::{any_of, db, iso, query, table, ReadScope};
 use crate::data_observability::skipped_tables::skipped_tables_for_page;
 use chrono::{DateTime, Duration, Utc};
-use ou_database_agent::js::is_js_uuid;
 use ou_db_pg::data_store_kinds::DATA_OBSERVABILITY_KINDS;
 use ou_db_pg::{DbError, PgService};
+use ou_model_hooks::data_alert_cause::DataAlertScope;
 use serde_json::{json, Map, Value};
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
@@ -33,10 +33,6 @@ const MAX_SUGGESTIONS: usize = 50;
 const MAX_MONITORS_READ: i64 = 5_000;
 /// The attribute a whole database's alert is scoped by.
 const DATA_STORE_ID_ATTRIBUTE: &str = "oneuptime.data.store.id";
-/// The attribute a pipeline's alert is scoped by.
-const DATA_PIPELINE_ID_ATTRIBUTE: &str = "oneuptime.data.pipeline.id";
-/// The attribute a check's alert is scoped by.
-const DATA_CHECK_ID_ATTRIBUTE: &str = "oneuptime.data.check.id";
 
 /// Who reads a database for Data Observability (`DataObservabilityCollector`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,45 +193,6 @@ async fn read_page_stores(
         .collect()
 }
 
-/// What a data monitor's metric queries are scoped to (`getDataAlertScope`): the first of its
-/// queries that names a database, a pipeline or a check.
-fn data_alert_scope(monitor_steps: &Value) -> Option<(Option<&str>, bool)> {
-    /// What a typed value (`{ _type, value }`) holds.
-    fn unwrapped(value: &Value) -> &Value {
-        value
-            .get("value")
-            .filter(|inner| inner.is_object())
-            .unwrap_or(value)
-    }
-    let steps = unwrapped(monitor_steps)
-        .get("monitorStepsInstanceArray")
-        .and_then(Value::as_array)?;
-    for step in steps {
-        let queries = unwrapped(step)
-            .pointer("/metricMonitor/metricViewConfig/queryConfigs")
-            .and_then(Value::as_array);
-        for attributes in queries
-            .into_iter()
-            .flatten()
-            .filter_map(|query| query.pointer("/metricQueryData/filterData/attributes"))
-        {
-            let id = |name: &str| {
-                attributes
-                    .get(name)
-                    .and_then(Value::as_str)
-                    .filter(|id| is_js_uuid(id))
-            };
-            let store = id(DATA_STORE_ID_ATTRIBUTE);
-            let is_of_a_part =
-                id(DATA_PIPELINE_ID_ATTRIBUTE).is_some() || id(DATA_CHECK_ID_ATTRIBUTE).is_some();
-            if store.is_some() || is_of_a_part {
-                return Some((store, is_of_a_part));
-            }
-        }
-    }
-    None
-}
-
 /// How many monitors, on, watch each whole database (`getAlertMonitorCountByStore`): its
 /// recommended alerts, or its own. A read that fails counts none, and is logged: no page goes
 /// without its databases for it.
@@ -255,12 +212,13 @@ pub async fn alert_monitor_count_by_store(pool: &PgPool, project_id: Uuid) -> Ha
     let mut counts = HashMap::new();
     match found {
         Ok(monitors) => {
-            for steps in monitors.iter().flatten() {
-                if let Some((Some(store), false)) = data_alert_scope(steps) {
-                    if let Ok(store) = Uuid::parse_str(store) {
-                        *counts.entry(store).or_insert(0) += 1;
-                    }
-                }
+            let scopes = monitors
+                .iter()
+                .flatten()
+                .filter_map(DataAlertScope::of_steps);
+            let of_a_store = scopes.filter(DataAlertScope::is_of_a_store);
+            for store in of_a_store.filter_map(|scope| scope.store_id) {
+                *counts.entry(store).or_insert(0) += 1;
             }
         }
         Err(error) => {
@@ -693,33 +651,6 @@ pub async fn source_suggestions(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn steps(attributes: &[Value]) -> Value {
-        let queries: Vec<Value> = attributes
-            .iter()
-            .map(|attributes| {
-                json!({ "metricQueryData": { "filterData": { "metricName": "m", "attributes": attributes } } })
-            })
-            .collect();
-        json!({ "_type": "MonitorSteps", "value": { "monitorStepsInstanceArray": [
-            { "_type": "MonitorStep", "value": {
-                "metricMonitor": { "metricViewConfig": { "queryConfigs": queries } } } }
-        ] } })
-    }
-
-    #[test]
-    fn a_monitor_is_a_databases_unless_it_is_a_part_of_ones() {
-        const STORE: &str = "1c7c5ae4-5e4a-4a3f-8a54-7b2f3a4c5d6e";
-        const CHECK: &str = "0b6b4fd3-4d3f-4f2e-9f43-6a1e2f3b4c5d";
-        let of_store = steps(&[json!({}), json!({ "oneuptime.data.store.id": STORE })]);
-        assert_eq!(data_alert_scope(&of_store), Some((Some(STORE), false)));
-        let of_check =
-            steps(&[json!({ "oneuptime.data.store.id": STORE, "oneuptime.data.check.id": CHECK })]);
-        assert_eq!(data_alert_scope(&of_check), Some((Some(STORE), true)));
-        let of_nothing = steps(&[json!({ "oneuptime.data.store.id": "orders" })]);
-        assert_eq!(data_alert_scope(&of_nothing), None);
-        assert_eq!(data_alert_scope(&Value::Null), None);
-    }
 
     #[test]
     fn a_store_is_connected_once_something_reads_it() {

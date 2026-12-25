@@ -701,9 +701,25 @@ fn tells_resolved_states_apart_as_node_does() -> TestResult {
         states,
         ProjectStates {
             resolved: None,
+            acknowledged: None,
             unresolved: vec!["a".to_string(), "b".to_string()]
         }
     );
+    // The acknowledged state is the topmost one flagged so, and none that is resolved.
+    let acknowledged = |id: &str, order: f64| StateRow {
+        is_acknowledged: true,
+        ..row(id, Some(order), false)
+    };
+    let states = ProjectStates::of(&[
+        acknowledged("late", 5.0),
+        row("r", Some(4.0), true),
+        acknowledged("m", 3.0),
+        acknowledged("a", 2.0),
+        row("c", Some(1.0), false),
+    ]);
+    assert_eq!(states.acknowledged.as_deref(), Some("a"));
+    let states = ProjectStates::of(&[acknowledged("late", 5.0), row("r", Some(4.0), true)]);
+    assert_eq!(states.acknowledged, None);
     Ok(())
 }
 
