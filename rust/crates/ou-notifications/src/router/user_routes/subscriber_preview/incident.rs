@@ -5,7 +5,7 @@ use chrono::{DateTime, Utc};
 use ou_db_pg::{
     find_table, CreateBy, DbError, HookContext, InteractionProps, PgHookRegistry, PgService,
 };
-use ou_markdown::remove_openstack_reach_from_description;
+use ou_markdown::description_for_visitors;
 use ou_model_hooks::wave4_defaults_and_checks::register_wave4_hooks;
 use ou_model_hooks::ModelHookDeps;
 use serde_json::{json, Map, Value};
@@ -67,7 +67,7 @@ impl Incident {
         let stored = values_when_declared(service, project_id, props, draft).await?;
         Ok(Self {
             title: draft.title.clone(),
-            description: remove_openstack_reach_from_description(Some(&draft.description)),
+            description: description_for_visitors(Some(&draft.description)),
             severity,
             labels,
             custom_fields: CustomFields::read(pool, project_id, &stored).await?,
@@ -115,7 +115,7 @@ impl Incident {
         Ok(Self {
             id: Some(id),
             title: text("title")?,
-            description: remove_openstack_reach_from_description(description.as_deref()),
+            description: description_for_visitors(description.as_deref()),
             state: text("state")?,
             severity: Severity {
                 name: text("severity")?,

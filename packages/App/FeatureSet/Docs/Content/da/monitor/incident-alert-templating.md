@@ -175,6 +175,8 @@ Disse beskriver den serie, som en grupperet monitor åbnede hændelsen for: en p
 | `seriesResourceBlock` | Hver label for serien, som en Markdown-liste. Bedst i en beskrivelse. |
 | `seriesDebugCommands` | Skrivebeskyttede kommandoer for netop denne ressource, som `kubectl` eller `docker`, som en Markdown-liste. |
 
+Seriens labels og kommandoerne er til dit team. Det, din skabelon ikke placerer, tilføjer OneUptime i slutningen af beskrivelsen under **Affected resource** og **Start here**. En statusside, dens RSS-feed og beskederne til dens abonnenter viser beskrivelsen uden disse to blokke. Titlen vises, som den er, med seriens navn i.
+
 ## Variabler efter monitortype
 
 ### Website- og API-monitorer

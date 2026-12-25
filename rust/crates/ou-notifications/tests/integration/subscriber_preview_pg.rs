@@ -606,7 +606,8 @@ async fn a_preview_is_the_email_a_subscriber_is_sent() -> TestResult {
     };
     let server = &shop.server;
     let title = "Checkout is <b>slow</b> & failing";
-    let description = "We are **on it**.\n\n<script>alert(1)</script>\n\n- one\n- two";
+    let description = "We are **on it**.\n\n<script>alert(1)</script>\n\n- one\n- two\n\n\
+        **Affected resource**\n- **Host:** `shop-db-7`";
     let custom_fields = json!({
         "Next update": "2026-12-24T09:30:00.000Z",
         "Impact": "Orders <EU>\nand returns",
@@ -668,7 +669,7 @@ async fn a_preview_is_the_email_a_subscriber_is_sent() -> TestResult {
     ] {
         assert!(html.contains(said), "{said:?} is not in {html}");
     }
-    for unsaid in ["<script>", "4711", ">Severity<"] {
+    for unsaid in ["<script>", "4711", ">Severity<", "shop-db-7"] {
         assert!(!html.contains(unsaid), "{unsaid:?} is in {html}");
     }
     let logo = format!(

@@ -8,7 +8,7 @@
 use crate::capacity::OrderedMap;
 use crate::links::ReachAcrossProducts;
 use ou_kubernetes::js_builtins::{locale_compare_default, number_to_string, serialize_number};
-pub use ou_markdown::{remove_openstack_reach_from_description, OPENSTACK_REACH_HEADING};
+pub use ou_markdown::OPENSTACK_REACH_HEADING;
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize, Serializer};
 use std::cmp::Ordering;
