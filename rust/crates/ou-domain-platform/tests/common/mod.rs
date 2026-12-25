@@ -4,6 +4,7 @@
 
 pub mod contents;
 pub mod mailbox;
+pub mod statements;
 pub mod stored_jobs;
 
 use async_trait::async_trait;

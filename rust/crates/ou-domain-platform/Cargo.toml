@@ -27,6 +27,7 @@ hickory-resolver.workspace = true
 http.workspace = true
 http-body-util.workspace = true
 md-5.workspace = true
+moka.workspace = true
 mongodb.workspace = true
 ou-ai = { version = "18.8.0", path = "../ou-ai" }
 ou-analytics-api = { version = "18.8.0", path = "../ou-analytics-api" }
