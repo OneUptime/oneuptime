@@ -4,7 +4,6 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
 
 use aws_lc_rs::encoding::AsBigEndian;
 use aws_lc_rs::rand::SystemRandom;
@@ -12,10 +11,9 @@ use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNIN
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
-use ou_cache::CacheBackend;
 use ou_db_pg::{find_table, DbError, InteractionProps, PgService};
 use ou_http_kit::SsrfPolicy;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
@@ -27,10 +25,8 @@ use crate::messaging_push::{
     send_web_push, ExpoPlatform, ExpoPushClient, ExpoPushTarget, MessagingError, PushDeliveryLevel,
     PushEndpointOutcome, EXPO_DEVICE_NOT_REGISTERED, EXPO_DEVICE_NOT_REGISTERED_EXPLANATION,
 };
-use crate::notification_records::{record_provider_report, PROVIDER_REPORT_MOVES_ON_FROM};
 use crate::sending_health::{
-    record_server_sending_outcome, ServerSendingChannel, ServerSendingFailureScope,
-    ServerSendingOutcome,
+    ServerSendingChannel, ServerSendingFailureScope, ServerSendingOutcome,
 };
 use crate::smtp_egress::SystemResolver;
 use crate::webhook_target::allowed_webhook_target;
@@ -46,19 +42,13 @@ pub const EXPO_DIRECT_SEND_URL: &str = "https://exp.host/--/api/v2/push/send";
 /// Direct Expo Push API receipts endpoint (used when `EXPO_ACCESS_TOKEN` is set).
 pub const EXPO_DIRECT_RECEIPTS_URL: &str = "https://exp.host/--/api/v2/push/getReceipts";
 
+/// Where the cache has the pushes whose receipts are still to be read
+/// ([`push_receipts`](crate::push_receipts)). The key and what is in it are the Node release's, so
+/// that what is open at an update is still read.
+pub const EXPO_PUSH_PENDING_KEY: &str = "expo-push-receipts:pending";
+
 /// Default VAPID contact subject when `VAPID_SUBJECT` is not configured.
 pub const DEFAULT_VAPID_SUBJECT: &str = "mailto:notifications@oneuptime.com";
-
-/// Valkey cache key storing pending Expo push tickets awaiting receipt checks
-/// (`ExpoPushReceiptQueue`, `#14453` Findings 3 & 5).
-pub const EXPO_PUSH_PENDING_KEY: &str = "expo-push-pending-tickets";
-
-/// Minimum age (in milliseconds) before polling Expo for a ticket's receipt (~15 minutes,
-/// matching Node's `ExpoPushReceiptService.ts`).
-pub const EXPO_RECEIPT_MIN_AGE_MS: i64 = 15 * 60 * 1000;
-
-/// Maximum age (in milliseconds) after which unready tickets expire from the queue (24 hours).
-pub const EXPO_RECEIPT_MAX_AGE_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// Canonical critical alert sounds bundled by the OneUptime mobile app
 /// (`Common/Types/PushNotification/CriticalAlertSound.ts`, `#14453` Finding 4).
@@ -943,364 +933,12 @@ pub async fn deactivate_gone_push_device(
     Ok(res.rows_affected())
 }
 
-/// One pending Expo push ticket queued for receipt polling (`ExpoPushReceiptQueue`,
-/// `#14453` Findings 3 & 5).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PendingExpoPushReceipt {
-    pub ticket_id: String,
-    pub device_token: String,
-    #[serde(default)]
-    pub push_log_id: Option<String>,
-    #[serde(default)]
-    pub user_on_call_log_timeline_id: Option<String>,
-    #[serde(default)]
-    pub project_id: Option<String>,
-    #[serde(default)]
-    pub user_id: Option<String>,
-    pub sent_at_ms: i64,
-    #[serde(default)]
-    pub via_relay: bool,
-    #[serde(default)]
-    pub relay_url: Option<String>,
-}
-
-/// Appends one or more pending Expo push receipts into Valkey under [`EXPO_PUSH_PENDING_KEY`].
-pub async fn enqueue_pending_expo_push_receipts(
-    cache: &Arc<dyn CacheBackend>,
-    entries: &[PendingExpoPushReceipt],
-) -> Result<(), String> {
-    if entries.is_empty() {
-        return Ok(());
-    }
-    let existing_raw = cache.get(EXPO_PUSH_PENDING_KEY).await.unwrap_or_default();
-    let mut list: Vec<PendingExpoPushReceipt> = existing_raw
-        .as_deref()
-        .and_then(|s| serde_json::from_str(s).ok())
-        .unwrap_or_default();
-
-    for entry in entries {
-        if !entry.ticket_id.trim().is_empty()
-            && !list.iter().any(|e| e.ticket_id == entry.ticket_id)
-        {
-            list.push(entry.clone());
-        }
-    }
-
-    // Bound queue size defensively while preserving newest entries.
-    if list.len() > 10_000 {
-        let drop_count = list.len() - 10_000;
-        list.drain(0..drop_count);
-    }
-
-    let serialized = serde_json::to_string(&list).map_err(|e| e.to_string())?;
-    cache
-        .set(
-            EXPO_PUSH_PENDING_KEY,
-            serialized,
-            Duration::from_secs(24 * 3600),
-        )
-        .await
-        .map_err(|e| e.to_string())
-}
-
-/// Summary of one Expo Push receipt-polling pass (`process_pending_expo_push_receipts`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ExpoReceiptSweepSummary {
-    pub checked: usize,
-    pub delivered: usize,
-    pub errors: usize,
-    pub devices_unverified: u64,
-    pub remaining: usize,
-}
-
-/// Polls Expo (or OneUptime's Push Relay `/receipts`) for every due pending ticket in
-/// [`EXPO_PUSH_PENDING_KEY`], updates `PushNotificationLog`, `UserOnCallLogTimeline`,
-/// deactivates `DeviceNotRegistered` devices in `UserPush` by exact `deviceToken`,
-/// and reports credential errors / successes to `GlobalConfig.serverSendingHealth`
-/// (`#14453` Findings 3 & 5).
-///
-/// With `service`, a push not delivered is written on its on-call page's notification through
-/// the records' service, as Node's `recordProviderReport` writes it, so the table's hooks tell
-/// the record's feed, the step's channel list and the run's chat message.
-pub async fn process_pending_expo_push_receipts(
-    pool: &PgPool,
-    service: Option<&PgService>,
-    cache: &Arc<dyn CacheBackend>,
-    expo_access_token: Option<&str>,
-    default_relay_url: Option<&str>,
-    now: DateTime<Utc>,
-    min_age_ms: i64,
-) -> Result<ExpoReceiptSweepSummary, String> {
-    let raw = cache.get(EXPO_PUSH_PENDING_KEY).await.unwrap_or_default();
-    let all_entries: Vec<PendingExpoPushReceipt> = raw
-        .as_deref()
-        .and_then(|s| serde_json::from_str(s).ok())
-        .unwrap_or_default();
-
-    if all_entries.is_empty() {
-        return Ok(ExpoReceiptSweepSummary::default());
-    }
-
-    let now_ms = now.timestamp_millis();
-    let mut keep_for_later: Vec<PendingExpoPushReceipt> = Vec::new();
-    let mut due_direct: Vec<PendingExpoPushReceipt> = Vec::new();
-    let mut due_by_relay: BTreeMap<String, Vec<PendingExpoPushReceipt>> = BTreeMap::new();
-
-    for entry in all_entries {
-        let age = now_ms.saturating_sub(entry.sent_at_ms);
-        if age > EXPO_RECEIPT_MAX_AGE_MS {
-            continue;
-        }
-        if age < min_age_ms {
-            keep_for_later.push(entry);
-            continue;
-        }
-        if entry.via_relay {
-            let url = entry
-                .relay_url
-                .as_deref()
-                .or(default_relay_url)
-                .unwrap_or(DEFAULT_PUSH_NOTIFICATION_RELAY_URL)
-                .to_owned();
-            due_by_relay.entry(url).or_default().push(entry);
-        } else {
-            due_direct.push(entry);
-        }
-    }
-
-    let mut summary = ExpoReceiptSweepSummary::default();
-
-    if !due_direct.is_empty() {
-        let client = ExpoPushClient::new(
-            EXPO_DIRECT_SEND_URL,
-            EXPO_DIRECT_RECEIPTS_URL,
-            expo_access_token
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned),
-        );
-        poll_and_settle_receipt_group(
-            pool,
-            service,
-            &client,
-            due_direct,
-            &mut keep_for_later,
-            &mut summary,
-        )
-        .await;
-    }
-
-    for (relay_send_url, group) in due_by_relay {
-        let client = build_expo_push_client(None, Some(&relay_send_url));
-        poll_and_settle_receipt_group(
-            pool,
-            service,
-            &client,
-            group,
-            &mut keep_for_later,
-            &mut summary,
-        )
-        .await;
-    }
-
-    summary.remaining = keep_for_later.len();
-    if keep_for_later.is_empty() {
-        let _ = cache.delete(EXPO_PUSH_PENDING_KEY).await;
-    } else if let Ok(serialized) = serde_json::to_string(&keep_for_later) {
-        let _ = cache
-            .set(
-                EXPO_PUSH_PENDING_KEY,
-                serialized,
-                Duration::from_secs(24 * 3600),
-            )
-            .await;
-    }
-
-    Ok(summary)
-}
-
-async fn poll_and_settle_receipt_group(
-    pool: &PgPool,
-    service: Option<&PgService>,
-    client: &ExpoPushClient,
-    group: Vec<PendingExpoPushReceipt>,
-    keep_for_later: &mut Vec<PendingExpoPushReceipt>,
-    summary: &mut ExpoReceiptSweepSummary,
-) {
-    let ids: Vec<String> = group.iter().map(|e| e.ticket_id.clone()).collect();
-    let receipts = match client.poll_receipts(&ids).await {
-        Ok(r) => r,
-        // Older than receipts, or of another making: asking again would not help.
-        Err(MessagingError::Provider {
-            status_code: 404 | 405,
-            ..
-        }) if client.is_relay() => {
-            tracing::warn!("The push relay (PUSH_NOTIFICATION_RELAY_URL) does not answer receipts, so whether the {} pushes it took were delivered is not known.", ids.len());
-            return;
-        }
-        Err(err) => {
-            tracing::warn!(error = %err, "Failed to poll Expo push receipts; keeping entries for next sweep");
-            keep_for_later.extend(group);
-            return;
-        }
-    };
-
-    let receipt_map: std::collections::HashMap<&str, &crate::messaging_push::ExpoPushReceipt> =
-        receipts.iter().map(|r| (r.ticket_id.as_str(), r)).collect();
-
-    for entry in group {
-        let Some(receipt) = receipt_map.get(entry.ticket_id.as_str()) else {
-            // Receipt not ready yet; retry on next sweep until EXPO_RECEIPT_MAX_AGE_MS.
-            keep_for_later.push(entry);
-            continue;
-        };
-        summary.checked += 1;
-        // What Apple or Google did with it, for OneUptime Health > Delivery: each receipt is
-        // read once, as its entry leaves the queue.
-        crate::delivery_reports::count_push_receipt(
-            receipt.status.eq_ignore_ascii_case("ok"),
-            receipt.error_code.as_deref(),
-            entry.via_relay,
-            entry.user_on_call_log_timeline_id.is_some(),
-            entry.project_id.as_deref(),
-        );
-        if receipt.status.eq_ignore_ascii_case("ok") {
-            summary.delivered += 1;
-            if let Err(err) = record_server_sending_outcome(
-                pool,
-                &ServerSendingOutcome::success(ServerSendingChannel::Push),
-            )
-            .await
-            {
-                tracing::warn!(error = %err, "Failed recording push server sending health success");
-            }
-            continue;
-        }
-
-        summary.errors += 1;
-        let err_code = receipt.error_code.as_deref().unwrap_or("Error");
-        let status_msg = clip_text(
-            &format!("Push notification was not delivered ({err_code})."),
-            500,
-        );
-
-        if err_code == "DeviceNotRegistered" {
-            let sent_at = DateTime::from_timestamp_millis(entry.sent_at_ms);
-            match deactivate_gone_push_device(pool, &entry.device_token, sent_at).await {
-                Ok(deactivated) => summary.devices_unverified += deactivated,
-                Err(err) => {
-                    tracing::warn!(
-                        error = %err,
-                        "Failed deactivating gone push device after DeviceNotRegistered receipt"
-                    );
-                }
-            }
-        } else if matches!(
-            err_code,
-            "InvalidCredentials" | "MismatchSenderId" | "InvalidProviderToken"
-        ) {
-            if let Err(err) = record_server_sending_outcome(
-                pool,
-                &ServerSendingOutcome::failure(
-                    ServerSendingChannel::Push,
-                    status_msg.clone(),
-                    Some(err_code.to_owned()),
-                ),
-            )
-            .await
-            {
-                tracing::warn!(
-                    error = %err,
-                    err_code,
-                    "Failed recording push server sending health failure"
-                );
-            }
-        }
-
-        if let Some(log_id) = entry
-            .push_log_id
-            .as_deref()
-            .and_then(|s| Uuid::try_parse(s).ok())
-        {
-            if let Err(err) = sqlx::query(
-                r#"UPDATE "PushNotificationLog"
-                   SET "status" = 'Error',
-                       "statusMessage" = $2,
-                       "updatedAt" = NOW(),
-                       "version" = "version" + 1
-                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-            )
-            .bind(log_id)
-            .bind(&status_msg)
-            .execute(pool)
-            .await
-            {
-                tracing::warn!(
-                    error = %err,
-                    push_log_id = %log_id,
-                    "Failed updating PushNotificationLog after Expo error receipt"
-                );
-            }
-        }
-
-        if let (Some(tl_id), Some(service)) = (
-            entry
-                .user_on_call_log_timeline_id
-                .as_deref()
-                .and_then(|s| Uuid::try_parse(s).ok()),
-            service,
-        ) {
-            if let Err(err) = record_provider_report(
-                service,
-                tl_id,
-                "Error",
-                &status_msg,
-                &PROVIDER_REPORT_MOVES_ON_FROM[..2],
-            )
-            .await
-            {
-                tracing::warn!(error = %err, "Could not write an undelivered push on its on-call notification");
-            }
-        } else if let Some(tl_id) = entry
-            .user_on_call_log_timeline_id
-            .as_deref()
-            .and_then(|s| Uuid::try_parse(s).ok())
-        {
-            if let Err(err) = sqlx::query(
-                r#"UPDATE "UserOnCallLogTimeline"
-                   SET "status" = 'Error',
-                       "statusMessage" = $2,
-                       "updatedAt" = NOW(),
-                       "version" = "version" + 1
-                   WHERE "_id" = $1
-                     AND "deletedAt" IS NULL
-                     AND "status" IN ('Sending', 'Sent')"#,
-            )
-            .bind(tl_id)
-            .bind(&status_msg)
-            .execute(pool)
-            .await
-            {
-                tracing::warn!(
-                    error = %err,
-                    timeline_id = %tl_id,
-                    "Failed updating UserOnCallLogTimeline after Expo error receipt"
-                );
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::messaging_push::build_vapid_authorization;
-    use axum::routing::post;
-    use axum::{Json, Router};
     use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
     use std::sync::Arc;
-    use tokio::net::TcpListener;
 
     #[test]
     fn generated_vapid_key_pair_round_trips_and_signs_valid_vapid_header(
@@ -1355,7 +993,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn vapid_mismatch_unified_push_detection_dns_and_receipt_queue_bounds(
+    async fn vapid_mismatch_unified_push_detection_and_dns(
     ) -> Result<(), Box<dyn std::error::Error>> {
         // Invalid VAPID private key base64url & mismatched public/private key pair
         let pair_a = generate_vapid_key_pair()?;
@@ -1384,30 +1022,6 @@ mod tests {
             classify_push_device_type(None, r#"{"endpoint":"https://ntfy.example.com/up/abc"}"#),
             PushTransportKind::ExpoAndroid
         );
-
-        // enqueue_pending_expo_push_receipts enforces 10,000 cap
-        let cache: Arc<dyn CacheBackend> = Arc::new(ou_cache::LocalCacheBackend::new(64));
-        let mut entries = Vec::with_capacity(10_005);
-        for i in 0..10_005 {
-            entries.push(PendingExpoPushReceipt {
-                ticket_id: format!("t-{i}"),
-                device_token: "ExponentPushToken[x]".to_owned(),
-                project_id: None,
-                push_log_id: None,
-                user_on_call_log_timeline_id: None,
-                user_id: None,
-                sent_at_ms: 1,
-                via_relay: false,
-                relay_url: None,
-            });
-        }
-        enqueue_pending_expo_push_receipts(&cache, &entries).await?;
-        let raw = cache
-            .get(EXPO_PUSH_PENDING_KEY)
-            .await?
-            .ok_or("expected cached queue")?;
-        let kept: Vec<PendingExpoPushReceipt> = serde_json::from_str(&raw)?;
-        assert_eq!(kept.len(), 10_000);
 
         // UnifiedPush DNS failure & SSRF IP refusal in send_unified_push_to_device
         let pair_up = generate_vapid_key_pair()?;
@@ -1464,7 +1078,6 @@ mod tests {
         assert!(!up_ssrf_res.accepted);
         assert!(up_ssrf_res.server_failure.is_some());
 
-        // Live-PG receipt settlement (DeviceNotRegistered + InvalidCredentials + record_provider_report + SQL fallback)
         let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(());
         };
@@ -1472,111 +1085,6 @@ mod tests {
             Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
             PgServiceConfig::default(),
         ));
-
-        let mock_expo = Router::new().route(
-            "/receipts",
-            post(|| async {
-                Json(json!({
-                    "data": {
-                        "t-gone": { "status": "error", "message": "gone", "details": { "error": "DeviceNotRegistered" } },
-                        "t-cred": { "status": "error", "message": "bad cred", "details": { "error": "InvalidCredentials" } }
-                    }
-                }))
-            }),
-        );
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let base = format!("http://{}", listener.local_addr()?);
-        let srv = tokio::spawn(async move {
-            let _ = axum::serve(listener, mock_expo).await;
-        });
-
-        let project_id = Uuid::new_v4();
-        let user_id = Uuid::new_v4();
-        let log_id_1 = Uuid::new_v4();
-        let log_id_2 = Uuid::new_v4();
-        let tl_id_1 = Uuid::new_v4();
-        let tl_id_2 = Uuid::new_v4();
-        sqlx::query(
-            r#"INSERT INTO "Project" ("_id", "name", "slug", "createdAt", "updatedAt", "version")
-               VALUES ($1, 'PushF1', $2, NOW(), NOW(), 1)"#,
-        )
-        .bind(project_id)
-        .bind(format!("pf1-{}", project_id.simple()))
-        .execute(&pool)
-        .await?;
-        sqlx::query(
-            r#"INSERT INTO "User" ("_id", "name", "email", "slug", "createdAt", "updatedAt", "version")
-               VALUES ($1, 'Push User', 'pf1@test.example', $2, NOW(), NOW(), 1)"#,
-        )
-        .bind(user_id)
-        .bind(format!("pu-{}", user_id.simple()))
-        .execute(&pool)
-        .await?;
-        sqlx::query(
-            r#"INSERT INTO "UserPush" ("_id", "projectId", "userId", "deviceToken", "deviceName", "deviceType", "isVerified", "createdAt", "updatedAt", "version")
-               VALUES ($1, $2, $3, 'ExponentPushToken[gone-f1]', 'Phone', 'Expo', TRUE, NOW(), NOW(), 1)"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(project_id)
-        .bind(user_id)
-        .execute(&pool)
-        .await?;
-        for lid in [log_id_1, log_id_2] {
-            sqlx::query(
-                r#"INSERT INTO "PushNotificationLog" ("_id", "projectId", "title", "body", "deviceName", "deviceType", "status", "createdAt", "updatedAt", "version")
-                   VALUES ($1, $2, 'T', 'B', 'Phone', 'Expo', 'Sent', NOW(), NOW(), 1)"#,
-            )
-            .bind(lid)
-            .bind(project_id)
-            .execute(&pool)
-            .await?;
-        }
-
-        let expo_client = ExpoPushClient::new(
-            format!("{base}/send"),
-            format!("{base}/receipts"),
-            Some("tok".to_owned()),
-        );
-        let due_1 = vec![PendingExpoPushReceipt {
-            ticket_id: "t-gone".to_owned(),
-            device_token: "ExponentPushToken[gone-f1]".to_owned(),
-            project_id: Some(project_id.to_string()),
-            push_log_id: Some(log_id_1.to_string()),
-            user_on_call_log_timeline_id: Some(tl_id_1.to_string()),
-            user_id: Some(user_id.to_string()),
-            sent_at_ms: Utc::now().timestamp_millis(),
-            via_relay: false,
-            relay_url: None,
-        }];
-        let mut keep = Vec::new();
-        let mut summary = ExpoReceiptSweepSummary::default();
-        poll_and_settle_receipt_group(
-            &pool,
-            Some(&service),
-            &expo_client,
-            due_1,
-            &mut keep,
-            &mut summary,
-        )
-        .await;
-        assert_eq!(summary.errors, 1);
-        assert_eq!(summary.devices_unverified, 1);
-
-        // Second pass with service = None to exercise the direct SQL UserOnCallLogTimeline fallback + InvalidCredentials health failure
-        let due_2 = vec![PendingExpoPushReceipt {
-            ticket_id: "t-cred".to_owned(),
-            device_token: "ExponentPushToken[cred-f1]".to_owned(),
-            project_id: Some(project_id.to_string()),
-            push_log_id: Some(log_id_2.to_string()),
-            user_on_call_log_timeline_id: Some(tl_id_2.to_string()),
-            user_id: Some(user_id.to_string()),
-            sent_at_ms: Utc::now().timestamp_millis(),
-            via_relay: false,
-            relay_url: None,
-        }];
-        poll_and_settle_receipt_group(&pool, None, &expo_client, due_2, &mut keep, &mut summary)
-            .await;
-        assert_eq!(summary.errors, 2);
 
         // InstanceVapidKey empty/corrupt row keyed at Uuid::nil() exercises both pool and service error paths
         sqlx::query(
@@ -1598,8 +1106,6 @@ mod tests {
         assert!(load_or_create_vapid_keys_via_service(&service, None, None)
             .await
             .is_err());
-
-        srv.abort();
         Ok(())
     }
 }

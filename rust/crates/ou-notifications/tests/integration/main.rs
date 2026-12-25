@@ -81,6 +81,7 @@ mod provider_reports_pg;
 mod provider_requests;
 mod provider_servers_pg;
 mod provider_webhooks;
+mod push_receipts_pg;
 mod push_through_relay;
 mod push_token_scrubbing;
 mod record_channels_pg;
