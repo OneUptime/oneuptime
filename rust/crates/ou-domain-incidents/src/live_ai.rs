@@ -1664,6 +1664,7 @@ impl AiDraftProvider for LiveAiDraftProvider {
 
         tx.commit().await.map_err(pg_err)?;
 
+        let feed_id = Uuid::new_v4();
         // Best-effort IncidentFeed entry matching Node `PostmortemActionItemCodeTasks.ts:327-345`.
         let feed_markdown = action_item_code_task_feed_markdown(&item_title, kind, &repo_name);
         if let Err(err) = sqlx::query(
@@ -1673,7 +1674,7 @@ impl AiDraftProvider for LiveAiDraftProvider {
                    "version", "createdAt", "updatedAt"
                ) VALUES ($1, $2, $3, 'Postmortem Note', $4, '#6b7280', $5, now(), 1, now(), now())"#,
         )
-        .bind(Uuid::new_v4())
+        .bind(feed_id)
         .bind(project_uuid)
         .bind(incident_uuid)
         .bind(&feed_markdown)
@@ -1686,6 +1687,8 @@ impl AiDraftProvider for LiveAiDraftProvider {
                 error = %err,
                 "PostmortemActionItemCodeTasks: failed writing IncidentFeed item"
             );
+        } else {
+            ou_db_pg::announce_insert("IncidentFeed", &[feed_id]).await;
         }
 
         Ok(run_id.to_string())

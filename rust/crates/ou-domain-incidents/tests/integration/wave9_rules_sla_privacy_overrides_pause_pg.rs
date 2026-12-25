@@ -18,6 +18,7 @@ use chrono::{Duration as ChronoDuration, Utc};
 use ou_base_api::InMemoryAuthResolver;
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::metadata::find_table;
+use ou_db_pg::testing::ToldWorkflows;
 use ou_db_pg::{
     InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
     UserTenantAccessPermission,
@@ -51,6 +52,7 @@ use ou_workers::execution::JobDeadline;
 use ou_workers::executors::support::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -438,6 +440,7 @@ async fn wave9_label_privacy_sla_recalc_and_delayed_grouped_alert_incident_rules
 
     let started = start_sla_for_incident(&pool, &service, s.project_id, inc_id).await?;
     assert!(started.is_some());
+    let workflows = ToldWorkflows::install(&pool);
     // Change severity to Sev2 and recalculate SLA deadlines!
     sqlx::query(r#"UPDATE "Incident" SET "incidentSeverityId" = $2 WHERE "_id" = $1"#)
         .bind(inc_id)
@@ -461,6 +464,21 @@ async fn wave9_label_privacy_sla_recalc_and_delayed_grouped_alert_incident_rules
         now + ChronoDuration::minutes(20),
     )
     .await?;
+    // The new deadlines, the answer and the end: each starts the workflows that watch the SLA.
+    let steps: Vec<BTreeSet<String>> = (workflows.updated("IncidentSla").into_iter())
+        .filter_map(|(_, columns)| Some(columns.as_object()?.keys().cloned().collect()))
+        .collect();
+    let expected = [
+        &[
+            "incidentSlaRuleId",
+            "resolutionDeadline",
+            "responseDeadline",
+        ][..],
+        &["respondedAt"],
+        &["resolvedAt", "status"],
+    ];
+    let expected = expected.map(|step| BTreeSet::from_iter(step.iter().map(ToString::to_string)));
+    assert_eq!(steps, expected);
 
     // 3. AlertIncidentRule with declareAfterInMinutes=5 + groupAlertsIntoExistingIncident=true ->
     //    wait scheduled -> declare_incidents_when_wait_is_up declares -> 2nd alert groups into existing!
