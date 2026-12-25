@@ -864,3 +864,36 @@ async fn an_entry_is_called_by_whom_it_is_about() -> TestResult {
     );
     Ok(())
 }
+
+/// Where the queue does not take an entry, the change it tells of stores it itself (#17261).
+#[tokio::test]
+async fn an_entry_that_the_queue_does_not_take_is_stored_at_once() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (_ch, clickhouse) = ou_testkit::or_skip!(clickhouse::fresh_audit_clickhouse().await?);
+    let audited = Audited::new(pool, clickhouse).await?;
+    sqlx::query("DROP TABLE ou_jobs")
+        .execute(&audited.pool)
+        .await?;
+    let label = json!({
+        "projectId": audited.project_id.to_string(),
+        "name": "Payments",
+        "color": "#0000ff",
+    });
+    let table = find_table("Label").ok_or("no such table")?;
+    let service = audited.service();
+    let label = serde_json::from_value(label)?;
+    service.create(table, label, &audited.alice, vec![]).await?;
+    let sql =
+        format!("SELECT action, resourceType, resourceName, userName FROM {AUDIT_LOG_CH_TABLE}");
+    let stored: Vec<Value> = audited.clickhouse.query_json_rows(&sql).await?;
+    assert_eq!(
+        stored,
+        [json!({
+            "action": "Create",
+            "resourceType": "Label",
+            "resourceName": "Payments",
+            "userName": "Alice",
+        })]
+    );
+    Ok(())
+}

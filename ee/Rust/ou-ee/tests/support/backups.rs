@@ -11,7 +11,7 @@ use super::postgres_tools::PostgresTools;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_cache::redis_semaphore::Semaphore;
-use ou_cache::LocalCacheBackend;
+use ou_cache::{LocalCacheBackend, ServerCache};
 use ou_config::EnvSource;
 use ou_db_ch::client::{ClickHouseClient, ClickHouseConfig};
 use ou_ee::backup_scheduler::BackupScheduler;
@@ -94,6 +94,11 @@ pub fn license(includes_backups: bool) -> Arc<LicenseProvider> {
     ))
 }
 
+/// What a server without a Valkey keeps things in for a while: its own process.
+fn own_cache() -> Arc<dyn ServerCache> {
+    Arc::new(LocalCacheBackend::new(1_000))
+}
+
 /// The installation.
 pub struct Installation {
     pub pool: PgPool,
@@ -105,8 +110,6 @@ pub struct Installation {
     pub semaphore: Arc<Semaphore>,
     pub mailbox: Arc<Mailbox>,
     pub license: Arc<LicenseProvider>,
-    /// What it keeps for a while, in its own process.
-    pub cache: Arc<LocalCacheBackend>,
     env: EnvSource,
     executor: EnterpriseJobExecutor,
 }
@@ -119,6 +122,15 @@ impl Installation {
 
     /// The same, with `settings` beside its own.
     pub async fn new_with(pool: &PgPool, settings: &[(&str, &str)]) -> Fallible<Self> {
+        Self::new_on(pool, Some(own_cache()), settings).await
+    }
+
+    /// The same, which keeps things for a while in `cache`, or nowhere.
+    pub async fn new_on(
+        pool: &PgPool,
+        cache: Option<Arc<dyn ServerCache>>,
+        settings: &[(&str, &str)],
+    ) -> Fallible<Self> {
         let storage = ObjectStorage::start(100).await?;
         let tools = PostgresTools::new(pool, 0.0).await?;
         let tables = [
@@ -127,26 +139,24 @@ impl Installation {
             ("LogItemV3ByMinute", None),
         ];
         let clickhouse = FakeClickhouse::start(&storage, &[(TELEMETRY, &tables)]).await?;
-        Self::with(pool, storage, tools, clickhouse, license(true), settings)
+        let license = license(true);
+        Self::with(pool, storage, tools, clickhouse, license, cache, settings)
     }
 
     /// The same, of these parts.
-    pub fn with(
+    fn with(
         pool: &PgPool,
         storage: ObjectStorage,
         tools: PostgresTools,
         clickhouse: FakeClickhouse,
         license: Arc<LicenseProvider>,
+        cache: Option<Arc<dyn ServerCache>>,
         settings: &[(&str, &str)],
     ) -> Fallible<Self> {
         ou_testkit::trace_everything();
         let client = ClickHouseClient::new(ClickHouseConfig::new(clickhouse.url.clone()))?;
-        let cache = Arc::new(LocalCacheBackend::new(1_000));
-        let store = Arc::new(PgGovernanceStore::new(
-            pool.clone(),
-            client.clone(),
-            Some(cache.clone()),
-        ));
+        let store = PgGovernanceStore::new(pool.clone(), client.clone(), cache);
+        let store = Arc::new(store);
         let mut env = EnvSource::from_pairs([
             ("HOST", "oneuptime.acme.test".to_string()),
             ("HTTP_PROTOCOL", "https".to_string()),
@@ -198,7 +208,6 @@ impl Installation {
             semaphore,
             mailbox,
             license,
-            cache,
             env,
             executor: EnterpriseJobExecutor::new(Arc::new(context)),
         })
@@ -212,6 +221,7 @@ impl Installation {
             PostgresTools::new(&self.pool, 0.0).await?,
             self.clickhouse.clone(),
             license(false),
+            Some(own_cache()),
             &[],
         )
     }
