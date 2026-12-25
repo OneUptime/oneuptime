@@ -62,9 +62,6 @@ fi
 } | xargs -r -n 500 valkey-cli -n "$database" UNLINK | awk '{ deleted += $1 } END { print deleted + 0 }'
 "#;
 
-/// The services a restore leaves running: the datastores.
-const DATASTORES: [&str; 4] = ["postgres", "valkey", "clickhouse", "clamav"];
-
 /// `oneuptime restore`'s options: restore.sh's, and where its tools are.
 #[derive(Debug, Clone, Default, Args)]
 pub struct RestoreArgs {
@@ -229,23 +226,9 @@ impl Restore<'_, '_> {
         .is_ok_and(|said| said == "true")
     }
 
-    /// `restore_running_services`: OneUptime's running services, not its datastores.
+    /// OneUptime's running services.
     fn running_services(&self) -> Vec<String> {
-        let said = self.context.runner.run(&compose(
-            &self.install.folder,
-            &self.install.env,
-            &words(&["ps", "--services", "--status", "running"]),
-        ));
-        let listed = if said.succeeded() {
-            said.stdout
-        } else {
-            String::new()
-        };
-        listed
-            .split_whitespace()
-            .filter(|service| !DATASTORES.contains(service))
-            .map(str::to_string)
-            .collect()
+        self.install.running_services(self.context.runner)
     }
 
     /// `restore_start_stopped`.

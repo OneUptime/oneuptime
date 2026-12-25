@@ -20,6 +20,10 @@ use crate::runner::{Command, Runner};
 use crate::settings::{Environment, Settings};
 use crate::CONFIG_FILE;
 
+/// The services of the install that are not OneUptime itself: its datastores and the scanner of
+/// uploaded files.
+const DATASTORES: [&str; 4] = ["postgres", "valkey", "clickhouse", "clamav"];
+
 /// The OCI label every OneUptime container image carries.
 pub const VERSION_LABEL: &str = "org.opencontainers.image.version";
 
@@ -86,6 +90,25 @@ impl Install {
             Some(rest) => self.folder.join(rest),
             None => self.folder.join(value),
         }
+    }
+
+    /// `restore_running_services`: OneUptime's running services, not its datastores.
+    pub fn running_services(&self, runner: &dyn Runner) -> Vec<String> {
+        let said = runner.run(&compose(
+            &self.folder,
+            &self.env,
+            &words(&["ps", "--services", "--status", "running"]),
+        ));
+        let listed = if said.succeeded() {
+            said.stdout
+        } else {
+            String::new()
+        };
+        listed
+            .split_whitespace()
+            .filter(|service| !DATASTORES.contains(service))
+            .map(str::to_string)
+            .collect()
     }
 
     /// `backup_dumps_installed_version`: what the app container's `docker inspect`
