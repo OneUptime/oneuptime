@@ -221,16 +221,17 @@ impl EscalationEngine {
 
         let is_started_already =
             options.page_again.is_some() && log.last_executed_escalation_rule_id.is_some();
-        if log.status != OnCallDutyPolicyStatus::Executing || is_started_already {
+        let has_moved_on = options.only_from.is_some_and(|from| *from != log.place());
+        if log.status != OnCallDutyPolicyStatus::Executing || is_started_already || has_moved_on {
             return Ok(unclaimed(log));
         }
         let wait_from =
             |started_at| LevelWait::new(started_at, log.execute_next_escalation_rule_in_minutes);
-        if !immediate
-            && log
+        let is_waited_for = log.is_paging_a_level()
+            || log
                 .last_escalation_rule_executed_at
-                .is_some_and(|started_at| !wait_from(started_at).is_over_at(now))
-        {
+                .is_some_and(|started_at| !wait_from(started_at).is_over_at(now));
+        if !immediate && is_waited_for {
             return Ok(unclaimed(log));
         }
 

@@ -342,6 +342,18 @@ pub struct RunPlace {
     pub since: Option<DateTime<Utc>>,
 }
 
+impl RunPlace {
+    /// Where a run stands that was just taken to be started, as the database answers it: its
+    /// level, if it has been on one, and when that started.
+    pub(crate) fn taken((rule_id, since): (Option<Uuid>, Option<DateTime<Utc>>)) -> Self {
+        Self {
+            status: OnCallDutyPolicyStatus::Executing,
+            rule_id: rule_id.map(|id| id.to_string()),
+            since,
+        }
+    }
+}
+
 impl ExecutionLogRecord {
     /// Where the run stands.
     pub fn place(&self) -> RunPlace {
@@ -353,6 +365,13 @@ impl ExecutionLogRecord {
                 .map(str::to_lowercase),
             since: self.last_escalation_rule_executed_at,
         }
+    }
+
+    /// Whether its level is being paged, or stopped part way: whoever does that, or goes on with
+    /// it, says so when it is done.
+    fn is_paging_a_level(&self) -> bool {
+        self.last_executed_escalation_rule_id.is_some()
+            && self.status_message.starts_with(PAGING_LEVEL_MESSAGE_START)
     }
 
     /// Until when the run waits, while it does.
