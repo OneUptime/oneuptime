@@ -15,6 +15,7 @@ use ou_base_api::{AuthResolver, InMemoryAuthResolver, ProjectAuthState, UserSess
 use ou_crypto::encrypt as encrypt_secret;
 use ou_db_pg::{PlanType, UserPermission, UserTenantAccessPermission};
 use ou_http_kit::ssrf::AllowlistEntry;
+use ou_notifications::webhook_target::MATTERMOST_SERVER_ADDRESS;
 use ou_notifications::workspace_bot_posts::{
     sign_mattermost_action_context, MattermostAction, MattermostSignedActions,
 };
@@ -2154,4 +2155,34 @@ async fn a4_t3_17_mattermost_and_a4_t3_18_matrix_full_parity_pg() -> TestResult 
     assert_eq!(approval_status, "Approved");
     assert!(is_published);
     Ok(())
+}
+
+/// `#17279`: a workspace is connected by whoever may change the project's settings, who reads
+/// here why its server was not reached.
+#[tokio::test]
+async fn a_workspaces_server_is_told_of_as_much_as_the_install_allows() {
+    let refusal = |opaque_errors: bool, server: &'static str| async move {
+        let policy = SsrfPolicy {
+            opaque_errors,
+            ..SsrfPolicy::default()
+        };
+        let url = format!("{server}/api/v4/users/me");
+        let called = MATTERMOST_SERVER_ADDRESS;
+        pinned_json_call(&policy, called, Method::GET, &url, None, None, None)
+            .await
+            .err()
+    };
+    let missing = "https://chat.example.invalid";
+    assert_eq!(
+        refusal(true, missing).await.as_deref(),
+        Some("Mattermost server address could not be reached.")
+    );
+    assert_eq!(
+        refusal(false, missing).await.as_deref(),
+        Some("Mattermost server address hostname could not be resolved via DNS.")
+    );
+    assert_eq!(
+        refusal(true, "https://127.0.0.1:8065").await.as_deref(),
+        Some("Mattermost server address points to a private, loopback, or link-local address and is not allowed.")
+    );
 }

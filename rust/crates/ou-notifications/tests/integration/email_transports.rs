@@ -331,6 +331,46 @@ async fn an_smtp_session_signs_in_with_oauth_as_nodes_does() -> TestResult {
     Ok(())
 }
 
+/// `#17279`: a project's token URL is told of as its mail server is: where private addresses are
+/// blocked, a name in the server's own network reads as one that does not exist.
+#[tokio::test]
+async fn a_token_url_is_told_of_only_where_the_network_is_the_projects_own() -> TestResult {
+    let refused_at = async |block_private: bool, host: &str| {
+        let server = EmailServer {
+            auth_type: Some(SMTP_AUTH_OAUTH.to_string()),
+            client_id: Some("client".to_string()),
+            client_secret: Some(made_up_secret("client")),
+            token_url: Some(format!("https://{host}/token")),
+            scope: Some("https://mail.example.com/.default".to_string()),
+            ..smtp("smtp.acme.test", 587, Some(true))
+        };
+        let all = transports(block_private);
+        refusal(all.smtp_transport(&server, None).await)
+    };
+    for name in ["localhost", "no-such-host.invalid"] {
+        assert_eq!(
+            refused_at(true, name).await?,
+            format!("OAuth token URL host {name} could not be reached.")
+        );
+    }
+    // An address is refused for what it is.
+    assert_eq!(
+        refused_at(true, "10.0.3.7").await?,
+        "OAuth token URL host 10.0.3.7 is not allowed: private network address."
+    );
+    // On an install of one's own the reason is said, and never that private networks are off.
+    let words = refused_at(false, "localhost").await?;
+    assert!(
+        words.starts_with("OAuth token URL host localhost resolves to ")
+            && words.ends_with(", which is not allowed: loopback address."),
+        "{words}"
+    );
+    let words = refused_at(false, "no-such-host.invalid").await?;
+    let not_found = "Could not resolve oauth token url host no-such-host.invalid: ";
+    assert!(words.starts_with(not_found), "{words}");
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_projects_smtp_server_is_reached_only_at_the_addresses_it_was_checked_at() -> TestResult {
     let project = |host: &str| EmailServer {

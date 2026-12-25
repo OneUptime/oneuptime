@@ -31,9 +31,9 @@ use ou_delivery_ledger::{
 use ou_http_kit::ssrf::{pinned_client, SsrfPolicy};
 use ou_notifications::blocked_projects::BlockedProjectCache;
 use ou_notifications::custom_channel::{
-    record_custom_channel_health, send_custom_channel, ssrf_policy_from_webhook_env,
-    CustomChannelConfig, MqttChannelConfig, CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE,
-    DEFAULT_MQTT_CLIENT_ID_PREFIX, DEFAULT_MQTT_QOS, DEFAULT_MQTT_TOPIC_TEMPLATE,
+    record_custom_channel_health, send_custom_channel, webhook_ssrf_policy, CustomChannelConfig,
+    MqttChannelConfig, CUSTOM_CHANNEL_NOT_ACTIVE_MESSAGE, DEFAULT_MQTT_CLIENT_ID_PREFIX,
+    DEFAULT_MQTT_QOS, DEFAULT_MQTT_TOPIC_TEMPLATE,
 };
 use ou_notifications::email::EmailFileAttachment;
 use ou_notifications::email_log::{clip_text, EmailAbout};
@@ -63,6 +63,7 @@ pub use ou_notifications::telephony_config::count_sms_segments as sms_segment_co
 use ou_notifications::voice_sms::{
     telephony_failure_reason, AlternativeTelephonyDispatcher, GatewayActionLinks, TelephonyError,
 };
+use ou_notifications::webhook_target::{allowed_webhook_target, MATTERMOST_SERVER_ADDRESS};
 use ou_runtime::job_places::WaitsOutside;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
@@ -597,12 +598,7 @@ impl ChannelDispatcher {
         let vapid_subject = env
             .get_non_empty("VAPID_SUBJECT")
             .unwrap_or_else(|| DEFAULT_VAPID_SUBJECT.to_owned());
-        let webhook_ssrf_policy = ssrf_policy_from_webhook_env(
-            env.get_non_empty("ALLOW_PRIVATE_NETWORK_WEBHOOKS")
-                .as_deref(),
-            env.get_non_empty("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST")
-                .as_deref(),
-        );
+        let webhook_ssrf_policy = webhook_ssrf_policy(env);
         let teams_cloud =
             MicrosoftTeamsCloud::parse(env.get_non_empty("MICROSOFT_TEAMS_CLOUD").as_deref())
                 .unwrap_or(MicrosoftTeamsCloud::Commercial);
@@ -1031,11 +1027,13 @@ impl ChannelDispatcher {
     /// the address checked, so a host name that later resolves elsewhere changes nothing. `Err`
     /// says why the address is refused.
     async fn pinned_client_for(&self, base: &str) -> Result<reqwest::Client, String> {
-        let ips = resolve_url_ips_with(self.host_resolver.as_ref(), base).await?;
-        let checked = self
-            .webhook_ssrf_policy
-            .validate_url_and_ips(base, &ips)
-            .map_err(|error| error.to_string())?;
+        let (checked, ips) = allowed_webhook_target(
+            &self.webhook_ssrf_policy,
+            self.host_resolver.as_ref(),
+            MATTERMOST_SERVER_ADDRESS,
+            base,
+        )
+        .await?;
         let builder = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(30));

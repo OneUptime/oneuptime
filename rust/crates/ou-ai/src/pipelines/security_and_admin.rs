@@ -3,7 +3,9 @@
 use super::*;
 use crate::external_mcp::access::server_to_test as external_mcp_server_to_test;
 use crate::external_mcp::check::{record_connection, run_connection_check};
-use crate::llm::{LLMClient, LlmError};
+use crate::llm::{
+    build_llm_ssrf_policy_for_deployment, format_egress_refusal, LLMClient, LlmError,
+};
 use crate::provider_test::{
     describe_test_failure, provider_id_of, provider_test_config, provider_to_test,
     test_llm_provider, LlmProviderTestFailure, LLM_PROVIDER_TEST_NOT_FOUND_MESSAGE,
@@ -52,19 +54,17 @@ pub(super) async fn llm_provider_test(
     // networks to global providers; loopback and metadata addresses are always refused (#16577).
     let config = provider_test_config(&provider)?;
     let endpoint = LLMClient::resolve_endpoint_url(&config)?;
-    let allow_private = config.is_global_provider || !state.block_private_addresses;
-    if let Err(refusal) = validate_ssrf_url(
-        state.dns_lookup.as_ref(),
-        &endpoint,
-        allow_private,
-        "LLM provider URL",
-    )
-    .await
-    {
+    let policy = build_llm_ssrf_policy_for_deployment(
+        config.is_global_provider,
+        state.block_private_addresses,
+        Vec::new(),
+    );
+    let refusal = provider_address_refusal(state.dns_lookup.as_ref(), &endpoint, &policy).await;
+    if let Some(refusal) = refusal {
         // Refused before anything was sent: no exchange to show.
         return Ok(LlmProviderTestFailure::Failed {
             message: describe_test_failure(
-                &LlmError::SsrfBlocked(refusal.to_string()),
+                &LlmError::SsrfBlocked(format_egress_refusal(config.llm_type, &refusal)),
                 config.llm_type,
             ),
             exchanges: Vec::new(),

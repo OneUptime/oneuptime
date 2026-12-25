@@ -30,7 +30,7 @@ use ou_model_hooks::state_order::{
     SCHEDULED_MAINTENANCE_STATE,
 };
 use ou_notifications::blocked_projects::not_sent_reason;
-use ou_notifications::custom_channel::ssrf_policy_from_webhook_env;
+use ou_notifications::custom_channel::webhook_ssrf_policy;
 use ou_notifications::email_service::{EmailSendOptions, OutgoingEmail};
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::webhook_address::mask_webhook_address_in;
@@ -1024,14 +1024,7 @@ async fn send_webhook(
     if is_project_blocked(&deps.pool, row.project_id).await {
         return Outcome::not_sent(not_sent_reason("Webhook"), false);
     }
-    let policy = ssrf_policy_from_webhook_env(
-        deps.env
-            .get_non_empty("ALLOW_PRIVATE_NETWORK_WEBHOOKS")
-            .as_deref(),
-        deps.env
-            .get_non_empty("PRIVATE_NETWORK_WEBHOOK_ALLOWLIST")
-            .as_deref(),
-    );
+    let policy = webhook_ssrf_policy(&deps.env);
     let (target, ips) = match resolve_target(&policy, url).await {
         Ok(target) => target,
         Err(said) => return Outcome::not_sent(said, false),
@@ -2097,7 +2090,7 @@ mod tests {
         assert!(summary.summary().contains("OpenStack project notice"));
 
         // Direct checks of resolve_target error branches (invalid URL, scheme, private, loopback)
-        let strict = ssrf_policy_from_webhook_env(None, None);
+        let strict = webhook_ssrf_policy(&ou_config::EnvSource::new());
         assert!(resolve_target(&strict, "not a url").await.is_err());
         assert!(resolve_target(&strict, "ftp://example.com/hook")
             .await

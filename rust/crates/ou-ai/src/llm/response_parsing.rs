@@ -206,6 +206,7 @@ pub fn format_egress_refusal(llm_type: LlmType, err: &SsrfError) -> String {
             "the LLM provider base URL points to an address OneUptime is not allowed to connect to"
         }
         SsrfError::ResolutionFailed(_) => "the LLM provider's host name could not be resolved",
+        SsrfError::Unreachable => "the LLM provider could not be reached",
     };
     format!(
         "{} API request failed: {description}.",

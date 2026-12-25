@@ -412,7 +412,7 @@ pub(super) fn pull_request_sync(
         &composition.database,
         composition.datastores.atomic_cache(),
         Some(ai_service),
-        crate::ai_events::publisher_for_jobs(&composition.config, &composition.datastores),
+        crate::ai_events::publisher_for_jobs(&composition.config, env, &composition.datastores),
     ));
     let github_app = crate::features::github_app(env).map(Arc::new);
     // What a merged or closed pull request teaches its repository is kept in the shared cache.
@@ -459,6 +459,7 @@ pub(super) fn fix_production_verifier(
     ))
     .with_publisher(crate::ai_events::publisher_for_jobs(
         &composition.config,
+        &composition.env,
         &composition.datastores,
     ))
     // A regressed fix's demotion is kept where the Closed Loop page reads it, and a verdict

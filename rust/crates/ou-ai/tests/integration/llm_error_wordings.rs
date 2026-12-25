@@ -9,6 +9,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::Router;
@@ -18,8 +19,8 @@ use ou_ai::{
     describe_empty_model_name_models_list_hint, describe_provider_http_error_with_hint,
     describe_transport_failure, format_answer_too_large_error, format_egress_refusal,
     format_provider_transport_error, format_response_size, get_first_listed_model,
-    response_too_large_message, LLMClient, LLMCompletionRequest, LLMMessage, LLMProviderConfig,
-    LlmError, LlmType, StaticDnsLookup, CONTEXT_WINDOW_OVERFLOW_ERROR,
+    response_too_large_message, DnsLookup, LLMClient, LLMCompletionRequest, LLMMessage,
+    LLMProviderConfig, LlmError, LlmType, StaticDnsLookup, CONTEXT_WINDOW_OVERFLOW_ERROR,
     LLM_PROVIDER_MAX_ANSWER_BYTES, RECOMMENDED_OLLAMA_NUM_CTX,
 };
 use ou_http_kit::{AllowlistEntry, SsrfError};
@@ -102,6 +103,67 @@ fn egress_refusal_matches_node_address_free_wording() {
         ),
         "OpenAICompatible API request failed: the LLM provider's host name could not be resolved."
     );
+    assert_eq!(
+        format_egress_refusal(LlmType::Anthropic, &SsrfError::Unreachable),
+        "Anthropic API request failed: the LLM provider could not be reached."
+    );
+}
+
+/// A DNS that knows one name, of the server's own network.
+#[derive(Debug)]
+struct OneInternalName;
+
+#[async_trait]
+impl DnsLookup for OneInternalName {
+    async fn resolve(&self, host: &str, _port: u16) -> Result<Vec<IpAddr>, LlmError> {
+        match host {
+            "vllm.internal.example.com" => Ok(vec![IpAddr::from([10, 0, 3, 7])]),
+            _ => Err(LlmError::Transport("no such host".to_string())),
+        }
+    }
+}
+
+/// `#17279`: a project's member types a provider's address and reads why it failed. Where
+/// private addresses are blocked for everyone, a name of the server's own network fails as one
+/// that does not exist, also when the server is asked for its model first.
+#[tokio::test]
+async fn a_provider_in_the_servers_network_fails_as_one_that_does_not_exist() {
+    let failure = |blocks_private: bool, host: &'static str, model: Option<&'static str>| async move {
+        let client = LLMClient::new()
+            .with_block_private_addresses(blocks_private)
+            .with_dns(Arc::new(OneInternalName));
+        let request = base_request(
+            LLMProviderConfig {
+                llm_type: LlmType::OpenAICompatible,
+                api_key: None,
+                base_url: Some(format!("http://{host}:8000/v1")),
+                model_name: model.map(str::to_string),
+                is_global_provider: false,
+                azure_api_version: None,
+                request_timeout_in_seconds: Some(1),
+            },
+            vec![LLMMessage::user("hi")],
+        );
+        client
+            .complete(&request)
+            .await
+            .err()
+            .map(|error| error.to_string())
+    };
+    let (internal, missing) = ("vllm.internal.example.com", "vllm.missing.example.com");
+    for model in [Some("llama-3.1-8b"), None] {
+        let hidden = failure(true, missing, model).await;
+        assert!(
+            hidden
+                .as_deref()
+                .is_some_and(|error| error.ends_with("the LLM provider could not be reached.")),
+            "{hidden:?}"
+        );
+        assert_eq!(failure(true, internal, model).await, hidden, "{model:?}");
+        // The network of whoever runs their own server is theirs: the reason is told.
+        let explained = failure(false, missing, model).await;
+        assert!(explained.is_some() && explained != hidden, "{explained:?}");
+    }
 }
 
 #[test]
