@@ -1089,11 +1089,8 @@ async fn pg_project_usage_handler(
     else {
         return Ok(thrown(StatusCode::FORBIDDEN, CHOOSE_A_PROJECT));
     };
-    let usage = state
-        .store
-        .list_project_usage(pid)
-        .await
-        .map_err(db_error)?;
+    let usage = state.store.project_usage(pid, Utc::now()).await;
+    let usage = usage.map_err(mp_err_str).map_err(db_error)?;
     Ok((StatusCode::OK, Json(usage)).into_response())
 }
 
