@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+mod result_names;
+
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::request::Parts;
@@ -20,6 +22,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tower::ServiceExt;
+
+pub use result_names::results_read_as_columns;
 
 pub type MockResponder = Arc<dyn Fn(&str) -> (u16, String) + Send + Sync>;
 
@@ -84,7 +88,16 @@ impl MockClickHouse {
                     let raw = String::from_utf8_lossy(&buf).into_owned();
                     reqs_c.lock().push(raw.clone());
                     let cb = Arc::clone(&resp_c.lock());
-                    let (status, body) = cb(&raw);
+                    let shadowed = results_read_as_columns(&inlined_statement(&raw));
+                    let (status, body) = if shadowed.is_empty() {
+                        cb(&raw)
+                    } else {
+                        // The server would answer, with other rows than the statement means.
+                        (
+                            500,
+                            format!("WHERE reads the results {shadowed:?}, not the columns"),
+                        )
+                    };
                     let status_text = match status {
                         200 => "200 OK",
                         400 => "400 Bad Request",
