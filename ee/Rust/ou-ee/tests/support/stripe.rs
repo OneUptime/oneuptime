@@ -186,6 +186,8 @@ impl MockStripe {
     }
 
     /// Answers `route` from now on once `count` requests for it have come, and all of them then.
+    /// Nothing else may keep them apart: where one waits for a lock another holds, all wait here
+    /// until the client gives up.
     pub fn answers_together(&self, route: &str, count: usize) {
         let gate = Arc::new(Barrier::new(count));
         self.0.lock().together.insert(route.to_string(), gate);

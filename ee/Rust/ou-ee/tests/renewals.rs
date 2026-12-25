@@ -266,7 +266,8 @@ async fn a_plan_change_goes_on_with_one_subscription_and_ends_the_others() -> Te
 }
 
 /// Two servers renew the project at the same moment, and neither finds anything made yet. Both ask
-/// for the same two subscriptions under the same keys, so that Stripe makes each once.
+/// for the same two subscriptions under the same keys, so that Stripe makes each once. They change
+/// its plan: of two who open its invoices, one waits until the other is done.
 #[tokio::test]
 async fn two_renewals_at_the_same_moment_ask_for_the_same_subscriptions() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
@@ -277,7 +278,7 @@ async fn two_renewals_at_the_same_moment_ask_for_the_same_subscriptions() -> Tes
     let made = reply(200, json!({ "id": "sub_new" }));
     world.stripe.on("POST /subscriptions", vec![made; 4]);
 
-    tokio::try_join!(world.open_invoices(), world.open_invoices())?;
+    tokio::try_join!(world.change_plan(), world.change_plan())?;
 
     let asked = world.asked_for();
     assert_eq!(asked.len(), 4);
