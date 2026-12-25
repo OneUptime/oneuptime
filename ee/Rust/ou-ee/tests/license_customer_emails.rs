@@ -684,6 +684,55 @@ async fn an_expiry_reminder_says_in_nodes_words_what_happens_and_goes_once() -> 
     Ok(())
 }
 
+/// The license server sent the reminder before it was updated: its record is found, and the
+/// customer reads it once.
+#[tokio::test]
+async fn a_reminder_sent_before_an_update_is_not_sent_again() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let now = now_in_micros();
+    let expires = now + ChronoDuration::days(7) - ChronoDuration::hours(1);
+    let told = |company: &'static str| {
+        insert_license(
+            &pool,
+            company,
+            expires,
+            false,
+            Some(expires),
+            Some("owner@acme.test"),
+            None,
+            None,
+        )
+    };
+    let (reminded, other) = (told("Acme").await?, told("Globex").await?);
+    let as_node_wrote_it = expires.format("ExpiryReminder:OneWeek:%Y-%m-%dT%H:%M:%S%.3fZ");
+    sqlx::query(
+        r#"INSERT INTO "EnterpriseLicenseActivity"
+           (_id, version, "enterpriseLicenseId", "activityType", "reminderStage", "dedupKey",
+            recipients, "licenseExpiresAt", "deliveryStatus")
+           VALUES ($1, 1, $2, 'ExpiryReminder', 'OneWeek', $3, '["owner@acme.test"]', $4, 'Sent')"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(reminded)
+    .bind(as_node_wrote_it.to_string())
+    .bind(expires)
+    .execute(&pool)
+    .await?;
+
+    let mailbox = Mailbox::default();
+    let run = store(&pool)
+        .process_expiry_reminders_with_mailer(Some(&mailbox), URL, now)
+        .await?;
+    assert_eq!(run.expiry_reminders, 1);
+    let sent = mailbox.take();
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].subject.contains("Globex"), "{}", sent[0].subject);
+    assert_eq!(activities(&pool, reminded).await?.len(), 1);
+    assert_eq!(activities(&pool, other).await?.len(), 1);
+    Ok(())
+}
+
 #[test]
 fn the_expiry_copy_says_what_happens_before_during_and_after_the_grace_period() {
     let now = now_in_micros();

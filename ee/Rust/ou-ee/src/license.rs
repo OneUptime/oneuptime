@@ -1245,6 +1245,30 @@ mod tests {
     use std::net::SocketAddr;
     use std::sync::Arc;
 
+    #[test]
+    fn a_reminder_has_the_key_that_node_gave_it() {
+        // `getReminderDedupKey` of the last Node server.
+        let expires = DateTime::parse_from_rfc3339("2027-01-31T09:30:00.120Z")
+            .map(|at| at.with_timezone(&Utc))
+            .unwrap_or_default();
+        let keys: Vec<String> = get_reminder_stages(expires, 45)
+            .into_iter()
+            .map(|(stage, _)| reminder_dedup_key(stage, expires))
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "ExpiryReminder:FirstNotice:2027-01-31T09:30:00.120Z",
+                "ExpiryReminder:TwoWeeks:2027-01-31T09:30:00.120Z",
+                "ExpiryReminder:OneWeek:2027-01-31T09:30:00.120Z",
+                "ExpiryReminder:OneDay:2027-01-31T09:30:00.120Z",
+                "ExpiryReminder:Expired:2027-01-31T09:30:00.120Z",
+                "ExpiryReminder:GraceEnding:2027-01-31T09:30:00.120Z",
+                "ExpiryReminder:GraceEnded:2027-01-31T09:30:00.120Z",
+            ]
+        );
+    }
+
     fn mk_snap(
         status: LicenseStatus,
         verification: LicenseVerification,
@@ -1564,9 +1588,6 @@ mod tests {
         // reminder_days == 0 has only Expired, GraceEnding, GraceEnded.
         let stages_0 = get_reminder_stages(exp, 0);
         assert_eq!(stages_0.len(), 3);
-        for (stage, _) in &stages {
-            assert!(!reminder_dedup_key(*stage, exp).is_empty());
-        }
 
         // Human-readable messages for all reason codes and statuses.
         for code in [
