@@ -574,12 +574,13 @@ pub(super) async fn handle_create_item(
         item.insert("projectId".to_string(), Value::String(tenant.clone()));
     }
 
-    check_create_row_scope(&caller, table, &item)?;
-
     // Every model with a CRUD path has an `_id` and a `createdAt`
     // (`AnalyticsBaseModel`): the row keeps an id it was sent with, and its
     // creation time is the server's, whatever was sent (`sanitizeCreate`).
-    if !item.contains_key("_id") {
+    let has_id = item
+        .get("_id")
+        .is_some_and(|id| !id.is_null() && id.as_str() != Some(""));
+    if !has_id {
         item.insert("_id".to_string(), Value::String(Uuid::now_v7().to_string()));
     }
     let now = Utc::now();
@@ -587,6 +588,10 @@ pub(super) async fn handle_create_item(
         "createdAt".to_string(),
         Value::String(format_clickhouse_datetime(now)),
     );
+
+    // From here on the row is what is stored, and each check and column worked out reads that.
+    let mut item = read_created_row(table, item)?;
+    check_create_row_scope(&caller, table, &item)?;
     if table.find_column("retentionDate").is_some() && !item.contains_key("retentionDate") {
         // The retention its table's service gives the row (`getRetentionDateOnCreate`): a
         // telemetry row its resource's, a cost allocation its cluster's, a monitor log the
@@ -634,7 +639,8 @@ pub(super) async fn handle_create_item(
     state
         .client
         .insert_json_each_row_bytes(table.table_name, payload.as_bytes())
-        .await?;
+        .await
+        .map_err(|error| refused_row(table, error))?;
 
     if let Some(emitter) = state.realtime_emitter() {
         let tenant_id = row_val.get("projectId").and_then(Value::as_str);

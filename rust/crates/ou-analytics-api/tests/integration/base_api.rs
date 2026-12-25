@@ -1,6 +1,6 @@
 use crate::common::{
     inlined_statement, ndjson, owner_headers, send_json, send_json_with_headers,
-    server_admin_headers, MockClickHouse, TEST_TENANT_ID, TIMED_OUT,
+    server_admin_headers, smallest_row, MockClickHouse, TEST_TENANT_ID, TIMED_OUT,
 };
 use axum::http::{Method, StatusCode};
 use ou_analytics_api::audit_log_access::AUDIT_LOG_HIDDEN_VALUE;
@@ -330,7 +330,7 @@ async fn base_api_list_csv_aggregate_cache_count_timeout_create_update_delete(
         Method::POST,
         "/logs",
         &hdrs,
-        Some(json!({"data": {"body": "created log", "severityText": "INFO"}})),
+        Some(json!({"data": smallest_row("/logs", json!({"body": "created log"}))})),
     )
     .await?;
     assert_eq!(st_cr, StatusCode::OK, "create failed: {body_cr}");
@@ -693,7 +693,7 @@ async fn a_created_row_is_stamped_as_node_stamps_it() -> Result<(), Box<dyn std:
                 Method::POST,
                 path,
                 &headers,
-                Some(json!({ "data": data })),
+                Some(json!({ "data": smallest_row(path, data) })),
             )
             .await?;
             assert_eq!(status, StatusCode::OK, "{path}: {body}");
@@ -1447,7 +1447,7 @@ async fn audit_log_and_cloud_cost_subclass_extensions() -> Result<(), Box<dyn st
         Method::POST,
         "/logs",
         &restricted_writer,
-        Some(json!({"data": {"primaryEntityId": "svc-forbidden", "body": "no"}})),
+        Some(json!({"data": smallest_row("/logs", json!({"primaryEntityId": "svc-forbidden"}))})),
     )
     .await?;
     assert_eq!(st_cr_422, StatusCode::UNPROCESSABLE_ENTITY);
