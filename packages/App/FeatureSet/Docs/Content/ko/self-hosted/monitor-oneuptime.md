@@ -336,7 +336,7 @@ OneUptime이 자신에 대해 기록하는 모든 메트릭을 측정 대상별�
 
 메트릭은 OneUptime이 처음 기록할 때 나타납니다. 프로브의 메트릭은 프로브에만 나타나고, 작업의 메트릭은 작업이 실행된 뒤에 나타납니다.
 
-This release records the tables of HTTP requests; background jobs and queues; scheduled jobs; databases; Valkey, caches and locks; health checks, logs and faults; telemetry ingestion; probes; notifications and on-call; live updates; workflows, runbooks, the runner and AI; and sign-ins, limits, billing and integrations, but for what the note above each leaves out. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
+This release records all of them, but for those the note above a table leaves out.
 
 ### HTTP 요청
 
@@ -410,24 +410,18 @@ OneUptime 자체의 PostgreSQL, ClickHouse, Valkey입니다. `db.system.name`은
 | `oneuptime.semaphore.acquire.duration` | 히스토그램 | `ms` | `semaphore.kind`, `semaphore.namespace`, `outcome` | 각 시도에 걸린 시간 |
 | `oneuptime.semaphore.lock_lost.count` | 카운터 | `1` | `semaphore.kind`, `semaphore.namespace` | 해제되기 전에 잃은 잠금과 허가 |
 
-### Node.js 프로세스
+### 프로세스
 
 모든 OneUptime 프로세스가 이것들을 기록합니다. Prometheus 형식에서 `process.runtime.nodejs.eventloop.lag`는 자체 속성 대신 `quantile` 레이블을 가지며, 값은 `mean`, `p99` 또는 `max`입니다.
 
+The names are those of the Node.js releases, so dashboards and alerts made with them keep working. What only Node.js has is no longer recorded: `process.runtime.nodejs.memory.heap.used`, `process.runtime.nodejs.memory.heap.total`, `process.runtime.nodejs.memory.heap.limit`, `process.runtime.nodejs.memory.heap.utilization`, `process.runtime.nodejs.memory.external`, `process.runtime.nodejs.memory.array_buffers`, `process.runtime.nodejs.gc.duration` and `process.runtime.nodejs.active_resources`. Watch `process.runtime.nodejs.memory.rss` against the container's memory limit instead.
+
 | 메트릭 | 유형 | 단위 | 속성 | 측정하는 것 |
 | --- | --- | --- | --- | --- |
-| `process.runtime.nodejs.eventloop.lag` | 게이지 | `ms` | `quantile` | 마지막 측정 이후 이벤트 루프가 예정된 일을 얼마나 늦게 실행했는지. OneUptime이 느릴 때 가장 먼저 볼 숫자 |
-| `process.runtime.nodejs.eventloop.utilization` | 게이지 | `1` | — | 마지막 측정 이후 이벤트 루프가 바빴던 시간의 비율, 0부터 1까지 |
-| `process.runtime.nodejs.cpu.utilization` | 게이지 | `1` | — | 마지막 측정 이후 프로세스가 쓴 CPU 코어 하나 대비 비율. 여러 코어를 쓰면 1을 넘음 |
-| `process.runtime.nodejs.memory.heap.used` | 게이지 | `By` | — | 사용 중인 JavaScript 힙 |
-| `process.runtime.nodejs.memory.heap.total` | 게이지 | `By` | — | 할당된 JavaScript 힙 |
-| `process.runtime.nodejs.memory.heap.limit` | 게이지 | `By` | — | 프로세스가 쓸 수 있는 최대 힙 |
-| `process.runtime.nodejs.memory.heap.utilization` | 게이지 | `1` | — | 그 한도 대비 사용 중인 힙의 비율, 0부터 1까지 |
+| `process.runtime.nodejs.eventloop.lag` | 게이지 | `ms` | `quantile` | 최근 1분 동안 이벤트 루프가 예정된 일을 얼마나 늦게 실행했는지. OneUptime이 느릴 때 가장 먼저 볼 숫자 |
+| `process.runtime.nodejs.eventloop.utilization` | 게이지 | `1` | — | 최근 1분 가운데 이벤트 루프가 바빴던 시간의 비율, 0부터 1까지 |
+| `process.runtime.nodejs.cpu.utilization` | 게이지 | `1` | — | 최근 1분 동안 프로세스가 쓴 CPU 코어 하나 대비 비율. 여러 코어를 쓰면 1을 넘음 |
 | `process.runtime.nodejs.memory.rss` | 게이지 | `By` | — | 프로세스가 차지한 전체 메모리 |
-| `process.runtime.nodejs.memory.external` | 게이지 | `By` | — | JavaScript 개체가 쥐고 있는, 힙 밖 개체의 메모리 |
-| `process.runtime.nodejs.memory.array_buffers` | 게이지 | `By` | — | Node.js 자체의 것을 포함한 버퍼의 메모리 |
-| `process.runtime.nodejs.gc.duration` | 히스토그램 | `ms` | `gc.type` | 가비지 컬렉션마다 프로세스가 멈춘 시간, `gc.type`별 |
-| `process.runtime.nodejs.active_resources` | 게이지 | `1` | — | 프로세스를 계속 실행되게 하는 핸들과 요청: 소켓, 타이머, 파일 |
 | `process.runtime.nodejs.uptime` | 게이지 | `s` | — | 프로세스가 실행된 시간 |
 
 ### 상태 검사, 로그, 오류

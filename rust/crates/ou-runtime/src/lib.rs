@@ -867,6 +867,7 @@ pub fn init_tracing_with_collector(
         LogStream::Stdout => BoxMakeWriter::new(std::io::stdout),
         LogStream::Stderr => BoxMakeWriter::new(std::io::stderr),
     };
+    app_metrics::process::starts_now();
     let (switch, filter) = log_level::LogLevelSwitch::new(directives);
     let logs = tracing_subscriber::fmt::layer().with_writer(writer);
     let inner_dispatch = if json_logs {

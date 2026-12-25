@@ -336,7 +336,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 कोई मेट्रिक तब दिखता है जब OneUptime उसे पहली बार दर्ज करता है: प्रोब का मेट्रिक सिर्फ़ प्रोब में, और जॉब का मेट्रिक तब जब कोई जॉब चलता है।
 
-This release records the tables of HTTP requests; background jobs and queues; scheduled jobs; databases; Valkey, caches and locks; health checks, logs and faults; telemetry ingestion; probes; notifications and on-call; live updates; workflows, runbooks, the runner and AI; and sign-ins, limits, billing and integrations, but for what the note above each leaves out. The Node.js processes table is the Node.js server's: a Rust server has no event loop or JavaScript heap to measure, so `OneUptimeEventLoopLagHigh` never fires.
+This release records all of them, but for those the note above a table leaves out.
 
 ### HTTP अनुरोध
 
@@ -410,24 +410,18 @@ OneUptime के अपने PostgreSQL, ClickHouse और Valkey। `db.system
 | `oneuptime.semaphore.acquire.duration` | हिस्टोग्राम | `ms` | `semaphore.kind`, `semaphore.namespace`, `outcome` | हर प्रयास में कितना समय लगा |
 | `oneuptime.semaphore.lock_lost.count` | काउंटर | `1` | `semaphore.kind`, `semaphore.namespace` | वे लॉक और परमिट जो छोड़े जाने से पहले ही खो गए |
 
-### Node.js प्रोसेस
+### प्रोसेस
 
 OneUptime की हर प्रोसेस इन्हें दर्ज करती है। Prometheus फ़ॉर्मैट में, `process.runtime.nodejs.eventloop.lag` के पास अपने किसी एट्रिब्यूट के बजाय एक `quantile` लेबल होता है: `mean`, `p99` या `max`।
 
+The names are those of the Node.js releases, so dashboards and alerts made with them keep working. What only Node.js has is no longer recorded: `process.runtime.nodejs.memory.heap.used`, `process.runtime.nodejs.memory.heap.total`, `process.runtime.nodejs.memory.heap.limit`, `process.runtime.nodejs.memory.heap.utilization`, `process.runtime.nodejs.memory.external`, `process.runtime.nodejs.memory.array_buffers`, `process.runtime.nodejs.gc.duration` and `process.runtime.nodejs.active_resources`. Watch `process.runtime.nodejs.memory.rss` against the container's memory limit instead.
+
 | मेट्रिक | प्रकार | इकाई | एट्रिब्यूट | यह क्या मापता है |
 | --- | --- | --- | --- | --- |
-| `process.runtime.nodejs.eventloop.lag` | गेज | `ms` | `quantile` | पिछली रीडिंग के बाद से, इवेंट लूप ने नियत काम कितनी देर से चलाया: OneUptime के धीमा होने पर पढ़ने वाला पहला आँकड़ा |
-| `process.runtime.nodejs.eventloop.utilization` | गेज | `1` | — | पिछली रीडिंग के बाद से इवेंट लूप कितने समय व्यस्त रहा, उसका हिस्सा, 0 से 1 तक |
-| `process.runtime.nodejs.cpu.utilization` | गेज | `1` | — | पिछली रीडिंग के बाद से प्रोसेस ने एक CPU कोर का कितना हिस्सा इस्तेमाल किया; कई कोर पर 1 से ऊपर |
-| `process.runtime.nodejs.memory.heap.used` | गेज | `By` | — | इस्तेमाल में JavaScript हीप |
-| `process.runtime.nodejs.memory.heap.total` | गेज | `By` | — | आवंटित JavaScript हीप |
-| `process.runtime.nodejs.memory.heap.limit` | गेज | `By` | — | प्रोसेस अधिकतम कितना हीप इस्तेमाल कर सकती है |
-| `process.runtime.nodejs.memory.heap.utilization` | गेज | `1` | — | इस्तेमाल में हीप, उस सीमा के हिस्से के रूप में, 0 से 1 तक |
+| `process.runtime.nodejs.eventloop.lag` | गेज | `ms` | `quantile` | पिछले एक मिनट में इवेंट लूप ने नियत काम कितनी देर से चलाया: OneUptime के धीमा होने पर पढ़ने वाला पहला आँकड़ा |
+| `process.runtime.nodejs.eventloop.utilization` | गेज | `1` | — | पिछले एक मिनट में इवेंट लूप कितने समय व्यस्त रहा, उसका हिस्सा, 0 से 1 तक |
+| `process.runtime.nodejs.cpu.utilization` | गेज | `1` | — | पिछले एक मिनट में प्रोसेस ने एक CPU कोर का कितना हिस्सा इस्तेमाल किया; कई कोर पर 1 से ऊपर |
 | `process.runtime.nodejs.memory.rss` | गेज | `By` | — | प्रोसेस के पास मौजूद पूरी मेमोरी |
-| `process.runtime.nodejs.memory.external` | गेज | `By` | — | हीप के बाहर के उन ऑब्जेक्ट की मेमोरी जिन्हें JavaScript ऑब्जेक्ट रखते हैं |
-| `process.runtime.nodejs.memory.array_buffers` | गेज | `By` | — | बफ़र की मेमोरी, Node.js के अपने बफ़र समेत |
-| `process.runtime.nodejs.gc.duration` | हिस्टोग्राम | `ms` | `gc.type` | हर गार्बेज कलेक्शन ने प्रोसेस को कितनी देर रोका, `gc.type` के हिसाब से |
-| `process.runtime.nodejs.active_resources` | गेज | `1` | — | प्रोसेस को चालू रखने वाले हैंडल और अनुरोध: सॉकेट, टाइमर, फ़ाइलें |
 | `process.runtime.nodejs.uptime` | गेज | `s` | — | प्रोसेस कितनी देर से चल रही है |
 
 ### स्वास्थ्य जाँच, लॉग और फ़ॉल्ट

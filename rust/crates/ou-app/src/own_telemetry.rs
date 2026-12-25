@@ -24,7 +24,7 @@ use axum::Router;
 use chrono::{DateTime, Utc};
 use ou_config::EnvSource;
 use ou_http_kit::MeasuredRequestExt;
-use ou_runtime::app_metrics::health as health_metrics;
+use ou_runtime::app_metrics::{health as health_metrics, process};
 use ou_runtime::own_telemetry::{
     configure_trace_propagation_hosts, describe_serve_failure,
     describe_signals_exported_without_a_header, describe_unreadable_otlp_headers,
@@ -758,6 +758,7 @@ impl OwnTelemetry {
         initial_self_metrics_delay: Duration,
     ) {
         self.say_problems();
+        let _measuring = process::measure();
         configure_trace_propagation_hosts(self.propagation_hosts.clone());
         collector.set_log_queue_capacity(self.log_limits.max_queue_size);
 
@@ -1842,13 +1843,23 @@ mod tests {
 
         let url = format!("http://127.0.0.1:{port}/metrics");
         let scraper = app_client()?;
+        // What it uses of its machine is told once it has run for a moment.
+        let of_the_process = process::ALL.map(|metric| metric.name.replace('.', "_"));
         let mut scraped = String::new();
         for _ in 0..200 {
             if let Ok(answer) = scraper.get(&url).send().await {
                 scraped = answer.text().await?;
-                break;
+                if of_the_process
+                    .iter()
+                    .all(|name| scraped.contains(&format!("\n{name}")))
+                {
+                    break;
+                }
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        for name in of_the_process {
+            assert!(scraped.contains(&format!("\n{name}")), "{name}: {scraped}");
         }
         assert!(scraped.contains("oneuptime_up{app=\"api\"} 1"), "{scraped}");
         assert!(
@@ -1865,6 +1876,13 @@ mod tests {
         let requests = collector.requests();
         assert_eq!(requests.len(), 1);
         assert!(!points_of(&requests[0].1, "probe.scheduling.refused.count").is_empty());
+        for metric in process::ALL {
+            assert!(
+                !points_of(&requests[0].1, metric.name).is_empty(),
+                "{}",
+                metric.name
+            );
+        }
         // A new client, as no connection it kept open may answer for the server.
         assert!(
             app_client()?.get(&url).send().await.is_err(),
